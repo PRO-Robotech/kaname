@@ -481,7 +481,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// Повторная отправка письма приглашения — то, что приходит взамен снятого
 	// поля ссылки (ID-MAIL-1, §10 п. 9). Право приглашать спрашивается у того
 	// же клиента, что у Invite; ограничение частоты и счётчик — те же.
-	userResendInvite := userapp.NewResendInviteUseCase(kanameRepo, opsRepo, relationStore,
+	userResendInvite := userapp.NewResendInviteUseCase(views, opsRepo, accountDecisions,
 		inviteMailRateLimit(cfg), metricsReg.InviteMailIntentRecorder())
 	// Unblock доступен после подключения подписанной команды выбранного профиля.
 	userHandler := userapp.NewHandler(userGet, userList, userUpdate, userDelete, userInvite,

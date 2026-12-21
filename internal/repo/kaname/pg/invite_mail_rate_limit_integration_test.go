@@ -37,14 +37,15 @@ import (
 	"github.com/PRO-Robotech/corelib/ids"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 )
 
-func mailIntent(to string, limit outboxtypes.InviteMailRateLimit) outboxtypes.InviteMailIntent {
+func mailIntent(accountID, to string, limit outboxtypes.InviteMailRateLimit) outboxtypes.InviteMailIntent {
 	return outboxtypes.InviteMailIntent{
 		UserID:    ids.NewID(domain.PrefixUser),
-		AccountID: ids.NewID(domain.PrefixAccount),
+		AccountID: accountID,
 		To:        to,
 		Limit:     limit,
 	}
@@ -68,14 +69,43 @@ func TestInviteMailRateLimit_WithinTheCapTheLetterIsQueued(t *testing.T) {
 	require.NoError(t, err)
 	defer pool.Close()
 	repo := kanamepg.New(pool, nil)
+	_, accountID := kac127SeedUserAndAccount(t, ctx, pool, "mailquota")
 
 	limit := outboxtypes.InviteMailRateLimit{MaxPerWindow: 2, Window: time.Hour}
 	const to = "mail25-cap@example.com"
 
+	// This request was formed while A was open. The transaction that
+	// charges the quota and enqueues it starts after suspension.
+	held := mailIntent(accountID, to, limit)
+	_, neighbor := kac127SeedUserAndAccount(t, ctx, pool, "mailother")
+	setState := func(on bool) {
+		t.Helper()
+		tag, err := pool.Exec(ctx, `UPDATE kaname.authority_account_access_state SET suspended=$2,revision=revision+1 WHERE account_id=$1 AND suspended<>$2`, accountID, on)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+	}
+	setState(true)
+	blocked, err := repo.Writer(ctx)
+	require.NoError(t, err)
+	defer func() { _ = blocked.Rollback(ctx) }()
+	ok, err := blocked.EmitInviteMail(ctx, held)
+	require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
+	require.False(t, ok)
+	require.NoError(t, blocked.Rollback(ctx))
+	require.Zero(t, countQueuedMail(t, ctx, pool, to))
+	var charged bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM kaname.invite_mail_windows WHERE recipient=$1)`, to).Scan(&charged))
+	require.False(t, charged)
 	for i := 1; i <= 2; i++ {
+		request := held
+		if i == 1 {
+			request.AccountID = neighbor
+		} else {
+			setState(false)
+		}
 		w, err := repo.Writer(ctx)
 		require.NoError(t, err)
-		queued, err := w.EmitInviteMail(ctx, mailIntent(to, limit))
+		queued, err := w.EmitInviteMail(ctx, request)
 		require.NoError(t, err)
 		require.True(t, queued, "письмо %d из %d — в пределах нормы, обязано быть поставлено", i, limit.MaxPerWindow)
 		require.NoError(t, w.Commit(ctx))
@@ -85,7 +115,7 @@ func TestInviteMailRateLimit_WithinTheCapTheLetterIsQueued(t *testing.T) {
 	// Сверхнормативное: НЕ ошибка и НЕ в очереди.
 	w, err := repo.Writer(ctx)
 	require.NoError(t, err)
-	queued, err := w.EmitInviteMail(ctx, mailIntent(to, limit))
+	queued, err := w.EmitInviteMail(ctx, mailIntent(accountID, to, limit))
 	require.NoError(t, err, "сверхнормативное намерение обязано отвечать «не поставлено», а не ошибкой: "+
 		"отказ по частоте не вправе быть отличим от ответа в норме (Р9)")
 	require.False(t, queued, "третье письмо за окно при норме 2 поставлено — ограничение не действует")
@@ -95,7 +125,7 @@ func TestInviteMailRateLimit_WithinTheCapTheLetterIsQueued(t *testing.T) {
 	// Регистр адреса ограничение не обходит.
 	w, err = repo.Writer(ctx)
 	require.NoError(t, err)
-	queued, err = w.EmitInviteMail(ctx, mailIntent("MAIL25-CAP@Example.COM", limit))
+	queued, err = w.EmitInviteMail(ctx, mailIntent(accountID, "MAIL25-CAP@Example.COM", limit))
 	require.NoError(t, err)
 	require.False(t, queued, "тот же адрес другим регистром прошёл мимо ограничения")
 	require.NoError(t, w.Commit(ctx))
@@ -111,6 +141,7 @@ func TestInviteMailRateLimit_ConcurrentSendersChargeExactlyTheCap(t *testing.T) 
 	require.NoError(t, err)
 	defer pool.Close()
 	repo := kanamepg.New(pool, nil)
+	_, accountID := kac127SeedUserAndAccount(t, ctx, pool, "mailquota")
 
 	limit := outboxtypes.InviteMailRateLimit{MaxPerWindow: 3, Window: time.Hour}
 	const to = "mail25-race@example.com"
@@ -135,7 +166,7 @@ func TestInviteMailRateLimit_ConcurrentSendersChargeExactlyTheCap(t *testing.T) 
 				mu.Unlock()
 				return
 			}
-			queued, err := w.EmitInviteMail(ctx, mailIntent(to, limit))
+			queued, err := w.EmitInviteMail(ctx, mailIntent(accountID, to, limit))
 			if err == nil {
 				err = w.Commit(ctx)
 			} else {
@@ -171,20 +202,21 @@ func TestInviteMailRateLimit_ExpiredWindowOpensAgain(t *testing.T) {
 	require.NoError(t, err)
 	defer pool.Close()
 	repo := kanamepg.New(pool, nil)
+	_, accountID := kac127SeedUserAndAccount(t, ctx, pool, "mailquota")
 
 	limit := outboxtypes.InviteMailRateLimit{MaxPerWindow: 1, Window: time.Hour}
 	const to = "mail25-window@example.com"
 
 	w, err := repo.Writer(ctx)
 	require.NoError(t, err)
-	queued, err := w.EmitInviteMail(ctx, mailIntent(to, limit))
+	queued, err := w.EmitInviteMail(ctx, mailIntent(accountID, to, limit))
 	require.NoError(t, err)
 	require.True(t, queued)
 	require.NoError(t, w.Commit(ctx))
 
 	w, err = repo.Writer(ctx)
 	require.NoError(t, err)
-	queued, err = w.EmitInviteMail(ctx, mailIntent(to, limit))
+	queued, err = w.EmitInviteMail(ctx, mailIntent(accountID, to, limit))
 	require.NoError(t, err)
 	require.False(t, queued, "второе письмо в том же окне при норме 1")
 	require.NoError(t, w.Commit(ctx))
@@ -196,7 +228,7 @@ func TestInviteMailRateLimit_ExpiredWindowOpensAgain(t *testing.T) {
 
 	w, err = repo.Writer(ctx)
 	require.NoError(t, err)
-	queued, err = w.EmitInviteMail(ctx, mailIntent(to, limit))
+	queued, err = w.EmitInviteMail(ctx, mailIntent(accountID, to, limit))
 	require.NoError(t, err)
 	require.True(t, queued, "истёкшее окно не открылось заново")
 	require.NoError(t, w.Commit(ctx))
@@ -213,6 +245,7 @@ func TestInviteMailRateLimit_NonPositiveLimitIsRefusedNotUnlimited(t *testing.T)
 	require.NoError(t, err)
 	defer pool.Close()
 	repo := kanamepg.New(pool, nil)
+	_, accountID := kac127SeedUserAndAccount(t, ctx, pool, "mailquota")
 
 	for _, limit := range []outboxtypes.InviteMailRateLimit{
 		{MaxPerWindow: 0, Window: time.Hour},
@@ -220,7 +253,7 @@ func TestInviteMailRateLimit_NonPositiveLimitIsRefusedNotUnlimited(t *testing.T)
 	} {
 		w, err := repo.Writer(ctx)
 		require.NoError(t, err)
-		_, err = w.EmitInviteMail(ctx, mailIntent("mail43@example.com", limit))
+		_, err = w.EmitInviteMail(ctx, mailIntent(accountID, "mail43@example.com", limit))
 		require.Error(t, err, "непозитивное ограничение %+v принято писателем — это «без ограничения», которого не существует", limit)
 		_ = w.Rollback(ctx)
 	}

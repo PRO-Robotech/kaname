@@ -172,6 +172,12 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 		} else {
 			require.Len(t, priv, 2)
 		}
+		inA, err := rd.Users().MembershipExists(ctx, domain.UserID(admin), a)
+		require.NoError(t, err)
+		require.Equal(t, !suspended, inA)
+		inB, err := rd.Users().MembershipExists(ctx, domain.UserID(admin), b)
+		require.NoError(t, err)
+		require.True(t, inB)
 		m, err := r.repo.MembershipReader(ctx)
 		require.NoError(t, err)
 		defer m.Close(ctx)

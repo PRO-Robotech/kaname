@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
@@ -45,7 +46,7 @@ func (r *readTx) Projects() project.ReaderIface {
 	return &projectReader{tx: r.tx, view: r.view}
 }
 func (r *readTx) Users() user.ReaderIface {
-	return &userReader{tx: r.tx}
+	return &userReader{tx: r.tx, view: r.view}
 }
 func (r *readTx) ServiceAccounts() service_account.ReaderIface {
 	return &saReader{tx: r.tx, view: r.view}
@@ -194,6 +195,11 @@ func (w *writeTx) EmitReconcileEventWithID(ctx context.Context, eventType, objec
 // ошибкой: отказ по частоте обязан быть неотличим для вызывающего от ответа в
 // норме (Р9), и различать их вправе только счётчик исходов у use-case.
 func (w *writeTx) EmitInviteMail(ctx context.Context, intent outboxtypes.InviteMailIntent) (bool, error) {
+	// ResendInvite runs asynchronously. An earlier membership check or
+	// operation admission cannot authorize mail after suspension.
+	if err := w.requireMembershipAccount(ctx, domain.AccountID(intent.AccountID)); err != nil {
+		return false, err
+	}
 	admitted, err := chargeInviteMailWindowTx(ctx, w.tx, mailWindowInvite, intent.To, intent.Limit)
 	if err != nil {
 		return false, err

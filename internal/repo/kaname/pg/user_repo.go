@@ -63,7 +63,8 @@ import (
 )
 
 type userReader struct {
-	tx pgx.Tx
+	tx   pgx.Tx
+	view publicView
 }
 
 // userCols — полный набор колонок. `labels` (D-3) — tenant-facing метки,
@@ -145,7 +146,7 @@ func (r *userReader) GetByAccountEmail(ctx context.Context, accountID domain.Acc
 func (r *userReader) MembershipExists(ctx context.Context, userID domain.UserID, accountID domain.AccountID) (bool, error) {
 	var exists bool
 	err := r.tx.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM memberships WHERE user_id = $1 AND account_id = $2)`,
+		`SELECT EXISTS (SELECT 1 FROM memberships WHERE user_id = $1 AND account_id = $2`+r.view.and(activeAccount)+`)`,
 		string(userID), string(accountID)).Scan(&exists)
 	if err != nil {
 		return false, mapErr(err, "", string(userID))
@@ -582,11 +583,11 @@ type userWriter struct {
 
 // Signed identity participants and the compatibility Writer already hold
 // the global fence. Cover renewals and no-op removals as well as row changes.
-func (w *userWriter) requireMembershipAccount(ctx context.Context, account domain.AccountID) error {
-	if w.membershipWriter == nil {
+func (w *writeTx) requireMembershipAccount(ctx context.Context, account domain.AccountID) error {
+	if w == nil {
 		return iamerr.ErrUnavailable
 	}
-	ok, err := w.membershipWriter.LockActiveAccounts(ctx, account)
+	ok, err := w.LockActiveAccounts(ctx, account)
 	if err != nil {
 		return err
 	}
@@ -610,7 +611,7 @@ func (w *userWriter) requireMembershipAccount(ctx context.Context, account domai
 // приглашение потерялось.
 func (w *userWriter) InsertPending(ctx context.Context, u domain.User, inviteExpiresAt time.Time) (domain.User, bool, error) {
 	if u.AccountID != "" {
-		if err := w.requireMembershipAccount(ctx, u.AccountID); err != nil {
+		if err := w.membershipWriter.requireMembershipAccount(ctx, u.AccountID); err != nil {
 			return domain.User{}, false, err
 		}
 	}
@@ -1236,7 +1237,7 @@ func escapeLikePattern(s string) string { return likePatternEscaper.Replace(s) }
 // перехода и называет один аккаунт из многих; править её отсюда значило бы
 // менять предмет, которого этот вызов не касается.
 func (w *userWriter) RemoveMembership(ctx context.Context, userID domain.UserID, accountID domain.AccountID) (bool, error) {
-	if err := w.requireMembershipAccount(ctx, accountID); err != nil {
+	if err := w.membershipWriter.requireMembershipAccount(ctx, accountID); err != nil {
 		return false, err
 	}
 	// Подсказка ставится ДО стейтмента: отказ придёт на COMMIT, и к тому моменту
