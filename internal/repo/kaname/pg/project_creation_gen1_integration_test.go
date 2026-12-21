@@ -15,6 +15,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
@@ -120,6 +121,29 @@ func TestProjectCreateGen1SignedPublicHeldGrant(t *testing.T) {
 			require.False(t, accessible)
 
 			name := "project-gen1-" + phase
+			if phase == "active" {
+				suspend := func(value bool) {
+					t.Helper()
+					tx, e := r.admin.Begin(r.ctx)
+					require.NoError(t, e)
+					defer func() { _ = tx.Rollback(r.ctx) }()
+					in := r.intent(r.a)
+					in.Kind = kaname.AuthorityResource
+					r.enter(t, tx, in, "participant")
+					tag, e := tx.Exec(r.ctx, `UPDATE kaname.authority_account_access_state SET suspended=$2,revision=revision+1 WHERE account_id=$1 AND suspended<>$2`, r.a, value)
+					require.NoError(t, e)
+					require.EqualValues(t, 1, tag.RowsAffected())
+					require.NoError(t, tx.Commit(r.ctx))
+				}
+				suspend(true)
+				snap := sevenCRUDSnapshot(t, w)
+				target := domain.Project{ID: domain.ProjectID(rawID), AccountID: account.ID, Name: domain.ProjectName(name), Labels: domain.Labels{"team": "blue"}}
+				actor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(owner)}
+				_, e := writer.CreateProject(declarerCtx(r.ctx, owner), target, actor)
+				require.ErrorIs(t, e, iamerr.ErrPermissionDenied)
+				require.Equal(t, snap, sevenCRUDSnapshot(t, w))
+				suspend(false)
+			}
 			before := sevenCRUDSnapshot(t, w)
 			denied := create(t, writer, editor, name, codes.PermissionDenied)
 			require.Equal(t, before, sevenCRUDSnapshot(t, w))

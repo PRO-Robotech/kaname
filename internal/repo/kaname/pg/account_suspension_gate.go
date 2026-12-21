@@ -8,7 +8,9 @@ import (
 	"slices"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 )
 
 // LockActiveAccounts checks canonical scopes only after admission to the
@@ -17,6 +19,30 @@ import (
 // uses a fresh READ COMMITTED snapshot after the wait. No lock promotion.
 func (w *writeTx) LockActiveAccounts(ctx context.Context, scopes ...domain.AccountID) (bool, error) {
 	return w.activeAccounts(ctx, w.accountAdmission, scopes)
+}
+
+// requireActiveEffect is called after the final source comparison. A zero
+// or uncovered account is a broken plan, never an implicit global scope.
+func (w *authorityWriteTx) requireActiveEffect(ctx context.Context, id domain.AccountID, budget *relverdict.AdministrativeReadBudget) error {
+	if w == nil || w.writeTx == nil || w.closed || id == "" || !w.fence.coversAccount(id) {
+		return kaname.ErrSourceUnconfirmed
+	}
+	if err := chargeNativePolicyBudget(budget, 1, 1); err != nil {
+		return err
+	}
+	ok, err := w.activeAccounts(ctx, &w.fence, []domain.AccountID{id})
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return iamerr.ErrPermissionDenied
+	}
+	return nil
+}
+
+func (f *authorityFence) coversAccount(id domain.AccountID) bool {
+	return f != nil && (f.mode == kaname.AuthorityFenceGlobal ||
+		f.mode == kaname.AuthorityFenceAccounts && slices.Contains(f.accounts, id))
 }
 
 // Registration locks can cover unrelated carriers. Only the canonical OLD
@@ -43,8 +69,7 @@ func (w *writeTx) activeAccounts(ctx context.Context, fence *authorityFence, sco
 	}
 	ids := make([]string, 0, len(scopes))
 	for _, id := range scopes {
-		if id == "" || (fence.mode != kaname.AuthorityFenceGlobal &&
-			(fence.mode != kaname.AuthorityFenceAccounts || !slices.Contains(fence.accounts, id))) {
+		if id == "" || !fence.coversAccount(id) {
 			return false, nil
 		}
 		ids = append(ids, string(id))

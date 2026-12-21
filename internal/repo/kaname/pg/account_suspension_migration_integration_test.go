@@ -17,7 +17,7 @@ func TestAccountSuspensionMigrations(t *testing.T) {
 		t.Skip("requires PostgreSQL")
 	}
 	_, prev := historicalMigrationStage(t, "_accounts_track_suspension_revision.sql")
-	current, _ := historicalMigrationStage(t, "_account_suspension_commands.sql")
+	current, _ := historicalMigrationStage(t, "_account_scope_requires_active.sql")
 	ctx, pool, _ := authorityTestDB(t, migrationStage{source: current.source, version: prev})
 	_, a := kac127SeedUserAndAccount(t, ctx, pool, "susold")
 	db := stdlib.OpenDB(*pool.Config().ConnConfig)
@@ -49,7 +49,7 @@ func TestAccountSuspensionMigrations(t *testing.T) {
 	_, err = pool.Exec(ctx, change, a, true, 1)
 	require.NoError(t, err)
 	_, err = p.DownTo(ctx, prev)
-	require.ErrorContains(t, err, "Cannot drop account suspension history")
+	require.ErrorContains(t, err, "Cannot remove write protection during account suspension")
 	check(a, true, 1)
 	check(b, false, 0)
 	_, err = pool.Exec(ctx, change, a, false, 2)

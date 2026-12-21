@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/stretchr/testify/require"
 )
@@ -48,14 +49,20 @@ func TestAccountSuspensionIsolatesSignedWriters(t *testing.T) {
 		ok, e := w.(suspensionGate).LockActiveAccounts(ctx, domain.AccountID(id))
 		require.NoError(t, e)
 		require.Equal(t, allowed, ok)
-		if !ok {
-			return
-		}
 		g, e := w.Groups().Get(ctx, domain.GroupID(gid))
 		require.NoError(t, e)
 		require.EqualValues(t, id, g.AccountID)
 		g.Description = domain.Description(name)
 		_, e = w.GroupsW().Update(ctx, g, []string{"description"})
+		if !allowed {
+			// Deliberately skip the cooperative admission result. A writer
+			// already holding a signed fence still cannot commit the change.
+			require.ErrorIs(t, e, iamerr.ErrPermissionDenied)
+			var stored string
+			require.NoError(t, r.admin.QueryRow(ctx, "SELECT description FROM kaname.groups WHERE id=$1", gid).Scan(&stored))
+			require.Equal(t, "before-a", stored)
+			return
+		}
 		require.NoError(t, e)
 		require.NoError(t, w.Commit(ctx))
 		var got string

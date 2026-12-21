@@ -196,6 +196,9 @@ func (e *enrolledServiceAccountCreation) createWithHeldGrant(ctx context.Context
 		return empty, err
 	}
 	issuer := &plannedSemanticWriteTx{semanticAuthorityWriteTx: newSemanticAuthorityWriter(w, life.bundle), actor: census.actor, nativeDeclared: len(plan.native.questions) != 0}
+	if err = w.requireActiveEffect(ctx, census.target.AccountID, source.budget); err != nil {
+		return empty, err
+	}
 	if err = review.checkGrantAt(ctx, issuer, projections); err != nil {
 		return empty, err
 	}

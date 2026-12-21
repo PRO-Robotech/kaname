@@ -24,6 +24,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/refusaldomain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	abrepo "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
@@ -402,6 +403,19 @@ func TestFullSevenCRUDProjectCreatePublic(t *testing.T) {
 	}
 	sevenCRUDDeniedAndMissing(t, w, call)
 	w.actor = w.owner
+	// A worker admitted before suspension must recheck the account even
+	// when it runs with the owner's valid grant and complete signed plan.
+	setSuspensionFixture(t, w.r, w.r.a, true, 0)
+	before := sevenCRUDSnapshot(t, w)
+	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(w.actor)}
+	locked, denied := w.factory.ProjectCreateWriter(declarerCtx(w.ctx, w.actor), w.project, actor)
+	if locked != nil {
+		_ = locked.Rollback(w.ctx)
+	}
+	require.ErrorIs(t, denied, iamerr.ErrPermissionDenied)
+	require.Nil(t, locked)
+	require.Equal(t, before, sevenCRUDSnapshot(t, w))
+	setSuspensionFixture(t, w.r, w.r.a, false, 1)
 	op, err := call(declarerCtx(w.ctx, w.actor), w.factory)
 	done := sevenCRUDResult(t, w, op, err, codes.OK)
 	require.NotNil(t, done.Metadata)
