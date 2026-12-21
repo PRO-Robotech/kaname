@@ -248,6 +248,16 @@ func (r *groupReader) ListMembers(ctx context.Context, groupID domain.GroupID, p
 // одного ответа было бы две несогласованные границы.
 const maxMembersInGrantSurface = maxListPageSize
 
+// membersOfGroupsSelect — начало запроса состава. Оно общее для публичных
+// и служебных чтений. Проверка публичной области стоит до сортировки и предела.
+const membersOfGroupsSelect = `
+		SELECT group_id, member_type, member_id, added_at
+		  FROM group_members
+		 WHERE group_id = ANY($1)`
+const membersOfGroupsOrder = `
+		 ORDER BY group_id ASC, added_at ASC, member_id ASC
+		 LIMIT $2`
+
 // membersOfGroupsSQL — оператор состава, вынесенный КОНСТАНТОЙ ради того, чтобы
 // проба замеряла ИМЕННО ЕГО.
 //
@@ -256,13 +266,6 @@ const maxMembersInGrantSurface = maxListPageSize
 // первую тысячу. Утверждать это можно только по плану настоящего оператора —
 // проба, переписавшая текст своей рукой, замеряла бы ДРУГОЙ запрос и осталась бы
 // зелёной при снятом пределе.
-const membersOfGroupsSelect = `
-		SELECT group_id, member_type, member_id, added_at
-		  FROM group_members
-		 WHERE group_id = ANY($1)`
-const membersOfGroupsOrder = `
-		 ORDER BY group_id ASC, added_at ASC, member_id ASC
-		 LIMIT $2`
 const membersOfGroupsSQL = membersOfGroupsSelect + membersOfGroupsOrder
 
 // MembersOfGroups — состав нескольких групп одним обращением, ограниченный

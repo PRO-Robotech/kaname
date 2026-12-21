@@ -1829,9 +1829,9 @@ func (r *abReader) ListByRole(ctx context.Context, roleID domain.RoleID, f acces
 // с таким идентификатором в таблице нет.
 func (r *abReader) ListSubjects(ctx context.Context, bindingID domain.AccessBindingID) ([]domain.Subject, error) {
 	rows, err := r.tx.Query(ctx,
-		`SELECT subject_type, subject_id FROM access_binding_subjects
-		  WHERE binding_id = $1`+r.view.and(activeBindingChild)+`
-		  ORDER BY ordinal ASC, subject_type ASC, subject_id ASC`, string(bindingID))
+		`SELECT s.subject_type, s.subject_id FROM kaname.access_binding_subjects s
+		  WHERE s.binding_id = $1`+r.view.and(activeBindingChild)+`
+		  ORDER BY s.ordinal ASC, s.subject_type ASC, s.subject_id ASC`, string(bindingID))
 	if err != nil {
 		return nil, mapErr(err, "", string(bindingID))
 	}
@@ -1863,9 +1863,9 @@ func (r *abReader) ListSubjectsForBindings(ctx context.Context, bindingIDs []dom
 		ids[i] = string(id)
 	}
 	rows, err := r.tx.Query(ctx,
-		`SELECT binding_id, subject_type, subject_id FROM access_binding_subjects
-		  WHERE binding_id = ANY($1)`+r.view.and(activeBindingChild)+`
-		  ORDER BY binding_id ASC, ordinal ASC, subject_type ASC, subject_id ASC`, ids)
+		`SELECT s.binding_id, s.subject_type, s.subject_id FROM kaname.access_binding_subjects s
+		  WHERE s.binding_id = ANY($1)`+r.view.and(activeBindingChild)+`
+		  ORDER BY s.binding_id ASC, s.ordinal ASC, s.subject_type ASC, s.subject_id ASC`, ids)
 	if err != nil {
 		return nil, mapErr(err, "", "")
 	}
