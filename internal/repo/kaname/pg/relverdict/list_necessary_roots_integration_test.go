@@ -96,7 +96,7 @@ func TestListNecessaryRoots_ZeroLabelsSkipRecursionAndLatePageSurvives(t *testin
 	}
 	t.Logf("auto diagnostic only, not historical plan: candidate=%d needed=%d recursiveLoops=%v executionMs=%v jit=%v", candidates, needed, loops, plans[0]["Execution Time"], plans[0]["JIT"])
 
-	// #1061. Model the cardinality of R7's empty 5000-row sweep without
+	// kaname#1061. Model the cardinality of R7's empty 5000-row sweep without
 	// inserting 100000 objects or timing a shared runner. Only the candidate
 	// source is synthetic. PostgreSQL plans the real permission query with
 	// the captured arguments. In the slow plan JIT compiled even the unused
