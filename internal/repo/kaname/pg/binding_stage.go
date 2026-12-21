@@ -287,12 +287,8 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	// a fresh write. The locked binding and validated epoch are current,
 	// and suspension cannot cross this transaction's authority fence.
 	if stage.hasCommands {
-		err = w.requireActiveBinding(ctx, current, stage.sequence.parents.source.budget)
-		if errors.Is(err, iamerr.ErrPermissionDenied) {
-			return kaname.ErrAccountReconcileSuspended
-		}
-		if err != nil {
-			return err
+		if err = w.requireActiveBinding(ctx, current, stage.sequence.parents.source.budget); err != nil {
+			return reconcileAdmission(err)
 		}
 	}
 	// Здесь читается только уже вычисленный spool, не inventory/normalizer.

@@ -84,6 +84,9 @@ func (p *GroupMembershipParticipant) groupObjectWriter(ctx context.Context, kind
 				err = w.requireActiveEffect(ctx, g.AccountID, budget)
 			} else {
 				err = w.requireActiveGroup(ctx, g.ID, budget)
+				if kind == "reconcile" {
+					err = reconcileAdmission(err)
+				}
 			}
 			if err == nil {
 				return w, nil
