@@ -5,9 +5,10 @@ package pg
 
 import (
 	"context"
+	"time"
+
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/jackc/pgx/v5"
-	"time"
 )
 
 // Revalidate the original human login on the primary after acquiring the

@@ -4,8 +4,9 @@
 package authzmodel
 
 import (
-	"github.com/PRO-Robotech/kaname/internal/authzplan"
 	"testing"
+
+	"github.com/PRO-Robotech/kaname/internal/authzplan"
 )
 
 // A tenant grant, wildcard or second source would alter this decision.
