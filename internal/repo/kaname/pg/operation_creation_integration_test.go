@@ -159,11 +159,20 @@ func globalOperationLogin(t *testing.T, base context.Context, admin, runtime *pg
 
 func forwardedOperationLogin(t *testing.T, base context.Context, admin *pgxpool.Pool, user, tag string) (context.Context, domain.HumanSession) {
 	t.Helper()
+	return forwardedOperationLoginACR(t, base, admin, user, tag, "")
+}
+
+func forwardedOperationLoginACR(t *testing.T, base context.Context, admin *pgxpool.Pool, user, tag, acr string) (context.Context, domain.HumanSession) {
+	t.Helper()
 	session := hsSession(domain.UserID(user), ceremonyPad(tag), time.Now().UTC().Add(-time.Minute))
 	session.OperationScope = domain.OperationScope{Global: true}
 	hsIssue(t, pg.NewHumanSessionRepo(admin), session)
-	ctx := metadata.NewIncomingContext(base, metadata.Pairs(principalwire.MetaPrincipalType, "user", principalwire.MetaPrincipalID, user,
-		edgecredential.MetaSessionID, string(session.ID)))
+	md := metadata.Pairs(principalwire.MetaPrincipalType, "user", principalwire.MetaPrincipalID, user,
+		edgecredential.MetaSessionID, string(session.ID))
+	if acr != "" {
+		md.Set(principalwire.MetaTokenACR, acr)
+	}
+	ctx := metadata.NewIncomingContext(base, md)
 	var verified context.Context
 	handler := grpc.UnaryHandler(func(c context.Context, _ any) (any, error) {
 		verified = c

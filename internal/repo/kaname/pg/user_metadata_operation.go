@@ -85,7 +85,7 @@ func (w *userAccessLabelsWriter) CreateUserAccessLabelsOperation(ctx context.Con
 		if err := w.confirmPendingContract(ctx, tx); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `SELECT kaname.authority_user_access_labels_operation_create_v1($1,$2,$3,$4,$5,$6,$7,$8)`,
+		err := insertSignedUserOperation(ctx, tx, `SELECT kaname.authority_user_access_labels_operation_create_v1($1,$2,$3,$4,$5,$6,$7,$8)`,
 			pending.ID, pending.CreatedAt, pending.ResourceID, op.account, op.pending.Metadata.Value, op.actor.Type, op.actor.ID, pending.Principal.DisplayName)
 		if w.gen1 != nil {
 			return userMetadataGen1Error(err)

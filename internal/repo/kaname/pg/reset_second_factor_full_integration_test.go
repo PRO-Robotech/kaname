@@ -109,6 +109,17 @@ func TestFullResetSecondFactorCustody(t *testing.T) {
 				require.ErrorIs(t, err, operations.ErrNotFound)
 			})
 
+			t.Run("public admission", func(t *testing.T) {
+				login := signedUserTestLogin(t, r, actor)
+				if store != nil {
+					pinned, err := store.Pin(login)
+					require.NoError(t, err)
+					login = pinned
+				}
+				op := stagedResetPending(t, login, f.target, r.b)
+				op.ResourceID = f.target
+				checkSignedUserAdmission(t, r, login, op, writer.CreateOperation)
+			})
 			var completed operations.Operation
 			t.Run("exact-receipt-and-reenrollment", func(t *testing.T) {
 				completed = create(t)

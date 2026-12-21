@@ -104,6 +104,9 @@ func TestUserMetadataGen1SignedOperations(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, writer)
 
+			t.Run("public admission", func(t *testing.T) {
+				checkSignedLabelAdmission(t, r, actor, user, writer.CreateUserAccessLabelsOperation)
+			})
 			handler := userapp.NewHandler(nil, nil, userapp.NewUpdateUserUseCase(r.repo, w.ops), nil, nil, nil, nil, nil).
 				WithUserAccessLabelsWriter(writer)
 			caller := func(id string) context.Context {

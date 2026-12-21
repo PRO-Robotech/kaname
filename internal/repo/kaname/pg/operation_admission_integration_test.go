@@ -53,6 +53,17 @@ func TestOperationTarget_AdmissionIsAtomic(t *testing.T) {
 	repo, err := pg.NewOperationRepo(pool, inner)
 	require.NoError(t, err)
 	t.Run("internal machine has no public receipt", func(t *testing.T) { checkPrivateMachineAdmission(t, l, repo) })
+	t.Run("account login cannot submit a signed global user command", func(t *testing.T) {
+		for _, caller := range []context.Context{a, b} {
+			op := operationFor(t, caller, &iamv1.UpdateUserMetadata{UserId: l.first.ctx.UserID, AccountId: string(l.a)})
+			op.ResourceID = l.first.ctx.UserID
+			err := repo.AdmitSignedUserOperation(caller, op, func(context.Context, operations.Operation) error {
+				t.Fatal("account-specific login reached a global writer")
+				return nil
+			})
+			require.Equal(t, codes.PermissionDenied, status.Code(err))
+		}
+	})
 	const project = "prj00000000000000018"
 	_, err = pool.Exec(ctx, "INSERT INTO kaname.projects (id,account_id,name) VALUES ($1,$2,'test-oh18')", project, string(l.a))
 	require.NoError(t, err)

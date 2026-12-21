@@ -19,6 +19,17 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
+// The public repository binds both signed User commands to their login
+// before handing them to the separately enrolled command executor.
+func createSignedUserOperation(ctx context.Context, repo operations.Repo, op operations.Operation, create func(context.Context, operations.Operation) error) error {
+	if r, ok := repo.(interface {
+		AdmitSignedUserOperation(context.Context, operations.Operation, func(context.Context, operations.Operation) error) error
+	}); ok {
+		return r.AdmitSignedUserOperation(ctx, op, create)
+	}
+	return create(ctx, op)
+}
+
 // SignedResetSecondFactorUseCase executes the enrolled reset command.
 type SignedResetSecondFactorUseCase struct {
 	primary   primaryUserReader
@@ -65,7 +76,7 @@ func (u *SignedResetSecondFactorUseCase) Execute(ctx context.Context, id domain.
 		return nil, err
 	}
 	op.ResourceID = string(id)
-	if err := writer.CreateOperation(ctx, op); err != nil {
+	if err := createSignedUserOperation(ctx, u.opsRepo, op, writer.CreateOperation); err != nil {
 		return nil, mapSignedResetSecondFactorErr(ctx, id, err)
 	}
 	workerOps := &atomicUserOperationRepo{Repo: u.opsRepo, opID: op.ID}

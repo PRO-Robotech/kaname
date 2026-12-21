@@ -215,7 +215,7 @@ func (u *UpdateUserUseCase) Execute(ctx context.Context, in UpdateUserInput) (*o
 			accessLabels = maps.Clone(access)
 		}
 		op.ResourceID = string(in.ID)
-		if err := writer.CreateUserAccessLabelsOperation(ctx, op); err != nil {
+		if err := createSignedUserOperation(ctx, u.opsRepo, op, writer.CreateUserAccessLabelsOperation); err != nil {
 			return nil, shared.MapRepoErrAt(ctx, err)
 		}
 		subject := domain.Subject{Type: domain.SubjectType(principal.Type), ID: domain.SubjectID(principal.ID)}
