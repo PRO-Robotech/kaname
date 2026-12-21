@@ -173,8 +173,8 @@
       "note": "Проверяются владелец, ID аккаунта и выдачи при чтении REST после операции. Создание с явным владельцем сравнивает собственный и чужой ID. Для чужого проверяется также отсутствие ID операции. PATCH использует имена ownerUserId и accountId, тогда как основной набор проверяет поля с подчёркиваниями. Удаление непустого аккаунта и создание одноимённых проектов под двумя аккаунтами наблюдаются по завершению операций. Для повтора имени в A сохраняются контроль в B и уборка. Go — internal/apps/kaname/api/account/owner_derive_iam1_test.go:38, internal/apps/kaname/api/account/owner_derive_iam1_test.go:60, internal/apps/kaname/api/account/owner_derive_iam1_test.go:83, internal/apps/kaname/api/project/update_immutable_iam1_test.go:25, internal/apps/kaname/api/project/create_duplicate_name_integration_test.go:23."
     },
     "iam-account.postman_collection.json": {
-      "sha256": "4481407db8ed792da4f1aaa4d14b8a2f1be6c4b4218de82f75d1490a7b8a003e",
-      "note": "Для CRUD сверяются выдача операции, публичные чтения, статусы, формат ошибок и маски. ownerUserId с существующим чужим ID дополняет литерал и собственный ID из redesign. В списках меняются приглашённый администратор, посторонний субъект, размер страницы и токен. AID различает пустой и отсутствующий ID, владельца и служебную учётку, форму до проверки права, занятый и удалённый ID, ответы постороннему, ленту операций и ограничения имени. AID-05 и 07 посылают неверный ID при разных полномочиях. Индивидуальные сравнения отказов и префиксов вынесены отдельно. Go — internal/apps/kaname/api/account/owner_derive_iam1_test.go:60, internal/apps/kaname/api/account/list_authz_test.go:267, internal/apps/kaname/api/account/list_page_size_rejected_test.go:34, internal/apps/kaname/api/audit/account_id_supplied_order_integration_test.go:46, internal/apps/kaname/api/audit/account_id_supplied_order_integration_test.go:88, internal/apps/kaname/api/audit/account_id_supplied_order_integration_test.go:141, internal/apps/kaname/api/account/list_all_operations_test.go:76."
+      "sha256": "1d4e0775d3c6ef706069477d27405cd0e74084ff6ed534f1ae709921bf61e836",
+      "note": "Для CRUD сверяются выдача операции, публичные чтения, статусы, формат ошибок и маски. ownerUserId с существующим чужим ID дополняет литерал и собственный ID из redesign. В списках меняются приглашённый администратор, посторонний субъект, размер страницы и токен. AID различает пустой и отсутствующий ID, владельца и служебную учётку, форму до проверки права, занятый и удалённый ID, ответы постороннему, ленту операций и ограничения имени. AID-05 и 07 посылают неверный ID при разных полномочиях. Индивидуальные сравнения отказов и префиксов вынесены отдельно. Go — internal/apps/kaname/api/account/owner_derive_iam1_test.go:60, internal/apps/kaname/api/account/list_authz_test.go:267, internal/apps/kaname/api/account/list_page_size_rejected_test.go:34, internal/apps/kaname/api/audit/account_id_supplied_order_integration_test.go:46, internal/apps/kaname/api/audit/account_id_supplied_order_integration_test.go:88, internal/apps/kaname/api/audit/account_id_supplied_order_integration_test.go:141, internal/apps/kaname/api/account/list_all_operations_test.go:76. Для аккаунта владельца с ACR2 проверяются начальный статус, отказ обеих команд управления без прав оператора и прежние статус и ревизия после отказов."
     },
     "iam-group.postman_collection.json": {
       "sha256": "66431d73e6201aa9ae6fc52515105837347c45a14ec8eb46a05fcc882f9152ad",
@@ -311,13 +311,13 @@
     },
     "group_repeat_operation": {
       "test": "internal/repo/kaname/pg/group_membership_participant_integration_test.go::TestGroupMembershipParticipantActualWorkersPreparedAndStrict",
-      "sha256": "1d3bde06936c6857e5ce0fba467948ffa5237b79c39a2b95c1ba59da72c3cbfd",
-      "declaration_line": 54
+      "sha256": "699b6de75d3986501aceb1eaab4d7dbfe9f59d0d109391d3b95443a5e62499f9",
+      "declaration_line": 55
     },
     "sa_create_operation": {
       "test": "internal/repo/kaname/pg/authority_seven_crud_public_usecases_integration_test.go::TestFullSevenCRUDServiceAccountCreatePublic",
-      "sha256": "f08cb1f8f0db4b80953927349419e8bf74698ee660e5d5c3333d573a73684714",
-      "declaration_line": 419
+      "sha256": "5c97819dbce915b13b33bab3cbdb9e55a58387805c115c62a7c8ca16afdd0dd1",
+      "declaration_line": 433
     }
   },
   "cases": {
@@ -662,7 +662,7 @@
             "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
             "pm.expect(j.error && j.error.code, JSON.stringify(j)).to.be.oneOf([undefined, null, 0]);"
           ],
-          "go": {"group_repeat_operation": [108, 109, 111, 113, 114, 115, 116]},
+          "go": {"group_repeat_operation": [109, 110, 112, 114, 115, 116, 117]},
           "note": "Повтор AddMember с тем же пользователем проходит до конца собственной операции без ошибки."
         },
         {
@@ -670,7 +670,7 @@
           "request": "IAM-GRP-AM-IDEMPOTENT-DUP :: dup-add-leaves-one-row",
           "result": "same_service_property",
           "newman": ["pm.expect(mine.length, JSON.stringify(ms)).to.eql(1);"],
-          "go": {"group_repeat_operation": [119, 121, 122, 123, 124, 125, 126]},
+          "go": {"group_repeat_operation": [120, 122, 123, 124, 125, 126, 127]},
           "note": "После повтора проверены отсутствие следующей страницы, единственный участник, его тип и ID."
         }
       ]
@@ -718,7 +718,7 @@
             "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
             "pm.test('error code 6 (ALREADY_EXISTS)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(6));"
           ],
-          "go": {"sa_create_operation": [439, 440, 442, 444, 445, 447, 448, 669, 670]},
+          "go": {"sa_create_operation": [453, 454, 456, 458, 459, 461, 462, 683, 684]},
           "note": "Повтор Create с тем же именем завершается отдельной операцией с кодом AlreadyExists."
         },
         {
@@ -729,7 +729,7 @@
             "pm.expect(j.error.message || '').to.eql('');",
             "pm.expect(j.error.details || []).to.eql([]);"
           ],
-          "go": {"sa_create_operation": [445, 446, 448, 449, 450]},
+          "go": {"sa_create_operation": [459, 460, 462, 463, 464]},
           "note": "Go сверяет сохранённый текст с точным именем и одну строку в базе. Newman отдельно проверяет, что наблюдатель с общим удостоверением не видит этих подробностей."
         }
       ]

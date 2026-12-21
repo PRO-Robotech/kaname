@@ -2717,6 +2717,55 @@ CASES.append(Case(
 ))
 
 
+# Владелец только что созданного в Ф4-29 аккаунта подтвердил второй фактор,
+# но управление приостановкой остаётся полномочием оператора платформы.
+def _rsv_active_status(name):
+    return Step(
+        name=name,
+        method="GET",
+        path="/iam/v1/accounts/{{rsvAccId}}/suspensionStatus",
+        auth=_HUMAN_RSV_STEPUP,
+        test_script=[
+            *assert_status(200),
+            "pm.test('active account, no suspension history', () => {",
+            "  pm.expect(pm.response.json()).to.eql({",
+            "    accountId: pm.environment.get('rsvAccId'), suspended: false, revision: '0', changedAt: null",
+            "  });",
+            "});",
+        ],
+    )
+
+
+def _rsv_operator_only(command, reason, **fields):
+    return Step(
+        name=f"owner-cannot-{command}",
+        method="POST",
+        path="/iam/v1/accounts/{{rsvAccId}}:" + command,
+        body={"reason": reason, "idempotencyKey": "owner-" + command + "-{{rsvTail}}", **fields},
+        auth=_HUMAN_RSV_STEPUP,
+        test_script=[
+            *assert_status(403),
+            *assert_grpc_code(7, "PERMISSION_DENIED"),
+            "pm.test('no operation receipt', () => pm.expect(pm.response.json()).not.to.have.property('id'));",
+        ],
+    )
+
+
+CASES.append(Case(
+    id="IAM-ACC-SUSPENSION-OWNER",
+    title="Владелец видит статус своего аккаунта, обе команды приостановки требуют полномочий оператора",
+    classes=["AUTHZ", "NEG"],
+    priority="P1",
+    steps=[
+        _rsv_active_status("owner-sees-initial-status"),
+        _rsv_operator_only("suspend", "REASON_ABUSE"),
+        # Положительная ревизия отделяет отказ в праве от ошибки формы запроса.
+        _rsv_operator_only("resume", "REASON_ABUSE_RESOLVED", expectedRevision="1"),
+        _rsv_active_status("owner-sees-unchanged-status"),
+    ],
+))
+
+
 CASES.append(Case(
     id="IAM-ACC-F4-30-RESERVED-PREFIX-ON-RENAME",
     title="Ф4-30: переименование в пространство личных аккаунтов → 400 резерва, имя прежнее; "
