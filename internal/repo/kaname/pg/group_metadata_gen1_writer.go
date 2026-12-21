@@ -177,6 +177,9 @@ func (e *EnrolledGroupMetadataWriter) applyOrdinary(ctx context.Context, tx pgx.
 	if err := policy.protectPolicyPlan(ctx, w, stage.plan); err != nil {
 		return domain.Group{}, err
 	}
+	if err := w.requireActiveEffect(ctx, stage.account, stage.plan.nativeBudget); err != nil {
+		return domain.Group{}, err
+	}
 	semantic := newSemanticAuthorityWriter(w, policy.bundle)
 	allowed, err := semantic.SemanticRelationChecker().Check(ctx, subjectPolicyKey(actor), "v_update", "iam_group:"+request.id)
 	if err != nil {

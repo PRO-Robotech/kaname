@@ -455,12 +455,7 @@ func (stage *crudStage) requireActiveTarget(ctx context.Context, w *authorityWri
 	case "service_account.delete", "project.delete":
 	case "role.delete":
 		if row.Project != "" {
-			if err := chargeNativePolicyBudget(budget, 1, 1); err != nil {
-				return err
-			}
-			if err := w.tx.QueryRow(ctx, `SELECT account_id FROM ONLY kaname.projects WHERE id=$1`, row.Project).Scan(&id); err != nil {
-				return err
-			}
+			return w.requireActiveProject(ctx, row.Project, budget)
 		}
 	default:
 		return kaname.ErrSourceUnconfirmed

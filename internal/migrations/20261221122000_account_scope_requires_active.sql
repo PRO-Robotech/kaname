@@ -59,6 +59,30 @@ BEGIN
         IF TG_OP <> 'DELETE' THEN
             dst:=kaname.account_binding_owner(NEW.resource_type,NEW.resource_id);
         END IF;
+    ELSIF TG_RELID='kaname.group_members'::regclass THEN
+        IF TG_OP <> 'INSERT' THEN
+            SELECT g.account_id INTO src FROM ONLY kaname.groups g WHERE g.id=OLD.group_id;
+            IF NOT FOUND THEN
+                -- An immediate FK proves a parent existed. Only a cascading
+                -- delete can now lack that parent. Its own guard checks OLD
+                -- and aborts the entire transaction if the account is held.
+                IF TG_OP='DELETE' AND EXISTS (
+                        SELECT FROM pg_catalog.pg_constraint
+                        WHERE conrelid=TG_RELID AND conname='group_members_group_fk'
+                          AND confrelid='kaname.groups'::regclass AND confdeltype='c'
+                          AND NOT condeferrable AND convalidated)
+                    AND EXISTS (
+                        SELECT FROM pg_catalog.pg_trigger
+                        WHERE tgrelid='kaname.groups'::regclass AND tgfoid='kaname.account_scope_requires_active()'::regprocedure
+                          AND tgname=TG_NAME AND tgenabled IN ('O','A')) THEN
+                    RETURN NULL;
+                END IF;
+                RAISE EXCEPTION 'Unconfirmed group owner' USING ERRCODE='55000',CONSTRAINT='account_scope_unconfirmed';
+            END IF;
+        END IF;
+        IF TG_OP <> 'DELETE' THEN
+            SELECT g.account_id INTO STRICT dst FROM ONLY kaname.groups g WHERE g.id=NEW.group_id;
+        END IF;
     ELSIF TG_RELID IN ('kaname.projects'::regclass,'kaname.groups'::regclass,
         'kaname.service_accounts'::regclass,'kaname.grant_delegations'::regclass,'kaname.roles'::regclass) THEN
         IF TG_OP <> 'INSERT' THEN
@@ -99,6 +123,8 @@ END $$;
 REVOKE ALL ON FUNCTION kaname.account_scope_requires_active() FROM PUBLIC;
 CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON kaname.projects
     FOR EACH ROW EXECUTE FUNCTION kaname.account_scope_requires_active();
+CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON kaname.group_members
+    FOR EACH ROW EXECUTE FUNCTION kaname.account_scope_requires_active();
 CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON kaname.groups
     FOR EACH ROW EXECUTE FUNCTION kaname.account_scope_requires_active();
 CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON kaname.service_accounts
@@ -126,6 +152,7 @@ END
 $guard$;
 -- +goose StatementEnd
 DROP TRIGGER account_scope_requires_active ON kaname.projects;
+DROP TRIGGER account_scope_requires_active ON kaname.group_members;
 DROP TRIGGER account_scope_requires_active ON kaname.groups;
 DROP TRIGGER account_scope_requires_active ON kaname.service_accounts;
 DROP TRIGGER account_scope_requires_active ON kaname.grant_delegations;

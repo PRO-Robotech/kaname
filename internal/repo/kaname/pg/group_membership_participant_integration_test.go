@@ -15,6 +15,7 @@ import (
 	accessbindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	groupapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/modelcompose"
@@ -353,6 +354,31 @@ func TestGroupMembershipBackstopOldNewAndTypedRecipient(t *testing.T) {
 	require.NoError(t, emitted.Commit(r.ctx))
 
 	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+	setGen1Suspension(t, r, r.a, true)
+	member := domain.GroupMember{GroupID: g.ID, MemberType: domain.SubjectTypeUser, MemberID: domain.SubjectID(uid)}
+	denied, err := p.GroupMembershipWriter(r.ctx, member)
+	if denied != nil {
+		_ = denied.Rollback(r.ctx)
+	}
+	require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
+	require.Nil(t, denied)
+	// A participant which entered without the public command still hits
+	// the SQL check. The same member may be modified in the active group.
+	for _, target := range []domain.GroupID{g.ID, other.ID} {
+		tx, e := r.runtime.Begin(r.ctx)
+		require.NoError(t, e)
+		lifecycleRollback(t, tx)
+		r.enter(t, tx, r.intent(r.a, r.b), "participant")
+		tag, e := tx.Exec(r.ctx, `DELETE FROM kaname.group_members WHERE group_id=$1 AND member_type='user' AND member_id=$2`, target, uid)
+		if target == g.ID {
+			require.ErrorContains(t, e, "42501")
+		} else {
+			require.NoError(t, e)
+			require.EqualValues(t, 1, tag.RowsAffected())
+		}
+		require.NoError(t, tx.Rollback(r.ctx))
+	}
+	setGen1Suspension(t, r, r.a, false)
 	for _, oldFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("old_%t", oldFirst), func(t *testing.T) {
 			tx, e := r.runtime.Begin(r.ctx)

@@ -135,6 +135,9 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 				e = groupStage.finalize(ctx, w, plan)
 			}
 		}
+		if e == nil && in.groupNative != nil {
+			e = w.requireActiveGroup(ctx, in.groupNative.member.GroupID, plan.nativeBudget)
+		}
 		if e != nil {
 			if cleanup := policyRollback(ctx, tx); cleanup != nil {
 				return nil, errors.Join(e, cleanup)

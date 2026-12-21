@@ -237,12 +237,16 @@ func TestUser_41c_Delete_WithAccessBinding(t *testing.T) {
 	repo := kanamepg.New(pool, nil)
 
 	u, _ := upsertUser(t, ctx, repo, "ext-41c", "u41c@example.com", "U41c")
+	// The bound user must not be the owner. Deletion must fail on the
+	// grant itself, independently of the ownership restriction.
+	owner := mustSeedUser(t, ctx, pool, "owner41c")
+	acc := seedAccount(t, ctx, repo, "acc-41c", owner)
 	// Bind на system-role (есть в seed)
 	abID := ids.NewID(domain.PrefixAccessBinding)
 	_, err = pool.Exec(ctx, bindingset.With(`
 		INSERT INTO access_bindings (id, subject_type, subject_id, role_id, resource_type, resource_id)
-		VALUES ($1, 'user', $2, $3, 'account', 'acc0000000000000ghst')`),
-		abID, string(u.ID), seedSystemRoleIDIAMView,
+		VALUES ($1, 'user', $2, $3, 'account', $4)`),
+		abID, string(u.ID), seedSystemRoleIDIAMView, string(acc.ID),
 	)
 	require.NoError(t, err)
 
