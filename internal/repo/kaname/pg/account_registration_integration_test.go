@@ -14,15 +14,77 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestAccountSuspensionResourceRegistration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL")
 	}
+	t.Run("moving a resource checks both accounts", func(t *testing.T) {
+		const name = "moving-network"
+		f := setupResourcePublicFixture(t, 2, [2][]string{{"unrelated-a"}, {"unrelated-b"}}, true)
+		version := time.Now().UTC().Truncate(time.Microsecond)
+		set := func(i int, suspended bool) {
+			t.Helper()
+			account := f.scenes[i].Account
+			tx, err := f.r.admin.Begin(f.ctx)
+			require.NoError(t, err)
+			defer tx.Rollback(f.ctx)
+			intent := f.r.intent(account)
+			intent.Kind = kaname.AuthorityResource
+			f.r.enter(t, tx, intent, "participant")
+			tag, err := tx.Exec(f.ctx, `UPDATE kaname.authority_account_access_state SET suspended=$2,revision=revision+1 WHERE account_id=$1 AND suspended<>$2`, account, suspended)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, tag.RowsAffected())
+			require.NoError(t, tx.Commit(f.ctx))
+		}
+		write := func(i int) error {
+			version = version.Add(time.Second)
+			return f.uc.Register(f.ctx, f.request(i, name, version))
+		}
+		assertParent := func(i int) {
+			t.Helper()
+			var account, project string
+			require.NoError(t, f.r.admin.QueryRow(f.ctx, `SELECT parent_account_id,parent_project_id FROM kaname.resource_mirror
+    WHERE object_type='vpc.network' AND object_id=$1`, name).Scan(&account, &project))
+			require.Equal(t, f.scenes[i].Account, account)
+			require.Equal(t, f.scenes[i].Project, project)
+		}
+		// Transfers use the retained ownership proof from a signed withdrawal.
+		// A direct change to a live mirror is intentionally not transferable.
+		for _, i := range []int{0, 1, 0} {
+			t.Logf("control, destination %d", i)
+			resourcePublicRequireNoError(t, write(i))
+			assertParent(i)
+			version = version.Add(time.Second)
+			remove := &iamv1.UnregisterResourceRequest{SubjectId: "project:" + f.scenes[i].Project, Relation: "project", Object: "vpc_network:" + name, SourceVersion: timestamppb.New(version)}
+			resourcePublicRequireNoError(t, f.uc.Unregister(f.ctx, remove))
+		}
+		assertRetained := func() {
+			t.Helper()
+			var old bool
+			require.NoError(t, f.r.admin.QueryRow(f.ctx, `SELECT EXISTS(SELECT FROM kaname.authority_resource_withdrawal_custody WHERE object_type='vpc_network' AND object_id=$1 AND account_id=$2)
+      AND NOT EXISTS(SELECT FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1)`, name, f.scenes[0].Account).Scan(&old))
+			require.True(t, old)
+		}
+		assertRetained()
+		for _, i := range []int{0, 1} {
+			set(i, true)
+			before := childParentCloseSnapshot(t, f.r)
+			err := write(1)
+			require.Equal(t, codes.PermissionDenied, status.Code(err), "%v", err)
+			require.JSONEq(t, string(before), string(childParentCloseSnapshot(t, f.r)))
+			assertRetained()
+			set(i, false)
+		}
+		resourcePublicRequireNoError(t, write(1))
+		assertParent(1)
+	})
 	t.Run("waiting writer rechecks the target and another account can commit", func(t *testing.T) {
 		const first, second = "suspended-waiter", "live-sibling"
 		f := setupResourcePublicFixture(t, 2, [2][]string{{first, "before-suspension"}, {second, "live-after"}}, true)
