@@ -13,7 +13,6 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
-	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -124,10 +123,10 @@ func (c *AccountSuspensionControl) complete(ctx context.Context, cmd *accessComm
 	}
 	// The conditional terminal write cannot overwrite a committed success,
 	// even if its COMMIT reply was lost. Never infer success from later state.
-	code := int32(status.Code(accessPublicError(err)))
+	st := status.New(status.Code(accessPublicError(err)), "account access change not applied").Proto()
+	code := st.GetCode()
 	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
-	st := &rpcstatus.Status{Code: code, Message: "account access change not applied"}
 	if e := c.terminal.MarkError(cleanup, cmd.operation.ID, st); e != nil {
 		return nil, accessUnavailable()
 	}
