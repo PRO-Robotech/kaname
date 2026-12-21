@@ -17,6 +17,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/edgecredential"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -71,6 +72,42 @@ func checkTransitions(t *testing.T, r protocolRig, ops, revision int) {
 	require.Equal(t, []int{ops, ops, revision, revision, revision}, []int{commands, receipts, events, audits, current})
 }
 
+// Observe only the invalidation fields through a second, read-only
+// connection to the test primary. No change to runtime journal privileges.
+// READ COMMITTED gives one fresh snapshot per poll, including the fallback
+// state if the caller lost a notification or presents a stale cursor.
+type accessObservation struct {
+	instance string
+	head     int
+	held     bool
+	next     int
+	stop     bool
+}
+
+func observeAccountChanges(t *testing.T, r protocolRig) func(string, string, int) accessObservation {
+	t.Helper()
+	reader, err := r.admin.BeginTx(r.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.ReadCommitted})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reader.Rollback(r.ctx) })
+	return func(account, generation string, after int) accessObservation {
+		t.Helper()
+		var result accessObservation
+		err := reader.QueryRow(r.ctx, `SELECT t.generation::text, s.revision, s.suspended,
+ coalesce(e.revision,0),coalesce(e.suspended,false)
+ FROM kaname.operation_live_target('iam.account',$1) t
+ JOIN ONLY kaname.authority_account_access_state s ON s.account_id=t.account_id
+ LEFT JOIN LATERAL (
+     SELECT revision,suspended FROM ONLY kaname.authority_account_access_events
+     WHERE account_id=t.account_id AND generation=t.generation
+       AND generation::text=$2 AND revision>$3
+     ORDER BY revision LIMIT 1
+ ) e ON true WHERE t.account_id=$1`, account, generation, after).Scan(&result.instance, &result.head, &result.held, &result.next, &result.stop)
+		require.NoError(t, err)
+		require.NotEmpty(t, result.instance)
+		return result
+	}
+}
+
 func TestAccountSuspensionCommands(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL")
@@ -96,9 +133,9 @@ func TestAccountSuspensionCommands(t *testing.T) {
 		return op.ID
 	}
 	denied(in, codes.PermissionDenied)
-	a, err := f.grant.Execute(f.ctx(), iamv1.ClusterGrantSubjectType_USER, operator)
+	grant, err := f.grant.Execute(f.ctx(), iamv1.ClusterGrantSubjectType_USER, operator)
 	require.NoError(t, err)
-	require.Nil(t, a.GetError())
+	require.Nil(t, grant.GetError())
 	refreshSuspensionFactor(t, r, sid, false)
 	denied(in, codes.PermissionDenied)
 	checkTransitions(t, r, 0, 0)
@@ -107,11 +144,27 @@ func TestAccountSuspensionCommands(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, finish)
 	checkTransitions(t, r, 1, 0)
+	poll := observeAccountChanges(t, r)
+	a := poll(r.a, "", 0)
+	b := poll(r.b, "", 0)
+	require.Equal(t, accessObservation{instance: a.instance}, a)
+	require.Equal(t, accessObservation{instance: b.instance}, b)
+	require.NotEqual(t, a.instance, b.instance)
+	// A is admitted but unfinished. Committing B first may only advance B.
+	success(domain.AccountAccessChange{Account: domain.AccountID(r.b), Reason: domain.SuspendForAbuse, Key: "suspend-b"})
+	heldB := accessObservation{instance: b.instance, head: 1, held: true, next: 1, stop: true}
+	require.Equal(t, heldB, poll(r.b, b.instance, 0))
+	require.Equal(t, a, poll(r.a, a.instance, 0))
 	result, err := finish()
 	require.NoError(t, err)
 	require.Nil(t, result.Error)
 	require.Equal(t, first, success(in))
 	checkTransitions(t, r, 1, 1)
+	heldA := accessObservation{instance: a.instance, head: 1, held: true, next: 1, stop: true}
+	require.Equal(t, heldA, poll(r.a, a.instance, 0))
+	// Losing the first response and retrying delivers the same transition.
+	require.Equal(t, heldA, poll(r.a, a.instance, 0))
+	require.Equal(t, accessObservation{instance: a.instance, head: 1, held: true}, poll(r.a, a.instance, 1))
 	restore := domain.AccountAccessChange{Account: in.Account, Reason: domain.ResumeAfterAbuse, ExpectedRevision: 1, Key: in.Key}
 	denied(restore, codes.AlreadyExists)
 	restore.Key = "resume-a"
@@ -124,6 +177,16 @@ func TestAccountSuspensionCommands(t *testing.T) {
 	restore.Key = "stale"
 	denied(restore, codes.FailedPrecondition)
 	checkTransitions(t, r, 3, 3)
+	// A delayed resume event must not restore access. The current snapshot
+	// already includes the subsequent suspension even with a one-item page.
+	require.Equal(t, accessObservation{instance: a.instance, head: 3, held: true, next: 2}, poll(r.a, a.instance, 1))
+	require.Equal(t, accessObservation{instance: a.instance, head: 3, held: true, next: 3, stop: true}, poll(r.a, a.instance, 2))
+	// An unrelated or lost cursor can only recover from the current state.
+	for _, generation := range []string{"", b.instance} {
+		require.Equal(t, accessObservation{instance: a.instance, head: 3, held: true}, poll(r.a, generation, 0))
+	}
+	require.Equal(t, accessObservation{instance: a.instance, head: 3, held: true}, poll(r.a, a.instance, 3))
+	require.Equal(t, heldB, poll(r.b, b.instance, 0))
 	restore.ExpectedRevision = 3
 	restore.Key = "resume-again"
 	_, finish, err = c.AdmitAccountAccessForTest(ctx, restore)
@@ -239,11 +302,14 @@ func TestAccountSuspensionConcurrentRetryAndRollback(t *testing.T) {
 	_, err := r.admin.Exec(ctx, `ALTER TABLE kaname.audit_outbox ADD CONSTRAINT refuse_suspension_for_test
  CHECK(event_type<>'iam.account.suspended') NOT VALID`)
 	require.NoError(t, err)
+	poll := observeAccountChanges(t, r)
+	snapshot := poll(r.a, "", 0)
 	failed, err := call("fail-audit")
 	require.NoError(t, err)
 	require.True(t, failed.GetDone())
 	require.Equal(t, int32(codes.Unavailable), failed.GetError().GetCode())
 	checkTransitions(t, r, 1, 0)
+	require.Equal(t, snapshot, poll(r.a, snapshot.instance, 0))
 	_, err = r.admin.Exec(ctx, "ALTER TABLE kaname.audit_outbox DROP CONSTRAINT refuse_suspension_for_test")
 	require.NoError(t, err)
 	repeated, err := call("fail-audit")
