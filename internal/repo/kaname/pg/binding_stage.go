@@ -283,6 +283,18 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if current.Status != domain.AccessBindingStatusActive || (current.ExpiresAt != nil && !current.ExpiresAt.After(at)) {
 		return nil
 	}
+	// An event queued while the account was active does not authorize
+	// a fresh write. The locked binding and validated epoch are current,
+	// and suspension cannot cross this transaction's authority fence.
+	if stage.hasCommands {
+		err = w.requireActiveBinding(ctx, current, stage.sequence.parents.source.budget)
+		if errors.Is(err, iamerr.ErrPermissionDenied) {
+			return kaname.ErrAccountReconcileSuspended
+		}
+		if err != nil {
+			return err
+		}
+	}
 	// Здесь читается только уже вычисленный spool, не inventory/normalizer.
 	// Все batches — в одной TX; deletes после всех новых ledger claims.
 	for phase := 0; phase < 2; phase++ {

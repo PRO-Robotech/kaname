@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
 
 // convergeStore — перечень выдач с постраничным чтением по ключу и
@@ -129,6 +130,37 @@ func fiveBindings() []domain.AccessBindingID {
 
 // errCoverageDesync — детерминированный отказ выдачи, дословно из applyDiff.
 var errCoverageDesync = errors.New("membership tuple inconsistent (role coverage desync)")
+
+func TestSuspensionDefersConvergenceWithoutBlockingLaterPages(t *testing.T) {
+	store := &convergeStore{ids: []domain.AccessBindingID{"a", "b", "c"}}
+	obs := &countingObserver{}
+	engine := &convergeEngine{fail: func(_ context.Context, id domain.AccessBindingID, attempt int) error {
+		switch id {
+		case "a":
+			if attempt == 1 {
+				return kaname.ErrAccountReconcileSuspended
+			}
+		case "c":
+			if attempt == 1 {
+				return errCoverageDesync
+			}
+			if attempt == 2 {
+				return kaname.ErrAccountReconcileSuspended
+			}
+		}
+		return nil
+	}}
+	runner := NewBackfillRunner(engine, store, BackfillConfig{ChunkSize: 1, Observer: obs})
+	first, err := runner.RunOnce(context.Background())
+	if err != nil || first.BindingsExamined != 3 || first.BindingsReconciled != 1 || first.BindingsFailed != 0 || first.BindingsDeferred != 2 ||
+		engine.callsOf("a") != 1 || engine.callsOf("b") != 1 || engine.callsOf("c") != 2 || obs.got[BindingConvergeOutcomeDeferred] != 2 {
+		t.Fatalf("held pass: %+v, %v, calls=%v, outcomes=%v", first, err, engine.calls, obs.got)
+	}
+	second, err := runner.RunOnce(context.Background())
+	if err != nil || second.BindingsReconciled != 3 || second.BindingsDeferred != 0 || engine.callsOf("a") != 2 || engine.callsOf("c") != 3 || obs.got[BindingConvergeOutcomeConverged] != 4 {
+		t.Fatalf("resumed pass: %+v, %v, calls=%v, outcomes=%v", second, err, engine.calls, obs.got)
+	}
+}
 
 // Законный близнец: все выдачи сходятся — ни повтора, ни ошибки, каждая
 // выдача сведена ровно один раз.

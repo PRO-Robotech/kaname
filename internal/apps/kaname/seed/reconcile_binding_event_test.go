@@ -162,6 +162,16 @@ func TestReconcileDrainBindingEvent(t *testing.T) {
 			calls: []string{binding, object, "failed 7: statement canceled"},
 		},
 		{
+			name: "suspended account defers both passes", eventType: reconcile_outbox.EventUpsert,
+			bindingErr: fmt.Errorf("binding: %w", kaname.ErrAccountReconcileSuspended), objectErr: kaname.ErrAccountReconcileSuspended, retry: true,
+			calls: []string{binding, object, "deferred 7"},
+		},
+		{
+			name: "suspension does not hide an object error", eventType: reconcile_outbox.EventUpsert,
+			bindingErr: kaname.ErrAccountReconcileSuspended, objectErr: temporary, retry: true,
+			calls: []string{binding, object, "failed 7: reconcile own binding membership: " + kaname.ErrAccountReconcileSuspended.Error() + "\nstatement canceled"},
+		},
+		{
 			name: "pending object defers event", eventType: reconcile_outbox.EventUpsert,
 			objectErr: kaname.ErrAccessLabelReconcilePending, retry: true,
 			calls: []string{binding, object, "deferred 7"},

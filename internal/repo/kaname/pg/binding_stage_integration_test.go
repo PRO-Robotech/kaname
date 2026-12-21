@@ -19,6 +19,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/jackc/pgx/v5"
@@ -276,6 +277,31 @@ func TestBindingStageLegacyLatePageAndMovedSourceRestageAtomically(t *testing.T)
 }
 
 func TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch(t *testing.T) {
+	t.Run("suspended account defers writes and a neighbour progresses", func(t *testing.T) {
+		r := writerProtocolRig(t)
+		stageSeedGroups(t, r, r.a, 2, "a")
+		stageSeedGroups(t, r, r.b, 2, "b")
+		a, b := stageBinding(t, r, r.a, false), stageBinding(t, r, r.b, false)
+		engine := bindingStageEngine(t, r, nil)
+		require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+		setGen1Suspension(t, r, r.a, true)
+		for _, run := range []func(context.Context, domain.AccessBindingID) error{
+			engine.ReconcileBindingForward, engine.ReconcileBinding, engine.ConvergeBinding, engine.SweepBinding,
+		} {
+			require.ErrorIs(t, run(r.ctx, a), kaname.ErrAccountReconcileSuspended)
+			require.Zero(t, stageCount(t, r, a))
+		}
+		var ledger int
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT count(*) FROM kaname.access_binding_emitted_tuples WHERE binding_id=$1`, string(a)).Scan(&ledger))
+		require.Zero(t, ledger)
+		require.NoError(t, engine.ConvergeBinding(r.ctx, b))
+		require.Equal(t, 2, stageCount(t, r, b))
+		setGen1Suspension(t, r, r.a, false)
+		require.NoError(t, engine.ConvergeBinding(r.ctx, a))
+		require.Equal(t, 2, stageCount(t, r, a))
+		require.Equal(t, 2, stageCount(t, r, b))
+	})
+
 	r := writerProtocolRig(t)
 	stageSeedGroups(t, r, r.a, 2, "a")
 	stageSeedGroups(t, r, r.b, 2, "b")
