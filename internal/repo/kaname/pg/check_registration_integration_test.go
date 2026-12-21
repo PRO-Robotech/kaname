@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -17,9 +18,16 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/iorihistory"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/moduleroster"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 type ioriHistoryTestAuthority func(iorihistory.Primary) (iorihistory.Fence, error)
@@ -349,9 +357,77 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 	require.Equal(t, "iori_registration_identity_retired", retired.ConstraintName)
 	require.NoError(t, replay.Rollback(ctx))
 
+	t.Run("CheckRegistration observes suspension", func(t *testing.T) {
+		verifyRegistrationSuspension(t, ctx, pool, cfg, reader.ioriHistory)
+	})
+
 	// Independent identity loss is treated like restoring to another database or
 	// promoting a new timeline. A surviving ledger row cannot reopen reads.
 	_, err = primary.Exec(ctx, `UPDATE kaname.authority_iori_registration_history SET timeline = 'FFFFFFFF'`)
 	require.NoError(t, err)
 	requireUnconfirmed(reader, "a different local marker needs independent admission")
+}
+
+// The same authenticated reader is enrolled in two real projects on one
+// publication. Keep the owner confirmation and the caller fixed throughout.
+func verifyRegistrationSuspension(t *testing.T, ctx context.Context, pool *pgxpool.Pool, cfg *pgx.ConnConfig, owner IORIHistoryAuthority) {
+	t.Helper()
+	const name = moduleidentity.AccountPrefix + "iori"
+	const peer = "iori-registration/" + name
+	ca := moduleroster.NewCA(t, "registration")
+	roster, err := moduleidentity.ParseWithIssuers([]string{peer + "=iori-registration-read@own"}, moduleidentity.IssuerSet{"own": {ca.Cert()}})
+	require.NoError(t, err)
+	type scope struct{ project, account string }
+	stage := func(label string) scope {
+		t.Helper()
+		s := scope{ids.NewID("prj"), ids.NewID("acc")}
+		_, e := pool.Exec(ctx, `INSERT INTO kaname.accounts(id,name,owner_user_id)
+            SELECT $1,$2,owner_user_id FROM kaname.accounts WHERE id='acc1a18042d81fb438d6'`, s.account, label)
+		require.NoError(t, e)
+		_, e = pool.Exec(ctx, `INSERT INTO kaname.projects(id,account_id,name) VALUES($1,$2,$3)`, s.project, s.account, label)
+		require.NoError(t, e)
+		return s
+	}
+	a, b := stage("iori-first"), stage("iori-second")
+	grants, err := moduleidentity.ParseIORIProjectGrants(roster, []string{peer + "=" + a.project + "/" + a.account, peer + "=" + b.project + "/" + b.account})
+	require.NoError(t, err)
+	halves, err := NewCatalogRepo(pool).ReadCatalogHalves(ctx)
+	require.NoError(t, err)
+	bundle, err := granteffect.NewBundle(ctx, authzmodel.DSL, halves, granteffect.ProjectorVersion)
+	require.NoError(t, err)
+	head, err := New(pool, nil).BootstrapCatalogPublication(ctx, bundle, nil)
+	require.NoError(t, err)
+
+	config := pool.Config()
+	config.ConnConfig = cfg.Copy()
+	runtime, err := pgxpool.NewWithConfig(ctx, config)
+	require.NoError(t, err)
+	defer runtime.Close()
+	reader := NewIORIRegistrationReader(runtime, owner)
+	gate := authzguard.NewIORIReadGate(roster, grants, reader)
+	handler := internaliam.NewHandler(nil, nil).WithRegistrationReader(reader, gate)
+	caller := ca.PeerContext(t, "spiffe://"+moduleroster.DomainName+"/ns/iori-registration/sa/"+name)
+	check := func(s scope, active bool) {
+		t.Helper()
+		out, e := handler.CheckRegistration(caller, &iamv1.CheckRegistrationRequest{
+			Object: "project:" + s.project, ProjectId: s.project, TraceId: "suspension", ModelRevision: head.Revision, ModelDigest: head.Digest,
+		})
+		require.NoError(t, e)
+		if !active {
+			require.Equal(t, iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_MISSING_OR_MISMATCH, out.GetOutcome())
+			require.Nil(t, out.GetSnapshot())
+			return
+		}
+		require.Equal(t, iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_CONFIRMED, out.GetOutcome())
+		require.True(t, out.GetSnapshot().GetActive())
+		require.Equal(t, s.project, out.GetSnapshot().GetProjectId())
+		require.Equal(t, s.account, out.GetSnapshot().GetAccountId())
+	}
+	check(a, true)
+	check(b, true)
+	for i, held := range []bool{true, false} {
+		SetAccountSuspensionForTest(t, ctx, pool, bundle, a.account, held, int64(i))
+		check(a, !held)
+		check(b, true)
+	}
 }

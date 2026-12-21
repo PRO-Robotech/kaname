@@ -15,28 +15,36 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/grpcsrv"
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/principalwire"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
 	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
+	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
+	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/edgecredential"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 	"github.com/PRO-Robotech/kaname/internal/observability/metrics"
 	"github.com/PRO-Robotech/kaname/internal/presentedcred"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/resource_mirror"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/moduleroster"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	gateway "github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -69,10 +77,18 @@ func TestAccountSuspensionStartup(t *testing.T) {
 			}))
 			_, e = fixture.Exec(ctx, `INSERT INTO kaname.user_login_methods(user_id,kind,verifier,state) VALUES($1,'totp','material','active')`, actor)
 			require.NoError(t, e)
+			if mode == "published" {
+				seedSuspensionRegistries(t, ctx, fixture, id, neighbor)
+			}
 			require.NoError(t, fixture.Commit(ctx))
 			model, bundle := fullStartupTestBundle(t, ctx, db)
 			privileged := kanamepg.New(db, nil)
 			if mode == "published" {
+				halves, err := kanamepg.NewCatalogRepo(db).ReadCatalogHalves(ctx)
+				require.NoError(t, err)
+				facts, err := catalog.NewFacts(halves)
+				require.NoError(t, err)
+				grantAnonymousRegistryRead(t, ctx, privileged, facts, id, neighbor)
 				t.Setenv(catalogSnapshotRefreshKnob, "30000")
 				_, e = privileged.BootstrapCatalogPublication(ctx, bundle, nil)
 				require.NoError(t, e)
@@ -179,6 +195,11 @@ func TestAccountSuspensionStartup(t *testing.T) {
 				require.NoError(t, e)
 				require.Equal(t, target, out.GetId())
 			}
+			var registry func(bool)
+			if mode == "published" {
+				registry = suspensionRegistryChecks(t, repo, profile.publication.store)
+				registry(true)
+			}
 			get(id, true)
 			get(neighbor, true)
 			stop, e := client.Suspend(high, command)
@@ -189,6 +210,9 @@ func TestAccountSuspensionStartup(t *testing.T) {
 			require.Nil(t, stop.GetMetadata())
 			get(id, false)
 			get(neighbor, true)
+			if registry != nil {
+				registry(false)
+			}
 			for _, reader := range []context.Context{ownerCtx, high} {
 				view, e := client.GetSuspensionStatus(reader, req)
 				require.NoError(t, e)
@@ -221,6 +245,7 @@ func TestAccountSuspensionStartup(t *testing.T) {
 				_, e = client.Get(high, &iamv1.GetAccountRequest{AccountId: neighbor})
 				require.Equal(t, codes.Unavailable, status.Code(e), "%v", e)
 				require.NoError(t, profile.publication.store.Refresh(base))
+				registry(false)
 				_, _, e = profile.publication.writers.accountAccessPolicy(before)
 				require.ErrorIs(t, e, authzsnapshot.ErrUnconfirmed)
 				get(id, false)
@@ -238,8 +263,101 @@ func TestAccountSuspensionStartup(t *testing.T) {
 			require.Equal(t, id, rest("", "", http.StatusOK)["id"])
 			get(id, true)
 			get(neighbor, true)
+			if registry != nil {
+				registry(true)
+			}
 		})
 	}
+}
+
+// The anonymous grant is direct on a registry and inherited on its
+// repository. Both decisions must follow the registry's actual account.
+func seedSuspensionRegistries(t *testing.T, ctx context.Context, tx pgx.Tx, a, b string) {
+	t.Helper()
+	for i, account := range []string{a, b} {
+		suffix := []string{"a", "b"}[i]
+		project := ids.NewID("prj")
+		_, err := tx.Exec(ctx, `INSERT INTO kaname.projects(id,account_id,name) VALUES($1,$2,$3)`, project, account, "registry-"+suffix)
+		require.NoError(t, err)
+		registry, child := "reg_"+suffix, "repo_"+suffix
+		target := "registry_registry:" + registry
+		for _, item := range []resource_mirror.Row{
+			{ObjectType: "registry.registries", ObjectID: registry, ParentChain: []string{"project:" + project, "account:" + account}},
+			{ObjectType: "registry.repositories", ObjectID: child, ParentChain: []string{target, "project:" + project, "account:" + account}},
+		} {
+			item.ParentProjectID, item.ParentAccountID = project, account
+			item.SourceVersion = time.Now().UTC()
+			out, e := resource_mirror.UpsertTx(ctx, tx, item)
+			require.NoError(t, e)
+			require.True(t, out.Applied)
+		}
+		require.NoError(t, kanamepg.NewFGAOutboxEmitter().EmitWriteTx(ctx, tx, []service.RelationTuple{
+			{User: domain.SpeakerAnonymous, Relation: "public_reader", Object: target},
+			{User: target, Relation: "parent", Object: "registry_repository:" + child},
+		}))
+	}
+}
+
+// Native registry actions use the grant and both ordinary role projections.
+func grantAnonymousRegistryRead(t *testing.T, ctx context.Context, repo *kanamepg.Repository, facts *catalog.Facts, accounts ...string) {
+	t.Helper()
+	rules := domain.Rules{{Module: "registry", Resources: []string{"registries"}, Verbs: []string{"get"}}}
+	projection, err := facts.ProjectGrantRules(rules, domain.TenantPolicy())
+	require.NoError(t, err)
+	require.NotEmpty(t, projection.Verbs)
+	w, err := repo.Writer(ctx)
+	require.NoError(t, err)
+	defer func() { _ = w.Rollback(ctx) }()
+	for _, account := range accounts {
+		role, e := w.RolesW().Insert(ctx, domain.Role{
+			ID: domain.RoleID(ids.NewID(domain.PrefixRole)), AccountID: domain.AccountID(account),
+			Name: "public_registry_reader", Rules: rules, Permissions: projection.Permissions,
+		})
+		require.NoError(t, e)
+		require.NoError(t, w.RolesW().ReplaceRuleSelectors(ctx, role.ID, projection.Selectors))
+		require.NoError(t, w.RolesW().ReplaceRoleVerbs(ctx, role.ID, projection.Verbs))
+		_, e = bindingset.Insert(ctx, w.AccessBindingsW(), domain.AccessBinding{
+			ID: domain.AccessBindingID(ids.NewID("acb")), SubjectType: domain.SubjectTypeSystemClass,
+			SubjectID: domain.SubjectID(domain.ClassAnonymous), RoleID: role.ID, ResourceType: "account", ResourceID: account,
+			Scope: domain.ScopeAccount, Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true},
+		})
+		require.NoError(t, e)
+	}
+	require.NoError(t, w.Commit(ctx))
+}
+
+func suspensionRegistryChecks(t *testing.T, repo *kanamepg.Repository, store *authzsnapshot.Store) func(bool) {
+	t.Helper()
+	ca := moduleroster.NewCA(t, "registry")
+	const prefix = moduleidentity.AccountPrefix + "zot-"
+	roster, err := moduleidentity.ParseWithIssuers([]string{
+		"registry-data/" + prefix + "a=registry-check:reg_a@own",
+		"registry-data/" + prefix + "b=registry-check:reg_b@own",
+	}, moduleidentity.IssuerSet{"own": {ca.Cert()}})
+	require.NoError(t, err)
+	handler := internaliam.NewHandler(nil, nil).WithModuleRoster(roster).WithRegistryCheck(registryCheck(repo, nil))
+	check := func(suffix string) func(bool) {
+		peer := ca.PeerContext(t, "spiffe://"+moduleroster.DomainName+"/ns/registry-data/sa/"+prefix+suffix)
+		return func(allowed bool) {
+			t.Helper()
+			ctx, err := store.Pin(peer)
+			require.NoError(t, err)
+			for _, object := range []string{"registry_registry:reg_" + suffix, "registry_repository:repo_" + suffix} {
+				resp, e := handler.Check(ctx, &iamv1.CheckRequest{
+					SubjectId: domain.SpeakerAnonymous, Relation: "v_get", Object: object, Consistency: iamv1.CheckRequest_HIGHER_CONSISTENCY,
+				})
+				if !allowed {
+					require.Equal(t, codes.PermissionDenied, status.Code(e), "%s: %v", object, e)
+					require.Nil(t, resp)
+					continue
+				}
+				require.NoError(t, e, object)
+				require.True(t, resp.GetAllowed(), object)
+			}
+		}
+	}
+	a, b := check("a"), check("b")
+	return func(visible bool) { t.Helper(); a(visible); b(true) }
 }
 
 // Exercise the generated REST bindings with the same trusted test peer.

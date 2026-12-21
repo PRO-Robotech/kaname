@@ -1289,6 +1289,12 @@ if total == 24:
         "TestAccountSuspensionVisiblePages",
     ])
     loads[pg_additional_shard] += 55
+    # В том же прогоне проверки регистрации заняли 39,47 и 2,79 с.
+    # Оба сценария теперь проверяют приостановку через обработчики Kaname.
+    move(pg_remainder_shard, pg_additional_shard, pg, 42, [
+        "TestIORIRegistrationPrimaryLifecycle",
+        "TestModuleRegistrationListRequiresCurrentWriterAndLiveScope",
+    ])
     move(7, 20, pg, 455, [
         "Test865_06_RaceOfTwoRevisionsEndsOnTheNewer",
         "Test865_31_RaceOfTwoContentsUnderOneRevision",
