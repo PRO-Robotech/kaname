@@ -198,3 +198,17 @@ func TestUserMetadataGen1SignedOperations(t *testing.T) {
 		})
 	}
 }
+
+func verifySuspensionReaderSetup(t *testing.T, r protocolRig, name string, open func() error) {
+	t.Helper()
+	role := pgx.Identifier{name}.Sanitize()
+	// Run the same production checks after enrollment, loss and restoration.
+	require.NoError(t, open())
+	_, err := r.admin.Exec(r.ctx, "REVOKE SELECT ON TABLE kaname.active_account_ids FROM "+role)
+	require.NoError(t, err)
+	absent := open()
+	_, err = r.admin.Exec(r.ctx, "GRANT SELECT ON TABLE kaname.active_account_ids TO "+role)
+	require.NoError(t, err)
+	require.ErrorIs(t, absent, kaname.ErrSemanticIdentityUnavailable)
+	require.NoError(t, open())
+}

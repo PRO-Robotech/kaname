@@ -27,9 +27,10 @@ import (
 // owner, terminal, recovery and retention ports remain on the same pool.
 type OperationRepo struct {
 	operations.FullRepo
-	pool     *pgxpool.Pool
-	sessions *HumanSessionRepo
-	claimer  interface {
+	pool       *pgxpool.Pool
+	sessions   *HumanSessionRepo
+	suspension *AccountSuspensionControl
+	claimer    interface {
 		ClaimForExecution(context.Context, string) (bool, error)
 	}
 }

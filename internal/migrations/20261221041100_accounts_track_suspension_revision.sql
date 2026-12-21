@@ -10,6 +10,8 @@ CREATE TABLE kaname.authority_account_access_state (
     account_id text PRIMARY KEY REFERENCES kaname.accounts(id) ON DELETE CASCADE,
     suspended boolean NOT NULL DEFAULT false,
     revision bigint NOT NULL DEFAULT 0,
+    changed_at timestamptz,
+    CHECK ((revision=0) = (changed_at IS NULL)),
     CHECK (revision > 0 OR (revision = 0 AND NOT suspended))
 );
 -- Read-only projection. Runtime never receives write access to the state
@@ -85,6 +87,7 @@ BEGIN
            AND (proof->'accounts' ? OLD.account_id) IS DISTINCT FROM true) THEN
         RAISE EXCEPTION 'Invalid account state transition' USING ERRCODE='42501';
     END IF;
+    NEW.changed_at:=clock_timestamp();
     RETURN NEW;
 END $$;
 -- +goose StatementEnd

@@ -69,7 +69,7 @@ func writerProtocolRigWithRuntimeGrants(t *testing.T, grantRuntime bool, stage .
 		require.NoError(t, err)
 		// Historical migration fixtures must exercise precisely their own schema.
 		if len(stage) == 0 {
-			_, err = admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION kaname.operation_hold_active_account(text, uuid) TO `+quoted)
+			_, err = admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION kaname.operation_hold_active_account(text, uuid), kaname.account_access_lock(text,text,text,boolean), kaname.account_access_command(text,text,text,bytea,boolean,bigint,text,bytea,text), kaname.account_access_receipt_target(text,text) TO `+quoted)
 			require.NoError(t, err)
 		}
 	}

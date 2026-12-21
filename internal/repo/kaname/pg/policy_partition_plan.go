@@ -48,6 +48,7 @@ type policyWriteRequest struct {
 	roleNative           *roleNativeRequest
 	groupNative          *groupAdditionNativeRequest
 	serviceRestore       *serviceAccountRestoreSnapshot
+	suspension           *accountAccessGate
 
 	// Shared with the native group candidate snapshot when supplied.
 	remainingReceiptBytes *int

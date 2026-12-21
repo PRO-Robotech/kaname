@@ -75,6 +75,8 @@ const operationAccountVisible = `(
 // No authority to view the live resource is necessary for a receipt.
 const operationOwnerPredicate = `
  o.id=@id AND a.operation_id=o.id
+ AND o.metadata_type NOT IN ('type.googleapis.com/kaname.cloud.iam.v1.SuspendAccountMetadata',
+                             'type.googleapis.com/kaname.cloud.iam.v1.ResumeAccountMetadata')
  AND a.issued_at=o.created_at AND a.metadata_type=o.metadata_type
  AND o.principal_type=@kind AND o.principal_id=@person
  AND a.principal_type=@kind AND a.principal_id=@person
@@ -98,6 +100,9 @@ func (r *operationOwnerReads) GetOwned(ctx context.Context, id string, owner ope
 		return nil, err
 	}
 	receipt, err := r.receipt(ctx, id, args)
+	if errors.Is(err, operations.ErrNotFound) && r.suspension != nil && args["kind"] == "user" && args["session"] != "" {
+		return r.suspension.receipt(ctx, id, owner.PrincipalID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -116,6 +121,11 @@ func (r *operationOwnerReads) receipt(ctx context.Context, id string, args pgx.N
 	if err != nil {
 		return nil, unavailableOperationProof()
 	}
+	return minimalOperationReceipt(id, op.Done, code, unapplied), nil
+}
+
+func minimalOperationReceipt(id string, done bool, code *int32, unapplied bool) *operations.Operation {
+	op := &operations.Operation{ID: id, Done: done}
 	if op.Done {
 		if code != nil {
 			op.Error = &rpcstatus.Status{Code: *code}
@@ -126,7 +136,7 @@ func (r *operationOwnerReads) receipt(ctx context.Context, id string, args pgx.N
 			op.Response = &anypb.Any{TypeUrl: "type.googleapis.com/google.protobuf.Empty"}
 		}
 	}
-	return op, nil
+	return op
 }
 
 // The creation trigger takes this same lock before recording a commit.
