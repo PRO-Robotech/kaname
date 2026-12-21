@@ -22,7 +22,10 @@ BEGIN
         RAISE EXCEPTION 'unsupported operation session source';
     END IF;
     IF TG_OP = 'UPDATE' THEN
-        IF NEW.id IS DISTINCT FROM OLD.id OR NEW.user_id IS DISTINCT FROM OLD.user_id THEN
+        -- A session with no scope carries no operation rights. Its person
+        -- is still constrained by the existing token-family foreign key.
+        IF NEW.id IS DISTINCT FROM OLD.id OR
+            (OLD.operation_scope IS NOT NULL AND NEW.user_id IS DISTINCT FROM OLD.user_id) THEN
             RAISE EXCEPTION 'operation session identity is immutable' USING ERRCODE = '23001';
         END IF;
         IF NEW.operation_scope IS NULL THEN

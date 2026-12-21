@@ -282,12 +282,12 @@ func (f *installationNativeWorld) ridAdmin(t *testing.T, id string, grant bool) 
 		raw, err = protojson.Marshal(op)
 	}
 	require.NoError(t, err)
-	var op installruntime.Operation
-	require.NoError(t, json.Unmarshal(raw, &op))
-	require.True(t, op.Done)
-	require.Nil(t, op.Error)
-	require.NotEmpty(t, op.Response)
-	require.NoError(t, f.wire.ConfirmPublicReceipt(f.given.ctx, f.operator.Bearer(), op.ID))
+	var adminOp installruntime.Operation
+	require.NoError(t, json.Unmarshal(raw, &adminOp))
+	require.True(t, adminOp.Done)
+	require.Nil(t, adminOp.Error)
+	require.NotEmpty(t, adminOp.Response)
+	require.NoError(t, f.wire.ConfirmPublicReceipt(f.given.ctx, f.operator.Bearer(), adminOp.ID))
 	ctx, cancel := context.WithTimeout(f.given.ctx, 20*time.Second)
 	defer cancel()
 	for {
