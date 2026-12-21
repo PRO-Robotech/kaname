@@ -67,6 +67,10 @@ func TestOperationTarget_OwnerBothPublicTransports(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: PostgreSQL")
 	}
+	t.Run("self_delete_grpc", func(t *testing.T) { checkSelfDeleteReply(t, false, false) })
+	t.Run("self_delete_rest", func(t *testing.T) { checkSelfDeleteReply(t, true, false) })
+	t.Run("self_delete_grpc_drained", func(t *testing.T) { checkSelfDeleteReply(t, false, true) })
+	t.Run("self_delete_rest_drained", func(t *testing.T) { checkSelfDeleteReply(t, true, true) })
 	ctx, pool := catalogPool(t)
 	l := twoOperationLogins(t, pool)
 	inner := shared.NewTerminalRefusalRepo(operations.NewRepo(pool, "kaname"))

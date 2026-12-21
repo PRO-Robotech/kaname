@@ -24,6 +24,17 @@ import (
 func OperationReplyUnary(repo operations.Repo) grpc.UnaryServerInterceptor {
 	reader := PublicOperationHandler(repo)
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		if del, ok := req.(*iamv1.DeleteUserRequest); ok && info.FullMethod == iamv1.UserService_Delete_FullMethodName {
+			p := operations.PrincipalFromContext(ctx)
+			if p.Type == "user" && p.ID != "" && p.ID == del.GetUserId() {
+				// Committing a self-deletion invalidates the session needed for
+				// the ordinary owner read below. Enqueue only after that read.
+				// Once admitted, the work must run even if the reply fails.
+				pending := &selfDeletion{}
+				defer pending.dispatch()
+				ctx = context.WithValue(ctx, selfDeletionKey{}, pending)
+			}
+		}
 		reply, err := next(ctx, req)
 		if err != nil {
 			return nil, err

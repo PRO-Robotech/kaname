@@ -5,7 +5,9 @@ package shared
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
@@ -89,6 +91,29 @@ func TestOperationReply_OnlyConfirmedIssueHasDirectMaterial(t *testing.T) {
 }
 
 func TestOperationReply_PendingAndNonOperations(t *testing.T) {
+	t.Run("self_delete_read_refused", func(t *testing.T) {
+		row := sampleOp()
+		repo := newOwnedOpsRepo(row)
+		ctx := operations.WithPrincipal(t.Context(), row.Principal)
+		link := OperationReplyUnary(repo)
+		info := &grpc.UnaryServerInfo{FullMethod: iamv1.UserService_Delete_FullMethodName}
+		request := &iamv1.DeleteUserRequest{UserId: row.Principal.ID}
+		var calls atomic.Int32
+		out, err := link(ctx, request, info, func(ctx context.Context, _ any) (any, error) {
+			RunResourceDeletion(ctx, repo, row.ID, func(context.Context) (*anypb.Any, error) {
+				calls.Add(1)
+				return anypb.New(&emptypb.Empty{})
+			})
+			// A mismatched reply cannot expose an ID or discard the admitted work.
+			return &operationpb.Operation{Id: "iopother"}, nil
+		})
+		require.Nil(t, out)
+		require.Equal(t, codes.NotFound, status.Code(err))
+		wait, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		require.NoError(t, operations.Wait(wait))
+		require.EqualValues(t, 1, calls.Load())
+	})
 	row := sampleOp()
 	row.Description = "private"
 	var err error
