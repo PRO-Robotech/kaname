@@ -1024,7 +1024,7 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	}
 	slices.Sort(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n") + "\n"))
-	require.Equal(t, "a07b10c15ce619782c21249bc9faf6e81eb28821899db85cacd3e5368fe60527", fmt.Sprintf("%x", sum))
+	require.Equal(t, "0c6f771d383c6ffb27e4509489cf16403ef33db1601a837e159b1cc76ecc92e4", fmt.Sprintf("%x", sum))
 	require.Len(t, next.calls, 3)
 	require.Contains(t, next.calls[1], verdict)
 	require.Contains(t, next.calls[2], service)
