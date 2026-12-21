@@ -129,6 +129,18 @@ func TestAccountSuspensionFactorBoundariesAndCutoff(t *testing.T) {
 	check(sid, p.user, 5*time.Minute+time.Millisecond, false)
 	check(sibling, p.user, 0, false)
 	check(sid, h.user.ID, 0, false)
+	// The same operator has TOTP enrolled, but this login used only a
+	// verified key. Its level cannot transfer proof from the first session.
+	key := h.withKey(t, p)
+	keySession := h.keyLogin(t, key, strong())
+	require.Equal(t, "2", h.levelOf(t, keySession))
+	keyID := h.recordOf(t, keySession.bearer.Value)
+	require.NotEqual(t, sid, keyID)
+	var noProof bool
+	require.NoError(t, h.pool.QueryRow(h.ctx, "SELECT second_factor_verified_at IS NULL FROM human_sessions WHERE id=$1", string(keyID)).Scan(&noProof))
+	require.True(t, noProof)
+	check(keyID, p.user, time.Second, false)
+	check(sid, p.user, time.Second, true)
 	w, err := h.sessions.PersonWriter(h.ctx, p.user)
 	require.NoError(t, err)
 	defer func() { _ = w.Rollback(h.ctx) }()

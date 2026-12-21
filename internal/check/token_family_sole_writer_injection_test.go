@@ -9,6 +9,7 @@
 package check_test
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/check"
@@ -89,6 +90,31 @@ func TestTokenFamilyGateIsSilentOnAMention(t *testing.T) {
 	}
 	if census.GuardedCount != 1 {
 		t.Fatalf("охраняемый обязан остаться найденным: %d", census.GuardedCount)
+	}
+}
+
+func TestTokenFamilyGateChecksTheInsertTarget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		sql  string
+		bare int
+	}{
+		{"INSERT INTO kaname.access_tokens (family_id) SELECT id FROM kaname.token_families", 0},
+		{"WITH f AS (SELECT * FROM token_families) INSERT INTO access_tokens SELECT * FROM f", 0},
+		{"INSERT INTO token_families DEFAULT VALUES", 1},
+		{"insert /* family */ into\n\"kaname\".\"token_families\" DEFAULT VALUES", 1},
+		{"INSERT INTO access_tokens DEFAULT VALUES; INSERT INTO kaname.token_families DEFAULT VALUES", 1},
+		{"WITH f AS (INSERT INTO kaname.token_families DEFAULT VALUES RETURNING id) INSERT INTO access_tokens SELECT id FROM f", 1},
+		{"DO $$ BEGIN INSERT INTO token_families DEFAULT VALUES; END $$", 1},
+	} {
+		src := "package pg\nconst q = " + strconv.Quote(tc.sql)
+		got, err := check.OAuthFamilyWriters(map[string]string{"query.go": src})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.BareCount != tc.bare || got.GuardedCount != 0 {
+			t.Errorf("%s: bare=%d, guarded=%d, want bare=%d, guarded=0", tc.sql, got.BareCount, got.GuardedCount, tc.bare)
+		}
 	}
 }
 

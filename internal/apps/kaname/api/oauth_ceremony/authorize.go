@@ -231,6 +231,8 @@ func (uc *AuthorizeUseCase) Execute(ctx context.Context, target Target, in Autho
 		},
 	})
 	switch {
+	case errors.Is(err, domain.ErrCeremonyScopeInactive):
+		return refusedByRedirect("access_denied", "the session scope is not active")
 	case errors.Is(err, domain.ErrCeremonySessionNotLive), errors.Is(err, domain.ErrCeremonySessionUnknown):
 		// Сессия кончилась между ответом шва и выдачей либо отрезана отсечкой
 		// субъекта: входа, в котором идёт церемония, больше нет.

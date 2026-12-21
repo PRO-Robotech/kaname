@@ -54,6 +54,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"strconv"
 	"strings"
 )
 
@@ -89,14 +90,6 @@ type OAuthFamilyCensus struct {
 	BareCount    int
 }
 
-// familyTableMarkers — признаки вставки в таблицу семейств. Имя таблицы
-// принимается и со схемой, и без неё: `search_path` у части операторов дерева
-// уже кладёт `kaname` первым.
-var familyTableMarkers = []string{
-	"kaname.token_families",
-	" token_families",
-}
-
 // livenessMarkers — признаки условия живости сессии в том же операторе.
 // Требуются ОБА: одна отметка снятия без срока оставляла бы истечение
 // неотсечённым, а срок без отметки — снятие.
@@ -105,14 +98,30 @@ var livenessMarkers = []string{
 	"expires_at >",
 }
 
-// carriesFamilyInsert — несёт ли литерал вставку в таблицу семейств.
+// Проверяем именно цель INSERT. При выпуске токена семья участвует в
+// подзапросе, но сама запись относится к другой таблице.
 func carriesFamilyInsert(lit string) bool {
-	up := strings.ToUpper(lit)
-	if !strings.Contains(up, "INSERT INTO") {
+	if !strings.Contains(strings.ToLower(lit), "insert") {
 		return false
 	}
-	for _, m := range familyTableMarkers {
-		if strings.Contains(lit, m) {
+	toks := sqlTokens(lit)
+	for i, tok := range toks {
+		if tok.kind == sqlTokString {
+			// Тело SQL-функции также может содержать самостоятельную запись.
+			for _, body := range tok.readings {
+				if strings.Contains(strings.ToLower(body), "insert") && SQLNamesRelation(body, "token_families") {
+					return true
+				}
+			}
+		}
+		if !isWordAt(toks, i, "insert") || !isWordAt(toks, i+1, "into") {
+			continue
+		}
+		j := i + 2
+		for j+1 < len(toks) && toks[j].kind == sqlTokName && isOp(toks[j+1], '.') {
+			j += 2
+		}
+		if j < len(toks) && toks[j].kind == sqlTokName && toks[j].name == "token_families" {
 			return true
 		}
 	}
@@ -154,9 +163,9 @@ func OAuthFamilyWriters(files map[string]string) (OAuthFamilyCensus, error) {
 
 			// Значение литерала берётся с разбором кавычек: сырые строки в
 			// обратных кавычках несут оператор как есть.
-			text := lit.Value
-			if len(text) >= 2 {
-				text = text[1 : len(text)-1]
+			text, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				text = lit.Value
 			}
 			if !carriesFamilyInsert(text) {
 				return true

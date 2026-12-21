@@ -11,6 +11,9 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/stretchr/testify/require"
 )
 
 // rotate — успешная ротация: 200 и новая пара, отличная от предъявленной.
@@ -52,7 +55,47 @@ func TestLINEA1_20_RefreshRotatesAlongTheChain(t *testing.T) {
 
 	rt1 := w.firstPair()
 	rt2 := w.rotate("rt-1 → rt-2", rt1)
-	w.rotate("близнец: rt-2 → rt-3", rt2)
+	rt3 := w.rotate("близнец: rt-2 → rt-3", rt2)
+	checkScopedTokenExchange(w, rt3)
+}
+
+// The same HTTP exchange must preserve the session's account through
+// refresh. A temporary refusal cannot consume the code or rotate its family.
+func checkScopedTokenExchange(w *ceremonyWorld, global tokenResponse) {
+	t := w.t
+	t.Helper()
+	var id string
+	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT id FROM kaname.accounts WHERE owner_user_id=$1`, string(w.user)).Scan(&id))
+	w.session = w.seedScopedSession("1", domain.OperationScope{AccountID: domain.AccountID(id)})
+	pair := w.firstPair()
+	pending := w.issueCode(w.ic1, lineA1R)
+	transition := func(held bool) {
+		t.Helper()
+		tag, err := w.pool.Exec(w.ctx, `UPDATE kaname.authority_account_access_state SET suspended=$2,revision=revision+1
+ WHERE account_id=$1 AND suspended<>$2`, id, held)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+	}
+	issuances := func() int {
+		t.Helper()
+		var count int
+		require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM kaname.access_tokens a JOIN kaname.token_families f
+ ON a.family_id=f.id WHERE f.session_id=$1`, string(w.session.id)).Scan(&count))
+		return count
+	}
+	require.Equal(t, 1, issuances())
+	transition(true)
+	_, challenge := pkcePair()
+	q := authorizeQuery(w.ic1, lineA1R, stateOfLen(lineA1StateFloor+8), challenge)
+	requireRedirectOnlyError(t, w.id, "suspended session", w.get(lineA1AuthorizePath, q, true), lineA1R, "access_denied")
+	requireInvalidGrant(t, w.id, "suspended code", w.exchangeAs(pending.client, exchangeForm(pending)))
+	requireInvalidGrant(t, w.id, "suspended refresh", w.refresh(w.ic1, pair.RefreshToken))
+	require.Equal(t, 1, issuances())
+	require.Equal(t, http.StatusOK, w.refresh(w.ic1, global.RefreshToken).Code)
+	transition(false)
+	w.redeem(pending)
+	w.rotate("resumed refresh", pair)
+	require.Equal(t, 3, issuances())
 }
 
 // TestLINEA1_21_RotatedRefreshReplayRevokesTheFamily — LINE-A-1-21: повтор уже

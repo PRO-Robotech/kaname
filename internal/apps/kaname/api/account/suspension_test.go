@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
 )
 
 type suspensionProbe struct {
@@ -82,6 +83,22 @@ func TestAccountSuspensionInputAndMinimalReply(t *testing.T) {
 	}, p.ch)
 	_, err = new(Handler).Resume(ctx, out)
 	require.Equal(t, codes.Unavailable, status.Code(err))
+}
+
+func TestAccountSuspensionCannotBeChangedByUpdate(t *testing.T) {
+	ctx := operations.WithPrincipal(t.Context(), operations.Principal{Type: "user", ID: lcaOwnerID})
+	probe := &suspensionProbe{}
+	h := &Handler{update: NewUpdateAccountUseCase(newLcaRepo(nil), newLcaOps()), suspension: probe}
+	for _, field := range []string{"suspended", "revision", "suspension_status", "status.suspended"} {
+		op, err := h.Update(ctx, &iamv1.UpdateAccountRequest{
+			AccountId: lcaAcctID, Description: "ordinary edit",
+			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"description", field}},
+		})
+		require.Nil(t, op)
+		require.Equal(t, codes.InvalidArgument, status.Code(err), field)
+		require.Contains(t, status.Convert(err).Message(), field)
+	}
+	require.Empty(t, probe.ch)
 }
 
 func TestAccountSuspensionStatusMustMatchRequest(t *testing.T) {
