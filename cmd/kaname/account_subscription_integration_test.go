@@ -45,7 +45,7 @@ func suspensionSubscriptions(t *testing.T, runtime *pgxpool.Pool, svcs *services
 	cfg.APIServer.Subscription.MaxStreams = 6
 	cfg.APIServer.Subscription.IdlePoll = 50 * time.Millisecond
 	cfg.APIServer.Subscription.StreamBudget = time.Minute
-	srv, err := buildSubscriptionServer(cfg, runtime, svcs, slog.Default())
+	srv, err := buildSubscriptionServer(cfg, runtime, svcs.subscriptionDoor, svcs.accountDecisions, svcs.subscriptionPublication, slog.Default())
 	require.NoError(t, err)
 	require.NotNil(t, srv)
 	st, ct := secondLockTLS(t, acrTestGatewaySAN)

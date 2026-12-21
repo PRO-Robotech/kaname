@@ -39,20 +39,21 @@ func unavailable() error {
 	return status.Error(codes.Unavailable, "subscription visibility unavailable")
 }
 
-type deliveryGuard struct {
+// DeliveryGuard revalidates the caller immediately before delivery.
+type DeliveryGuard struct {
 	subscriptionv1.InternalSubscriptionServiceServer
 	decisions    DeliveryDecisions
 	publications *authzsnapshot.Store
 	missing      string
 }
 
-func GuardDelivery(srv subscriptionv1.InternalSubscriptionServiceServer, d DeliveryDecisions, store *authzsnapshot.Store, gate subscription.ProjectGate) subscriptionv1.InternalSubscriptionServiceServer {
-	return &deliveryGuard{srv, d, store, gate.NotFoundFormat}
+func GuardDelivery(srv subscriptionv1.InternalSubscriptionServiceServer, d DeliveryDecisions, store *authzsnapshot.Store, gate subscription.ProjectGate) *DeliveryGuard {
+	return &DeliveryGuard{srv, d, store, gate.NotFoundFormat}
 }
 
 // Each decision gets a new publication. A stream can span multiple
 // publications. Never let a successful old request pin the next one.
-func (g *deliveryGuard) check(ctx context.Context, subject, project string, row *subscription.Row) (bool, error) {
+func (g *DeliveryGuard) check(ctx context.Context, subject, project string, row *subscription.Row) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, decisionTimeout)
 	defer cancel()
 	var err error
@@ -95,14 +96,14 @@ type deliveryStream struct {
 	subscriptionv1.InternalSubscriptionService_SubscribeServer
 	ctx              context.Context
 	cancel           context.CancelCauseFunc
-	guard            *deliveryGuard
+	guard            *DeliveryGuard
 	subject, project string
 	done             chan struct{}
 }
 
 func (s *deliveryStream) Context() context.Context { return s.ctx }
 
-func (g *deliveryGuard) Subscribe(req *subscriptionv1.SubscriptionRequest, stream subscriptionv1.InternalSubscriptionService_SubscribeServer) error {
+func (g *DeliveryGuard) Subscribe(req *subscriptionv1.SubscriptionRequest, stream subscriptionv1.InternalSubscriptionService_SubscribeServer) error {
 	subject, err := listnarrow.SubjectFromContext(stream.Context())
 	if err != nil {
 		return status.Error(codes.PermissionDenied, "subscription requires an authenticated caller")

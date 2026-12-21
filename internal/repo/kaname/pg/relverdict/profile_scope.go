@@ -26,9 +26,9 @@ const profileFactSQL = `CASE WHEN f.object_type = 'iam_user' THEN (
                 WHERE p.id = holder.resource_id)
             ELSE false END
     ) IS TRUE
-    FROM kaname.access_binding_emitted_tuples e
+    FROM (SELECT 'iam_user:' || f.object_id AS object, f.relation, f.subject AS fga_user) wanted
+    JOIN kaname.access_binding_emitted_tuples e USING (object, relation, fga_user)
     LEFT JOIN kaname.access_bindings holder ON holder.id = e.binding_id
-    WHERE e.object = 'iam_user:' || f.object_id AND e.relation = f.relation AND e.fga_user = f.subject
 ) ELSE true END`
 
 // Bind the ordinary grant and any emitters of a profile fact to the
