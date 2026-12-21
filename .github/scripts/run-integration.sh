@@ -1395,7 +1395,7 @@ if total == 24:
         "TestIORIRegistrationAuthorityMigrationPreservesHistoryOnDown",
         "TestIORIRegistrationAuthorityMigrationDownWaitsForScopeWriter",
     ])
-    # #1248, замер 50715651583. Три новые проверки заняли по 36 с на
+    # kaname#1248, замер 50715651583. Три новые проверки заняли по 36 с на
     # индексе 12 (1367 с). У каждого получателя уже есть вызов миграций.
     move(12, 1, migration, 36, ["TestOperationInstances_CommitRollbackAndReuse"])
     move(12, 16, migration, 36, ["TestOperationInstances_HistoryGrantRollback"])

@@ -156,7 +156,7 @@ func TestIntegration_CheckValueLaneOnRealServerRefusals(t *testing.T) {
 	require.NotContains(t, logged, sessErr.Detail, "Detail не доезжает до журнала")
 	require.NotContains(t, logged, sessErr.Message, "текст драйвера не доезжает до журнала")
 
-	// #1248. Длину доказательства определяет служба при резервировании квитанции.
+	// kaname#1248. Длину доказательства определяет служба при резервировании квитанции.
 	const session = "hss-private-reservation"
 	proofErr := capture(reserveSignedUserReceipt, "iop-cvreal", time.Now(), "user",
 		"usr00000000000cvreal", session, "UpdateUserMetadata", []byte("metadata"),
