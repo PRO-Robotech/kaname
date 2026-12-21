@@ -86,6 +86,20 @@ func TestAccountSuspensionIsolatesSignedWriters(t *testing.T) {
 	write(r.b, "grp-suspension-b", "after-a", true)
 }
 
+func setGen1Suspension(t *testing.T, r protocolRig, account string, value bool) {
+	t.Helper()
+	tx, e := r.admin.Begin(r.ctx)
+	require.NoError(t, e)
+	defer func() { _ = tx.Rollback(r.ctx) }()
+	in := r.intent(account)
+	in.Kind = kaname.AuthorityResource
+	r.enter(t, tx, in, "participant")
+	tag, e := tx.Exec(r.ctx, `UPDATE kaname.authority_account_access_state SET suspended=$2,revision=revision+1 WHERE account_id=$1 AND suspended<>$2`, account, value)
+	require.NoError(t, e)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	require.NoError(t, tx.Commit(r.ctx))
+}
+
 // Only the fixture owner may set up a suspended account. Use full version
 // 3 admission, including the publication's current model and catalog.
 func setSuspensionFixture(t *testing.T, r protocolRig, account string, suspend bool, revision int64) {

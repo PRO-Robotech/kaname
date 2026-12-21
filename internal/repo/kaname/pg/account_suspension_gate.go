@@ -45,6 +45,28 @@ func (f *authorityFence) coversAccount(id domain.AccountID) bool {
 		f.mode == kaname.AuthorityFenceAccounts && slices.Contains(f.accounts, id))
 }
 
+// Binding authority follows the target, independent of the role's tier
+// or a recipient's memberships. For updates and withdrawals b is locked OLD.
+func (w *authorityWriteTx) requireActiveBinding(ctx context.Context, b domain.AccessBinding, budget *relverdict.AdministrativeReadBudget) error {
+	switch {
+	case b.Scope == domain.ScopeCluster && b.ResourceType == "cluster" && b.ResourceID == domain.ClusterSingletonID:
+		return nil
+	case b.Scope == domain.ScopeAccount && b.ResourceType == "account":
+		return w.requireActiveEffect(ctx, domain.AccountID(b.ResourceID), budget)
+	case b.Scope == domain.ScopeProject && b.ResourceType == "project":
+		if err := chargeNativePolicyBudget(budget, 1, 1); err != nil {
+			return err
+		}
+		var id domain.AccountID
+		if err := w.tx.QueryRow(ctx, `SELECT account_id FROM ONLY kaname.projects WHERE id=$1`, b.ResourceID).Scan(&id); err != nil {
+			return err
+		}
+		return w.requireActiveEffect(ctx, id, budget)
+	default:
+		return kaname.ErrSourceUnconfirmed
+	}
+}
+
 // Registration locks can cover unrelated carriers. Only the canonical OLD
 // and NEW targets (including affected descendants) decide this admission.
 // The registration source and model have already been rechecked under the

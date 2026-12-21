@@ -43,6 +43,7 @@ func NewGrantDelegationParticipant(ctx context.Context, repo *Repository, bundle
 }
 
 type delegationScope struct {
+	account  domain.AccountID
 	accounts []string
 	global   bool
 	refs     []kaname.AuthorityOwnerRef
@@ -71,6 +72,7 @@ func readDelegationScope(ctx context.Context, q interface {
 			current.RoleIDs[i] = domain.RoleID(r)
 		}
 	}
+	s.account = current.AccountID
 	s.creator = current.DelegatedBy
 	s.refs = []kaname.AuthorityOwnerRef{{Kind: "account", ID: string(current.AccountID)}, {Kind: "service_account", ID: string(current.DelegateID)}}
 	roles := append(slices.Clone(current.RoleIDs), proposed.RoleIDs...)

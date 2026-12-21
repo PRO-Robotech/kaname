@@ -63,6 +63,19 @@ func TestGrantDelegationParticipantCreateUpdateAndRollback(t *testing.T) {
 			if strict {
 				r.strict(t)
 			}
+			setGen1Suspension(t, r, r.a, true)
+			denied, err := p.GrantDelegationWriter(delegationProtocolContext(r.ctx, a), kaname.GrantDelegationCreate, a)
+			if denied != nil {
+				_ = denied.Rollback(r.ctx)
+			}
+			require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
+			require.Nil(t, denied)
+			allowed, err := p.GrantDelegationWriter(delegationProtocolContext(r.ctx, b), kaname.GrantDelegationCreate, b)
+			require.NoError(t, err)
+			_, err = allowed.AccessBindingsW().GrantDelegationsW().Insert(r.ctx, b)
+			require.NoError(t, err)
+			require.NoError(t, allowed.Commit(r.ctx))
+			setGen1Suspension(t, r, r.a, false)
 			w, err := p.GrantDelegationWriter(delegationProtocolContext(r.ctx, a), kaname.GrantDelegationCreate, a)
 			require.NoError(t, err)
 			f := w.(kaname.AuthorityWriter).AuthorityFence()

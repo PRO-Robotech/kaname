@@ -5,6 +5,27 @@
 -- +goose Up
 SELECT kaname.authority_protocol_drain();
 
+-- A role's definition tier and the recipient do not identify the account
+-- receiving the grant. Subject rows carry the same anchor via a composite
+-- parent FK, even on a cascading delete. Only the cluster root is global.
+-- +goose StatementBegin
+CREATE FUNCTION kaname.account_binding_owner(kind text,target text) RETURNS text
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE result text;
+BEGIN
+    IF kind='account' AND target IS NOT NULL THEN
+        RETURN target;
+    ELSIF kind='project' THEN
+        SELECT account_id INTO STRICT result FROM ONLY kaname.projects WHERE id=target;
+        RETURN result;
+    ELSIF kind='cluster' AND target='cluster_root' THEN
+        RETURN NULL;
+    END IF;
+    RAISE EXCEPTION 'Unconfirmed grant owner' USING ERRCODE='55000',CONSTRAINT='account_scope_unconfirmed';
+END $$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION kaname.account_binding_owner(text,text) FROM PUBLIC;
+
 -- The existing statement fence precedes row locks. Check the actual effect,
 -- including the source of a move, never the entire lock footprint. AFTER
 -- observes the final row and leaves conflict handling and FK checks intact.
@@ -17,30 +38,51 @@ DECLARE
     owner_id text;
     blocked boolean;
 BEGIN
-    IF TG_RELID NOT IN ('kaname.projects'::regclass,'kaname.groups'::regclass,
-        'kaname.service_accounts'::regclass,'kaname.grant_delegations'::regclass,'kaname.roles'::regclass)
-        OR TG_WHEN <> 'AFTER' OR TG_LEVEL <> 'ROW' THEN
+    IF TG_WHEN <> 'AFTER' OR TG_LEVEL <> 'ROW' THEN
+        RAISE EXCEPTION 'Invalid account scope trigger' USING ERRCODE='42501';
+    END IF;
+    IF TG_RELID IN ('kaname.access_bindings'::regclass,'kaname.access_binding_subjects'::regclass) THEN
+        IF TG_RELID='kaname.access_bindings'::regclass AND TG_OP='UPDATE' THEN
+            -- Only a proven expiry may remove a grant while suspended.
+            -- No extra changes to its scope, labels or contents are allowed.
+            IF OLD.status='ACTIVE' AND NEW.status='REVOKED' AND NEW.revocation_reason='EXPIRED'
+               AND OLD.expires_at <= NEW.revoked_at AND NEW.revoked_at <= clock_timestamp()
+               AND NEW.revoked_at=(kaname.authority_protocol_attestation()->>'decision_at')::timestamptz
+               AND to_jsonb(NEW) = (to_jsonb(OLD) || jsonb_build_object(
+                    'status','REVOKED','revocation_reason','EXPIRED','revoked_at',NEW.revoked_at)) THEN
+                RETURN NULL;
+            END IF;
+        END IF;
+        IF TG_OP <> 'INSERT' THEN
+            src:=kaname.account_binding_owner(OLD.resource_type,OLD.resource_id);
+        END IF;
+        IF TG_OP <> 'DELETE' THEN
+            dst:=kaname.account_binding_owner(NEW.resource_type,NEW.resource_id);
+        END IF;
+    ELSIF TG_RELID IN ('kaname.projects'::regclass,'kaname.groups'::regclass,
+        'kaname.service_accounts'::regclass,'kaname.grant_delegations'::regclass,'kaname.roles'::regclass) THEN
+        IF TG_OP <> 'INSERT' THEN
+            src:=OLD.account_id;
+            IF TG_RELID='kaname.roles'::regclass THEN
+                IF OLD.project_id IS NOT NULL THEN
+                    SELECT p.account_id INTO STRICT src FROM ONLY kaname.projects p WHERE p.id=OLD.project_id;
+                ELSIF src IS NULL AND OLD.cluster_id IS DISTINCT FROM 'cluster_root' THEN
+                    RAISE EXCEPTION 'Unconfirmed role owner' USING ERRCODE='55000';
+                END IF;
+            END IF;
+        END IF;
+        IF TG_OP <> 'DELETE' THEN
+            dst:=NEW.account_id;
+            IF TG_RELID='kaname.roles'::regclass THEN
+                IF NEW.project_id IS NOT NULL THEN
+                    SELECT p.account_id INTO STRICT dst FROM ONLY kaname.projects p WHERE p.id=NEW.project_id;
+                ELSIF dst IS NULL AND NEW.cluster_id IS DISTINCT FROM 'cluster_root' THEN
+                    RAISE EXCEPTION 'Unconfirmed role owner' USING ERRCODE='55000';
+                END IF;
+            END IF;
+        END IF;
+    ELSE
         RAISE EXCEPTION 'Invalid account scope source' USING ERRCODE='42501';
-    END IF;
-    IF TG_OP <> 'INSERT' THEN
-        src:=OLD.account_id;
-        IF TG_RELID='kaname.roles'::regclass THEN
-            IF OLD.project_id IS NOT NULL THEN
-                SELECT p.account_id INTO STRICT src FROM ONLY kaname.projects p WHERE p.id=OLD.project_id;
-            ELSIF src IS NULL AND OLD.cluster_id IS DISTINCT FROM 'cluster_root' THEN
-                RAISE EXCEPTION 'Unconfirmed role owner' USING ERRCODE='55000';
-            END IF;
-        END IF;
-    END IF;
-    IF TG_OP <> 'DELETE' THEN
-        dst:=NEW.account_id;
-        IF TG_RELID='kaname.roles'::regclass THEN
-            IF NEW.project_id IS NOT NULL THEN
-                SELECT p.account_id INTO STRICT dst FROM ONLY kaname.projects p WHERE p.id=NEW.project_id;
-            ELSIF dst IS NULL AND NEW.cluster_id IS DISTINCT FROM 'cluster_root' THEN
-                RAISE EXCEPTION 'Unconfirmed role owner' USING ERRCODE='55000';
-            END IF;
-        END IF;
     END IF;
     FOR owner_id IN SELECT DISTINCT k FROM unnest(ARRAY[src,dst]) k WHERE k IS NOT NULL ORDER BY k LOOP
         SELECT s.suspended INTO blocked FROM ONLY kaname.authority_account_access_state s
@@ -66,6 +108,11 @@ CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON
 CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON kaname.roles
     FOR EACH ROW EXECUTE FUNCTION kaname.account_scope_requires_active();
 
+CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON kaname.access_bindings
+    FOR EACH ROW EXECUTE FUNCTION kaname.account_scope_requires_active();
+CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON kaname.access_binding_subjects
+    FOR EACH ROW EXECUTE FUNCTION kaname.account_scope_requires_active();
+
 -- +goose Down
 SELECT kaname.authority_protocol_drain();
 LOCK TABLE kaname.authority_account_access_state IN SHARE ROW EXCLUSIVE MODE;
@@ -83,4 +130,7 @@ DROP TRIGGER account_scope_requires_active ON kaname.groups;
 DROP TRIGGER account_scope_requires_active ON kaname.service_accounts;
 DROP TRIGGER account_scope_requires_active ON kaname.grant_delegations;
 DROP TRIGGER account_scope_requires_active ON kaname.roles;
+DROP TRIGGER account_scope_requires_active ON kaname.access_bindings;
+DROP TRIGGER account_scope_requires_active ON kaname.access_binding_subjects;
 DROP FUNCTION kaname.account_scope_requires_active();
+DROP FUNCTION kaname.account_binding_owner(text,text);
