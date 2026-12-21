@@ -131,7 +131,7 @@ BEGIN
        OR NOT EXISTS (SELECT FROM kaname.operation_live_session(person,sid,NULL) l
                       WHERE l.scope_mode='global' OR (l.scope_mode='account' AND l.account_id=target))
        OR NOT EXISTS (SELECT FROM ONLY kaname.cluster_admin_grants
-                      WHERE cluster_id='cluster_root' AND subject_type='user' AND subject_id=person
+                      WHERE cluster_id=kaname.cluster_anchor() AND subject_type='user' AND subject_id=person
                         AND (granted_until IS NULL OR (isfinite(granted_until) AND granted_until>decision_time))) THEN
         RETURN;
     END IF;

@@ -21,13 +21,32 @@ import (
 	"context"
 	"testing"
 
+	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iampgtest"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/kaname/internal/authzmap"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 )
+
+// Separate seed and verification so that the original grants traverse real
+// migrations and the assertions exercise the current reader and schema.
+func withHistoricalGrants(t *testing.T, seed, check func(context.Context, pgx.Tx)) {
+	t.Helper()
+	h := newReportSeed(t)
+	db := stdlib.OpenDB(*h.pool.Config().ConnConfig)
+	defer db.Close()
+	iampgtest.SeedBeforeGrantGuard(t, db, func() {
+		h.transaction(t, true, func(ctx context.Context, tx pgx.Tx) {
+			seed(ctx, tx)
+			activewayin.Seed(t, ctx, tx)
+		})
+	})
+	h.transaction(t, false, check)
+}
 
 func withTx(t *testing.T, fn func(ctx context.Context, tx pgx.Tx)) {
 	t.Helper()

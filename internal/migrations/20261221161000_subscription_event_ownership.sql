@@ -9,7 +9,7 @@ SELECT kaname.authority_protocol_drain();
 -- intact. A position from before this migration cannot be attributed to
 -- a current instance. Readers must re-sync instead of backfilling it.
 CREATE TABLE kaname_history.subscription_origin (
-    sequence_no bigint PRIMARY KEY REFERENCES kaname.resource_journal(sequence_no) ON DELETE CASCADE,
+    sequence_no bigint PRIMARY KEY REFERENCES kaname.resource_journal(sequence_no) ON UPDATE CASCADE ON DELETE CASCADE,
     native text NOT NULL,
     target text NOT NULL,
     generation uuid,

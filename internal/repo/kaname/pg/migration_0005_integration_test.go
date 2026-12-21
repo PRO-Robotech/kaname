@@ -274,15 +274,9 @@ func (f *rbacFixture) insertBinding(ctx context.Context, id, resType, resID, sub
 
 // TestAccessBindingScope_DerivedFromResourceType — S3.5.
 //
-// # Предмет тот же, ПРОИЗВОДИТЕЛЬ другой — и это сказано, а не умолчано
-//
-// Прежде значение ставило обратное заполнение шага миграции; в сведённой схеме
-// единственный его производитель — триггер `access_bindings_scope_default_trg`.
-// Утверждаемая таблица «тип ресурса → область» не изменилась ни в одной строке,
-// поэтому проба перенесена, а не заведена заново.
-//
-// Ветвь `ELSE 3` покрыта НЕСКОЛЬКИМИ типами намеренно: один тип не отличил бы
-// «умолчание работает» от «этот тип назван поимённо».
+// На текущей схеме тип определяет ярус у трёх допустимых областей.
+// Для прочих типов проверяем точную причину отказа. Саму ветвь ELSE 3
+// для тех же типов проверяет живая функция в TestIntegration_ScopeDefaultKnowsNoRetiredTier.
 func TestAccessBindingScope_DerivedFromResourceType(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires docker")
@@ -304,10 +298,18 @@ func TestAccessBindingScope_DerivedFromResourceType(t *testing.T) {
 		{"acb0000000000000role1", "iam_role", "rol00000000000000r001", 3},
 	}
 	for _, c := range cases {
-		require.NoError(t, f.insertBinding(ctx, c.id, c.resType, c.resID, subject, -1),
-			"выдача на тип %s обязана вставляться без названной области", c.resType)
-	}
-	for _, c := range cases {
+		err := f.insertBinding(ctx, c.id, c.resType, c.resID, subject, -1)
+		switch c.resType {
+		case "cluster", "account", "project":
+			require.NoError(t, err, "выдача на тип %s обязана вставляться без названной области", c.resType)
+		default:
+			require.Error(t, err, "тип %s не подтверждает владельца выдачи", c.resType)
+			pgErr := unwrapPgErr(err)
+			require.NotNil(t, pgErr)
+			require.Equal(t, "55000", pgErr.Code)
+			require.Equal(t, "account_scope_unconfirmed", pgErr.ConstraintName)
+			continue
+		}
 		var got int
 		require.NoError(t, f.pool.QueryRow(ctx,
 			`SELECT scope FROM kaname.access_bindings WHERE id=$1`, c.id).Scan(&got))

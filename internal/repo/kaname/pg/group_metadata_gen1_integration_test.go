@@ -258,6 +258,7 @@ func TestGroupGen1MetadataDowngradeKeepsRawGuard(t *testing.T) {
 	require.NoError(t, err)
 	r = bindingFunctionalRequestRig(t, r, context.WithoutCancel(r.ctx))
 	ops := operations.NewRepo(r.runtime, "kaname")
+	historicalActiveAccounts(t, r)
 	ordinary := groupapp.NewUpdateGroupUseCase(r.repo, ops).WithLifecycleWriter(membershipParticipant(t, r))
 	h := groupapp.NewHandler(nil, ordinary, nil, nil, nil, nil, nil, nil)
 	actor := bindingPublicOwner(t, r)

@@ -57,7 +57,7 @@ WITH root AS (
     FROM guarded WHERE present
     UNION ALL
     SELECT 'kaname.authority_metadata_group_access_label_ready_v4()',
-           'e138e8d6e63492b9b6f42fa02d26aeb6d97e0e7455e8a3aafa51d72b0747dcac',
+           'cadf9f1bbc86dcdd0ea0f49c703c9dd5e581bd082b34a33302879f2440b09476',
            'pg_catalog.bool', NULL::text[], true, true
     FROM suspension WHERE required
 ), verified AS (

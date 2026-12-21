@@ -183,6 +183,7 @@ func checkCutoverRefusalPreservesCanonicalBinding(t *testing.T) {
 	require.NoError(t, err)
 
 	runtime := fbOpenAuthorityLogin(t, ctx, w.pool, "")
+	iampgtest.PreSuspensionAccounts(t, db, runtime.Config().ConnConfig.User)
 	repo := fbActivateFullResourceWriter(t, ctx, w.repo, kanamepg.New(runtime, nil), bundle)
 	require.NoError(t, repo.ValidateFullAuthorityBundle(ctx, bundle))
 	writers, err := kanamepg.NewGrantPolicyWriters(ctx, repo, bundle)

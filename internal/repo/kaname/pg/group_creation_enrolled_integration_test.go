@@ -414,6 +414,7 @@ func TestGroupCreationDowngradeRequiresExplicitOwnerDeactivation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, version, current)
 	state(true)
+	historicalActiveAccounts(t, r)
 	// A signed ordinary participant still cannot insert after the failed Down.
 	participant, err := kanamepg.NewGroupMembershipParticipant(r.ctx, shared, r.bundle)
 	require.NoError(t, err)

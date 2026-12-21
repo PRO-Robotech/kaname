@@ -61,7 +61,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iampgtest"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/PRO-Robotech/corelib/pgtest"
 
@@ -348,37 +350,41 @@ func TestR7_4_02_LegitimatelyParentlessIsCountedApartFromLost(t *testing.T) {
 	// свойстве. Прирост принадлежит ровно тому, что посеяла проба.
 	before := parseCensus(t, runCensus(t, dsn).stdout)
 
-	seedTx(t, ctx, conn, func(tx pgx.Tx) {
-		// СИСТЕМНАЯ роль: якорь — кластер, ни аккаунта, ни проекта. Предка у неё
-		// быть НЕ ДОЛЖНО: строка без владеющего аккаунта не может стать
-		// достижимой ни из одного аккаунта.
-		mustExec(t, ctx, tx, `
+	db := stdlib.OpenDB(*conn.Config())
+	defer db.Close()
+	iampgtest.SeedBeforeGrantGuard(t, db, func() {
+		seedTx(t, ctx, conn, func(tx pgx.Tx) {
+			// СИСТЕМНАЯ роль: якорь — кластер, ни аккаунта, ни проекта. Предка у неё
+			// быть НЕ ДОЛЖНО: строка без владеющего аккаунта не может стать
+			// достижимой ни из одного аккаунта.
+			mustExec(t, ctx, tx, `
 		INSERT INTO kaname.roles (id, name, permissions, rules, cluster_id, created_at)
 		VALUES ($1, 'census.system', '["storage.volumes.*.get"]'::jsonb,
 		        '[{"verbs": ["get"], "module": "storage", "resources": ["volumes"]}]'::jsonb,
 		        (SELECT id FROM kaname.clusters LIMIT 1), now())`,
-			"rol-census-sys")
-		// АККАУНТНАЯ роль — ПОЛОЖИТЕЛЬНЫЙ БЛИЗНЕЦ: у неё предок обязан быть.
-		// Без него «законно без предка» поглотило бы настоящую потерю, и
-		// перепись выглядела бы ЧИЩЕ, чем есть.
-		mustExec(t, ctx, tx, `
+				"rol-census-sys")
+			// АККАУНТНАЯ роль — ПОЛОЖИТЕЛЬНЫЙ БЛИЗНЕЦ: у неё предок обязан быть.
+			// Без него «законно без предка» поглотило бы настоящую потерю, и
+			// перепись выглядела бы ЧИЩЕ, чем есть.
+			mustExec(t, ctx, tx, `
 		INSERT INTO kaname.roles (id, name, permissions, rules, account_id, created_at)
 		VALUES ($1, 'census_account', '["storage.volumes.*.get"]'::jsonb,
 		        '[{"verbs": ["get"], "module": "storage", "resources": ["volumes"]}]'::jsonb,
 		        $2, now())`,
-			"rol-census-acc", "acc-census-1")
-		// Привязка с областью ВНЕ закрытого набора — тоже законно без предка.
-		mustExec(t, ctx, tx, bindingset.With(`
+				"rol-census-acc", "acc-census-1")
+			// Привязка с областью ВНЕ закрытого набора — тоже законно без предка.
+			mustExec(t, ctx, tx, bindingset.With(`
 		INSERT INTO kaname.access_bindings (id, resource_type, resource_id, role_id,
 		                                       subject_type, subject_id, scope, created_at)
 		VALUES ($1, 'vpc_network', 'net-census-1', $2, 'user', 'usr-census-owner', 3, now())`),
-			"abn-census-res", "rol-census-acc")
-		// Привязка с областью В наборе — положительный близнец.
-		mustExec(t, ctx, tx, bindingset.With(`
+				"abn-census-res", "rol-census-acc")
+			// Привязка с областью В наборе — положительный близнец.
+			mustExec(t, ctx, tx, bindingset.With(`
 		INSERT INTO kaname.access_bindings (id, resource_type, resource_id, role_id,
 		                                       subject_type, subject_id, scope, created_at)
 		VALUES ($1, 'account', $2, $3, 'user', 'usr-census-owner', 2, now())`),
-			"abn-census-acc", "acc-census-1", "rol-census-acc")
+				"abn-census-acc", "acc-census-1", "rol-census-acc")
+		})
 	})
 
 	run := runCensus(t, dsn)

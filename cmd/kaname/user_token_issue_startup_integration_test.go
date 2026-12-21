@@ -197,7 +197,12 @@ func TestUserTokenStartupRequiresMigratedCredentialGuard(t *testing.T) {
 	require.NoError(t, err)
 
 	owner := poolOn(t, dsn)
-	runtime := fullStartupRuntimePool(t, ctx, owner)
+	// This predecessor predates the operation and suspension functions.
+	// Use only its own runtime grants to isolate the missing credential guard.
+	username, password := fullStartupRestrictedLogin(t, ctx, owner)
+	_, err = owner.Exec(ctx, "SELECT kaname.authority_protocol_grant_runtime($1::regrole)", username)
+	require.NoError(t, err)
+	runtime := fullStartupConnect(t, ctx, owner, username, password)
 	primary := kanamepg.New(runtime, nil)
 	svcs := &services{}
 

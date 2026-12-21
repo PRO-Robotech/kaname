@@ -18,7 +18,7 @@ const (
 )
 
 // Тела проверяются по pg_catalog до первого вызова функции готовности.
-const userReadinessCatalogSQL = `
+const userReadinessFunctionsSQL = `
 WITH root AS (
     SELECT c.relowner, n.oid AS namespace
     FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid
@@ -126,7 +126,9 @@ WITH root AS (
                          '_authority_user_access_labels_operation_guard_v1'))
 )
 SELECT NOT EXISTS (SELECT FROM root) OR EXISTS (SELECT FROM enabled),
-       (SELECT count(*) FROM verified)=3
+       (SELECT count(*) FROM verified)=3`
+
+const userReadinessCatalogSQL = userReadinessFunctionsSQL + `
        AND EXISTS (
            SELECT FROM root r
              JOIN pg_catalog.pg_class v ON v.relnamespace=r.namespace AND v.relowner=r.relowner

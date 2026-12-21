@@ -32,3 +32,24 @@ func RequireReservationCreationReady(t *testing.T, ctx context.Context, p *RoleP
 		return requireCredentialWriterProof(ctx, tx, `SELECT kaname.authority_sa_create_ready_v1($1::oid,$2::text)`, p.runtimeOID, p.runtimeName)
 	}))
 }
+
+// RequireReservationUserReady checks the catalog and the live role pair on
+// the reservation schema. That schema has no account suspension tables.
+// Keep the original three function proofs, ownership and ACL checks. The
+// production writer must independently refuse to run on this predecessor.
+func RequireReservationUserReady(t *testing.T, ctx context.Context, p *RolePolicyWriters) {
+	t.Helper()
+	require.NoError(t, p.ValidateFor(p.shared, p.policy.bundle))
+	require.NoError(t, pgx.BeginTxFunc(ctx, p.policy.repo.master, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := lockMetadataAuthority(ctx, tx); err != nil {
+			return err
+		}
+		var installed, verified bool
+		if err := tx.QueryRow(ctx, userReadinessFunctionsSQL).Scan(&installed, &verified); err != nil {
+			return err
+		}
+		require.True(t, installed)
+		require.True(t, verified)
+		return requireCredentialWriterProof(ctx, tx, "SELECT current_user=session_user AND kaname.authority_role_actor_pair_ready_v1($1::oid,$2::text) AND kaname.authority_metadata_user_access_label_ready_v1()", p.runtimeOID, p.runtimeName)
+	}))
+}

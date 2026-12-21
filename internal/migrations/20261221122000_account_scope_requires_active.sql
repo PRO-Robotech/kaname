@@ -5,6 +5,44 @@
 -- +goose Up
 SELECT kaname.authority_protocol_drain();
 
+-- The maintenance rewrite moves child references before changing clusters.id.
+-- Only this invoker's exact transition may name a not-yet-current cluster.
+-- The rewriter still checks its full census and all deferred foreign keys.
+-- +goose StatementBegin
+DO $guard$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_proc p
+        WHERE p.oid='kaname.rename_cluster_anchor(text,text)'::regprocedure
+          AND p.proowner=current_user::regrole AND NOT p.prosecdef
+          AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=
+              'cbc68f7300118a299983495bb772f93f0477e4fd9e1fd93422754aa3fc7abee9') THEN
+        RAISE EXCEPTION 'Unconfirmed cluster rewriter' USING ERRCODE='55000';
+    END IF;
+END
+$guard$;
+-- +goose StatementEnd
+ALTER FUNCTION kaname.rename_cluster_anchor(text,text) RENAME TO rewrite_cluster_anchor_references;
+-- +goose StatementBegin
+CREATE FUNCTION kaname.rename_cluster_anchor(p_old text,p_new text)
+RETURNS TABLE(place text,kind text,moved bigint)
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    LOCK TABLE kaname.clusters IN ACCESS EXCLUSIVE MODE;
+    IF p_old IS DISTINCT FROM kaname.cluster_anchor() OR p_new IS NULL OR p_new='' OR p_new=p_old THEN
+        RAISE EXCEPTION 'Invalid cluster transition' USING ERRCODE='55000';
+    END IF;
+    CREATE TEMP TABLE kaname_anchor_transition (
+        prior_id text NOT NULL, next_id text NOT NULL, backend integer NOT NULL, tx xid8 NOT NULL
+    ) ON COMMIT DROP;
+    INSERT INTO pg_temp.kaname_anchor_transition VALUES (p_old,p_new,pg_backend_pid(),pg_current_xact_id());
+    RETURN QUERY SELECT * FROM kaname.rewrite_cluster_anchor_references(p_old,p_new);
+    IF p_new IS DISTINCT FROM kaname.cluster_anchor() THEN
+        RAISE EXCEPTION 'Incomplete cluster transition' USING ERRCODE='55000';
+    END IF;
+    DROP TABLE pg_temp.kaname_anchor_transition;
+END $$;
+-- +goose StatementEnd
+
 -- A role's definition tier and the recipient do not identify the account
 -- receiving the grant. Subject rows carry the same anchor via a composite
 -- parent FK, even on a cascading delete. Only the cluster root is global.
@@ -16,9 +54,11 @@ BEGIN
     IF kind='account' AND target IS NOT NULL THEN
         RETURN target;
     ELSIF kind='project' THEN
-        SELECT account_id INTO STRICT result FROM ONLY kaname.projects WHERE id=target;
-        RETURN result;
-    ELSIF kind='cluster' AND target='cluster_root' THEN
+        SELECT account_id INTO result FROM ONLY kaname.projects WHERE id=target;
+        IF FOUND AND result IS NOT NULL THEN
+            RETURN result;
+        END IF;
+    ELSIF kind='cluster' AND target=kaname.cluster_anchor() THEN
         RETURN NULL;
     END IF;
     RAISE EXCEPTION 'Unconfirmed grant owner' USING ERRCODE='55000',CONSTRAINT='account_scope_unconfirmed';
@@ -38,9 +78,34 @@ DECLARE
     owner_id text;
     blocked boolean;
     expiry_proof jsonb;
+    prior_anchor text;
+    next_anchor text;
 BEGIN
     IF TG_WHEN <> 'AFTER' OR TG_LEVEL <> 'ROW' THEN
         RAISE EXCEPTION 'Invalid account scope trigger' USING ERRCODE='42501';
+    END IF;
+    -- Only a global-to-global UPDATE may use the maintenance transition.
+    -- A temporary relation owned by an application login is not evidence.
+    IF TG_OP='UPDATE' AND TG_RELID IN ('kaname.roles'::regclass,'kaname.access_bindings'::regclass,
+                                      'kaname.access_binding_subjects'::regclass)
+       AND EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid=to_regclass('pg_temp.kaname_anchor_transition')
+                   AND relowner=current_user::regrole AND relkind='r' AND relpersistence='t') THEN
+        IF TG_RELID='kaname.roles'::regclass THEN
+            IF OLD.account_id IS NULL AND NEW.account_id IS NULL
+               AND OLD.project_id IS NULL AND NEW.project_id IS NULL THEN
+                prior_anchor:=OLD.cluster_id;
+                next_anchor:=NEW.cluster_id;
+            END IF;
+        ELSIF OLD.resource_type='cluster' AND NEW.resource_type='cluster' THEN
+            prior_anchor:=OLD.resource_id;
+            next_anchor:=NEW.resource_id;
+        END IF;
+        IF prior_anchor IS NOT NULL AND next_anchor IS NOT NULL
+           AND EXISTS (SELECT FROM ONLY pg_temp.kaname_anchor_transition
+                       WHERE prior_id=prior_anchor AND next_id=next_anchor
+                         AND backend=pg_backend_pid() AND tx=pg_current_xact_id_if_assigned()) THEN
+            RETURN NULL;
+        END IF;
     END IF;
     IF TG_RELID='kaname.human_sessions'::regclass THEN
         -- operation_bind_session has already resolved the immutable scope.
@@ -149,7 +214,7 @@ BEGIN
             IF TG_RELID='kaname.roles'::regclass THEN
                 IF OLD.project_id IS NOT NULL THEN
                     SELECT p.account_id INTO STRICT src FROM ONLY kaname.projects p WHERE p.id=OLD.project_id;
-                ELSIF src IS NULL AND OLD.cluster_id IS DISTINCT FROM 'cluster_root' THEN
+                ELSIF src IS NULL AND OLD.cluster_id IS DISTINCT FROM kaname.cluster_anchor() THEN
                     RAISE EXCEPTION 'Unconfirmed role owner' USING ERRCODE='55000';
                 END IF;
             END IF;
@@ -159,7 +224,7 @@ BEGIN
             IF TG_RELID='kaname.roles'::regclass THEN
                 IF NEW.project_id IS NOT NULL THEN
                     SELECT p.account_id INTO STRICT dst FROM ONLY kaname.projects p WHERE p.id=NEW.project_id;
-                ELSIF dst IS NULL AND NEW.cluster_id IS DISTINCT FROM 'cluster_root' THEN
+                ELSIF dst IS NULL AND NEW.cluster_id IS DISTINCT FROM kaname.cluster_anchor() THEN
                     RAISE EXCEPTION 'Unconfirmed role owner' USING ERRCODE='55000';
                 END IF;
             END IF;
@@ -239,7 +304,7 @@ BEGIN
           AND f.pronargdefaults=0 AND f.provariadic=0 AND f.prosupport=0 AND f.protrftypes IS NULL
           AND f.probin IS NULL AND f.prosqlbody IS NULL AND l.lanname='plpgsql'
           AND f.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
-          AND encode(sha256(convert_to(f.prosrc,'UTF8')),'hex')='39169cf2f57ef60f99ab81e1d2e6c94d12c12faa8defa7b12c057aba70b3bcc9'
+          AND encode(sha256(convert_to(f.prosrc,'UTF8')),'hex')='617b40b27350cd58cbc7a924f5d9eeab229984ca33b0908e4413b98e54b8add5'
           AND NOT EXISTS(SELECT FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) acl
                          WHERE acl.grantee<>f.proowner)) THEN
         RETURN false;
@@ -249,7 +314,7 @@ BEGIN
     body:=replace(body,
         $old$'access_labels_immutable','authority_protocol_row'$old$,
         $new$'access_labels_immutable','account_scope_requires_active','authority_protocol_row'$new$);
-    IF encode(sha256(convert_to(body,'UTF8')),'hex') IS DISTINCT FROM 'e138e8d6e63492b9b6f42fa02d26aeb6d97e0e7455e8a3aafa51d72b0747dcac' THEN
+    IF encode(sha256(convert_to(body,'UTF8')),'hex') IS DISTINCT FROM 'cadf9f1bbc86dcdd0ea0f49c703c9dd5e581bd082b34a33302879f2440b09476' THEN
         RAISE EXCEPTION 'unexpected group suspension readiness body' USING ERRCODE='55000';
     END IF;
     EXECUTE format('CREATE FUNCTION kaname.authority_metadata_group_access_label_ready_v4() '
@@ -293,3 +358,5 @@ DROP TRIGGER account_scope_requires_active ON kaname.access_bindings;
 DROP TRIGGER account_scope_requires_active ON kaname.access_binding_subjects;
 DROP FUNCTION kaname.account_scope_requires_active();
 DROP FUNCTION kaname.account_binding_owner(text,text);
+DROP FUNCTION kaname.rename_cluster_anchor(text,text);
+ALTER FUNCTION kaname.rewrite_cluster_anchor_references(text,text) RENAME TO rename_cluster_anchor;

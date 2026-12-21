@@ -23,6 +23,8 @@ const (
 	lmResetEffectArguments      = lmResetPrepareArguments + " p_created_at p_user_xmin p_user_ctid p_response"
 	lmResetCreateArguments      = "p_runtime p_login p_model p_catalog p_projector p_user p_account p_op p_metadata p_actor_type p_actor_id p_display_name p_created_at"
 	lmTimestampResult           = "timestamp with time zone"
+	lmAccountFactor             = "kaname.account_access_factor_current(text,text,timestamp with time zone)"
+	lmAccountLock               = "kaname.account_access_lock(text,text,text,boolean)"
 )
 
 // Объявления закрепляют проверенные Up-тела миграции 20261130153500,
@@ -35,6 +37,10 @@ var lmCustodyPins = []struct {
 	signature, bodySHA, result, arguments string
 	securityDefiner                       bool
 }{
+	// The factor check reads only the presence of an active TOTP method.
+	// The command holds that row through commit and never selects its verifier.
+	{lmAccountFactor, "0810417bf8a3c8e5621a557f09c4d21b84e95761db4c6e1c90f9eedea16a2174", "boolean", "person sid at_time", false},
+	{lmAccountLock, "3f6628b148b1e0418ca9de450c26b9b5ed380770516bbed82016e60bc2f74e16", "TABLE(is_owner boolean, is_suspended boolean, current_revision bigint, last_change timestamp with time zone, instance uuid)", "person sid target changing is_owner is_suspended current_revision last_change instance", true},
 	{lmPersonalBootstrapFrontier, "94642272750d2587b19d1a019128aa657f79eff3535fece237a051f497aca377", "void", "p_intent", true},
 	{"kaname._authority_user_unblock_effect_reserve_v1(uuid,text,text)", "7f55e485baffb6d69307dee09f4c1aa54cbeddccd3980d5e78b9ad423f221e84", "void", "p_nonce p_request p_audit", false},
 	{"kaname._authority_reset_second_factor_custody_v1()", "1a8e1c95fce4112da1d03d3f2382490c891cef80cb65fa12033ce03f2b9df1c9", "trigger", "", false},
@@ -49,18 +55,21 @@ var lmCustodyPins = []struct {
 	{"kaname.authority_reset_second_factor_full_create_v1" + lmResetFullCreateABI, "d76f0ecbaa404567663b24a5887a7cb405f95b75d380117b79d58b01770238fa", "void", lmResetCreateArguments + " p_revision p_digest", true},
 }
 
-func lmCustodyApprovals(t *testing.T, pool *pgxpool.Pool) (map[uint32]string, []string) {
+func lmCustodyApprovals(t *testing.T, pool *pgxpool.Pool, runtimeRole string) (map[uint32]string, []string) {
 	t.Helper()
 	approved := make(map[uint32]string, len(lmCustodyPins))
 	var defects []string
 	for _, pin := range lmCustodyPins {
-		// Даже для триггера передаём пустой массив: каталог должен
-		// подтвердить отсутствие аргументов и скалярный результат.
+		// Empty means no arguments. The lock also pins its TABLE output names.
 		args := append([]string{}, strings.Fields(pin.arguments)...)
-		oid, defect := lmPinnedRoutineOID(t, pool, lmRoutinePin{
+		routine := lmRoutinePin{
 			signature: pin.signature, bodySHA: pin.bodySHA, language: "plpgsql", volatility: "v",
 			result: pin.result, securityDefiner: pin.securityDefiner,
-		}, args)
+		}
+		if pin.signature == lmAccountFactor {
+			routine.language, routine.volatility, routine.publicExecute = "sql", "s", true
+		}
+		oid, defect := lmPinnedRoutineOID(t, pool, routine, args, runtimeRole)
 		if defect != "" {
 			defects = append(defects, defect)
 			continue
@@ -128,7 +137,7 @@ func TestLoginVerifierCustodyApprovalInjection(t *testing.T) {
 				require.NotEqual(t, acl, afterACL)
 			}
 
-			c := lmScanContainment(t, pool, lmSentinel)
+			c := lmScanContainment(t, pool, lmSentinel, "")
 			lmRequireCensus(t, c)
 			require.Equal(t, map[string]int{lmSecretHome: 2}, c.Hits)
 			require.Equal(t, 1, c.ApprovedInviteLock)

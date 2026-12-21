@@ -15,6 +15,13 @@
       "reason": "владеющий аккаунтом человек не снимается: отказ «owns accounts» называет следующий шаг — снять аккаунт (kaname#664, Р3)"
     },
     {
+      "name": "authority_account_access_state_account_id_fkey",
+      "table": "authority_account_access_state",
+      "references": "accounts",
+      "on_delete": "CASCADE",
+      "reason": "состояние доступа и его версия принадлежат конкретному аккаунту и удаляются вместе с ним (kaname#1061)"
+    },
+    {
       "name": "authority_invite_service_origin_recipient_fk",
       "table": "authority_invite_service_origin",
       "references": "users",

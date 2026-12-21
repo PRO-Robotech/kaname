@@ -18,7 +18,7 @@ const profileFactSQL = `CASE WHEN f.object_type = 'iam_user' THEN (
     SELECT count(*) = 0 OR bool_or(
         holder.status = 'ACTIVE' AND (holder.expires_at IS NULL OR holder.expires_at > now())
         AND CASE
-            WHEN holder.scope = 1 AND holder.resource_type = 'cluster' THEN holder.resource_id = 'cluster_root'
+            WHEN holder.scope = 1 AND holder.resource_type = 'cluster' THEN holder.resource_id = (SELECT id FROM ONLY kaname.clusters)
             WHEN holder.scope = 2 AND holder.resource_type = 'account' THEN EXISTS (
                 SELECT FROM kaname.active_account_ids a WHERE a.account_id = holder.resource_id)
             WHEN holder.scope = 3 AND holder.resource_type = 'project' THEN EXISTS (

@@ -29,6 +29,7 @@ import (
 	"database/sql"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -181,6 +182,24 @@ func TestClusterAnchor_AdminKeepsAccessAcrossTheRename(t *testing.T) {
 	require.True(t, clusterAdminHolds(t, db, clusterAdminSubject),
 		"доступ кластерного администратора ПОТЕРЯН переходом — то есть потерян у того "+
 			"единственного, кто мог бы это починить")
+
+	// После переписи глобальной остаётся только текущая область. Старое
+	// значение нельзя использовать ни после перехода, ни после возврата.
+	checkScope := func(current, retired string) {
+		t.Helper()
+		var global bool
+		require.NoError(t, db.QueryRow("SELECT kaname.account_binding_owner('cluster',$1) IS NULL", current).Scan(&global))
+		require.True(t, global)
+		_, err := db.Exec("SELECT kaname.account_binding_owner('cluster',$1)", retired)
+		var cause *pgconn.PgError
+		require.ErrorAs(t, err, &cause)
+		require.Equal(t, "55000", cause.Code)
+		require.Equal(t, "account_scope_unconfirmed", cause.ConstraintName)
+	}
+	checkScope(anchorAfter, anchorBefore)
+	renameAnchor(t, db, anchorAfter, anchorBefore)
+	checkScope(anchorBefore, anchorAfter)
+	require.True(t, clusterAdminHolds(t, db, clusterAdminSubject))
 }
 
 // TestClusterAnchor_OutsiderStaysDeniedAcrossTheRename — KAN-W5-02:

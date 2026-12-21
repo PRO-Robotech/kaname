@@ -78,9 +78,10 @@ func newAWIProducerHarness(t *testing.T) *awiProducerHarness {
 // writer — транзакция писателя репозитория, тот же тип, что у продукта.
 func (h *awiProducerHarness) writer(t *testing.T) *writeTx {
 	t.Helper()
-	tx, err := h.pool.Begin(h.ctx)
+	writer, err := New(h.pool, nil).Writer(h.ctx)
 	require.NoError(t, err)
-	w := &writeTx{readTx: readTx{tx: tx}}
+	w, ok := writer.(*writeTx)
+	require.True(t, ok)
 	t.Cleanup(func() { _ = w.Rollback(h.ctx) })
 	return w
 }

@@ -343,11 +343,9 @@ func TestR7_4_14_InjectionByNameFilterIsAFinding(t *testing.T) {
 // НЕТ ВОВСЕ, непокрытым не считается — иначе гейт краснел бы на верной
 // реализации, и первый же ложный срабат его отключил бы.
 //
-// Близнец привязан к `projects` НЕ случайно: это отношение обход читал до
-// миграции 781001 и перестал читать после неё. Контроль при этом САМОИСТЕКАЕТ —
-// если `projects` когда-нибудь вернётся в план, проба откажет и потребует
-// выбрать другое отсутствующее отношение, вместо того чтобы тихо перестать быть
-// контролем.
+// Проекты участвуют в проверке активности аккаунта у выдачи на проект.
+// Для контроля берём существующее отношение сессий, которого нет в плане.
+// Если обход станет читать его, проверка ниже потребует другой контроль.
 func TestR7_4_14_InjectionRelationOutsideThePlanIsNotUncovered(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration")
@@ -356,7 +354,7 @@ func TestR7_4_14_InjectionRelationOutsideThePlanIsNotUncovered(t *testing.T) {
 	p := newWalkCostProbe(t, ctx)
 	m := p.ask(t, ctx, "малое облако")
 
-	const absent = "projects"
+	const absent = "human_sessions"
 	r := rankWalkCost(m, m, func(rel string) bool { return rel == absent || everyRelationOfThePlan(rel) })
 
 	for _, rel := range r.Seen {

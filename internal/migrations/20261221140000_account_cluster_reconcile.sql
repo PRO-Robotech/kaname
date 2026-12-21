@@ -77,7 +77,7 @@ BEGIN
        OR program#>>'{frozen,binding}' IS DISTINCT FROM p_binding
        OR program#>'{frozen,epochs}' IS DISTINCT FROM snapshot->'epochs'
        OR NOT EXISTS (SELECT FROM ONLY kaname.access_bindings b WHERE b.id=p_binding
-                      AND b.scope=1 AND b.resource_type='cluster' AND b.resource_id='cluster_root') THEN
+                      AND b.scope=1 AND b.resource_type='cluster' AND b.resource_id=kaname.cluster_anchor()) THEN
         RAISE EXCEPTION 'prepared cluster binding required' USING ERRCODE='42501';
     END IF;
     IF p_rows IS NULL OR p_rows NOT BETWEEN 1 AND 100000 OR p_reads IS NULL OR p_reads NOT BETWEEN 2 AND 4096 THEN

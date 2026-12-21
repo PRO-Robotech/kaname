@@ -38,7 +38,7 @@ const subscriptionOriginSQL = `
     SELECT DISTINCT x.type||':'||x.id
     FROM jsonb_to_recordset(j.scope) AS x(type text,id text)
     WHERE CASE x.type
-     WHEN 'cluster' THEN x.id='cluster_root' AND j.project_id='' AND j.resource_kind IN ('account','iam_role','iam_access_binding')
+     WHEN 'cluster' THEN x.id=(SELECT id FROM ONLY kaname.clusters) AND j.project_id='' AND j.resource_kind IN ('account','iam_role','iam_access_binding')
      WHEN 'account' THEN EXISTS (
          SELECT FROM ONLY kaname.operation_live_instances i JOIN kaname.active_account_ids a ON a.account_id=i.object_id
           WHERE i.object_type='iam.account' AND i.object_id=x.id

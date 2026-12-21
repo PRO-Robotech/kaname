@@ -87,7 +87,7 @@ func (v publicView) where(predicate string, conditions ...string) []string {
 const activeAccount = "account_id IN (SELECT account_id FROM kaname.active_account_ids)"
 const activeGroup = "group_id IN (SELECT id FROM kaname.groups WHERE " + activeAccount + ")"
 const activeRole = `(
- (cluster_id='cluster_root' AND account_id IS NULL AND project_id IS NULL)
+ (cluster_id=(SELECT id FROM ONLY kaname.clusters) AND account_id IS NULL AND project_id IS NULL)
  OR (cluster_id IS NULL AND project_id IS NULL AND ` + activeAccount + `)
  OR (cluster_id IS NULL AND EXISTS (
    SELECT FROM kaname.projects p JOIN kaname.active_account_ids a ON a.account_id=p.account_id
@@ -95,7 +95,7 @@ const activeRole = `(
 
 // A binding's target determines its account even when the role is global.
 const activeBinding = `(
- (scope=1 AND resource_type='cluster' AND resource_id='cluster_root')
+ (scope=1 AND resource_type='cluster' AND resource_id=(SELECT id FROM ONLY kaname.clusters))
  OR (scope=2 AND resource_type='account' AND resource_id IN (SELECT account_id FROM kaname.active_account_ids))
  OR (scope=3 AND resource_type='project' AND resource_id IN (
      SELECT id FROM kaname.projects WHERE ` + activeAccount + `)))`
