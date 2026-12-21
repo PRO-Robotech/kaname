@@ -279,6 +279,11 @@ needed_candidate AS MATERIALIZED (
              -- (ND-08). Любая вложенная строка здесь консервативно проходит.
              WHERE rs.container_type IS NOT NULL OR ({{necessary_object_predicate}})
         )
+     -- Кандидатов уже не больше $4. Сохраняем ту же границу при
+     -- материализации отобранных корней. Скалярный подзапрос меняет
+     -- оценку кардинальности в PostgreSQL 16. Иначе даже при пустом
+     -- отборе каждый заход тратит секунды на JIT неисполняемой рекурсии.
+     LIMIT (SELECT $4::int)
 ),
 adjudicated AS MATERIALIZED (
 SELECT c.object_id,

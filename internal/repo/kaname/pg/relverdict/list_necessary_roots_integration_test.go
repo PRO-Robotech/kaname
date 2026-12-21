@@ -96,6 +96,34 @@ func TestListNecessaryRoots_ZeroLabelsSkipRecursionAndLatePageSurvives(t *testin
 	}
 	t.Logf("auto diagnostic only, not historical plan: candidate=%d needed=%d recursiveLoops=%v executionMs=%v jit=%v", candidates, needed, loops, plans[0]["Execution Time"], plans[0]["JIT"])
 
+	// #1061. Model the cardinality of R7's empty 5000-row sweep without
+	// inserting 100000 objects or timing a shared runner. Only the candidate
+	// source is synthetic. PostgreSQL plans the real permission query with
+	// the captured arguments. In the slow plan JIT compiled even the unused
+	// recursive branch on every sweep, despite zero recursive loops above.
+	const population = `(SELECT g::text AS id, '{}'::jsonb AS labels, '{}'::jsonb AS access_labels
+	                     FROM generate_series(1, 100000) g)`
+	wide := append([]any(nil), capture.first...)
+	wide[3] = 5000
+	if err := tx.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+relverdict.ListQuerySQLForTest(population), wide...).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var estimated []struct {
+		Plan struct {
+			Cost float64 `json:"Total Cost"`
+		}
+	}
+	if err := json.Unmarshal(raw, &estimated); err != nil || len(estimated) != 1 || estimated[0].Plan.Cost <= 0 {
+		t.Fatalf("missing page cost: %v", err)
+	}
+	// Keep the plan below the heavy JIT threshold of the PG16 test image,
+	// including on development hosts where LLVM is absent.
+	const expensiveJIT = 500000
+	t.Logf("R7 Pg=5000 plan cost %.2f", estimated[0].Plan.Cost)
+	if cost := estimated[0].Plan.Cost; cost >= expensiveJIT {
+		t.Fatalf("R7 Pg=5000 plan cost %.2f reaches expensive JIT threshold %d", cost, expensiveJIT)
+	}
+
 	// Первый заход полностью отказной; второй должен наполнить страницу.
 	exec(t, ctx, tx, `UPDATE kaname.resource_mirror SET labels=$1::jsonb
          WHERE object_type=$2 AND object_id >= 'bulk-0000050' AND object_id <= 'bulk-0000099'`,
