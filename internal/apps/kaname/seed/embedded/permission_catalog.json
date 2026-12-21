@@ -2518,12 +2518,13 @@
   {
     "fqn": "kaname.cloud.iam.v1.AccessBindingService/ListOperations",
     "permission": "iam.access_binding_operationses.listOperations",
-    "required_relation": "v_list",
+    "required_relation": "",
     "scope_extractor": {
-      "object_type": "iam_access_binding",
-      "from_request_field": "access_binding_id"
+      "object_type": "",
+      "from_request_field": ""
     },
-    "required_acr_min": "1"
+    "required_acr_min": "1",
+    "scope_filtered": true
   },
   {
     "fqn": "kaname.cloud.iam.v1.AccessBindingService/ListSubjectPrivileges",
@@ -2670,12 +2671,13 @@
   {
     "fqn": "kaname.cloud.iam.v1.AccountService/ListOperations",
     "permission": "iam.account_operationses.listOperations",
-    "required_relation": "v_list",
+    "required_relation": "",
     "scope_extractor": {
-      "object_type": "account",
-      "from_request_field": "account_id"
+      "object_type": "",
+      "from_request_field": ""
     },
-    "required_acr_min": "1"
+    "required_acr_min": "1",
+    "scope_filtered": true
   },
   {
     "fqn": "kaname.cloud.iam.v1.AccountService/Update",
@@ -2929,12 +2931,13 @@
   {
     "fqn": "kaname.cloud.iam.v1.GroupService/ListOperations",
     "permission": "iam.group_operationses.listOperations",
-    "required_relation": "v_list",
+    "required_relation": "",
     "scope_extractor": {
-      "object_type": "iam_group",
-      "from_request_field": "group_id"
+      "object_type": "",
+      "from_request_field": ""
     },
-    "required_acr_min": "1"
+    "required_acr_min": "1",
+    "scope_filtered": true
   },
   {
     "fqn": "kaname.cloud.iam.v1.GroupService/RemoveMember",
@@ -3392,12 +3395,13 @@
   {
     "fqn": "kaname.cloud.iam.v1.ProjectService/ListOperations",
     "permission": "iam.project_operationses.listOperations",
-    "required_relation": "v_list",
+    "required_relation": "",
     "scope_extractor": {
-      "object_type": "project",
-      "from_request_field": "project_id"
+      "object_type": "",
+      "from_request_field": ""
     },
-    "required_acr_min": "1"
+    "required_acr_min": "1",
+    "scope_filtered": true
   },
   {
     "fqn": "kaname.cloud.iam.v1.ProjectService/Update",
@@ -3474,12 +3478,13 @@
   {
     "fqn": "kaname.cloud.iam.v1.RoleService/ListOperations",
     "permission": "iam.role_operationses.listOperations",
-    "required_relation": "v_list",
+    "required_relation": "",
     "scope_extractor": {
-      "object_type": "iam_role",
-      "from_request_field": "role_id"
+      "object_type": "",
+      "from_request_field": ""
     },
-    "required_acr_min": "1"
+    "required_acr_min": "1",
+    "scope_filtered": true
   },
   {
     "fqn": "kaname.cloud.iam.v1.RoleService/Update",
@@ -3584,12 +3589,13 @@
   {
     "fqn": "kaname.cloud.iam.v1.ServiceAccountService/ListOperations",
     "permission": "iam.service_account_operationses.listOperations",
-    "required_relation": "v_list",
+    "required_relation": "",
     "scope_extractor": {
-      "object_type": "iam_service_account",
-      "from_request_field": "service_account_id"
+      "object_type": "",
+      "from_request_field": ""
     },
-    "required_acr_min": "1"
+    "required_acr_min": "1",
+    "scope_filtered": true
   },
   {
     "fqn": "kaname.cloud.iam.v1.ServiceAccountService/Update",
@@ -3654,12 +3660,13 @@
   {
     "fqn": "kaname.cloud.iam.v1.UserService/ListOperations",
     "permission": "iam.user_operationses.listOperations",
-    "required_relation": "v_list",
+    "required_relation": "",
     "scope_extractor": {
-      "object_type": "iam_user",
-      "from_request_field": "user_id"
+      "object_type": "",
+      "from_request_field": ""
     },
-    "required_acr_min": "1"
+    "required_acr_min": "1",
+    "scope_filtered": true
   },
   {
     "fqn": "kaname.cloud.iam.v1.UserService/RemoveFromAccount",

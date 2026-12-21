@@ -208,9 +208,9 @@ def test_fill_is_one_ceremony_repeated_up_to_the_stand_ceiling():
     fills = fill_registrations(items)
     assert len(fills) == 1, (f"шагов заведения ключей заполнения {len(fills)} — число вшито при сборке и "
                              f"равно профильному потолку минус два: {fills}")
-    loop = [ln for n, lines in items if n.endswith(":: ak37-fill-op") for ln in lines]
+    loop = [ln for n, lines in items if n.endswith(":: ak37-fill-keys-after") for ln in lines]
     assert any("setNextRequest('IAM-ACCESSKEY-BVA-CEILING :: ak37-fill-begin')" in ln for ln in loop), (
-        "опрос заведения не возвращает к испытанию — заполнение не доходит до потолка стенда")
+        "проверка нового ключа не возвращает к испытанию — заполнение не доходит до потолка стенда")
     assert any(_ceiling_form(_profile_ceiling()) in ln for ln in loop), "повтор заведения не сверяется с потолком стенда"
 
 

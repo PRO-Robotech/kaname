@@ -510,13 +510,12 @@ CASES.append(Case(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# SAKEY-SECRET-NOT-LEAKED-VIA-OP — Operation.response client_secret must be
-# redacted on second read (after first successful read by the issuer).
+# SAKEY-SECRET-NOT-LEAKED-VIA-OP — private material exists only in Issue.
 # ─────────────────────────────────────────────────────────────────────────────
 
 CASES.append(Case(
     id="AUTHZGCP-SAKEY-SECRET-NOT-LEAKED",
-    title="SAKey.Issue plaintext secret is redacted in Operation.response after first read",
+    title="SAKey.Issue delivers a private key once and both operation reads omit it",
     classes=["AUTHZ", "SECRET"],
     priority="P0",
     steps=[
@@ -539,34 +538,24 @@ CASES.append(Case(
             test_script=[
                 *assert_status(200),
                 *assert_op_envelope_iam(),
+                *assert_keypair_issue(),
                 *save_from_response("j.id", "_sakeyRedact_opId"),
-                # Координата УБОРКИ. Родитель `{{svaAId}}` посеян и живёт дольше
-                # прогона, поэтому выпущенное здесь удостоверение остаётся в нём
-                # навсегда, а вложенный потолок числа удостоверений на принципала
-                # считает именно их. Пока предела не существовало, неубранное
-                # ничего не занимало; теперь второй прогон подряд упирается в
-                # потолок, и красным становится не этот кейс, а тот, что оказался
-                # следующим, — разбор уходит в сторону.
-                #
-                # Берётся `metadata.keyId` — тот же источник, что у соседей
-                # (`iam-token-facade-conformance.py` :: issue-sa-key,
-                # `docker-lane-credential-kind.py`): другого источника id до
-                # завершения операции нет. Он ПРЕДВЫДЕЛЕН и присутствует даже у
-                # операции, которая завершится ошибкой, поэтому `save_from_response`
-                # регистрирует имя провизорным, а снимает регистрацию тот, кто
-                # первым узнаёт исход, — шаг опроса ниже (он же утверждает `done`
-                # и отсутствие `error` ДО того, как id кем-то прочитан).
-                *save_from_response("j.metadata.keyId", "_sakeyRedact_keyId"),
+                # Убираем выданный ключ после сверки квитанции.
+                *save_from_response("j.response.keyId", "_sakeyRedact_keyId"),
             ],
         ), budget=20, interval_ms=500, retry_on=(403,)),
-        # Step 2: poll op until done; capture plaintext secret.
+        # Step 2: the very first Get is already safe.
         Step(
-            name="poll-op-plaintext",
+            name="poll-op-public-receipt",
             method="GET",
             path="/operations/{{_sakeyRedact_opId}}",
             auth="jwtAccountAdminA",
             test_script=[
                 "const j = pm.response.json();",
+                "pm.test('no secret even on an intermediate read', () => {",
+                "  const body = j.response || {};",
+                "  pm.expect(!!(body.privateKeyPem || body.secret || body.clientSecret)).to.eql(false);",
+                "});",
                 "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
                 "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
                 "if (!j.done && pc < 30) {",
@@ -577,44 +566,18 @@ CASES.append(Case(
                 "}",
                 "pm.environment.unset('_pollCount');",
                 "pm.environment.unset('_pollStarted');",
-                "pm.test('op completed', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('op success', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                "if (j.response && j.response.client_secret) {",
-                "  pm.environment.set('_sakeyRedact_plaintext_secret', j.response.client_secret);",
-                "}",
+                "pm.test('op completed', () => pm.expect(j.done).to.eql(true));",
+                "pm.test('op success', () => pm.expect(j.error).to.not.exist);",
+                *assert_keypair_receipt("_sakeyRedact_keyId", "_sakeyRedact_opId"),
             ],
         ),
-        # Step 3: second GET — verify the OBSERVABLE one-shot-delivery shape with the
-        # ACTUAL proto3-JSON field names (camelCase: `privateKeyPem` / `clientId` /
-        # `clientSecret`, under `response`). The prior version read snake_case
-        # `client_secret`/`client_id` — fields that DON'T EXIST in the JSON — so
-        # "secret redacted" passed vacuously (undefined ∈ allow-list) while "client_id
-        # present" failed on undefined. The real one-shot secret for a keypair SA key is
-        # `privateKeyPem` (an ES256 PEM); `clientSecret` is "" for this key type.
-        #
-        # Redaction is time-gated: the plaintext is deliberately re-readable for the
-        # `sakey-redact-grace` window (default 120s — the one-shot client's read+save
-        # budget) and only then cleared to "<redacted>". A fast e2e cannot observe the
-        # 120s-delayed redaction, so that timing behavior is unit-covered
-        # (.../sa_keys/usecase_redaction_grace_test.go, short injected grace
-        # — the correct layer for timing). Here we lock the black-box observable: the
-        # credential is delivered (privateKeyPem is a real PEM) and the identifier is
-        # present (clientId) — never over-redacted away.
+        # Step 3: repeated Get confirms the same operation without the key.
         Step(
             name="re-get-op-redacted",
             method="GET",
             path="/operations/{{_sakeyRedact_opId}}",
             auth="jwtAccountAdminA",
-            test_script=[
-                "const j = pm.response.json();",
-                "pm.test('one-shot secret delivered within grace (privateKeyPem is a real PEM)', () => {",
-                "  const pem = (j.response && j.response.privateKeyPem) || '';",
-                "  pm.expect(pem, JSON.stringify(j)).to.include('BEGIN PRIVATE KEY');",
-                "});",
-                "pm.test('clientId identifier present (not over-redacted)', () => {",
-                "  pm.expect(j.response && j.response.clientId, JSON.stringify(j)).to.be.a('string').and.not.empty;",
-                "});",
-            ],
+            test_script=assert_keypair_receipt("_sakeyRedact_keyId", "_sakeyRedact_opId"),
         ),
         # Step 4: anonymous GET → 404 (companion to OP-GET-ANON-DENY).
         Step(
@@ -1048,28 +1011,26 @@ CASES.append(Case(
 _FRESH_GRANT_SUBJECT = js_name("userAABId", where="iam-authz-grant-check-propagation/fresh-grant/subject")
 _FRESH_GRANT_AUTH = "jwtAccountAdminA"
 _FRESH_GRANT_OP = "_abCreateChk_opId"
-_FRESH_GRANT_CANDIDATE = "_abCreateChk_candidate"
 _FRESH_GRANT_ID = js_name("_abCreateChk_abId", where="iam-authz-grant-check-propagation/fresh-grant/binding")
 _FRESH_GRANT_PRE_DENIED = "_abCreateChk_preDenied"
 _FRESH_GRANT_DELETE_OP = "_abCreateChk_delOpId"
 
 
-def _fresh_grant_operation(name, op_var, auth, metadata_match, terminal_checks):
-    op_var = js_name(op_var, where=f"iam-authz-grant-check-propagation/{name}/operation")
+def _fresh_grant_operation(name, op_var, auth):
     poll = assert_op_success(auth=auth, op_var=op_var, poll_cap=30)
     poll.name = name
-    parse, *success = poll.test_script
-    poll.test_script = [
+    poll.test_script[:0] = [
         *assert_status(200),
         "if (pm.response.code !== 200) return;",
-        parse,
-        f"const matches = j && j.id === pm.environment.get({js_str(op_var)}) && typeof j.done === 'boolean' && ({metadata_match});",
-        "pm.test('Operation ID and metadata match the mutation receipt', () => pm.expect(matches).to.eql(true));",
-        "if (!matches) return;",
-        *success,
-        "if (j.done !== true || j.error || !j.response) return;",
-        *terminal_checks,
+        "{",
+        "  const issued = pm.response.json();",
+        f"  const matches = issued.id === pm.environment.get({js_str(op_var)}) && typeof issued.done === 'boolean';",
+        "  pm.test('same command without private metadata', () => pm.expect(matches && !issued.metadata).to.eql(true));",
+        "  if (!matches) return;",
+        "}",
     ]
+    if op_var == _FRESH_GRANT_DELETE_OP:
+        poll.test_script.extend(assert_empty_operation_receipt(op_var))
     return poll
 
 
@@ -1123,58 +1084,39 @@ CASES.append(Case(
                 f"if (denied) pm.environment.set({js_str(_FRESH_GRANT_PRE_DENIED)}, '1');",
             ],
         ),
-        retry_binding_create_before_operation(
-            name="aaa-create-binding",
-            body={
-                "subjectType": "user",
-                "subjectId": "{{" + _FRESH_GRANT_SUBJECT + "}}",
-                "roleId": ROLE_VIEW,
-                "scopeType": "iam.account",
-                "scopeId": "{{accountAId}}",
-                "target": {"allInScope": {}},
-            },
-            auth=_FRESH_GRANT_AUTH,
-            retry_cap=1,
-            reject_operation_metadata=True,
-            pre_script=[
-                f"pm.environment.unset({js_str(_FRESH_GRANT_OP)});",
-                f"pm.environment.unset({js_str(_FRESH_GRANT_CANDIDATE)});",
-                f"pm.environment.unset({js_str(_FRESH_GRANT_ID)});",
-                f"if (pm.environment.get({js_str(_FRESH_GRANT_PRE_DENIED)}) !== '1') {{",
-                *report_then_skip("Create requires the pre-grant denial", "The fresh viewer tuple has not been ruled out", indent="  "),
-                "}",
-            ],
-            test_script=[
-                *assert_status(200),
-                "if (pm.response.code !== 200) return;",
-                "const j = pm.response.json();",
-                "const accepted = typeof j?.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
-                "  j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateAccessBindingMetadata' &&",
-                "  j.metadata.accountId === pm.environment.get('accountAId') &&",
-                "  typeof j.metadata.accessBindingId === 'string' && /^acb[a-z0-9]+$/.test(j.metadata.accessBindingId);",
-                "pm.test('Create returns its Operation and account binding candidate', () => pm.expect(accepted).to.eql(true));",
-                "if (accepted) {",
-                f"  pm.environment.set({js_str(_FRESH_GRANT_OP)}, j.id);",
-                f"  pm.environment.set({js_str(_FRESH_GRANT_CANDIDATE)}, j.metadata.accessBindingId);",
-                "}",
-            ],
-        ),
-        _fresh_grant_operation(
-            "poll-create-op", _FRESH_GRANT_OP, _FRESH_GRANT_AUTH,
-            "j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateAccessBindingMetadata' && "
-            "j.metadata.accountId === pm.environment.get('accountAId') && "
-            f"j.metadata.accessBindingId === pm.environment.get({js_str(_FRESH_GRANT_CANDIDATE)})",
-            [
-                "const b = j.response;",
-                "const committed = b['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding' &&",
-                "  b.id === j.metadata.accessBindingId && b.status === 'ACTIVE' &&",
-                f"  b.subjectType === 'user' && b.subjectId === pm.environment.get({js_str(_FRESH_GRANT_SUBJECT)}) &&",
-                f"  b.roleId === {js_str(ROLE_VIEW)} && b.scopeType === 'iam.account' &&",
-                "  b.scopeId === pm.environment.get('accountAId') && !!b.target?.allInScope;",
-                "pm.test('committed AccessBinding matches the requested user, role and scope', () =>",
-                "  pm.expect(committed, JSON.stringify(b)).to.eql(true));",
-                f"if (committed) pm.environment.set({js_str(_FRESH_GRANT_ID)}, b.id);",
-            ],
+        *confirmed_creation(
+            retry_binding_create_before_operation(
+                name="aaa-create-binding",
+                body={
+                    "subjectType": "user",
+                    "subjectId": "{{" + _FRESH_GRANT_SUBJECT + "}}",
+                    "roleId": ROLE_VIEW,
+                    "scopeType": "iam.account",
+                    "scopeId": "{{accountAId}}",
+                    "target": {"allInScope": {}},
+                },
+                auth=_FRESH_GRANT_AUTH,
+                retry_cap=1,
+                reject_operation_metadata=True,
+                pre_script=[
+                    f"pm.environment.unset({js_str(_FRESH_GRANT_OP)});",
+                    f"pm.environment.unset({js_str(_FRESH_GRANT_ID)});",
+                    f"if (pm.environment.get({js_str(_FRESH_GRANT_PRE_DENIED)}) !== '1') {{",
+                    *report_then_skip("Create requires the pre-grant denial", "The fresh viewer tuple has not been ruled out", indent="  "),
+                    "}",
+                ],
+                test_script=[
+                    *assert_status(200),
+                    "if (pm.response.code !== 200) return;",
+                    "const j = pm.response.json();",
+                    "const accepted = typeof j?.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                    "  !j.metadata && !j.response && !j.error;",
+                    "pm.test('Create returns a fresh operation', () => pm.expect(accepted).to.eql(true));",
+                    f"if (accepted) pm.environment.set({js_str(_FRESH_GRANT_OP)}, j.id);",
+                ],
+            ),
+            _fresh_grant_operation("poll-create-op", _FRESH_GRANT_OP, _FRESH_GRANT_AUTH),
+            op_var=_FRESH_GRANT_OP, result_var=_FRESH_GRANT_ID,
         ),
         _fresh_grant_check,
         # Bootstrap can delete this case's committed binding even if viewer
@@ -1196,22 +1138,45 @@ CASES.append(Case(
                 "if (pm.response.code !== 200) return;",
                 "const j = pm.response.json();",
                 "const accepted = typeof j?.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
-                "  j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.DeleteAccessBindingMetadata' &&",
-                "  j.metadata.accountId === pm.environment.get('accountAId') &&",
-                f"  j.metadata.accessBindingId === pm.environment.get({js_str(_FRESH_GRANT_ID)});",
-                "pm.test('Delete returns an Operation for the committed binding', () => pm.expect(accepted).to.eql(true));",
+                "  !j.metadata && !j.response && !j.error;",
+                "pm.test('Delete returns its own operation receipt', () => pm.expect(accepted).to.eql(true));",
                 f"if (accepted) pm.environment.set({js_str(_FRESH_GRANT_DELETE_OP)}, j.id);",
             ],
         ),
-        _fresh_grant_operation(
-            "poll-cleanup-op", _FRESH_GRANT_DELETE_OP, "jwtBootstrap",
-            "j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.DeleteAccessBindingMetadata' && "
-            "j.metadata.accountId === pm.environment.get('accountAId') && "
-            f"j.metadata.accessBindingId === pm.environment.get({js_str(_FRESH_GRANT_ID)})",
-            [
-                "pm.test('Delete committed for the fresh binding', () =>",
-                "  pm.expect(j.response['@type']).to.eql('type.googleapis.com/google.protobuf.Empty'));",
-            ],
+        _fresh_grant_operation("poll-cleanup-op", _FRESH_GRANT_DELETE_OP, "jwtBootstrap"),
+        Step(name="cleanup-fresh-binding-read-confirmed", method="GET",
+             path="/iam/v1/accessBindings/{{" + _FRESH_GRANT_ID + "}}", auth="jwtBootstrap",
+             test_script=[
+                 "pm.test('deleted binding is no longer readable by ID', () => {",
+                 "  const j = pm.response.json();",
+                 "  const missing = pm.response.code === 404 && j.code === 5;",
+                 "  const hidden = pm.response.code === 403 && j.code === 7 && (j.details || []).some(d =>",
+                 "    d['@type'] === 'type.googleapis.com/google.rpc.ErrorInfo' && d.reason === 'AUTHZ_DENIED');",
+                 "  pm.expect(missing || hidden).to.eql(true);",
+                 "  pm.expect(j.id).to.not.exist;",
+                 "});",
+             ]),
+        # A denial alone cannot prove cleanup. Read the same complete list
+        # that identified the binding and verify the user's effective access.
+        Step(name="cleanup-fresh-binding-read-list", method="GET",
+             path="/iam/v1/accessBindings?filter=role%3D%22" + ROLE_VIEW + "%22&pageSize=1000",
+             auth=_FRESH_GRANT_AUTH,
+             test_script=[
+                 *assert_status(200),
+                 "pm.test('the committed grant is absent from the complete role list', () => {",
+                 f"  const deleted = pm.environment.get({js_str(_FRESH_GRANT_ID)});",
+                 "  const j = pm.response.json();",
+                 "  pm.expect(deleted).to.match(/^acb[a-z0-9]+$/);",
+                 "  pm.expect(j.accessBindings).to.be.an('array');",
+                 "  pm.expect(!!j.nextPageToken).to.eql(false);",
+                 "  pm.expect(j.accessBindings.some(b => b.id === deleted)).to.eql(false);",
+                 "});",
+             ]),
+        poll_check_denied_step(
+            name="check-viewer-after-cleanup",
+            subject_expr=f"'user:' + pm.environment.get({js_str(_FRESH_GRANT_SUBJECT)})",
+            object_expr="'account:' + pm.environment.get('accountAId')",
+            relation="viewer",
         ),
     ],
 ))
@@ -1242,8 +1207,8 @@ CASES.append(Case(
             test_script=[
                 *assert_status(200),
                 *save_from_response("j.id", "_abDeleteChk_opId"),
-                *save_from_response(
-                    "j.metadata && j.metadata.accessBindingId", "_abDeleteChk_abId"),
+                "pm.environment.unset('_abDeleteChk_abId');",
+                "pm.test('no provisional grant id', () => pm.expect(pm.response.json().metadata).to.not.exist);",
             ],
         ),
         Step(
@@ -1263,13 +1228,21 @@ CASES.append(Case(
                 "}",
                 "pm.environment.unset('_pollCount');",
                 "pm.environment.unset('_pollStarted');",
-                "if (j.response && j.response.id && !pm.environment.get('_abDeleteChk_abId')) {",
-                "  pm.environment.set('_abDeleteChk_abId', j.response.id);",
-                "}",
+                "pm.test('the test grant was created or already exists', () => {",
+                "  pm.expect(j.id).to.eql(pm.environment.get('_abDeleteChk_opId'));",
+                "  pm.expect(j.done).to.eql(true);",
+                "  pm.expect(!!(j.metadata || j.description || j.createdBy || j.principalId)).to.eql(false);",
+                "  if (j.error) {",
+                "    pm.expect(j.error.code).to.eql(6);",
+                "    pm.expect(j.error.message || '').to.eql('');",
+                "    pm.expect(j.error.details || []).to.eql([]);",
+                "  } else {",
+                "    pm.expect(j.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty',value:{}});",
+                "  }",
+                "});",
             ],
         ),
-        # Resolve the PERSISTED binding id (metadata id is phantom on the
-        # ALREADY_EXISTS duplicate-create path; see resolve_binding_id_step).
+        # This shared fixture is located by an authorized, paginated lookup.
         resolve_binding_id_step(
             name="resolve-revoke-del-abId",
             resource_id_tmpl="{{accountAId}}",

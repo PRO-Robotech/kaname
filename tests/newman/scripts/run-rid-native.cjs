@@ -70,7 +70,7 @@ const srci04RefusalPolicy = (() => {
   const refusalSource = Object.freeze({
     caseId,
     basename: 'iam-role-srci04-refusal.postman_collection.json',
-    collectionSHA256: '6bdc1ec88fcfe92771b42d534685889c6fc05a32934785131db50b4388c42512',
+    collectionSHA256: '5412d1d808c241e786e42c2b9c2be46c88ec8a28c06dc736670d563efdec15fa',
     publicOrigin: 'https://localhost:9098',
   });
   const itemName = caseId + ' :: srci04-grant-old-admin';
@@ -152,7 +152,7 @@ const srci04RefusalPolicy = (() => {
 const srci04FollowupPolicy = (() => {
   const followupSource = Object.freeze({
     basename: 'iam-role-srci04-followup.postman_collection.json',
-    collectionSHA256: '27de28b0a1506afa72364ef6c32bfb45501f73f29459aa8b4645dca06f94de94',
+    collectionSHA256: 'ac1de8c690de4573569735adf54c5d4ac6fd78000921c7ab6b3c9443be36aa4a',
     publicOrigin: srci04RefusalPolicy.refusalSource.publicOrigin,
   });
   const readsCase = srci04RefusalPolicy.refusalSource.caseId;
@@ -641,7 +641,7 @@ async function validatedInputACK(caseId, runId) {
 const publishedFullPositivePolicy = (() => {
   const caseId = 'IAM-PUBLISHED-FULL-POSITIVE';
   const basename = 'iam-published-full-positive.postman_collection.json';
-  const collectionSHA256 = '5448c24fd688fe2366473b778fcb2520f43de09044568dabbaf5f1ac0cd68dfd';
+  const collectionSHA256 = '2fec09965b17aa0a29fd778f9bff8fc1f68e9be6b28315fe167151997d0a90a4';
   const publicOrigin = 'https://localhost:9098';
   const leaves = [
     ['register-child', '/iam/v1/childRegistrations:register', 2],
@@ -697,7 +697,21 @@ const publishedFullPositivePolicy = (() => {
       },
     };
   }
-  return Object.freeze({caseId, basename, matchesSource, matchesPrivateVariables, createGate});
+  // Bind the Plan and Apply observed by this client. Never copy a token,
+  // a request, or the operation's full response into the receipt.
+  function observedApply(rows) {
+    if (rows.length !== leaves.length ||
+        !leaves.every(({name}, i) => rows[i].item?.name === name)) throw new Error('invalid-publication-order');
+    const plan = rows[1].response.json();
+    const op = rows[2].response.json();
+    if (plan.modelRevision !== '2' || typeof plan.modelDigest !== 'string' ||
+        !/^sha256:[0-9a-f]{64}$/.test(plan.modelDigest) || typeof op.id !== 'string' ||
+        !/^iop[0-9a-z]{17}$/.test(op.id) || op.done !== true || op.error !== undefined) {
+      throw new Error('invalid-publication-result');
+    }
+    return {operationId: op.id, planDigest: plan.modelDigest};
+  }
+  return Object.freeze({caseId, basename, matchesSource, matchesPrivateVariables, createGate, observedApply});
 })();
 
 const rid03ObservedCases = new Set([
@@ -971,6 +985,7 @@ async function main() {
       const actGet=rid03GetObservation(caseId,summary.run.executions||[],rid03Starts,rid03Ends);
       const receipt = {
         ...(actGet ? {rid03ActGet:actGet} : {}),
+        ...(ok && positiveGate ? {publishedFullApply: publishedFullPositivePolicy.observedApply(summary.run.executions)} : {}),
         ...(ok && rid11KeyList ? {rid11KeyListObserved: true} : {}),
         schemaVersion: 1, ok, caseId, selectedFolder: folder.name,
         producer: {runId: input.runId, testExecutableSHA256: input.testExecutableSHA256},

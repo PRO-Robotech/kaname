@@ -22,7 +22,7 @@ function sourceFixture() {
   return {
     caseId: 'IAM-ROL-GET-SRCI04-OLD-ID-REFUSED',
     basename: 'iam-role-srci04-refusal.postman_collection.json',
-    collectionSHA256: '6bdc1ec88fcfe92771b42d534685889c6fc05a32934785131db50b4388c42512',
+    collectionSHA256: '5412d1d808c241e786e42c2b9c2be46c88ec8a28c06dc736670d563efdec15fa',
     publicOrigin: 'https://localhost:9098',
     collection: {variable: [], item: [{name: 'IAM-ROL-GET-SRCI04-OLD-ID-REFUSED — fixture',
       item: [{name: itemName, request}]}]},

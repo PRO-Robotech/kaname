@@ -54,7 +54,8 @@ func TestIssue_OwnIssuance_ClientIsNamedByItsRowID(t *testing.T) {
 			ops := &stubOpsRepo{}
 			uc := newOwnIssueUC(repo, ops)
 
-			if _, err := uc.Execute(context.Background(), in); err != nil {
+			op, err := uc.Execute(context.Background(), in)
+			if err != nil {
 				t.Fatalf("Execute (sync): %v", err)
 			}
 			waitForOp(t, ops)
@@ -66,7 +67,11 @@ func TestIssue_OwnIssuance_ClientIsNamedByItsRowID(t *testing.T) {
 			}
 
 			var resp iamv1.IssueSAKeyResponse
-			if err := anyUnmarshalTo(ops.lastResp, &resp); err != nil {
+			reply := ops.lastResp
+			if name == "KEYPAIR" {
+				reply = op.Response
+			}
+			if err := anyUnmarshalTo(reply, &resp); err != nil {
 				t.Fatalf("ответ операции: %v", err)
 			}
 			if resp.GetClientId() == "" || resp.GetClientId() != string(repo.inserted.ID) {

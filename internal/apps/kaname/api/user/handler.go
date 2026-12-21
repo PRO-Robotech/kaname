@@ -77,22 +77,18 @@ func (h *Handler) WithListOperations(uc *shared.ListOperationsUseCase) *Handler 
 	return h
 }
 
-// ListOperations — sync read of the operations recorded for the user
-// (resource_id=usr-…, e.g. Delete + Invite ops). Malformed id →
-// InvalidArgument (first statement); well-formed-but-no-ops → empty list, not
-// NotFound (parity with the existing five, D-6). Viewer-tier authz is enforced
-// by the api-gateway permission-catalog (acceptance 1.2-05).
+// ListOperations checks the current author or observer permission on every page.
 func (h *Handler) ListOperations(ctx context.Context, req *iamv1.ListUserOperationsRequest) (*iamv1.ListUserOperationsResponse, error) {
 	if err := shared.ValidateResourceID(req.GetUserId(), domain.PrefixUser, "user"); err != nil {
 		return nil, err
 	}
-	ops, next, err := h.listOp.Execute(ctx, req.GetUserId(), req.GetPageSize(), req.GetPageToken())
+	ops, next, err := shared.ScopedOperationPage(ctx, h.listOp, req.GetUserId(), req.GetAllAuthors(), req.GetPageSize(), req.GetPageToken())
 	if err != nil {
 		return nil, err
 	}
 	out := make([]*operationpb.Operation, 0, len(ops))
 	for i := range ops {
-		out = append(out, shared.OperationToProto(&ops[i]))
+		out = append(out, shared.HistoryOperationToProto(&ops[i]))
 	}
 	return &iamv1.ListUserOperationsResponse{Operations: out, NextPageToken: next}, nil
 }

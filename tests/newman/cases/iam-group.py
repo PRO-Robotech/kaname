@@ -179,43 +179,42 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P0",
     steps=[
-        Step(
-            name="create",
-            method="POST",
-            path="/iam/v1/groups",
-            body={"accountId": "{{accountAId}}", "name": "grp-{{runId}}", "description": "newman group create probe"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.groupId", "crudGroupId"),
-            ],
-        ),
-        Step(
-            name="poll-op",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
-                "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _ipd1 = Date.now(); while (Date.now() - _ipd1 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('operation succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                "if (j.response && j.response.id && !pm.environment.get('crudGroupId')) {",
-                "  pm.environment.set('crudGroupId', j.response.id);",
-                "}",
-            ],
+        *confirmed_creation(
+            Step(
+                name="create",
+                method="POST",
+                path="/iam/v1/groups",
+                body={"accountId": "{{accountAId}}", "name": "grp-{{runId}}", "description": "newman group create probe"},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            Step(
+                name="poll-op",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminA",
+                test_script=[
+                    "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
+                    "const j = pm.response.json();",
+                    "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
+                    "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
+                    "if (!j.done && pc < 30) {",
+                    "  pm.environment.set('_pollCount', String(pc + 1));",
+                    "  const _ipd1 = Date.now(); while (Date.now() - _ipd1 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
+                    "  pm.execution.setNextRequest(pm.info.requestName);",
+                    "  return;",
+                    "}",
+                    "pm.environment.unset('_pollCount');",
+                    "pm.environment.unset('_pollStarted');",
+                    "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+                    "pm.test('operation succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
+                ],
+            ),
+            result_var="crudGroupId",
         ),
         # budget=60 (24s @ 400ms): `iam.group` maps to the LEAF FGA object_type
         # `iam_group` (authzmap fga_types), NOT a bare hierarchy ancestor like
@@ -765,28 +764,27 @@ CASES.append(Case(
     priority="P1",
     steps=[
         # 1. группа в account-B, созданная НЕ делегатом.
-        Step(
-            name="create-group-in-account-b",
-            method="POST",
-            path="/iam/v1/groups",
-            body={
-                "accountId": "{{accountBId}}",
-                "name": "grp-deleg-{{runId}}",
-                "description": "newman delegated-admin update host",
-            },
-            auth="jwtAccountAdminB",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.groupId", "delegGroupId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-group-in-account-b",
+                method="POST",
+                path="/iam/v1/groups",
+                body={
+                    "accountId": "{{accountBId}}",
+                    "name": "grp-deleg-{{runId}}",
+                    "description": "newman delegated-admin update host",
+                },
+                auth="jwtAccountAdminB",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var="delegGroupId",
         ),
-        poll_operation_until_done(),
-        # Создание обязано СОСТОЯТЬСЯ: id из metadata предвыделен и присутствует даже
-        # у операции с ошибкой, поэтому без этой проверки делегат правил бы фантом, а
-        # отказ на нём читался бы как отсутствие каскада.
-        assert_op_success(),
         # 2. ПРАВКА ДЕЛЕГАТОМ — первое обращение делегата к этому объекту.
         retry_until_authorized(Step(
             name="update-as-delegated-admin",
@@ -943,24 +941,9 @@ CASES.append(Case(
                 "pm.environment.set('opId', pm.response.json().id);",
             ],
         ),
-        # Текст — тот, который ДОХОДИТ до клиента, а не тот, который поднимает триггер:
-        # маппер намеренно заменяет сообщение общим, потому что текст триггера несёт имя
-        # таблицы/значение, то есть разведку схемы. Пинить надо доставленный текст — иначе
-        # следующий читатель «починит» кейс под формулировку триггера и утверждение станет
-        # ложным.
-        #
-        # ПОЛОСА ЗДЕСЬ — «ССЫЛАЕМОГО НЕТ», И ЭТО УТВЕРЖДАЕТСЯ ПРИЗНАКОМ, А НЕ ПРОЗОЙ.
-        # Прежде обе стороны ссылочного отказа приходили одним текстом («referenced
-        # resource not found or still in use»), и вызывающий не мог выбрать следующий шаг:
-        # «нет ссылаемого» лечится СОЗДАНИЕМ, «ещё используется» — ОСВОБОЖДЕНИЕМ, а код у
-        # них общий. Стороны разведены (`iamerr.ErrReferenceMissing`/`ErrReferenceInUse`),
-        # различие живёт в `google.rpc.ErrorInfo.reason`, и утверждать надо ПАРУ — код и
-        # признак: по одному коду полосу не отличить, по одному признаку не заметить смену
-        # отображения (api-conventions.md §by-lane code-split). Здесь участник, на которого
-        # ссылается вставка, не существует — значит REFERENCE_MISSING.
-        assert_op_error(9, "FAILED_PRECONDITION",
-                        msg_substr="referenced resource does not exist",
-                        reason="REFERENCE_MISSING"),
+        # Общий вход видит код. Внутреннюю причину REFERENCE_MISSING
+        # проверяют member_fga_emit_test.go и reference_refusal_test.go.
+        assert_private_op_error(9, "FAILED_PRECONDITION"),
     ],
 ))
 
@@ -1331,40 +1314,39 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P1",
     steps=[
-        Step(
-            name="create-for-lsop",
-            method="POST",
-            path="/iam/v1/groups",
-            body={"accountId": "{{accountAId}}", "name": "lsopgrp{{runId}}", "description": "lsop probe"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.groupId", "lsopGroupId"),
-            ],
-        ),
-        Step(
-            name="poll-create-lsop",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "if (j.response && j.response.id && !pm.environment.get('lsopGroupId')) {",
-                "  pm.environment.set('lsopGroupId', j.response.id);",
-                "}",
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-for-lsop",
+                method="POST",
+                path="/iam/v1/groups",
+                body={"accountId": "{{accountAId}}", "name": "lsopgrp{{runId}}", "description": "lsop probe"},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            Step(
+                name="poll-create-lsop",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminA",
+                test_script=[
+                    "const j = pm.response.json();",
+                    "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
+                    "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
+                    "if (!j.done && pc < 30) {",
+                    "  pm.environment.set('_pollCount', String(pc + 1));",
+                    "  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
+                    "  pm.execution.setNextRequest(pm.info.requestName);",
+                    "  return;",
+                    "}",
+                    "pm.environment.unset('_pollCount');",
+                    "pm.environment.unset('_pollStarted');",
+                ],
+            ),
+            result_var="lsopGroupId",
         ),
         Step(
             name="list-ops",

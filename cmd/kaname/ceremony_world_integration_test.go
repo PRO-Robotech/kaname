@@ -459,8 +459,11 @@ func (w *ceremonyWorld) seedSession(level string) ceremonySession {
 	}
 	authAt := time.Now().Add(-5 * time.Minute).UTC().Truncate(time.Microsecond)
 	s := domain.HumanSession{
-		ID:               domain.HumanSessionID("hss-" + strings.ToLower(ids.NewID("hss")[3:])),
-		UserID:           w.user,
+		ID:     domain.HumanSessionID("hss-" + strings.ToLower(ids.NewID("hss")[3:])),
+		UserID: w.user,
+		// Simulate the person-wide login issued by IssueSession. A missing
+		// scope represents an unconfirmed session and must stay unreadable.
+		OperationScope:   domain.OperationScope{Global: true},
 		AuthenticatedAt:  authAt,
 		LastPresentedAt:  authAt,
 		ExpiresAt:        authAt.Add(12 * time.Hour),

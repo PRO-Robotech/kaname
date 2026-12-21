@@ -48,12 +48,7 @@ CASES = []
 POLL_CAP = 30
 
 
-def poll_op_done(op_var, auth="jwtAccountAdminA", out_id_var=None):
-    """Self-polling Step body that waits for an IAM Operation to be done."""
-    capture = ""
-    if out_id_var:
-        capture = (f"if (j.response && j.response.id && !pm.environment.get('{out_id_var}')) "
-                   f"{{ pm.environment.set('{out_id_var}', j.response.id); }}")
+def poll_op_done():
     return [
         "const j = pm.response.json();",
         "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
@@ -66,7 +61,6 @@ def poll_op_done(op_var, auth="jwtAccountAdminA", out_id_var=None):
         "}",
         "pm.environment.unset('_pollCount');",
         "pm.environment.unset('_pollStarted');",
-        capture,
         "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
         "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
     ]
@@ -84,37 +78,40 @@ CASES.append(Case(
     classes=["RBAC", "RULES", "LABELS", "HAPPY"],
     priority="P0",
     steps=[
-        Step(
-            name="create-label-role-fed",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "rbac_lbl_fed_{{runId}}",
-                "description": "newman ARM_LABELS fed-type probe role",
-                # Пара «чтение + запись», и ОБА глагола объявлены типом, поэтому оба
-                # действительно материализуются. Стояло `create`: на `compute_instance`
-                # он не даёт пообъектного кортежа вовсе (создание авторизуется ярусом
-                # записи на родителе), то есть правило с меткой заявляло два глагола, а
-                # проверять по метке было нечего у одного из них.
-                "rules": [{
-                    "module": "compute", "resources": ["instance"],
-                    "verbs": ["get", "update"],
-                    "matchLabels": {"env": "prod"},
-                }],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "_opLblFed"),
-            ],
-        ),
-        Step(
-            name="poll-label-role-fed",
-            method="GET",
-            path="/operations/{{_opLblFed}}",
-            auth="jwtAccountAdminA",
-            test_script=poll_op_done("_opLblFed", out_id_var="lblFedRoleId"),
+        *confirmed_creation(
+            Step(
+                name="create-label-role-fed",
+                method="POST",
+                path="/iam/v1/roles",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": "rbac_lbl_fed_{{runId}}",
+                    "description": "newman ARM_LABELS fed-type probe role",
+                    # Пара «чтение + запись», и ОБА глагола объявлены типом, поэтому оба
+                    # действительно материализуются. Стояло `create`: на `compute_instance`
+                    # он не даёт пообъектного кортежа вовсе (создание авторизуется ярусом
+                    # записи на родителе), то есть правило с меткой заявляло два глагола, а
+                    # проверять по метке было нечего у одного из них.
+                    "rules": [{
+                        "module": "compute", "resources": ["instance"],
+                        "verbs": ["get", "update"],
+                        "matchLabels": {"env": "prod"},
+                    }],
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "_opLblFed"),
+                ],
+            ),
+            Step(
+                name="poll-label-role-fed",
+                method="GET",
+                path="/operations/{{_opLblFed}}",
+                auth="jwtAccountAdminA",
+                test_script=poll_op_done(),
+            ),
+            op_var="_opLblFed", result_var="lblFedRoleId",
         ),
         # УБОРКА. Роль заводится этим кейсом под `{{runId}}` и прежде не
         # сносилась вовсе: повторный прогон с тем же посевом получал
@@ -147,41 +144,44 @@ CASES.append(Case(
     classes=["RBAC", "RULES", "LABELS", "HAPPY"],
     priority="P0",
     steps=[
-        Step(
-            name="create-label-role-iamtype",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "rbac_lbl_iamtype_{{runId}}",
-                "description": "newman ARM_LABELS iam-content-type probe role",
-                # ГЛАГОЛ — ЖИВОЙ ГЛАГОЛ ТИПА, А НЕ ЛЮБОЙ. Здесь стоял `get`: его
-                # сняли с `iam.role` вместе с отношением без читателя (kacho#1922,
-                # миграция 20260914120000_role_read_relation_leaves_the_catalog),
-                # и операция отвечала «verbs: get is not a live verb of resource
-                # role» (code 9, REFERENCE_MISSING). Кейс этого не видел: его не
-                # гонял ни один конвейер службы, пока он стучался к краю. Предмет
-                # кейса — приём matchLabels на типе iam, а не выбор глагола; живые
-                # глаголы типа — `list`, `update`, `delete` (витрина каталога на
-                # стенде), и `list` — тот, которым поимённо читается роль.
-                "rules": [{
-                    "module": "iam", "resources": ["role"],
-                    "verbs": ["list"],
-                    "matchLabels": {"env": "prod"},
-                }],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "_opLblIamType"),
-            ],
-        ),
-        Step(
-            name="poll-label-role-iamtype",
-            method="GET",
-            path="/operations/{{_opLblIamType}}",
-            auth="jwtAccountAdminA",
-            test_script=poll_op_done("_opLblIamType", out_id_var="lblIamTypeRoleId"),
+        *confirmed_creation(
+            Step(
+                name="create-label-role-iamtype",
+                method="POST",
+                path="/iam/v1/roles",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": "rbac_lbl_iamtype_{{runId}}",
+                    "description": "newman ARM_LABELS iam-content-type probe role",
+                    # ГЛАГОЛ — ЖИВОЙ ГЛАГОЛ ТИПА, А НЕ ЛЮБОЙ. Здесь стоял `get`: его
+                    # сняли с `iam.role` вместе с отношением без читателя (kacho#1922,
+                    # миграция 20260914120000_role_read_relation_leaves_the_catalog),
+                    # и операция отвечала «verbs: get is not a live verb of resource
+                    # role» (code 9, REFERENCE_MISSING). Кейс этого не видел: его не
+                    # гонял ни один конвейер службы, пока он стучался к краю. Предмет
+                    # кейса — приём matchLabels на типе iam, а не выбор глагола; живые
+                    # глаголы типа — `list`, `update`, `delete` (витрина каталога на
+                    # стенде), и `list` — тот, которым поимённо читается роль.
+                    "rules": [{
+                        "module": "iam", "resources": ["role"],
+                        "verbs": ["list"],
+                        "matchLabels": {"env": "prod"},
+                    }],
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "_opLblIamType"),
+                ],
+            ),
+            Step(
+                name="poll-label-role-iamtype",
+                method="GET",
+                path="/operations/{{_opLblIamType}}",
+                auth="jwtAccountAdminA",
+                test_script=poll_op_done(),
+            ),
+            op_var="_opLblIamType", result_var="lblIamTypeRoleId",
         ),
         # УБОРКА. Роль заводится этим кейсом под `{{runId}}` и прежде не
         # сносилась вовсе: повторный прогон с тем же посевом получал

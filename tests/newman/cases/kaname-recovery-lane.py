@@ -1189,7 +1189,7 @@ def _admin_op(s, p, name, verb, state):
     op = _v(p, verb.capitalize() + "Op")
     counter, started = f"_rop_{p}_{name}".replace("-", "_"), f"_rops_{p}_{name}".replace("-", "_")
     path = "/operations/{{" + op + "}}"
-    return Step(
+    poll = Step(
         name=name, method="GET", path=path, auth=_v(s, "Token"), insecure_tls=True,
         pre_script=[
             *require_env_url("ownRestBaseUrl", path, _OWN_WHY),
@@ -1218,11 +1218,9 @@ def _admin_op(s, p, name, verb, state):
             f"pm.test({js_str(label + ': операция завершена')}, () => pm.expect(__j.done).to.eql(true));",
             f"pm.test({js_str(label + ': операция без ошибки и с ответом')}, () => "
             "pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
-            f"pm.test({js_str(label + ': личность — та, что названа, в состоянии ' + state)}, () => "
-            f"pm.expect([__j.response && __j.response.id, __j.response && __j.response.inviteStatus])"
-            f".to.eql([pm.environment.get({js_str(_v(p, 'UserId'))}), {js_str(state)}]));",
         ],
     )
+    return confirmed_user_change(poll, op_var=op, user_var=_v(p, "UserId"), verb=verb, state=state, why=_OWN_WHY)
 
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -1240,7 +1238,7 @@ CASES.append(Case(
         *_login(_P17, "blocked-login-before-block", "Password", ok=True, user_var="UserId"),
         *_supervisor_bearer(_S17, "blocked-supervisor"),
         _admin_verb(_S17, _P17, "blocked-block", "block"),
-        _admin_op(_S17, _P17, "blocked-block-op", "block", "BLOCKED"),
+        *_admin_op(_S17, _P17, "blocked-block-op", "block", "BLOCKED"),
         # Блокировка в силе ДО восстановления: прежний (верный) пароль — единый отказ.
         *_login(_P17, "blocked-login-old-refused", "Password", ok=False, keep="rcvBlockedRefusal"),
         *_recovery_code(_P17, "blocked"),
@@ -1260,7 +1258,7 @@ CASES.append(Case(
         # прежний — нет: значит, восстановление сменило учётные данные, пока
         # личность была заблокирована, а не просто отказало.
         _admin_verb(_S17, _P17, "blocked-unblock", "unblock"),
-        _admin_op(_S17, _P17, "blocked-unblock-op", "unblock", "ACTIVE"),
+        *_admin_op(_S17, _P17, "blocked-unblock-op", "unblock", "ACTIVE"),
         *_login(_P17, "blocked-login-new-after-unblock", "NewPassword", ok=True),
         *_login(_P17, "blocked-login-old-after-unblock", "Password", ok=False),
     ],
@@ -1444,7 +1442,7 @@ CASES.append(Case(
         *_login(_P25C, "rl-c-login-before-block", "Password", ok=True, user_var="UserId"),
         *_supervisor_bearer(_S25, "rl-supervisor"),
         _admin_verb(_S25, _P25C, "rl-c-block", "block"),
-        _admin_op(_S25, _P25C, "rl-c-block-op", "block", "BLOCKED"),
+        *_admin_op(_S25, _P25C, "rl-c-block-op", "block", "BLOCKED"),
         *_recovery_code(_P25C, "rl-c"),
         *_f5_25_series(_P25C, "rl-c"),
         _csrf_step(_P25C, "rl-c-csrf-complete", "recovery-complete"),
@@ -1454,7 +1452,7 @@ CASES.append(Case(
         # Уборка: личность C снова действующая — следующий прогон заводит своих,
         # но заблокированная строка не остаётся на стенде.
         _admin_verb(_S25, _P25C, "rl-c-unblock", "unblock"),
-        _admin_op(_S25, _P25C, "rl-c-unblock-op", "unblock", "ACTIVE"),
+        *_admin_op(_S25, _P25C, "rl-c-unblock-op", "unblock", "ACTIVE"),
     ],
 ))
 
@@ -2075,7 +2073,7 @@ CASES.append(Case(
         *_login(_P31, "way-b-login-own-password", "Password", ok=True, user_var="UserId"),
         *_supervisor_bearer(_S31, "way-b-supervisor"),
         _admin_verb(_S31, _P31, "way-b-block", "block"),
-        _admin_op(_S31, _P31, "way-b-block-op", "block", "BLOCKED"),
+        *_admin_op(_S31, _P31, "way-b-block-op", "block", "BLOCKED"),
         _metrics_step("way-b-baseline", tests=[*_keep_outcomes("rcvWayB0", ("queued", "unverified"))]),
         _csrf_step(_P31, "way-b-csrf-recovery", "recovery"),
         _request_for(_P31, "way-b-request", f"{{{{{_v(_P31, 'Email')}}}}}", _v(_P31, "Src"), keep="rcvWayBBody"),
@@ -2135,7 +2133,7 @@ CASES.append(Case(
         ]),
         *_supervisor_bearer(_S34, "way-nb-supervisor"),
         _admin_verb(_S34, _P34B, "way-nb-block", "block"),
-        _admin_op(_S34, _P34B, "way-nb-block-op", "block", "BLOCKED"),
+        *_admin_op(_S34, _P34B, "way-nb-block-op", "block", "BLOCKED"),
         _csrf_step(_P34B, "way-nb-csrf-recovery-blocked", "recovery"),
         _post(_P34B, "way-nb-request-code", _RECOVERY,
               {"email": f"{{{{{_v(_P34B, 'Email')}}}}}", "csrfToken": f"{{{{{_v(_P34B, 'Csrf')}}}}}"},
@@ -2147,7 +2145,7 @@ CASES.append(Case(
                                                          *_refused(401, 16, _NOT_RESTORED, "WAY-NB-COMPLETE")]),
         *_login(_P34B, "way-nb-login-new-while-blocked", "NewPassword", ok=False),
         _admin_verb(_S34, _P34B, "way-nb-unblock", "unblock"),
-        _admin_op(_S34, _P34B, "way-nb-unblock-op", "unblock", "ACTIVE"),
+        *_admin_op(_S34, _P34B, "way-nb-unblock-op", "unblock", "ACTIVE"),
         # Строка заведена ТЕМ завершением: после снятия блокировки новый пароль входит.
         *_login(_P34B, "way-nb-login-new-after-unblock", "NewPassword", ok=True),
         # Код применён: после снятия блокировки он сессии не выдаёт — отказ Ф5-05.
@@ -2193,59 +2191,58 @@ CASES.append(Case(
                  "pm.expect(__own.length).to.eql(1));",
                  f"if (__own.length === 1) {{ pm.environment.set({js_str(_v(_S32, 'AccountId'))}, __own[0].accountId); }}",
              ]),
-        Step(name="pend-invite", method="POST", path=_INVITE,
-             body={"accountId": f"{{{{{_v(_S32, 'AccountId')}}}}}", "email": f"{{{{{_v(_P32, 'Email')}}}}}"},
-             auth=_v(_S32, "Token"), insecure_tls=True,
-             pre_script=[
-                 *_person_init(_P32, "pend"),
-                 *_GUARD_TOKEN(_S32, "PEND-INVITE", _INVITE),
-                 f"if (!pm.environment.get({js_str(_v(_S32, 'AccountId'))})) {{",
-                 *report_then_skip("PEND-INVITE: аккаунт надзора не назван снимком выше",
-                                   "снимок «кто я» не назвал аккаунт, которым надзор владеет, — "
-                                   "приглашать некуда; причина — в нём, не здесь", indent="  "),
-                 "}",
-                 f"pm.environment.unset({js_str(_v(_P32, 'InviteOp'))});",
-             ],
-             test_script=[
-                 *_status_is(200, "PEND-INVITE"),
-                 "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
-                 "pm.test('PEND-INVITE: ответ — операция с id', () => "
-                 "pm.expect(typeof __j.id === 'string' && __j.id.length > 0).to.eql(true));",
-                 f"if (typeof __j.id === 'string' && __j.id) {{ pm.environment.set({js_str(_v(_P32, 'InviteOp'))}, __j.id); }}",
-             ]),
-        Step(name="pend-invite-op", method="GET", path="/operations/{{" + _v(_P32, "InviteOp") + "}}",
-             auth=_v(_S32, "Token"), insecure_tls=True,
-             pre_script=[
-                 *require_env_url("ownRestBaseUrl", "/operations/{{" + _v(_P32, "InviteOp") + "}}", _OWN_WHY),
-                 f"if (!pm.environment.get({js_str(_v(_P32, 'InviteOp'))})) {{",
-                 *report_then_skip("PEND-INVITE-OP: операция не возвращена шагом выше",
-                                   "приглашение выше отвергнуто синхронно либо не вернуло id операции — "
-                                   "опрашивать нечего; причина — в нём, не здесь", indent="  "),
-                 "}",
-                 "if (pm.environment.get('_pendOpStarted') !== pm.info.requestName) {",
-                 "  pm.environment.set('_pendOpCount', '0');",
-                 "  pm.environment.set('_pendOpStarted', pm.info.requestName);",
-                 "}",
-             ],
-             test_script=[
-                 "const __n = parseInt(pm.environment.get('_pendOpCount') || '0', 10);",
-                 "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
-                 f"if (pm.response.code === 200 && !__j.done && __n < {_OP_POLL_CAP}) {{",
-                 "  pm.environment.set('_pendOpCount', String(__n + 1));",
-                 f"  const _opd = Date.now(); while (Date.now() - _opd < {_OP_POLL_MS}) {{ /* inter-poll delay: operation not done yet */ }}",
-                 "  pm.execution.setNextRequest(pm.info.requestName);",
-                 "  return;",
-                 "}",
-                 "pm.environment.unset('_pendOpCount');",
-                 "pm.environment.unset('_pendOpStarted');",
-                 *_status_is(200, "PEND-INVITE-OP"),
-                 "pm.test('PEND-INVITE-OP: операция завершена без ошибки и с ответом', () => "
-                 "pm.expect([__j.done, !!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([true, false, true]));",
-                 "pm.test('PEND-INVITE-OP: строка приглашения — на адрес C и ожидает (PENDING)', () => "
-                 "pm.expect([__j.response && __j.response.email, __j.response && __j.response.inviteStatus])"
-                 f".to.eql([pm.environment.get({js_str(_v(_P32, 'Email'))}), 'PENDING']));",
-                 f"if (!__j.error && __j.response && __j.response.id) {{ pm.environment.set({js_str(_v(_P32, 'UserId'))}, __j.response.id); }}",
-             ]),
+        *confirmed_invitation(
+            Step(name="pend-invite", method="POST", path=_INVITE,
+                 body={"accountId": f"{{{{{_v(_S32, 'AccountId')}}}}}", "email": f"{{{{{_v(_P32, 'Email')}}}}}"},
+                 auth=_v(_S32, "Token"), insecure_tls=True,
+                 pre_script=[
+                     *_person_init(_P32, "pend"),
+                     *_GUARD_TOKEN(_S32, "PEND-INVITE", _INVITE),
+                     f"if (!pm.environment.get({js_str(_v(_S32, 'AccountId'))})) {{",
+                     *report_then_skip("PEND-INVITE: аккаунт надзора не назван снимком выше",
+                                       "снимок «кто я» не назвал аккаунт, которым надзор владеет, — "
+                                       "приглашать некуда; причина — в нём, не здесь", indent="  "),
+                     "}",
+                     f"pm.environment.unset({js_str(_v(_P32, 'InviteOp'))});",
+                 ],
+                 test_script=[
+                     *_status_is(200, "PEND-INVITE"),
+                     "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
+                     "pm.test('PEND-INVITE: ответ — операция с id', () => "
+                     "pm.expect(typeof __j.id === 'string' && __j.id.length > 0).to.eql(true));",
+                     f"if (typeof __j.id === 'string' && __j.id) {{ pm.environment.set({js_str(_v(_P32, 'InviteOp'))}, __j.id); }}",
+                 ]),
+            Step(name="pend-invite-op", method="GET", path="/operations/{{" + _v(_P32, "InviteOp") + "}}",
+                 auth=_v(_S32, "Token"), insecure_tls=True,
+                 pre_script=[
+                     *require_env_url("ownRestBaseUrl", "/operations/{{" + _v(_P32, "InviteOp") + "}}", _OWN_WHY),
+                     f"if (!pm.environment.get({js_str(_v(_P32, 'InviteOp'))})) {{",
+                     *report_then_skip("PEND-INVITE-OP: операция не возвращена шагом выше",
+                                       "приглашение выше отвергнуто синхронно либо не вернуло id операции — "
+                                       "опрашивать нечего; причина — в нём, не здесь", indent="  "),
+                     "}",
+                     "if (pm.environment.get('_pendOpStarted') !== pm.info.requestName) {",
+                     "  pm.environment.set('_pendOpCount', '0');",
+                     "  pm.environment.set('_pendOpStarted', pm.info.requestName);",
+                     "}",
+                 ],
+                 test_script=[
+                     "const __n = parseInt(pm.environment.get('_pendOpCount') || '0', 10);",
+                     "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
+                     f"if (pm.response.code === 200 && !__j.done && __n < {_OP_POLL_CAP}) {{",
+                     "  pm.environment.set('_pendOpCount', String(__n + 1));",
+                     f"  const _opd = Date.now(); while (Date.now() - _opd < {_OP_POLL_MS}) {{ /* inter-poll delay: operation not done yet */ }}",
+                     "  pm.execution.setNextRequest(pm.info.requestName);",
+                     "  return;",
+                     "}",
+                     "pm.environment.unset('_pendOpCount');",
+                     "pm.environment.unset('_pendOpStarted');",
+                     *_status_is(200, "PEND-INVITE-OP"),
+                     "pm.test('PEND-INVITE-OP: операция завершена без ошибки и с ответом', () => "
+                     "pm.expect([__j.done, !!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([true, false, true]));",
+                 ]),
+            op_var=_v(_P32, "InviteOp"), result_var=_v(_P32, "UserId"), own_front=_OWN_WHY,
+        ),
         _metrics_step("pend-baseline", tests=[*_keep_outcomes("rcvWayC0", ("queued", "unverified"))]),
         _csrf_step(_P32, "pend-csrf-recovery", "recovery"),
         _request_for(_P32, "pend-request", f"{{{{{_v(_P32, 'Email')}}}}}", _v(_P32, "Src"), keep="rcvWayCBody"),

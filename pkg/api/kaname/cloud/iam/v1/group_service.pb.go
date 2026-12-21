@@ -682,7 +682,9 @@ type ListGroupOperationsRequest struct {
 	// [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// Page token.
-	PageToken     string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Require an explicit grant on this resource to include other authors.
+	AllAuthors    bool `protobuf:"varint,4,opt,name=all_authors,json=allAuthors,proto3" json:"all_authors,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -736,6 +738,13 @@ func (x *ListGroupOperationsRequest) GetPageToken() string {
 		return x.PageToken
 	}
 	return ""
+}
+
+func (x *ListGroupOperationsRequest) GetAllAuthors() bool {
+	if x != nil {
+		return x.AllAuthors
+	}
+	return false
 }
 
 type ListGroupOperationsResponse struct {
@@ -855,17 +864,19 @@ const file_kaname_cloud_iam_v1_group_service_proto_rawDesc = "" +
 	"page_token\x18\x03 \x01(\tR\tpageToken\"~\n" +
 	"\x18ListGroupMembersResponse\x12:\n" +
 	"\amembers\x18\x01 \x03(\v2 .kaname.cloud.iam.v1.GroupMemberR\amembers\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"s\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\x94\x01\n" +
 	"\x1aListGroupOperationsRequest\x12\x19\n" +
 	"\bgroup_id\x18\x01 \x01(\tR\agroupId\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\x03R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x03 \x01(\tR\tpageToken\"\x83\x01\n" +
+	"page_token\x18\x03 \x01(\tR\tpageToken\x12\x1f\n" +
+	"\vall_authors\x18\x04 \x01(\bR\n" +
+	"allAuthors\"\x83\x01\n" +
 	"\x1bListGroupOperationsResponse\x12<\n" +
 	"\n" +
 	"operations\x18\x01 \x03(\v2\x1c.corelib.operation.OperationR\n" +
 	"operations\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\xb9\x0f\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\x9a\x0f\n" +
 	"\fGroupService\x12\xa3\x01\n" +
 	"\x03Get\x12$.kaname.cloud.iam.v1.GetGroupRequest\x1a\x1a.kaname.cloud.iam.v1.Group\"Z\x8a\xb5\x18\x0eiam.groups.get\x92\xb5\x18\x05v_get\x9a\xb5\x18\x15\n" +
 	"\tiam_group\x12\bgroup_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02\x1b\x12\x19/iam/v1/groups/{group_id}\x12\x86\x01\n" +
@@ -887,9 +898,8 @@ const file_kaname_cloud_iam_v1_group_service_proto_rawDesc = "" +
 	"\tiam_group\x12\bgroup_id\xa2\xb5\x18\x012\xb2\xd2*2\n" +
 	"\x19RemoveGroupMemberMetadata\x12\x15google.protobuf.Empty\x82\xd3\xe4\x93\x02+:\x01*\"&/iam/v1/groups/{group_id}:removeMember\x12\xe4\x01\n" +
 	"\vListMembers\x12,.kaname.cloud.iam.v1.ListGroupMembersRequest\x1a-.kaname.cloud.iam.v1.ListGroupMembersResponse\"x\x8a\xb5\x18\x1fiam.group_memberses.listMembers\x92\xb5\x18\x06v_list\x9a\xb5\x18\x15\n" +
-	"\tiam_group\x12\bgroup_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02'\x12%/iam/v1/groups/{group_id}:listMembers\x12\xf2\x01\n" +
-	"\x0eListOperations\x12/.kaname.cloud.iam.v1.ListGroupOperationsRequest\x1a0.kaname.cloud.iam.v1.ListGroupOperationsResponse\"}\x8a\xb5\x18%iam.group_operationses.listOperations\x92\xb5\x18\x06v_list\x9a\xb5\x18\x15\n" +
-	"\tiam_group\x12\bgroup_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02&\x12$/iam/v1/groups/{group_id}/operationsBBZ@github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1b\x06proto3"
+	"\tiam_group\x12\bgroup_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02'\x12%/iam/v1/groups/{group_id}:listMembers\x12\xd3\x01\n" +
+	"\x0eListOperations\x12/.kaname.cloud.iam.v1.ListGroupOperationsRequest\x1a0.kaname.cloud.iam.v1.ListGroupOperationsResponse\"^\x8a\xb5\x18%iam.group_operationses.listOperations\xa2\xb5\x18\x011\xb0\xb5\x18\x01\x82\xd3\xe4\x93\x02&\x12$/iam/v1/groups/{group_id}/operationsBBZ@github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1b\x06proto3"
 
 var (
 	file_kaname_cloud_iam_v1_group_service_proto_rawDescOnce sync.Once

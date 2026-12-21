@@ -135,7 +135,8 @@ func (u *CreateServiceAccountUseCase) Execute(ctx context.Context, sa domain.Ser
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(ctx, op); err != nil {
+	attachOperation, err := shared.AdmitResourceCreation(ctx, u.opsRepo, op)
+	if err != nil {
 		return nil, err
 	}
 	actor := authzguard.PrincipalUserID(ctx)
@@ -148,6 +149,7 @@ func (u *CreateServiceAccountUseCase) Execute(ctx context.Context, sa domain.Ser
 	sa.CreatedBy = creatorOf(principal)
 	snapshot, hasSnapshot := authzsnapshot.FromContext(ctx)
 	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+		ctx = attachOperation(ctx)
 		ctx = operations.WithPrincipal(ctx, principal)
 		if u.createCommandSelected && hasSnapshot {
 			pinned, err := authzsnapshot.WithContext(ctx, snapshot)

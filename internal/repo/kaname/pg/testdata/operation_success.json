@@ -1,0 +1,16 @@
+{
+  "id": "iop1",
+  "description": "",
+  "createdAt": null,
+  "createdBy": "",
+  "modifiedAt": null,
+  "done": true,
+  "metadata": null,
+  "principalType": "",
+  "principalId": "",
+  "principalDisplayName": "",
+  "response": {
+    "@type": "type.googleapis.com/google.protobuf.Empty",
+    "value": {}
+  }
+}

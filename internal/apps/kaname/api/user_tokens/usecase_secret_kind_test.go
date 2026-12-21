@@ -172,10 +172,9 @@ func TestBAT1_11_UnnamedKindKeepsTheKeypairBehaviourVerbatim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	_ = op
 	waitForOp(t, ops)
 	var resp iamv1.IssueUserTokenResponse
-	if err := ops.lastResp.UnmarshalTo(&resp); err != nil {
+	if err := op.Response.UnmarshalTo(&resp); err != nil {
 		t.Fatalf("разбор ответа: %v", err)
 	}
 	if resp.GetPrivateKeyPem() == "" {

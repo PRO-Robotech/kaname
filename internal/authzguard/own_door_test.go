@@ -166,9 +166,27 @@ func TestOwnDoorPublishedRevisionDoesNotReusePreviousPositive(t *testing.T) {
 	if _, err := door(first, request, info, reached(&hit)); err != nil || !hit || len(store.asked) != before {
 		t.Fatalf("своё разрешение не осталось в кеше редакции: reached=%t, err=%v", hit, err)
 	}
+	fresh := d.FreshUnary()
+	for _, ctx := range []context.Context{first, tenantCtx(ownerUser)} {
+		store.allow[question] = true
+		hit = false
+		if _, err := fresh(ctx, request, info, reached(&hit)); err != nil || !hit {
+			t.Fatalf("operation result with permission refused: reached=%t err=%v", hit, err)
+		}
+		delete(store.allow, question)
+		asked := len(store.asked)
+		hit = false
+		if _, err := fresh(ctx, request, info, reached(&hit)); err == nil || hit || len(store.asked) == asked {
+			t.Fatalf("operation result reused revoked permission: reached=%t err=%v", hit, err)
+		}
+	}
+	before = len(store.asked)
 	hit = false
 	if _, err := door(pin(2), request, info, reached(&hit)); err == nil || hit || len(store.asked) == before {
 		t.Fatalf("новая редакция не проверила право заново: reached=%t, err=%v", hit, err)
+	}
+	if _, err := fresh(first, request, info, reached(&hit)); status.Code(err) != codes.Unavailable || hit {
+		t.Fatalf("stale revision admitted operation result: reached=%t err=%v", hit, err)
 	}
 	if _, err := door(first, request, info, reached(&hit)); status.Code(err) != codes.Unavailable || hit {
 		t.Fatalf("прежняя редакция снова получила допуск: reached=%t, err=%v", hit, err)

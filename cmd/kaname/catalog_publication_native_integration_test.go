@@ -47,7 +47,7 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	reader.markPerson()
 	reader.session = reader.seedSession("2")
 	reader.ic1 = reader.seedClient("catalog-native-reader", domain.InteractiveClientActive, []string{lineA1R})
-	credential, err := f.wire.ExchangeOperator(ctx, installruntime.OperatorGiven{UserID: string(reader.user), SessionBearer: reader.session.bearer.CookieValue(), ClientID: reader.ic1.rec.ClientID, ClientSecret: reader.ic1.secret, RedirectURI: lineA1R})
+	credential, err := f.wire.ExchangeOperator(ctx, installruntime.OperatorGiven{UserID: string(reader.user), SessionID: string(reader.session.id), SessionBearer: reader.session.bearer.CookieValue(), ClientID: reader.ic1.rec.ClientID, ClientSecret: reader.ic1.secret, RedirectURI: lineA1R})
 	require.NoError(t, err)
 	f.secrets = append(f.secrets, reader.session.bearer.CookieValue(), reader.ic1.secret, credential.Bearer())
 	requireNativeAuthority(t, reader, "user", string(reader.user), 0)
@@ -168,8 +168,10 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 		require.Equal(t, http.StatusOK, code)
 		require.True(t, operation.Done)
 		require.Nil(t, operation.Error)
+		require.NoError(t, replica.wire.ConfirmPublicReceipt(ctx, f.operator.Bearer(), operation.ID))
+		stored := f.ridOperatorPrimary(t, operation)
 		var result nativePublicationModel
-		require.NoError(t, json.Unmarshal(operation.Response, &result))
+		require.NoError(t, json.Unmarshal(stored.Response, &result))
 		require.Equal(t, plan.ModelRevision, result.ModelRevision)
 		require.Equal(t, plan.ModelDigest, result.ModelDigest)
 		return result
@@ -498,7 +500,7 @@ func requireNativePublishedProtectedSelector(t *testing.T, f *installationNative
 	operation, err = observer.wire.AwaitOperation(ctx, bearer, operation)
 	require.NoError(t, err, "published protected role creation must commit via the FULL writer: %+v", operation.Error)
 	var metadata struct{ RoleID string }
-	require.NoError(t, json.Unmarshal(operation.Metadata, &metadata))
+	require.NoError(t, json.Unmarshal(f.ridOperatorPrimary(t, operation).Metadata, &metadata))
 	require.NotEmpty(t, metadata.RoleID)
 	var role struct {
 		ID, Name string

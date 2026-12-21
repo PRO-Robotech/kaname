@@ -129,13 +129,15 @@ func (u *CreateGroupUseCase) Execute(ctx context.Context, g domain.Group) (*oper
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(ctx, op); err != nil {
+	attachOperation, err := shared.AdmitResourceCreation(ctx, u.opsRepo, op)
+	if err != nil {
 		return nil, err
 	}
 	principal := operations.PrincipalFromContext(ctx)
 	snapshot, hasSnapshot := authzsnapshot.FromContext(ctx)
 	g.ID = domain.GroupID(grpID)
 	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+		ctx = attachOperation(ctx)
 		ctx = operations.WithPrincipal(ctx, principal)
 		if hasSnapshot {
 			pinned, err := authzsnapshot.WithContext(ctx, snapshot)

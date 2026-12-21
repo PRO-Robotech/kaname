@@ -147,7 +147,7 @@ func rid05NewSameName(t *testing.T, w *ridLifecycleWorld) string {
 }
 func rid05WorldOptions() nativeWorldOptions {
 	// The initial binding pass can still be writing when the operator is ready.
-	return nativeWorldOptions{settleBaseBindings: true, settleIssuedKeys: true}
+	return nativeWorldOptions{settleBaseBindings: true}
 }
 
 func ridNativeCreatorDelete(t *testing.T) {
@@ -200,11 +200,11 @@ func ridNativeActiveDelegateDeleteGuard(t *testing.T) {
 		// O явно создаёт одно независимое законное делегирование В ПОЛЬЗУ C. C остаётся
 		// выведенным из обращения без ключей; только эта активная ссылка делегата блокирует Delete.
 		op := w.f.ridOperation(t, "POST", "/iam/v1/grantDelegations", w.f.operator.Bearer(), w.gdCreateBody(w.f.tenantID, w.f.creator.ID), 0)
-		blocking := ridResponseID(t, op)
+		blocking := w.f.ridOperatorID(t, op)
 		w.creatorReferenceCensus(t, blocking)
 		before := w.snapshot(t)
 		failed := w.f.ridOperation(t, "DELETE", "/iam/v1/serviceAccounts/"+w.f.creator.ID, w.f.operator.Bearer(), nil, 9)
-		require.Equal(t, fmt.Sprintf("service account %s holds an active grant delegation %s; revoke it first", w.f.creator.ID, blocking), failed.Error.Message)
+		require.Equal(t, fmt.Sprintf("service account %s holds an active grant delegation %s; revoke it first", w.f.creator.ID, blocking), w.f.ridOperatorPrimary(t, failed).Error.Message)
 		require.Equal(t, before, w.snapshot(t))
 		public.guardedDelete(t, w, blocking)
 		w.f.ridOperation(t, "POST", "/iam/v1/grantDelegations/"+blocking+":revoke", w.f.operator.Bearer(), map[string]any{}, 0)
@@ -254,7 +254,7 @@ func ridNativeCreatorExplicitReplacement(t *testing.T) {
 				w.f.ridOperation(t, "POST", "/iam/v1/grantDelegations/"+gd.Id+":revoke", w.f.operator.Bearer(), map[string]any{}, 0)
 			}
 			op := w.f.ridOperation(t, "POST", "/iam/v1/grantDelegations", token, w.gdCreateBody(account, w.issuer.ID), 0)
-			newID := ridResponseID(t, op)
+			newID := ridResponseID(t, w.f.ridPrimaryOutcome(t, w.f.given.ctx, op, "service_account", c2))
 			require.NotContains(t, old, newID)
 			var created iamv1.GrantDelegation
 			w.f.publicRead(t, "/iam/v1/grantDelegations/"+newID, &created)

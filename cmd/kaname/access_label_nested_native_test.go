@@ -138,7 +138,7 @@ func startNestedReplicaSceneWithOptions(t *testing.T, subjectCount int, resource
 	ctx := f.given.ctx
 	before, headBefore := nativeAccessLabelMigrationRows(t, f)
 	// Настоящее создание аккаунта пишет также его структурные факты и выдачу владельца.
-	account := ridResponseID(t, nativeAccessLabelOperation(t, f, f.wire, f.wire, http.MethodPost, "/iam/v1/accounts",
+	account := f.ridOperatorID(t, nativeAccessLabelOperation(t, f, f.wire, f.wire, http.MethodPost, "/iam/v1/accounts",
 		map[string]string{"name": "nested-access-labels"}, codes.OK))
 	// Membership.Create also captures the operator's original account and active membership.
 	var oldOwner, oldCluster, oldMembership bool
@@ -158,7 +158,7 @@ func startNestedReplicaSceneWithOptions(t *testing.T, subjectCount int, resource
 	}, 0)
 	var response anypb.Any
 	var membership iamv1.Membership
-	require.NoError(t, protojson.Unmarshal(membershipOp.Response, &response))
+	require.NoError(t, protojson.Unmarshal(f.ridOperatorPrimary(t, membershipOp).Response, &response))
 	require.NoError(t, response.UnmarshalTo(&membership))
 	require.Equal(t, account, membership.GetAccountId())
 	require.Equal(t, f.operator.UserID(), membership.GetUserId())
@@ -179,7 +179,7 @@ func startNestedReplicaSceneWithOptions(t *testing.T, subjectCount int, resource
 		f: f, account: account, registry: resourcePrefix + "-registry", repository: resourcePrefix + "-repository",
 		migrationRows: before, migrationHead: headBefore,
 	}
-	project := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(), map[string]string{"accountId": account, "name": "nested-access-labels"}, 0))
+	project := f.ridOperatorID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(), map[string]string{"accountId": account, "name": "nested-access-labels"}, 0))
 	for _, raw := range f.ridList(t, "/iam/v1/roles", "roles", nil) {
 		var role struct{ ID, Name string }
 		require.NoError(t, json.Unmarshal(raw, &role))
@@ -200,7 +200,7 @@ func startNestedReplicaSceneWithOptions(t *testing.T, subjectCount int, resource
 		scene.foreign = nestedRegistryPair{resourcePrefix + "-foreign-registry", resourcePrefix + "-foreign-repository"}
 		scene.register(t, scene.account, project, scene.neighbor)
 		grantNativeRegistryAccountAdmin(t, f, f.tenantID, roleIDs["iam.account.admin"], moduleID)
-		foreignProject := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(), map[string]string{"accountId": f.tenantID, "name": "nested-access-labels-foreign"}, 0))
+		foreignProject := f.ridOperatorID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(), map[string]string{"accountId": f.tenantID, "name": "nested-access-labels-foreign"}, 0))
 		scene.register(t, f.tenantID, foreignProject, scene.foreign)
 	}
 	scene.readerBearer = given.readerBearer(t, f)
@@ -243,7 +243,7 @@ func (s *nestedReplicaScene) grant(t *testing.T, role string, ids []string) stri
 	var metadata struct {
 		ID string `json:"accessBindingId"`
 	}
-	require.NoError(t, json.Unmarshal(op.Metadata, &metadata))
+	require.NoError(t, json.Unmarshal(s.f.ridOperatorPrimary(t, op).Metadata, &metadata))
 	require.NotEmpty(t, metadata.ID)
 	return metadata.ID
 }

@@ -79,7 +79,7 @@ func (u *DeleteAccountUseCase) Execute(ctx context.Context, id domain.AccountID)
 
 	actor := authzguard.PrincipalUserID(ctx)
 	crudPrincipal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	shared.RunResourceDeletion(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, crudPrincipal)
 		return u.doDelete(ctx, id, actor)
 	})

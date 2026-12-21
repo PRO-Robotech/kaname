@@ -91,6 +91,13 @@ func TestStagedResetSecondFactorCustody(t *testing.T) {
 				require.Zero(t, rows)
 			})
 
+			t.Run("public admission", func(t *testing.T) {
+				login := signedUserTestLogin(t, r, actor)
+
+				op := stagedResetPending(t, login, f.target, r.b)
+				op.ResourceID = f.target
+				checkSignedUserAdmission(t, r, login, op, writer.CreateOperation)
+			})
 			var completed operations.Operation
 			t.Run("exact-success-survives-reenrollment-and-audit-retention", func(t *testing.T) {
 				completed = create(t)

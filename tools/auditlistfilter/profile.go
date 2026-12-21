@@ -172,18 +172,11 @@ var Profile = listfiltergate.Profile{
 		{Dir: "internal/clients", Type: "RelationQueries"},
 		{Dir: "internal/repo/kaname/pg/relverdict", Type: "Asker"},
 	},
-	// "listOp.Execute" is the delegation to shared.ListOperationsUseCase, which is
-	// where the narrowing actually happens. It has to be named this way because the
-	// use-case lives in a DIFFERENT package (internal/apps/kaname/shared) and the
-	// analyser's walk deliberately does not leave the package it is judging.
-	//
-	// Naming a field is against this gate's own doctrine — identify by declared type,
-	// never by a mutable label — so two things make it safe. It fails in the SAFE
-	// direction: rename the field and the gate goes red, it does not go quiet. And
-	// the thing being delegated TO is verified separately, by
-	// shared_operations_test.go in this package, so "the shared use-case narrows by
-	// the caller" is an assertion rather than an assumption. Without that test this
-	// entry would just be moving the unchecked claim one package over.
+	// The seven resource lists delegate to shared.ScopedOperationPage.
+	// The analyser stops at package boundaries. shared_operations_test.go
+	// follows both branches into the storage layer and checks the caller
+	// and resource predicates before pagination, including the grant for
+	// viewing other authors.
 	//
 	// "identityOfAuthenticatedCaller" — quota reading of an identity. Unlike the
 	// delegation above, this one needs no companion test: the function lives in the
@@ -199,7 +192,7 @@ var Profile = listfiltergate.Profile{
 	// чужую личность нечем, а расширить сужение, не тронув подписи, которую
 	// страж читает, нельзя. Полученная личность уходит доводом запроса
 	// (`ListMine(ctx, userID, страница)`): чужая строка не читается вовсе.
-	SubjectScopers: []string{"ListForCaller", "listOp.Execute", "identityOfAuthenticatedCaller", "userIDOfAuthenticatedCaller"},
+	SubjectScopers: []string{"ListForCaller", "shared.ScopedOperationPage", "identityOfAuthenticatedCaller", "userIDOfAuthenticatedCaller"},
 
 	ProtoFiles: []string{
 		"kaname/cloud/iam/v1/access_key_service.proto",

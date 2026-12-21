@@ -212,8 +212,9 @@ func (c Census) Summary() string {
 // наблюдения. Замер по дереву (`git grep -lE 'authzfilter\.(Visible|VisibleSet)\('
 // -- 'services/iam/**/*.go'` без проб) — 7 файлов, все в каталогах api/<ресурс>.
 var pageNarrowingCalls = map[string]string{
-	"authzfilter.Visible":    "сужение страницы",
-	"authzfilter.VisibleSet": "сужение страницы",
+	"shared.ScopedOperationPage": "отбор операций по автору либо действующей выдаче на экземпляр ресурса до пагинации",
+	"authzfilter.Visible":        "сужение страницы",
+	"authzfilter.VisibleSet":     "сужение страницы",
 }
 
 // Сверх-гейт администратора кластера (`SubjectIsClusterAdminE` и родня) в этот

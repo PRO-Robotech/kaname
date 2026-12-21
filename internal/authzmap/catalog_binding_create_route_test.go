@@ -340,7 +340,9 @@ func bindingCreateAdmissionRoute(body []ast.Stmt) bool {
 		return false
 	}
 	operation := bindingCreateOrdered(`
-  if err := u.opsRepo.Create(ctx, op); err != nil { return nil, err }
+  parent := domain.ResourceRef{Type: domain.ScopeTypeToDotted(string(b.ResourceType)), ID: b.ResourceID}
+  attachOperation, err := shared.AdmitResourceCreation(shared.WithOperationParent(ctx, parent), u.opsRepo, op)
+  if err != nil { return nil, err }
  `)
 	for i, stmt := range tail {
 		expr, ok := stmt.(*ast.ExprStmt)
@@ -354,6 +356,7 @@ func bindingCreateAdmissionRoute(body []ast.Stmt) bool {
 		worker, ok := call.Args[3].(*ast.FuncLit)
 		if ok && slices.EqualFunc(call.Args[:3], want.Args[:3], func(a, b ast.Expr) bool { return bindingCreateEqual(a, b) }) {
 			return operation(tail[:i]) && bindingCreateOrdered(`
+				ctx = attachOperation(ctx)
 				ctx = operations.WithPrincipal(ctx, principal)
 				res, derr = u.doCreate(ctx, b, actor)
 				return res, derr

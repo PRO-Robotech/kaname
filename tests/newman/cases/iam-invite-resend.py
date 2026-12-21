@@ -61,7 +61,7 @@ def _poll_op(op_var):
 
 
 def _invite(tag, out_var):
-    return [
+    return confirmed_invitation(
         Step(
             name=f"invite-{tag}",
             method="POST",
@@ -71,7 +71,6 @@ def _invite(tag, out_var):
             test_script=[
                 *assert_status(200),
                 *save_from_response("j.id", f"_op_{out_var}"),
-                *save_from_response("j.metadata && j.metadata.userId", out_var),
             ],
         ),
         Step(
@@ -81,7 +80,8 @@ def _invite(tag, out_var):
             auth="jwtAccountAdminA",
             test_script=_poll_op(f"_op_{out_var}"),
         ),
-    ]
+        result_var=out_var, op_var=f"_op_{out_var}",
+    )
 
 
 def _resend(name, user_ref, op_var):
@@ -94,18 +94,15 @@ def _resend(name, user_ref, op_var):
         test_script=[
             *assert_status(200),
             *save_from_response("j.id", op_var),
-            "pm.test('metadata names the person and the account', () => {",
-            "  const j = pm.response.json();",
-            "  pm.expect(j.metadata && j.metadata.userId, JSON.stringify(j)).to.be.a('string').and.not.empty;",
-            "  pm.expect(j.metadata && j.metadata.accountId, JSON.stringify(j)).to.eql(pm.environment.get('accountAId'));",
-            "});",
+            *assert_operation_envelope(),
+            "pm.test('no invitation metadata in the receipt', () => pm.expect(!!pm.response.json().metadata).to.eql(false));",
         ],
     )
 
 
 def _poll(name, op_var):
     return Step(name=name, method="GET", path=f"/operations/{{{{{op_var}}}}}",
-                auth="jwtAccountAdminA", test_script=_poll_op(op_var))
+                auth="jwtAccountAdminA", test_script=[*_poll_op(op_var), *assert_empty_operation_receipt(op_var)])
 
 
 # ---------------------------------------------------------------------------
@@ -133,20 +130,21 @@ CASES.append(Case(
     priority="P1",
     steps=[
         *_invite("same", "rsSameUserId"),
-        Step(
-            name="invite-same-again",
-            method="POST",
-            path="/iam/v1/users:invite",
-            body={"accountId": "{{accountAId}}", "email": "resend-same-{{runId}}@kacho.local"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "rsSameOp0"),
-                "pm.test('повтор приглашения возвращает ту же строку, а не дубль', () => "
-                "  pm.expect(pm.response.json().metadata.userId).to.eql(pm.environment.get('rsSameUserId')));",
-            ],
+        *confirmed_invitation(
+            Step(
+                name="invite-same-again",
+                method="POST",
+                path="/iam/v1/users:invite",
+                body={"accountId": "{{accountAId}}", "email": "resend-same-{{runId}}@kacho.local"},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "rsSameOp0"),
+                ],
+            ),
+            _poll("poll-invite-same-again", "rsSameOp0"),
+            result_var="rsRepeatedUserId", op_var="rsSameOp0", same_as="rsSameUserId",
         ),
-        _poll("poll-invite-same-again", "rsSameOp0"),
         _resend("resend-same-1", "{{rsSameUserId}}", "rsSameOp1"),
         _poll("poll-resend-same-1", "rsSameOp1"),
         _resend("resend-same-2", "{{rsSameUserId}}", "rsSameOp2"),

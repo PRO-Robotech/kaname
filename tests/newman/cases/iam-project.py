@@ -90,43 +90,42 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P0",
     steps=[
-        Step(
-            name="create",
-            method="POST",
-            path="/iam/v1/projects",
-            body={"accountId": "{{accountAId}}", "name": "prj-{{runId}}", "description": "newman project create probe"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.projectId", "crudProjectId"),
-            ],
-        ),
-        Step(
-            name="poll-op",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
-                "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _ipd1 = Date.now(); while (Date.now() - _ipd1 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('operation succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                "if (j.response && j.response.id && !pm.environment.get('crudProjectId')) {",
-                "  pm.environment.set('crudProjectId', j.response.id);",
-                "}",
-            ],
+        *confirmed_creation(
+            Step(
+                name="create",
+                method="POST",
+                path="/iam/v1/projects",
+                body={"accountId": "{{accountAId}}", "name": "prj-{{runId}}", "description": "newman project create probe"},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            Step(
+                name="poll-op",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminA",
+                test_script=[
+                    "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
+                    "const j = pm.response.json();",
+                    "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
+                    "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
+                    "if (!j.done && pc < 30) {",
+                    "  pm.environment.set('_pollCount', String(pc + 1));",
+                    "  const _ipd1 = Date.now(); while (Date.now() - _ipd1 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
+                    "  pm.execution.setNextRequest(pm.info.requestName);",
+                    "  return;",
+                    "}",
+                    "pm.environment.unset('_pollCount');",
+                    "pm.environment.unset('_pollStarted');",
+                    "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+                    "pm.test('operation succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
+                ],
+            ),
+            result_var="crudProjectId",
         ),
         retry_until_authorized(Step(
             name="get-confirms",
@@ -885,26 +884,10 @@ CASES.append(Case(
 # САМОДОСТАТОЧНА: свой проект, свой ребёнок, своя уборка — ни один общий
 # идентификатор фикстуры не задействован и после кейса не остаётся.
 #
-# ПОЧЕМУ ТЕКСТ НАЗЫВАЕТ ВИД И ЧИСЛО. Отказ производит ОДИН оператор удаления
-# (охрана по своей таблице ролей и по зеркалу чужих ресурсов плюс зонд, отвечающий
-# ЧТО удерживает), а не внешний ключ: ключ `roles_project_fk` остаётся запасным
-# упором для конкурента, проскочившего между снимком и коммитом. Перечень
-# группирует удерживающее по виду и числу и печатает виды в порядке имени —
-# `Project <id> is not empty (iam.role: 1)`; роль стоит в нём тем же видом, что и
-# ресурсы чужих модулей (приёмка `non-empty-project-is-not-deleted.md`, §2.3,
-# §2.4; сценарий IAM-PNE-1-05). Прежде здесь пинился общий текст неразобранной
-# связи — он краснеет на новом операторе, и это верное красное.
-#
-# ОБЩИЙ ТЕКСТ ТЕПЕРЬ РАЗВЕДЁН ПО ПОЛОСАМ, И ЗДЕСЬ — «ЕЩЁ ИСПОЛЬЗУЕТСЯ». Прежде обе
-# стороны ссылочного отказа приходили ОДНИМ текстом («referenced resource not found or
-# still in use»), то есть отказ не восстанавливал следующий шаг: «нет ссылаемого»
-# лечится СОЗДАНИЕМ, «ещё используется» — ОСВОБОЖДЕНИЕМ, и выбрать вызывающий не мог.
-# Стороны разведены, и различие живёт в `google.rpc.ErrorInfo.reason`, потому что код у
-# них общий, а разбор прозы вызывающему запрещён конвенцией. Утверждается ПАРА — код и
-# признак (api-conventions.md §by-lane code-split). Соседний кейс
-# cases/iam-group.py::IAM-GRP-AM-NEG-MEMBER-MISSING пинит ВТОРУЮ полосу того же отказа
-# (REFERENCE_MISSING) — вместе они и есть доказательство, что полосы различимы, а не
-# переименованы.
+# Внутренняя операция сохраняет вид, число и REFERENCE_IN_USE. Полный текст и
+# тип отказа проверяются в api/project/delete_nonempty_integration_test.go.
+# Общее удостоверение получает только код. Проверяем, что состав проекта
+# не раскрыт и сам проект остался доступен тому, кто может его читать.
 #
 # ПОЧЕМУ ОТРИЦАНИЕ ИДЁТ В ПАРЕ С ПОЛОЖИТЕЛЬНЫМ. Одинокий отказ неотличим от
 # «удаление проекта сломано вообще» (testing.md §«Отрицание годится только в паре с
@@ -929,30 +912,29 @@ CASES.append(Case(
     priority="P1",
     steps=[
         # 1. свой проект-носитель ребёнка (общая фикстура не трогается).
-        Step(
-            name="create-child-host-project",
-            method="POST",
-            path="/iam/v1/projects",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "prjchild-{{runId}}",
-                "description": "newman has-children delete guard host",
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.projectId", "childHostProjectId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-child-host-project",
+                method="POST",
+                path="/iam/v1/projects",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": "prjchild-{{runId}}",
+                    "description": "newman has-children delete guard host",
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            # Первое обращение к своему свежему проекту — под ограниченным повтором на
+            # окне материализации набора глаголов создателя.
+            result_var="childHostProjectId",
         ),
-        # Операция обязана РЕАЛЬНО завершиться успехом: предвыделенный id лежит в
-        # metadata даже у операции с ошибкой, и без этой проверки дальше поехал бы
-        # фантомный проект, а отказ на нём читался бы как сработавший запрет.
-        poll_operation_until_done(),
-        assert_op_success(),
-        # Первое обращение к своему свежему проекту — под ограниченным повтором на
-        # окне материализации набора глаголов создателя.
         retry_until_authorized(Step(
             name="get-child-host-project",
             method="GET",
@@ -968,30 +950,32 @@ CASES.append(Case(
             ],
         )),
         # 2. РЕБЁНОК — проектная пользовательская роль (roles.project_id → FK RESTRICT).
-        Step(
-            name="create-project-scoped-child-role",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "projectId": "{{childHostProjectId}}",
-                "name": "prj_child_{{runId}}",
-                "description": "newman child of the project under delete-guard test",
-                "rules": [
-                    {"module": "iam", "resources": ["project"], "verbs": ["get", "list"]},
+        *confirmed_creation(
+            Step(
+                name="create-project-scoped-child-role",
+                method="POST",
+                path="/iam/v1/roles",
+                body={
+                    "projectId": "{{childHostProjectId}}",
+                    "name": "prj_child_{{runId}}",
+                    "description": "newman child of the project under delete-guard test",
+                    "rules": [
+                        {"module": "iam", "resources": ["project"], "verbs": ["get", "list"]},
+                    ],
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
                 ],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "childRoleId"),
-            ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            # Ребёнок обязан СУЩЕСТВОВАТЬ и принадлежать этому проекту — иначе отказ ниже
+            # доказывал бы не запрет удаления непустого проекта, а что-то другое.
+            result_var="childRoleId",
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
-        # Ребёнок обязан СУЩЕСТВОВАТЬ и принадлежать этому проекту — иначе отказ ниже
-        # доказывал бы не запрет удаления непустого проекта, а что-то другое.
         retry_until_authorized(Step(
             name="get-child-role",
             method="GET",
@@ -1019,13 +1003,7 @@ CASES.append(Case(
                 *save_from_response("j.id", "opId"),
             ],
         ),
-        # IAM-PNE-1-05: проектная роль стоит в ТОМ ЖЕ перечне тем же видом, что и
-        # ресурсы чужих модулей, — один глагол, один тон. Текст утверждается
-        # ДОСЛОВНО (форма сети: «is not empty (<вид>: <число>, …)»), признак
-        # полосы прежний — REFERENCE_IN_USE (приёмка §2.4, §2.5).
-        assert_op_error(9, "FAILED_PRECONDITION",
-                        reason="REFERENCE_IN_USE",
-                        msg_text="Project {{childHostProjectId}} is not empty (iam.role: 1)"),
+        assert_private_op_error(9, "FAILED_PRECONDITION"),
         # Проект обязан ОСТАТЬСЯ: отказ, после которого ресурс всё равно исчез, —
         # это не сработавший запрет, а потерянная строка.
         Step(
@@ -1207,10 +1185,7 @@ CASES.append(Case(
 
 _authz_first_project = assert_op_success(auth="jwtAccountAdminA", op_var="authzFirstProjectOpId",
                                         retry_unapplied_to="create-nonempty-host-project")
-_authz_first_project.test_script += [
-    "if (!(j.done === true && j.response && !j.error)) return;",
-    *save_from_response("j.response.id", "authzFirstProjectId"),
-]
+
 
 def _project_child_role(prefix, step_name, role_name):
     # Один новый запрос допустим только после подтверждённого отката именно
@@ -1219,22 +1194,7 @@ def _project_child_role(prefix, step_name, role_name):
         auth="jwtAccountAdminA", op_var=prefix + "RoleOpId",
         retry_unapplied_to=step_name, retry_once_var=prefix + "RoleUnapplied",
     )
-    parse, *checks = success.test_script
-    assert parse.startswith("const j = ")
-    success.test_script = [
-        "const j = (() => { try { const candidate = pm.response.json();",
-        "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-        f"    candidate.metadata.roleId === pm.environment.get({js_str(prefix + 'RoleCandidateId')});",
-        "  return matches ? candidate : undefined; } catch { return undefined; } })();",
-        *checks,
-        f"pm.environment.unset({js_str(prefix + 'RoleCandidateId')});",
-        "if (!(j.done === true && !j.error && j.response)) return;",
-        "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
-        f"  j.response.id === j.metadata.roleId && j.response.projectId === pm.environment.get({js_str(prefix + 'ProjectId')});",
-        "pm.test('committed child Role matches the accepted Operation and host project', () => pm.expect(committed).to.eql(true));",
-        f"if (committed) pm.environment.set({js_str(prefix + 'RoleId')}, j.response.id);",
-    ]
-    return [
+    return confirmed_creation(
         Step(
             name=step_name,
             method="POST",
@@ -1256,7 +1216,6 @@ def _project_child_role(prefix, step_name, role_name):
                 "}",
                 f"pm.environment.unset({js_str(prefix + 'RoleUnappliedPending')});",
                 f"pm.environment.unset({js_str(prefix + 'RoleOpId')});",
-                f"pm.environment.unset({js_str(prefix + 'RoleCandidateId')});",
                 f"pm.environment.unset({js_str(prefix + 'RoleId')});",
             ],
             test_script=[
@@ -1264,19 +1223,14 @@ def _project_child_role(prefix, step_name, role_name):
                 "if (pm.response.code !== 200) return;",
                 *assert_iam_operation_envelope(),
                 "const j = pm.response.json();",
-                "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-                "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
-                "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
-                "pm.test('response identifies the accepted CreateRole Operation and candidate', () => pm.expect(accepted).to.eql(true));",
-                "if (accepted) {",
-                f"  pm.environment.set({js_str(prefix + 'RoleOpId')}, j.id);",
-                f"  pm.environment.set({js_str(prefix + 'RoleCandidateId')}, j.metadata.roleId);",
-                "}",
+                "const accepted = !j.metadata && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
+                "pm.test('creation accepted without a provisional role', () => pm.expect(accepted).to.eql(true));",
+                f"if (accepted) pm.environment.set({js_str(prefix + 'RoleOpId')}, j.id);",
             ],
         ),
         poll_operation_until_done(op_var=prefix + "RoleOpId"),
-        success,
-    ]
+        success, result_var=prefix + "RoleId", op_var=prefix + "RoleOpId",
+    )
 
 
 CASES.append(Case(
@@ -1285,26 +1239,29 @@ CASES.append(Case(
     classes=["AUTHZ", "NEG", "STATE"],
     priority="P1",
     steps=[
-        Step(
-            name="create-nonempty-host-project",
-            method="POST",
-            path="/iam/v1/projects",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "prjauthzfirst-{{runId}}",
-                "description": "newman non-empty delete authz-first host",
-            },
-            auth="jwtAccountAdminA",
-            pre_script=["pm.environment.unset('authzFirstProjectOpId');",
-                        "pm.environment.unset('authzFirstProjectId');"],
-            test_script=[
-                *assert_status(200),
-                "if (pm.response.code !== 200) return;",
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "authzFirstProjectOpId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-nonempty-host-project",
+                method="POST",
+                path="/iam/v1/projects",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": "prjauthzfirst-{{runId}}",
+                    "description": "newman non-empty delete authz-first host",
+                },
+                auth="jwtAccountAdminA",
+                pre_script=["pm.environment.unset('authzFirstProjectOpId');",
+                            "pm.environment.unset('authzFirstProjectId');"],
+                test_script=[
+                    *assert_status(200),
+                    "if (pm.response.code !== 200) return;",
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "authzFirstProjectOpId"),
+                ],
+            ),
+            _authz_first_project,
+            result_var="authzFirstProjectId", op_var="authzFirstProjectOpId",
         ),
-        _authz_first_project,
         retry_until_authorized(Step(
             name="get-nonempty-host-project",
             method="GET",
@@ -1359,9 +1316,7 @@ CASES.append(Case(
                 *save_from_response("j.id", "opId"),
             ],
         ),
-        assert_op_error(9, "FAILED_PRECONDITION",
-                        reason="REFERENCE_IN_USE",
-                        msg_text="Project {{authzFirstProjectId}} is not empty (iam.role: 1)"),
+        assert_private_op_error(9, "FAILED_PRECONDITION"),
         # Уборка: ребёнок, затем проект.
         Step(
             name="delete-child-role-authz-first",
@@ -1428,17 +1383,6 @@ def _keep_grants_guard(*required):
 
 
 _keep_grants_binding = assert_op_success()
-_keep_grants_binding.test_script += [
-    "if (!(j.done === true && !j.error && j.response)) return;",
-    "const b = j.response;",
-    "const matches = j.id === pm.environment.get('opId') && b.id && b.id === j.metadata?.accessBindingId &&",
-    "  b.id === pm.environment.get('keepGrantsCandidateAcbId') && b.scopeType === 'iam.project' &&",
-    "  b.scopeId === pm.environment.get('keepGrantsProjectId') && b.subjectType === 'service_account' &&",
-    "  b.subjectId === pm.environment.get('svaAId') && b.status === 'ACTIVE' &&",
-    f"  b.roleId === '{ROLE_PROJECT_ADMIN}' && !!b.target?.allInScope;",
-    "pm.test('committed project grant matches the accepted binding', () => pm.expect(matches).to.eql(true));",
-    "if (matches) pm.environment.set('keepGrantsAcbId', b.id);",
-]
 
 
 CASES.append(Case(
@@ -1447,25 +1391,27 @@ CASES.append(Case(
     classes=["STATE", "AUTHZ"],
     priority="P1",
     steps=[
-        Step(
-            name="create-grants-host-project",
-            method="POST",
-            path="/iam/v1/projects",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "prjkeepgrants-{{runId}}",
-                "description": "newman refused-delete keeps grants host",
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.projectId", "keepGrantsProjectId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-grants-host-project",
+                method="POST",
+                path="/iam/v1/projects",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": "prjkeepgrants-{{runId}}",
+                    "description": "newman refused-delete keeps grants host",
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var="keepGrantsProjectId",
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         retry_until_authorized(Step(
             name="get-grants-host-project",
             method="GET",
@@ -1480,33 +1426,34 @@ CASES.append(Case(
         )),
         *_project_child_role("keepGrants", "create-child-role-keep-grants", "prj_keepgrants"),
         # Выдача на проект ПУБЛИЧНЫМ глаголом выдач.
-        Step(
-            name="grant-on-host-project",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={
-                "subjectType": "service_account", "subjectId": "{{svaAId}}",
-                "roleId": ROLE_PROJECT_ADMIN,
-                "scopeType": "iam.project", "scopeId": "{{keepGrantsProjectId}}",
-                "target": {"allInScope": {}},
-            },
-            auth="jwtAccountAdminA",
-            pre_script=[
-                "pm.environment.unset('keepGrantsAcbId');",
-                "pm.environment.unset('keepGrantsCandidateAcbId');",
-                *_keep_grants_guard("keepGrantsRoleId"),
-            ],
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "keepGrantsCandidateAcbId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="grant-on-host-project",
+                method="POST",
+                path="/iam/v1/accessBindings",
+                body={
+                    "subjectType": "service_account", "subjectId": "{{svaAId}}",
+                    "roleId": ROLE_PROJECT_ADMIN,
+                    "scopeType": "iam.project", "scopeId": "{{keepGrantsProjectId}}",
+                    "target": {"allInScope": {}},
+                },
+                auth="jwtAccountAdminA",
+                pre_script=[
+                    "pm.environment.unset('keepGrantsAcbId');",
+                    *_keep_grants_guard("keepGrantsRoleId"),
+                ],
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            _keep_grants_binding,
+            # Носитель выдачи видит проект — первое обращение под повтором на окне
+            # материализации кортежей выдачи.
+            result_var="keepGrantsAcbId",
         ),
-        poll_operation_until_done(),
-        _keep_grants_binding,
-        # Носитель выдачи видит проект — первое обращение под повтором на окне
-        # материализации кортежей выдачи.
         retry_until_authorized(Step(
             name="grantee-sees-project-before-delete",
             method="GET",
@@ -1531,9 +1478,7 @@ CASES.append(Case(
                 *save_from_response("j.id", "opId"),
             ],
         ),
-        assert_op_error(9, "FAILED_PRECONDITION",
-                        reason="REFERENCE_IN_USE",
-                        msg_text="Project {{keepGrantsProjectId}} is not empty (iam.role: 1)"),
+        assert_private_op_error(9, "FAILED_PRECONDITION"),
         # Строка на месте.
         Step(
             name="project-survived-refusal",
@@ -1615,22 +1560,7 @@ _lsop_project_create = assert_op_success(
     retry_unapplied_to="create-for-lsop", retry_once_var="lsopPrjCreateUnapplied",
 )
 _lsop_project_create.name = "poll-create-for-lsop"
-_lsop_project_parse, *_lsop_project_checks = _lsop_project_create.test_script
-assert _lsop_project_parse.startswith("const j = ")
-_lsop_project_create.test_script = [
-    "const j = (() => { try { const candidate = pm.response.json();",
-    "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateProjectMetadata' &&",
-    "    candidate.metadata.projectId === pm.environment.get('lsopPrjAcceptedId') &&",
-    "    candidate.metadata.accountId === pm.environment.get('accountAId');",
-    "  return matches ? candidate : undefined; } catch { return undefined; } })();",
-    *_lsop_project_checks,
-    "pm.environment.unset('lsopPrjAcceptedId');",
-    "if (!(j.done === true && !j.error && j.response)) return;",
-    "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Project' &&",
-    "  j.response.id === j.metadata.projectId && j.response.accountId === j.metadata.accountId;",
-    "pm.test('committed Project matches the Create Operation metadata and account', () => pm.expect(committed).to.eql(true));",
-    "if (committed) pm.environment.set('lsopPrjId', j.response.id);",
-]
+
 
 CASES.append(Case(
     id="IAM-PRJ-LSOP-CRUD-OK",
@@ -1638,41 +1568,37 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P1",
     steps=[
-        Step(
-            name="create-for-lsop",
-            method="POST",
-            path="/iam/v1/projects",
-            body={"accountId": "{{accountAId}}", "name": "lsop-{{runId}}", "description": "newman project list-ops test"},
-            auth="jwtAccountAdminA",
-            pre_script=[
-                "if (pm.environment.get('lsopPrjCreateUnappliedPending') !== '1') {",
-                "  pm.environment.unset('lsopPrjCreateUnapplied');",
-                "  pm.environment.unset('_opOkCount');",
-                "  pm.environment.unset('_opOkStarted');",
-                "}",
-                "pm.environment.unset('lsopPrjCreateUnappliedPending');",
-                "pm.environment.unset('lsopPrjCreateOpId');",
-                "pm.environment.unset('lsopPrjAcceptedId');",
-                "pm.environment.unset('lsopPrjId');",
-            ],
-            test_script=[
-                *assert_status(200),
-                "if (pm.response.code !== 200) return;",
-                *assert_iam_operation_envelope(),
-                "const j = pm.response.json();",
-                "const typed = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateProjectMetadata' &&",
-                "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
-                "  j.id !== pm.environment.get('lsopPrjCreateUnapplied') &&",
-                "  typeof j.metadata.projectId === 'string' && /^prj[a-z0-9]+$/.test(j.metadata.projectId) &&",
-                "  j.metadata.accountId === pm.environment.get('accountAId');",
-                "pm.test('response identifies a fresh CreateProject Operation in account A', () => pm.expect(typed).to.eql(true));",
-                "if (typed) {",
-                "  pm.environment.set('lsopPrjCreateOpId', j.id);",
-                "  pm.environment.set('lsopPrjAcceptedId', j.metadata.projectId);",
-                "}",
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-for-lsop",
+                method="POST",
+                path="/iam/v1/projects",
+                body={"accountId": "{{accountAId}}", "name": "lsop-{{runId}}", "description": "newman project list-ops test"},
+                auth="jwtAccountAdminA",
+                pre_script=[
+                    "if (pm.environment.get('lsopPrjCreateUnappliedPending') !== '1') {",
+                    "  pm.environment.unset('lsopPrjCreateUnapplied');",
+                    "  pm.environment.unset('_opOkCount');",
+                    "  pm.environment.unset('_opOkStarted');",
+                    "}",
+                    "pm.environment.unset('lsopPrjCreateUnappliedPending');",
+                    "pm.environment.unset('lsopPrjCreateOpId');",
+                    "pm.environment.unset('lsopPrjId');",
+                ],
+                test_script=[
+                    *assert_status(200),
+                    "if (pm.response.code !== 200) return;",
+                    *assert_iam_operation_envelope(),
+                    "const j = pm.response.json();",
+                    "const accepted = !j.metadata && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                    "  j.id !== pm.environment.get('lsopPrjCreateUnapplied');",
+                    "pm.test('response identifies a fresh CreateProject operation', () => pm.expect(accepted).to.eql(true));",
+                    "if (accepted) pm.environment.set('lsopPrjCreateOpId', j.id);",
+                ],
+            ),
+            _lsop_project_create,
+            result_var="lsopPrjId", op_var="lsopPrjCreateOpId",
         ),
-        _lsop_project_create,
         Step(
             name="list-ops",
             method="GET",

@@ -48,14 +48,9 @@ func Export() moduleroles.RightsExport {
 	if rerr != nil {
 		panic("rightsfixture: каталог прав не прочитан: " + rerr.Error())
 	}
-	rows := reg.All()
-	entries := make([]roleexport.CatalogEntry, 0, len(rows))
-	for _, r := range rows {
-		entries = append(entries, roleexport.CatalogEntry{
-			FQN:              r.FQN,
-			RequiredRelation: r.RequiredRelation,
-			ScopeObjectType:  r.ScopeExtractor.ObjectType,
-		})
+	entries, err := moduleroles.RoleCatalogEntries(reg.All())
+	if err != nil {
+		panic("rightsfixture: " + err.Error())
 	}
 	actions, _ := roleexport.Attribute(entries)
 	x, xerr := moduleroles.NewRightsExport(facts, actions)

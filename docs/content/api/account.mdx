@@ -41,10 +41,10 @@ import dedent from 'ts-dedent'
 :::
 
 :::info Вместе с аккаунтом создаётся проект `default`
-Create — **одна транзакция на два ресурса**: с аккаунтом заводится проект с именем `default`.
-Его идентификатор приходит в `Operation.metadata.defaultProjectId` ещё до завершения операции,
-поэтому искать его списком не нужно. Проект обычный — ничем не выделен, переименовывается и
-удаляется как любой другой; но пока он есть, **аккаунт не удалится** (см. таблицу ошибок).
+Аккаунт и его проект создаются в одной транзакции. Дождитесь успешного исхода
+операции и запросите список проектов созданного аккаунта с фильтром по имени
+`default`. Для этого требуется право чтения списка. Проект можно переименовать
+или удалить. Пока он существует, удалить аккаунт нельзя.
 :::
 
 ## Поля
@@ -135,9 +135,9 @@ handler возвращает 200 и только те аккаунты, где �
   `}
 </CodeBlock>
 
-Отвергается **в том числе ваш собственный верный идентификатор** — отказ не о том, что значение
-не то, а о том, что поля на входе нет. Асинхронно: ответ — `Operation` с `response: Account` и
-`metadata: { accountId, defaultProjectId }`.
+Сервер отклонит даже ваш собственный идентификатор в этом поле. После
+принятия команды следите за [операцией](/api/operations). Публичная
+квитанция не содержит идентификатор проекта по умолчанию.
 
 **Идентификатор аккаунта можно указать полем `id`; не указан — его выдаёт служба.** Пустая строка
 и отсутствие поля — одно и то же. Указанный идентификатор:
@@ -165,15 +165,14 @@ handler возвращает 200 и только те аккаунты, где �
 - задаётся только администратором облака. Остальные получают синхронный `PERMISSION_DENIED`,
   одинаковый для занятого и свободного идентификатора;
 - выдаётся один раз: занятый живым аккаунтом либо выданный когда-либо — в том числе удалённому —
-  отвечает `ALREADY_EXISTS` `Account <id> already exists` в исходе операции. Без имени имя аккаунта
+  даёт код `ALREADY_EXISTS` в исходе операции. Если имя не задано, оно
   равно этому идентификатору.
 
 **Строка обозначает не больше одного аккаунта.** Идентификатор не совпадает с именем или
 идентификатором другого живого аккаунта, имя — с идентификатором другого живого аккаунта; совпадение
 судится после замены похожих знаков (`o` → `0`, `i` и `l` → `1`): при живом `dlputi1u` строки
-`dlputilu` и `dlput11u` заняты. Присланный `id` в таком конфликте отвечает `Account <id> already
-exists` — при любом имени; имя — `Account with name <name> already exists`, тем же текстом, что при
-конфликте с чужим именем. Имена между собой сравниваются побайтово, как прежде. Строка, занятая
+`dlputilu` и `dlput11u` заняты. При конфликте имени или идентификатора
+квитанция содержит код `ALREADY_EXISTS`. Имена между собой сравниваются побайтово, как прежде. Строка, занятая
 именем, освобождается правкой этого имени или удалением аккаунта; идентификатор удалённого аккаунта
 повторно идентификатором не выдаётся.
 
@@ -246,8 +245,9 @@ immutable** — его наличие в `updateMask` вернёт `INVALID_ARGU
 
 <ApiOperation method="GET" endpoint="/iam/v1/accounts/{account_id}/operations">
 
-Возвращает операции над самим ресурсом Account (Create/Update/Delete этого аккаунта). Sync,
-курсорная пагинация. Требует `v_list`.
+С правом `v_list` возвращает ваши операции над аккаунтом. Чтобы увидеть записи
+всех авторов, нужны отдельное разрешение на историю этого аккаунта и параметр
+`allAuthors=true`. Подробнее о [составе журнала](/api/operations).
 
 </ApiOperation>
 
@@ -255,9 +255,9 @@ immutable** — его наличие в `updateMask` вернёт `INVALID_ARGU
 
 <ApiOperation method="GET" endpoint="/iam/v1/accounts/{account_id}/operations:all">
 
-Агрегированный журнал: **все** IAM-операции, чей владеющий ресурс принадлежит аккаунту
-(Account / Project / SA / Group + изменения членства + удаление пользователей +
-account-scoped AccessBinding). Sync, курсор `(createdAt, id)` ASC. Требует `v_list`.
+Владелец аккаунта, администратор аккаунта или администратор облака может
+запросить краткую историю в пределах своей области доступа. Само право
+`v_list` эту ленту не открывает.
 
 <CodeBlock language="bash">
   {dedent`
@@ -278,10 +278,11 @@ account-scoped AccessBinding). Sync, курсор `(createdAt, id)` ASC. Тре�
     <tr><td><code>ownerUserId</code> присутствует в теле <code>Create</code> — <strong>с любым значением, включая ваше собственное</strong></td><td><code>INVALID_ARGUMENT</code></td><td><code>"Illegal argument ownerUserId (derived from caller)"</code>. Синхронно, до заведения операции: поле выходное, на входе его нет</td></tr>
     <tr><td><code>id</code> в теле <code>Create</code> не в форме, которую выдаёт служба</td><td><code>INVALID_ARGUMENT</code></td><td><code>"invalid account id '&lt;id&gt;'"</code>, поле <code>id</code>. Синхронно, до заведения операции и до вопроса о праве</td></tr>
     <tr><td><code>id</code> в теле <code>Create</code> от того, кто не администратор облака</td><td><code>PERMISSION_DENIED</code></td><td><code>"permission denied"</code>. Синхронно, до операции; ответ не зависит от того, занят ли идентификатор. Модель прав недоступна — <code>UNAVAILABLE</code> <code>"authz backend unavailable"</code>, повтор осмыслен</td></tr>
-    <tr><td><code>id</code> занят живым аккаунтом либо выдан когда-либо</td><td><code>ALREADY_EXISTS</code></td><td><code>"Account &lt;id&gt; already exists"</code> в исходе операции. Текст один для живого, удалённого и посеянного; повтор того же запроса получает тот же отказ</td></tr>
+    <tr><td><code>id</code> занят живым аккаунтом либо выдан когда-либо</td><td><code>ALREADY_EXISTS</code></td><td>Код одинаков для живого и удалённого аккаунта. Подробности конфликта скрыты.</td></tr>
     <tr><td><code>name</code> в форме идентификатора аккаунта, не равный собственному <code>id</code></td><td><code>INVALID_ARGUMENT</code></td><td><code>"Illegal argument name: the account id form is reserved for the account's own id"</code>. На <code>Create</code> и <code>Update</code></td></tr>
     <tr><td><code>name</code> начинается с <code>personal-cloud-</code> (на <code>Update</code> — только когда имя меняется)</td><td><code>INVALID_ARGUMENT</code></td><td><code>"Illegal argument name: prefix 'personal-cloud-' is reserved for personal accounts"</code>. Синхронно, до заведения операции; имя негодной формы получает прежний отказ формы. Правка прочих полей личного аккаунта и повтор его текущего имени не отвергаются</td></tr>
     <tr><td><code>ownerUserId</code> в <code>updateMask</code></td><td><code>INVALID_ARGUMENT</code></td><td><code>"ownerUserId is immutable after Account.Create"</code></td></tr>
+    <tr><td colSpan={3}>При отказе удаления подробности ниже доступны только при подтверждённом праве видеть связанную запись. В остальных случаях ориентируйтесь на код.</td></tr>
     <tr><td><strong>Delete аккаунта с проектами</strong></td><td><code>FAILED_PRECONDITION</code></td><td><code>"Account &lt;id&gt; contains projects and cannot be deleted: delete Project &lt;P&gt; first (projects: &lt;N&gt;)"</code> в исходе операции, <code>REFERENCE_IN_USE</code>, <code>metadata</code> <code>&#123;resource_type: project, resource_id, remaining&#125;</code>. Сначала удалить все проекты аккаунта — <strong>включая созданный вместе с ним <code>default</code></strong></td></tr>
     <tr><td>Delete аккаунта с сервисными аккаунтами, группами или собственными ролями</td><td><code>FAILED_PRECONDITION</code></td><td><code>"Account &lt;id&gt; contains service accounts | groups | custom roles and cannot be deleted: delete ServiceAccount | Group | Role &lt;id&gt; first (service accounts | groups | custom roles: &lt;N&gt;)"</code> в исходе операции, <code>REFERENCE_IN_USE</code>, <code>metadata.resource_type</code> — <code>service_account</code> · <code>group</code> · <code>role</code>. Назван первый держащий (наименьший <code>id</code>) первого вида в порядке проекты → сервисные аккаунты → группы → роли; держащих уже нет — <code>"…: nothing holds it now, retry the deletion"</code> и пустой <code>metadata</code></td></tr>
     <tr><td>Нет нужного отношения</td><td><code>PERMISSION_DENIED</code></td><td>Authz-Check не прошёл</td></tr>

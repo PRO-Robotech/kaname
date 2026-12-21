@@ -13,8 +13,8 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 
-	"github.com/PRO-Robotech/corelib/operations/operationspb"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	subscriptionv1 "github.com/PRO-Robotech/corelib/api/corelib/subscription"
@@ -23,7 +23,7 @@ import (
 
 // registerPublicServices — публичные RPC + OperationService на внешний listener.
 func registerPublicServices(srv grpc.ServiceRegistrar, svcs *services, opsRepo operations.Repo) {
-	operationpb.RegisterOperationServiceServer(srv, operationspb.NewHandler(opsRepo))
+	operationpb.RegisterOperationServiceServer(srv, shared.PublicOperationHandler(opsRepo))
 	if svcs != nil && svcs.accountHandler != nil {
 		iamv1.RegisterAccountServiceServer(srv, svcs.accountHandler)
 	}

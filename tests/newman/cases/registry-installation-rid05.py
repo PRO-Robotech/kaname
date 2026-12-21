@@ -41,6 +41,7 @@ __MISSING__
 }""".strip()
 _POST=r"""
 const op=pm.response.json();
+pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));
 pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);
 pm.environment.set('rid05ActionOperationId',op.id);
 """.strip()
@@ -51,21 +52,20 @@ pm.test('same real Operation bounded polling',()=>{
  pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid05ActionDeadline')));pm.expect(Number(pm.environment.get('rid05Polls'))).to.be.below(5000);
 });
 pm.environment.set('rid05Polls',String(Number(pm.environment.get('rid05Polls'))+1));
-if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{
- pm.test('done success exact requested response identity',()=>{
-  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;
-  if(e.path==='/iam/v1/accessBindings'){
-   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);
-  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}
- });
- pm.environment.set('rid05ActionResponse',JSON.stringify(op.response));pm.environment.set('rid05ActionResourceId',op.response.id);
-}
+pm.test('exact actor receipt without resource data',()=>{
+ pm.expect(op.error||null).to.eql(null);
+ pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid05ActionOperationId'),op.done===true));
+});
+if(!op.done && op.id===pm.environment.get('rid05ActionOperationId') && Number(pm.environment.get('rid05Polls'))<5000 && Date.now()<Number(pm.environment.get('rid05ActionDeadline'))){
+ pm.execution.setNextRequest(pm.info.requestName);
+}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}
 """.strip()
 _DELETE_POLL=r"""const e=JSON.parse(pm.environment.get('rid05Expected')),op=pm.response.json();
 pm.test('same actual O-owned Delete Operation and deadline',()=>{pm.expect(op.id).to.eql(pm.environment.get('rid05ActionOperationId'));pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid05ActionDeadline')));pm.expect(Number(pm.environment.get('rid05Polls'))).to.be.below(5000);});
 pm.environment.set('rid05Polls',String(Number(pm.environment.get('rid05Polls'))+1));
 // Повторяем ту же операцию только в исходных пределах счётчика и deadline, с реальной паузой.
 if(!op.done && op.id===pm.environment.get('rid05ActionOperationId') && Number(pm.environment.get('rid05Polls'))<5000 && Date.now()<Number(pm.environment.get('rid05ActionDeadline'))){
+ pm.test('minimal pending Delete',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));
  const _rid05Pause=Math.min(100,Math.max(0,Number(pm.environment.get('rid05ActionDeadline'))-Date.now()));
  const _rid05PollStarted=Date.now();while(Date.now()-_rid05PollStarted<_rid05Pause)void 0;
  pm.execution.setNextRequest(pm.info.requestName);
@@ -74,17 +74,38 @@ if(!op.done && op.id===pm.environment.get('rid05ActionOperationId') && Number(pm
   const c=e.deleteContract,creator=e.snapshot.projection.serviceAccounts.find(sa=>sa.id===e.oldCreatorId);
   pm.expect(!!c&&c.caseId===e.caseId&&c.resourceId===e.oldCreatorId&&creator&&c.accountId===creator.accountId&&c.operatorId===e.operatorId).to.eql(true);
   pm.expect(op.done).to.eql(true);
-  // Explicit outcome evidence prevents the generator from appending a success-only
-  // Delete fallback to the lawful FAILED guard case. The full skeleton stays strict.
-  pm.expect(op.error).to.eql(c.operation.error);
-  // The full canonical typed skeleton is derived BEFORE this mutation. Only
-  // allocated Operation ID and its two clocks are dynamic, and each is checked.
-  pm.expect(Object.keys(op).sort()).to.eql(Object.keys(c.operation).sort());
-  Object.keys(c.operation).filter(k=>!['id','createdAt','modifiedAt'].includes(k)).forEach(k=>pm.expect(op[k]).to.eql(c.operation[k]));
-  const created=Date.parse(op.createdAt),modified=Date.parse(op.modifiedAt),lower=Date.parse(c.notBefore),upper=Date.parse(c.notAfter);
-  pm.expect(Number.isFinite(created)&&Number.isFinite(modified)&&Number.isFinite(lower)&&Number.isFinite(upper)&&created>=lower&&created<=modified&&modified<=upper).to.eql(true);
+  // The committed metadata and clocks are checked on PRIMARY by the Go observer.
+  const stored=c.operation, failed=e.caseId.includes('-ACTIVE-DELEGATE-DELETE-ACT');
+  pm.expect(stored.done).to.eql(true);
+  pm.expect(stored.principalId).to.eql(e.operatorId);
+  pm.expect(stored.metadata.serviceAccountId).to.eql(e.oldCreatorId);
+  pm.expect(stored.metadata.accountId).to.eql(c.accountId);
+  pm.expect(Date.parse(c.notBefore)<=Date.parse(c.notAfter)).to.eql(true);
+  pm.expect(stored.error&&stored.error.code).to.eql(failed?9:undefined);
+  const expected=ridReceipt(pm.environment.get('rid05ActionOperationId'),true,failed?9:undefined);
+  pm.expect(op.error).to.eql(expected.error);
+  pm.expect(op).to.eql(expected);
  });
 }""".strip()
+_VERIFY_RECEIPT=r"""const e=JSON.parse(pm.environment.get('rid05Expected')),stored=e.operation;
+const current=pm.response.json(), key='rid05VerifyPolls', polls=Number(pm.environment.get(key)||'0');
+const deadlineKey='rid05VerifyDeadline', deadline=Number(pm.environment.get(deadlineKey)||Date.now()+30000);
+if(!current.done && current.id===stored.id && polls<50 && Date.now()<deadline){
+ pm.test('minimal pending response from the same operation',()=>pm.expect(current).to.eql(ridReceipt(stored.id,false)));
+ pm.environment.set(key,String(polls+1));
+ pm.environment.set(deadlineKey,String(deadline));
+ const pause=Date.now();while(Date.now()-pause<100)void 0;
+ pm.execution.setNextRequest(pm.info.requestName);
+ return;
+}
+pm.test('owner Delete receipt agrees with PRIMARY outcome',()=>{
+ pm.expect(stored.principalId).to.eql(e.operatorId);
+ pm.expect(stored.done).to.eql(true);
+ pm.expect(stored.metadata.serviceAccountId).to.eql(e.oldCreatorId);
+ const code=stored.error&&stored.error.code;
+ pm.expect(code).to.eql(e.denied?9:undefined);
+ pm.expect(current).to.eql(ridReceipt(stored.id,true,code));
+});""".strip()
 _PHASES=[
  ('registry-installation-rid05-S1-KEYS-AND-REFERENCES-CLEAN', 'S1', 'KEYS-AND-REFERENCES-CLEAN', 'KEYS-AND-REFERENCES-CLEAN', 'READ', False, False, False, False, True),
  ('registry-installation-rid05-S1-DELETED-C-SNAPSHOT', 'S1', 'DELETED-C-SNAPSHOT', 'DELETED-C-SNAPSHOT', 'READ', False, False, False, False, False),
@@ -132,15 +153,15 @@ for case_id,mode,suffix,scenario,phase,delete,token,recovery,c2,present in _PHAS
   steps.append(Step(name='old-standing-key-token-refusal',method='POST',path='/iam/v1/token',auth='anonymous',follow_redirects=False,cookie_jar=False,form=[('grant_type','client_credentials'),('client_assertion_type','urn:ietf:params:oauth:client-assertion-type:jwt-bearer'),('client_assertion','{{rid05ClientAssertion}}'),('audience','https://kaname.local')],pre_script=["const e=JSON.parse(pm.environment.get('rid05Expected'));pm.test('fresh originalC signature before real authn request',()=>pm.expect(Date.now()).to.be.below(Date.parse(e.assertionExpiresAt)));pm.request.url=pm.environment.get('rid05IssuanceOrigin')+'/iam/v1/token';"],test_script=[*assert_status(401),"pm.test('revoked/deleted original standing credential refused, no sole-cause claim',()=>pm.expect(pm.response.json().error).to.eql('invalid_client'));"]))
  if phase=='ACT':
   if not delete:steps.append(Step(name='actual-I',method='GET',path='/iam/v1/me',auth='jwtRIDIssuer',test_script=[*assert_status(200),"const e=JSON.parse(pm.environment.get('rid05Expected'));pm.test('genuine same issuer',()=>pm.expect(pm.response.json().subject).to.eql('service_account:'+e.issuerId));"]))
-  outcome=[*assert_status(403),"pm.test('synchronous oldcreator/no-revival grant refusal',()=>{const j=pm.response.json();pm.expect(j.code).to.eql(7);pm.expect(j.message).to.eql('permission denied');pm.expect(j.id).to.eql(undefined);});"] if denied and not delete else [*assert_status(200),*_POST.splitlines()]
+  outcome=[*assert_status(403),"pm.test('synchronous oldcreator/no-revival grant refusal',()=>{const j=pm.response.json();pm.expect(j.code).to.eql(7);pm.expect(j.message).to.eql('permission denied');pm.expect(j.id).to.eql(undefined);});"] if denied and not delete else [*assert_status(200),*RID_PUBLIC_RECEIPT.splitlines(), *_POST.splitlines()]
   path='/iam/v1/serviceAccounts/{{rid05DeleteCreator}}' if delete else '/iam/v1/accessBindings'
   pre=["const e=JSON.parse(pm.environment.get('rid05Expected'));pm.environment.set('rid05DeleteCreator',e.oldCreatorId);pm.environment.set('rid05ActionDeadline',String(Date.now()+30000));pm.environment.set('rid05Polls','0');"]
   if not delete:pre.append("pm.request.body.update(JSON.stringify(JSON.parse(pm.environment.get('rid05Expected')).request));")
   if delete:steps.append(Step(name='actual-delete',method='DELETE',path=path,auth='jwtRIDOperator',pre_script=pre,test_script=outcome))
   else:steps.append(Step(name='actual-action',method='POST',path=path,auth='jwtRIDIssuer',body={},pre_script=pre,test_script=outcome))
-  if delete or not denied:steps.append(Step(name='actual-owner-Operation-Get',method='GET',path='/operations/{{rid05ActionOperationId}}',auth='jwtRIDOperator' if delete else 'jwtRIDIssuer',test_script=[*assert_status(200),*(_DELETE_POLL if delete else _POLL).splitlines()]))
+  if delete or not denied:steps.append(Step(name='actual-owner-Operation-Get',method='GET',path='/operations/{{rid05ActionOperationId}}',auth='jwtRIDOperator' if delete else 'jwtRIDIssuer',test_script=[*assert_status(200),*RID_PUBLIC_RECEIPT.splitlines(), *(_DELETE_POLL if delete else _POLL).splitlines()]))
  elif phase=='VERIFY' and (delete or not denied):
-  if delete:steps.append(Step(name='independent-primary-owned-Operation-Get',method='GET',path='/operations/{{rid05PrimaryOperationId}}',auth='jwtRIDOperator',test_script=[*assert_status(200),"pm.test('full actual O-owned Operation equals independent primary',()=>pm.expect(pm.response.json()).to.eql(JSON.parse(pm.environment.get('rid05Expected')).operation));"]))
+  if delete:steps.append(Step(name='independent-primary-owned-Operation-Get',method='GET',path='/operations/{{rid05PrimaryOperationId}}',auth='jwtRIDOperator',test_script=[*assert_status(200),*RID_PUBLIC_RECEIPT.splitlines(), *_VERIFY_RECEIPT.splitlines()]))
   else:steps.append(Step(name='independent-primary-hidden-Operation-Get',method='GET',path='/operations/{{rid05PrimaryOperationId}}',auth='jwtRIDOperator',test_script=[*assert_status(404),"const e=JSON.parse(pm.environment.get('rid05Expected'));pm.test('O is not I Operation owner',()=>pm.expect(pm.response.json()).to.eql({code:5,message:'operation '+e.operation.id+' not found',details:[]}));"]))
  CASES.append(Case(id=case_id,title='RID05 public '+mode+' '+suffix,classes=['CONF','CRUD'],priority='P0',steps=steps))
 CASES=address_own_front(CASES,'RID05 ordinary isolated public HTTPS; tokenleaf uses only parent-scoped owned issuance')

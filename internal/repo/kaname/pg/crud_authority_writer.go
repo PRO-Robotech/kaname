@@ -354,7 +354,10 @@ func (p *CRUDWriters) openCRUDAttempt(ctx context.Context, intent crudIntent, ac
 			var semantic *semanticAuthorityWriteTx
 			semantic, err = stage.authorize(ctx, writer, p.runner.bundle, actor, budget)
 			if err == nil {
-				result, err = newPreparedCRUDWriter(ctx, semantic, lifetime, stage.encodedIntent)
+				err = prepareOperationCreation(ctx, tx, budget)
+				if err == nil {
+					result, err = newPreparedCRUDWriter(ctx, semantic, lifetime, stage.encodedIntent)
+				}
 			}
 		}
 	}

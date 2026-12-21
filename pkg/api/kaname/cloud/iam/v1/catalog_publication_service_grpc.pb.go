@@ -41,7 +41,8 @@ type CatalogPublicationServiceClient interface {
 	// Документ передаёт человек-распорядитель через публичный REST Kaname.
 	PlanPublication(ctx context.Context, in *PlanCatalogPublicationRequest, opts ...grpc.CallOption) (*PlanCatalogPublicationResponse, error)
 	// ApplyPublication — публикует документ, подтверждённый PlanPublication.
-	// Возвращает завершённую Operation; ревизия и дайджест лежат в response.
+	// Возвращает завершённую Operation с исходом публикации. Ревизия и
+	// дайджест доступны в плане. Публичная квитанция их не повторяет.
 	// Изменение модели требует ступени подтверждения личности 2.
 	ApplyPublication(ctx context.Context, in *ApplyCatalogPublicationRequest, opts ...grpc.CallOption) (*operation.Operation, error)
 }
@@ -88,7 +89,8 @@ type CatalogPublicationServiceServer interface {
 	// Документ передаёт человек-распорядитель через публичный REST Kaname.
 	PlanPublication(context.Context, *PlanCatalogPublicationRequest) (*PlanCatalogPublicationResponse, error)
 	// ApplyPublication — публикует документ, подтверждённый PlanPublication.
-	// Возвращает завершённую Operation; ревизия и дайджест лежат в response.
+	// Возвращает завершённую Operation с исходом публикации. Ревизия и
+	// дайджест доступны в плане. Публичная квитанция их не повторяет.
 	// Изменение модели требует ступени подтверждения личности 2.
 	ApplyPublication(context.Context, *ApplyCatalogPublicationRequest) (*operation.Operation, error)
 	mustEmbedUnimplementedCatalogPublicationServiceServer()

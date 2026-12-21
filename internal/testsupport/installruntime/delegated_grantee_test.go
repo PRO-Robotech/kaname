@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -37,19 +38,24 @@ func TestPrepareLifecycleGranteeReplaysOnlyVerifiedTerminalRollback(t *testing.T
 	metadata := func(id string) string {
 		return fmt.Sprintf(`"metadata":{"@type":"type.googleapis.com/kaname.cloud.iam.v1.CreateServiceAccountMetadata","accountId":%q,"serviceAccountId":%q}`, account, id)
 	}
-	pending := func(id, sa string) string {
-		return fmt.Sprintf(`{"id":%q,"done":false,%s}`, id, metadata(sa))
+	pending := func(id string) string {
+		return fmt.Sprintf(`{"id":%q,"done":false,"metadata":null}`, id)
 	}
 	success := func(id, sa string) string {
 		return fmt.Sprintf(`{"id":%q,"done":true,%s,"response":{"@type":"type.googleapis.com/kaname.cloud.iam.v1.ServiceAccount","id":%q,"accountId":%q,"name":%q}}`, id, metadata(sa), sa, account, name)
 	}
-	failed := func(id, sa string, code int, message, extra string) string {
-		return fmt.Sprintf(`{"id":%q,"done":true,%s,"error":{"code":%d,"message":%q}%s}`, id, metadata(sa), code, message, extra)
+	failed := func(id string, code int, message, extra string) string {
+		return fmt.Sprintf(`{"id":%q,"done":true,"metadata":null,"error":{"code":%d,"message":%q}%s}`, id, code, message, extra)
 	}
 	canonical := iamerr.SerializationConflictTerminalText
-	rollback := failed(first, firstSA, 10, canonical, "")
-	post1 := pending(first, firstSA)
-	post2 := pending(second, secondSA)
+	rollback := failed(first, 10, canonical, "")
+	post1 := pending(first)
+	post2 := pending(second)
+	minimal := fmt.Sprintf(`{"id":%q,"done":true,"metadata":null,"response":{"@type":"type.googleapis.com/google.protobuf.Empty","value":{}}}`, first)
+	candidate := fmt.Sprintf(`{"serviceAccounts":[{"id":%q,"accountId":%q,"name":%q}]}`, firstSA, account, name)
+	history := `{"operations":[` + strings.Replace(minimal, `"done":true`, `"description":"Create","done":true`, 1) + `]}`
+	withList := []string{post, get1, "GET /iam/v1/serviceAccounts"}
+	withHistory := []string{post, get1, "GET /iam/v1/serviceAccounts", "GET /iam/v1/serviceAccounts/" + firstSA + "/operations"}
 	oneAttempt := []string{post, get1}
 	twoAttempts := []string{post, get1, post, get2}
 	for _, tc := range []struct {
@@ -62,16 +68,23 @@ func TestPrepareLifecycleGranteeReplaysOnlyVerifiedTerminalRollback(t *testing.T
 	}{
 		{name: "first success", replies: []string{post1, success(first, firstSA)}, wantPaths: oneAttempt, wantID: first},
 		{name: "canonical rollback then success", replies: []string{post1, rollback, post2, success(second, secondSA)}, wantPaths: twoAttempts, wantID: second},
-		{name: "one replay only", replies: []string{post1, rollback, post2, failed(second, secondSA, 10, canonical, "")}, wantPaths: twoAttempts, wantError: "code 10"},
-		{name: "different gRPC code", replies: []string{post1, failed(first, firstSA, 7, canonical, "")}, wantPaths: oneAttempt, wantError: "code 7"},
-		{name: "different message", replies: []string{post1, failed(first, firstSA, 10, "another conflict", "")}, wantPaths: oneAttempt, wantError: "code 10"},
-		{name: "response explicitly null", replies: []string{post1, failed(first, firstSA, 10, canonical, `,"response":null`)}, wantPaths: oneAttempt, wantError: "code 10"},
+		{name: "one replay only", replies: []string{post1, rollback, post2, failed(second, 10, canonical, "")}, wantPaths: twoAttempts, wantError: "code 10"},
+		{name: "different gRPC code", replies: []string{post1, failed(first, 7, canonical, "")}, wantPaths: oneAttempt, wantError: "code 7"},
+		{name: "different message", replies: []string{post1, failed(first, 10, "another conflict", "")}, wantPaths: oneAttempt, wantError: "code 10"},
+		{name: "response explicitly null", replies: []string{post1, failed(first, 10, canonical, `,"response":null`)}, wantPaths: oneAttempt, wantError: "code 10"},
 		{name: "terminal response never polled", replies: []string{rollback}, wantPaths: []string{post}, wantError: "a pending Operation"},
 		{name: "preaccept conflict", replies: []string{`{"code":10}`}, firstHTTP: http.StatusConflict, wantPaths: []string{post}, wantError: "HTTP 409"},
-		{name: "different polled Operation", replies: []string{post1, failed(second, firstSA, 10, canonical, "")}, wantPaths: oneAttempt, wantError: "changed identity"},
-		{name: "different terminal metadata", replies: []string{post1, failed(first, secondSA, 10, canonical, "")}, wantPaths: oneAttempt, wantError: "metadata changed"},
-		{name: "reused Operation not polled", replies: []string{post1, rollback, pending(first, secondSA)}, wantPaths: []string{post, get1, post}, wantError: "reused an Operation or recipient ID"},
-		{name: "reused recipient not polled", replies: []string{post1, rollback, pending(second, firstSA)}, wantPaths: []string{post, get1, post}, wantError: "reused an Operation or recipient ID"},
+		{name: "different polled Operation", replies: []string{post1, failed(second, 10, canonical, "")}, wantPaths: oneAttempt, wantError: "changed identity"},
+		{name: "metadata on rollback", replies: []string{post1, strings.Replace(rollback, `"metadata":null`, metadata(firstSA), 1)}, wantPaths: oneAttempt, wantError: "code 10"},
+		{name: "details on rollback", replies: []string{post1, strings.Replace(rollback, `"code":10`, `"code":10,"details":[{}]`, 1)}, wantPaths: oneAttempt, wantError: "code 10"},
+		{name: "reused Operation not polled", replies: []string{post1, rollback, post1}, wantPaths: []string{post, get1, post}, wantError: "reused an Operation ID"},
+		{name: "provisional recipient refused", replies: []string{post1, rollback, strings.Replace(post2, `"metadata":null`, metadata(firstSA), 1)}, wantPaths: []string{post, get1, post}, wantError: "without metadata"},
+		{name: "inconsistent authorized result", replies: []string{post1, strings.Replace(success(first, firstSA), metadata(firstSA), metadata(secondSA), 1)}, wantPaths: oneAttempt, wantError: "differs"},
+		{name: "receipt and exact creation", replies: []string{post1, minimal, candidate, history}, wantPaths: withHistory, wantID: first},
+		{name: "more candidates", replies: []string{post1, minimal, strings.Replace(candidate, "{", `{"nextPageToken":"rest",`, 1)}, wantPaths: withList, wantError: "one candidate"},
+		{name: "wrong account", replies: []string{post1, minimal, strings.Replace(candidate, account, "other", 1)}, wantPaths: withList, wantError: "differs"},
+		{name: "other operation", replies: []string{post1, minimal, candidate, strings.Replace(history, first, second, 1)}, wantPaths: withHistory, wantError: "missing"},
+		{name: "other action", replies: []string{post1, minimal, candidate, strings.Replace(history, "Create", "Update", 1)}, wantPaths: withHistory, wantError: "invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -115,6 +128,13 @@ func TestPrepareLifecycleGranteeReplaysOnlyVerifiedTerminalRollback(t *testing.T
 			if tc.wantError == "" {
 				require.NoError(t, err)
 				require.Equal(t, tc.wantID, op.ID)
+				if op.ID == second {
+					require.Equal(t, first, op.PreviousOperationID)
+					require.Equal(t, secondSA, op.RecipientID)
+				} else {
+					require.Empty(t, op.PreviousOperationID)
+					require.Equal(t, firstSA, op.RecipientID)
+				}
 			} else {
 				require.ErrorContains(t, err, tc.wantError)
 			}

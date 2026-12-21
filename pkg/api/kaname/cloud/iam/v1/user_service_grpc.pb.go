@@ -412,7 +412,8 @@ type UserServiceClient interface {
 	// and does not lift or set a block. To stop sign-in with the password at
 	// once the administrator blocks the person (Block).
 	ResetAccessKeys(ctx context.Context, in *ResetAccessKeysRequest, opts ...grpc.CallOption) (*operation.Operation, error)
-	// Lists operations for the specified user.
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(ctx context.Context, in *ListUserOperationsRequest, opts ...grpc.CallOption) (*ListUserOperationsResponse, error)
 }
 
@@ -919,7 +920,8 @@ type UserServiceServer interface {
 	// and does not lift or set a block. To stop sign-in with the password at
 	// once the administrator blocks the person (Block).
 	ResetAccessKeys(context.Context, *ResetAccessKeysRequest) (*operation.Operation, error)
-	// Lists operations for the specified user.
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(context.Context, *ListUserOperationsRequest) (*ListUserOperationsResponse, error)
 	mustEmbedUnimplementedUserServiceServer()
 }

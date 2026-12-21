@@ -533,7 +533,9 @@ type ListServiceAccountOperationsRequest struct {
 	// [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// Page token.
-	PageToken     string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Require an explicit grant on this resource to include other authors.
+	AllAuthors    bool `protobuf:"varint,4,opt,name=all_authors,json=allAuthors,proto3" json:"all_authors,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -587,6 +589,13 @@ func (x *ListServiceAccountOperationsRequest) GetPageToken() string {
 		return x.PageToken
 	}
 	return ""
+}
+
+func (x *ListServiceAccountOperationsRequest) GetAllAuthors() bool {
+	if x != nil {
+		return x.AllAuthors
+	}
+	return false
 }
 
 type ListServiceAccountOperationsResponse struct {
@@ -692,17 +701,19 @@ const file_kaname_cloud_iam_v1_service_account_service_proto_rawDesc = "" +
 	"\x1cDisableServiceAccountRequest\x12,\n" +
 	"\x12service_account_id\x18\x01 \x01(\tR\x10serviceAccountId\"K\n" +
 	"\x1bEnableServiceAccountRequest\x12,\n" +
-	"\x12service_account_id\x18\x01 \x01(\tR\x10serviceAccountId\"\x8f\x01\n" +
+	"\x12service_account_id\x18\x01 \x01(\tR\x10serviceAccountId\"\xb0\x01\n" +
 	"#ListServiceAccountOperationsRequest\x12,\n" +
 	"\x12service_account_id\x18\x01 \x01(\tR\x10serviceAccountId\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\x03R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x03 \x01(\tR\tpageToken\"\x8c\x01\n" +
+	"page_token\x18\x03 \x01(\tR\tpageToken\x12\x1f\n" +
+	"\vall_authors\x18\x04 \x01(\bR\n" +
+	"allAuthors\"\x8c\x01\n" +
 	"$ListServiceAccountOperationsResponse\x12<\n" +
 	"\n" +
 	"operations\x18\x01 \x03(\v2\x1c.corelib.operation.OperationR\n" +
 	"operations\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\x99\x11\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\xe5\x10\n" +
 	"\x15ServiceAccountService\x12\xe7\x01\n" +
 	"\x03Get\x12-.kaname.cloud.iam.v1.GetServiceAccountRequest\x1a#.kaname.cloud.iam.v1.ServiceAccount\"\x8b\x01\x8a\xb5\x18\x18iam.service_accounts.get\x92\xb5\x18\x05v_get\x9a\xb5\x18)\n" +
 	"\x13iam_service_account\x12\x12service_account_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02.\x12,/iam/v1/serviceAccounts/{service_account_id}\x12\xab\x01\n" +
@@ -722,9 +733,8 @@ const file_kaname_cloud_iam_v1_service_account_service_proto_rawDesc = "" +
 	"\x1dDisableServiceAccountMetadata\x12\x0eServiceAccount\x82\xd3\xe4\x93\x029:\x01*\"4/iam/v1/serviceAccounts/{service_account_id}:disable\x12\xa8\x02\n" +
 	"\x06Enable\x120.kaname.cloud.iam.v1.EnableServiceAccountRequest\x1a\x1c.corelib.operation.Operation\"\xcd\x01\x8a\xb5\x18\x1biam.service_accounts.enable\x92\xb5\x18\bv_update\x9a\xb5\x18)\n" +
 	"\x13iam_service_account\x12\x12service_account_id\xa2\xb5\x18\x012\xb2\xd2*.\n" +
-	"\x1cEnableServiceAccountMetadata\x12\x0eServiceAccount\x82\xd3\xe4\x93\x028:\x01*\"3/iam/v1/serviceAccounts/{service_account_id}:enable\x12\xb6\x02\n" +
-	"\x0eListOperations\x128.kaname.cloud.iam.v1.ListServiceAccountOperationsRequest\x1a9.kaname.cloud.iam.v1.ListServiceAccountOperationsResponse\"\xae\x01\x8a\xb5\x18/iam.service_account_operationses.listOperations\x92\xb5\x18\x06v_list\x9a\xb5\x18)\n" +
-	"\x13iam_service_account\x12\x12service_account_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x029\x127/iam/v1/serviceAccounts/{service_account_id}/operationsBBZ@github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1b\x06proto3"
+	"\x1cEnableServiceAccountMetadata\x12\x0eServiceAccount\x82\xd3\xe4\x93\x028:\x01*\"3/iam/v1/serviceAccounts/{service_account_id}:enable\x12\x82\x02\n" +
+	"\x0eListOperations\x128.kaname.cloud.iam.v1.ListServiceAccountOperationsRequest\x1a9.kaname.cloud.iam.v1.ListServiceAccountOperationsResponse\"{\x8a\xb5\x18/iam.service_account_operationses.listOperations\xa2\xb5\x18\x011\xb0\xb5\x18\x01\x82\xd3\xe4\x93\x029\x127/iam/v1/serviceAccounts/{service_account_id}/operationsBBZ@github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1b\x06proto3"
 
 var (
 	file_kaname_cloud_iam_v1_service_account_service_proto_rawDescOnce sync.Once

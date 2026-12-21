@@ -18,9 +18,7 @@
 //  1. Генерируем пару ключей ECDSA P-256 локально; приватная половина НИКОГДА не
 //     покидает response kaname и НИКОГДА не хранится в БД.
 //  2. Персистим строку `user_oauth_clients` (public PEM + algorithm).
-//  3. Возвращаем IssueUserTokenResponse с plaintext приватным PEM + kid в
-//     `Operation.response` (одноразовая выдача; затирается post-completion
-//     OpsResponseRedactor'ом, так что re-poll Operation.Get секрета не отдаёт).
+//  3. Закрытый ключ передаём только в прямом ответе Issue. В операции остаётся открытая квитанция.
 //     `client_id` и `key_id` в ответе — ОДНО И ТО ЖЕ значение, идентификатор
 //     строки реестра.
 //
@@ -99,12 +97,6 @@ type IssueClientRepo interface {
 	InsertForActiveOwner(context.Context, service.Tx, operations.Principal, domain.UserOAuthClient) (domain.UserOAuthClient, error)
 }
 
-// OpsResponseRedactor затирает именованное поле в proto-marshalled success-response
-// строки `operations`. Идемпотентно: повторный прогон на уже-затёртом поле — no-op.
-type OpsResponseRedactor interface {
-	RedactResponseField(ctx context.Context, opID string, fieldPath []string) error
-}
-
 // ───────────────── Issue use-case ─────────────────
 
 // IssueWriter commits one exact credential with its audit on the protected attempt.
@@ -119,21 +111,13 @@ type IssueUserTokenUseCase struct {
 	repo                IssueClientRepo
 	tx                  service.TxBeginner
 	opsRepo             operations.Repo
-	// redactor для post-MarkDone private_key_pem-редакции. nil → редакция
-	// пропускается (тест/legacy wiring). Прод main.go проводит pg-adapter, так что
-	// секрет ОЧИЩАЕТСЯ (поле сбрасывается в пустое) после первого polling'а клиента.
-	redactor OpsResponseRedactor
 	// audit — durable audit_outbox emitter. nil → без audit-строки.
 	audit auditEmitter
 	// clock — ОБЩИЙ для всех реплик источник момента выдачи (kaname#589): тот
 	// же, что ставит отсечку отзыва-всех. Не подан — выдача отказывает, а не
 	// берёт часы процесса.
-	clock revocationpolicy.Clock
-	// logger — поверхность для сбоев detached redaction-goroutine.
+	clock  revocationpolicy.Clock
 	logger *slog.Logger
-	// redactGrace — задержка между тем как Operation стал Done, и затиранием
-	// одноразового private_key_pem. Даёт поллящему клиенту окно. 0 → без окна.
-	redactGrace time.Duration
 	// ownIssuance — посадка обменивает ключевую пару своим токен-эндпоинтом
 	// (`authn.client-token.enabled`). Без него ключевая пара не выдаётся:
 	// обменять её негде (задача kaname#547). Объявляет композиционный корень
@@ -169,29 +153,14 @@ func (u *IssueUserTokenUseCase) WithOwnIssuance() *IssueUserTokenUseCase {
 	return u
 }
 
-// WithResponseRedactor проводит post-Issue секрет-редактор.
-func (u *IssueUserTokenUseCase) WithResponseRedactor(r OpsResponseRedactor) *IssueUserTokenUseCase {
-	u.redactor = r
-	return u
-}
-
 // WithAuditEmitter проводит durable audit_outbox emitter. Composition-root only.
 func (u *IssueUserTokenUseCase) WithAuditEmitter(a auditEmitter) *IssueUserTokenUseCase {
 	u.audit = a
 	return u
 }
 
-// WithLogger проводит logger detached redaction-goroutine.
 func (u *IssueUserTokenUseCase) WithLogger(l *slog.Logger) *IssueUserTokenUseCase {
 	u.logger = l
-	return u
-}
-
-// WithRedactGrace задаёт grace-окно между Done-ом Operation и затиранием
-// одноразового private_key_pem. Composition-root передаёт значение из конфига
-// (KANAME_USERTOKEN_REDACT_GRACE, дефолт 120s); нулевое/отрицательное — «без окна».
-func (u *IssueUserTokenUseCase) WithRedactGrace(d time.Duration) *IssueUserTokenUseCase {
-	u.redactGrace = d
 	return u
 }
 
@@ -364,200 +333,56 @@ func (u *IssueUserTokenUseCase) Execute(ctx context.Context, in IssueInput) (*op
 	if err := u.opsRepo.Create(ctx, op); err != nil {
 		return nil, err
 	}
-	// Захватываем верифицированный принципал СИНХРОННО (до spawn'а worker-goroutine)
-	// — audit-actor обязан быть аутентифицированным принципалом (anti-spoofing),
-	// никогда полем тела запроса.
+	// Субъект аудита берётся из проверенного контекста запроса.
 	actor, _ := operations.PrincipalFromContextOK(ctx)
 
-	// Вид SECRET завершается НА ПУТИ ЗАПРОСА, и это не отступление от ban #9:
-	// предмет мутации закоммичен, а `done` означает ровно это. Асинхронный путь
-	// здесь невыразим — секрет показывается ОДИН РАЗ, и второго чтения у него
-	// нет: строка операции его не несёт НИ В КАКОЙ МОМЕНТ (§4.3.1).
-	if kind == domain.CredentialKindSecret {
-		if err := u.issueSecretSync(ctx, &op, tokenID, in, actor, secretTTL); err != nil {
-			return nil, err
+	err = shared.RunCredentialIssue(ctx, u.opsRepo, &op, func(ctx context.Context) (proto.Message, error) {
+		if kind == domain.CredentialKindSecret {
+			return u.issueSecret(ctx, tokenID, in, actor, secretTTL)
 		}
-		return &op, nil
-	}
-
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		resp, derr := u.doIssue(ctx, tokenID, in, actor)
-		// Планируем post-completion редакцию: worker сейчас вызовет MarkDone(opID,
-		// resp) с plaintext private_key_pem; после этого мы заменяем поле секрета
-		// in-place одним UPDATE на строке operations (идемпотентно). Goroutine
-		// переживает request-scoped ctx (клиент уже получил Operation-конверт).
-		if derr == nil && u.redactor != nil {
-			go u.scheduleSecretRedact(ctx, op.ID) // deliberate lifetime detach (baggage preserved via WithoutCancel; see scheduleSecretRedact).
-		}
-		return resp, derr
+		return u.doIssue(ctx, tokenID, in, actor)
 	})
+	if err != nil {
+		return nil, err
+	}
 	return &op, nil
 }
 
-// issueSecretSync чеканит базовый секрет, коммитит строку и разводит ДВА тела
-// ответа: то, что уходит вызывающему, и то, что ложится в строку операции.
-//
-// РАЗВЕДЕНИЕ — НЕСУЩЕЕ, а не оптимизация. Рядом живёт отложенное стирание
-// одноразового ключевого материала, и оно остаётся механизмом СУЩЕСТВУЮЩИХ
-// видов. К секрету оно не годится by construction: величина отсрочки от
-// нагрузки не зависит и сама себя не сокращает, то есть «показан один раз»
-// стало бы означать «показан ещё столько-то». Здесь секрет в записываемое тело
-// НЕ КЛАДЁТСЯ ВОВСЕ.
-func (u *IssueUserTokenUseCase) issueSecretSync(
-	ctx context.Context,
-	op *operations.Operation,
-	tokenID domain.UserOAuthClientID,
-	in IssueInput,
-	actor operations.Principal,
-	ttl time.Duration,
-) error {
-	// Тело для вызывающего живёт в ЗАМЫКАНИИ, а не в поле use-case: use-case
-	// один на все запросы, и поле стало бы общим состоянием — секрет одного
-	// вызывающего мог бы уйти другому.
-	var shownAny *anypb.Any
-	if err := operations.RunSync(ctx, u.opsRepo, op, func(ctx context.Context) (*anypb.Any, error) {
-		secret, hash, err := credsecret.Mint(string(tokenID))
-		if err != nil {
-			// Сорванный источник случайности даёт ОТКАЗ, а не строку
-			// предсказуемого вида: угадываемое удостоверение хуже отсутствующего.
-			return nil, status.Error(codes.Internal, "credential minting failed")
-		}
-		issued, err := u.issuanceMoment(ctx)
-		if err != nil {
-			return nil, err
-		}
-		expires := issued.Add(ttl)
-		row := domain.UserOAuthClient{
-			ID:              tokenID,
-			UserID:          in.UserID,
-			Description:     domain.Description(in.Description),
-			CreatedByUserID: domain.UserID(in.CreatedByUserID),
-			Name:            domain.OAuthClientName(in.Name),
-			Labels:          in.Labels,
-			CredentialKind:  domain.CredentialKindSecret,
-			SecretHash:      hash,
-			CreatedAt:       issued,
-			ExpiresAt:       &expires,
-		}
-		persisted, err := u.commitMapping(ctx, row, actor, "")
-		if err != nil {
-			return nil, err
-		}
-		pbToken := userTokenToProto(persisted)
-		// Тело, которое ЛОЖИТСЯ В СТРОКУ операции: без поля секрета.
-		stored := &iamv1.IssueUserTokenResponse{
-			Token:    pbToken,
-			ClientId: string(tokenID),
-			KeyId:    string(tokenID),
-		}
-		storedAny, err := anypb.New(stored)
-		if err != nil {
-			return nil, err
-		}
-		// Тело, которое УХОДИТ ВЫЗЫВАЮЩЕМУ: то же самое плюс секрет. Оно
-		// подменяется в памяти ПОСЛЕ того, как RunSync записал `stored`, —
-		// поэтому в базу секрет не попадает ни одним путём, включая срыв
-		// между записью и ответом.
-		shown := proto.Clone(stored).(*iamv1.IssueUserTokenResponse)
-		shown.Secret = secret
-		shown2, err := anypb.New(shown)
-		if err != nil {
-			return nil, err
-		}
-		shownAny = shown2
-		return storedAny, nil
-	}); err != nil {
-		return err
+func (u *IssueUserTokenUseCase) issueSecret(ctx context.Context, tokenID domain.UserOAuthClientID, in IssueInput, actor operations.Principal, ttl time.Duration) (proto.Message, error) {
+	secret, hash, err := credsecret.Mint(string(tokenID))
+	if err != nil {
+		// Сорванный источник случайности даёт ОТКАЗ, а не строку
+		// предсказуемого вида: угадываемое удостоверение хуже отсутствующего.
+		return nil, status.Error(codes.Internal, "credential minting failed")
 	}
-	// Подмена ПОСЛЕ записи: в базе лежит тело без секрета, вызывающий получает
-	// тело с секретом. Если операция завершилась ошибкой, подменять нечего.
-	if shownAny != nil && op.Error == nil {
-		op.Response = shownAny
+	issued, err := u.issuanceMoment(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return nil
-}
-
-// redactCtxMargin — запас поверх grace-окна для ctx-таймаута redact-goroutine.
-const redactCtxMargin = 10 * time.Second
-
-// scheduleSecretRedact дожидается Done, выдерживает grace-окно, затем одним UPDATE
-// ОЧИЩАЕТ `response.private_key_pem` (поле сбрасывается в пустое; метки-заменителя
-// нет). Grace-окно даёт поллящему
-// клиенту время прочитать одноразовый ключ ДО затирания.
-func (u *IssueUserTokenUseCase) scheduleSecretRedact(callerCtx context.Context, opID string) {
-	// recover-guard: goroutine детачена от запроса, неперехваченная паника убила бы
-	// весь IAM-процесс (он на critical path каждого InternalIAMService.Check).
-	defer func() {
-		if r := recover(); r != nil && u.logger != nil {
-			u.logger.Error("user-token secret redaction panicked — key material may remain in the operation response",
-				slog.String("operation_id", opID), slog.Any("panic", r))
-		}
-	}()
-	if u.redactor == nil {
-		return
+	expires := issued.Add(ttl)
+	row := domain.UserOAuthClient{
+		ID:              tokenID,
+		UserID:          in.UserID,
+		Description:     domain.Description(in.Description),
+		CreatedByUserID: domain.UserID(in.CreatedByUserID),
+		Name:            domain.OAuthClientName(in.Name),
+		Labels:          in.Labels,
+		CredentialKind:  domain.CredentialKindSecret,
+		SecretHash:      hash,
+		CreatedAt:       issued,
+		ExpiresAt:       &expires,
 	}
-	grace := u.redactGrace
-	if grace < 0 {
-		grace = 0
+	persisted, err := u.commitMapping(ctx, row, actor, "")
+	if err != nil {
+		return nil, err
 	}
-	// Detach от cancellation вызывающего (редакция обязана пережить request-scoped
-	// ctx), но СОХРАНИТЬ trace/request-id/slog baggage через WithoutCancel.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(callerCtx), grace+redactCtxMargin)
-	defer cancel()
-
-	if !u.awaitOpDone(ctx, opID) {
-		return // причина уже залогирована внутри awaitOpDone
-	}
-
-	if grace > 0 {
-		select {
-		case <-time.After(grace):
-		case <-ctx.Done():
-			if u.logger != nil {
-				u.logger.WarnContext(ctx, "user-token secret redaction ctx expired during the grace window — key material may remain",
-					slog.String("operation_id", opID))
-			}
-			return
-		}
-	}
-
-	u.redactSecretFields(ctx, opID)
-}
-
-// awaitOpDone поллит операцию, пока она не станет Done. Bounded: 100 попыток по 20ms.
-//
-// РЕПЛИКИ: запрос — петля принадлежит ОДНОМУ запросу выдачи и ждёт исхода его же операции;
-// у каждой реплики свои запросы.
-func (u *IssueUserTokenUseCase) awaitOpDone(ctx context.Context, opID string) bool {
-	for attempt := 0; attempt < 100; attempt++ {
-		op, err := u.opsRepo.Get(ctx, opID)
-		if err == nil && op != nil && op.Done {
-			return true
-		}
-		select {
-		case <-time.After(20 * time.Millisecond):
-		case <-ctx.Done():
-			if u.logger != nil {
-				u.logger.WarnContext(ctx, "user-token secret redaction gave up before the operation completed — key material may remain",
-					slog.String("operation_id", opID))
-			}
-			return false
-		}
-	}
-	if u.logger != nil {
-		u.logger.WarnContext(ctx, "user-token secret redaction exhausted retries before the operation completed — key material may remain",
-			slog.String("operation_id", opID))
-	}
-	return false
-}
-
-// redactSecretFields затирает одноразовый private_key_pem одним UPDATE; idempotent.
-func (u *IssueUserTokenUseCase) redactSecretFields(ctx context.Context, opID string) {
-	if rerr := u.redactor.RedactResponseField(ctx, opID,
-		[]string{"private_key_pem"}); rerr != nil && u.logger != nil {
-		u.logger.ErrorContext(ctx, "user-token private_key_pem redaction failed — plaintext key may remain in the operation response",
-			slog.String("operation_id", opID), slog.Any("err", rerr))
-	}
+	pbToken := userTokenToProto(persisted)
+	return &iamv1.IssueUserTokenResponse{
+		Token:    pbToken,
+		ClientId: string(tokenID),
+		KeyId:    string(tokenID),
+		Secret:   secret,
+	}, nil
 }
 
 // doIssue — чеканит пару ключей ECDSA P-256, персистит строку удостоверения с
@@ -568,7 +393,7 @@ func (u *IssueUserTokenUseCase) redactSecretFields(ctx context.Context, opID str
 // строки. Отсюда же следует, что у выдачи больше нет полусделанного состояния,
 // компенсировать которое было бы нечем: единственный след — своя строка, и она
 // либо закоммичена, либо откачена.
-func (u *IssueUserTokenUseCase) doIssue(ctx context.Context, tokenID domain.UserOAuthClientID, in IssueInput, actor operations.Principal) (*anypb.Any, error) {
+func (u *IssueUserTokenUseCase) doIssue(ctx context.Context, tokenID domain.UserOAuthClientID, in IssueInput, actor operations.Principal) (proto.Message, error) {
 	// 1. Mint ECDSA P-256 keypair локально. Утверждение вызывающий подписывает
 	//    ИМЕНЕМ клиента — идентификатором строки реестра (`uoc…`).
 	key, err := generateES256Key()
@@ -622,7 +447,7 @@ func (u *IssueUserTokenUseCase) doIssue(ctx context.Context, tokenID domain.User
 		Algorithm:     key.Algorithm,
 		KeyId:         string(tokenID),
 	}
-	return anypb.New(resp)
+	return resp, nil
 }
 
 // commitMapping персистит строку удостоверения в свежей tx. Durable

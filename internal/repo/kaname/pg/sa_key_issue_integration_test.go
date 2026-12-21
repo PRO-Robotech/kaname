@@ -155,12 +155,17 @@ func TestEnrolledSAKeyIssueRequiresHeldGrantForForeignRegistry(t *testing.T) {
 					}
 					require.Nil(t, done.Error)
 					require.Equal(t, [3]int{1, len(spec.trust), 1}, [3]int{count, trust, audits})
+					requirePublicIssueReads(t, declarerCtx(ctx, editor), ops, done)
 					response := new(iamv1.IssueSAKeyResponse)
 					require.NoError(t, done.Response.UnmarshalTo(response))
-					require.Empty(t, response.GetSecret(), "the durable Operation carries no cleartext secret")
-					if spec.kind == iamv1.CredentialKind_CREDENTIAL_KIND_SECRET {
+					require.True(t, response.GetSecret() == "" && response.GetPrivateKeyPem() == "" && response.GetClientSecret() == "")
+					require.Equal(t, id, response.GetKeyId())
+					if spec.kind != iamv1.CredentialKind_CREDENTIAL_KIND_FEDERATED {
+						require.True(t, result.GetDone() && result.GetError() == nil)
 						require.NoError(t, result.GetResponse().UnmarshalTo(response))
-						require.NotEmpty(t, response.GetSecret())
+						require.Equal(t, id, response.GetKeyId())
+						require.Equal(t, spec.kind == iamv1.CredentialKind_CREDENTIAL_KIND_SECRET, response.GetSecret() != "")
+						require.Equal(t, spec.kind == iamv1.CredentialKind_CREDENTIAL_KIND_KEYPAIR, response.GetPrivateKeyPem() != "")
 					}
 					touch, err := r.runtime.Begin(ctx)
 					require.NoError(t, err)

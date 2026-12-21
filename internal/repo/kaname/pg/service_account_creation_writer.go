@@ -281,6 +281,9 @@ func (e *enrolledServiceAccountCreation) apply(ctx context.Context, w *plannedSe
 		return empty, kaname.ErrSourceUnconfirmed
 	}
 	b := census.held.source.budget
+	if err := prepareOperationCreation(ctx, w.tx, b); err != nil {
+		return empty, err
+	}
 	if err := chargeNativePolicyBudget(b, 0, 1); err != nil {
 		return empty, err
 	}

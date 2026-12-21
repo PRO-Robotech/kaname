@@ -302,14 +302,22 @@ func (uc *CreateUseCase) Execute(ctx context.Context, req *iamv1.CreateInteracti
 		// чужой признак в цепочке переклассифицировал бы отказ в MapRepoErr.
 		return nil, failTraced(iamerr.Wrapf(iamerr.ErrInternal, "interactive client Create: %v", err))
 	}
-	if err := uc.opsRepo.MarkDone(ctx, op.ID, stored); err != nil && uc.logger != nil {
-		uc.logger.ErrorContext(ctx, "interactive client Create: operation complete failed",
-			"operation_id", op.ID, "err", err.Error())
+	if err := uc.opsRepo.MarkDone(ctx, op.ID, stored); err != nil {
+		if uc.logger != nil {
+			uc.logger.ErrorContext(ctx, "interactive client Create: operation complete failed", "operation_id", op.ID)
+		}
+		if !pc.Secret.IsZero() {
+			// Без подтверждённой записи нельзя выдать секрет. Отзываем
+			// созданное удостоверение так же, как при срыве сборки ответа.
+			uc.abandonCreated(ctx, created)
+			return nil, fail(iamerr.Wrapf(iamerr.ErrInternal, "interactive client Create: terminal write failed"))
+		}
 	}
 	// Подмена ПОСЛЕ записи: в строке лежит тело без секрета, вызывающий
 	// получает тело с ним.
-	op.Done, op.Response = true, shown
-	return shared.OperationToProto(&op), nil
+	// The administrative caller gets the one-time creation result.
+	// The principal and the operation trace stay internal.
+	return shared.OperationToProto(&operations.Operation{ID: op.ID, Done: true, Response: shown}), nil
 }
 
 // secretMaterialAgrees — согласие тройки «способ ⟺ материал ⟺ секрет» в ответе
@@ -333,8 +341,8 @@ func secretMaterialAgrees(pc ProviderClient) error {
 		pc.TokenEndpointAuthMethod, hasSecret, hasMaterial)
 }
 
-// abandonCreated снимает строку, записанную заведением, ответ которого не
-// собрался, и отзывает заведение у реестра. Отвязано от отмены вызывающего по
+// abandonCreated снимает строку при невозможности выдать секрет
+// и отзывает заведение у реестра. Отвязано от отмены вызывающего по
 // той же причине, что `releaseProviderClient`: снятие обязано состояться и
 // тогда, когда запроса уже нет.
 func (uc *CreateUseCase) abandonCreated(ctx context.Context, created domain.InteractiveClient) {
@@ -345,7 +353,7 @@ func (uc *CreateUseCase) abandonCreated(ctx context.Context, created domain.Inte
 			"interactive client: row of an abandoned Create left behind",
 			"interactive_client_id", string(created.ID), "err", err.Error())
 	}
-	uc.releaseProviderClient(ctx, created.ClientID, "operation response could not be built")
+	uc.releaseProviderClient(ctx, created.ClientID, "operation response could not be delivered")
 }
 
 // ── Update ───────────────────────────────────────────────────────────────────
@@ -461,8 +469,7 @@ func (uc *UpdateUseCase) Execute(ctx context.Context, req *iamv1.UpdateInteracti
 		uc.logger.ErrorContext(ctx, "interactive client Update: operation complete failed",
 			"operation_id", op.ID, "err", err.Error())
 	}
-	op.Done, op.Response = true, resp
-	return shared.OperationToProto(&op), nil
+	return shared.OperationToProto(&operations.Operation{ID: op.ID, Done: true, Response: resp}), nil
 }
 
 // ── Delete ───────────────────────────────────────────────────────────────────
@@ -537,8 +544,7 @@ func (uc *DeleteUseCase) Execute(ctx context.Context, id string) (*operationpb.O
 		uc.logger.ErrorContext(ctx, "interactive client Delete: operation complete failed",
 			"operation_id", op.ID, "err", err.Error())
 	}
-	op.Done, op.Response = true, resp
-	return shared.OperationToProto(&op), nil
+	return shared.OperationToProto(&operations.Operation{ID: op.ID, Done: true, Response: resp}), nil
 }
 
 // normalizeFieldPath — masks arrive in either snake_case (proto) or camelCase

@@ -70,7 +70,7 @@ func TestAccessLabelsProjectListTwoNativeReplicas(t *testing.T) {
 		var created struct {
 			ID string `json:"id"`
 		}
-		require.NoError(t, json.Unmarshal(op.Response, &created))
+		require.NoError(t, json.Unmarshal(s.world.ridOperatorPrimary(t, op).Response, &created))
 		require.NotEmpty(t, created.ID)
 		ids = append(ids, created.ID)
 	}
@@ -146,7 +146,7 @@ func (s nativeProjectLabelScene) grant(t *testing.T, name, key, value string, pr
 	var role struct {
 		ID string `json:"roleId"`
 	}
-	require.NoError(t, json.Unmarshal(op.Metadata, &role))
+	require.NoError(t, json.Unmarshal(s.world.ridOperatorPrimary(t, op).Metadata, &role))
 	require.NotEmpty(t, role.ID)
 	targets := make([]map[string]string, 0, len(projects))
 	for _, id := range projects {
@@ -160,7 +160,7 @@ func (s nativeProjectLabelScene) grant(t *testing.T, name, key, value string, pr
 	var binding struct {
 		ID string `json:"accessBindingId"`
 	}
-	require.NoError(t, json.Unmarshal(op.Metadata, &binding))
+	require.NoError(t, json.Unmarshal(s.world.ridOperatorPrimary(t, op).Metadata, &binding))
 	require.NotEmpty(t, binding.ID)
 	return binding.ID
 }

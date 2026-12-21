@@ -302,6 +302,7 @@ CASES.append(Case(
             auth="jwtBootstrap",
             test_script=[
                 *assert_answered("повторное чтение операции выдачи"),
+
                 "pm.test('операция выдачи ПЕРЕЧИТЫВАЕТСЯ — положительный контроль'",
                 "  + ' к утверждению ниже', () => {",
                 "  pm.expect(pm.response.code, 'HTTP: ' + pm.response.text()).to.eql(200);",
@@ -320,6 +321,17 @@ CASES.append(Case(
                 "    + ' значит какой-то секрет в нём всё-таки лежит')",
                 "    .to.not.include('kacho_');",
                 "});",
+                "const receipt = pm.response.json();",
+                "const tries = Number(pm.environment.get('_batReceiptWait') || '0');",
+                "const matches = receipt.id === pm.environment.get('batIssueOpId');",
+                "if (matches && !receipt.done && !receipt.response && !receipt.error && tries < 10) {",
+                "  pm.environment.set('_batReceiptWait', String(tries + 1));",
+                "  const since = Date.now(); while (Date.now() - since < 500) void 0;",
+                "  pm.execution.setNextRequest(pm.info.requestName);",
+                "  return;",
+                "}",
+                "pm.environment.unset('_batReceiptWait');",
+                *assert_empty_operation_receipt("batIssueOpId"),
             ],
         ),
         Step(
@@ -337,7 +349,7 @@ CASES.append(Case(
         ),
         poll_operation_until_done(auth="jwtBootstrap"),
         # ИСХОД отзыва, а не только `done`: операция обязана завершиться успехом и
-        # назвать снятое удостоверение. `done` без исхода был бы верен и об
+        # назвать ту же операцию. `done` без исхода был бы верен и об
         # операции, завершённой отказом.
         Step(
             name="read-revoke-outcome",
@@ -353,10 +365,10 @@ CASES.append(Case(
                 "  pm.expect(_rv.done, 'operation.done').to.eql(true);",
                 "  pm.expect(_rv.error, 'operation.error: ' + JSON.stringify(_rv.error)).to.be.undefined;",
                 "});",
-                "pm.test('исход отзыва называет ТО удостоверение, что выдано, и момент снятия', () => {",
-                "  const _o = _rv.response || {};",
-                "  pm.expect(_o.tokenId, 'response.tokenId').to.eql(pm.environment.get('batCredId'));",
-                "  pm.expect(_o.revokedAt, 'response.revokedAt').to.be.a('string').with.length.greaterThan(0);",
+                *assert_empty_operation_receipt("opId"),
+                "pm.test('закрытые сведения отзыва отсутствуют', () => {",
+                "  const id = pm.environment.get('batCredId');",
+                "  pm.expect(!!id && !pm.response.text().includes(id)).to.eql(true);",
                 "});",
             ],
         ),

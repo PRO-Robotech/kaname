@@ -148,13 +148,13 @@ func (h *Handler) ListOperations(ctx context.Context, req *iamv1.ListProjectOper
 	if err := shared.ValidateResourceID(req.GetProjectId(), domain.PrefixProject, "project"); err != nil {
 		return nil, err
 	}
-	ops, next, err := h.listOp.Execute(ctx, req.GetProjectId(), req.GetPageSize(), req.GetPageToken())
+	ops, next, err := shared.ScopedOperationPage(ctx, h.listOp, req.GetProjectId(), req.GetAllAuthors(), req.GetPageSize(), req.GetPageToken())
 	if err != nil {
 		return nil, err
 	}
 	out := make([]*operationpb.Operation, 0, len(ops))
 	for i := range ops {
-		out = append(out, shared.OperationToProto(&ops[i]))
+		out = append(out, shared.HistoryOperationToProto(&ops[i]))
 	}
 	return &iamv1.ListProjectOperationsResponse{Operations: out, NextPageToken: next}, nil
 }

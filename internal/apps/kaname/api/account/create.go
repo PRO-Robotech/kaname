@@ -342,7 +342,8 @@ func (u *CreateAccountUseCase) Execute(ctx context.Context, a domain.Account) (*
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(ctx, op); err != nil {
+	attachOperation, err := shared.AdmitResourceCreation(ctx, u.opsRepo, op)
+	if err != nil {
 		return nil, err
 	}
 
@@ -355,6 +356,7 @@ func (u *CreateAccountUseCase) Execute(ctx context.Context, a domain.Account) (*
 	request.DefaultProjectID = domain.ProjectID(defaultProjID)
 	crudPrincipal := operations.PrincipalFromContext(ctx)
 	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+		ctx = attachOperation(ctx)
 		ctx = operations.WithPrincipal(ctx, crudPrincipal)
 		return u.doCreate(ctx, request, actor)
 	})

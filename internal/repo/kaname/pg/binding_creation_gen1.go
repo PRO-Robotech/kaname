@@ -197,6 +197,9 @@ func (e *enrolledBindingCreateAttempt) apply(ctx context.Context, tx pgx.Tx, w k
 	if err := e.validate(ctx, w, role, b); err != nil {
 		return err
 	}
+	if err := prepareOperationCreation(ctx, tx, preparedAdministrativeReadBudget(ctx)); err != nil {
+		return err
+	}
 	// Preparation has reserved the exact command and all durable outputs.
 	// SQL only receives the already signed decision clock.
 	created, err := scanAB(tx.QueryRow(ctx, `SELECT `+abCols+` FROM kaname.authority_binding_gen1_create_apply_v1($1::timestamptz)`, at))

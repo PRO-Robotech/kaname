@@ -35,7 +35,8 @@ service CatalogPublicationService {
   }
 
   // ApplyPublication — публикует документ, подтверждённый PlanPublication.
-  // Возвращает завершённую Operation; ревизия и дайджест лежат в response.
+  // Возвращает завершённую Operation с исходом публикации. Ревизия и
+  // дайджест доступны в плане. Публичная квитанция их не повторяет.
   // Изменение модели требует ступени подтверждения личности 2.
   rpc ApplyPublication (ApplyCatalogPublicationRequest) returns (corelib.operation.Operation) {
     option (google.api.http) = {

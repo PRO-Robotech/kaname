@@ -246,6 +246,10 @@ func rid06RevokeRawDelta(a, b rid03NewmanSnapshot, gdID, actor string) (rid06Rev
 		return proof, false
 	}
 	account := rid03S(gd, "account_id")
+	if !ridOperationEvidenceDelta(a, b, "RevokeGrantDelegation", account, gdID, false) {
+		return proof, false
+	}
+	proof.AddedRows[ridAdmissions] = 1
 	bindings := map[string]rid09PrimaryRow{}
 	allBindings := map[string]rid09PrimaryRow{}
 	for _, r := range a.Raw["access_bindings"] {
@@ -329,7 +333,7 @@ func rid06RevokeRawDelta(a, b rid03NewmanSnapshot, gdID, actor string) (rid06Rev
 		if !present {
 			return proof, false
 		}
-		if table == "operations" || table == "authority_policy_epoch" || table == "authority_binding_epoch" {
+		if table == "operations" || table == ridAdmissions || table == ridInstances || table == "authority_policy_epoch" || table == "authority_binding_epoch" {
 			continue
 		}
 		wanted := []rid09PrimaryRow{}

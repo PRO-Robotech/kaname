@@ -20,27 +20,6 @@
           "pm.environment.set('_suiteFolderCrossId', pm.environment.get('existingProjectCrossId'));"
         ]
       }
-    },
-    {
-      "listen": "test",
-      "script": {
-        "type": "text/javascript",
-        "exec": [
-          "try {",
-          "  const _ct = (pm.response && pm.response.headers && pm.response.headers.get('Content-Type')) || '';",
-          "  if (_ct.indexOf('json') !== -1) {",
-          "    const _j = pm.response.json();",
-          "    if (_j && _j.done === true && typeof _j.id === 'string' && _j.id !== '') {",
-          "      if (_j.error) {",
-          "        const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-          "        _pv.forEach(function (k) { pm.environment.unset(k); });",
-          "      }",
-          "      pm.environment.unset('_provisionalIds');",
-          "    }",
-          "  }",
-          "} catch (e) { /* не JSON, не Operation — регистрация остаётся как есть */ }"
-        ]
-      }
     }
   ],
   "item": [
@@ -359,9 +338,13 @@
                   "const body = (() => { try { return pm.response.json(); } catch { return undefined; } })();",
                   "const completed = body?.done === true && body.error === undefined && typeof body.id === 'string' && body.id.length > 0;",
                   "pm.test('Apply returns a completed successful Operation', () => pm.expect(completed).to.eql(true));",
-                  "const result = body?.response;",
-                  "const matchesPlan = typeof digest === 'string' && result?.modelRevision === '2' && result.modelDigest === digest;",
-                  "pm.test('Applied revision and digest match the Plan', () => pm.expect(matchesPlan).to.eql(true));"
+                  "pm.test('Apply returns only the public receipt for this Plan', () => {",
+                  "  pm.expect(digest).to.match(/^sha256:[0-9a-f]{64}$/);",
+                  "  pm.expect(body.id).to.match(/^iop[0-9a-z]{17}$/);",
+                  "  pm.expect(body).to.eql({id:body.id,description:'',createdAt:null,createdBy:'',modifiedAt:null,",
+                  "    done:true,metadata:null,principalType:'',principalId:'',principalDisplayName:'',",
+                  "    response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}});",
+                  "});"
                 ]
               }
             }

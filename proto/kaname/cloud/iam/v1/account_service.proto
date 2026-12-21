@@ -130,16 +130,12 @@ service AccountService {
     option (corelib.authz.v1.required_acr_min)  = "2";
   }
 
-  // Lists operations for the specified account (operations on the account
-  // resource itself, filtered by resource_id=account_id).
+  // Lists short operation outcomes for the current resource instance.
+  // Kaname checks list access and authorship or a separate history grant.
   rpc ListOperations (ListAccountOperationsRequest) returns (ListAccountOperationsResponse) {
     option (google.api.http) = { get: "/iam/v1/accounts/{account_id}/operations" };
     option (corelib.authz.v1.permission)        = "iam.account_operationses.listOperations";
-    option (corelib.authz.v1.required_relation) = "v_list";
-    option (corelib.authz.v1.scope_extractor)   = {
-      object_type:        "account"
-      from_request_field: "account_id"
-    };
+    option (corelib.authz.v1.scope_filtered) = true;
     option (corelib.authz.v1.required_acr_min) = "1";
   }
 
@@ -249,10 +245,10 @@ message CreateAccountRequest {
   // An ID held by a live account, ever issued before — also to an account
   // deleted since — or equal, after folding `o` to `0` and `i`, `l` to `1`, to the
   // ID or the name of another live account is refused in the Operation outcome
-  // with ALREADY_EXISTS "Account <id> already exists", whatever the name. An
-  // issued ID is never issued again. A name equal, after the same folding, to
-  // the ID of another live account is refused with "Account with name <name>
-  // already exists".
+  // with ALREADY_EXISTS, whatever the name. An issued ID is never issued
+  // again. The same code applies to a name equal, after the same folding,
+  // to the ID of another live account. The public receipt omits details of
+  // the conflicting account.
   string id = 5;
 
   // Начальные защищённые метки для IAM match_access_labels.
@@ -305,6 +301,9 @@ message ListAccountOperationsRequest {
   // Page token. To get the next page of results, set [page_token] to the
   // [ListAccountOperationsResponse.next_page_token] returned by a previous list request.
   string page_token = 3;
+
+  // Require an explicit grant on this resource to include other authors.
+  bool all_authors = 4;
 }
 
 message ListAccountOperationsResponse {

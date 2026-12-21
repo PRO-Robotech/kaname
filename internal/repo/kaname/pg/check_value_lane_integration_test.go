@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -154,6 +155,22 @@ func TestIntegration_CheckValueLaneOnRealServerRefusals(t *testing.T) {
 	require.NotContains(t, logged, cvBearerInDetail, "материал строки не доезжает до журнала")
 	require.NotContains(t, logged, sessErr.Detail, "Detail не доезжает до журнала")
 	require.NotContains(t, logged, sessErr.Message, "текст драйвера не доезжает до журнала")
+
+	// kaname#1248. Длину доказательства определяет служба при резервировании квитанции.
+	const session = "hss-private-reservation"
+	proofErr := capture(reserveSignedUserReceipt, "iop-cvreal", time.Now(), "user",
+		"usr00000000000cvreal", session, "UpdateUserMetadata", []byte("metadata"),
+		"usr00000000000cvreal", []byte("short"))
+	require.Equal(t, "23514", proofErr.Code)
+	require.Equal(t, "operation_user_reservations_proof_check", proofErr.ConstraintName)
+	require.Contains(t, proofErr.Detail, session)
+	logBuf.Reset()
+	mapped = wrapPgErr(proofErr, "Operation", "iop-cvreal")
+	require.ErrorIs(t, mapped, iamerr.ErrInternal)
+	require.EqualError(t, mapped, iamerr.ErrInternal.Error())
+	require.Contains(t, logBuf.String(), "constraint=operation_user_reservations_proof_check")
+	require.NotContains(t, logBuf.String(), session)
+	require.NotContains(t, logBuf.String(), proofErr.Detail)
 
 	// ── сторона 2: ввод вызывающего ──────────────────────────────────────────
 	descErr := capture(`UPDATE accounts SET description = repeat('d', 300) WHERE id = 'acc00000000000cvreal'`)

@@ -146,44 +146,14 @@ def assert_iam_operation_envelope():
     ]
 
 
-def poll_capture_acb(op_var, acb_var, auth="jwtAccountAdminA"):
-    """GET /operations/{op} until done; assert done && !error; capture acb id.
-
-    Self-re-invoking poll with a request-name-scoped counter (the per-case
-    reset discipline) so iteration count never bleeds across cases.
-    """
-    return Step(
-        name=f"poll-capture-{acb_var}",
-        method="GET",
-        path="/operations/{{" + op_var + "}}",
-        auth=auth,
-        test_script=[
-            "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
-            "const j = pm.response.json();",
-            "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-            "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-            f"if (!j.done && pc < {POLL_CAP}) {{",
-            "  pm.environment.set('_pollCount', String(pc + 1));",
-            "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay ~500ms (Koren #1) */ }",
-            "  pm.execution.setNextRequest(pm.info.requestName);",
-            "  return;",
-            "}",
-            "pm.environment.unset('_pollCount');",
-            "pm.environment.unset('_pollStarted');",
-            "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-            "pm.test('operation succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-            f"if (j.response && j.response.id) pm.environment.set('{acb_var}', j.response.id);",
-        ],
-    )
+def poll_binding(op_var, acb_var, auth="jwtAccountAdminA"):
+    poll = assert_op_success(auth=auth, op_var=op_var, poll_cap=POLL_CAP)
+    poll.name = f"poll-capture-{acb_var}"
+    return poll
 
 
-def poll_op_done(op_var, auth="jwtAccountAdminA", out_id_var=None):
-    """GET /operations/{op} until done; assert done && !error; optionally stash
-    response.id into out_id_var (group/binding capture)."""
-    capture = ""
-    if out_id_var:
-        capture = (f"if (j.response && j.response.id && !pm.environment.get('{out_id_var}')) "
-                   f"{{ pm.environment.set('{out_id_var}', j.response.id); }}")
+def poll_op_done(op_var, auth="jwtAccountAdminA"):
+    """Poll to a successful outcome without deriving the resource ID from the receipt."""
     return Step(
         name=f"poll-{op_var}",
         method="GET",
@@ -202,7 +172,6 @@ def poll_op_done(op_var, auth="jwtAccountAdminA", out_id_var=None):
             "}",
             "pm.environment.unset('_pollCount');",
             "pm.environment.unset('_pollStarted');",
-            capture,
             "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
             "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
         ],
@@ -332,8 +301,8 @@ def mint_user(env_var, ext, auth="jwtAccountAdminA"):
     """Create the membership and wait for the user to commit before binding it.
 
     A binding must reference a real principal (migration 0049). The email is
-    unique to this run, so the accepted candidate must match both the final
-    metadata and the user on the PENDING membership. A membership id cannot
+    unique to this run, so the exact email match must identify the user
+    on the PENDING membership in the same account. A membership id cannot
     serve as a user subject. Only a confirmed unapplied operation may retry.
     """
     return create_subject_fixture(
@@ -353,10 +322,6 @@ def mint_user(env_var, ext, auth="jwtAccountAdminA"):
 _e30_group = assert_op_success(auth="jwtAccountAdminA", op_var="e30GrpOpId", poll_cap=POLL_CAP,
     retry_unapplied_to="RBACSUBJ-CR-MULTI-OK :: create-e30-group")
 _e30_group.name = "poll-e30GrpOpId"
-_e30_group.test_script += [
-    "if (!(j.done === true && j.response && !j.error)) return;",
-    *save_from_response("j.response.id", "e30GroupId"),
-]
 
 CASES.append(Case(
     id="RBACSUBJ-CR-MULTI-OK",
@@ -368,47 +333,52 @@ CASES.append(Case(
         # Both subjects must be REAL principals (migration 0049 subject_ref_exists):
         # mint a fresh user and create a fresh group, then bind BOTH.
         *mint_user("e30UserId", "usr-e30"),
-        Step(
-            name="create-e30-group",
-            method="POST",
-            path="/iam/v1/groups",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "rbac-e30-grp-{{runId}}",
-                "description": "newman multi-subject probe group",
-            },
-            auth="jwtAccountAdminA",
-            pre_script=["pm.environment.unset('e30GrpOpId'); pm.environment.unset('e30GroupId');"],
-            test_script=[
-                *assert_status(200),
-                "if (pm.response.code !== 200) return;",
-                *save_from_response("j.id", "e30GrpOpId"),
-            ],
-        ),
-        _e30_group,
-        Step(
-            name="create-multi-subject",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={
-                "subjects": [
-                    {"type": "SUBJECT_TYPE_USER", "id": "{{e30UserId}}"},
-                    {"type": "SUBJECT_TYPE_GROUP", "id": "{{e30GroupId}}"},
+        *confirmed_creation(
+            Step(
+                name="create-e30-group",
+                method="POST",
+                path="/iam/v1/groups",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": "rbac-e30-grp-{{runId}}",
+                    "description": "newman multi-subject probe group",
+                },
+                auth="jwtAccountAdminA",
+                pre_script=["pm.environment.unset('e30GrpOpId'); pm.environment.unset('e30GroupId');"],
+                test_script=[
+                    *assert_status(200),
+                    "if (pm.response.code !== 200) return;",
+                    *save_from_response("j.id", "e30GrpOpId"),
                 ],
-                "roleId": ROLE_COMPUTE_ADMIN,
-                "scopeType": "iam.account",
-                "scopeId": "{{accountAId}}",
-                "target": {"allInScope": {}},
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "e30OpId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "e30AcbId"),
-            ],
+            ),
+            _e30_group,
+            op_var="e30GrpOpId", result_var="e30GroupId",
         ),
-        poll_capture_acb("e30OpId", "e30AcbId"),
+        *confirmed_creation(
+            Step(
+                name="create-multi-subject",
+                method="POST",
+                path="/iam/v1/accessBindings",
+                body={
+                    "subjects": [
+                        {"type": "SUBJECT_TYPE_USER", "id": "{{e30UserId}}"},
+                        {"type": "SUBJECT_TYPE_GROUP", "id": "{{e30GroupId}}"},
+                    ],
+                    "roleId": ROLE_COMPUTE_ADMIN,
+                    "scopeType": "iam.account",
+                    "scopeId": "{{accountAId}}",
+                    "target": {"allInScope": {}},
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "e30OpId"),
+                ],
+            ),
+            poll_binding("e30OpId", "e30AcbId"),
+            op_var="e30OpId", result_var="e30AcbId",
+        ),
         # Read-after-write on the fresh binding OBJECT: the owner/account-admin's
         # per-object v_get tuple forward-materializes a beat after Create→Operation-done
         # (flat-RBAC grant→visibility window), so a single-shot GET intermittently hits
@@ -552,34 +522,36 @@ CASES.append(Case(
         # verifies (new-author → legacy-fields-filled)
         # subject must be a REAL user (migration 0049) — mint one for this run.
         *mint_user("e34NewUserId", "usr-e34-new"),
-        retry_post_before_operation(
-            name="create-new-form",
-            path="/iam/v1/accessBindings",
-            body={
-                # Canonical NEW input ONLY — no legacy subjectType/subjectId,
-                # no legacy resourceType/resourceId.
-                "subjects": [
-                    {"type": "SUBJECT_TYPE_USER", "id": "{{e34NewUserId}}"},
+        *confirmed_creation(
+            retry_post_before_operation(
+                name="create-new-form",
+                path="/iam/v1/accessBindings",
+                body={
+                    # Canonical NEW input ONLY — no legacy subjectType/subjectId,
+                    # no legacy resourceType/resourceId.
+                    "subjects": [
+                        {"type": "SUBJECT_TYPE_USER", "id": "{{e34NewUserId}}"},
+                    ],
+                    "roleId": ROLE_COMPUTE_ADMIN,
+                    "scopeType": "iam.account",
+                    "scopeId": "{{accountAId}}",
+                    "target": {"allInScope": {}},
+                },
+                auth="jwtAccountAdminA",
+                pre_script=["pm.environment.unset('e34NewOpId'); pm.environment.unset('e34NewAcbId');"],
+                test_script=[
+                    *assert_status(200),
+                    "if (pm.response.code !== 200) return;",
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "e34NewOpId"),
                 ],
-                "roleId": ROLE_COMPUTE_ADMIN,
-                "scopeType": "iam.account",
-                "scopeId": "{{accountAId}}",
-                "target": {"allInScope": {}},
-            },
-            auth="jwtAccountAdminA",
-            pre_script=["pm.environment.unset('e34NewOpId'); pm.environment.unset('e34NewAcbId');"],
-            test_script=[
-                *assert_status(200),
-                "if (pm.response.code !== 200) return;",
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "e34NewOpId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "e34NewAcbId"),
-            ],
-            retry_cap=1,
-            reject_operation_metadata=True,
-            wait_for_fresh_target=True,
+                retry_cap=1,
+                reject_operation_metadata=True,
+                wait_for_fresh_target=True,
+            ),
+            poll_binding("e34NewOpId", "e34NewAcbId"),
+            op_var="e34NewOpId", result_var="e34NewAcbId",
         ),
-        poll_capture_acb("e34NewOpId", "e34NewAcbId"),
         # Read-after-write on the fresh binding OBJECT: the author's v_get on it
         # forward-materializes a beat after Create→Operation-done, so a
         # single-shot GET intermittently hits the hide-existence 404 (read-deny ==
@@ -632,28 +604,30 @@ CASES.append(Case(
         # verifies (legacy-author → subjects[]-filled)
         # subject must be a REAL user (migration 0049) — mint one for this run.
         *mint_user("e34LegUserId", "usr-e34-leg"),
-        Step(
-            name="create-legacy-form",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={
-                # LEGACY single input ONLY — no subjects[], no scopeRef.
-                "subjectType": "user",
-                "subjectId": "{{e34LegUserId}}",
-                "roleId": ROLE_COMPUTE_ADMIN,
-                "scopeType": "iam.account",
-                "scopeId": "{{accountAId}}",
-                "target": {"allInScope": {}},
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "e34LegOpId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "e34LegAcbId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-legacy-form",
+                method="POST",
+                path="/iam/v1/accessBindings",
+                body={
+                    # LEGACY single input ONLY — no subjects[], no scopeRef.
+                    "subjectType": "user",
+                    "subjectId": "{{e34LegUserId}}",
+                    "roleId": ROLE_COMPUTE_ADMIN,
+                    "scopeType": "iam.account",
+                    "scopeId": "{{accountAId}}",
+                    "target": {"allInScope": {}},
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "e34LegOpId"),
+                ],
+            ),
+            poll_binding("e34LegOpId", "e34LegAcbId"),
+            op_var="e34LegOpId", result_var="e34LegAcbId",
         ),
-        poll_capture_acb("e34LegOpId", "e34LegAcbId"),
         # Read-after-write on the fresh binding OBJECT (same grant→visibility window as
         # get-new-fills-legacy / get-subjects-len-2): poll past the 403/404 hide window.
         poll_request_until_status(
@@ -702,25 +676,27 @@ CASES.append(Case(
         # verifies (audit who holds role R)
         # subject must be a REAL user (migration 0049) — mint one for this run.
         *mint_user("e33UserId", "usr-e33"),
-        Step(
-            name="create-binding-for-role",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={
-                "subjects": [{"type": "SUBJECT_TYPE_USER", "id": "{{e33UserId}}"}],
-                "roleId": ROLE_COMPUTE_ADMIN,
-                "scopeType": "iam.account",
-                "scopeId": "{{accountAId}}",
-                "target": {"allInScope": {}},
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "e33OpId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "e33AcbId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-binding-for-role",
+                method="POST",
+                path="/iam/v1/accessBindings",
+                body={
+                    "subjects": [{"type": "SUBJECT_TYPE_USER", "id": "{{e33UserId}}"}],
+                    "roleId": ROLE_COMPUTE_ADMIN,
+                    "scopeType": "iam.account",
+                    "scopeId": "{{accountAId}}",
+                    "target": {"allInScope": {}},
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "e33OpId"),
+                ],
+            ),
+            poll_binding("e33OpId", "e33AcbId"),
+            op_var="e33OpId", result_var="e33AcbId",
         ),
-        poll_capture_acb("e33OpId", "e33AcbId"),
         # Read-after-write on a LIST: ListByRole returns 200 immediately, but the
         # freshly-created binding enters the AUTHZ-FILTERED result only once the caller's
         # per-object v_get/v_list tuple propagates (same grant→visibility window). A
@@ -839,6 +815,10 @@ CASES.append(Case(
 # change — the live tier-anchor path + group userset resolution is unchanged.
 # ---------------------------------------------------------------------------
 
+_e31_group = assert_op_success(auth="jwtAccountAdminA", op_var="e31GrpOpId", poll_cap=POLL_CAP,
+    retry_unapplied_to="RBACSUBJ-EXPAND-GROUP-OK :: create-group")
+_e31_group.name = "poll-e31GrpOpId"
+
 CASES.append(Case(
     id="RBACSUBJ-EXPAND-GROUP-OK",
     title="ExpandAccess on a group-subject grant → response.principals lists the concrete group members (userset→principals)",
@@ -847,26 +827,28 @@ CASES.append(Case(
     steps=[
         # verifies (userset → concrete principals; audit "who really can X")
         # 1) Create a real group.
-        Step(
-            name="create-group",
-            method="POST",
-            path="/iam/v1/groups",
-            body={
-                # Group.name is kebab-case (domain GroupName.Validate →
-                # the single resource-name form of the tree, same as Account/Project/SvcAccount).
-                # Underscores are rejected sync 400 — keep this hyphenated.
-                "accountId": "{{accountAId}}",
-                "name": "rbac-e31-grp-{{runId}}",
-                "description": "newman ExpandAccess probe group",
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "e31GrpOpId"),
-                *save_from_response("j.metadata && j.metadata.groupId", "e31GroupId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-group",
+                method="POST",
+                path="/iam/v1/groups",
+                body={
+                    # Group.name is kebab-case (domain GroupName.Validate →
+                    # the single resource-name form of the tree, same as Account/Project/SvcAccount).
+                    # Underscores are rejected sync 400 — keep this hyphenated.
+                    "accountId": "{{accountAId}}",
+                    "name": "rbac-e31-grp-{{runId}}",
+                    "description": "newman ExpandAccess probe group",
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "e31GrpOpId"),
+                ],
+            ),
+            _e31_group,
+            result_var='e31GroupId', op_var='e31GrpOpId',
         ),
-        poll_op_done("e31GrpOpId", out_id_var="e31GroupId"),
         # 2) Add two REAL user members (trigger enforces existence).
         # Retry PAST the 403 creator-tuple window (admin v_update on the fresh group
         # materializes a beat after Create→done). Once this first AddMember commits the
@@ -901,25 +883,27 @@ CASES.append(Case(
         #    ROLE_VIEW (`*.*` [read,list,get]) emits `account:<id>#viewer@group:
         #    <gid>#member` (the tier-anchor path), so the group's members
         #    resolve `account#viewer` — exactly the relation ExpandAccess queries.
-        Step(
-            name="bind-group-subject",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={
-                "subjects": [{"type": "SUBJECT_TYPE_GROUP", "id": "{{e31GroupId}}"}],
-                "roleId": ROLE_VIEW,
-                "scopeType": "iam.account",
-                "scopeId": "{{accountAId}}",
-                "target": {"allInScope": {}},
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "e31BindOpId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "e31AcbId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="bind-group-subject",
+                method="POST",
+                path="/iam/v1/accessBindings",
+                body={
+                    "subjects": [{"type": "SUBJECT_TYPE_GROUP", "id": "{{e31GroupId}}"}],
+                    "roleId": ROLE_VIEW,
+                    "scopeType": "iam.account",
+                    "scopeId": "{{accountAId}}",
+                    "target": {"allInScope": {}},
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "e31BindOpId"),
+                ],
+            ),
+            poll_binding("e31BindOpId", "e31AcbId"),
+            op_var="e31BindOpId", result_var="e31AcbId",
         ),
-        poll_capture_acb("e31BindOpId", "e31AcbId"),
         # 4) ExpandAccess → concrete member principals (self-retries until the
         #    async FGA drainer materializes the group→members userset). The
         #    retry budget is FGA_POLL_CAP (not POLL_CAP) because this waits on
@@ -1022,23 +1006,25 @@ CASES.append(Case(
     priority="P0",
     steps=[
         # verifies the group-membership FGA mirror fix (AddMember emits group:#member)
-        Step(
-            name="create-group",
-            method="POST",
-            path="/iam/v1/groups",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "rbac-gm-grant-grp-{{runId}}",
-                "description": "newman group-grants-member probe group",
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "gmGrantGrpOpId"),
-                *save_from_response("j.metadata && j.metadata.groupId", "gmGrantGroupId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-group",
+                method="POST",
+                path="/iam/v1/groups",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": "rbac-gm-grant-grp-{{runId}}",
+                    "description": "newman group-grants-member probe group",
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "gmGrantGrpOpId"),
+                ],
+            ),
+            poll_op_done("gmGrantGrpOpId"),
+            result_var='gmGrantGroupId', op_var='gmGrantGrpOpId',
         ),
-        poll_op_done("gmGrantGrpOpId", out_id_var="gmGrantGroupId"),
         # Добавляем НАСТОЯЩЕГО пользователя (триггер проверяет существование). У groupMemberAUserId НЕТ
         # independent grant on account A, so the Check below can only pass through
         # the group→member→binding userset — a decisive probe, not ownership.
@@ -1064,25 +1050,27 @@ CASES.append(Case(
         # account — it emits account:<id>#viewer@group:<gid>#member, the relation
         # the Check queries. (ROLE_COMPUTE_ADMIN would grant compute scope, not
         # account#viewer, so it could not satisfy this Check via the group.)
-        Step(
-            name="bind-group-subject",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={
-                "subjects": [{"type": "SUBJECT_TYPE_GROUP", "id": "{{gmGrantGroupId}}"}],
-                "roleId": ROLE_VIEW,
-                "scopeType": "iam.account",
-                "scopeId": "{{accountAId}}",
-                "target": {"allInScope": {}},
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "gmGrantBindOpId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "gmGrantAcbId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="bind-group-subject",
+                method="POST",
+                path="/iam/v1/accessBindings",
+                body={
+                    "subjects": [{"type": "SUBJECT_TYPE_GROUP", "id": "{{gmGrantGroupId}}"}],
+                    "roleId": ROLE_VIEW,
+                    "scopeType": "iam.account",
+                    "scopeId": "{{accountAId}}",
+                    "target": {"allInScope": {}},
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "gmGrantBindOpId"),
+                ],
+            ),
+            poll_binding("gmGrantBindOpId", "gmGrantAcbId"),
+            op_var="gmGrantBindOpId", result_var="gmGrantAcbId",
         ),
-        poll_capture_acb("gmGrantBindOpId", "gmGrantAcbId"),
         # The decisive probe: the member must resolve viewer on the account via the
         # group userset. Self-retries while the fga_outbox drainer applies the
         # group:<gid>#member tuple (AddMember co-commit) + the binding tuple.

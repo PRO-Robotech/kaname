@@ -325,7 +325,7 @@ func metadataStartupWriters(files map[string]*ast.File) bool {
 			break
 		}
 	}
-	mount := childAuthorityStatementIndex(serve, "registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, opsRepo)")
+	mount := childAuthorityStatementIndex(serve, "registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, publicOperations)")
 	full := routeStartupBranch(serve, "fullStartup != nil",
 		"participants, composeErr := wireFullStartupServices(ctx, fullStartup, kanameRepo, svcs, pool, roleDependencies...)",
 		`if composeErr != nil { return startupFailureAt(fmt.Errorf("authority-protocol full public composition: %w", composeErr)) }`,

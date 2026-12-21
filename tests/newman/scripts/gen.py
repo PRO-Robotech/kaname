@@ -41,7 +41,7 @@ from pathlib import Path
 from dataclasses import dataclass, field, replace
 from typing import List, Dict, Optional, Tuple
 
-from rid_midrun_public import midrun_read_steps
+from rid_midrun_public import RID_PUBLIC_RECEIPT, midrun_read_steps
 
 # --- общий слой генератора (задача kacho#1367) ------------------------------------
 # Помощники ниже общие для ВСЕХ наборов newman и живут в дереве в одном
@@ -379,45 +379,6 @@ PRE_GLOBAL = [
 ]
 
 
-# POST_GLOBAL — снятие ФАНТОМНОГО идентификатора, на уровне КОЛЛЕКЦИИ.
-#
-# Идентификатор ресурса берётся из `metadata` сразу после мутации: до завершения
-# операции другого источника нет. Но он ПРЕДВЫДЕЛЕН и приходит даже у операции, которая
-# закончится ошибкой, — тогда в переменной остаётся ресурс, которого в базе не существует.
-# Он выглядит настоящим, поэтому кейс не падает на месте, а продолжает работу с ним и
-# плодит производные отказы вокруг пустоты (замер боевой посадки 2026-07-30: одна
-# неудача создания аккаунта — 550 упавших утверждений в одной коллекции, и разбор увело
-# в ложную сторону).
-#
-# ПОЧЕМУ НА УРОВНЕ КОЛЛЕКЦИИ, А НЕ В ОБЩЕМ ПОЛЛЕРЕ. Поллеров в дереве два рода: общий
-# helper и рукописные, вшитые в кейсы. Правка общего закрывала первый род и оставляла
-# второй — перепись по сгенерированным коллекциям показала 236 опросов операции в 90
-# папках, и подавляющая часть промахов приходилась именно на рукописные. Скрипт уровня
-# коллекции исполняется ПОСЛЕ КАЖДОГО ответа, поэтому покрывает оба рода разом и не
-# может быть забыт автором нового кейса — это и есть починка класса, а не экземпляра.
-#
-# НИ ОДНОГО УТВЕРЖДЕНИЯ ЗДЕСЬ НЕТ. `pm.test` в скрипте уровня коллекции добавил бы по
-# утверждению на КАЖДЫЙ запрос и раздул бы счётчики вердикта. Здесь только побочный
-# эффект над окружением.
-POST_GLOBAL = [
-    "try {",
-    "  const _ct = (pm.response && pm.response.headers && pm.response.headers.get('Content-Type')) || '';",
-    "  if (_ct.indexOf('json') !== -1) {",
-    "    const _j = pm.response.json();",
-    # Только конверт Operation: `done` вместе с `id`. Иначе обычный ресурс с полем
-    # `done` мог бы случайно снять регистрацию.
-    "    if (_j && _j.done === true && typeof _j.id === 'string' && _j.id !== '') {",
-    "      if (_j.error) {",
-    "        const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-    "        _pv.forEach(function (k) { pm.environment.unset(k); });",
-    "      }",
-    "      pm.environment.unset('_provisionalIds');",
-    "    }",
-    "  }",
-    "} catch (e) { /* не JSON, не Operation — регистрация остаётся как есть */ }",
-]
-
-
 # ---------------------------------------------------------------------------
 # Polling caps (single source of truth)
 # ---------------------------------------------------------------------------
@@ -684,29 +645,14 @@ def save_from_response(jsonpath: str, env_var: str) -> List[str]:
     save a resource id once and read it many steps later, across requests that do not
     return it; the stale-poll class is specific to ids consumed immediately."""
     reset = [f"pm.environment.unset({js_str(env_var)});"] if _is_operation_id_var(env_var) else []
-    # ЗАХВАТ ИЗ МЕТАДАННЫХ ОПЕРАЦИИ — ПРОВИЗОРНЫЙ, И ЭТО ОТМЕЧАЕТСЯ ЗДЕСЬ.
-    #
-    # `metadata.<res>Id` доступен СРАЗУ, до `done`, и другого источника id до завершения
-    # операции нет. Но он ПРЕДВЫДЕЛЕН и присутствует даже у операции, которая завершится
-    # ОШИБКОЙ. Тогда в переменной остаётся id ресурса, которого в базе нет, — «фантом»:
-    # он выглядит настоящим, поэтому кейс не падает здесь, а уезжает дальше и производит
-    # сотни производных отказов вокруг несуществующего объекта (замер 2026-07-30: одна
-    # неудача `Account.Create` дала 550 упавших утверждений в одной коллекции и увела
-    # разбор в ложную сторону).
-    #
-    # Сам захват отменить нельзя, поэтому имя переменной РЕГИСТРИРУЕТСЯ как провизорное;
-    # снимает его тот, кто первым узнаёт исход, — шаг опроса операции (см.
-    # poll_operation_until_done). Регистрация, а не немедленная очистка: на этом шаге
-    # исход ещё неизвестен.
-    provisional = []
-    if ".metadata" in jsonpath and not _is_operation_id_var(env_var):
-        provisional = [
-            "try {",
-            "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-            f"  if (_pv.indexOf({js_str(env_var)}) === -1) _pv.push({js_str(env_var)});",
-            "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
-            "} catch (e) {}",
-        ]
+    # Only the operation ID is known at admission. Obtain the resource
+    # separately after completion, with the caller's current read rights.
+    # A guard may require metadata to be absent before accepting the operation ID.
+    checked = jsonpath
+    if _is_operation_id_var(env_var):
+        checked = re.sub(r"!\s*j\.metadata\s*\?\s*j\.id\s*:\s*undefined\s*$", "j.id", jsonpath)
+    if _METADATA_PROPERTY.search(checked):
+        raise ValueError(f"{env_var}: cannot capture a resource from operation metadata")
     return [
         *reset,
         "try {",
@@ -714,7 +660,61 @@ def save_from_response(jsonpath: str, env_var: str) -> List[str]:
         f"  const v = ({jsonpath});",
         f"  if (v !== undefined && v !== null) pm.environment.set({js_str(env_var)}, String(v));",
         "} catch (e) {}",
-        *provisional,
+    ]
+
+
+def assert_keypair_issue() -> List[str]:
+    """Only Issue may carry the PEM. Never echo it or put it in the environment."""
+    return [
+        "pm.test('Issue directly returned one complete keypair', () => {",
+        "  const issued = pm.response.json();",
+        "  const body = issued.response || {};",
+        "  pm.expect(issued.done).to.eql(true);",
+        "  pm.expect(!!issued.error).to.eql(false);",
+        "  pm.expect(typeof body.privateKeyPem === 'string' && body.privateKeyPem.startsWith('-----BEGIN PRIVATE KEY-----')).to.eql(true);",
+        "  pm.expect(!!(body.secret || body.clientSecret)).to.eql(false);",
+        "  pm.expect(body.keyId).to.be.a('string').and.not.empty;",
+        "  pm.expect(body.keyId).to.eql(body.clientId);",
+        "  pm.expect(body.keyId).to.eql((body.key || body.token || {}).id);",
+        "  pm.expect(!!issued.metadata).to.eql(false);",
+        "  pm.expect(body.algorithm).to.eql('ES256');",
+        "});",
+    ]
+
+
+def empty_operation_result(value: str) -> str:
+    """The pinned protobuf JSON codec encodes Any(Empty) with an empty value object."""
+    if not re.fullmatch(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*", value):
+        raise ValueError("expected a JavaScript property path")
+    return (f"{value}?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && "
+            f"Object.keys({value}).length === 2 && {value}.value !== null && "
+            f"typeof {value}.value === 'object' && !Array.isArray({value}.value) && Object.keys({value}.value).length === 0")
+
+
+def assert_empty_operation_receipt(op_var: str) -> List[str]:
+    """The repeated result is an acknowledgement, including for shared service accounts."""
+    return [
+        "pm.test('Get confirms the same operation without any private fields', () => {",
+        "  const receipt = pm.response.json();",
+        "  pm.expect(pm.response.code).to.eql(200);",
+        f"  pm.expect(receipt.id).to.eql(pm.environment.get({js_str(op_var)}));",
+        "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+        "  pm.expect(receipt.done).to.eql(true);",
+        "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+        "  const body = receipt.response || {};",
+        "  pm.expect(" + empty_operation_result("body") + ").to.eql(true);",
+        "});",
+    ]
+
+
+def assert_keypair_receipt(key_var: str, op_var: str = "opId") -> List[str]:
+    """The captured key ID remains local to Issue. A receipt names the operation only."""
+    return [
+        *assert_empty_operation_receipt(op_var),
+        "pm.test('the issued key is absent even on the first Get', () => {",
+        f"  const key = pm.environment.get({js_str(key_var)});",
+        "  pm.expect(typeof key === 'string' && key.length > 0 && !pm.response.text().includes(key)).to.eql(true);",
+        "});",
     ]
 
 
@@ -730,7 +730,8 @@ def assert_operation_envelope() -> List[str]:
         "pm.test('Operation envelope returned', () => {",
         "  const j = pm.response.json();",
         "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
-        "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
+        "  pm.expect(j.done, 'operation.done').to.be.a('boolean');",
+        "  pm.expect(!!(j.description || j.createdBy || j.principalId || (!j.done && (j.response || j.error || j.metadata)))).to.eql(false);",
         "});",
     ]
 
@@ -1403,28 +1404,318 @@ def assert_op_error(code: int, code_name: str, msg_substr: Optional[str] = None,
                 auth=auth, op_var=op_var, pre_script=_op_id_guard(op_var, True), test_script=body)
 
 
+def assert_private_op_error(code: int, code_name: str, *, op_var: str = "opId",
+                            auth: str = AUTH_INHERIT_OP) -> Step:
+    """A shared login gets the outcome only. Test the exact reason on the internal result."""
+    step = assert_op_error(code, code_name, auth=auth, op_var=op_var)
+    step.test_script += private_op_error_checks(op_var)
+    return step
+
+
+def private_op_error_checks(op_var: str) -> List[str]:
+    """Pair with the expected terminal code and the polling step's own j."""
+    return [
+        "pm.test('only the author receipt and numeric failure code are visible', () => {",
+        "  pm.expect(pm.response.code).to.eql(200);",
+        f"  pm.expect(j.id).to.eql(pm.environment.get({js_str(op_var)}));",
+        "  pm.expect(!!(j.metadata || j.response || j.description || j.createdBy || j.principalId || j.principalType || j.principalDisplayName)).to.eql(false);",
+        "  pm.expect(j.error.message || '').to.eql('');",
+        "  pm.expect(j.error.details || []).to.eql([]);",
+        "});",
+    ]
+
+
+def confirmed_receipt(poll: Step, op_var: str, ready_var: str) -> Step:
+    op, ready = js_str(op_var), js_str(ready_var)
+    return replace(poll, test_script=[
+        *poll.test_script,
+        *assert_empty_operation_receipt(op_var),
+        "{",
+        "  const reply = pm.response.json();",
+        f"  const requested = pm.environment.get({op});",
+        "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+        "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+        "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+        "    " + empty_operation_result("reply.response") + ";",
+        f"  if (success) pm.environment.set({ready}, requested);",
+        "}",
+    ])
+
+
+def confirmed_revoke(poll: Step, *, binding_var: str, op_var: str,
+                     auth: str = "jwtAccountAdminAStepUp", result_var: Optional[str] = None) -> List[Step]:
+    """Accept the revoke only after the author's receipt and a fresh read of the same grant."""
+    if poll.path != "/operations/{{" + op_var + "}}" or poll.auth not in (auth, AUTH_INHERIT_OP):
+        raise ValueError("revocation requires the author's own operation")
+    ready = op_var + "Committed"
+    receipt = confirmed_receipt(poll, op_var, ready)
+    receipt = replace(receipt, pre_script=[
+        f"pm.environment.unset({js_str(ready)});",
+        *([f"pm.environment.unset({js_str(result_var)});"] if result_var else []),
+        *receipt.pre_script,
+    ])
+    check = Step(
+        name=op_var + "-read-revoked", method="GET", auth=auth,
+        path="/iam/v1/accessBindings/{{" + binding_var + "}}",
+        test_script=[
+            f"const operation = pm.environment.get({js_str(op_var)});",
+            f"const expected = pm.environment.get({js_str(binding_var)});",
+            "const binding = pm.response.json();",
+            f"const revoked = !!operation && operation === pm.environment.get({js_str(ready)}) &&",
+            "  pm.response.code === 200 && /^acb[a-z0-9]+$/.test(expected || '') &&",
+            "  binding.id === expected && binding.status === 'REVOKED';",
+            "pm.test('the original binding is now REVOKED', () => pm.expect(revoked).to.eql(true));",
+            f"pm.environment.unset({js_str(ready)});",
+            *([f"if (revoked) pm.environment.set({js_str(result_var)}, expected);"] if result_var else []),
+        ],
+    )
+    return [receipt, check]
+
+
+def _personal_creation_receipt(poll: Step, op_var: str, ready_var: str, collection: str) -> Step:
+    """A person can receive a typed result when the current resource Get allows it.
+
+    A receipt confirms the command. Neither projection publishes a resource ID.
+    If the receipt includes a target, it must agree with the separate list.
+    """
+    kind, field = {"accounts": ("Account", "accountId"), "projects": ("Project", "projectId"),
+                   "roles": ("Role", "roleId"), "groups": ("Group", "groupId"),
+                   "serviceAccounts": ("ServiceAccount", "serviceAccountId"),
+                   "accessBindings": ("AccessBinding", "accessBindingId")}[collection]
+    ns = "type.googleapis.com/kaname.cloud.iam.v1."
+    return replace(poll, test_script=[*poll.test_script,
+        "{",
+        "  const receipt = pm.response.json();",
+        f"  const requested = pm.environment.get({js_str(op_var)});",
+        "  const meta = receipt.metadata, result = receipt.response;",
+        "  const empty = !meta && " + empty_operation_result("result") + ";",
+        f"  const typed = meta?.['@type'] === {js_str(ns + 'Create' + kind + 'Metadata')} &&",
+        f"    result?.['@type'] === {js_str(ns + kind)} && !!result.id && result.id === meta[{js_str(field)}] &&",
+        f"    Object.keys(meta).every(k => ['@type', 'accountId', {js_str(field)}].includes(k)" +
+        (" || (k === 'defaultProjectId' && meta[k] === '')" if collection == "accounts" else "") + ") &&",
+        "    (!meta.accountId || meta.accountId === (result.accountId || result.id));",
+        "  const confirmed = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && requested === receipt.id &&",
+        "    receipt.done === true && !receipt.error && !receipt.description && !receipt.principalId &&",
+        "    !receipt.createdBy && !receipt.principalType && !receipt.principalDisplayName && (empty || typed);",
+        "  pm.test('the creation completed with an authorized projection', () => pm.expect(confirmed).to.eql(true));",
+        f"  if (confirmed) pm.environment.set({js_str(ready_var)}, requested);",
+        f"  if (confirmed && typed) pm.environment.set({js_str(ready_var + 'Target')}, result.id);",
+        "}",
+    ])
+
+
+def _default_project(name: str, auth: str, account_var: str, project_var: str) -> Step:
+    return Step(
+        name=name + "-read-default-project", method="GET", auth=auth,
+        path="/iam/v1/projects?accountId={{" + account_var + "}}&filter=name%3D%22default%22",
+        test_script=[
+            "const page = pm.response.json();",
+            "const rows = page.projects || [];",
+            f"const account = pm.environment.get({js_str(account_var)});",
+            "const unique = !!account && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+            "  rows[0].name === 'default' && rows[0].accountId === account && /^prj[a-z0-9]+$/.test(rows[0].id);",
+            "pm.test('the new account has its own default project', () => pm.expect(unique).to.eql(true));",
+            f"if (unique) pm.environment.set({js_str(project_var)}, rows[0].id);",
+        ],
+    )
+
+
+def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str = "opId",
+                       default_project_var: Optional[str] = None, unnamed_owner: Optional[str] = None,
+                       listed_checks: Optional[List[str]] = None,
+                       derived_subject_type: Optional[str] = None, personal_login: bool = False) -> List[Step]:
+    """Resolve a generated ID without exposing the target in Operation.Get.
+
+    Look up a single candidate under the creator's own list rights. Prove the
+    binding to this exact operation through the candidate's generation-scoped
+    history. A matching name alone never publishes an ID to a later mutation.
+    """
+    collection = request.path.removeprefix("/iam/v1/")
+    prefix = {"accounts": "acc", "groups": "grp", "projects": "prj", "roles": "rol", "serviceAccounts": "sva",
+              "accessBindings": "acb"}[collection]
+    if (request.method != "POST" or not request.auth or not polls or
+            any(step.method != "GET" or step.path != "/operations/{{" + op_var + "}}" or
+                step.auth not in (request.auth, request.auth.removesuffix("StepUp"), AUTH_INHERIT_OP) for step in polls)):
+        raise ValueError(f"{request.name}: confirmation requires the creator's own operation")
+    if default_project_var and (collection != "accounts" or default_project_var in (result_var, op_var)):
+        raise ValueError("the default project belongs to a separately confirmed account")
+    personal = personal_login or request.auth.startswith("jwtHuman")
+    fields = request.body
+    if collection == "roles" and fields.get("definitionTier"):
+        tier = fields["definitionTier"]
+        parent = {"iam.account": "accountId", "iam.project": "projectId"}[tier["tierType"]]
+        fields = {"name": fields["name"], parent: tier["tierId"]}
+    if collection == "accessBindings":
+        # ListBySubject also checks administration of the subject's home account.
+        # The grantor may only administer the scope of this particular grant.
+        lookup = request.path + "?filter=role%3D%22" + fields["roleId"] + "%22&pageSize=1000"
+        keys = ["roleId", "scopeId", "scopeType"]
+        condition = "row.status === 'ACTIVE'"
+        if "subjects" in fields:
+            subjects = fields["subjects"]
+            if not subjects or "subjectId" in fields or "subjectType" in fields:
+                raise ValueError("the binding selector requires unambiguous subjects")
+            if derived_subject_type:
+                if len(subjects) != 1 or "type" in subjects[0]:
+                    raise ValueError("the derived type applies to a single untyped subject")
+                subjects = [{**subjects[0], "type": derived_subject_type}]
+            if any(not sub.get("type") or not sub.get("id") for sub in subjects):
+                raise ValueError("specify each expected subject type")
+            expected = json.dumps(subjects, ensure_ascii=False)
+            condition += (f" && row.subjects?.length === {len(subjects)} && {expected}.every(expected => {{"
+                          " const id = pm.variables.replaceIn(expected.id);"
+                          " return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id &&"
+                          " s.type === expected.type).length === 1; })")
+            if len(subjects) == 1:
+                condition += (" && row.subjects[0].id === row.subjectId"
+                              " && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase()")
+        else:
+            keys += ["subjectId", "subjectType"]
+            condition += " && (row.subjects || []).length <= 1"
+        target = fields.get("target", {})
+        if target == {"allInScope": {}}:
+            condition += " && !!row.target?.allInScope && !row.target.resources"
+        else:
+            resources = target.get("resources", {}).get("resources", [])
+            if len(resources) != 1 or len(target) != 1:
+                raise ValueError("use a single resource or an all-in-scope target")
+            obj = resources[0]
+            condition += (" && !row.target?.allInScope && row.target?.resources?.resources?.length === 1"
+                          f" && row.target.resources.resources[0].type === {js_str(obj['type'])}"
+                          f" && row.target.resources.resources[0].id === pm.variables.replaceIn({js_str(obj['id'])})"
+                          " && !!row.target.resources.resources[0].id && !row.target.resources.resources[0].id.includes('{')")
+    elif collection == "accounts":
+        if unnamed_owner:
+            if fields.get("name") or fields.get("id") or not personal:
+                raise ValueError("use the default name selector only for a personal creation without id or name")
+            lookup = request.path + "?pageSize=1000"
+            keys = []
+            condition = (f"row.name === row.id && !!row.ownerUserId && "
+                         f"row.ownerUserId === pm.environment.get({js_str(unnamed_owner)})")
+        else:
+            # For an explicit ID without a name the server uses that ID as the name.
+            fields = {**fields, "name": fields.get("name") or fields.get("id", "")}
+            if not re.fullmatch(r"[a-zA-Z0-9_{}.-]+", fields["name"]):
+                raise ValueError(f"{request.name}: use a URL-safe account fixture name")
+            lookup = request.path + "?filter=name%3D%22" + fields["name"] + "%22"
+            keys = ["name"]
+            if fields.get("id"):
+                keys.append("id")
+                prefix = "[a-z][a-z0-9-]*"
+            condition = "true"
+    else:
+        scope = "projectId" if "projectId" in fields else "accountId"
+        if scope == "projectId" and collection != "roles":
+            raise ValueError("only a custom role can have a project parent here")
+        if not re.fullmatch(r"[a-zA-Z0-9_{}.-]+", fields["name"]):
+            raise ValueError(f"{request.name}: use a URL-safe fixture name")
+        # A project role has no account_id. The catalog query is filtered by
+        # exact name and the returned projectId must match independently.
+        query = "" if scope == "projectId" else "accountId=" + fields[scope] + "&"
+        lookup = request.path + "?" + query + "filter=name%3D%22" + fields["name"] + "%22"
+        keys = [scope, "name"]
+        condition = "true"
+    selector = {k: fields[k] for k in keys}
+    var, op = js_str(result_var), js_str(op_var)
+    ready = js_str(result_var + "ConfirmedOperation")
+    candidate = js_str(result_var + "ListedCandidate")
+    wait = js_str(result_var + "ReadAttempts")
+    reported = js_str(result_var + "ConfirmedOperationTarget")
+    extra = ([reported] if personal else []) + ([js_str(default_project_var)] if default_project_var else [])
+    request = replace(request, pre_script=[
+        *(f"pm.environment.unset({key});" for key in (var, ready, candidate, wait, *extra)),
+        *request.pre_script,
+    ], test_script=[
+        *request.test_script,
+        "pm.test('admission has no provisional target', () => {",
+        "  const issued = pm.response.json();",
+        "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
+        "});",
+    ])
+    if personal:
+        poll = _personal_creation_receipt(polls[-1], op_var, result_var + "ConfirmedOperation", collection)
+    else:
+        poll = confirmed_receipt(polls[-1], op_var, result_var + "ConfirmedOperation")
+    evidence = [
+        f"const operation = pm.environment.get({op});",
+        f"const confirmed = !!operation && operation === pm.environment.get({ready});",
+        "const page = pm.response.json();",
+    ]
+    listing = Step(
+        name=request.name + "-read-created", method="GET", path=lookup, auth=request.auth,
+        test_script=[
+            *evidence,
+            f"pm.environment.unset({candidate});",
+            f"const query = {json.dumps(selector, ensure_ascii=False)};",
+            "const matches = row => Object.keys(query).every(key => {",
+            "  const value = pm.variables.replaceIn(query[key]);",
+            "  return !!value && !value.includes('{') && row[key] === value;",
+            f"}}) && {condition};",
+            f"const rows = (page.{collection} || []).filter(matches);",
+            f"const attempt = Number(pm.environment.get({wait}) || 0);",
+            "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
+            f"  pm.environment.set({wait}, String(attempt + 1));",
+            "  const until = Date.now() + 500; while (Date.now() < until) void 0;",
+            "  pm.execution.setNextRequest(pm.info.requestName);",
+            "  return;",
+            "}",
+            f"pm.environment.unset({wait});",
+            "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+            *([f"  (!pm.environment.get({reported}) || rows[0].id === pm.environment.get({reported})) &&"] if personal else []),
+            f"  typeof rows[0].id === 'string' && /^{prefix}[a-z0-9]+$/.test(rows[0].id);",
+            "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
+            f"if (found) pm.environment.set({candidate}, rows[0].id);",
+            *(["if (found) {", "  const r = rows[0];", *("  " + line for line in listed_checks), "}"]
+              if listed_checks else []),
+        ],
+    )
+    history = Step(
+        name=request.name + "-verify-creation", method="GET", auth=request.auth,
+        path=request.path + "/{{" + result_var + "ListedCandidate}}/operations",
+        pre_script=[
+            f"if (!pm.environment.get({candidate})) {{",
+            *report_then_skip("creation not confirmed", "no unique resource to verify", indent="  "),
+            "}",
+        ],
+        test_script=[
+            *evidence,
+            f"const candidate = pm.environment.get({candidate});",
+            "const rows = (page.operations || []).filter(row => row.id === operation);",
+            "const record = rows[0] || {};",
+            "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
+            "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
+            "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
+            "  " + empty_operation_result("record.response") + ";",
+            "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
+            f"pm.environment.unset({candidate});",
+            f"pm.environment.unset({ready});",
+            f"if (committed) pm.environment.set({var}, candidate);",
+        ],
+    )
+    steps = [request, *polls[:-1], poll, listing, history]
+    if default_project_var:
+        steps.append(_default_project(request.name, request.auth, result_var, default_project_var))
+    return steps
+
+
 def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, account_var: str,
                            fields: dict, op_var: str, result_var: str, poll_cap: int,
                            poll_delay_ms: int = 500) -> List[Step]:
-    """Publish a group or a new member's user id only after a matching commit.
+    """Publish a group or user ID only after success and an authorized resource read.
 
-    The operation may carry a provisional id even when the transaction rolls
-    back. Only the exact NotApplied receipt for this attempt permits resubmission.
+    The caller knows the unique name or email for this run. A membership
+    requires a second, account-scoped check of the actual PENDING relationship.
     """
-    route, key, prefix, result = {
-        "Group": ("groups", "groupId", "grp", "id"),
-        "Membership": ("memberships", "userId", "usr", "userId"),
+    route, attribute = {
+        "Group": ("groups", "name"),
+        "Membership": ("memberships", "email"),
     }[kind]
     account = js_str(account_var)
+    subject = fields[attribute]
     candidate = js_str(op_var + "Candidate")
+    committed = js_str(op_var + "Committed")
     retired = op_var + "Unapplied"
     pending = js_str(retired + "Pending")
-    type_url = "type.googleapis.com/kaname.cloud.iam.v1."
-    target = [
-        f"const target = j?.metadata?.['@type'] === {js_str(type_url + 'Create' + kind + 'Metadata')} &&",
-        f"  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get({account}) &&",
-        f"  typeof j.metadata.{key} === 'string' && /^{prefix}[a-z0-9]+$/.test(j.metadata.{key});",
-    ]
     request = Step(
         name=name, method="POST", path="/iam/v1/" + route, auth=auth,
         body={"accountId": "{{" + account_var + "}}", **fields},
@@ -1433,6 +1724,7 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
             f"pm.environment.unset({pending});",
             f"pm.environment.unset({js_str(op_var)});",
             f"pm.environment.unset({candidate});",
+            f"pm.environment.unset({committed});",
             f"pm.environment.unset({js_str(result_var)});",
         ],
         test_script=[
@@ -1440,13 +1732,9 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
             "if (pm.response.code !== 200) return;",
             *assert_operation_envelope(),
             "const j = pm.response.json();",
-            *target,
-            "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
-            "pm.test('accepted operation identifies the account and candidate', () => pm.expect(accepted).to.eql(true));",
-            "if (accepted) {",
-            f"  pm.environment.set({js_str(op_var)}, j.id);",
-            f"  pm.environment.set({candidate}, j.metadata.{key});",
-            "}",
+            f"const accepted = !!pm.environment.get({account}) && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && !j.metadata;",
+            "pm.test('accepted operation has no provisional target', () => pm.expect(accepted).to.eql(true));",
+            f"if (accepted) pm.environment.set({js_str(op_var)}, j.id);",
         ],
     )
     poll = assert_op_success(auth=auth, op_var=op_var, poll_cap=poll_cap, poll_delay_ms=poll_delay_ms,
@@ -1455,28 +1743,174 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
     read, *checks = poll.test_script
     assert read.startswith("const j = ")
     poll.test_script = [
-        "const j = (() => { try {",
-        "  const j = pm.response.json();",
-        *target,
-        f"  return target && j.metadata.{key} === pm.environment.get({candidate}) ? j : undefined;",
-        "} catch { return undefined; } })();",
+        "const j = (() => { try { const row = pm.response.json(); return row.metadata ? undefined : row; } catch { return undefined; } })();",
         *checks,
-        f"pm.environment.unset({candidate});",
         "if (!(j.done === true && !j.error && j.response)) return;",
-        f"const committed = j.response['@type'] === {js_str(type_url + kind)} &&",
-        "  j.response.accountId === j.metadata.accountId &&",
-        *(["  j.response.state === 'PENDING' &&"] if kind == "Membership" else []),
-        f"  j.response.{result} === j.metadata.{key};",
-        "pm.test('committed subject matches the operation', () => pm.expect(committed).to.eql(true));",
-        f"if (committed) pm.environment.set({js_str(result_var)}, j.response.{result});",
+        "const confirmed = " + empty_operation_result("j.response") + ";",
+        "pm.test('successful receipt contains no resource', () => pm.expect(confirmed).to.eql(true));",
+        f"if (confirmed) pm.environment.set({committed}, j.id);",
     ]
-    return [request, poll]
+    return [request, poll, *_subject_reads(name, auth, account_var, subject, kind, op_var, result_var)]
+
+
+def own_front_checks(steps: List[Step], why: str) -> List[Step]:
+    """Additional resource reads follow the same direct HTTPS route as the receipt."""
+    if any(s.method != "GET" or not s.path.startswith("/iam/v1/") for s in steps):
+        raise ValueError("only own-front resource checks are expected")
+    return [replace(s, insecure_tls=True, pre_script=[
+        *require_env_url(OWN_FRONT_VAR, s.path, why), *s.pre_script,
+    ]) for s in steps]
+
+
+def confirmed_user_change(poll: Step, *, op_var: str, user_var: str, verb: str,
+                          why: str, state: Optional[str] = None) -> List[Step]:
+    """The same administrator reads the affected person separately from the result."""
+    if poll.path != "/operations/{{" + op_var + "}}" or not poll.auth or not poll.insecure_tls:
+        raise ValueError("expected an authenticated poll on the own front")
+    metadata = {"block": "BlockUserMetadata", "unblock": "UnblockUserMetadata",
+                "resetSecondFactor": "ResetSecondFactorMetadata", "resetAccessKeys": "ResetAccessKeysMetadata"}[verb]
+    ns = "type.googleapis.com/kaname.cloud.iam.v1."
+    user, op, ready = map(js_str, (user_var, op_var, op_var + "Committed"))
+    receipt = replace(poll, pre_script=[
+        f"pm.environment.unset({ready});", *poll.pre_script,
+    ], test_script=[*poll.test_script,
+        "{",
+        "  const reply = pm.response.json();",
+        f"  const operation = pm.environment.get({op}), user = pm.environment.get({user});",
+        "  const result = reply.response, meta = reply.metadata;",
+        "  const empty = !meta && " + empty_operation_result("result") + ";",
+        f"  const current = meta?.['@type'] === {js_str(ns + metadata)} && meta.userId === user &&",
+        "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
+        f"    result?.['@type'] === {js_str(ns + 'User')} && result.id === user" +
+        (f" && result.inviteStatus === {js_str(state)};" if state else ";"),
+        "  const ok = !!user && /^iop[a-z0-9]+$/.test(operation) && pm.response.code === 200 && reply.id === operation &&",
+        "    reply.done === true && !reply.error && !reply.description && !reply.createdBy && !reply.principalType &&",
+        "    !reply.principalId && !reply.principalDisplayName && (empty || current);",
+        "  pm.test('the original command succeeded for the requested person', () => pm.expect(ok).to.eql(true));",
+        f"  if (ok) pm.environment.set({ready}, operation);",
+        "}",
+    ])
+    check = Step(name=poll.name + "-read-user", method="GET", auth=poll.auth,
+                 path="/iam/v1/users/{{" + user_var + "}}", test_script=[
+                     "const person = pm.response.json();",
+                     f"const op = pm.environment.get({op}), expected = pm.environment.get({user});",
+                     f"const ok = !!op && op === pm.environment.get({ready}) && !!expected &&",
+                     "  pm.response.code === 200 && person.id === expected" +
+                     (f" && person.inviteStatus === {js_str(state)};" if state else ";"),
+                     "pm.test('the administrator can verify the current user state', () => pm.expect(ok).to.eql(true));",
+                     f"pm.environment.unset({ready});",
+                 ])
+    return [receipt, *own_front_checks([check], why)]
+
+
+def confirmed_invitation(request: Step, *polls: Step, result_var: str, op_var: str = "opId",
+                         same_as: Optional[str] = None, active: bool = False,
+                         own_front: Optional[str] = None) -> List[Step]:
+    """Resolve the identity from its email and the account's own membership.
+
+    A single user may belong to more than one account. The user's historical
+    home account cannot stand in for the membership in this request.
+    """
+    if request.path not in ("/iam/v1/users:invite", "/iam/v1/memberships") or request.method != "POST":
+        raise ValueError(f"{request.name}: an invitation is required")
+    if result_var == same_as or (active and not same_as):
+        raise ValueError("the known identity must be independent of the lookup result")
+    account = re.fullmatch(r"\{\{(\w+)\}\}", request.body["accountId"])
+    if not account or not polls or any(s.path != "/operations/{{" + op_var + "}}" for s in polls):
+        raise ValueError("the membership and the admitted operation must be identified")
+    poll = polls[-1]
+    auth = request.auth if poll.auth == AUTH_INHERIT_OP else poll.auth
+    if not auth or auth not in (request.auth, request.auth.removesuffix("StepUp")):
+        raise ValueError("the credential must refer to the same author")
+    ready, candidate = op_var + "Committed", op_var + "Candidate"
+    request = replace(request, pre_script=[
+        *(f"pm.environment.unset({js_str(key)});" for key in (op_var, ready, candidate, result_var)),
+        *request.pre_script,
+    ], test_script=[
+        *request.test_script,
+        "pm.test('the invitation does not disclose a candidate user', () => {",
+        "  const issued = pm.response.json();",
+        "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
+        "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty',value:{}});",
+        "  else pm.expect(issued.response).to.not.exist;",
+        "});",
+    ])
+    poll = confirmed_receipt(poll, op_var, ready)
+    checks = _subject_reads(request.name, auth, account[1], request.body["email"], "Membership", op_var,
+                            result_var, same_as=same_as, active=active, verify_status=True)
+    if own_front:
+        if not request.insecure_tls or not poll.insecure_tls:
+            raise ValueError("an own-front invitation must use the same direct route")
+        checks = own_front_checks(checks, own_front)
+    return [request, *polls[:-1], poll, *checks]
+
+
+def _subject_reads(name: str, auth: str, account_var: str, subject: str, kind: str, op_var: str, result_var: str,
+                   *, same_as: Optional[str] = None, active: bool = False, verify_status: bool = False) -> List[Step]:
+    collection, attribute, prefix = {
+        "Group": ("groups", "name", "grp"),
+        "Membership": ("users", "email", "usr"),
+    }[kind]
+    account = js_str(account_var)
+    candidate = js_str(op_var + "Candidate")
+    committed = js_str(op_var + "Committed")
+    state = "ACTIVE" if active else "PENDING"
+    identity_checks = []
+    if verify_status:
+        identity_checks.append(f"  row.inviteStatus === {js_str(state)} &&")
+    if same_as:
+        identity_checks.append(f"  row.id === pm.environment.get({js_str(same_as)}) &&")
+    match = [
+        f"const account = pm.environment.get({account});",
+        f"const operation = pm.environment.get({js_str(op_var)});",
+        f"const confirmed = !!account && !!operation && operation === pm.environment.get({committed});",
+    ]
+    found = js_str(result_var) if kind == "Group" else candidate
+    listing = Step(
+        name=name + "-read-subject", method="GET", auth=auth,
+        path="/iam/v1/" + collection + "?accountId={{" + account_var + "}}&filter=" +
+             attribute + "%3D%22" + subject.replace("@", "%40") + "%22",
+        test_script=[
+            *match,
+            "const page = pm.response.json();",
+            f"const rows = page.{collection} || [];",
+            "const row = rows[0] || {};",
+            f"const requested = pm.variables.replaceIn({js_str(subject)});",
+            "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+            f"  typeof row.id === 'string' && /^{prefix}[a-z0-9]+$/.test(row.id) &&",
+            *identity_checks,
+            ("  row.accountId === account && row.name === requested;" if kind == "Group" else
+             "  !!row.email && row.email.toLowerCase() === requested.toLowerCase();"),
+            "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
+            f"if (valid) pm.environment.set({found}, row.id);",
+        ],
+    )
+    if kind == "Group":
+        return [listing]
+    membership = Step(
+        name=name + "-read-membership", method="GET", auth=auth,
+        path="/iam/v1/accounts/{{" + account_var + "}}/memberships?filter=userId%3D%22{{" + op_var + "Candidate}}%22",
+        test_script=[
+            *match,
+            "const page = pm.response.json();",
+            "const rows = page.memberships || [];",
+            "const row = rows[0] || {};",
+            f"const candidate = pm.environment.get({candidate});",
+            "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+            f"  !!candidate && !!row.id && row.accountId === account && row.userId === candidate && row.state === {js_str(state)};",
+            f"pm.test({js_str(state + ' membership belongs to that account and user')}, () => pm.expect(valid).to.eql(true));",
+            f"if (valid) pm.environment.set({js_str(result_var)}, row.userId);",
+            f"pm.environment.unset({candidate});",
+        ],
+    )
+    return [listing, membership]
 
 
 def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
                       retry_unapplied_to: Optional[str] = None, *, poll_cap: int = POLL_CAP,
                       poll_delay_ms: int = 500, retry_once_var: Optional[str] = None,
-                      retry_unapplied_delays_ms: Tuple[int, ...] = ()) -> Step:
+                      retry_unapplied_delays_ms: Tuple[int, ...] = (),
+                      direct_refusal_var: Optional[str] = None) -> Step:
     """Опрашивает /operations/{op_var} до done и утверждает успех: response есть, error нет.
 
     The auth parameter ensures the step carries a valid Bearer token; by default
@@ -1548,6 +1982,8 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
             "  return;",
             "}",
         ]
+        if direct_refusal_var:
+            remaining += f" && pm.environment.get({js_str(direct_refusal_var)}) === expected"
         retry = [
             f"if ({remaining} && pc < {poll_cap} && j.done === true && j.response === undefined && j.error &&",
             "    j.error.code === 10 && j.error.message === "
@@ -1648,31 +2084,13 @@ def _auth_pre_script(auth: str) -> List[str]:
 
 
 # ---------------------------------------------------------------------------
-# Страж класса: провизорный идентификатор обязан сниматься тем, кто первым узнал
-# исход операции
-# ---------------------------------------------------------------------------
-#
-# ЧТО ЗАПРЕЩАЕТСЯ. `metadata.<res>Id` доступен СРАЗУ, до `done`, и другого источника
-# идентификатора до завершения операции нет — поэтому захват отменить нельзя. Но этот
-# идентификатор ПРЕДВЫДЕЛЕН и приходит даже у операции, которая закончится ОШИБКОЙ.
-# Тогда в переменной остаётся идентификатор ресурса, которого в базе нет. Он выглядит
-# настоящим, поэтому кейс не падает на месте, а уезжает дальше и производит сотни
-# производных отказов вокруг несуществующего объекта.
-#
-# ГДЕ ЕДИНСТВЕННОЕ МЕСТО СНЯТИЯ. Шаг опроса операции — первый момент, когда исход
-# известен. Значит требование адресуется ему, а не автору кейса.
-#
-# ПОЧЕМУ СТРАЖ ЧИТАЕТ СГЕНЕРИРОВАННОЕ, А НЕ ИСХОДНИК. Поллеров в дереве два рода:
-# общий (`poll_operation_until_done`) и рукописные, вшитые прямо в кейс. Проверка по
-# исходникам видела бы только первый род — а промах жил ровно во втором. Исполняемая
-# коллекция уравнивает оба.
-#
-# ПРЕДПОСЫЛКА СТРАЖА И ЕЁ ПРОВЕРКА. Страж опирается на два факта о дереве: (1) захват
-# из метаданных РЕГИСТРИРУЕТ имя переменной в `_provisionalIds` (см.
-# `save_from_response`) — если регистрация исчезнет, стражу нечего будет требовать и он
-# обязан это заметить; (2) «ноль находок» обязано быть отличимо от «ноль прочитанного»,
-# поэтому перепись осмотренного возвращается вместе с находками и вызывающий её печатает.
-
+# kaname#1248. Публичный ответ на приём команды не выдаёт ID будущего объекта.
+# Проверяем помощник захвата и прямое обращение к полям в самописных сценариях.
+# Видимость результата завершённой операции проверяется отдельно при её чтении.
+_METADATA_PROPERTY = re.compile(r"""(?:\.\s*metadata\b|\[\s*['"]metadata['"]\s*\])""")
+_METADATA_FIELD = re.compile(_METADATA_PROPERTY.pattern + r"""\s*(?:\?\.)?\s*(?:\.\s*)?(?:[a-zA-Z_$]|\[)""")
+_METADATA_SAVE = re.compile(r"""pm\s*\.\s*(?:environment|variables|collectionVariables)\s*\.\s*set\s*\([^;\n]*""" +
+                            _METADATA_PROPERTY.pattern)
 _JS_LINE_COMMENT = re.compile(r"//.*$", re.M)
 _JS_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 
@@ -1709,80 +2127,39 @@ def _url_raw(item: Dict) -> str:
     return u.get("raw", "") if isinstance(u, dict) else (u or "")
 
 
-def _drops_provisional(code: str) -> bool:
-    """Скрипт снимает провизорные идентификаторы, когда операция кончилась ошибкой.
-
-    Две законные формы: снятие общего реестра (`_provisionalIds` + `unset`) и адресное
-    снятие именованной переменной внутри ветки `j.error`.
-    """
-    if "_provisionalIds" in code and "unset" in code:
-        return True
-    return re.search(r"j\.error\s*\)\s*\{?\s*pm\.environment\.unset\(", code) is not None
-
-
 def audit_phantom_drop(collections_dir: Path) -> Dict:
-    """Перепись + находки класса «фантомный идентификатор переживает ошибку операции».
-
-    Возвращает словарь с переписью (сколько прочитано) и списком находок — папка кейса,
-    которая РЕГИСТРИРУЕТ провизорный идентификатор, но чей опрос операции не снимает его
-    на ошибке. Ничего не печатает: решение и печать — за вызывающим.
-    """
+    """Check all generated mutation scripts, including handwritten steps."""
     findings: List[str] = []
-    census = {"collections": 0, "steps": 0, "folders": 0, "registering_folders": 0, "pollers": 0}
-    collection_level_drop = 0
+    census = {"collections": 0, "steps": 0, "folders": 0, "mutations": 0, "pollers": 0}
     for path in sorted(collections_dir.glob("*.json")):
         col = json.loads(path.read_text())
         census["collections"] += 1
-        # Снятие может стоять на уровне КОЛЛЕКЦИИ — тогда оно исполняется после каждого
-        # ответа и покрывает поллеры обоих родов разом.
-        col_code = _test_code(col)
-        col_covers = _drops_provisional(col_code)
-        if col_covers:
-            collection_level_drop += 1
         for folder in col.get("item", []) or []:
-            if "item" not in folder:
+            if "item" in folder:
+                census["folders"] += 1
+        for step in _leaf_steps(col):
+            census["steps"] += 1
+            if (step.get("request") or {}).get("method") == "GET":
+                if "/operations/" in _url_raw(step):
+                    census["pollers"] += 1
                 continue
-            census["folders"] += 1
-            steps = _leaf_steps(folder)
-            census["steps"] += len(steps)
-            codes = [(s, _test_code(s)) for s in steps]
-            registers = any("_provisionalIds" in c and "push" in c for _, c in codes)
-            if not registers:
-                continue
-            census["registering_folders"] += 1
-            pollers = [(s, c) for s, c in codes
-                       if "setNextRequest(pm.info.requestName)" in c and "/operations/" in _url_raw(s)]
-            census["pollers"] += len(pollers)
-            if col_covers:
-                continue
-            missing = [s["name"] for s, c in pollers if not _drops_provisional(c)]
-            for name in missing:
-                findings.append(f"{path.name} :: {name}")
-    census["collection_level_drop"] = collection_level_drop
+            census["mutations"] += 1
+            code = _test_code(step)
+            if "_provisionalIds" in code or _METADATA_FIELD.search(code) or _METADATA_SAVE.search(code):
+                findings.append(f"{path.name} :: {step['name']}")
     return {"census": census, "findings": findings}
 
 
 def assert_phantom_drop(collections_dir: Path, out=sys.stderr) -> int:
-    """Печатает перепись и находки; 0 — чисто, 1 — есть находки либо ПРЕДПОСЫЛКА ЛОЖНА."""
     res = audit_phantom_drop(collections_dir)
     c, f = res["census"], res["findings"]
     print(f"[phantom-drop] осмотрено: коллекций {c['collections']}, папок {c['folders']}, "
-          f"шагов {c['steps']}; регистрируют провизорный id — папок {c['registering_folders']}, "
-          f"их поллеров {c['pollers']}; снятие на уровне коллекции — {c['collection_level_drop']}",
-          file=out)
-    if c["collections"] == 0 or c["steps"] == 0:
-        print("[phantom-drop] FAIL — нечего было читать: ноль находок здесь означает "
-              "ноль прочитанного, а не чистоту.", file=out)
-        return 1
-    if c["registering_folders"] == 0:
-        print("[phantom-drop] FAIL — ПРЕДПОСЫЛКА СТРАЖА ЛОЖНА: ни один захват из метаданных "
-              "не регистрирует переменную в `_provisionalIds`. Либо регистрация снята "
-              "(тогда фантом снова некому снимать), либо изменилось её имя. Пока это так, "
-              "страж не проверяет ничего.", file=out)
+          f"шагов {c['steps']}, мутаций {c['mutations']}, чтений операций {c['pollers']}", file=out)
+    if not all(c.values()):
+        print("[phantom-drop] FAIL — неполная перепись запросов и чтений операций.", file=out)
         return 1
     if f:
-        print(f"[phantom-drop] FAIL — {len(f)} опрос(ов) операции не снимают провизорный "
-              f"идентификатор на ошибке:", file=out)
+        print(f"[phantom-drop] FAIL — обращение к предварительным метаданным на {len(f)} шагах", file=out)
         for name in f[:40]:
             print(f"    {name}", file=out)
         if len(f) > 40:
@@ -2256,7 +2633,6 @@ _EMIT = Emit(
     id_slug="kaname",
     display_name="kaname / newman",
     pre_global=lambda key: PRE_GLOBAL,
-    post_global=POST_GLOBAL,
     steps_of=_iam_case_steps,
     auth_pre=_auth_pre_script,
     item_hook=_iam_item_hook,
@@ -2277,6 +2653,7 @@ _INJECTED = {
     "Step": Step,
     "Case": Case,
     "midrun_read_steps": midrun_read_steps,
+    "RID_PUBLIC_RECEIPT": RID_PUBLIC_RECEIPT,
     "assert_status": assert_status,
     "assert_answered": assert_answered,
     "assert_grpc_code": assert_grpc_code,
@@ -2287,6 +2664,10 @@ _INJECTED = {
     "assert_scoped_authz_deny": assert_scoped_authz_deny,
     "save_from_response": save_from_response,
     "assert_operation_envelope": assert_operation_envelope,
+    "assert_keypair_issue": assert_keypair_issue,
+    "assert_keypair_receipt": assert_keypair_receipt,
+    "empty_operation_result": empty_operation_result,
+    "assert_empty_operation_receipt": assert_empty_operation_receipt,
     "assert_created_at_seconds": assert_created_at_seconds,
     "require_env_url": require_env_url,
     "address_own_front": address_own_front,
@@ -2309,6 +2690,14 @@ _INJECTED = {
     "assert_op_error": assert_op_error,
     "assert_op_success": assert_op_success,
     "create_subject_fixture": create_subject_fixture,
+    "confirmed_creation": confirmed_creation,
+    "confirmed_receipt": confirmed_receipt,
+    "confirmed_revoke": confirmed_revoke,
+    "confirmed_invitation": confirmed_invitation,
+    "confirmed_user_change": confirmed_user_change,
+    "own_front_checks": own_front_checks,
+    "assert_private_op_error": assert_private_op_error,
+    "private_op_error_checks": private_op_error_checks,
     "js_regex_src": js_regex_src,
     "js_name": js_name,
     # СЕРИАЛИЗАТОР СТРОКИ — впрыскивается, потому что без него декларация не

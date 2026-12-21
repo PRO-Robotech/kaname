@@ -294,15 +294,10 @@ type PostgresConfig struct {
 //	                        (задача kacho#897); ручка об этом предмете в дереве
 //	                        ОДНА, и её значение меняет исход старта — см.
 //	                        validateProductionAuthNSecrets.
-//	SAKeyRedactGrace      — задержка между Done-ом Issue-Operation и затиранием
-//	                        одноразового private_key_pem в её response. Даёт
-//	                        поллящему клиенту окно, чтобы забрать ключ до вычистки.
-//
-// По умолчанию 120с; переопределение KANAME_SAKEY_REDACT_GRACE.
-//
-//	UserTokenRedactGrace  — то же для UserTokenService.Issue (персональные токены
-//	                        пользователя). По умолчанию 120с; переопределение
-//	                        KANAME_USERTOKEN_REDACT_GRACE.
+//	SAKeyRedactGrace      — срок для фоновой очистки старых ответов выдачи
+//	                        ключей. На разовый ответ Issue он не влияет.
+//	UserTokenRedactGrace  — тот же срок для старых ответов выдачи токенов.
+//	                        Для обоих сроков по умолчанию действует 120 с.
 //	SAKeyDefaultTTL       — срок жизни SA-ключа, когда вызывающий не передал
 //	                        ttl_seconds. Машинный принципал освобождён от
 //	                        усиленного входа (у машины нет второго фактора) —

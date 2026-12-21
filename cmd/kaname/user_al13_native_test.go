@@ -79,7 +79,7 @@ func TestUserMetadataAndSecondFactorResetTwoNativeReplicas(t *testing.T) {
 	patch["updateMask"] = "labels,accessLabels"
 	updated := scene.mutate(t, a, b, http.MethodPatch, path, patch)
 	var updateMetadata iamv1.UpdateUserMetadata
-	updatedUser := decodeNativeAL13Result(t, updated, &updateMetadata)
+	updatedUser := decodeNativeAL13Result(t, f.ridOperatorPrimary(t, updated), &updateMetadata)
 	require.True(t, proto.Equal(&iamv1.UpdateUserMetadata{UserId: scene.target, AccountId: f.tenantID, ProtectedLabels: true}, &updateMetadata))
 	require.Equal(t, scene.target, updatedUser.GetId())
 	require.Equal(t, map[string]string{"team": "green"}, updatedUser.GetLabels())
@@ -101,7 +101,7 @@ func TestUserMetadataAndSecondFactorResetTwoNativeReplicas(t *testing.T) {
 	reset := scene.mutate(t, b, a, http.MethodPost, path+":resetSecondFactor", struct{}{})
 	require.NotEqual(t, updated.ID, reset.ID)
 	var resetMetadata iamv1.ResetSecondFactorMetadata
-	resetUser := decodeNativeAL13Result(t, reset, &resetMetadata)
+	resetUser := decodeNativeAL13Result(t, f.ridOperatorPrimary(t, reset), &resetMetadata)
 	require.True(t, proto.Equal(&iamv1.ResetSecondFactorMetadata{UserId: scene.target, AccountId: f.tenantID}, &resetMetadata))
 	require.True(t, proto.Equal(updatedUser, resetUser), "reset returns the exact User image committed by update")
 	resetXID := requireNativeAL13ResetCommit(t, ctx, scene, reset.ID, canonical, published)

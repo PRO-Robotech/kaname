@@ -782,13 +782,26 @@ func (w *humanSessionWriter) InsertSession(ctx context.Context, s domain.HumanSe
 		v := s.Client.Value()
 		client = &v
 	}
+	var scope, account *string
+	if s.OperationScope != (domain.OperationScope{}) {
+		if !s.OperationScope.Valid() {
+			return iamerr.Wrapf(iamerr.ErrInvalidArg, "invalid operation session scope")
+		}
+		mode := "global"
+		if !s.OperationScope.Global {
+			mode = "account"
+			id := string(s.OperationScope.AccountID)
+			account = &id
+		}
+		scope = &mode
+	}
 	_, err := w.tx.Exec(ctx, `
-		INSERT INTO human_sessions
+  INSERT INTO human_sessions
 		    (id, user_id, bearer_digest, authenticated_at, last_presented_at, expires_at,
-		     assurance_level, presented_methods, user_agent)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		     assurance_level, presented_methods, user_agent, operation_scope, operation_account_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 		string(s.ID), string(s.UserID), string(digest), s.AuthenticatedAt, s.LastPresentedAt, s.ExpiresAt,
-		s.AssuranceLevel, s.PresentedMethods, client)
+		s.AssuranceLevel, s.PresentedMethods, client, scope, account)
 	if err != nil {
 		return mapErr(err, "HumanSession.Insert", string(s.ID))
 	}

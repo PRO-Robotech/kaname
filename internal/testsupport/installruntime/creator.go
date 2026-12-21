@@ -9,12 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"time"
 
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -47,6 +48,39 @@ func (w *Wire) createOperation(ctx context.Context, operator *VerifiedOperator, 
 	return w.AwaitOperation(ctx, operator.Bearer(), op)
 }
 
+// Ключ приходит только в непосредственном ответе. Не подменяем его
+// результатом последующего Get даже при ошибочном асинхронном ответе.
+func (w *Wire) issueKeypair(ctx context.Context, operator *VerifiedOperator, path string, body any) (Operation, error) {
+	var op Operation
+	code, err := w.JSON(ctx, http.MethodPost, path, operator.Bearer(), body, &op)
+	if err != nil || code != http.StatusOK || !op.Done || op.ID == "" || op.Error != nil || len(op.Response) == 0 {
+		return Operation{}, errors.New("normal key Issue requires a successful terminal reply")
+	}
+	if err := w.ConfirmPublicReceipt(ctx, operator.Bearer(), op.ID); err != nil {
+		return Operation{}, err
+	}
+	return op, nil
+}
+
+// ConfirmPublicReceipt always reads the durable outcome. A synchronous
+// GrantAdmin or Issue reply cannot substitute for a fresh public Get.
+func (w *Wire) ConfirmPublicReceipt(ctx context.Context, bearer, id string) error {
+	if id == "" || bearer == "" {
+		return errors.New("operator and operation required")
+	}
+	var got map[string]any
+	code, err := w.JSON(ctx, http.MethodGet, "/operations/"+url.PathEscape(id), bearer, nil, &got)
+	want := map[string]any{
+		"id": id, "description": "", "createdAt": nil, "createdBy": "", "modifiedAt": nil,
+		"done": true, "metadata": nil, "principalType": "", "principalId": "", "principalDisplayName": "",
+		"response": map[string]any{"@type": "type.googleapis.com/google.protobuf.Empty", "value": map[string]any{}},
+	}
+	if err != nil || code != http.StatusOK || !reflect.DeepEqual(got, want) {
+		return errors.New("public Get did not confirm the same minimal receipt")
+	}
+	return nil
+}
+
 // The base serve can change issuer policy while its startup projections run.
 // An exhausted Create ends with a durable Aborted status after the rollback.
 // A new Create gets its own server-assigned Operation and service account IDs.
@@ -67,8 +101,7 @@ func (w *Wire) createStandingServiceAccount(ctx context.Context, operator *Verif
 			}
 			seen[op.ID] = struct{}{}
 		}
-		var terminal *terminalOperationError
-		if i == attempts-1 || !errors.As(err, &terminal) || !terminal.polled || terminal.code != int(codes.Aborted) {
+		if i == attempts-1 || !confirmedNotApplied(op, err) {
 			break
 		}
 		timer := time.NewTimer(delay)
@@ -103,20 +136,18 @@ func (w *Wire) ProvisionStandingCreatorWithKeyTTL(ctx context.Context, operator 
 	if err != nil {
 		return nil, fmt.Errorf("standing creator ServiceAccount.Create: %w", err)
 	}
-	var sa struct {
-		ID        string `json:"id"`
-		AccountID string `json:"accountId"`
-	}
-	if json.Unmarshal(create.Response, &sa) != nil || sa.ID == "" || sa.AccountID != systemAccountID {
-		return nil, errors.New("normal SA Create response changed canonical account or omitted identity")
+	saID, err := w.createdServiceAccountID(ctx, operator.Bearer(), create, systemAccountID, "rid-native-standing-creator")
+	if err != nil {
+		return nil, err
 	}
 	conn, err := w.Gateway("localhost:9091")
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
-	granted, err := iamv1.NewInternalClusterServiceClient(conn).GrantAdmin(operator.GatewayContext(ctx), &iamv1.GrantClusterAdminRequest{
-		SubjectType: iamv1.ClusterGrantSubjectType_SERVICE_ACCOUNT, SubjectId: sa.ID})
+	client := iamv1.NewInternalClusterServiceClient(conn)
+	granted, err := client.GrantAdmin(operator.GatewayContext(ctx), &iamv1.GrantClusterAdminRequest{
+		SubjectType: iamv1.ClusterGrantSubjectType_SERVICE_ACCOUNT, SubjectId: saID})
 	if err != nil {
 		return nil, fmt.Errorf("normal gateway GrantAdmin failed: %w", err)
 	}
@@ -128,11 +159,30 @@ func (w *Wire) ProvisionStandingCreatorWithKeyTTL(ctx context.Context, operator 
 	if json.Unmarshal(raw, &grant) != nil {
 		return nil, errors.New("gateway Operation shape is invalid")
 	}
-	grant, err = w.AwaitOperation(ctx, operator.Bearer(), grant)
+	if !grant.Done || grant.Error != nil || len(grant.Response) == 0 {
+		return nil, errors.New("gateway GrantAdmin did not finish synchronously")
+	}
+	err = w.ConfirmPublicReceipt(ctx, operator.Bearer(), grant.ID)
 	if err != nil {
 		return nil, fmt.Errorf("standing creator Cluster.GrantAdmin: %w", err)
 	}
-	issued, err := w.createOperation(ctx, operator, "/iam/v1/serviceAccounts/"+sa.ID+"/keys", map[string]any{
+	admins, err := client.ListAdmins(operator.GatewayContext(ctx), &iamv1.ListClusterAdminsRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("read standing creator grant: %w", err)
+	}
+	active, independent := false, false
+	for _, admin := range admins.Admins {
+		if admin.SubjectType == iamv1.ClusterGrantSubjectType_SERVICE_ACCOUNT && admin.SubjectId == saID {
+			active = true
+		}
+		if admin.SubjectType == iamv1.ClusterGrantSubjectType_USER && admin.SubjectId == operator.UserID() {
+			independent = true
+		}
+	}
+	if !active || !independent {
+		return nil, errors.New("standing creator or operator grant not active")
+	}
+	issued, err := w.issueKeypair(ctx, operator, "/iam/v1/serviceAccounts/"+saID+"/keys", map[string]any{
 		issuedKindField: issuedKeypairKind, "description": "RID durable standing creator", "ttlSeconds": ttlSeconds})
 	if err != nil {
 		return nil, fmt.Errorf("standing creator SAKey.Issue: %w", err)
@@ -144,6 +194,7 @@ func (w *Wire) ProvisionStandingCreatorWithKeyTTL(ctx context.Context, operator 
 		Algorithm     string `json:"algorithm"`
 	}
 	decodeErr := json.Unmarshal(issued.Response, &key)
+	issued.Response = nil
 	for _, observe := range observers {
 		if observe != nil {
 			observe(key.PrivateKeyPEM)
@@ -173,6 +224,6 @@ func (w *Wire) ProvisionStandingCreatorWithKeyTTL(ctx context.Context, operator 
 	if closeErr != nil {
 		return nil, closeErr
 	}
-	return &StandingCreator{ID: sa.ID, AccountID: sa.AccountID, ClientID: key.ClientID, KeyID: key.KeyID,
+	return &StandingCreator{ID: saID, AccountID: systemAccountID, ClientID: key.ClientID, KeyID: key.KeyID,
 		CredentialFile: credentialFile, CreateOperation: create, GrantOperation: grant, KeyOperation: issued, privateKey: key.PrivateKeyPEM}, nil
 }

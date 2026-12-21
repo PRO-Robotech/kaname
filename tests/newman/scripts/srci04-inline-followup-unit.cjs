@@ -9,7 +9,7 @@ const readsCase = 'IAM-ROL-GET-SRCI04-OLD-ID-REFUSED';
 const controlsCase = 'IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID';
 const origin = 'https://localhost:9098';
 const basename = 'iam-role-srci04-followup.postman_collection.json';
-const sha = '27de28b0a1506afa72364ef6c32bfb45501f73f29459aa8b4645dca06f94de94';
+const sha = 'ac1de8c690de4573569735adf54c5d4ac6fd78000921c7ab6b3c9443be36aa4a';
 const seed = {systemAdminRolePrevId: 'old-fixture-admin', systemViewerRolePrevId: 'old-fixture-viewer'};
 const reads = [
   ['srci04-get-old-admin', 'GET', '/iam/v1/roles/' + seed.systemAdminRolePrevId, 404, 4],

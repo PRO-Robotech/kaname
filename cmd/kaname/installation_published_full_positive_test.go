@@ -12,6 +12,10 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,7 +26,7 @@ const (
 	publishedFullPositiveLabel         = "published-full-positive"
 	publishedFullPositiveOrigin        = "https://localhost:9098"
 	publishedFullPositiveCollection    = "../../tests/newman/collections/owned/iam-published-full-positive.postman_collection.json"
-	publishedFullPositiveCollectionSHA = "5448c24fd688fe2366473b778fcb2520f43de09044568dabbaf5f1ac0cd68dfd"
+	publishedFullPositiveCollectionSHA = "2fec09965b17aa0a29fd778f9bff8fc1f68e9be6b28315fe167151997d0a90a4"
 	publishedFullPositiveRunner        = "../../tests/newman/scripts/run-rid-native.cjs"
 	publishedFullPositiveChildID       = "public-parent/candidate"
 )
@@ -143,4 +147,27 @@ func runPublishedFullPositiveNewman(t *testing.T, f *installationNativeWorld, ch
 		counts.FailureCount == 0 && counts.WrongOrigin == 0 && counts.UnexpectedItems == 0 &&
 		counts.EmptyAssertionRequests == 0 && len(counts.Missing) == 0,
 		"Published FULL requires three answered requests and all seven assertions")
+
+	// The session receives only a receipt. Match that exact operation to the
+	// observed Plan on PRIMARY before checking the activated publication.
+	seen := receipt.PublishedFullApply
+	require.NotNil(t, seen)
+	require.True(t, ids.IsValid(seen.OperationID, domain.PrefixOperationIAM))
+	require.Regexp(t, "^sha256:[0-9a-f]{64}$", seen.PlanDigest)
+	op, err := operations.NewRepo(f.given.pool, "kaname").Get(f.given.ctx, seen.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, seen.OperationID, op.ID)
+	require.True(t, op.Done)
+	require.Nil(t, op.Error)
+	require.Equal(t, "user", op.Principal.Type)
+	require.Equal(t, f.operator.UserID(), op.Principal.ID)
+	var meta iamv1.ApplyCatalogPublicationMetadata
+	require.NotNil(t, op.Metadata)
+	require.NoError(t, op.Metadata.UnmarshalTo(&meta))
+	require.Equal(t, "erp", meta.Module)
+	var applied iamv1.ApplyCatalogPublicationResponse
+	require.NotNil(t, op.Response)
+	require.NoError(t, op.Response.UnmarshalTo(&applied))
+	require.Equal(t, int64(2), applied.ModelRevision)
+	require.Equal(t, seen.PlanDigest, applied.ModelDigest)
 }

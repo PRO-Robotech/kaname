@@ -151,9 +151,9 @@ type CreateAccountMetadata struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// ID of the Account that is being created.
 	AccountId string `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	// ID of the default Project ("default") co-created by the one-shot Create saga
-	// (redesign-2026 F2). Available before the Operation is done, so the client
-	// does not have to List the default project. Append-only tag.
+	// Stored ID of the default Project created in the same transaction.
+	// The public receipt omits it. After successful creation, use Project.List
+	// for the account with the appropriate read permission.
 	DefaultProjectId string `protobuf:"bytes,2,opt,name=default_project_id,json=defaultProjectId,proto3" json:"default_project_id,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache

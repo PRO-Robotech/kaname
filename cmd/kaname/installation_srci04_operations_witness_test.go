@@ -27,7 +27,7 @@ const (
 	srci04RefusalRequestName = srci04RefusalCaseID + " :: " + srci04RefusalLeaf
 	srci04RefusalAssertions  = 5
 	// This pins the reviewed one-leaf collection with all five checks.
-	srci04RefusalCollectionSHA256 = "6bdc1ec88fcfe92771b42d534685889c6fc05a32934785131db50b4388c42512"
+	srci04RefusalCollectionSHA256 = "5412d1d808c241e786e42c2b9c2be46c88ec8a28c06dc736670d563efdec15fa"
 )
 
 var (

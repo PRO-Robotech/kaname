@@ -111,6 +111,9 @@ func (cmd *groupCreationCommand) apply(ctx context.Context, w *plannedSemanticWr
 		return kaname.ErrSourceUnconfirmed
 	}
 	b := c.held.source.budget
+	if err := prepareOperationCreation(ctx, w.tx, b); err != nil {
+		return err
+	}
 	var result struct {
 		Group struct {
 			ID           domain.GroupID     `json:"id"`

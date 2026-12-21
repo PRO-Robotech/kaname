@@ -40,26 +40,15 @@ func (s secretSweepStore) SweepStrandedSecrets(ctx context.Context, spec secrets
 // independent of the size of the operations table.
 const secretSweepWindow = 24 * time.Hour
 
-// secretSweepMargin — added to the longest configured grace window before a
-// response is considered settled. The client is still polling for its credential
-// during the grace window, and a key handed over as "" cannot be reissued, so the
-// backstop must never be the one that wins that race.
+// secretSweepMargin preserves the existing settlement threshold for legacy
+// rows. New issuances never rely on the sweeper for one-time delivery.
 const secretSweepMargin = 2 * time.Minute
 
 // secretSweepBatch — rows per response type per sweep.
 const secretSweepBatch = 200
 
-// startSecretBackstop wires the durable clean-up of one-shot credentials staged in
-// finished operation responses.
-//
-// The in-process clean-up is a goroutine detached from the issuing request; it is
-// registered in no shutdown group, and the default termination grace is shorter
-// than the credential grace window — so an ordinary rollout ends it mid-window.
-// The row it was going to clean is done=true, which puts it outside the orphan
-// reconciler's claim (done = false) by construction, and nothing ages operations
-// out. Without this loop the plaintext stayed for the life of the cluster, silently:
-// every branch that logs "key material may remain" runs inside the goroutine that
-// no longer exists.
+// startSecretBackstop clears old rows and provides a backstop against
+// accidental writes. It does not define the visibility of operation reads.
 func startSecretBackstop(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, logger *slog.Logger) error {
 	targets, err := secretSweepTargets()
 	if err != nil {

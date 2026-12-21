@@ -52,7 +52,7 @@
 | секрет показан один раз          | операция без секрета       | операция перечитывается вместе с секретом |
 | перечень без секрета             | строки без секрета         | перечень несёт выданный секрет            |
 | выданное есть в перечне          | строка удостоверения есть  | перечень выданного не показывает          |
-| исход отзыва назван              | tokenId и revokedAt        | операция отзыва называет другое удостоверение |
+| подтверждение отзыва | квитанция той же операции | сервер выдаёт другую операцию или закрытые сведения |
 | повтор отзыва — отказ владельца  | синхронный NOT_FOUND       | повторный отзыв отвечает успехом          |
 | отозванного нет в перечне        | после отзыва строки нет    | перечень показывает отозванное            |
 | отсутствие — по всему перечню    | одна страница              | перечень с продолжением                   |
@@ -262,14 +262,14 @@ class Stand:
                 path = self.path.split("?")[0]
                 if path == f"/operations/{ISSUE_OP_ID}":
                     # Перечитывание операции выдачи: секрет в ней жить не должен.
-                    return self._send(200, self._issue_response(
-                        with_secret=outer.operation_carries_secret))
+                    if outer.operation_carries_secret:
+                        return self._send(200, self._issue_response(with_secret=True))
+                    return self._send(200, {"id": ISSUE_OP_ID, "done": True,
+                                            "response": {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}}})
                 if path == f"/operations/{REVOKE_OP_ID}":
-                    named = ("uoc00000000000000000" if outer.revoke_names_other
-                             else outer.credential_id)
-                    return self._send(200, {"id": REVOKE_OP_ID, "done": True, "metadata": {},
-                                            "response": {"tokenId": named,
-                                                         "revokedAt": EXPIRES_AT}})
+                    op_id = ISSUE_OP_ID if outer.revoke_names_other else REVOKE_OP_ID
+                    return self._send(200, {"id": op_id, "done": True,
+                                            "response": {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}}})
                 if path == f"/iam/v1/users/{USER_ID}/tokens":
                     shown = not outer.list_omits_issued and (
                         not outer.revoked or not outer.revoke_reaches_list)

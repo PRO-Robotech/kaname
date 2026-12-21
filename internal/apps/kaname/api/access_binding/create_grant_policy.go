@@ -117,7 +117,7 @@ func GrantDeclarations() []grantpolicy.CatalogDeclaration {
 		},
 		{
 			// Handler.ListOperations (handler.go) делегирует чтение
-			// shared.ListOperationsUseCase.Execute (operations.ListForCaller).
+			// shared.ScopedOperationPage с проверкой каждой страницы.
 			FullMethod: iamv1.AccessBindingService_ListOperations_FullMethodName,
 			Effect:     grantpolicy.UnchangedAccess,
 		},

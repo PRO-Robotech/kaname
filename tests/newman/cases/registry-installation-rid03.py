@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Real I/C ACT, parent primary delta, then O-only VERIFY in the SAME world.
 
-ACT returned IDs only connect its own Operation/Get requests. VERIFY receives
+ACT uses a receipt for the outcome and an operator list for the new ID. VERIFY receives
 independent primary IDs, never report bodies. Common census is reused unchanged.
 """
 HOME = 'kaname'
@@ -47,6 +47,7 @@ __MISSING__
 """.strip()
 _POST = r"""
 const op=pm.response.json();
+pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));
 pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);
 pm.environment.set('rid03ActionOperationId',op.id);
 """.strip()
@@ -57,15 +58,41 @@ pm.test('same real Operation bounded polling',()=>{
  pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid03ActionDeadline')));pm.expect(Number(pm.environment.get('rid03Polls'))).to.be.below(5000);
 });
 pm.environment.set('rid03Polls',String(Number(pm.environment.get('rid03Polls'))+1));
-if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{
- pm.test('done success exact requested response identity',()=>{
-  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;
-  if(e.path==='/iam/v1/accessBindings'){
-   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);
-  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}
- });
- pm.environment.set('rid03ActionResponse',JSON.stringify(op.response));pm.environment.set('rid03ActionResourceId',op.response.id);
-}
+pm.test('exact actor receipt without resource data',()=>{
+ pm.expect(op.error||null).to.eql(null);
+ pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid03ActionOperationId'),op.done===true));
+});
+if(!op.done && op.id===pm.environment.get('rid03ActionOperationId') && Number(pm.environment.get('rid03Polls'))<5000 && Date.now()<Number(pm.environment.get('rid03ActionDeadline'))){
+ pm.execution.setNextRequest(pm.info.requestName);
+}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}
+""".strip()
+_LIST_CREATED = r"""
+const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();
+const binding=e.path==='/iam/v1/accessBindings';
+const before=e.snapshot.projection[binding?'bindings':'delegations'];
+const rows=j[binding?'accessBindings':'grantDelegations'];
+pm.environment.unset('rid03ActionResourceId');
+pm.environment.unset('rid03ActionResponse');
+pm.test('operator identifies exactly one new active resource for this request',()=>{
+ pm.expect(j.nextPageToken||'').to.eql('');
+ pm.expect(Array.isArray(rows)).to.eql(true);
+ const added=rows.filter(x=>!before.some(old=>old.id===x.id));
+ pm.expect(added.length).to.eql(1);
+ const r=added[0];
+ pm.expect(r.id).to.be.a('string').and.not.empty;
+ pm.expect(r.status).to.eql('ACTIVE');
+ if(binding){
+  pm.expect(r.delegationId).to.eql(e.installationDelegationId);
+  pm.expect(r.scopeId).to.eql(e.tenantId);
+  for(const field of ['subjectType','subjectId','roleId','scopeType','scopeId']) pm.expect(r[field]).to.eql(e.request[field]);
+ }else{
+  pm.expect(r.accountId).to.eql(e.request.accountId);
+  pm.expect(r.delegate).to.eql(e.request.delegate);
+  pm.expect(r.delegatedBy).to.eql({type:'service_account',id:e.creatorId});
+ }
+ pm.environment.set('rid03ActionResourceId',r.id);
+ pm.environment.set('rid03ActionResponse',JSON.stringify(r));
+});
 """.strip()
 _GET_CONTEXT = r"""
 const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();
@@ -73,7 +100,7 @@ const response=JSON.parse(pm.environment.get('rid03ActionResponse'));
 const expected={...response};delete expected['@type'];
 """.strip()
 _GET_IDENTITY = r"""
-pm.test('own Operation/Get full equality active exact delegation',()=>{
+pm.test('operator List/Get full equality active exact delegation',()=>{
  if(e.path==='/iam/v1/accessBindings'){
   pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());
   Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));
@@ -195,13 +222,16 @@ for case_id, mode, scenario, phase in _PHASES:
             test_script=[*assert_status(200), "const e=JSON.parse(pm.environment.get('rid03Expected'));",
             "pm.test('actual declared service-account actor',()=>pm.expect(pm.response.json().subject).to.eql('service_account:'+e.actor));"]))
         test = [*assert_status(403),
-            "pm.test('synchronous axis refusal code7 permission denied',()=>{const j=pm.response.json();pm.expect(j.code).to.eql(7);pm.expect(j.message).to.eql('permission denied');pm.expect(j.id).to.eql(undefined);});"] if denied else [*assert_status(200), *_POST.splitlines()]
+            "pm.test('synchronous axis refusal code7 permission denied',()=>{const j=pm.response.json();pm.expect(j.code).to.eql(7);pm.expect(j.message).to.eql('permission denied');pm.expect(j.id).to.eql(undefined);});"] if denied else [*assert_status(200), *RID_PUBLIC_RECEIPT.splitlines(), *_POST.splitlines()]
         steps.append(Step(name='actual-action', method='POST', path=route, auth=auth, body={},
-            pre_script=["const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');"],
+            pre_script=["const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');"],
             test_script=test))
         if not denied:
             steps.append(Step(name='actual-action-Operation-Get', method='GET', path='/operations/{{rid03ActionOperationId}}',
-                auth=auth, test_script=[*assert_status(200), *_POLL.splitlines()]))
+                auth=auth, test_script=[*assert_status(200), *RID_PUBLIC_RECEIPT.splitlines(), *_POLL.splitlines()]))
+            query = '?pageSize=100' if route == '/iam/v1/accessBindings' else '?accountId={{rid03ActionAccount}}&pageSize=100'
+            steps.append(Step(name='read-created', method='GET', path=route+query,
+                auth='jwtRIDOperator', test_script=[*assert_status(200), *_LIST_CREATED.splitlines()]))
             if route == '/iam/v1/accessBindings':
                 steps.append(Step(name='await-action-materialization', method='GET', path=route+'/{{rid03ActionResourceId}}',
                     auth='jwtRIDOperator',

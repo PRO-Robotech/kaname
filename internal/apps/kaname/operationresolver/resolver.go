@@ -103,6 +103,33 @@ func (r *Resolver) Resolve(ctx context.Context, op operations.Operation) (operat
 		return skip(), nil
 	}
 
+	// Creates have a commit witness. Project changes finish in their own
+	// transaction, so a pending row means they never committed. Re-reading
+	// whatever currently has the proposed ID can give a false success or
+	// put a different generation's data into the orphan's response.
+	switch msg.(type) {
+	case *iamv1.CreateAccountMetadata, *iamv1.CreateProjectMetadata,
+		*iamv1.CreateGroupMetadata, *iamv1.CreateServiceAccountMetadata,
+		*iamv1.CreateRoleMetadata, *iamv1.CreateAccessBindingMetadata,
+		*iamv1.UpdateProjectMetadata, *iamv1.DeleteProjectMetadata:
+		if proof, ok := r.repo.(interface {
+			OperationCommitEvidence(context.Context, operations.Operation) (admitted, committed bool, err error)
+		}); ok {
+			admitted, committed, err := proof.OperationCommitEvidence(ctx, op)
+			if err != nil {
+				return operations.ResolverResult{}, fmt.Errorf("operationresolver: commit evidence: %w", err)
+			}
+			if admitted {
+				if committed {
+					return done(nil), nil
+				}
+				return interrupted(), nil
+			}
+		}
+		// Internal and earlier operations without a public admission
+		// retain their own completion contracts below.
+	}
+
 	// Ветки со своим доказательством коммита или без CQRS-читателя.
 	switch m := msg.(type) {
 	case *iamv1.CreateAccountMetadata:

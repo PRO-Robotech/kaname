@@ -20,27 +20,6 @@
           "pm.environment.set('_suiteFolderCrossId', pm.environment.get('existingProjectCrossId'));"
         ]
       }
-    },
-    {
-      "listen": "test",
-      "script": {
-        "type": "text/javascript",
-        "exec": [
-          "try {",
-          "  const _ct = (pm.response && pm.response.headers && pm.response.headers.get('Content-Type')) || '';",
-          "  if (_ct.indexOf('json') !== -1) {",
-          "    const _j = pm.response.json();",
-          "    if (_j && _j.done === true && typeof _j.id === 'string' && _j.id !== '') {",
-          "      if (_j.error) {",
-          "        const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-          "        _pv.forEach(function (k) { pm.environment.unset(k); });",
-          "      }",
-          "      pm.environment.unset('_provisionalIds');",
-          "    }",
-          "  }",
-          "} catch (e) { /* не JSON, не Operation — регистрация остаётся как есть */ }"
-        ]
-      }
     }
   ],
   "item": [
@@ -10132,6 +10111,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('avIInviteOp');",
+                  "pm.environment.unset('avIInviteOpCommitted');",
+                  "pm.environment.unset('avIInviteOpCandidate');",
+                  "pm.environment.unset('avIInvitedUserId');",
                   "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
@@ -10216,7 +10199,13 @@
                   "pm.test('F427-INVITE: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
                   "pm.test('F427-INVITE: ответ — операция с id', () => pm.expect(typeof __j.id === 'string' && __j.id.length > 0).to.eql(true));",
-                  "if (typeof __j.id === 'string' && __j.id) { pm.environment.set('avIInviteOp', __j.id); }"
+                  "if (typeof __j.id === 'string' && __j.id) { pm.environment.set('avIInviteOp', __j.id); }",
+                  "pm.test('the invitation does not disclose a candidate user', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
+                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty',value:{}});",
+                  "  else pm.expect(issued.response).to.not.exist;",
+                  "});"
                 ]
               }
             }
@@ -10323,10 +10312,292 @@
                   "pm.test('F427-INVITE-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('F427-INVITE-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
                   "pm.test('F427-INVITE-OP: операция без ошибки и с ответом', () => pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
-                  "pm.test('F427-INVITE-OP: строка приглашения — на адрес приглашённого и ожидает', () => pm.expect([__j.response && __j.response.email, __j.response && __j.response.inviteStatus]).to.eql([pm.environment.get('avIEmail'), 'PENDING']));",
-                  "if (!__j.error && __j.response && __j.response.id) {",
-                  "  pm.environment.set('avIInvitedUserId', __j.response.id);",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('avIInviteOp'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('avIInviteOp');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
+                  "  if (success) pm.environment.set('avIInviteOpCommitted', requested);",
                   "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ADDRVERIFY-OK-INVITEE-SNAPSHOT-NAMES-TWO-ACCOUNTS :: f427-invite-read-subject",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users?accountId={{avSAccountId}}&filter=email%3D%22{{avIEmail}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users?accountId={{avSAccountId}}&filter=email%3D%22{{avIEmail}}%22"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'avSToken'",
+                  "const __t = pm.environment.get('avSToken') || pm.variables.get('avSToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: avSToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('avSToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users?accountId={{avSAccountId}}&filter=email%3D%22{{avIEmail}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: приглашение, опрос его операции и снимок «кто я»; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const account = pm.environment.get('avSAccountId');",
+                  "const operation = pm.environment.get('avIInviteOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('avIInviteOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.users || [];",
+                  "const row = rows[0] || {};",
+                  "const requested = pm.variables.replaceIn('{{avIEmail}}');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof row.id === 'string' && /^usr[a-z0-9]+$/.test(row.id) &&",
+                  "  row.inviteStatus === 'PENDING' &&",
+                  "  !!row.email && row.email.toLowerCase() === requested.toLowerCase();",
+                  "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('avIInviteOpCandidate', row.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ADDRVERIFY-OK-INVITEE-SNAPSHOT-NAMES-TWO-ACCOUNTS :: f427-invite-read-membership",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accounts/{{avSAccountId}}/memberships?filter=userId%3D%22{{avIInviteOpCandidate}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accounts",
+                "{{avSAccountId}}",
+                "memberships?filter=userId%3D%22{{avIInviteOpCandidate}}%22"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'avSToken'",
+                  "const __t = pm.environment.get('avSToken') || pm.variables.get('avSToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: avSToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('avSToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accounts/{{avSAccountId}}/memberships?filter=userId%3D%22{{avIInviteOpCandidate}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: приглашение, опрос его операции и снимок «кто я»; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const account = pm.environment.get('avSAccountId');",
+                  "const operation = pm.environment.get('avIInviteOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('avIInviteOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.memberships || [];",
+                  "const row = rows[0] || {};",
+                  "const candidate = pm.environment.get('avIInviteOpCandidate');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  !!candidate && !!row.id && row.accountId === account && row.userId === candidate && row.state === 'PENDING';",
+                  "pm.test('PENDING membership belongs to that account and user', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('avIInvitedUserId', row.userId);",
+                  "pm.environment.unset('avIInviteOpCandidate');"
                 ]
               }
             }
@@ -14149,6 +14420,11 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('avXAccId1');",
+                  "pm.environment.unset('avXAccId1ConfirmedOperation');",
+                  "pm.environment.unset('avXAccId1ListedCandidate');",
+                  "pm.environment.unset('avXAccId1ReadAttempts');",
+                  "pm.environment.unset('avXAccId1ConfirmedOperationTarget');",
                   "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
@@ -14197,7 +14473,11 @@
                   "pm.test('F412X-CREATE-ACCOUNT-1: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
                   "pm.test('F412X-CREATE-ACCOUNT-1: ответ — операция с id', () => pm.expect(typeof __j.id === 'string' && __j.id.length > 0).to.eql(true));",
-                  "if (typeof __j.id === 'string' && __j.id) { pm.environment.set('avXAccOp1', __j.id); }"
+                  "if (typeof __j.id === 'string' && __j.id) { pm.environment.set('avXAccOp1', __j.id); }",
+                  "pm.test('admission has no provisional target', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
+                  "});"
                 ]
               }
             }
@@ -14304,7 +14584,275 @@
                   "pm.test('F412X-CREATE-ACCOUNT-1-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('F412X-CREATE-ACCOUNT-1-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
                   "pm.test('F412X-CREATE-ACCOUNT-1-OP: операция без ошибки и с ответом', () => pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
-                  "pm.test('F412X-ACCOUNT-1: ответ — аккаунт, которым он владеет', () => pm.expect(__j.response && __j.response.ownerUserId).to.eql(pm.environment.get('avXUserId')));"
+                  "{",
+                  "  const receipt = pm.response.json();",
+                  "  const requested = pm.environment.get('avXAccOp1');",
+                  "  const meta = receipt.metadata, result = receipt.response;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 2 && result.value !== null && typeof result.value === 'object' && !Array.isArray(result.value) && Object.keys(result.value).length === 0;",
+                  "  const typed = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateAccountMetadata' &&",
+                  "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Account' && !!result.id && result.id === meta['accountId'] &&",
+                  "    Object.keys(meta).every(k => ['@type', 'accountId', 'accountId'].includes(k) || (k === 'defaultProjectId' && meta[k] === '')) &&",
+                  "    (!meta.accountId || meta.accountId === (result.accountId || result.id));",
+                  "  const confirmed = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && requested === receipt.id &&",
+                  "    receipt.done === true && !receipt.error && !receipt.description && !receipt.principalId &&",
+                  "    !receipt.createdBy && !receipt.principalType && !receipt.principalDisplayName && (empty || typed);",
+                  "  pm.test('the creation completed with an authorized projection', () => pm.expect(confirmed).to.eql(true));",
+                  "  if (confirmed) pm.environment.set('avXAccId1ConfirmedOperation', requested);",
+                  "  if (confirmed && typed) pm.environment.set('avXAccId1ConfirmedOperationTarget', result.id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ADDRVERIFY-NEG-REGISTRATION-REFUSAL-HIDES-OCCUPANCY-AND-PACE :: f412x-create-account-1-read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accounts?filter=name%3D%22{{avXAccName1}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accounts?filter=name%3D%22{{avXAccName1}}%22"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'avXToken'",
+                  "const __t = pm.environment.get('avXToken') || pm.variables.get('avXToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: avXToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('avXToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accounts?filter=name%3D%22{{avXAccName1}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: приглашение, опрос его операции и снимок «кто я»; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const operation = pm.environment.get('avXAccOp1');",
+                  "const confirmed = !!operation && operation === pm.environment.get('avXAccId1ConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "pm.environment.unset('avXAccId1ListedCandidate');",
+                  "const query = {\"name\": \"{{avXAccName1}}\"};",
+                  "const matches = row => Object.keys(query).every(key => {",
+                  "  const value = pm.variables.replaceIn(query[key]);",
+                  "  return !!value && !value.includes('{') && row[key] === value;",
+                  "}) && true;",
+                  "const rows = (page.accounts || []).filter(matches);",
+                  "const attempt = Number(pm.environment.get('avXAccId1ReadAttempts') || 0);",
+                  "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
+                  "  pm.environment.set('avXAccId1ReadAttempts', String(attempt + 1));",
+                  "  const until = Date.now() + 500; while (Date.now() < until) void 0;",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('avXAccId1ReadAttempts');",
+                  "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  (!pm.environment.get('avXAccId1ConfirmedOperationTarget') || rows[0].id === pm.environment.get('avXAccId1ConfirmedOperationTarget')) &&",
+                  "  typeof rows[0].id === 'string' && /^acc[a-z0-9]+$/.test(rows[0].id);",
+                  "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
+                  "if (found) pm.environment.set('avXAccId1ListedCandidate', rows[0].id);",
+                  "if (found) {",
+                  "  const r = rows[0];",
+                  "  pm.test('F412X-ACCOUNT-1: созданный аккаунт принадлежит пользователю', () => pm.expect(r.ownerUserId).to.eql(pm.environment.get('avXUserId')));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ADDRVERIFY-NEG-REGISTRATION-REFUSAL-HIDES-OCCUPANCY-AND-PACE :: f412x-create-account-1-verify-creation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accounts/{{avXAccId1ListedCandidate}}/operations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accounts",
+                "{{avXAccId1ListedCandidate}}",
+                "operations"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'avXToken'",
+                  "const __t = pm.environment.get('avXToken') || pm.variables.get('avXToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: avXToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('avXToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accounts/{{avXAccId1ListedCandidate}}/operations');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: приглашение, опрос его операции и снимок «кто я»; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('avXAccId1ListedCandidate')) {",
+                  "  pm.test('creation not confirmed', () => {",
+                  "    pm.expect.fail('no unique resource to verify');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const operation = pm.environment.get('avXAccOp1');",
+                  "const confirmed = !!operation && operation === pm.environment.get('avXAccId1ConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "const candidate = pm.environment.get('avXAccId1ListedCandidate');",
+                  "const rows = (page.operations || []).filter(row => row.id === operation);",
+                  "const record = rows[0] || {};",
+                  "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
+                  "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
+                  "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
+                  "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 2 && record.response.value !== null && typeof record.response.value === 'object' && !Array.isArray(record.response.value) && Object.keys(record.response.value).length === 0;",
+                  "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
+                  "pm.environment.unset('avXAccId1ListedCandidate');",
+                  "pm.environment.unset('avXAccId1ConfirmedOperation');",
+                  "if (committed) pm.environment.set('avXAccId1', candidate);"
                 ]
               }
             }
@@ -14360,6 +14908,11 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('avXAccId2');",
+                  "pm.environment.unset('avXAccId2ConfirmedOperation');",
+                  "pm.environment.unset('avXAccId2ListedCandidate');",
+                  "pm.environment.unset('avXAccId2ReadAttempts');",
+                  "pm.environment.unset('avXAccId2ConfirmedOperationTarget');",
                   "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
@@ -14408,7 +14961,11 @@
                   "pm.test('F412X-CREATE-ACCOUNT-2: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
                   "pm.test('F412X-CREATE-ACCOUNT-2: ответ — операция с id', () => pm.expect(typeof __j.id === 'string' && __j.id.length > 0).to.eql(true));",
-                  "if (typeof __j.id === 'string' && __j.id) { pm.environment.set('avXAccOp2', __j.id); }"
+                  "if (typeof __j.id === 'string' && __j.id) { pm.environment.set('avXAccOp2', __j.id); }",
+                  "pm.test('admission has no provisional target', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
+                  "});"
                 ]
               }
             }
@@ -14515,7 +15072,275 @@
                   "pm.test('F412X-CREATE-ACCOUNT-2-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('F412X-CREATE-ACCOUNT-2-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
                   "pm.test('F412X-CREATE-ACCOUNT-2-OP: операция без ошибки и с ответом', () => pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
-                  "pm.test('F412X-ACCOUNT-2: ответ — аккаунт, которым он владеет', () => pm.expect(__j.response && __j.response.ownerUserId).to.eql(pm.environment.get('avXUserId')));"
+                  "{",
+                  "  const receipt = pm.response.json();",
+                  "  const requested = pm.environment.get('avXAccOp2');",
+                  "  const meta = receipt.metadata, result = receipt.response;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 2 && result.value !== null && typeof result.value === 'object' && !Array.isArray(result.value) && Object.keys(result.value).length === 0;",
+                  "  const typed = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateAccountMetadata' &&",
+                  "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Account' && !!result.id && result.id === meta['accountId'] &&",
+                  "    Object.keys(meta).every(k => ['@type', 'accountId', 'accountId'].includes(k) || (k === 'defaultProjectId' && meta[k] === '')) &&",
+                  "    (!meta.accountId || meta.accountId === (result.accountId || result.id));",
+                  "  const confirmed = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && requested === receipt.id &&",
+                  "    receipt.done === true && !receipt.error && !receipt.description && !receipt.principalId &&",
+                  "    !receipt.createdBy && !receipt.principalType && !receipt.principalDisplayName && (empty || typed);",
+                  "  pm.test('the creation completed with an authorized projection', () => pm.expect(confirmed).to.eql(true));",
+                  "  if (confirmed) pm.environment.set('avXAccId2ConfirmedOperation', requested);",
+                  "  if (confirmed && typed) pm.environment.set('avXAccId2ConfirmedOperationTarget', result.id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ADDRVERIFY-NEG-REGISTRATION-REFUSAL-HIDES-OCCUPANCY-AND-PACE :: f412x-create-account-2-read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accounts?filter=name%3D%22{{avXAccName2}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accounts?filter=name%3D%22{{avXAccName2}}%22"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'avXToken'",
+                  "const __t = pm.environment.get('avXToken') || pm.variables.get('avXToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: avXToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('avXToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accounts?filter=name%3D%22{{avXAccName2}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: приглашение, опрос его операции и снимок «кто я»; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const operation = pm.environment.get('avXAccOp2');",
+                  "const confirmed = !!operation && operation === pm.environment.get('avXAccId2ConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "pm.environment.unset('avXAccId2ListedCandidate');",
+                  "const query = {\"name\": \"{{avXAccName2}}\"};",
+                  "const matches = row => Object.keys(query).every(key => {",
+                  "  const value = pm.variables.replaceIn(query[key]);",
+                  "  return !!value && !value.includes('{') && row[key] === value;",
+                  "}) && true;",
+                  "const rows = (page.accounts || []).filter(matches);",
+                  "const attempt = Number(pm.environment.get('avXAccId2ReadAttempts') || 0);",
+                  "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
+                  "  pm.environment.set('avXAccId2ReadAttempts', String(attempt + 1));",
+                  "  const until = Date.now() + 500; while (Date.now() < until) void 0;",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('avXAccId2ReadAttempts');",
+                  "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  (!pm.environment.get('avXAccId2ConfirmedOperationTarget') || rows[0].id === pm.environment.get('avXAccId2ConfirmedOperationTarget')) &&",
+                  "  typeof rows[0].id === 'string' && /^acc[a-z0-9]+$/.test(rows[0].id);",
+                  "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
+                  "if (found) pm.environment.set('avXAccId2ListedCandidate', rows[0].id);",
+                  "if (found) {",
+                  "  const r = rows[0];",
+                  "  pm.test('F412X-ACCOUNT-2: созданный аккаунт принадлежит пользователю', () => pm.expect(r.ownerUserId).to.eql(pm.environment.get('avXUserId')));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ADDRVERIFY-NEG-REGISTRATION-REFUSAL-HIDES-OCCUPANCY-AND-PACE :: f412x-create-account-2-verify-creation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accounts/{{avXAccId2ListedCandidate}}/operations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accounts",
+                "{{avXAccId2ListedCandidate}}",
+                "operations"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'avXToken'",
+                  "const __t = pm.environment.get('avXToken') || pm.variables.get('avXToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: avXToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('avXToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accounts/{{avXAccId2ListedCandidate}}/operations');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: приглашение, опрос его операции и снимок «кто я»; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('avXAccId2ListedCandidate')) {",
+                  "  pm.test('creation not confirmed', () => {",
+                  "    pm.expect.fail('no unique resource to verify');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const operation = pm.environment.get('avXAccOp2');",
+                  "const confirmed = !!operation && operation === pm.environment.get('avXAccId2ConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "const candidate = pm.environment.get('avXAccId2ListedCandidate');",
+                  "const rows = (page.operations || []).filter(row => row.id === operation);",
+                  "const record = rows[0] || {};",
+                  "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
+                  "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
+                  "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
+                  "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 2 && record.response.value !== null && typeof record.response.value === 'object' && !Array.isArray(record.response.value) && Object.keys(record.response.value).length === 0;",
+                  "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
+                  "pm.environment.unset('avXAccId2ListedCandidate');",
+                  "pm.environment.unset('avXAccId2ConfirmedOperation');",
+                  "if (committed) pm.environment.set('avXAccId2', candidate);"
                 ]
               }
             }
@@ -18086,6 +18911,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('avJInviteOp');",
+                  "pm.environment.unset('avJInviteOpCommitted');",
+                  "pm.environment.unset('avJInviteOpCandidate');",
+                  "pm.environment.unset('avJInvitedUserId');",
                   "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
@@ -18176,7 +19005,13 @@
                   "pm.test('F423-INVITE: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
                   "pm.test('F423-INVITE: ответ — операция с id', () => pm.expect(typeof __j.id === 'string' && __j.id.length > 0).to.eql(true));",
-                  "if (typeof __j.id === 'string' && __j.id) { pm.environment.set('avJInviteOp', __j.id); }"
+                  "if (typeof __j.id === 'string' && __j.id) { pm.environment.set('avJInviteOp', __j.id); }",
+                  "pm.test('the invitation does not disclose a candidate user', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
+                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty',value:{}});",
+                  "  else pm.expect(issued.response).to.not.exist;",
+                  "});"
                 ]
               }
             }
@@ -18283,8 +19118,292 @@
                   "pm.test('F423-INVITE-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('F423-INVITE-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
                   "pm.test('F423-INVITE-OP: операция без ошибки и с ответом', () => pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
-                  "pm.test('F423-INVITE-OP: строка приглашения — на адрес приглашённого и ожидает', () => pm.expect([__j.response && __j.response.email, __j.response && __j.response.inviteStatus]).to.eql([pm.environment.get('avJEmail'), 'PENDING']));",
-                  "if (!__j.error && __j.response && __j.response.id) { pm.environment.set('avJInvitedUserId', __j.response.id); }"
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('avJInviteOp'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('avJInviteOp');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
+                  "  if (success) pm.environment.set('avJInviteOpCommitted', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ADDRVERIFY-OK-INVITEE-REGISTERS-BY-THE-SAME-LANE :: f423-invite-read-subject",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users?accountId={{avTAccountId}}&filter=email%3D%22{{avJEmail}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users?accountId={{avTAccountId}}&filter=email%3D%22{{avJEmail}}%22"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'avTToken'",
+                  "const __t = pm.environment.get('avTToken') || pm.variables.get('avTToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: avTToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('avTToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users?accountId={{avTAccountId}}&filter=email%3D%22{{avJEmail}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: приглашение, опрос его операции и снимок «кто я»; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const account = pm.environment.get('avTAccountId');",
+                  "const operation = pm.environment.get('avJInviteOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('avJInviteOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.users || [];",
+                  "const row = rows[0] || {};",
+                  "const requested = pm.variables.replaceIn('{{avJEmail}}');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof row.id === 'string' && /^usr[a-z0-9]+$/.test(row.id) &&",
+                  "  row.inviteStatus === 'PENDING' &&",
+                  "  !!row.email && row.email.toLowerCase() === requested.toLowerCase();",
+                  "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('avJInviteOpCandidate', row.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ADDRVERIFY-OK-INVITEE-REGISTERS-BY-THE-SAME-LANE :: f423-invite-read-membership",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accounts/{{avTAccountId}}/memberships?filter=userId%3D%22{{avJInviteOpCandidate}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accounts",
+                "{{avTAccountId}}",
+                "memberships?filter=userId%3D%22{{avJInviteOpCandidate}}%22"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'avTToken'",
+                  "const __t = pm.environment.get('avTToken') || pm.variables.get('avTToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: avTToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('avTToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accounts/{{avTAccountId}}/memberships?filter=userId%3D%22{{avJInviteOpCandidate}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: приглашение, опрос его операции и снимок «кто я»; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const account = pm.environment.get('avTAccountId');",
+                  "const operation = pm.environment.get('avJInviteOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('avJInviteOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.memberships || [];",
+                  "const row = rows[0] || {};",
+                  "const candidate = pm.environment.get('avJInviteOpCandidate');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  !!candidate && !!row.id && row.accountId === account && row.userId === candidate && row.state === 'PENDING';",
+                  "pm.test('PENDING membership belongs to that account and user', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('avJInvitedUserId', row.userId);",
+                  "pm.environment.unset('avJInviteOpCandidate');"
                 ]
               }
             }

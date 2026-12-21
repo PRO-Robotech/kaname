@@ -36,15 +36,42 @@ def mutation(name, method, path, body=None, auth=ADMIN, capture=None, first=Fals
     result = assert_op_success(auth=auth)
     result.name = name + "-done"
     result.test_script.extend(assert_status(200))
+    if capture and capture[0] == "id":
+        return confirmed_creation(request, result, result_var=capture[1])
     if capture:
-        field, var = capture
-        result.test_script.extend([
-            "pm.test('completed operation names resource', () => {",
-            f"  const value = pm.response.json().response.{field};",
-            "  pm.expect(value).to.be.a('string').and.not.empty;",
-            "});",
-            *save_from_response(f"!j.error && j.done === true && j.response ? j.response.{field} : undefined", var),
-        ])
+        if capture[0] != "keyId" or body != KEY_BODY or auth != CREATOR:
+            raise ValueError(f"{name}: unexpected credential fixture")
+        var = js_str(capture[1])
+        request.pre_script += ["pm.environment.unset('sacIssuedKey');", "pm.environment.unset('sacIssuedOperation');"]
+        request.test_script += [
+            "{",
+            "  const issued = pm.response.json(), response = issued.response;",
+            "  const owner = pm.environment.get('sacOwnId');",
+            "  const valid = pm.response.code === 200 && !!owner && issued.id === pm.environment.get('opId') &&",
+            "    issued.done === true && !issued.error && !issued.metadata && !issued.description &&",
+            "    response?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.IssueSAKeyResponse' &&",
+            "    response.key?.svaId === owner && !!response.keyId && response.keyId === response.key.id &&",
+            "    response.keyId === response.clientId && !response.privateKeyPem && !response.clientSecret &&",
+            f"    /{credential_secret_pattern('serviceAccountKey', where='SAC-E2/issue-own-key')}/.test(response.secret || '');",
+            "  pm.test('the immediate issue reply contains the intended one-time key', () => pm.expect(valid).to.eql(true));",
+            "  if (valid) {",
+            "    pm.environment.set('sacIssuedKey', response.keyId);",
+            "    pm.environment.set('sacIssuedOperation', issued.id);",
+            "  }",
+            "}",
+        ]
+        result = confirmed_receipt(result, "opId", "sacConfirmedOperation")
+        result.pre_script.append("pm.environment.unset('sacConfirmedOperation');")
+        result.test_script += [
+            "{",
+            "  const key = pm.environment.get('sacIssuedKey');",
+            "  const issued = pm.environment.get('sacIssuedOperation');",
+            "  const confirmed = !!key && !!issued && issued === pm.environment.get('sacConfirmedOperation');",
+            "  pm.test('the receipt confirms the same issuance', () => pm.expect(confirmed).to.eql(true));",
+            f"  if (confirmed) pm.environment.set({var}, key);",
+            "  for (const k of ['sacIssuedKey','sacIssuedOperation','sacConfirmedOperation']) pm.environment.unset(k);",
+            "}",
+        ]
     return [request, result]
 
 

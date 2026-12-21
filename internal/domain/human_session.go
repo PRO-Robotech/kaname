@@ -192,6 +192,8 @@ var assuranceLevelValues = []string{"1", "2", "3"}
 type HumanSession struct {
 	ID     HumanSessionID
 	UserID UserID
+	// OperationScope is set at issuance. Readers verify the live record separately.
+	OperationScope OperationScope
 	// AuthenticatedAt — момент аутентификации. Неподвижен всю жизнь записи
 	// (Ф11 Р6): край сравнивает его с отсечкой.
 	AuthenticatedAt time.Time

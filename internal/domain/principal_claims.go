@@ -37,4 +37,6 @@ const (
 	// удостоверению и не несущий этого имени, отзыв удостоверения не снимает —
 	// он действует до своего срока.
 	ClaimSAKeyID = "kaname_sa_key_id"
+	// ClaimUserOAuthClientID names the claim carrying the UserOAuthClient row ID.
+	ClaimUserOAuthClientID = "kaname_user_token_id"
 )

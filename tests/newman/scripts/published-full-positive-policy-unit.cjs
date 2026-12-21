@@ -66,6 +66,24 @@ test('requires three HTTP 200 responses and two, two, then three assertions', ()
   assert.equal(gate.acceptsResult(executions().reverse()), false);
 });
 
+test('binds only the planned digest and exact Apply ID without tokens or response bodies', () => {
+  const plan = {modelRevision: '2', modelDigest: 'sha256:' + 'b'.repeat(64), stateToken: 'private'};
+  const apply = {id: 'iop00000000000000001', done: true, response: {unexpected: 'private'}};
+  const rows = names.map((name, i) => ({item: {name}, response: {json: () => [null, plan, apply][i]}}));
+  assert.deepEqual(policy.observedApply(rows), {operationId: apply.id, planDigest: plan.modelDigest});
+  assert.throws(() => policy.observedApply([...rows].reverse()));
+  assert.throws(() => policy.observedApply(rows.slice(1)));
+  for (const [obj, field, invalid] of [
+    [plan, 'modelRevision', '3'], [plan, 'modelDigest', 'other'], [apply, 'id', 'other'],
+    [apply, 'done', false], [apply, 'error', {code: 9}],
+  ]) {
+    const saved = obj[field];
+    obj[field] = invalid;
+    assert.throws(() => policy.observedApply(rows));
+    obj[field] = saved;
+  }
+});
+
 test('requires the exact closed private fixture variables', () => {
   const fixture = fs.readFileSync(path.resolve(__dirname,
     '../../../cmd/kaname/catalog_publication_replicas_integration_test.go'), 'utf8');

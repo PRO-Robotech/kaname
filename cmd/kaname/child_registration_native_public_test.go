@@ -183,7 +183,7 @@ func prepareNativeChildRegistration(t *testing.T, published, grantScenarios bool
 	}
 	for i := range scenes {
 		scene := &scenes[i]
-		scene.project = ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(),
+		scene.project = f.ridOperatorID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(),
 			map[string]any{"accountId": f.tenantID, "name": "project-" + scene.parent}, 0))
 		requireNativeChildProjectStructure(t, f, scene.project)
 	}
@@ -226,7 +226,7 @@ func prepareNativeChildRegistration(t *testing.T, published, grantScenarios bool
 		targetParents = append(targetParents, map[string]any{"type": "registry.childProbeContainers", "id": scene.parent})
 	}
 
-	binding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
+	binding := f.ridOperatorID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjectType": "user", "subjectId": f.operator.UserID(), "roleId": prepared.registrarRoleID,
 		"scopeType": "iam.account", "scopeId": f.tenantID,
 		"target": map[string]any{"resources": map[string]any{"resources": targetParents}},
@@ -254,7 +254,7 @@ func prepareNativeChildRegistration(t *testing.T, published, grantScenarios bool
 func grantNativeRegistryAccountAdmin(t *testing.T, f *installationNativeWorld, accountID, roleID, moduleID string) {
 	t.Helper()
 	ctx := f.given.ctx
-	binding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
+	binding := f.ridOperatorID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjects":  []map[string]string{{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": moduleID}},
 		"roleId":    roleID,
 		"scopeType": "iam.account",
@@ -329,7 +329,7 @@ func requireNativeChildPublicationChange(t *testing.T, f *installationNativeWorl
 	require.NotEmpty(t, plan.StateToken)
 	doc["stateToken"] = plan.StateToken
 	op := f.ridOperation(t, http.MethodPost, path+"applyPublication", f.operator.Bearer(), doc, 0)
-	require.NoError(t, json.Unmarshal(op.Response, &applied))
+	require.NoError(t, json.Unmarshal(f.ridOperatorPrimary(t, op).Response, &applied))
 	require.Equal(t, plan.ModelRevision, applied.ModelRevision)
 	require.Equal(t, plan.ModelDigest, applied.ModelDigest)
 
@@ -412,7 +412,7 @@ func requireNativeChildReadOnlyDenials(t *testing.T, f *installationNativeWorld,
 		return response.Allowed
 	}
 	require.False(t, check(t, ""), "до привязки у отдельного человека нет права чтения этого родителя")
-	binding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
+	binding := f.ridOperatorID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjectType": "user", "subjectId": reader.UserID(), "roleId": role,
 		"scopeType": "iam.account", "scopeId": f.tenantID,
 		"target": map[string]any{"resources": map[string]any{"resources": []map[string]any{

@@ -207,7 +207,7 @@ func (s nativeIAMLabelScene) create(t *testing.T, kind nativeIAMLabelType, tag s
 		op := s.operation(t, http.MethodPost, "/iam/v1/"+kind.collection, map[string]any{
 			"name": strings.ReplaceAll(roleName, "_", "-"), "accountId": s.world.tenantID, "labels": labels, "accessLabels": accessLabels,
 		}, codes.OK)
-		return ridResponseID(t, op)
+		return s.world.ridOperatorID(t, op)
 	}
 }
 
@@ -227,7 +227,7 @@ func (s nativeIAMLabelScene) role(t *testing.T, name, resource, verb string, mat
 		"name": name, "definitionTier": map[string]string{"tierType": "iam.account", "tierId": s.world.tenantID},
 		"rules": []any{rule}, "labels": labels, "accessLabels": accessLabels,
 	}, codes.OK)
-	return ridResponseID(t, op)
+	return s.world.ridOperatorID(t, op)
 }
 
 func (s nativeIAMLabelScene) bind(t *testing.T, role, subject, resource string, ids []string, labels, accessLabels map[string]string) string {
@@ -242,7 +242,7 @@ func (s nativeIAMLabelScene) bind(t *testing.T, role, subject, resource string, 
 		"target":   map[string]any{"resources": map[string]any{"resources": targets}},
 		"labels":   labels, "accessLabels": accessLabels,
 	}, codes.OK)
-	return ridResponseID(t, op)
+	return s.world.ridOperatorID(t, op)
 }
 
 func (s nativeIAMLabelScene) operation(t *testing.T, method, path string, body any, want codes.Code) installruntime.Operation {

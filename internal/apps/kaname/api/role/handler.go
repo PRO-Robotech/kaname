@@ -188,13 +188,13 @@ func (h *Handler) ListOperations(ctx context.Context, req *iamv1.ListRoleOperati
 	if err := shared.ValidateResourceID(req.GetRoleId(), domain.PrefixRole, "role"); err != nil {
 		return nil, err
 	}
-	ops, next, err := h.listOp.Execute(ctx, req.GetRoleId(), req.GetPageSize(), req.GetPageToken())
+	ops, next, err := shared.ScopedOperationPage(ctx, h.listOp, req.GetRoleId(), req.GetAllAuthors(), req.GetPageSize(), req.GetPageToken())
 	if err != nil {
 		return nil, err
 	}
 	out := make([]*operationpb.Operation, 0, len(ops))
 	for i := range ops {
-		out = append(out, shared.OperationToProto(&ops[i]))
+		out = append(out, shared.HistoryOperationToProto(&ops[i]))
 	}
 	return &iamv1.ListRoleOperationsResponse{Operations: out, NextPageToken: next}, nil
 }

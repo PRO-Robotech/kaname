@@ -85,29 +85,31 @@ CASES.append(Case(
     classes=["CRUD", "CONF"],
     priority="P0",
     steps=[
-        Step(
-            name="create-role-tier",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "name": "rdtier{{runId}}",
-                "definitionTier": {"tierType": "iam.account", "tierId": "{{accountAId}}"},
-                # `create` из набора снят: на `compute_instance` он инертен — тип не
-                # объявляет пообъектного `v_create`, а ярус записи уже даёт `update`.
-                "rules": [{"module": "compute", "resources": ["instance"],
-                           "verbs": ["get", "list", "update"]},
-                          {"module": "storage", "resources": ["volumes"],
-                           "verbs": ["get", "list"]}],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200), *assert_iam_op(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "rdRoleId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-role-tier",
+                method="POST",
+                path="/iam/v1/roles",
+                body={
+                    "name": "rdtier{{runId}}",
+                    "definitionTier": {"tierType": "iam.account", "tierId": "{{accountAId}}"},
+                    # `create` из набора снят: на `compute_instance` он инертен — тип не
+                    # объявляет пообъектного `v_create`, а ярус записи уже даёт `update`.
+                    "rules": [{"module": "compute", "resources": ["instance"],
+                               "verbs": ["get", "list", "update"]},
+                              {"module": "storage", "resources": ["volumes"],
+                               "verbs": ["get", "list"]}],
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200), *assert_iam_op(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var='rdRoleId',
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         retry_until_authorized(Step(
             name="get-role-tier",
             method="GET",
@@ -224,18 +226,21 @@ CASES.append(Case(
     classes=["CONF", "SEC"],
     priority="P0",
     steps=[
-        Step(
-            name="seed-role-for-projection",
-            method="POST",
-            path="/iam/v1/roles",
-            body={"name": "rdproj{{runId}}", "accountId": "{{accountAId}}",
-                  "rules": [{"module": "compute", "resources": ["instance"], "verbs": ["get", "list"]}]},
-            auth="jwtAccountAdminA",
-            test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId"),
-                         *save_from_response("j.metadata && j.metadata.roleId", "projRoleId")],
+        *confirmed_creation(
+            Step(
+                name="seed-role-for-projection",
+                method="POST",
+                path="/iam/v1/roles",
+                body={"name": "rdproj{{runId}}", "accountId": "{{accountAId}}",
+                      "rules": [{"module": "compute", "resources": ["instance"], "verbs": ["get", "list"]}]},
+                auth="jwtAccountAdminA",
+                test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId"),
+                             ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var='projRoleId',
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         retry_until_authorized(Step(
             name="get-role-no-compiled",
             method="GET",
@@ -396,7 +401,7 @@ CASES.append(Case(
 CASES.append(Case(
     id="IAM-ROL-RD-DL-SYSTEM-NEG",
     title="IAM-1-16: Delete system-роли (cluster-tier 'view') → Operation.error FAILED_PRECONDITION "
-          "'System role <id> cannot be deleted'",
+          "without private text",
     classes=["NEG"],
     priority="P1",
     steps=[
@@ -435,19 +440,7 @@ CASES.append(Case(
                 "  pm.environment.unset('_sysDelCount'); pm.environment.unset('_sysDelStarted');",
                 "  pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                 "  pm.test('op.error FAILED_PRECONDITION (9)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(9));",
-                # Текст владельца ЦЕЛИКОМ и с различением регистра: «cannot be
-                # deleted» несут одиннадцать разных отказов iam, и утверждение об
-                # общей части проходило на любом из них (kacho#1748). Имя доступа
-                # `opMsg` — то же, что у общего слоя: по нему гейт производителя
-                # узнаёт объявленный текст.
-                "  const opMsg = (j.error && j.error.message) || '';",
-                # Текст едет СЕРИАЛИЗАТОРОМ, а не вклейкой в литерал (kacho#1181).
-                # Значение — имя системной роли, и подставлять его прямо в
-                # JS-строку значит доверять его форме: апостроф либо обратный слэш
-                # в имени порвал бы литерал, и проба сломалась бы РАЗБОРОМ, а не
-                # утверждением. `js_str` отдаёт готовый литерал целиком, поэтому
-                # подстановка попадает в КОД, а не внутрь строки.
-                f"  pm.test('op refusal is the owner verbatim tone', () => pm.expect(opMsg, JSON.stringify(j)).to.eql({js_str(f'System role {SYS_VIEW} cannot be deleted')}));",
+                *private_op_error_checks("opId"),
                 "}",
             ],
         ),

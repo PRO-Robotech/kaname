@@ -15,9 +15,7 @@
 //     (kaname#362). Регистрации у внешнего поставщика выдача не заводит и
 //     имени, назначенного им, не хранит — столбец, где оно лежало, снят.
 //  3. Persist `service_account_oauth_clients` row (public PEM + algorithm).
-//  4. Return IssueSAKeyResponse with the plaintext PRIVATE PEM + kid
-//     in `Operation.response` (one-shot delivery; redacted post-completion
-//     by OpsResponseRedactor so re-polling Operation.Get yields no secret).
+//  4. Deliver the private key only in the direct Issue reply. Persist the public receipt.
 //
 // On Revoke:
 //
@@ -110,16 +108,6 @@ type TrustedIssuerWriter interface {
 	) error
 }
 
-// OpsResponseRedactor clears a named field in the proto-marshalled success
-// response of an `operations` row. Idempotent: re-running on an
-// already-cleared field is a no-op. The concrete pg adapter reads the
-// Any-wrapped response from the BYTEA `response_data` column, clears the field
-// reflectively, and writes the re-marshalled bytes back (single-statement
-// UPDATE) — there is no JSONB `response` column to jsonb_set.
-type OpsResponseRedactor interface {
-	RedactResponseField(ctx context.Context, opID string, fieldPath []string) error
-}
-
 // ───────────────── Issue use-case ─────────────────
 
 // IssueWriter commits the credential, its federated trust and audit together.
@@ -144,28 +132,11 @@ type IssueSAKeyUseCase struct {
 	// (kaname#362). Умолчание — отказ: полусобранная сборка не выдаёт ключ,
 	// который нечем обменять.
 	ownIssuance bool
-	// Redactor for post-MarkDone client_secret redaction. Nil → redaction
-	// skipped (test / legacy wiring). Production main.go wires the pg
-	// adapter so the secret is CLEARED (the field is reset to empty — there is no
-	// placeholder) after the
-	// caller's first poll of Operation.Get.
-	redactor OpsResponseRedactor
 	// audit — durable audit_outbox emitter. nil → no audit row
 	// (purely-additive; mutation contract unchanged). See WithAuditEmitter.
-	audit auditEmitter
-	now   func() time.Time
-	// graceTimer — injectable grace-window timer (defaults to time.After).
-	// Tests substitute a channel they control so the grace expiry is driven
-	// deterministically instead of racing wall-clock; production leaves it nil.
-	graceTimer func(time.Duration) <-chan time.Time
-	// logger — surfaces failures of the detached secret-redaction goroutine
-	// (redaction error / give-up / recovered panic), so a key that stays
-	// un-redacted in the operation response is detectable. nil → no logging.
+	audit  auditEmitter
+	now    func() time.Time
 	logger *slog.Logger
-	// redactGrace — задержка между тем как Operation стал Done, и затиранием
-	// одноразового private_key_pem. Даёт поллящему клиенту (docker/CI/UI) окно,
-	// чтобы прочитать и сохранить ключ до его вычистки. 0 → без окна (тест/legacy).
-	redactGrace time.Duration
 
 	// MaxTTL — inclusive ceiling on `ttl_seconds`. A request above it is
 	// refused with InvalidArgument before anything is written.
@@ -177,12 +148,6 @@ type IssueSAKeyUseCase struct {
 	// deployment is unchanged until the knob is wired). A non-zero value is
 	// what turns "0 means never expires" into "0 means the policy default".
 	DefaultTTL time.Duration
-}
-
-// WithResponseRedactor wires the post-Issue secret redactor.
-func (u *IssueSAKeyUseCase) WithResponseRedactor(r OpsResponseRedactor) *IssueSAKeyUseCase {
-	u.redactor = r
-	return u
 }
 
 // WithAuditEmitter wires the durable audit_outbox emitter.
@@ -210,19 +175,8 @@ func (u *IssueSAKeyUseCase) WithOwnIssuance() *IssueSAKeyUseCase {
 	return u
 }
 
-// WithLogger wires the logger used by the detached secret-redaction goroutine to
-// surface redaction failures (the only place a key can stay un-redacted).
 func (u *IssueSAKeyUseCase) WithLogger(l *slog.Logger) *IssueSAKeyUseCase {
 	u.logger = l
-	return u
-}
-
-// WithRedactGrace задаёт grace-окно между Done-ом Operation и затиранием
-// одноразового private_key_pem. Composition-root передаёт значение из конфига
-// (KANAME_SAKEY_REDACT_GRACE, дефолт 120s); нулевое или отрицательное значение
-// трактуется как «без окна» (немедленное затирание — тест/legacy).
-func (u *IssueSAKeyUseCase) WithRedactGrace(d time.Duration) *IssueSAKeyUseCase {
-	u.redactGrace = d
 	return u
 }
 
@@ -435,241 +389,60 @@ func (u *IssueSAKeyUseCase) Execute(ctx context.Context, in IssueInput) (*operat
 	// principal (anti-spoofing, acceptance 5.2-40), never a request-body field.
 	actor := authzguard.PrincipalUserID(ctx)
 
-	// Вид SECRET завершается НА ПУТИ ЗАПРОСА: секрет показывается ОДИН РАЗ, и
-	// второго чтения у него нет — строка операции его не несёт ни в какой
-	// момент (§4.3.1 приёмки BAT-1).
-	if kind == domain.CredentialKindSecret {
-		if err := u.issueSecretSync(ctx, &op, keyID, in, actor, secretTTL); err != nil {
-			return nil, err
-		}
+	if len(in.TrustedSubjects) > 0 {
+		// Федеративное удостоверение не содержит одноразового материала.
+		operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+			return u.doIssueFederated(ctx, keyID, in, actor)
+		})
 		return &op, nil
 	}
-
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		resp, derr := u.doIssue(ctx, keyID, in, actor)
-		// Schedule post-completion redact. The worker is about to invoke
-		// MarkDone(opID, resp) with plaintext `client_secret` baked in;
-		// after that completes, we replace the secret field in-place via a
-		// single-statement UPDATE on the operations row (idempotent).
-		//
-		// The redact runs in a separate goroutine because the MarkDone call
-		// happens INSIDE the same goroutine that runs `fn`, AFTER `fn`
-		// returns — so we cannot inline the redact here. The goroutine waits
-		// for done=true, holds the grace window (so the polling client can
-		// retrieve the one-shot key), then performs the single UPDATE.
-		// Concurrency safety: the UPDATE is single-statement atomic; idempotent
-		// — re-running on an already-cleared field writes nothing.
-		if derr == nil && u.redactor != nil && len(in.TrustedSubjects) == 0 {
-			// G118 (gosec) is suppressed intentionally: the goroutine must outlive
-			// the request-scoped ctx because the gRPC client has already received
-			// the Operation envelope by the time MarkDone runs; binding it to ctx
-			// would race-cancel the redact UPDATE on request return. The goroutine
-			// builds its own bounded context (grace + margin) inside
-			// scheduleSecretRedact, derived from the worker ctx via WithoutCancel
-			// so trace/request-id baggage survives the detach.
-			//
-			// Federated rows (TrustedSubjects non-empty) carry no key
-			// material in the response — nothing to redact, skip the goroutine.
-			go u.scheduleSecretRedact(ctx, op.ID) // deliberate lifetime detach (baggage preserved via WithoutCancel; see comment above).
+	err = shared.RunCredentialIssue(ctx, u.opsRepo, &op, func(ctx context.Context) (proto.Message, error) {
+		if kind == domain.CredentialKindSecret {
+			return u.issueSecret(ctx, keyID, in, actor, secretTTL)
 		}
-		return resp, derr
+		return u.doIssuePrivateKeyJWT(ctx, keyID, in, actor)
 	})
+	if err != nil {
+		return nil, err
+	}
 	return &op, nil
 }
 
-// redactCtxMargin — запас поверх grace-окна для ctx-таймаута redact-goroutine:
-// сначала ~2s поллинга done, затем grace, затем сам UPDATE. Таймаут обязан
-// пережить grace-окно, иначе ctx отменится до затирания.
-const redactCtxMargin = 10 * time.Second
-
-// scheduleSecretRedact дожидается, пока операция станет Done (worker вызывает
-// MarkDone сразу после `fn`), выдерживает grace-окно, затем одним UPDATE заменяет
-// `response.private_key_pem` ОЧИЩАЕТ (поле сбрасывается в пустое). Legacy-поле `response.client_secret`
-// затирается тем же образом для wire-compat, хотя новые ключи оставляют его пустым.
-//
-// Grace-окно (redactGrace) даёт поллящему клиенту время прочитать и сохранить
-// одноразовый ключ ДО затирания — без него клиент гарантированно проигрывает гонку
-// и получает пустое поле. По истечении окна секрет всё равно вычищается из LRO.
-func (u *IssueSAKeyUseCase) scheduleSecretRedact(callerCtx context.Context, opID string) {
-	// recover-guard: эта goroutine детачена от запроса и переживает его, поэтому
-	// неперехваченная паника (в opsRepo.Get / RedactResponseField) убила бы весь
-	// IAM-процесс — а он на critical path каждого InternalIAMService.Check. Паника
-	// ловится и логируется: ключ мог остаться нередактированным, но процесс жив.
-	defer func() {
-		if r := recover(); r != nil && u.logger != nil {
-			u.logger.Error("sa-key secret redaction panicked — key material may remain in the operation response",
-				slog.String("operation_id", opID), slog.Any("panic", r))
-		}
-	}()
-	if u.redactor == nil {
-		return
+func (u *IssueSAKeyUseCase) issueSecret(ctx context.Context, keyID domain.SAOAuthClientID, in IssueInput, actor string, ttl time.Duration) (proto.Message, error) {
+	secret, hash, err := credsecret.Mint(string(keyID))
+	if err != nil {
+		return nil, status.Error(codes.Internal, "credential minting failed")
 	}
-	grace := u.redactGrace
-	if grace < 0 {
-		grace = 0
+	expires := u.now().UTC().Add(ttl)
+	row := domain.ServiceAccountOAuthClient{
+		ID:              keyID,
+		SvaID:           in.ServiceAccountID,
+		Description:     domain.Description(in.Description),
+		CreatedByUserID: domain.UserID(in.CreatedByUserID),
+		Name:            domain.OAuthClientName(in.Name),
+		Labels:          in.Labels,
+		CredentialKind:  domain.CredentialKindSecret,
+		SecretHash:      hash,
+		ExpiresAt:       &expires,
 	}
-	// Detach from the caller's cancellation (the redact must outlive the
-	// request-scoped ctx — the gRPC client already holds the Operation envelope)
-	// but PRESERVE its trace/request-id/slog baggage via WithoutCancel. Таймаут =
-	// grace + margin, чтобы ctx не отменился до затирания (grace может быть 120s).
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(callerCtx), grace+redactCtxMargin)
-	defer cancel()
-
-	if !u.awaitOpDone(ctx, opID) {
-		return // причина уже залогирована внутри awaitOpDone
+	persisted, err := u.commitMapping(ctx, row, actor, "")
+	if err != nil {
+		return nil, err
 	}
-
-	// Grace-окно перед затиранием. op.response access-controlled на владельца
-	// операции, поэтому такая экспозиция приемлема — это осознанный компромисс
-	// между окном poll-retrieval у клиента и временем жизни секрета в LRO.
-	if grace > 0 {
-		select {
-		case <-u.graceAfter(grace):
-		case <-ctx.Done():
-			if u.logger != nil {
-				u.logger.WarnContext(ctx, "sa-key secret redaction ctx expired during the grace window — key material may remain",
-					slog.String("operation_id", opID))
-			}
-			return
-		}
-	}
-
-	u.redactSecretFields(ctx, opID)
-}
-
-// graceAfter returns the grace-window timer channel — the injected graceTimer
-// when set (deterministic tests), otherwise the wall-clock time.After.
-func (u *IssueSAKeyUseCase) graceAfter(d time.Duration) <-chan time.Time {
-	if u.graceTimer != nil {
-		return u.graceTimer(d)
-	}
-	return time.After(d)
-}
-
-// awaitOpDone поллит операцию, пока она не станет Done. Bounded: 100 попыток по
-// 20ms (~2s). Возвращает false, если операция не завершилась в бюджете (worker-
-// panic / DB-down) или ctx истёк — тогда затирать нечего (ответа с секретом нет).
-//
-// РЕПЛИКИ: запрос — петля принадлежит ОДНОМУ запросу выдачи и ждёт исхода его же операции;
-// у каждой реплики свои запросы.
-func (u *IssueSAKeyUseCase) awaitOpDone(ctx context.Context, opID string) bool {
-	for attempt := 0; attempt < 100; attempt++ {
-		op, err := u.opsRepo.Get(ctx, opID)
-		if err == nil && op != nil && op.Done {
-			return true
-		}
-		select {
-		case <-time.After(20 * time.Millisecond):
-		case <-ctx.Done():
-			if u.logger != nil {
-				u.logger.WarnContext(ctx, "sa-key secret redaction gave up before the operation completed — key material may remain",
-					slog.String("operation_id", opID))
-			}
-			return false
-		}
-	}
-	if u.logger != nil {
-		u.logger.WarnContext(ctx, "sa-key secret redaction exhausted retries before the operation completed — key material may remain",
-			slog.String("operation_id", opID))
-	}
-	return false
-}
-
-// redactSecretFields затирает одноразовый private_key_pem (и legacy client_secret
-// для wire-compat) в proto-marshalled response операции одним UPDATE на строку;
-// idempotent — повтор на уже-очищенном поле ничего не пишет. Провал затирания оставляет
-// plaintext ключ в operations.response_data, re-fetchable через Operation.Get —
-// логируем на Error, чтобы застрявший секрет был обнаружим, никогда не глушим.
-func (u *IssueSAKeyUseCase) redactSecretFields(ctx context.Context, opID string) {
-	if rerr := u.redactor.RedactResponseField(ctx, opID,
-		[]string{"private_key_pem"}); rerr != nil && u.logger != nil {
-		u.logger.ErrorContext(ctx, "sa-key private_key_pem redaction failed — plaintext key may remain in the operation response",
-			slog.String("operation_id", opID), slog.Any("err", rerr))
-	}
-	if rerr := u.redactor.RedactResponseField(ctx, opID,
-		[]string{"client_secret"}); rerr != nil && u.logger != nil {
-		u.logger.ErrorContext(ctx, "sa-key client_secret redaction failed",
-			slog.String("operation_id", opID), slog.Any("err", rerr))
-	}
-}
-
-// doIssue dispatches to the private_key_jwt path or the federated path
-// depending on whether the caller supplied TrustedSubjects.
-func (u *IssueSAKeyUseCase) doIssue(ctx context.Context, keyID domain.SAOAuthClientID, in IssueInput, actor string) (*anypb.Any, error) {
-	if len(in.TrustedSubjects) > 0 {
-		return u.doIssueFederated(ctx, keyID, in, actor)
-	}
-	return u.doIssuePrivateKeyJWT(ctx, keyID, in, actor)
-}
-
-// issueSecretSync чеканит базовый секрет служебной учётки. Зеркалит полосу
-// личности: строка коммитится, тело для строки операции секрета НЕ НЕСЁТ, тело
-// для вызывающего его несёт.
-//
-// Обмена этот вид не требует — его предъявляют как есть, — поэтому выдаётся он
-// и на посадке без токен-эндпоинта платформы.
-func (u *IssueSAKeyUseCase) issueSecretSync(
-	ctx context.Context,
-	op *operations.Operation,
-	keyID domain.SAOAuthClientID,
-	in IssueInput,
-	actor string,
-	ttl time.Duration,
-) error {
-	var shownAny *anypb.Any
-	if err := operations.RunSync(ctx, u.opsRepo, op, func(ctx context.Context) (*anypb.Any, error) {
-		secret, hash, err := credsecret.Mint(string(keyID))
-		if err != nil {
-			return nil, status.Error(codes.Internal, "credential minting failed")
-		}
-		expires := u.now().UTC().Add(ttl)
-		row := domain.ServiceAccountOAuthClient{
-			ID:              keyID,
-			SvaID:           in.ServiceAccountID,
-			Description:     domain.Description(in.Description),
-			CreatedByUserID: domain.UserID(in.CreatedByUserID),
-			Name:            domain.OAuthClientName(in.Name),
-			Labels:          in.Labels,
-			CredentialKind:  domain.CredentialKindSecret,
-			SecretHash:      hash,
-			ExpiresAt:       &expires,
-		}
-		persisted, err := u.commitMapping(ctx, row, actor, "")
-		if err != nil {
-			return nil, err
-		}
-		pbKey := saClientToProto(persisted)
-		stored := &iamv1.IssueSAKeyResponse{
-			Key:      pbKey,
-			ClientId: string(keyID),
-			KeyId:    string(keyID),
-		}
-		storedAny, err := anypb.New(stored)
-		if err != nil {
-			return nil, err
-		}
-		shown := proto.Clone(stored).(*iamv1.IssueSAKeyResponse)
-		shown.Secret = secret
-		shownAny2, err := anypb.New(shown)
-		if err != nil {
-			return nil, err
-		}
-		shownAny = shownAny2
-		return storedAny, nil
-	}); err != nil {
-		return err
-	}
-	if shownAny != nil && op.Error == nil {
-		op.Response = shownAny
-	}
-	return nil
+	pbKey := saClientToProto(persisted)
+	return &iamv1.IssueSAKeyResponse{
+		Key:      pbKey,
+		ClientId: string(keyID),
+		KeyId:    string(keyID),
+		Secret:   secret,
+	}, nil
 }
 
 // doIssuePrivateKeyJWT — mint ECDSA P-256 keypair, persist the row with
 // PublicKeyPEM + KeyAlgorithm, return PrivateKeyPEM exactly once. The client is
 // named by the id of the row: that name signs the assertion (`iss`/`sub`), and
 // the platform token endpoint resolves it.
-func (u *IssueSAKeyUseCase) doIssuePrivateKeyJWT(ctx context.Context, keyID domain.SAOAuthClientID, in IssueInput, actor string) (*anypb.Any, error) {
+func (u *IssueSAKeyUseCase) doIssuePrivateKeyJWT(ctx context.Context, keyID domain.SAOAuthClientID, in IssueInput, actor string) (proto.Message, error) {
 	// 1. Mint ECDSA P-256 keypair locally.
 	key, err := generateES256Key()
 	if err != nil {
@@ -715,7 +488,7 @@ func (u *IssueSAKeyUseCase) doIssuePrivateKeyJWT(ctx context.Context, keyID doma
 		// посадки».
 		Audiences: persisted.DeclaredAudiences,
 	}
-	return anypb.New(resp)
+	return resp, nil
 }
 
 // declaredAudiences — сужение адресатов в той форме, в какой его объявляет

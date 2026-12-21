@@ -199,17 +199,18 @@ func ridResponseID(t *testing.T, op ridLifecycleOperation) string {
 	return out.ID
 }
 func (f *installationNativeWorld) ridSA(t *testing.T, account, name string) string {
-	return ridResponseID(t, f.ridOperation(t, "POST", "/iam/v1/serviceAccounts", f.operator.Bearer(), map[string]any{"accountId": account, "name": name}, 0))
+	return f.ridOperatorID(t, f.ridOperation(t, "POST", "/iam/v1/serviceAccounts", f.operator.Bearer(), map[string]any{"accountId": account, "name": name}, 0))
 }
 
 func (f *installationNativeWorld) prepareRIDGrantee(t *testing.T, account, name string) string {
 	t.Helper()
 	op, err := f.wire.PrepareLifecycleGrantee(f.given.ctx, f.operator, account, name)
 	if op.Error != nil {
-		f.requireLifecycleOperationSucceeded(t, http.MethodPost, "/iam/v1/serviceAccounts", op)
+		f.requireLifecycleOperationSucceeded(t, http.MethodPost, "/iam/v1/serviceAccounts", op.Operation)
 	}
 	require.NoError(t, err)
-	return ridResponseID(t, op)
+	f.requireRIDGranteeCreation(t, op, account)
+	return op.RecipientID
 }
 func (f *installationNativeWorld) ridList(t *testing.T, path, field string, query url.Values) []json.RawMessage {
 	t.Helper()
@@ -260,9 +261,7 @@ func (f *installationNativeWorld) ridKey(t *testing.T, id, account, label string
 	raw, err := os.ReadFile(key.CredentialFile)
 	require.NoError(t, err)
 	f.secrets = append(f.secrets, string(raw))
-	if f.settleIssuedKeys {
-		f.awaitIssuedKeyResponseRedaction(t, key)
-	}
+	f.requirePublicKeyReceipt(t, key)
 	return key
 }
 func (f *installationNativeWorld) ridAdmin(t *testing.T, id string, grant bool) {
@@ -283,10 +282,12 @@ func (f *installationNativeWorld) ridAdmin(t *testing.T, id string, grant bool) 
 		raw, err = protojson.Marshal(op)
 	}
 	require.NoError(t, err)
-	var op installruntime.Operation
-	require.NoError(t, json.Unmarshal(raw, &op))
-	_, err = f.wire.AwaitOperation(f.given.ctx, f.operator.Bearer(), op)
-	require.NoError(t, err)
+	var adminOp installruntime.Operation
+	require.NoError(t, json.Unmarshal(raw, &adminOp))
+	require.True(t, adminOp.Done)
+	require.Nil(t, adminOp.Error)
+	require.NotEmpty(t, adminOp.Response)
+	require.NoError(t, f.wire.ConfirmPublicReceipt(f.given.ctx, f.operator.Bearer(), adminOp.ID))
 	ctx, cancel := context.WithTimeout(f.given.ctx, 20*time.Second)
 	defer cancel()
 	for {
@@ -459,7 +460,7 @@ func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool,
 	}
 	w.issuer = f.ridKey(t, issuerID, f.baseline.SystemID, "issuer")
 	w.issuerToken = f.ridToken(t, w.issuer)
-	w.project = ridResponseID(t, f.ridOperation(t, "POST", "/iam/v1/projects", f.operator.Bearer(), map[string]any{"accountId": f.tenantID, "name": "rid-public-project"}, 0))
+	w.project = f.ridOperatorID(t, f.ridOperation(t, "POST", "/iam/v1/projects", f.operator.Bearer(), map[string]any{"accountId": f.tenantID, "name": "rid-public-project"}, 0))
 	var project iamv1.Project
 	f.publicRead(t, "/iam/v1/projects/"+w.project, &project)
 	require.Equal(t, w.project, project.Id)
@@ -566,12 +567,13 @@ func (w *ridLifecycleWorld) grant(t *testing.T, body any) *iamv1.AccessBinding {
 	beforeBindings, beforeOperations := w.grantIdentityCensus(t)
 	op := w.f.ridOperation(t, "POST", "/iam/v1/accessBindings", w.issuerToken, body, 0)
 	require.NotContains(t, beforeOperations, op.ID)
+	stored := w.f.ridPrimaryOutcome(t, w.f.given.ctx, op, "service_account", w.issuer.ID)
 	var binding iamv1.AccessBinding
 	var response, metadata anypb.Any
-	require.NoError(t, protojson.Unmarshal(op.Response, &response))
+	require.NoError(t, protojson.Unmarshal(stored.Response, &response))
 	require.True(t, response.MessageIs(&binding))
 	require.NoError(t, response.UnmarshalTo(&binding))
-	require.NoError(t, protojson.Unmarshal(op.Metadata, &metadata))
+	require.NoError(t, protojson.Unmarshal(stored.Metadata, &metadata))
 	var creation iamv1.CreateAccessBindingMetadata
 	require.True(t, metadata.MessageIs(&creation))
 	require.NoError(t, metadata.UnmarshalTo(&creation))

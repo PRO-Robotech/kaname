@@ -142,7 +142,7 @@ func rid10Prepare(t *testing.T) *rid10World {
 	require.NotEqual(t, w.pull, w.push)
 
 	w.issuer = f.ridKey(t, issuerID, f.baseline.SystemID, "rid10-issuer")
-	w.project = ridResponseID(t, f.ridOperation(t, "POST", "/iam/v1/projects", f.operator.Bearer(), map[string]any{"accountId": accounts[0], "name": "rid-public-project"}, 0))
+	w.project = f.ridOperatorID(t, f.ridOperation(t, "POST", "/iam/v1/projects", f.operator.Bearer(), map[string]any{"accountId": accounts[0], "name": "rid-public-project"}, 0))
 	var project iamv1.Project
 	f.publicRead(t, "/iam/v1/projects/"+w.project, &project)
 	require.Equal(t, w.project, project.Id)

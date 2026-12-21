@@ -39,7 +39,10 @@ const AuditSessionIssued = "iam.session.issued"
 
 // IssueInput — что приносит выдающий глагол.
 type IssueInput struct {
-	User domain.User
+	// OperationAccountID is a server-selected restriction on a new login.
+	// Ordinary person-wide logins explicitly receive a global scope.
+	OperationAccountID domain.AccountID
+	User               domain.User
 	// Presented — множество предъявленного (Ф11 Р2); уровень выводится
 	// правилом, а не приносится.
 	Presented []assurance.Presentation
@@ -109,6 +112,7 @@ func IssueSessionPrepared(ctx context.Context, w Writer, in IssueInput, material
 	bearer := material.bearer
 	at := in.At.UTC()
 	s := domain.HumanSession{
+		OperationScope:   domain.OperationScope{Global: in.OperationAccountID == "", AccountID: in.OperationAccountID},
 		ID:               material.id,
 		UserID:           in.User.ID,
 		AuthenticatedAt:  at,

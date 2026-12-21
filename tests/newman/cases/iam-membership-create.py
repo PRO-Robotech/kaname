@@ -11,7 +11,7 @@ Covered RPCs:
   * ИСХОД, а не вызов: членство, заведённое новым глаголом, ВИДИМО списком
     названного аккаунта, и повтор той же пары ПРЕЖНИМ глаголом (`UserService.Invite`,
     живёт рядом до стадии S4) строку не удваивает — идентификатор членства ТОТ ЖЕ;
-  * `response` операции — `Membership`, а не `User`: состояние, аккаунт, человек;
+  * операция возвращает квитанцию. Состояние, аккаунт, человек и время берутся из разрешённого списка членств.
   * разграничение переехало вместе с полем: чужой аккаунт — отказ ПРАВ, authz-first
     (дверь службы отвечает раньше use-case'а), и он неотличим от отказа по
     несуществующему аккаунту; пустой аккаунт — тоже отказ прав, потому что вызов
@@ -112,11 +112,6 @@ def _create_step(name, auth, account_var, email, op_var):
         test_script=[
             *assert_status(200),
             *assert_operation_envelope(),
-            "pm.test('metadata операции — CreateMembershipMetadata: аккаунт и человек названы до исполнения', () => {",
-            "  const j = pm.response.json();",
-            "  pm.expect(j.metadata && j.metadata.accountId, JSON.stringify(j)).to.eql(pm.environment.get(" + _q(account_var) + "));",
-            "  pm.expect(j.metadata && j.metadata.userId, JSON.stringify(j)).to.match(/^usr[a-z0-9]+$/);",
-            "});",
             *save_from_response("j.id", op_var),
         ],
     )
@@ -151,6 +146,39 @@ def _poll(auth, op_var):
     )
 
 
+def _round_trip(request, op_var, repeat_name, *, first=False, second_account=False):
+    """Confirm both reads of the receipt, then compare the persisted rows."""
+    steps = confirmed_invitation(
+        request, _poll(request.auth, op_var),
+        Step(name=repeat_name, method="GET", path="/operations/{{" + op_var + "}}",
+             auth=request.auth, test_script=[*assert_status(200), *assert_empty_operation_receipt(op_var)]),
+        result_var="mbrCreatedUserId" if first else op_var + "UserId", op_var=op_var,
+        same_as=None if first else "mbrCreatedUserId",
+    )
+    account = "accountBId" if second_account else "accountAId"
+    if first:
+        steps[0].pre_script.append("pm.environment.unset('mbrCreatedId');")
+    relation = ".to.not.eql" if second_account else ".to.eql"
+    check_id = ("  pm.environment.set('mbrCreatedId', m.id);" if first else
+                "  pm.expect(pm.environment.get('mbrCreatedId')).to.match(/^mbr-[0-9a-z]{17}$/);\n"
+                f"  pm.expect(m.id){relation}(pm.environment.get('mbrCreatedId'));")
+    steps[-1].test_script += [
+        "pm.test('membership identifies the exact person and account after commit', () => {",
+        "  pm.expect(valid).to.eql(true);",
+        "  const m = row;",
+        "  pm.expect(m).to.be.an('object');",
+        "  pm.expect(m.id).to.match(/^mbr-[0-9a-z]{17}$/);",
+        "  pm.expect(m.accountId).to.eql(pm.environment.get(" + _q(account) + "));",
+        "  pm.expect(m.userId).to.match(/^usr[0-9a-z]{17}$/);",
+        "  pm.expect(m.userId).to.eql(pm.environment.get('mbrCreatedUserId'));",
+        "  pm.expect(m.state).to.eql('PENDING');",
+        r"  pm.expect(m.createdAt).to.match(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);",
+        check_id,
+        "});",
+    ]
+    return steps
+
+
 # ---------------------------------------------------------------------------
 # IAM-ID1-MBR-CREATE-OK — новый глагол заводит членство, видимое списком аккаунта;
 # повтор прежним глаголом той же пары строку не удваивает (IAM-ID-1-05,
@@ -158,35 +186,13 @@ def _poll(auth, op_var):
 # ---------------------------------------------------------------------------
 CASES.append(Case(
     id="IAM-ID1-MBR-CREATE-OK",
-    title="POST /iam/v1/memberships заводит членство (response — Membership, PENDING), List аккаунта его видит; повтор через users:invite не удваивает",
+    title="POST /iam/v1/memberships заводит членство (PENDING), List аккаунта его видит; повтор через users:invite не удваивает",
     classes=["CRUD", "HAPPY", "IDEM"],
     priority="P0",
     steps=[
-        _create_step("create-membership", "jwtAccountAdminA", "accountAId", MBR_EMAIL, "mbrCreateOp"),
-        _poll("jwtAccountAdminA", "mbrCreateOp"),
-        Step(
-            name="read-create-response",
-            method="GET",
-            path="/operations/{{mbrCreateOp}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                "const j = pm.response.json();",
-                "pm.test('response операции — Membership названного аккаунта в состоянии PENDING', () => {",
-                "  const m = j.response;",
-                "  pm.expect(m, JSON.stringify(j)).to.be.an('object');",
-                "  pm.expect(m.id, JSON.stringify(m)).to.match(/^mbr-[0-9a-z]{17}$/);",
-                "  pm.expect(m.accountId, JSON.stringify(m)).to.eql(pm.environment.get('accountAId'));",
-                "  pm.expect(m.userId, JSON.stringify(m)).to.match(/^usr[a-z0-9]+$/);",
-                "  pm.expect(m.state, JSON.stringify(m)).to.eql('PENDING');",
-                "  pm.expect(m.createdAt, JSON.stringify(m)).to.match(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/);",
-                "});",
-                "pm.test('у НЕИЗВЕСТНОЙ почты строку завела эта операция — metadata.userId и response.userId совпадают', () => {",
-                "  pm.expect(j.response && j.response.userId, JSON.stringify(j)).to.eql(j.metadata && j.metadata.userId);",
-                "});",
-                *save_from_response("j.response.id", "mbrCreatedId"),
-                *save_from_response("j.response.userId", "mbrCreatedUserId"),
-            ],
+        *_round_trip(
+            _create_step("create-membership", "jwtAccountAdminA", "accountAId", MBR_EMAIL, "mbrCreateOp"),
+            "mbrCreateOp", "read-create-response", first=True,
         ),
         Step(
             name="list-shows-the-membership",
@@ -204,31 +210,20 @@ CASES.append(Case(
             ],
         ),
         # Прежний глагол на ту же пару — до стадии S4 он живёт рядом.
-        Step(
-            name="repeat-via-users-invite",
-            method="POST",
-            path="/iam/v1/users:invite",
-            body={"accountId": "{{accountAId}}", "email": MBR_EMAIL},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_operation_envelope(),
-                *save_from_response("j.id", "mbrInviteOp"),
-            ],
-        ),
-        _poll("jwtAccountAdminA", "mbrInviteOp"),
-        Step(
-            name="invite-returned-the-same-person",
-            method="GET",
-            path="/operations/{{mbrInviteOp}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                "pm.test('прежний глагол вернул ТУ ЖЕ строку человека', () => {",
-                "  const j = pm.response.json();",
-                "  pm.expect(j.response && j.response.id, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedUserId'));",
-                "});",
-            ],
+        *_round_trip(
+            Step(
+                name="repeat-via-users-invite",
+                method="POST",
+                path="/iam/v1/users:invite",
+                body={"accountId": "{{accountAId}}", "email": MBR_EMAIL},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_operation_envelope(),
+                    *save_from_response("j.id", "mbrInviteOp"),
+                ],
+            ),
+            "mbrInviteOp", "invite-returned-the-same-person",
         ),
         Step(
             name="list-still-one-row",
@@ -245,21 +240,9 @@ CASES.append(Case(
             ],
         ),
         # Повтор НОВЫМ глаголом — зеркало предыдущего порядка (IAM-ID-1-05).
-        _create_step("repeat-via-memberships", "jwtAccountAdminA", "accountAId", MBR_EMAIL, "mbrRepeatOp"),
-        _poll("jwtAccountAdminA", "mbrRepeatOp"),
-        Step(
-            name="repeat-answers-the-same-membership",
-            method="GET",
-            path="/operations/{{mbrRepeatOp}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                "pm.test('повтор новым глаголом отвечает ТЕМ ЖЕ членством — ни второй строки, ни второго id', () => {",
-                "  const j = pm.response.json();",
-                "  pm.expect(j.response && j.response.id, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedId'));",
-                "  pm.expect(j.response && j.response.userId, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedUserId'));",
-                "});",
-            ],
+        *_round_trip(
+            _create_step("repeat-via-memberships", "jwtAccountAdminA", "accountAId", MBR_EMAIL, "mbrRepeatOp"),
+            "mbrRepeatOp", "repeat-answers-the-same-membership",
         ),
     ],
 ))
@@ -272,42 +255,13 @@ CASES.append(Case(
 # ---------------------------------------------------------------------------
 CASES.append(Case(
     id="IAM-ID1-MBR-CREATE-SECOND-ACCOUNT",
-    title="Та же почта в аккаунт B новым глаголом → та же строка человека (metadata.userId = известная), второе членство в B; в A членство цело",
+    title="Та же почта в аккаунт B новым глаголом → та же строка человека, второе членство в B; в A членство цело",
     classes=["CRUD", "HAPPY"],
     priority="P0",
     steps=[
-        Step(
-            name="create-membership-in-b",
-            method="POST",
-            path="/iam/v1/memberships",
-            body={"accountId": "{{accountBId}}", "email": MBR_EMAIL},
-            auth="jwtAccountAdminB",
-            test_script=[
-                *assert_status(200),
-                *assert_operation_envelope(),
-                "pm.test('ИЗВЕСТНАЯ почта: metadata.userId называет её строку, а не свежего кандидата', () => {",
-                "  const j = pm.response.json();",
-                "  pm.expect(j.metadata && j.metadata.userId, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedUserId'));",
-                "});",
-                *save_from_response("j.id", "mbrSecondOp"),
-            ],
-        ),
-        _poll("jwtAccountAdminB", "mbrSecondOp"),
-        Step(
-            name="second-membership-response",
-            method="GET",
-            path="/operations/{{mbrSecondOp}}",
-            auth="jwtAccountAdminB",
-            test_script=[
-                *assert_status(200),
-                "pm.test('ответ — членство в B ТОГО ЖЕ человека; строка одна на оба аккаунта', () => {",
-                "  const j = pm.response.json();",
-                "  const m = j.response;",
-                "  pm.expect(m.accountId, JSON.stringify(m)).to.eql(pm.environment.get('accountBId'));",
-                "  pm.expect(m.userId, JSON.stringify(m)).to.eql(pm.environment.get('mbrCreatedUserId'));",
-                "  pm.expect(m.id, JSON.stringify(m)).to.not.eql(pm.environment.get('mbrCreatedId'));",
-                "});",
-            ],
+        *_round_trip(
+            _create_step("create-membership-in-b", "jwtAccountAdminB", "accountBId", MBR_EMAIL, "mbrSecondOp"),
+            "mbrSecondOp", "second-membership-response", second_account=True,
         ),
         Step(
             name="membership-in-a-is-intact",

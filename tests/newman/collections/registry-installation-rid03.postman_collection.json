@@ -20,27 +20,6 @@
           "pm.environment.set('_suiteFolderCrossId', pm.environment.get('existingProjectCrossId'));"
         ]
       }
-    },
-    {
-      "listen": "test",
-      "script": {
-        "type": "text/javascript",
-        "exec": [
-          "try {",
-          "  const _ct = (pm.response && pm.response.headers && pm.response.headers.get('Content-Type')) || '';",
-          "  if (_ct.indexOf('json') !== -1) {",
-          "    const _j = pm.response.json();",
-          "    if (_j && _j.done === true && typeof _j.id === 'string' && _j.id !== '') {",
-          "      if (_j.error) {",
-          "        const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-          "        _pv.forEach(function (k) { pm.environment.unset(k); });",
-          "      }",
-          "      pm.environment.unset('_provisionalIds');",
-          "    }",
-          "  }",
-          "} catch (e) { /* не JSON, не Operation — регистрация остаётся как есть */ }"
-        ]
-      }
     }
   ],
   "item": [
@@ -1951,7 +1930,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -1981,7 +1960,17 @@
                 "exec": [
                   "pm.environment.unset('rid03ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid03ActionOperationId',op.id);"
                 ]
@@ -2065,21 +2054,136 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid03ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid03ActionDeadline')));pm.expect(Number(pm.environment.get('rid03Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid03Polls',String(Number(pm.environment.get('rid03Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid03ActionResponse',JSON.stringify(op.response));pm.environment.set('rid03ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid03ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid03ActionOperationId') && Number(pm.environment.get('rid03Polls'))<5000 && Date.now()<Number(pm.environment.get('rid03ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "registry-installation-rid03-S1-GRANT-ACT :: read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?pageSize=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accessBindings?pageSize=100"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtRIDOperator'",
+                  "const __t = pm.environment.get('jwtRIDOperator') || pm.variables.get('jwtRIDOperator') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtRIDOperator is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtRIDOperator is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?pageSize=100');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — RID03 same isolated standalone Kaname public HTTPS origin', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
+                  "const binding=e.path==='/iam/v1/accessBindings';",
+                  "const before=e.snapshot.projection[binding?'bindings':'delegations'];",
+                  "const rows=j[binding?'accessBindings':'grantDelegations'];",
+                  "pm.environment.unset('rid03ActionResourceId');",
+                  "pm.environment.unset('rid03ActionResponse');",
+                  "pm.test('operator identifies exactly one new active resource for this request',()=>{",
+                  " pm.expect(j.nextPageToken||'').to.eql('');",
+                  " pm.expect(Array.isArray(rows)).to.eql(true);",
+                  " const added=rows.filter(x=>!before.some(old=>old.id===x.id));",
+                  " pm.expect(added.length).to.eql(1);",
+                  " const r=added[0];",
+                  " pm.expect(r.id).to.be.a('string').and.not.empty;",
+                  " pm.expect(r.status).to.eql('ACTIVE');",
+                  " if(binding){",
+                  "  pm.expect(r.delegationId).to.eql(e.installationDelegationId);",
+                  "  pm.expect(r.scopeId).to.eql(e.tenantId);",
+                  "  for(const field of ['subjectType','subjectId','roleId','scopeType','scopeId']) pm.expect(r[field]).to.eql(e.request[field]);",
+                  " }else{",
+                  "  pm.expect(r.accountId).to.eql(e.request.accountId);",
+                  "  pm.expect(r.delegate).to.eql(e.request.delegate);",
+                  "  pm.expect(r.delegatedBy).to.eql({type:'service_account',id:e.creatorId});",
+                  " }",
+                  " pm.environment.set('rid03ActionResourceId',r.id);",
+                  " pm.environment.set('rid03ActionResponse',JSON.stringify(r));",
+                  "});"
                 ]
               }
             }
@@ -2190,7 +2294,7 @@
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -2336,7 +2440,7 @@
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
                   "",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -6118,7 +6222,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -9829,7 +9933,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -9859,7 +9963,17 @@
                 "exec": [
                   "pm.environment.unset('rid03ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid03ActionOperationId',op.id);"
                 ]
@@ -9943,21 +10057,136 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid03ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid03ActionDeadline')));pm.expect(Number(pm.environment.get('rid03Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid03Polls',String(Number(pm.environment.get('rid03Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid03ActionResponse',JSON.stringify(op.response));pm.environment.set('rid03ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid03ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid03ActionOperationId') && Number(pm.environment.get('rid03Polls'))<5000 && Date.now()<Number(pm.environment.get('rid03ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "registry-installation-rid03-S1-ROLE-TWIN-ACT :: read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?pageSize=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accessBindings?pageSize=100"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtRIDOperator'",
+                  "const __t = pm.environment.get('jwtRIDOperator') || pm.variables.get('jwtRIDOperator') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtRIDOperator is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtRIDOperator is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?pageSize=100');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — RID03 same isolated standalone Kaname public HTTPS origin', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
+                  "const binding=e.path==='/iam/v1/accessBindings';",
+                  "const before=e.snapshot.projection[binding?'bindings':'delegations'];",
+                  "const rows=j[binding?'accessBindings':'grantDelegations'];",
+                  "pm.environment.unset('rid03ActionResourceId');",
+                  "pm.environment.unset('rid03ActionResponse');",
+                  "pm.test('operator identifies exactly one new active resource for this request',()=>{",
+                  " pm.expect(j.nextPageToken||'').to.eql('');",
+                  " pm.expect(Array.isArray(rows)).to.eql(true);",
+                  " const added=rows.filter(x=>!before.some(old=>old.id===x.id));",
+                  " pm.expect(added.length).to.eql(1);",
+                  " const r=added[0];",
+                  " pm.expect(r.id).to.be.a('string').and.not.empty;",
+                  " pm.expect(r.status).to.eql('ACTIVE');",
+                  " if(binding){",
+                  "  pm.expect(r.delegationId).to.eql(e.installationDelegationId);",
+                  "  pm.expect(r.scopeId).to.eql(e.tenantId);",
+                  "  for(const field of ['subjectType','subjectId','roleId','scopeType','scopeId']) pm.expect(r[field]).to.eql(e.request[field]);",
+                  " }else{",
+                  "  pm.expect(r.accountId).to.eql(e.request.accountId);",
+                  "  pm.expect(r.delegate).to.eql(e.request.delegate);",
+                  "  pm.expect(r.delegatedBy).to.eql({type:'service_account',id:e.creatorId});",
+                  " }",
+                  " pm.environment.set('rid03ActionResourceId',r.id);",
+                  " pm.environment.set('rid03ActionResponse',JSON.stringify(r));",
+                  "});"
                 ]
               }
             }
@@ -10068,7 +10297,7 @@
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -10214,7 +10443,7 @@
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
                   "",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -13996,7 +14225,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -17707,7 +17936,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -17737,7 +17966,17 @@
                 "exec": [
                   "pm.environment.unset('rid03ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid03ActionOperationId',op.id);"
                 ]
@@ -17821,21 +18060,136 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid03ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid03ActionDeadline')));pm.expect(Number(pm.environment.get('rid03Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid03Polls',String(Number(pm.environment.get('rid03Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid03ActionResponse',JSON.stringify(op.response));pm.environment.set('rid03ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid03ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid03ActionOperationId') && Number(pm.environment.get('rid03Polls'))<5000 && Date.now()<Number(pm.environment.get('rid03ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "registry-installation-rid03-S1-TARGET-TWIN-ACT :: read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?pageSize=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accessBindings?pageSize=100"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtRIDOperator'",
+                  "const __t = pm.environment.get('jwtRIDOperator') || pm.variables.get('jwtRIDOperator') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtRIDOperator is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtRIDOperator is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?pageSize=100');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — RID03 same isolated standalone Kaname public HTTPS origin', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
+                  "const binding=e.path==='/iam/v1/accessBindings';",
+                  "const before=e.snapshot.projection[binding?'bindings':'delegations'];",
+                  "const rows=j[binding?'accessBindings':'grantDelegations'];",
+                  "pm.environment.unset('rid03ActionResourceId');",
+                  "pm.environment.unset('rid03ActionResponse');",
+                  "pm.test('operator identifies exactly one new active resource for this request',()=>{",
+                  " pm.expect(j.nextPageToken||'').to.eql('');",
+                  " pm.expect(Array.isArray(rows)).to.eql(true);",
+                  " const added=rows.filter(x=>!before.some(old=>old.id===x.id));",
+                  " pm.expect(added.length).to.eql(1);",
+                  " const r=added[0];",
+                  " pm.expect(r.id).to.be.a('string').and.not.empty;",
+                  " pm.expect(r.status).to.eql('ACTIVE');",
+                  " if(binding){",
+                  "  pm.expect(r.delegationId).to.eql(e.installationDelegationId);",
+                  "  pm.expect(r.scopeId).to.eql(e.tenantId);",
+                  "  for(const field of ['subjectType','subjectId','roleId','scopeType','scopeId']) pm.expect(r[field]).to.eql(e.request[field]);",
+                  " }else{",
+                  "  pm.expect(r.accountId).to.eql(e.request.accountId);",
+                  "  pm.expect(r.delegate).to.eql(e.request.delegate);",
+                  "  pm.expect(r.delegatedBy).to.eql({type:'service_account',id:e.creatorId});",
+                  " }",
+                  " pm.environment.set('rid03ActionResourceId',r.id);",
+                  " pm.environment.set('rid03ActionResponse',JSON.stringify(r));",
+                  "});"
                 ]
               }
             }
@@ -17946,7 +18300,7 @@
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -18092,7 +18446,7 @@
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
                   "",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -21874,7 +22228,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -25585,7 +25939,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -25615,7 +25969,17 @@
                 "exec": [
                   "pm.environment.unset('rid03ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid03ActionOperationId',op.id);"
                 ]
@@ -25699,21 +26063,136 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid03ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid03ActionDeadline')));pm.expect(Number(pm.environment.get('rid03Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid03Polls',String(Number(pm.environment.get('rid03Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid03ActionResponse',JSON.stringify(op.response));pm.environment.set('rid03ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid03ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid03ActionOperationId') && Number(pm.environment.get('rid03Polls'))<5000 && Date.now()<Number(pm.environment.get('rid03ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "registry-installation-rid03-S1-SUBJECT-TWIN-ACT :: read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?pageSize=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accessBindings?pageSize=100"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtRIDOperator'",
+                  "const __t = pm.environment.get('jwtRIDOperator') || pm.variables.get('jwtRIDOperator') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtRIDOperator is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtRIDOperator is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?pageSize=100');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — RID03 same isolated standalone Kaname public HTTPS origin', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
+                  "const binding=e.path==='/iam/v1/accessBindings';",
+                  "const before=e.snapshot.projection[binding?'bindings':'delegations'];",
+                  "const rows=j[binding?'accessBindings':'grantDelegations'];",
+                  "pm.environment.unset('rid03ActionResourceId');",
+                  "pm.environment.unset('rid03ActionResponse');",
+                  "pm.test('operator identifies exactly one new active resource for this request',()=>{",
+                  " pm.expect(j.nextPageToken||'').to.eql('');",
+                  " pm.expect(Array.isArray(rows)).to.eql(true);",
+                  " const added=rows.filter(x=>!before.some(old=>old.id===x.id));",
+                  " pm.expect(added.length).to.eql(1);",
+                  " const r=added[0];",
+                  " pm.expect(r.id).to.be.a('string').and.not.empty;",
+                  " pm.expect(r.status).to.eql('ACTIVE');",
+                  " if(binding){",
+                  "  pm.expect(r.delegationId).to.eql(e.installationDelegationId);",
+                  "  pm.expect(r.scopeId).to.eql(e.tenantId);",
+                  "  for(const field of ['subjectType','subjectId','roleId','scopeType','scopeId']) pm.expect(r[field]).to.eql(e.request[field]);",
+                  " }else{",
+                  "  pm.expect(r.accountId).to.eql(e.request.accountId);",
+                  "  pm.expect(r.delegate).to.eql(e.request.delegate);",
+                  "  pm.expect(r.delegatedBy).to.eql({type:'service_account',id:e.creatorId});",
+                  " }",
+                  " pm.environment.set('rid03ActionResourceId',r.id);",
+                  " pm.environment.set('rid03ActionResponse',JSON.stringify(r));",
+                  "});"
                 ]
               }
             }
@@ -25824,7 +26303,7 @@
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -25970,7 +26449,7 @@
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
                   "",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -29752,7 +30231,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -33463,7 +33942,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -33493,7 +33972,17 @@
                 "exec": [
                   "pm.environment.unset('rid03ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid03ActionOperationId',op.id);"
                 ]
@@ -33577,21 +34066,136 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid03ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid03ActionDeadline')));pm.expect(Number(pm.environment.get('rid03Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid03Polls',String(Number(pm.environment.get('rid03Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid03ActionResponse',JSON.stringify(op.response));pm.environment.set('rid03ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid03ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid03ActionOperationId') && Number(pm.environment.get('rid03Polls'))<5000 && Date.now()<Number(pm.environment.get('rid03ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "registry-installation-rid03-S1-CREATOR-GD-TWIN-ACT :: read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/grantDelegations?accountId={{rid03ActionAccount}}&pageSize=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "grantDelegations?accountId={{rid03ActionAccount}}&pageSize=100"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtRIDOperator'",
+                  "const __t = pm.environment.get('jwtRIDOperator') || pm.variables.get('jwtRIDOperator') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtRIDOperator is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtRIDOperator is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/grantDelegations?accountId={{rid03ActionAccount}}&pageSize=100');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — RID03 same isolated standalone Kaname public HTTPS origin', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
+                  "const binding=e.path==='/iam/v1/accessBindings';",
+                  "const before=e.snapshot.projection[binding?'bindings':'delegations'];",
+                  "const rows=j[binding?'accessBindings':'grantDelegations'];",
+                  "pm.environment.unset('rid03ActionResourceId');",
+                  "pm.environment.unset('rid03ActionResponse');",
+                  "pm.test('operator identifies exactly one new active resource for this request',()=>{",
+                  " pm.expect(j.nextPageToken||'').to.eql('');",
+                  " pm.expect(Array.isArray(rows)).to.eql(true);",
+                  " const added=rows.filter(x=>!before.some(old=>old.id===x.id));",
+                  " pm.expect(added.length).to.eql(1);",
+                  " const r=added[0];",
+                  " pm.expect(r.id).to.be.a('string').and.not.empty;",
+                  " pm.expect(r.status).to.eql('ACTIVE');",
+                  " if(binding){",
+                  "  pm.expect(r.delegationId).to.eql(e.installationDelegationId);",
+                  "  pm.expect(r.scopeId).to.eql(e.tenantId);",
+                  "  for(const field of ['subjectType','subjectId','roleId','scopeType','scopeId']) pm.expect(r[field]).to.eql(e.request[field]);",
+                  " }else{",
+                  "  pm.expect(r.accountId).to.eql(e.request.accountId);",
+                  "  pm.expect(r.delegate).to.eql(e.request.delegate);",
+                  "  pm.expect(r.delegatedBy).to.eql({type:'service_account',id:e.creatorId});",
+                  " }",
+                  " pm.environment.set('rid03ActionResourceId',r.id);",
+                  " pm.environment.set('rid03ActionResponse',JSON.stringify(r));",
+                  "});"
                 ]
               }
             }
@@ -33715,7 +34319,7 @@
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
                   "",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -37497,7 +38101,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -41208,7 +41812,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -41238,7 +41842,17 @@
                 "exec": [
                   "pm.environment.unset('rid03ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid03ActionOperationId',op.id);"
                 ]
@@ -41322,21 +41936,136 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid03ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid03ActionDeadline')));pm.expect(Number(pm.environment.get('rid03Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid03Polls',String(Number(pm.environment.get('rid03Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid03ActionResponse',JSON.stringify(op.response));pm.environment.set('rid03ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid03ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid03ActionOperationId') && Number(pm.environment.get('rid03Polls'))<5000 && Date.now()<Number(pm.environment.get('rid03ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "registry-installation-rid03-S1-ANONYMOUS-TWIN-ACT :: read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?pageSize=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accessBindings?pageSize=100"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtRIDOperator'",
+                  "const __t = pm.environment.get('jwtRIDOperator') || pm.variables.get('jwtRIDOperator') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtRIDOperator is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtRIDOperator is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?pageSize=100');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — RID03 same isolated standalone Kaname public HTTPS origin', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
+                  "const binding=e.path==='/iam/v1/accessBindings';",
+                  "const before=e.snapshot.projection[binding?'bindings':'delegations'];",
+                  "const rows=j[binding?'accessBindings':'grantDelegations'];",
+                  "pm.environment.unset('rid03ActionResourceId');",
+                  "pm.environment.unset('rid03ActionResponse');",
+                  "pm.test('operator identifies exactly one new active resource for this request',()=>{",
+                  " pm.expect(j.nextPageToken||'').to.eql('');",
+                  " pm.expect(Array.isArray(rows)).to.eql(true);",
+                  " const added=rows.filter(x=>!before.some(old=>old.id===x.id));",
+                  " pm.expect(added.length).to.eql(1);",
+                  " const r=added[0];",
+                  " pm.expect(r.id).to.be.a('string').and.not.empty;",
+                  " pm.expect(r.status).to.eql('ACTIVE');",
+                  " if(binding){",
+                  "  pm.expect(r.delegationId).to.eql(e.installationDelegationId);",
+                  "  pm.expect(r.scopeId).to.eql(e.tenantId);",
+                  "  for(const field of ['subjectType','subjectId','roleId','scopeType','scopeId']) pm.expect(r[field]).to.eql(e.request[field]);",
+                  " }else{",
+                  "  pm.expect(r.accountId).to.eql(e.request.accountId);",
+                  "  pm.expect(r.delegate).to.eql(e.request.delegate);",
+                  "  pm.expect(r.delegatedBy).to.eql({type:'service_account',id:e.creatorId});",
+                  " }",
+                  " pm.environment.set('rid03ActionResourceId',r.id);",
+                  " pm.environment.set('rid03ActionResponse',JSON.stringify(r));",
+                  "});"
                 ]
               }
             }
@@ -41447,7 +42176,7 @@
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -41593,7 +42322,7 @@
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
                   "",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -45375,7 +46104,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -45405,7 +46134,17 @@
                 "exec": [
                   "pm.environment.unset('rid03ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid03ActionOperationId',op.id);"
                 ]
@@ -45489,21 +46228,136 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid03ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid03ActionDeadline')));pm.expect(Number(pm.environment.get('rid03Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid03Polls',String(Number(pm.environment.get('rid03Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid03ActionResponse',JSON.stringify(op.response));pm.environment.set('rid03ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid03ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid03ActionOperationId') && Number(pm.environment.get('rid03Polls'))<5000 && Date.now()<Number(pm.environment.get('rid03ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "registry-installation-rid03-S2-GRANT-ACT :: read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?pageSize=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accessBindings?pageSize=100"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtRIDOperator'",
+                  "const __t = pm.environment.get('jwtRIDOperator') || pm.variables.get('jwtRIDOperator') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtRIDOperator is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtRIDOperator is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?pageSize=100');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — RID03 same isolated standalone Kaname public HTTPS origin', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
+                  "const binding=e.path==='/iam/v1/accessBindings';",
+                  "const before=e.snapshot.projection[binding?'bindings':'delegations'];",
+                  "const rows=j[binding?'accessBindings':'grantDelegations'];",
+                  "pm.environment.unset('rid03ActionResourceId');",
+                  "pm.environment.unset('rid03ActionResponse');",
+                  "pm.test('operator identifies exactly one new active resource for this request',()=>{",
+                  " pm.expect(j.nextPageToken||'').to.eql('');",
+                  " pm.expect(Array.isArray(rows)).to.eql(true);",
+                  " const added=rows.filter(x=>!before.some(old=>old.id===x.id));",
+                  " pm.expect(added.length).to.eql(1);",
+                  " const r=added[0];",
+                  " pm.expect(r.id).to.be.a('string').and.not.empty;",
+                  " pm.expect(r.status).to.eql('ACTIVE');",
+                  " if(binding){",
+                  "  pm.expect(r.delegationId).to.eql(e.installationDelegationId);",
+                  "  pm.expect(r.scopeId).to.eql(e.tenantId);",
+                  "  for(const field of ['subjectType','subjectId','roleId','scopeType','scopeId']) pm.expect(r[field]).to.eql(e.request[field]);",
+                  " }else{",
+                  "  pm.expect(r.accountId).to.eql(e.request.accountId);",
+                  "  pm.expect(r.delegate).to.eql(e.request.delegate);",
+                  "  pm.expect(r.delegatedBy).to.eql({type:'service_account',id:e.creatorId});",
+                  " }",
+                  " pm.environment.set('rid03ActionResourceId',r.id);",
+                  " pm.environment.set('rid03ActionResponse',JSON.stringify(r));",
+                  "});"
                 ]
               }
             }
@@ -45614,7 +46468,7 @@
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -45760,7 +46614,7 @@
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
                   "",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -49542,7 +50396,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -53253,7 +54107,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -53283,7 +54137,17 @@
                 "exec": [
                   "pm.environment.unset('rid03ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid03ActionOperationId',op.id);"
                 ]
@@ -53367,21 +54231,136 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid03ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid03ActionDeadline')));pm.expect(Number(pm.environment.get('rid03Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid03Polls',String(Number(pm.environment.get('rid03Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid03ActionResponse',JSON.stringify(op.response));pm.environment.set('rid03ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid03ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid03ActionOperationId') && Number(pm.environment.get('rid03Polls'))<5000 && Date.now()<Number(pm.environment.get('rid03ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "registry-installation-rid03-S2-ROLE-TWIN-ACT :: read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?pageSize=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accessBindings?pageSize=100"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtRIDOperator'",
+                  "const __t = pm.environment.get('jwtRIDOperator') || pm.variables.get('jwtRIDOperator') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtRIDOperator is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtRIDOperator is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?pageSize=100');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — RID03 same isolated standalone Kaname public HTTPS origin', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
+                  "const binding=e.path==='/iam/v1/accessBindings';",
+                  "const before=e.snapshot.projection[binding?'bindings':'delegations'];",
+                  "const rows=j[binding?'accessBindings':'grantDelegations'];",
+                  "pm.environment.unset('rid03ActionResourceId');",
+                  "pm.environment.unset('rid03ActionResponse');",
+                  "pm.test('operator identifies exactly one new active resource for this request',()=>{",
+                  " pm.expect(j.nextPageToken||'').to.eql('');",
+                  " pm.expect(Array.isArray(rows)).to.eql(true);",
+                  " const added=rows.filter(x=>!before.some(old=>old.id===x.id));",
+                  " pm.expect(added.length).to.eql(1);",
+                  " const r=added[0];",
+                  " pm.expect(r.id).to.be.a('string').and.not.empty;",
+                  " pm.expect(r.status).to.eql('ACTIVE');",
+                  " if(binding){",
+                  "  pm.expect(r.delegationId).to.eql(e.installationDelegationId);",
+                  "  pm.expect(r.scopeId).to.eql(e.tenantId);",
+                  "  for(const field of ['subjectType','subjectId','roleId','scopeType','scopeId']) pm.expect(r[field]).to.eql(e.request[field]);",
+                  " }else{",
+                  "  pm.expect(r.accountId).to.eql(e.request.accountId);",
+                  "  pm.expect(r.delegate).to.eql(e.request.delegate);",
+                  "  pm.expect(r.delegatedBy).to.eql({type:'service_account',id:e.creatorId});",
+                  " }",
+                  " pm.environment.set('rid03ActionResourceId',r.id);",
+                  " pm.environment.set('rid03ActionResponse',JSON.stringify(r));",
+                  "});"
                 ]
               }
             }
@@ -53492,7 +54471,7 @@
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -53638,7 +54617,7 @@
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
                   "",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -57420,7 +58399,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -61131,7 +62110,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -61161,7 +62140,17 @@
                 "exec": [
                   "pm.environment.unset('rid03ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid03ActionOperationId',op.id);"
                 ]
@@ -61245,21 +62234,136 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid03ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid03ActionDeadline')));pm.expect(Number(pm.environment.get('rid03Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid03Polls',String(Number(pm.environment.get('rid03Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid03ActionResponse',JSON.stringify(op.response));pm.environment.set('rid03ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid03ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid03ActionOperationId') && Number(pm.environment.get('rid03Polls'))<5000 && Date.now()<Number(pm.environment.get('rid03ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "registry-installation-rid03-S2-TARGET-TWIN-ACT :: read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?pageSize=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accessBindings?pageSize=100"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtRIDOperator'",
+                  "const __t = pm.environment.get('jwtRIDOperator') || pm.variables.get('jwtRIDOperator') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtRIDOperator is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtRIDOperator is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?pageSize=100');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — RID03 same isolated standalone Kaname public HTTPS origin', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
+                  "const binding=e.path==='/iam/v1/accessBindings';",
+                  "const before=e.snapshot.projection[binding?'bindings':'delegations'];",
+                  "const rows=j[binding?'accessBindings':'grantDelegations'];",
+                  "pm.environment.unset('rid03ActionResourceId');",
+                  "pm.environment.unset('rid03ActionResponse');",
+                  "pm.test('operator identifies exactly one new active resource for this request',()=>{",
+                  " pm.expect(j.nextPageToken||'').to.eql('');",
+                  " pm.expect(Array.isArray(rows)).to.eql(true);",
+                  " const added=rows.filter(x=>!before.some(old=>old.id===x.id));",
+                  " pm.expect(added.length).to.eql(1);",
+                  " const r=added[0];",
+                  " pm.expect(r.id).to.be.a('string').and.not.empty;",
+                  " pm.expect(r.status).to.eql('ACTIVE');",
+                  " if(binding){",
+                  "  pm.expect(r.delegationId).to.eql(e.installationDelegationId);",
+                  "  pm.expect(r.scopeId).to.eql(e.tenantId);",
+                  "  for(const field of ['subjectType','subjectId','roleId','scopeType','scopeId']) pm.expect(r[field]).to.eql(e.request[field]);",
+                  " }else{",
+                  "  pm.expect(r.accountId).to.eql(e.request.accountId);",
+                  "  pm.expect(r.delegate).to.eql(e.request.delegate);",
+                  "  pm.expect(r.delegatedBy).to.eql({type:'service_account',id:e.creatorId});",
+                  " }",
+                  " pm.environment.set('rid03ActionResourceId',r.id);",
+                  " pm.environment.set('rid03ActionResponse',JSON.stringify(r));",
+                  "});"
                 ]
               }
             }
@@ -61370,7 +62474,7 @@
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -61516,7 +62620,7 @@
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
                   "",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -65298,7 +66402,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -69009,7 +70113,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -69039,7 +70143,17 @@
                 "exec": [
                   "pm.environment.unset('rid03ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid03ActionOperationId',op.id);"
                 ]
@@ -69123,21 +70237,136 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid03ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid03ActionDeadline')));pm.expect(Number(pm.environment.get('rid03Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid03Polls',String(Number(pm.environment.get('rid03Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid03ActionResponse',JSON.stringify(op.response));pm.environment.set('rid03ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid03ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid03ActionOperationId') && Number(pm.environment.get('rid03Polls'))<5000 && Date.now()<Number(pm.environment.get('rid03ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "registry-installation-rid03-S2-SUBJECT-TWIN-ACT :: read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?pageSize=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accessBindings?pageSize=100"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtRIDOperator'",
+                  "const __t = pm.environment.get('jwtRIDOperator') || pm.variables.get('jwtRIDOperator') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtRIDOperator is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtRIDOperator is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?pageSize=100');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — RID03 same isolated standalone Kaname public HTTPS origin', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
+                  "const binding=e.path==='/iam/v1/accessBindings';",
+                  "const before=e.snapshot.projection[binding?'bindings':'delegations'];",
+                  "const rows=j[binding?'accessBindings':'grantDelegations'];",
+                  "pm.environment.unset('rid03ActionResourceId');",
+                  "pm.environment.unset('rid03ActionResponse');",
+                  "pm.test('operator identifies exactly one new active resource for this request',()=>{",
+                  " pm.expect(j.nextPageToken||'').to.eql('');",
+                  " pm.expect(Array.isArray(rows)).to.eql(true);",
+                  " const added=rows.filter(x=>!before.some(old=>old.id===x.id));",
+                  " pm.expect(added.length).to.eql(1);",
+                  " const r=added[0];",
+                  " pm.expect(r.id).to.be.a('string').and.not.empty;",
+                  " pm.expect(r.status).to.eql('ACTIVE');",
+                  " if(binding){",
+                  "  pm.expect(r.delegationId).to.eql(e.installationDelegationId);",
+                  "  pm.expect(r.scopeId).to.eql(e.tenantId);",
+                  "  for(const field of ['subjectType','subjectId','roleId','scopeType','scopeId']) pm.expect(r[field]).to.eql(e.request[field]);",
+                  " }else{",
+                  "  pm.expect(r.accountId).to.eql(e.request.accountId);",
+                  "  pm.expect(r.delegate).to.eql(e.request.delegate);",
+                  "  pm.expect(r.delegatedBy).to.eql({type:'service_account',id:e.creatorId});",
+                  " }",
+                  " pm.environment.set('rid03ActionResourceId',r.id);",
+                  " pm.environment.set('rid03ActionResponse',JSON.stringify(r));",
+                  "});"
                 ]
               }
             }
@@ -69248,7 +70477,7 @@
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -69394,7 +70623,7 @@
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
                   "",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -73176,7 +74405,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -76887,7 +78116,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -76917,7 +78146,17 @@
                 "exec": [
                   "pm.environment.unset('rid03ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid03ActionOperationId',op.id);"
                 ]
@@ -77001,21 +78240,136 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid03ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid03ActionDeadline')));pm.expect(Number(pm.environment.get('rid03Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid03Polls',String(Number(pm.environment.get('rid03Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid03ActionResponse',JSON.stringify(op.response));pm.environment.set('rid03ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid03ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid03ActionOperationId') && Number(pm.environment.get('rid03Polls'))<5000 && Date.now()<Number(pm.environment.get('rid03ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "registry-installation-rid03-S2-CREATOR-GD-TWIN-ACT :: read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/grantDelegations?accountId={{rid03ActionAccount}}&pageSize=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "grantDelegations?accountId={{rid03ActionAccount}}&pageSize=100"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtRIDOperator'",
+                  "const __t = pm.environment.get('jwtRIDOperator') || pm.variables.get('jwtRIDOperator') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtRIDOperator is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtRIDOperator is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/grantDelegations?accountId={{rid03ActionAccount}}&pageSize=100');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — RID03 same isolated standalone Kaname public HTTPS origin', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
+                  "const binding=e.path==='/iam/v1/accessBindings';",
+                  "const before=e.snapshot.projection[binding?'bindings':'delegations'];",
+                  "const rows=j[binding?'accessBindings':'grantDelegations'];",
+                  "pm.environment.unset('rid03ActionResourceId');",
+                  "pm.environment.unset('rid03ActionResponse');",
+                  "pm.test('operator identifies exactly one new active resource for this request',()=>{",
+                  " pm.expect(j.nextPageToken||'').to.eql('');",
+                  " pm.expect(Array.isArray(rows)).to.eql(true);",
+                  " const added=rows.filter(x=>!before.some(old=>old.id===x.id));",
+                  " pm.expect(added.length).to.eql(1);",
+                  " const r=added[0];",
+                  " pm.expect(r.id).to.be.a('string').and.not.empty;",
+                  " pm.expect(r.status).to.eql('ACTIVE');",
+                  " if(binding){",
+                  "  pm.expect(r.delegationId).to.eql(e.installationDelegationId);",
+                  "  pm.expect(r.scopeId).to.eql(e.tenantId);",
+                  "  for(const field of ['subjectType','subjectId','roleId','scopeType','scopeId']) pm.expect(r[field]).to.eql(e.request[field]);",
+                  " }else{",
+                  "  pm.expect(r.accountId).to.eql(e.request.accountId);",
+                  "  pm.expect(r.delegate).to.eql(e.request.delegate);",
+                  "  pm.expect(r.delegatedBy).to.eql({type:'service_account',id:e.creatorId});",
+                  " }",
+                  " pm.environment.set('rid03ActionResourceId',r.id);",
+                  " pm.environment.set('rid03ActionResponse',JSON.stringify(r));",
+                  "});"
                 ]
               }
             }
@@ -77139,7 +78493,7 @@
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
                   "",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -80921,7 +82275,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -84632,7 +85986,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid03ActionAccount',e.request.accountId||e.tenantId);pm.environment.set('rid03ActionDeadline',String(Date.now()+30000));pm.environment.set('rid03Polls','0');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -84662,7 +86016,17 @@
                 "exec": [
                   "pm.environment.unset('rid03ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid03ActionOperationId',op.id);"
                 ]
@@ -84746,21 +86110,136 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid03ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid03ActionDeadline')));pm.expect(Number(pm.environment.get('rid03Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid03Polls',String(Number(pm.environment.get('rid03Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid03ActionResponse',JSON.stringify(op.response));pm.environment.set('rid03ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid03ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid03ActionOperationId') && Number(pm.environment.get('rid03Polls'))<5000 && Date.now()<Number(pm.environment.get('rid03ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "registry-installation-rid03-S2-ANONYMOUS-TWIN-ACT :: read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?pageSize=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accessBindings?pageSize=100"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtRIDOperator'",
+                  "const __t = pm.environment.get('jwtRIDOperator') || pm.variables.get('jwtRIDOperator') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtRIDOperator is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtRIDOperator is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?pageSize=100');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — RID03 same isolated standalone Kaname public HTTPS origin', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
+                  "const binding=e.path==='/iam/v1/accessBindings';",
+                  "const before=e.snapshot.projection[binding?'bindings':'delegations'];",
+                  "const rows=j[binding?'accessBindings':'grantDelegations'];",
+                  "pm.environment.unset('rid03ActionResourceId');",
+                  "pm.environment.unset('rid03ActionResponse');",
+                  "pm.test('operator identifies exactly one new active resource for this request',()=>{",
+                  " pm.expect(j.nextPageToken||'').to.eql('');",
+                  " pm.expect(Array.isArray(rows)).to.eql(true);",
+                  " const added=rows.filter(x=>!before.some(old=>old.id===x.id));",
+                  " pm.expect(added.length).to.eql(1);",
+                  " const r=added[0];",
+                  " pm.expect(r.id).to.be.a('string').and.not.empty;",
+                  " pm.expect(r.status).to.eql('ACTIVE');",
+                  " if(binding){",
+                  "  pm.expect(r.delegationId).to.eql(e.installationDelegationId);",
+                  "  pm.expect(r.scopeId).to.eql(e.tenantId);",
+                  "  for(const field of ['subjectType','subjectId','roleId','scopeType','scopeId']) pm.expect(r[field]).to.eql(e.request[field]);",
+                  " }else{",
+                  "  pm.expect(r.accountId).to.eql(e.request.accountId);",
+                  "  pm.expect(r.delegate).to.eql(e.request.delegate);",
+                  "  pm.expect(r.delegatedBy).to.eql({type:'service_account',id:e.creatorId});",
+                  " }",
+                  " pm.environment.set('rid03ActionResourceId',r.id);",
+                  " pm.environment.set('rid03ActionResponse',JSON.stringify(r));",
+                  "});"
                 ]
               }
             }
@@ -84871,7 +86350,7 @@
                   "const e=JSON.parse(pm.environment.get('rid03Expected')),j=pm.response.json();",
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",
@@ -85017,7 +86496,7 @@
                   "const response=JSON.parse(pm.environment.get('rid03ActionResponse'));",
                   "const expected={...response};delete expected['@type'];",
                   "",
-                  "pm.test('own Operation/Get full equality active exact delegation',()=>{",
+                  "pm.test('operator List/Get full equality active exact delegation',()=>{",
                   " if(e.path==='/iam/v1/accessBindings'){",
                   "  pm.expect(Object.keys(j).sort()).to.eql(Object.keys(expected).sort());",
                   "  Object.keys(expected).filter(k=>k!=='materializedAt').forEach(k=>pm.expect(j[k]).to.eql(expected[k]));",

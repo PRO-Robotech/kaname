@@ -116,51 +116,50 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P0",
     steps=[
-        Step(
-            name="create",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "custom_reader_{{runId}}",
-                "description": "newman custom-role create probe",
-                "rules": [
-                    {"module": "iam", "resources": ["user"], "verbs": ["get"]},
-                    {"module": "vpc", "resources": ["network"], "verbs": ["get"]},
+        *confirmed_creation(
+            Step(
+                name="create",
+                method="POST",
+                path="/iam/v1/roles",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": "custom_reader_{{runId}}",
+                    "description": "newman custom-role create probe",
+                    "rules": [
+                        {"module": "iam", "resources": ["user"], "verbs": ["get"]},
+                        {"module": "vpc", "resources": ["network"], "verbs": ["get"]},
+                    ],
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
                 ],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "crudRoleId"),
-            ],
-        ),
-        Step(
-            name="poll-op",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
-                "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _ipd1 = Date.now(); while (Date.now() - _ipd1 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('operation succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                "if (j.response && j.response.id && !pm.environment.get('crudRoleId')) {",
-                "  pm.environment.set('crudRoleId', j.response.id);",
-                "}",
-            ],
+            ),
+            Step(
+                name="poll-op",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminA",
+                test_script=[
+                    "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
+                    "const j = pm.response.json();",
+                    "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
+                    "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
+                    "if (!j.done && pc < 30) {",
+                    "  pm.environment.set('_pollCount', String(pc + 1));",
+                    "  const _ipd1 = Date.now(); while (Date.now() - _ipd1 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
+                    "  pm.execution.setNextRequest(pm.info.requestName);",
+                    "  return;",
+                    "}",
+                    "pm.environment.unset('_pollCount');",
+                    "pm.environment.unset('_pollStarted');",
+                    "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+                    "pm.test('operation succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
+                ],
+            ),
+            result_var='crudRoleId',
         ),
         retry_until_authorized(Step(
             name="get-confirms",
@@ -936,7 +935,7 @@ CASES.append(Case(
 # 200 + Operation → done with error 9 "System role <id> cannot be deleted".
 CASES.append(Case(
     id="IAM-ROL-DL-NEG-SYSTEM",
-    title="Delete system role ROLE_VIEW as cluster-admin → Operation.error FAILED_PRECONDITION (9) 'System role cannot be deleted'",
+    title="Delete system role ROLE_VIEW as cluster-admin → Operation.error FAILED_PRECONDITION (9) without private text",
     classes=["NEG"],
     priority="P1",
     steps=[
@@ -1007,10 +1006,7 @@ CASES.append(Case(
                 "pm.test('error code 9 (FAILED_PRECONDITION — system role)', () => {",
                 "  pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(9);",
                 "});",
-                "pm.test('error message contains system role', () => {",
-                "  pm.expect((j.error && j.error.message || '').toLowerCase()).to.satisfy(",
-                "    m => m.includes('system') || m.includes('cannot'), 'message: ' + (j.error && j.error.message));",
-                "});",
+                *private_op_error_checks("opId"),
             ],
         ),
     ],
@@ -1034,44 +1030,48 @@ CASES.append(Case(
     priority="P0",
     steps=[
         # 1. create a fresh custom role to bind.
-        Step(
-            name="a16-create-role",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "inuse_{{runId}}",
-                "rules": [{"module": "iam", "resources": ["user"], "verbs": ["get"]}],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "a16RoleId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="a16-create-role",
+                method="POST",
+                path="/iam/v1/roles",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": "inuse_{{runId}}",
+                    "rules": [{"module": "iam", "resources": ["user"], "verbs": ["get"]}],
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            result_var='a16RoleId',
         ),
-        poll_operation_until_done(),
         # 2. bind the role on account-A (creates the FK child that blocks delete).
-        Step(
-            name="a16-create-binding",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={
-                "subjectType": "user",
-                "subjectId": "{{userNOBId}}",
-                "roleId": "{{a16RoleId}}",
-                "scopeType": "iam.account",
-                "scopeId": "{{accountAId}}",
-                "target": {"allInScope": {}},
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "a16AcbId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="a16-create-binding",
+                method="POST",
+                path="/iam/v1/accessBindings",
+                body={
+                    "subjectType": "user",
+                    "subjectId": "{{userNOBId}}",
+                    "roleId": "{{a16RoleId}}",
+                    "scopeType": "iam.account",
+                    "scopeId": "{{accountAId}}",
+                    "target": {"allInScope": {}},
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            result_var='a16AcbId',
         ),
-        poll_operation_until_done(),
         # 3. delete the role while it carries the binding → async FAILED_PRECONDITION.
         Step(
             name="a16-delete-in-use",
@@ -1097,9 +1097,7 @@ CASES.append(Case(
                 "pm.environment.unset('_pollCount'); pm.environment.unset('_pollStarted');",
                 "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                 "pm.test('error FAILED_PRECONDITION (code 9)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(9));",
-                "pm.test('message: role is in use by access bindings', () => {",
-                "  pm.expect((j.error && j.error.message || '').toLowerCase(), JSON.stringify(j)).to.contain('role is in use by access bindings');",
-                "});",
+                *private_op_error_checks("opId"),
             ],
         ),
         # 4. role still exists (delete was refused).
@@ -1202,13 +1200,8 @@ CASES.append(Case(
 def _create_role_with_receipt(name, body, prefix, poll_name, *, poll_cap=POLL_CAP, committed_op_var=None):
     """Publish a role only after the accepted CreateRole commits for account A."""
     operation = prefix + "CreateOpId"
-    accepted_role = js_str(prefix + "AcceptedRoleId")
     retired = prefix + "CreateOpUnapplied"
     pending = js_str(retired + "Pending")
-    committed_vars = [(js_str(prefix + "RoleId"), "j.response.id")]
-    if committed_op_var is not None:
-        committed_vars.insert(0, (js_str(committed_op_var), "j.id"))
-
     create = Step(
         name=name,
         method="POST",
@@ -1218,22 +1211,16 @@ def _create_role_with_receipt(name, body, prefix, poll_name, *, poll_cap=POLL_CA
         pre_script=[
             f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
             f"pm.environment.unset({pending});",
-            f"pm.environment.unset({js_str(operation)}); pm.environment.unset({accepted_role});",
-            " ".join(f"pm.environment.unset({var});" for var, _ in committed_vars),
+            f"pm.environment.unset({js_str(operation)});",
+            *([f"pm.environment.unset({js_str(committed_op_var)});"] if committed_op_var else []),
         ],
         test_script=[
             *assert_status(200),
             "if (pm.response.code !== 200) return;",
             *assert_iam_operation_envelope(),
             "const j = pm.response.json();",
-            "const typed = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-            "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
-            "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
-            "pm.test('response is a typed CreateRole Operation', () => pm.expect(typed).to.eql(true));",
-            "if (typed) {",
+            "if (!j.metadata && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean')",
             f"  pm.environment.set({js_str(operation)}, j.id);",
-            f"  pm.environment.set({accepted_role}, j.metadata.roleId);",
-            "}",
         ],
     )
     completion = assert_op_success(
@@ -1241,24 +1228,10 @@ def _create_role_with_receipt(name, body, prefix, poll_name, *, poll_cap=POLL_CA
         retry_unapplied_to=name, retry_once_var=retired,
     )
     completion.name = poll_name
-    parse, *checks = completion.test_script
-    assert parse.startswith("const j = ")
-    completion.test_script = [
-        "const j = (() => { try { const candidate = pm.response.json();",
-        "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-        f"    candidate.metadata.roleId === pm.environment.get({accepted_role});",
-        "  return matches ? candidate : undefined; } catch { return undefined; } })();",
-        *checks,
-        f"pm.environment.unset({accepted_role});",
-        "if (!(j.done === true && !j.error && j.response)) return;",
-        "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
-        "  j.response.id === j.metadata.roleId && j.response.accountId === pm.environment.get('accountAId');",
-        "pm.test('committed Role matches the Create Operation metadata and account', () => pm.expect(committed).to.eql(true));",
-        "if (committed) {",
-        *(f"  pm.environment.set({var}, {expr});" for var, expr in committed_vars),
-        "}",
-    ]
-    return [create, completion]
+    steps = confirmed_creation(create, completion, result_var=prefix + "RoleId", op_var=operation)
+    if committed_op_var:
+        steps[-1].test_script.append(f"if (committed) pm.environment.set({js_str(committed_op_var)}, operation);")
+    return steps
 
 
 CASES.append(Case(
@@ -1543,40 +1516,39 @@ CASES.append(Case(
         # compiles to an EMPTY permission set. It MUST still be
         # accepted — the operation must finish WITHOUT error (not merely done),
         # and Get must return the authored rules[] with an empty permissions[].
-        Step(
-            name="create-label-only",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "feedok_{{runId}}",
-                "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"],
-                           "matchLabels": {"tier": "gold"}}],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-label-only",
+                method="POST",
+                path="/iam/v1/roles",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": "feedok_{{runId}}",
+                    "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"],
+                               "matchLabels": {"tier": "gold"}}],
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            # The operation must have SUCCEEDED (response present, no error) — a
+            # label-only role that was falsely rejected would finish done WITH an error.
+            assert_op_success(),
+            result_var="lastOpResponseRoleId",
         ),
-        poll_operation_until_done(),
-        # The operation must have SUCCEEDED (response present, no error) — a
-        # label-only role that was falsely rejected would finish done WITH an error.
-        assert_op_success(),
         Step(
             name="get-label-only",
             method="GET",
             path="/iam/v1/roles/{{lastOpResponseRoleId}}",
             auth="jwtAccountAdminA",
-            pre_script=[
-                "// the create Operation's response is the Role — pull its id.",
-                "const r = JSON.parse(pm.environment.get('lastOpResponse') || '{}');",
-                "pm.environment.set('lastOpResponseRoleId', r.id || '');",
-            ],
             test_script=[
                 *assert_status(200),
                 "const j = pm.response.json();",
+                "pm.test('Get identifies this role', () => pm.expect(j.id).to.eql(pm.environment.get('lastOpResponseRoleId')));",
                 "pm.test('role carries the authored rules[]', () => pm.expect((j.rules||[]).length, JSON.stringify(j)).to.eql(1));",
                 "pm.test('rule is the matchLabels arm', () => pm.expect(j.rules[0].matchLabels && j.rules[0].matchLabels.tier, JSON.stringify(j)).to.eql('gold'));",
                 "pm.test('label-only role has empty compiled permissions[]', () => pm.expect((j.permissions||[]).length, JSON.stringify(j)).to.eql(0));",
@@ -1751,19 +1723,21 @@ CASES.append(Case(
     priority="P0",
     steps=[
         # 1. fresh project under accountA to scope the role to.
-        Step(
-            name="create-project-212",
-            method="POST",
-            path="/iam/v1/projects",
-            body={"accountId": "{{accountAId}}", "name": "prj212-{{runId}}", "description": "newman project-scoped role host"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.projectId", "projectId212"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-project-212",
+                method="POST",
+                path="/iam/v1/projects",
+                body={"accountId": "{{accountAId}}", "name": "prj212-{{runId}}", "description": "newman project-scoped role host"},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done("jwtAccountAdminA"),
+            result_var='projectId212',
         ),
-        poll_operation_until_done("jwtAccountAdminA"),
         # carry the project id forward (poll may have surfaced it in response.id).
         Step(
             name="stash-project-212",
@@ -1776,27 +1750,29 @@ CASES.append(Case(
             ],
         ),
         # 2. create a PROJECT-scoped role — projectId set, NO accountId.
-        Step(
-            name="create-project-role",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "projectId": "{{projectId212}}",
-                "name": "prj_role_{{runId}}",
-                "description": "newman project-scoped custom role",
-                "rules": [
-                    {"module": "iam", "resources": ["project"], "verbs": ["get", "list"]},
+        *confirmed_creation(
+            Step(
+                name="create-project-role",
+                method="POST",
+                path="/iam/v1/roles",
+                body={
+                    "projectId": "{{projectId212}}",
+                    "name": "prj_role_{{runId}}",
+                    "description": "newman project-scoped custom role",
+                    "rules": [
+                        {"module": "iam", "resources": ["project"], "verbs": ["get", "list"]},
+                    ],
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
                 ],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "prjRoleId212"),
-            ],
+            ),
+            poll_operation_until_done("jwtAccountAdminA"),
+            result_var='prjRoleId212',
         ),
-        poll_operation_until_done("jwtAccountAdminA"),
         Step(
             name="get-confirms-project-scope",
             method="GET",
@@ -1887,22 +1863,24 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P0",
     steps=[
-        Step(
-            name="seed-labels-role",
-            method="POST",
-            path="/iam/v1/roles",
-            body={"accountId": "{{accountAId}}", "name": "t33lbl_{{runId}}",
-                  "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"]}]},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "t33RoleId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="seed-labels-role",
+                method="POST",
+                path="/iam/v1/roles",
+                body={"accountId": "{{accountAId}}", "name": "t33lbl_{{runId}}",
+                      "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"]}]},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var='t33RoleId',
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         retry_until_authorized(Step(
             name="update-labels",
             method="PATCH",
@@ -2110,13 +2088,12 @@ CASES.append(Case(
                 *assert_grpc_code(7, "PERMISSION_DENIED"),
                 *assert_refusal_message("permission denied"),
                 "pm.test('Operation не возвращена', () => { const j = pm.response.json(); pm.expect(j.id, JSON.stringify(j)).to.not.exist; pm.expect(j.done, JSON.stringify(j)).to.not.exist; });",
-                # Выдача всё же принята (красное этого шага): её операция и выдача
-                # запоминаются, чтобы кейс убрал за собой и не оставил соседнему
-                # кейсу занятую пару «субъект, роль, кластер».
+                # Even an unexpected admission does not authorize deleting a provisional target.
+                "pm.environment.unset('srci04LeakAcbId');",
+                "pm.environment.unset('srci04LeakOpId');",
                 "if (pm.response.code === 200) {",
                 *["  " + s for s in save_from_response("j.id", "srci04LeakOpId")],
-                *["  " + s for s in save_from_response("j.metadata && j.metadata.accessBindingId", "srci04LeakAcbId")],
-                "} else { pm.environment.unset('srci04LeakOpId'); pm.environment.unset('srci04LeakAcbId'); }",
+                "}",
             ],
         ),
         poll_operation_until_done(auth="jwtBootstrap", required=False, op_var="srci04LeakOpId"),
@@ -2167,24 +2144,26 @@ CASES.append(Case(
                 "  for (const key of ['id', 'done', 'metadata']) pm.expect(j).not.to.have.property(key); });",
             ],
         ),
-        Step(
-            name="srci08-account-granted", method="POST", path="/iam/v1/accessBindings",
-            auth="jwtBootstrap",
-            body=dict(_srci_cluster_body("{{srciAdminRoleId}}"), scopeType="iam.account", scopeId="{{accountAId}}"),
-            pre_script=_srci_captured_guard("srciAdminRoleId"),
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "srci08OpId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "srci08AcbId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="srci08-account-granted", method="POST", path="/iam/v1/accessBindings",
+                auth="jwtBootstrap",
+                body=dict(_srci_cluster_body("{{srciAdminRoleId}}"), scopeType="iam.account", scopeId="{{accountAId}}"),
+                pre_script=_srci_captured_guard("srciAdminRoleId"),
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "srci08OpId"),
+                ],
+            ),
+            assert_op_success(auth="jwtBootstrap", op_var="srci08OpId"),
+            op_var="srci08OpId", result_var="srci08AcbId",
         ),
-        assert_op_success(auth="jwtBootstrap", op_var="srci08OpId"),
         Step(
             name="srci08-get-binding", method="GET", path="/iam/v1/accessBindings/{{srci08AcbId}}",
             auth="jwtBootstrap",
             pre_script=[
                 "if (!pm.environment.get('srci08AcbId')) {",
-                *report_then_skip("выдача SRCI-08 создана", "Create не назвал выдачу в metadata", indent="  "),
+                *report_then_skip("выдача SRCI-08 создана", "Принадлежность выдачи операции не подтверждена", indent="  "),
                 "}",
             ],
             test_script=[

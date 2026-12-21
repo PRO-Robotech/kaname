@@ -6,10 +6,8 @@
 package user_tokens
 
 import (
-	"bytes"
 	"context"
-	"errors"
-	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -195,21 +193,6 @@ func waitForOp(t *testing.T, ops *stubOpsRepo) {
 	t.Fatal("operation did not complete in time")
 }
 
-// panicRedactor / errRedactor — зеркало sa_keys redaction-тестов.
-type panicRedactor struct{}
-
-func (panicRedactor) RedactResponseField(context.Context, string, []string) error {
-	panic("redactor boom")
-}
-
-type errRedactor struct{ err error }
-
-func (e errRedactor) RedactResponseField(context.Context, string, []string) error {
-	return e.err
-}
-
-// ---- Tests ----
-
 // TestIssue_HappyPath (USR-01): Execute → Operation; response несёт одноразовый
 // private_key_pem + client_id + key_id + algorithm=ES256 + token{uoc…}.
 //
@@ -239,7 +222,7 @@ func TestIssue_HappyPath(t *testing.T) {
 	}
 
 	var resp iamv1.IssueUserTokenResponse
-	if err := ops.lastResp.UnmarshalTo(&resp); err != nil {
+	if err := op.Response.UnmarshalTo(&resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
 	if resp.GetPrivateKeyPem() == "" {
@@ -280,7 +263,7 @@ func TestIssue_ValidationErrors(t *testing.T) {
 		{"malformed user id", IssueInput{UserID: "not-a-user", CreatedByUserID: "usr00000000000000001"}},
 		{"empty created_by", IssueInput{UserID: "usr00000000000000001"}},
 		{"negative ttl", IssueInput{UserID: "usr00000000000000001", CreatedByUserID: "usr00000000000000001", TTLSeconds: -1}},
-		{"description too long", IssueInput{UserID: "usr00000000000000001", CreatedByUserID: "usr00000000000000001", Description: longStr(257)}},
+		{"description too long", IssueInput{UserID: "usr00000000000000001", CreatedByUserID: "usr00000000000000001", Description: strings.Repeat("a", 257)}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -418,41 +401,4 @@ func TestList(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("rows = %d, want 2", len(rows))
 	}
-}
-
-// TestScheduleSecretRedact_PanicDoesNotCrashProcess — паника в detached
-// redaction-goroutine ловится recover-guard'ом (IAM на critical path каждого Check).
-func TestScheduleSecretRedact_PanicDoesNotCrashProcess(t *testing.T) {
-	var buf bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}))
-	uc := &IssueUserTokenUseCase{opsRepo: &stubOpsRepo{done: true}, redactor: panicRedactor{}, logger: logger}
-	defer func() {
-		if r := recover(); r != nil {
-			t.Fatalf("redaction panic escaped: %v", r)
-		}
-	}()
-	uc.scheduleSecretRedact(context.Background(), "iop_x")
-	if !bytes.Contains(buf.Bytes(), []byte("redaction")) {
-		t.Error("recovered panic must be logged")
-	}
-}
-
-// TestScheduleSecretRedact_ErrorIsLogged — провал RedactResponseField логируется на
-// Error (застрявший plaintext секрет обязан быть обнаружим).
-func TestScheduleSecretRedact_ErrorIsLogged(t *testing.T) {
-	var buf bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}))
-	uc := &IssueUserTokenUseCase{opsRepo: &stubOpsRepo{done: true}, redactor: errRedactor{err: errors.New("update failed")}, logger: logger}
-	uc.scheduleSecretRedact(context.Background(), "iop_x")
-	if !bytes.Contains(buf.Bytes(), []byte("redaction failed")) {
-		t.Error("redaction error must be logged on Error, not silently discarded")
-	}
-}
-
-func longStr(n int) string {
-	b := make([]byte, n)
-	for i := range b {
-		b[i] = 'a'
-	}
-	return string(b)
 }

@@ -166,21 +166,18 @@ func (h *Handler) List(ctx context.Context, req *iamv1.ListAccountsRequest) (*ia
 	return &iamv1.ListAccountsResponse{Accounts: out, NextPageToken: next}, nil
 }
 
-// ListOperations — sync read of the operations recorded for the account.
-// Delegates to the shared ListOperationsUseCase (same shape as Role / Group /
-// Project / ServiceAccount). Malformed id → InvalidArgument (first statement);
-// well-formed-but-no-ops → empty list, not NotFound.
+// ListOperations checks the current author or observer permission on every page.
 func (h *Handler) ListOperations(ctx context.Context, req *iamv1.ListAccountOperationsRequest) (*iamv1.ListAccountOperationsResponse, error) {
 	if err := shared.ValidateAccountID(req.GetAccountId()); err != nil {
 		return nil, err
 	}
-	ops, next, err := h.listOp.Execute(ctx, req.GetAccountId(), req.GetPageSize(), req.GetPageToken())
+	ops, next, err := shared.ScopedOperationPage(ctx, h.listOp, req.GetAccountId(), req.GetAllAuthors(), req.GetPageSize(), req.GetPageToken())
 	if err != nil {
 		return nil, err
 	}
 	out := make([]*operationpb.Operation, 0, len(ops))
 	for i := range ops {
-		out = append(out, shared.OperationToProto(&ops[i]))
+		out = append(out, shared.HistoryOperationToProto(&ops[i]))
 	}
 	return &iamv1.ListAccountOperationsResponse{Operations: out, NextPageToken: next}, nil
 }
@@ -199,7 +196,7 @@ func (h *Handler) ListAllOperations(ctx context.Context, req *iamv1.ListAllAccou
 	}
 	out := make([]*operationpb.Operation, 0, len(ops))
 	for i := range ops {
-		out = append(out, shared.OperationToProto(&ops[i]))
+		out = append(out, shared.HistoryOperationToProto(&ops[i]))
 	}
 	return &iamv1.ListAllAccountOperationsResponse{Operations: out, NextPageToken: next}, nil
 }

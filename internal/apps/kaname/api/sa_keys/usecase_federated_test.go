@@ -278,7 +278,7 @@ func TestIssue_PrivateKeyJWT_Path_StillWorks(t *testing.T) {
 	ops := &stubOpsRepo{}
 	u := newOwnIssueUC(repo, ops)
 
-	_, err := u.Execute(context.Background(), IssueInput{
+	op, err := u.Execute(context.Background(), IssueInput{
 		ServiceAccountID: "sva_test000000000000",
 		CreatedByUserID:  "usr_admin00000000000",
 	})
@@ -295,7 +295,7 @@ func TestIssue_PrivateKeyJWT_Path_StillWorks(t *testing.T) {
 			len(repo.inserted.PublicKeyPEM), repo.inserted.KeyAlgorithm)
 	}
 	resp := &iamv1.IssueSAKeyResponse{}
-	if err := anyUnmarshalTo(ops.lastResp, resp); err != nil {
+	if err := anyUnmarshalTo(op.Response, resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
 	if resp.GetPrivateKeyPem() == "" {

@@ -43,6 +43,9 @@ func TestUserAccessLabelsPendingRequiresCurrentPublication(t *testing.T) {
 	writer, err := roles.InstalledUserAccessLabels(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, writer)
+	t.Run("public admission", func(t *testing.T) {
+		checkSignedLabelAdmission(t, r, actor, target, writer.CreateUserAccessLabelsOperation)
+	})
 	newPending := func(protected bool) operations.Operation {
 		t.Helper()
 		op, err := operations.NewFromContext(ctx, domain.PrefixOperationIAM, "Update user "+target,

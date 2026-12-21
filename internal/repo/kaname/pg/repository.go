@@ -40,6 +40,9 @@ func New(master, slave *pgxpool.Pool) *Repository {
 
 // Reader открывает read-only TX на slave (если есть) или master.
 func (r *Repository) Reader(ctx context.Context) (kaname.Reader, error) {
+	if primary, _ := ctx.Value(operationPrimaryRead{}).(bool); primary {
+		return r.ReaderFromPrimary(ctx)
+	}
 	tx, err := r.readPool().BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, mapErr(err, "", "")
@@ -65,6 +68,9 @@ func (r *Repository) Writer(ctx context.Context) (kaname.Writer, error) {
 			err = errors.Join(err, rollbackErr)
 		}
 		return nil, mapErr(err, "", "")
+	}
+	if err := prepareOperationCreation(ctx, tx, nil); err != nil {
+		return nil, errors.Join(err, policyRollback(ctx, tx))
 	}
 	return &writeTx{readTx: readTx{tx: tx}}, nil
 }

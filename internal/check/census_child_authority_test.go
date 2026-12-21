@@ -21,7 +21,7 @@ func TestChildRegistrationQuestionRequiresBoundServingPath(t *testing.T) {
 	const app = "internal/apps/kaname/api/"
 	const pg = "internal/repo/kaname/pg/"
 	for _, tc := range []struct{ name, file, before, after string }{
-		{"слушатель не подключён к публичной регистрации", "cmd/kaname/serve.go", "registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, opsRepo)", "_ = grpcSrv"},
+		{"слушатель не подключён к публичной регистрации", "cmd/kaname/serve.go", "registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, publicOperations)", "_ = grpcSrv"},
 		{"композиция заполняет другой набор служб", "cmd/kaname/serve.go", "wireFullStartupServices(ctx, fullStartup, kanameRepo, svcs, pool, roleDependencies...)", "wireFullStartupServices(ctx, fullStartup, kanameRepo, another, pool, roleDependencies...)"},
 		{"в FULL передана другая зависимость роли", "cmd/kaname/serve.go", "svcs, pool, roleDependencies...)", "svcs, pool, foreignDependencies...)"},
 		{"публичный mount снят", "cmd/kaname/grpc_register.go", "iamv1.RegisterChildRegistrationServiceServer(srv, svcs.childRegistrationHandler)", "_ = svcs.childRegistrationHandler"},

@@ -124,7 +124,7 @@ func testAccessLabelsTwoNativeReplicas(t *testing.T, subjectCount int) {
 		var role struct {
 			ID string `json:"roleId"`
 		}
-		require.NoError(t, json.Unmarshal(op.Metadata, &role))
+		require.NoError(t, json.Unmarshal(f.ridOperatorPrimary(t, op).Metadata, &role))
 		require.NotEmpty(t, role.ID)
 		op = mutation(writer, observer, "create-selector-binding", http.MethodPost, "/iam/v1/accessBindings", map[string]any{
 			"subjects": subjects,
@@ -134,7 +134,7 @@ func testAccessLabelsTwoNativeReplicas(t *testing.T, subjectCount int) {
 		var binding struct {
 			ID string `json:"accessBindingId"`
 		}
-		require.NoError(t, json.Unmarshal(op.Metadata, &binding))
+		require.NoError(t, json.Unmarshal(f.ridOperatorPrimary(t, op).Metadata, &binding))
 		require.NotEmpty(t, binding.ID)
 		return binding.ID
 	}

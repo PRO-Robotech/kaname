@@ -5,12 +5,14 @@ package installruntime
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,10 +39,15 @@ func TestStandingServiceAccountCreateRetriesOnlyTerminalAbort(t *testing.T) {
 		{
 			name: "aborted operation then a new successful request",
 			replies: []reply{pending,
-				{http.MethodGet, "/operations/op-first", http.StatusOK, `{"id":"op-first","done":true,"error":{"code":10}}`},
+				{http.MethodGet, "/operations/op-first", http.StatusOK, fmt.Sprintf(`{"id":"op-first","done":true,"error":{"code":10,"message":%q,"details":[]}}`, iamerr.SerializationConflictTerminalText)},
 				{http.MethodPost, createPath, http.StatusOK, `{"id":"op-second"}`},
 				{http.MethodGet, "/operations/op-second", http.StatusOK, `{"id":"op-second","done":true,"response":{}}`}},
 			wantID: "op-second",
+		},
+		{
+			name:    "bare code does not confirm rollback",
+			replies: []reply{pending, {http.MethodGet, "/operations/op-first", http.StatusOK, `{"id":"op-first","done":true,"error":{"code":10}}`}},
+			wantID:  "op-first", wantErr: "normal Operation completed with code 10",
 		},
 		{
 			name: "internal failure is not a recorded rollback",
@@ -51,12 +58,12 @@ func TestStandingServiceAccountCreateRetriesOnlyTerminalAbort(t *testing.T) {
 		{
 			name: "unconfirmed operation outcome",
 			replies: []reply{pending,
-				{http.MethodGet, "/operations/op-first", http.StatusServiceUnavailable, `{"id":"op-first","done":true,"error":{"code":10}}`}},
+				{http.MethodGet, "/operations/op-first", http.StatusServiceUnavailable, fmt.Sprintf(`{"id":"op-first","done":true,"error":{"code":10,"message":%q,"details":[]}}`, iamerr.SerializationConflictTerminalText)}},
 			wantID: "op-first", wantErr: "normal Operation poll rejected or changed identity",
 		},
 		{
 			name:    "creation response alone does not verify the rollback",
-			replies: []reply{{http.MethodPost, createPath, http.StatusOK, `{"id":"op-first","done":true,"error":{"code":10}}`}},
+			replies: []reply{{http.MethodPost, createPath, http.StatusOK, fmt.Sprintf(`{"id":"op-first","done":true,"error":{"code":10,"message":%q,"details":[]}}`, iamerr.SerializationConflictTerminalText)}},
 			wantID:  "op-first", wantErr: "normal Operation completed with code 10",
 		},
 	} {

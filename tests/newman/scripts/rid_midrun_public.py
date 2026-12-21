@@ -5,6 +5,21 @@
 Adapted from frozen RID09 source; that approved source is never modified or
 imported/executed as a side effect. No network/setup actions live in this module.
 """
+# Keep the expected public projection independent of the stored Any.
+# No field from an operation may supply a recipient or grant ID to a setup step.
+RID_PUBLIC_RECEIPT = r"""
+function ridReceipt(id, done, code) {
+ const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,
+   principalType:'',principalId:'',principalDisplayName:''};
+ if(done){
+  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};
+  else expected.error={code,message:'',details:[]};
+ }
+ return expected;
+}
+""".strip()
+
+
 def _entity_steps(Step, assert_status, js_str, entity, route, response_key, scoped=False, get=True):
     replacements = {'__ENTITY__': js_str(entity), '__RESPONSE__': js_str(response_key),
                     '__SCOPED__': 'true' if scoped else 'false'}

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 )
 
 // UserDeleteSchemaRefusalForTest изолирует рубеж схемы: обычный Writer уже
@@ -40,4 +41,23 @@ func UserDeleteSchemaRefusalForTest(ctx context.Context, repo *Repository, id do
 		return mapErr(err, "User.Delete", string(id))
 	})
 	return native, result, nil
+}
+
+// RefusalReadForTest starts after the deletion guard signalled a
+// dependency. A completed rollback simulates an unavailable second read.
+// In the other branch the original query must positively observe no row.
+func RefusalReadForTest(ctx context.Context, repo *Repository, kind iamerr.HoldKind, id string, unavailable bool) error {
+	writer, err := repo.Writer(ctx)
+	if err != nil {
+		return err
+	}
+	tx := writer.(*writeTx).tx
+	if unavailable {
+		if err := writer.Rollback(ctx); err != nil {
+			return err
+		}
+	} else {
+		defer func() { _ = writer.Rollback(ctx) }()
+	}
+	return nameHold(ctx, tx, heldRefusal(kind, id), id)
 }

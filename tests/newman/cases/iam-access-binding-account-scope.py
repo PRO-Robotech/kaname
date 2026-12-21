@@ -57,7 +57,7 @@ def assert_iam_op():
 
 def _grant(name, scope_type, scope_id, save_var):
     """Выдать субъекту {{userNOBId}} роль просмотра в названной области."""
-    return [
+    return confirmed_creation(
         retry_binding_create_before_operation(
             name,
             body={"subjectType": "user", "subjectId": "{{userNOBId}}",
@@ -67,13 +67,12 @@ def _grant(name, scope_type, scope_id, save_var):
             pre_script=["pm.environment.unset('opId');",
                         f"pm.environment.unset({js_str(save_var)});"],
             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
-                         *assert_iam_op(), *save_from_response("j.id", "opId"),
-                         *save_from_response("j.metadata && j.metadata.accessBindingId", save_var)],
+                         *assert_iam_op(), *save_from_response("j.id", "opId")],
             retry_cap=1,
         ),
         poll_operation_until_done(),
-        assert_op_success(),
-    ]
+        assert_op_success(), result_var=save_var,
+    )
 
 
 def _cleanup(save_var, name="cleanup-binding"):
@@ -217,15 +216,6 @@ CASES.append(Case(
 
 revoke_done = assert_op_success(op_var="siaRevokeOpId", retry_unapplied_to="rev-revoke",
                                 retry_once_var="siaRevokeUnapplied")
-revoke_done.test_script += [
-    "if (!(j.done === true && j.response && !j.error)) return;",
-    "const bindingId = pm.environment.get('siaRevAcb');",
-    "pm.test('the intended access binding is revoked by its Operation', () => {",
-    "  pm.expect(j.metadata && j.metadata.accessBindingId).to.eql(bindingId);",
-    "  pm.expect(j.response.id).to.eql(bindingId);",
-    "  pm.expect(j.response.status).to.eql('REVOKED');",
-    "});",
-]
 
 CASES.append(Case(
     id="IAM-AB-SIA-03-COMPOSES-WITH-INCLUDE-REVOKED-OK",
@@ -258,7 +248,7 @@ CASES.append(Case(
              test_script=[*assert_status(200), "if (pm.response.code !== 200) return;", *assert_iam_op(),
                           *save_from_response("typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && "
                                               "typeof j.done === 'boolean' ? j.id : undefined", "siaRevokeOpId")]),
-        revoke_done,
+        *confirmed_revoke(revoke_done, binding_var="siaRevAcb", op_var="siaRevokeOpId"),
         Step(
             name="rev-hidden-by-default",
             method="GET",

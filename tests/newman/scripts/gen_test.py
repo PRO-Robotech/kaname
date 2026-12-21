@@ -178,7 +178,7 @@ def test_non_operation_variables_are_left_alone():
     resource id in one step and read it many steps later, across requests that do
     not re-return it. Widening the reset would break those; the stale-poll class is
     specific to operation ids, which are consumed immediately by the next step."""
-    js = "\n".join(gen.save_from_response("j.metadata.roleId", "crudRoleId"))
+    js = "\n".join(gen.save_from_response("j.id", "crudRoleId"))
     assert "unset(" not in js
 
 
@@ -438,7 +438,9 @@ function send(code, body, requestName = 'sc06-first') {
 }
 const sendAbort = () => send(409, JSON.stringify(aborted));
 assert.deepEqual(sendAbort(), {retry: true, asserted: []});
-assert.deepEqual(send(200, '{"id":"iop123"}'), {retry: false, asserted: [true]});
+assert.deepEqual(send(200, '{"id":"iop123","metadata":{"accessBindingId":"acb1"}}'),
+  {retry: false, asserted: [true, false]});
+assert.deepEqual(send(200, '{"id":"iop123"}'), {retry: false, asserted: [true, true]});
 assert.equal(env.get('sc06AcbIdOpId'), 'iop123');
 assert.equal(sendAbort().retry, true);
 assert.equal(sendAbort().retry, true);
@@ -465,7 +467,7 @@ assert.deepEqual(send(400, JSON.stringify(refusal), 'sc19-project'),
   {retry: false, asserted: [true, true, true, true, true]});
 for (const twin of ['grant-escHold', 'grant-escSaTwinHold', 'grant-escEditHold']) {
   assert.deepEqual(send(409, JSON.stringify(aborted), twin), {retry: true, asserted: []});
-  assert.deepEqual(send(200, '{"id":"ioptwin"}', twin), {retry: false, asserted: [true]});
+  assert.deepEqual(send(200, '{"id":"ioptwin"}', twin), {retry: false, asserted: [true, true]});
   assert.equal(env.get(twin.slice('grant-'.length) + 'OpId'), 'ioptwin');
   assert.deepEqual(send(409, JSON.stringify({...aborted, id: 'iopprior'}), twin), {retry: false, asserted: [false]});
   assert.deepEqual(send(409, JSON.stringify({...aborted, done: true}), twin), {retry: false, asserted: [false]});
@@ -499,8 +501,8 @@ const vm = require('node:vm');
 const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const env = new Map();
 const serializationRefusal = {code: 10, message: 'conflicting concurrent change, the operation was not applied; submit a new request'};
-const rejected = {id: 'iopfirst', done: true, error: serializationRefusal, metadata: {keyId: 'uocfirst'}};
-const success = {id: 'iopsecond', done: true, response: {}, metadata: {keyId: 'uocsecond'}};
+const rejected = {id: 'iopfirst', done: true, error: serializationRefusal};
+const success = {id: 'iopsecond', done: true, response: {'@type': 'type.googleapis.com/google.protobuf.Empty',value:{}}};
 const revocationKey = 'actAsSelfTokenId';
 function send(step, body, code) {
   let time = 0;
@@ -522,7 +524,8 @@ function send(step, body, code) {
   return result;
 }
 function issue(id, keyId) {
-  return send('issue', {id, done: false, metadata: {keyId}}, 200);
+  return send('issue', id === rejected.id ? rejected :
+    {id, done: true, response: {token: {id: keyId}, keyId, clientId: keyId}}, 200);
 }
 assert.deepEqual(issue(rejected.id, 'uocfirst').asserted, [true, true, true]);
 assert.deepEqual(send('poll', {...rejected, done: false}, 200), {next: scripts.pollName, asserted: []});
@@ -532,6 +535,17 @@ assert.equal(env.get('_opOkCount'), '1');
 assert.deepEqual(issue(success.id, 'uocsecond').asserted, [true, true, true]);
 assert.deepEqual(send('poll', success, 200), {next: null, asserted: [true, true, true]});
 assert.equal(env.get(revocationKey), 'uocsecond');
+env.clear();
+issue(success.id, 'uocsecond');
+const disagreement = send('poll', {...rejected, id: success.id}, 200);
+assert.equal(disagreement.next, null);
+assert(disagreement.asserted.includes(false));
+assert(!env.has(revocationKey));
+env.clear();
+issue(success.id, 'uocsecond');
+const leaked = send('poll', {...success, metadata: {keyId: 'uocsecond'}}, 200);
+assert(leaked.asserted.includes(false));
+assert(!env.has(revocationKey));
 for (const [body, code] of [
   [{...rejected, id: 'iopwrong'}, 200],
   [{...rejected, error: {code: 7, message: 'permission denied'}}, 200],
@@ -664,11 +678,20 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                     assert f"pm.environment.get({gen.js_str(auth)})" in _script(item, "prerequest")
                     create_pre = _script(items[target[0]], "prerequest")
                     assert f"pm.environment.unset({gen.js_str(resource)})" in create_pre
-                    assert f"j.metadata[{gen.js_str(id_field)}]" in script
-                    assert "j.response.id === committedId" in script
+                    assert "type.googleapis.com/google.protobuf.Empty" in script
+                    assert "j.response.id" not in script
+                    listing = items[name + "-read-created"]
+                    history = items[name + "-verify-creation"]
+                    assert f"pm.environment.get({gen.js_str(auth)})" in _script(listing, "prerequest")
+                    assert f"pm.environment.get({gen.js_str(auth)})" in _script(history, "prerequest")
+                    assert "row.id === operation" in _script(history, "test")
+                    assert "record.description === 'Create'" in _script(history, "test")
+                    assert f"if (committed) pm.environment.set({gen.js_str(resource)}, candidate);" in _script(history, "test")
+                    prefix = {"roleId": "rol", "groupId": "grp", "serviceAccountId": "sva"}[id_field]
+                    assert f"/^{prefix}[a-z0-9]+$/" in _script(listing, "test")
                     if redirect in role_inputs:
                         assert f"pm.environment.get({gen.js_str(auth)})" in create_pre
-                        assert "const prefix = 'rol';" in script
+                        assert "accountId={{accountAId}}" in gen._url_raw(listing)
                         request = items[target[0]]["request"]
                         assert request["method"] == "POST" and request["url"]["raw"].endswith("/iam/v1/roles")
                         module, kind, verbs = role_inputs[redirect]
@@ -680,7 +703,7 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                 if redirect == ("IAM-ESC-E2", "lawful-twin-real-update"):
                     assert "/operations/{{escLawfulTwinOpId}}" in item["request"]["url"]["raw"]
                     retired = "JSON.parse(pm.environment.get('_escLawfulTwinOpIdUnapplied') || '[]')"
-                    for receipt in ("UpdateServiceAccountMetadata", "pm.environment.get('escMutationTarget')",
+                    for receipt in ("!j.metadata", "type.googleapis.com/google.protobuf.Empty", "pm.environment.get('escMutationTarget')",
                                     "pm.environment.get('accountAId')", retired,
                                     "j.id === expected && !retired.includes(j.id)", "j.response === undefined",
                                     "retired.length < 2", "[1000, 2000][retired.length]"):
@@ -723,8 +746,9 @@ def test_esc_e3_requires_the_project_binding_to_materialize_before_the_first_ref
     case = next(case for case in _esc_fixture().CASES if case.id == "IAM-ESC-E3")
     items = _items(case)
     before = list(items).index("door-refusal")
-    assert list(items)[before - 3:before] == [
-        "grant-escHold", "assert-op-success", "esc-hold-materialized"]
+    assert list(items)[before - 5:before] == [
+        "grant-escHold", "assert-op-success", "grant-escHold-read-created",
+        "grant-escHold-verify-creation", "esc-hold-materialized"]
     for name in ("door-refusal", "rules-refusal", "admin-rules-twin"):
         assert "setNextRequest" not in _script(items[name], "test")
     read = items["esc-hold-materialized"]
@@ -803,8 +827,8 @@ const env = new Map();
 const role = 'fixture-role';
 const metadata = {'@type': 'type.googleapis.com/kaname.cloud.iam.v1.UpdateRoleMetadata', roleId: role};
 const refusal = {code: 10, message: 'conflicting concurrent change, the operation was not applied; submit a new request'};
-const aborted = id => ({id, done: true, error: refusal, metadata});
-const succeeded = id => ({id, done: true, response: {}, metadata});
+const aborted = id => ({id, done: true, error: refusal});
+const succeeded = id => ({id, done: true, response: {'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}});
 
 function poll(body, code = 200) {
   let time = 0;
@@ -830,7 +854,7 @@ function start() {
 }
 function twoRollbacks() {
   start();
-  assert.equal(poll({id: 'first', done: false, metadata}).next, scripts.pollName);
+  assert.equal(poll({id: 'first', done: false}).next, scripts.pollName);
   for (const [id, nextId, delay] of [['first', 'second', 1000], ['second', 'third', 2000]]) {
     const retry = poll(aborted(id));
     assert.deepEqual([retry.next, retry.asserted], [scripts.submitName, []]);
@@ -859,7 +883,7 @@ for (const [body, code] of [
   [aborted('wrong-operation'), 200],
   [{...aborted('first'), metadata: {...metadata, roleId: 'other-role'}}, 200],
   [{...aborted('first'), metadata: {...metadata, '@type': 'wrong-metadata'}}, 200],
-  [{...aborted('first'), metadata: undefined}, 200],
+  [{...aborted('first'), metadata}, 200],
   [{...aborted('first'), error: {code: 7, message: 'permission denied'}}, 200],
   [{...aborted('first'), error: {...refusal, message: 'conflicting concurrent change, retry the request'}}, 200],
   [{...aborted('first'), response: null}, 200],
@@ -869,7 +893,7 @@ for (const [body, code] of [
   start();
   assertFinal(poll(body, code));
 }
-for (const body of [aborted('first'), {id: 'first', done: false, metadata}]) {
+for (const body of [aborted('first'), {id: 'first', done: false}]) {
   start();
   env.set('_opOkStarted', scripts.pollName);
   env.set('_opOkCount', String(scripts.cap));
@@ -908,10 +932,16 @@ def test_fresh_invite_probes_use_only_the_committed_user_and_keep_denials_single
             receipt = list(items.values())[i + 1]
             script = _script(receipt, "test")
             assert f"setNextRequest({gen.js_str(item['name'])})" in script
-            for guard in ("InviteUserMetadata", "pm.environment.get('accountAId')",
-                          "j.id === expected && j.id !== retired", "j.response === undefined",
-                          "j.error.code === 10", "j.response.id === j.metadata.userId"):
+            for guard in ("j.id === expected && j.id !== retired", "j.response === undefined",
+                          "j.error.code === 10", "type.googleapis.com/google.protobuf.Empty"):
                 assert guard in script
+            lookup = _script(items[name + "-read-subject"], "test")
+            membership = _script(items[name + "-read-membership"], "test")
+            assert "row.inviteStatus === 'PENDING'" in lookup
+            assert "row.email.toLowerCase() === requested.toLowerCase()" in lookup
+            for guard in ("pm.environment.get('accountAId')", "row.accountId === account",
+                          "row.userId === candidate", "row.state === 'PENDING'", "rows.length === 1"):
+                assert guard in membership
             if name == "invite-govprobe":
                 assert "govVictimIdOpId" in gen._url_raw(receipt)
                 assert "pm.environment.unset('govVictimId')" in _script(item, "prerequest")
@@ -926,30 +956,31 @@ def test_subject_setup_retries_only_the_matching_unapplied_operation():
 
     driver = r"""
 const assert = require('node:assert/strict');
-const {submit, poll, name, kind, key, value, metadata, response} =
+const {submit, poll, lookup, membership, name, kind, key, value, metadata, response} =
   JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const env = new Map([['accountAId', 'acc1']]);
 const refused = {code: 10, message: 'conflicting concurrent change, the operation was not applied; submit a new request'};
 function run(script, body) {
   const result = {next: null, failed: false};
   const pm = {
+    variables: {replaceIn: v => v},
     info: {requestName: name + '-poll'},
     environment: {get: k => env.get(k), set: (k,v) => env.set(k,v), unset: k => env.delete(k)},
     execution: {setNextRequest: n => {result.next = n;}},
     response: {code: 200, json: () => body, text: () => JSON.stringify(body)},
     test: (_, fn) => {try {fn();} catch {result.failed = true;}},
     expect: v => ({to: {eql: w => assert.equal(v,w), match: r => assert.match(v,r),
-                          be: {an: t => assert.equal(typeof v,t)}}}),
+                          be: {a: t => assert.equal(typeof v,t)}}}),
   };
   new Function('pm', script)(pm);
   return result;
 }
 const send = id => {
-  const out = run(submit, {id, done:false, metadata});
+  const out = run(submit, {id, done:false});
   assert.equal(out.failed, false);
   assert.equal(env.has('committedId'), false);
 };
-const complete = (id, fields) => run(poll, {id, done:true, metadata, ...fields});
+const complete = (id, fields) => run(poll, {id, done:true, ...fields});
 const ok = {next:null, failed:false};
 const fail = {next:null, failed:true};
 const retry = {next:name, failed:false};
@@ -975,17 +1006,44 @@ for (const bad of [
 send('iop4');
 assert.deepEqual(complete('iop4', {error:refused}), retry);
 send('iop5');
-assert.deepEqual(complete('iop5', {response}), ok);
+const receipt = {'@type': 'type.googleapis.com/google.protobuf.Empty',value:{}};
+assert.deepEqual(complete('iop5', {response:receipt}), ok);
+assert.equal(env.has('committedId'),false);
+const groups = [{id:value,name:'fresh',accountId:'acc1'}];
+const users = [{id:value,email:'fresh@example.org'}];
+const good = kind === 'Group' ? {groups} : {users};
+const field = kind === 'Group' ? 'groups' : 'users';
+for(const invalid of [{}, {...good,nextPageToken:'more'}, {[field]:[...good[field],...good[field]]},
+  {groups:[{...groups[0],name:'wrong'}],users:[{...users[0],email:'other@example.org'}]},
+  {groups:[{...groups[0],accountId:'other'}],users:[{...users[0],id:'mbr1'}]}]){
+  assert.deepEqual(run(lookup,invalid),fail);
+  assert.equal(env.has('committedId'),false);
+}
+assert.deepEqual(run(lookup,good),ok);
+if(kind === 'Membership'){
+  assert.equal(env.has('committedId'),false);
+  for(const wrong of [{state:'ACTIVE'}, {userId:'other'}, {accountId:'other'}, {id:''}]){
+    assert.deepEqual(run(membership,{memberships:[{...response,...wrong}]}), fail);
+    assert.equal(env.has('committedId'),false);
+    assert.deepEqual(run(lookup,good),ok);
+  }
+  assert.deepEqual(run(membership,{memberships:[response]}),ok);
+}
 assert.equal(env.get('committedId'),value);
+send('iop6');
+assert.deepEqual(run(lookup,good),fail);
+assert.equal(env.has('committedId'),false);
 """
     for kind, key, value in (("Group", "groupId", "grp1"), ("Membership", "userId", "usr1")):
-        submit, poll = gen.create_subject_fixture(
+        submit, poll, lookup, *extra = gen.create_subject_fixture(
             name="create", poll_name="poll", kind=kind, auth="jwtAccountAdminA", account_var="accountAId",
-            fields={}, op_var="setupOp", result_var="committedId", poll_cap=30,
+            fields={"email": "fresh@example.org"} if kind == "Membership" else {"name": "fresh"},
+            op_var="setupOp", result_var="committedId", poll_cap=30,
         )
         prefix = "type.googleapis.com/kaname.cloud.iam.v1."
         scripts = {
             "submit": "\n".join(submit.pre_script + submit.test_script), "poll": "\n".join(poll.test_script),
+            "lookup": "\n".join(lookup.test_script), "membership": "\n".join(extra[0].test_script) if extra else "",
             "name": submit.name, "kind": kind, "key": key, "value": value,
             "metadata": {"@type": prefix + "Create" + kind + "Metadata", "accountId": "acc1", key: value},
             "response": {"@type": prefix + kind, "accountId": "acc1", "id": value if kind == "Group" else "mbr-1",
@@ -1029,18 +1087,95 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
         if collection == "iam-membership-read" or (collection == "iam-rbac-subjects" and name.startswith("mint-")):
             assert gen._url_raw(steps[0]).endswith("/iam/v1/memberships")
             account = "ceremonyAccountId" if collection == "iam-membership-read" else "accountAId"
-            for script in (_script(steps[0], "test"), matching[0][1]):
-                assert "CreateMembershipMetadata" in script
-                assert f"pm.environment.get('{account}')" in script
+            assert "!j.metadata" in _script(steps[0], "test")
             for receipt in ("j.id === expected && j.id !== retired", "j.response === undefined",
-                            "j.response.accountId === j.metadata.accountId", "j.response.state === 'PENDING'",
-                            "kaname.cloud.iam.v1.Membership'", "j.response.userId"):
+                            "type.googleapis.com/google.protobuf.Empty", "Object.keys(j.response).length === 2"):
                 assert receipt in matching[0][1]
+            lookups = _items(case)
+            subject = lookups[name + "-read-subject"]
+            member = lookups[name + "-read-membership"]
+            assert "/iam/v1/users?accountId={{" + account + "}}" in gen._url_raw(subject)
+            assert "row.email.toLowerCase() === requested.toLowerCase()" in _script(subject, "test")
+            assert "/iam/v1/accounts/{{" + account + "}}/memberships?" in gen._url_raw(member)
+            for receipt in ("row.state === 'PENDING'", "row.accountId === account", "row.userId === candidate",
+                            "rows.length === 1", "operation === pm.environment.get", "row.userId"):
+                assert receipt in _script(member, "test")
         if collection == "iam-membership-mine":
-            for receipt in ("CreateMembershipMetadata", "pm.environment.get('accountAId')",
-                            "pm.environment.get('ceremonyUserId')", "j.id === expected && j.id !== retired",
-                            "j.response === undefined", "!retired"):
+            for receipt in ("j.id === expected && j.id !== retired", "j.response === undefined",
+                            "!retired", "type.googleapis.com/google.protobuf.Empty"):
                 assert receipt in matching[0][1]
+            listed = _script(_items(case)[name + "-read-subject"], "test")
+            verified = _script(_items(case)[name + "-read-membership"], "test")
+            assert "row.id === pm.environment.get('ceremonyUserId')" in listed
+            assert "row.inviteStatus === 'ACTIVE'" in listed
+            assert "pm.environment.get('accountAId')" in verified
+            assert "row.accountId === account && row.userId === candidate && row.state === 'ACTIVE'" in verified
+
+
+def test_creation_publishes_only_after_matching_history():
+    import json
+    import subprocess
+
+    request = gen.Step(name="seed", method="POST", path="/iam/v1/projects", auth="jwtAccountAdminA",
+                       body={"accountId": "{{accountAId}}", "name": "new-{{runId}}"})
+    steps = gen.confirmed_creation(request, gen.assert_op_success(auth=request.auth), result_var="projectId")
+    assert len(steps) == 4 and all(s.auth == request.auth for s in steps)
+    assert steps[2].path == "/iam/v1/projects?accountId={{accountAId}}&filter=name%3D%22new-{{runId}}%22"
+    assert steps[3].path == "/iam/v1/projects/{{projectIdListedCandidate}}/operations"
+    scripts = ["\n".join(steps[0].pre_script)] + ["\n".join(s.test_script) for s in steps[1:]]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [start, poll, lookup, history] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map([['accountAId','acc1'],['runId','123']]);
+function execute(script, data, status=200) {
+  let failed = false;
+  const pm = {
+    info: {requestName:'create'},
+    variables:{replaceIn:v=>v.replace(/\{\{(\w+)\}\}/g,(_,key)=>env.get(key))},
+    response:{code:status,json:()=>data},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},
+    expect:v=>({to:{eql:w=>assert.equal(v,w)}}),
+    execution:{setNextRequest:()=>assert.fail('unexpected retry')},
+  };
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const ok={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
+const row={id:'prj7',accountId:'acc1',name:'new-123'};
+const created={...ok,description:'Create',createdAt:'2026-01-01T00:00:00Z'};
+const reset=()=>{
+  env.set('projectId','stale');env.set('projectIdListedCandidate','stale');
+  env.set('projectIdConfirmedOperation','iop7');
+  assert(execute(start,{}));env.set('opId','iop7');
+  for(const key of ['projectId','projectIdListedCandidate','projectIdConfirmedOperation']) assert(!env.has(key));
+};
+for(const bad of [{...ok,id:'iop8'},{...ok,metadata:{projectId:'prj7'}},
+                  {...ok,response:{...ok.response,id:'prj7'}},{id:'iop7',done:true,error:{code:9}}]){
+  reset();assert(!execute(poll,bad));assert(!env.has('projectIdConfirmedOperation'));
+  assert(!execute(lookup,{projects:[row]}));assert(!env.has('projectIdListedCandidate'));
+}
+reset();assert(execute(poll,ok));
+for(const [page,status] of [[{projects:[row,row]},200],[{projects:[row],nextPageToken:'more'},200],
+                            [{projects:[row]},403],[{projects:[{...row,id:'usr7'}]},200]]){
+  assert(!execute(lookup,page,status));assert(!env.has('projectIdListedCandidate'));
+}
+for(const wrong of [{...row,name:'not-it'},{...row,accountId:'acc2'}]){
+  env.set('projectIdReadAttempts','30');
+  assert(!execute(lookup,{projects:[wrong]}));assert(!env.has('projectIdListedCandidate'));
+}
+for(const operations of [[],[created,created],[{...created,id:'iop8'}],[{...created,done:false}],
+                         [{...created,description:'Update'}],[{...created,principalId:'usr1'}],
+                         [{...created,metadata:{}}],[{...created,error:{code:9}}],[created]]){
+  reset();assert(execute(poll,ok));assert(execute(lookup,{projects:[row]}));
+  assert.equal(env.get('projectIdListedCandidate'),'prj7');assert(!env.has('projectId'));
+  const good=operations.length===1 && operations[0]===created;
+  assert.equal(execute(history,{operations}),good);
+  assert.equal(env.get('projectId'),good?'prj7':undefined);
+  assert(!env.has('projectIdListedCandidate'));assert(!env.has('projectIdConfirmedOperation'));
+}
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
 
 
 def test_refused_project_delete_requires_a_committed_child_and_grant():
@@ -1051,17 +1186,27 @@ def test_refused_project_delete_requires_a_committed_child_and_grant():
     assert "pm.environment.set('keepGrantsRoleId'" not in create
     receipt = _script(items["assert-op-success #2"], "test")
     for check in ("j.id === expected && j.id !== retired", "!retired", "j.response === undefined",
-                  "j.error.code === 10", "j.response.id === j.metadata.roleId",
-                  "j.response.projectId === pm.environment.get('keepGrantsProjectId')",
-                  "if (committed) pm.environment.set('keepGrantsRoleId'"):
+                  "j.error.code === 10", "type.googleapis.com/google.protobuf.Empty"):
         assert check in receipt
+    for name, result, selection in [
+        ("create-child-role-keep-grants", "keepGrantsRoleId", ('"projectId": "{{keepGrantsProjectId}}"',
+                                                             '"name": "prj_keepgrants_{{runId}}"')),
+        ("grant-on-host-project", "keepGrantsAcbId", ('"scopeId": "{{keepGrantsProjectId}}"',
+                                                     '"subjectId": "{{svaAId}}"', '"scopeType": "iam.project"',
+                                                     '"roleId":', "row.status === 'ACTIVE'", "row.target?.allInScope")),
+    ]:
+        lookup = _script(items[name + "-read-created"], "test")
+        history = _script(items[name + "-verify-creation"], "test")
+        assert all(field in lookup for field in selection)
+        assert "rows.length === 1" in lookup and "!page.nextPageToken" in lookup
+        assert "row.id === operation" in history and "record.description === 'Create'" in history
+        assert f"if (committed) pm.environment.set('{result}', candidate)" in history
     grant = _script(items["grant-on-host-project"], "prerequest")
     delete = _script(items["delete-refused-by-nonempty"], "prerequest")
     for guard in (grant, delete):
         assert guard.index("pm.environment.unset('opId')") < guard.index("if (!pm.environment.get('keepGrantsRoleId'))")
         assert "pm.expect.fail('keepGrantsRoleId was not confirmed')" in guard
     assert "pm.expect.fail('keepGrantsAcbId was not confirmed')" in delete
-    assert "if (matches) pm.environment.set('keepGrantsAcbId'" in _script(items["assert-op-success #3"], "test")
 
 
 def test_visibility_fixtures_retry_only_rolled_back_creates_and_finish_before_parity_bindings():
@@ -1075,17 +1220,21 @@ def test_visibility_fixtures_retry_only_rolled_back_creates_and_finish_before_pa
             items = _items(case)
             order = list(items)
             for i, name in enumerate(order):
-                if not name.startswith("create-" + stem):
+                if not name.startswith("create-" + stem) or name.endswith(("-read-created", "-verify-creation")):
                     continue
                 seen += 1
                 create = items[name]
                 assert "_provisionalIds" not in _script(create, "test")
-                assert f"Create{kind}Metadata" in _script(create, "test")
+                assert "!j.metadata" in _script(create, "test")
+                assert f"Create{kind}Metadata" not in _script(create, "test")
                 poll = _script(items[order[i + 1]], "test")
                 assert f"setNextRequest({gen.js_str(create['name'])})" in poll
                 for check in ("j.id === expected && j.id !== retired", "!retired", "j.response === undefined",
-                              "j.error.code === 10", f"j.metadata.{field}", "j.response.id === id"):
+                              "j.error.code === 10", "type.googleapis.com/google.protobuf.Empty"):
                     assert check in poll
+                assert f"j.metadata.{field}" not in poll
+                assert order[i + 2:i + 4] == [name + "-read-created", name + "-verify-creation"]
+                assert "record.description === 'Create'" in _script(items[order[i + 3]], "test")
         assert seen == count
     for kind, prefix in (("GRP", "setGrp"), ("SVA", "setSva")):
         case = next(case for case in fixture.CASES if case.id == f"IAM-SET-{kind}-LIST-READ-PARITY")
@@ -1097,7 +1246,19 @@ def test_visibility_fixtures_retry_only_rolled_back_creates_and_finish_before_pa
             assert order.index(f"create-{role}") < order.index(f"poll-{role}Op") < order.index("grant-bylabel")
             assert "_provisionalIds" not in _script(create, "test")
             assert f"setNextRequest({gen.js_str(create['name'])})" in _script(poll, "test")
-            assert "j.response.id === id" in _script(poll, "test")
+            assert order.index(f"create-{role}-verify-creation") < order.index("grant-bylabel")
+            assert "row.id === operation" in _script(items[f"create-{role}-verify-creation"], "test")
+    project = next(case for case in fixture.CASES if "create-suite-account" in _items(case))
+    items = _items(project)
+    history = "create-suite-account-verify-creation"
+    child = "create-suite-account-read-default-project"
+    assert list(items).index(history) + 1 == list(items).index(child)
+    assert "defaultProjectId" not in _script(items["create-suite-account"], "test")
+    assert "/projects?accountId={{visSetAcct}}&filter=name%3D%22default%22" in gen._url_raw(items[child])
+    assert "rows[0].accountId === account" in _script(items[child], "test")
+    assert "pm.environment.set('visSetDefPrj', rows[0].id)" in _script(items[child], "test")
+    assert any("{{visSetDefPrj}}" in gen._url_raw(item) and item['request']['method'] == "DELETE"
+               for item in items.values())
 
 
 def test_gdu_positive_bindings_share_one_resubmission_each_and_denials_stay_single():
@@ -1147,7 +1308,16 @@ def test_gdu_positive_bindings_share_one_resubmission_each_and_denials_stay_sing
             assert f"const retired = pm.environment.get({retry_var})" in terminal
             assert f"pm.environment.set({retry_var}, j.id)" in terminal
             assert f"pm.environment.unset({retry_var})" in terminal
-            assert "j.response.id === bindingId" in terminal
+            assert "j.response.id" not in terminal and "j.metadata.accessBindingId" not in terminal
+            observed = _script(items[name + "-read-created"], "test")
+            if name + "-before-grant" in items:
+                before = _script(items[name + "-before-grant"], "test")
+                assert "rows.length === 0" in before and "submitted === pm.environment.get" in observed
+                assert "rows.length === 1" in observed and "rows[0].delegationId === delegation" in observed
+                assert "operation === pm.environment.get" in observed
+            else:
+                assert "row.id === operation" in _script(items[name + "-verify-creation"], "test")
+
     assert positive == expected and denials == expected_denials
     role_case = next(case for case in module.CASES if case.id == "IAM-GDU-EXPAND-ROLE-ALLOWED")
     assert any("IAM-GDU-EXPAND-ROLE-ALLOWED-Revoke" in _script(item, "test")
@@ -1166,13 +1336,18 @@ def test_group_delegation_twins_create_the_group_before_delegation():
         create = f"{prefix}-create-group"
         poll = f"{prefix}-poll-group"
         delegation = f"{prefix}-create-delegation"
-        assert list(items)[:3] == [create, poll, delegation]
+        listed, history = create + "-read-created", create + "-verify-creation"
+        assert list(items)[:5] == [create, poll, listed, history, delegation]
         assert "group fixture committed" in _script(items[delegation], "prerequest")
         completion = _script(items[poll], "test")
         assert f"setNextRequest({gen.js_str(items[create]['name'])})" in completion
         assert "const retired = pm.environment.get(" in completion
-        assert "j.response.id === j.metadata.groupId" in completion
-        assert "j.response.accountId === j.metadata.accountId" in completion
+        assert "type.googleapis.com/google.protobuf.Empty" in completion
+        assert '"accountId": "{{accountAId}}"' in _script(items[listed], "test")
+        assert "rows.length === 1" in _script(items[listed], "test")
+        proof = _script(items[history], "test")
+        assert "row.id === operation" in proof and "record.description === 'Create'" in proof
+        assert f"if (committed) pm.environment.set('{prefix}Group', candidate)" in proof
         if prefix == "gdgroupdeny":
             denial = _script(items[f"{prefix}-grant-group"], "test")
             assert "status 403" in denial and "setNextRequest" not in denial
@@ -1275,7 +1450,7 @@ for (const item of input.items) {
     execution: {skipRequest() {skipped = true;}, setNextRequest() {
       throw Error('unexpected retry');}},
     response: {code: 200, json: () => item.request.method === 'GET'
-      ? {id: 'current-op', done: true, response: {id: 'current-resource'}}
+      ? {id: 'current-op', done: true, response: {'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}}
       : {id: 'current-op'}, text: () => '{}'},
     test(name, fn) {try {fn(); passed.push(name);} catch (e) {
       failures.push(name);}},
@@ -1340,5 +1515,542 @@ def test_esc_fixture_success_captures_only_its_own_operation_and_resource():
     assert len(result["requests"]) == 3
     assert all("current-op" in url for url in result["requests"][1:])
     assert result["opId"] == "current-op"
-    assert result["captured"] == "current-resource"
+    assert result["captured"] == "current-role"
     assert result["failures"] == []
+
+
+def test_invitation_publishes_only_a_confirmed_member_in_the_requested_account():
+    import json
+    import subprocess
+
+    request = gen.Step(name="invite", method="POST", path="/iam/v1/memberships", auth="jwtAccountAdminA",
+                       body={"accountId": "{{accountAId}}", "email": "{{email}}"})
+    poll = gen.Step(name="check", method="GET", path="/operations/{{opId}}", auth=request.auth)
+    steps = gen.confirmed_invitation(request, poll, result_var="confirmed", same_as="known", active=True)
+    assert len(steps) == 4 and all(s.auth == request.auth for s in steps)
+    assert steps[2].path == "/iam/v1/users?accountId={{accountAId}}&filter=email%3D%22{{email}}%22"
+    assert steps[3].path == "/iam/v1/accounts/{{accountAId}}/memberships?filter=userId%3D%22{{opIdCandidate}}%22"
+    scripts = ["\n".join(steps[0].pre_script)] + ["\n".join(s.test_script) for s in steps[1:]]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [start, poll, lookup, membership] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map([['accountAId','acc1'],['email','Invite@example.org'],['known','usr1']]);
+function execute(script, data) {
+  let failed = false;
+  const pm = {
+    variables:{replaceIn:v=>v.replace(/\{\{(\w+)\}\}/g,(_,key)=>env.get(key))},
+    response:{code:200,json:()=>data},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},
+    expect:v=>({to:{eql:w=>assert.equal(v,w)}}),
+  };
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const ok={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
+const user={id:'usr1',email:'invite@example.org',inviteStatus:'ACTIVE',accountId:'other-home'};
+const row={id:'mbr-01',accountId:'acc1',userId:'usr1',state:'ACTIVE'};
+function reset(){
+  for (const k of ['opId','opIdCommitted','opIdCandidate','confirmed']) env.set(k,'old');
+  assert(execute(start,{}));
+  for (const k of ['opId','opIdCommitted','opIdCandidate','confirmed']) assert(!env.has(k));
+  env.set('opId',ok.id);
+}
+for (const wrong of [{id:'iop8'},{done:false},{metadata:{userId:'usr1'}},{response:{...ok.response,userId:'usr1'}}]) {
+  reset();assert(!execute(poll,{...ok,...wrong}));
+  assert(!execute(lookup,{users:[user]}));assert(!execute(membership,{memberships:[row]}));assert(!env.has('confirmed'));
+}
+for (const users of [[user,user],[{...user,id:'usr2'}],[{...user,email:'other'}],[{...user,inviteStatus:'PENDING'}]]) {
+  reset();assert(execute(poll,ok));assert(!execute(lookup,{users}));
+  assert(!execute(membership,{memberships:[row]}));assert(!env.has('confirmed'));
+}
+for (const members of [[row,row],[{...row,accountId:'acc2'}],[{...row,userId:'usr2'}],[{...row,state:'PENDING'}],[row]]) {
+  reset();assert(execute(poll,ok));assert(execute(lookup,{users:[user]}));assert(!env.has('confirmed'));
+  const good=members.length===1 && members[0]===row;
+  assert.equal(execute(membership,{memberships:members}),good);
+  assert.equal(env.get('confirmed'),good?'usr1':undefined);
+  assert(!env.has('opIdCandidate'));
+}
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
+
+
+def test_grant_without_list_rights_requires_a_new_binding_observed_by_the_owner():
+    import json
+    import subprocess
+
+    fixture = _esc_fixture()
+    steps = fixture.mutation("wildcard-holder-grants", "/iam/v1/accessBindings", fixture.ve,
+                             fixture.HUMAN, "escGranted")
+    assert [s.auth for s in (steps[0], steps[-1])] == [fixture.OWNER, fixture.OWNER]
+    assert steps[1].auth == fixture.HUMAN
+    assert all(s.auth == gen.AUTH_INHERIT_OP for s in steps[2:-1])
+    assert steps[0].path == steps[-1].path
+    assert steps[0].path.startswith("/iam/v1/accessBindings:listBySubject?subjectType=service_account&")
+    scripts = ["\n".join(steps[0].pre_script)] + ["\n".join(steps[i].test_script) for i in [0, -2, -1]]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [clear, before, poll, after] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map([['opId','iop1'],['gdRegistryProjectId','prj2'],['escGrantRole','rol1'],['escSa','sva3']]);
+function execute(script, data) {
+  let failed = false;
+  const pm = {
+    info: {requestName:'control'},
+    response:{code:200,json:()=>data},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},
+    expect:v=>({to:{eql:w=>assert.equal(v,w)}}),
+    execution:{setNextRequest:()=>assert.fail('unexpected retry')},
+  };
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const row={id:'acb1',roleId:'rol1',scopeId:'prj2',scopeType:'iam.project',status:'ACTIVE',
+  target:{allInScope:{}}, subjectId:'sva3',subjectType:'service_account',
+  subjects:[{id:'sva3',type:'SUBJECT_TYPE_SERVICE_ACCOUNT'}]};
+const receipt={id:'iop1',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
+const typed={id:'iop1',done:true,response:{'@type':'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding',...row},
+  metadata:{'@type':'type.googleapis.com/kaname.cloud.iam.v1.CreateAccessBindingMetadata',accessBindingId:'acb1'}};
+function check(initial, op, final, want) {
+  env.set('escGranted','stale');
+  assert(execute(clear,{}));assert(!env.has('escGranted'));
+  const a=execute(before,initial), b=execute(poll,op);
+  assert(!env.has('escGranted'));
+  const c=execute(after,final);
+  assert.equal(a && b && c,want);
+  assert.equal(env.get('escGranted'),want?'acb1':undefined);
+}
+const empty={accessBindings:[]}, active={accessBindings:[row]};
+for (const op of [receipt,typed]) {
+  check(empty,op,active,true);check(active,op,active,false);
+  check({...empty,nextPageToken:'x'},op,active,false);
+  check(empty,op,{accessBindings:[row,row]},false);
+  check(empty,{...op,id:'iop2'},active,false);
+  for(const delta of [{status:'REVOKED'},{scopeId:'prj3'},{subjectId:'sva2'},{roleId:'rol9'},{subjects:[]},{target:{}}])
+    check(empty,op,{accessBindings:[{...row,...delta}]},false);
+}
+check(empty,typed,{accessBindings:[{...row,id:'acb2'}]},false);
+check(empty,{...typed,response:{...typed.response,roleId:'rol9'}},active,false);
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
+
+
+def test_account_teardown_uses_only_a_committed_account_and_its_own_default_project():
+    import json
+    import subprocess
+
+    request = gen.Step(name="setup", method="POST", path="/iam/v1/accounts", auth="jwtHumanTest",
+                       body={"name": "account-{{runId}}"})
+    poll = gen.Step(name="poll", method="GET", path="/operations/{{opId}}", auth=request.auth)
+    steps = gen.confirmed_creation(request, poll, result_var="account", default_project_var="child")
+    assert len(steps) == 5 and all(s.auth == request.auth for s in steps)
+    unnamed = gen.confirmed_creation(
+        gen.Step(name="unnamed", method="POST", path=request.path, auth=request.auth, body={}),
+        poll, result_var="account", unnamed_owner="owner",
+    )
+    supplied = gen.confirmed_creation(
+        gen.Step(name="supplied", method="POST", path=request.path, auth=request.auth, body={"id": "{{customId}}"}),
+        poll, result_var="account", listed_checks=["pm.test('owner', () => pm.expect(r.ownerUserId).to.eql('usr1'));"],
+    )
+    assert supplied[2].path == "/iam/v1/accounts?filter=name%3D%22{{customId}}%22"
+    scripts = ["\n".join(steps[0].pre_script)] + ["\n".join(step.test_script) for step in steps[1:]]
+    scripts.extend("\n".join(flow[2].test_script) for flow in (unnamed, supplied))
+    driver = r"""
+const assert = require('node:assert/strict');
+const [start, poll, lookup, history, child, unnamed, supplied] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map([['opId','iop7'],['runId','123']]);
+function execute(script, data) {
+  let failed = false;
+  const pm = {
+    variables:{replaceIn:v=>v.replace(/\{\{(\w+)\}\}/g,(_,key)=>env.get(key))},
+    response:{code:200,json:()=>data},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},
+    expect:v=>({to:{eql:w=>assert.equal(v,w)}}),
+    execution:{setNextRequest:()=>assert.fail('unexpected retry')},
+  };
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const row={id:'acc1',name:'account-123'};
+const receipt={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
+const typed={id:'iop7',done:true,response:{'@type':'type.googleapis.com/kaname.cloud.iam.v1.Account',...row},
+             metadata:{'@type':'type.googleapis.com/kaname.cloud.iam.v1.CreateAccountMetadata',accountId:row.id,defaultProjectId:''}};
+const created={...receipt,description:'Create',createdAt:'2026-01-02T03:04:05Z'};
+const project={id:'prj1',accountId:'acc1',name:'default'};
+function reset() {
+  env.set('account','old');env.set('child','old');assert(execute(start,{}));
+  assert(!env.has('child') && !env.has('account'));
+}
+for (const op of [receipt,typed]) {
+  reset();assert(execute(poll,op));assert(execute(lookup,{accounts:[row]}));
+  assert(!execute(history,{operations:[{...created,id:'iop8'}]}));
+  assert(!execute(child,{projects:[project]}));assert(!env.has('child'));
+  for(const rows of [[project,project],[{...project,name:'not-default'}],[{...project,accountId:'acc2'}],[project]]) {
+    reset();assert(execute(poll,op));assert(execute(lookup,{accounts:[row]}));
+    assert(!env.has('account'));assert(execute(history,{operations:[created]}));
+    assert.equal(env.get('account'),row.id);
+    const good=rows.length===1 && rows[0]===project;
+    assert.equal(execute(child,{projects:rows}),good);
+    assert.equal(env.get('child'),good?'prj1':undefined);
+  }
+}
+const auto={id:'acc2',name:'acc2',ownerUserId:'usr1'},explicit={id:'office-a',name:'office-a',ownerUserId:'usr1'};
+env.set('owner',auto.ownerUserId);env.set('customId',explicit.id);
+for (const [selector, account] of [[unnamed,auto],[supplied,explicit]]) {
+  for (const bad of [{...account,name:'other'}, {...account,id:'acc3'}]) {
+    reset();assert(execute(poll,receipt));env.set('accountReadAttempts','30');
+    assert(!execute(selector,{accounts:[bad]}));assert(!env.has('accountListedCandidate'));
+  }
+  reset();assert(execute(poll,receipt));env.set('accountReadAttempts','30');
+  assert(!execute(selector,{accounts:[{...account,ownerUserId:'usr2'}]}));
+  reset();assert(execute(poll,receipt));assert(execute(selector,{accounts:[account]}));
+  assert(!env.has('account'));assert(execute(history,{operations:[created]}));
+  assert.equal(env.get('account'),account.id);
+}
+reset();assert(!execute(poll,{...typed,metadata:{...typed.metadata,defaultProjectId:'prj2'}}));
+reset();assert(execute(poll,typed));assert(!execute(lookup,{accounts:[{...row,id:'acc2'}]}));
+assert(!env.has('accountListedCandidate'));
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
+
+
+def test_binding_checks_subject_set_exact_resource_and_revoke_identity():
+    import json
+    import subprocess
+
+    request = gen.Step(name="multi", method="POST", path="/iam/v1/accessBindings", auth="jwtAccountAdminA",
+                       body={"scopeType": "iam.account", "scopeId": "{{accountAId}}", "roleId": "rol1",
+                             "subjects": [{"id": "usr2", "type": "SUBJECT_TYPE_USER"},
+                                          {"id": "grp3", "type": "SUBJECT_TYPE_GROUP"}],
+                             "target": {"resources": {"resources": [{"type": "compute.instance",
+                                                                    "id": "ins{{runId}}"}]}}})
+    steps = gen.confirmed_creation(request, gen.assert_op_success(auth=request.auth), result_var="grant")
+    assert steps[2].path == "/iam/v1/accessBindings?filter=role%3D%22rol1%22&pageSize=1000"
+    assert all(step.auth == request.auth for step in steps)
+    revoke, read = gen.confirmed_revoke(gen.assert_op_success(op_var="revOp"), op_var="revOp",
+                                        binding_var="grant", result_var="revoked")
+    assert read.path == "/iam/v1/accessBindings/{{grant}}" and read.auth == "jwtAccountAdminAStepUp"
+    scripts = ["\n".join(step.test_script) for step in steps[1:]]
+    scripts += ["\n".join(revoke.pre_script), "\n".join(revoke.test_script), "\n".join(read.test_script)]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [poll, lookup, history, clear, revoke, read] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map([['accountAId','acc1'],['runId','123']]);
+function execute(script, data, status=200) {
+  let failed = false;
+  const pm = {
+    info: {requestName:'create'},
+    variables:{replaceIn:v=>v.replace(/\{\{(\w+)\}\}/g,(_,key)=>env.get(key))},
+    response:{code:status,json:()=>data},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},
+    expect:v=>({to:{eql:w=>assert.equal(v,w)}}),
+    execution:{setNextRequest:()=>assert.fail('unexpected retry')},
+  };
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const ok={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
+const a={id:'grp3',type:'SUBJECT_TYPE_GROUP'},b={id:'usr2',type:'SUBJECT_TYPE_USER'};
+const target={resources:{resources:[{type:'compute.instance',id:'ins123'}]}};
+const row={id:'acb1',roleId:'rol1',scopeType:'iam.account',scopeId:'acc1',status:'ACTIVE',subjects:[a,b],target};
+env.set('opId',ok.id);
+assert(execute(poll,ok));
+for (const wrong of [{subjects:[a]}, {subjects:[a,a]}, {subjects:[a,{...b,type:a.type}]}, {subjects:[a,b,b]},
+                     {scopeId:'acc2'}, {roleId:'rol9'}, {status:'REVOKED'}, {target:{allInScope:{}}},
+                     {target:{resources:{resources:[{type:'compute.instance',id:'ins124'}]}}},
+                     {target:{resources:{resources:[{type:'other',id:'ins123'}]}}}]) {
+  env.set('grantReadAttempts','30');
+  assert(!execute(lookup,{accessBindings:[{...row,...wrong}]}));
+  assert(!env.has('grantListedCandidate'));assert(!env.has('grant'));
+}
+assert(execute(lookup,{accessBindings:[row]}));assert(!env.has('grant'));
+assert(execute(history,{operations:[{...ok,createdAt:'2026-01-01',description:'Create'}]}));
+assert.equal(env.get('grant'),'acb1');
+const revoked={...row,status:'REVOKED'};
+for (const [receipt,result,valid] of [[ok,row,false],[ok,{...revoked,id:'acb9'},false],
+      [{...ok,id:'iop9'},revoked,false],[{...ok,metadata:{}},revoked,false],[ok,revoked,true]]) {
+  env.set('revOp',ok.id);env.set('revOpCommitted',ok.id);env.set('revoked','acb1');
+  assert(execute(clear,{}));assert(!env.has('revoked'));assert(!env.has('revOpCommitted'));
+  assert.equal(execute(revoke,receipt),receipt===ok);
+  assert.equal(execute(read,result),valid);assert(!env.has('revOpCommitted'));
+  assert.equal(env.get('revoked'),valid?'acb1':undefined);
+}
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
+
+
+def test_delegation_owner_observes_only_a_new_exact_grant():
+    import json
+    import subprocess
+
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-grant-delegation.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    d = module._create_d1("test", "delegation")
+    first, request, receipt, last = module._grant("grant", "service", "grantId", delegation="delegation")
+    assert request.auth == receipt.auth == module.DELEGATE
+    assert first.auth == last.auth == module.OWNER
+    assert first.path == last.path and "/accessBindings?filter=role" in first.path
+    scripts = ["\n".join(step.test_script) for step in (d[-1], first, last)]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [select,before,after] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map(Object.entries({
+  accountAId:'acc1',gdRolePullerId:'rol1',gdRolePusherId:'rol2',gdRoleAdminId:'rol3',
+  gdDelegateSaId:'sva1',gdRegistryProjectId:'prj1',gdRegistryId:'reg1',service:'sva2',opId:'iop1',
+}));
+function run(script,page) {
+  let failed=false;
+  const pm={variables:{replaceIn:v=>v.replace(/\{\{(\w+)\}\}/g,(_,key)=>env.get(key))},
+    response:{code:200,json:()=>page},environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},expect:v=>({to:{eql:w=>assert.equal(v,w)}})};
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const sa='SUBJECT_TYPE_SERVICE_ACCOUNT';
+const d={id:'gdl1',status:'ACTIVE',accountId:'acc1',delegate:{type:sa,id:'sva1'},
+  roleIds:['rol3','rol2','rol1'],subjectTypes:[sa,'SUBJECT_TYPE_SYSTEM_CLASS'],
+  targetTypes:['registry.repositories','registry.registries']};
+for(const wrong of [{accountId:'acc2'},{delegate:{type:sa,id:'sva3'}},{status:'REVOKED'},
+                    {roleIds:['rol2']},{targetTypes:[]},{subjectTypes:[sa]}]) {
+  env.set('delegationCommitted','iop1');
+  assert(!run(select,{grantDelegations:[{...d,...wrong}]}));assert(!env.has('delegation'));
+}
+env.set('delegationCommitted','iop1');assert(run(select,{grantDelegations:[d]}));assert.equal(env.get('delegation'),'gdl1');
+const row={id:'acb1',roleId:'rol2',scopeType:'iam.project',scopeId:'prj1',status:'ACTIVE',delegationId:'gdl1',
+  subjects:[{id:'sva2',type:sa}],target:{resources:{resources:[{id:'reg1',type:'registry.registries'}]}}};
+const present={accessBindings:[row]};
+env.set('grant_grantOpId','iop2');env.set('grantIdCommitted','iop2');
+assert(!run(before,present));assert(!run(after,present));assert(!env.has('grantId'));
+for(const wrong of [{delegationId:'gdl2'},{scopeId:'prj2'},{status:'REVOKED'},{target:{allInScope:{}}},
+                    {subjects:[{id:'sva3',type:sa}]},{roleId:'rol3'},{deletionProtection:true}]) {
+  env.set('grantIdCommitted','iop2');assert(run(before,{}));
+  assert(!run(after,{accessBindings:[{...row,...wrong}]}));assert(!env.has('grantId'));
+}
+for(const op of ['iop3','iop2']){
+  env.set('grantIdCommitted',op);assert(run(before,{}));
+  assert.equal(run(after,present),op==='iop2');
+  assert.equal(env.get('grantId'),op==='iop2'?'acb1':undefined);
+}
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
+
+
+def test_self_registration_requires_a_complete_single_key_delta_and_the_original_receipt():
+    import subprocess
+
+    module = gen.load_cases_module(gen.CASES_DIR / "kaname-access-keys.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    before = module._key_snapshot("alice", "add", "A")
+    poll, after = module._registered_key("alice", "add", "A")
+    assert before.auth == poll.auth == after.auth == "aliceToken"
+    assert before.path == after.path == "/iam/v1/users/{{aliceUserId}}/accessKeys"
+    assert all(step.insecure_tls for step in (before, poll, after))
+    user_poll, user_read = gen.confirmed_user_change(poll, op_var="akAOp", user_var="target",
+                                                     verb="block", why="proof", state="BLOCKED")
+    assert user_read.path == "/iam/v1/users/{{target}}" and user_read.auth == poll.auth
+    assert user_read.insecure_tls and any("ownRestBaseUrl" in line for line in user_read.pre_script)
+    scripts = ["\n".join(script) for script in (before.pre_script, before.test_script, poll.test_script,
+                                                after.test_script, user_poll.test_script[len(poll.test_script):],
+                                                user_read.test_script)]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [start,read,confirm,delta,userPoll,userGet] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map(Object.entries({aliceUserId:'usr1',target:'usr2'}));
+function run(script,page) {
+  let failed=false;
+  const pm={info:{requestName:'add'},response:{code:200,json:()=>page},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},expect:v=>({to:{eql:w=>assert.deepEqual(v,w)}})};
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const old={id:'ak-'+'1'.repeat(17),userId:'usr1'}, fresh={...old,id:'ak-'+'2'.repeat(17)};
+const ok={id:'iop1',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
+const initial={accessKeys:[old]}, current={accessKeys:[fresh,old]};
+function add(first,receipt,last,valid=false) {
+  for (const name of ['akAKeyId','akAOp','akAOpCommitted','akABefore']) env.set(name,'stale');
+  assert(run(start,{}));
+  for (const name of ['akAKeyId','akAOp','akAOpCommitted','akABefore']) assert(!env.has(name));
+  const before=run(read,first);
+  env.set('akAOp','iop1');
+  const done=run(confirm,receipt);
+  const added=run(delta,last);
+  assert.equal(before && done && added,valid);
+  assert.equal(env.get('akAKeyId'),valid ? fresh.id : undefined);
+}
+add(initial,ok,current,true);
+add({},ok,{accessKeys:[fresh]},true);
+add({...initial,nextPageToken:'p'},ok,current);
+for(const receipt of [{...ok,id:'iop2'},{...ok,error:{code:6}},{...ok,metadata:{id:'ak1'}},
+                      {...ok,response:{...ok.response,accessKey:fresh}}]) add(initial,receipt,current);
+for(const page of [initial,{accessKeys:[fresh]}, {...current,nextPageToken:'p'},
+                   {accessKeys:[old,{...fresh,userId:'usr2'}]}, {accessKeys:[old,fresh,fresh]},
+                   {accessKeys:[old,fresh,{...old,id:'ak-'+'3'.repeat(17)}]}]) add(initial,ok,page);
+const person={id:'usr2',inviteStatus:'BLOCKED'}, ns='type.googleapis.com/kaname.cloud.iam.v1.';
+const detailed={...ok,metadata:{'@type':ns+'BlockUserMetadata',userId:'usr2'},response:{'@type':ns+'User',...person}};
+for (const receipt of [ok,detailed]) {
+  assert(run(userPoll,receipt)); assert(run(userGet,person));
+  assert(run(userPoll,receipt)); assert(!run(userGet,{...person,id:'usr1'}));
+  assert(run(userPoll,receipt)); assert(!run(userGet,{...person,inviteStatus:'ACTIVE'}));
+}
+assert(!run(userPoll,{...detailed,metadata:{...detailed.metadata,userId:'usr3'}}));
+assert(!run(userGet,person));
+assert(!run(userPoll,{...ok,id:'iop2'}));
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, check=True)
+
+
+def test_cluster_controls_require_separate_grant_and_disable_reads():
+    import subprocess
+
+    module = gen.load_cases_module(gen.CASES_DIR / "kaname-cluster-admins.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    request, poll, check, grant = module._cap12_disable_steps()
+    assert request.auth == poll.auth == check.auth == module.HA2
+    assert check.method == "GET" and check.path == "/iam/v1/serviceAccounts/{{capSvaOffId}}"
+    assert grant.auth == module.M and grant.body["subjectId"] == "{{capSvaOffId}}"
+    assert any("cap12DisabledSvaId" in line for line in grant.pre_script)
+    assert sum("setNextRequest('cap12-sa-disable')" in line for line in poll.test_script) == 1
+    scripts = ["\n".join(script) for script in (
+        module._target_grant("saved", capture=True, by="actor"), module._target_grant("saved"),
+        poll.test_script, check.test_script)]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [capture,same,poll,check] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map(Object.entries({ceremonyCapTargetUserId:'usr1',actor:'usr2',capSvaOffId:'sva1',
+  ceremonyCapAdminAccountId:'acc1',cap12DisableOpId:'iop1'}));
+function run(script,page) {
+  let failed=false;
+  const pm={info:{requestName:'disable'},response:{code:200,json:()=>page},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},expect:v=>({to:{eql:w=>assert.deepEqual(v,w)}})};
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const row={subjectType:'USER',subjectId:'usr1',grantedByUserId:'usr2',clusterAdminGrantId:'grant1'};
+for(const admins of [[],[row,row],[{...row,subjectId:'usr3'}],[{...row,grantedByUserId:'usr3'}],
+                    [{...row,subjectType:'SERVICE_ACCOUNT'}]]) {
+  env.set('saved','stale'); assert(!run(capture,{admins})); assert(!env.has('saved'));
+}
+assert(run(capture,{admins:[row]})); assert(run(same,{admins:[row]}));
+assert(!run(same,{admins:[{...row,clusterAdminGrantId:'grant2'}]}));
+const ok={id:'iop1',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
+const service={id:'sva1',accountId:'acc1',enabled:false};
+const ns='type.googleapis.com/kaname.cloud.iam.v1.';
+const detailed={...ok,metadata:{'@type':ns+'DisableServiceAccountMetadata',accountId:'acc1',serviceAccountId:'sva1'},
+  response:{'@type':ns+'ServiceAccount',...service}};
+for(const receipt of [ok,detailed]) {
+  for(const invalid of [{...service,id:'sva2'},{...service,accountId:'acc2'},{...service,enabled:true}]) {
+    env.delete('cap12DisabledSvaId');
+    assert(run(poll,receipt)); assert(!run(check,invalid)); assert(!env.has('cap12DisabledSvaId'));
+  }
+  assert(run(poll,receipt)); assert(run(check,service)); assert.equal(env.get('cap12DisabledSvaId'),'sva1');
+}
+for(const bad of [{...ok,id:'iop2'},{...ok,metadata:{}},{...detailed,response:{...detailed.response,accountId:'acc2'}}]) {
+  env.delete('cap12DisabledSvaId');
+  assert(!run(poll,bad)); assert(!run(check,service)); assert(!env.has('cap12DisabledSvaId'));
+}
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, check=True)
+
+
+def test_public_success_matches_the_pg_rest_fixture_and_forbids_any_payload():
+    import subprocess
+
+    fixture = Path(__file__).resolve().parents[3] / "internal/repo/kaname/pg/testdata/operation_success.json"
+    receipt = json.loads(fixture.read_text())
+    poll = gen.Step(name="poll", method="GET", path="/operations/{{op}}", auth="creator")
+    script = "\n".join(gen.confirmed_receipt(poll, "op", "ready").test_script)
+    driver = r"""
+const assert = require('node:assert/strict');
+const [script,receipt] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+function run(response,expected) {
+  let failed=false;
+  const env = new Map([['op',receipt.id]]);
+  const pm={environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v)},
+    response:{code:200,json:()=>({...receipt,response})},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},
+    expect:v=>({to:{eql:w=>assert.deepEqual(v,w)}})};
+  new Function('pm',script)(pm);
+  assert.equal(!failed,expected);
+  assert.equal(env.has('ready'),expected);
+}
+run(receipt.response,true);
+for (const value of [undefined,null,0,'',[],{keyId:'not-public'},{secret:'not-public'}])
+  run({...receipt.response,value},false);
+run({...receipt.response,keyId:'not-public'},false);
+run({...receipt.response,'@type':'type.googleapis.com/other'},false);
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps([script, receipt]), text=True, check=True)
+
+
+def test_self_deletion_and_service_account_update_require_their_own_outcome():
+    import subprocess
+
+    def items(file, name):
+        module = gen.load_cases_module(gen.CASES_DIR / file, gen._INJECTED,
+                                       before=gen._reset_step_name_counters)
+        return _items(next(case for case in module.CASES if case.id == name))
+
+    flow = items("iam-user.py", "IAM-USR-DL-FLOW-TENANT-LEAVES")
+    after = list(flow)[list(flow).index("kn664L-delete-self") + 1:]
+    assert after[1:] == [f"kn664L-{resource}-gone-for-cloud-admin" for resource in
+                         ("projects", "accounts", "users")] + ["kn664L-token-refused-after-revocation-window"]
+    update = items("iam-service-account.py", "IAM-SVA-UP-CRUD-OK")
+    scripts = [_script(flow[after[0]], "test"), _script(update["poll-op"], "test"), update["retry-update"]["name"],
+               update["get-confirms-update"]["name"], _script(update["retry-update"], "prerequest")]
+    assert update["update"]["request"] == update["retry-update"]["request"]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [remove, update, patch, read, guard] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map([['opId','iop2'], ['kn664LUsrOpId','iop1']]);
+function run(script, code, body) {
+  let failed = false, next = null;
+  const pm = {
+    info: {requestName: script === remove ? 'removed' : 'updated'},
+    response: {code, json: () => body, text: () => JSON.stringify(body)},
+    environment: {get:k=>env.get(k), set:(k,v)=>env.set(k,v), unset:k=>env.delete(k)},
+    execution: {setNextRequest:n=>{next=n;}},
+    test: (_,fn)=>{try {fn();} catch {failed=true;}},
+    expect: v=>({to:{eql:w=>assert.deepEqual(v,w)}})
+  };
+  new Function('pm',script)(pm);
+  return {failed,next};
+}
+const ok = {failed:false,next:null}, fail = {failed:true,next:null};
+const hidden = {code:5,message:'operation iop1 not found',details:[]};
+const revoked = {code:16,message:'credential is not accepted',details:[]};
+const response = {'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};
+const done = {id:'iop1',done:true,response};
+assert.deepEqual(run(remove,404,hidden),ok);
+assert.deepEqual(run(remove,401,revoked),ok);
+assert.deepEqual(run(remove,200,done),ok);
+for (const [status,body] of [[404,{...hidden,code:7}],[404,{...hidden,message:'operation iop2 not found'}],
+  [404,{...hidden,details:[{}]}],[404,{...hidden,metadata:{}}],[401,{...revoked,message:'other'}],
+  [200,{...done,id:'iop2'}],[200,{...done,error:{code:9}}]])
+  assert.deepEqual(run(remove,status,body),fail);
+const error = {code:10,message:'conflicting concurrent change, the operation was not applied; submit a new request'};
+const refused = {id:'iop2',done:true,error};
+const readAfter = failed => ({failed,next:read});
+const canRetry = () => {
+  let skipped = false;
+  const pm = {environment:{get:k=>env.get(k),unset:k=>env.delete(k)},
+              execution:{skipRequest:()=>{skipped=true;}},test:()=>{}};
+  new Function('pm',guard.slice(guard.indexOf('const retired =')))(pm);
+  return !skipped;
+};
+assert(!canRetry());
+for (const body of [{...refused,id:'iop1'},{...refused,response},{...refused,error:{...error,code:9}},
+                    {...refused,error:{...error,message:'unknown'}},{...done,id:'iop2',metadata:{}}])
+  assert.deepEqual(run(update,200,body),readAfter(true));
+assert.deepEqual(run(update,200,refused),{failed:false,next:patch});
+assert(canRetry());
+assert(!canRetry());
+env.set('opId','iop3');
+assert.deepEqual(run(update,200,{...refused,id:'iop3'}),readAfter(true));
+assert(!canRetry());
+assert.deepEqual(run(update,200,{...done,id:'iop3'}),readAfter(false));
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, check=True)

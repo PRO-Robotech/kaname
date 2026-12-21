@@ -46,7 +46,7 @@ func TestIssue_CredentialCarriesOneName(t *testing.T) {
 	ops := &stubOpsRepo{}
 	uc := newIssueUCForTest(repo, ops)
 
-	_, err := uc.Execute(context.Background(), IssueInput{
+	op, err := uc.Execute(context.Background(), IssueInput{
 		UserID:          "usr00000000000000001",
 		Description:     "laptop CLI",
 		CreatedByUserID: "usr00000000000000001",
@@ -60,7 +60,7 @@ func TestIssue_CredentialCarriesOneName(t *testing.T) {
 	}
 
 	var resp iamv1.IssueUserTokenResponse
-	if err := ops.lastResp.UnmarshalTo(&resp); err != nil {
+	if err := op.Response.UnmarshalTo(&resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
 	tok := resp.GetToken()

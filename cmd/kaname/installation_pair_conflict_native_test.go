@@ -37,7 +37,7 @@ func rid07MatrixWithPublic(t *testing.T, exact bool, consumer rid07LivePublicCon
 	for _, axis := range []string{"role", "target", "subject", "creator"} {
 		for _, mode := range []string{"S1", "S2"} {
 			t.Run(axis+"/"+mode, func(t *testing.T) {
-				w := newRIDLifecycleWorldConfigured(t, mode, false, nil, nativeWorldOptions{settleIssuedKeys: true})
+				w := newRIDLifecycleWorldConfigured(t, mode, false, nil, nativeWorldOptions{})
 				f := w.f
 				oldPair := proto.Clone(w.gd).(*iamv1.GrantDelegation)
 				firstSubject := f.ridSA(t, f.tenantID, "rid07-old-grantee")
@@ -84,16 +84,17 @@ func rid07MatrixWithPublic(t *testing.T, exact bool, consumer rid07LivePublicCon
 				beforeBindings, beforeOps := w.grantIdentityCensus(t)
 				created := f.ridOperation(t, "POST", "/iam/v1/grantDelegations", token, body, 0)
 				require.NotContains(t, beforeOps, created.ID)
-				newID := ridResponseID(t, created)
+				committed := f.ridPrimaryOutcome(t, f.given.ctx, created, "service_account", creator)
+				newID := ridResponseID(t, committed)
 				require.NotEqual(t, oldPair.Id, newID)
 				var given iamv1.GrantDelegation
 				f.publicRead(t, "/iam/v1/grantDelegations/"+newID, &given)
 				requireNativeInstallationOperation(t, f.given.ctx, f.given.pool, created.ID, f.tenantID, creator, newID)
 				var creationResponse anypb.Any
-				require.NoError(t, protojson.Unmarshal(created.Response, &creationResponse))
+				require.NoError(t, protojson.Unmarshal(committed.Response, &creationResponse))
 				var responseGD iamv1.GrantDelegation
 				require.NoError(t, creationResponse.UnmarshalTo(&responseGD))
-				require.True(t, proto.Equal(&responseGD, &given), "ordinary GD Create response equals public Get")
+				require.True(t, proto.Equal(&responseGD, &given), "committed GD Create response equals public Get")
 				f.ridAuthorityMaterialized(t, f.creator.ID, true)
 
 				rawBody, err := json.Marshal(body)

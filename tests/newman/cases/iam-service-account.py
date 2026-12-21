@@ -83,8 +83,8 @@ def _revoke_key_steps(name, key_var):
 
     Two steps, not one: the mutation returns an Operation, and an Operation that
     finished WITH an error is indistinguishable from success at the HTTP layer.
-    The id is read from a variable the issuing step captured out of the operation
-    metadata; an empty variable is a broken case, so the guard says so instead of
+    The id is read from a variable the issuing step captured from the direct
+    result; an empty variable is a broken case, so the guard says so instead of
     firing a DELETE at an unresolved template."""
     return [
         Step(
@@ -120,23 +120,12 @@ def _revoke_key_steps(name, key_var):
 _crud_create_op = "crudSvaCreateOpId"
 _crud_create_rollback = "crudSvaCreateUnapplied"
 _crud_create_retry = _crud_create_rollback + "Pending"
-_crud_create_metadata = "type.googleapis.com/kaname.cloud.iam.v1.CreateServiceAccountMetadata"
 _crud_create_completion = assert_op_success(
     auth="jwtAccountAdminA", op_var=_crud_create_op, retry_unapplied_to="create",
     poll_cap=30, retry_once_var=_crud_create_rollback,
 )
 _crud_create_completion.name = "poll-op"
-_crud_create_completion.test_script += [
-    "if (!(j.done === true && j.response && !j.error)) return;",
-    "const metadata = j.metadata;",
-    "const committedId = j.response.id;",
-    f"const committedMatches = metadata && metadata['@type'] === {js_str(_crud_create_metadata)} &&",
-    "  typeof committedId === 'string' && /^sva[a-z0-9]+$/.test(committedId) &&",
-    "  committedId === metadata.serviceAccountId;",
-    "pm.test('committed SA matches the Create Operation metadata', "
-    "() => pm.expect(Boolean(committedMatches)).to.eql(true));",
-    "if (committedMatches) pm.environment.set('crudSvaId', committedId);",
-]
+
 
 CASES.append(Case(
     id="IAM-SVA-CR-CRUD-OK",
@@ -144,32 +133,32 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P0",
     steps=[
-        Step(
-            name="create",
-            method="POST",
-            path="/iam/v1/serviceAccounts",
-            body={"accountId": "{{accountAId}}", "name": "sva-{{runId}}", "description": "newman SA create probe"},
-            auth="jwtAccountAdminA",
-            pre_script=[
-                f"if (pm.environment.get({js_str(_crud_create_retry)}) !== '1') "
-                f"pm.environment.unset({js_str(_crud_create_rollback)});",
-                f"pm.environment.unset({js_str(_crud_create_retry)});",
-                f"pm.environment.unset({js_str(_crud_create_op)});",
-                "pm.environment.unset('crudSvaId');",
-            ],
-            test_script=[
-                *assert_status(200),
-                "if (pm.response.code !== 200) return;",
-                *assert_iam_operation_envelope(),
-                "const j = pm.response.json();",
-                f"const typed = j.metadata && j.metadata['@type'] === {js_str(_crud_create_metadata)};",
-                "pm.test('Create returns typed ServiceAccount metadata', "
-                "() => pm.expect(Boolean(typed)).to.eql(true));",
-                "if (typed && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean')",
-                f"  pm.environment.set({js_str(_crud_create_op)}, j.id);",
-            ],
+        *confirmed_creation(
+            Step(
+                name="create",
+                method="POST",
+                path="/iam/v1/serviceAccounts",
+                body={"accountId": "{{accountAId}}", "name": "sva-{{runId}}", "description": "newman SA create probe"},
+                auth="jwtAccountAdminA",
+                pre_script=[
+                    f"if (pm.environment.get({js_str(_crud_create_retry)}) !== '1') "
+                    f"pm.environment.unset({js_str(_crud_create_rollback)});",
+                    f"pm.environment.unset({js_str(_crud_create_retry)});",
+                    f"pm.environment.unset({js_str(_crud_create_op)});",
+                    "pm.environment.unset('crudSvaId');",
+                ],
+                test_script=[
+                    *assert_status(200),
+                    "if (pm.response.code !== 200) return;",
+                    *assert_iam_operation_envelope(),
+                    "const j = pm.response.json();",
+                    "if (!j.metadata && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean')",
+                    f"  pm.environment.set({js_str(_crud_create_op)}, j.id);",
+                ],
+            ),
+            _crud_create_completion,
+            result_var="crudSvaId", op_var=_crud_create_op,
         ),
-        _crud_create_completion,
         retry_until_authorized(Step(
             name="get-confirms",
             method="GET",
@@ -256,10 +245,9 @@ CASES.append(Case(
                 *save_from_response("j.id", "opId"),
             ],
         ),
-        # Текст владельца ЦЕЛИКОМ: «already exists» несут пять разных отказов iam,
-        # и утверждение об общей части проходило на отказе о ЧУЖОМ ресурсе (kacho#1748).
-        assert_op_error(6, "ALREADY_EXISTS",
-                        msg_text="ServiceAccount with name sva-{{runId}} already exists"),
+        # TestSA_18 in service_account_integration_test.go checks the exact
+        # storage conflict. The common machine login receives only its code.
+        assert_private_op_error(6, "ALREADY_EXISTS"),
     ],
 ))
 
@@ -619,25 +607,55 @@ CASES.append(Case(
 # IAM-SVA-UP-CRUD-OK — Update SA description (mask=description) → Operation done, Get confirms
 # ---------------------------------------------------------------------------
 
+# The first PATCH is the unique route witness. A proved rollback may
+# resubmit once at a different position. Both attempts use the same poll.
+def _crud_update(retry=False):
+    return Step(
+        name="retry-update" if retry else "update",
+        method="PATCH",
+        path="/iam/v1/serviceAccounts/{{crudSvaId}}",
+        body={"description": "updated-{{runId}}", "updateMask": "description"},
+        auth="jwtAccountAdminA",
+        pre_script=[
+            "const retired = pm.environment.get('crudSvaUpdateUnapplied');",
+            "const allowed = !!retired && retired === pm.environment.get('opId') && "
+            "pm.environment.get('crudSvaUpdateUnappliedPending') === '1';",
+            "pm.environment.unset('crudSvaUpdateUnappliedPending');",
+            "if (!allowed) {",
+            "  pm.test('retry requires the current terminal refusal', () => pm.expect(allowed).to.eql(true));",
+            "  pm.execution.skipRequest();",
+            "}",
+        ] if retry else [
+            "pm.environment.unset('crudSvaUpdateUnapplied');",
+            "pm.environment.unset('crudSvaUpdateUnappliedPending');",
+        ],
+        test_script=[
+            *assert_status(200),
+            *assert_iam_operation_envelope(),
+            *save_from_response("j.id", "opId"),
+            "pm.execution.setNextRequest('poll-op');",
+        ],
+    )
+
+
+_crud_update_completion = assert_op_success(
+    auth="jwtAccountAdminA", retry_unapplied_to="retry-update", retry_once_var="crudSvaUpdateUnapplied",
+)
+_crud_update_completion.name = "poll-op"
+# Unless this is a pending poll or the first exact NotApplied, proceed
+# directly to the independent GET. Never fall through into a second write.
+_crud_update_completion.test_script.insert(0, "pm.execution.setNextRequest('get-confirms-update');")
+_crud_update_completion.test_script.extend(assert_empty_operation_receipt("opId"))
+
 CASES.append(Case(
     id="IAM-SVA-UP-CRUD-OK",
     title="Update crudSvaId description (updateMask=description) → Operation done, Get confirms",
     classes=["CRUD"],
     priority="P0",
     steps=[
-        Step(
-            name="update",
-            method="PATCH",
-            path="/iam/v1/serviceAccounts/{{crudSvaId}}",
-            body={"description": "updated-{{runId}}", "updateMask": "description"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-            ],
-        ),
-        poll_operation_until_done(),
+        _crud_update(),
+        _crud_update_completion,
+        _crud_update(retry=True),
         Step(
             name="get-confirms-update",
             method="GET",
@@ -647,7 +665,8 @@ CASES.append(Case(
                 *assert_status(200),
                 "pm.test('SA.description updated', () => {",
                 "  const j = pm.response.json();",
-                "  pm.expect(j.description, 'description must include updated-').to.include('updated-');",
+                "  pm.expect(j.id).to.eql(pm.environment.get('crudSvaId'));",
+                "  pm.expect(j.description).to.eql('updated-' + pm.environment.get('runId'));",
                 "});",
             ],
         ),
@@ -806,40 +825,39 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P1",
     steps=[
-        Step(
-            name="create-for-lsop",
-            method="POST",
-            path="/iam/v1/serviceAccounts",
-            body={"accountId": "{{accountAId}}", "name": "svalsop{{runId}}", "description": "lsop probe"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.serviceAccountId", "lsopSvaId"),
-            ],
-        ),
-        Step(
-            name="poll-create-lsop",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "if (j.response && j.response.id && !pm.environment.get('lsopSvaId')) {",
-                "  pm.environment.set('lsopSvaId', j.response.id);",
-                "}",
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-for-lsop",
+                method="POST",
+                path="/iam/v1/serviceAccounts",
+                body={"accountId": "{{accountAId}}", "name": "svalsop{{runId}}", "description": "lsop probe"},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            Step(
+                name="poll-create-lsop",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminA",
+                test_script=[
+                    "const j = pm.response.json();",
+                    "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
+                    "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
+                    "if (!j.done && pc < 30) {",
+                    "  pm.environment.set('_pollCount', String(pc + 1));",
+                    "  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
+                    "  pm.execution.setNextRequest(pm.info.requestName);",
+                    "  return;",
+                    "}",
+                    "pm.environment.unset('_pollCount');",
+                    "pm.environment.unset('_pollStarted');",
+                ],
+            ),
+            result_var='lsopSvaId',
         ),
         Step(
             name="list-ops",
@@ -902,23 +920,25 @@ CASES.append(Case(
     classes=["CRUD", "AUTHZ"],
     priority="P0",
     steps=[
-        Step(
-            name="create-sa",
-            method="POST",
-            path="/iam/v1/serviceAccounts",
-            body={"accountId": "{{accountAId}}", "name": "svadis{{runId}}",
-                  "description": "newman disable/enable loop probe"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_answered("create-sa"),
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.serviceAccountId", "disSvaId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-sa",
+                method="POST",
+                path="/iam/v1/serviceAccounts",
+                body={"accountId": "{{accountAId}}", "name": "svadis{{runId}}",
+                      "description": "newman disable/enable loop probe"},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_answered("create-sa"),
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(auth="jwtAccountAdminA"),
+            assert_op_success(auth="jwtAccountAdminA"),
+            result_var='disSvaId',
         ),
-        poll_operation_until_done(auth="jwtAccountAdminA"),
-        assert_op_success(auth="jwtAccountAdminA"),
 
         Step(
             name="get-confirms-enabled",
@@ -952,6 +972,8 @@ CASES.append(Case(
                 *assert_answered("issue-key-while-enabled"),
                 *assert_status(200),
                 *assert_iam_operation_envelope(),
+                *assert_keypair_issue(),
+                *save_from_response("j.response.keyId", "disKeyBeforeId"),
                 *save_from_response("j.id", "opId"),
             ],
         ), budget=20, interval_ms=500, retry_on=(403,)),
@@ -961,13 +983,7 @@ CASES.append(Case(
             method="GET", path="/operations/{{opId}}", auth="jwtAccountAdminA",
             op_var="opId",
             test_script=[
-                "const j = pm.response.json();",
-                "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                "pm.test('issue metadata names the key it minted', () => {",
-                "  pm.expect(j.metadata && j.metadata.keyId, JSON.stringify(j)).to.be.a('string').and.not.empty;",
-                "});",
-                "if (j.metadata && j.metadata.keyId) { pm.environment.set('disKeyBeforeId', j.metadata.keyId); }",
+                *assert_keypair_receipt("disKeyBeforeId"),
             ],
         ),
 
@@ -1067,11 +1083,13 @@ CASES.append(Case(
                 *assert_answered("issue-key-after-enable"),
                 *assert_status(200),
                 *assert_iam_operation_envelope(),
+                *assert_keypair_issue(),
+                *save_from_response("j.response.keyId", "disKeyAfterId"),
                 *save_from_response("j.id", "opId"),
             ],
         ), budget=20, interval_ms=500, retry_on=(403,)),
         poll_operation_until_done(auth="jwtAccountAdminA"),
-        # Both issued keys are captured from the operation metadata, because the
+        # Both IDs are captured from the direct Issue replies, because the
         # teardown below CANNOT succeed while they live: the OAuth-client row that
         # backs a key references the service account `ON DELETE RESTRICT`, so the
         # platform refuses to delete a machine identity whose credentials are still
@@ -1084,13 +1102,7 @@ CASES.append(Case(
             method="GET", path="/operations/{{opId}}", auth="jwtAccountAdminA",
             op_var="opId",
             test_script=[
-                "const j = pm.response.json();",
-                "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                "pm.test('issue metadata names the key it minted', () => {",
-                "  pm.expect(j.metadata && j.metadata.keyId, JSON.stringify(j)).to.be.a('string').and.not.empty;",
-                "});",
-                "if (j.metadata && j.metadata.keyId) { pm.environment.set('disKeyAfterId', j.metadata.keyId); }",
+                *assert_keypair_receipt("disKeyAfterId"),
             ],
         ),
 
@@ -1256,24 +1268,26 @@ CASES.append(Case(
     classes=["NEG", "AUTHZ"],
     priority="P0",
     steps=[
-        Step(
-            name="create-victim-sa",
-            method="POST",
-            path="/iam/v1/serviceAccounts",
-            body={"accountId": "{{accountAId}}", "name": "svavict{{runId}}",
-                  "description": "newman cross-account probe target"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_answered("create-victim-sa"),
-                *assert_status(200),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.serviceAccountId", "victimSvaId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-victim-sa",
+                method="POST",
+                path="/iam/v1/serviceAccounts",
+                body={"accountId": "{{accountAId}}", "name": "svavict{{runId}}",
+                      "description": "newman cross-account probe target"},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_answered("create-victim-sa"),
+                    *assert_status(200),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(auth="jwtAccountAdminA"),
+            # The victim must really exist before the deny means anything: a deny on a
+            # resource that was never created proves only that nothing is there.
+            assert_op_success(auth="jwtAccountAdminA"),
+            result_var='victimSvaId',
         ),
-        poll_operation_until_done(auth="jwtAccountAdminA"),
-        # The victim must really exist before the deny means anything: a deny on a
-        # resource that was never created proves only that nothing is there.
-        assert_op_success(auth="jwtAccountAdminA"),
         Step(
             name="cross-account-disable-denied",
             method="POST",

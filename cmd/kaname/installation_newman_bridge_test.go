@@ -40,6 +40,10 @@ type ridNewmanToolInput struct {
 	NodeSHA, ScriptSHA, CollectionSHA, PackageSHA, TreeSHA, TestExecutableSHA, RunID string
 }
 type ridNewmanReceipt struct {
+	PublishedFullApply *struct {
+		OperationID string `json:"operationId"`
+		PlanDigest  string `json:"planDigest"`
+	} `json:"publishedFullApply,omitempty"`
 	RID03ActGet            json.RawMessage         `json:"rid03ActGet,omitempty"`
 	RID03ActGetObservation *rid03ActGetObservation `json:"-"`
 	SchemaVersion          int                     `json:"schemaVersion"`

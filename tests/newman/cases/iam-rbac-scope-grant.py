@@ -78,12 +78,8 @@ def _internal_url_override(path):
         "service's own internal REST front")
 
 
-def poll_op_done(op_var, auth="jwtAccountAdminA", out_id_var=None):
-    """Self-polling Step body that waits for an IAM Operation to be done."""
-    capture = ""
-    if out_id_var:
-        capture = (f"if (j.response && j.response.id && !pm.environment.get('{out_id_var}')) "
-                   f"{{ pm.environment.set('{out_id_var}', j.response.id); }}")
+def poll_op_done(op_var, auth="jwtAccountAdminA"):
+    """Poll to a successful outcome without deriving the resource ID from the receipt."""
     return [
         "const j = pm.response.json();",
         "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
@@ -96,7 +92,6 @@ def poll_op_done(op_var, auth="jwtAccountAdminA", out_id_var=None):
         "}",
         "pm.environment.unset('_pollCount');",
         "pm.environment.unset('_pollStarted');",
-        capture,
         "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
         "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
     ]
@@ -197,29 +192,31 @@ def check_step(name, subject, relation, obj, expect_allowed, auth="jwtBootstrap"
 def create_rules_role_steps(role_var, rules, name_suffix):
     """RoleService.Create(rules) + op-poll, stashing the role id in role_var."""
     return [
-        Step(
-            name=f"create-role-{name_suffix}",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": f"sg_{name_suffix}_{{{{runId}}}}",
-                "description": "newman scope_grant probe role",
-                "rules": rules,
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.metadata && j.metadata.roleId", role_var),
-                *save_from_response("j.id", f"_op_{role_var}"),
-            ],
-        ),
-        Step(
-            name=f"poll-role-{name_suffix}",
-            method="GET",
-            path=f"/operations/{{{{_op_{role_var}}}}}",
-            auth="jwtAccountAdminA",
-            test_script=poll_op_done(f"_op_{role_var}", out_id_var=role_var),
+        *confirmed_creation(
+            Step(
+                name=f"create-role-{name_suffix}",
+                method="POST",
+                path="/iam/v1/roles",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": f"sg_{name_suffix}_{{{{runId}}}}",
+                    "description": "newman scope_grant probe role",
+                    "rules": rules,
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", f"_op_{role_var}"),
+                ],
+            ),
+            Step(
+                name=f"poll-role-{name_suffix}",
+                method="GET",
+                path=f"/operations/{{{{_op_{role_var}}}}}",
+                auth="jwtAccountAdminA",
+                test_script=poll_op_done(f"_op_{role_var}"),
+            ),
+            result_var=role_var, op_var=f'_op_{role_var}',
         ),
     ]
 
@@ -232,31 +229,33 @@ def bind_role_steps(role_var, bind_op_var, name_suffix):
     """
     acb_var = f"{bind_op_var}Acb"
     return [
-        Step(
-            name=f"bind-{name_suffix}",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={
-                "subjectType": "user",
-                "subjectId": "{{userNOBId}}",
-                "roleId": f"{{{{{role_var}}}}}",
-                "scopeType": "iam.account",
-                "scopeId": "{{accountAId}}",
-                "target": {"allInScope": {}},
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", bind_op_var),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", acb_var),
-            ],
-        ),
-        Step(
-            name=f"poll-bind-{name_suffix}",
-            method="GET",
-            path=f"/operations/{{{{{bind_op_var}}}}}",
-            auth="jwtAccountAdminA",
-            test_script=poll_op_done(bind_op_var),
+        *confirmed_creation(
+            Step(
+                name=f"bind-{name_suffix}",
+                method="POST",
+                path="/iam/v1/accessBindings",
+                body={
+                    "subjectType": "user",
+                    "subjectId": "{{userNOBId}}",
+                    "roleId": f"{{{{{role_var}}}}}",
+                    "scopeType": "iam.account",
+                    "scopeId": "{{accountAId}}",
+                    "target": {"allInScope": {}},
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", bind_op_var),
+                ],
+            ),
+            Step(
+                name=f"poll-bind-{name_suffix}",
+                method="GET",
+                path=f"/operations/{{{{{bind_op_var}}}}}",
+                auth="jwtAccountAdminA",
+                test_script=poll_op_done(bind_op_var),
+            ),
+            result_var=acb_var, op_var=bind_op_var,
         ),
     ]
 

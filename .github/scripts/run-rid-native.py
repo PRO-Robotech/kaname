@@ -32,7 +32,7 @@ PUBLISHED_FULL_POSITIVE_CASE = "IAM-PUBLISHED-FULL-POSITIVE"
 PUBLISHED_FULL_POSITIVE_COLLECTION = (
     ROOT / "tests/newman/collections/owned/iam-published-full-positive.postman_collection.json"
 )
-PUBLISHED_FULL_POSITIVE_DIGEST = "5448c24fd688fe2366473b778fcb2520f43de09044568dabbaf5f1ac0cd68dfd"
+PUBLISHED_FULL_POSITIVE_DIGEST = "2fec09965b17aa0a29fd778f9bff8fc1f68e9be6b28315fe167151997d0a90a4"
 PUBLISHED_FULL_POSITIVE_LEAVES = (
     ("register-child", 0, "POST", 200, 2, 0),
     ("plan-publication", 1, "POST", 200, 2, 0),
@@ -57,8 +57,8 @@ SRCI04_PUBLIC_PROGRESS_PHASES = (
 SRCI04_REFUSAL_CASE = "IAM-ROL-GET-SRCI04-OLD-ID-REFUSED"
 SRCI08_CONTROLS_CASE = "IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID"
 SRCI04_PUBLIC_COLLECTIONS = {
-    "refusal": "6bdc1ec88fcfe92771b42d534685889c6fc05a32934785131db50b4388c42512",
-    "followup": "27de28b0a1506afa72364ef6c32bfb45501f73f29459aa8b4645dca06f94de94",
+    "refusal": "5412d1d808c241e786e42c2b9c2be46c88ec8a28c06dc736670d563efdec15fa",
+    "followup": "ac1de8c690de4573569735adf54c5d4ac6fd78000921c7ab6b3c9443be36aa4a",
 }
 # All restored-operator controls are single requests, without an Operation.
 # Leaf rows are name, source index, method, status, terminal assertions, pending cap.

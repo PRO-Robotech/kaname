@@ -35,7 +35,7 @@ func childNativePerson(t *testing.T, f *installationNativeWorld, name string) *c
 func exchangeChildNativePerson(t *testing.T, f *installationNativeWorld, person *ceremonyWorld) *installruntime.VerifiedOperator {
 	t.Helper()
 	operator, err := f.wire.ExchangeOperator(f.given.ctx, installruntime.OperatorGiven{
-		UserID: string(person.user), SessionBearer: person.session.bearer.CookieValue(),
+		UserID: string(person.user), SessionID: string(person.session.id), SessionBearer: person.session.bearer.CookieValue(),
 		ClientID: f.given.ic1.rec.ClientID, ClientSecret: f.given.ic1.secret, RedirectURI: lineA1R,
 	})
 	require.NoError(t, err)
@@ -75,7 +75,7 @@ func createNativeChildIssuerRole(t *testing.T, f *installationNativeWorld, effec
 		},
 	}, 0)
 	var metadataAny anypb.Any
-	require.NoError(t, protojson.Unmarshal(role.Metadata, &metadataAny))
+	require.NoError(t, protojson.Unmarshal(f.ridOperatorPrimary(t, role).Metadata, &metadataAny))
 	var issuerRole iamv1.CreateRoleMetadata
 	require.NoError(t, metadataAny.UnmarshalTo(&issuerRole))
 	require.NotEmpty(t, issuerRole.GetRoleId())
@@ -104,14 +104,14 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 	require.Equal(t, 1, ownerCarriers, "the tenant must already hold its protected built-in owner binding")
 	bindRoles := []string{effectRole, domain.OwnerRoleID}
 
-	parentBinding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
+	parentBinding := f.ridOperatorID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjectType": "user", "subjectId": registrar.UserID(), "roleId": registrarRole,
 		"scopeType": "iam.account", "scopeId": f.tenantID,
 		"target": map[string]any{"resources": map[string]any{"resources": []map[string]string{
 			{"type": parentType, "id": scene.parent},
 		}}},
 	}, 0))
-	effectBinding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
+	effectBinding := f.ridOperatorID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjectType": "user", "subjectId": recipient.UserID(), "roleId": effectRole,
 		"scopeType": "iam.account", "scopeId": f.tenantID,
 		"target": map[string]any{"allInScope": struct{}{}},
@@ -153,7 +153,7 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 
 	// This is the only authority change for the same authenticated actor.
 	// Both the recipient's effect and the pre-existing owner binding select the new Child.
-	issuerBinding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
+	issuerBinding := f.ridOperatorID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjectType": "user", "subjectId": registrar.UserID(), "roleId": issuerRole,
 		"scopeType": "iam.account", "scopeId": f.tenantID,
 		"target": map[string]any{"allInScope": struct{}{}},
@@ -226,7 +226,7 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 
 	// The tenant-cascade probe must start without the explicit issuer grant.
 	revoked := f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings/"+issuerBinding+":revoke", f.operator.Bearer(), map[string]any{}, 0)
-	require.Equal(t, issuerBinding, ridResponseID(t, revoked))
+	require.Equal(t, issuerBinding, f.ridOperatorID(t, revoked))
 	var issuerRevoked bool
 	require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ONLY kaname.access_bindings
  WHERE id=$1 AND role_id=$2 AND status='REVOKED' AND revoked_at IS NOT NULL)`,
@@ -285,7 +285,7 @@ func requireNativeChildTenantCascadeGrant(t *testing.T, f *installationNativeWor
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 	requireNativeChildGrantAbsence(t, f, childType, childModel, child, registrar.UserID(), 3)
 
-	adminBinding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
+	adminBinding := f.ridOperatorID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjectType": "user", "subjectId": registrar.UserID(), "roleId": tenantRole,
 		"scopeType": "iam.account", "scopeId": f.tenantID,
 		"target": map[string]any{"allInScope": struct{}{}},

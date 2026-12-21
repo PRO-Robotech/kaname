@@ -38,6 +38,7 @@ type ridWholeOwnCeilings struct {
 type ridWholeDeliverySnapshot struct {
 	retiredSQLRows    map[string][]string      `json:"-"`
 	replaySQLRows     [][]byte                 `json:"-"`
+	admissionSQLRows  [][]byte                 `json:"-"`
 	operationSQLRows  [][]byte                 `json:"-"`
 	auditSQLRows      [][]byte                 `json:"-"`
 	PrimaryStartedAt  time.Time                `json:"primaryStartedAt"`
@@ -110,6 +111,14 @@ func ridReadWholeDeliveryWithRawTx(t *testing.T, ctx context.Context, tx pgx.Tx,
 	require.NoError(t, rs.Err())
 	rs.Close()
 	out := ridWholeDeliverySnapshot{PrimaryStartedAt: started, OwnCeilings: ridWholeOwnCeilings{Semantic: map[string]string{}, StatedAt: map[string]time.Time{}}, Delivery: map[string]ridWholeTable{}, Bookkeeping: map[string]ridWholeTable{}, Separation: map[string]string{}}
+	// Same repeatable-read transaction and ordered result per physical table.
+	// Pipeline the reads to avoid a round trip per table inside the RID budget.
+	var batch pgx.Batch
+	for _, metadata := range tables {
+		batch.Queue(`SELECT to_jsonb(r)::text FROM ` + pgx.Identifier{"kaname", metadata.name}.Sanitize() + ` r ORDER BY to_jsonb(r)::text`)
+	}
+	results := tx.SendBatch(ctx, &batch)
+	defer func() { _ = results.Close() }()
 	for _, metadata := range tables {
 		table := metadata.name
 		entry := ridWholeTable{Columns: append([]string{}, metadata.columns...), Rows: []string{}}
@@ -127,7 +136,7 @@ func ridReadWholeDeliveryWithRawTx(t *testing.T, ctx context.Context, tx pgx.Tx,
 		}
 		// Кавычки идентификаторов определяются настоящими именами каталога; предикат не фильтрует
 		// учётную запись, статус, живые/выведенные строки, происхождение посева, создателя или модуль.
-		rows, err := tx.Query(ctx, `SELECT to_jsonb(r)::text FROM `+pgx.Identifier{"kaname", table}.Sanitize()+` r ORDER BY to_jsonb(r)::text`)
+		rows, err := results.Query()
 		require.NoError(t, err)
 		if rid11RetiredPrivateTable(table) {
 			if out.retiredSQLRows == nil {
@@ -151,6 +160,9 @@ func ridReadWholeDeliveryWithRawTx(t *testing.T, ctx context.Context, tx pgx.Tx,
 			}
 			if table == "client_assertion_replay" {
 				out.replaySQLRows = append(out.replaySQLRows, append([]byte(nil), raw...))
+			}
+			if table == ridAdmissions {
+				out.admissionSQLRows = append(out.admissionSQLRows, append([]byte(nil), raw...))
 			}
 			if table == "operations" {
 				out.operationSQLRows = append(out.operationSQLRows, append([]byte(nil), raw...))
@@ -197,6 +209,7 @@ func ridReadWholeDeliveryWithRawTx(t *testing.T, ctx context.Context, tx pgx.Tx,
 			out.Delivery[table] = entry
 		}
 	}
+	require.NoError(t, results.Close())
 	// Ведомость производителей: catalog_writer, role_repo/withdrawal, module_seed_writer,
 	// штатные записи SA/групп/AB/GD/администратора/учётных записей и их журналы проекций.
 	// Новые таблицы ВКЛЮЧЕНЫ по умолчанию; удаление обязательной таблицы даёт отказ.
@@ -204,6 +217,8 @@ func ridReadWholeDeliveryWithRawTx(t *testing.T, ctx context.Context, tx pgx.Tx,
 		require.Contains(t, out.Delivery, table)
 	}
 	require.Contains(t, out.Bookkeeping, "operations")
+	require.True(t, rid11SameColumns(out.Delivery[ridAdmissions].Columns, ridAdmissionFields), "complete operation admissions required")
+	require.True(t, rid11SameColumns(out.Delivery[ridInstances].Columns, "object_type object_id generation"), "complete live instance registry required")
 	require.NotEmpty(t, out.OwnCeilings.Semantic, "boot policy must not disappear from the census")
 	require.Len(t, out.OwnCeilings.Raw.Rows, len(out.OwnCeilings.Semantic))
 	require.Contains(t, out.OwnCeilings.Raw.Columns, "kind")

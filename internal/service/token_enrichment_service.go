@@ -237,17 +237,17 @@ func (s *TokenEnrichmentService) saClaims(soc domain.ServiceAccountOAuthClient, 
 // stays out-of-band (FGA gate, same as the SA / interactive paths).
 func (s *TokenEnrichmentService) userTokenClaims(uoc domain.UserOAuthClient, u domain.User, subject string, hookCtx TokenHookContext) map[string]any {
 	claims := map[string]any{
-		"kaname_external_id":       subject,
-		domain.ClaimPrincipalType:  "user",
-		domain.ClaimPrincipalID:    string(uoc.UserID),
-		"kaname_user_id":           string(uoc.UserID),
-		"kaname_user_token_id":     string(uoc.ID),
-		"kaname_device_compliance": "unknown",
-		"kaname_jkt":               hookCtx.CnfJkt,
-		"kaname_x5t_s256":          hookCtx.CnfX5tS256,
-		"kaname_acr":               hookCtx.ACR,
-		"kaname_audience":          s.cfg.Domain,
-		"kaname_issued_at":         s.now().Unix(),
+		"kaname_external_id":          subject,
+		domain.ClaimPrincipalType:     "user",
+		domain.ClaimPrincipalID:       string(uoc.UserID),
+		"kaname_user_id":              string(uoc.UserID),
+		domain.ClaimUserOAuthClientID: string(uoc.ID),
+		"kaname_device_compliance":    "unknown",
+		"kaname_jkt":                  hookCtx.CnfJkt,
+		"kaname_x5t_s256":             hookCtx.CnfX5tS256,
+		"kaname_acr":                  hookCtx.ACR,
+		"kaname_audience":             s.cfg.Domain,
+		"kaname_issued_at":            s.now().Unix(),
 	}
 	if u.ID != "" {
 		claims["kaname_account_id"] = string(u.AccountID)

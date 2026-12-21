@@ -490,43 +490,45 @@ CASES.append(Case(
     classes=["SEC", "CONF", "CRUD"],
     priority="P0",
     steps=[
-        Step(
-            name="create-conformance-sa",
-            method="POST",
-            path="/iam/v1/serviceAccounts",
-            auth="jwtBootstrap",
-            pre_script=_ACCOUNT_FROM_CALLER,
-            body={"accountId": "{{ibtAccountId}}", "name": "ibt05-{{runId}}",
-                  "description": "IBT-05 facade-conformance fixture"},
-            test_script=[
-                *assert_answered("create SA fixture"),
-                # THE PRODUCER ASSERTS EVERYTHING IT PUBLISHES. Two of these three
-                # values were read by IBT-06 when it lived here, and when only the
-                # account was asserted the other two went missing silently — the
-                # failure then surfaced in a different case, on a step that was
-                # behaving correctly for an input nobody had captured. The three
-                # claims ARE the composition this case presents, so they stay
-                # asserted after IBT-06 left (see the module docstring).
-                "pm.test('the caller Bearer carried the composed claims this suite reads', () => {",
-                "  const _form = pm.environment.get('ibtCallerClaimForm') || 'none';",
-                "  pm.expect(_form, 'no kaname_* claims in ANY of the three declared forms"
-                " (top-level / ext.ext_claims / ext_claims)').to.not.eql('none');",
-                "  pm.expect(pm.environment.get('ibtAccountId'), 'kaname_account_id claim (form: ' + _form + ')')",
-                "    .to.be.a('string').with.length.greaterThan(0);",
-                "  pm.expect(pm.environment.get('ibtCallerPrincipalId'),",
-                "    'kaname_principal_id claim (form: ' + _form + ')')",
-                "    .to.be.a('string').with.length.greaterThan(0);",
-                "  pm.expect(pm.environment.get('ibtCallerPrincipalType'),",
-                "    'kaname_principal_type claim (form: ' + _form + ')')",
-                "    .to.be.a('string').with.length.greaterThan(0);",
-                "});",
-                *assert_status(200),
-                *assert_operation_envelope(),
-                *save_from_response("pm.response.json().id", "opId"),
-                *save_from_response("pm.response.json().metadata.serviceAccountId", "ibtSvaId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-conformance-sa",
+                method="POST",
+                path="/iam/v1/serviceAccounts",
+                auth="jwtBootstrap",
+                pre_script=_ACCOUNT_FROM_CALLER,
+                body={"accountId": "{{ibtAccountId}}", "name": "ibt05-{{runId}}",
+                      "description": "IBT-05 facade-conformance fixture"},
+                test_script=[
+                    *assert_answered("create SA fixture"),
+                    # THE PRODUCER ASSERTS EVERYTHING IT PUBLISHES. Two of these three
+                    # values were read by IBT-06 when it lived here, and when only the
+                    # account was asserted the other two went missing silently — the
+                    # failure then surfaced in a different case, on a step that was
+                    # behaving correctly for an input nobody had captured. The three
+                    # claims ARE the composition this case presents, so they stay
+                    # asserted after IBT-06 left (see the module docstring).
+                    "pm.test('the caller Bearer carried the composed claims this suite reads', () => {",
+                    "  const _form = pm.environment.get('ibtCallerClaimForm') || 'none';",
+                    "  pm.expect(_form, 'no kaname_* claims in ANY of the three declared forms"
+                    " (top-level / ext.ext_claims / ext_claims)').to.not.eql('none');",
+                    "  pm.expect(pm.environment.get('ibtAccountId'), 'kaname_account_id claim (form: ' + _form + ')')",
+                    "    .to.be.a('string').with.length.greaterThan(0);",
+                    "  pm.expect(pm.environment.get('ibtCallerPrincipalId'),",
+                    "    'kaname_principal_id claim (form: ' + _form + ')')",
+                    "    .to.be.a('string').with.length.greaterThan(0);",
+                    "  pm.expect(pm.environment.get('ibtCallerPrincipalType'),",
+                    "    'kaname_principal_type claim (form: ' + _form + ')')",
+                    "    .to.be.a('string').with.length.greaterThan(0);",
+                    "});",
+                    *assert_status(200),
+                    *assert_operation_envelope(),
+                    *save_from_response("pm.response.json().id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            result_var="ibtSvaId",
         ),
-        poll_operation_until_done(),
         Step(
             name="issue-sa-key",
             method="POST",
@@ -541,11 +543,23 @@ CASES.append(Case(
                 # is acr-exempt (O-1); a 401 here would mean the exemption is gone and
                 # every non-interactive seed on this platform stops working.
                 "pm.test('acr-gated Issue does NOT step-up-challenge the service principal (401 would break every machine seed)',",
-                "  () => pm.expect(pm.response.code, pm.response.text()).to.not.eql(401));",
+                "  () => pm.expect(pm.response.code).to.not.eql(401));",
                 *assert_status(200),
                 *assert_operation_envelope(),
+                *assert_keypair_issue(),
                 *save_from_response("pm.response.json().id", "opId"),
-                *save_from_response("pm.response.json().metadata.keyId", "ibtSaKeyId"),
+                "const r = (pm.response.json().response || {});",
+                "pm.test('facade returned the client identity for the issued key',",
+                "  () => pm.expect(r.clientId).to.be.a('string').with.length.greaterThan(0));",
+                "pm.test('issued key is ES256 and names the kid the assertion must carry', () => {",
+                "  pm.expect(r.algorithm).to.eql('ES256');",
+                "  pm.expect(r.keyId, 'keyId').to.be.a('string').with.length.greaterThan(0);",
+                "});",
+                "pm.test('the issued credential is bound to the requested api audience', () => {",
+                "  pm.expect([].concat(r.audiences || []))",
+                "    .to.include('https://api.kacho.cloud');",
+                "});",
+                *save_from_response("r.keyId", "ibtSaKeyId"),
             ],
         ),
         Step(
@@ -577,28 +591,11 @@ CASES.append(Case(
                 "}",
                 "pm.environment.unset('_pollCount');",
                 "pm.environment.unset('_pollStarted');",
-                "pm.test('Issue operation reached done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                # OUTCOME BEFORE MATERIAL. The operation carries a pre-allocated keyId in
-                # `metadata` even when it ends in error; reading the response without
-                # asserting the outcome first publishes a credential id for a credential
-                # that does not exist, and the revoke below would then fail somewhere else.
+                "pm.test('Issue operation reached done', () => pm.expect(j.done).to.eql(true));",
+                # Check that the direct issuance and its receipt agree on success.
                 "pm.test('Issue operation SUCCEEDED (outcome asserted before any id is used)',",
                 "  () => pm.expect(j.error && JSON.stringify(j.error), 'operation.error').to.eql(undefined));",
-                "const r = (j.response || {});",
-                "pm.test('facade returned the client identity for the issued key',",
-                "  () => pm.expect(r.clientId, JSON.stringify(r)).to.be.a('string').with.length.greaterThan(0));",
-                "pm.test('facade returned the private key ONCE, in PEM', () => {",
-                "  pm.expect(r.privateKeyPem, 'privateKeyPem').to.be.a('string');",
-                "  pm.expect((r.privateKeyPem || '').indexOf('-----BEGIN'), 'PEM preamble').to.eql(0);",
-                "});",
-                "pm.test('issued key is ES256 and names the kid the assertion must carry', () => {",
-                "  pm.expect(r.algorithm, JSON.stringify(r)).to.eql('ES256');",
-                "  pm.expect(r.keyId, 'keyId').to.be.a('string').with.length.greaterThan(0);",
-                "});",
-                "pm.test('the issued credential is bound to the requested api audience', () => {",
-                "  pm.expect([].concat(r.audiences || []), JSON.stringify(r))",
-                "    .to.include('https://api.kacho.cloud');",
-                "});",
+                *assert_keypair_receipt("ibtSaKeyId"),
             ],
         ),
         Step(
@@ -628,11 +625,18 @@ CASES.append(Case(
             test_script=[
                 *assert_answered("UserTokenService.Issue"),
                 "pm.test('acr-gated user-token Issue does NOT step-up-challenge the service principal',",
-                "  () => pm.expect(pm.response.code, pm.response.text()).to.not.eql(401));",
+                "  () => pm.expect(pm.response.code).to.not.eql(401));",
                 *assert_status(200),
                 *assert_operation_envelope(),
+                *assert_keypair_issue(),
                 *save_from_response("pm.response.json().id", "opId"),
-                *save_from_response("pm.response.json().metadata.keyId", "ibtUserTokenId"),
+                "const r = (pm.response.json().response || {});",
+                "pm.test('facade returned the public user credential fields (clientId + ES256 kid)', () => {",
+                "  pm.expect(r.clientId).to.be.a('string').with.length.greaterThan(0);",
+                "  pm.expect(r.algorithm).to.eql('ES256');",
+                "  pm.expect(r.keyId, 'keyId').to.be.a('string').with.length.greaterThan(0);",
+                "});",
+                *save_from_response("r.keyId", "ibtUserTokenId"),
             ],
         ),
         Step(
@@ -659,16 +663,10 @@ CASES.append(Case(
                 "}",
                 "pm.environment.unset('_pollCount');",
                 "pm.environment.unset('_pollStarted');",
-                "pm.test('user-token Issue operation reached done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+                "pm.test('user-token Issue operation reached done', () => pm.expect(j.done).to.eql(true));",
                 "pm.test('user-token Issue SUCCEEDED (outcome asserted before any id is used)',",
                 "  () => pm.expect(j.error && JSON.stringify(j.error), 'operation.error').to.eql(undefined));",
-                "const r = (j.response || {});",
-                "pm.test('facade returned the user credential material (clientId + PEM + ES256 kid)', () => {",
-                "  pm.expect(r.clientId, JSON.stringify(r)).to.be.a('string').with.length.greaterThan(0);",
-                "  pm.expect((r.privateKeyPem || '').indexOf('-----BEGIN'), 'PEM preamble').to.eql(0);",
-                "  pm.expect(r.algorithm, JSON.stringify(r)).to.eql('ES256');",
-                "  pm.expect(r.keyId, 'keyId').to.be.a('string').with.length.greaterThan(0);",
-                "});",
+                *assert_keypair_receipt("ibtUserTokenId"),
             ],
         ),
         Step(
@@ -957,10 +955,9 @@ CASES.append(Case(
 
 CASES.append(Case(
     id="IAM-BAT-REVOKE-CONF-REVOKEDAT-SECONDS",
-    title="Исход отзыва базового секрета несёт revokedAt целыми секундами, как createdAt той же операции",
-    # Техника: сверка тела с конвенцией контракта; близнец-контроль — то же
-    # утверждение о `createdAt` той же операции, иначе предикат «целые секунды»
-    # был бы неотличим от предиката, отвергающего всякое время.
+    title="Время выдачи в целых секундах, подробности отзыва закрыты для общей учётки",
+    # Время самого отзыва проверяет TestRevokeUserTokenResponse_UsesRecordedTimeAtWholeSeconds.
+    # Общая учётка получает только подтверждение операции.
     classes=["CONF"],
     priority="P2",
     steps=[
@@ -982,6 +979,7 @@ CASES.append(Case(
                 "pm.test('выдача назвала удостоверение — снимать есть что', () => {",
                 "  pm.expect(_c.id, 'response.token.id').to.be.a('string').with.length.greaterThan(0);",
                 "});",
+                *assert_created_at_seconds("_c.createdAt"),
                 "if (_c.id) { pm.environment.set('batRevokeTimeCredId', _c.id); }",
             ],
         ),
@@ -1008,14 +1006,10 @@ CASES.append(Case(
             test_script=[
                 *assert_answered("чтение исхода отзыва"),
                 *assert_status(200),
-                # Контроль предиката — на том же теле, без изменённого факта.
-                *assert_created_at_seconds("pm.response.json().createdAt"),
-                "pm.test('revokedAt исхода отзыва — целые секунды, как createdAt'",
-                "  + ' той же операции', () => {",
-                "  const _o = pm.response.json().response || {};",
-                "  pm.expect(_o.revokedAt, 'response.revokedAt').to.be.a('string');",
-                "  pm.expect(_o.revokedAt, 'дробная часть секунды на проводе — время'",
-                "    + ' не усечено до секунды').to.match(/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/);",
+                *assert_empty_operation_receipt("opId"),
+                "pm.test('квитанция не раскрывает время и идентификатор отзыва', () => {",
+                "  const id = pm.environment.get('batRevokeTimeCredId');",
+                "  pm.expect(!!id && !pm.response.text().includes(id) && !pm.response.text().includes('revokedAt')).to.eql(true);",
                 "});",
             ],
         ),

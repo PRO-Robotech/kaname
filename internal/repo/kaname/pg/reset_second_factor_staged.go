@@ -83,8 +83,7 @@ func (w *ResetSecondFactorWriter) CreateOperation(ctx context.Context, pending o
 		args = append(args, w.full.Revision, w.full.Digest)
 	}
 	err = pgx.BeginTxFunc(ctx, w.seat.master, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, query, args...)
-		return err
+		return insertSignedUserOperation(ctx, tx, query, args...)
 	})
 	return resetSecondFactorRuntimeError(err)
 }

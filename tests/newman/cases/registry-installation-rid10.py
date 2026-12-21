@@ -146,7 +146,7 @@ _ME_C = [*assert_status(200),
          "const e = JSON.parse(pm.environment.get('rid10Expected'));",
          "const j = pm.response.json();",
          "pm.test('actual lawful C owns the observed Operations, independently of admin authority', () => { pm.expect(j.subject).to.eql('service_account:' + e.creatorId); pm.expect(j.userId || '').to.eql(''); });"]
-_OPERATIONS = [*assert_status(200), *r"""
+_OPERATIONS = [*assert_status(200), *RID_PUBLIC_RECEIPT.splitlines(), *r"""
 const e = JSON.parse(pm.environment.get('rid10Expected'));
 const index = Number(pm.environment.get('rid10OperationIndex'));
 const expected = e.snapshot.operations[index];
@@ -159,6 +159,7 @@ if (pm.environment.get('rid10OperationPollId') !== operationId) {
 }
 const polls = Number(pm.environment.get('rid10OperationPollCount'));
 if (!got.done && expected && got.id === operationId && expected.id === operationId && polls < __POLL_CAP__) {
+  pm.test('minimal pending operation',()=>pm.expect(got).to.eql(ridReceipt(operationId,false)));
   pm.environment.set('rid10OperationPollCount', String(polls + 1));
   const _rid10PollStarted = Date.now(); while (Date.now() - _rid10PollStarted < 500) void 0;
   pm.execution.setNextRequest(pm.info.requestName);
@@ -167,18 +168,24 @@ if (!got.done && expected && got.id === operationId && expected.id === operation
 pm.environment.unset('rid10OperationPollId');
 pm.environment.unset('rid10OperationPollCount');
 const seen = JSON.parse(pm.environment.get('rid10OperationsSeen'));
-pm.test('actual creator-owned Operation.Get equals full primary row/Any/status projection', () => {
+pm.test('creator receipt matches the independently verified primary outcome', () => {
   pm.expect(expected).to.be.an('object');
-  pm.expect(got).to.eql(expected);
-  pm.expect(got.done).to.eql(true);
-  pm.expect(got.principalType).to.eql('service_account');
-  pm.expect(got.principalId).to.eql(e.creatorId);
+  pm.expect(expected.id).to.eql(operationId);
+  pm.expect(expected.done).to.eql(true);
+  pm.expect(expected.principalType).to.eql('service_account');
+  pm.expect(expected.principalId).to.eql(e.creatorId);
   pm.expect(seen).not.to.include(got.id);
-  if (got.id === e.failedOperationId) {
-    pm.expect(got.error.code).to.eql(13);
-    pm.expect(got.error.message).to.eql('internal error');
-    pm.expect(got).not.to.have.property('response');
+  const failed=expected.id===e.failedOperationId;
+  if(failed){
+    pm.expect(expected.error.code).to.eql(13);
+    pm.expect(expected.error.message).to.eql('internal error');
+    pm.expect(expected).not.to.have.property('response');
+  }else{
+    pm.expect(expected.error||null).to.eql(null);
+    pm.expect(expected.response.id).to.eql(expected.metadata.grantDelegationId);
+    pm.expect(expected.response.accountId).to.eql(expected.metadata.accountId);
   }
+  pm.expect(got).to.eql(ridReceipt(operationId,true,failed?13:undefined));
 });
 seen.push(got.id);
 pm.environment.set('rid10OperationsSeen', JSON.stringify(seen));

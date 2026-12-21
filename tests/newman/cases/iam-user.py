@@ -153,32 +153,13 @@ def _invite_probe(var: str, email_tag: str, with_grant: bool = True, email: str 
     initial.extend([*assert_iam_operation_envelope(), *save_from_response("j.id", op_var)])
     request = Step(name=name, method="POST", path="/iam/v1/users:invite", body=body,
                    auth="jwtAccountAdminAStepUp", test_script=initial)
-    # Приглашение должно завершиться до проверки доступа. В metadata находится
-    # предварительно назначенный идентификатор даже у отклонённой операции.
     if not retry_unapplied:
-        request.test_script += save_from_response("j.metadata && j.metadata.userId", var)
-        return [request, poll_operation_until_done(auth="jwtAccountAdminA"), assert_op_success(auth="jwtAccountAdminA")]
-    request.pre_script = [f"pm.environment.unset({js_str(op_var)});", f"pm.environment.unset({js_str(var)});"]
+        return confirmed_invitation(
+            request, poll_operation_until_done(auth="jwtAccountAdminA"), assert_op_success(auth="jwtAccountAdminA"),
+            result_var=var, same_as="ceremonyInviteeUserId", active=True,
+        )
     completed = assert_op_success(auth="jwtAccountAdminA", op_var=op_var, retry_unapplied_to=name)
-    read, *checks = completed.test_script
-    assert read.startswith("const j = ")
-    completed.test_script = [
-        "const j = (() => {",
-        "  try {",
-        "    const op = pm.response.json();",
-        "    const account = pm.environment.get('accountAId');",
-        "    return account && op?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata'",
-        "      && op.metadata.accountId === account ? op : undefined;",
-        "  } catch { return undefined; }",
-        "})();",
-        *checks,
-        "if (!(j.done === true && j.response && !j.error)) return;",
-        "const committed = /^usr[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.userId;",
-        "pm.test('fresh invitation returned the committed user', () => pm.expect(committed).to.eql(true));",
-        "if (!committed) return;",
-        *save_from_response("j.response.id", var),
-    ]
-    return [request, completed]
+    return confirmed_invitation(request, completed, result_var=var, op_var=op_var)
 
 
 # Адрес пробы модели прав. `/iam/v1/internal/*` обслуживает ТОЛЬКО
@@ -568,52 +549,51 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P0",
     steps=[
-        Step(
-            name="invite",
-            method="POST",
-            path="/iam/v1/users:invite",
-            body={
-                # project_id is required when role_id is set
-                # (server enforces project_id/role_id pair per proto
-                # user_service.proto:117-133 + invite.go:118-123). Mirrors the
-                # workspace fixture invite_body which always sends all 4 fields.
-                "accountId": "{{accountAId}}",
-                "projectId": "{{projectA1Id}}",
-                "email": "invitee-{{runId}}@kacho.local",
-                "roleId": ROLE_VIEW,
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.userId", "invitedUserId"),
-            ],
-        ),
-        Step(
-            name="poll-op",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
-                "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _ipd1 = Date.now(); while (Date.now() - _ipd1 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('operation succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                "if (j.response && j.response.userId && !pm.environment.get('invitedUserId')) {",
-                "  pm.environment.set('invitedUserId', j.response.userId);",
-                "}",
-            ],
+        *confirmed_invitation(
+            Step(
+                name="invite",
+                method="POST",
+                path="/iam/v1/users:invite",
+                body={
+                    # project_id is required when role_id is set
+                    # (server enforces project_id/role_id pair per proto
+                    # user_service.proto:117-133 + invite.go:118-123). Mirrors the
+                    # workspace fixture invite_body which always sends all 4 fields.
+                    "accountId": "{{accountAId}}",
+                    "projectId": "{{projectA1Id}}",
+                    "email": "invitee-{{runId}}@kacho.local",
+                    "roleId": ROLE_VIEW,
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            Step(
+                name="poll-op",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminA",
+                test_script=[
+                    "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
+                    "const j = pm.response.json();",
+                    "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
+                    "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
+                    "if (!j.done && pc < 30) {",
+                    "  pm.environment.set('_pollCount', String(pc + 1));",
+                    "  const _ipd1 = Date.now(); while (Date.now() - _ipd1 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
+                    "  pm.execution.setNextRequest(pm.info.requestName);",
+                    "  return;",
+                    "}",
+                    "pm.environment.unset('_pollCount');",
+                    "pm.environment.unset('_pollStarted');",
+                    "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+                    "pm.test('operation succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
+                ],
+            ),
+            result_var="invitedUserId",
         ),
         # Verify the invited user has id prefix usr.
         Step(
@@ -783,11 +763,8 @@ CASES.append(Case(
 #
 #  1. USER-ROW idempotency (the invariant in the case name): re-inviting an email
 #     that already has a row in the account returns the SAME user, no error. The
-#     assertion is on `response.id`, NOT `metadata.userId`: Invite pre-allocates a
-#     fresh id into metadata BEFORE the async worker discovers the existing row,
-#     so metadata carries a phantom id on the idempotent path and only the
-#     Operation `response` is authoritative (testing.md: check op.error/response,
-#     never read an id out of metadata alone).
+#     assertion compares the unique user by email and the account membership
+#     after each confirmed operation. The shared login sees only a receipt.
 #
 #  2. GRANT strictness with `projectId`+`roleId` present (the required field the
 #     old payload omitted): re-issuing an ALREADY-ACTIVE grant is NOT silently
@@ -811,67 +788,52 @@ CASES.append(Case(
     priority="P1",
     steps=[
         # --- 1. seed: first invite of a fresh email, no grant ------------------
-        Step(
-            name="invite-first",
-            method="POST",
-            path="/iam/v1/users:invite",
-            body={"accountId": "{{accountBId}}", "email": "reinv-{{runId}}@kacho.local"},
-            auth="jwtAccountAdminB",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-            ],
-        ),
-        poll_operation_until_done(),
-        Step(
-            name="capture-first-user",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminB",
-            test_script=[
-                *assert_status(200),
-                "const j = pm.response.json();",
-                "pm.test('first invite succeeded (no op.error)', () => pm.expect(j.error, JSON.stringify(j)).to.eql(undefined));",
-                "pm.test('first invite returned the User in response', () => {",
-                "  pm.expect(j.response && j.response.id, JSON.stringify(j)).to.match(/^usr[a-z0-9]+$/);",
-                "});",
-                *save_from_response("j.response && j.response.id", "reinvUserId"),
-            ],
+        *confirmed_invitation(
+            Step(
+                name="invite-first",
+                method="POST",
+                path="/iam/v1/users:invite",
+                body={"accountId": "{{accountBId}}", "email": "reinv-{{runId}}@kacho.local"},
+                auth="jwtAccountAdminB",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            Step(
+                name="capture-first-user",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminB",
+                test_script=[*assert_status(200)],
+            ),
+            result_var="reinvUserId",
         ),
         # --- 2. the idempotency claim: identical invite → SAME user row --------
-        Step(
-            name="reinvite-same-email",
-            method="POST",
-            path="/iam/v1/users:invite",
-            body={"accountId": "{{accountBId}}", "email": "reinv-{{runId}}@kacho.local"},
-            auth="jwtAccountAdminB",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-            ],
-        ),
-        poll_operation_until_done(),
-        Step(
-            name="reinvite-is-idempotent",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminB",
-            test_script=[
-                *assert_status(200),
-                "const j = pm.response.json();",
-                "pm.test('re-invite succeeded (no AlreadyExists on the user row)', () => pm.expect(j.error, JSON.stringify(j)).to.eql(undefined));",
-                # The authoritative id is response.id — metadata.userId is the
-                # pre-allocated candidate the idempotent path discards.
-                "pm.test('re-invite returned the SAME User row (idempotent)', () => {",
-                "  pm.expect(j.response && j.response.id, JSON.stringify(j))",
-                "    .to.eql(pm.environment.get('reinvUserId'));",
-                "});",
-                "pm.test('re-invite did not resurrect the row as a new invite', () => {",
-                "  pm.expect(j.response && j.response.inviteStatus, JSON.stringify(j)).to.eql('PENDING');",
-                "});",
-            ],
+        *confirmed_invitation(
+            Step(
+                name="reinvite-same-email",
+                method="POST",
+                path="/iam/v1/users:invite",
+                body={"accountId": "{{accountBId}}", "email": "reinv-{{runId}}@kacho.local"},
+                auth="jwtAccountAdminB",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            Step(
+                name="reinvite-is-idempotent",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminB",
+                test_script=[*assert_status(200)],
+            ),
+            result_var="reinvConfirmed", same_as="reinvUserId",
         ),
         # --- 3. grant strictness: projectId+roleId, issued twice ---------------
         Step(
@@ -904,9 +866,7 @@ CASES.append(Case(
                 *save_from_response("j.id", "dupGrantOpId"),
             ],
         ),
-        assert_op_error(6, "ALREADY_EXISTS",
-                        msg_substr="these permissions are already granted",
-                        op_var="dupGrantOpId"),
+        assert_private_op_error(6, "ALREADY_EXISTS", op_var="dupGrantOpId"),
     ],
 ))
 
@@ -1139,37 +1099,29 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P0",
     steps=[
-        Step(
-            name="seed-deletable-user",
-            method="POST",
-            path="/iam/v1/users:invite",
-            # No roleId ⇒ no AccessBinding ⇒ nothing for the RESTRICT guard to hold.
-            body={"accountId": "{{accountAId}}", "email": "dele-{{runId}}@kacho.local"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-            ],
-        ),
-        poll_operation_until_done(),
-        Step(
-            name="capture-deletable-user",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                "const j = pm.response.json();",
-                # op.error BEFORE reading an id (testing.md): a failed Invite still
-                # carries a pre-allocated id in metadata, so metadata alone would
-                # hand the delete below a phantom user.
-                "pm.test('seed invite succeeded (no op.error)', () => pm.expect(j.error, JSON.stringify(j)).to.eql(undefined));",
-                "pm.test('seed invite returned a User', () => {",
-                "  pm.expect(j.response && j.response.id, JSON.stringify(j)).to.match(/^usr[a-z0-9]+$/);",
-                "});",
-                *save_from_response("j.response && j.response.id", "delUserId"),
-            ],
+        *confirmed_invitation(
+            Step(
+                name="seed-deletable-user",
+                method="POST",
+                path="/iam/v1/users:invite",
+                # No roleId ⇒ no AccessBinding ⇒ nothing for the RESTRICT guard to hold.
+                body={"accountId": "{{accountAId}}", "email": "dele-{{runId}}@kacho.local"},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            Step(
+                name="capture-deletable-user",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminA",
+                test_script=[*assert_status(200)],
+            ),
+            result_var="delUserId",
         ),
         retry_until_authorized(Step(
             name="delete-user",
@@ -1214,57 +1166,53 @@ CASES.append(Case(
 CASES.append(Case(
     id="IAM-USR-DL-NEG-ACTIVE-BINDINGS",
     title="Delete a user that holds active AccessBindings and owns no account → Operation.error "
-          "FAILED_PRECONDITION (9) 'has active access bindings and cannot be deleted', "
-          "the refusal names the binding, its scope and the step",
+          "FAILED_PRECONDITION (9), no binding details on a shared login",
     classes=["NEG"],
     priority="P1",
     steps=[
-        Step(
-            name="seed-bound-user",
-            method="POST",
-            path="/iam/v1/users:invite",
-            # No roleId ⇒ no binding yet and no own account; the binding is granted below.
-            body={"accountId": "{{accountAId}}", "email": "dlbound-{{runId}}@kacho.local"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-            ],
+        *confirmed_invitation(
+            Step(
+                name="seed-bound-user",
+                method="POST",
+                path="/iam/v1/users:invite",
+                # No roleId ⇒ no binding yet and no own account; the binding is granted below.
+                body={"accountId": "{{accountAId}}", "email": "dlbound-{{runId}}@kacho.local"},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            Step(
+                name="capture-bound-user",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminA",
+                test_script=[*assert_status(200)],
+            ),
+            result_var="boundUserId",
         ),
-        poll_operation_until_done(),
-        Step(
-            name="capture-bound-user",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                "const j = pm.response.json();",
-                "pm.test('seed invite succeeded (no op.error)', () => pm.expect(j.error, JSON.stringify(j)).to.eql(undefined));",
-                "pm.test('seed invite returned a User', () => {",
-                "  pm.expect(j.response && j.response.id, JSON.stringify(j)).to.match(/^usr[a-z0-9]+$/);",
-                "});",
-                *save_from_response("j.response && j.response.id", "boundUserId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="grant-bound-user",
+                method="POST",
+                path="/iam/v1/accessBindings",
+                body={"subjectType": "user", "subjectId": "{{boundUserId}}",
+                      "roleId": ROLE_VIEW, "scopeType": "iam.account", "scopeId": "{{accountAId}}",
+                      "target": {"allInScope": {}}},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var='boundUserBindingId',
         ),
-        Step(
-            name="grant-bound-user",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={"subjectType": "user", "subjectId": "{{boundUserId}}",
-                  "roleId": ROLE_VIEW, "scopeType": "iam.account", "scopeId": "{{accountAId}}",
-                  "target": {"allInScope": {}}},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "boundUserBindingId"),
-            ],
-        ),
-        poll_operation_until_done(),
-        assert_op_success(),
         retry_until_authorized(Step(
             name="delete-bound-user",
             method="DELETE",
@@ -1276,18 +1224,9 @@ CASES.append(Case(
                 *save_from_response("j.id", "boundDelOpId"),
             ],
         )),
-        # Текст владельца ЦЕЛИКОМ: «has active access bindings and cannot be deleted»
-        # несут отказы User, Group и ServiceAccount, и утверждение об общей части не
-        # различало, ЧЕЙ отказ пришёл (kacho#1748). Хвост — остаток и шаг (приёмка
-        # `deletion-refusals-name-the-remainder-and-the-step.md`, Р1, APPROVED на
-        # `b7a49bb0…`, kaname#725): держит человека ровно одна выдача — заведённая
-        # этим кейсом на аккаунте A, — и снимает её администратор того аккаунта.
-        assert_op_error(9, "FAILED_PRECONDITION",
-                        msg_text="User {{boundUserId}} has active access bindings "
-                                 "and cannot be deleted: AccessBinding {{boundUserBindingId}} "
-                                 "on account {{accountAId}} is revoked by an administrator of "
-                                 "that account (active bindings: 1)",
-                        op_var="boundDelOpId"),
+        # TestOperationTarget_SharedMembershipRefusals checks the exact stored
+        # binding, account and remedy. A shared login receives the code only.
+        assert_private_op_error(9, "FAILED_PRECONDITION", op_var="boundDelOpId"),
         # Уборка: отозванная выдача человека не держит (Р10), после неё снятие проходит.
         Step(
             name="cleanup-bound-binding",
@@ -1644,6 +1583,38 @@ def _kn664_token_refused_after_window(tag: str, auth: str) -> Step:
 
 _kl1, _kl2, _klu = "jwtHumanKn664Leave", "jwtHumanKn664LeaveStepUp", "humanKn664LeaveUserId"
 
+
+def _kn664_self_deletion_outcome():
+    # Commit removes this very caller's live session. During the credential
+    # cache window Get hides the operation, afterwards the credential is refused.
+    # Neither refusal proves deletion. The admin reads and /me probe follow.
+    poll = assert_op_success(op_var="kn664LUsrOpId")
+    poll.test_script[:0] = [
+        "if (pm.response.code === 404 || pm.response.code === 401) {",
+        "  if (pm.response.code === 404) {",
+        *assert_grpc_code(5, "NOT_FOUND"),
+        *assert_refusal_message("operation {{kn664LUsrOpId}} not found"),
+        "    pm.test('the hidden operation carries no data', () => {",
+        "      const refusal = pm.response.json();",
+        "      pm.expect(Object.keys(refusal).sort()).to.eql(['code', 'details', 'message']);",
+        "      pm.expect(refusal.details).to.eql([]);",
+        "    });",
+        "  } else {",
+        *assert_grpc_code(16, "UNAUTHENTICATED"),
+        *assert_refusal_message("credential is not accepted"),
+        "  }",
+        "  pm.environment.unset('_opOkCount');",
+        "  pm.environment.unset('_opOkStarted');",
+        "  return;",
+        "}",
+        *assert_status(200),
+        "pm.test('only this self-deletion may finish', () =>",
+        "  pm.expect(pm.response.json().id).to.eql(pm.environment.get('kn664LUsrOpId')));",
+    ]
+    poll.test_script.extend(assert_empty_operation_receipt("kn664LUsrOpId"))
+    return poll
+
+
 CASES.append(Case(
     id="IAM-USR-DL-FLOW-TENANT-LEAVES",
     title="KN664-50 (с близнецами KN664-11, KN664-36, KN664-46): самостоятельно "
@@ -1677,22 +1648,24 @@ CASES.append(Case(
         _kn664_delete("kn664L-delete-account", "/iam/v1/accounts/{{kn664LAccId}}", _kl2, "kn664LAccOpId"),
         assert_op_success(op_var="kn664LAccOpId"),
         # KN664-36 — близнец третьего глагола: на человека выдал права чужой аккаунт.
-        Step(
-            name="kn664L-foreign-grant",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={"subjectType": "user", "subjectId": "{{" + _klu + "}}",
-                  "roleId": ROLE_VIEW, "scopeType": "iam.account", "scopeId": "{{accountAId}}",
-                  "target": {"allInScope": {}}},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "kn664LGrantOpId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "kn664LBindingId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="kn664L-foreign-grant",
+                method="POST",
+                path="/iam/v1/accessBindings",
+                body={"subjectType": "user", "subjectId": "{{" + _klu + "}}",
+                      "roleId": ROLE_VIEW, "scopeType": "iam.account", "scopeId": "{{accountAId}}",
+                      "target": {"allInScope": {}}},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "kn664LGrantOpId"),
+                ],
+            ),
+            assert_op_success(op_var="kn664LGrantOpId"),
+            result_var='kn664LBindingId', op_var='kn664LGrantOpId',
         ),
-        assert_op_success(op_var="kn664LGrantOpId"),
         _kn664_delete("kn664L-delete-self-with-foreign-grant", "/iam/v1/users/{{" + _klu + "}}",
                       _kl2, "kn664LUsrRefOpId"),
         # Хвост — остаток и шаг (приёмка `deletion-refusals-name-the-remainder-and-the-step.md`,
@@ -1746,13 +1719,26 @@ CASES.append(Case(
                 "}",
                 "pm.environment.unset('_kn664RvCount'); pm.environment.unset('_kn664RvStarted');",
                 "pm.test('revoke operation succeeded', () => pm.expect(j.done === true && !j.error && Boolean(j.response), JSON.stringify(j)).to.eql(true));",
-                "pm.test('KN664-46: the binding row stays, in state REVOKED', () => "
-                "pm.expect(j.response && j.response.status, JSON.stringify(j)).to.eql('REVOKED'));",
+                *assert_empty_operation_receipt("kn664LRevokeOpId"),
+            ],
+        ),
+        Step(
+            name="kn664L-read-revoked-binding",
+            method="GET",
+            path="/iam/v1/accessBindings/{{kn664LBindingId}}",
+            auth="jwtAccountAdminAStepUp",
+            test_script=[
+                *assert_status(200),
+                "pm.test('KN664-46: the binding row stays, in state REVOKED', () => {",
+                "  const binding = pm.response.json();",
+                "  pm.expect(binding.id).to.eql(pm.environment.get('kn664LBindingId'));",
+                "  pm.expect(binding.status).to.eql('REVOKED');",
+                "});",
             ],
         ),
         # Третий глагол: человек снимает себя.
         _kn664_delete("kn664L-delete-self", "/iam/v1/users/{{" + _klu + "}}", _kl2, "kn664LUsrOpId"),
-        assert_op_success(op_var="kn664LUsrOpId"),
+        _kn664_self_deletion_outcome(),
         *_kn664_gone("kn664L", "jwtHumanAidAdmSharedStepUp", _klu),
         _kn664_token_refused_after_window("kn664L", _kl2),
     ],
@@ -2575,18 +2561,15 @@ CASES.append(Case(
 # ЧЛЕНСТВАМИ, значит «он всё ещё в списке аккаунта» есть следствие уцелевшей
 # строки, а не пересказ того же вызова.
 #
-# ОТКАЗ НАЗЫВАЕТ ИМЕННО ЭТОГО ЧЕЛОВЕКА И ИМЕННО ЭТОТ АККАУНТ. Страж — триггер:
-# он срабатывает на коммите, и назвать пару в тексте можно только тем, что
-# писатель оставил в подсказке (`userWriter.RemoveMembership` →
-# `splitBindingHint`). Утверждение формы текста этого не ловит: пустая подсказка
-# даёт ЗАКОННЫЙ обобщённый текст той же ветви, и он прошёл бы. Поэтому пара
-# идентификаторов сверяется с переменными окружения.
+# Внутреннюю причину и точный перечень держателей проверяет
+# TestOperationTarget_SharedMembershipRefusals. Здесь заново читаем
+# привязку через разрешённый список и проверяем сохранность членства.
 # ---------------------------------------------------------------------------
 
 CASES.append(Case(
     id="IAM-USR-EXCL-NEG-LIVE-GRANT",
     title="Исключение из аккаунта человека с живой выдачей — отказ FAILED_PRECONDITION (9) "
-          "с контракт-тоном, участие сохранено; без выдачи то же исключение проходит",
+          "без раскрытия выдачи, участие сохранено. Без выдачи то же исключение проходит",
     classes=["NEG", "CRUD"],
     priority="P0",
     steps=[
@@ -2630,39 +2613,7 @@ CASES.append(Case(
                 *save_from_response("j.id", "opId"),
             ],
         ),
-        # ПАРА: код, машинный признак полосы И текст.
-        #
-        # ТЕКСТ ПРИБИТ ЦЕЛИКОМ, а не подстрокой, и причина прежняя: обобщённая
-        # ветвь той же карты («user still has active access bindings in this
-        # account…») подстроку содержит, поэтому подстрока прошла бы на
-        # потерянной подсказке.
-        #
-        # ХВОСТ ПЕРЕЧНЯ — ЧАСТЬ ОБЕЩАНИЯ, А НЕ УКРАШЕНИЕ. Контракт
-        # RemoveFromAccount обещает отказ «with the grants named»; до kacho#1686 у
-        # обещания не было исполнителя, и текст обрывался на аккаунте. Регексп
-        # поэтому ТРЕБУЕТ хотя бы одного названного идентификатора выдачи:
-        # снимут перечень — кейс покраснеет, и это ровно тот исход, ради
-        # которого он пишется.
-        #
-        # ВЕЛИЧИНА ПЕРЕЧНЯ НЕ ПРИБИВАЕТСЯ ЧИСЛОМ (`\d+`, не `1`). Сколько выдач
-        # заводит приглашение — свойство ФИКСТУРЫ, а не предмета: предмет в том,
-        # что выдачи НАЗВАНЫ. Прибей единицу — и кейс станет краснеть на правке
-        # фикстуры, к его утверждению отношения не имеющей.
-        #
-        # ПРИЗНАК — ТО, НА ЧЁМ КЛЮЧУЕТСЯ КЛИЕНТ. Тон message остаётся контрактом
-        # и меняется осознанно; `reason` от языка и тона не зависит вовсе,
-        # поэтому пара «код + признак» есть машинная половина утверждения, а
-        # регексп — человеческая.
-        assert_op_error(
-            9, "FAILED_PRECONDITION",
-            reason="MEMBERSHIP_CARRIES_RIGHTS",
-            msg_regex=r"^User usr[a-z0-9]+ still has active access bindings in "
-                      r"Account acc[a-z0-9]+ and cannot be removed from it: "
-                      r"acb[a-z0-9]+(, acb[a-z0-9]+)* \(\d+ total\); "
-                      r"revoke them before removing the membership$",
-        ),
-        # Пара идентификаторов — ТА САМАЯ. Операция уже `done` (шаг выше довёл
-        # её поллингом), поэтому чтение одиночное.
+        assert_private_op_error(9, "FAILED_PRECONDITION"),
         Step(
             name="refusal-names-this-user-and-this-account",
             method="GET",
@@ -2671,33 +2622,33 @@ CASES.append(Case(
             test_script=[
                 *assert_answered("refusal-names-this-user-and-this-account"),
                 *assert_status(200),
-                "pm.test('отказ называет ЭТОГО человека и ЭТОТ аккаунт', () => {",
+                "pm.test('the second read also withholds the user, account and grants', () => {",
                 "  const j = pm.response.json();",
-                "  const m = (j.error && j.error.message) || '';",
-                "  pm.expect(m, JSON.stringify(j)).to.include(pm.environment.get('holdVictimId'));",
-                "  pm.expect(m, JSON.stringify(j)).to.include(pm.environment.get('accountAId'));",
+                "  pm.expect(j.id).to.eql(pm.environment.get('opId'));",
+                "  pm.expect(j.done).to.eql(true);",
+                "  pm.expect(j.error.code).to.eql(9);",
+                "  pm.expect(j.error.message || '').to.eql('');",
+                "  pm.expect(j.error.details || []).to.eql([]);",
+                "  pm.expect(!!(j.metadata || j.description || j.response || j.createdBy || j.principalId)).to.eql(false);",
                 "});",
-                # ПРОЗА И МАШИННАЯ ПОЛОВИНА ГОВОРЯТ ОБ ОДНОМ. Перечень уезжает
-                # дважды — текстом и в `metadata` признака, — то есть это два
-                # места об одном предмете, и разойтись они могут молча: клиент,
-                # читающий признак, получил бы один набор, читающий текст —
-                # другой, и ни одна проба по отдельности этого не увидела бы.
-                #
-                # Утверждение НЕ ЗНАЕТ фикстуры: оно не называет ни одного
-                # идентификатора и не считает их. Спрашивается ровно
-                # согласованность — каждый названный машинно обязан стоять и в
-                # тексте, — поэтому оно переживает любую правку приглашения.
-                "pm.test('машинный перечень выдач и текст называют одни и те же выдачи', () => {",
-                "  const j = pm.response.json();",
-                "  const m = (j.error && j.error.message) || '';",
-                "  const ds = (j.error && j.error.details) || [];",
-                "  const ei = ds.find(d => d && d.reason === 'MEMBERSHIP_CARRIES_RIGHTS');",
-                "  pm.expect(ei, 'признак полосы обязан быть в деталях: ' + JSON.stringify(j)).to.be.an('object');",
-                "  const ids = ((ei.metadata || {}).blocking_binding_ids || '').split(',').filter(Boolean);",
-                "  pm.expect(ids, 'перечень мешающих выдач пуст — обещание контракта без исполнителя: ' + JSON.stringify(j)).to.not.be.empty;",
-                "  ids.forEach(id => pm.expect(m, 'машинно назван ' + id + ', а в тексте его нет: ' + JSON.stringify(j)).to.include(id));",
-                "  const cnt = parseInt((ei.metadata || {}).blocking_binding_count || '0', 10);",
-                "  pm.expect(cnt, 'величина перечня обязана быть не меньше числа названных: ' + JSON.stringify(j)).to.be.at.least(ids.length);",
+            ],
+        ),
+        Step(
+            name="excluded-user-read-blocking-binding",
+            method="GET",
+            path="/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{holdVictimId}}&pageSize=1000",
+            auth="jwtAccountAdminA",
+            test_script=[
+                *assert_status(200),
+                "pm.test('the exact project grant is still active after the refusal', () => {",
+                "  const page = pm.response.json();",
+                "  const rows = (page.accessBindings || []).filter(r => r.subjectType === 'user' &&",
+                "    r.subjectId === pm.environment.get('holdVictimId') && r.scopeType === 'iam.project' &&",
+                "    r.scopeId === pm.environment.get('projectA1Id') && r.status === 'ACTIVE' &&",
+                f"    r.roleId === {js_str(ROLE_VIEW)});",
+                "  pm.expect(!!page.nextPageToken).to.eql(false);",
+                "  pm.expect(rows).to.have.lengthOf(1);",
+                "  pm.expect(rows[0].id).to.match(/^acb[a-z0-9]+$/);",
                 "});",
             ],
         ),
@@ -2888,70 +2839,52 @@ CASES.append(Case(
     priority="P0",
     steps=[
         # ── 1. приглашение в аккаунт A ───────────────────────────────────────
-        Step(
-            name="dual-invite-account-a",
-            method="POST",
-            path="/iam/v1/users:invite",
-            body={"accountId": "{{accountAId}}", "email": _DUAL_EMAIL},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-            ],
-        ),
-        poll_operation_until_done(),
-        Step(
-            name="dual-capture-user-from-a",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                "const j = pm.response.json();",
-                "pm.test('[dual] приглашение в A завершилось без отказа', () => "
-                "pm.expect(j.error, JSON.stringify(j)).to.eql(undefined));",
-                "pm.test('[dual] ответ несёт строку человека', () => {",
-                "  pm.expect(j.response && j.response.id, JSON.stringify(j)).to.match(/^usr[a-z0-9]+$/);",
-                "});",
-                *save_from_response("j.response && j.response.id", "dualUserFromA"),
-            ],
+        *confirmed_invitation(
+            Step(
+                name="dual-invite-account-a",
+                method="POST",
+                path="/iam/v1/users:invite",
+                body={"accountId": "{{accountAId}}", "email": _DUAL_EMAIL},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            Step(
+                name="dual-capture-user-from-a",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminA",
+                test_script=[*assert_status(200)],
+            ),
+            result_var="dualUserFromA",
         ),
         # ── 2. та же почта в аккаунт B, ДРУГИМ администратором ───────────────
-        Step(
-            name="dual-invite-account-b",
-            method="POST",
-            path="/iam/v1/users:invite",
-            body={"accountId": "{{accountBId}}", "email": _DUAL_EMAIL},
-            auth="jwtAccountAdminB",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-            ],
-        ),
-        poll_operation_until_done(),
-        Step(
-            name="dual-second-account-reuses-the-same-row",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminB",
-            test_script=[
-                *assert_status(200),
-                "const j = pm.response.json();",
-                "pm.test('[dual] приглашение во ВТОРОЙ аккаунт завершилось без отказа', () => "
-                "pm.expect(j.error, JSON.stringify(j)).to.eql(undefined));",
-                "const fromA = pm.environment.get('dualUserFromA');",
-                # Страж фикстуры: без первого идентификатора сравнение ниже
-                # выродилось бы в сравнение с undefined и зеленело бы всегда.
-                "pm.test('[dual] фикстура принесла идентификатор из первого приглашения', () => "
-                "pm.expect(Boolean(fromA), 'dualUserFromA пуст').to.eql(true));",
-                "pm.test('[dual] IAM-ID-1-01: идентификатор человека ТОТ ЖЕ в обоих аккаунтах', () => {",
-                "  pm.expect(j.response && j.response.id, 'второе приглашение вернуло ДРУГУЮ строку: "
-                "человек задвоился, и активировать можно будет только одну из них. Ответ: ' "
-                "+ JSON.stringify(j)).to.eql(fromA);",
-                "});",
-            ],
+        *confirmed_invitation(
+            Step(
+                name="dual-invite-account-b",
+                method="POST",
+                path="/iam/v1/users:invite",
+                body={"accountId": "{{accountBId}}", "email": _DUAL_EMAIL},
+                auth="jwtAccountAdminB",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            Step(
+                name="dual-second-account-reuses-the-same-row",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminB",
+                test_script=[*assert_status(200)],
+            ),
+            result_var="dualUserFromB", same_as="dualUserFromA",
         ),
         # ── 3. он виден в списке аккаунта A ──────────────────────────────────
         poll_request_until_status(
@@ -3102,13 +3035,17 @@ CASES.append(Case(
 
 
 def _assert_self_token_issue():
-    step = assert_op_success(op_var="actAsSelfIssueOpId", retry_unapplied_to="self-issues-own-token")
+    step = assert_op_success(op_var="actAsSelfIssueOpId", retry_unapplied_to="self-issues-own-token",
+                             direct_refusal_var="actAsSelfUnapplied")
     step.test_script += [
         "if (!(j.done === true && j.response && !j.error)) return;",
-        "const keyId = j.metadata && j.metadata.keyId;",
-        "const validKey = typeof keyId === 'string' && keyId.startsWith('uoc');",
-        "pm.test('успешная операция содержит ключ выпущенного токена', () => pm.expect(validKey).to.eql(true));",
+        "const keyId = pm.environment.get('actAsSelfIssuedId');",
+        "const validKey = typeof keyId === 'string' && keyId.startsWith('uoc') &&",
+        "  " + empty_operation_result("j.response") + " && !j.metadata;",
+        "pm.test('выпуск того же токена подтверждён без повторной выдачи', () => pm.expect(validKey).to.eql(true));",
         "if (validKey) pm.environment.set('actAsSelfTokenId', keyId);",
+        "pm.environment.unset('actAsSelfIssuedId');",
+        "pm.environment.unset('actAsSelfUnapplied');",
     ]
     return step
 
@@ -3140,6 +3077,17 @@ CASES.append(Case(
                 "if (pm.response.code !== 200) { pm.environment.unset('actAsSelfIssueOpId'); return; }",
                 *assert_iam_operation_envelope(),
                 *save_from_response("j.id", "actAsSelfIssueOpId"),
+                "pm.environment.unset('actAsSelfIssuedId');",
+                "pm.environment.unset('actAsSelfUnapplied');",
+                "const issue = pm.response.json();",
+                "if (issue.done === true && !issue.error && issue.response && issue.response.token &&",
+                "    issue.response.token.id === issue.response.keyId && issue.response.keyId === issue.response.clientId) {",
+                "  pm.environment.set('actAsSelfIssuedId', issue.response.keyId);",
+                "}",
+                "if (issue.done === true && issue.response === undefined && issue.error && issue.error.code === 10 &&",
+                "    issue.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                "  pm.environment.set('actAsSelfUnapplied', issue.id);",
+                "}",
             ],
         ),
         _assert_self_token_issue(),
@@ -3224,10 +3172,8 @@ CASES.append(Case(
                 *assert_status(200),
                 *assert_iam_operation_envelope(),
                 *save_from_response("j.id", "opId"),
-                # Идентификатор берётся из metadata, где он предвыделен ДО
-                # асинхронного исхода, — поэтому следующим шагом стоит проверка
-                # самого исхода, а не только `done`.
-                *save_from_response("j.metadata && j.metadata.keyId", "readSelfTokenId"),
+                *assert_keypair_issue(),
+                *save_from_response("j.response.keyId", "readSelfTokenId"),
             ],
         ),
         poll_operation_until_done(),

@@ -37,6 +37,7 @@ func verifyCurrentGroupMetadataRoutines(t *testing.T) {
 	for _, signature := range []string{
 		"kaname.authority_metadata_group_access_label_ready_v1()",
 		"kaname.authority_metadata_group_access_label_ready_v2()",
+		"kaname.authority_metadata_group_access_label_ready_v3()",
 		"kaname._authority_metadata_group_exports_v1(oid,boolean)",
 	} {
 		t.Run(signature, func(t *testing.T) {
@@ -134,12 +135,27 @@ func TestFullGroupReadinessVerifiesGen1Guard(t *testing.T) {
 	const trigger = `CREATE OR REPLACE TRIGGER group_gen1_metadata_grant AFTER UPDATE ON kaname.groups
 		FOR EACH ROW WHEN (OLD.labels IS DISTINCT FROM NEW.labels)
 		EXECUTE FUNCTION kaname._authority_group_gen1_label_guard_v1()`
+	const operation = "kaname.operation_track_instance()"
+	const installOperation = "CREATE OR REPLACE TRIGGER operation_instance_changed AFTER INSERT OR DELETE OR UPDATE OF "
+	const onGroup = " ON kaname.groups FOR EACH ROW EXECUTE FUNCTION " + operation + "; "
+	const always = "ALTER TABLE kaname.groups ENABLE ALWAYS TRIGGER operation_instance_changed"
+	const restoreOperation = installOperation + "id" + onGroup + always
+	var originalOperation string
+	require.NoError(t, r.admin.QueryRow(r.ctx, "SELECT pg_get_functiondef($1::regprocedure)", operation).Scan(&originalOperation))
 	const guard = "kaname._authority_group_gen1_label_guard_v1()"
 	var original string
 	require.NoError(t, r.admin.QueryRow(r.ctx, "SELECT pg_get_functiondef($1::regprocedure)", guard).Scan(&original))
 	cases := []struct {
 		name, alter, restore string
 	}{
+		{"operation disabled", "ALTER TABLE kaname.groups DISABLE TRIGGER operation_instance_changed", always},
+		{"operation not always", "ALTER TABLE kaname.groups ENABLE TRIGGER operation_instance_changed", always},
+		{"operation missing", "DROP TRIGGER operation_instance_changed ON kaname.groups", restoreOperation},
+		{"operation column", installOperation + "labels" + onGroup + always, restoreOperation},
+		{"operation truncate disabled", "ALTER TABLE kaname.groups DISABLE TRIGGER operation_instance_truncated",
+			"ALTER TABLE kaname.groups ENABLE ALWAYS TRIGGER operation_instance_truncated"},
+		{"operation body", "CREATE OR REPLACE FUNCTION " + operation + ` RETURNS trigger LANGUAGE plpgsql VOLATILE
+			SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ BEGIN RETURN NULL; END; $$`, originalOperation},
 		{"disabled", "ALTER TABLE kaname.groups DISABLE TRIGGER group_gen1_metadata_grant",
 			"ALTER TABLE kaname.groups ENABLE TRIGGER group_gen1_metadata_grant"},
 		{"replica", "ALTER TABLE kaname.groups ENABLE REPLICA TRIGGER group_gen1_metadata_grant",
@@ -180,7 +196,7 @@ func TestFullGroupReadinessVerifiesGen1Guard(t *testing.T) {
 		})
 		var enabled bool
 		require.NoError(t, r.runtime.QueryRow(r.ctx,
-			"SELECT kaname.authority_metadata_group_access_label_ready_v2()").Scan(&enabled))
+			"SELECT kaname.authority_metadata_group_access_label_ready_v3()").Scan(&enabled))
 		require.False(t, enabled)
 	})
 	ready(t)

@@ -65,12 +65,12 @@ for(const id of actionIDs)test('RID06-actual-action-missing-credential/'+id,()=>
  assert.deepEqual(out.failures,['[УСЛОВИЕ НЕ СОЗДАНО] harness config: '+variable+' is set (subject under test)']);assert.equal(out.skipped,true);assert.equal(out.headers.has('Authorization'),false);
 });
 for(const mode of['S1','S2'])test('RID06-actual-revoke-poll/'+mode,()=>{
- const id='registry-installation-rid06-'+mode+'-REVOKE-ACT',e=fixture(id),op={id:'OP',done:true,metadata:{grantDelegationId:'GD',accountId:'A'},response:{id:'GD',accountId:'A',status:'REVOKED'}},code=source(leaf(id,'actual-owner-Operation-Get'),'test');
+ const id='registry-installation-rid06-'+mode+'-REVOKE-ACT',e=fixture(id),op={id:'OP',done:true,metadata:null,description:'',createdAt:null,createdBy:'',modifiedAt:null,principalType:'',principalId:'',principalDisplayName:'',response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}},code=source(leaf(id,'actual-owner-Operation-Get'),'test');
  assert.ok(code.includes('pm.expect(op.error||null).to.eql(null)'));const out=evaluate(code,{rid06Expected:JSON.stringify(e),rid06ActionOperationId:'OP',rid06ActionDeadline:String(Date.now()+10000),rid06Polls:'0'},op);assert.deepEqual(out.failures,[]);assert.equal(out.next.length,0);
 });
 for(const name of['wrong-handle','wrong-metadata','wrong-account','wrong-resource','not-revoked','failed-operation','expired-deadline'])test('RID06-actual-revoke-poll-reject/'+name,()=>{
- const id='registry-installation-rid06-S1-REVOKE-ACT',e=fixture(id),op={id:'OP',done:true,metadata:{grantDelegationId:'GD',accountId:'A'},response:{id:'GD',accountId:'A',status:'REVOKED'}};
- switch(name){case'wrong-handle':op.id='OTHER';break;case'wrong-metadata':op.metadata.grantDelegationId='OTHER';break;case'wrong-account':op.metadata.accountId='OTHER';break;case'wrong-resource':op.response.id='OTHER';break;case'not-revoked':op.response.status='ACTIVE';break;case'failed-operation':op.error={code:9};break;}
+ const id='registry-installation-rid06-S1-REVOKE-ACT',e=fixture(id),op={id:'OP',done:true,metadata:null,description:'',createdAt:null,createdBy:'',modifiedAt:null,principalType:'',principalId:'',principalDisplayName:'',response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
+ switch(name){case'wrong-handle':op.id='OTHER';break;case'wrong-metadata':op.metadata={grantDelegationId:'OTHER'};break;case'wrong-account':op.metadata={accountId:'OTHER'};break;case'wrong-resource':op.response.id='OTHER';break;case'not-revoked':op.response.status='ACTIVE';break;case'failed-operation':op.error={code:9};break;}
  const out=evaluate(source(leaf(id,'actual-owner-Operation-Get'),'test'),{rid06Expected:JSON.stringify(e),rid06ActionOperationId:'OP',rid06ActionDeadline:String(Date.now()+(name==='expired-deadline'?-1000:10000)),rid06Polls:'0'},op);assert.ok(out.failures.length>0);
 });
 
