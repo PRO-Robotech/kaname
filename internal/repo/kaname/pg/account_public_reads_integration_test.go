@@ -7,22 +7,25 @@ package pg_test
 
 import (
 	"context"
-	"github.com/PRO-Robotech/corelib/credsecret"
-	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
-	internaliamapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
-	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/credsecret"
 	"github.com/PRO-Robotech/corelib/operations"
 	abapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
+	accountapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
+	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
+	internaliamapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
 	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
 	userapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
+	"github.com/PRO-Robotech/kaname/internal/authzfilter"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
+	repoaccount "github.com/PRO-Robotech/kaname/internal/repo/kaname/account"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/grant_delegation"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/group"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/membership"
@@ -31,6 +34,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/role"
 	repouser "github.com/PRO-Robotech/kaname/internal/repo/kaname/user"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/visibility"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -86,6 +90,16 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 	require.NoError(t, err)
 	plans, err := authzmodel.Shared()
 	require.NoError(t, err)
+	// A public administrator can list more than one batch of accounts.
+	// The full page and all its authorization checks share one snapshot.
+	const extra = authzfilter.MaxBatchChecksPerRequest + 1
+	extraIDs := make([]string, extra)
+	for i := range extraIDs {
+		_, extraIDs[i] = kac127SeedUserAndAccount(t, r.ctx, r.admin, fmt.Sprintf("page%04d", i))
+	}
+	_, err = r.admin.Exec(r.ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject)
+    SELECT 'account',id,'v_get',$2 FROM unnest($1::text[]) AS page(id)`, extraIDs, "user:"+admin)
+	require.NoError(t, err)
 	primary := kanamepg.NewPrimaryAccountDecisions(r.runtime, plans)
 	repo := primary.PublicViews(r.repo)
 	fullContractActivate(t, r)
@@ -134,6 +148,19 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 	bindings := abapp.NewListByRoleUseCase(repo).WithRelationStore(unusedPageRelations{t}, nil)
 	check := func(suspended bool) {
 		t.Helper()
+		batchAccounts, next, err := accountapp.NewListAccountsUseCase(repo).WithRelationStore(unusedPageRelations{t}).Execute(ctx, repoaccount.ListFilter{PageSize: 1000})
+		require.NoError(t, err)
+		require.Empty(t, next)
+		ids := make(map[domain.AccountID]bool)
+		for _, row := range batchAccounts {
+			require.False(t, ids[row.ID])
+			ids[row.ID] = true
+		}
+		require.True(t, ids[b])
+		require.Equal(t, !suspended, ids[a])
+		for _, id := range extraIDs {
+			require.True(t, ids[domain.AccountID(id)], id)
+		}
 		who, err := authorizeapp.NewWhoAmIUseCase(repo, nil).Execute(ctx)
 		require.NoError(t, err)
 		wantAccounts := []domain.AccountID{b}

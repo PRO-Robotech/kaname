@@ -427,7 +427,7 @@ func (s *AuthorizeService) Check(ctx context.Context, req CheckRequest) (*CheckR
 		if err := validateDecisionQuestion(req); err != nil {
 			return &CheckResult{CheckedAt: s.now().UTC().Truncate(time.Second)}, err
 		}
-		return s.checkAccount(ctx, req.Resource, func(p *AuthorizeService) (*CheckResult, error) { return p.Check(ctx, req) })
+		return s.checkAccount(ctx, req, func(p *AuthorizeService) (*CheckResult, error) { return p.Check(ctx, req) })
 	}
 	return s.check(ctx, req, nil)
 }
@@ -800,7 +800,7 @@ func (s *AuthorizeService) CheckRelation(ctx context.Context, req CheckRelationR
 		if !ok {
 			return result, fmt.Errorf("Illegal argument object")
 		}
-		return s.checkAccount(ctx, ResourceRef{Type: typ, ID: id}, func(p *AuthorizeService) (*CheckResult, error) { return p.CheckRelation(ctx, req) })
+		return s.checkAccount(ctx, CheckRequest{Resource: ResourceRef{Type: typ, ID: id}}, func(p *AuthorizeService) (*CheckResult, error) { return p.CheckRelation(ctx, req) })
 	}
 	denied, derr := s.admissionDenied(ctx, req.Subject)
 	if derr != nil {

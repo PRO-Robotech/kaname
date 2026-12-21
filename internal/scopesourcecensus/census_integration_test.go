@@ -341,18 +341,17 @@ func TestR7_4_02_LegitimatelyParentlessIsCountedApartFromLost(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration")
 	}
+	// Compare two clones of the same migrated template. The baseline creates
+	// events with immutable ownership, so it must never be downgraded.
+	ctx, baseline, baselineDSN := openDB(t)
+	seedBaseline(t, ctx, baseline)
+	before := parseCensus(t, runCensus(t, baselineDSN).stdout)
+
 	ctx, conn, dsn := openDB(t)
-	seedBaseline(t, ctx, conn)
-
-	// БАЗОВЫЙ ЗАМЕР — до посева. Утверждается ПРИРОСТ, а не абсолют: миграции
-	// продукта уже сеют системные роли и привязки, и абсолютное число «должно
-	// быть 1» сломалось бы от первой же новой миграции, ничего не сказав о
-	// свойстве. Прирост принадлежит ровно тому, что посеяла проба.
-	before := parseCensus(t, runCensus(t, dsn).stdout)
-
 	db := stdlib.OpenDB(*conn.Config())
 	defer db.Close()
 	iampgtest.SeedBeforeGrantGuard(t, db, func() {
+		seedBaseline(t, ctx, conn)
 		seedTx(t, ctx, conn, func(tx pgx.Tx) {
 			// СИСТЕМНАЯ роль: якорь — кластер, ни аккаунта, ни проекта. Предка у неё
 			// быть НЕ ДОЛЖНО: строка без владеющего аккаунта не может стать

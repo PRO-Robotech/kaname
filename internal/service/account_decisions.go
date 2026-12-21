@@ -54,16 +54,34 @@ func (s *AuthorizeService) withAccountDecisions(ctx context.Context, targets []R
 	return nil
 }
 
-// All early returns (including system_admin) are inside the active branch.
-// A hidden target neither consults its relations nor describes them.
-func (s *AuthorizeService) checkAccount(ctx context.Context, target ResourceRef, check func(*AuthorizeService) (*CheckResult, error)) (*CheckResult, error) {
+// A hidden target never consults or describes its relations. The two
+// reset RPCs share the public listener's missing-user contract.
+func (s *AuthorizeService) inactiveDecision(ctx context.Context, req CheckRequest) (*CheckResult, error) {
+	result := &CheckResult{CheckedAt: s.now().UTC().Truncate(time.Second)}
+	if req.Resource.Type != "iam_user" || req.RequiredRelation != "identity_suspender" ||
+		(req.Action != "iam.users.resetAccessKeys" && req.Action != "iam.users.resetSecondFactor") {
+		return result, nil
+	}
+	denied, err := s.admissionDenied(ctx, req.Subject)
+	if err != nil || denied {
+		return result, err
+	}
+	allowed, err := authzguard.AllowMissingUserReset(ctx, s.clusterAdmin, req.Subject, req.Resource.ID)
+	if err != nil {
+		return nil, superGateUnavailable(err)
+	}
+	result.Allowed = allowed
+	return result, nil
+}
+
+func (s *AuthorizeService) checkAccount(ctx context.Context, req CheckRequest, check func(*AuthorizeService) (*CheckResult, error)) (*CheckResult, error) {
 	var result *CheckResult
-	err := s.withAccountDecisions(ctx, []ResourceRef{target}, func(p *AuthorizeService, active []bool) error {
-		if !active[0] {
-			result = &CheckResult{CheckedAt: p.now().UTC().Truncate(time.Second)}
-			return nil
-		}
+	err := s.withAccountDecisions(ctx, []ResourceRef{req.Resource}, func(p *AuthorizeService, active []bool) error {
 		var e error
+		if !active[0] {
+			result, e = p.inactiveDecision(ctx, req)
+			return e
+		}
 		result, e = check(p)
 		return e
 	})
@@ -91,7 +109,11 @@ func (s *AuthorizeService) batchAccounts(ctx context.Context, reqs []CheckReques
 				continue
 			}
 			if !ok {
-				results[i] = &CheckResult{CheckedAt: p.now().UTC().Truncate(time.Second)}
+				var err error
+				results[i], err = p.inactiveDecision(ctx, reqs[i])
+				if err != nil {
+					return err
+				}
 				continue
 			}
 			positions = append(positions, i)

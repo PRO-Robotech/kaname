@@ -1442,6 +1442,34 @@ if total == 24:
         "TestServiceAccountCreator_SAC34_RaceCreateAgainstRevoke",
         "TestServiceAccountCreator_SAC35_RaceCreateAgainstNewGrant",
     ])
+    # kaname#1061, прогон 50909454906. Индексы 11 и 16 заняли 1389 и 1429 с.
+    # На индексах 3, 4, 20 и 22 запас в двух последних прогонах был меньше
+    # 80 с. Переносим целые тесты в уже запланированные вызовы тех же пакетов.
+    move(11, 6, pg, 171, [
+        "TestEnrolledPersonalBootstrapGrantThroughInviteActivation",
+        "TestRoleActualUpdateFinalDecisionAfterLegacyWait",
+    ])
+    move(20, 6, pg, 38, [
+        "TestIntegration_AWI_06_UnblockWithoutAWayInIsRefused",
+    ])
+    move(16, 2, migration, 125, [
+        "TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate",
+    ])
+    move(16, 1, migration, 74, [
+        "TestIntegration_SecretVerifierLivesOnlyOnASecretClient",
+        "TestIntegration_ClientSecretVerifierTakesThePasswordProducersValue",
+    ])
+    move(3, 17, ab, 79, [
+        "TestGrantDelegation_GDU05_SetsBoundsAndNoop",
+        "TestGrantDelegation_GD16_PersonAndGroupOnlyFromTheDelegationAccount",
+    ])
+    move(4, 17, ab, 54, [
+        "TestCreateAuthority_IsTheParentWriteTier_NotAPerObjectVerb",
+        "TestPermanentProject_PB25_DeclaredTypeWithoutChainProjectIsRefused",
+    ])
+    move(22, 17, ab, 55, [
+        "TestGrantDelegation_GDU08_ActorAuthorityFirst",
+    ])
     # В этих пакетах дополнение остаётся у исходного владельца. Точные
     # имена на новом исполнителе также проходят обязательную сверку RUN/PASS.
     for pkg, seconds, names in [

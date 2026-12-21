@@ -70,6 +70,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -78,6 +79,8 @@ import (
 	"github.com/PRO-Robotech/corelib/authz"
 	"github.com/PRO-Robotech/corelib/authz/catalogderive"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // OwnDoorProtoPackages — пакеты контракта, чьи службы iam поднимает на своих
@@ -303,18 +306,18 @@ func NewOwnDoor(opts OwnDoorOptions) (*OwnDoor, error) {
 	for _, method := range CallerAuthorityGatedMethods() {
 		bypass[method] = full[method].Extract
 	}
-	newInner := func() *authz.Interceptor {
+	newInner := func(method string) *authz.Interceptor {
 		return authz.NewInterceptor(authz.InterceptorOptions{
 			ServiceName:         "kaname",
 			Map:                 full,
-			Client:              checkAdapter{inner: opts.SelfCheck, decisions: opts.ObjectDecisions},
+			Client:              checkAdapter{inner: opts.SelfCheck, decisions: opts.ObjectDecisions, method: method},
 			Cache:               authz.NewCache(opts.PositiveTTL),
 			Logger:              logger,
 			CheckTimeout:        opts.CheckTimeout,
 			DenyRateLimitPerSec: opts.DenyRateLimitPerSec,
 		})
 	}
-	return &OwnDoor{inner: newInner(), newInner: newInner, bypass: bypass, full: full, liveObjects: opts.ObjectDecisions != nil}, nil
+	return &OwnDoor{inner: newInner(""), newInner: newInner, bypass: bypass, full: full, liveObjects: opts.ObjectDecisions != nil}, nil
 }
 
 // OwnDoor — собственная дверь iam вместе с поправкой на вопросы о правах.
@@ -325,7 +328,7 @@ func NewOwnDoor(opts OwnDoorOptions) (*OwnDoor, error) {
 type OwnDoor struct {
 	inner       *authz.Interceptor
 	liveObjects bool
-	newInner    func() *authz.Interceptor
+	newInner    func(string) *authz.Interceptor
 	published   atomic.Pointer[publicationDoor]
 	// bypass — методы, которыми у модели СПРАШИВАЮТ, а не действуют. Значение —
 	// извлекатель объекта, ВЫВЕДЕННЫЙ из аннотаций контракта: им дверь и решает,
@@ -357,7 +360,7 @@ func (d *OwnDoor) unaryForPublication(snapshot *authzsnapshot.Snapshot) (grpc.Un
 		}
 		if next == nil {
 			next = &publicationDoor{revision: snapshot.Revision, digest: snapshot.Digest, catalogID: snapshot.CatalogID,
-				unary: d.newInner().Unary()}
+				unary: d.newInner("").Unary()}
 		}
 		if d.published.CompareAndSwap(current, next) {
 			return next.unary, nil
@@ -460,7 +463,7 @@ func (d *OwnDoor) unary(fresh bool) grpc.UnaryServerInterceptor {
 		}
 		// A positive cached verdict alone cannot prove the account is still active.
 		if fresh || d.liveObjects {
-			door = d.newInner().Unary()
+			door = d.newInner(info.FullMethod).Unary()
 		}
 		return door(ctx, req, info, handler)
 	}
@@ -478,7 +481,7 @@ func (d *OwnDoor) Stream() grpc.StreamServerInterceptor {
 			return handler(srv, ss)
 		}
 		if d.liveObjects {
-			return d.newInner().Stream()(srv, ss, info, handler)
+			return d.newInner("").Stream()(srv, ss, info, handler)
 		}
 		return door(srv, ss, info, handler)
 	}
@@ -538,16 +541,47 @@ func (d *OwnDoor) Stream() grpc.StreamServerInterceptor {
 type checkAdapter struct {
 	inner     RelationChecker
 	decisions ObjectDecisions
+	method    string // from grpc.UnaryServerInfo, never request metadata
 }
 
 // ObjectDecisions supplies a scoped reader for exactly one request.
 type ObjectDecisions interface {
-	WithActiveObject(context.Context, string, func(RelationChecker) (bool, error)) (bool, error)
+	WithObjectDecision(context.Context, string, func(RelationChecker, bool) (bool, error)) (bool, error)
+}
+
+// AllowMissingUserReset preserves the administrator's NotFound response.
+// Only the two login reset actions may ask. An unknown generation of an
+// existing user is not proof of absence. Never query grants on a missing ID.
+func AllowMissingUserReset(ctx context.Context, reader RelationChecker, subject, id string) (bool, error) {
+	if len(id) != domain.ShortIDLen || !strings.HasPrefix(id, domain.PrefixUser) {
+		return false, nil
+	}
+	probe, ok := reader.(interface {
+		UserAbsent(context.Context, string) (bool, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	admin, err := SubjectIsClusterAdminPlainE(ctx, reader, subject)
+	if err != nil || !admin {
+		return false, err
+	}
+	return probe.UserAbsent(ctx, id)
 }
 
 func (a checkAdapter) Check(ctx context.Context, subject, relation, object string) (bool, error) {
 	if a.decisions != nil {
-		return a.decisions.WithActiveObject(ctx, object, func(reader RelationChecker) (bool, error) {
+		return a.decisions.WithObjectDecision(ctx, object, func(reader RelationChecker, active bool) (bool, error) {
+			if !active {
+				id, user := strings.CutPrefix(object, "iam_user:")
+				if user && relation == "identity_suspender" {
+					switch a.method {
+					case iamv1.UserService_ResetAccessKeys_FullMethodName, iamv1.UserService_ResetSecondFactor_FullMethodName:
+						return AllowMissingUserReset(ctx, reader, subject, id)
+					}
+				}
+				return false, nil
+			}
 			return (checkAdapter{inner: reader}).Check(ctx, subject, relation, object)
 		})
 	}

@@ -148,6 +148,47 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 	door, err := authzguard.NewOwnDoor(authzguard.OwnDoorOptions{SelfCheck: gates, ObjectDecisions: primary, PositiveTTL: time.Hour})
 	require.NoError(t, err)
 	unary := door.Unary()
+	// A missing global identity must reach the reset handlers only for
+	// cloud administrators. Block shares the relation, not the exception.
+	const absent = "usr00000000000000000"
+	for _, tc := range []struct {
+		method, action string
+		request        any
+		reset          bool
+	}{
+		{iamv1.UserService_ResetAccessKeys_FullMethodName, "iam.users.resetAccessKeys", &iamv1.ResetAccessKeysRequest{UserId: absent}, true},
+		{iamv1.UserService_ResetSecondFactor_FullMethodName, "iam.users.resetSecondFactor", &iamv1.ResetSecondFactorRequest{UserId: absent}, true},
+		{iamv1.UserService_Block_FullMethodName, "iam.users.block", &iamv1.BlockUserRequest{UserId: absent}, false},
+	} {
+		for _, who := range []string{user, admin} {
+			want := who == admin && tc.reset
+			actor := operations.WithPrincipal(ctx, operations.Principal{Type: "user", ID: strings.TrimPrefix(who, "user:")})
+			called := false
+			_, e := unary(actor, tc.request, &grpc.UnaryServerInfo{FullMethod: tc.method}, func(context.Context, any) (any, error) {
+				called = true
+				return nil, status.Error(codes.NotFound, "User "+absent+" not found")
+			})
+			if want {
+				require.Equal(t, codes.NotFound, status.Code(e), "%s: %v", tc.action, e)
+			} else {
+				require.Equal(t, codes.PermissionDenied, status.Code(e), "%s: %v", tc.action, e)
+			}
+			require.Equal(t, want, called)
+			q := service.CheckRequest{Subject: who, Resource: service.ResourceRef{Type: "iam_user", ID: absent}, Action: tc.action, RequiredRelation: "identity_suspender"}
+			got, e := svc.Check(ctx, q)
+			require.NoError(t, e)
+			require.Equal(t, want, got.Allowed, tc.action)
+			unrelated, wildcard := q, q
+			unrelated.RequiredRelation = "viewer"
+			wildcard.Resource.ID = "*"
+			many, e := svc.BatchCheck(ctx, []service.CheckRequest{unrelated, q, wildcard})
+			require.NoError(t, e)
+			require.Len(t, many, 3)
+			require.False(t, many[0].Allowed)
+			require.Equal(t, want, many[1].Allowed, tc.action)
+			require.False(t, many[2].Allowed)
+		}
+	}
 	checkPoint := func(who, pid string, allowed bool) {
 		t.Helper()
 		kind, id, found := strings.Cut(who, ":")
@@ -314,4 +355,26 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 	setSuspensionFixture(t, r, r.a, false, 1)
 	validate(true)
 	profiles(ctx, gates, true)
+
+	// A live identity with no generation witness is never a missing user.
+	// Keep the person, the published model and the administrator intact.
+	liveID := strings.TrimPrefix(user, "user:")
+	reset := service.CheckRequest{Subject: admin, Resource: service.ResourceRef{Type: "iam_user", ID: liveID},
+		Action: "iam.users.resetAccessKeys", RequiredRelation: "identity_suspender"}
+	got, err := svc.Check(ctx, reset)
+	require.NoError(t, err)
+	require.True(t, got.Allowed)
+	tag, err := r.admin.Exec(ctx, "DELETE FROM kaname.operation_live_instances WHERE object_type='iam.user' AND object_id=$1", liveID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	got, err = svc.Check(ctx, reset)
+	require.NoError(t, err)
+	require.False(t, got.Allowed)
+	actor := operations.WithPrincipal(ctx, operations.Principal{Type: "user", ID: strings.TrimPrefix(admin, "user:")})
+	_, err = unary(actor, &iamv1.ResetAccessKeysRequest{UserId: liveID}, &grpc.UnaryServerInfo{FullMethod: iamv1.UserService_ResetAccessKeys_FullMethodName},
+		func(context.Context, any) (any, error) {
+			t.Fatal("allowed reset without an identity generation")
+			return nil, nil
+		})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
 }

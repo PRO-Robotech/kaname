@@ -96,6 +96,19 @@ type primaryDecisionReader struct {
 	tx pgx.Tx
 }
 
+// Admission and relation queries use the same pgx transaction.
+func (primaryDecisionReader) RequiresSerialChecks() bool { return true }
+
+// UserAbsent checks physical absence on the same primary snapshot as
+// the decision. A missing live-target witness alone is insufficient.
+func (r primaryDecisionReader) UserAbsent(ctx context.Context, id string) (bool, error) {
+	var absent bool
+	if err := r.tx.QueryRow(ctx, "SELECT NOT EXISTS (SELECT FROM ONLY kaname.users WHERE id=$1)", id).Scan(&absent); err != nil {
+		return false, errors.Join(iamerr.ErrUnavailable, err)
+	}
+	return absent, nil
+}
+
 func (r primaryDecisionReader) LiveSessionOf(ctx context.Context, id domain.HumanSessionID, person domain.UserID, at time.Time) (domain.HumanSession, bool, error) {
 	return liveSessionOf(ctx, r.tx, id, person, at)
 }
@@ -163,20 +176,17 @@ func (r *PrimaryAccountDecisions) WithAccountDecisions(ctx context.Context, targ
 	return ctx.Err()
 }
 
-// WithActiveObject keeps the object check and any administrator fallback
-// inside the primary transaction. Missing and suspended targets both deny.
-func (r *PrimaryAccountDecisions) WithActiveObject(ctx context.Context, object string, read func(authzguard.RelationChecker) (bool, error)) (bool, error) {
+// WithObjectDecision keeps the scope verdict, object check and any
+// administrator fallback inside a single primary transaction.
+func (r *PrimaryAccountDecisions) WithObjectDecision(ctx context.Context, object string, read func(authzguard.RelationChecker, bool) (bool, error)) (bool, error) {
 	kind, id, ok := strings.Cut(object, ":")
 	if !ok || kind == "" || id == "" || read == nil {
 		return false, nil
 	}
 	var allowed bool
 	err := r.WithAccountDecisions(ctx, []service.ResourceRef{{Type: kind, ID: id}}, func(reader service.DecisionReader, _ time.Time, active []bool) error {
-		if !active[0] {
-			return nil
-		}
 		var e error
-		allowed, e = read(reader)
+		allowed, e = read(reader, active[0])
 		return e
 	})
 	if err != nil {
@@ -187,7 +197,10 @@ func (r *PrimaryAccountDecisions) WithActiveObject(ctx context.Context, object s
 
 // Check is used for delegated access to another person's decisions.
 func (r *PrimaryAccountDecisions) Check(ctx context.Context, subject, relation, object string) (bool, error) {
-	return r.WithActiveObject(ctx, object, func(reader authzguard.RelationChecker) (bool, error) {
+	return r.WithObjectDecision(ctx, object, func(reader authzguard.RelationChecker, active bool) (bool, error) {
+		if !active {
+			return false, nil
+		}
 		return reader.Check(ctx, subject, relation, object)
 	})
 }

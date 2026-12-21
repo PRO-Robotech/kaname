@@ -67,6 +67,9 @@ type publicReader struct {
 	*authzcascade.Client
 }
 
+// Admission and relation queries use the same pgx transaction.
+func (*publicReader) RequiresSerialChecks() bool { return true }
+
 // Apply scope predicates in SQL, before ORDER BY, LIMIT, counts or lookahead.
 // Scope is resolved from the target itself, never a user's default account.
 type publicView bool
