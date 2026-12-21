@@ -97,8 +97,8 @@ func (w *writeTx) ProjectsW() project.WriterIface {
 }
 func (w *writeTx) UsersW() user.WriterIface {
 	return &userWriter{
-		userReader:         userReader{tx: w.tx},
-		membershipHintSink: &w.membershipHint,
+		userReader:       userReader{tx: w.tx},
+		membershipWriter: w,
 	}
 }
 func (w *writeTx) ServiceAccountsW() service_account.WriterIface {

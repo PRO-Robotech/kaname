@@ -240,6 +240,20 @@ func (g *personalBootstrapGrant) Recheck(ctx context.Context, tx pgx.Tx) error {
 			return kaname.ErrAuthorityClassificationChanged
 		}
 	}
+	if !g.in.Fresh {
+		// Activation consumes the old invitation under the bootstrap
+		// fence. A fresh registration has no previous account.
+		if err := chargeNativePolicyBudget(source.budget, 1, 1); err != nil {
+			return err
+		}
+		var active bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM kaname.active_account_ids WHERE account_id=$1)`, g.in.PreviousAccount).Scan(&active); err != nil {
+			return err
+		}
+		if !active {
+			return personalBootstrapDenied()
+		}
+	}
 	if g.serviceOrigin {
 		if err := requirePersonalBootstrapServiceOrigin(ctx, tx, source.budget, g.in.UserID, g.in.PreviousAccount); err != nil {
 			return err

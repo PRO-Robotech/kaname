@@ -292,6 +292,18 @@ func TestUserInvite_S05_ActivateInvite_Happy(t *testing.T) {
 
 	// Activate
 	markAddressVerified(t, ctx, pool, pending.ID)
+	const change = `UPDATE kaname.authority_account_access_state SET suspended=$2,revision=revision+1 WHERE account_id=$1 AND suspended<>$2`
+	tag, err := pool.Exec(ctx, change, accID, true)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	denied, err := repo.Writer(ctx)
+	require.NoError(t, err)
+	_, err = denied.UsersW().ActivateInvite(ctx, pending.ID, domain.ExternalSubject("external-sub-s05"), domain.DisplayName("Real Name"))
+	require.ErrorIs(t, err, iamerr.ErrNotFound)
+	require.NoError(t, denied.Rollback(ctx))
+	tag, err = pool.Exec(ctx, change, accID, false)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
 	w2, err := repo.Writer(ctx)
 	require.NoError(t, err)
 	defer func() { _ = w2.Rollback(ctx) }()

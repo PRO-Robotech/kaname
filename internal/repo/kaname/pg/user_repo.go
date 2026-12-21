@@ -575,13 +575,25 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 
 type userWriter struct {
 	userReader
-	// membershipHintSink — обратный указатель в объемлющую writeTx (ставится
-	// `writeTx.UsersW`). Исключение из аккаунта отвергается ОТЛОЖЕННЫМ
-	// триггером, то есть на COMMIT, а не на своём стейтменте: к моменту отказа
-	// вызывающий из виду потерян, и назвать в тексте человека и аккаунт можно
-	// только тем, что писатель оставил здесь. Тот же приём, что у
-	// `ownerFKHintSink` соседа, и по той же причине.
-	membershipHintSink *string
+	// The enclosing transaction owns both the membership fence and
+	// the user/account hint for a deferred refusal at commit.
+	membershipWriter *writeTx
+}
+
+// Signed identity participants and the compatibility Writer already hold
+// the global fence. Cover renewals and no-op removals as well as row changes.
+func (w *userWriter) requireMembershipAccount(ctx context.Context, account domain.AccountID) error {
+	if w.membershipWriter == nil {
+		return iamerr.ErrUnavailable
+	}
+	ok, err := w.membershipWriter.LockActiveAccounts(ctx, account)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return iamerr.ErrPermissionDenied
+	}
+	return nil
 }
 
 // InsertPending — «человек существует и приглашён в ЭТОТ аккаунт», атомарно и
@@ -597,6 +609,11 @@ type userWriter struct {
 // стейтмента нельзя — между ними встала бы точка, в которой человек есть, а
 // приглашение потерялось.
 func (w *userWriter) InsertPending(ctx context.Context, u domain.User, inviteExpiresAt time.Time) (domain.User, bool, error) {
+	if u.AccountID != "" {
+		if err := w.requireMembershipAccount(ctx, u.AccountID); err != nil {
+			return domain.User{}, false, err
+		}
+	}
 	now := time.Now().UTC()
 	// СРОК — свойство ВЫДАННОГО приглашения, поэтому он записывается здесь, в
 	// момент выдачи, а не вычисляется при выкупе от времени заведения: правка
@@ -741,7 +758,12 @@ func (w *userWriter) activateInvite(ctx context.Context, userID domain.UserID, a
 		       invite_status = 'ACTIVE'
 		 WHERE id = $3
 		   AND ($4::text IS NULL OR account_id IS NOT DISTINCT FROM NULLIF($4, ''))
-		   AND invite_status = 'PENDING'
+           AND EXISTS (
+             SELECT FROM kaname.memberships m
+             JOIN kaname.active_account_ids a ON a.account_id=m.account_id
+             WHERE m.user_id=users.id AND m.state='PENDING'
+           )
+           AND invite_status = 'PENDING'
 		   AND (invite_expires_at IS NULL OR invite_expires_at > now())
 		   AND email_verified_at IS NOT NULL
 		   %s
@@ -1214,11 +1236,12 @@ func escapeLikePattern(s string) string { return likePatternEscaper.Replace(s) }
 // перехода и называет один аккаунт из многих; править её отсюда значило бы
 // менять предмет, которого этот вызов не касается.
 func (w *userWriter) RemoveMembership(ctx context.Context, userID domain.UserID, accountID domain.AccountID) (bool, error) {
+	if err := w.requireMembershipAccount(ctx, accountID); err != nil {
+		return false, err
+	}
 	// Подсказка ставится ДО стейтмента: отказ придёт на COMMIT, и к тому моменту
 	// ни человек, ни аккаунт из аргументов уже недоступны отображению ошибок.
-	if w.membershipHintSink != nil {
-		*w.membershipHintSink = string(userID) + "|" + string(accountID)
-	}
+	w.membershipWriter.membershipHint = string(userID) + "|" + string(accountID)
 	// СНЯТИЕ УЧАСТИЯ ОБЕСЦЕНИВАЕТ НЕВЫКУПЛЕННОЕ ПРИГЛАШЕНИЕ — ОДНИМ ОПЕРАТОРОМ
 	// (приёмка ID-MAIL-1, §10 п. 16, MAIL-24/MAIL-46).
 	//

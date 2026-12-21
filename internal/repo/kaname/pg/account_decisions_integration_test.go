@@ -42,11 +42,16 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 		return "user:" + id
 	}
 	user, admin := principal(r.a), principal(r.b)
+	// The same subject must still reach a foreign grant in B even when
+	// issuing another key for its service account in A is prohibited.
+	sa := "service_account:" + string(seedSA(t, r.ctx, owner, domain.AccountID(r.a), "decision-sa").ID)
 	_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject) VALUES
  ('account',$1,'viewer',$5),('account',$2,'viewer',$5),
  ('project',$3,'viewer',$5),('project',$4,'viewer',$5),
  ('project',$3,'v_get',$5),('project',$4,'v_get',$5),
- ('cluster',$6,'system_admin',$7)`, r.a, r.b, pa, pb, user, domain.ClusterSingletonID, admin)
+ ('cluster',$6,'system_admin',$7),
+ ('project',$3,'viewer',$8), ('project',$4,'viewer',$8),
+ ('project',$3,'v_get',$8), ('project',$4,'v_get',$8)`, r.a, r.b, pa, pb, user, domain.ClusterSingletonID, admin, sa)
 	require.NoError(t, err)
 	_, err = r.admin.Exec(r.ctx, `INSERT INTO kaname.resource_mirror
  (object_type,object_id,parent_project_id,parent_account_id)
@@ -75,7 +80,9 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 	unary := door.Unary()
 	checkPoint := func(who, pid string, allowed bool) {
 		t.Helper()
-		actor := operations.WithPrincipal(ctx, operations.Principal{Type: "user", ID: strings.TrimPrefix(who, "user:")})
+		kind, id, found := strings.Cut(who, ":")
+		require.True(t, found)
+		actor := operations.WithPrincipal(ctx, operations.Principal{Type: kind, ID: id})
 		called := false
 		_, e := unary(actor, &iamv1.GetProjectRequest{ProjectId: pid}, &grpc.UnaryServerInfo{FullMethod: iamv1.ProjectService_Get_FullMethodName},
 			func(context.Context, any) (any, error) { called = true; return &iamv1.Project{}, nil })
@@ -94,6 +101,8 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 	qpb.Resource = service.ResourceRef{Type: "project", ID: pb}
 	qpa.Action = "iam.project.viewer"
 	qpb.Action = qpa.Action
+	saA, saB := qpa, qpb
+	saA.Subject, saB.Subject = sa, sa
 	ga, gb := qa, qb
 	ga.Subject, gb.Subject = admin, admin
 	ga.RequiredRelation, gb.RequiredRelation = "owner", "owner"
@@ -116,7 +125,7 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 			require.Equal(t, []bool{true, true, true, open, true, false, false, false}, got)
 			return nil
 		}))
-		for _, who := range []string{user, admin} {
+		for _, who := range []string{user, admin, sa} {
 			checkPoint(who, pa, open)
 			checkPoint(who, pb, true)
 		}
@@ -130,8 +139,8 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 		require.Equal(t, []string{bad.Error()}, mixed[0].DenyReasons)
 		require.Equal(t, open, mixed[1].Allowed)
 		require.True(t, mixed[2].Allowed)
-		requests := []service.CheckRequest{qa, qb, ga, gb, qpa, qpb, qa, wildcard, global}
-		expected := []bool{open, true, open, true, open, true, open, false, true}
+		requests := []service.CheckRequest{qa, qb, ga, gb, qpa, qpb, qa, wildcard, global, saA, saB}
+		expected := []bool{open, true, open, true, open, true, open, false, true, open, true}
 		results, e := svc.BatchCheck(ctx, requests)
 		require.NoError(t, e)
 		require.Len(t, results, len(requests))
@@ -203,6 +212,32 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 		require.True(t, ok)
 		return nil
 	}))
+	validate(false)
+
+	// Remove only the status source in this disposable database. All the
+	// positive grants, the primary connection and the pinned model survive.
+	// Neither cached success nor system_admin may substitute for fresh state.
+	_, e = r.admin.Exec(ctx, "ALTER VIEW kaname.active_account_ids RENAME TO unavailable_account_ids")
+	require.NoError(t, e)
+	for _, q := range []service.CheckRequest{qa, qb, ga, gb, saA, saB} {
+		result, err := svc.Check(ctx, q)
+		require.ErrorIs(t, err, iamerr.ErrUnavailable)
+		require.Nil(t, result)
+	}
+	batch, e = svc.BatchCheck(ctx, []service.CheckRequest{qa, qb})
+	require.ErrorIs(t, e, iamerr.ErrUnavailable)
+	require.Nil(t, batch)
+	for _, pid := range []string{pa, pb} {
+		actor := operations.WithPrincipal(ctx, operations.Principal{Type: "user", ID: strings.TrimPrefix(admin, "user:")})
+		_, err := unary(actor, &iamv1.GetProjectRequest{ProjectId: pid}, &grpc.UnaryServerInfo{FullMethod: iamv1.ProjectService_Get_FullMethodName},
+			func(context.Context, any) (any, error) {
+				t.Fatal("reached a resource without the account status source")
+				return nil, nil
+			})
+		require.Equal(t, codes.Unavailable, status.Code(err))
+	}
+	_, e = r.admin.Exec(ctx, "ALTER VIEW kaname.unavailable_account_ids RENAME TO active_account_ids")
+	require.NoError(t, e)
 	validate(false)
 	setSuspensionFixture(t, r, r.a, false, 1)
 	validate(true)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/stretchr/testify/require"
 )
@@ -40,6 +41,43 @@ func TestOperationSession_DistinctAccountsOnePerson(t *testing.T) {
 	second := issue("oh18b", domain.OperationScope{AccountID: b})
 	global := issue("oh18g", domain.OperationScope{Global: true})
 	legacy := issue("oh18n", domain.OperationScope{})
+	// A user with two tenant scopes must keep the global session and B
+	// while both a fresh A bearer and rotation of the first one are refused.
+	renew := func(id domain.HumanSessionID, fresh domain.AccountID) error {
+		t.Helper()
+		w, err := repo.Writer(ctx)
+		require.NoError(t, err)
+		defer func() { _ = w.Rollback(ctx) }()
+		token, err := domain.NewSessionBearer()
+		require.NoError(t, err)
+		if fresh != "" {
+			s := hsSession(user, "oh18new-"+string(fresh), time.Now().UTC().Add(-time.Minute))
+			s.OperationScope = domain.OperationScope{AccountID: fresh}
+			err = w.InsertSession(ctx, s, token.Digest())
+		} else {
+			err = w.RotateBearer(ctx, id, token.Digest(), time.Now().UTC())
+		}
+		if err != nil {
+			return err
+		}
+		return w.Commit(ctx)
+	}
+	suspend := func(on bool) {
+		t.Helper()
+		tag, err := pool.Exec(ctx, `UPDATE kaname.authority_account_access_state SET suspended=$2,revision=revision+1 WHERE account_id=$1 AND suspended<>$2`, a, on)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+	}
+	require.NoError(t, renew(first, ""))
+	suspend(true)
+	require.ErrorIs(t, renew(first, ""), iamerr.ErrPermissionDenied)
+	require.ErrorIs(t, renew("", a), iamerr.ErrPermissionDenied)
+	require.NoError(t, renew("", b))
+	require.NoError(t, renew(second, ""))
+	require.NoError(t, renew(global, ""))
+	suspend(false)
+	require.NoError(t, renew("", a))
+	require.NoError(t, renew(first, ""))
 	check := func(person domain.UserID, session domain.HumanSessionID, credential string, expected domain.OperationScope) {
 		t.Helper()
 		id, scope, ok, err := repo.OperationSession(ctx, person, session, credential)

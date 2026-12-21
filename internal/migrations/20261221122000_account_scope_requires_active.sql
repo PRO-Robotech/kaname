@@ -41,7 +41,15 @@ BEGIN
     IF TG_WHEN <> 'AFTER' OR TG_LEVEL <> 'ROW' THEN
         RAISE EXCEPTION 'Invalid account scope trigger' USING ERRCODE='42501';
     END IF;
-    IF TG_RELID IN ('kaname.access_bindings'::regclass,'kaname.access_binding_subjects'::regclass) THEN
+    IF TG_RELID='kaname.human_sessions'::regclass THEN
+        -- operation_bind_session has already resolved the immutable scope.
+        -- Do not infer this restriction from a person's home account.
+        IF kaname.operation_hold_active_account(NEW.operation_account_id,NEW.operation_account_generation)
+           IS DISTINCT FROM true THEN
+            RAISE EXCEPTION 'Permission denied' USING ERRCODE='42501',CONSTRAINT='account_scope_suspended';
+        END IF;
+        RETURN NULL;
+    ELSIF TG_RELID IN ('kaname.access_bindings'::regclass,'kaname.access_binding_subjects'::regclass) THEN
         IF TG_RELID='kaname.access_bindings'::regclass AND TG_OP='UPDATE' THEN
             -- Only a proven expiry may remove a grant while suspended.
             -- No extra changes to its scope, labels or contents are allowed.
@@ -59,6 +67,25 @@ BEGIN
         IF TG_OP <> 'DELETE' THEN
             dst:=kaname.account_binding_owner(NEW.resource_type,NEW.resource_id);
         END IF;
+    ELSIF TG_RELID='kaname.memberships'::regclass THEN
+        -- Checked at the same deferred boundary as the two initially
+        -- deferred FKs. Bootstrap may insert the person before the account.
+        -- A removed parent already has its own admission. A live pair never
+        -- qualifies for the cascade exception, even on a direct DELETE.
+        IF TG_OP='DELETE' AND (
+                NOT EXISTS (SELECT FROM ONLY kaname.users WHERE id=OLD.user_id)
+                OR NOT EXISTS (SELECT FROM ONLY kaname.accounts WHERE id=OLD.account_id)) THEN
+            IF (SELECT count(*) FROM pg_catalog.pg_constraint c
+                WHERE c.conrelid=TG_RELID AND c.contype='f' AND c.convalidated
+                    AND c.confdeltype='c' AND
+                    ((c.conname='memberships_user_fk' AND c.confrelid='kaname.users'::regclass)
+                    OR (c.conname='memberships_account_fk' AND c.confrelid='kaname.accounts'::regclass)))=2 THEN
+                RETURN NULL;
+            END IF;
+            RAISE EXCEPTION 'Unconfirmed membership parent' USING ERRCODE='55000',CONSTRAINT='account_scope_unconfirmed';
+        END IF;
+        IF TG_OP <> 'INSERT' THEN src:=OLD.account_id; END IF;
+        IF TG_OP <> 'DELETE' THEN dst:=NEW.account_id; END IF;
     ELSIF TG_RELID='kaname.group_members'::regclass THEN
         IF TG_OP <> 'INSERT' THEN
             SELECT g.account_id INTO src FROM ONLY kaname.groups g WHERE g.id=OLD.group_id;
@@ -123,6 +150,16 @@ END $$;
 REVOKE ALL ON FUNCTION kaname.account_scope_requires_active() FROM PUBLIC;
 CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON kaname.projects
     FOR EACH ROW EXECUTE FUNCTION kaname.account_scope_requires_active();
+CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OF bearer_digest
+    ON kaname.human_sessions FOR EACH ROW WHEN (NEW.operation_scope='account')
+    EXECUTE FUNCTION kaname.account_scope_requires_active();
+-- Protect creation, removal and reassignment of membership. The state of
+-- an existing membership is a projection of global identity activation.
+-- Its existing trigger and signed admission must remain atomic across all
+-- memberships. It can never make a suspended account visible.
+CREATE CONSTRAINT TRIGGER account_scope_requires_active
+    AFTER INSERT OR DELETE OR UPDATE OF id,user_id,account_id ON kaname.memberships
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kaname.account_scope_requires_active();
 CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON kaname.group_members
     FOR EACH ROW EXECUTE FUNCTION kaname.account_scope_requires_active();
 CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON kaname.groups
@@ -152,6 +189,8 @@ END
 $guard$;
 -- +goose StatementEnd
 DROP TRIGGER account_scope_requires_active ON kaname.projects;
+DROP TRIGGER account_scope_requires_active ON kaname.human_sessions;
+DROP TRIGGER account_scope_requires_active ON kaname.memberships;
 DROP TRIGGER account_scope_requires_active ON kaname.group_members;
 DROP TRIGGER account_scope_requires_active ON kaname.groups;
 DROP TRIGGER account_scope_requires_active ON kaname.service_accounts;
