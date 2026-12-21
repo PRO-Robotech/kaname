@@ -33,7 +33,7 @@ func OpenResourceRead(ctx context.Context, repo kaname.Repository, relations cli
 		return ResourceRead{}, MapRepoErr(err)
 	}
 	v.snapshot = rd
-	v.Repo = borrowedRepo{rd}
+	v.Repo = BorrowReader(rd)
 	if relations != nil {
 		v.Relations = rd
 	}
@@ -48,6 +48,9 @@ func (v ResourceRead) Close(ctx context.Context) {
 		_ = v.snapshot.Rollback(ctx)
 	}
 }
+
+// BorrowReader allows nested reads without closing the caller's snapshot.
+func BorrowReader(rd kaname.Reader) kaname.Repository { return borrowedRepo{rd} }
 
 type borrowedRepo struct{ rd kaname.Reader }
 

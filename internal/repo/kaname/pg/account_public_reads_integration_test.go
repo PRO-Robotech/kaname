@@ -70,8 +70,9 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 	fullContractActivate(t, r)
 	_, err = owner.BootstrapCatalogPublication(r.ctx, r.bundle, nil)
 	require.NoError(t, err)
-	_, err = repo.Reader(r.ctx)
+	unpinned, err := repo.Reader(r.ctx)
 	require.ErrorIs(t, err, iamerr.ErrUnavailable)
+	require.Nil(t, unpinned)
 	publication, err := kanamepg.NewCatalogRepo(r.runtime).LoadActivePublication(r.ctx)
 	require.NoError(t, err)
 	pinned, err := authzsnapshot.WithContext(r.ctx, &publication)
@@ -190,7 +191,34 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 		}
 	}
 	check(false)
-	setSuspensionFixture(t, r, r.a, true, 0)
+	expand := abapp.NewExpandAccessUseCase(primary, nil)
+	_, _, err = expand.Execute(operations.WithPrincipal(r.ctx, operations.Principal{Type: "user", ID: admin}), "project", string(middle.ID), "viewer", 1)
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	// The operation has admitted A and the operator. Suspend A before
+	// enumeration. Only the already open snapshot may still see A.
+	func() {
+		rd, err := primary.OpenActiveExpansion(ctx, "project", string(middle.ID))
+		require.NoError(t, err)
+		defer rd.Rollback(ctx)
+		allowed, err := rd.Check(ctx, "user:"+admin, "system_admin", "cluster:"+domain.ClusterSingletonID)
+		require.NoError(t, err)
+		require.True(t, allowed)
+		setSuspensionFixture(t, r, r.a, true, 0)
+		_, err = rd.Projects().Get(ctx, middle.ID)
+		require.NoError(t, err)
+		users, _, err := rd.ListUsers(ctx, "project", string(middle.ID), "viewer", []string{"user"})
+		require.NoError(t, err)
+		require.Contains(t, users, "user:"+admin)
+	}()
+	for _, target := range []string{string(middle.ID), "absent"} {
+		rows, more, err := expand.Execute(ctx, "project", target, "viewer", 1)
+		require.Equal(t, codes.PermissionDenied, status.Code(err), "%v", err)
+		require.Equal(t, "permission denied", status.Convert(err).Message())
+		require.Nil(t, rows)
+		require.False(t, more)
+	}
+	_, _, err = expand.Execute(ctx, "project", string(last.ID), "viewer", 1)
+	require.NoError(t, err)
 	require.Empty(t, page(cursor, last.ID))
 	require.Empty(t, page(page("", first.ID), last.ID))
 	_, err = get.Execute(ctx, middle.ID)
@@ -200,6 +228,9 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 	check(true)
 	setSuspensionFixture(t, r, r.a, false, 1)
 	require.NotEmpty(t, page(cursor, middle.ID))
+	rows, _, err := expand.Execute(ctx, "project", string(middle.ID), "viewer", 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
 	check(false)
 }
 

@@ -33,10 +33,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzmap"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
 
 // defaultExpandResults / maxExpandResults — the CLIENT-side trim of the
@@ -83,35 +85,37 @@ type Principal struct {
 	ID   domain.SubjectID
 }
 
-type ExpandAccessUseCase struct {
-	lister PrincipalLister
-	// repo + relations back the per-object grant-authority gate. Execute ALWAYS
-	// requires the caller to hold grant-authority/admin on the target object's
-	// scope BEFORE the principals are resolved — the SAME requireGrantAuthority
-	// predicate ListByScope/ListByRole enforce (read==enforce: a caller may expand
-	// "who can do X" only on objects they are themselves authorized to administer).
-	// repo is nil-safe: for leaf FGA objects (compute.instance, …) authority
-	// resolves purely through the FGA admin path, so only relations is strictly
-	// required. Both nil is not a bypass — it is an unresolvable authority, and the
-	// gate denies.
+type ExpansionSource interface {
+	OpenActiveExpansion(context.Context, string, string) (kaname.PrincipalSnapshot, error)
+}
+
+type expansionRead struct {
 	repo      Repo
 	relations clients.RelationStore
-	logger    *slog.Logger
+	lister    PrincipalLister
+	close     func()
 }
 
-func NewExpandAccessUseCase(l PrincipalLister) *ExpandAccessUseCase {
-	return &ExpandAccessUseCase{lister: l}
+type ExpandAccessUseCase struct {
+	open   func(context.Context, string, string) (expansionRead, error)
+	logger *slog.Logger
 }
 
-// WithGrantAuthority wires the per-object authority gate. repo resolves the
-// owner-path for hierarchy scopes (account/project); relations resolves the
-// delegated-admin FGA path for every scope. Mirrors the WithRelationStore wiring
-// on Create/Delete/ListByScope. Logger is used for failure diagnostics.
-func (u *ExpandAccessUseCase) WithGrantAuthority(repo Repo, relations clients.RelationStore, logger *slog.Logger) *ExpandAccessUseCase {
-	u.repo = repo
-	u.relations = relations
-	u.logger = logger
-	return u
+func NewExpandAccessUseCase(source ExpansionSource, logger *slog.Logger) *ExpandAccessUseCase {
+	return &ExpandAccessUseCase{logger: logger, open: func(ctx context.Context, kind, id string) (expansionRead, error) {
+		if source == nil {
+			return expansionRead{}, authzguard.PermissionDenied()
+		}
+		rd, err := source.OpenActiveExpansion(ctx, kind, id)
+		if err != nil {
+			return expansionRead{}, hideObjectExistence(shared.MapRepoErr(err))
+		}
+		if rd == nil {
+			return expansionRead{}, authzguard.AuthzBackendUnavailable()
+		}
+		return expansionRead{repo: shared.BorrowReader(rd), relations: rd, lister: rd,
+			close: func() { _ = rd.Rollback(ctx) }}, nil
+	}}
 }
 
 // Execute resolves <relation> on <objectType>:<objectID> into concrete
@@ -182,26 +186,17 @@ func (u *ExpandAccessUseCase) Execute(ctx context.Context, objectType, objectID,
 		// пара разбирается — идём дальше, к стражу прав
 	}
 
-	// Per-object authority gate (read==enforce). The caller may expand "who
-	// can do <relation> on <object>" ONLY if they hold grant-authority/admin on the
-	// object's scope — the SAME predicate ListByScope/ListByRole enforce. This
-	// runs BEFORE the principal resolution, so an unauthorized caller never observes
-	// the effective principals (no authz-topology / membership leak).
-	//
-	// UNCONDITIONAL. It used to run only `if u.repo != nil || u.relations != nil`,
-	// which made the single narrowing this RPC has depend on a composition-root
-	// setter: a build that forgot WithGrantAuthority answered "who can act on this
-	// object" — people and machine accounts, groups already expanded — to any
-	// authenticated caller, on any object, with nothing failing anywhere. The
-	// catalog entry cannot catch that either: it asks `viewer` on the cluster
-	// singleton, a relation the bootstrap grants to the class `authenticated` so the global
-	// reference catalog stays readable, so every authenticated subject is already
-	// through the front door by the time execution reaches here.
-	//
-	// Unwired now means unresolvable authority, and unresolvable authority is a
-	// denial: requireGrantAuthority's own paths are fail-closed on nil ports, so
-	// calling it always yields PermissionDenied rather than an accidental pass.
-	if err := requireGrantAuthority(ctx, u.repo, u.relations, objectType, objectID); err != nil {
+	// Check the target before the administrator fast path. Keep the same
+	// snapshot open through the last page, including subject admission.
+	if u.open == nil {
+		return nil, false, authzguard.PermissionDenied()
+	}
+	view, err := u.open(ctx, objectType, objectID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer view.close()
+	if err := requireGrantAuthority(ctx, view.repo, view.relations, objectType, objectID); err != nil {
 		return nil, false, hideObjectExistence(err)
 	}
 	limit := maxResults
@@ -221,7 +216,7 @@ func (u *ExpandAccessUseCase) Execute(ctx context.Context, objectType, objectID,
 	// continued. It has to come from the store: the enumeration is bounded
 	// upstream, and no comparison against our own trim can observe a cut made
 	// before the answer reached us.
-	principals, storeTruncated, err := u.lister.ListUsers(ctx, objectType, objectID, relation, expandUserTypes)
+	principals, storeTruncated, err := view.lister.ListUsers(ctx, objectType, objectID, relation, expandUserTypes)
 	if err != nil {
 		if u.logger != nil {
 			u.logger.WarnContext(ctx, "ExpandAccess ListUsers failed",

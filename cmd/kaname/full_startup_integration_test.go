@@ -46,7 +46,12 @@ import (
 // реальный production handler. Авторизующих tuples или permissive ports нет.
 func fullStartupSeedPerson(t *testing.T, ctx context.Context, pool *pgxpool.Pool, label string) (string, string) {
 	t.Helper()
-	user, account := ids.NewID(domain.PrefixUser), ids.NewID(domain.PrefixAccount)
+	return fullStartupSeedPersonIn(t, ctx, pool, label, ids.NewID(domain.PrefixAccount))
+}
+
+func fullStartupSeedPersonIn(t *testing.T, ctx context.Context, pool *pgxpool.Pool, label, account string) (string, string) {
+	t.Helper()
+	user := ids.NewID(domain.PrefixUser)
 	tx, err := pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()

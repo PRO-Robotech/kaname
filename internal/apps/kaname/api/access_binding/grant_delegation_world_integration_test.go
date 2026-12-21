@@ -377,7 +377,7 @@ func (w *gdWorld) buildHandlers() {
 		WithUpdate(update).
 		WithRevoke(w.abRevoke).
 		WithListByRole(accessbindingapp.NewListByRoleUseCase(w.repo).WithRelationStore(w.door, nil)).
-		WithExpandAccess(accessbindingapp.NewExpandAccessUseCase(w.door).WithGrantAuthority(w.repo, w.door, nil))
+		WithExpandAccess(accessbindingapp.NewFixtureExpansion(w.door, w.repo, w.door, nil))
 
 	w.projects = projectapp.NewHandler(
 		projectapp.NewCreateProjectUseCase(w.repo, w.ops).WithRelationStore(w.door, nil),

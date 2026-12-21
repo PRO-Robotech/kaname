@@ -5,8 +5,11 @@ package pg
 
 import (
 	"context"
+	"errors"
 
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
 
@@ -26,11 +29,37 @@ func (v *publicViews) Reader(ctx context.Context) (kaname.Reader, error) {
 }
 
 func (v *publicViews) OpenResourceSnapshot(ctx context.Context) (kaname.ResourceSnapshot, error) {
-	d, _, err := v.decisions.beginRead(ctx)
+	rd, err := v.decisions.openPublicReader(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return rd, nil
+}
+
+func (r *PrimaryAccountDecisions) openPublicReader(ctx context.Context) (*publicReader, error) {
+	d, _, err := r.beginRead(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return &publicReader{readTx: &readTx{tx: d.tx, view: true}, Client: d.Client}, nil
+}
+
+// Even a cluster administrator may only enumerate an active target.
+// A missing target must give the same answer as a suspended one.
+func (r *PrimaryAccountDecisions) OpenActiveExpansion(ctx context.Context, kind, id string) (kaname.PrincipalSnapshot, error) {
+	rd, err := r.openPublicReader(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var active bool
+	err = rd.tx.QueryRow(ctx, "SELECT ("+decisionScopes+")[1]", []string{kind}, []string{id}, domain.ClusterSingletonID).Scan(&active)
+	if err != nil || !active {
+		if cleanup := rollbackInstallation(ctx, rd.tx); cleanup != nil || err != nil {
+			return nil, errors.Join(iamerr.ErrUnavailable, err, cleanup)
+		}
+		return nil, iamerr.ErrPermissionDenied
+	}
+	return rd, nil
 }
 
 type publicReader struct {

@@ -3,7 +3,11 @@
 
 package kaname
 
-import "github.com/PRO-Robotech/kaname/internal/clients"
+import (
+	"context"
+
+	"github.com/PRO-Robotech/kaname/internal/clients"
+)
 
 // ResourceSnapshot judges permissions using exactly the state used to read
 // the resource page, including its cursor and any secondary lookups.
@@ -11,4 +15,12 @@ type ResourceSnapshot interface {
 	Reader
 	clients.RelationStore
 	clients.RelationQueries
+}
+
+// PrincipalSnapshot binds the target, owner, authority and every page of
+// effective principals to the same primary snapshot.
+type PrincipalSnapshot interface {
+	Reader
+	clients.RelationStore
+	ListUsers(context.Context, string, string, string, []string) ([]string, bool, error)
 }

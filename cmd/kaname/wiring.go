@@ -715,12 +715,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// (раскрывает множества пользователей групп через ListSubjects двери).
 	abListByRole := accessbindingapp.NewListByRoleUseCase(views).
 		WithRelationStore(relationStore, logger)
-	// ExpandAccess: дверь решения также раскрывает множества пользователей (ListSubjects)
-	// И RelationStore для стража полномочий выдачи по объекту (В3 — вызывающий может
-	// раскрывать «кто может X» только на объектах, которыми им разрешено управлять, по
-	// ТОМУ ЖЕ предикату requireGrantAuthority, который применяют ListByScope/ListByRole).
-	abExpandAccess := accessbindingapp.NewExpandAccessUseCase(relationStore).
-		WithGrantAuthority(kanameRepo, relationStore, logger)
+	abExpandAccess := accessbindingapp.NewExpandAccessUseCase(accountDecisions, logger)
 	// Делегированный путь права выдавать (kaname#986, Р2): делегат выдаёт, отзывает
 	// и удаляет выдачи в пределах своего делегирования. Один экземпляр на три глагола
 	// — тот же, что у мира проб (`gdWireGrantPath`).

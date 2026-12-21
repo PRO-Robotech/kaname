@@ -147,6 +147,13 @@ func TestAccountSuspensionCommands(t *testing.T) {
 		return op.ID
 	}
 	denied(in, codes.PermissionDenied)
+	missing := in
+	missing.Account = "aid36-absent"
+	denied(missing, codes.PermissionDenied)
+	for _, id := range []domain.AccountID{in.Account, missing.Account} {
+		denied(domain.AccountAccessChange{Account: id, Reason: domain.ResumeAfterAbuse, ExpectedRevision: 1, Key: "aid36-resume"}, codes.PermissionDenied)
+	}
+	checkTransitions(t, r, 0, 0)
 	grant, err := f.grant.Execute(f.ctx(), iamv1.ClusterGrantSubjectType_USER, operator)
 	require.NoError(t, err)
 	require.Nil(t, grant.GetError())

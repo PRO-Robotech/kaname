@@ -18,10 +18,12 @@ import (
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/principalwire"
+	accessbindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
 	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
+	resourcemetadataapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/resource_metadata"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
@@ -42,6 +44,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/moduleroster"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	gateway "github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"github.com/jackc/pgx/v5"
@@ -52,6 +55,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestAccountSuspensionStartup(t *testing.T) {
@@ -62,7 +66,12 @@ func TestAccountSuspensionStartup(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			base, db, _, logger := bootRolesOnLiveBase(t)
 			ctx := base
-			owner, id := fullStartupSeedPerson(t, ctx, db, "suspension")
+			target, missing := ids.NewID(domain.PrefixAccount), ids.NewID(domain.PrefixAccount)
+			if mode == "full" {
+				target, missing = "aid36-foreign", "aid36-absent"
+			}
+			owner, id := fullStartupSeedPersonIn(t, ctx, db, "suspension", target)
+			stranger, _ := fullStartupSeedPerson(t, ctx, db, "suspension stranger")
 			actor, neighbor := fullStartupSeedPerson(t, ctx, db, "suspension operator")
 			fixture, e := db.Begin(ctx)
 			require.NoError(t, e)
@@ -74,6 +83,8 @@ func TestAccountSuspensionStartup(t *testing.T) {
 				{User: "user:" + actor, Relation: "system_admin", Object: "cluster:" + domain.ClusterSingletonID},
 				{User: "cluster:" + domain.ClusterSingletonID, Relation: "cluster", Object: "account:" + id},
 				{User: "cluster:" + domain.ClusterSingletonID, Relation: "cluster", Object: "account:" + neighbor},
+				{User: "user:" + owner, Relation: "viewer", Object: "account:" + id},
+				{User: "user:" + actor, Relation: "viewer", Object: "account:" + neighbor},
 			}))
 			_, e = fixture.Exec(ctx, `INSERT INTO kaname.user_login_methods(user_id,kind,verifier,state) VALUES($1,'totp','material','active')`, actor)
 			require.NoError(t, e)
@@ -143,10 +154,38 @@ func TestAccountSuspensionStartup(t *testing.T) {
 			defer func() { _ = writer.Rollback(ctx) }()
 			require.NoError(t, writer.InsertSession(ctx, session, bearer.Digest()))
 			require.NoError(t, writer.RememberFirstAuthentication(ctx, session.UserID, now))
+			other := session
+			other.ID, other.UserID = "hss-00000000000000086", domain.UserID(stranger)
+			otherBearer, err := domain.NewSessionBearer()
+			require.NoError(t, err)
+			require.NoError(t, writer.InsertSession(ctx, other, otherBearer.Digest()))
+			require.NoError(t, writer.RememberFirstAuthentication(ctx, other.UserID, now))
 			require.NoError(t, writer.Commit(ctx))
-			client := accountSuspensionClient(t, ctx, runtime, svcs, ops, decisions, pin)
+			expand := accessbindingapp.NewExpandAccessUseCase(decisions, logger)
+			svcs.accessBindingHandler = accessbindingapp.NewHandler(nil, nil, nil, nil, nil, nil, nil).WithExpandAccess(expand)
+			svcs.resourceMetadata = resourcemetadataapp.NewHandler(kanamepg.NewResourceMetadataRepo(runtime, model.plans))
+			conn := accountSuspensionConn(t, ctx, runtime, svcs, ops, decisions, pin)
+			client := iamv1.NewAccountServiceClient(conn)
+			bindings := iamv1.NewAccessBindingServiceClient(conn)
+			mirrors := iamv1.NewResourceMetadataServiceClient(conn)
 			call := func(person string, sid domain.HumanSessionID, acr string) context.Context {
 				return metadata.NewOutgoingContext(ctx, metadata.Pairs(principalwire.MetaPrincipalType, "user", principalwire.MetaPrincipalID, person, edgecredential.MetaSessionID, string(sid), principalwire.MetaTokenACR, acr))
+			}
+			// AID-36. Use the same caller and a valid request for both IDs.
+			// Compare the entire returned status, including error details.
+			foreign := call(stranger, other.ID, "2")
+			for _, probe := range publicreadfixture.SuspensionProbes() {
+				existing := probe.Call(foreign, client, id)
+				absent := probe.Call(foreign, client, missing)
+				require.Equal(t, codes.PermissionDenied, status.Code(existing), "%s: %v", probe.Method, existing)
+				require.Equal(t, codes.PermissionDenied, status.Code(absent), "%s: %v", probe.Method, absent)
+				// Decode Any before comparing. The wire order of ErrorInfo's
+				// metadata map can differ between otherwise equal replies.
+				left, err := protojson.Marshal(status.Convert(existing).Proto())
+				require.NoError(t, err)
+				right, err := protojson.Marshal(status.Convert(absent).Proto())
+				require.NoError(t, err)
+				require.JSONEq(t, string(left), string(right), probe.Method)
 			}
 			ownerCtx := call(owner, session.ID, "1")
 			state, e := client.GetSuspensionStatus(ownerCtx, req)
@@ -186,6 +225,39 @@ func TestAccountSuspensionStartup(t *testing.T) {
 			require.NoError(t, step.Commit(ctx))
 			get := func(target string, visible bool) {
 				t.Helper()
+				person, mirror := owner, "reg_a"
+				if target == neighbor {
+					person, mirror = actor, "reg_b"
+				}
+				if mode == "published" {
+					row, err := mirrors.Get(high, &iamv1.GetResourceMetadataRequest{ResourceType: "registry.registries", ResourceId: mirror})
+					if visible {
+						require.NoError(t, err)
+						require.Equal(t, mirror, row.GetResourceId())
+					} else {
+						require.Equal(t, codes.PermissionDenied, status.Code(err), "%v", err)
+						require.Nil(t, row)
+					}
+				}
+				readers := []context.Context{high}
+				if target == id {
+					readers = append(readers, ownerCtx)
+				}
+				for _, reader := range readers {
+					principals, err := bindings.ExpandAccess(reader, &iamv1.ExpandAccessRequest{ObjectType: "account", ObjectId: target, Relation: "viewer"})
+					if visible {
+						require.NoError(t, err)
+						var listed []string
+						for _, principal := range principals.GetPrincipals() {
+							listed = append(listed, principal.GetId())
+						}
+						require.Contains(t, listed, person)
+					} else {
+						require.Equal(t, codes.PermissionDenied, status.Code(err), "%v", err)
+						require.Equal(t, "permission denied", status.Convert(err).Message())
+						require.Nil(t, principals)
+					}
+				}
 				out, e := client.Get(high, &iamv1.GetAccountRequest{AccountId: target})
 				if !visible {
 					require.Equal(t, codes.NotFound, status.Code(e), "%v", e)
@@ -244,6 +316,9 @@ func TestAccountSuspensionStartup(t *testing.T) {
 				activateReplicaPublication(t, base, privileged, result.GetModelRevision())
 				_, e = client.Get(high, &iamv1.GetAccountRequest{AccountId: neighbor})
 				require.Equal(t, codes.Unavailable, status.Code(e), "%v", e)
+				principals, err := bindings.ExpandAccess(high, &iamv1.ExpandAccessRequest{ObjectType: "account", ObjectId: neighbor, Relation: "viewer"})
+				require.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
+				require.Nil(t, principals)
 				require.NoError(t, profile.publication.store.Refresh(base))
 				registry(false)
 				_, _, e = profile.publication.writers.accountAccessPolicy(before)
@@ -388,7 +463,7 @@ func suspensionREST(t *testing.T, operator context.Context, client iamv1.Account
 // Use the public listener's real unary chain and a mutually authenticated
 // forwarding peer. The embedded catalog, object checks and receipt readers are
 // the same ones used by a running server.
-func accountSuspensionClient(t *testing.T, ctx context.Context, runtime *pgxpool.Pool, svcs *services, ops *kanamepg.OperationRepo, decisions *kanamepg.PrimaryAccountDecisions, pin grpc.UnaryServerInterceptor) iamv1.AccountServiceClient {
+func accountSuspensionConn(t *testing.T, ctx context.Context, runtime *pgxpool.Pool, svcs *services, ops *kanamepg.OperationRepo, decisions *kanamepg.PrimaryAccountDecisions, pin grpc.UnaryServerInterceptor) *grpc.ClientConn {
 	t.Helper()
 	permissions, err := seed.LoadPermissionRegistry(ctx, slog.Default())
 	require.NoError(t, err)
@@ -402,6 +477,8 @@ func accountSuspensionClient(t *testing.T, ctx context.Context, runtime *pgxpool
 	serverTLS, clientTLS := secondLockTLS(t, acrTestGatewaySAN)
 	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(serverTLS)), grpc.ChainUnaryInterceptor(chain...))
 	iamv1.RegisterAccountServiceServer(server, svcs.accountHandler)
+	iamv1.RegisterAccessBindingServiceServer(server, svcs.accessBindingHandler)
+	iamv1.RegisterResourceMetadataServiceServer(server, svcs.resourceMetadata)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	go func() { _ = server.Serve(listener) }()
@@ -409,7 +486,7 @@ func accountSuspensionClient(t *testing.T, ctx context.Context, runtime *pgxpool
 	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(credentials.NewTLS(clientTLS)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
-	return iamv1.NewAccountServiceClient(conn)
+	return conn
 }
 
 func TestAccountSuspensionPublishedPolicyRequiresPin(t *testing.T) {

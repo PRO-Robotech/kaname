@@ -119,7 +119,7 @@ func wireSCWorld(t *testing.T, ctx context.Context, pool *pgxpool.Pool) *scWorld
 		WithRelationQueries(door)
 	del := accessbindingapp.NewDeleteAccessBindingUseCase(repo, ops).WithRelationStore(door, nil)
 	ab := accessbindingapp.NewHandler(create, del, get, nil, listBySubject, nil, nil).
-		WithExpandAccess(accessbindingapp.NewExpandAccessUseCase(door).WithGrantAuthority(repo, door, nil))
+		WithExpandAccess(accessbindingapp.NewFixtureExpansion(door, repo, door, nil))
 
 	svc := service.NewAuthorizeService(service.AuthorizeServiceConfig{
 		Relations:           door,
