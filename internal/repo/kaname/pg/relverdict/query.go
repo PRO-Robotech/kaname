@@ -286,6 +286,7 @@ scope(s_type, s_id, depth) AS (
              SELECT pe.parent_type, pe.parent_id
                FROM kaname.resource_scope_edge pe
               WHERE pe.object_type = s.s_type AND pe.object_id = s.s_id
+                AND ` + profileParentSQL + `
               ORDER BY pe.depth
               LIMIT $12::int
            ) e
@@ -545,6 +546,7 @@ const factArmSQL = `
       {{scope_join}}
       JOIN fact_atom fa
         ON fa.relation = f.relation
+       AND ` + profileFactSQL + `
        AND CASE WHEN fa.parent_type = ''
                 THEN sc.depth = 0
                 ELSE fa.parent_type = sc.s_type
@@ -643,7 +645,7 @@ func Ask(ctx context.Context, q pgx.Tx, in Query) (Verdict, Grounds, error) {
 	if !in.DecisionAt.IsZero() {
 		// Общую ветвь используют также списки. Меняем только прямой Ask нового
 		// writer; прежние вызовы без времени сохраняют now() своей транзакции.
-		sql, err = replaceOnce(sql, "b.expires_at > now()", "b.expires_at > $13::timestamptz")
+		sql, err = bindDecisionTime(sql)
 		if err != nil {
 			return Unknown, g, err
 		}
@@ -851,6 +853,7 @@ scope(object_id, s_type, s_id, depth) AS (
              SELECT pe.parent_type, pe.parent_id
                FROM kaname.resource_scope_edge pe
               WHERE pe.object_type = s.s_type AND pe.object_id = s.s_id
+                AND ` + profileParentSQL + `
               ORDER BY pe.depth
               LIMIT $12::int
            ) e

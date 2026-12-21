@@ -360,6 +360,7 @@ SELECT c.object_id,
                              SELECT parent_type, parent_id, depth FROM fallback
                               WHERE NOT EXISTS (SELECT 1 FROM physical)
                             ) pe
+                      WHERE ` + profileParentSQL + `
                       ORDER BY pe.depth
                       LIMIT $12::int
                    ) e
@@ -401,6 +402,7 @@ SELECT c.object_id,
             ON sc.s_type = f.object_type AND sc.s_id = f.object_id
           JOIN fact_atom fa
             ON fa.relation = f.relation
+           AND ` + profileFactSQL + `
            AND CASE WHEN fa.parent_type = ''
                     THEN sc.depth = 0
                     ELSE fa.parent_type = sc.s_type
@@ -418,6 +420,7 @@ SELECT c.object_id,
             ON sc.s_type = f.object_type AND sc.s_id = f.object_id
           JOIN fact_atom fa
             ON fa.relation = f.relation
+           AND ` + profileFactSQL + `
            AND CASE WHEN fa.parent_type = ''
                     THEN sc.depth = 0
                     ELSE fa.parent_type = sc.s_type

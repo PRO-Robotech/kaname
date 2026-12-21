@@ -97,6 +97,7 @@ func (a *Asker) DirectRelations(
 		 WHERE f.object_type = $1
 		   AND f.object_id   = $2
 		   AND f.subject     = $3
+		   AND `+profileFactSQL+`
 		 ORDER BY f.relation
 		 LIMIT $4`, objectType, objectID, subject, limit)
 	if err != nil {
@@ -164,6 +165,7 @@ func (a *Asker) DirectRelationsMany(
 		         WHERE f.object_type = $1
 		           AND f.object_id = ANY ($2::text[])
 		           AND f.subject   = $3
+		           AND `+profileFactSQL+`
 		      ) d
 		  ) r
 		 WHERE r.rn <= $4::int

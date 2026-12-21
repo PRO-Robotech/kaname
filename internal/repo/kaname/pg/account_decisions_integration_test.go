@@ -7,6 +7,7 @@ package pg_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,11 +24,79 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// The same global profile has two account parents. A tier fact can
+// likewise have one or more live emitters. Losing A must only affect
+// the grants derived exclusively from A.
+func seedProfileAccess(t *testing.T, r protocolRig, repo *kanamepg.Repository, aAdmin, target string) func(context.Context, *authzcascade.Client, bool) {
+	t.Helper()
+	person := strings.TrimPrefix(target, "user:")
+	for _, id := range []string{r.a, r.b} {
+		seedMembership(t, r.ctx, r.admin, domain.UserID(person), domain.AccountID(id), "ACTIVE")
+	}
+	bAdmin, _ := kac127SeedUserAndAccount(t, r.ctx, r.admin, "reader-b")
+	onlyA, _ := kac127SeedUserAndAccount(t, r.ctx, r.admin, "grant-a")
+	both, _ := kac127SeedUserAndAccount(t, r.ctx, r.admin, "grant-both")
+	_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject) VALUES
+	('account',$1,'admin',$2),('account',$3,'admin',$4),
+	('iam_user',$5,'viewer',$6),('iam_user',$5,'viewer',$7),
+	('iam_user',$5,'subject',$8)`, r.a, aAdmin, r.b, "user:"+bAdmin, person, "user:"+onlyA, "user:"+both, target)
+	require.NoError(t, err)
+	for _, binding := range []struct{ account, holder string }{{r.a, onlyA}, {r.a, both}, {r.b, both}} {
+		b := insertAB(t, r.ctx, repo, domain.AccessBinding{SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(binding.holder), RoleID: domain.SystemViewerRoleID, ResourceType: "account", ResourceID: binding.account})
+		_, err = r.admin.Exec(r.ctx, `INSERT INTO kaname.access_binding_emitted_tuples
+			(binding_id,member_object_type,member_object_id,fga_user,relation,object,source)
+			VALUES($1,'iam.user',$2,$3,'viewer',$4,'member')`, string(b.ID), person, "user:"+binding.holder, "iam_user:"+person)
+		require.NoError(t, err)
+	}
+	return func(ctx context.Context, gates *authzcascade.Client, activeA bool) {
+		t.Helper()
+		object := "iam_user:" + person
+		for _, tc := range []struct {
+			subject, relation string
+			want              bool
+		}{
+			{aAdmin, "v_get", activeA}, {"user:" + bAdmin, "v_get", true},
+			{"user:" + onlyA, "viewer", activeA}, {"user:" + both, "viewer", true},
+			{target, "v_get", true},
+		} {
+			t.Run(tc.subject+"/"+tc.relation, func(t *testing.T) {
+				ok, err := gates.Check(ctx, tc.subject, tc.relation, object)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, ok, "Check")
+				results, err := gates.BatchCheckWithContext(ctx, tc.subject, tc.relation, []string{object}, nil)
+				require.NoError(t, err)
+				assert.Equal(t, []bool{tc.want}, results, "BatchCheck")
+				users, _, err := gates.ListUsers(ctx, "iam_user", person, tc.relation, []string{"user"})
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, slices.Contains(users, tc.subject), "ListUsers")
+				sources, err := gates.Sources(ctx, "iam_user", person, tc.relation)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, slices.Contains(sources, tc.subject), "Expand")
+				if tc.relation == "viewer" {
+					direct, err := gates.DirectRelations(ctx, tc.subject, "iam_user", person, 16)
+					require.NoError(t, err)
+					assert.Equal(t, tc.want, slices.Contains(direct, tc.relation), "DirectRelations")
+					many, err := gates.DirectRelationsMany(ctx, tc.subject, "iam_user", []string{person}, 16)
+					require.NoError(t, err)
+					assert.Equal(t, tc.want, slices.Contains(many[person], tc.relation), "DirectRelationsMany")
+				}
+				tx, err := r.runtime.Begin(ctx)
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback(ctx) }()
+				list, _, err := relverdict.List(ctx, tx, relverdict.ListQuery{Subject: tc.subject, ObjectType: "iam_user", Relation: tc.relation})
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, slices.Contains(list, person), "List")
+			})
+		}
+	}
+}
 
 func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 	if testing.Short() {
@@ -42,6 +111,7 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 		return "user:" + id
 	}
 	user, admin := principal(r.a), principal(r.b)
+	profiles := seedProfileAccess(t, r, owner, user, admin)
 	// The same subject must still reach a foreign grant in B even when
 	// issuing another key for its service account in A is prohibited.
 	sa := "service_account:" + string(seedSA(t, r.ctx, owner, domain.AccountID(r.a), "decision-sa").ID)
@@ -193,6 +263,7 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 		}
 	}
 	validate(true)
+	profiles(ctx, gates, true)
 	v, e := svc.Check(r.ctx, qa)
 	require.ErrorIs(t, e, iamerr.ErrUnavailable)
 	require.Nil(t, v)
@@ -213,6 +284,7 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 		return nil
 	}))
 	validate(false)
+	profiles(ctx, gates, false)
 
 	// Remove only the status source in this disposable database. All the
 	// positive grants, the primary connection and the pinned model survive.
@@ -241,4 +313,5 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 	validate(false)
 	setSuspensionFixture(t, r, r.a, false, 1)
 	validate(true)
+	profiles(ctx, gates, true)
 }

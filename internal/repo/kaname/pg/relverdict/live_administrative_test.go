@@ -23,7 +23,7 @@ func TestAdministrativeQueryRetainsNativeArmsAndPagesExactFacts(t *testing.T) {
 					t.Fatalf("lost native predicate/page key %q", part)
 				}
 			}
-			if strings.Contains(sql, "{{") || strings.Contains(sql, "b.expires_at > now()") {
+			if strings.Contains(sql, "{{") || strings.Contains(sql, "expires_at > now()") || !strings.Contains(sql, "holder.expires_at > $13::timestamptz") {
 				t.Fatal("unexpanded template or transaction-start expiry")
 			}
 			public, err := verdictQuerySQL(axis, nested)

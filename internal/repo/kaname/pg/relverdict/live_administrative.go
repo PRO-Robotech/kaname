@@ -114,7 +114,6 @@ func administrativeQuerySQL(labelTable string, nesting bool) (string, error) {
 		{"SELECT ''::text AS cond_name, '{}'::jsonb AS cond_params, rs.arm AS arm", "SELECT ''::text AS cond_name, '{}'::jsonb AS cond_params, rs.arm AS arm, ''::text AS object_type, ''::text AS object_id, ''::text AS relation, ''::text AS subject"},
 		{factFreshnessArmSQL + "\n      FROM kaname.relation_fact f", factFreshnessArmSQL + ", f.object_type, f.object_id, f.relation, f.subject\n      FROM kaname.relation_fact f"},
 		{"SELECT src.cond_name, src.cond_params, src.arm FROM (", "SELECT src.cond_name, src.cond_params, src.arm, src.object_type, src.object_id, src.relation, src.subject, src.cond_params::text FROM ("},
-		{"b.expires_at > now()", "b.expires_at > $13::timestamptz"},
 		{") src\nLIMIT $8::int", ") src\nWHERE (src.object_type COLLATE \"C\",src.object_id COLLATE \"C\",src.relation COLLATE \"C\",src.subject COLLATE \"C\",src.cond_name COLLATE \"C\",src.cond_params::text COLLATE \"C\") > ($14::text COLLATE \"C\",$15::text COLLATE \"C\",$16::text COLLATE \"C\",$17::text COLLATE \"C\",$18::text COLLATE \"C\",$19::text COLLATE \"C\")\nORDER BY src.object_type COLLATE \"C\",src.object_id COLLATE \"C\",src.relation COLLATE \"C\",src.subject COLLATE \"C\",src.cond_name COLLATE \"C\",src.cond_params::text COLLATE \"C\"\nLIMIT $8::int"},
 	}
 	for _, r := range replacements {
@@ -123,7 +122,7 @@ func administrativeQuerySQL(labelTable string, nesting bool) (string, error) {
 			return "", err
 		}
 	}
-	return sql, nil
+	return bindDecisionTime(sql)
 }
 func askAdministrativeBound(ctx context.Context, tx pgx.Tx, in Query, verify AdministrativeVerifier, boundary AdministrativeReadBoundary, budget *AdministrativeReadBudget, bound bool) (Verdict, Grounds, error) {
 	var g Grounds
