@@ -1268,7 +1268,7 @@ if total == 24:
         "TestInviteFiniteDeadlineRenewalKeepsHeldArtifacts",
     ])
     # В прогоне 50747335812 индекс 7 занял 1346 с, индекс 15 занял 986 с.
-    # Новые тесты #1061 за 54,2 с на локальном PostgreSQL с -race.
+    # Для kaname#1061 учитываем 55 с сверх общей подготовки PostgreSQL с -race.
     # В старом весе остатка их ещё нет. Сохраняем один запуск пакета.
     move(pg_remainder_shard, pg_additional_shard, pg, 0, [
         "TestAccountSuspensionAndRemoval",
