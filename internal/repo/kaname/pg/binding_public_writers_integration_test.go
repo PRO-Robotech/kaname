@@ -361,6 +361,16 @@ func TestBindingWithdrawalExpiryAfterActualFoldWaitAndLiveTwin(t *testing.T) {
 			id := stageBinding(t, r, r.a, false)
 			require.NoError(t, bindingStageEngine(t, r, nil).ReconcileBinding(r.ctx, id))
 			b := bindingRow(t, r, id)
+			plans, err := authzmodel.Shared()
+			require.NoError(t, err)
+			primary := kanamepg.NewPrimaryAccountDecisions(r.runtime, plans)
+			canRead := func(want bool) {
+				t.Helper()
+				allowed, e := primary.Check(r.ctx, "user:"+string(b.Subjects[0].ID), "viewer", "iam_group:"+groups[0])
+				require.NoError(t, e)
+				require.Equal(t, want, allowed)
+			}
+			canRead(true)
 			interval := "1 hour"
 			if expired {
 				interval = "3 seconds"
@@ -368,6 +378,7 @@ func TestBindingWithdrawalExpiryAfterActualFoldWaitAndLiveTwin(t *testing.T) {
 			var until time.Time
 			require.NoError(t, r.runtime.QueryRow(r.ctx, `UPDATE kaname.access_bindings SET expires_at=clock_timestamp()+$2::interval WHERE id=$1 RETURNING expires_at`, string(id), interval).Scan(&until))
 			setGen1Suspension(t, r, r.a, true)
+			canRead(false)
 			blocker, err := r.runtime.Begin(r.ctx)
 			require.NoError(t, err)
 			lifecycleRollback(t, blocker)
@@ -402,7 +413,9 @@ func TestBindingWithdrawalExpiryAfterActualFoldWaitAndLiveTwin(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
+			canRead(false)
 			setGen1Suspension(t, r, r.a, false)
+			canRead(!expired)
 			got := bindingRow(t, r, id)
 			if expired {
 				require.Equal(t, domain.AccessBindingStatusRevoked, got.Status)
