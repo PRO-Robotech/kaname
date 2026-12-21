@@ -111,6 +111,10 @@ func (r *lcsReader) Rollback(context.Context) error             { return nil }
 
 type lcsSaRdr struct{ parent *lcsRepo }
 
+func (r *lcsSaRdr) LookupIdentity(ctx context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
+	return r.Get(ctx, id)
+}
+
 func (r *lcsSaRdr) Get(_ context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
 	return r.parent.sa, nil
 }

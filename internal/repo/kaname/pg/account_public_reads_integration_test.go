@@ -7,7 +7,12 @@ package pg_test
 
 import (
 	"context"
+	"github.com/PRO-Robotech/corelib/credsecret"
+	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
+	internaliamapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"testing"
+	"time"
 
 	"github.com/PRO-Robotech/corelib/operations"
 	abapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
@@ -71,6 +76,14 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
  ('iam_user',$5,'viewer',$2),('iam_user',$5,'v_get',$2)`,
 		domain.ClusterSingletonID, "user:"+admin, string(middle.ID), string(last.ID), member)
 	require.NoError(t, err)
+	const credential = "soc0000000000000cx11"
+	secret, hash, err := credsecret.Mint(credential)
+	require.NoError(t, err)
+	_, err = r.admin.Exec(r.ctx, `INSERT INTO kaname.service_account_oauth_clients(id,sva_id,created_by_user_id,credential_kind,secret_hash,expires_at)
+ VALUES ($1,$2,$3,'SECRET',$4,now()+interval '1 day')`, credential, sa.ID, member, hash)
+	require.NoError(t, err)
+	basic, err := kanamepg.NewBasicCredentialRepo(r.runtime, 2*time.Second)
+	require.NoError(t, err)
 	plans, err := authzmodel.Shared()
 	require.NoError(t, err)
 	primary := kanamepg.NewPrimaryAccountDecisions(r.runtime, plans)
@@ -121,6 +134,41 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 	bindings := abapp.NewListByRoleUseCase(repo).WithRelationStore(unusedPageRelations{t}, nil)
 	check := func(suspended bool) {
 		t.Helper()
+		who, err := authorizeapp.NewWhoAmIUseCase(repo, nil).Execute(ctx)
+		require.NoError(t, err)
+		wantAccounts := []domain.AccountID{b}
+		if !suspended {
+			wantAccounts = append(wantAccounts, a)
+		}
+		var reported []domain.AccountID
+		for _, account := range who.Accounts {
+			reported = append(reported, account.AccountID)
+		}
+		require.ElementsMatch(t, wantAccounts, reported)
+		identity, err := internaliamapp.NewLookupSubjectUseCase(repo).Execute(ctx, &iamv1.LookupSubjectRequest{Key: &iamv1.LookupSubjectRequest_Id{Id: string(sa.ID)}})
+		require.NoError(t, err)
+		got := identity.GetServiceAccount()
+		me, err := authorizeapp.NewWhoAmIUseCase(repo, nil).Execute(operations.WithPrincipal(pinned, operations.Principal{Type: "service_account", ID: string(sa.ID), DisplayName: "cached"}))
+		require.NoError(t, err)
+		require.Equal(t, got.GetName(), me.DisplayName)
+		require.Equal(t, "service_account:"+string(sa.ID), me.Subject)
+		require.Equal(t, string(sa.ID), got.GetId())
+		basicIdentity, err := basic.ResolveBasic(ctx, secret)
+		require.NoError(t, err)
+		require.NoError(t, basic.CheckBasicLive(ctx, credential))
+		require.Equal(t, string(sa.ID), basicIdentity.PrincipalID)
+		if suspended {
+			require.Empty(t, got.GetAccountId())
+			require.Empty(t, got.GetName())
+			require.Empty(t, got.GetDescription())
+			require.Empty(t, basicIdentity.DisplayName)
+		} else {
+			require.Equal(t, string(a), got.GetAccountId())
+			require.Equal(t, string(sa.Name), got.GetName())
+			require.Equal(t, string(sa.Description), got.GetDescription())
+			require.Equal(t, string(sa.Name), basicIdentity.DisplayName)
+		}
+
 		if suspended {
 			require.Empty(t, userPage(a, "", 0))
 			require.Empty(t, userPage(a, userCursor, 0))
@@ -238,6 +286,9 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 		} else {
 			require.Contains(t, userIDs, member)
 		}
+		accounts, err := rd.Users().ListAccountsForUser(ctx, domain.UserID(admin))
+		require.NoError(t, err)
+		require.ElementsMatch(t, wantAccounts, accounts)
 		inA, err := rd.Users().MembershipExists(ctx, domain.UserID(admin), a)
 		require.NoError(t, err)
 		require.Equal(t, !suspended, inA)

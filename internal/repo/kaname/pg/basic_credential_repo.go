@@ -163,7 +163,9 @@ SELECT c.id, c.secret_hash, c.expires_at, u.id, u.display_name, c.created_at, r.
 // отсечка человека о ключе машины не говорит ничего.
 // То же: имя колонки в тексте запроса, не значение.
 const resolveSACredentialSQL = `
-SELECT c.id, c.secret_hash, c.expires_at, s.id, s.name, c.created_at, NULL::timestamptz` +
+SELECT c.id, c.secret_hash, c.expires_at, s.id,
+       CASE WHEN EXISTS (SELECT FROM kaname.active_account_ids a WHERE a.account_id=s.account_id)
+            THEN s.name ELSE '' END, c.created_at, NULL::timestamptz` +
 	saBasicRowSource + `
  WHERE c.id = $1` + liveSAKindPredicate
 

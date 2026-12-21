@@ -354,14 +354,19 @@ SELECT s.resource_id
 // источника. Поэтому соединение с личностью здесь обязательно, и оба условия
 // стоят вместе. Держит это `TestBlockedIdentityGainsNoAccountThroughMembership`.
 func (r *userReader) ListAccountsForUser(ctx context.Context, userID domain.UserID) ([]domain.AccountID, error) {
-	rows, err := r.tx.Query(ctx, `
+	const candidates = `
 		SELECT m.account_id
 		  FROM memberships m
 		  JOIN users u ON u.id = m.user_id
 		 WHERE m.user_id = $1 AND m.state = 'ACTIVE' AND u.invite_status = 'ACTIVE'
 		UNION
 		SELECT id FROM accounts WHERE owner_user_id = $1
-		UNION `+activeUserAccountBindingsSQL, string(userID))
+		UNION ` + activeUserAccountBindingsSQL
+	query := candidates
+	if r.view {
+		query = "SELECT account_id FROM (" + candidates + ") memberships_and_grants JOIN kaname.active_account_ids USING (account_id)"
+	}
+	rows, err := r.tx.Query(ctx, query, string(userID))
 	if err != nil {
 		return nil, mapErr(err, "", string(userID))
 	}

@@ -748,7 +748,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		WithRevoke(abRevoke)
 
 	// ── Провязка ядра авторизации ─────────────────────────────────────────────────
-	authzServices := buildAuthZServices(kanameRepo, relationStore, accountDecisions, kanamepg.NewHumanSessionRepo(pool),
+	authzServices := buildAuthZServices(views, relationStore, accountDecisions, kanamepg.NewHumanSessionRepo(pool),
 		catalogSource, listSubjectsAliases, metricsReg, cfg.AuthN.Mode.IsProduction(), moduleRoster)
 	// InternalIAMService — LookupSubject (для перехватчика аутентификации
 	// api-gateway) и Check (делегирует AuthorizeService.CheckRelation
@@ -756,7 +756,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// на внешнем эндпоинте (запрет #6). Прежнее «только прямой gRPC» здесь
 	// неверно — api-gateway также выставляет эти два метода по REST на своём
 	// ВНУТРЕННЕМ мультиплексоре; инвариант — внутренний доступ, а не прямой gRPC.
-	lookupSubject := internaliamapp.NewLookupSubjectUseCase(kanameRepo)
+	lookupSubject := internaliamapp.NewLookupSubjectUseCase(views)
 	// SEC-C — прокси FGA: RegisterResource / UnregisterResource ставят
 	// кортеж иерархии владельца в kaname.fga_outbox в одной транзакции писателя, из которой
 	// триггер сворачивает прямой факт в том же коммите. Минимальные полномочия обеспечивает

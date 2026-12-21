@@ -155,6 +155,10 @@ func (r *negDelReader) Rollback(context.Context) error      { return nil }
 
 type negDelSaRdr struct{ err error }
 
+func (r *negDelSaRdr) LookupIdentity(ctx context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
+	return r.Get(ctx, id)
+}
+
 func (r *negDelSaRdr) Get(context.Context, domain.ServiceAccountID) (domain.ServiceAccount, error) {
 	return domain.ServiceAccount{}, r.err
 }

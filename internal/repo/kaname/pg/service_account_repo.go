@@ -42,6 +42,26 @@ type saReader struct {
 // state nobody downstream can read — including the operator who set it.
 const saCols = "id, account_id, name, description, labels, created_at, enabled, access_labels"
 
+// LookupIdentity is for authentication only. Grants on other accounts
+// remain usable. Return neither the home account nor its metadata while
+// suspended. Even an active principal needs no labels in this projection.
+func (r *saReader) LookupIdentity(ctx context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
+	var identity domain.ServiceAccount
+	err := r.tx.QueryRow(ctx, `SELECT s.id,s.enabled,coalesce(a.account_id,''),
+  CASE WHEN a.account_id IS NOT NULL THEN s.name ELSE '' END,
+  CASE WHEN a.account_id IS NOT NULL THEN s.description ELSE '' END
+ FROM ONLY kaname.service_accounts s
+ LEFT JOIN kaname.active_account_ids a ON a.account_id=s.account_id
+ WHERE s.id=$1`, string(id)).Scan((*string)(&identity.ID), &identity.Enabled, (*string)(&identity.AccountID), (*string)(&identity.Name), (*string)(&identity.Description))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ServiceAccount{}, iamerr.ErrNotFound
+	}
+	if err != nil {
+		return domain.ServiceAccount{}, mapErr(err, "", string(id))
+	}
+	return identity, nil
+}
+
 func (r *saReader) Get(ctx context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
 	row := r.tx.QueryRow(ctx,
 		fmt.Sprintf(`SELECT %s FROM service_accounts WHERE id = $1`+r.view.and(activeAccount), saCols), string(id))

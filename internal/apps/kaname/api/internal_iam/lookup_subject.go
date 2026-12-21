@@ -122,7 +122,7 @@ func (uc *LookupSubjectUseCase) byID(ctx context.Context, id string) (*iamv1.Loo
 		}
 		return responseUser(u), nil
 	case strings.HasPrefix(id, domain.PrefixServiceAccount):
-		sa, err := rd.ServiceAccounts().Get(ctx, domain.ServiceAccountID(id))
+		sa, err := rd.ServiceAccounts().LookupIdentity(ctx, domain.ServiceAccountID(id))
 		if err != nil {
 			if stderrors.Is(err, iamerr.ErrNotFound) {
 				return nil, status.Errorf(codes.NotFound, "ServiceAccount %s not found", id)
