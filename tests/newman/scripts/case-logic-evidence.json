@@ -81,7 +81,7 @@
       "note": "65 публичных фаз 32 миров закрытой формы: неизвестное поле, пустые/дублированные оси, пределы 16/16/4, enum/catalog, две формы no-GD и повтор с переставленными осями. Go проверяет конкретный недопустимый ввод и отсутствие записи, Newman сравнивает полную JSON-проекцию и пустые или материализованные GD во всех публичных страницах. rid12-shards → rid12 → cmd/kaname/installation_rid_integration_test.go:470, installation_closed_shape_native_test.go:44,176 и installation_newman_closed_shape_test.go:110."
     },
     "authz-deny.postman_collection.json": {
-      "sha256": "0bf5a9037a314a6d8688e9f867d799219d58d420671dd729a8911724ffb8b081",
+      "sha256": "55a204d74044c5450e0cd127fda0e839e60bd5c6499958b0d0a4e744a1aa81da",
       "note": "Матрица предъявителя × действие × область проверяет результат через собственный фронт. Ручные кейсы дополнительно связывают разрешение со своим объектом и наблюдают отсечку после отзыва на том же фронте."
     },
     "authz-failclosed.postman_collection.json": {
@@ -105,7 +105,7 @@
       "note": "URG-E1 сверяет GET и List с includeRevoked у той же выдачи после завершённого Revoke. URG-E2 проверяет отсутствие ключа revocationReason у действующей выдачи. Проверка сериализации в Go работает на подготовленном объекте. Публичный сценарий дополнительно проверяет переход состояния и обе формы чтения через слушатель. Go — internal/restfront/revocation_reason_presence_test.go:46, internal/apps/kaname/api/access_binding/revoke_test.go:93."
     },
     "iam-authz-grant-check-propagation.postman_collection.json": {
-      "sha256": "633727bf0e6474b3259ba88a5e8ee42e0bf8e8eb4eab260c59f1f95512349dc9",
+      "sha256": "6e305b820bbb688fea6942e0eb486366c3532cb2b4ebb92e82b410a49dd5bf5d",
       "note": "Проверяются границы Operation.Get/Cancel, опубликованная форма ключа, отказ поля createdByUserId, точная причина отказа ListBySubject и ListByScope и удаление найденной через список выдачи администратором и посторонним. Два пути Check сравнивают состояние до и после принятой операции. Go проверяет решения об удалении и сужении отдельно от передачи результата между публичными методами. Go — internal/apps/kaname/api/access_binding/delete_anti_leak_test.go:27, internal/apps/kaname/api/access_binding/delete_anti_leak_test.go:70, internal/apps/kaname/api/access_binding/list_by_subject_anti_leak_test.go:125."
     },
     "iam-flat-authz-vbc.postman_collection.json": {
@@ -113,7 +113,7 @@
       "note": "При отсутствии типа в JSON проверяются принятие запроса с префиксом usr и завершение операции. Неизвестный префикс даёт синхронные HTTP 400 и код 3. Таблица Go проверяет вывод типа из protobuf без отправки запроса. Go — internal/apps/kaname/api/access_binding/subject_proto_derive_test.go:28."
     },
     "iam-grant-delegation.postman_collection.json": {
-      "sha256": "860da1b9fc21b7aaf8dc33fb6a863786c741f87c2fa7a5038021281a77585cd6",
+      "sha256": "a5b683b6025fe089c47d6bac5914c5a8e55bed328a08cfa89b273fecc9a508a5",
       "note": "GD-E1…E5 проверяют прохождение Create/Get/Revoke/Delete и поле delegationId. Две группы kaname#1011 различаются членством делегата. Для GDU через фактические роли вызывающих сравниваются состояния выдачи и доступ до и после PATCH по каждой оси, отказ при сужении, повтор без изменений и отзыв. У владельца сравнивается полный публичный список. Проверки авторизации группы и изменения набора полномочий в Go не заменяют эти цепочки с разными предъявителями. Go — internal/apps/kaname/api/access_binding/delegated_grant_group_subject_test.go:28, internal/apps/kaname/api/access_binding/grant_delegation_update_integration_test.go:21, internal/apps/kaname/api/access_binding/grant_delegation_update_integration_test.go:66, internal/apps/kaname/api/access_binding/grant_delegation_update_integration_test.go:342."
     },
     "iam-list-visibility.postman_collection.json": {
@@ -133,7 +133,7 @@
       "note": "Для административной роли и пары глаголов после принятия реальной выдачи проверяется публичный ответ Check о снятом типе scope_grant. Важны и отрицательное решение, и его причина. Интеграционная проверка Go наблюдает состав фактов после материализации. Go — internal/repo/kaname/pg/reconcile_unified_p4_integration_test.go:59."
     },
     "iam-rbac-subjects.postman_collection.json": {
-      "sha256": "0f60fb372172a81e167512255c55b83e0fee3a0dc75aa286e81751c57abda4b6",
+      "sha256": "39d053693e25ad95c172aa7182b3c168e8513d1816c3d6639f915eb8987cc826",
       "note": "Проверяются ввод массива субъектов и одиночной пары, обе проекции в JSON, границы 0 и 33, поля отказа ListByRole и ExpandAccess. В E31 раскрываются имена двух членов группы. Отдельная цепочка с одним членом проверяет доступ через Check. У иностранного вызывающего проверяется отсутствие списка в отказе. В Go отдельно проверены наборы фактов, одиночная форма и разрешённые пары типа и отношения. Go — internal/apps/kaname/api/access_binding/create_subjects_test.go:31, internal/apps/kaname/api/access_binding/create_subjects_test.go:84, internal/apps/kaname/api/access_binding/expand_access_undeclared_pair_test.go:28."
     },
     "iam-read-authz-vget.postman_collection.json": {
@@ -197,7 +197,7 @@
       "note": "Две проверки идентичности и второй учётной записи описаны по утверждениям отдельно. Для отказа в Create сверяются HTTP 403, код 7, отсутствие подробностей полномочий и операции. В своём аккаунте тот же вызывающий дожидается успешного завершения. Реальная HTTP-пара дополняет обработчик и запись членства. Go — internal/apps/kaname/api/membership/create_test.go:79, internal/apps/kaname/api/user/create_membership_outcome_test.go:81, internal/apps/kaname/api/user/create_membership_test.go:130."
     },
     "iam-user.postman_collection.json": {
-      "sha256": "d93e88ec0b3a5aacb99ce8f6096f2fcd8728efd94f8ffb37b1dd866b5124ee6c",
+      "sha256": "9f549ea38b042dc0b47ed658ba5f77816a5d90de58b174a8390ed2536f9a6bce",
       "note": "Установочный шаг приглашения в B нужен для сравнения видимости в List, включая отсутствие лишних пользователей и размеры страницы. Для приглашения, повторного приглашения, исключения и удаления проверяются REST-операции и последующий доступ. Выход арендатора, удаление администратором и отказ из-за действующей выдачи имеют разные последствия. PENDING проверяется при блокировке и разблокировке. Сценарии двух аккаунтов и чтения токенов различают субъекта, приглашающего и администраторов. Go — internal/apps/kaname/api/readauthz/get_vget_authz_integration_test.go:326, internal/apps/kaname/api/user/list_page_size_rejected_test.go:34, internal/apps/kaname/api/user/list_scope_test.go:258, internal/apps/kaname/api/user/set_blocked_test.go:105, internal/apps/kaname/api/user/remove_from_account_names_grants_test.go:136, internal/apps/kaname/api/user/remove_from_account_names_grants_test.go:197, internal/apps/kaname/api/user/update_test.go:362. На 11 свежих приглашениях фикстуры берут ID из успешного ответа своей операции. После подтверждённого NotApplied допустима одна повторная отправка приглашения. Отказы изменения и блокировки остаются однократными."
     },
     "iam-whoami.postman_collection.json": {
@@ -205,11 +205,11 @@
       "note": "Два собственных ответа /me сверяют субъектов реальных вызовов с ID из церемонии и форму аккаунтов с выдачами и без. В Go проверен снимок пользователя. Анонимный вызов оставлен в IBT-10. Go — internal/apps/kaname/api/authorize/whoami_test.go:259, internal/apps/kaname/api/authorize/whoami_test.go:526."
     },
     "iam-role-redesign.postman_collection.json": {
-      "sha256": "df8bce31079a2f015bc2164ad64fa238c6b29a13632c155fcb31f8d52a7c5f5c",
+      "sha256": "b851ddf5af9204566a862bef2c106100f9928092374ffa83dc90f3b0d423d778",
       "note": "Через REST проверяются definitionTier, конфликт двух областей, пустые правила, запрет ввода permissions, текст с неверным именем ресурса и отсутствие скомпилированных прав в GET. Запрос каталога с pageSize=1000 сверяет порядок системных ролей и их поля. PATCH проверяет отказ системной роли. DELETE служит пингом #655 с проверкой выданной операции. Исход удаления дополнительно проверен в Go. Go — internal/apps/kaname/api/role/f6_catalog_test.go:39, internal/apps/kaname/api/role/f6_catalog_test.go:65, internal/apps/kaname/api/role/handler_rules_test.go:26, internal/apps/kaname/api/role/f6_catalog_test.go:93, internal/repo/kaname/pg/authority_seven_crud_public_usecases_integration_test.go:505."
     },
     "iam-role.postman_collection.json": {
-      "sha256": "ab12f3becbe91ab060a3818e5d88f2fbd7e11468543e4dc6b00984ccb402b6d3",
+      "sha256": "1c61e911c88035827d400e13b895163d76c4cd8cff61d293a2e88274ee7ad0f8",
       "note": "В CRUD сравниваются публичный и скрытый GET, системный и пользовательский каталог, разные границы страницы, права редактора, маски и запрет удаления используемой роли. DELETE системной роли требует асинхронного ответа 200, ID операции и её отказа, тогда как пинг в redesign отдельно привязан к запросу #655. Для операций проверяется неверный токен после подтверждённого создания. Проверки rules различают имена модуля, ресурса, маски и область. SRCI отдельно предъявляет новый и прежний ID. Повторные проверки permissions, двух областей и верхней границы List перешли в Go при сохранённом сценарии redesign. Go — internal/apps/kaname/api/role/get_seeded_system_role_test.go:45, internal/apps/kaname/api/role/list_authz_test.go:382, internal/apps/kaname/api/role/handler_rules_test.go:97, internal/apps/kaname/api/role/update_labels_test.go:72, internal/apps/kaname/api/role/rules_catalog_test.go:111, internal/repo/kaname/pg/authority_seven_crud_public_usecases_integration_test.go:505."
     },
     "basic-access-token.postman_collection.json": {

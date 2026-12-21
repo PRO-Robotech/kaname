@@ -935,7 +935,7 @@ CASES.append(Case(
 # 200 + Operation → done with error 9 "System role <id> cannot be deleted".
 CASES.append(Case(
     id="IAM-ROL-DL-NEG-SYSTEM",
-    title="Delete system role ROLE_VIEW as cluster-admin → Operation.error FAILED_PRECONDITION (9) 'System role cannot be deleted'",
+    title="Delete system role ROLE_VIEW as cluster-admin → Operation.error FAILED_PRECONDITION (9) without private text",
     classes=["NEG"],
     priority="P1",
     steps=[
@@ -1006,10 +1006,7 @@ CASES.append(Case(
                 "pm.test('error code 9 (FAILED_PRECONDITION — system role)', () => {",
                 "  pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(9);",
                 "});",
-                "pm.test('error message contains system role', () => {",
-                "  pm.expect((j.error && j.error.message || '').toLowerCase()).to.satisfy(",
-                "    m => m.includes('system') || m.includes('cannot'), 'message: ' + (j.error && j.error.message));",
-                "});",
+                *private_op_error_checks("opId"),
             ],
         ),
     ],
@@ -1100,9 +1097,7 @@ CASES.append(Case(
                 "pm.environment.unset('_pollCount'); pm.environment.unset('_pollStarted');",
                 "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                 "pm.test('error FAILED_PRECONDITION (code 9)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(9));",
-                "pm.test('message: role is in use by access bindings', () => {",
-                "  pm.expect((j.error && j.error.message || '').toLowerCase(), JSON.stringify(j)).to.contain('role is in use by access bindings');",
-                "});",
+                *private_op_error_checks("opId"),
             ],
         ),
         # 4. role still exists (delete was refused).
@@ -1521,40 +1516,39 @@ CASES.append(Case(
         # compiles to an EMPTY permission set. It MUST still be
         # accepted — the operation must finish WITHOUT error (not merely done),
         # and Get must return the authored rules[] with an empty permissions[].
-        Step(
-            name="create-label-only",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "feedok_{{runId}}",
-                "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"],
-                           "matchLabels": {"tier": "gold"}}],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-label-only",
+                method="POST",
+                path="/iam/v1/roles",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": "feedok_{{runId}}",
+                    "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"],
+                               "matchLabels": {"tier": "gold"}}],
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            # The operation must have SUCCEEDED (response present, no error) — a
+            # label-only role that was falsely rejected would finish done WITH an error.
+            assert_op_success(),
+            result_var="lastOpResponseRoleId",
         ),
-        poll_operation_until_done(),
-        # The operation must have SUCCEEDED (response present, no error) — a
-        # label-only role that was falsely rejected would finish done WITH an error.
-        assert_op_success(),
         Step(
             name="get-label-only",
             method="GET",
             path="/iam/v1/roles/{{lastOpResponseRoleId}}",
             auth="jwtAccountAdminA",
-            pre_script=[
-                "// the create Operation's response is the Role — pull its id.",
-                "const r = JSON.parse(pm.environment.get('lastOpResponse') || '{}');",
-                "pm.environment.set('lastOpResponseRoleId', r.id || '');",
-            ],
             test_script=[
                 *assert_status(200),
                 "const j = pm.response.json();",
+                "pm.test('Get identifies this role', () => pm.expect(j.id).to.eql(pm.environment.get('lastOpResponseRoleId')));",
                 "pm.test('role carries the authored rules[]', () => pm.expect((j.rules||[]).length, JSON.stringify(j)).to.eql(1));",
                 "pm.test('rule is the matchLabels arm', () => pm.expect(j.rules[0].matchLabels && j.rules[0].matchLabels.tier, JSON.stringify(j)).to.eql('gold'));",
                 "pm.test('label-only role has empty compiled permissions[]', () => pm.expect((j.permissions||[]).length, JSON.stringify(j)).to.eql(0));",

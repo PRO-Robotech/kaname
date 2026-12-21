@@ -2599,7 +2599,7 @@
       ]
     },
     {
-      "name": "IAM-ROL-RD-DL-SYSTEM-NEG — IAM-1-16: Delete system-роли (cluster-tier 'view') → Operation.error FAILED_PRECONDITION 'System role <id> cannot be deleted'",
+      "name": "IAM-ROL-RD-DL-SYSTEM-NEG — IAM-1-16: Delete system-роли (cluster-tier 'view') → Operation.error FAILED_PRECONDITION without private text",
       "description": "class:NEG | priority:P1",
       "item": [
         {
@@ -2777,8 +2777,13 @@
                   "  pm.environment.unset('_sysDelCount'); pm.environment.unset('_sysDelStarted');",
                   "  pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "  pm.test('op.error FAILED_PRECONDITION (9)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(9));",
-                  "  const opMsg = (j.error && j.error.message) || '';",
-                  "  pm.test('op refusal is the owner verbatim tone', () => pm.expect(opMsg, JSON.stringify(j)).to.eql('System role rol1bda80f2be4d3658e cannot be deleted'));",
+                  "pm.test('only the author receipt and numeric failure code are visible', () => {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(j.id).to.eql(pm.environment.get('opId'));",
+                  "  pm.expect(!!(j.metadata || j.response || j.description || j.createdBy || j.principalId || j.principalType || j.principalDisplayName)).to.eql(false);",
+                  "  pm.expect(j.error.message || '').to.eql('');",
+                  "  pm.expect(j.error.details || []).to.eql([]);",
+                  "});",
                   "}"
                 ]
               }

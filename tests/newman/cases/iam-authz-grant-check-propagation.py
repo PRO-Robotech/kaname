@@ -1146,7 +1146,38 @@ CASES.append(Case(
         _fresh_grant_operation("poll-cleanup-op", _FRESH_GRANT_DELETE_OP, "jwtBootstrap"),
         Step(name="cleanup-fresh-binding-read-confirmed", method="GET",
              path="/iam/v1/accessBindings/{{" + _FRESH_GRANT_ID + "}}", auth="jwtBootstrap",
-             test_script=[*assert_status(404), *assert_grpc_code(5, "NOT_FOUND")]),
+             test_script=[
+                 "pm.test('deleted binding is no longer readable by ID', () => {",
+                 "  const j = pm.response.json();",
+                 "  const missing = pm.response.code === 404 && j.code === 5;",
+                 "  const hidden = pm.response.code === 403 && j.code === 7 && (j.details || []).some(d =>",
+                 "    d['@type'] === 'type.googleapis.com/google.rpc.ErrorInfo' && d.reason === 'AUTHZ_DENIED');",
+                 "  pm.expect(missing || hidden).to.eql(true);",
+                 "  pm.expect(j.id).to.not.exist;",
+                 "});",
+             ]),
+        # A denial alone cannot prove cleanup. Read the same complete list
+        # that identified the binding and verify the user's effective access.
+        Step(name="cleanup-fresh-binding-read-list", method="GET",
+             path="/iam/v1/accessBindings?filter=role%3D%22" + ROLE_VIEW + "%22&pageSize=1000",
+             auth=_FRESH_GRANT_AUTH,
+             test_script=[
+                 *assert_status(200),
+                 "pm.test('the committed grant is absent from the complete role list', () => {",
+                 f"  const deleted = pm.environment.get({js_str(_FRESH_GRANT_ID)});",
+                 "  const j = pm.response.json();",
+                 "  pm.expect(deleted).to.match(/^acb[a-z0-9]+$/);",
+                 "  pm.expect(j.accessBindings).to.be.an('array');",
+                 "  pm.expect(!!j.nextPageToken).to.eql(false);",
+                 "  pm.expect(j.accessBindings.some(b => b.id === deleted)).to.eql(false);",
+                 "});",
+             ]),
+        poll_check_denied_step(
+            name="check-viewer-after-cleanup",
+            subject_expr=f"'user:' + pm.environment.get({js_str(_FRESH_GRANT_SUBJECT)})",
+            object_expr="'account:' + pm.environment.get('accountAId')",
+            relation="viewer",
+        ),
     ],
 ))
 

@@ -1177,17 +1177,11 @@
                   "  pm.expect(j.done, 'operation.done').to.be.a('boolean');",
                   "  pm.expect(!!(j.description || j.createdBy || j.principalId || (!j.done && (j.response || j.error || j.metadata)))).to.eql(false);",
                   "});",
-                  "const original = JSON.parse(pm.environment.get('gdE1RegistryLabels'));",
-                  "const run = pm.environment.get('runId');",
-                  "const value = original['newman-route-probe'] === run ? run + '-repeat' : run;",
-                  "const labels = {...original, 'newman-route-probe': value};",
                   "const op = pm.response.json();",
-                  "pm.test('операция меток завершилась успешно и вернула состояние реестра', () => {",
+                  "pm.test('операция меток завершилась без раскрытия состояния реестра', () => {",
                   "  pm.expect(op.done).to.eql(true);",
-                  "  pm.expect(op.error || null).to.eql(null);",
-                  "  const r = op.response;",
-                  "  pm.expect(!!r && r.resourceType === 'registry.registries' && r.resourceId === pm.environment.get('gdRegistryId')).to.eql(true);",
-                  "  pm.expect(r.labels || {}).to.eql(labels);",
+                  "  pm.expect(!!(op.error || op.metadata || op.createdBy || op.principalId || op.description)).to.eql(false);",
+                  "  pm.expect(op.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(op.response).length === 2 && op.response.value !== null && typeof op.response.value === 'object' && !Array.isArray(op.response.value) && Object.keys(op.response.value).length === 0).to.eql(true);",
                   "});"
                 ]
               }
@@ -1397,13 +1391,107 @@
                   "  pm.expect(j.done, 'operation.done').to.be.a('boolean');",
                   "  pm.expect(!!(j.description || j.createdBy || j.principalId || (!j.done && (j.response || j.error || j.metadata)))).to.eql(false);",
                   "});",
-                  "const original = JSON.parse(pm.environment.get('gdE1RegistryLabels'));",
                   "const op = pm.response.json();",
-                  "pm.test('операция меток завершилась успешно и вернула состояние реестра', () => {",
+                  "pm.test('операция меток завершилась без раскрытия состояния реестра', () => {",
                   "  pm.expect(op.done).to.eql(true);",
-                  "  pm.expect(op.error || null).to.eql(null);",
-                  "  const r = op.response;",
-                  "  pm.expect(!!r && r.resourceType === 'registry.registries' && r.resourceId === pm.environment.get('gdRegistryId')).to.eql(true);",
+                  "  pm.expect(!!(op.error || op.metadata || op.createdBy || op.principalId || op.description)).to.eql(false);",
+                  "  pm.expect(op.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(op.response).length === 2 && op.response.value !== null && typeof op.response.value === 'object' && !Array.isArray(op.response.value) && Object.keys(op.response.value).length === 0).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-GD-E1-DELEGATION-CREATE-GET-REVOKE-OK :: gde1-read-restored-registry-labels",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/resourceMetadata/registry.registries?resourceId={{gdRegistryId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "resourceMetadata",
+                "registry.registries?resourceId={{gdRegistryId}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/resourceMetadata/registry.registries?resourceId={{gdRegistryId}}');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы — единственная поверхность, на которой делегат вызывает службу (Р-В5 приёмки)', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('gdE1RegistryLabels')) {",
+                  "  pm.test('чтение меток перед правкой', () => {",
+                  "    pm.expect.fail('исходная карта меток реестра не получена');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "  return;",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "if (pm.response.code !== 200) return;",
+                  "const original = JSON.parse(pm.environment.get('gdE1RegistryLabels'));",
+                  "const r = pm.response.json();",
+                  "pm.test('Get подтверждает восстановление исходных меток реестра', () => {",
+                  "  pm.expect(r.resourceType === 'registry.registries' && r.resourceId === pm.environment.get('gdRegistryId')).to.eql(true);",
                   "  pm.expect(r.labels || {}).to.eql(original);",
                   "});"
                 ]

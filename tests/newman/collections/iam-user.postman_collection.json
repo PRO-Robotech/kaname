@@ -11043,6 +11043,22 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "if (pm.response.code === 401) {",
+                  "pm.test('grpc code 16 (UNAUTHENTICATED)', () => {",
+                  "  let j; try { j = pm.response.json(); } catch (e) { j = {}; }",
+                  "  pm.expect(j.code, JSON.stringify(j)).to.eql(16);",
+                  "});",
+                  "pm.test('refusal text is the owner\\'s verbatim tone', () => {",
+                  "  let j; try { j = pm.response.json(); } catch (e) { j = {}; }",
+                  "  pm.expect(j.message, JSON.stringify(j)).to.eql('credential is not accepted');",
+                  "});",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "  return;",
+                  "}",
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "pm.test('only this self-deletion may finish', () =>",
+                  "  pm.expect(pm.response.json().id).to.eql(pm.environment.get('kn664LUsrOpId')));",
                   "const j = pm.response.json();",
                   "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                   "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
@@ -11055,7 +11071,17 @@
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('kn664LUsrOpId'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
+                  "});"
                 ]
               }
             }

@@ -1408,7 +1408,13 @@ def assert_private_op_error(code: int, code_name: str, *, op_var: str = "opId",
                             auth: str = AUTH_INHERIT_OP) -> Step:
     """A shared login gets the outcome only. Test the exact reason on the internal result."""
     step = assert_op_error(code, code_name, auth=auth, op_var=op_var)
-    step.test_script += [
+    step.test_script += private_op_error_checks(op_var)
+    return step
+
+
+def private_op_error_checks(op_var: str) -> List[str]:
+    """Pair with the expected terminal code and the polling step's own j."""
+    return [
         "pm.test('only the author receipt and numeric failure code are visible', () => {",
         "  pm.expect(pm.response.code).to.eql(200);",
         f"  pm.expect(j.id).to.eql(pm.environment.get({js_str(op_var)}));",
@@ -1417,7 +1423,6 @@ def assert_private_op_error(code: int, code_name: str, *, op_var: str = "opId",
         "  pm.expect(j.error.details || []).to.eql([]);",
         "});",
     ]
-    return step
 
 
 def confirmed_receipt(poll: Step, op_var: str, ready_var: str) -> Step:
@@ -2692,6 +2697,7 @@ _INJECTED = {
     "confirmed_user_change": confirmed_user_change,
     "own_front_checks": own_front_checks,
     "assert_private_op_error": assert_private_op_error,
+    "private_op_error_checks": private_op_error_checks,
     "js_regex_src": js_regex_src,
     "js_name": js_name,
     # СЕРИАЛИЗАТОР СТРОКИ — впрыскивается, потому что без него декларация не

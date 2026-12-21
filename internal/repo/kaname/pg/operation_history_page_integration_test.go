@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -119,6 +120,19 @@ func TestOperationTarget_ListBeforePagingAndScopeOnEveryRequest(t *testing.T) {
 		require.NotContains(t, rec.Body.String(), l.first.ctx.UserID)
 		if want != codes.OK {
 			require.Equal(t, map[codes.Code]int{codes.PermissionDenied: 403, codes.InvalidArgument: 400, codes.Unavailable: 503}[want], rec.Code)
+			if want == codes.InvalidArgument {
+				var fields []string
+				for _, detail := range status.Convert(err).Details() {
+					if bad, ok := detail.(*errdetails.BadRequest); ok {
+						for _, v := range bad.GetFieldViolations() {
+							fields = append(fields, v.GetField())
+						}
+					}
+				}
+				require.Equal(t, []string{"page_token"}, fields)
+				require.Contains(t, rec.Body.String(), "google.rpc.BadRequest")
+				require.Regexp(t, `"field"\s*:\s*"page_token"`, rec.Body.String())
+			}
 			return nil
 		}
 		require.Equal(t, 200, rec.Code)

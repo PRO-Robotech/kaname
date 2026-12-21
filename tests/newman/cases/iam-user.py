@@ -1583,6 +1583,28 @@ def _kn664_token_refused_after_window(tag: str, auth: str) -> Step:
 
 _kl1, _kl2, _klu = "jwtHumanKn664Leave", "jwtHumanKn664LeaveStepUp", "humanKn664LeaveUserId"
 
+
+def _kn664_self_deletion_outcome():
+    # The committed deletion revokes this very caller. Only a terminal
+    # author receipt or this precise authentication refusal is expected.
+    # The independent cloud-admin reads and revocation probe remain mandatory.
+    poll = assert_op_success(op_var="kn664LUsrOpId")
+    poll.test_script[:0] = [
+        "if (pm.response.code === 401) {",
+        *assert_grpc_code(16, "UNAUTHENTICATED"),
+        *assert_refusal_message("credential is not accepted"),
+        "  pm.environment.unset('_opOkCount');",
+        "  pm.environment.unset('_opOkStarted');",
+        "  return;",
+        "}",
+        *assert_status(200),
+        "pm.test('only this self-deletion may finish', () =>",
+        "  pm.expect(pm.response.json().id).to.eql(pm.environment.get('kn664LUsrOpId')));",
+    ]
+    poll.test_script.extend(assert_empty_operation_receipt("kn664LUsrOpId"))
+    return poll
+
+
 CASES.append(Case(
     id="IAM-USR-DL-FLOW-TENANT-LEAVES",
     title="KN664-50 (с близнецами KN664-11, KN664-36, KN664-46): самостоятельно "
@@ -1706,7 +1728,7 @@ CASES.append(Case(
         ),
         # Третий глагол: человек снимает себя.
         _kn664_delete("kn664L-delete-self", "/iam/v1/users/{{" + _klu + "}}", _kl2, "kn664LUsrOpId"),
-        assert_op_success(op_var="kn664LUsrOpId"),
+        _kn664_self_deletion_outcome(),
         *_kn664_gone("kn664L", "jwtHumanAidAdmSharedStepUp", _klu),
         _kn664_token_refused_after_window("kn664L", _kl2),
     ],

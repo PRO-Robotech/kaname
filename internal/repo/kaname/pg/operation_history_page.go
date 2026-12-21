@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	coreerrors "github.com/PRO-Robotech/corelib/errors"
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/pagetoken"
 	"github.com/PRO-Robotech/corelib/validate"
@@ -21,8 +22,6 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/jackc/pgx/v5"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
@@ -153,7 +152,9 @@ func (p operationPage) decode(raw string) (*pagetoken.Cursor, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	invalid := status.Error(codes.InvalidArgument, "Illegal argument page_token")
+	invalid := coreerrors.InvalidArgument().
+		AddFieldViolation("page_token", "page_token is invalid or malformed").
+		Err()
 	if len(raw) > 1024 {
 		return nil, invalid
 	}

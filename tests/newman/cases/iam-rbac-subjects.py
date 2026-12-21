@@ -815,6 +815,10 @@ CASES.append(Case(
 # change — the live tier-anchor path + group userset resolution is unchanged.
 # ---------------------------------------------------------------------------
 
+_e31_group = assert_op_success(auth="jwtAccountAdminA", op_var="e31GrpOpId", poll_cap=POLL_CAP,
+    retry_unapplied_to="RBACSUBJ-EXPAND-GROUP-OK :: create-group")
+_e31_group.name = "poll-e31GrpOpId"
+
 CASES.append(Case(
     id="RBACSUBJ-EXPAND-GROUP-OK",
     title="ExpandAccess on a group-subject grant → response.principals lists the concrete group members (userset→principals)",
@@ -842,7 +846,7 @@ CASES.append(Case(
                     *save_from_response("j.id", "e31GrpOpId"),
                 ],
             ),
-            poll_op_done("e31GrpOpId"),
+            _e31_group,
             result_var='e31GroupId', op_var='e31GrpOpId',
         ),
         # 2) Add two REAL user members (trigger enforces existence).

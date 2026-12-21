@@ -744,8 +744,7 @@ for _case in CASES:
     #      `pm.execution.skipRequest()`, which is what every guard here now uses.
     # Fix (test-side, harness-only): unique per-case names so setNextRequest re-enters
     # the correct step and never bypasses a create; per-case env vars reset on the
-    # create step so no stale op id bleeds in; and an unresolved teardown id falls
-    # back to a well-formed garbage acb (clean 404), never a literal template (400).
+    # create step so no stale op id bleeds in. A missing ID prevents deletion.
     _cid = _case.id.replace("-", "_")
     _opvar = f"_abTeardownOpId_{_cid}"
     _idvar = f"_abTeardownId_{_cid}"
@@ -760,10 +759,7 @@ for _case in CASES:
         # Save the Operation id returned by THIS case's Create RPC for teardown polling.
         f"try {{ const _op = pm.response.json(); if (_op && _op.id) pm.environment.set('{_opvar}', _op.id); }} catch(e) {{}}",
     ]
-    # Step 2: poll until THIS case's Create Operation is done and extract abId.
-    # A persistent 404 here means the op was never saved (create dup / response shape)
-    # — bounded by POLL_CAP, it falls through leaving the teardown id unresolved, and
-    # the DELETE below uses the garbage fallback (clean 404). No foreign-op polling.
+    # Resolve the created ID through the creator's list and per-binding history.
     _case.steps.append(Step(
         name=_pollName,
         method="GET",
@@ -771,7 +767,9 @@ for _case in CASES:
         auth=_auth,
         pre_script=[
             # Skip the poll entirely if THIS case saved no op id (jump to delete).
-            f"if (!pm.environment.get('{_opvar}')) {{ pm.execution.setNextRequest('{_delName}'); }}",
+            f"if (!pm.environment.get('{_opvar}')) {{",
+            *report_then_skip("creation requires the submitted operation", "no accepted binding request", indent="  "),
+            "}",
         ],
         test_script=[
             # First-entry reset (request-name-scoped flag) — keeps the iteration
@@ -815,14 +813,11 @@ for _case in CASES:
             ".to.eql(undefined);",
             "  });",
             "})();",
-            # Extract abId from Operation metadata for teardown.
-            "try {",
-            "  const _meta = _j.metadata || {};",
-            "  const _abId = _meta.accessBindingId || _meta['@value'] && _meta['@value'].accessBindingId || '';",
-            f"  if (_abId) pm.environment.set('{_idvar}', _abId);",
-            "} catch(e) {}",
         ],
     ))
+    # Resolve only the row whose own history contains this exact successful
+    # create. A duplicate or missing result must never delete another grant.
+    _case.steps = confirmed_creation(*_case.steps, result_var=_idvar, op_var=_opvar)
     # Step 3: DELETE the binding (teardown), so re-runs don't trip the strict-create
     # active-grant UNIQUE.
     #
@@ -873,7 +868,7 @@ for _case in CASES:
         f"pm.environment.set('_abTeardownDelId', pm.environment.get('{_idvar}') || '');",
         f"if (!pm.environment.get('{_idvar}')) {{ pm.execution.skipRequest(); }}",
     ] + list(_case.steps[-1].pre_script or [])
-    # Step 4: poll THIS case's Delete Operation until done (best-effort cleanup).
+    # An accepted delete must also complete successfully.
     _case.steps.append(Step(
         name=_delPollName,
         method="GET",
@@ -898,6 +893,7 @@ for _case in CASES:
             "}",
             "pm.environment.unset('_abDelPollCount');",
             "pm.environment.unset('_abDelPollStarted');",
+            *assert_empty_operation_receipt(_delopvar),
             f"pm.environment.unset('{_opvar}');",
             f"pm.environment.unset('{_idvar}');",
             f"pm.environment.unset('{_delopvar}');",

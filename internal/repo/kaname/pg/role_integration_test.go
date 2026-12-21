@@ -207,7 +207,7 @@ func TestRole_30c_DeleteSystem(t *testing.T) {
 	_ = w.Rollback(ctx)
 	require.Error(t, err)
 	assert.True(t, stderrors.Is(err, iamerr.ErrFailedPrecondition))
-	assert.Contains(t, err.Error(), "System role")
+	assert.Contains(t, err.Error(), "System role "+seedSystemRoleIDIAMView+" cannot be deleted")
 }
 
 func TestRole_30d_DeleteNotFound(t *testing.T) {

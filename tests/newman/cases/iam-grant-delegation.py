@@ -309,14 +309,12 @@ def _registry_metadata_steps():
             ],
             test_script=[
                 *assert_status(200), "if (pm.response.code !== 200) return;",
-                *assert_operation_envelope(), *proposed_map,
+                *assert_operation_envelope(),
                 "const op = pm.response.json();",
-                "pm.test('операция меток завершилась успешно и вернула состояние реестра', () => {",
+                "pm.test('операция меток завершилась без раскрытия состояния реестра', () => {",
                 "  pm.expect(op.done).to.eql(true);",
-                "  pm.expect(op.error || null).to.eql(null);",
-                "  const r = op.response;",
-                f"  pm.expect(!!r && {same_resource}).to.eql(true);",
-                f"  pm.expect(r.labels || {{}}).to.eql({proposed});",
+                "  pm.expect(!!(op.error || op.metadata || op.createdBy || op.principalId || op.description)).to.eql(false);",
+                "  pm.expect(" + empty_operation_result("op.response") + ").to.eql(true);",
                 "});",
             ],
         )
@@ -343,6 +341,16 @@ def _registry_metadata_steps():
                  "});",
              ]),
         update("gde1-restore-registry-labels", restore=True),
+        Step(name="gde1-read-restored-registry-labels", method="GET", path=path, auth=OWNER,
+             pre_script=require_snapshot,
+             test_script=[
+                 *assert_status(200), "if (pm.response.code !== 200) return;", snapshot,
+                 "const r = pm.response.json();",
+                 "pm.test('Get подтверждает восстановление исходных меток реестра', () => {",
+                 f"  pm.expect({same_resource}).to.eql(true);",
+                 "  pm.expect(r.labels || {}).to.eql(original);",
+                 "});",
+             ]),
     ]
 
 
