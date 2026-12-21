@@ -35,28 +35,29 @@ import (
 
 // readTx — kaname.Reader поверх pgx.Tx (TxOptions{AccessMode: ReadOnly}).
 type readTx struct {
-	tx pgx.Tx
+	view publicView
+	tx   pgx.Tx
 }
 
 func (r *readTx) Accounts() account.ReaderIface { return &accountReader{tx: r.tx} }
 
 func (r *readTx) Projects() project.ReaderIface {
-	return &projectReader{tx: r.tx}
+	return &projectReader{tx: r.tx, view: r.view}
 }
 func (r *readTx) Users() user.ReaderIface {
 	return &userReader{tx: r.tx}
 }
 func (r *readTx) ServiceAccounts() service_account.ReaderIface {
-	return &saReader{tx: r.tx}
+	return &saReader{tx: r.tx, view: r.view}
 }
 func (r *readTx) Groups() group.ReaderIface {
-	return &groupReader{tx: r.tx}
+	return &groupReader{tx: r.tx, view: r.view}
 }
 func (r *readTx) Roles() role.ReaderIface {
-	return &roleReader{tx: r.tx}
+	return &roleReader{tx: r.tx, view: r.view}
 }
 func (r *readTx) AccessBindings() access_binding.ReaderIface {
-	return &abReader{tx: r.tx}
+	return &abReader{tx: r.tx, view: r.view}
 }
 
 func (r *readTx) Visibility() visibility.ReaderIface {

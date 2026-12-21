@@ -171,6 +171,16 @@ func (u *ListAccountsUseCase) Execute(ctx context.Context, f account.ListFilter)
 		return nil, "", shared.MapRepoErr(iamerr.ErrUnavailable)
 	}
 
+	view, err := shared.OpenResourceRead(ctx, u.repo, nil, u.relationQueries)
+	if err != nil {
+		return nil, "", err
+	}
+	defer view.Close(ctx)
+	bound := *u
+	u = &bound
+	u.repo = view.Repo
+	u.relationQueries = view.Queries
+
 	// ВОПРОС О СУБЪЕКТЕ — один на запрос, вне цикла набора страницы. Его отказ —
 	// отказ запроса, а не «этот вызывающий не администратор».
 	clusterAdmin, err := authzguard.SubjectIsClusterAdminE(ctx, u.relationQueries, subject)

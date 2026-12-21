@@ -10,6 +10,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -57,9 +58,15 @@ func (u *ListByScopeUseCase) Execute(ctx context.Context, resourceType domain.Re
 		return nil, "", err
 	}
 	// granted-floor: owner / FGA-admin / cluster-admin enumerate the FULL scope.
-	hasAuthority := requireGrantAuthority(ctx, u.repo, u.relations, string(resourceType), resourceID) == nil
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, u.queries)
+	if err != nil {
+		return nil, "", err
+	}
+	defer view.Close(ctx)
 
-	rows, next, err := readBindingsWithSubjects(ctx, u.repo, func(rd Reader) ([]domain.AccessBinding, string, error) {
+	hasAuthority := requireGrantAuthority(ctx, view.Repo, view.Relations, string(resourceType), resourceID) == nil
+
+	rows, next, err := readBindingsWithSubjects(ctx, view.Repo, func(rd Reader) ([]domain.AccessBinding, string, error) {
 		return rd.AccessBindings().ListByScope(ctx, resourceType, resourceID, f)
 	})
 	if err != nil {
@@ -70,7 +77,7 @@ func (u *ListByScopeUseCase) Execute(ctx context.Context, resourceType domain.Re
 	}
 	// Non-authority caller: surface only the v_list/viewer-visible subset of the
 	// PAGE (D-6 union floor), resolved per-object. Fail-closed on FGA error.
-	visible, ok, verr := visibleBindingIDsOnPage(ctx, u.queries, bindingIDs(rows))
+	visible, ok, verr := visibleBindingIDsOnPage(ctx, view.Queries, bindingIDs(rows))
 	if verr != nil {
 		return nil, "", verr
 	}

@@ -73,17 +73,23 @@ func (u *ListAssignableRolesUseCase) Execute(ctx context.Context, resourceType, 
 		return nil, "", err
 	}
 
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	defer view.Close(ctx)
+
 	// 4. Existence resolve + grant-authority. requireGrantAuthority reads the
 	// owning Account/Project (a well-formed-but-missing one → NotFound via
 	// repo.Get) and checks owner OR FGA admin on the scope object — the SAME
 	// gate as Create on this resource (D-5: who may grant == who may see the
 	// assignable palette).
-	if err := requireGrantAuthority(ctx, u.repo, u.relations, resourceType, resourceID); err != nil {
+	if err := requireGrantAuthority(ctx, view.Repo, view.Relations, resourceType, resourceID); err != nil {
 		return nil, "", err
 	}
 
 	// 5. Filtered, keyset-paginated repo read (predicate in SQL — D-2).
-	rd, err := u.repo.Reader(ctx)
+	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return nil, "", shared.MapRepoErr(err)
 	}

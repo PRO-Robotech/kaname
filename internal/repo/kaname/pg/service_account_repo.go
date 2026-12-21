@@ -29,7 +29,8 @@ import (
 )
 
 type saReader struct {
-	tx pgx.Tx
+	view publicView
+	tx   pgx.Tx
 }
 
 // saCols — every column a caller of this aggregate is entitled to see.
@@ -43,7 +44,7 @@ const saCols = "id, account_id, name, description, labels, created_at, enabled, 
 
 func (r *saReader) Get(ctx context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
 	row := r.tx.QueryRow(ctx,
-		fmt.Sprintf(`SELECT %s FROM service_accounts WHERE id = $1`, saCols), string(id))
+		fmt.Sprintf(`SELECT %s FROM service_accounts WHERE id = $1`+r.view.and(activeAccount), saCols), string(id))
 	out, err := scanSA(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -59,7 +60,7 @@ func (r *saReader) List(ctx context.Context, f service_account.ListFilter) ([]do
 	if err != nil {
 		return nil, "", err
 	}
-	conditions := []string{}
+	conditions := r.view.where(activeAccount)
 	args := []any{}
 	argIdx := 1
 	if f.AccountID != "" {

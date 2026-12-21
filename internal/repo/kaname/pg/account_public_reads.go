@@ -1,0 +1,73 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg
+
+import (
+	"context"
+
+	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
+)
+
+// PublicViews pins decisions and public rows to a primary snapshot. Internal
+// maintenance and write transactions must still see suspended dependencies.
+func (r *PrimaryAccountDecisions) PublicViews(repo kaname.Repository) kaname.Repository {
+	return &publicViews{Repository: repo, decisions: r}
+}
+
+type publicViews struct {
+	kaname.Repository
+	decisions *PrimaryAccountDecisions
+}
+
+func (v *publicViews) Reader(ctx context.Context) (kaname.Reader, error) {
+	return v.OpenResourceSnapshot(ctx)
+}
+
+func (v *publicViews) OpenResourceSnapshot(ctx context.Context) (kaname.ResourceSnapshot, error) {
+	d, _, err := v.decisions.beginRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &publicReader{readTx: &readTx{tx: d.tx, view: true}, Client: d.Client}, nil
+}
+
+type publicReader struct {
+	*readTx
+	*authzcascade.Client
+}
+
+// Apply scope predicates in SQL, before ORDER BY, LIMIT, counts or lookahead.
+// Scope is resolved from the target itself, never a user's default account.
+type publicView bool
+
+func (v publicView) and(predicate string) string {
+	if !v {
+		return ""
+	}
+	return " AND " + predicate
+}
+func (v publicView) where(predicate string, conditions ...string) []string {
+	if !v {
+		return conditions
+	}
+	return append(conditions, predicate)
+}
+
+const activeAccount = "account_id IN (SELECT account_id FROM kaname.active_account_ids)"
+const activeGroup = "group_id IN (SELECT id FROM kaname.groups WHERE " + activeAccount + ")"
+const activeRole = `(
+ (cluster_id='cluster_root' AND account_id IS NULL AND project_id IS NULL)
+ OR (cluster_id IS NULL AND project_id IS NULL AND ` + activeAccount + `)
+ OR (cluster_id IS NULL AND EXISTS (
+   SELECT FROM kaname.projects p JOIN kaname.active_account_ids a ON a.account_id=p.account_id
+    WHERE p.id=roles.project_id AND (roles.account_id IS NULL OR roles.account_id=p.account_id))))`
+
+// A binding's target determines its account even when the role is global.
+const activeBinding = `(
+ (scope=1 AND resource_type='cluster' AND resource_id='cluster_root')
+ OR (scope=2 AND resource_type='account' AND resource_id IN (SELECT account_id FROM kaname.active_account_ids))
+ OR (scope=3 AND resource_type='project' AND resource_id IN (
+     SELECT id FROM kaname.projects WHERE ` + activeAccount + `)))`
+const activeBindingChild = "binding_id IN (SELECT id FROM kaname.access_bindings WHERE " + activeBinding + ")"

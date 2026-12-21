@@ -1,0 +1,218 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//go:build integration
+
+package pg_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/PRO-Robotech/corelib/operations"
+	abapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
+	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/grant_delegation"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/group"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/membership"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/project"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/role"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func TestAccountSuspensionVisiblePages(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	r, owner := writerProtocolRigBeforePreparation(t)
+	a, b := domain.AccountID(r.a), domain.AccountID(r.b)
+	first := seedProject(t, r.ctx, owner, b, "visible-first")
+	middle := seedProject(t, r.ctx, owner, a, "suspended-middle")
+	last := seedProject(t, r.ctx, owner, b, "visible-last")
+	g := seedGroup(t, r.ctx, owner, a, "group-middle")
+	sa := seedSA(t, r.ctx, owner, a, "sa-middle")
+	custom := seedCustomRole(t, r.ctx, owner, a, "custom_middle")
+	pr := seedProjectRole(t, r.ctx, r.admin, middle.ID, "project_middle")
+	delegation := delegationProtocolFixture(t, r, r.a)
+	func() {
+		w, err := owner.Writer(r.ctx)
+		require.NoError(t, err)
+		defer w.Rollback(r.ctx)
+		_, err = w.AccessBindingsW().GrantDelegationsW().Insert(r.ctx, delegation)
+		require.NoError(t, err)
+		require.NoError(t, w.Commit(r.ctx))
+	}()
+	var admin string
+	require.NoError(t, r.admin.QueryRow(r.ctx, "SELECT owner_user_id FROM kaname.accounts WHERE id=$1", r.b).Scan(&admin))
+	seedMembership(t, r.ctx, r.admin, domain.UserID(admin), a, "ACTIVE")
+	makeBinding := func(account string) domain.AccessBinding {
+		return insertAB(t, r.ctx, owner, domain.AccessBinding{SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(admin), RoleID: domain.SystemViewerRoleID, ResourceType: "account", ResourceID: account})
+	}
+	ba, bb := makeBinding(r.a), makeBinding(r.b)
+	_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.group_members(group_id,member_type,member_id) VALUES($1,'user',$2)`, string(g.ID), admin)
+	require.NoError(t, err)
+	_, err = r.admin.Exec(r.ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject) VALUES
+ ('cluster',$1,'system_admin',$2),('project',$3,'viewer',$2),('project',$3,'v_get',$2),('project',$4,'v_get',$2)`,
+		domain.ClusterSingletonID, "user:"+admin, string(middle.ID), string(last.ID))
+	require.NoError(t, err)
+	plans, err := authzmodel.Shared()
+	require.NoError(t, err)
+	primary := kanamepg.NewPrimaryAccountDecisions(r.runtime, plans)
+	repo := primary.PublicViews(r.repo)
+	fullContractActivate(t, r)
+	_, err = owner.BootstrapCatalogPublication(r.ctx, r.bundle, nil)
+	require.NoError(t, err)
+	_, err = repo.Reader(r.ctx)
+	require.ErrorIs(t, err, iamerr.ErrUnavailable)
+	publication, err := kanamepg.NewCatalogRepo(r.runtime).LoadActivePublication(r.ctx)
+	require.NoError(t, err)
+	pinned, err := authzsnapshot.WithContext(r.ctx, &publication)
+	require.NoError(t, err)
+	ctx := operations.WithPrincipal(pinned, operations.Principal{Type: "user", ID: admin})
+	list := projectapp.NewListProjectsUseCase(repo).WithRelationStore(unusedPageRelations{t})
+	get := projectapp.NewGetProjectUseCase(repo).WithRelationStore(unusedPageRelations{t})
+	page := func(token string, want domain.ProjectID) string {
+		t.Helper()
+		rows, next, err := list.Execute(ctx, project.ListFilter{PageSize: 1, PageToken: token})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, want, rows[0].ID)
+		return next
+	}
+	cursor := page("", first.ID)
+	require.NotEmpty(t, cursor)
+	require.NotEmpty(t, page(cursor, middle.ID))
+	_, err = get.Execute(ctx, middle.ID)
+	require.NoError(t, err)
+	bindings := abapp.NewListByRoleUseCase(repo).WithRelationStore(unusedPageRelations{t}, nil)
+	check := func(suspended bool) {
+		t.Helper()
+		page, token, err := bindings.Execute(ctx, domain.SystemViewerRoleID, repoab.ListByRoleFilter{PageSize: 1})
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		require.Equal(t, !suspended, token != "")
+		if suspended {
+			require.Equal(t, bb.ID, page[0].ID)
+		}
+		rd, err := repo.Reader(ctx)
+		require.NoError(t, err)
+		defer rd.Rollback(ctx)
+		visible := func(err error) {
+			t.Helper()
+			if suspended {
+				require.ErrorIs(t, err, iamerr.ErrNotFound)
+			} else {
+				require.NoError(t, err)
+			}
+		}
+		_, err = rd.Projects().Get(ctx, middle.ID)
+		visible(err)
+		count, err := rd.Projects().CountByAccount(ctx, a)
+		require.NoError(t, err)
+		require.Equal(t, !suspended, count > 0)
+		_, err = rd.Groups().Get(ctx, g.ID)
+		visible(err)
+		members, _, err := rd.Groups().ListMembers(ctx, g.ID, group.MemberPage{PageSize: 1})
+		require.NoError(t, err)
+		require.Equal(t, !suspended, len(members) == 1)
+		member, err := rd.Groups().IsMember(ctx, g.ID, domain.SubjectTypeUser, domain.SubjectID(admin))
+		require.NoError(t, err)
+		require.Equal(t, !suspended, member)
+		many, _, err := rd.Groups().MembersOfGroups(ctx, []domain.GroupID{g.ID})
+		require.NoError(t, err)
+		require.Equal(t, !suspended, len(many) == 1)
+		_, err = rd.AccessBindings().GrantDelegations().Get(ctx, delegation.ID)
+		visible(err)
+		grants, _, err := rd.AccessBindings().GrantDelegations().List(ctx, a, grant_delegation.PageFilter{PageSize: 1})
+		require.NoError(t, err)
+		require.Equal(t, !suspended, len(grants) == 1)
+		_, err = rd.ServiceAccounts().Get(ctx, sa.ID)
+		visible(err)
+		_, err = rd.Roles().Get(ctx, custom.ID)
+		visible(err)
+		_, err = rd.Roles().Get(ctx, pr)
+		visible(err)
+		roles, _, err := rd.Roles().List(ctx, role.ListFilter{PageSize: 1000})
+		require.NoError(t, err)
+		_, system := roleIDs(roles)[domain.SystemViewerRoleID]
+		require.True(t, system)
+		for typ, id := range map[string]string{"account": r.a, "project": string(middle.ID)} {
+			palette, token, err := rd.Roles().ListAssignable(ctx, typ, id, role.ListFilter{PageSize: 1})
+			require.NoError(t, err)
+			require.Equal(t, suspended, len(palette) == 0)
+			if suspended {
+				require.Empty(t, token)
+			}
+		}
+		_, present := roleIDs(roles)[pr]
+		require.Equal(t, !suspended, present)
+		_, err = rd.AccessBindings().Get(ctx, ba.ID)
+		visible(err)
+		_, err = rd.AccessBindings().Get(ctx, bb.ID)
+		require.NoError(t, err)
+		rows, next, err := rd.AccessBindings().ListByRole(ctx, domain.SystemViewerRoleID, repoab.ListByRoleFilter{PageSize: 1})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, !suspended, next != "")
+		if suspended {
+			require.Equal(t, bb.ID, rows[0].ID)
+		}
+		priv, _, err := rd.AccessBindings().ListSubjectPrivileges(ctx, domain.SubjectTypeUser, domain.SubjectID(admin), repoab.PageFilter{})
+		require.NoError(t, err)
+		if suspended {
+			require.Len(t, priv, 1)
+		} else {
+			require.Len(t, priv, 2)
+		}
+		m, err := r.repo.MembershipReader(ctx)
+		require.NoError(t, err)
+		defer m.Close(ctx)
+		memberships, next, err := m.Memberships().ListMine(ctx, domain.UserID(admin), membership.MinePage{PageSize: 1})
+		require.NoError(t, err)
+		require.Len(t, memberships, 1)
+		require.Equal(t, !suspended, next != "")
+		if suspended {
+			require.Equal(t, b, memberships[0].AccountID)
+		}
+	}
+	check(false)
+	setSuspensionFixture(t, r, r.a, true, 0)
+	require.Empty(t, page(cursor, last.ID))
+	require.Empty(t, page(page("", first.ID), last.ID))
+	_, err = get.Execute(ctx, middle.ID)
+	require.Equal(t, codes.NotFound, status.Code(err))
+	_, err = get.Execute(ctx, last.ID)
+	require.NoError(t, err)
+	check(true)
+	setSuspensionFixture(t, r, r.a, false, 1)
+	require.NotEmpty(t, page(cursor, middle.ID))
+	check(false)
+}
+
+// Requests must never fall back to a verdict outside the page transaction.
+type unusedPageRelations struct{ t *testing.T }
+
+func (s unusedPageRelations) Check(context.Context, string, string, string) (bool, error) {
+	s.t.Fatal("outside point check")
+	return false, nil
+}
+func (s unusedPageRelations) CheckWithContext(context.Context, string, string, string, map[string]any) (bool, error) {
+	s.t.Fatal("outside check")
+	return false, nil
+}
+func (s unusedPageRelations) BatchCheckWithContext(context.Context, string, string, []string, map[string]any) ([]bool, error) {
+	s.t.Fatal("outside batch")
+	return nil, nil
+}
+func (s unusedPageRelations) ListSubjects(context.Context, string, string, string, int, string) ([]string, string, error) {
+	s.t.Fatal("outside subjects")
+	return nil, "", nil
+}

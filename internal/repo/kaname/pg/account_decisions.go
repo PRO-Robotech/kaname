@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -101,9 +100,11 @@ func (r primaryDecisionReader) LiveSessionOf(ctx context.Context, id domain.Huma
 	return liveSessionOf(ctx, r.tx, id, person, at)
 }
 
-func (r *PrimaryAccountDecisions) WithAccountDecisions(ctx context.Context, targets []service.ResourceRef, read func(service.DecisionReader, time.Time, []bool) error) (err error) {
-	if r == nil || r.primary == nil || read == nil || len(targets) == 0 || len(targets) > 100 {
-		return iamerr.ErrUnavailable
+// beginRead pins the published model, relation checks and resource rows to
+// one snapshot. On success the caller owns the read transaction.
+func (r *PrimaryAccountDecisions) beginRead(ctx context.Context) (primaryDecisionReader, time.Time, error) {
+	if r == nil || r.primary == nil {
+		return primaryDecisionReader{}, time.Time{}, iamerr.ErrUnavailable
 	}
 	snapshot, pinned := authzsnapshot.FromContext(ctx)
 	plans := r.static
@@ -111,24 +112,14 @@ func (r *PrimaryAccountDecisions) WithAccountDecisions(ctx context.Context, targ
 		plans = snapshot.Plans
 	}
 	if plans == nil {
-		return iamerr.ErrUnavailable
-	}
-	kinds, ids := make([]string, len(targets)), make([]string, len(targets))
-	for i, x := range targets {
-		kinds[i], ids[i] = x.Type, x.ID
+		return primaryDecisionReader{}, time.Time{}, iamerr.ErrUnavailable
 	}
 	tx, e := r.primary.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
 	if e != nil {
-		return errors.Join(iamerr.ErrUnavailable, e)
+		return primaryDecisionReader{}, time.Time{}, errors.Join(iamerr.ErrUnavailable, e)
 	}
-	defer func() {
-		if e := rollbackInstallation(ctx, tx); e != nil {
-			err = errors.Join(iamerr.ErrUnavailable, err, e)
-		}
-	}()
 	var at time.Time
 	var valid bool
-	var active []bool
 	if pinned {
 		e = tx.QueryRow(ctx, `SELECT transaction_timestamp(), EXISTS(SELECT 1`+activePublicationHead+`
  AND head.revision=$2 AND head.digest=$3 AND bundle.catalog_id=$4)`, granteffect.ProjectorVersion, snapshot.Revision, snapshot.Digest, snapshot.CatalogID).Scan(&at, &valid)
@@ -137,13 +128,35 @@ func (r *PrimaryAccountDecisions) WithAccountDecisions(ctx context.Context, targ
  AND NOT EXISTS(SELECT FROM ONLY kaname.publication_model_revision)`).Scan(&at, &valid)
 	}
 	if e != nil || !valid {
-		return errors.Join(iamerr.ErrUnavailable, e)
+		return primaryDecisionReader{}, time.Time{}, errors.Join(iamerr.ErrUnavailable, e, rollbackInstallation(ctx, tx))
 	}
+	reader := primaryDecisionReader{Client: authzcascade.WrapAdmitted(relverdict.NewTransactionAsker(tx, plans, at), personmarks.NewTransaction(tx)), tx: tx}
+	return reader, at, nil
+}
+
+func (r *PrimaryAccountDecisions) WithAccountDecisions(ctx context.Context, targets []service.ResourceRef, read func(service.DecisionReader, time.Time, []bool) error) (err error) {
+	if r == nil || r.primary == nil || read == nil || len(targets) == 0 || len(targets) > 100 {
+		return iamerr.ErrUnavailable
+	}
+	reader, at, e := r.beginRead(ctx)
+	if e != nil {
+		return e
+	}
+	tx := reader.tx
+	defer func() {
+		if e := rollbackInstallation(ctx, tx); e != nil {
+			err = errors.Join(iamerr.ErrUnavailable, err, e)
+		}
+	}()
+	kinds, ids := make([]string, len(targets)), make([]string, len(targets))
+	for i, x := range targets {
+		kinds[i], ids[i] = x.Type, x.ID
+	}
+	var active []bool
 	e = tx.QueryRow(ctx, "SELECT "+decisionScopes, kinds, ids, domain.ClusterSingletonID).Scan(&active)
 	if e != nil || len(active) != len(targets) {
 		return errors.Join(iamerr.ErrUnavailable, e)
 	}
-	reader := primaryDecisionReader{Client: authzcascade.WrapAdmitted(relverdict.NewTransactionAsker(tx, plans, at), personmarks.NewTransaction(tx)), tx: tx}
 	if err = read(reader, at, active); err != nil {
 		return err
 	}

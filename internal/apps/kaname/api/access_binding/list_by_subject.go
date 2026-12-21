@@ -84,12 +84,18 @@ func (u *ListBySubjectUseCase) Execute(ctx context.Context, subjectType domain.S
 	// Существование субъекта это чтение НЕ сообщает вовсе: нерезолвящийся субъект
 	// отвечает пустой страницей собственному чтению и `PermissionDenied` всякому
 	// другому — тот же ответ, что и субъект в чужом аккаунте.
-	dec, err := subjectReadAuthority(ctx, u.repo, u.relations, subjectType, subjectID)
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, u.queries)
+	if err != nil {
+		return nil, "", err
+	}
+	defer view.Close(ctx)
+
+	dec, err := subjectReadAuthority(ctx, view.Repo, view.Relations, subjectType, subjectID)
 	if err != nil {
 		return nil, "", err
 	}
 
-	rows, next, err := readBindingsWithSubjects(ctx, u.repo, func(rd Reader) ([]domain.AccessBinding, string, error) {
+	rows, next, err := readBindingsWithSubjects(ctx, view.Repo, func(rd Reader) ([]domain.AccessBinding, string, error) {
 		return rd.AccessBindings().ListBySubject(ctx, subjectType, subjectID, f)
 	})
 	if err != nil {
@@ -101,7 +107,7 @@ func (u *ListBySubjectUseCase) Execute(ctx context.Context, subjectType domain.S
 	if dec.lane == subjectReadSystemClass {
 		// У класса нет дома: строка остаётся ровно тогда, когда вызывающий прочёл
 		// бы её по идентификатору (CE-22, паритет с Get).
-		visible, verr := readableClassRows(ctx, u.repo, u.queries, rows)
+		visible, verr := readableClassRows(ctx, view.Repo, view.Queries, rows)
 		if verr != nil {
 			return nil, "", verr
 		}
@@ -111,7 +117,7 @@ func (u *ListBySubjectUseCase) Execute(ctx context.Context, subjectType domain.S
 	// Полоса распорядителя аккаунта: строки называют ОБЛАСТЬ каждой выдачи, а
 	// области у одного субъекта бывают в разных аккаунтах. Остаются те, чью выдачу
 	// вызывающий вправе прочитать по идентификатору (kacho#1354).
-	visible, verr := visibleOnNarrowedPage(ctx, u.queries, bindingIDs(rows))
+	visible, verr := visibleOnNarrowedPage(ctx, view.Queries, bindingIDs(rows))
 	if verr != nil {
 		return nil, "", verr
 	}

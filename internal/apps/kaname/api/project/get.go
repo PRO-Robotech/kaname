@@ -45,7 +45,13 @@ func (u *GetProjectUseCase) Execute(ctx context.Context, id domain.ProjectID) (d
 	if err := shared.ValidateResourceID(string(id), domain.PrefixProject, "project"); err != nil {
 		return domain.Project{}, err
 	}
-	rd, err := u.repo.Reader(ctx)
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, nil)
+	if err != nil {
+		return domain.Project{}, err
+	}
+	defer view.Close(ctx)
+
+	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return domain.Project{}, shared.MapRepoErr(err)
 	}
@@ -55,7 +61,7 @@ func (u *GetProjectUseCase) Execute(ctx context.Context, id domain.ProjectID) (d
 	if err != nil {
 		return domain.Project{}, shared.MapRepoErr(err)
 	}
-	allowed, azErr := authzguard.AllowsVGet(ctx, u.relations, "project", string(id))
+	allowed, azErr := authzguard.AllowsVGet(ctx, view.Relations, "project", string(id))
 	if azErr != nil {
 		// The read gate could not be evaluated. Not a denial, and above all not
 		// "does not exist" — say so, and let the client retry.
