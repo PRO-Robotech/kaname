@@ -86,3 +86,23 @@ message DeleteAccountMetadata {
   // ID of the Account that is being deleted.
   string account_id = 1;
 }
+
+// The authenticated operator, session and reason are not public metadata.
+message SuspendAccountMetadata {
+  string account_id = 1;
+}
+
+message ResumeAccountMetadata {
+  string account_id = 1;
+}
+
+// The latest committed IAM transition. This does not report whether an
+// external workload has stopped. No actor, credentials or audit details.
+message AccountSuspensionStatus {
+  string account_id = 1;
+  bool suspended = 2;
+  // Zero for an account which has never been suspended.
+  int64 revision = 3;
+  // Absent until the first transition.
+  google.protobuf.Timestamp changed_at = 4;
+}

@@ -250,6 +250,24 @@ type CatalogPendingEntry struct {
 // не открыто (fail-closed).
 var catalogPendingEntries = []CatalogPendingEntry{
 	{
+		OwnFQN:  "kaname.cloud.iam.v1.AccountService/GetSuspensionStatus",
+		Why:     "Контракт проверки статуса и смены доступа к аккаунту введён в Kaname. Старый каталог шлюза не публикует новый маршрут.",
+		Removal: "После обновления контракта Kaname и генерации каталога шлюз содержит AccountService/GetSuspensionStatus с совпадающими аннотациями.",
+		Refs:    "PRO-Robotech/kaname#1061",
+	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.AccountService/Resume",
+		Why:     "Контракт проверки статуса и смены доступа к аккаунту введён в Kaname. Старый каталог шлюза не публикует новый маршрут.",
+		Removal: "После обновления контракта Kaname и генерации каталога шлюз содержит AccountService/Resume с совпадающими аннотациями.",
+		Refs:    "PRO-Robotech/kaname#1061",
+	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.AccountService/Suspend",
+		Why:     "Контракт проверки статуса и смены доступа к аккаунту введён в Kaname. Старый каталог шлюза не публикует новый маршрут.",
+		Removal: "После обновления контракта Kaname и генерации каталога шлюз содержит AccountService/Suspend с совпадающими аннотациями.",
+		Refs:    "PRO-Robotech/kaname#1061",
+	},
+	{
 		OwnFQN: "kaname.cloud.iam.v1.CatalogPublicationService/ApplyPublication",
 		Why:    catalogPublicationPendingWhy,
 		Removal: "копия края несёт CatalogPublicationService/ApplyPublication после подъёма пина " +

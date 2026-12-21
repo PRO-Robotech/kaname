@@ -31,6 +31,8 @@ var operationKinds = map[string]operationKind{
 	"RevokeAccessKeyMetadata":         {action: "Revoke", response: "RevokeAccessKeyResponse", service: "AccessKeyService"},
 	"CreateAccountMetadata":           {action: "Create", response: "Account", service: "AccountService"},
 	"UpdateAccountMetadata":           {action: "Update", response: "Account", service: "AccountService"},
+	"SuspendAccountMetadata":          {action: "Suspend", response: "google.protobuf.Empty", service: "AccountService"},
+	"ResumeAccountMetadata":           {action: "Resume", response: "google.protobuf.Empty", service: "AccountService"},
 	"DeleteAccountMetadata":           {action: "Delete", response: "google.protobuf.Empty", service: "AccountService"},
 	"ApplyCatalogPublicationMetadata": {action: "ApplyPublication", response: "ApplyCatalogPublicationResponse", service: "CatalogPublicationService"},
 	"GrantClusterAdminMetadata":       {action: "GrantAdmin", response: "ClusterAdminGrant", service: "ClusterService", secondService: "InternalClusterService"},

@@ -64,6 +64,11 @@ func (r *OperationRepo) CreateWithPrincipal(ctx context.Context, op operations.O
 // A trusted internal task without a public login can still record its work.
 // It cannot mint a readable public receipt just by naming a principal.
 func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p operations.Principal, explicit bool) error {
+	// Only the dedicated operator path may create a transition. A generic
+	// admission has no session, revision or idempotency proof for the worker.
+	if op.Metadata.MessageIs(&iamv1.SuspendAccountMetadata{}) || op.Metadata.MessageIs(&iamv1.ResumeAccountMetadata{}) {
+		return authzguard.PermissionDenied()
+	}
 	caller, verified := authzguard.VerifiedPublicPrincipal(ctx)
 	if !verified {
 		if callerorigin.IsPresentedCredential(ctx) {

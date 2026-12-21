@@ -130,6 +130,57 @@ service AccountService {
     option (corelib.authz.v1.required_acr_min)  = "2";
   }
 
+  // Suspend access to the account in Kaname.
+  // Requires the platform operator role and a TOTP step-up in this session
+  // within the last five minutes, including when returning a previous operation.
+  rpc Suspend (SuspendAccountRequest) returns (corelib.operation.Operation) {
+    option (google.api.http) = { post: "/iam/v1/accounts/{account_id}:suspend" body: "*" };
+    option (corelib.api.v1.operation) = {
+      metadata: "SuspendAccountMetadata"
+      response: "google.protobuf.Empty"
+    };
+    option (corelib.authz.v1.permission)        = "iam.accounts.suspend";
+    // A suspended account is closed to ordinary account checks. Admit only
+    // platform administrators here, then check identity_suspender on the
+    // exact account both at admission and in the transaction changing it.
+    option (corelib.authz.v1.required_relation) = "system_admin";
+    option (corelib.authz.v1.scope_extractor)   = {
+      object_type:        "cluster"
+      from_request_field: "*"
+    };
+    option (corelib.authz.v1.required_acr_min)  = "2";
+  }
+
+  // Restore access to the specified suspended revision.
+  // Requires the platform operator role and a TOTP step-up in this session
+  // within the last five minutes, including when returning a previous operation.
+  rpc Resume (ResumeAccountRequest) returns (corelib.operation.Operation) {
+    option (google.api.http) = { post: "/iam/v1/accounts/{account_id}:resume" body: "*" };
+    option (corelib.api.v1.operation) = {
+      metadata: "ResumeAccountMetadata"
+      response: "google.protobuf.Empty"
+    };
+    option (corelib.authz.v1.permission)        = "iam.accounts.resume";
+    // A suspended account is closed to ordinary account checks. Admit only
+    // platform administrators here, then check identity_suspender on the
+    // exact account both at admission and in the transaction changing it.
+    option (corelib.authz.v1.required_relation) = "system_admin";
+    option (corelib.authz.v1.scope_extractor)   = {
+      object_type:        "cluster"
+      from_request_field: "*"
+    };
+    option (corelib.authz.v1.required_acr_min)  = "2";
+  }
+
+  // Read only the access state. The handler checks the current owner or
+  // platform operator even while ordinary account reads are suspended.
+  rpc GetSuspensionStatus (GetAccountSuspensionStatusRequest) returns (AccountSuspensionStatus) {
+    option (google.api.http) = { get: "/iam/v1/accounts/{account_id}/suspensionStatus" };
+    option (corelib.authz.v1.permission)       = "iam.accounts.getSuspensionStatus";
+    option (corelib.authz.v1.scope_filtered)   = true;
+    option (corelib.authz.v1.required_acr_min) = "1";
+  }
+
   // Lists short operation outcomes for the current resource instance.
   // Kaname checks list access and authorship or a separate history grant.
   rpc ListOperations (ListAccountOperationsRequest) returns (ListAccountOperationsResponse) {
@@ -286,6 +337,42 @@ message UpdateAccountRequest {
 
 message DeleteAccountRequest {
   // ID of the Account resource to delete.
+  string account_id = 1;
+}
+
+message SuspendAccountRequest {
+  string account_id = 1;
+
+  // Required. Only REASON_ABUSE is supported.
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_ABUSE = 1;
+  }
+  Reason reason = 2;
+
+  // Required. Reuse the same key only for an identical request by the same
+  // operator. Use 1 to 128 ASCII letters, digits, hyphens or underscores.
+  string idempotency_key = 3;
+}
+
+message ResumeAccountRequest {
+  string account_id = 1;
+
+  // Required. Only REASON_ABUSE_RESOLVED is supported.
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_ABUSE_RESOLVED = 1;
+  }
+  Reason reason = 2;
+
+  // Same requirements and key space as Suspend.
+  string idempotency_key = 3;
+
+  // Required. Must equal the positive revision from GetSuspensionStatus.
+  int64 expected_revision = 4;
+}
+
+message GetAccountSuspensionStatusRequest {
   string account_id = 1;
 }
 
