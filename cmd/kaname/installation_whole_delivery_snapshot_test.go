@@ -111,6 +111,14 @@ func ridReadWholeDeliveryWithRawTx(t *testing.T, ctx context.Context, tx pgx.Tx,
 	require.NoError(t, rs.Err())
 	rs.Close()
 	out := ridWholeDeliverySnapshot{PrimaryStartedAt: started, OwnCeilings: ridWholeOwnCeilings{Semantic: map[string]string{}, StatedAt: map[string]time.Time{}}, Delivery: map[string]ridWholeTable{}, Bookkeeping: map[string]ridWholeTable{}, Separation: map[string]string{}}
+	// Same repeatable-read transaction and ordered result per physical table.
+	// Pipeline the reads to avoid a round trip per table inside the RID budget.
+	var batch pgx.Batch
+	for _, metadata := range tables {
+		batch.Queue(`SELECT to_jsonb(r)::text FROM ` + pgx.Identifier{"kaname", metadata.name}.Sanitize() + ` r ORDER BY to_jsonb(r)::text`)
+	}
+	results := tx.SendBatch(ctx, &batch)
+	defer func() { _ = results.Close() }()
 	for _, metadata := range tables {
 		table := metadata.name
 		entry := ridWholeTable{Columns: append([]string{}, metadata.columns...), Rows: []string{}}
@@ -128,7 +136,7 @@ func ridReadWholeDeliveryWithRawTx(t *testing.T, ctx context.Context, tx pgx.Tx,
 		}
 		// Кавычки идентификаторов определяются настоящими именами каталога; предикат не фильтрует
 		// учётную запись, статус, живые/выведенные строки, происхождение посева, создателя или модуль.
-		rows, err := tx.Query(ctx, `SELECT to_jsonb(r)::text FROM `+pgx.Identifier{"kaname", table}.Sanitize()+` r ORDER BY to_jsonb(r)::text`)
+		rows, err := results.Query()
 		require.NoError(t, err)
 		if rid11RetiredPrivateTable(table) {
 			if out.retiredSQLRows == nil {
@@ -201,6 +209,7 @@ func ridReadWholeDeliveryWithRawTx(t *testing.T, ctx context.Context, tx pgx.Tx,
 			out.Delivery[table] = entry
 		}
 	}
+	require.NoError(t, results.Close())
 	// Ведомость производителей: catalog_writer, role_repo/withdrawal, module_seed_writer,
 	// штатные записи SA/групп/AB/GD/администратора/учётных записей и их журналы проекций.
 	// Новые таблицы ВКЛЮЧЕНЫ по умолчанию; удаление обязательной таблицы даёт отказ.
