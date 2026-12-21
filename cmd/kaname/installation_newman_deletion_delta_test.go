@@ -256,11 +256,12 @@ func rid05DeleteRawDelta(a, b rid03NewmanSnapshot, creator, account string, fail
 	}
 	actualUnion := map[rid03Tuple]bool{}
 	deletedFacts := []rid09PrimaryRow{}
-	if len(a.Raw) != len(b.Raw) || !rid05DeleteEpochsValid(a, b, creator, account, failed) {
+	if len(a.Raw) != len(b.Raw) || !ridOperationEvidenceDelta(a, b, "DeleteServiceAccount", account, creator, failed) ||
+		!rid05DeleteEpochsValid(a, b, creator, account, failed) {
 		return proof, false
 	}
 	for table, old := range a.Raw {
-		if table == "operations" || table == "authority_policy_epoch" || table == "authority_binding_epoch" {
+		if table == "operations" || table == ridAdmissions || table == ridInstances || table == "authority_policy_epoch" || table == "authority_binding_epoch" {
 			continue
 		}
 		current, present := b.Raw[table]
@@ -331,9 +332,11 @@ func rid05DeleteRawDelta(a, b rid03NewmanSnapshot, creator, account string, fail
 			}
 		}
 	}
+	proof.AddedRows[ridAdmissions] = 1
 	if failed {
 		return proof, true
 	}
+	proof.RemovedRows[ridInstances] = 1
 	if proof.RemovedRows["service_accounts"] != 1 || proof.AddedRows["resource_journal"] != 1 || proof.AddedRows["resource_reconcile_outbox"] != 1 || !reflect.DeepEqual(expected, actualUnion) {
 		return proof, false
 	}

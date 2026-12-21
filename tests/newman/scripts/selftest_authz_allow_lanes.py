@@ -106,8 +106,10 @@ ACCOUNT_A = "acc00000000000000001"
 
 _OK_PROJECT = {"id": PROJECT_A1, "accountId": ACCOUNT_A, "name": "selftest"}
 _OK_ACCOUNTS = {"accounts": [{"id": ACCOUNT_A, "name": "selftest"}], "nextPageToken": ""}
-_OK_OPERATION = {"id": "iop00000000000000001", "description": "selftest", "done": False,
-                 "metadata": {"projectId": PROJECT_A1}}
+_OK_OPERATION = {"id": "iop00000000000000001", "description": "", "done": False,
+                 "createdAt": None, "createdBy": "", "modifiedAt": None, "metadata": None,
+                 "principalType": "", "principalId": "", "principalDisplayName": ""}
+_LEAKED_PENDING = {**_OK_OPERATION, "metadata": {"projectId": PROJECT_A1}}
 _OK_NAME_REJECT = {"code": 3,
                    "message": "Illegal argument name: must match ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
                    "details": []}
@@ -128,10 +130,8 @@ LEGACY_ALLOW_ASSERTS = [
 ]
 
 # Ответы, которыми ALLOW-строки kacho#710 обязаны отвечать, и дефект, который kacho#710 описывает.
-_OK_ACCOUNT_OPERATION = {"id": "iop00000000000000002", "description": "selftest", "done": False,
-                         "metadata": {"accountId": ACCOUNT_A}}
-_OK_INVITE_OPERATION = {"id": "iop00000000000000003", "description": "selftest", "done": False,
-                        "metadata": {"accountId": ACCOUNT_A, "userId": "usr00000000000000001"}}
+_OK_ACCOUNT_OPERATION = {**_OK_OPERATION, "id": "iop00000000000000002"}
+_OK_INVITE_OPERATION = {**_OK_OPERATION, "id": "iop00000000000000003"}
 # Дефект kacho#710 дословно: владелец отверг ТЕЛО синхронно, до Operation, — заявленный
 # предмет строки (право обновить аккаунт / право приглашать) не исполнялся вовсе.
 _INVITE_PAIR_REJECT = {"code": 3,
@@ -145,6 +145,8 @@ LANES = {
     "read":   ("AUTHZ-PRJ-GT-A1-PA1",   (200, _OK_PROJECT),     (404, _MISS),        "not found"),
     "list":   ("AUTHZ-ACCT-LS-NOB",     (200, _OK_ACCOUNTS),    (503, _UNAVAILABLE), "authorization service unavailable"),
     "op":     ("AUTHZ-PRJ-CR-A-AAA",    (200, _OK_OPERATION),   (200, _SYNC_RESOURCE), PROJECT_A1),
+    "op-metadata": ("AUTHZ-PRJ-CR-A-AAA", (200, _OK_OPERATION),
+                    (200, _LEAKED_PENDING), "expected true to deeply equal false"),
     # Образец полосы `reject` — КОНТРОЛЬ ФОРМЫ, а не починенная строка матрицы: он
     # переживает починку предмета, потому что его предмет и есть отказ по телу (kacho#710).
     "reject": ("AUTHZ-ACCT-UPFORM-OWN-AAA", (400, _OK_NAME_REJECT), (200, _OK_OPERATION), "iop00000000000000001"),

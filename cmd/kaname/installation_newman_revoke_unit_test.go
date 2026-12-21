@@ -214,6 +214,7 @@ func rid06UnitRevoke(t *testing.T, held bool) (rid03NewmanSnapshot, rid03NewmanS
 	for k, v := range map[string]any{"status": "REVOKED", "revokedAt": "2026-11-03T12:00:01Z", "revokedByUserId": "O", "revocationReason": "REVOCATION_REASON_DELEGATION_REVOKED"} {
 		b.Projection.Bindings[0][k] = v
 	}
+	ridUnitOperationEvidence(t, a, b, "RevokeGrantDelegation", "A", "GD", false)
 	return a, b
 }
 func TestRID06ClosedRevokeDelta(t *testing.T) {

@@ -244,7 +244,9 @@ func (p *rid06PublicContext) sequentialBeforeRestore(t *testing.T, w *ridLifecyc
 	s := rid06Primary(t, w, false)
 	rid06RequireNativeBoundary(t, w, *p.beforeSequentialRun, s, false, nil)
 	rid06RequireNativeHistory(t, *p.beforeSequentialRun, s)
-	ridRequireWholeDeliveryUnchanged(t, p.beforeSequentialRun.Whole, s.Whole)
+	ridRequireOwnCeilingsPreserved(t, p.beforeSequentialRun.Whole, s.Whole)
+	require.Equal(t, p.beforeSequentialRun.Whole.Separation, s.Whole.Separation)
+	require.True(t, rid06DomainLedgerEqual(p.beforeSequentialRun.Whole, s.Whole), "only installer admissions may follow the operations verified below")
 	require.True(t, rid06FailedDeliveryEqual(*p.beforeSequentialRun, s), "full delivery/raw/business delta before ANY restoration must be zero; only independently checked installer Operations may be new")
 	logs := rid06ReadFailedLogs(t, w.f.session.Root, process)
 	startupProof, ok, rejectionReason := rid06BuildFailedStartupWithReason("registry-installation-rid06-"+rid03Mode(t, w)+"-SEQUENTIAL-FAILED-STARTUP", os.Getenv("KANAME_RID_RUN_ID"), rid06HashExecutable(t), p.failedStartupExpected, logs, *p.beforeSequentialRun, s)
@@ -497,7 +499,7 @@ func rid06FailedDeliveryEqual(a, b rid03NewmanSnapshot) bool {
 		if !ok {
 			return false
 		}
-		if table != "operations" && !reflect.DeepEqual(rows, now) {
+		if table != "operations" && table != ridAdmissions && !reflect.DeepEqual(rows, now) {
 			return false
 		}
 	}

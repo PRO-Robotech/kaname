@@ -362,6 +362,7 @@ func rid05UnitDeleteSnapshots(t *testing.T) (rid03NewmanSnapshot, rid03NewmanSna
 	b.Raw["fga_outbox"] = []rid09PrimaryRow{rid05UnitDeleteRow(t, map[string]any{"user": "service_account:I", "object": "iam_service_account:C", "relation": "viewer"})}
 	b.Raw["resource_journal"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"sequence_no": int64(1), "resource_kind": "iam_service_account", "resource_id": "C", "project_id": "", "scope": []any{map[string]any{"type": "account", "id": "SYS"}}, "event_type": "DELETED", "payload": map[string]any{"id": "C"}, "created_at": base.Add(time.Second)})}
 	b.Raw["resource_reconcile_outbox"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"id": int64(1), "object_type": "iam.serviceAccount", "object_id": "C", "event_type": "mirror.delete", "created_at": base.Add(time.Second), "sent_at": base.Add(time.Second), "last_error": nil, "attempt_count": 0})}
+	ridUnitOperationEvidence(t, a, b, "DeleteServiceAccount", "SYS", "C", false)
 	return a, b
 }
 func TestRID05DeleteEpochScopeIsClosed(t *testing.T) {
@@ -462,6 +463,7 @@ func TestRID05FailedDeleteOnlyOperationOutsideRawDelta(t *testing.T) {
 	for k, v := range a.Raw {
 		b.Raw[k] = append([]rid09PrimaryRow{}, v...)
 	}
+	ridUnitOperationEvidence(t, a, b, "DeleteServiceAccount", "SYS", "C", true)
 	_, ok := rid05DeleteRawDelta(a, b, "C", "SYS", true)
 	require.True(t, ok)
 	b.Raw["service_accounts"] = b.Raw["service_accounts"][1:]

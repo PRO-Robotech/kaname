@@ -32,7 +32,7 @@ PUBLISHED_FULL_POSITIVE_CASE = "IAM-PUBLISHED-FULL-POSITIVE"
 PUBLISHED_FULL_POSITIVE_COLLECTION = (
     ROOT / "tests/newman/collections/owned/iam-published-full-positive.postman_collection.json"
 )
-PUBLISHED_FULL_POSITIVE_DIGEST = "46fe8e50e535a0cbc48ef0978276db63958716bd4e7b9bc105b6c6eafaf62092"
+PUBLISHED_FULL_POSITIVE_DIGEST = "2fec09965b17aa0a29fd778f9bff8fc1f68e9be6b28315fe167151997d0a90a4"
 PUBLISHED_FULL_POSITIVE_LEAVES = (
     ("register-child", 0, "POST", 200, 2, 0),
     ("plan-publication", 1, "POST", 200, 2, 0),

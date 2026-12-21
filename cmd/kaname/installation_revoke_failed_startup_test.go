@@ -127,19 +127,24 @@ func rid06FailedTime(raw json.RawMessage) (time.Time, bool) {
 	return at, err == nil && !at.IsZero()
 }
 
-// Две частные таблицы берутся из тех же SQL-байтов и той же TX, что Whole.
+// Частные таблицы берутся из тех же SQL-байтов и той же TX, что Whole.
 func rid06FailedBoundRows(s ridWholeDeliverySnapshot, table string) (map[string]rid09PrimaryRow, map[string]string, bool) {
 	var rawRows [][]byte
 	var columns, key string
 	switch table {
 	case "client_assertion_replay":
 		rawRows, columns, key = s.replaySQLRows, rid11AuthnColumns[table], "assertion_id"
+	case ridAdmissions:
+		rawRows, columns, key = s.admissionSQLRows, ridAdmissionFields, "operation_id"
 	case "operations":
 		rawRows, columns, key = s.operationSQLRows, rid06OperationColumns, "id"
 	default:
 		return nil, nil, false
 	}
 	entry, exists := s.Bookkeeping[table]
+	if table == ridAdmissions {
+		entry, exists = s.Delivery[table]
+	}
 	if !exists || !rid11SameColumns(entry.Columns, columns) || len(entry.Rows) != len(rawRows) {
 		return nil, nil, false
 	}
@@ -244,7 +249,7 @@ func rid06BuildFailedStartupWithReason(caseID, runID, executableSHA string, e ri
 	if !rid06FailedDeliveryEqual(a, b) {
 		return fail("RID06_DELIVERY_RAW_BUSINESS")
 	}
-	if !reflect.DeepEqual(a.Whole.Delivery, b.Whole.Delivery) {
+	if !rid06DomainLedgerEqual(a.Whole, b.Whole) {
 		return fail("RID06_WHOLE_DELIVERY")
 	}
 	if !reflect.DeepEqual(a.Whole.Separation, ridWholeBookkeeping) {
@@ -427,6 +432,9 @@ func rid06BuildFailedStartupWithReason(caseID, runID, executableSHA string, e ri
 			}
 		}
 		proof.Operations = append(proof.Operations, witness)
+	}
+	if !rid06InstallerAdmissions(a, b, proof.Operations) {
+		return fail("RID06_RAW_OPERATION_COHERENCE")
 	}
 	sort.Slice(proof.Operations, func(i, j int) bool { return proof.Operations[i].ID < proof.Operations[j].ID })
 	return proof, true, ""

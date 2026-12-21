@@ -427,6 +427,13 @@ func rid03BusinessCountsValid(counts map[string]int) bool {
 }
 func rid03RequireClosedDelta(t *testing.T, a, b rid03NewmanSnapshot, p rid03DeltaPolicy) {
 	t.Helper()
+	method := "CreateAccessBinding"
+	if p.Path == "/iam/v1/grantDelegations" {
+		method = "CreateGrantDelegation"
+	} else {
+		require.Equal(t, "/iam/v1/accessBindings", p.Path)
+	}
+	require.True(t, ridOperationEvidenceDelta(a, b, method, p.Account, p.NewID, false), "exact operation admission and instance delta required")
 	// Устанавливаем происхождение производителя до допуска любого физического факта.
 	if p.Path == "/iam/v1/accessBindings" {
 		old := map[string]int{}
@@ -457,7 +464,7 @@ func rid03RequireClosedDelta(t *testing.T, a, b rid03NewmanSnapshot, p rid03Delt
 	require.True(t, rid03EpochTransitionValid(a.Raw["authority_binding_epoch"], b.Raw["authority_binding_epoch"], "scope", bindingScopes),
 		"пересчёт ревизий привязок должен затронуть ровно выведенные области")
 	for table, oldRows := range a.Raw {
-		if table == "operations" || table == "authority_policy_epoch" || table == "authority_binding_epoch" {
+		if table == "operations" || table == ridAdmissions || table == ridInstances || table == "authority_policy_epoch" || table == "authority_binding_epoch" {
 			continue
 		}
 		now, exists := b.Raw[table]

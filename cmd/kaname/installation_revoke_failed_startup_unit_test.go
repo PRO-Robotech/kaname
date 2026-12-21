@@ -128,6 +128,7 @@ func rid06FailedUnitFixtureAt(mode string, tenantIndex int) (rid06FailedStartupE
 	}
 	rid06FailedUnitBind(&a, "operations", []rid09PrimaryRow{oldOp})
 	rid06FailedUnitBind(&b, "operations", ops)
+	rid06UnitAdmissions(&a, &b, ops[1:])
 	logs := rid06FailedStartupLogs{ProcessDir: "serve-003/process", BinarySHA256: strings.Repeat("e", 64), StdoutSHA256: strings.Repeat("f", 64), StderrSHA256: strings.Repeat("0", 64), AcceptedAt: at.Add(time.Second), Event: installationAssertionInput{ClientSHA256: e.ClientSHA256, AssertionSHA256: installationIdentitySHA("private-unit-assertion"), IssuedAt: at, ExpiresAt: at.Add(time.Minute)}}
 	return e, logs, a, b
 }

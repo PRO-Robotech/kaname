@@ -249,7 +249,7 @@
       "note": "Проверяются шаги подтверждения, состояния после изменения, уровень, сроки и границы из поставляемого профиля. Проверки BCS различают получение, смену и удаление. BCS-32 в Go сопоставляет типы ключей в 11 ответах. В публичной пробе независимо проверяются состав верхнего уровня при снятии и поля сводки в конкретном состоянии. Совпадение числа ответов не доказывает совпадение всех утверждений. Go — internal/handler/loginlanehttp/backup_code_set_integration_test.go:392, internal/apps/kaname/api/humansession/second_factor_usecase_test.go:391, internal/apps/kaname/api/user/reset_second_factor_test.go:242."
     },
     "owned/iam-published-full-positive.postman_collection.json": {
-      "sha256": "46fe8e50e535a0cbc48ef0978276db63958716bd4e7b9bc105b6c6eafaf62092",
+      "sha256": "2fec09965b17aa0a29fd778f9bff8fc1f68e9be6b28315fe167151997d0a90a4",
       "note": "Три условных вызова на опубликованной FULL-установке нужны #655. Go сначала проверяет исходное состояние и запускает именно эту коллекцию. Без папки Newman у запускающего теста нет самостоятельного доказательства трёх HTTP-ответов. Go — cmd/kaname/installation_published_full_positive_test.go:30, cmd/kaname/installation_published_full_positive_test.go:55."
     }
   },

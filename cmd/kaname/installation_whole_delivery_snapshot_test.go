@@ -38,6 +38,7 @@ type ridWholeOwnCeilings struct {
 type ridWholeDeliverySnapshot struct {
 	retiredSQLRows    map[string][]string      `json:"-"`
 	replaySQLRows     [][]byte                 `json:"-"`
+	admissionSQLRows  [][]byte                 `json:"-"`
 	operationSQLRows  [][]byte                 `json:"-"`
 	auditSQLRows      [][]byte                 `json:"-"`
 	PrimaryStartedAt  time.Time                `json:"primaryStartedAt"`
@@ -152,6 +153,9 @@ func ridReadWholeDeliveryWithRawTx(t *testing.T, ctx context.Context, tx pgx.Tx,
 			if table == "client_assertion_replay" {
 				out.replaySQLRows = append(out.replaySQLRows, append([]byte(nil), raw...))
 			}
+			if table == ridAdmissions {
+				out.admissionSQLRows = append(out.admissionSQLRows, append([]byte(nil), raw...))
+			}
 			if table == "operations" {
 				out.operationSQLRows = append(out.operationSQLRows, append([]byte(nil), raw...))
 			}
@@ -204,6 +208,8 @@ func ridReadWholeDeliveryWithRawTx(t *testing.T, ctx context.Context, tx pgx.Tx,
 		require.Contains(t, out.Delivery, table)
 	}
 	require.Contains(t, out.Bookkeeping, "operations")
+	require.True(t, rid11SameColumns(out.Delivery[ridAdmissions].Columns, ridAdmissionFields), "complete operation admissions required")
+	require.True(t, rid11SameColumns(out.Delivery[ridInstances].Columns, "object_type object_id generation"), "complete live instance registry required")
 	require.NotEmpty(t, out.OwnCeilings.Semantic, "boot policy must not disappear from the census")
 	require.Len(t, out.OwnCeilings.Raw.Rows, len(out.OwnCeilings.Semantic))
 	require.Contains(t, out.OwnCeilings.Raw.Columns, "kind")
