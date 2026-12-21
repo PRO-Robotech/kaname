@@ -1585,14 +1585,24 @@ _kl1, _kl2, _klu = "jwtHumanKn664Leave", "jwtHumanKn664LeaveStepUp", "humanKn664
 
 
 def _kn664_self_deletion_outcome():
-    # The committed deletion revokes this very caller. Only a terminal
-    # author receipt or this precise authentication refusal is expected.
-    # The independent cloud-admin reads and revocation probe remain mandatory.
+    # Commit removes this very caller's live session. During the credential
+    # cache window Get hides the operation, afterwards the credential is refused.
+    # Neither refusal proves deletion. The admin reads and /me probe follow.
     poll = assert_op_success(op_var="kn664LUsrOpId")
     poll.test_script[:0] = [
-        "if (pm.response.code === 401) {",
+        "if (pm.response.code === 404 || pm.response.code === 401) {",
+        "  if (pm.response.code === 404) {",
+        *assert_grpc_code(5, "NOT_FOUND"),
+        *assert_refusal_message("operation {{kn664LUsrOpId}} not found"),
+        "    pm.test('the hidden operation carries no data', () => {",
+        "      const refusal = pm.response.json();",
+        "      pm.expect(Object.keys(refusal).sort()).to.eql(['code', 'details', 'message']);",
+        "      pm.expect(refusal.details).to.eql([]);",
+        "    });",
+        "  } else {",
         *assert_grpc_code(16, "UNAUTHENTICATED"),
         *assert_refusal_message("credential is not accepted"),
+        "  }",
         "  pm.environment.unset('_opOkCount');",
         "  pm.environment.unset('_opOkStarted');",
         "  return;",

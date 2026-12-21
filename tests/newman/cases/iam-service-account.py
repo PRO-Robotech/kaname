@@ -607,25 +607,55 @@ CASES.append(Case(
 # IAM-SVA-UP-CRUD-OK — Update SA description (mask=description) → Operation done, Get confirms
 # ---------------------------------------------------------------------------
 
+# The first PATCH is the unique route witness. A proved rollback may
+# resubmit once at a different position. Both attempts use the same poll.
+def _crud_update(retry=False):
+    return Step(
+        name="retry-update" if retry else "update",
+        method="PATCH",
+        path="/iam/v1/serviceAccounts/{{crudSvaId}}",
+        body={"description": "updated-{{runId}}", "updateMask": "description"},
+        auth="jwtAccountAdminA",
+        pre_script=[
+            "const retired = pm.environment.get('crudSvaUpdateUnapplied');",
+            "const allowed = !!retired && retired === pm.environment.get('opId') && "
+            "pm.environment.get('crudSvaUpdateUnappliedPending') === '1';",
+            "pm.environment.unset('crudSvaUpdateUnappliedPending');",
+            "if (!allowed) {",
+            "  pm.test('retry requires the current terminal refusal', () => pm.expect(allowed).to.eql(true));",
+            "  pm.execution.skipRequest();",
+            "}",
+        ] if retry else [
+            "pm.environment.unset('crudSvaUpdateUnapplied');",
+            "pm.environment.unset('crudSvaUpdateUnappliedPending');",
+        ],
+        test_script=[
+            *assert_status(200),
+            *assert_iam_operation_envelope(),
+            *save_from_response("j.id", "opId"),
+            "pm.execution.setNextRequest('poll-op');",
+        ],
+    )
+
+
+_crud_update_completion = assert_op_success(
+    auth="jwtAccountAdminA", retry_unapplied_to="retry-update", retry_once_var="crudSvaUpdateUnapplied",
+)
+_crud_update_completion.name = "poll-op"
+# Unless this is a pending poll or the first exact NotApplied, proceed
+# directly to the independent GET. Never fall through into a second write.
+_crud_update_completion.test_script.insert(0, "pm.execution.setNextRequest('get-confirms-update');")
+_crud_update_completion.test_script.extend(assert_empty_operation_receipt("opId"))
+
 CASES.append(Case(
     id="IAM-SVA-UP-CRUD-OK",
     title="Update crudSvaId description (updateMask=description) → Operation done, Get confirms",
     classes=["CRUD"],
     priority="P0",
     steps=[
-        Step(
-            name="update",
-            method="PATCH",
-            path="/iam/v1/serviceAccounts/{{crudSvaId}}",
-            body={"description": "updated-{{runId}}", "updateMask": "description"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-            ],
-        ),
-        poll_operation_until_done(),
+        _crud_update(),
+        _crud_update_completion,
+        _crud_update(retry=True),
         Step(
             name="get-confirms-update",
             method="GET",
@@ -635,7 +665,8 @@ CASES.append(Case(
                 *assert_status(200),
                 "pm.test('SA.description updated', () => {",
                 "  const j = pm.response.json();",
-                "  pm.expect(j.description, 'description must include updated-').to.include('updated-');",
+                "  pm.expect(j.id).to.eql(pm.environment.get('crudSvaId'));",
+                "  pm.expect(j.description).to.eql('updated-' + pm.environment.get('runId'));",
                 "});",
             ],
         ),

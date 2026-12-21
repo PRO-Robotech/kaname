@@ -1984,3 +1984,73 @@ run({...receipt.response,keyId:'not-public'},false);
 run({...receipt.response,'@type':'type.googleapis.com/other'},false);
 """
     subprocess.run(["node", "-e", driver], input=json.dumps([script, receipt]), text=True, check=True)
+
+
+def test_self_deletion_and_service_account_update_require_their_own_outcome():
+    import subprocess
+
+    def items(file, name):
+        module = gen.load_cases_module(gen.CASES_DIR / file, gen._INJECTED,
+                                       before=gen._reset_step_name_counters)
+        return _items(next(case for case in module.CASES if case.id == name))
+
+    flow = items("iam-user.py", "IAM-USR-DL-FLOW-TENANT-LEAVES")
+    after = list(flow)[list(flow).index("kn664L-delete-self") + 1:]
+    assert after[1:] == [f"kn664L-{resource}-gone-for-cloud-admin" for resource in
+                         ("projects", "accounts", "users")] + ["kn664L-token-refused-after-revocation-window"]
+    update = items("iam-service-account.py", "IAM-SVA-UP-CRUD-OK")
+    scripts = [_script(flow[after[0]], "test"), _script(update["poll-op"], "test"), update["retry-update"]["name"],
+               update["get-confirms-update"]["name"], _script(update["retry-update"], "prerequest")]
+    assert update["update"]["request"] == update["retry-update"]["request"]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [remove, update, patch, read, guard] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map([['opId','iop2'], ['kn664LUsrOpId','iop1']]);
+function run(script, code, body) {
+  let failed = false, next = null;
+  const pm = {
+    info: {requestName: script === remove ? 'removed' : 'updated'},
+    response: {code, json: () => body, text: () => JSON.stringify(body)},
+    environment: {get:k=>env.get(k), set:(k,v)=>env.set(k,v), unset:k=>env.delete(k)},
+    execution: {setNextRequest:n=>{next=n;}},
+    test: (_,fn)=>{try {fn();} catch {failed=true;}},
+    expect: v=>({to:{eql:w=>assert.deepEqual(v,w)}})
+  };
+  new Function('pm',script)(pm);
+  return {failed,next};
+}
+const ok = {failed:false,next:null}, fail = {failed:true,next:null};
+const hidden = {code:5,message:'operation iop1 not found',details:[]};
+const revoked = {code:16,message:'credential is not accepted',details:[]};
+const response = {'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};
+const done = {id:'iop1',done:true,response};
+assert.deepEqual(run(remove,404,hidden),ok);
+assert.deepEqual(run(remove,401,revoked),ok);
+assert.deepEqual(run(remove,200,done),ok);
+for (const [status,body] of [[404,{...hidden,code:7}],[404,{...hidden,message:'operation iop2 not found'}],
+  [404,{...hidden,details:[{}]}],[404,{...hidden,metadata:{}}],[401,{...revoked,message:'other'}],
+  [200,{...done,id:'iop2'}],[200,{...done,error:{code:9}}]])
+  assert.deepEqual(run(remove,status,body),fail);
+const error = {code:10,message:'conflicting concurrent change, the operation was not applied; submit a new request'};
+const refused = {id:'iop2',done:true,error};
+const readAfter = failed => ({failed,next:read});
+const canRetry = () => {
+  let skipped = false;
+  const pm = {environment:{get:k=>env.get(k),unset:k=>env.delete(k)},
+              execution:{skipRequest:()=>{skipped=true;}},test:()=>{}};
+  new Function('pm',guard.slice(guard.indexOf('const retired =')))(pm);
+  return !skipped;
+};
+assert(!canRetry());
+for (const body of [{...refused,id:'iop1'},{...refused,response},{...refused,error:{...error,code:9}},
+                    {...refused,error:{...error,message:'unknown'}},{...done,id:'iop2',metadata:{}}])
+  assert.deepEqual(run(update,200,body),readAfter(true));
+assert.deepEqual(run(update,200,refused),{failed:false,next:patch});
+assert(canRetry());
+assert(!canRetry());
+env.set('opId','iop3');
+assert.deepEqual(run(update,200,{...refused,id:'iop3'}),readAfter(true));
+assert(!canRetry());
+assert.deepEqual(run(update,200,{...done,id:'iop3'}),readAfter(false));
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, check=True)
