@@ -6,7 +6,9 @@ import (
 	"context"
 	"testing"
 
+	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
@@ -14,6 +16,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/modelcompose"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -99,6 +102,8 @@ func TestMetadataAuthorityBootstrapRefusesPreparedFullContract(t *testing.T) {
 
 func TestMetadataAuthorityBootstrapGrantsFreshLoginAndAdmitsRuntime(t *testing.T) {
 	r, owner := writerProtocolRigWithRuntimeGrants(t, false)
+	ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
 	assertACL := func(granted bool) {
 		t.Helper()
 		var readable, writable, executable, authorityMutation bool
@@ -113,12 +118,25 @@ func TestMetadataAuthorityBootstrapGrantsFreshLoginAndAdmitsRuntime(t *testing.T
 		require.Equal(t, granted, readable)
 		require.Equal(t, granted, writable)
 		require.Equal(t, granted, executable)
+		err := ops.RequireOperationAccountGate(r.ctx)
+		if granted {
+			require.NoError(t, err)
+		} else {
+			require.Error(t, err)
+		}
 		require.False(t, authorityMutation, "runtime не получает права изменения authority storage")
 	}
 	assertACL(false)
 	created, err := owner.BootstrapMetadataAuthority(r.ctx, r.bundle, r.role)
 	require.NoError(t, err)
 	require.True(t, created)
+	assertACL(true)
+	_, err = r.admin.Exec(r.ctx, `REVOKE EXECUTE ON FUNCTION kaname.operation_hold_active_account(text, uuid) FROM `+pgx.Identifier{r.role}.Sanitize())
+	require.NoError(t, err)
+	require.Error(t, ops.RequireOperationAccountGate(r.ctx))
+	created, err = owner.BootstrapMetadataAuthority(r.ctx, r.bundle, r.role)
+	require.NoError(t, err)
+	require.False(t, created)
 	assertACL(true)
 	require.NoError(t, r.repo.ValidateAuthorityRuntime(r.ctx))
 	for _, phase := range []string{"prepared", "active"} {

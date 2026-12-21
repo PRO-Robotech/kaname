@@ -290,6 +290,10 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		return startupFailureAt(err)
 	}
 
+	if err := opsRepo.RequireOperationAccountGate(ctx); err != nil {
+		return startupFailureAt(err)
+	}
+
 	// Фоновая уборка терминальных строк таблицы операций.
 	//
 	// Строка заводится КАЖДОЙ мутацией — контракт объявляет мутации асинхронными,

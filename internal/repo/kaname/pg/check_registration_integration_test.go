@@ -266,6 +266,31 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 	require.True(t, ancestorsLive, "the same grant-runner permits the combined parent read")
 	require.NoError(t, runtimeTx.Rollback(ctx))
 
+	// Use the runtime login and a new snapshot each time, as the project gate does.
+	verifyActive := func(want bool) {
+		t.Helper()
+		fresh, e := runtime.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		require.NoError(t, e)
+		defer func() { _ = fresh.Rollback(ctx) }()
+		p, a, ok, e := activeRegistrationProject(ctx, fresh, project)
+		require.NoError(t, e)
+		require.Equal(t, want, ok)
+		if want {
+			require.Equal(t, project, p)
+			require.Equal(t, account, a)
+		} else {
+			require.Empty(t, p)
+			require.Empty(t, a)
+		}
+	}
+	verifyActive(true)
+	for i, suspend := range []bool{true, false} {
+		tag, e := writer.Exec(ctx, `UPDATE kaname.authority_account_access_state SET suspended=$2,revision=revision+1 WHERE account_id=$1 AND revision=$3`, account, suspend, int64(i))
+		require.NoError(t, e)
+		require.EqualValues(t, 1, tag.RowsAffected())
+		verifyActive(!suspend)
+	}
+
 	// Physical deletions for the parent and its child arrive in one transaction.
 	withdraw := func(tx pgx.Tx) {
 		t.Helper()

@@ -38,14 +38,18 @@ import (
 func (a *Asker) SubjectsPage(
 	ctx context.Context, objectType, objectID, relation, afterID string, limit int,
 ) (subjects []string, nextAfter string, err error) {
-	if a == nil || a.pool == nil {
+	if a == nil || (a.pool == nil && a.transaction == nil) {
 		return nil, "", fmt.Errorf("relverdict: источник не собран")
 	}
-	tx, err := a.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, "", fmt.Errorf("relverdict: транзакция чтения: %w", err)
+	tx := a.transaction
+	if tx == nil {
+		var err error
+		tx, err = a.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, "", fmt.Errorf("relverdict: транзакция чтения: %w", err)
+		}
+		defer func() { _ = rollback(ctx, tx) }()
 	}
-	defer func() { _ = rollback(ctx, tx) }()
 
 	return Subjects(ctx, tx, SubjectsQuery{
 		PreparedPlans: a.plansForContext(ctx),
@@ -136,7 +140,7 @@ func (a *Asker) DirectRelations(
 func (a *Asker) DirectRelationsMany(
 	ctx context.Context, subject, objectType string, objectIDs []string, limit int,
 ) (map[string][]string, error) {
-	if a == nil || a.pool == nil {
+	if a == nil || (a.pool == nil && a.transaction == nil) {
 		return nil, fmt.Errorf("relverdict: источник не собран")
 	}
 	if subject == "" || objectType == "" || len(objectIDs) == 0 {
@@ -145,7 +149,11 @@ func (a *Asker) DirectRelationsMany(
 	if limit <= 0 {
 		limit = 16
 	}
-	rows, err := a.pool.Query(ctx, `
+	query := a.pool.Query
+	if a.transaction != nil {
+		query = a.transaction.Query
+	}
+	rows, err := query(ctx, `
 		SELECT r.object_id, r.relation
 		  FROM (
 		    SELECT d.object_id, d.relation,

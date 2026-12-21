@@ -157,7 +157,8 @@ func activeRegistrationProject(ctx context.Context, tx pgx.Tx, projectID string)
 }
 
 const registrationProjectAccountSelect = `SELECT p.account_id FROM ONLY kaname.projects p
-	JOIN ONLY kaname.accounts a ON a.id = p.account_id WHERE p.id = `
+	JOIN ONLY kaname.accounts a ON a.id = p.account_id
+ JOIN kaname.active_account_ids ok ON ok.account_id=a.id WHERE p.id = `
 
 func registrationProjectAccount(ctx context.Context, tx pgx.Tx, projectID string) (string, error) {
 	var account string

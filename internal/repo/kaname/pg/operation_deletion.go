@@ -259,7 +259,9 @@ func (r *operationOwnerReads) ConfirmedDeletionRefusal(ctx context.Context, id s
 			args["scope_id"] = h.ScopeID
 		}
 		verify += ` AND EXISTS (SELECT 1 FROM kaname.operation_live_target(@holder_type,@holder) child
-    WHERE to_jsonb(child)=@instance::jsonb AND ` + e.relation() + `)`
+    WHERE to_jsonb(child)=@instance::jsonb
+      AND (child.account_id IS NULL OR EXISTS (SELECT FROM kaname.active_account_ids h WHERE h.account_id=child.account_id))
+      AND ` + e.relation() + `)`
 	} else {
 		// For a recorded zero, look only for a counterexample. A later
 		// disappearance of a named holder is never reclassified as a zero.

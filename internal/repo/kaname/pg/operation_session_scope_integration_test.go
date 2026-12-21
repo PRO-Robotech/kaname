@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/stretchr/testify/require"
@@ -68,7 +69,7 @@ func TestOperationSession_DistinctAccountsOnePerson(t *testing.T) {
 	defer func() { _ = w.Rollback(ctx) }()
 	next, err := domain.NewSessionBearer()
 	require.NoError(t, err)
-	step, err := w.PresentInSession(ctx, first, []string{"password", "totp"}, "2", next.Digest(), time.Now().UTC())
+	step, err := w.PresentInSession(ctx, first, []string{"password", "totp"}, "2", next.Digest(), humansession.PresentationTime{At: time.Now().UTC(), TOTP: humansession.ConfirmTOTPStepUp})
 	require.NoError(t, err)
 	require.Equal(t, "2", step.Level)
 	require.NoError(t, w.Commit(ctx))

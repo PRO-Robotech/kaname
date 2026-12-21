@@ -524,7 +524,7 @@ func parityCases() []parityCase {
 	})
 	wr("PresentInSession", "её сессия", func(ctx context.Context, w humansession.Writer, p parityPerson) string {
 		rec, err := w.PresentInSession(ctx, p.session, []string{"password", "totp"}, "2",
-			domain.BearerDigest(hexOf("presented-"+p.tag)), parityNow)
+			domain.BearerDigest(hexOf("presented-"+p.tag)), humansession.PresentationTime{At: parityNow})
 		return said(err, "записано %v уровня %s", rec.Methods, rec.Level)
 	})
 	wr("UpsertCutoff", "её личность", func(ctx context.Context, w humansession.Writer, p parityPerson) string {

@@ -323,8 +323,8 @@ func TestAdmitLawfulDerivationIsExpressible(t *testing.T) {
 	if n := len(findingsOf(rep, RuleD5)); n != 0 {
 		t.Fatalf("законная форма вывода обязана проходить, находок Д5′: %d", n)
 	}
-	// В каноне невыразимых пар 0 из 276. Право `iam_grant_access_label#apply`
-	// добавило одно прямое внутреннее отношение к 275 объявлениям.
+	// В каноне невыразимых пар 0 из 277. Право `account#identity_suspender`
+	// добавило к 276 объявлениям одно производное отношение.
 	// До того — перемерено после заведения `registry_registry#public_reader`
 	// (kaname#856): было 270; до того — после снятия `cluster#console`
 	// (kacho#1820), было 272. План `public_reader from parent` выразим.
@@ -342,8 +342,8 @@ func TestAdmitLawfulDerivationIsExpressible(t *testing.T) {
 			}
 		}
 	}
-	if pairs != 276 || bad != 0 {
-		t.Fatalf("канон: невыразимых пар %d из %d (ждали 0 из 276)", bad, pairs)
+	if pairs != 277 || bad != 0 {
+		t.Fatalf("канон: невыразимых пар %d из %d (ждали 0 из 277)", bad, pairs)
 	}
 }
 
@@ -494,7 +494,7 @@ func TestAdmitRelationDeclaredTwiceInOneType(t *testing.T) {
 	if !strings.Contains(got[0].Text, "2") {
 		t.Fatalf("находка обязана называть число объявлений, получено %q", got[0].Text)
 	}
-	// Положительный близнец: в каноне 276 объявлений и 0 имён, объявленных дважды
+	// Положительный близнец: в каноне 277 объявлений и 0 имён, объявленных дважды
 	// (два внутренних полномочия добавлены в kaname#1034);
 	// (было 271 — до заведения `account#service_account_creator`, kaname#1003);
 	// до того 270 — перемерено после заведения `registry_registry#public_reader`,
@@ -516,8 +516,8 @@ func TestAdmitRelationDeclaredTwiceInOneType(t *testing.T) {
 			}
 		}
 	}
-	if decls != 276 || dups != 0 {
-		t.Fatalf("канон: объявлений %d (ждали 276), дублей имени %d (ждали 0)", decls, dups)
+	if decls != 277 || dups != 0 {
+		t.Fatalf("канон: объявлений %d (ждали 277), дублей имени %d (ждали 0)", decls, dups)
 	}
 }
 
@@ -618,7 +618,7 @@ func TestAdmitLawfulDerivationSourcesAreSilent(t *testing.T) {
 	}
 }
 
-// ── §2.1 · запретное множество канона: 5 из 276, транзитивных сверх прямых 0 ──
+// ── §2.1 · запретное множество канона: 5 из 277, транзитивных сверх прямых 0 ──
 //
 // Это ПРОИЗВОДИТЕЛЬ премиссы, которой ревизия круга 4 (§17.5) не нашла ни одного:
 // «два ребра и три дают на каноне один ответ» названо там числом-ориентиром, а
@@ -628,6 +628,7 @@ func TestAdmitLawfulDerivationSourcesAreSilent(t *testing.T) {
 //
 // ЧИСЛО СТОИТ В ИМЕНИ, и потому имя движется вместе с каноном: всякое снятие
 // или заведение объявления переименовывает эту пробу.
+// `account#identity_suspender` увеличило 276 до 277 без wildcard.
 // `iam_grant_access_label#apply` увеличило 275 до 276 без wildcard;
 // до того kaname#1034: два прямых внутренних полномочия увеличили 273 до 275 без wildcard;
 // до того kaname#1031: прямое account#fga_writer увеличило 272 до 273 без wildcard;
@@ -638,7 +639,7 @@ func TestAdmitLawfulDerivationSourcesAreSilent(t *testing.T) {
 // реестра (Р9 «Способ» приёмки anonymous-and-authenticated-are-subject-classes.md);
 // до того — снятие `v_get` с типа `iam_role` (kacho#1922), 271 → 270. Так и
 // задумано: имя, называющее величину, не вправе пережить её молча.
-func TestCanonWildcardSetIsFiveOfTwoHundredSeventySix(t *testing.T) {
+func TestCanonWildcardSetIsFiveOfTwoHundredSeventySeven(t *testing.T) {
 	m, err := authzplan.ParseModel(DSL)
 	if err != nil {
 		t.Fatalf("разбор канона: %v", err)
@@ -660,8 +661,8 @@ func TestCanonWildcardSetIsFiveOfTwoHundredSeventySix(t *testing.T) {
 			}
 		}
 	}
-	if pairs != 276 {
-		t.Fatalf("пар (тип, отношение) в каноне %d, ждали 276 — числа приёмки перемеряются, а не помнятся", pairs)
+	if pairs != 277 {
+		t.Fatalf("пар (тип, отношение) в каноне %d, ждали 277 — числа приёмки перемеряются, а не помнятся", pairs)
 	}
 	wantDirect := []string{"cluster.viewer", "registry_repository.v_get",
 		"registry_registry.public_reader", "registry_registry.v_get", "registry_registry.v_list"}

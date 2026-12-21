@@ -104,6 +104,12 @@ func TestUserMetadataGen1SignedOperations(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, writer)
 
+			t.Run("seat requires active account lookup", func(t *testing.T) {
+				verifySuspensionReaderSetup(t, r, name, func() error {
+					_, err := kanamepg.NewStagedUserMetadataWriter(r.ctx, r.repo, seatRepo, r.bundle)
+					return err
+				})
+			})
 			t.Run("public admission", func(t *testing.T) {
 				checkSignedLabelAdmission(t, r, actor, user, writer.CreateUserAccessLabelsOperation)
 			})

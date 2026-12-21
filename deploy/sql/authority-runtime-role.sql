@@ -12,6 +12,7 @@ SELECT format('SET LOCAL ROLE %I', :'migration_role')
 SELECT kaname.authority_protocol_grant_runtime(to_regrole(format('%I', :'runtime_role')));
 -- /readyz читает только применённую версию. История миграций
 -- остаётся доступной runtime только по двум колонкам, без записи.
+GRANT EXECUTE ON FUNCTION kaname.operation_hold_active_account(text,uuid) TO :"runtime_role";
 SET LOCAL search_path = kaname, public;
 GRANT SELECT (version_id, is_applied) ON TABLE goose_db_version TO :"runtime_role";
 COMMIT;

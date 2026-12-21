@@ -115,6 +115,9 @@ func (r *Repository) BootstrapMetadataAuthority(ctx context.Context, b *granteff
 		if _, err := tx.Exec(ctx, `SELECT kaname.authority_protocol_grant_runtime($1::oid::regrole)`, oid); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `GRANT EXECUTE ON FUNCTION kaname.operation_hold_active_account(text, uuid) TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+			return err
+		}
 		created = initial
 		return nil
 	})

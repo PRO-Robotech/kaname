@@ -39,10 +39,11 @@ import (
 )
 
 type fakeRow struct {
-	s      domain.HumanSession
-	digest domain.BearerDigest
-	ended  *time.Time
-	reason string
+	totpStepUpAt time.Time
+	s            domain.HumanSession
+	digest       domain.BearerDigest
+	ended        *time.Time
+	reason       string
 	// seq — порядок вставки: у адаптера порядок выдачи несёт `created_at`
 	// базы, у дублёра — счётчик (`SessionsOf` сортирует по нему, затем по id).
 	seq int64
@@ -590,7 +591,7 @@ func (w *fakeWriter) RotateBearer(_ context.Context, id domain.HumanSessionID, d
 // адаптера исполняется ТЕМ ЖЕ правилом: условие на прежний уровень (кандидат
 // ниже записанного запись не понижает — kaname#343), множество накапливается,
 // ответ — то, что легло.
-func (w *fakeWriter) PresentInSession(_ context.Context, id domain.HumanSessionID, methods []string, candidate string, digest domain.BearerDigest, presentedAt time.Time) (humansession.PresentedRecord, error) {
+func (w *fakeWriter) PresentInSession(_ context.Context, id domain.HumanSessionID, methods []string, candidate string, digest domain.BearerDigest, presentedAt humansession.PresentationTime) (humansession.PresentedRecord, error) {
 	if digest == "" {
 		return humansession.PresentedRecord{}, errFakeArg("Illegal argument human_session.bearer_digest: required")
 	}
@@ -621,7 +622,13 @@ func (w *fakeWriter) PresentInSession(_ context.Context, id domain.HumanSessionI
 		if cur, ok := w.store.rows[id]; ok && cur.ended == nil {
 			cur.s.PresentedMethods = merged
 			cur.s.AssuranceLevel = level
-			cur.s.LastPresentedAt = presentedAt
+			cur.s.LastPresentedAt = presentedAt.At
+			switch presentedAt.TOTP {
+			case humansession.ConfirmTOTPStepUp:
+				cur.totpStepUpAt = presentedAt.At
+			case humansession.ForgetTOTPTime:
+				cur.totpStepUpAt = time.Time{}
+			}
 			cur.digest = digest
 		}
 	})

@@ -137,6 +137,15 @@ func TestModuleRegistrationListRequiresCurrentWriterAndLiveScope(t *testing.T) {
 		require.ErrorIs(t, err, want)
 		require.Empty(t, page)
 	}
+	setSuspensionFixture(t, r, r.b, true, 0)
+	denied(ctx, q, iamerr.ErrPermissionDenied)
+	denied(ctx, after, iamerr.ErrPermissionDenied)
+	denied(ctx, other, iamerr.ErrPermissionDenied)
+	setSuspensionFixture(t, r, r.b, false, 1)
+	restored, err := r.repo.ListModuleRegistrations(ctx, after)
+	require.NoError(t, err)
+	require.Equal(t, r.b, restored.AccountID)
+	require.NotEmpty(t, restored.Items)
 	denied(r.ctx, q, iamerr.ErrUnavailable)
 	outdated := active
 	outdated.Revision++

@@ -179,6 +179,7 @@ const operationPageSQL = `
 WITH permitted AS MATERIALIZED (
  SELECT true AS valid WHERE
   (@mode<>'history' OR (@kind='user' AND kaname.operation_history_allowed(@type,@target,@person)))
+  AND (@account='' OR EXISTS (SELECT FROM kaname.active_account_ids enabled WHERE enabled.account_id=@account))
   AND (@mode='cluster' OR EXISTS (
    SELECT FROM kaname.operation_live_target(@type,@target) t
     WHERE t.generation::text=@generation AND coalesce(t.account_generation::text,'')=@ag
@@ -201,6 +202,7 @@ SELECT x.id,x.issued_at,x.modified_at,x.done,x.error_code,x.metadata_type,x.resp
         AND a.target_type=@type AND a.target_id=@target AND a.target_generation=nullif(@generation,'')::uuid
         AND a.account_generation IS NOT DISTINCT FROM nullif(@ag,'')::uuid
         AND a.project_generation IS NOT DISTINCT FROM nullif(@pg,'')::uuid))
+   AND (@mode<>'cluster' OR ` + operationAccountVisible + `)
    AND (@after_id='' OR (a.issued_at,a.operation_id)<(@after_time,@after_id))
   ORDER BY a.issued_at DESC,a.operation_id DESC LIMIT @limit
  ) x ON true
