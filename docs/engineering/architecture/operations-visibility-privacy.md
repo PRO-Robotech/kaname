@@ -34,6 +34,11 @@ A cursor binds the view, principal, credential or session, target and
 generations. It cannot confer permission. A failure to check authority must
 not be reported as a successful empty page.
 
+A gateway using the earlier permission catalog still requires `v_list`
+for both modes. Until it consumes the new catalog, a history-only grant
+works on the direct Kaname REST and gRPC endpoints. Keep the grant scoped
+to history. Adding `v_list` to satisfy an older gateway would broaden access.
+
 ## Identity and lifetime
 
 A human login uses the current session on primary. A session can carry an

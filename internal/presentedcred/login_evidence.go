@@ -29,7 +29,7 @@ const (
 )
 
 func tokenLoginKind(p operations.Principal, claims map[string]any) LoginKind {
-	user, hasUser := claims[domain.ClaimUserTokenID]
+	user, hasUser := claims[domain.ClaimUserOAuthClientID]
 	sa, hasSA := claims[domain.ClaimSAKeyID]
 	if hasUser && hasSA {
 		return UnconfirmedLogin

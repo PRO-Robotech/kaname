@@ -100,7 +100,7 @@ func TestOperationLogin_StandingEvidence(t *testing.T) {
 		m := goodMint(s.key, s.now)
 		m.claims[domain.ClaimPrincipalType] = tc.kind
 		if tc.user != nil {
-			m.claims[domain.ClaimUserTokenID] = tc.user
+			m.claims[domain.ClaimUserOAuthClientID] = tc.user
 		}
 		if tc.sa != nil {
 			m.claims[domain.ClaimSAKeyID] = tc.sa

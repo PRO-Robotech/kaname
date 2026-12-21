@@ -621,6 +621,47 @@ var catalogReannotatedEntries = []CatalogReannotatedEntry{
 		Removal: accessBindingReannotatedRemoval,
 		Refs:    "PRO-Robotech/kaname#986",
 	},
+	// kaname#1248. The direct Kaname endpoint now authorizes each view
+	// independently. A gateway with the earlier catalog still requires
+	// v_list for both. Each entry below expires separately on convergence.
+	operationHistoryTransition("AccessBinding", "access_binding", "iam_access_binding"),
+	operationHistoryTransition("Account", "account", "account"),
+	operationHistoryTransition("Group", "group", "iam_group"),
+	operationHistoryTransition("Project", "project", "project"),
+	operationHistoryTransition("Role", "role", "iam_role"),
+	operationHistoryTransition("ServiceAccount", "service_account", "iam_service_account"),
+	operationHistoryTransition("User", "user", "iam_user"),
+}
+
+// Both bodies are fixed here independently of the files under comparison.
+// Keep the original permission spelling emitted by the catalog generator.
+func operationHistoryTransition(service, resource, objectType string) CatalogReannotatedEntry {
+	fqn := "kaname.cloud.iam.v1." + service + "Service/ListOperations"
+	prefix := `  {
+    "fqn": "` + fqn + `",
+    "permission": "iam.` + resource + `_operationses.listOperations",
+`
+	return CatalogReannotatedEntry{
+		FQN: fqn,
+		EdgeBody: prefix + `    "required_relation": "v_list",
+    "scope_extractor": {
+      "object_type": "` + objectType + `",
+      "from_request_field": "` + resource + `_id"
+    },
+    "required_acr_min": "1"
+  }`,
+		OwnBody: prefix + `    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "required_acr_min": "1",
+    "scope_filtered": true
+  }`,
+		Why:     "Kaname проверяет v_list для своих операций и отдельную выдачу на экземпляр для истории всех авторов. Прежняя запись требует v_list в обоих режимах.",
+		Removal: "Снять запись при появлении в каталоге края аннотации scope_filtered для " + fqn,
+		Refs:    "PRO-Robotech/kaname#1248",
+	}
 }
 
 const (
