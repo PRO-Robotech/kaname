@@ -21,19 +21,44 @@ import (
 // AccountSuspensionControl is separate from the ordinary Account reader:
 // only these decisions can target a suspended account.
 type AccountSuspensionControl struct {
-	writers  *GrantPolicyWriters
+	policy   AccountAccessPolicy
 	sessions *HumanSessionRepo
 	terminal operations.Repo
 }
 
 func NewAccountSuspensionControl(ctx context.Context, repo *Repository, bundle *granteffect.Bundle, ops *OperationRepo) (*AccountSuspensionControl, error) {
-	if ops == nil || repo == nil || ops.pool != repo.master || ops.suspension != nil {
+	if repo == nil || bundle == nil {
+		return nil, accessUnavailable()
+	}
+	writers, err := NewGrantPolicyWriters(ctx, repo, bundle)
+	if err != nil {
+		return nil, err
+	}
+	return BindAccountSuspensionControl(ctx, ops, func(ctx context.Context) (context.Context, *GrantPolicyWriters, error) {
+		return ctx, writers, nil
+	})
+}
+
+// AccountAccessPolicy resolves the authority generation pinned by the caller.
+type AccountAccessPolicy func(context.Context) (context.Context, *GrantPolicyWriters, error)
+
+// BindAccountSuspensionControl runs once during startup. Every subsequent
+// decision revalidates the pin, including the detached completion.
+func BindAccountSuspensionControl(ctx context.Context, ops *OperationRepo, policy AccountAccessPolicy) (*AccountSuspensionControl, error) {
+	if ops == nil || policy == nil || ops.suspension != nil {
+		return nil, accessUnavailable()
+	}
+	_, writers, err := policy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if writers == nil || writers.repo == nil || writers.repo.master != ops.pool {
 		return nil, accessUnavailable()
 	}
 	// Fail closed on a partially applied migration or an overprivileged
 	// runtime. Only the signed command entry may modify these tables.
 	var ready bool
-	err := repo.master.QueryRow(ctx, `SELECT
+	err = ops.pool.QueryRow(ctx, `SELECT
  has_function_privilege(current_user,'kaname.account_access_lock(text,text,text,boolean)','EXECUTE') AND
  has_function_privilege(current_user,'kaname.account_access_command(text,text,text,bytea,boolean,bigint,text,bytea,text)','EXECUTE') AND
  has_function_privilege(current_user,'kaname.account_access_receipt_target(text,text)','EXECUTE') AND
@@ -45,11 +70,7 @@ func NewAccountSuspensionControl(ctx context.Context, repo *Repository, bundle *
 	if err != nil || !ready {
 		return nil, accessUnavailable()
 	}
-	writers, err := NewGrantPolicyWriters(ctx, repo, bundle)
-	if err != nil {
-		return nil, err
-	}
-	c := &AccountSuspensionControl{writers: writers, sessions: ops.sessions, terminal: ops.FullRepo}
+	c := &AccountSuspensionControl{policy: policy, sessions: ops.sessions, terminal: ops.FullRepo}
 	ops.suspension = c
 	return c, nil
 }
@@ -112,10 +133,17 @@ func (g *accountAccessGate) lock(ctx context.Context, tx pgx.Tx) error {
 // Open a fresh decision for every attempt, including a retry. The native
 // relation and the login must both be valid at the post-lock policy clock.
 func (c *AccountSuspensionControl) open(ctx context.Context, g *accountAccessGate) (*semanticAuthorityWriteTx, error) {
+	ctx, writers, err := c.policy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if ctx == nil || writers == nil || writers.repo == nil || writers.repo.master != c.sessions.pool {
+		return nil, accessUnavailable()
+	}
 	id := g.state.Account
 	object := "account:" + string(id)
 	const relation = "identity_suspender"
-	intent := kaname.AuthorityWriteIntent{Kind: kaname.AuthorityResource, Bundle: c.writers.bundle,
+	intent := kaname.AuthorityWriteIntent{Kind: kaname.AuthorityResource, Bundle: writers.bundle,
 		Plan:   kaname.AuthorityFencePlan{Mode: kaname.AuthorityFenceAccounts, Accounts: []domain.AccountID{id}},
 		Owners: []kaname.AuthorityOwnerRef{{Kind: "account", ID: string(id)}}}
 	read := kaname.SemanticReadIntent{Actor: domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(g.actor)},
@@ -125,7 +153,7 @@ func (c *AccountSuspensionControl) open(ctx context.Context, g *accountAccessGat
 		return nil, err
 	}
 	request.suspension = g
-	opened, err := c.writers.openPolicyWriter(ctx, request)
+	opened, err := writers.openPolicyWriter(ctx, request)
 	if err != nil {
 		return nil, err
 	}

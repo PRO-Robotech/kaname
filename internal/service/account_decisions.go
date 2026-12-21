@@ -16,6 +16,7 @@ import (
 type DecisionReader interface {
 	Authorizer
 	SubjectAdmission
+	SessionRecords
 	authzguard.RelationChecker
 }
 
@@ -38,6 +39,9 @@ func (s *AuthorizeService) withAccountDecisions(ctx context.Context, targets []R
 		pinned.relations = reader
 		pinned.clusterAdmin = reader
 		pinned.admission = reader
+		if s.sessions != nil {
+			pinned.sessions = reader
+		}
 		pinned.now = func() time.Time { return at }
 		return read(&pinned, active)
 	})
@@ -82,6 +86,10 @@ func (s *AuthorizeService) batchAccounts(ctx context.Context, reqs []CheckReques
 		var selected []CheckRequest
 		var positions []int
 		for i, ok := range active {
+			if err := validateDecisionQuestion(reqs[i]); err != nil {
+				results[i] = &CheckResult{DenyReasons: []string{err.Error()}, CheckedAt: p.now().UTC().Truncate(time.Second)}
+				continue
+			}
 			if !ok {
 				results[i] = &CheckResult{CheckedAt: p.now().UTC().Truncate(time.Second)}
 				continue

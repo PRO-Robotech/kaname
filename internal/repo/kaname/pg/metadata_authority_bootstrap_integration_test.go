@@ -131,14 +131,20 @@ func TestMetadataAuthorityBootstrapGrantsFreshLoginAndAdmitsRuntime(t *testing.T
 	require.NoError(t, err)
 	require.True(t, created)
 	assertACL(true)
-	_, err = r.admin.Exec(r.ctx, `REVOKE EXECUTE ON FUNCTION kaname.operation_hold_active_account(text, uuid) FROM `+pgx.Identifier{r.role}.Sanitize())
+	_, err = r.admin.Exec(r.ctx, `REVOKE EXECUTE ON FUNCTION kaname.operation_hold_active_account(text, uuid), kaname.account_access_lock(text,text,text,boolean) FROM `+pgx.Identifier{r.role}.Sanitize())
 	require.NoError(t, err)
 	require.Error(t, ops.RequireOperationAccountGate(r.ctx))
+	_, err = kanamepg.NewAccountSuspensionControl(r.ctx, r.repo, r.bundle, ops)
+	require.Error(t, err)
 	created, err = owner.BootstrapMetadataAuthority(r.ctx, r.bundle, r.role)
 	require.NoError(t, err)
 	require.False(t, created)
 	assertACL(true)
 	require.NoError(t, r.repo.ValidateAuthorityRuntime(r.ctx))
+	// The installation path must supply exactly the same command privileges
+	// as provisioning a fresh runtime through the deployment script.
+	_, err = kanamepg.NewAccountSuspensionControl(r.ctx, r.repo, r.bundle, ops)
+	require.NoError(t, err)
 	for _, phase := range []string{"prepared", "active"} {
 		t.Run(phase, func(t *testing.T) {
 			if phase == "active" {

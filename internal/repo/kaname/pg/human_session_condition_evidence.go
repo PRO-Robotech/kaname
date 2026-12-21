@@ -30,11 +30,15 @@ const liveSessionOfSQL = `
 // для условия каждая из них значит «доводов нет».
 func (r *HumanSessionRepo) LiveSessionOf(ctx context.Context, id domain.HumanSessionID, person domain.UserID,
 	at time.Time) (domain.HumanSession, bool, error) {
+	return liveSessionOf(ctx, r.pool, id, person, at)
+}
+
+func liveSessionOf(ctx context.Context, q queryRower, id domain.HumanSessionID, person domain.UserID, at time.Time) (domain.HumanSession, bool, error) {
 	if id == "" || person == "" {
 		return domain.HumanSession{}, false, nil
 	}
 	rec := domain.HumanSession{ID: id, UserID: person}
-	err := r.pool.QueryRow(ctx, liveSessionOfSQL, string(id), string(person), at).
+	err := q.QueryRow(ctx, liveSessionOfSQL, string(id), string(person), at).
 		Scan(&rec.AuthenticatedAt, &rec.PresentedMethods)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.HumanSession{}, false, nil

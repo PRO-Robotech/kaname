@@ -18,7 +18,7 @@ import (
 // suspended. No details, historical payloads or cancellation rights follow.
 func (c *AccountSuspensionControl) receipt(ctx context.Context, id, person string) (*operations.Operation, error) {
 	var target string
-	err := c.writers.repo.master.QueryRow(ctx, `SELECT target FROM kaname.account_access_receipt_target($1,$2)`, person, id).Scan(&target)
+	err := c.sessions.pool.QueryRow(ctx, `SELECT target FROM kaname.account_access_receipt_target($1,$2)`, person, id).Scan(&target)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, operations.ErrNotFound
 	}

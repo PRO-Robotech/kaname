@@ -399,9 +399,34 @@ func superGateUnavailable(err error) error {
 	return fmt.Errorf("%w: authz unavailable: %w", iamerr.ErrUnavailable, err)
 }
 
+func validateDecisionQuestion(req CheckRequest) error {
+	// Input validation.
+	if req.Subject == "" {
+		return fmt.Errorf("Illegal argument subject: required")
+	}
+	// Говорящим бывает не всякий субъект (Р3, SC-14, SC-15): разборщик ОДИН на
+	// все методы, принимающие говорящего, — его же зовёт CheckRelation.
+	if err := domain.SpeakerRefusal(req.Subject); err != nil {
+		return err
+	}
+	if req.Resource.Type == "" || req.Resource.ID == "" {
+		return fmt.Errorf("Illegal argument resource: required")
+	}
+	if grantcapability.IsInternalObjectType(req.Resource.Type) {
+		return fmt.Errorf("Illegal argument resource.type %q", req.Resource.Type)
+	}
+	if req.Action == "" {
+		return fmt.Errorf("Illegal argument action: required")
+	}
+	return nil
+}
+
 // Check — single-tuple authorization check (with Conditions + OPA overlay).
 func (s *AuthorizeService) Check(ctx context.Context, req CheckRequest) (*CheckResult, error) {
 	if s.decisions != nil {
+		if err := validateDecisionQuestion(req); err != nil {
+			return &CheckResult{CheckedAt: s.now().UTC().Truncate(time.Second)}, err
+		}
 		return s.checkAccount(ctx, req.Resource, func(p *AuthorizeService) (*CheckResult, error) { return p.Check(ctx, req) })
 	}
 	return s.check(ctx, req, nil)
@@ -507,27 +532,7 @@ type checkPlan struct {
 func (s *AuthorizeService) planCheck(ctx context.Context, req CheckRequest, now time.Time, facts *catalog.Facts) checkPlan {
 	p := checkPlan{subject: req.Subject, action: req.Action}
 
-	// Input validation.
-	if req.Subject == "" {
-		p.invalid = fmt.Errorf("Illegal argument subject: required")
-		return p
-	}
-	// Говорящим бывает не всякий субъект (Р3, SC-14, SC-15): разборщик ОДИН на
-	// все методы, принимающие говорящего, — его же зовёт CheckRelation.
-	if err := domain.SpeakerRefusal(req.Subject); err != nil {
-		p.invalid = err
-		return p
-	}
-	if req.Resource.Type == "" || req.Resource.ID == "" {
-		p.invalid = fmt.Errorf("Illegal argument resource: required")
-		return p
-	}
-	if grantcapability.IsInternalObjectType(req.Resource.Type) {
-		p.invalid = fmt.Errorf("Illegal argument resource.type %q", req.Resource.Type)
-		return p
-	}
-	if req.Action == "" {
-		p.invalid = fmt.Errorf("Illegal argument action: required")
+	if p.invalid = validateDecisionQuestion(req); p.invalid != nil {
 		return p
 	}
 	// Отношение, названное явно (край передаёт `required_relation` своего

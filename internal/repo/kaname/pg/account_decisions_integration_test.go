@@ -6,10 +6,15 @@
 package pg_test
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -17,7 +22,11 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
@@ -36,8 +45,22 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 	_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject) VALUES
  ('account',$1,'viewer',$5),('account',$2,'viewer',$5),
  ('project',$3,'viewer',$5),('project',$4,'viewer',$5),
+ ('project',$3,'v_get',$5),('project',$4,'v_get',$5),
  ('cluster',$6,'system_admin',$7)`, r.a, r.b, pa, pb, user, domain.ClusterSingletonID, admin)
 	require.NoError(t, err)
+	_, err = r.admin.Exec(r.ctx, `INSERT INTO kaname.resource_mirror
+ (object_type,object_id,parent_project_id,parent_account_id)
+ VALUES ('compute.instance','compute-a',$1,$2),
+ ('compute.instance','compute-b',$3,$4),
+ ('compute.instance','compute-conflict',$1,$4)`, pa, r.a, pb, r.b)
+	require.NoError(t, err)
+	plans, err := authzmodel.Shared()
+	require.NoError(t, err)
+	primary := kanamepg.NewPrimaryAccountDecisions(r.runtime, plans)
+	// The same adapter handles a static installation and a published one.
+	ok, err := primary.Check(r.ctx, user, "viewer", "account:"+r.a)
+	require.NoError(t, err)
+	require.True(t, ok)
 	fullContractActivate(t, r)
 	_, err = owner.BootstrapCatalogPublication(r.ctx, r.bundle, nil)
 	require.NoError(t, err)
@@ -46,7 +69,23 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 	ctx, err := authzsnapshot.WithContext(r.ctx, &active)
 	require.NoError(t, err)
 	gates := authzcascade.WrapAdmitted(relverdict.NewAsker(r.runtime), personmarks.New(r.runtime))
-	svc := service.NewAuthorizeService(service.AuthorizeServiceConfig{Relations: gates, ClusterAdminChecker: gates, AccountDecisions: r.repo})
+	svc := service.NewAuthorizeService(service.AuthorizeServiceConfig{Relations: gates, ClusterAdminChecker: gates, AccountDecisions: primary})
+	door, err := authzguard.NewOwnDoor(authzguard.OwnDoorOptions{SelfCheck: gates, ObjectDecisions: primary, PositiveTTL: time.Hour})
+	require.NoError(t, err)
+	unary := door.Unary()
+	checkPoint := func(who, pid string, allowed bool) {
+		t.Helper()
+		actor := operations.WithPrincipal(ctx, operations.Principal{Type: "user", ID: strings.TrimPrefix(who, "user:")})
+		called := false
+		_, e := unary(actor, &iamv1.GetProjectRequest{ProjectId: pid}, &grpc.UnaryServerInfo{FullMethod: iamv1.ProjectService_Get_FullMethodName},
+			func(context.Context, any) (any, error) { called = true; return &iamv1.Project{}, nil })
+		if allowed {
+			require.NoError(t, e)
+		} else {
+			require.Contains(t, []codes.Code{codes.PermissionDenied, codes.NotFound}, status.Code(e))
+		}
+		require.Equal(t, allowed, called)
+	}
 	qa := service.CheckRequest{Subject: user, Resource: service.ResourceRef{Type: "account", ID: r.a}, Action: "iam.account.viewer", RequiredRelation: "viewer"}
 	qb := qa
 	qb.Resource.ID = r.b
@@ -66,6 +105,31 @@ func TestAccountSuspensionDecisionsOnPrimary(t *testing.T) {
 	cursors := map[string]string{}
 	validate := func(open bool) {
 		t.Helper()
+		scopes := []service.ResourceRef{
+			{Type: "iam_user", ID: strings.TrimPrefix(user, "user:")},
+			{Type: "cluster", ID: "*"}, {Type: "iam_fgaproxy", ID: "system"},
+			{Type: "compute_instance", ID: "compute-a"}, {Type: "compute_instance", ID: "compute-b"},
+			{Type: "compute_instance", ID: "compute-conflict"}, {Type: "compute_instance", ID: "missing"},
+			{Type: "unrecognized", ID: r.b},
+		}
+		require.NoError(t, primary.WithAccountDecisions(ctx, scopes, func(_ service.DecisionReader, _ time.Time, got []bool) error {
+			require.Equal(t, []bool{true, true, true, open, true, false, false, false}, got)
+			return nil
+		}))
+		for _, who := range []string{user, admin} {
+			checkPoint(who, pa, open)
+			checkPoint(who, pb, true)
+		}
+		invalid := qa
+		invalid.Subject = ""
+		_, bad := svc.Check(ctx, invalid)
+		require.ErrorContains(t, bad, "Illegal argument subject")
+		mixed, e := svc.BatchCheck(ctx, []service.CheckRequest{invalid, qa, qb})
+		require.NoError(t, e)
+		require.Len(t, mixed, 3)
+		require.Equal(t, []string{bad.Error()}, mixed[0].DenyReasons)
+		require.Equal(t, open, mixed[1].Allowed)
+		require.True(t, mixed[2].Allowed)
 		requests := []service.CheckRequest{qa, qb, ga, gb, qpa, qpb, qa, wildcard, global}
 		expected := []bool{open, true, open, true, open, true, open, false, true}
 		results, e := svc.BatchCheck(ctx, requests)

@@ -225,7 +225,8 @@ type services struct {
 	// Пока у `runServe` не было доступа к этому значению, «отдать стражу
 	// правильное» было невыполнимо — не из-за недосмотра, а из-за раскладки.
 	// Поле закрывает именно это.
-	ownGates *authzcascade.Client
+	ownGates         *authzcascade.Client
+	accountDecisions *kanamepg.PrimaryAccountDecisions
 }
 
 // ownGateWiringComplaint сообщает, почему собственным стражам авторизации iam нельзя доверять
@@ -748,7 +749,8 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		WithRevoke(abRevoke)
 
 	// ── Провязка ядра авторизации ─────────────────────────────────────────────────
-	authzServices := buildAuthZServices(kanameRepo, relationStore, kanamepg.NewHumanSessionRepo(pool),
+	accountDecisions := kanamepg.NewPrimaryAccountDecisions(pool, rolePlans)
+	authzServices := buildAuthZServices(kanameRepo, relationStore, accountDecisions, kanamepg.NewHumanSessionRepo(pool),
 		catalogSource, listSubjectsAliases, metricsReg, cfg.AuthN.Mode.IsProduction(), moduleRoster)
 	// InternalIAMService — LookupSubject (для перехватчика аутентификации
 	// api-gateway) и Check (делегирует AuthorizeService.CheckRelation
@@ -1174,6 +1176,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 
 		// ЗНАЧЕНИЕ, которое держат стражи, собираемые в runServe.
 		ownGates:          relationStore,
+		accountDecisions:  accountDecisions,
 		bindingReconciler: rsabReconciler,
 	}
 }
@@ -1363,7 +1366,7 @@ type authzServiceBundle struct {
 //
 // catalogSource — каталог модулей из живых строк, тот же экземпляр, что у ролей и
 // выдач: из него вопрос анонимной самопроверки берёт глагол типа (kaname#994).
-func buildAuthZServices(kanameRepo kanamerepo.Repository, ownGates *authzcascade.Client,
+func buildAuthZServices(kanameRepo kanamerepo.Repository, ownGates *authzcascade.Client, decisions *kanamepg.PrimaryAccountDecisions,
 	sessions service.SessionRecords, catalogSource catalog.Source, listSubjectsAliases map[string]service.ListSubjectsActionTarget,
 	metricsReg *metrics.Registry, prodMode bool, modules moduleidentity.Roster) authzServiceBundle {
 
@@ -1375,6 +1378,7 @@ func buildAuthZServices(kanameRepo kanamerepo.Repository, ownGates *authzcascade
 		Relations:           ownGates,
 		ClusterAdminChecker: ownGates,
 		SessionRecords:      sessions,
+		AccountDecisions:    decisions,
 		Catalog:             catalogSource,
 		ListSubjectsAliases: listSubjectsAliases,
 	})
@@ -1402,7 +1406,7 @@ func buildAuthZServices(kanameRepo kanamerepo.Repository, ownGates *authzcascade
 		edgeAuthz = metrics.NewInstrumentedSubjectAuthorizer(authSvc, metricsReg)
 	}
 	authzH := authorizeapp.NewHandler(edgeAuthz, whoAmIUC).
-		WithCallerAuthority(ownGates).
+		WithCallerAuthority(decisions).
 		WithInsecureAnonymousPeer(!prodMode).
 		WithModuleRoster(modules)
 

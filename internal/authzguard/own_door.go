@@ -241,6 +241,8 @@ type OwnDoorOptions struct {
 	// никого не спрашивает: дверь без решателя пропускала бы всех, оставаясь на
 	// вид провязанной.
 	SelfCheck RelationChecker
+	// ObjectDecisions rechecks the owner and its state before both verdict paths.
+	ObjectDecisions ObjectDecisions
 
 	// Logger — журнал звена. nil → slog.Default().
 	Logger *slog.Logger
@@ -305,14 +307,14 @@ func NewOwnDoor(opts OwnDoorOptions) (*OwnDoor, error) {
 		return authz.NewInterceptor(authz.InterceptorOptions{
 			ServiceName:         "kaname",
 			Map:                 full,
-			Client:              checkAdapter{inner: opts.SelfCheck},
+			Client:              checkAdapter{inner: opts.SelfCheck, decisions: opts.ObjectDecisions},
 			Cache:               authz.NewCache(opts.PositiveTTL),
 			Logger:              logger,
 			CheckTimeout:        opts.CheckTimeout,
 			DenyRateLimitPerSec: opts.DenyRateLimitPerSec,
 		})
 	}
-	return &OwnDoor{inner: newInner(), newInner: newInner, bypass: bypass, full: full}, nil
+	return &OwnDoor{inner: newInner(), newInner: newInner, bypass: bypass, full: full, liveObjects: opts.ObjectDecisions != nil}, nil
 }
 
 // OwnDoor — собственная дверь iam вместе с поправкой на вопросы о правах.
@@ -321,9 +323,10 @@ func NewOwnDoor(opts OwnDoorOptions) (*OwnDoor, error) {
 // корень и пробы обязаны собирать её одинаково, иначе проба судила бы вторую
 // проводку, которой в проде нет.
 type OwnDoor struct {
-	inner     *authz.Interceptor
-	newInner  func() *authz.Interceptor
-	published atomic.Pointer[publicationDoor]
+	inner       *authz.Interceptor
+	liveObjects bool
+	newInner    func() *authz.Interceptor
+	published   atomic.Pointer[publicationDoor]
 	// bypass — методы, которыми у модели СПРАШИВАЮТ, а не действуют. Значение —
 	// извлекатель объекта, ВЫВЕДЕННЫЙ из аннотаций контракта: им дверь и решает,
 	// назвал ли запрос область, о которой можно спросить. Карта строится один
@@ -455,7 +458,8 @@ func (d *OwnDoor) unary(fresh bool) grpc.UnaryServerInterceptor {
 				return nil, err
 			}
 		}
-		if fresh {
+		// A positive cached verdict alone cannot prove the account is still active.
+		if fresh || d.liveObjects {
 			door = d.newInner().Unary()
 		}
 		return door(ctx, req, info, handler)
@@ -472,6 +476,9 @@ func (d *OwnDoor) Stream() grpc.StreamServerInterceptor {
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		if d.questionGoesToItsOwnDecider(ss.Context(), info.FullMethod, nil) {
 			return handler(srv, ss)
+		}
+		if d.liveObjects {
+			return d.newInner().Stream()(srv, ss, info, handler)
 		}
 		return door(srv, ss, info, handler)
 	}
@@ -528,9 +535,22 @@ func (d *OwnDoor) Stream() grpc.StreamServerInterceptor {
 // второе мнение не нужно»). Дверь так не делает — она повторяет `verdict`, ответ
 // которого уже получают край и шесть соседей. Дверь, отвечающая по сети одно, а на
 // своём слушателе другое, была бы двумя местами об одном предмете.
-type checkAdapter struct{ inner RelationChecker }
+type checkAdapter struct {
+	inner     RelationChecker
+	decisions ObjectDecisions
+}
+
+// ObjectDecisions supplies a scoped reader for exactly one request.
+type ObjectDecisions interface {
+	WithActiveObject(context.Context, string, func(RelationChecker) (bool, error)) (bool, error)
+}
 
 func (a checkAdapter) Check(ctx context.Context, subject, relation, object string) (bool, error) {
+	if a.decisions != nil {
+		return a.decisions.WithActiveObject(ctx, object, func(reader RelationChecker) (bool, error) {
+			return (checkAdapter{inner: reader}).Check(ctx, subject, relation, object)
+		})
+	}
 	allowed, err := a.inner.Check(ctx, subject, relation, object)
 	if err != nil {
 		// Вопрос об объекте не ответил. Надзор здесь НЕ спрашивается — ровно
