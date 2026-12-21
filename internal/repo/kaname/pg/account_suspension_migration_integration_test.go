@@ -17,7 +17,7 @@ func TestAccountSuspensionMigrations(t *testing.T) {
 		t.Skip("requires PostgreSQL")
 	}
 	_, prev := historicalMigrationStage(t, "_accounts_track_suspension_revision.sql")
-	current, _ := historicalMigrationStage(t, "_account_scope_requires_active.sql")
+	current, _ := historicalMigrationStage(t, "_account_cluster_reconcile.sql")
 	ctx, pool, _ := authorityTestDB(t, migrationStage{source: current.source, version: prev})
 	_, a := kac127SeedUserAndAccount(t, ctx, pool, "susold")
 	db := stdlib.OpenDB(*pool.Config().ConnConfig)

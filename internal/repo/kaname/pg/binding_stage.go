@@ -271,15 +271,20 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if err = stage.sequence.prepare(ctx, w.tx, id, accounts, encoded); err != nil {
 		return err
 	}
-	at, err = lockBindingStageEpoch(ctx, w.tx, accounts, encoded)
+	var deferred map[int64]bool
+	if current.Scope == domain.ScopeCluster && stage.hasCommands {
+		at, deferred, err = stage.sequence.finalizeCluster(ctx, w.tx)
+	} else {
+		at, err = lockBindingStageEpoch(ctx, w.tx, accounts, encoded)
+		if err == nil {
+			_, err = w.tx.Exec(ctx, `SELECT kaname.authority_binding_stage_sequence_finalize_v3($1)`, string(id))
+		}
+	}
 	if err != nil {
 		return err
 	}
 	w.fence.decisionAt = at.UTC()
 	store.decisionAt = at.UTC()
-	if _, err = w.tx.Exec(ctx, `SELECT kaname.authority_binding_stage_sequence_finalize_v3($1)`, string(id)); err != nil {
-		return err
-	}
 	if current.Status != domain.AccessBindingStatusActive || (current.ExpiresAt != nil && !current.ExpiresAt.After(at)) {
 		return nil
 	}
@@ -301,6 +306,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 				return e
 			}
 			var commands []reconcile.BindingCommand
+			scanned := 0
 			for rows.Next() {
 				var seq int64
 				var raw []byte
@@ -308,13 +314,17 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 					rows.Close()
 					return e
 				}
+				scanned++
+				after = seq
+				if deferred[seq] {
+					continue
+				}
 				var command reconcile.BindingCommand
 				if e = json.Unmarshal(raw, &command); e != nil {
 					rows.Close()
 					return e
 				}
 				commands = append(commands, command)
-				after = seq
 			}
 			e = rows.Err()
 			rows.Close()
@@ -326,7 +336,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 					return e
 				}
 			}
-			if len(commands) < bindingStagePage {
+			if scanned < bindingStagePage {
 				break
 			}
 		}
@@ -339,6 +349,9 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	}
 	if recorder != nil {
 		recorder.ObserveBindingMaterialization(stage.objects, stage.tuples)
+	}
+	if len(deferred) > 0 {
+		return kaname.ErrAccountReconcileSuspended
 	}
 	return nil
 }

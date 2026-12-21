@@ -17,6 +17,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -277,6 +278,98 @@ func TestBindingStageLegacyLatePageAndMovedSourceRestageAtomically(t *testing.T)
 }
 
 func TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch(t *testing.T) {
+	for _, mode := range []string{"signed", "compatibility"} {
+		t.Run("cluster split "+mode, func(t *testing.T) {
+			r := writerProtocolRig(t)
+			groups := stageSeedGroups(t, r, r.a, 2, "shared")
+			kept, fresh := groups[0], groups[1]
+			neighbours := stageSeedGroups(t, r, r.b, 2, "shared")
+			other, added := neighbours[0], neighbours[1]
+			uid := seedMemberUser(t, r.ctx, r.admin, r.a, "cluster-split-reader")
+			seedMembership(t, r.ctx, r.admin, domain.UserID(uid), domain.AccountID(r.b), "ACTIVE")
+			_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, uid)
+			require.NoError(t, err)
+			id := scopedGroupLifecycleBinding(t, r, domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID}, uid, "split_group_reader", domain.Rule{
+				Module: "iam", Resources: []string{"group"}, MatchLabels: map[string]string{"tier": "shared"}, Verbs: []string{"get"},
+			})
+			engine, _ := newReconciler(r.admin)
+			var barrier *stageQueryBarrier
+			if mode == "signed" {
+				barrier = stageBarrier(t, "SELECT kaname.authority_protocol_enter")
+				engine = bindingStageEngine(t, r, barrier)
+			}
+			check := func(gid string, want bool) {
+				t.Helper()
+				require.Equal(t, want, ledgerHasTuple(t, r.ctx, r.admin, id, "user:"+uid, "v_get", "iam_group:"+gid), gid)
+			}
+			// Only the first A target was processed before suspension.
+			single, _ := groupLifecycleEngine(t, r, membershipParticipant(t, r))
+			require.NoError(t, single.ReconcileObject(r.ctx, "iam.group", kept))
+			check(kept, true)
+			require.Equal(t, 1, stageCount(t, r, id))
+			// A single-subject completion in B must still repair both a
+			// missing and a surplus ledger entry in the same pass.
+			require.NoError(t, single.ReconcileObject(r.ctx, "iam.group", other))
+			tag, err := r.admin.Exec(r.ctx, `UPDATE kaname.access_binding_emitted_tuples SET relation='v_list'
+                WHERE binding_id=$1 AND object=$2 AND relation='v_get'`, string(id), "iam_group:"+other)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, tag.RowsAffected())
+			check(other, false)
+			if barrier != nil {
+				require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+				done := make(chan error, 1)
+				go func() { done <- engine.ConvergeBinding(r.ctx, id) }()
+				stageWait(t, r, barrier.reached)
+				stageAssertBeforeEntry(t, r, barrier)
+				require.EqualValues(t, 1, barrier.captures.Load())
+				setGen1Suspension(t, r, r.a, true)
+				barrier.releaseStage()
+				err = <-done
+			} else {
+				setGen1Suspension(t, r, r.a, true)
+				err = engine.ConvergeBinding(r.ctx, id)
+			}
+			require.ErrorIs(t, err, kaname.ErrAccountReconcileSuspended)
+			check(other, true)
+			check(added, true)
+			check(fresh, false)
+			require.False(t, ledgerHasTuple(t, r.ctx, r.admin, id, "user:"+uid, "v_list", "iam_group:"+other))
+			for _, run := range []func(context.Context, domain.AccessBindingID) error{
+				engine.ReconcileBinding, engine.ReconcileBindingForward,
+			} {
+				err = run(r.ctx, id)
+				check(kept, true)
+				check(other, true)
+				check(fresh, false)
+				require.Equal(t, 3, stageCount(t, r, id))
+				require.ErrorIs(t, err, kaname.ErrAccountReconcileSuspended)
+			}
+			plans, err := authzmodel.Shared()
+			require.NoError(t, err)
+			primary := kanamepg.NewPrimaryAccountDecisions(r.runtime, plans)
+			access := func(gid string, want bool) {
+				t.Helper()
+				allowed, err := primary.Check(r.ctx, "user:"+uid, "v_get", "iam_group:"+gid)
+				require.NoError(t, err)
+				require.Equal(t, want, allowed, gid)
+			}
+			access(kept, false)
+			access(fresh, false)
+			access(other, true)
+			access(added, true)
+			setGen1Suspension(t, r, r.a, false)
+			require.NoError(t, engine.ConvergeBinding(r.ctx, id))
+			require.Equal(t, 4, stageCount(t, r, id))
+			access(kept, true)
+			access(fresh, true)
+			access(other, true)
+			access(added, true)
+			check(added, true)
+			check(kept, true)
+			check(other, true)
+			check(fresh, true)
+		})
+	}
 	t.Run("suspended account defers writes and a neighbour progresses", func(t *testing.T) {
 		r := writerProtocolRig(t)
 		stageSeedGroups(t, r, r.a, 2, "a")

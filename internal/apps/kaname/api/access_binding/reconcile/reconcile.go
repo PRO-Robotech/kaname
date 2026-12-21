@@ -30,6 +30,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
@@ -108,6 +109,53 @@ type DesiredMember struct {
 	ObjectID   string
 	Status     domain.VerificationStatus
 	Tuples     []domain.MembershipTuple
+}
+
+// The compatibility writer can defer a whole member without interpreting
+// its absence as a revocation. Signed programs are filtered after verification
+// by their SQL owner. Pure withdrawals remain eligible on both paths.
+type deferredTargetStore interface {
+	DeferredTargets(context.Context, []MemberCoord) (map[MemberCoord]bool, error)
+}
+
+func scopeTarget(scope domain.ScopeAnchor) MemberCoord {
+	if scope.Type == "account" || scope.Type == "project" {
+		return MemberCoord{ObjectType: "iam." + scope.Type, ObjectID: scope.ID}
+	}
+	return MemberCoord{}
+}
+
+func eligibleMembers(ctx context.Context, s ReconcileStore, scope domain.ScopeAnchor, desired []DesiredMember, current []domain.TargetMember) ([]DesiredMember, []domain.TargetMember, error) {
+	store, ok := s.(deferredTargetStore)
+	if !ok || len(desired) == 0 {
+		return desired, current, nil
+	}
+	targets := make([]MemberCoord, 0, len(desired)+1)
+	for _, d := range desired {
+		if d.Status != domain.VerificationRejected {
+			targets = append(targets, desiredCoord(d))
+		}
+	}
+	if len(targets) == 0 {
+		return desired, current, nil
+	}
+	anchor := scopeTarget(scope)
+	if anchor.ObjectType != "" {
+		targets = append(targets, anchor)
+	}
+	held, err := store.DeferredTargets(ctx, targets)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(held) == 0 {
+		return desired, current, nil
+	}
+	if held[anchor] {
+		return nil, nil, nil
+	}
+	desired = slices.DeleteFunc(desired, func(d DesiredMember) bool { return held[desiredCoord(d)] })
+	current = slices.DeleteFunc(current, func(m domain.TargetMember) bool { return held[coordOf(m)] })
+	return desired, current, nil
 }
 
 // MemberCoord — координата члена выдачи, выпустившего строку реестра: точечное имя
@@ -1641,6 +1689,10 @@ func desiredMemberForObject(cat *catalog.Facts, policy domain.RulePolicy, gs []g
 // при переходах ACTIVE, пишет аудит включения при REJECTED и
 // удаляет членов, ушедших из желаемого набора (немедленно отзывает их кортеж).
 func (r *Reconciler) applyDiff(ctx context.Context, s ReconcileStore, bs BindingScope, desired []DesiredMember, current []domain.TargetMember, emitted *emittedView, col *syncFGACollector) error {
+	desired, current, err := eligibleMembers(ctx, s, bs.Scope, desired, current)
+	if err != nil {
+		return err
+	}
 	// Ключ — (rule_fp, объект): член связан с породившим его правилом role.rules,
 	// поэтому ОДИН объект под двумя правилами — два члена,
 	// а снятое правило немедленно отзывает ТОЛЬКО своих членов.
@@ -1651,7 +1703,7 @@ func (r *Reconciler) applyDiff(ctx context.Context, s ReconcileStore, bs Binding
 	// Объект, по которому проход ПИШЕТ член, — под замком строки зеркала до первой
 	// записи (kaname#975): объект, чью регистрацию сняли после чтения отбора, члена
 	// не получает, а снятие ждёт фиксации прохода, если замок взят раньше.
-	desired, err := keepLiveDesired(ctx, s, desired, currentByKey)
+	desired, err = keepLiveDesired(ctx, s, desired, currentByKey)
 	if err != nil {
 		return err
 	}

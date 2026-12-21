@@ -32,6 +32,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/fga_outbox"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/reconcile_outbox"
@@ -93,6 +94,9 @@ func (a *ReconcileAdapter) WithTx(ctx context.Context, fn func(ctx context.Conte
 		return fmt.Errorf("reconcile: commit: %w", err)
 	}
 	committed = true
+	if store.deferred {
+		return kaname.ErrAccountReconcileSuspended
+	}
 	return nil
 }
 
@@ -105,6 +109,37 @@ type liveMemberStore struct{ *reconcileStore }
 type legacyForwardStore struct {
 	liveMemberStore
 	coverage *catalog.Facts
+	deferred bool
+}
+
+// Query the same primary as the diff, under the compatibility barrier.
+// The retry signal is returned only after eligible changes have committed.
+func (s *legacyForwardStore) DeferredTargets(ctx context.Context, targets []reconcile.MemberCoord) (map[reconcile.MemberCoord]bool, error) {
+	payload, err := json.Marshal(targets)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.tx.Query(ctx, `SELECT kind,target FROM kaname.account_reconcile_scopes($1::jsonb) WHERE held`, payload)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var held map[reconcile.MemberCoord]bool
+	for rows.Next() {
+		var member reconcile.MemberCoord
+		if err := rows.Scan(&member.ObjectType, &member.ObjectID); err != nil {
+			return nil, err
+		}
+		if held == nil {
+			held = make(map[reconcile.MemberCoord]bool)
+		}
+		held[member] = true
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	s.deferred = s.deferred || len(held) > 0
+	return held, nil
 }
 
 // LocalCatalog is the exact snapshot used to expand the binding selectors.

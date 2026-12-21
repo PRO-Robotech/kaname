@@ -59,6 +59,8 @@ func BindAccountSuspensionControl(ctx context.Context, ops *OperationRepo, polic
 	// runtime. Only the signed command entry may modify these tables.
 	var ready bool
 	err = ops.pool.QueryRow(ctx, `SELECT
+ has_function_privilege(current_user,'kaname.account_reconcile_scopes(jsonb)','EXECUTE') AND
+ has_function_privilege(current_user,'kaname.authority_cluster_binding_finalize_v4(text,integer,integer)','EXECUTE') AND
  has_function_privilege(current_user,'kaname.account_access_lock(text,text,text,boolean)','EXECUTE') AND
  has_function_privilege(current_user,'kaname.account_access_command(text,text,text,bytea,boolean,bigint,text,bytea,text)','EXECUTE') AND
  has_function_privilege(current_user,'kaname.account_access_receipt_target(text,text)','EXECUTE') AND
