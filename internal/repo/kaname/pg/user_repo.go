@@ -389,9 +389,9 @@ func (r *userReader) ListAccountsForUser(ctx context.Context, userID domain.User
 // Полусоединение, а не соединение: строка человека обязана прийти в ответ ОДИН
 // раз, сколько бы членств ни попало в названный набор. Индекс под предикат —
 // `memberships_user_account_unique (user_id, account_id)` (470001).
-func membershipInAny(argIdx int) string {
+func (r *userReader) membershipInAny(argIdx int) string {
 	return fmt.Sprintf(
-		"EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id AND m.account_id = ANY($%d))",
+		"EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id AND m.account_id = ANY($%d)"+r.view.and("m."+activeAccount)+")",
 		argIdx)
 }
 
@@ -409,7 +409,7 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 	// у него не одна пара на человека. При одном членстве оба источника дают одно
 	// и то же by construction — зеркало 470001 держит их в согласии.
 	if f.AccountID != "" {
-		conditions = append(conditions, membershipInAny(argIdx))
+		conditions = append(conditions, r.membershipInAny(argIdx))
 		args = append(args, []string{string(f.AccountID)})
 		argIdx++
 	}
@@ -424,7 +424,7 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 		for _, acc := range f.AccountIDs {
 			accounts = append(accounts, string(acc))
 		}
-		conditions = append(conditions, membershipInAny(argIdx))
+		conditions = append(conditions, r.membershipInAny(argIdx))
 		args = append(args, accounts)
 		argIdx++
 	}
@@ -535,7 +535,7 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 	// потеряло бы строку до того, как её кто-либо осудил.
 	if f.Candidates != nil {
 		conditions = append(conditions,
-			fmt.Sprintf("(%s OR id = ANY($%d))", membershipInAny(argIdx), argIdx+1))
+			fmt.Sprintf("(%s OR id = ANY($%d))", r.membershipInAny(argIdx), argIdx+1))
 		args = append(args, nonNilStrings(f.Candidates.AccountIDs), nonNilStrings(f.Candidates.ObjectIDs))
 		argIdx += 2
 	}

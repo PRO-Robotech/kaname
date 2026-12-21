@@ -449,8 +449,8 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.project", relationStore))
 
 	// UserService + InternalUserService.
-	userGet := userapp.NewGetUserUseCase(kanameRepo).WithRelationStore(relationStore)
-	userList := userapp.NewListUsersUseCase(kanameRepo).WithRelationStore(relationStore).
+	userGet := userapp.NewGetUserUseCase(views).WithRelationStore(relationStore)
+	userList := userapp.NewListUsersUseCase(views).WithRelationStore(relationStore).
 		WithListScanRecorder(listScanRec)
 	userUpdate := userapp.NewUpdateUserUseCase(kanameRepo, opsRepo).
 		// То же исправление задержки отзыва, что у accountUpdate выше: iam.user выбирается по меткам,

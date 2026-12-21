@@ -12,6 +12,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	abapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
+	userapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -23,6 +24,8 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/project"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/role"
+	repouser "github.com/PRO-Robotech/kaname/internal/repo/kaname/user"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/visibility"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -53,6 +56,10 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 	var admin string
 	require.NoError(t, r.admin.QueryRow(r.ctx, "SELECT owner_user_id FROM kaname.accounts WHERE id=$1", r.b).Scan(&admin))
 	seedMembership(t, r.ctx, r.admin, domain.UserID(admin), a, "ACTIVE")
+	seedMembership(t, r.ctx, r.admin, domain.UserID(admin), b, "ACTIVE")
+	var member string
+	require.NoError(t, r.admin.QueryRow(r.ctx, "SELECT owner_user_id FROM kaname.accounts WHERE id=$1", r.a).Scan(&member))
+	seedMembership(t, r.ctx, r.admin, domain.UserID(member), a, "ACTIVE")
 	makeBinding := func(account string) domain.AccessBinding {
 		return insertAB(t, r.ctx, owner, domain.AccessBinding{SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(admin), RoleID: domain.SystemViewerRoleID, ResourceType: "account", ResourceID: account})
 	}
@@ -60,8 +67,9 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 	_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.group_members(group_id,member_type,member_id) VALUES($1,'user',$2)`, string(g.ID), admin)
 	require.NoError(t, err)
 	_, err = r.admin.Exec(r.ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject) VALUES
- ('cluster',$1,'system_admin',$2),('project',$3,'viewer',$2),('project',$3,'v_get',$2),('project',$4,'v_get',$2)`,
-		domain.ClusterSingletonID, "user:"+admin, string(middle.ID), string(last.ID))
+ ('cluster',$1,'system_admin',$2),('project',$3,'viewer',$2),('project',$3,'v_get',$2),('project',$4,'v_get',$2),
+ ('iam_user',$5,'viewer',$2),('iam_user',$5,'v_get',$2)`,
+		domain.ClusterSingletonID, "user:"+admin, string(middle.ID), string(last.ID), member)
 	require.NoError(t, err)
 	plans, err := authzmodel.Shared()
 	require.NoError(t, err)
@@ -93,9 +101,38 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 	require.NotEmpty(t, page(cursor, middle.ID))
 	_, err = get.Execute(ctx, middle.ID)
 	require.NoError(t, err)
+	listUsers := userapp.NewListUsersUseCase(repo).WithRelationStore(unusedPageRelations{t})
+	getUser := userapp.NewGetUserUseCase(repo).WithRelationStore(unusedPageRelations{t})
+	// A user's global profile remains readable with independent authority.
+	// Asking for its membership in A must not yield a row or a cursor.
+	userPage := func(account domain.AccountID, token string, want int) string {
+		t.Helper()
+		users, next, err := listUsers.Execute(ctx, repouser.ListFilter{AccountID: account, PageSize: 1, PageToken: token})
+		require.NoError(t, err)
+		require.Len(t, users, want)
+		if account == b {
+			require.Equal(t, domain.UserID(admin), users[0].ID)
+		}
+		return next
+	}
+	userCursor := userPage(a, "", 1)
+	require.NotEmpty(t, userCursor)
+	require.Empty(t, userPage(a, userCursor, 1))
 	bindings := abapp.NewListByRoleUseCase(repo).WithRelationStore(unusedPageRelations{t}, nil)
 	check := func(suspended bool) {
 		t.Helper()
+		if suspended {
+			require.Empty(t, userPage(a, "", 0))
+			require.Empty(t, userPage(a, userCursor, 0))
+		} else {
+			require.NotEmpty(t, userPage(a, "", 1))
+		}
+		require.Empty(t, userPage(b, "", 1))
+		for _, who := range []string{admin, member} {
+			profile, err := getUser.Execute(ctx, domain.UserID(who))
+			require.NoError(t, err)
+			require.Equal(t, who, string(profile.ID))
+		}
 		page, token, err := bindings.Execute(ctx, domain.SystemViewerRoleID, repoab.ListByRoleFilter{PageSize: 1})
 		require.NoError(t, err)
 		require.Len(t, page, 1)
@@ -124,9 +161,9 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 		members, _, err := rd.Groups().ListMembers(ctx, g.ID, group.MemberPage{PageSize: 1})
 		require.NoError(t, err)
 		require.Equal(t, !suspended, len(members) == 1)
-		member, err := rd.Groups().IsMember(ctx, g.ID, domain.SubjectTypeUser, domain.SubjectID(admin))
+		inGroup, err := rd.Groups().IsMember(ctx, g.ID, domain.SubjectTypeUser, domain.SubjectID(admin))
 		require.NoError(t, err)
-		require.Equal(t, !suspended, member)
+		require.Equal(t, !suspended, inGroup)
 		many, _, err := rd.Groups().MembersOfGroups(ctx, []domain.GroupID{g.ID})
 		require.NoError(t, err)
 		require.Equal(t, !suspended, len(many) == 1)
@@ -172,6 +209,34 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 			require.Len(t, priv, 1)
 		} else {
 			require.Len(t, priv, 2)
+		}
+		for _, filter := range []repouser.ListFilter{
+			{AccountID: a},
+			{AccountIDs: []domain.AccountID{a}},
+			{Candidates: &visibility.PageScope{AccountIDs: []string{r.a}}},
+		} {
+			filter.PageSize = 1
+			users, more, err := rd.Users().List(ctx, filter)
+			require.NoError(t, err)
+			if suspended {
+				require.Empty(t, users)
+				require.Empty(t, more)
+			} else {
+				require.Len(t, users, 1)
+				require.NotEmpty(t, more)
+			}
+		}
+		users, _, err := rd.Users().List(ctx, repouser.ListFilter{AccountIDs: []domain.AccountID{a, b}})
+		require.NoError(t, err)
+		var userIDs []string
+		for _, user := range users {
+			userIDs = append(userIDs, string(user.ID))
+		}
+		require.Contains(t, userIDs, admin)
+		if suspended {
+			require.NotContains(t, userIDs, member)
+		} else {
+			require.Contains(t, userIDs, member)
 		}
 		inA, err := rd.Users().MembershipExists(ctx, domain.UserID(admin), a)
 		require.NoError(t, err)
