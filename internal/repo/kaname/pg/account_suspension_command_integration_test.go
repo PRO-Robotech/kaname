@@ -7,14 +7,19 @@ package pg_test
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/edgecredential"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
@@ -56,7 +61,13 @@ func suspensionControl(t *testing.T, r protocolRig) (*pg.AccountSuspensionContro
 
 func checkTransitions(t *testing.T, r protocolRig, ops, revision int) {
 	t.Helper()
+	checkAccountTransitions(t, r, r.a, ops, revision)
+}
+
+func checkAccountTransitions(t *testing.T, r protocolRig, target string, ops, revision int) {
+	t.Helper()
 	var commands, receipts, events, audits, current int
+	var suspended bool
 	err := r.admin.QueryRow(r.ctx, `SELECT
  (SELECT count(*) FROM kaname.authority_account_access_commands WHERE account_id=$1),
  (SELECT count(*) FROM kaname.operations WHERE account_id=$1 AND metadata_type IN
@@ -67,9 +78,11 @@ func checkTransitions(t *testing.T, r protocolRig, ops, revision int) {
  ON a.event_payload->>'operation_id'=e.operation_id AND (a.event_payload->>'revision')::bigint=e.revision
  WHERE e.account_id=$1 AND a.tenant_account_id=$1 AND a.event_payload->>'account_id'=$1
  AND a.event_type=CASE WHEN e.suspended THEN 'iam.account.suspended' ELSE 'iam.account.resumed' END),
- (SELECT revision FROM kaname.authority_account_access_state WHERE account_id=$1)`, r.a).Scan(&commands, &receipts, &events, &audits, &current)
+ (SELECT revision FROM kaname.authority_account_access_state WHERE account_id=$1),
+ (SELECT suspended FROM kaname.authority_account_access_state WHERE account_id=$1)`, target).Scan(&commands, &receipts, &events, &audits, &current, &suspended)
 	require.NoError(t, err)
 	require.Equal(t, []int{ops, ops, revision, revision, revision}, []int{commands, receipts, events, audits, current})
+	require.Equal(t, revision%2 == 1, suspended)
 }
 
 // Observe only the invalidation fields through a second, read-only
@@ -112,6 +125,7 @@ func TestAccountSuspensionCommands(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL")
 	}
+	t.Run("administrative-reset", checkSuspensionFactorReset)
 	f, operator := prepareSuspensionOperator(t, false)
 	r := f.r
 	c, _ := suspensionControl(t, r)
@@ -203,6 +217,62 @@ func TestAccountSuspensionCommands(t *testing.T) {
 	checkTransitions(t, r, 4, 3)
 }
 
+// A single administrative reset must invalidate both pending commands
+// even when the session row and its former proof are still present.
+func checkSuspensionFactorReset(t *testing.T) {
+	f := newClusterParticipantFixture(t, true)
+	r := f.r
+	grant, err := f.grant.Execute(f.ctx(), iamv1.ClusterGrantSubjectType_USER, f.target)
+	require.NoError(t, err)
+	require.Nil(t, grant.GetError())
+	c, _ := suspensionControl(t, r)
+	ctx, sid := suspensionLogin(t, r, f.target, "cd46")
+	first, err := c.ChangeAccountAccess(ctx, domain.AccountAccessChange{Account: domain.AccountID(r.a), Reason: domain.SuspendForAbuse, Key: "before-reset"})
+	require.NoError(t, err)
+	require.True(t, first.Done)
+	require.Nil(t, first.Error)
+	resume := domain.AccountAccessChange{Account: domain.AccountID(r.a), Reason: domain.ResumeAfterAbuse, ExpectedRevision: 1, Key: "reset-resume"}
+	suspend := domain.AccountAccessChange{Account: domain.AccountID(r.b), Reason: domain.SuspendForAbuse, Key: "reset-suspend"}
+	pending := func(change domain.AccountAccessChange) func() {
+		t.Helper()
+		id, finish, err := c.AdmitAccountAccessForTest(ctx, change)
+		require.NoError(t, err)
+		require.NotNil(t, finish)
+		return func() {
+			t.Helper()
+			receipt, err := finish()
+			require.NoError(t, err)
+			require.Equal(t, id, receipt.ID)
+			require.True(t, receipt.Done)
+			require.Equal(t, int32(codes.PermissionDenied), receipt.Error.GetCode())
+			change.Key += "-retry"
+			retry, err := c.ChangeAccountAccess(ctx, change)
+			require.Equal(t, codes.PermissionDenied, status.Code(err))
+			require.Nil(t, retry)
+		}
+	}
+	finishResume, finishSuspend := pending(resume), pending(suspend)
+
+	actor := operations.Principal{Type: "user", ID: f.actor}
+	resetCtx := callerorigin.With(operations.WithPrincipal(r.ctx, actor), callerorigin.PresentedCredential)
+	resetCtx = callerorigin.WithAssurance(resetCtx, "2")
+	reset := resetSecondFactorPending(t, r, f.target, actor)
+	tx, _, _ := resetSecondFactorEnter(t, r, false, kaname.AuthorityIdentity)
+	at, _, err := pg.ApplyOwnerResetSecondFactorForTest(resetCtx, tx, reset, pg.PublicationAuthorityBundle{}, resetEffectAudit)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(resetCtx))
+	var preserved bool
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT s.ended_at IS NULL AND s.second_factor_verified_at IS NOT NULL
+ AND s.second_factor_verified_at <= u.revoke_before AND u.revoke_before = $2 AND u.reason=$3
+ FROM kaname.human_sessions s JOIN kaname.user_token_revocations u ON u.user_id=s.user_id WHERE s.id=$1`,
+		string(sid), at, domain.RevokeReasonSecondFactorReset).Scan(&preserved))
+	require.True(t, preserved)
+	finishResume()
+	finishSuspend()
+	checkTransitions(t, r, 2, 1)
+	checkAccountTransitions(t, r, r.b, 1, 0)
+}
+
 func TestAccountSuspensionFullControl(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL")
@@ -275,6 +345,87 @@ func TestAccountSuspensionFullControl(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, receipt.Error)
 	checkTransitions(t, r, 3, 2)
+	t.Run("command-clock", func(t *testing.T) { checkSuspensionCommandAges(t, r, c, ctx, sid) })
+}
+
+// Freeze only the final post-lock decision time in this test's private
+// database. The policy clock still runs on wall time, so the SQL guard
+// must independently reject an expired proof at admission and completion.
+// Only the clock expression changes. ACLs, login and factor checks stay in use.
+func suspensionCommandClock(t *testing.T, r protocolRig, sid domain.HumanSessionID) func(time.Duration) {
+	t.Helper()
+	const clock = "clock_timestamp()"
+	var original string
+	var proof time.Time
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT pg_get_functiondef(
+  'kaname.account_access_command(text,text,text,bytea,boolean,bigint,text,bytea,text)'::regprocedure),
+  second_factor_verified_at FROM kaname.human_sessions WHERE id=$1`, string(sid)).Scan(&original, &proof))
+	require.Equal(t, 1, strings.Count(original, clock))
+	require.Contains(t, original, "decision_time:="+clock)
+	t.Cleanup(func() {
+		_, err := r.admin.Exec(r.ctx, original)
+		require.NoError(t, err)
+	})
+	return func(age time.Duration) {
+		t.Helper()
+		at := proof.Add(age).UTC().Format(time.RFC3339Nano)
+		_, err := r.admin.Exec(r.ctx, strings.Replace(original, clock, "TIMESTAMPTZ '"+at+"'", 1))
+		require.NoError(t, err)
+	}
+}
+
+func checkSuspensionCommandAges(t *testing.T, r protocolRig, c *pg.AccountSuspensionControl, ctx context.Context, sid domain.HumanSessionID) {
+	t.Helper()
+	setAge := suspensionCommandClock(t, r, sid)
+	const limit = 5 * time.Minute
+	const expired = limit + time.Millisecond
+	ops, revision := 3, 2 // FullControl has already suspended and resumed A.
+	for _, age := range []time.Duration{limit - time.Millisecond, limit} {
+		for _, resume := range []bool{false, true} {
+			change := domain.AccountAccessChange{Account: domain.AccountID(r.a), Reason: domain.SuspendForAbuse}
+			if resume {
+				change.Reason, change.ExpectedRevision = domain.ResumeAfterAbuse, int64(revision)
+			}
+			name := fmt.Sprintf("age-%d-%t", age.Milliseconds(), resume)
+			invalid := -time.Millisecond
+			if age == limit {
+				invalid = expired
+			}
+			setAge(invalid)
+			change.Key = name + "-invalid"
+			op, err := c.ChangeAccountAccess(ctx, change)
+			require.Equal(t, codes.PermissionDenied, status.Code(err), change.Key)
+			require.Nil(t, op)
+			checkTransitions(t, r, ops, revision)
+
+			if age == limit {
+				setAge(age)
+				change.Key = name + "-expires"
+				id, finish, err := c.AdmitAccountAccessForTest(ctx, change)
+				require.NoError(t, err, change.Key)
+				require.NotNil(t, finish)
+				ops++
+				checkTransitions(t, r, ops, revision)
+				setAge(expired)
+				receipt, err := finish()
+				require.NoError(t, err, change.Key)
+				require.Equal(t, id, receipt.ID)
+				require.True(t, receipt.Done)
+				require.Equal(t, int32(codes.PermissionDenied), receipt.Error.GetCode(), change.Key)
+				checkTransitions(t, r, ops, revision)
+			}
+
+			setAge(age)
+			change.Key = name + "-valid"
+			op, err = c.ChangeAccountAccess(ctx, change)
+			require.NoError(t, err, change.Key)
+			require.True(t, op.Done)
+			require.Nil(t, op.Error, change.Key)
+			ops++
+			revision++
+			checkTransitions(t, r, ops, revision)
+		}
+	}
 }
 
 func TestAccountSuspensionConcurrentRetryAndRollback(t *testing.T) {
