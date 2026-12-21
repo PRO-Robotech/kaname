@@ -37,6 +37,7 @@ DECLARE
     dst text;
     owner_id text;
     blocked boolean;
+    expiry_proof jsonb;
 BEGIN
     IF TG_WHEN <> 'AFTER' OR TG_LEVEL <> 'ROW' THEN
         RAISE EXCEPTION 'Invalid account scope trigger' USING ERRCODE='42501';
@@ -55,10 +56,25 @@ BEGIN
             -- No extra changes to its scope, labels or contents are allowed.
             IF OLD.status='ACTIVE' AND NEW.status='REVOKED' AND NEW.revocation_reason='EXPIRED'
                AND OLD.expires_at <= NEW.revoked_at AND NEW.revoked_at <= clock_timestamp()
-               AND NEW.revoked_at=(kaname.authority_protocol_attestation()->>'decision_at')::timestamptz
                AND to_jsonb(NEW) = (to_jsonb(OLD) || jsonb_build_object(
                     'status','REVOKED','revocation_reason','EXPIRED','revoked_at',NEW.revoked_at)) THEN
-                RETURN NULL;
+                expiry_proof:=kaname.authority_protocol_attestation();
+                IF NEW.revoked_at=(expiry_proof->>'decision_at')::timestamptz THEN
+                    RETURN NULL;
+                END IF;
+                -- Compatibility reconciliation has no signed decision_at.
+                -- Require its owner-issued receipt for this very transaction.
+                -- The existing validator checks the invoker, ACL and locks.
+                IF expiry_proof IS NULL AND NEW.revoked_at=statement_timestamp()
+                   AND EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid=to_regclass('pg_temp.kaname_authority_reconcile')
+                       AND relowner=current_user::regrole AND relkind='r' AND relpersistence='t') THEN
+                    PERFORM kaname._authority_audit_binding_store_v3();
+                    IF EXISTS (SELECT FROM pg_temp.kaname_authority_reconcile
+                               WHERE singleton AND backend=pg_backend_pid()
+                                 AND transaction_id=pg_current_xact_id_if_assigned()) THEN
+                        RETURN NULL;
+                    END IF;
+                END IF;
             END IF;
         END IF;
         -- The installation sweep retracts legacy grants left behind by a
@@ -223,7 +239,7 @@ BEGIN
           AND f.pronargdefaults=0 AND f.provariadic=0 AND f.prosupport=0 AND f.protrftypes IS NULL
           AND f.probin IS NULL AND f.prosqlbody IS NULL AND l.lanname='plpgsql'
           AND f.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
-          AND encode(sha256(convert_to(f.prosrc,'UTF8')),'hex')='f7567e1700f7bb15b25211f4f1aa7e5b38c7ebcc6af3cb042e520df649418d28'
+          AND encode(sha256(convert_to(f.prosrc,'UTF8')),'hex')='39169cf2f57ef60f99ab81e1d2e6c94d12c12faa8defa7b12c057aba70b3bcc9'
           AND NOT EXISTS(SELECT FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) acl
                          WHERE acl.grantee<>f.proowner)) THEN
         RETURN false;
@@ -233,7 +249,7 @@ BEGIN
     body:=replace(body,
         $old$'access_labels_immutable','authority_protocol_row'$old$,
         $new$'access_labels_immutable','account_scope_requires_active','authority_protocol_row'$new$);
-    IF encode(sha256(convert_to(body,'UTF8')),'hex') IS DISTINCT FROM '6216c75e6d8f0a68786376424efb8c1a7801e303d41c4daf8333469b4fc111b6' THEN
+    IF encode(sha256(convert_to(body,'UTF8')),'hex') IS DISTINCT FROM 'e138e8d6e63492b9b6f42fa02d26aeb6d97e0e7455e8a3aafa51d72b0747dcac' THEN
         RAISE EXCEPTION 'unexpected group suspension readiness body' USING ERRCODE='55000';
     END IF;
     EXECUTE format('CREATE FUNCTION kaname.authority_metadata_group_access_label_ready_v4() '

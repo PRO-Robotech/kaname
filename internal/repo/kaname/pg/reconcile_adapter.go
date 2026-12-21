@@ -1905,14 +1905,13 @@ func (s *reconcileStore) EmitAuditEvent(ctx context.Context, ev access_binding.A
 }
 
 // RevokeExpiredBinding CAS-transitions an ACTIVE binding to REVOKED on the tx
-// (ban #10 — single-statement UPDATE WHERE status='ACTIVE'). ok=false ⇒ 0 rows
-// (already revoked / concurrent Delete won). revoked_at is stamped to satisfy the
-// access_bindings_revoked_consistency_ck CHECK.
+// after LockBindingForDeactivation. Recheck the deadline with the timestamp
+// of this statement. The sweep and even the transaction may predate a renewal.
 func (s *reconcileStore) RevokeExpiredBinding(ctx context.Context, bindingID domain.AccessBindingID) (bool, error) {
 	tag, err := s.tx.Exec(ctx,
 		`UPDATE kaname.access_bindings
-		    SET status = 'REVOKED', revoked_at = now(), revocation_reason = 'EXPIRED'
-		  WHERE id = $1 AND status = 'ACTIVE'`,
+		    SET status = 'REVOKED', revoked_at = statement_timestamp(), revocation_reason = 'EXPIRED'
+		  WHERE id = $1 AND status = 'ACTIVE' AND expires_at <= statement_timestamp()`,
 		string(bindingID),
 	)
 	if err != nil {

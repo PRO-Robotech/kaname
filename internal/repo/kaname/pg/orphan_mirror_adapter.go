@@ -140,7 +140,10 @@ func (r orphanMirrorReader) listOrphanMirrorRows(ctx context.Context, limit int,
 	if prioritizeRepair {
 		// Orphans without an ancestor survive the sweep. Let later invocations
 		// advance to repairable rows even when the report has a small limit.
-		order = "repairable DESC, " + order
+		// A suspended account at the front of a small page must not
+		// prevent independent repairs for active accounts.
+		order = `EXISTS (SELECT FROM (SELECT ` + orphanMirrorParentsSQL + `) chain
+		          WHERE ` + orphanMirrorActiveChainSQL + `) DESC, repairable DESC, ` + order
 	}
 	rows, err := r.conn.Query(ctx,
 		`SELECT m.object_type,
@@ -186,6 +189,25 @@ func (r orphanMirrorReader) listOrphanMirrorRows(ctx context.Context, limit int,
 // model type for a live catalog entry.
 const orphanMirrorEdgeTypeSQL = `(SELECT c.object_type FROM ONLY kaname.catalog_resource c
  WHERE c.dotted=m.object_type AND c.live)`
+
+// The same closest edges drive both repair priority and the final check
+// under the global authority fence. A project fixes its canonical account.
+// A contradictory, missing or suspended owner cannot authorize repair.
+const orphanMirrorParentsSQL = `
+  (SELECT e.parent_id FROM ONLY kaname.resource_parent_edge e
+   WHERE e.object_type=` + orphanMirrorEdgeTypeSQL + ` AND e.object_id=m.object_id AND e.parent_type='project'
+   ORDER BY e.depth LIMIT 1) AS project_id,
+  (SELECT e.parent_id FROM ONLY kaname.resource_parent_edge e
+   WHERE e.object_type=` + orphanMirrorEdgeTypeSQL + ` AND e.object_id=m.object_id AND e.parent_type='account'
+   ORDER BY e.depth LIMIT 1) AS account_id`
+
+const orphanMirrorActiveChainSQL = `(
+ (chain.project_id IS NULL AND EXISTS (
+    SELECT FROM kaname.active_account_ids s WHERE s.account_id=chain.account_id))
+ OR EXISTS (
+    SELECT FROM ONLY kaname.projects p JOIN kaname.active_account_ids s ON s.account_id=p.account_id
+     WHERE p.id=chain.project_id AND (chain.account_id IS NULL OR p.account_id=chain.account_id))
+)`
 
 // ForOwnerRepair returns the same census with repair enabled for the genuine
 // migration-owner login. Startup obtains neither this adapter nor its writer.
@@ -248,19 +270,14 @@ func (r orphanMirrorOwnerSession) RepairMirrorParentFromChain(ctx context.Contex
 	// the conditional UPDATE. The operation changes only the missing columns.
 	tag, err := tx.Exec(ctx, `WITH chain AS (
  SELECT
-  (SELECT e.parent_id FROM ONLY kaname.resource_parent_edge e
-   WHERE e.object_type=`+orphanMirrorEdgeTypeSQL+` AND e.object_id=m.object_id AND e.parent_type='project'
-   ORDER BY e.depth LIMIT 1) AS project_id,
-  (SELECT e.parent_id FROM ONLY kaname.resource_parent_edge e
-   WHERE e.object_type=`+orphanMirrorEdgeTypeSQL+` AND e.object_id=m.object_id AND e.parent_type='account'
-   ORDER BY e.depth LIMIT 1) AS account_id
+  `+orphanMirrorParentsSQL+`
  FROM ONLY kaname.resource_mirror m WHERE m.object_type=$1 AND m.object_id=$2
  )
  UPDATE ONLY kaname.resource_mirror m
  SET parent_project_id=COALESCE(chain.project_id,''),parent_account_id=COALESCE(chain.account_id,''),updated_at=now()
  FROM chain WHERE m.object_type=$1 AND m.object_id=$2
  AND m.parent_project_id='' AND m.parent_account_id=''
- AND (chain.project_id IS NOT NULL OR chain.account_id IS NOT NULL)`, objectType, objectID)
+ AND `+orphanMirrorActiveChainSQL, objectType, objectID)
 	if err != nil {
 		return false, fmt.Errorf("orphan-mirror repair: %w", err)
 	}

@@ -441,10 +441,9 @@ type ReconcileStore interface {
 	EmitContainmentAudit(ctx context.Context, bindingID domain.AccessBindingID, objectType, objectID string, scope domain.ScopeAnchor) error
 
 	// RevokeExpiredBinding атомарно переводит ACTIVE-выдачу в REVOKED через CAS
-	// (`UPDATE … WHERE status='ACTIVE' AND id=$id`, ban #10 — без TOCTOU). ok=false,
-	// если обновлено 0 строк (уже отозвана / параллельный Delete победил). Нужен проходу
-	// немедленного отзыва по истечению; пообъектные отзывы кортежей выпускает
-	// вызывающая сторона отдельно по загруженным ACTIVE-членам.
+	// с проверкой срока в самом UPDATE после блокировки строки. Возвращает
+	// ok=false, если срок не наступил, выдача бессрочная, отозвана или удалена.
+	// Только при ok=true вызывающий снимает кортежи по загруженным членам.
 	RevokeExpiredBinding(ctx context.Context, bindingID domain.AccessBindingID) (ok bool, err error)
 
 	// LockBindingForDeactivation берёт строку выдачи `FOR UPDATE` — единственный режим
