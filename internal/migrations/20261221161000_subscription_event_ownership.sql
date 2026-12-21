@@ -133,6 +133,22 @@ END $runtime$;
 
 -- +goose Down
 SELECT kaname.authority_protocol_drain();
+-- DownTo commits each migration on its own. A later refusal cannot
+-- recover the generation of an event already stripped of its origin.
+LOCK TABLE kaname.authority_account_access_state, kaname.operation_live_instances,
+    kaname.resource_journal, kaname_history.subscription_origin IN SHARE ROW EXCLUSIVE MODE;
+-- +goose StatementBegin
+DO $guard$
+BEGIN
+    IF EXISTS (SELECT FROM ONLY kaname.authority_account_access_state WHERE suspended) THEN
+        RAISE EXCEPTION 'Cannot remove subscription protection during account suspension' USING ERRCODE='55000';
+    END IF;
+    IF EXISTS (SELECT FROM ONLY kaname_history.subscription_origin) THEN
+        RAISE EXCEPTION 'Cannot discard subscription event ownership' USING ERRCODE='55000';
+    END IF;
+END
+$guard$;
+-- +goose StatementEnd
 DROP VIEW kaname.subscription_origin;
 DROP TRIGGER subscription_birth ON kaname.operation_live_instances;
 DROP TRIGGER subscription_capture ON kaname.resource_journal;
