@@ -176,6 +176,66 @@ CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON
 CREATE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON kaname.access_binding_subjects
     FOR EACH ROW EXECUTE FUNCTION kaname.account_scope_requires_active();
 
+-- Keep the previous readiness contract intact. Its exact list of UPDATE
+-- triggers deliberately rejects an unrecognized write path, even an AFTER
+-- trigger. The new probe adds precisely one verified path to that list.
+-- +goose StatementBegin
+DO $migration$
+DECLARE
+    body text;
+    recipient record;
+BEGIN
+    SELECT p.prosrc INTO STRICT body FROM pg_catalog.pg_proc p
+      WHERE p.oid='kaname.authority_metadata_group_access_label_ready_v3()'::regprocedure
+        AND p.proowner=current_user::regrole
+        AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='a40145131744fac22158120297ef66142b70138912fa95f9d0668b3866ff2204';
+    body:=replace(body,'    IF (SELECT array_agg(t.tgname::text',$guard$    -- Verify the account fence itself, including its access rights and the
+    -- complete AFTER ROW event set. A trigger with only the right name is
+    -- insufficient to authorize a group writer.
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_trigger t
+        JOIN pg_catalog.pg_proc f ON f.oid=t.tgfoid
+        JOIN pg_catalog.pg_language l ON l.oid=f.prolang
+        WHERE t.tgrelid=group_table AND t.tgname='account_scope_requires_active'
+          AND t.tgtype=29 AND t.tgenabled='O' AND NOT t.tgisinternal AND t.tgattr=''::int2vector
+          AND t.tgparentid=0 AND t.tgconstrrelid=0 AND t.tgconstrindid=0 AND t.tgconstraint=0
+          AND NOT t.tgdeferrable AND NOT t.tginitdeferred AND t.tgqual IS NULL
+          AND t.tgnargs=0 AND octet_length(t.tgargs)=0 AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL
+          AND f.oid=to_regprocedure('kaname.account_scope_requires_active()')
+          AND f.proowner=current_user::regrole AND f.prokind='f' AND f.prosecdef AND f.provolatile='v' AND f.proparallel='u'
+          AND f.prorettype='trigger'::regtype AND NOT(f.proretset OR f.proisstrict OR f.proleakproof)
+          AND f.proargnames IS NULL AND f.proargmodes IS NULL AND f.proallargtypes IS NULL
+          AND f.pronargdefaults=0 AND f.provariadic=0 AND f.prosupport=0 AND f.protrftypes IS NULL
+          AND f.probin IS NULL AND f.prosqlbody IS NULL AND l.lanname='plpgsql'
+          AND f.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+          AND encode(sha256(convert_to(f.prosrc,'UTF8')),'hex')='a1d81a063b06e2898382678280209be50f91171fb2ebb4ef3840ac349dbcc9b3'
+          AND NOT EXISTS(SELECT FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) acl
+                         WHERE acl.grantee<>f.proowner)) THEN
+        RETURN false;
+    END IF;
+
+    IF (SELECT array_agg(t.tgname::text$guard$);
+    body:=replace(body,
+        $old$'access_labels_immutable','authority_protocol_row'$old$,
+        $new$'access_labels_immutable','account_scope_requires_active','authority_protocol_row'$new$);
+    IF encode(sha256(convert_to(body,'UTF8')),'hex') IS DISTINCT FROM '98b968abd49dbd784c87d923fd46d16c98c3921e711271604b780151d75e0f47' THEN
+        RAISE EXCEPTION 'unexpected group suspension readiness body' USING ERRCODE='55000';
+    END IF;
+    EXECUTE format('CREATE FUNCTION kaname.authority_metadata_group_access_label_ready_v4() '
+        'RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS %L', body);
+    -- Keep default privileges from exposing the private trigger function
+    -- or granting another login the right to delegate the public probe.
+    FOR recipient IN SELECT DISTINCT p.oid::regprocedure AS signature, r.rolname FROM pg_catalog.pg_proc p
+        CROSS JOIN LATERAL aclexplode(p.proacl) a JOIN pg_catalog.pg_roles r ON r.oid=a.grantee
+        WHERE p.oid IN ('kaname.account_scope_requires_active()'::regprocedure,
+                        'kaname.authority_metadata_group_access_label_ready_v4()'::regprocedure)
+          AND a.grantee<>p.proowner LOOP
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',recipient.signature,recipient.rolname);
+    END LOOP;
+END;
+$migration$;
+-- +goose StatementEnd
+GRANT EXECUTE ON FUNCTION kaname.authority_metadata_group_access_label_ready_v4() TO PUBLIC;
+
 -- +goose Down
 SELECT kaname.authority_protocol_drain();
 LOCK TABLE kaname.authority_account_access_state IN SHARE ROW EXCLUSIVE MODE;
@@ -188,6 +248,7 @@ BEGIN
 END
 $guard$;
 -- +goose StatementEnd
+DROP FUNCTION kaname.authority_metadata_group_access_label_ready_v4();
 DROP TRIGGER account_scope_requires_active ON kaname.projects;
 DROP TRIGGER account_scope_requires_active ON kaname.human_sessions;
 DROP TRIGGER account_scope_requires_active ON kaname.memberships;

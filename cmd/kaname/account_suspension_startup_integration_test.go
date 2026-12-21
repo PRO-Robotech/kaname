@@ -18,7 +18,9 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/principalwire"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
+	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
@@ -48,9 +50,10 @@ func TestAccountSuspensionStartup(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL")
 	}
-	for _, mode := range []string{"staged", "full"} {
+	for _, mode := range []string{"staged", "full", "published"} {
 		t.Run(mode, func(t *testing.T) {
-			ctx, db, _, _ := bootRolesOnLiveBase(t)
+			base, db, _, logger := bootRolesOnLiveBase(t)
+			ctx := base
 			owner, id := fullStartupSeedPerson(t, ctx, db, "suspension")
 			actor, neighbor := fullStartupSeedPerson(t, ctx, db, "suspension operator")
 			fixture, e := db.Begin(ctx)
@@ -67,12 +70,27 @@ func TestAccountSuspensionStartup(t *testing.T) {
 			_, e = fixture.Exec(ctx, `INSERT INTO kaname.user_login_methods(user_id,kind,verifier,state) VALUES($1,'totp','material','active')`, actor)
 			require.NoError(t, e)
 			require.NoError(t, fixture.Commit(ctx))
-			runtime := fullStartupRuntimePool(t, ctx, db)
 			model, bundle := fullStartupTestBundle(t, ctx, db)
 			privileged := kanamepg.New(db, nil)
+			if mode == "published" {
+				t.Setenv(catalogSnapshotRefreshKnob, "30000")
+				_, e = privileged.BootstrapCatalogPublication(ctx, bundle, nil)
+				require.NoError(t, e)
+			}
+			runtime := fullStartupRuntimePool(t, ctx, db)
 			repo := kanamepg.New(runtime, nil)
 			var profile *fullStartupProfile
-			if mode == "full" {
+			var pin grpc.UnaryServerInterceptor
+			switch mode {
+			case "published":
+				cfg := config.Config{AuthorityProtocol: config.AuthorityProtocolConfig{Participation: "participant", FullSemantics: true}}
+				ctx, profile, e = prepareFullStartup(ctx, cfg, runtime, slog.Default())
+				require.NoError(t, e)
+				require.NotNil(t, profile.publication)
+				repo, model = profile.primary, profile.model
+				pin, e = authorizeapp.PublicationUnary(profile.publication.store)
+				require.NoError(t, e)
+			case "full":
 				require.NoError(t, privileged.StageFullAuthorityBundle(ctx, bundle))
 				require.NoError(t, privileged.ActivateFullAuthorityBundle(ctx, bundle))
 				contract, e := kanamepg.NewFullWriterContract(ctx, repo, bundle)
@@ -81,7 +99,7 @@ func TestAccountSuspensionStartup(t *testing.T) {
 				require.NoError(t, e)
 				ctx = contract.Context(ctx)
 				profile = &fullStartupProfile{bundle: bundle, primary: repo, contract: contract}
-			} else {
+			case "staged":
 				require.NoError(t, privileged.PrepareAuthorityBundle(ctx, bundle))
 				require.NoError(t, privileged.ActivateAuthorityBundle(ctx, bundle))
 			}
@@ -110,7 +128,7 @@ func TestAccountSuspensionStartup(t *testing.T) {
 			require.NoError(t, writer.InsertSession(ctx, session, bearer.Digest()))
 			require.NoError(t, writer.RememberFirstAuthentication(ctx, session.UserID, now))
 			require.NoError(t, writer.Commit(ctx))
-			client := accountSuspensionClient(t, ctx, runtime, svcs, ops, decisions)
+			client := accountSuspensionClient(t, ctx, runtime, svcs, ops, decisions, pin)
 			call := func(person string, sid domain.HumanSessionID, acr string) context.Context {
 				return metadata.NewOutgoingContext(ctx, metadata.Pairs(principalwire.MetaPrincipalType, "user", principalwire.MetaPrincipalID, person, edgecredential.MetaSessionID, string(sid), principalwire.MetaTokenACR, acr))
 			}
@@ -190,6 +208,25 @@ func TestAccountSuspensionStartup(t *testing.T) {
 			require.Equal(t, true, current["suspended"])
 			require.Equal(t, "1", current["revision"])
 			require.NotContains(t, current, "ownerUserId")
+			if mode == "published" {
+				// A second replica publishes while the original listener still
+				// holds the previous model. The first must confirm a new pin
+				// before serving B again. Refresh must never reopen A.
+				before, e := profile.publication.store.Pin(ctx)
+				require.NoError(t, e)
+				publisher := startPublicationReplica(t, base, db, logger, actor, owner)
+				result := publishReplicaDocument(t, publicationReplicaContext(base, actor), publisher, replicaPublicationDocument)
+				require.Equal(t, profile.publication.snapshot.Revision+1, result.GetModelRevision())
+				activateReplicaPublication(t, base, privileged, result.GetModelRevision())
+				_, e = client.Get(high, &iamv1.GetAccountRequest{AccountId: neighbor})
+				require.Equal(t, codes.Unavailable, status.Code(e), "%v", e)
+				require.NoError(t, profile.publication.store.Refresh(base))
+				_, _, e = profile.publication.writers.accountAccessPolicy(before)
+				require.ErrorIs(t, e, authzsnapshot.ErrUnconfirmed)
+				get(id, false)
+				get(neighbor, true)
+				require.Equal(t, "1", rest("/suspensionStatus", "", http.StatusOK)["revision"])
+			}
 			restore, e := client.Resume(high, &iamv1.ResumeAccountRequest{AccountId: id, Reason: iamv1.ResumeAccountRequest_REASON_ABUSE_RESOLVED, ExpectedRevision: 1, IdempotencyKey: "resume-startup"})
 			require.NoError(t, e)
 			require.True(t, restore.GetDone())
@@ -233,7 +270,7 @@ func suspensionREST(t *testing.T, operator context.Context, client iamv1.Account
 // Use the public listener's real unary chain and a mutually authenticated
 // forwarding peer. The embedded catalog, object checks and receipt readers are
 // the same ones used by a running server.
-func accountSuspensionClient(t *testing.T, ctx context.Context, runtime *pgxpool.Pool, svcs *services, ops *kanamepg.OperationRepo, decisions *kanamepg.PrimaryAccountDecisions) iamv1.AccountServiceClient {
+func accountSuspensionClient(t *testing.T, ctx context.Context, runtime *pgxpool.Pool, svcs *services, ops *kanamepg.OperationRepo, decisions *kanamepg.PrimaryAccountDecisions, pin grpc.UnaryServerInterceptor) iamv1.AccountServiceClient {
 	t.Helper()
 	permissions, err := seed.LoadPermissionRegistry(ctx, slog.Default())
 	require.NoError(t, err)
@@ -242,7 +279,7 @@ func accountSuspensionClient(t *testing.T, ctx context.Context, runtime *pgxpool
 	require.NoError(t, err)
 	latency, err := grpcsrv.NewServerLatency(metrics.NewRegistry().Registerer())
 	require.NoError(t, err)
-	chain, _, err := publicListenerChain(fwdCfg(acrTestGatewaySAN), slog.Default(), latency, permissions, nil, policy, authzguard.NewAddressGate(personmarks.New(runtime)), door, nil, ops.PublicReads())
+	chain, _, err := publicListenerChain(fwdCfg(acrTestGatewaySAN), slog.Default(), latency, permissions, nil, policy, authzguard.NewAddressGate(personmarks.New(runtime)), door, pin, ops.PublicReads())
 	require.NoError(t, err)
 	serverTLS, clientTLS := secondLockTLS(t, acrTestGatewaySAN)
 	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(serverTLS)), grpc.ChainUnaryInterceptor(chain...))

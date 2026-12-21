@@ -19,9 +19,12 @@ WITH root AS (
     FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid
     WHERE n.nspname='kaname' AND c.relname='authority_writer_protocol'
       AND c.relowner=n.nspowner AND c.relkind='r' AND c.relpersistence='p'
+), suspension AS (
+    SELECT pg_catalog.to_regclass('kaname.authority_account_access_state') IS NOT NULL AS required
 ), guarded AS (
     SELECT EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace
-                   WHERE p.proname IN ('authority_metadata_group_access_label_ready_v3',
+                   WHERE p.proname IN ('authority_metadata_group_access_label_ready_v4',
+                                       'authority_metadata_group_access_label_ready_v3',
                                        'authority_metadata_group_access_label_ready_v2',
                                        'authority_group_gen1_metadata_install_v1',
                                        'authority_group_gen1_metadata_prepare_v1',
@@ -52,6 +55,11 @@ WITH root AS (
            'a40145131744fac22158120297ef66142b70138912fa95f9d0668b3866ff2204',
            'pg_catalog.bool', NULL::text[], true, true
     FROM guarded WHERE present
+    UNION ALL
+    SELECT 'kaname.authority_metadata_group_access_label_ready_v4()',
+           '98b968abd49dbd784c87d923fd46d16c98c3921e711271604b780151d75e0f47',
+           'pg_catalog.bool', NULL::text[], true, true
+    FROM suspension WHERE required
 ), verified AS (
     SELECT p.oid
     FROM expected e JOIN pg_catalog.pg_proc p ON p.oid=pg_catalog.to_regprocedure(e.signature)
@@ -89,7 +97,7 @@ WITH root AS (
 )
 SELECT NOT EXISTS (SELECT FROM root) OR EXISTS (SELECT FROM installed),
        (SELECT count(*) FROM verified)=(SELECT count(*) FROM expected),
-       (SELECT present FROM guarded)`
+       (SELECT present FROM guarded), (SELECT required FROM suspension)`
 
 // WithInstalledGroupAccessLabels подключает Group-порт к подтверждённому FULL
 // контракту. Старые установки с закрытыми фасадами сохраняют обычные маски.
@@ -103,8 +111,8 @@ func (p *MetadataMutationWriters) WithInstalledGroupAccessLabels(ctx context.Con
 		if err := lockMetadataAuthority(ctx, tx); err != nil {
 			return err
 		}
-		var verified, guarded bool
-		if err := tx.QueryRow(ctx, groupReadinessCatalogSQL).Scan(&installed, &verified, &guarded); err != nil {
+		var verified, guarded, suspension bool
+		if err := tx.QueryRow(ctx, groupReadinessCatalogSQL).Scan(&installed, &verified, &guarded, &suspension); err != nil {
 			return err
 		}
 		if !installed {
@@ -114,7 +122,10 @@ func (p *MetadataMutationWriters) WithInstalledGroupAccessLabels(ctx context.Con
 			return kaname.ErrSemanticIdentityUnavailable
 		}
 		query := `SELECT kaname.authority_metadata_group_access_label_ready_v1()`
-		if guarded {
+		if suspension {
+			// The state table requires v4 even if the trigger or probe is absent.
+			query = `SELECT kaname.authority_metadata_group_access_label_ready_v4()`
+		} else if guarded {
 			query = `SELECT kaname.authority_metadata_group_access_label_ready_v3()`
 		}
 		var ready bool
