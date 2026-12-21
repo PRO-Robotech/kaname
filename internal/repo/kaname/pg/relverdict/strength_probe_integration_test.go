@@ -178,8 +178,9 @@ type strFixture struct {
 	allowObj string
 	denyObj  string
 	// scopeType / scopeID — область, на которой стоят выдачи оси L.
-	scopeType string
-	scopeID   string
+	objectType string
+	scopeType  string
+	scopeID    string
 	// shareSeeded — доля доступных, посаженная осью Pg (-1 — не сеялась).
 	shareSeeded int
 }
@@ -225,7 +226,7 @@ func strJSON(t *testing.T, v any) string {
 // предикат, и ровно он отвергает объект отказа.
 func newStrFixture(t *testing.T, ctx context.Context, tx pgx.Tx) *strFixture {
 	t.Helper()
-	f := &strFixture{tx: tx, shareSeeded: -1}
+	f := &strFixture{tx: tx, shareSeeded: -1, objectType: strModelType}
 
 	exec(t, ctx, tx, `INSERT INTO kaname.clusters (id, name) VALUES ('cluster_root', 'kacho')
 		 ON CONFLICT DO NOTHING`)
@@ -504,32 +505,36 @@ func (f *strFixture) setK(t *testing.T, ctx context.Context, target int) {
 //	S = 11  — согласованное замыкание глубины 4 (1+4+3+2+1);
 //	S = 341 — схемный потолок: у КАЖДОГО узла свои четыре ребра (1+4+16+64+256).
 //
-// Выдача на этой оси ставится НА САМ ОБЪЕКТ, а не на проект: иначе точка S = 1
-// не существует как состояние — у объекта без рёбер проекта в области нет.
+// Объект этой оси — сам проект. Только так выдача стоит на допустимом
+// ярусе и остаётся в цепи даже при S = 1, когда у объекта нет предков.
 func (f *strFixture) setScopeShape(t *testing.T, ctx context.Context, s int) {
 	t.Helper()
 	allow := fmt.Sprintf("scp-%03d-allow", s)
 	deny := fmt.Sprintf("scp-%03d-deny", s)
 	f.allowObj, f.denyObj = allow, deny
-	f.scopeType, f.scopeID = strModelType, allow
-
-	sd := scalegrid.NewSeeder(f.tx)
-	// Сами объекты — в зеркало, БЕЗ цепи: рёбра кладутся ниже своей формой.
-	for _, pair := range [][2]any{{allow, strLabelKeys()}, {deny, map[string]string{"env": "dev"}}} {
-		must(t, sd.Queue(ctx, scalegrid.MirrorRow{
-			ObjectType: strCatalogType, ObjectID: pair[0].(string),
-			ParentProjectID: "prj-1", ParentAccountID: "acc-1",
-			Labels: pair[1].(map[string]string),
-		}))
+	if f.objectType != "project" {
+		// Сохраняем один селектор с теми же метками и один глагол роли.
+		exec(t, ctx, f.tx, `UPDATE kaname.role_rule_selectors
+    SET object_types=ARRAY['iam.project'],verbs_by_type=jsonb_build_object('iam.project',jsonb_build_array($2::text))
+    WHERE role_id=$1`, strRoleID, strVerb)
+		exec(t, ctx, f.tx, `UPDATE kaname.role_verb SET object_type='iam.project' WHERE role_id=$1`, strRoleID)
+		f.objectType = "project"
 	}
-	must(t, sd.Flush(ctx))
+	f.scopeType, f.scopeID = f.objectType, allow
+	sd := scalegrid.NewSeeder(f.tx)
+	for _, item := range []struct {
+		id     string
+		labels map[string]string
+	}{{allow, strLabelKeys()}, {deny, map[string]string{"env": "dev"}}} {
+		exec(t, ctx, f.tx, `INSERT INTO kaname.projects(id,account_id,name,labels) VALUES ($1,'acc-1',$1,$2::jsonb)`, item.id, strJSON(t, item.labels))
+	}
 
 	edge := func(objID string, depth int, parentType, parentID string) {
 		must(t, sd.QueueRaw(ctx,
 			`INSERT INTO kaname.resource_parent_edge
 			   (object_type, object_id, parent_type, parent_id, depth)
 			 VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
-			strModelType, objID, parentType, parentID, depth))
+			f.objectType, objID, parentType, parentID, depth))
 	}
 	// Рёбра синтетических предков кладутся своим типом модели: типы предков в
 	// эту таблицу приезжают уже словарём модели, и точка в имени запрещена
@@ -609,7 +614,7 @@ func (f *strFixture) setScopeShape(t *testing.T, ctx context.Context, s int) {
 			`INSERT INTO kaname.access_bindings
 			   (id, subject_type, subject_id, role_id, resource_type, resource_id, status)
 			 VALUES ($1, 'user', $2, $3, $4, $5, 'ACTIVE') ON CONFLICT DO NOTHING`,
-			"acb-s-"+obj, strUserID, strRoleID, strModelType, obj))
+			"acb-s-"+obj, strUserID, strRoleID, f.scopeType, obj))
 		must(t, sd.QueueRaw(ctx,
 			`INSERT INTO kaname.access_binding_subjects (binding_id, subject_type, subject_id)
 			 VALUES ($1, 'user', $2) ON CONFLICT DO NOTHING`, "acb-s-"+obj, strUserID))
@@ -656,13 +661,13 @@ func (f *strFixture) seedPoint(t *testing.T, ctx context.Context, p scalegrid.St
 func (f *strFixture) askFor(mode scalegrid.AskMode) relverdict.Query {
 	switch mode {
 	case scalegrid.AskDenyLabel:
-		return relverdict.Query{Subject: strSubject, ObjectType: strModelType,
+		return relverdict.Query{Subject: strSubject, ObjectType: f.objectType,
 			ObjectID: f.denyObj, Relation: strRelation}
 	case scalegrid.AskDenyVerb:
-		return relverdict.Query{Subject: strSubject, ObjectType: strModelType,
+		return relverdict.Query{Subject: strSubject, ObjectType: f.objectType,
 			ObjectID: f.allowObj, Relation: strDenyVerbRelation}
 	default:
-		return relverdict.Query{Subject: strSubject, ObjectType: strModelType,
+		return relverdict.Query{Subject: strSubject, ObjectType: f.objectType,
 			ObjectID: f.allowObj, Relation: strRelation}
 	}
 }
@@ -685,7 +690,11 @@ func measureAsk(t *testing.T, ctx context.Context, tx pgx.Tx, capture *verdictCa
 	res.verdict = verdict.String()
 	res.tuples = after - before
 
-	axis, err := relverdict.LabelAxisForTest(strCatalogType, strModelType)
+	catalog := strCatalogType
+	if p.Axis == scalegrid.AxisS {
+		catalog = "iam.project"
+	}
+	axis, err := relverdict.LabelAxisForTest(catalog, q.ObjectType)
 	if err != nil {
 		t.Fatalf("ось меток: %v", err)
 	}
@@ -702,7 +711,11 @@ func measureAsk(t *testing.T, ctx context.Context, tx pgx.Tx, capture *verdictCa
 		"EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) "+stmt.sql, stmt.args...).Scan(&raw); err != nil {
 		t.Fatalf("снятие плана в точке %s (вопрос %s): %v", p, mode, err)
 	}
-	m, err := planrows.Extract(raw, strWantRelations)
+	relations := strWantRelations
+	if p.Axis == scalegrid.AxisS {
+		relations = append(append([]string{}, strWantRelations...), "projects")
+	}
+	m, err := planrows.Extract(raw, relations)
 	if err != nil {
 		t.Fatalf("прибор отказал в точке %s (вопрос %s): %v", p, mode, err)
 	}
@@ -819,7 +832,7 @@ func measureStrengthPoint(t *testing.T, ctx context.Context, tx pgx.Tx, capture 
 		Speakers:   strSpeakers,
 		MemberType: "user", MemberID: strUserID,
 		ScopeType: f.scopeType, ScopeID: f.scopeID,
-		ObjectType: strModelType, ObjectID: f.allowObj,
+		ObjectType: f.objectType, ObjectID: f.allowObj,
 		RoleID: strRoleID, MaxDepth: strMaxDepth,
 	})
 	if err != nil {
@@ -944,6 +957,7 @@ func renderStrengthReport(grid [][]scalegrid.StrengthPoint, results [][]strPoint
 	var b strings.Builder
 	w := func(f string, a ...any) { fmt.Fprintf(&b, f, a...) }
 
+	w("Ось S измерена на iam.project с выдачей непосредственно на проект. Остальные оси — на registry.repositories.\n")
 	w("ТРИ УТВЕРЖДЕНИЯ, КОТОРЫЕ ЭТОТ ОТЧЁТ НЕСЁТ ДОСЛОВНО\n")
 	w("  1. Числа описывают путь, который СЕГОДНЯ И ПРИНИМАЕТ РЕШЕНИЕ О ДОСТУПЕ.\n")
 	w("     Внешнего движка отношений в продукте НЕТ — он снят стадией S6 эпика\n")
