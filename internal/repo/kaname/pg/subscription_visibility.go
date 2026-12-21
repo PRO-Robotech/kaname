@@ -74,7 +74,8 @@ func (r *PrimaryAccountDecisions) SubscriptionVisible(ctx context.Context, subje
 		return false, err
 	}
 	if row.Change != "DELETED" {
-		return authzfilter.Visible(ctx, reader, subject, row.Kind, row.ID)
+		visible, e := authzfilter.VisibleSet(ctx, reader, subject, row.Kind, []string{row.ID})
+		return visible[row.ID], e
 	}
 	// Exact removal anchors survive the deletion of the object's facts.
 	// Multiple captured memberships belong to one person. Ask for them

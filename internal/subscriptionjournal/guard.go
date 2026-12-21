@@ -75,8 +75,8 @@ func (g *DeliveryGuard) check(ctx context.Context, subject, project string, row 
 			if !active[0] {
 				return nil
 			}
-			var e error
-			allowed, e = authzfilter.Visible(ctx, reader, subject, KindProject, project)
+			visible, e := authzfilter.VisibleSet(ctx, reader, subject, KindProject, []string{project})
+			allowed = visible[project]
 			return e
 		})
 	}
