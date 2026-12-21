@@ -158,7 +158,7 @@ func registerInternalServices(srv grpc.ServiceRegistrar, svcs *services, pool *p
 	// крае (он `scope_filtered`), поэтому несужающая подписка была бы выдачей
 	// всего журнала под кодом, который выглядит фильтрующим.
 	if svcs != nil {
-		subscribe, err := buildSubscriptionServer(cfg, pool, svcs.subscriptionDoor, logger)
+		subscribe, err := buildSubscriptionServer(cfg, pool, svcs, logger)
 		if err != nil && logger != nil {
 			logger.Error("поток изменений не поднят", "err", err)
 		} else if err == nil && subscribe != nil {

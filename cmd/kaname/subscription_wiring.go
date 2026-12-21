@@ -36,9 +36,9 @@ import (
 // несужающим сужателем нельзя — за этим методом нет пообъектной проверки на
 // крае, откатываться не на что, и фундамент такую сборку отвергает.
 func buildSubscriptionServer(
-	cfg config.Config, pool *pgxpool.Pool, door subscriptionjournal.Door, logger *slog.Logger,
+	cfg config.Config, pool *pgxpool.Pool, svcs *services, logger *slog.Logger,
 ) (subscriptionv1.InternalSubscriptionServiceServer, error) {
-	if door == nil || pool == nil {
+	if svcs == nil || svcs.subscriptionDoor == nil || svcs.accountDecisions == nil || pool == nil {
 		return nil, nil
 	}
 
@@ -61,7 +61,7 @@ func buildSubscriptionServer(
 	// списков. Своим он потому, что несёт ветвь снятия, которой списку не нужно
 	// и которой он не достигает: список возвращает только живые строки.
 	narrower := listnarrow.New(
-		subscriptionjournal.NewNarrowClient(door, subscriptionjournal.NewPoolRemovalScopes(pool)),
+		subscriptionjournal.NewNarrowClient(svcs.subscriptionDoor, subscriptionjournal.NewPoolRemovalScopes(pool)).WithPublications(svcs.subscriptionPublication),
 		listnarrow.Config{Relations: subscriptionNarrowRelations()},
 	).WithLogger(logger)
 
@@ -78,7 +78,7 @@ func buildSubscriptionServer(
 	if err != nil {
 		return nil, fmt.Errorf("сервер потока изменений: %w", err)
 	}
-	return srv, nil
+	return subscriptionjournal.GuardDelivery(srv, svcs.accountDecisions, svcs.subscriptionPublication, gate), nil
 }
 
 // subscriptionNarrowRelations — предикат членства ПО ТИПУ, ВЫВЕДЕННЫЙ из

@@ -1411,6 +1411,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	}
 	var publicationPin grpc.UnaryServerInterceptor
 	if publication != nil {
+		svcs.subscriptionPublication = publication.store
 		publicationPin, err = authorizeapp.PublicationUnary(publication.store)
 		if err != nil {
 			return startupFailureAt(err)

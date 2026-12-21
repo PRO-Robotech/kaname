@@ -88,8 +88,13 @@ func TestAccountSuspensionStartup(t *testing.T) {
 			}))
 			_, e = fixture.Exec(ctx, `INSERT INTO kaname.user_login_methods(user_id,kind,verifier,state) VALUES($1,'totp','material','active')`, actor)
 			require.NoError(t, e)
+			var project string
 			if mode == "published" {
 				seedSuspensionRegistries(t, ctx, fixture, id, neighbor)
+				require.NoError(t, fixture.QueryRow(ctx, "SELECT id FROM kaname.projects WHERE account_id=$1 AND name='registry-a'", id).Scan(&project))
+				_, e = fixture.Exec(ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject) VALUES
+ ('account',$1,'v_get',$4),('account',$2,'v_get',$4),('project',$3,'v_get',$4)`, id, neighbor, project, "user:"+owner)
+				require.NoError(t, e)
 			}
 			require.NoError(t, fixture.Commit(ctx))
 			model, bundle := fullStartupTestBundle(t, ctx, db)
@@ -268,8 +273,12 @@ func TestAccountSuspensionStartup(t *testing.T) {
 				require.Equal(t, target, out.GetId())
 			}
 			var registry func(bool)
+			var streams func(codes.Code)
 			if mode == "published" {
 				registry = suspensionRegistryChecks(t, repo, profile.publication.store)
+				streams = suspensionSubscriptions(t, runtime, &services{
+					subscriptionDoor: gates, accountDecisions: decisions, subscriptionPublication: profile.publication.store,
+				}, owner, id, neighbor, project)
 				registry(true)
 			}
 			get(id, true)
@@ -283,6 +292,7 @@ func TestAccountSuspensionStartup(t *testing.T) {
 			get(id, false)
 			get(neighbor, true)
 			if registry != nil {
+				streams(codes.NotFound)
 				registry(false)
 			}
 			for _, reader := range []context.Context{ownerCtx, high} {
@@ -319,7 +329,9 @@ func TestAccountSuspensionStartup(t *testing.T) {
 				principals, err := bindings.ExpandAccess(high, &iamv1.ExpandAccessRequest{ObjectType: "account", ObjectId: neighbor, Relation: "viewer"})
 				require.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
 				require.Nil(t, principals)
+				streams(codes.Unavailable)
 				require.NoError(t, profile.publication.store.Refresh(base))
+				streams(codes.NotFound)
 				registry(false)
 				_, _, e = profile.publication.writers.accountAccessPolicy(before)
 				require.ErrorIs(t, e, authzsnapshot.ErrUnconfirmed)
@@ -339,6 +351,7 @@ func TestAccountSuspensionStartup(t *testing.T) {
 			get(id, true)
 			get(neighbor, true)
 			if registry != nil {
+				streams(codes.OK)
 				registry(true)
 			}
 		})

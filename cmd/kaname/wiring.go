@@ -50,6 +50,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 	"github.com/PRO-Robotech/kaname/internal/observability/metrics"
@@ -186,7 +187,8 @@ type services struct {
 	// Полем, а не вторым построением: сужатель подписки обязан спрашивать ровно
 	// то, чем гейтится чтение, и второе значение здесь однажды уже дало два
 	// действующих источника ответа на один вопрос об одном объекте.
-	subscriptionDoor subscriptionjournal.Door
+	subscriptionDoor        subscriptionjournal.Door
+	subscriptionPublication *authzsnapshot.Store
 
 	// identityQuotaHandler — чтение квот, носителем которых является личность
 	// (число аккаунтов). ТОЛЬКО чтение: величину назначает администратор облака.
