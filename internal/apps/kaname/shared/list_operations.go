@@ -13,7 +13,22 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
+
+// OperationListTargets is the closed set of resource lists whose
+// ordinary view consumes a role grant. Return a fresh mapping to callers.
+func OperationListTargets() map[string]string {
+	return map[string]string{
+		iamv1.AccountService_ListOperations_FullMethodName:        "iam.account",
+		iamv1.ProjectService_ListOperations_FullMethodName:        "iam.project",
+		iamv1.ServiceAccountService_ListOperations_FullMethodName: "iam.serviceAccount",
+		iamv1.UserService_ListOperations_FullMethodName:           "iam.user",
+		iamv1.AccessBindingService_ListOperations_FullMethodName:  "iam.accessBinding",
+		iamv1.GroupService_ListOperations_FullMethodName:          "iam.group",
+		iamv1.RoleService_ListOperations_FullMethodName:           "iam.role",
+	}
+}
 
 // ListOperationsUseCase lists the operations recorded for a single resource id.
 type OperationListChecker interface {

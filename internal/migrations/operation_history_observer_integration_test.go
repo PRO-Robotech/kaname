@@ -15,7 +15,7 @@ func TestOperationInstances_HistoryGrantRollback(t *testing.T) {
 		t.Skip("integration: PostgreSQL")
 	}
 	const previous = 20261220192500
-	const current = 20261220205500
+	const current = 20261221015000
 	db := serOpenAt(t, previous)
 	person := serSeedPerson(t, db, "hg42")
 	var account, generation string
@@ -32,12 +32,16 @@ func TestOperationInstances_HistoryGrantRollback(t *testing.T) {
   WHERE table_schema='kaname' AND table_name='operation_admissions'
     AND column_name='deletion_hold' AND data_type='jsonb' AND is_nullable='YES')`).Scan(&hasHold))
 		require.True(t, hasHold)
+		var v3 bool
+		require.NoError(t, db.QueryRow("SELECT to_regprocedure('kaname.authority_metadata_group_access_label_ready_v3()') IS NOT NULL").Scan(&v3))
+		require.True(t, v3)
 	}
 	require.NoError(t, goose.UpTo(db, ".", current))
 	check()
 	require.NoError(t, goose.DownTo(db, ".", previous))
 	var removed bool
-	require.NoError(t, db.QueryRow(`SELECT to_regnamespace('kaname_history') IS NULL AND to_regclass('kaname.operation_admissions') IS NULL AND to_regprocedure('kaname.operation_live_target(text,text)') IS NULL`).Scan(&removed))
+	require.NoError(t, db.QueryRow(`SELECT to_regprocedure('kaname.authority_metadata_group_access_label_ready_v3()') IS NULL
+ AND to_regnamespace('kaname_history') IS NULL AND to_regclass('kaname.operation_admissions') IS NULL AND to_regprocedure('kaname.operation_live_target(text,text)') IS NULL`).Scan(&removed))
 	require.True(t, removed)
 	require.NoError(t, goose.UpTo(db, ".", current))
 	check()

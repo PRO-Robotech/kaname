@@ -31,6 +31,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/moduleroles"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/manifest/roleexport"
@@ -52,13 +53,9 @@ func mustCatalog(t *testing.T) []roleexport.CatalogEntry {
 	if len(rows) == 0 {
 		t.Fatal("каталог прочитан пустым: «ноль находок» стало бы неотличимо от «ноль прочитанного»")
 	}
-	out := make([]roleexport.CatalogEntry, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, roleexport.CatalogEntry{
-			FQN:              r.FQN,
-			RequiredRelation: r.RequiredRelation,
-			ScopeObjectType:  r.ScopeExtractor.ObjectType,
-		})
+	out, err := moduleroles.RoleCatalogEntries(rows)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return out
 }

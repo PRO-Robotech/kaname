@@ -14,10 +14,13 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 // OperationRepo owns the two-row admission. The ordinary Corelib worker,
@@ -74,6 +77,9 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 	if p.ID != caller.ID || p.Type != caller.Type || op.ID == "" || op.Done {
 		return authzguard.PermissionDenied()
 	}
+	if caller.Type == "service_account" && privateMachineCommand(ctx, op.Metadata) {
+		return r.FullRepo.CreateWithPrincipal(ctx, op, p)
+	}
 	login, ok, err := authzguard.ResolveOperationLogin(ctx, r.sessions)
 	if err != nil {
 		return unavailableOperationProof()
@@ -118,6 +124,34 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 		return authzguard.PermissionDenied()
 	}
 	return nil
+}
+
+// Private administrative calls can carry a trusted machine principal
+// without a public login. Match the method from the gRPC server stream,
+// never request headers. In particular the public cluster twin calls the
+// same handler, but cannot take this path. These rows have no admission.
+func privateMachineCommand(ctx context.Context, data *anypb.Any) bool {
+	if data == nil || callerorigin.IsPresentedCredential(ctx) {
+		return false
+	}
+	method, ok := grpc.Method(ctx)
+	if !ok {
+		return false
+	}
+	switch method {
+	case iamv1.InternalInteractiveClientService_Create_FullMethodName:
+		return data.MessageIs(&iamv1.CreateInteractiveClientMetadata{})
+	case iamv1.InternalInteractiveClientService_Update_FullMethodName:
+		return data.MessageIs(&iamv1.UpdateInteractiveClientMetadata{})
+	case iamv1.InternalInteractiveClientService_Delete_FullMethodName:
+		return data.MessageIs(&iamv1.DeleteInteractiveClientMetadata{})
+	case iamv1.InternalClusterService_GrantAdmin_FullMethodName:
+		return data.MessageIs(&iamv1.GrantClusterAdminMetadata{})
+	case iamv1.InternalClusterService_RevokeAdmin_FullMethodName:
+		return data.MessageIs(&iamv1.RevokeClusterAdminMetadata{})
+	default:
+		return false
+	}
 }
 
 func unavailableOperationProof() error {

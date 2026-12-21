@@ -24,6 +24,8 @@ import (
 	"fmt"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzmap"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
@@ -103,14 +105,9 @@ func BuildCatalogRightsExport(live catalog.Rows, reg *seed.PermissionRegistry) (
 			"права роли считать нечем, и перечень, полный по НУЛЮ классов, полон тривиально")
 	}
 
-	rows := reg.All()
-	entries := make([]roleexport.CatalogEntry, 0, len(rows))
-	for _, r := range rows {
-		entries = append(entries, roleexport.CatalogEntry{
-			FQN:              r.FQN,
-			RequiredRelation: r.RequiredRelation,
-			ScopeObjectType:  r.ScopeExtractor.ObjectType,
-		})
+	entries, err := RoleCatalogEntries(reg.All())
+	if err != nil {
+		return nil, 0, 0, err
 	}
 	attributed, faults := roleexport.Attribute(entries)
 
@@ -119,4 +116,33 @@ func BuildCatalogRightsExport(live catalog.Rows, reg *seed.PermissionRegistry) (
 		return nil, len(attributed), len(faults), fmt.Errorf("производитель правил роли: %w", xerr)
 	}
 	return x, len(attributed), len(faults), nil
+}
+
+// RoleCatalogEntries describes the access a role can actually confer.
+// A scope-filtered operation list checks v_list inside Kaname for the
+// caller's own rows. The independent all-authors grant is never a role
+// permission. Keep the wire catalog, other scope-filtered RPCs and the
+// role exporter's ordinary coverage rules unchanged.
+func RoleCatalogEntries(rows []seed.PermissionEntry) ([]roleexport.CatalogEntry, error) {
+	lists := shared.OperationListTargets()
+	seen := make(map[string]bool, len(lists))
+	entries := make([]roleexport.CatalogEntry, 0, len(rows))
+	for _, r := range rows {
+		e := roleexport.CatalogEntry{FQN: r.FQN, RequiredRelation: r.RequiredRelation, ScopeObjectType: r.ScopeExtractor.ObjectType}
+		if kind, ok := lists["/"+r.FQN]; ok {
+			object, known := authzmap.FGAObjectType(kind)
+			if seen[r.FQN] || !known || object == "" || !r.ScopeFiltered || r.RequiredACRMin != "1" ||
+				r.RequiredRelation != "" || r.ScopeExtractor.ObjectType != "" || r.ScopeExtractor.FromRequestField != "" ||
+				r.Permission == "" || r.Permission == "<exempt>" || r.ExemptReason != "" {
+				return nil, fmt.Errorf("invalid ordinary operation list contract for %s", r.FQN)
+			}
+			e.RequiredRelation, e.ScopeObjectType = "v_list", object
+			seen[r.FQN] = true
+		}
+		entries = append(entries, e)
+	}
+	if len(seen) != len(lists) {
+		return nil, fmt.Errorf("incomplete operation list catalog: %d of %d", len(seen), len(lists))
+	}
+	return entries, nil
 }

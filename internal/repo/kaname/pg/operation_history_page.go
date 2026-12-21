@@ -17,6 +17,7 @@ import (
 	"github.com/PRO-Robotech/corelib/validate"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/authzmap"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/jackc/pgx/v5"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
@@ -27,11 +28,15 @@ import (
 
 var _ shared.ResourceOperations = (*OperationRepo)(nil)
 
-var operationObjects = map[string]string{
-	"iam.account": "account", "iam.project": "project", "iam.group": "iam_group",
-	"iam.serviceAccount": "iam_service_account", "iam.user": "iam_user",
-	"iam.role": "iam_role", "iam.accessBinding": "iam_access_binding",
-}
+var operationObjects = func() map[string]string {
+	objects := make(map[string]string)
+	for _, kind := range shared.OperationListTargets() {
+		if object, known := authzmap.FGAObjectType(kind); known {
+			objects[kind] = object
+		}
+	}
+	return objects
+}()
 
 type operationPage struct {
 	login                                            authzguard.OperationLogin

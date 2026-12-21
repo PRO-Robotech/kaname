@@ -52,6 +52,7 @@ func TestOperationTarget_AdmissionIsAtomic(t *testing.T) {
 	inner := shared.NewTerminalRefusalRepo(operations.NewRepo(pool, "kaname"))
 	repo, err := pg.NewOperationRepo(pool, inner)
 	require.NoError(t, err)
+	t.Run("internal machine has no public receipt", func(t *testing.T) { checkPrivateMachineAdmission(t, l, repo) })
 	const project = "prj00000000000000018"
 	_, err = pool.Exec(ctx, "INSERT INTO kaname.projects (id,account_id,name) VALUES ($1,$2,'test-oh18')", project, string(l.a))
 	require.NoError(t, err)

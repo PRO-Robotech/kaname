@@ -153,6 +153,8 @@ func TestOperationTarget_HistoryGrantsOnSevenTypes(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, rows)
 			checker.deny.Store(true)
+			_, _, err = list.Execute(viewer, tc.id, 5, "")
+			require.Equal(t, codes.PermissionDenied, status.Code(err))
 			got := history(tc.id, codes.OK)
 			require.Len(t, got, 1)
 			require.Equal(t, op.ID, got[0].ID)

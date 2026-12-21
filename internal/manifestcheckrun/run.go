@@ -69,6 +69,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/moduleroles"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
@@ -191,14 +192,10 @@ func checkRights(root string, paths []string, relationOracle manifest.RelationOr
 		return ExitNotRun
 	}
 
-	rows := reg.All()
-	entries := make([]roleexport.CatalogEntry, 0, len(rows))
-	for _, r := range rows {
-		entries = append(entries, roleexport.CatalogEntry{
-			FQN:              r.FQN,
-			RequiredRelation: r.RequiredRelation,
-			ScopeObjectType:  r.ScopeExtractor.ObjectType,
-		})
+	entries, err := moduleroles.RoleCatalogEntries(reg.All())
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "каталог прав не согласован с проверками операций: %v\n", err)
+		return manifest.CheckFailed
 	}
 	actions, outside := roleexport.Attribute(entries)
 	// Записи вне формы модуля НАЗЫВАЮТСЯ: платформенные службы ресурсом модуля

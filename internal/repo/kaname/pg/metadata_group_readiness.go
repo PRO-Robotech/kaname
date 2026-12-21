@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Отпечатки тел из 20261128008000 и 20261130043000 закреплены в бинарном клиенте. Даже функция
+// Отпечатки проверок установки закреплены в бинарном клиенте. Даже функция
 // с корректным именем и типом результата не может сама подтвердить своё тело.
 const groupReadinessCatalogSQL = `
 WITH root AS (
@@ -21,7 +21,8 @@ WITH root AS (
       AND c.relowner=n.nspowner AND c.relkind='r' AND c.relpersistence='p'
 ), guarded AS (
     SELECT EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace
-                   WHERE p.proname IN ('authority_metadata_group_access_label_ready_v2',
+                   WHERE p.proname IN ('authority_metadata_group_access_label_ready_v3',
+                                       'authority_metadata_group_access_label_ready_v2',
                                        'authority_group_gen1_metadata_install_v1',
                                        'authority_group_gen1_metadata_prepare_v1',
                                        'authority_group_gen1_metadata_execute_v1',
@@ -31,7 +32,8 @@ WITH root AS (
                                        '_authority_group_gen1_old_cover_v1'))
         OR EXISTS (SELECT FROM pg_catalog.pg_trigger t
                    WHERE t.tgrelid=pg_catalog.to_regclass('kaname.groups')
-                     AND t.tgname='group_gen1_metadata_grant') AS present
+                     AND t.tgname='group_gen1_metadata_grant')
+        OR pg_catalog.to_regclass('kaname.operation_live_instances') IS NOT NULL AS present
 ), expected(signature, digest, result, argnames, definer, guarded_probe) AS (
     VALUES
         ('kaname.authority_metadata_group_access_label_ready_v1()',
@@ -43,6 +45,11 @@ WITH root AS (
     UNION ALL
     SELECT 'kaname.authority_metadata_group_access_label_ready_v2()',
            'fc52c889d603891fc3976b7095c873e7d707e2663deddb346eb9cf21d4a3495b',
+           'pg_catalog.bool', NULL::text[], true, true
+    FROM guarded WHERE present
+    UNION ALL
+    SELECT 'kaname.authority_metadata_group_access_label_ready_v3()',
+           'a40145131744fac22158120297ef66142b70138912fa95f9d0668b3866ff2204',
            'pg_catalog.bool', NULL::text[], true, true
     FROM guarded WHERE present
 ), verified AS (
@@ -108,7 +115,7 @@ func (p *MetadataMutationWriters) WithInstalledGroupAccessLabels(ctx context.Con
 		}
 		query := `SELECT kaname.authority_metadata_group_access_label_ready_v1()`
 		if guarded {
-			query = `SELECT kaname.authority_metadata_group_access_label_ready_v2()`
+			query = `SELECT kaname.authority_metadata_group_access_label_ready_v3()`
 		}
 		var ready bool
 		if err := tx.QueryRow(ctx, query).Scan(&ready); err != nil {
