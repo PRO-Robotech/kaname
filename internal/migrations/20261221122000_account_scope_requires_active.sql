@@ -61,6 +61,22 @@ BEGIN
                 RETURN NULL;
             END IF;
         END IF;
+        -- The installation sweep retracts legacy grants left behind by a
+        -- physically deleted scope. A hidden account still has a row.
+        -- For a subject, only a cascade with its binding gone qualifies.
+        IF TG_OP='DELETE' AND (
+                (OLD.resource_type='project' AND NOT EXISTS (SELECT FROM ONLY kaname.projects WHERE id=OLD.resource_id))
+             OR (OLD.resource_type='account' AND NOT EXISTS (SELECT FROM ONLY kaname.accounts WHERE id=OLD.resource_id))) THEN
+            IF TG_RELID='kaname.access_bindings'::regclass THEN
+                RETURN NULL;
+            ELSIF NOT EXISTS (SELECT FROM ONLY kaname.access_bindings WHERE id=OLD.binding_id)
+                AND EXISTS (SELECT FROM pg_catalog.pg_constraint
+                    WHERE conrelid=TG_RELID AND conname='access_binding_subjects_scope_fk'
+                      AND confrelid='kaname.access_bindings'::regclass AND confdeltype='c'
+                      AND NOT condeferrable AND convalidated) THEN
+                RETURN NULL;
+            END IF;
+        END IF;
         IF TG_OP <> 'INSERT' THEN
             src:=kaname.account_binding_owner(OLD.resource_type,OLD.resource_id);
         END IF;
@@ -207,7 +223,7 @@ BEGIN
           AND f.pronargdefaults=0 AND f.provariadic=0 AND f.prosupport=0 AND f.protrftypes IS NULL
           AND f.probin IS NULL AND f.prosqlbody IS NULL AND l.lanname='plpgsql'
           AND f.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
-          AND encode(sha256(convert_to(f.prosrc,'UTF8')),'hex')='a1d81a063b06e2898382678280209be50f91171fb2ebb4ef3840ac349dbcc9b3'
+          AND encode(sha256(convert_to(f.prosrc,'UTF8')),'hex')='f7567e1700f7bb15b25211f4f1aa7e5b38c7ebcc6af3cb042e520df649418d28'
           AND NOT EXISTS(SELECT FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) acl
                          WHERE acl.grantee<>f.proowner)) THEN
         RETURN false;
@@ -217,7 +233,7 @@ BEGIN
     body:=replace(body,
         $old$'access_labels_immutable','authority_protocol_row'$old$,
         $new$'access_labels_immutable','account_scope_requires_active','authority_protocol_row'$new$);
-    IF encode(sha256(convert_to(body,'UTF8')),'hex') IS DISTINCT FROM '98b968abd49dbd784c87d923fd46d16c98c3921e711271604b780151d75e0f47' THEN
+    IF encode(sha256(convert_to(body,'UTF8')),'hex') IS DISTINCT FROM '6216c75e6d8f0a68786376424efb8c1a7801e303d41c4daf8333469b4fc111b6' THEN
         RAISE EXCEPTION 'unexpected group suspension readiness body' USING ERRCODE='55000';
     END IF;
     EXECUTE format('CREATE FUNCTION kaname.authority_metadata_group_access_label_ready_v4() '
