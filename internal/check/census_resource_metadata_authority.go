@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -29,12 +30,12 @@ func CensusResourceMetadataQuestions(root string) (read, update string, err erro
 	return metadataAuthorizationProof(source.FS())
 }
 
-func metadataAuthorizationProof(source fs.FS) (read, update string, err error) {
+func censusAuthoritySources(source fs.FS, app string, pgFiles ...string) (map[string]*ast.File, error) {
 	files := map[string]*ast.File{}
-	for _, dir := range []string{"cmd/kaname/", metadataApp, metadataPG} {
+	for _, dir := range []string{"cmd/kaname/", app, metadataPG} {
 		entries, err := fs.ReadDir(source, strings.TrimSuffix(dir, "/"))
 		if err != nil {
-			return "", "", err
+			return nil, err
 		}
 		for _, entry := range entries {
 			name := entry.Name()
@@ -43,29 +44,33 @@ func metadataAuthorizationProof(source fs.FS) (read, update string, err error) {
 			}
 			// В композиционном корне и пакете обработчика ищем также все записи
 			// в поля. В PostgreSQL читаем файлы участвующих реализаций.
-			if dir == metadataPG {
-				switch name {
-				case "resource_metadata.go", "metadata_mutation_operation.go",
-					"metadata_mutation_external.go", "metadata_mutation_writer.go",
-					"resource_metadata_bindings.go", "metadata_mutation_mirror_measurement.go", "prepared_write.go", "writer_protocol.go":
-				default:
-					continue
-				}
+			if dir == metadataPG && !slices.Contains(pgFiles, name) {
+				continue
 			}
 			path := dir + name
 			body, err := fs.ReadFile(source, path)
 			if err != nil {
-				return "", "", err
+				return nil, err
 			}
 			file, err := parser.ParseFile(token.NewFileSet(), path, body, parser.SkipObjectResolution)
 			if err != nil {
-				return "", "", fmt.Errorf("разбор пути метаданных %s: %w", path, err)
+				return nil, fmt.Errorf("разбор пути полномочий %s: %w", path, err)
 			}
 			if !directBooleanLiteralsUnshadowed(file) {
-				return "", "", nil
+				return nil, nil
 			}
 			files[path] = file
 		}
+	}
+	return files, nil
+}
+
+func metadataAuthorizationProof(source fs.FS) (read, update string, err error) {
+	files, err := censusAuthoritySources(source, metadataApp, "resource_metadata.go", "metadata_mutation_operation.go",
+		"metadata_mutation_external.go", "metadata_mutation_writer.go",
+		"resource_metadata_bindings.go", "metadata_mutation_mirror_measurement.go", "prepared_write.go", "writer_protocol.go")
+	if err != nil || files == nil {
+		return "", "", err
 	}
 	installer := routeMethod(files["cmd/kaname/resource_metadata_update.go"], "services", "wireResourceMetadataUpdate")
 	if !metadataPublicRoute(files, installer) {
@@ -108,7 +113,7 @@ func metadataPublicRoute(files map[string]*ast.File, installer *ast.FuncDecl) bo
 			field = kv
 		}
 	}
-	if field == nil || !metadataUniqueGRPCMount(files) || !childAuthorityImports(mount, map[string]string{"iamv1": "pkg/api/kaname/cloud/iam/v1"}) ||
+	if field == nil || !uniqueAuthorityMount(files, "ResourceMetadataService") || !childAuthorityImports(mount, map[string]string{"iamv1": "pkg/api/kaname/cloud/iam/v1"}) ||
 		!routeBindingUntouched(public, "svcs", "resourceMetadata") ||
 		!childAuthorityStatements(public, `if svcs != nil && svcs.resourceMetadata != nil {
  iamv1.RegisterResourceMetadataServiceServer(srv, svcs.resourceMetadata)
@@ -133,7 +138,7 @@ func metadataPublicRoute(files map[string]*ast.File, installer *ast.FuncDecl) bo
 		metadataExclusiveFieldWrites(files, metadataApp, "updateCatalog", nil, withUpdate.Body.List[2])
 }
 
-func metadataUniqueGRPCMount(files map[string]*ast.File) bool {
+func uniqueAuthorityMount(files map[string]*ast.File, service string) bool {
 	var mounts, publicRoots int
 	for path, file := range files {
 		if !strings.HasPrefix(path, "cmd/kaname/") {
@@ -142,7 +147,7 @@ func metadataUniqueGRPCMount(files map[string]*ast.File) bool {
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch node := n.(type) {
 			case *ast.SelectorExpr:
-				if node.Sel.Name == "RegisterResourceMetadataServiceServer" || node.Sel.Name == "ResourceMetadataService_ServiceDesc" {
+				if node.Sel.Name == "Register"+service+"Server" || node.Sel.Name == service+"_ServiceDesc" {
 					mounts++
 				}
 			case *ast.Ident:
