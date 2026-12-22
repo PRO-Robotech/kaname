@@ -994,6 +994,7 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 		internal + "service":                                         "3",
 		internal + "apps/kaname/api/sa_keys":                         "4",
 		internal + "apps/kaname/api/user_tokens":                     "10",
+		internal + "apps/kaname/api/readauthz":                       "8",
 		internal + "authzmap":                                        "18",
 		internal + "apps/kaname/api/session_revocations":             "21",
 		internal + "repo/cursorplan":                                 "8",
@@ -1047,7 +1048,7 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	}
 	slices.Sort(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n") + "\n"))
-	require.Equal(t, "0d4ec3aba1da13454f3767f8c600e98ef55d2804330dec5c6f1edb941acaabcc", fmt.Sprintf("%x", sum))
+	require.Equal(t, "687a994ea57b93c233fa42f9b4ab99a737e3c90f859432851349b8d19e6fe5f3", fmt.Sprintf("%x", sum))
 	require.Len(t, next.calls, 3)
 	for _, call := range next.calls {
 		requireShardPackageParallelism(t, call)

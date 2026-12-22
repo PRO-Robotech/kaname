@@ -1524,6 +1524,9 @@ if total == 24:
         "TestGrantDelegation_GDU15_GrantAndRevokeOrdering",
     ])
     move(3, 22, ab, 48, ["TestUnregistrationLookupUsesIndexes"])
+    # В обеих попытках CI 51010231236 на № 11 ушло 1492 и 1503 с.
+    # Пробу на 62 и 66 с получает существующая группа истории в № 15.
+    move(10, 14, migrator_cli, 66, ["TestIORIHistoryBootstrapResumesAsDatabaseOwner"])
     # В этих пакетах дополнение остаётся у исходного владельца. Точные
     # имена на новом исполнителе также проходят обязательную сверку RUN/PASS.
     for pkg, seconds, names in [
@@ -1584,6 +1587,9 @@ if total == 24:
     whole[api + "user_tokens"] = 10
     whole[internal + "authzmap"] = 18
     whole[api + "session_revocations"] = 21
+    # Во второй попытке 51010231236 № 19 занял 1354 с. Пакет на 40 с
+    # переходит в групповой вызов № 9 (1059 и 1011 с в двух попытках).
+    whole[api + "readauthz"] = 8
     for k, (i, weight, pkg) in enumerate(owners):
         if pkg in whole:
             dest = whole[pkg]
