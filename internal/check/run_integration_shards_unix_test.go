@@ -1047,7 +1047,7 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	}
 	slices.Sort(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n") + "\n"))
-	require.Equal(t, "c156ffe43171b43a4551b887358e45983fa3e1e40c927548dc5c7f9229cf186a", fmt.Sprintf("%x", sum))
+	require.Equal(t, "0d4ec3aba1da13454f3767f8c600e98ef55d2804330dec5c6f1edb941acaabcc", fmt.Sprintf("%x", sum))
 	require.Len(t, next.calls, 3)
 	for _, call := range next.calls {
 		requireShardPackageParallelism(t, call)

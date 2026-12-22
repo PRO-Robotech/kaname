@@ -1515,6 +1515,15 @@ if total == 24:
     ])
     move(23, 16, migration, 66, ["TestIORIRegistrationAuthorityMigrationPreservesHistoryOnDown"])
     move(1, 2, migration, 39, ["TestIntegration_TheGuardAgainstOrphanedGrantsIsTheSubjectRef"])
+    # В двух полных запусках CI 50991411507 № 4 занял 1476 и 1442 с.
+    # Четыре пробы AccessBinding (153 и 142 с) переходят в уже
+    # существующие вызовы того же пакета на № 1, № 14 и № 23.
+    move(3, 0, ab, 34, ["TestFreshRoleCutoverRefusalPreservesExistingCanonicalBinding"])
+    move(3, 13, ab, 72, [
+        "TestGrantDelegation_GDU02_AllAxesAtomic",
+        "TestGrantDelegation_GDU15_GrantAndRevokeOrdering",
+    ])
+    move(3, 22, ab, 48, ["TestUnregistrationLookupUsesIndexes"])
     # В этих пакетах дополнение остаётся у исходного владельца. Точные
     # имена на новом исполнителе также проходят обязательную сверку RUN/PASS.
     for pkg, seconds, names in [
