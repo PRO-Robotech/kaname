@@ -1470,6 +1470,26 @@ if total == 24:
     move(22, 17, ab, 55, [
         "TestGrantDelegation_GDU08_ActorAuthorityFirst",
     ])
+    # kaname#1061, CI 50946613815. Шарды № 3, 6 и 16 заняли 1530, 1532
+    # и 1407 с. Выбранные тесты заняли 235,74, 277,62 и 158,54 с.
+    # Шарды № 2, 12 и 20 заняли 1040, 797 и 904 с и уже запускают эти пакеты.
+    move(2, 1, migration, 236, [
+        "TestAccessBindingPairInSet_PairRowIsNotRemoved",
+        "TestAccessBindingTargetForm_HeadRefusesTheFormOutsideTheContract",
+        "TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate",
+        "TestIntegration_TheGuardAgainstOrphanedGrantsIsTheSubjectRef",
+    ])
+    move(5, 11, pg, 278, [
+        "TestInviteDecisionWaitsBeforeFinalClock",
+        "TestRoleSelectorMoveSequenceMigrationRoundTrip",
+        "TestServiceAccountMetadataMigrationRoundTrip",
+        "TestSignedExternalMirrorWithdrawalIsAtomicAndSubtractive",
+    ])
+    move(15, 19, pg, 159, [
+        "TestBindingGen1MetadataGuardMigrationRoundTripACL",
+        "TestGroupCreationDowngradeRequiresExplicitOwnerDeactivation",
+        "TestGroupGen1MetadataDowngradeKeepsRawGuard",
+    ])
     # В этих пакетах дополнение остаётся у исходного владельца. Точные
     # имена на новом исполнителе также проходят обязательную сверку RUN/PASS.
     for pkg, seconds, names in [
@@ -1505,7 +1525,9 @@ if total == 24:
     whole[internal + "moduleseedparity"] = 21
     whole[pg + "/resource_mirror"] = 21
     whole[api + "internal_iam"] = 9
-    whole[api + "access_binding/publicreadmodule"] = 9
+    # CI 50946613815: в задании № 10 (1393 с) пакет занял 180,65 с.
+    # Задание № 4 заняло 746 с и уже запускает обычные пакеты.
+    whole[api + "access_binding/publicreadmodule"] = 3
     whole[internal + "subscriptionjournal"] = 19
     # 50604540028, индекс 20 занял 1367 с, из них 87 с в scopesourcecensus.
     whole[internal + "scopesourcecensus"] = 19
