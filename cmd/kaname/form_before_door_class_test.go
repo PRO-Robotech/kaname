@@ -759,7 +759,7 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 			historyAccounts++
 		}
 	}
-	t.Logf("#1091: методов %d = %d + %d, account %d = %d + %d; цепочка account: к решателю %d, отказов до решателя и обработчика %d, всего входов %d",
+	t.Logf("kaname#1091: методов %d = %d + %d, account %d = %d + %d; цепочка account: к решателю %d, отказов до решателя и обработчика %d, всего входов %d",
 		len(verbs)+len(history), len(verbs), len(history), byKind["account"]+historyAccounts, byKind["account"], historyAccounts,
 		accountAccepted, accountRefused, accountInputs)
 	if accountInputs != 105 || accountAccepted != 45 || accountRefused != 60 {

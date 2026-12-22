@@ -160,7 +160,7 @@ func operationListAccountForm(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("#1091: AccountService.ListOperations: к прикладной проверке %d, отказов до неё %d, всего входов %d", accepted, refused, tried)
+	t.Logf("kaname#1091: AccountService.ListOperations: к прикладной проверке %d, отказов до неё %d, всего входов %d", accepted, refused, tried)
 	require.Equal(t, 14, tried)
 	require.Equal(t, 6, accepted)
 	require.Equal(t, 8, refused)

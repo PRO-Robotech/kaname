@@ -13,7 +13,7 @@ import (
 )
 
 func TestMigratedFixturesDeclareRevision(t *testing.T) {
-	// Действующие фикстуры, в которых до #906 не было номера редакции.
+	// Действующие фикстуры, в которых до kaname#906 не было номера редакции.
 	for _, path := range []string{
 		"testdata/probemod.children-fixture.yaml",
 		"testdata/vpc.delegation-fixture.yaml",
