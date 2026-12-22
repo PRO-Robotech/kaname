@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 
@@ -35,7 +34,13 @@ func PreSuspensionAccounts(t *testing.T, db *sql.DB, reader string) {
 		require.NoError(t, err)
 	})
 	if reader != "" {
-		_, err = db.ExecContext(t.Context(), "GRANT SELECT ON kaname.active_account_ids TO "+pgx.Identifier{reader}.Sanitize())
+		// PostgreSQL quotes the exact installed role as an identifier.
+		// An unknown role must fail the fixture before any grant is issued.
+		var grant string
+		require.NoError(t, db.QueryRowContext(t.Context(), `
+			SELECT pg_catalog.format('GRANT SELECT ON kaname.active_account_ids TO %I', rolname)
+			FROM pg_catalog.pg_roles WHERE rolname::text = $1`, reader).Scan(&grant))
+		_, err = db.ExecContext(t.Context(), grant)
 		require.NoError(t, err)
 	}
 }
