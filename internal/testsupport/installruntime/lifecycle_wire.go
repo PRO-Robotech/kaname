@@ -212,13 +212,16 @@ func (p *Process) awaitCatalogReady(ctx context.Context, probe func(context.Cont
 	if marshalErr != nil {
 		return errors.Join(err, marshalErr)
 	}
-	path := filepath.Join(filepath.Dir(p.StdoutPath), "catalog-only-await.json")
-	f, openErr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	root, rootErr := os.OpenRoot(filepath.Dir(p.StdoutPath))
+	if rootErr != nil {
+		return errors.Join(err, rootErr)
+	}
+	f, openErr := root.OpenFile("catalog-only-await.json", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if openErr != nil {
-		return errors.Join(err, openErr)
+		return errors.Join(err, openErr, root.Close())
 	}
 	_, writeErr := f.Write(receipt)
-	return errors.Join(err, writeErr, f.Close())
+	return errors.Join(err, writeErr, f.Close(), root.Close())
 }
 
 // Штатное ограничение частоты читается из настоящего HTTP Retry-After, со свежим подписанным JTI

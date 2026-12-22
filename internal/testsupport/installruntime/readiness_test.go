@@ -131,6 +131,14 @@ func TestCatalogReadyReceipt(t *testing.T) {
 				data, readErr := os.ReadFile(path)
 				require.NoError(t, readErr)
 				require.JSONEq(t, fmt.Sprintf(`{"pid":123,"outcome":%q,"stage":%q}`, tc.outcome, tc.stage), string(data))
+				if tc.outcome == "canceled" {
+					again := p.awaitCatalogReady(ctx, func(context.Context) error { return nil })
+					require.ErrorIs(t, again, context.Canceled)
+					require.ErrorIs(t, again, os.ErrExist)
+					original, readErr := os.ReadFile(path)
+					require.NoError(t, readErr)
+					require.Equal(t, data, original)
+				}
 			})
 		})
 	}
