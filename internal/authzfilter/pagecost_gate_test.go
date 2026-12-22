@@ -262,6 +262,9 @@ var relationQuestionEntryPoints = map[string]entryPointShape{
 	// lexically outside any loop, so a copy of it moved INTO a page loop would cost
 	// a question per row and contribute to no counter at all.
 	"SubjectIsClusterAdminPlainE": {relationGuardRoot, 2, -1, -1},
+	// The reset fallback asks about the same subject (argument 2) and
+	// verifies the absence of one target (argument 3) on the same reader.
+	"AllowMissingUserReset": {relationGuardRoot, 2, -1, -1},
 }
 
 // useCaseTreeRoot — the volume THIS gate inspects; relationClientRoot /
