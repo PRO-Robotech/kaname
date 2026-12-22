@@ -62,7 +62,8 @@ import (
 )
 
 type abReader struct {
-	tx pgx.Tx
+	view publicView
+	tx   pgx.Tx
 }
 
 // abCols — столбцы access_bindings (RBAC v2 + область + deletion_protection + цель
@@ -88,7 +89,7 @@ const abCols = "id, subject_type, subject_id, COALESCE(role_id, '') AS role_id, 
 
 func (r *abReader) Get(ctx context.Context, id domain.AccessBindingID) (domain.AccessBinding, error) {
 	row := r.tx.QueryRow(ctx,
-		fmt.Sprintf(`SELECT %s FROM access_bindings WHERE id = $1`, abCols), string(id))
+		fmt.Sprintf(`SELECT %s FROM access_bindings WHERE id = $1`+r.view.and(activeBinding), abCols), string(id))
 	out, err := scanAB(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -356,7 +357,7 @@ func (r *abReader) List(ctx context.Context, f access_binding.ListFilter) ([]dom
 		return nil, "", err
 	}
 
-	conditions := []string{}
+	conditions := r.view.where(activeBinding)
 	args := []any{}
 	argIdx := 1
 	addEq := func(col, val string) {
@@ -530,7 +531,7 @@ func (r *abReader) ListByAccount(ctx context.Context, accountID domain.AccountID
 
 	// Тот же предикат, что у `List` с полем AccountID (kacho#1737) — одно написание,
 	// поэтому охват обоих глаголов совпадает by construction.
-	conditions := []string{accountScopePredicate(1)}
+	conditions := r.view.where(activeBinding, accountScopePredicate(1))
 
 	if !f.IncludeRevoked {
 		conditions = append(conditions, `status <> 'REVOKED'`)
@@ -635,8 +636,8 @@ func (r *abReader) ListSubjectPrivileges(ctx context.Context, subjectType domain
 	// Группы НЕ вкладываются (group_members_type_check допускает только user /
 	// service_account), поэтому шаг ровно ОДИН и рекурсии нет: когда ЗАПРОШЕННЫЙ
 	// субъект сам группа, набор несущих групп пуст и действует только ПРЯМАЯ ветвь.
-	const carrierGroups = `ARRAY(SELECT gm.group_id FROM group_members gm
-		                         WHERE gm.member_type = $1 AND gm.member_id = $2)`
+	carrierGroups := `ARRAY(SELECT gm.group_id FROM group_members gm
+		                         WHERE gm.member_type = $1 AND gm.member_id = $2` + r.view.and(activeGroup) + ")"
 	direct := bindingNamesSubject("ab", 1, 2)
 	conditions := []string{
 		`(   ` + direct + `
@@ -645,6 +646,9 @@ func (r *abReader) ListSubjectPrivileges(ctx context.Context, subjectType domain
 		                         WHERE s.subject_type = 'group'
 		                           AND s.subject_id = ANY (` + carrierGroups + `))) )`,
 		"ab.status <> 'REVOKED'",
+	}
+	if r.view {
+		conditions = append(conditions, "ab.id IN (SELECT id FROM kaname.access_bindings WHERE "+activeBinding+")")
 	}
 	args := []any{string(subjectType), string(subjectID)}
 	argIdx := 3
@@ -813,7 +817,7 @@ func (r *abReader) listWhere(ctx context.Context, f access_binding.PageFilter, c
 	if err != nil {
 		return nil, "", err
 	}
-	conditions = append([]string(nil), conditions...)
+	conditions = r.view.where(activeBinding, append([]string(nil), conditions...)...)
 	args := append([]any(nil), condArgs...)
 	argIdx := len(args) + 1
 	if f.PageToken != "" {
@@ -1727,7 +1731,7 @@ func (r *abReader) ListActiveHoldingMembership(
 func (r *abReader) ListActiveByRole(ctx context.Context, roleID domain.RoleID) ([]domain.AccessBinding, error) {
 	rows, err := r.tx.Query(ctx,
 		fmt.Sprintf(`SELECT %s FROM access_bindings
-		              WHERE role_id = $1 AND status <> 'REVOKED'
+		              WHERE role_id = $1 AND status <> 'REVOKED'`+r.view.and(activeBinding)+`
 		              ORDER BY created_at ASC, id ASC`, abCols), string(roleID))
 	if err != nil {
 		return nil, mapErr(err, "", string(roleID))
@@ -1752,7 +1756,7 @@ func (r *abReader) ListActiveByRole(ctx context.Context, roleID domain.RoleID) (
 func (r *abReader) CountActiveByRole(ctx context.Context, roleID domain.RoleID) (int, error) {
 	var n int
 	if err := r.tx.QueryRow(ctx,
-		`SELECT count(*) FROM access_bindings WHERE role_id = $1 AND status <> 'REVOKED'`,
+		`SELECT count(*) FROM access_bindings WHERE role_id = $1 AND status <> 'REVOKED'`+r.view.and(activeBinding),
 		string(roleID)).Scan(&n); err != nil {
 		return 0, mapErr(err, "", string(roleID))
 	}
@@ -1774,7 +1778,7 @@ func (r *abReader) ListByRole(ctx context.Context, roleID domain.RoleID, f acces
 		return nil, "", err
 	}
 
-	conditions := []string{"role_id = $1"}
+	conditions := r.view.where(activeBinding, "role_id = $1")
 	args := []any{string(roleID)}
 	argIdx := 2
 	if !f.IncludeRevoked {
@@ -1825,9 +1829,9 @@ func (r *abReader) ListByRole(ctx context.Context, roleID domain.RoleID, f acces
 // с таким идентификатором в таблице нет.
 func (r *abReader) ListSubjects(ctx context.Context, bindingID domain.AccessBindingID) ([]domain.Subject, error) {
 	rows, err := r.tx.Query(ctx,
-		`SELECT subject_type, subject_id FROM access_binding_subjects
-		  WHERE binding_id = $1
-		  ORDER BY ordinal ASC, subject_type ASC, subject_id ASC`, string(bindingID))
+		`SELECT s.subject_type, s.subject_id FROM kaname.access_binding_subjects s
+		  WHERE s.binding_id = $1`+r.view.and(activeBindingChild)+`
+		  ORDER BY s.ordinal ASC, s.subject_type ASC, s.subject_id ASC`, string(bindingID))
 	if err != nil {
 		return nil, mapErr(err, "", string(bindingID))
 	}
@@ -1859,9 +1863,9 @@ func (r *abReader) ListSubjectsForBindings(ctx context.Context, bindingIDs []dom
 		ids[i] = string(id)
 	}
 	rows, err := r.tx.Query(ctx,
-		`SELECT binding_id, subject_type, subject_id FROM access_binding_subjects
-		  WHERE binding_id = ANY($1)
-		  ORDER BY binding_id ASC, ordinal ASC, subject_type ASC, subject_id ASC`, ids)
+		`SELECT s.binding_id, s.subject_type, s.subject_id FROM kaname.access_binding_subjects s
+		  WHERE s.binding_id = ANY($1)`+r.view.and(activeBindingChild)+`
+		  ORDER BY s.binding_id ASC, s.ordinal ASC, s.subject_type ASC, s.subject_id ASC`, ids)
 	if err != nil {
 		return nil, mapErr(err, "", "")
 	}
@@ -1902,7 +1906,7 @@ func (r *abReader) ListMaterializedAtForBindings(ctx context.Context, bindingIDs
 	rows, err := r.tx.Query(ctx,
 		`SELECT binding_id, MAX(updated_at)
 		   FROM access_binding_target_members
-		  WHERE binding_id = ANY($1)
+		  WHERE binding_id = ANY($1)`+r.view.and(activeBindingChild)+`
 		    AND verification_status = 'ACTIVE'
 		  GROUP BY binding_id`, ids)
 	if err != nil {

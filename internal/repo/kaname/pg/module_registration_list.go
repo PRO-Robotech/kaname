@@ -24,6 +24,7 @@ const moduleRegistrationScopeSQL = `
  SELECT transaction_timestamp(), EXISTS (SELECT 1` + activePublicationHead + `
    AND head.revision=$2 AND head.digest=$3 AND bundle.catalog_id=$4),
    coalesce((SELECT a.id FROM kaname.projects p JOIN kaname.accounts a ON a.id=p.account_id
+             JOIN kaname.active_account_ids ok ON ok.account_id=a.id
              WHERE p.id=$5),'')`
 
 // A retained scope alone is a cleanup receipt. The live mirror and its live

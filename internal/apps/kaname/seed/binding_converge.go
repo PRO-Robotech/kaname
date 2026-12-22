@@ -59,6 +59,8 @@ const (
 	// BindingConvergeOutcomeConverged — выдача сведена (с первой попытки либо
 	// повтором в том же проходе).
 	BindingConvergeOutcomeConverged = "converged"
+	// BindingConvergeOutcomeDeferred — аккаунт приостановлен. Следующий проход пересчитает выдачу.
+	BindingConvergeOutcomeDeferred = "deferred"
 	// BindingConvergeOutcomeFailed — выдача не сведена и после повтора.
 	BindingConvergeOutcomeFailed = "failed"
 )
@@ -99,6 +101,7 @@ func (r *BackfillRunner) logCensus(ctx context.Context, res BackfillResult, err 
 	attrs := []any{
 		slog.Int("bindings_examined", res.BindingsExamined),
 		slog.Int("bindings_reconciled", res.BindingsReconciled),
+		slog.Int("bindings_deferred", res.BindingsDeferred),
 		slog.Int("bindings_failed", res.BindingsFailed),
 		slog.Int("chunks", res.Chunks),
 		slog.Any("failed_bindings", shown),

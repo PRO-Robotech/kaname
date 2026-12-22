@@ -332,6 +332,10 @@ func TestOrphanMirrorSweepProtectedStartupNeedsOwnerRepair(t *testing.T) {
 			ctx := r.ctx
 			const dotted, model, id = "vpc.network", "vpc_network", "net-orphan-protected"
 			const withoutChain = "net-000-without-chain"
+			const held = "net-001-held-project"
+			heldAccount, heldProject := seedAccountProjectForMirror(t, ctx, r.admin, "mirror-held")
+			insertMirrorRow(t, ctx, r.admin, dotted, held, "", "")
+			insertParentEdge(t, ctx, r.admin, model, held, "project", heldProject, 1)
 			account, project := seedAccountProjectForMirror(t, ctx, r.admin, "mirror-protected")
 			insertMirrorRow(t, ctx, r.admin, dotted, withoutChain, "", "")
 			insertMirrorRow(t, ctx, r.admin, dotted, id, "", "")
@@ -374,6 +378,15 @@ func TestOrphanMirrorSweepProtectedStartupNeedsOwnerRepair(t *testing.T) {
 			pgtest.ClosePoolAtEnd(t, ownerPool)
 			store, err := kanamepg.NewOrphanMirrorAdapter(ownerPool).ForOwnerRepair(ctx)
 			require.NoError(t, err)
+			setHeld := func(value bool, revision int64) {
+				t.Helper()
+				if mode == "gen1-prepared" || mode == "gen1-active" {
+					setGen1Suspension(t, r, heldAccount, value)
+					return
+				}
+				setSuspensionFixture(t, r, heldAccount, value, revision)
+			}
+			setHeld(true, 0)
 			sweep := seed.NewOrphanMirrorSweeper(store, seed.OrphanMirrorConfig{MaxRowsPerRun: 1})
 			repaired, err := sweep.RunOnce(ctx)
 			require.NoError(t, err)
@@ -382,6 +395,22 @@ func TestOrphanMirrorSweepProtectedStartupNeedsOwnerRepair(t *testing.T) {
 			foundProject, foundAccount = mirrorParents(t, ctx, r.admin, dotted, id)
 			require.Equal(t, project, foundProject)
 			require.Equal(t, account, foundAccount)
+			// A sorted before B. B advanced in the first page, while a
+			// second pass over A alone must leave its parent untouched.
+			blocked, err := sweep.RunOnce(ctx)
+			require.NoError(t, err)
+			require.Zero(t, blocked.Repaired)
+			require.Contains(t, blocked.LeftToOwner, seed.OrphanMirrorRow{ObjectType: dotted, ObjectID: held, RepairableFromChain: true})
+			foundProject, foundAccount = mirrorParents(t, ctx, r.admin, dotted, held)
+			require.Empty(t, foundProject)
+			require.Empty(t, foundAccount)
+			setHeld(false, 1)
+			resumed, err := sweep.RunOnce(ctx)
+			require.NoError(t, err)
+			require.Equal(t, 1, resumed.Repaired)
+			foundProject, foundAccount = mirrorParents(t, ctx, r.admin, dotted, held)
+			require.Equal(t, heldProject, foundProject)
+			require.Empty(t, foundAccount)
 			again, err := sweep.RunOnce(ctx)
 			require.NoError(t, err)
 			require.Zero(t, again.Repaired)

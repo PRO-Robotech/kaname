@@ -130,6 +130,16 @@ func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]d
 
 	// ВОПРОС О СУБЪЕКТЕ — один на запрос, вне цикла набора страницы. Его отказ —
 	// отказ запроса, а не «этот вызывающий не администратор».
+	view, err := shared.OpenResourceRead(ctx, uc.repo, nil, uc.relationQueries)
+	if err != nil {
+		return nil, "", err
+	}
+	defer view.Close(ctx)
+	bound := *uc
+	uc = &bound
+	uc.repo = view.Repo
+	uc.relationQueries = view.Queries
+
 	clusterAdmin, err := authzguard.SubjectIsClusterAdminE(ctx, uc.relationQueries, subject)
 	if err != nil {
 		return nil, "", shared.MapRepoErr(iamerr.ErrUnavailable)

@@ -5,7 +5,7 @@ package pg
 
 // orphan_scope_adapter.go — pgx-адаптер порта seed.OrphanScopeStore (задача kacho#810).
 //
-// Держит РОВНО две вещи: общий на кластер try-lock и перепись областей, чьей
+// Держит общий на кластер try-lock, перепись и перепроверку областей, чьей
 // строки-владельца в базе iam нет. Снятие выдач сюда не попадает by construction:
 // оно идёт через `shared.RevokeBindingsInScope` → `Writer.EmitFGARelationDelete`,
 // то есть тем же путём, что и `Project.Delete`. Второй экземпляр этой логики —
@@ -21,6 +21,23 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
+
+// BindingScopeExists доступен только уборке в пишущей транзакции установки.
+// Проверяем тот же физический источник, что и при переписи.
+func (w *installationWriteTx) BindingScopeExists(ctx context.Context, kind domain.ResourceType, id string) (bool, error) {
+	var query string
+	switch kind {
+	case "account":
+		query = "SELECT EXISTS(SELECT FROM ONLY kaname.accounts WHERE id=$1)"
+	case "project":
+		query = "SELECT EXISTS(SELECT FROM ONLY kaname.projects WHERE id=$1)"
+	default:
+		return false, fmt.Errorf("orphan-scope sweep: unsupported scope type %q", kind)
+	}
+	var exists bool
+	err := w.tx.QueryRow(ctx, query, id).Scan(&exists)
+	return exists, err
+}
 
 // orphanScopeSingletonLockKey — известный ключ общего замка уборки. Отличен от
 // backfillSingletonLockKey ("P8BF"): два разных прогона не вправе исключать друг

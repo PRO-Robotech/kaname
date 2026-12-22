@@ -38,11 +38,8 @@ import (
 // the use-case must DENY, not answer. Unwired means "authority is unresolvable",
 // which is "no" — never "yes".
 func TestExpandAccess_UnwiredAuthority_FailsClosed(t *testing.T) {
-	exp := &fakeLister{byNode: map[string][]string{
-		"account:acc_foreign#viewer": {"user:usr_secret_member", "service_account:sva_secret"},
-	}}
-	// Deliberately NOT calling WithGrantAuthority — the degraded composition.
-	uc := NewExpandAccessUseCase(exp)
+	// A missing snapshot source must deny even a valid request.
+	uc := NewExpandAccessUseCase(nil, nil)
 
 	res, truncated, err := uc.Execute(foreignCtx(), "account", "acc_foreign", "viewer", 0)
 
@@ -50,7 +47,6 @@ func TestExpandAccess_UnwiredAuthority_FailsClosed(t *testing.T) {
 	// asserting the status, so a regression reports the leak itself rather than
 	// only a missing error.
 	assert.Empty(t, res, "no principal may be disclosed when authority is unresolvable")
-	assert.Equal(t, 0, exp.calls, "the userset must not be walked at all")
 	assert.False(t, truncated)
 	require.Error(t, err, "an unresolvable authority must deny, never answer")
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
@@ -67,7 +63,7 @@ func TestExpandAccess_OnlyRelationsWired_StillGated(t *testing.T) {
 	exp := &fakeLister{byNode: map[string][]string{
 		"compute_instance:inst_x#v_delete": {"user:usr_secret_member"},
 	}}
-	uc := NewExpandAccessUseCase(exp).WithGrantAuthority(nil, &denyingFGA{}, nil)
+	uc := NewFixtureExpansion(exp, nil, &denyingFGA{}, nil)
 
 	res, _, err := uc.Execute(foreignCtx(), "compute_instance", "inst_x", "v_delete", 0)
 
@@ -95,7 +91,7 @@ func TestExpandAccess_AbsentObject_IndistinguishableFromForeign(t *testing.T) {
 	exp := &fakeLister{byNode: map[string][]string{
 		"account:" + existingForeign + "#viewer": {"user:usr_secret_member"},
 	}}
-	uc := NewExpandAccessUseCase(exp).WithGrantAuthority(repo, &denyingFGA{}, nil)
+	uc := NewFixtureExpansion(exp, repo, &denyingFGA{}, nil)
 
 	_, _, errForeign := uc.Execute(foreignCtx(), "account", existingForeign, "viewer", 0)
 	_, _, errAbsent := uc.Execute(foreignCtx(), "account", "acc_no_such_thing", "viewer", 0)

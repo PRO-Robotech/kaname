@@ -9,9 +9,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
 	saapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/service_account"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/moduleseed"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
@@ -23,6 +26,7 @@ import (
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/moduleroster"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -34,6 +38,8 @@ func TestModuleRegistrationListRequiresCurrentWriterAndLiveScope(t *testing.T) {
 	p := project(r.b, "list-one")
 	adjacent := project(r.b, "list-two")
 	foreign := project(r.a, "list-foreign")
+	_, neighbourAccount := kac127SeedUserAndAccount(t, r.ctx, r.admin, "list-neighbour")
+	neighbourProject := project(neighbourAccount, "list-neighbour-project")
 	var tenant string
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT name FROM kaname.accounts WHERE id=$1`, r.a).Scan(&tenant))
 	var entries []string
@@ -44,7 +50,7 @@ func TestModuleRegistrationListRequiresCurrentWriterAndLiveScope(t *testing.T) {
 			_, err := w.UpsertServiceAccount(ctx, tenant, name, "registration reader")
 			return err
 		}))
-		entries = append(entries, "apps/"+name+"=module-writer")
+		entries = append(entries, "apps/"+name+"=module-writer@own")
 		plan.Assignments = append(plan.Assignments, domain.RegistrationAccountWriter{AssignmentID: "reader-" + svc, AccountID: r.b, Module: svc})
 	}
 	// A grant to enroll specific types does not entitle the service to
@@ -55,19 +61,29 @@ func TestModuleRegistrationListRequiresCurrentWriterAndLiveScope(t *testing.T) {
 			ProjectID: foreign, ResourceTypes: []string{"registry.registries"},
 		}},
 	})
-	roster, err := moduleidentity.Parse(entries)
+	// The same VPC writer can list both projects. Registry retains only
+	// its original finite assignment in the other account.
+	plan.Assignments = append(plan.Assignments, domain.RegistrationAccountWriter{
+		AssignmentID: "reader-vpc-neighbour", AccountID: neighbourAccount, Module: "vpc",
+	})
+	ca := moduleroster.NewCA(t, "modules")
+	roster, err := moduleidentity.ParseWithIssuers(entries, moduleidentity.IssuerSet{"own": {ca.Cert()}})
 	require.NoError(t, err)
 	require.NoError(t, seed.ApplyRegistrationAccountWriters(r.ctx, kanamepg.NewRegistrationAccountWriterStore(r.admin), roster, plan))
 	add := func(kind, dotted, id, scope, mirrorProject string) {
 		t.Helper()
+		account := r.b
+		if scope == neighbourProject {
+			account = neighbourAccount
+		}
 		if mirrorProject != "" {
 			_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.resource_mirror(object_type,object_id,parent_project_id,parent_account_id)
-   VALUES($1,$2,$3,$4)`, dotted, id, mirrorProject, r.b)
+   VALUES($1,$2,$3,$4)`, dotted, id, mirrorProject, account)
 			require.NoError(t, err)
 		}
 		if scope != "" {
 			_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.resource_registration_scope(object_type,object_id,project_id,account_id)
-   VALUES($1,$2,$3,$4)`, kind, id, scope, r.b)
+   VALUES($1,$2,$3,$4)`, kind, id, scope, account)
 			require.NoError(t, err)
 		}
 	}
@@ -79,6 +95,7 @@ func TestModuleRegistrationListRequiresCurrentWriterAndLiveScope(t *testing.T) {
 	add("registry_repository", "registry.repositories", "adjacent", adjacent, adjacent)
 	add("registry_repository", "registry.repositories", "unconfirmed", "", p)
 	add("vpc_network", "vpc.network", "same", p, p)
+	add("vpc_network", "vpc.network", "neighbour", neighbourProject, neighbourProject)
 	editor := bindingPublicOwner(t, r)
 	sa := authzguard.ServiceAccountIDForService("registry")
 	setup, err := owner.Writer(r.ctx)
@@ -137,6 +154,57 @@ func TestModuleRegistrationListRequiresCurrentWriterAndLiveScope(t *testing.T) {
 		require.ErrorIs(t, err, want)
 		require.Empty(t, page)
 	}
+	reader := internaliam.NewHandler(nil, nil).WithModuleRoster(roster).WithModuleRegistrationReader(r.repo)
+	caller := func(name string) context.Context {
+		t.Helper()
+		peer := ca.PeerContext(t, "spiffe://"+moduleroster.DomainName+"/ns/apps/sa/"+moduleidentity.AccountPrefix+name)
+		pinned, e := authzsnapshot.WithContext(peer, &active)
+		require.NoError(t, e)
+		return pinned
+	}
+	registry, vpc := caller("registry"), caller("vpc")
+	list := func(peer context.Context, project, token string, want codes.Code) *iamv1.ListModuleRegistrationsResponse {
+		t.Helper()
+		out, e := reader.ListModuleRegistrations(peer, &iamv1.ListModuleRegistrationsRequest{ProjectId: project, PageSize: 1, PageToken: token})
+		require.Equal(t, want, status.Code(e), e)
+		if want != codes.OK {
+			require.Nil(t, out)
+			return nil
+		}
+		require.Len(t, out.GetRegistrations(), 1)
+		return out
+	}
+	cursor := list(registry, p, "", codes.OK).GetNextPageToken()
+	require.NotEmpty(t, cursor)
+	next := list(registry, p, cursor, codes.OK)
+	require.Equal(t, "registry_repository", next.GetRegistrations()[0].GetObjectType())
+	neighbour := func() {
+		t.Helper()
+		out := list(vpc, neighbourProject, "", codes.OK)
+		row := out.GetRegistrations()[0]
+		require.Equal(t, neighbourAccount, row.GetAccountId())
+		require.Equal(t, neighbourProject, row.GetProjectId())
+		require.Equal(t, "neighbour", row.GetObjectId())
+		require.Empty(t, out.GetNextPageToken())
+	}
+	neighbour()
+	require.Equal(t, r.b, list(vpc, p, "", codes.OK).GetRegistrations()[0].GetAccountId())
+	setSuspensionFixture(t, r, r.b, true, 0)
+	list(registry, p, "", codes.PermissionDenied)
+	list(registry, p, cursor, codes.PermissionDenied)
+	list(vpc, p, "", codes.PermissionDenied)
+	neighbour()
+	denied(ctx, q, iamerr.ErrPermissionDenied)
+	denied(ctx, after, iamerr.ErrPermissionDenied)
+	denied(ctx, other, iamerr.ErrPermissionDenied)
+	setSuspensionFixture(t, r, r.b, false, 1)
+	neighbour()
+	require.Equal(t, r.b, list(vpc, p, "", codes.OK).GetRegistrations()[0].GetAccountId())
+	require.Equal(t, next.GetRegistrations()[0].GetObjectId(), list(registry, p, cursor, codes.OK).GetRegistrations()[0].GetObjectId())
+	restored, err := r.repo.ListModuleRegistrations(ctx, after)
+	require.NoError(t, err)
+	require.Equal(t, r.b, restored.AccountID)
+	require.NotEmpty(t, restored.Items)
 	denied(r.ctx, q, iamerr.ErrUnavailable)
 	outdated := active
 	outdated.Revision++

@@ -44,7 +44,7 @@ import (
 // Отдельный корень, а не метод общего `kaname.Reader`: см. `membership.Repo` —
 // там названы и довод, и его цена.
 func (r *Repository) MembershipReader(ctx context.Context) (membership.Session, error) {
-	tx, err := r.readPool().BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	tx, err := r.master.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return nil, mapErr(err, "", "")
 	}
@@ -68,7 +68,8 @@ const membershipCols = `m.id, m.account_id, COALESCE(a.name, ''), m.user_id, m.s
 	COALESCE(m.invited_by, ''), m.created_at, m.updated_at`
 
 // membershipFrom — источник строк всех чтений.
-const membershipFrom = `FROM memberships m JOIN accounts a ON a.id = m.account_id`
+const membershipFrom = `FROM memberships m JOIN accounts a ON a.id = m.account_id
+ JOIN kaname.active_account_ids live_account ON live_account.account_id = m.account_id`
 
 func scanMembership(row pgx.Row) (domain.Membership, error) {
 	var m domain.Membership

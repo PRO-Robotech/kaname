@@ -22,6 +22,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iampgtest"
 )
 
 // Это значения wire-протокола, а не подмена функции хеширования. Все ключи
@@ -66,6 +67,13 @@ func historicalMigrationStage(t *testing.T, suffix string) (migrationStage, int6
 	}
 	require.NotZero(t, previous)
 	return migrationStage{source: migrations.FS, version: own}, previous
+}
+
+func historicalActiveAccounts(t *testing.T, r protocolRig) {
+	t.Helper()
+	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	iampgtest.PreSuspensionAccounts(t, db, r.role)
 }
 
 func historicalMigrationProvider(t *testing.T, r protocolRig, stage migrationStage) *goose.Provider {

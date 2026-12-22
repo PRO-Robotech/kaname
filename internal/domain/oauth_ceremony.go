@@ -47,6 +47,10 @@ var (
 	// а право завести новую.
 	ErrCeremonySessionNotLive = errors.New("ceremony session: not live")
 
+	// ErrCeremonyScopeInactive leaves a previously issued code and family
+	// untouched. The account bound to this session is unavailable for use.
+	ErrCeremonyScopeInactive = errors.New("ceremony session: account scope inactive")
+
 	// ErrCeremonySubjectCutOff — предъявленная строка (код либо токен
 	// обновления) есть, активна и в сроке, но сессия, в которой она выдана,
 	// аутентифицирована НЕ ПОЗЖЕ отсечки своего субъекта

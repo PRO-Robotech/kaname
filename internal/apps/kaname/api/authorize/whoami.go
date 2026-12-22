@@ -99,7 +99,7 @@ func (u *WhoAmIUseCase) Execute(ctx context.Context) (*WhoAmIResult, error) {
 		CheckedAt: now,
 	}
 
-	// 1) Per-principal identity columns (only meaningful for "user").
+	// 1) Resolve identity fields at the time of this request.
 	switch p.Type {
 	case "user":
 		res.UserID = domain.UserID(p.ID)
@@ -107,10 +107,11 @@ func (u *WhoAmIUseCase) Execute(ctx context.Context) (*WhoAmIResult, error) {
 			return nil, err
 		}
 	case "service_account":
-		// SA-display-name lookup is out of scope of WhoAmI for now —
-		// the principal display name (forwarded by the api-gateway)
-		// is good enough; UI distinguishes SA by the `subject` prefix.
-		res.DisplayName = p.DisplayName
+		identity, err := u.serviceIdentity(ctx, domain.ServiceAccountID(p.ID))
+		if err != nil {
+			return nil, err
+		}
+		res.DisplayName = string(identity.Name)
 	default:
 		// system / bootstrap was filtered above; any other type
 		// (group / future) is conservatively treated as identity-only.
@@ -269,6 +270,20 @@ func (u *WhoAmIUseCase) collectAccounts(ctx context.Context, userID domain.UserI
 		return string(out[i].AccountID) < string(out[j].AccountID)
 	})
 	return out, nil
+}
+
+// A forwarded principal can carry the display name from before a suspension.
+func (u *WhoAmIUseCase) serviceIdentity(ctx context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
+	rd, err := u.repo.Reader(ctx)
+	if err != nil {
+		return domain.ServiceAccount{}, shared.MapRepoErr(err)
+	}
+	defer func() { _ = rd.Rollback(ctx) }()
+	identity, err := rd.ServiceAccounts().LookupIdentity(ctx, id)
+	if err != nil {
+		return domain.ServiceAccount{}, shared.MapRepoErr(err)
+	}
+	return identity, nil
 }
 
 // Словарь грубых тегов роли — тот самый, что объявлен полем

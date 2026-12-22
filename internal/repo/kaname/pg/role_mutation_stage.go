@@ -244,6 +244,9 @@ func (p *GrantPolicyWriters) RoleMutationWriter(ctx context.Context, request kan
 	if err = p.protectPolicyPlan(ctx, w, stage.plan); err != nil {
 		return nil, err
 	}
+	if err = w.requireActiveRole(ctx, stage.request.Role, stage.plan.nativeBudget); err != nil {
+		return nil, err
+	}
 	if stage.selectorMove != nil {
 		// Checker привязан к границе native-чтения, обновлённой последним
 		// protectPolicyPlan. Сама транзакция и бюджет остались прежними.

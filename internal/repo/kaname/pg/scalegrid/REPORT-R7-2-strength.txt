@@ -3,46 +3,47 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 =================================================================================================================================
 
 ПРОВЕНАНС
-  снято               2026-12-21 04:11:54 MSK
-  ревизия дерева      8d270c7779f77c02089a7f6f05b06718a4a682a4
+  снято               2026-12-22 01:51:47 MSK
+  ревизия дерева      ddb0fc193a083b779d98d541f30d6928278b28a9
   состояние дерева    чистое (несохранённых правок нет) — ревизия описывает
                       исполнявшееся дерево целиком
   машина              неизвестна (arm64), ядер 10
   Postgres            16.16
 
 ОТПЕЧАТОК ПРЕДМЕТА ЗАМЕРА (гейт свежести сверяет его с текущим деревом)
-  отпечаток состава     77ed22df6380dd45
-  отпечаток содержимого efa8027c124dd86b
-  файлов под отпечатком 96, таблиц выведено 21 (kaname.access_binding_subjects, kaname.access_bindings, kaname.accounts, kaname.authority_access_label_fact_fresh_v1, kaname.catalog_resource, kaname.clusters, kaname.group_members, kaname.groups, kaname.memberships, kaname.projects, kaname.relation_fact, kaname.resource_mirror, kaname.resource_parent_edge, kaname.resource_scope_edge, kaname.role_bind_role_rule, kaname.role_create_binding_rule, kaname.role_rule_selectors, kaname.role_verb, kaname.roles, kaname.service_accounts, kaname.users)
+  отпечаток состава     07606687921b9c3f
+  отпечаток содержимого d3eaf3e41ed57d3b
+  файлов под отпечатком 100, таблиц выведено 23 (kaname.access_binding_emitted_tuples, kaname.access_binding_subjects, kaname.access_bindings, kaname.accounts, kaname.active_account_ids, kaname.authority_access_label_fact_fresh_v1, kaname.catalog_resource, kaname.clusters, kaname.group_members, kaname.groups, kaname.memberships, kaname.projects, kaname.relation_fact, kaname.resource_mirror, kaname.resource_parent_edge, kaname.resource_scope_edge, kaname.role_bind_role_rule, kaname.role_create_binding_rule, kaname.role_rule_selectors, kaname.role_verb, kaname.roles, kaname.service_accounts, kaname.users)
   предикат отпечатка    все не-тестовые .go каталогов internal/repo/kaname/pg/relverdict и internal/repo/kaname/pg/scalegrid; те .sql каталога internal/migrations, у которых хотя бы один оператор определения имеет СУБЪЕКТОМ таблицу, которую читает запрос вердикта, — то есть таблица стоит на месте того, что оператор ИЗМЕНЯЕТ, а не того, на что он ссылается: оператор РАЗБИРАЕТСЯ (глагол, вид объекта, имена в грамматически определённых позициях), а не ищется подстрокой; границы операторов тоже разбираются — точка с запятой внутри литерала (обычного и с экранированием E'…\'…'), внутри имени в кавычках и внутри тела в долларовых кавычках оператора не кончает; комментарий не исполняется и субъектом не бывает; DDL над временным объектом, над функцией и над последовательностью субъектом ТАБЛИЦЫ не является by construction, а безвредность вида объекта НЕ ОБЪЯВЛЯЕТСЯ, а доказывается парой операторов с положительным контролем; СВЕРХ ОПРЕДЕЛЕНИЯ судятся формы, меняющие план не будучи им, — расширенная статистика, политика построчной безопасности, наследование, ANALYZE/REINDEX/CLUSTER/VACUUM; исполняемый SQL (EXECUTE) разбирается ТЕМ ЖЕ разбором, второго перечня глаголов нет — выписанный оператор судится ТОЧНО по своему субъекту, а подстановка format(%I) делает имя подстановочным и совпадает с любой измеряемой таблицей В ТОМ ПОЛЕ, где стоит; индекс и расширенная статистика, названные по имени, связываются с таблицей по словарю, ВЫВЕДЕННОМУ обходом того же каталога, а неизвестное имя и незнакомый вид объекта судятся ОСТОРОЖНО — «задевает», потому что молчание на них было бы слепотой; ОТБОР ЧИТАЕТ ФАЙЛ ЦЕЛИКОМ, включая раздел ОТКАТА, который в работе не исполняется: миграция попадает под отпечаток и за оператор, стоящий только там; имена таблиц ВЫВЕДЕНЫ из кода вердикта по приставке "kaname.", а не выписаны; БЕЗ файлов, объявленных оснасткой отпечатка (они не касаются базы — проверяется разбором, а не перечнем); у .go под отпечаток идёт ЗНАЧАЩЕЕ содержимое — поток лексем БЕЗ комментариев (директивы //go: сохранены), поэтому смена заголовка лицензии или прозы замер НЕ обесценивает; строковая лексема, называющая КООРДИНАТУ собственного дерева (путь импорта своего модуля, координата модуля в дереве платформы либо путь, начинающийся с каталога верхнего уровня ПОСТАВКИ МОДУЛЯ), заменяется постоянной меткой — адрес кода не есть его поведение, поэтому переезд каталога замер тоже НЕ обесценивает, а словарь координат выведен из поставки модуля и потому ОДИН В ОБЕИХ ПОСАДКАХ; .sql берётся ПОБАЙТОВО — в его комментариях живут директивы мигратора (-- +goose), а отделить их текстом нельзя: две дефиса встречаются и внутри литерала; файл опознаётся ТОЖДЕСТВОМ «роль каталога/имя файла», а не путём, и в этом же порядке считается содержимое — поэтому оба плеча неподвижны при переименовании каталога by construction; семейство прочность: дополнительно полный явный readReportFixtureClosure (посев, TX, измерители, renderer, TestMain, версии зависимостей и само определение); отсутствие обязательного файла — отказ
   ФАЙЛЫ ПОД ОТПЕЧАТКОМ (хэш · тождество · путь на момент замера)
     dd766fa00e2bfaa8  вердикт/access_label_freshness.go  internal/repo/kaname/pg/relverdict/access_label_freshness.go
-    2715b93fad6af9f0  вердикт/asker.go  internal/repo/kaname/pg/relverdict/asker.go
-    0cc946c9c974603d  вердикт/asker_gate.go  internal/repo/kaname/pg/relverdict/asker_gate.go
+    6597f25a66baf555  вердикт/asker.go  internal/repo/kaname/pg/relverdict/asker.go
+    98705124a6ede84f  вердикт/asker_gate.go  internal/repo/kaname/pg/relverdict/asker_gate.go
     fc0a996b3aae0c42  вердикт/catalogtype.go  internal/repo/kaname/pg/relverdict/catalogtype.go
     26004fc4746102cd  вердикт/condition.go  internal/repo/kaname/pg/relverdict/condition.go
-    bb6377510711bbc4  вердикт/expand.go  internal/repo/kaname/pg/relverdict/expand.go
+    77ea581e1898104f  вердикт/expand.go  internal/repo/kaname/pg/relverdict/expand.go
     6c7dd681b6aba819  вердикт/export_test.go  internal/repo/kaname/pg/relverdict/export_test.go
     ce7cd5e6498f258a  вердикт/grantarm.go  internal/repo/kaname/pg/relverdict/grantarm.go
     b56aef9ee7d75519  вердикт/grantarm_assembly_test.go  internal/repo/kaname/pg/relverdict/grantarm_assembly_test.go
     ee86b327bc64b4dd  вердикт/grantcapability.go  internal/repo/kaname/pg/relverdict/grantcapability.go
     7907e4ae5929cc7d  вердикт/labelaxis.go  internal/repo/kaname/pg/relverdict/labelaxis.go
-    9771e9c3649e8db5  вердикт/list.go  internal/repo/kaname/pg/relverdict/list.go
+    4c0d1148816c5541  вердикт/list.go  internal/repo/kaname/pg/relverdict/list.go
     ee5f6e904483ae2f  вердикт/list_page_cost_integration_test.go  internal/repo/kaname/pg/relverdict/list_page_cost_integration_test.go
-    2cbbd5d4b56f518a  вердикт/live_administrative.go  internal/repo/kaname/pg/relverdict/live_administrative.go
+    60127c9d460533a8  вердикт/live_administrative.go  internal/repo/kaname/pg/relverdict/live_administrative.go
     3b3ea697e22783c0  вердикт/membership.go  internal/repo/kaname/pg/relverdict/membership.go
     9bf9056cd425f9c6  вердикт/native_read_boundary.go  internal/repo/kaname/pg/relverdict/native_read_boundary.go
     22873499cc4c7b06  вердикт/planrows_live_integration_test.go  internal/repo/kaname/pg/relverdict/planrows_live_integration_test.go
-    811d76940b7388ee  вердикт/query.go  internal/repo/kaname/pg/relverdict/query.go
-    b709ce5fc0d0da58  вердикт/query_integration_test.go  internal/repo/kaname/pg/relverdict/query_integration_test.go
+    0487337fe970d596  вердикт/profile_scope.go  internal/repo/kaname/pg/relverdict/profile_scope.go
+    8dfb7c651dc39923  вердикт/query.go  internal/repo/kaname/pg/relverdict/query.go
+    6a9887104b2a5e91  вердикт/query_integration_test.go  internal/repo/kaname/pg/relverdict/query_integration_test.go
     6c5091333b392234  вердикт/r7_cost_bounded_seed_integration_test.go  internal/repo/kaname/pg/relverdict/r7_cost_bounded_seed_integration_test.go
     389cdd6de754fd93  вердикт/recruit_constructibility_bounded_seed_integration_test.go  internal/repo/kaname/pg/relverdict/recruit_constructibility_bounded_seed_integration_test.go
-    d5df9c56907c5c63  вердикт/report_bounded_seed_integration_test.go  internal/repo/kaname/pg/relverdict/report_bounded_seed_integration_test.go
+    c55c476d3c2cdbb4  вердикт/report_bounded_seed_integration_test.go  internal/repo/kaname/pg/relverdict/report_bounded_seed_integration_test.go
     569978f4fb4a244e  вердикт/scalegrid_probe_integration_test.go  internal/repo/kaname/pg/relverdict/scalegrid_probe_integration_test.go
     6e82067a3f44c95a  вердикт/semantic.go  internal/repo/kaname/pg/relverdict/semantic.go
     6992d331691a5db5  вердикт/speaker_classes.go  internal/repo/kaname/pg/relverdict/speaker_classes.go
-    bebdda4593a04021  вердикт/strength_probe_integration_test.go  internal/repo/kaname/pg/relverdict/strength_probe_integration_test.go
-    eebe87a4ca71fa57  вердикт/subjects.go  internal/repo/kaname/pg/relverdict/subjects.go
+    dd92965ace7da4f3  вердикт/strength_probe_integration_test.go  internal/repo/kaname/pg/relverdict/strength_probe_integration_test.go
+    c76b68dfbfae8280  вердикт/subjects.go  internal/repo/kaname/pg/relverdict/subjects.go
     d290f46aeb1ee004  вердикт/target.go  internal/repo/kaname/pg/relverdict/target.go
     a0309bbeece64d81  вердикт/testmain_pgtest_test.go  internal/repo/kaname/pg/relverdict/testmain_pgtest_test.go
     1196ad17a07c3f7f  зависимости-модуля/go.mod  go.mod
@@ -66,6 +67,7 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
     89b3834b7c2a381a  миграции/20261018030000_rule_selector_carries_its_verbs.sql  internal/migrations/20261018030000_rule_selector_carries_its_verbs.sql
     a7e8387481d17f2e  миграции/20261018090644_access_binding_target_form_is_held_by_the_base.sql  internal/migrations/20261018090644_access_binding_target_form_is_held_by_the_base.sql
     b2461bccc3ef7b5d  миграции/20261018104759_access_binding_target_form_is_validated.sql  internal/migrations/20261018104759_access_binding_target_form_is_validated.sql
+    8e092c0cfcaa2336  миграции/20261019180000_relation_fact_delete_keeps_a_held_fact.sql  internal/migrations/20261019180000_relation_fact_delete_keeps_a_held_fact.sql
     e6333560dc9f20c8  миграции/20261024050000_unregistration_revokes_its_grants.sql  internal/migrations/20261024050000_unregistration_revokes_its_grants.sql
     beb3b2c5618c9c8d  миграции/20261025180000_grant_delegations.sql  internal/migrations/20261025180000_grant_delegations.sql
     7235cb0914d5bda3  миграции/20261026090000_service_account_creation_is_its_own_right.sql  internal/migrations/20261026090000_service_account_creation_is_its_own_right.sql
@@ -98,6 +100,8 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
     3d4dbf328711c040  миграции/20261219210000_iori_registration_authority.sql  internal/migrations/20261219210000_iori_registration_authority.sql
     9285dd5bc9909e16  миграции/20261219230000_account_id_is_a_client_string.sql  internal/migrations/20261219230000_account_id_is_a_client_string.sql
     5df0622fc455786e  миграции/20261220192000_operation_resource_incarnations.sql  internal/migrations/20261220192000_operation_resource_incarnations.sql
+    0994270245d50146  миграции/20261221041100_accounts_track_suspension_revision.sql  internal/migrations/20261221041100_accounts_track_suspension_revision.sql
+    8958d2cd090a0338  миграции/20261221122000_account_scope_requires_active.sql  internal/migrations/20261221122000_account_scope_requires_active.sql
     f9c1fec3e902c8a6  миграции/migrations.go  internal/migrations/migrations.go
     f3613baa25b5395e  посадка-модуля/treeposture.go  internal/treeposture/treeposture.go
     2b29b17cb3fde280  производитель-зеркала/emitter.go  internal/repo/kaname/pg/resource_mirror/emitter.go
@@ -126,6 +130,7 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
 ВОСПРОИЗВЕДЕНИЕ (дословно)
   KACHO_STRENGTH_FULL=1 go test ./internal/repo/kaname/pg/relverdict/ -run TestStrengthGrid_Report -count=1 -v -timeout 120m
+Ось S измерена на iam.project с выдачей непосредственно на проект. Остальные оси — на registry.repositories.
 ТРИ УТВЕРЖДЕНИЯ, КОТОРЫЕ ЭТОТ ОТЧЁТ НЕСЁТ ДОСЛОВНО
   1. Числа описывают путь, который СЕГОДНЯ И ПРИНИМАЕТ РЕШЕНИЕ О ДОСТУПЕ.
      Внешнего движка отношений в продукте НЕТ — он снят стадией S6 эпика
@@ -162,26 +167,26 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  100             28        57        85       47        119      2     1.69ms    3.953ms allow   
-  1000            28        54        82       47        108      2    1.298ms    1.615ms allow   
-  10000           28        54        82       47        108      2    1.625ms    2.059ms allow   
-  100000          28        54        82       47        108      2    1.309ms     1.58ms allow   
+  100             22        63        85       56        114      2    2.094ms    4.814ms allow   
+  1000            22        60        82       56        103      2    1.429ms    2.107ms allow   
+  10000           22        60        82       56        103      2    1.533ms    1.688ms allow   
+  100000          22        60        82       56        103      2    1.296ms    1.596ms allow   
     отношение верхней к нижней: тронуто 0.96× · сканов 1.00×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  100             34       127       161       57        179      2    1.391ms    1.503ms deny    
-  1000            34       125       159       57        177      2    1.254ms    1.369ms deny    
-  10000           34       125       159       57        177      2    1.351ms    1.665ms deny    
-  100000          34       125       159       57        177      2    1.325ms    1.421ms deny    
+  100             28       133       161       66        174      2    1.527ms    1.769ms deny    
+  1000            28       131       159       66        172      2    1.291ms    1.791ms deny    
+  10000           28       131       159       66        172      2    1.614ms    1.933ms deny    
+  100000          28       131       159       66        172      2    1.531ms    1.719ms deny    
     отношение верхней к нижней: тронуто 0.99× · сканов 1.00×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  100             32       125       157       57         75      2    1.221ms    1.427ms deny    
-  1000            32       125       157       57         75      2    1.264ms    1.462ms deny    
-  10000           32       125       157       57         75      2    1.241ms    1.526ms deny    
-  100000          32       125       157       57         75      2    1.229ms    1.332ms deny    
+  100             26       130       156       66         70      2    1.489ms    2.928ms deny    
+  1000            26       130       156       66         70      2    1.042ms    1.311ms deny    
+  10000           26       130       156       66         70      2    1.432ms    1.626ms deny    
+  100000          26       130       156       66         70      2    1.464ms    1.809ms deny    
     отношение верхней к нижней: тронуто 1.00× · сканов 1.00×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
@@ -193,20 +198,20 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   СРАВНЕНИЕ ОТКАЗОВ по числу затронутых строк
   значение    deny(глагол)  deny(правило)
-  100                  157            161   deny(глагол) — меньше
-  1000                 157            159   deny(глагол) — меньше
-  10000                157            159   deny(глагол) — меньше
-  100000               157            159   deny(глагол) — меньше
+  100                  156            161   deny(глагол) — меньше
+  1000                 156            159   deny(глагол) — меньше
+  10000                156            159   deny(глагол) — меньше
+  100000               156            159   deny(глагол) — меньше
 
   план по точкам (отношение двух приборов читается ТОЛЬКО внутри одного плана):
-    100       allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→resource_mirror Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→resource_mirror Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    1000      allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    10000     allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    100000    allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    100       allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→resource_mirror Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→resource_mirror Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    1000      allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    10000     allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    100000    allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
 
   ПЕРЕПИСЬ ПОСАЖЕННОГО в верхней точке (по каждой величине порознь, счётом по факту):
     объектов зеркала / рёбер родителя      100004 / 300009
@@ -223,65 +228,65 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  0               28        54        82       47        116      2    1.869ms    4.051ms allow   
-  1               29        55        84       47        109      2    1.434ms    1.717ms allow   
-  8               36        62        98       47        116      2    1.372ms     1.64ms allow   
-  64              92       124       216       47        960      2    1.509ms    1.601ms allow   
-  256*           284      6509      6793     1079       3456      2    2.186ms    2.318ms allow   
-  1024*         1052     31927     32979     4151      13440      2    4.212ms    4.519ms allow   
-    отношение верхней к нижней: тронуто 402.18× · сканов 88.32×
+  0               22        60        82       56        111      2    1.799ms    4.455ms allow   
+  1               23        61        84       58        104      2    1.884ms    2.162ms allow   
+  8               30        68        98       72        111      2    1.744ms    1.957ms allow   
+  64              86       124       210      184        955      2    1.999ms    2.539ms allow   
+  256*           278      6509      6787     1600       3451      2    3.004ms    3.477ms allow   
+  1024*         1052     31927     32979     4158      13440      2    5.001ms    5.397ms allow   
+    отношение верхней к нижней: тронуто 402.18× · сканов 74.25×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  0               34       125       159       57        177      2     1.42ms    1.543ms deny    
-  1               35       156       191       62        208      2    1.308ms    1.479ms deny    
-  8               42       373       415       97        425      2    1.501ms    1.672ms deny    
-  64              98      2115      2213      377       2158      2    1.823ms     2.06ms deny    
-  256*           290      8066      8356     1337       8110      2    2.668ms    2.923ms deny    
-  1024*         1058     38092     39150     5177      31918      2    6.831ms    7.648ms deny    
-    отношение верхней к нижней: тронуто 246.23× · сканов 90.82×
+  0               28       131       159       66        172      2    1.476ms    1.589ms deny    
+  1               29       162       191       73        203      2    1.611ms    2.113ms deny    
+  8               36       379       415      122        420      2    1.538ms     1.69ms deny    
+  64              92      2115      2207      514       2153      2     2.24ms    2.555ms deny    
+  256*           284      8066      8350     1858       8105      2    3.276ms    3.912ms deny    
+  1024*         1058     38092     39150     5184      31918      2    7.639ms    8.213ms deny    
+    отношение верхней к нижней: тронуто 246.23× · сканов 78.55×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  0               32       125       157       57         75      2    1.394ms    1.562ms deny    
-  1               33       156       189       62         76      2    1.279ms     1.46ms deny    
-  8               40       373       413       97         83      2    1.449ms     1.57ms deny    
-  64              88        89       177       43       2157      2     1.64ms    1.919ms deny    
-  256*           280       281       561       43        331      2    1.547ms    1.592ms deny    
-  1024*         1048      7272      8320       43       1099      2    2.594ms     2.85ms deny    
-    отношение верхней к нижней: тронуто 52.99× · сканов 0.75×
+  0               26       130       156       66         70      2    1.539ms    2.318ms deny    
+  1               27       161       188       73         71      2    1.621ms    2.057ms deny    
+  8               34       378       412      122         78      2    1.542ms    1.688ms deny    
+  64              82        94       176      180       2152      2    2.111ms    2.194ms deny    
+  256*           274       286       560      564        326      2    1.789ms    1.879ms deny    
+  1024*         1047      3100      4147       54       1099      2    3.045ms    3.748ms deny    
+    отношение верхней к нижней: тронуто 26.58× · сканов 0.82×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
   значение         allow deny(правило)       дельта во сколько раз
   0                   82          159          +77          1.94×
   1                   84          191         +107          2.27×
   8                   98          415         +317          4.23×
-  64                 216         2213        +1997         10.25×
-  256               6793         8356        +1563          1.23×
+  64                 210         2207        +1997         10.51×
+  256               6787         8350        +1563          1.23×
   1024             32979        39150        +6171          1.19×
 
   СРАВНЕНИЕ ОТКАЗОВ по числу затронутых строк
   значение    deny(глагол)  deny(правило)
-  0                    157            159   deny(глагол) — меньше
-  1                    189            191   deny(глагол) — меньше
-  8                    413            415   deny(глагол) — меньше
-  64                   177           2213   deny(глагол) — меньше
-  256                  561           8356   deny(глагол) — меньше
-  1024                8320          39150   deny(глагол) — меньше
+  0                    156            159   deny(глагол) — меньше
+  1                    188            191   deny(глагол) — меньше
+  8                    412            415   deny(глагол) — меньше
+  64                   176           2207   deny(глагол) — меньше
+  256                  560           8350   deny(глагол) — меньше
+  1024                4147          39150   deny(глагол) — меньше
 
   план по точкам (отношение двух приборов читается ТОЛЬКО внутри одного плана):
-    0         allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    1         allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    8         allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    64        allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    256       allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    1024      allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→groups Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→groups Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    0         allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    1         allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    8         allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    64        allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    256       allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    1024      allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→groups Index Scan→projects Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→groups Index Scan→projects Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
 
   ПЕРЕПИСЬ ПОСАЖЕННОГО в верхней точке (по каждой величине порознь, счётом по факту):
     объектов зеркала / рёбер родителя      1004 / 3009
@@ -298,27 +303,27 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               28        54        82       47        116      2    1.841ms    4.056ms allow   
-  8               37       118       155       47        135      2    1.466ms    1.674ms allow   
-  64              32       563       595       47       1278      2     1.76ms    1.841ms allow   
-  512*            32        26        58       47         85      2    1.675ms     3.98ms allow   
+  1               22        60        82       56        111      2    1.762ms    4.743ms allow   
+  8               31       124       155       56        130      2    1.794ms     2.05ms allow   
+  64              26       569       595       56       1273      2    1.763ms    2.865ms allow   
+  512*            26        32        58       56         74      2    4.706ms   10.931ms allow   
     отношение верхней к нижней: тронуто 0.71× · сканов 1.00×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               34       125       159       57        177      2    1.371ms    1.573ms deny    
-  8               59       390       449       57        394      2    1.281ms    1.333ms deny    
-  64             156      2013      2169      121       2200      2    1.637ms    1.929ms deny    
-  512*          1054       539      1593      569       1102      2    2.532ms    2.983ms deny    
-    отношение верхней к нижней: тронуто 10.02× · сканов 9.98×
+  1               28       131       159       66        172      2    1.758ms    2.117ms deny    
+  8               53       396       449       66        389      2    1.574ms    2.001ms deny    
+  64             150      2019      2169      130       2195      2     1.71ms    1.878ms deny    
+  512*          1048       545      1593      578       1097      2    4.785ms    7.316ms deny    
+    отношение верхней к нижней: тронуто 10.02× · сканов 8.76×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               32       125       157       57         75      2    1.354ms    1.539ms deny    
-  8               24        25        49       43         75      2    1.266ms    1.405ms deny    
-  64             149      1945      2094      121         80      2    1.251ms    1.452ms deny    
-  512*            24        23        47       43         73      2    1.313ms     1.47ms deny    
-    отношение верхней к нижней: тронуто 0.30× · сканов 0.75×
+  1               26       130       156       66         70      2     1.56ms    1.916ms deny    
+  8               18        30        48       52         70      2    1.387ms    1.661ms deny    
+  64             143      1950      2093      130         75      2    1.373ms    1.627ms deny    
+  512*            18        28        46       52         68      2    3.958ms    5.138ms deny    
+    отношение верхней к нижней: тронуто 0.29× · сканов 0.79×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
   значение         allow deny(правило)       дельта во сколько раз
@@ -329,20 +334,20 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   СРАВНЕНИЕ ОТКАЗОВ по числу затронутых строк
   значение    deny(глагол)  deny(правило)
-  1                    157            159   deny(глагол) — меньше
-  8                     49            449   deny(глагол) — меньше
-  64                  2094           2169   deny(глагол) — меньше
-  512                   47           1593   deny(глагол) — меньше
+  1                    156            159   deny(глагол) — меньше
+  8                     48            449   deny(глагол) — меньше
+  64                  2093           2169   deny(глагол) — меньше
+  512                   46           1593   deny(глагол) — меньше
 
   план по точкам (отношение двух приборов читается ТОЛЬКО внутри одного плана):
-    1         allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    8         allow [Index Only Scan→resource_parent_edge Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    64        allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    512       allow [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
-              deny  [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
+    1         allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    8         allow [Index Only Scan→resource_parent_edge Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    64        allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    512       allow [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
+              deny  [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
 
   ПЕРЕПИСЬ ПОСАЖЕННОГО в верхней точке (по каждой величине порознь, счётом по факту):
     объектов зеркала / рёбер родителя      1004 / 3009
@@ -359,54 +364,54 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               22        43        65       29         86      2    1.383ms    4.152ms allow   
-  7               31       141       172       44        191      2    1.318ms    1.818ms allow   
-  11              37       203       240       51        260      2    1.387ms    1.428ms allow   
-  341*           369     14347     14716     1389       4440      2    3.546ms    3.964ms allow   
-    отношение верхней к нижней: тронуто 226.40× · сканов 47.90×
+  1               16        53        69       38         87      2    1.657ms    5.715ms allow   
+  7               25       151       176       53        192      2    1.525ms    1.728ms allow   
+  11              31       213       244       60        261      2     1.64ms     1.96ms allow   
+  341*           363     14357     14720     1398       2817      2    3.607ms    4.297ms allow   
+    отношение верхней к нижней: тронуто 213.33× · сканов 36.79×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               23        45        68       29         85      2    1.168ms    1.605ms deny    
-  7               32       143       175       44        190      2    1.236ms    1.323ms deny    
-  11              38       205       243       51        259      2    1.292ms    1.429ms deny    
-  341*           370     14349     14719     1389      14729      2    4.978ms    5.356ms deny    
-    отношение верхней к нижней: тронуто 216.46× · сканов 47.90×
+  1               17        55        72       38         86      2    2.048ms    3.051ms deny    
+  7               26       153       179       53        191      2    1.393ms    1.657ms deny    
+  11              32       215       247       60        260      2    1.448ms    1.698ms deny    
+  341*           364     14359     14723     1398      14730      2    4.736ms    5.048ms deny    
+    отношение верхней к нижней: тронуто 204.49× · сканов 36.79×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1                8        10        18       27         47      2    1.218ms    1.343ms deny    
-  7               15        10        25       33         54      2    1.253ms    1.352ms deny    
-  11              19        10        29       37         61      2    1.413ms    1.512ms deny    
-  341*           349        10       359      367        387      2    3.225ms    3.462ms deny    
-    отношение верхней к нижней: тронуто 19.94× · сканов 13.59×
+  1                2        14        16       36         48      2    1.281ms    1.455ms deny    
+  7                2        14        16       36         55      2     1.26ms    1.405ms deny    
+  11               2        14        16       36         62      2    1.214ms    1.379ms deny    
+  341*             2        14        16       36        388      2    3.292ms    3.486ms deny    
+    отношение верхней к нижней: тронуто 1.00× · сканов 1.00×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
   значение         allow deny(правило)       дельта во сколько раз
-  1                   65           68           +3          1.05×
-  7                  172          175           +3          1.02×
-  11                 240          243           +3          1.01×
-  341              14716        14719           +3          1.00×
+  1                   69           72           +3          1.04×
+  7                  176          179           +3          1.02×
+  11                 244          247           +3          1.01×
+  341              14720        14723           +3          1.00×
 
   СРАВНЕНИЕ ОТКАЗОВ по числу затронутых строк
   значение    deny(глагол)  deny(правило)
-  1                     18             68   deny(глагол) — меньше
-  7                     25            175   deny(глагол) — меньше
-  11                    29            243   deny(глагол) — меньше
-  341                  359          14719   deny(глагол) — меньше
+  1                     16             72   deny(глагол) — меньше
+  7                     16            179   deny(глагол) — меньше
+  11                    16            247   deny(глагол) — меньше
+  341                   16          14723   deny(глагол) — меньше
 
   план по точкам (отношение двух приборов читается ТОЛЬКО внутри одного плана):
-    1         allow [Index Only Scan→resource_parent_edge Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    7         allow [Index Only Scan→resource_parent_edge Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    11        allow [Index Only Scan→resource_parent_edge Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    341       allow [Index Only Scan→resource_parent_edge Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    1         allow [Index Only Scan→resource_parent_edge Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    7         allow [Index Only Scan→resource_parent_edge Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    11        allow [Index Only Scan→resource_parent_edge Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    341       allow [Index Only Scan→resource_parent_edge Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
 
   ПЕРЕПИСЬ ПОСАЖЕННОГО в верхней точке (по каждой величине порознь, счётом по факту):
-    объектов зеркала / рёбер родителя      1012 / 3376
+    объектов зеркала / рёбер родителя      1004 / 3376
     членств СПРАШИВАЕМОГО / всего          0 / 0
     строк (говорящий, область) / выдач     1 / 14
     цепь областей: строк / различных       341 / 341
@@ -420,27 +425,27 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               28        54        82       47        116      2    1.858ms    5.134ms allow   
-  8               28        54        82       47        122      2    1.364ms    1.649ms allow   
-  32              28        54        82       47        170      2    1.557ms    1.699ms allow   
-  64              28        54        82       47        234      2    1.501ms    1.786ms allow   
+  1               22        60        82       56        111      2    1.963ms    4.806ms allow   
+  8               22        60        82       56        117      2    1.471ms    2.128ms allow   
+  32              22        60        82       56        165      2    1.498ms    1.789ms allow   
+  64              22        60        82       56        229      2    1.402ms     1.76ms allow   
     отношение верхней к нижней: тронуто 1.00× · сканов 1.00×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               34       125       159       57        177      2    1.332ms    1.699ms deny    
-  8               41       132       173       57        191      2    1.374ms    1.548ms deny    
-  32              65       156       221       57        239      2     1.34ms    1.504ms deny    
-  64              97       188       285       57        303      2    1.374ms    1.518ms deny    
+  1               28       131       159       66        172      2    1.439ms    1.689ms deny    
+  8               35       138       173       66        186      2    1.475ms    1.649ms deny    
+  32              59       162       221       66        234      2    1.301ms     1.62ms deny    
+  64              91       194       285       66        298      2    1.597ms    2.045ms deny    
     отношение верхней к нижней: тронуто 1.79× · сканов 1.00×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               32       125       157       57         75      2    1.221ms    1.275ms deny    
-  8               39       125       164       57         82      2    1.287ms    1.527ms deny    
-  32              63       125       188       57        106      2    1.198ms    1.264ms deny    
-  64              26        55        81       47        138      2    1.291ms    1.408ms deny    
-    отношение верхней к нижней: тронуто 0.52× · сканов 0.82×
+  1               26       130       156       66         70      2    1.366ms    1.547ms deny    
+  8               33       130       163       66         77      2    1.439ms    1.797ms deny    
+  32              57       130       187       66        101      2    1.428ms    1.571ms deny    
+  64              20        60        80       56        133      2    1.517ms    1.669ms deny    
+    отношение верхней к нижней: тронуто 0.51× · сканов 0.85×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
   значение         allow deny(правило)       дельта во сколько раз
@@ -451,20 +456,20 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   СРАВНЕНИЕ ОТКАЗОВ по числу затронутых строк
   значение    deny(глагол)  deny(правило)
-  1                    157            159   deny(глагол) — меньше
-  8                    164            173   deny(глагол) — меньше
-  32                   188            221   deny(глагол) — меньше
-  64                    81            285   deny(глагол) — меньше
+  1                    156            159   deny(глагол) — меньше
+  8                    163            173   deny(глагол) — меньше
+  32                   187            221   deny(глагол) — меньше
+  64                    80            285   deny(глагол) — меньше
 
   план по точкам (отношение двух приборов читается ТОЛЬКО внутри одного плана):
-    1         allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    8         allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    32        allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    64        allow [Index Only Scan→resource_parent_edge Index Only Scan→role_verb Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-              deny  [Index Only Scan→resource_parent_edge Index Only Scan→role_verb Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    1         allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    8         allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    32        allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+    64        allow [Index Only Scan→resource_parent_edge Index Only Scan→role_verb Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
+              deny  [Index Only Scan→resource_parent_edge Index Only Scan→role_verb Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→projects Index Scan→relation_fact Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
 
   ПЕРЕПИСЬ ПОСАЖЕННОГО в верхней точке (по каждой величине порознь, счётом по факту):
     объектов зеркала / рёбер родителя      1004 / 3009
@@ -484,18 +489,18 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
   никогда, и ОДИН вызов просматривает ВЕСЬ тип. Колонка «заходов» — несущая.
 
   стр.    доступно   заходов   отдано осмотрено<=    строк*  тронуто*  сверочная время вызова
-  50      100%             1       50         50       970      2732       2613         13ms
-  500     100%             1      500        500      9520     25730      24261         29ms
-  1000    100%             1     1000       1000     19020     51424      48455         53ms
-  5000*   100%             1     5000       5000     95020    256238     241269        532ms
-  50      50%              1       50         50       970      2732       2613          8ms
-  500     50%              2      500       1000      5020     13434      24968         37ms
-  1000    50%              2     1000       2000     10020     26766      49492         58ms
-  5000*   50%              2     5000      10000     50020    133014     246150        466ms
-  50      0%            2001        0     100050        63       305     400188       6.805s
-  500     0%             201        0     100500       513      1655     130188        801ms
-  1000    0%             101        0     101000      1013      3155     115188        467ms
-  5000*   0%              21        0     105000      5013     15155     103188       2.035s
+  50      100%             1       50         50       964      3220       2701         18ms
+  500     100%             1      500        500      9514     30718      25249         60ms
+  1000    100%             1     1000       1000     19014     61412      50443        119ms
+  5000*   100%             1     5000       5000     95014    306226     251257        917ms
+  50      50%              1       50         50       964      3220       2701         12ms
+  500     50%              2      500       1000      5014     15922      25944         69ms
+  1000    50%              2     1000       2000     10014     31754      51468        121ms
+  5000*   50%              2     5000      10000     50014    158002     256126        884ms
+  50      0%            2001        0     100050        63       305     400188       9.198s
+  500     0%             201        0     100500       513      1655     130188       1.038s
+  1000    0%             101        0     101000      1013      3155     115188        568ms
+  5000*   0%              21        0     105000      5013     15155     103188       2.893s
 
   «строк*» и «тронуто*» относятся только к первому заходу.
   Сумма по всем заходам не измерялась. Общее время относится к одному вызову List.
@@ -521,4 +526,4 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
   вызовов API 804; EXPLAIN ANALYZE и перепись в это число не входят
   STRENGTH_PLAN axes=6 plannedAxes=6 points=34 scenarios=78 askScenarios=66 listScenarios=12 apiInvocations=804 askRepeats=11 listRepeats=1
   STRENGTH_CENSUS axes=6 plannedAxes=6 points=34 scenarios=78 askScenarios=66 listScenarios=12 apiInvocations=804 askRepeats=11 listRepeats=1
-  настенное время 6m43s
+  настенное время 7m31s

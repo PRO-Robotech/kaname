@@ -9,13 +9,60 @@ import (
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
 func TestResourceObjectWorkerRetiresNativeRoleGeneration(t *testing.T) {
+	t.Run("one cluster grant across suspended and active objects", func(t *testing.T) {
+		r := writerProtocolRig(t)
+		a := stageSeedGroups(t, r, r.a, 1, "shared")[0]
+		b := stageSeedGroups(t, r, r.b, 1, "shared")[0]
+		uid := seedMemberUser(t, r.ctx, r.admin, r.a, "object-pass-reader")
+		seedMembership(t, r.ctx, r.admin, domain.UserID(uid), domain.AccountID(r.b), "ACTIVE")
+		_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, uid)
+		require.NoError(t, err)
+		binding := scopedGroupLifecycleBinding(t, r, domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID}, uid, "held_group_reader", domain.Rule{
+			Module: "iam", Resources: []string{"group"}, MatchLabels: map[string]string{"tier": "shared"}, Verbs: []string{"get"},
+		})
+		require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+		runner, err := kanamepg.NewResourceDecisionRunner(r.ctx, r.repo, r.bundle, authzguard.NewRelationWriteGate(delegationNativeDoor{r}))
+		require.NoError(t, err)
+		engine, err := runner.NewObjectReconciler(slog.Default())
+		require.NoError(t, err)
+		fallback, _ := groupLifecycleEngine(t, r, membershipParticipant(t, r))
+		setGen1Suspension(t, r, r.a, true)
+		require.ErrorIs(t, fallback.ReconcileObject(r.ctx, "iam.group", a), kaname.ErrAccountReconcileSuspended)
+		require.ErrorIs(t, engine.ReconcileObject(r.ctx, "iam.group", a), kaname.ErrAccountReconcileSuspended)
+		require.ErrorIs(t, engine.ReconcileObjectForward(r.ctx, "iam.group", a), kaname.ErrAccountReconcileSuspended)
+		require.Zero(t, stageCount(t, r, binding))
+		resourcePublicRequireNoError(t, engine.ReconcileObject(r.ctx, "iam.group", b))
+		require.Equal(t, 1, stageCount(t, r, binding))
+		plans, err := authzmodel.Shared()
+		require.NoError(t, err)
+		primary := kanamepg.NewPrimaryAccountDecisions(r.runtime, plans)
+		check := func(gid string, want bool) {
+			t.Helper()
+			require.Equal(t, want, ledgerHasTuple(t, r.ctx, r.runtime, binding, "user:"+uid, "v_get", "iam_group:"+gid))
+			// The native selector still matches both groups. The effective
+			// account decision must suppress A without deleting the grant.
+			groupLifecycleAccess(t, r, gid, uid, true)
+			allowed, err := primary.Check(r.ctx, "user:"+uid, "v_get", "iam_group:"+gid)
+			require.NoError(t, err)
+			require.Equal(t, want, allowed)
+		}
+		check(a, false)
+		check(b, true)
+		setGen1Suspension(t, r, r.a, false)
+		resourcePublicRequireNoError(t, engine.ReconcileObject(r.ctx, "iam.group", a))
+		require.Equal(t, 2, stageCount(t, r, binding))
+		check(a, true)
+		check(b, true)
+	})
 	r, owner := writerProtocolRigBeforePreparation(t)
 	project := string(seedMetadataActualProject(t, r, "role-generation-project").ID)
 
@@ -122,6 +169,14 @@ func TestResourceObjectWorkerRetiresNativeRoleGeneration(t *testing.T) {
 	require.NoError(t, err)
 	engine, err := runner.NewObjectReconciler(slog.Default())
 	require.NoError(t, err)
+	setGen1Suspension(t, r, r.a, true)
+	for _, tc := range cases {
+		if !tc.deleted {
+			require.ErrorIs(t, engine.ReconcileObject(r.ctx, "iam.role", tc.id), kaname.ErrAccountReconcileSuspended)
+			requirePending(t, tc.id, true)
+		}
+	}
+	setGen1Suspension(t, r, r.a, false)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			requirePending(t, tc.id, true)

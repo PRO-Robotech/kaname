@@ -149,6 +149,8 @@ type Authorizer interface {
 }
 
 type AuthorizeService struct {
+	decisions AccountDecisions
+	serial    bool
 	relations Authorizer
 	// clusterAdmin checks the flat cluster:cluster_root#system_admin relation
 	// after an object-level denial or on a structural or unscoped fallback.
@@ -186,7 +188,8 @@ const DenyReasonEmailNotVerified = admission.DenyReason
 
 // AuthorizeServiceConfig — вход сборщика.
 type AuthorizeServiceConfig struct {
-	Relations Authorizer
+	AccountDecisions AccountDecisions
+	Relations        Authorizer
 	// ClusterAdminChecker — плоский надзор администратора облака.
 	//
 	// Спрашивает о ДРУГОМ объекте, чем тот, о котором идёт вопрос:
@@ -223,6 +226,7 @@ func NewAuthorizeService(cfg AuthorizeServiceConfig) *AuthorizeService {
 		now = time.Now
 	}
 	return &AuthorizeService{
+		decisions:               cfg.AccountDecisions,
 		relations:               cfg.Relations,
 		clusterAdmin:            cfg.ClusterAdminChecker,
 		admission:               adm,
@@ -395,8 +399,36 @@ func superGateUnavailable(err error) error {
 	return fmt.Errorf("%w: authz unavailable: %w", iamerr.ErrUnavailable, err)
 }
 
+func validateDecisionQuestion(req CheckRequest) error {
+	// Input validation.
+	if req.Subject == "" {
+		return fmt.Errorf("Illegal argument subject: required")
+	}
+	// Говорящим бывает не всякий субъект (Р3, SC-14, SC-15): разборщик ОДИН на
+	// все методы, принимающие говорящего, — его же зовёт CheckRelation.
+	if err := domain.SpeakerRefusal(req.Subject); err != nil {
+		return err
+	}
+	if req.Resource.Type == "" || req.Resource.ID == "" {
+		return fmt.Errorf("Illegal argument resource: required")
+	}
+	if grantcapability.IsInternalObjectType(req.Resource.Type) {
+		return fmt.Errorf("Illegal argument resource.type %q", req.Resource.Type)
+	}
+	if req.Action == "" {
+		return fmt.Errorf("Illegal argument action: required")
+	}
+	return nil
+}
+
 // Check — single-tuple authorization check (with Conditions + OPA overlay).
 func (s *AuthorizeService) Check(ctx context.Context, req CheckRequest) (*CheckResult, error) {
+	if s.decisions != nil {
+		if err := validateDecisionQuestion(req); err != nil {
+			return &CheckResult{CheckedAt: s.now().UTC().Truncate(time.Second)}, err
+		}
+		return s.checkAccount(ctx, req, func(p *AuthorizeService) (*CheckResult, error) { return p.Check(ctx, req) })
+	}
 	return s.check(ctx, req, nil)
 }
 
@@ -500,27 +532,7 @@ type checkPlan struct {
 func (s *AuthorizeService) planCheck(ctx context.Context, req CheckRequest, now time.Time, facts *catalog.Facts) checkPlan {
 	p := checkPlan{subject: req.Subject, action: req.Action}
 
-	// Input validation.
-	if req.Subject == "" {
-		p.invalid = fmt.Errorf("Illegal argument subject: required")
-		return p
-	}
-	// Говорящим бывает не всякий субъект (Р3, SC-14, SC-15): разборщик ОДИН на
-	// все методы, принимающие говорящего, — его же зовёт CheckRelation.
-	if err := domain.SpeakerRefusal(req.Subject); err != nil {
-		p.invalid = err
-		return p
-	}
-	if req.Resource.Type == "" || req.Resource.ID == "" {
-		p.invalid = fmt.Errorf("Illegal argument resource: required")
-		return p
-	}
-	if grantcapability.IsInternalObjectType(req.Resource.Type) {
-		p.invalid = fmt.Errorf("Illegal argument resource.type %q", req.Resource.Type)
-		return p
-	}
-	if req.Action == "" {
-		p.invalid = fmt.Errorf("Illegal argument action: required")
+	if p.invalid = validateDecisionQuestion(req); p.invalid != nil {
 		return p
 	}
 	// Отношение, названное явно (край передаёт `required_relation` своего
@@ -783,6 +795,23 @@ func (s *AuthorizeService) CheckRelation(ctx context.Context, req CheckRelationR
 		return result, fmt.Errorf("Illegal argument object type %q", objectType)
 	}
 
+	if s.decisions != nil {
+		typ, id, ok := splitFGAObject(req.Object)
+		if !ok {
+			return result, fmt.Errorf("Illegal argument object")
+		}
+		target := CheckRequest{Resource: ResourceRef{Type: typ, ID: id}}
+		result, err = s.checkAccount(ctx, target, func(p *AuthorizeService) (*CheckResult, error) {
+			return p.CheckRelation(ctx, req)
+		})
+		// scope_grant is retired. Its denial reason comes entirely from the request.
+		if err == nil && typ == "scope_grant" && !result.Allowed && len(result.DenyReasons) == 0 {
+			result.DenyReasons = pathDenyReasons(req.Subject, func() string {
+				return denyReasonText(req.Subject, req.Relation, req.Object, "", nil)
+			})
+		}
+		return result, err
+	}
 	denied, derr := s.admissionDenied(ctx, req.Subject)
 	if derr != nil {
 		return result, derr
@@ -901,6 +930,9 @@ func (s *AuthorizeService) BatchCheck(ctx context.Context, reqs []CheckRequest) 
 	if len(reqs) > 100 {
 		return nil, fmt.Errorf("Illegal argument checks: batch size %d > 100", len(reqs))
 	}
+	if s.decisions != nil && len(reqs) > 0 {
+		return s.batchAccounts(ctx, reqs)
+	}
 	out := make([]*CheckResult, len(reqs))
 	if len(reqs) == 0 {
 		return out, nil
@@ -992,6 +1024,9 @@ func (s *AuthorizeService) BatchCheck(ctx context.Context, reqs []CheckRequest) 
 	defer cancel()
 
 	workers := batchCheckParallelism
+	if s.serial {
+		workers = 1
+	} // pgx transactions are single-connection readers.
 	if len(order) < workers {
 		workers = len(order)
 	}
@@ -1276,6 +1311,24 @@ func (s *AuthorizeService) ListSubjects(ctx context.Context, req ListSubjectsReq
 	if relation == "" {
 		return nil, fmt.Errorf("Illegal argument action %q", req.Action)
 	}
+	if s.decisions != nil {
+		var page *ListSubjectsResult
+		err := s.withAccountDecisions(ctx, []ResourceRef{{Type: req.ResourceType, ID: req.ResourceID}}, func(p *AuthorizeService, active []bool) error {
+			if !active[0] {
+				return iamerr.ErrPermissionDenied
+			}
+			var e error
+			page, e = p.ListSubjects(ctx, req)
+			return e
+		})
+		if err != nil {
+			return nil, err
+		}
+		if page == nil {
+			return nil, iamerr.ErrUnavailable
+		}
+		return page, nil
+	}
 	subs, next, err := s.relations.ListSubjects(ctx, req.ResourceType, req.ResourceID, relation, req.PageSize, req.PageToken)
 	if err != nil {
 		return nil, fmt.Errorf("authz listSubjects: %w", err)
@@ -1325,6 +1378,24 @@ func (s *AuthorizeService) ExpandRelations(ctx context.Context, req ExpandReques
 	}
 	if s.relations == nil {
 		return nil, fmt.Errorf("%w: authz unavailable", iamerr.ErrUnavailable)
+	}
+	if s.decisions != nil {
+		var page *ExpandResult
+		err := s.withAccountDecisions(ctx, []ResourceRef{{Type: req.ResourceType, ID: req.ResourceID}}, func(p *AuthorizeService, active []bool) error {
+			if !active[0] {
+				return iamerr.ErrPermissionDenied
+			}
+			var e error
+			page, e = p.ExpandRelations(ctx, req)
+			return e
+		})
+		if err != nil {
+			return nil, err
+		}
+		if page == nil {
+			return nil, iamerr.ErrUnavailable
+		}
+		return page, nil
 	}
 	subjects, err := s.relations.Sources(ctx, req.ResourceType, req.ResourceID, req.Relation)
 	if err != nil {

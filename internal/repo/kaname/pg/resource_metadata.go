@@ -149,6 +149,13 @@ func (r *ResourceMetadataRepo) ReadAuthorizedMirrorMetadata(
 			return out, iamerr.ErrUnavailable
 		}
 	}
+	var active bool
+	if err = tx.QueryRow(ctx, "SELECT ("+decisionScopes+")[1]", []string{modelType}, []string{objectID}, domain.ClusterSingletonID).Scan(&active); err != nil {
+		return out, fmt.Errorf("%w: account state: %w", iamerr.ErrUnavailable, err)
+	}
+	if !active {
+		return out, iamerr.ErrPermissionDenied
+	}
 	return domain.ResourceMetadata{
 		ResourceType: row.ObjectType, ResourceID: row.ObjectID,
 		Labels: row.Labels, AccessLabels: row.AccessLabels,

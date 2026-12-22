@@ -257,8 +257,8 @@ func (w *ReconcileWorker) reconcileEvent(ctx context.Context, e reconcile_outbox
 	} else {
 		objectErr = w.engine.ReconcileObject(ctx, e.ObjectType, e.ObjectID)
 	}
-	bindingCanWait := bindingErr == nil || errors.Is(bindingErr, kaname.ErrBindingStageEpochChanged)
-	objectCanWait := objectErr == nil || errors.Is(objectErr, kaname.ErrAccessLabelReconcilePending)
+	bindingCanWait := bindingErr == nil || errors.Is(bindingErr, kaname.ErrBindingStageEpochChanged) || errors.Is(bindingErr, kaname.ErrAccountReconcileSuspended)
+	objectCanWait := objectErr == nil || errors.Is(objectErr, kaname.ErrAccessLabelReconcilePending) || errors.Is(objectErr, kaname.ErrAccountReconcileSuspended)
 	return errors.Join(bindingErr, objectErr), bindingCanWait && objectCanWait
 }
 
@@ -320,7 +320,7 @@ func (w *ReconcileWorker) sweep(ctx context.Context, drainBetweenBindings func()
 		if ctx.Err() != nil {
 			return
 		}
-		if err := sweepBinding(ctx, id); err != nil {
+		if err := sweepBinding(ctx, id); err != nil && !errors.Is(err, kaname.ErrAccountReconcileSuspended) {
 			w.logger.WarnContext(ctx, "reconcile sweep: reconcile binding failed",
 				slog.String("binding_id", string(id)), slog.Any("err", err))
 		}

@@ -69,6 +69,27 @@ func TestExpireBinding_WritesSubjectChangeLikeRevoke(t *testing.T) {
 	bid := insertThinBinding(t, ctx, fx.repo, fx.member, roleID, fx.prj)
 	before := len(subjectChangeRows(t, ctx, pool, string(fx.member)))
 
+	// A stale sweep must not revoke a perpetual grant or a renewed one.
+	probe := &ledgerProbe{pool: pool, bid: bid}
+	for _, renewed := range []bool{false, true} {
+		if renewed {
+			probe.expireInPast(t)
+			_, err = pool.Exec(ctx, `UPDATE kaname.access_bindings SET expires_at=now()+interval '1 hour' WHERE id=$1`, string(bid))
+			require.NoError(t, err)
+		}
+		require.NoError(t, rec.ExpireBinding(ctx, bid))
+		require.Equal(t, string(domain.AccessBindingStatusActive), bindingStatus(t, ctx, pool, bid))
+		require.Len(t, subjectChangeRows(t, ctx, pool, string(fx.member)), before)
+		require.Empty(t, revokedAuditRows(t, ctx, pool, bid))
+	}
+	probe.expireInPast(t)
+	tag, err := pool.Exec(ctx, `UPDATE kaname.authority_account_access_state SET suspended=true,revision=revision+1 WHERE account_id=$1`, string(fx.accID))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	// An ordinary writer without the reconcile receipt may not remove it.
+	_, err = pool.Exec(ctx, `UPDATE kaname.access_bindings SET status='REVOKED',revocation_reason='EXPIRED',revoked_at=statement_timestamp() WHERE id=$1`, string(bid))
+	require.ErrorContains(t, err, "Permission denied")
+	require.Equal(t, string(domain.AccessBindingStatusActive), bindingStatus(t, ctx, pool, bid))
 	require.NoError(t, rec.ExpireBinding(ctx, bid))
 	require.Equal(t, string(domain.AccessBindingStatusRevoked), bindingStatus(t, ctx, pool, bid),
 		"ПРЕДПОСЫЛКА: истечение перевело выдачу в REVOKED")

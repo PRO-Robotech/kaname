@@ -237,8 +237,7 @@ SELECT 1 FROM kaname.human_sessions WHERE id = $1 FOR SHARE`
 )
 
 // insertFamilyOnLiveSessionSQL — заведение семейства С УСЛОВИЕМ НА ЖИВОСТЬ
-// сессии, выраженным В ТОМ ЖЕ операторе, что запись, и с РАЗЛИЧЕНИЕМ трёх
-// исходов по двум числам.
+// сессии и её области в том же операторе, что и запись.
 //
 // # ЗАМОК И УСЛОВИЕ — НЕ АЛЬТЕРНАТИВЫ, А СЛОИ: ОНИ ЗАКРЫВАЮТ РАЗНЫЕ ЧЕРЕДОВАНИЯ
 //
@@ -271,12 +270,11 @@ SELECT 1 FROM kaname.human_sessions WHERE id = $1 FOR SHARE`
 // оно ровно здесь. Ban #10 не нарушен: условие и запись исполняет ОДИН оператор
 // под строчным замком, ноль затронутых строк — отказ.
 //
-// # ТРИ ИСХОДА, А НЕ ДВА
+// # Результат проверки сессии
 //
-// Возвращаются ДВА числа: сколько строк сессии нашлось и сколько семейств
-// вставлено. Ноль первых — сессии НЕТ (прежняя форма давала здесь отказ с
-// именем внешнего ключа, и терять это различение нельзя); ноль вторых при
-// единице первых — сессия есть, но не жива.
+// NULL означает отсутствие сессии. При false её область закрыта и повтор
+// входа не поможет. При true ноль вставленных строк означает, что сама
+// сессия больше не действует.
 //
 // # ЖИВОСТЬ СЕССИИ ВКЛЮЧАЕТ ОТСЕЧКУ СУБЪЕКТА
 //
@@ -285,14 +283,27 @@ SELECT 1 FROM kaname.human_sessions WHERE id = $1 FOR SHARE`
 // сессий не снимающие. Условие стоит в том же операторе, что запись.
 const insertFamilyOnLiveSessionSQL = `
 WITH s AS (
-    SELECT user_id, authenticated_at, ended_at, expires_at FROM kaname.human_sessions WHERE id = $4
+    SELECT user_id, authenticated_at, ended_at, expires_at, ` + ceremonyScopeSQL + ` AS allowed
+    FROM kaname.human_sessions s WHERE s.id = $4
 ), ins AS (
     INSERT INTO kaname.token_families (id, client_id, user_id, session_id, scope, acr)
-    SELECT $1, $2, $3, $4, $5, $6 FROM s
+    SELECT $1, $2, $3, $4, $5, $6 FROM (SELECT * FROM s WHERE allowed) s
      WHERE s.ended_at IS NULL AND s.expires_at > now() AND NOT ` + sessionCutOffBySubjectSQL + `
     RETURNING 1
 )
-SELECT (SELECT count(*) FROM s)::int, (SELECT count(*) FROM ins)::int`
+SELECT (SELECT allowed FROM s), (SELECT count(*) FROM ins)::int`
+
+// The only tenant restriction comes from the original server-bound
+// session. An audience, a user's home account or a client-supplied scope
+// cannot narrow a person-wide login. Keep the state lock through commit.
+// Do not take a session row lock after locking a family (logout locks the
+// session first). The binding can be withdrawn but never retargeted.
+const ceremonyScopeSQL = `CASE WHEN s.operation_scope='account' THEN
+    kaname.operation_hold_active_account(s.operation_account_id,s.operation_account_generation) IS TRUE
+    AND EXISTS (SELECT FROM kaname.operation_live_session(s.user_id,s.id,NULL) l
+                WHERE l.scope_mode='account' AND l.account_id=s.operation_account_id
+                AND l.generation=s.operation_account_generation)
+    ELSE true END`
 
 // sessionCutOffBySubjectSQL — сессия `s` отрезана отсечкой своего субъекта:
 // аутентифицирована НЕ ПОЗЖЕ `user_token_revocations.revoke_before`. Правило то
@@ -372,18 +383,21 @@ func (r *OAuthCeremonyRepo) IssueAuthorizationCode(ctx context.Context, in NewAu
 		return wrapPgErr(err, "HumanSession", in.Context.SessionID)
 	}
 
-	var sessionRows, inserted int
+	var scopeAllowed *bool
+	var inserted int
 	if err = tx.QueryRow(ctx, insertFamilyOnLiveSessionSQL,
 		in.Context.FamilyID, in.Context.ClientID, in.Context.UserID,
-		in.Context.SessionID, in.Context.Scope, in.ACR).Scan(&sessionRows, &inserted); err != nil {
+		in.Context.SessionID, in.Context.Scope, in.ACR).Scan(&scopeAllowed, &inserted); err != nil {
 		return wrapPgErr(err, "TokenFamily", in.Context.FamilyID)
 	}
 	switch {
-	case sessionRows == 0:
+	case scopeAllowed == nil:
 		// Сессии НЕТ. Отдельный исход, а не «не жива»: прежняя форма отвергала
 		// это внешним ключом, называя его имя, и слить два разных факта в один
 		// отказ значило бы потерять различение, которое уже было.
 		return fmt.Errorf("%w: session %s", domain.ErrCeremonySessionUnknown, in.Context.SessionID)
+	case !*scopeAllowed:
+		return domain.ErrCeremonyScopeInactive
 	case inserted == 0:
 		// Сессия ЕСТЬ, но не жива. Снятую, истёкшую и отрезанную отсечкой
 		// субъекта предъявителю различать незачем: все три означают «входа, в
@@ -458,8 +472,8 @@ UPDATE kaname.authorization_codes AS c
    AND c.active
    AND c.expires_at > now()
    AND NOT ` + codeSessionCutOffSQL + `
-RETURNING c.family_id, c.client_id, c.user_id, c.session_id, c.scope,
-          c.redirect_uri, c.code_challenge, c.code_challenge_method`
+RETURNING EXISTS (SELECT FROM kaname.human_sessions s
+                  WHERE s.id=c.session_id AND ` + ceremonyScopeSQL + `)`
 
 // ceremonyWriterTx — УРОВЕНЬ ИЗОЛЯЦИИ, на котором исполняется потребление кода
 // (`exchangeCodeSQL` выше), КАЖДЫЙ другой писатель этого порта и транзакция
@@ -619,20 +633,19 @@ func consumeCodeTx(ctx context.Context, tx pgx.Tx, digest string) (int64, error)
 	if _, err := tx.Exec(ctx, lockFamilyOfCodeSQL, digest); err != nil {
 		return 0, wrapPgErr(err, "TokenFamily", "")
 	}
-	rows, err := tx.Query(ctx, exchangeCodeSQL, digest)
-	if err != nil {
+	// The digest is unique. Both callers roll back on error, before any
+	// issuance savepoint. Never return zero rows for a suspended account:
+	// the exchange engine would treat that as replay and revoke the family.
+	var allowed bool
+	err := tx.QueryRow(ctx, exchangeCodeSQL, digest).Scan(&allowed)
+	if err == nil {
+		if !allowed {
+			return 0, domain.ErrCeremonyScopeInactive
+		}
+		return 1, nil
+	}
+	if !stderrors.Is(err, pgx.ErrNoRows) {
 		return 0, wrapPgErr(err, "AuthorizationCode", "")
-	}
-	var consumed int64
-	for rows.Next() {
-		consumed++
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
-		return 0, wrapPgErr(err, "AuthorizationCode", "")
-	}
-	if consumed != 0 {
-		return consumed, nil
 	}
 	why, familyID, err := adjudicatePresented(ctx, tx, codeRefusalSQL, digest, "AuthorizationCode")
 	if err != nil {

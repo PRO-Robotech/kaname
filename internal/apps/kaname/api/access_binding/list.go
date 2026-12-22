@@ -230,6 +230,17 @@ func (u *ListUseCase) Execute(ctx context.Context, f repoab.ListFilter) (ListPag
 		return ListPage{}, shared.MapRepoErr(iamerr.ErrUnavailable)
 	}
 
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, u.queries)
+	if err != nil {
+		return ListPage{}, err
+	}
+	defer view.Close(ctx)
+	bound := *u
+	u = &bound
+	u.repo = view.Repo
+	u.relations = view.Relations
+	u.queries = view.Queries
+
 	// D-9 flat super-gate (parity with Get / ListByScope / ListByAccount /
 	// ListByRole): a cluster-admin enumerates the UNFILTERED page. After the
 	// access-cascade contraction they hold no per-object tuple on

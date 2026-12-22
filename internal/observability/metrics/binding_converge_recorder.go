@@ -12,9 +12,10 @@ import (
 // BindingConvergeOutcomes — ЗАКРЫТЫЙ набор клеток семейства.
 //
 // Собран из констант производителя ([seed.BindingConvergeOutcomeConverged],
-// [seed.BindingConvergeOutcomeFailed]), а не выписан здесь литералами.
+// [seed.BindingConvergeOutcomeDeferred], [seed.BindingConvergeOutcomeFailed]).
 var BindingConvergeOutcomes = []string{
 	seed.BindingConvergeOutcomeConverged,
+	seed.BindingConvergeOutcomeDeferred,
 	seed.BindingConvergeOutcomeFailed,
 }
 
@@ -36,7 +37,7 @@ var BindingConvergeOutcomes = []string{
 // вовсе». Знаменатель считается наравне с числителем.
 //
 // Набор меток ЗАКРЫТ: outcome приходит из констант прохода
-// (converged|failed), никогда из запроса.
+// (converged|deferred|failed), никогда из запроса.
 type BindingConvergeRecorder struct {
 	outcomes *prometheus.CounterVec
 }
@@ -47,8 +48,8 @@ func (r *Registry) NewBindingConvergeRecorder() *BindingConvergeRecorder {
 	rec := &BindingConvergeRecorder{
 		outcomes: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: Namespace + "_binding_converge_total",
-			Help: "Исходы сводящего прохода по выдачам, по одной выдаче за проход: " +
-				"converged — выдача сведена к текущему вычислению; failed — не сведена " +
+			Help: "Исходы сводящего прохода по выдачам, по одной выдаче за проход. " +
+				"converged — выдача сведена. deferred — аккаунт приостановлен. failed — выдача не сведена " +
 				"и после повтора, её лишний кортеж живёт до следующего прохода. " +
 				"Ноль failed значим только вместе с растущим converged.",
 		}, []string{"outcome"}),

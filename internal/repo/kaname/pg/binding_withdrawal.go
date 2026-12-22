@@ -115,6 +115,16 @@ func (p *BindingStageParticipant) withdrawBindingOnce(ctx context.Context, stage
 	if _, err = w.tx.Exec(ctx, `SELECT kaname.authority_binding_withdrawal_sequence_finalize_v3()`); err != nil {
 		return domain.AccessBinding{}, err
 	}
+	// Expiry only removes authority already lost at the final decision
+	// time. The account must still be active for interactive withdrawals.
+	if kind != kaname.BindingWithdrawalExpiry {
+		if stage.policy == nil {
+			return domain.AccessBinding{}, kaname.ErrSourceUnconfirmed
+		}
+		if err = w.requireActiveBinding(ctx, current, stage.policy.nativeBudget); err != nil {
+			return domain.AccessBinding{}, err
+		}
+	}
 	current.Subjects = stage.binding.Subjects
 	if before != nil {
 		native := newLiveAdministrativeChecker(w, p.owner.bundle)

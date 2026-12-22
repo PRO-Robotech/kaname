@@ -249,6 +249,10 @@ func (r *Reconciler) ReconcileBindingForward(ctx context.Context, bindingID doma
 		// ReconcileBinding, и доклад с обеих веток удваивал бы вес чаще пересчитываемых
 		// привязок — то есть перекашивал бы ровно хвост распределения.
 		r.observeSize(desired)
+		desired, _, err = eligibleMembers(ctx, s, bs.Scope, desired, nil)
+		if err != nil {
+			return err
+		}
 		for _, d := range desired {
 			// Только добавление: материализовать ТОЛЬКО выдачи ACTIVE. Вердикт вложенности REJECTED
 			// (чужая область) и его аудит ОСТАЮТСЯ полной асинхронной страховке
@@ -516,12 +520,48 @@ func (r *Reconciler) reconcileObjectForward(ctx context.Context, objectType, obj
 				return nil
 			}
 		}
+		// Resolve all active grants in one call, even when hundreds of
+		// bindings cover this object. Keep the original application order.
+		type candidate struct {
+			binding domain.AccessBindingID
+			member  DesiredMember
+		}
+		var pending []candidate
 		for _, bID := range ids {
 			bs, ok := scopes[bID]
 			if !ok || !bs.Active {
 				continue // удалена / не ACTIVE — материализовать нечего (тот же исход, что был)
 			}
-			if err := r.forwardObjectForBinding(ctx, s, bs, obj, ancestors, col, w); err != nil {
+			desired, err := r.forwardObjectForBinding(bs, obj, ancestors)
+			if err != nil {
+				return err
+			}
+			for _, dm := range desired {
+				if dm.Status == domain.VerificationActive {
+					pending = append(pending, candidate{bID, dm})
+				}
+			}
+		}
+		var held map[MemberCoord]bool
+		if store, ok := s.(deferredTargetStore); ok && len(pending) > 0 {
+			targets := make([]MemberCoord, 0, 2*len(pending))
+			for _, item := range pending {
+				targets = append(targets, desiredCoord(item.member))
+				if anchor := scopeTarget(scopes[item.binding].Scope); anchor.ObjectType != "" {
+					targets = append(targets, anchor)
+				}
+			}
+			held, err = store.DeferredTargets(ctx, targets)
+			if err != nil {
+				return err
+			}
+		}
+		for _, item := range pending {
+			bs := scopes[item.binding]
+			if held[scopeTarget(bs.Scope)] || held[desiredCoord(item.member)] {
+				continue
+			}
+			if err := r.materializeForwardMember(ctx, s, bs, item.member, col, w); err != nil {
 				return err
 			}
 		}
@@ -543,7 +583,7 @@ func (r *Reconciler) reconcileObjectForward(ctx context.Context, objectType, obj
 	return nil
 }
 
-// forwardObjectForBinding материализует кортежи ACTIVE ОДНОГО объекта для
+// forwardObjectForBinding вычисляет желаемых участников одного объекта для
 // одной совпавшей привязки, факты которой вызывающий УЖЕ прочитал (пакетом — см.
 // reconcileObjectForward). НЕ берёт рекомендательную блокировку (ни EXCLUSIVE полного
 // пути, ни SHARE) и НЕ берёт строковую блокировку FOR UPDATE: проход лишь добавляет (см.
@@ -551,8 +591,7 @@ func (r *Reconciler) reconcileObjectForward(ctx context.Context, objectType, obj
 // не меняет; выдачи, которой уже нет или которая не ACTIVE, вызывающий сюда не приносит.
 // Вердикты объекта вне ACTIVE (вложенность REJECTED) ОСТАЮТСЯ полной асинхронной
 // страховке — добавляющий путь никогда не пишет не-выдачу.
-func (r *Reconciler) forwardObjectForBinding(ctx context.Context, s ReconcileStore, bs BindingScope, obj domain.MirrorObject,
-	ancestors *ancestorMemo, col *syncFGACollector, w *forwardWriteSet) error {
+func (r *Reconciler) forwardObjectForBinding(bs BindingScope, obj domain.MirrorObject, ancestors *ancestorMemo) ([]DesiredMember, error) {
 	// Желаемые участники объекта под этой привязкой — выводятся ОБЩИМ
 	//  desiredMembersForObject (минимальные права цели по объекту, сопоставление ветви, вердикт
 	// вложенности, якорь собственной области), поэтому быстрый прямой путь, полный проход с сужением
@@ -562,24 +601,13 @@ func (r *Reconciler) forwardObjectForBinding(ctx context.Context, s ReconcileSto
 	// на кластере нет (сокращение сохранено).
 	anc, err := ancestors.forBinding(bs)
 	if err != nil {
-		return fmt.Errorf("forward: %w", err)
+		return nil, fmt.Errorf("forward: %w", err)
 	}
 	desired, err := desiredMembersForObject(r.cat.Facts(), bs, obj, anc)
 	if err != nil {
-		return fmt.Errorf("forward object compiler: %w", err)
+		return nil, fmt.Errorf("forward object compiler: %w", err)
 	}
-	for _, dm := range desired {
-		if dm.Status != domain.VerificationActive {
-			// Вердикт вложенности REJECTED: добавляющий прямой путь материализует только
-			// выдачи ACTIVE; полной асинхронной страховке принадлежат строка участника REJECTED и
-			// аудит вложенности.
-			continue
-		}
-		if err := r.materializeForwardMember(ctx, s, bs, dm, col, w); err != nil {
-			return err
-		}
-	}
-	return nil
+	return desired, nil
 }
 
 // forwardWriteSet — накопитель записи одного аддитивного прохода. Проход материализует

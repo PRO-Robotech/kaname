@@ -63,7 +63,8 @@ import (
 )
 
 type userReader struct {
-	tx pgx.Tx
+	tx   pgx.Tx
+	view publicView
 }
 
 // userCols — полный набор колонок. `labels` (D-3) — tenant-facing метки,
@@ -145,7 +146,7 @@ func (r *userReader) GetByAccountEmail(ctx context.Context, accountID domain.Acc
 func (r *userReader) MembershipExists(ctx context.Context, userID domain.UserID, accountID domain.AccountID) (bool, error) {
 	var exists bool
 	err := r.tx.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM memberships WHERE user_id = $1 AND account_id = $2)`,
+		`SELECT EXISTS (SELECT 1 FROM memberships WHERE user_id = $1 AND account_id = $2`+r.view.and(activeAccount)+`)`,
 		string(userID), string(accountID)).Scan(&exists)
 	if err != nil {
 		return false, mapErr(err, "", string(userID))
@@ -353,14 +354,19 @@ SELECT s.resource_id
 // источника. Поэтому соединение с личностью здесь обязательно, и оба условия
 // стоят вместе. Держит это `TestBlockedIdentityGainsNoAccountThroughMembership`.
 func (r *userReader) ListAccountsForUser(ctx context.Context, userID domain.UserID) ([]domain.AccountID, error) {
-	rows, err := r.tx.Query(ctx, `
+	const candidates = `
 		SELECT m.account_id
 		  FROM memberships m
 		  JOIN users u ON u.id = m.user_id
 		 WHERE m.user_id = $1 AND m.state = 'ACTIVE' AND u.invite_status = 'ACTIVE'
 		UNION
 		SELECT id FROM accounts WHERE owner_user_id = $1
-		UNION `+activeUserAccountBindingsSQL, string(userID))
+		UNION ` + activeUserAccountBindingsSQL
+	query := candidates
+	if r.view {
+		query = "SELECT account_id FROM (" + candidates + ") memberships_and_grants JOIN kaname.active_account_ids USING (account_id)"
+	}
+	rows, err := r.tx.Query(ctx, query, string(userID))
 	if err != nil {
 		return nil, mapErr(err, "", string(userID))
 	}
@@ -388,9 +394,9 @@ func (r *userReader) ListAccountsForUser(ctx context.Context, userID domain.User
 // Полусоединение, а не соединение: строка человека обязана прийти в ответ ОДИН
 // раз, сколько бы членств ни попало в названный набор. Индекс под предикат —
 // `memberships_user_account_unique (user_id, account_id)` (470001).
-func membershipInAny(argIdx int) string {
+func (r *userReader) membershipInAny(argIdx int) string {
 	return fmt.Sprintf(
-		"EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id AND m.account_id = ANY($%d))",
+		"EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id AND m.account_id = ANY($%d)"+r.view.and("m."+activeAccount)+")",
 		argIdx)
 }
 
@@ -408,7 +414,7 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 	// у него не одна пара на человека. При одном членстве оба источника дают одно
 	// и то же by construction — зеркало 470001 держит их в согласии.
 	if f.AccountID != "" {
-		conditions = append(conditions, membershipInAny(argIdx))
+		conditions = append(conditions, r.membershipInAny(argIdx))
 		args = append(args, []string{string(f.AccountID)})
 		argIdx++
 	}
@@ -423,7 +429,7 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 		for _, acc := range f.AccountIDs {
 			accounts = append(accounts, string(acc))
 		}
-		conditions = append(conditions, membershipInAny(argIdx))
+		conditions = append(conditions, r.membershipInAny(argIdx))
 		args = append(args, accounts)
 		argIdx++
 	}
@@ -534,7 +540,7 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 	// потеряло бы строку до того, как её кто-либо осудил.
 	if f.Candidates != nil {
 		conditions = append(conditions,
-			fmt.Sprintf("(%s OR id = ANY($%d))", membershipInAny(argIdx), argIdx+1))
+			fmt.Sprintf("(%s OR id = ANY($%d))", r.membershipInAny(argIdx), argIdx+1))
 		args = append(args, nonNilStrings(f.Candidates.AccountIDs), nonNilStrings(f.Candidates.ObjectIDs))
 		argIdx += 2
 	}
@@ -575,13 +581,25 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 
 type userWriter struct {
 	userReader
-	// membershipHintSink — обратный указатель в объемлющую writeTx (ставится
-	// `writeTx.UsersW`). Исключение из аккаунта отвергается ОТЛОЖЕННЫМ
-	// триггером, то есть на COMMIT, а не на своём стейтменте: к моменту отказа
-	// вызывающий из виду потерян, и назвать в тексте человека и аккаунт можно
-	// только тем, что писатель оставил здесь. Тот же приём, что у
-	// `ownerFKHintSink` соседа, и по той же причине.
-	membershipHintSink *string
+	// The enclosing transaction owns both the membership fence and
+	// the user/account hint for a deferred refusal at commit.
+	membershipWriter *writeTx
+}
+
+// Signed identity participants and the compatibility Writer already hold
+// the global fence. Cover renewals and no-op removals as well as row changes.
+func (w *writeTx) requireMembershipAccount(ctx context.Context, account domain.AccountID) error {
+	if w == nil {
+		return iamerr.ErrUnavailable
+	}
+	ok, err := w.LockActiveAccounts(ctx, account)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return iamerr.ErrPermissionDenied
+	}
+	return nil
 }
 
 // InsertPending — «человек существует и приглашён в ЭТОТ аккаунт», атомарно и
@@ -597,6 +615,11 @@ type userWriter struct {
 // стейтмента нельзя — между ними встала бы точка, в которой человек есть, а
 // приглашение потерялось.
 func (w *userWriter) InsertPending(ctx context.Context, u domain.User, inviteExpiresAt time.Time) (domain.User, bool, error) {
+	if u.AccountID != "" {
+		if err := w.membershipWriter.requireMembershipAccount(ctx, u.AccountID); err != nil {
+			return domain.User{}, false, err
+		}
+	}
 	now := time.Now().UTC()
 	// СРОК — свойство ВЫДАННОГО приглашения, поэтому он записывается здесь, в
 	// момент выдачи, а не вычисляется при выкупе от времени заведения: правка
@@ -741,7 +764,12 @@ func (w *userWriter) activateInvite(ctx context.Context, userID domain.UserID, a
 		       invite_status = 'ACTIVE'
 		 WHERE id = $3
 		   AND ($4::text IS NULL OR account_id IS NOT DISTINCT FROM NULLIF($4, ''))
-		   AND invite_status = 'PENDING'
+           AND EXISTS (
+             SELECT FROM kaname.memberships m
+             JOIN kaname.active_account_ids a ON a.account_id=m.account_id
+             WHERE m.user_id=users.id AND m.state='PENDING'
+           )
+           AND invite_status = 'PENDING'
 		   AND (invite_expires_at IS NULL OR invite_expires_at > now())
 		   AND email_verified_at IS NOT NULL
 		   %s
@@ -1214,11 +1242,12 @@ func escapeLikePattern(s string) string { return likePatternEscaper.Replace(s) }
 // перехода и называет один аккаунт из многих; править её отсюда значило бы
 // менять предмет, которого этот вызов не касается.
 func (w *userWriter) RemoveMembership(ctx context.Context, userID domain.UserID, accountID domain.AccountID) (bool, error) {
+	if err := w.membershipWriter.requireMembershipAccount(ctx, accountID); err != nil {
+		return false, err
+	}
 	// Подсказка ставится ДО стейтмента: отказ придёт на COMMIT, и к тому моменту
 	// ни человек, ни аккаунт из аргументов уже недоступны отображению ошибок.
-	if w.membershipHintSink != nil {
-		*w.membershipHintSink = string(userID) + "|" + string(accountID)
-	}
+	w.membershipWriter.membershipHint = string(userID) + "|" + string(accountID)
 	// СНЯТИЕ УЧАСТИЯ ОБЕСЦЕНИВАЕТ НЕВЫКУПЛЕННОЕ ПРИГЛАШЕНИЕ — ОДНИМ ОПЕРАТОРОМ
 	// (приёмка ID-MAIL-1, §10 п. 16, MAIL-24/MAIL-46).
 	//

@@ -93,6 +93,7 @@ func (r metadataMutation) nativeCatalogType() string {
 }
 
 type metadataStage struct {
+	account       domain.AccountID
 	mirrorAccount string
 	request       metadataMutation
 	xmin          string
@@ -138,6 +139,7 @@ func (p *MetadataMutationWriters) stage(ctx context.Context, tx pgx.Tx, request 
 		}
 	}
 	var old struct {
+		Account      domain.AccountID   `json:"account_id"`
 		Name         string             `json:"name"`
 		Description  string             `json:"description"`
 		Labels       json.RawMessage    `json:"labels"`
@@ -148,6 +150,17 @@ func (p *MetadataMutationWriters) stage(ctx context.Context, tx pgx.Tx, request 
 	}
 	if err := json.Unmarshal(s.old, &old); err != nil {
 		return nil, err
+	}
+	switch request.table {
+	case "accounts":
+		s.account = domain.AccountID(request.id)
+	case "resource_mirror":
+		s.account = domain.AccountID(s.mirrorAccount)
+	case "projects", "groups", "service_accounts":
+		s.account = old.Account
+	case "users": // Global identity. Its former home account is irrelevant.
+	default:
+		return nil, kaname.ErrSourceUnconfirmed
 	}
 	s.rename = patch.Name != nil && old.Name != request.name
 	if s.rename {
@@ -478,6 +491,11 @@ func (p *MetadataMutationWriters) finalizeMetadataAuthorization(ctx context.Cont
 		}
 		if !lifetime.valid(w, p.policy.bundle) {
 			return nil, kaname.ErrSourceUnconfirmed
+		}
+	}
+	if s.request.table != "users" {
+		if err := w.requireActiveEffect(ctx, s.account, s.plan.nativeBudget); err != nil {
+			return nil, err
 		}
 	}
 	actor := s.plan.request.actor

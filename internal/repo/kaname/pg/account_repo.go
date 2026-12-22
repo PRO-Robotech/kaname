@@ -44,11 +44,11 @@ const accountCols = "id, name, description, labels, owner_user_id, created_at, a
 // `mutable_triplet_update.go`). `owner_user_id` неизменяем и в перечень не
 // входит — вызывающий отвергает его до записи.
 const accountUpdateQ = `UPDATE accounts SET` + mutableTripletSetSQL +
-	` WHERE id = $1 RETURNING ` + accountCols
+	` WHERE id = $1 AND EXISTS (SELECT 1 FROM kaname.active_account_ids s WHERE s.account_id = accounts.id) RETURNING ` + accountCols
 
 // Get — well-formed-but-absent → NotFound с "Account <id> not found".
 func (r *accountReader) Get(ctx context.Context, id domain.AccountID) (domain.Account, error) {
-	q := fmt.Sprintf(`SELECT %s FROM accounts WHERE id = $1`, accountCols)
+	q := fmt.Sprintf(`SELECT %s FROM accounts WHERE id = $1 AND EXISTS (SELECT 1 FROM kaname.active_account_ids s WHERE s.account_id = accounts.id)`, accountCols)
 	row := r.tx.QueryRow(ctx, q, string(id))
 	a, err := scanAccount(row)
 	if err != nil {
@@ -89,7 +89,7 @@ func (r *accountReader) List(ctx context.Context, f account.ListFilter) ([]domai
 		return nil, "", err
 	}
 
-	conditions := []string{}
+	conditions := []string{"EXISTS (SELECT 1 FROM kaname.active_account_ids s WHERE s.account_id = accounts.id)"}
 	args := []any{}
 	argIdx := 1
 	if f.Filter != "" {
@@ -139,10 +139,7 @@ func (r *accountReader) List(ctx context.Context, f account.ListFilter) ([]domai
 		argIdx += 2
 	}
 
-	where := ""
-	if len(conditions) > 0 {
-		where = "WHERE " + strings.Join(conditions, " AND ")
-	}
+	where := "WHERE " + strings.Join(conditions, " AND ")
 	q := fmt.Sprintf(`SELECT %s FROM accounts %s ORDER BY created_at ASC, id ASC LIMIT $%d`,
 		accountCols, where, argIdx)
 	args = append(args, pageSize+1)
@@ -399,7 +396,7 @@ func (w *accountWriter) Delete(ctx context.Context, id domain.AccountID) error {
 	const q = `
 		WITH del AS (
 			DELETE FROM accounts a
-			WHERE a.id = $1
+			WHERE a.id = $1 AND EXISTS (SELECT 1 FROM kaname.active_account_ids s WHERE s.account_id = a.id)
 			  AND NOT EXISTS (SELECT 1 FROM projects         WHERE account_id = $1)
 			  AND NOT EXISTS (SELECT 1 FROM service_accounts WHERE account_id = $1)
 			  AND NOT EXISTS (SELECT 1 FROM groups           WHERE account_id = $1)
@@ -408,7 +405,7 @@ func (w *accountWriter) Delete(ctx context.Context, id domain.AccountID) error {
 		)
 		SELECT
 		  (SELECT count(*) FROM del)::int AS deleted,
-		  EXISTS(SELECT 1 FROM accounts WHERE id = $1) AS account_exists,
+		  EXISTS(SELECT 1 FROM accounts WHERE id = $1 AND EXISTS (SELECT 1 FROM kaname.active_account_ids s WHERE s.account_id = accounts.id)) AS account_exists,
 		  ` + accountDeletionHoldSQL + ` AS holds
 	`
 	var (
@@ -453,7 +450,7 @@ func (w *accountWriter) LockForRemoval(ctx context.Context, id domain.AccountID)
 		return nil, mapErr(err, "", string(id))
 	}
 	var one int
-	err := w.tx.QueryRow(ctx, `SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE`, string(id)).Scan(&one)
+	err := w.tx.QueryRow(ctx, `SELECT 1 FROM accounts WHERE id = $1 AND EXISTS (SELECT 1 FROM kaname.active_account_ids s WHERE s.account_id = accounts.id) FOR UPDATE`, string(id)).Scan(&one)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, iamerr.Wrapf(iamerr.ErrNotFound, "Account %s not found", id)
 	}

@@ -30,6 +30,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iampgtest"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -185,7 +186,8 @@ func newSRCIPredecessorWorld(t *testing.T, subj srciSubject) *srciWorld {
 	if testing.Short() {
 		t.Skip("нужен Postgres: пропуск в -short")
 	}
-	dsn, _ := openSRCIPredecessorDB(t, subj.preceding())
+	dsn, db := openSRCIPredecessorDB(t, subj.preceding())
+	iampgtest.PreSuspensionAccounts(t, db, "")
 	return wireSRCIWorld(t, dsn, subj)
 }
 

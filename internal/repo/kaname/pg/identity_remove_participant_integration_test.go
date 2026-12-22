@@ -74,6 +74,12 @@ func TestIdentityRemoveFromAccountActualWorkersPreparedAndStrict(t *testing.T) {
 			if strict {
 				require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
 			}
+			setGen1Suspension(t, r, r.a, true)
+			snap := identityRemoveSnapshot(t, r, uid)
+			refused := identityRemoveExecute(t, r, p, uid, r.a)
+			require.NotNil(t, refused.Error)
+			require.EqualValues(t, codes.PermissionDenied, refused.Error.Code, refused.Error.Message)
+			require.Equal(t, snap, identityRemoveSnapshot(t, r, uid))
 			require.Nil(t, identityRemoveExecute(t, r, p, uid, r.b).Error)
 			require.Equal(t, before, identityRemoveUserRow(t, r, uid))
 			var remaining []string

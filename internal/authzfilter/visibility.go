@@ -284,6 +284,15 @@ func Visible(ctx context.Context, chk ObjectChecker, subject, objectType, id str
 	return false, nil
 }
 
+// A reader backed by one transaction must serialize the complete check,
+// including subject admission. Independent connections can still fan out.
+func checkWorkers(checker any, parallelism, pending int) int {
+	if serial, ok := checker.(interface{ RequiresSerialChecks() bool }); ok && serial.RequiresSerialChecks() {
+		return min(1, pending)
+	}
+	return min(parallelism, pending)
+}
+
 // VisibleSet returns the subset of `ids` visible to `subject`, as a set. It is
 // the page-scoped form: callers read a page from their OWN database by cursor
 // FIRST (so page_size/page_token validation keeps running before any authz
@@ -328,10 +337,7 @@ func VisibleSet(ctx context.Context, chk ObjectChecker, subject, objectType stri
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	workers := DefaultParallelism
-	if len(pending) < workers {
-		workers = len(pending)
-	}
+	workers := checkWorkers(chk, DefaultParallelism, len(pending))
 	queue := make(chan string)
 
 	var (
@@ -467,10 +473,7 @@ func batchRelationRound(
 	// which keeps the second relation's partitioning deterministic.
 	allowed := make([]bool, len(ids))
 
-	workers := BatchParallelism
-	if len(parts) < workers {
-		workers = len(parts)
-	}
+	workers := checkWorkers(bc, BatchParallelism, len(parts))
 	queue := make(chan partition)
 
 	var (

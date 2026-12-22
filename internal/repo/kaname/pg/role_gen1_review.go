@@ -178,6 +178,9 @@ func (e *enrolledRoleMutations) review(ctx context.Context, conn *pgxpool.Conn, 
 	if err := p.bindPolicyPlanClock(ctx, w, plan, final, scanned, remaining); err != nil {
 		return time.Time{}, err
 	}
+	if err = w.requireActiveRole(ctx, s.request.Role, budget); err != nil {
+		return time.Time{}, err
+	}
 	prepared := &preparedRoleWriteTx{semanticAuthorityWriteTx: newSemanticAuthorityWriter(w, p.bundle), conn: conn, stage: s}
 	if s.grant != nil {
 		if err := s.grant.source.lifetime.bind(w); err != nil {

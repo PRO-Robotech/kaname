@@ -107,6 +107,10 @@ func TestIntegration_ScopeDefaultKnowsNoRetiredTier(t *testing.T) {
 		{"cluster", 1, "кластерный ярус"},
 		{"account", 2, "ярус аккаунта"},
 		{"project", 3, "ярус проекта"},
+		{"vpc_network", 3, "умолчание для сети"},
+		{"compute_instance", 3, "умолчание для экземпляра"},
+		{"user", 3, "умолчание для пользователя"},
+		{"iam_role", 3, "умолчание для роли"},
 		{"nonesuch", 3, "неизвестный вид — ветвь умолчания"},
 	} {
 		t.Run("контроль: "+tc.why+" сохранён", func(t *testing.T) {

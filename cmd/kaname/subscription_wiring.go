@@ -26,6 +26,8 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/authzfilter"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/subscriptionjournal"
 )
 
@@ -36,9 +38,10 @@ import (
 // несужающим сужателем нельзя — за этим методом нет пообъектной проверки на
 // крае, откатываться не на что, и фундамент такую сборку отвергает.
 func buildSubscriptionServer(
-	cfg config.Config, pool *pgxpool.Pool, door subscriptionjournal.Door, logger *slog.Logger,
+	cfg config.Config, pool *pgxpool.Pool, door subscriptionjournal.Door,
+	decisions *kanamepg.PrimaryAccountDecisions, publications *authzsnapshot.Store, logger *slog.Logger,
 ) (subscriptionv1.InternalSubscriptionServiceServer, error) {
-	if door == nil || pool == nil {
+	if door == nil || decisions == nil || pool == nil {
 		return nil, nil
 	}
 
@@ -61,7 +64,7 @@ func buildSubscriptionServer(
 	// списков. Своим он потому, что несёт ветвь снятия, которой списку не нужно
 	// и которой он не достигает: список возвращает только живые строки.
 	narrower := listnarrow.New(
-		subscriptionjournal.NewNarrowClient(door, subscriptionjournal.NewPoolRemovalScopes(pool)),
+		subscriptionjournal.NewNarrowClient(door, subscriptionjournal.NewPoolRemovalScopes(pool)).WithPublications(publications),
 		listnarrow.Config{Relations: subscriptionNarrowRelations()},
 	).WithLogger(logger)
 
@@ -78,7 +81,8 @@ func buildSubscriptionServer(
 	if err != nil {
 		return nil, fmt.Errorf("сервер потока изменений: %w", err)
 	}
-	return srv, nil
+	guarded := subscriptionjournal.GuardDelivery(srv, decisions, publications, gate)
+	return guarded, nil
 }
 
 // subscriptionNarrowRelations — предикат членства ПО ТИПУ, ВЫВЕДЕННЫЙ из

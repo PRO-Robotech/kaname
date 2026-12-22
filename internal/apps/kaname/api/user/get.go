@@ -50,7 +50,12 @@ func (u *GetUserUseCase) Execute(ctx context.Context, id domain.UserID) (domain.
 	if err := shared.ValidateResourceID(string(id), domain.PrefixUser, "user"); err != nil {
 		return domain.User{}, err
 	}
-	rd, err := u.repo.Reader(ctx)
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, nil)
+	if err != nil {
+		return domain.User{}, err
+	}
+	defer view.Close(ctx)
+	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return domain.User{}, shared.MapRepoErr(err)
 	}
@@ -67,7 +72,7 @@ func (u *GetUserUseCase) Execute(ctx context.Context, id domain.UserID) (domain.
 		return got, nil
 	}
 	// Cross-user: v_get on iam_user:<id> OR cluster-admin.
-	allowed, azErr := authzguard.AllowsVGet(ctx, u.relations, "iam_user", string(id))
+	allowed, azErr := authzguard.AllowsVGet(ctx, view.Relations, "iam_user", string(id))
 	if azErr != nil {
 		// The read gate could not be evaluated. Not a denial, and above all not
 		// "does not exist" — say so, and let the client retry.

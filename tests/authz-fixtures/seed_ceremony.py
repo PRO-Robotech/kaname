@@ -881,18 +881,26 @@ def slot_slug(slot: str) -> str:
     return "".join(out)
 
 
-def revoked_binding(http, public, token, bid):
+def revoked_binding(http, public, token, bid, *, audit_reader=None):
     """Public soft revoke: completed operation AND the same retained audit row."""
     code, before = http.json_ask(f"{public}/iam/v1/accessBindings/{bid}", token=token)
     if code != 200 or before.get("id") != bid or before.get("status") != "ACTIVE":
         raise Finding("Esc revoke target is not a visible ACTIVE binding")
     response = own_seed.post_operation(http, public, token,
                                        f"/iam/v1/accessBindings/{bid}:revoke", {}, "Esc public soft revoke")
-    code, retained = http.json_ask(f"{public}/iam/v1/accessBindings/{bid}", token=token)
+    # The last owner loses v_get on the binding as part of this Revoke.
+    # Only the audit read uses the independent administrator. The caller
+    # still performs the mutation and awaits its own operation.
+    url = f"{public}/iam/v1/accessBindings/{bid}"
+    code, retained = http.json_ask(url, token=token if audit_reader is None else audit_reader)
     if ((response.get("id") and (response["id"] != bid or response.get("status") != "REVOKED"))
             or code != 200 or retained.get("id") != bid
             or retained.get("status") != "REVOKED" or not retained.get("revokedAt")):
         raise Finding("Esc soft revoke did not retain the same REVOKED audit row")
+    if audit_reader is not None:
+        code, hidden = http.json_ask(url, token=token)
+        if (code, hidden.get("code")) not in ((403, 7), (404, 5)) or hidden.get("id"):
+            raise Finding("Esc former owner still reads the revoked owner binding")
     say("  ok   Esc public soft revoke: operation done; same binding retained REVOKED")
 
 
@@ -1059,7 +1067,8 @@ def seed_wave(stand, lane, http, mailbox, suffix: str, domain: str,
                 raise Finding("Esc owner binding protection could not be cleared by its owner")
             own_seed.await_operation(http, stand.own, human, op["id"])
     for binding in ordered:
-        revoked_binding(http, stand.own, human, binding["id"])
+        revoked_binding(http, stand.own, human, binding["id"],
+                        audit_reader=boot if binding["id"] == owner_bid else None)
     # Все семь проверок идут после завершённого Revoke владельца, до первого
     # жёсткого удаления привязки. Сохранённое поле владельца переживает потерю прав.
     owner_rights(False)
@@ -1463,11 +1472,15 @@ class _WaveWorld:
             token = kw.get("token", "")
             sub = (self.base.BOOT_PRINCIPAL if token == self.base.BOOT_TOKEN
                    else token_claims(token).get("sub"))
-            if sub in self.esc_subjects and method != "GET":
+            if sub in self.esc_subjects:
                 owner_active = any(b["subjectId"] == sub and b["scopeType"] == "iam.account"
                                    and b["status"] == "ACTIVE" for b in self.esc_bindings.values())
-                if not owner_active:
+                if not owner_active and (method != "GET" or not self.inj.get("esc_owner_still_reads")):
                     return 403, {"code": 7}
+            elif (sub == self.base.BOOT_PRINCIPAL and method == "GET"
+                  and binding["subjectId"] in self.esc_subjects and binding["scopeType"] == "iam.account"
+                  and binding["status"] == "REVOKED" and self.inj.get("esc_audit_unreadable")):
+                return 404, {"code": 5}
             if method == "GET":
                 return 200, dict(binding)
             if method == "PATCH":
@@ -1645,6 +1658,8 @@ def self_test() -> int:
             ("esc_refused", "Esc revoke target is not a visible ACTIVE binding"),
             ("esc_revoke_stale", "Esc soft revoke did not retain the same REVOKED audit row"),
             ("esc_revoke_removes_row", "Esc soft revoke did not retain the same REVOKED audit row"),
+            ("esc_audit_unreadable", "Esc soft revoke did not retain the same REVOKED audit row"),
+            ("esc_owner_still_reads", "Esc former owner still reads the revoked owner binding"),
             ("esc_delete_stale", "Esc binding still readable after completed hard deletion"),
             ("esc_revoke_right_stale", "Esc soft revoke binding-derived right or lawful twin disagrees"),
             ("esc_lawful_twin_denied", "Esc soft revoke binding-derived right or lawful twin disagrees"),

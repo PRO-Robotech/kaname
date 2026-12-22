@@ -64,6 +64,7 @@ func TestParentPrelockMigrationGooseRoundTripRestoresExactPreviousContract(t *te
 	parentPrelockMigrationPrivateACL(t, r)
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname._authority_full_contract_storage_v3()`).Scan(&ready))
 	require.True(t, ready, "текущая цепь 28 pins восстановлена")
+	historicalActiveAccounts(t, r)
 	for _, method := range []string{"account-removal", "account-owner", "user-removal"} {
 		w, err := r.repo.Writer(r.ctx)
 		require.NoError(t, err)

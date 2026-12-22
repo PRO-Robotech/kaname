@@ -233,8 +233,8 @@ func TestGroup_42b_Delete_WithAccessBinding(t *testing.T) {
 	abID := ids.NewID(domain.PrefixAccessBinding)
 	_, err = pool.Exec(ctx, bindingset.With(`
 		INSERT INTO access_bindings (id, subject_type, subject_id, role_id, resource_type, resource_id)
-		VALUES ($1, 'group', $2, $3, 'account', 'acc0000000000000xxxx')`),
-		abID, string(g.ID), seedSystemRoleIDIAMView,
+		VALUES ($1, 'group', $2, $3, 'account', $4)`),
+		abID, string(g.ID), seedSystemRoleIDIAMView, string(acc.ID),
 	)
 	require.NoError(t, err)
 

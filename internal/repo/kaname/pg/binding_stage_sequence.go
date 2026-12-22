@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -111,6 +112,25 @@ func (s *bindingSequenceCapture) verifySnapshot(ctx context.Context, accounts []
 	}
 	return chargeNativePolicyBudget(s.parents.source.budget, rows, reads)
 }
+
+// The fresh spool uses contiguous one-based identities in capture order.
+// Return the SQL owner's command numbers, preserving both original phases.
+func (s *bindingSequenceCapture) finalizeCluster(ctx context.Context, tx pgx.Tx) (time.Time, map[int64]bool, error) {
+	var at time.Time
+	var deferred []int32
+	var rows, reads int
+	budget := s.parents.source.budget
+	if err := tx.QueryRow(ctx, `SELECT decision_at,deferred,logical_rows,logical_reads
+        FROM kaname.authority_cluster_binding_finalize_v4($1,$2,$3)`, string(s.binding), budget.RemainingRows(), budget.RemainingReads()).Scan(&at, &deferred, &rows, &reads); err != nil {
+		return time.Time{}, nil, err
+	}
+	blocked := make(map[int64]bool, len(deferred))
+	for _, n := range deferred {
+		blocked[int64(n)] = true
+	}
+	return at, blocked, chargeNativePolicyBudget(budget, rows, reads)
+}
+
 func (s *bindingSequenceCapture) prepare(ctx context.Context, tx pgx.Tx, id domain.AccessBindingID, accounts []string, epochs []byte) error {
 	if s == nil || s.binding != id || s.parents == nil || s.parents.source.conn != tx.Conn() {
 		return kaname.ErrSourceUnconfirmed

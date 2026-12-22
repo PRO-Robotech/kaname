@@ -235,7 +235,7 @@ func (w recordingWriter) RotateBearer(ctx context.Context, id domain.HumanSessio
 	return w.inner.RotateBearer(ctx, id, digest, presentedAt)
 }
 
-func (w recordingWriter) PresentInSession(ctx context.Context, id domain.HumanSessionID, methods []string, candidate string, digest domain.BearerDigest, presentedAt time.Time) (humansession.PresentedRecord, error) {
+func (w recordingWriter) PresentInSession(ctx context.Context, id domain.HumanSessionID, methods []string, candidate string, digest domain.BearerDigest, presentedAt humansession.PresentationTime) (humansession.PresentedRecord, error) {
 	defer w.rec("PresentInSession")()
 	return w.inner.PresentInSession(ctx, id, methods, candidate, digest, presentedAt)
 }

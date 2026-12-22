@@ -330,11 +330,26 @@ func (e *env) seedAccessBindingFor(t *testing.T, subjectType, subjectID, roleID,
 	tx, err := e.pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
+	var target domain.AccessTarget
+	switch resourceType {
+	case "iam_user", "iam_group", "iam_service_account", "iam_role", "iam_access_binding":
+		target.Resources = []domain.ResourceRef{{Type: authzmap.CatalogTypeName(resourceType), ID: resourceID}}
+		if resourceType == "iam_access_binding" {
+			// The subject's binding has its own project anchor.
+			err = tx.QueryRow(ctx, "SELECT resource_type,resource_id FROM access_bindings WHERE id=$1", resourceID).Scan(&resourceType, &resourceID)
+			require.NoError(t, err)
+			require.Equal(t, "project", resourceType)
+		} else {
+			resourceType, resourceID = "account", string(e.callerAcc)
+		}
+	}
+	encoded, err := relverdict.EncodeTarget(target)
+	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `
 		INSERT INTO access_bindings
-			(id, subject_type, subject_id, role_id, resource_type, resource_id, status, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', $7)`,
-		id, subjectType, subjectID, roleID, resourceType, resourceID, at)
+			(id, subject_type, subject_id, role_id, resource_type, resource_id, status, created_at, target, target_digest)
+		VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', $7, $8, $9)`,
+		id, subjectType, subjectID, roleID, resourceType, resourceID, at, encoded, target.Digest())
 	require.NoError(t, err, "seed access binding for %s:%s on %s:%s",
 		subjectType, subjectID, resourceType, resourceID)
 	_, err = tx.Exec(ctx, `
@@ -412,9 +427,9 @@ func roleName(i int) string { return fmt.Sprintf("rol_seed_%04d", i) }
 // не нашло бы по ней ни одного кандидата: право было бы «видно» вопросу о доступе
 // и невидимо отбору. Ровно этот разрыв фикстура здесь и обязана не заводить.
 //
-// Область — САМ ОБЪЕКТ, а не его предок: пробы этого пакета говорят про ОДИН
-// видимый объект среди многих невидимых, и выдача на предка сделала бы видимыми
-// всех соседей разом.
+// Для аккаунта и проекта выдача ставится на сам якорь. У объектов IAM
+// право ограничено единственной парой типа и ID в target.resources внутри
+// их области. Выдача на весь аккаунт сделала бы видимыми и соседей.
 func (e *env) grantVerb(t *testing.T, subjectType, subjectID, objectType, objectID, verb string) string {
 	t.Helper()
 	return e.seedAccessBindingFor(t, subjectType, subjectID,

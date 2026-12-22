@@ -859,6 +859,10 @@ func (u *fakeUserRdr) ListAccountsForUser(_ context.Context, _ domain.UserID) ([
 // fakeSARdr — minimal service_account.ReaderIface for ListSubjectPrivileges.
 type fakeSARdr struct{ repo *abFakeRepo }
 
+func (r *fakeSARdr) LookupIdentity(ctx context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
+	return r.Get(ctx, id)
+}
+
 func (s *fakeSARdr) Get(_ context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
 	s.repo.mu.Lock()
 	defer s.repo.mu.Unlock()

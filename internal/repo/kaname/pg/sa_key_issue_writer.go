@@ -275,6 +275,18 @@ func (p *SAKeyIssueWriter) open(ctx context.Context, conn *pgxpool.Conn, actor d
 	if err = policy.protectPolicyPlan(ctx, w, plan); err != nil {
 		return nil, err
 	}
+	// The issuer holds the service account and its policy sources. Check
+	// the owner after the final wait, before any key or trust row is written.
+	if err = chargeNativePolicyBudget(plan.nativeBudget, 1, 1); err != nil {
+		return nil, err
+	}
+	var account domain.AccountID
+	if err = tx.QueryRow(ctx, `SELECT account_id FROM ONLY kaname.service_accounts WHERE id=$1`, target).Scan(&account); err != nil {
+		return nil, err
+	}
+	if err = w.requireActiveEffect(ctx, account, plan.nativeBudget); err != nil {
+		return nil, err
+	}
 	return &preparedSAKeyIssue{w, plan, restore, cluster, actor, target}, nil
 }
 

@@ -104,6 +104,12 @@ func TestUserMetadataGen1SignedOperations(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, writer)
 
+			t.Run("seat requires active account lookup", func(t *testing.T) {
+				verifySuspensionReaderSetup(t, r, name, func() error {
+					_, err := kanamepg.NewStagedUserMetadataWriter(r.ctx, r.repo, seatRepo, r.bundle)
+					return err
+				})
+			})
 			t.Run("public admission", func(t *testing.T) {
 				checkSignedLabelAdmission(t, r, actor, user, writer.CreateUserAccessLabelsOperation)
 			})
@@ -191,4 +197,18 @@ func TestUserMetadataGen1SignedOperations(t *testing.T) {
 			require.Equal(t, before, snapshot())
 		})
 	}
+}
+
+func verifySuspensionReaderSetup(t *testing.T, r protocolRig, name string, open func() error) {
+	t.Helper()
+	role := pgx.Identifier{name}.Sanitize()
+	// Run the same production checks after enrollment, loss and restoration.
+	require.NoError(t, open())
+	_, err := r.admin.Exec(r.ctx, "REVOKE SELECT ON TABLE kaname.active_account_ids FROM "+role)
+	require.NoError(t, err)
+	absent := open()
+	_, err = r.admin.Exec(r.ctx, "GRANT SELECT ON TABLE kaname.active_account_ids TO "+role)
+	require.NoError(t, err)
+	require.ErrorIs(t, absent, kaname.ErrSemanticIdentityUnavailable)
+	require.NoError(t, open())
 }

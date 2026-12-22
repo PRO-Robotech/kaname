@@ -362,6 +362,9 @@ func runForwardDeactivationRaceOn(t *testing.T, kind forwardKind, suffix string,
 	forwarder := reconcile.New(ptx, nil, catalogfixture.Source())
 
 	bid, subj = seedRaceBinding(t, ctx, pool, fx, suffix, fix)
+	if deact == expiryDeactivation {
+		(&ledgerProbe{pool: pool, bid: bid}).expireInPast(t)
+	}
 
 	fwdDone := make(chan error, 1)
 	go func() {

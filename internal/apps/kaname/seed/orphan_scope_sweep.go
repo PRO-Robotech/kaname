@@ -56,7 +56,6 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
-	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
@@ -297,21 +296,13 @@ func orphanScopeNoun(rt domain.ResourceType) (string, bool) {
 
 // orphanScopeStillAlive — жива ли строка-владелец области в ЭТОЙ транзакции.
 func orphanScopeStillAlive(ctx context.Context, w kanamerepo.Writer, sc OrphanScope) (bool, error) {
-	var err error
-	switch sc.ResourceType {
-	case domain.ResourceType("project"):
-		_, err = w.Projects().Get(ctx, domain.ProjectID(sc.ResourceID))
-	case domain.ResourceType("account"):
-		_, err = w.Accounts().Get(ctx, domain.AccountID(sc.ResourceID))
-	default:
-		return false, fmt.Errorf("orphan-scope sweep: unsupported scope type %q", sc.ResourceType)
+	// Публичное чтение скрывает приостановленный аккаунт. Снимать выдачи
+	// можно только после проверки самой строки под замком установки.
+	probe, ok := w.(interface {
+		BindingScopeExists(context.Context, domain.ResourceType, string) (bool, error)
+	})
+	if !ok {
+		return false, errors.New("orphan-scope sweep: physical scope check unavailable")
 	}
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, iamerr.ErrNotFound):
-		return false, nil
-	default:
-		return false, err
-	}
+	return probe.BindingScopeExists(ctx, sc.ResourceType, sc.ResourceID)
 }

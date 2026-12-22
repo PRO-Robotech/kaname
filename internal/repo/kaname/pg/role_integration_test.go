@@ -47,6 +47,7 @@ func seedCustomRole(t *testing.T, ctx context.Context, repo *kanamepg.Repository
 	}
 	w, err := repo.Writer(ctx)
 	require.NoError(t, err)
+	defer func() { _ = w.Rollback(ctx) }()
 	out, err := w.RolesW().Insert(ctx, r)
 	require.NoError(t, err)
 	require.NoError(t, w.Commit(ctx))

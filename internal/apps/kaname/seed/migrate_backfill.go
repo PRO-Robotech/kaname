@@ -550,6 +550,8 @@ type BackfillResult struct {
 	// BindingsReconciled — выдач, сведённых проходом (с первой попытки либо
 	// повтором).
 	BindingsReconciled int
+	// BindingsDeferred — выдач, ожидающих восстановления аккаунта.
+	BindingsDeferred int
 	// Chunks — number of listing batches consumed (Executed=true only).
 	Chunks int
 	// BindingsFailed — выдач, не сведённых и после повтора.
@@ -634,7 +636,11 @@ func (r *BackfillRunner) RunOnce(ctx context.Context) (BackfillResult, error) {
 			still = append(still, f)
 			continue
 		}
-		if rerr := r.convergeOne(ctx, f.id); rerr != nil {
+		if rerr := r.convergeOne(ctx, f.id); errors.Is(rerr, kaname.ErrAccountReconcileSuspended) {
+			res.BindingsDeferred++
+			r.observe(BindingConvergeOutcomeDeferred)
+			continue
+		} else if rerr != nil {
 			still = append(still, bindingFailure{id: f.id, err: rerr})
 			continue
 		}
@@ -679,7 +685,10 @@ func (r *BackfillRunner) walk(ctx context.Context, res *BackfillResult, failed *
 				return fmt.Errorf("backfill: sweep cancelled before %s: %w", bID, cerr)
 			}
 			res.BindingsExamined++
-			if rerr := r.convergeOne(ctx, bID); rerr != nil {
+			if rerr := r.convergeOne(ctx, bID); errors.Is(rerr, kaname.ErrAccountReconcileSuspended) {
+				res.BindingsDeferred++
+				r.observe(BindingConvergeOutcomeDeferred)
+			} else if rerr != nil {
 				*failed = append(*failed, bindingFailure{id: bID, err: rerr})
 			} else {
 				res.BindingsReconciled++

@@ -160,6 +160,7 @@ func runExpiryDeactivationEntryPauseRace(t *testing.T, kind forwardKind, suffix 
 	observeCancel()
 	require.NoError(t, err)
 	require.True(t, later, "ПРЕДПОСЫЛКА: durable запись форварда новее начала expiry TX")
+	(&ledgerProbe{pool: pool, bid: bid}).expireInPast(t)
 
 	pause.let()
 	select {

@@ -100,6 +100,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
@@ -108,6 +109,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -372,6 +374,8 @@ func (w *aid36World) accessBindingHandler(store clients.RelationStore, rel *auth
 	repo, ops, pool := w.repo, w.ops, w.pool
 	logger := slog.New(slog.NewTextHandler(devNull{}, nil))
 	src := catalogfixture.Source()
+	plans, err := authzmodel.Shared()
+	require.NoError(w.t, err)
 	return accessbindingapp.NewHandler(
 		accessbindingapp.NewCreateAccessBindingUseCase(repo, ops, src).WithRelationStore(store, logger).WithReconciler(rec),
 		accessbindingapp.NewDeleteAccessBindingUseCase(repo, ops).WithRelationStore(store, logger),
@@ -386,7 +390,7 @@ func (w *aid36World) accessBindingHandler(store clients.RelationStore, rel *auth
 			WithClusterAdmins(kanamepg.NewClusterAdminGrantReader(pool))).
 		WithListAssignableRoles(accessbindingapp.NewListAssignableRolesUseCase(repo).WithRelationStore(store, logger)).
 		WithListByRole(accessbindingapp.NewListByRoleUseCase(repo).WithRelationStore(store, logger)).
-		WithExpandAccess(accessbindingapp.NewExpandAccessUseCase(rel).WithGrantAuthority(repo, store, logger)).
+		WithExpandAccess(accessbindingapp.NewExpandAccessUseCase(kanamepg.NewPrimaryAccountDecisions(pool, plans), logger)).
 		WithRevoke(accessbindingapp.NewRevokeAccessBindingUseCase(repo, ops).WithRelationStore(store, logger))
 }
 
@@ -752,6 +756,17 @@ func TestAccountID36_EveryPathAnswersAStrangerOnce(t *testing.T) {
 		require.False(t, inTable[r.method], r.method)
 		inTable[r.method] = true
 	}
+	// The three session-bound probes run on the trusted gRPC listener in
+	// TestAccountSuspensionStartup, with both generated and supplied IDs.
+	controls := publicreadfixture.SuspensionProbes()
+	require.Len(t, controls, 3)
+	for _, probe := range controls {
+		require.Contains(t, census, probe.Method)
+		require.NotNil(t, probe.Call)
+		require.False(t, inTable[probe.Method])
+		inTable[probe.Method] = true
+	}
+	publicPaths := len(rows) + len(controls)
 	// Эти публичные методы имеют поле resource_id, но не принимают
 	// iam.account. Контроль с настоящим обработчиком и хранилищем —
 	// TestAccountID36_PublicMethodsOutsideAccountScope.
@@ -769,7 +784,7 @@ func TestAccountID36_EveryPathAnswersAStrangerOnce(t *testing.T) {
 		}
 	}
 	sort.Strings(unlisted)
-	t.Logf("AID-36 · файлов %d · кандидатов %d · публичных путей аккаунта %d · без поддержки типа %d · внутренних %d · неучтённых %d", files, len(census), len(rows), len(inTable)-len(rows), len(aid36Excluded), len(unlisted))
+	t.Logf("AID-36 · файлов %d · кандидатов %d · публичных путей аккаунта %d · без поддержки типа %d · внутренних %d · неучтённых %d", files, len(census), publicPaths, len(inTable)-publicPaths, len(aid36Excluded), len(unlisted))
 	require.Empty(t, unlisted, "пути с идентификатором аккаунта без строки AID-36 и без исключения §1.11")
 
 	// Предмет: один ответ постороннему на каждом пути и каждой форме.

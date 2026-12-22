@@ -35,7 +35,8 @@ import (
 )
 
 type roleReader struct {
-	tx pgx.Tx
+	view publicView
+	tx   pgx.Tx
 }
 
 // roleCols — canonical projection. It includes cluster_id + project_id so a
@@ -77,7 +78,7 @@ func (r *roleReader) Get(ctx context.Context, id domain.RoleID) (domain.Role, er
 func (r *roleReader) GetWithVersion(ctx context.Context, id domain.RoleID) (domain.Role, string, error) {
 	var version string
 	row := r.tx.QueryRow(ctx,
-		fmt.Sprintf(`SELECT xmin::text, %s FROM roles WHERE id = $1`, roleCols), string(id))
+		fmt.Sprintf(`SELECT xmin::text, %s FROM roles WHERE id = $1`+r.view.and(activeRole), roleCols), string(id))
 	out, err := scanRoleWithVersion(row, &version)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -351,7 +352,7 @@ func (r *roleReader) List(ctx context.Context, f role.ListFilter) ([]domain.Role
 	if err != nil {
 		return nil, "", err
 	}
-	conditions := []string{}
+	conditions := r.view.where(activeRole)
 	args := []any{}
 	argIdx := 1
 	if f.AccountID != "" {
@@ -491,7 +492,16 @@ func (r *roleReader) ListAssignable(ctx context.Context, resourceType, resourceI
 		scopePred = "(false)"
 	}
 
-	conditions := []string{fmt.Sprintf("(is_system = true OR %s)", scopePred)}
+	conditions := r.view.where(activeRole, fmt.Sprintf("(is_system = true OR %s)", scopePred))
+	// Even global roles must not form an assignable palette for a suspended target.
+	if r.view {
+		switch resourceType {
+		case "account":
+			conditions = append(conditions, "$1 IN (SELECT account_id FROM kaname.active_account_ids)")
+		case "project":
+			conditions = append(conditions, "$1 IN (SELECT id FROM kaname.projects WHERE "+activeAccount+")")
+		}
+	}
 	if f.PageToken != "" {
 		ts, id, err := decodePageToken(f.PageToken)
 		if err != nil {

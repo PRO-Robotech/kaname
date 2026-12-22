@@ -296,6 +296,12 @@ func (r *ResourceDecisionRunner) runResourceDecisionOnce(ctx context.Context, co
 	if err = proposal.recheckCatalogs(ctx, writer, parents); err != nil {
 		return result, err
 	}
+	// An audit-only refusal is still recorded, even for an unknown target.
+	if in.Action != kaname.ResourceDecisionRecordRefusal {
+		if err = writer.requireActiveRegistration(ctx, footprint, authzguard.PermissionDenied()); err != nil {
+			return result, err
+		}
+	}
 	if initial != nil {
 		if err = initial.issuer.recheck(ctx, proposal, writer); err != nil {
 			return result, err

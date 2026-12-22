@@ -1143,7 +1143,7 @@ func TestAccessKey_F7_33_RegistrationDoesNotWriteTheSession(t *testing.T) {
 	t.Parallel()
 	var w access_keys.Writer
 	_, presents := w.(interface {
-		PresentInSession(context.Context, domain.HumanSessionID, []string, string, domain.BearerDigest, time.Time) (humansession.PresentedRecord, error)
+		PresentInSession(context.Context, domain.HumanSessionID, []string, string, domain.BearerDigest, humansession.PresentationTime) (humansession.PresentedRecord, error)
 	})
 	require.False(t, presents, "порт записи ключа не пополняет множество предъявленного (Ф7-33)")
 }

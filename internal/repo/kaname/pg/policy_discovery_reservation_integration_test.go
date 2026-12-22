@@ -43,9 +43,10 @@ func TestFullPolicyDiscoveryReservationOrdersWaitingWriter(t *testing.T) {
 	// readiness is covered by TestServiceAccountCreationRetriesWithReservedFullPolicyCensus.
 	assertWritersReady := func() {
 		t.Helper()
+		kanamepg.RequireReservationUserReady(t, r.ctx, roles)
 		writer, err := roles.InstalledUserAccessLabels(r.ctx)
-		require.NoError(t, err)
-		require.NotNil(t, writer)
+		require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
+		require.Nil(t, writer)
 		kanamepg.RequireReservationCreationReady(t, r.ctx, roles)
 		creation, err := roles.InstalledServiceAccountCreation(r.ctx)
 		require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)

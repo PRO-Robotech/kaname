@@ -15,6 +15,10 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 )
 
+// ErrAccountReconcileSuspended оставляет работу на следующий проход.
+// Только фоновая сверка возвращает этот исход после проверки владельца.
+var ErrAccountReconcileSuspended = errors.New("account reconciliation suspended")
+
 // ErrAccessLabelReconcilePending означает, что наблюдаемое поколение отзыва ещё открыто.
 // Очередь повторяет работу отдельной попыткой и сохраняет неснятое событие.
 var ErrAccessLabelReconcilePending = fmt.Errorf("access label generation still pending: %w", iamerr.ErrUnavailable)

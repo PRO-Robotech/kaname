@@ -72,6 +72,7 @@ type serviceAccountStateMutation struct {
 	enabled bool
 }
 type serviceAccountStateStage struct {
+	account      domain.AccountID
 	request      serviceAccountStateMutation
 	xmin         string
 	auditID      domain.AuditEventID
@@ -125,6 +126,7 @@ func (p *ServiceAccountStateWriters) stage(ctx context.Context, tx pgx.Tx, reque
 		return nil, err
 	}
 	var old struct {
+		Account     domain.AccountID   `json:"account_id"`
 		Name        string             `json:"name"`
 		Owner       string             `json:"owner_user_id"`
 		CreatorType domain.SubjectType `json:"created_by_type"`
@@ -134,6 +136,7 @@ func (p *ServiceAccountStateWriters) stage(ctx context.Context, tx pgx.Tx, reque
 	if err := json.Unmarshal(s.old, &old); err != nil {
 		return nil, err
 	}
+	s.account = old.Account
 	questions := newNativePolicyQuestions()
 	if err := questions.add(actor, "v_update", "iam_service_account", request.id); err != nil {
 		return nil, err
@@ -275,6 +278,9 @@ func (p *ServiceAccountStateWriters) open(ctx context.Context, request serviceAc
 		}
 		if err == nil {
 			_, err = tx.Exec(ctx, `SELECT kaname.authority_scalar_sequence_finalize_v3()`)
+		}
+		if err == nil {
+			err = w.requireActiveEffect(ctx, stage.account, stage.plan.nativeBudget)
 		}
 		if err == nil {
 			semantic := newSemanticAuthorityWriter(w, p.policy.bundle)

@@ -95,6 +95,13 @@ func exchangedClientKinds() []string {
 // pgx.Tx via txAsPgx so pgx stays confined to repo/kaname/pg.
 func (r *SAOAuthClientRepo) Insert(ctx context.Context, txh service.Tx, c domain.ServiceAccountOAuthClient) (domain.ServiceAccountOAuthClient, error) {
 	tx := txAsPgx(txh)
+	found, err := holdSAKeyOwner(ctx, tx, c.SvaID)
+	if err != nil {
+		return domain.ServiceAccountOAuthClient{}, err
+	}
+	if !found {
+		return domain.ServiceAccountOAuthClient{}, iamerr.ErrFailedPrecondition
+	}
 	const q = `
 		INSERT INTO service_account_oauth_clients (
 		    id, sva_id, description, created_by_user_id,
@@ -130,6 +137,34 @@ func (r *SAOAuthClientRepo) Insert(ctx context.Context, txh service.Tx, c domain
 		return domain.ServiceAccountOAuthClient{}, mapErr(err, "", string(c.ID))
 	}
 	return out, nil
+}
+
+// The enrolled issuer uses the final authority fence. Compatibility
+// issuance and owner-bound revocation instead hold the exact service
+// account and the live account generation through commit. This does
+// not change global identity lookup or the key table's sealed trigger set.
+func holdSAKeyOwner(ctx context.Context, tx pgx.Tx, id domain.ServiceAccountID) (bool, error) {
+	const q = `WITH target AS MATERIALIZED (
+        SELECT account_id FROM ONLY kaname.service_accounts WHERE id=$1 FOR SHARE
+    )
+    SELECT kaname.operation_hold_active_account(t.account_id,g.generation)
+    FROM target t LEFT JOIN ONLY kaname.operation_live_instances g
+      ON g.object_type='iam.account' AND g.object_id=t.account_id`
+	var allowed *bool
+	err := tx.QueryRow(ctx, q, id).Scan(&allowed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, mapErr(err, "SAOAuthClient.Owner", "")
+	}
+	if allowed == nil {
+		return false, iamerr.ErrUnavailable
+	}
+	if !*allowed {
+		return false, iamerr.ErrPermissionDenied
+	}
+	return true, nil
 }
 
 // GetServiceAccount — pool-scoped read of the ServiceAccount behind a mapping
@@ -184,7 +219,7 @@ func (r *SAOAuthClientRepo) AccountForServiceAccount(ctx context.Context, id dom
 		enabled   bool
 	)
 	err := r.pool.QueryRow(ctx,
-		`SELECT account_id, enabled FROM service_accounts WHERE id = $1`, string(id)).Scan(&accountID, &enabled)
+		`SELECT account_id, enabled FROM service_accounts WHERE id = $1 AND `+activeAccount, string(id)).Scan(&accountID, &enabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, iamerr.Wrapf(iamerr.ErrNotFound, "ServiceAccount %s not found", id)
 	}
@@ -265,7 +300,8 @@ func (r *SAOAuthClientRepo) List(ctx context.Context, svaID domain.ServiceAccoun
 	q := `SELECT ` + socCols + `
 	        FROM service_account_oauth_clients
 	       WHERE sva_id = $1 AND id > $2
-	       ORDER BY id ASC
+               AND sva_id IN (SELECT id FROM kaname.service_accounts WHERE ` + activeAccount + `)
+           ORDER BY id ASC
 	       LIMIT $3`
 	rows, err := r.pool.Query(ctx, q, string(svaID), pageToken, pageSize+1)
 	if err != nil {
@@ -311,6 +347,10 @@ func (r *SAOAuthClientRepo) DeleteOwnedByID(
 	ownerID domain.ServiceAccountID, id domain.SAOAuthClientID,
 ) (domain.ServiceAccountOAuthClient, time.Time, bool, error) {
 	tx := txAsPgx(txh)
+	found, err := holdSAKeyOwner(ctx, tx, ownerID)
+	if err != nil || !found {
+		return domain.ServiceAccountOAuthClient{}, time.Time{}, false, err
+	}
 	row := tx.QueryRow(ctx,
 		fmt.Sprintf(`DELETE FROM service_account_oauth_clients WHERE id = $1 AND sva_id = $2 RETURNING %s, transaction_timestamp()`, socCols),
 		string(id), string(ownerID))

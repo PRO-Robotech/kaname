@@ -23,7 +23,7 @@ ARTIFACTS = {
     "kind_entry": "own-landing-newman-report-entry",
     "keys": "own-landing-newman-report-keys",
 }
-LANE_COUNTS = {"own": 32, "delegation": 7, "subjects": 19, "identity": 30, "kind_entry": 1, "keys": 8}
+LANE_COUNTS = {"own": 32, "delegation": 7, "subjects": 19, "identity": 33, "kind_entry": 1, "keys": 8}
 PUBLISHED = "iam-published-full-positive"
 RID11 = "registry-installation-rid11"
 RID11_KEY = "GET", "/iam/v1/serviceAccounts/{service_account_id}/keys"
@@ -131,8 +131,8 @@ def static_inputs(pins, source):
     ordinary = pins["ordinary"]
     keys = [(method, path) for method, path, *_ in ordinary]
     keys += [RID11_KEY, *(("POST", path) for _, path, _ in pins["publishedFull"])]
-    need(Counter(row[2] for row in ordinary) == LANE_COUNTS and len(keys) == len(set(keys)) == 101)
-    need(len({(row[3], row[4]) for row in ordinary}) == 97 and len(pins["publishedFull"]) == 3)
+    need(Counter(row[2] for row in ordinary) == LANE_COUNTS and len(keys) == len(set(keys)) == 104)
+    need(len({(row[3], row[4]) for row in ordinary}) == 100 and len(pins["publishedFull"]) == 3)
     patterns = {}
     for key in keys:
         method, template = key

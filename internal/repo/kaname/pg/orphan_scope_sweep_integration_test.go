@@ -162,6 +162,16 @@ func TestOrphanScope_01_RevokesDeadScope_LeavesLiveScopeIntact(t *testing.T) {
 		"по живой области снятие не эмитируется")
 }
 
+// Моделируем устаревшую перепись. Обе строки существуют на момент уборки.
+type staleOrphanScopes struct {
+	*kanamepg.OrphanScopeAdapter
+	scopes []seed.OrphanScope
+}
+
+func (s staleOrphanScopes) ListOrphanBindingScopes(context.Context, int) ([]seed.OrphanScope, error) {
+	return s.scopes, nil
+}
+
 // TestOrphanScope_02_Idempotent — повторный прогон на вычищенном дереве не находит
 // ничего и не пишет ничего (пункт 3 предиката снятия kacho#810).
 func TestOrphanScope_02_Idempotent(t *testing.T) {
@@ -190,6 +200,32 @@ func TestOrphanScope_02_Idempotent(t *testing.T) {
 	assert.Equal(t, 0, second.BindingsRevoked, "повтор не снимает выдач")
 	assert.Equal(t, emittedAfterFirst, countFGAOutbox(t, ctx, pool, "fga.tuple.delete", f.objDead),
 		"повтор не пишет в очередь второй раз")
+
+	t.Run("suspended account and project survive a stale census", func(t *testing.T) {
+		var account, member string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT p.account_id,a.owner_user_id FROM kaname.projects p JOIN kaname.accounts a ON a.id=p.account_id WHERE p.id=$1`, string(f.live)).Scan(&account, &member))
+		grant := insertAB(t, ctx, f.repo, domain.AccessBinding{
+			SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(member),
+			RoleID: domain.SystemViewerRoleID, ResourceType: "account", ResourceID: account,
+		})
+		stale := staleOrphanScopes{kanamepg.NewOrphanScopeAdapter(pool), []seed.OrphanScope{
+			{ResourceType: "project", ResourceID: string(f.live)}, {ResourceType: "account", ResourceID: account},
+		}}
+		tag, err := pool.Exec(ctx, `UPDATE kaname.authority_account_access_state SET suspended=true, revision=revision+1 WHERE account_id=$1`, account)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+		result, err := seed.NewOrphanScopeSweeper(f.repo, stale, seed.OrphanScopeConfig{}).RunOnce(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 2, result.ScopesSkipped)
+		require.Zero(t, result.BindingsRevoked)
+		for _, id := range []domain.AccessBindingID{grant.ID, f.bLive} {
+			_, err = pool.Exec(ctx, `DELETE FROM kaname.access_bindings WHERE id=$1`, string(id))
+			require.ErrorContains(t, err, "Permission denied")
+			require.Equal(t, 1, bindingRowCount(t, ctx, pool, id))
+		}
+		require.Equal(t, 1, ledgerTupleCount(t, ctx, pool, f.bLive))
+		require.Zero(t, countFGAOutbox(t, ctx, pool, "fga.tuple.delete", f.objLive))
+	})
 }
 
 // ── вспомогательное: перепись строк, отношений и сборка уборщика ───────────────

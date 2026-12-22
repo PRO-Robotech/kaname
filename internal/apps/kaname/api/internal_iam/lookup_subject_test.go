@@ -123,6 +123,10 @@ func (r *fakeUserRdr) List(context.Context, repouser.ListFilter) ([]domain.User,
 
 type fakeSARdr struct{ parent *fakeRepo }
 
+func (r *fakeSARdr) LookupIdentity(ctx context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
+	return r.Get(ctx, id)
+}
+
 func (r *fakeSARdr) Get(_ context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
 	if r.parent.sa != nil && r.parent.sa.ID == id {
 		return *r.parent.sa, nil

@@ -18,6 +18,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	ab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
@@ -112,6 +113,22 @@ func TestBindingPublicActualCreateMetadataUpdateRevokeDelete(t *testing.T) {
 	_, err = create.Execute(ctx, input)
 	require.Error(t, err, "prepared не включает decision mode")
 	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+	// Exercise the worker itself. No outer request guard participates.
+	proposal := input
+	proposal.ID = domain.AccessBindingID(ids.NewID("acb"))
+	proposal.SubjectType, proposal.SubjectID = proposal.Subjects[0].Type, proposal.Subjects[0].ID
+	proposal.Status = domain.AccessBindingStatusActive
+	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(owner)}
+	reached := errors.New("apply reached")
+	attempt := func() error {
+		return writers.RunBindingDecision(ctx, actor, proposal, true, nil, func(context.Context, kaname.SemanticAuthorityWriter, domain.AccessBinding, domain.Role) error {
+			return reached
+		})
+	}
+	require.ErrorIs(t, attempt(), reached)
+	setGen1Suspension(t, r, r.a, true)
+	require.ErrorIs(t, attempt(), iamerr.ErrPermissionDenied)
+	setGen1Suspension(t, r, r.a, false)
 	op, err := create.Execute(ctx, input)
 	require.NoError(t, err)
 	require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
@@ -129,6 +146,17 @@ func TestBindingPublicActualCreateMetadataUpdateRevokeDelete(t *testing.T) {
 	require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT grant_capability_version FROM kaname.access_bindings WHERE id=$1`, string(seed)).Scan(&version))
 	require.Zero(t, version)
+	setGen1Suspension(t, r, r.a, true)
+	for _, kind := range []kaname.BindingWithdrawalKind{kaname.BindingWithdrawalRevoke, kaname.BindingWithdrawalDelete} {
+		_, err = staged.WithdrawBinding(ctx, domain.AccessBindingID(id), kind, owner,
+			func(context.Context, kaname.Writer, clients.RelationStore, domain.AccessBinding) error {
+				return reached
+			},
+			func(context.Context, kaname.Writer, domain.AccessBinding) error { return reached })
+		require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
+	}
+	require.Equal(t, domain.AccessBindingStatusActive, bindingRow(t, r, domain.AccessBindingID(id)).Status)
+	setGen1Suspension(t, r, r.a, false)
 	op, err = revoke.Execute(ctx, domain.AccessBindingID(id))
 	require.NoError(t, err)
 	require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
@@ -333,12 +361,24 @@ func TestBindingWithdrawalExpiryAfterActualFoldWaitAndLiveTwin(t *testing.T) {
 			id := stageBinding(t, r, r.a, false)
 			require.NoError(t, bindingStageEngine(t, r, nil).ReconcileBinding(r.ctx, id))
 			b := bindingRow(t, r, id)
+			plans, err := authzmodel.Shared()
+			require.NoError(t, err)
+			primary := kanamepg.NewPrimaryAccountDecisions(r.runtime, plans)
+			canRead := func(want bool) {
+				t.Helper()
+				allowed, e := primary.Check(r.ctx, "user:"+string(b.Subjects[0].ID), "viewer", "iam_group:"+groups[0])
+				require.NoError(t, e)
+				require.Equal(t, want, allowed)
+			}
+			canRead(true)
 			interval := "1 hour"
 			if expired {
 				interval = "3 seconds"
 			}
 			var until time.Time
 			require.NoError(t, r.runtime.QueryRow(r.ctx, `UPDATE kaname.access_bindings SET expires_at=clock_timestamp()+$2::interval WHERE id=$1 RETURNING expires_at`, string(id), interval).Scan(&until))
+			setGen1Suspension(t, r, r.a, true)
+			canRead(false)
 			blocker, err := r.runtime.Begin(r.ctx)
 			require.NoError(t, err)
 			lifecycleRollback(t, blocker)
@@ -373,6 +413,9 @@ func TestBindingWithdrawalExpiryAfterActualFoldWaitAndLiveTwin(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
+			canRead(false)
+			setGen1Suspension(t, r, r.a, false)
+			canRead(!expired)
 			got := bindingRow(t, r, id)
 			if expired {
 				require.Equal(t, domain.AccessBindingStatusRevoked, got.Status)
@@ -454,6 +497,24 @@ func TestBindingMutationBackstopRequiresBothOldNewAccounts(t *testing.T) {
 	defer func() { _ = forged.Rollback(context.WithoutCancel(r.ctx)) }()
 	require.Error(t, forged.AccessBindingsW().EmitRelationWrite(r.ctx, []ab.RelationTuple{{User: "account:" + r.b, Relation: "account", Object: "iam_access_binding:" + string(id)}}))
 	require.NoError(t, forged.Rollback(r.ctx))
+	// Holding both keys proves coverage, not permission to move a grant.
+	for _, blocked := range []string{r.a, r.b} {
+		setGen1Suspension(t, r, blocked, true)
+		tx, err := r.runtime.Begin(r.ctx)
+		require.NoError(t, err)
+		lifecycleRollback(t, tx)
+		in := r.intent(r.a, r.b)
+		in.Kind = kaname.AuthorityBinding
+		r.enter(t, tx, in, "participant")
+		_, err = tx.Exec(r.ctx, `UPDATE kaname.access_bindings SET resource_id=$2 WHERE id=$1 AND resource_id=$3`, string(id), r.b, r.a)
+		var rejection *pgconn.PgError
+		require.ErrorAs(t, err, &rejection)
+		require.Equal(t, "42501", rejection.Code)
+		require.Equal(t, "account_scope_suspended", rejection.ConstraintName)
+		require.NoError(t, tx.Rollback(r.ctx))
+		require.Equal(t, r.a, bindingRow(t, r, id).ResourceID)
+		setGen1Suspension(t, r, blocked, false)
+	}
 	for _, accounts := range [][]string{{r.a}, {r.b}, {r.a, r.b}} {
 		tx, err := r.runtime.Begin(r.ctx)
 		require.NoError(t, err)

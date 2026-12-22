@@ -65,8 +65,15 @@ func (r *fakeWhoAmIReader) Accounts() account.ReaderIface {
 }
 func (r *fakeWhoAmIReader) Projects() project.ReaderIface { return nil }
 func (r *fakeWhoAmIReader) Users() user.ReaderIface       { return &fakeUserRdr{parent: r.parent} }
+
+type whoIdentity struct{ service_account.ReaderIface }
+
+func (whoIdentity) LookupIdentity(_ context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
+	return domain.ServiceAccount{ID: id, Name: "ci-bot", Enabled: true}, nil
+}
+
 func (r *fakeWhoAmIReader) ServiceAccounts() service_account.ReaderIface {
-	return nil
+	return whoIdentity{}
 }
 func (r *fakeWhoAmIReader) Groups() group.ReaderIface { return nil }
 func (r *fakeWhoAmIReader) Roles() role.ReaderIface   { return &fakeRoleRdr{parent: r.parent} }
@@ -418,7 +425,7 @@ func TestWhoAmI_ServiceAccount_NoAccountListing(t *testing.T) {
 	}
 	uc := NewWhoAmIUseCase(repo, nil)
 	ctx := operations.WithPrincipal(context.Background(),
-		operations.Principal{Type: "service_account", ID: "sva00000000000000abc", DisplayName: "ci-bot"})
+		operations.Principal{Type: "service_account", ID: "sva00000000000000abc", DisplayName: "stale"})
 
 	res, err := uc.Execute(ctx)
 	if err != nil {
@@ -431,7 +438,7 @@ func TestWhoAmI_ServiceAccount_NoAccountListing(t *testing.T) {
 		t.Errorf("expected empty user_id for SA principal; got %q", res.UserID)
 	}
 	if res.DisplayName != "ci-bot" {
-		t.Errorf("expected display_name from principal; got %q", res.DisplayName)
+		t.Errorf("expected display_name from the current service account; got %q", res.DisplayName)
 	}
 	if len(res.Accounts) != 0 {
 		t.Errorf("expected zero accounts; got %d", len(res.Accounts))

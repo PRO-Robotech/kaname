@@ -13,6 +13,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -117,7 +118,9 @@ func (p *GroupMembershipParticipant) GroupMembershipWriter(ctx context.Context, 
 			same = (actual.global && fence.Mode() == kaname.AuthorityFenceGlobal) || (!actual.global && fence.Mode() == kaname.AuthorityFenceAccounts && slices.EqualFunc(actual.accounts, fence.Accounts(), func(a string, b domain.AccountID) bool { return a == string(b) }))
 		}
 		if same && ctx.Err() == nil {
-			return w, nil
+			if err = w.requireActiveGroup(ctx, m.GroupID, &relverdict.AdministrativeReadBudget{}); err == nil {
+				return w, nil
+			}
 		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		rollbackErr := w.Rollback(cleanup)

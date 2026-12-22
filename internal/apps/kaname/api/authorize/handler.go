@@ -336,6 +336,9 @@ func (h *Handler) ListSubjects(ctx context.Context, req *iamv1.ListSubjectsReque
 		if strings.HasPrefix(err.Error(), "Illegal argument") {
 			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
+		if stderrors.Is(err, iamerr.ErrPermissionDenied) {
+			return nil, status.Error(codes.PermissionDenied, "permission denied")
+		}
 		slog.ErrorContext(ctx, "authorize backend unavailable", "op", "ListSubjects", "err", err.Error())
 		return nil, status.Error(codes.Unavailable, msgAuthzUnavailable)
 	}
@@ -394,6 +397,9 @@ func (h *Handler) ExpandRelations(ctx context.Context, req *iamv1.ExpandRelation
 	if err != nil {
 		if strings.HasPrefix(err.Error(), "Illegal argument") {
 			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		if stderrors.Is(err, iamerr.ErrPermissionDenied) {
+			return nil, status.Error(codes.PermissionDenied, "permission denied")
 		}
 		slog.ErrorContext(ctx, "authorize backend unavailable", "op", "ExpandRelations", "err", err.Error())
 		return nil, status.Error(codes.Unavailable, msgAuthzUnavailable)

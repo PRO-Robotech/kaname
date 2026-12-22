@@ -32,6 +32,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/PRO-Robotech/corelib/listnarrow"
+	"github.com/PRO-Robotech/corelib/subscription"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
@@ -95,6 +97,28 @@ func TestIntegration_RemovalReachesTheGrantHolderAndNobodyElse(t *testing.T) {
 	require.False(t, ask(stranger, "iam_group:grp-1"),
 		"постороннему живая группа видна быть не должна")
 
+	plans, err := authzmodel.Shared()
+	require.NoError(t, err)
+	decisions := kanamepg.NewPrimaryAccountDecisions(pool, plans)
+	change := func(kind, id, action string) subscription.Row {
+		t.Helper()
+		row := subscription.Row{Kind: kind, ID: id, Change: action}
+		require.NoError(t, pool.QueryRow(ctx, `SELECT sequence_no,project_id FROM kaname.resource_journal
+ WHERE resource_kind=$1 AND resource_id=$2 AND event_type=$3 ORDER BY sequence_no DESC LIMIT 1`, kind, id, action).Scan(&row.Position, &row.ProjectID))
+		return row
+	}
+	visible := func(row subscription.Row, want bool) {
+		t.Helper()
+		for _, s := range []string{holder, stranger} {
+			got, e := decisions.SubscriptionVisible(ctx, s, row)
+			require.NoError(t, e)
+			require.Equal(t, want && s == holder, got, "%s %s %s", s, row.Kind, row.Change)
+		}
+	}
+	first := change("iam_group", "grp-1", "CREATED")
+	visible(first, true)
+	visible(change("iam_service_account", "sva-1", "CREATED"), true)
+	visible(change("iam_access_binding", "acb-1", "CREATED"), true)
 	_, err = db.ExecContext(ctx, `DELETE FROM kaname.groups WHERE id = 'grp-1'`)
 	require.NoError(t, err)
 
@@ -120,4 +144,35 @@ func TestIntegration_RemovalReachesTheGrantHolderAndNobodyElse(t *testing.T) {
 		"снятие доезжает до держателя выдачи и НЕ доезжает до постороннего: "+
 			"первое — предмет полосы, второе — граница, без которой она была бы "+
 			"расширением доступа, а не доставкой события")
+
+	removed := change("iam_group", "grp-1", "DELETED")
+	visible(first, false)
+	visible(removed, true)
+	// The same subject can see both incarnations. Neither earlier
+	// message may be authorized through the new group's permissions.
+	_, err = db.ExecContext(ctx, `
+   INSERT INTO kaname.groups(id,account_id,name) VALUES ('grp-1','acc-1','brief');
+   DELETE FROM kaname.groups WHERE id='grp-1';
+   INSERT INTO kaname.groups(id,account_id,name) VALUES ('grp-1','acc-1','again');`)
+	require.NoError(t, err)
+	current := change("iam_group", "grp-1", "CREATED")
+	require.Greater(t, current.Position, removed.Position)
+	visible(first, false)
+	visible(removed, false)
+	visible(current, true)
+	brief := first
+	require.NoError(t, pool.QueryRow(ctx, `SELECT sequence_no FROM kaname.resource_journal
+ WHERE resource_kind='iam_group' AND resource_id='grp-1' AND event_type='CREATED' AND sequence_no>$1 AND sequence_no<$2`, removed.Position, current.Position).Scan(&brief.Position))
+	visible(brief, false)
+	wrong := current
+	wrong.Change = "DELETED"
+	_, err = decisions.SubscriptionVisible(ctx, holder, wrong)
+	require.ErrorIs(t, err, subscriptionjournal.ErrPositionGone)
+	_, err = db.ExecContext(ctx, "DELETE FROM kaname.resource_journal WHERE sequence_no=$1", first.Position)
+	require.NoError(t, err)
+	var kept bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM kaname_history.subscription_origin WHERE sequence_no=$1)`, first.Position).Scan(&kept))
+	require.False(t, kept)
+	_, err = decisions.SubscriptionVisible(ctx, holder, first)
+	require.ErrorIs(t, err, subscriptionjournal.ErrPositionGone)
 }

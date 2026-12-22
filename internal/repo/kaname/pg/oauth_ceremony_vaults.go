@@ -486,7 +486,7 @@ func (v *CeremonyVaults) ConsumeAuthorizationCode(ctx context.Context, signature
 	if !ok {
 		n, err := v.repo.ConsumeAuthorizationCode(ctx, signature)
 		if err != nil {
-			return oauthceremony.StoreOutcome{}, cutOffIsNoGrant(err)
+			return oauthceremony.StoreOutcome{}, ceremonyGrantRefusal(err)
 		}
 		return oauthceremony.RowsTouched(n), nil
 	}
@@ -517,7 +517,7 @@ func (v *CeremonyVaults) ConsumeAuthorizationCode(ctx context.Context, signature
 		// Ноль строк либо отказ: писать нечего, и замок держать незачем.
 		_ = tx.Rollback(ctx)
 		if err != nil {
-			return oauthceremony.StoreOutcome{}, cutOffIsNoGrant(err)
+			return oauthceremony.StoreOutcome{}, ceremonyGrantRefusal(err)
 		}
 		return oauthceremony.RowsTouched(consumed), nil
 	}
@@ -525,11 +525,11 @@ func (v *CeremonyVaults) ConsumeAuthorizationCode(ctx context.Context, signature
 	return oauthceremony.RowsTouched(consumed), nil
 }
 
-// cutOffIsNoGrant — отказ по отсечке субъекта порту фундамента говорит «записи
-// нет»: грант, по которому пришли, отрезан. Причина остаётся в цепочке для
-// журнала; прочие отказы — как есть.
-func cutOffIsNoGrant(err error) error {
-	if stderrors.Is(err, domain.ErrCeremonySubjectCutOff) {
+// A subject cutoff and an inactive account both mean that the grant
+// cannot be used. Keep the specific cause for the HTTP error mapping.
+// Returning zero affected rows would instead report a replay.
+func ceremonyGrantRefusal(err error) error {
+	if stderrors.Is(err, domain.ErrCeremonySubjectCutOff) || stderrors.Is(err, domain.ErrCeremonyScopeInactive) {
 		return fmt.Errorf("%w: %w", oauthceremony.ErrGrantNotFound, err)
 	}
 	return err
@@ -547,7 +547,7 @@ func refuseCutOffRefresh(ctx context.Context, tx pgx.Tx, digest string) error {
 	if why != presentedCutOff {
 		return nil
 	}
-	return cutOffIsNoGrant(fmt.Errorf("%w: family %s", domain.ErrCeremonySubjectCutOff, familyID))
+	return ceremonyGrantRefusal(fmt.Errorf("%w: family %s", domain.ErrCeremonySubjectCutOff, familyID))
 }
 
 // querier — транзакция запроса, если погашение её открыло, иначе пул.
@@ -669,7 +669,8 @@ func (v *CeremonyVaults) FetchRefreshToken(ctx context.Context, signature string
 // отдельно (`refuseCutOffRefresh`). Замок берётся на строке токена и только
 // на ней: подзапрос отсечки строк не запирает.
 const lockRefreshForRotationSQL = `
-SELECT 1 FROM kaname.refresh_tokens t
+SELECT EXISTS (SELECT FROM kaname.human_sessions s WHERE s.id=t.session_id AND ` + ceremonyScopeSQL + `)
+ FROM kaname.refresh_tokens t
  WHERE t.token_digest = $1 AND t.family_id = $2 AND t.active AND t.expires_at > now()
    AND NOT ` + refreshSessionCutOffSQL + `
    FOR UPDATE`
@@ -690,21 +691,23 @@ func (v *CeremonyVaults) RotateRefreshToken(ctx context.Context, grantID, signat
 	if _, err := u.tx.Exec(ctx, lockFamilyOfRefreshSQL, signature); err != nil {
 		return oauthceremony.StoreOutcome{}, wrapPgErr(err, "TokenFamily", grantID)
 	}
-	tag, err := u.tx.Exec(ctx, lockRefreshForRotationSQL, signature, grantID)
-	if err != nil {
-		return oauthceremony.StoreOutcome{}, wrapPgErr(err, "RefreshToken", grantID)
-	}
-	if tag.RowsAffected() == 0 {
+	var allowed bool
+	err = u.tx.QueryRow(ctx, lockRefreshForRotationSQL, signature, grantID).Scan(&allowed)
+	switch {
+	case stderrors.Is(err, pgx.ErrNoRows):
 		if err := refuseCutOffRefresh(ctx, u.tx, signature); err != nil {
 			return oauthceremony.StoreOutcome{}, err
 		}
+		return oauthceremony.RowsTouched(0), nil
+	case err != nil:
+		return oauthceremony.StoreOutcome{}, wrapPgErr(err, "RefreshToken", grantID)
+	case !allowed:
+		return oauthceremony.StoreOutcome{}, ceremonyGrantRefusal(domain.ErrCeremonyScopeInactive)
 	}
-	if tag.RowsAffected() == 1 {
-		u.mu.Lock()
-		u.pending = &pendingRotation{familyID: grantID, digest: signature}
-		u.mu.Unlock()
-	}
-	return oauthceremony.RowsTouched(tag.RowsAffected()), nil
+	u.mu.Lock()
+	u.pending = &pendingRotation{familyID: grantID, digest: signature}
+	u.mu.Unlock()
+	return oauthceremony.RowsTouched(1), nil
 }
 
 // StoreRefreshToken заводит токен обновления: в обороте — преемника той же

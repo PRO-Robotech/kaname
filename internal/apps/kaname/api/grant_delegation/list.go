@@ -59,10 +59,16 @@ func (u *ListGrantDelegationsUseCase) Execute(ctx context.Context, in ListInput)
 		return nil, "", err
 	}
 	account := domain.AccountID(in.AccountID)
-	if err := requireAccountGrantAuthority(ctx, u.repo, u.relations, account); err != nil {
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, nil)
+	if err != nil {
 		return nil, "", err
 	}
-	rd, err := u.repo.Reader(ctx)
+	defer view.Close(ctx)
+
+	if err := requireAccountGrantAuthority(ctx, view.Repo, view.Relations, account); err != nil {
+		return nil, "", err
+	}
+	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return nil, "", shared.MapRepoErr(err)
 	}

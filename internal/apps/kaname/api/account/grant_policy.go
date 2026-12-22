@@ -13,6 +13,18 @@ import (
 // которая получилась бы после пересчёта селекторов.
 func GrantDeclarations() []grantpolicy.CatalogDeclaration {
 	return []grantpolicy.CatalogDeclaration{
+		{FullMethod: iamv1.AccountService_GetSuspensionStatus_FullMethodName, Effect: grantpolicy.UnchangedAccess},
+		{
+			FullMethod: iamv1.AccountService_Suspend_FullMethodName,
+			Effect:     grantpolicy.ChangesHolders, Direction: grantpolicy.WithdrawsAccess,
+			WithdrawalAuthority: grantpolicy.TargetAccountSuspensionWithdrawal,
+		},
+		{
+			// Restores only surviving grants. The writer confirms the operator
+			// on the account again after acquiring the decision locks.
+			FullMethod: iamv1.AccountService_Resume_FullMethodName,
+			Effect:     grantpolicy.ChangesHolders, Direction: grantpolicy.ExpandsOrMixesAccess, RequiresCheck: true,
+		},
 		{
 			// GetAccountUseCase.Execute (get.go) читает Reader.Accounts().Get;
 			// AllowsVGet только проверяет видимость.

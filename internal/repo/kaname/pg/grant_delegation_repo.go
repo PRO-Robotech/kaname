@@ -28,7 +28,8 @@ import (
 )
 
 type gdReader struct {
-	tx pgx.Tx
+	view publicView
+	tx   pgx.Tx
 }
 
 type gdWriter struct {
@@ -37,7 +38,7 @@ type gdWriter struct {
 
 // GrantDelegations — читатель делегирований на транзакции читателя выдач.
 func (r *abReader) GrantDelegations() grant_delegation.ReaderIface {
-	return &gdReader{tx: r.tx}
+	return &gdReader{tx: r.tx, view: r.view}
 }
 
 // GrantDelegationsW — писатель делегирований на транзакции писателя выдач.
@@ -100,7 +101,7 @@ func grantDelegationNotFound(id domain.GrantDelegationID) error {
 // Get — делегирование по идентификатору.
 func (r *gdReader) Get(ctx context.Context, id domain.GrantDelegationID) (domain.GrantDelegation, error) {
 	d, err := scanGrantDelegation(r.tx.QueryRow(ctx,
-		fmt.Sprintf(`SELECT %s FROM kaname.grant_delegations WHERE id = $1`, gdCols), string(id)))
+		fmt.Sprintf(`SELECT %s FROM kaname.grant_delegations WHERE id = $1`+r.view.and(activeAccount), gdCols), string(id)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.GrantDelegation{}, grantDelegationNotFound(id)
 	}
@@ -115,7 +116,7 @@ func (r *gdReader) Get(ctx context.Context, id domain.GrantDelegationID) (domain
 func (r *gdReader) ActiveFor(ctx context.Context, accountID domain.AccountID, delegate domain.ServiceAccountID) (domain.GrantDelegation, error) {
 	d, err := scanGrantDelegation(r.tx.QueryRow(ctx,
 		fmt.Sprintf(`SELECT %s FROM kaname.grant_delegations
-		              WHERE account_id = $1 AND delegate_id = $2 AND status = 'ACTIVE'`, gdCols),
+		              WHERE account_id = $1 AND delegate_id = $2 AND status = 'ACTIVE'`+r.view.and(activeAccount), gdCols),
 		string(accountID), string(delegate)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.GrantDelegation{}, iamerr.Wrapf(iamerr.ErrNotFound,
@@ -135,7 +136,7 @@ func (r *gdReader) List(ctx context.Context, accountID domain.AccountID, f grant
 	if err != nil {
 		return nil, "", err
 	}
-	conditions := []string{"account_id = $1"}
+	conditions := r.view.where(activeAccount, "account_id = $1")
 	args := []any{string(accountID)}
 	if f.PageToken != "" {
 		ts, id, derr := decodePageToken(f.PageToken)

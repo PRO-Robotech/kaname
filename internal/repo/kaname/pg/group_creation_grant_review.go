@@ -166,6 +166,12 @@ func (c *groupCreationCensus) checkGrantAt(ctx context.Context, w *plannedSemant
 		return kaname.ErrSourceUnconfirmed
 	}
 	account := r.scopes[0]
+	if account.Type != "account" {
+		return kaname.ErrSourceUnconfirmed
+	}
+	if err := w.requireActiveEffect(ctx, domain.AccountID(account.ID), c.held.source.budget); err != nil {
+		return err
+	}
 	allowed, err := w.SemanticRelationChecker().Check(ctx, subjectPolicyKey(c.actor), "editor", "account:"+account.ID)
 	if err != nil {
 		return err

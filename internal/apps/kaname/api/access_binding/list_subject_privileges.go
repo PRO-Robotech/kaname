@@ -189,7 +189,13 @@ func (u *ListSubjectPrivilegesUseCase) Execute(ctx context.Context, subjectType 
 	// Предикат несёт анти-анонимного стража, требование быть НАЗЫВАЕМЫМ модели
 	// прав, резолв субъекта с ПРИДЕРЖАННЫМ ответом об отсутствии и три полосы
 	// допуска.
-	dec, err := subjectReadAuthority(ctx, u.repo, u.relations, subjectType, subjectID)
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, u.queries)
+	if err != nil {
+		return nil, "", err
+	}
+	defer view.Close(ctx)
+
+	dec, err := subjectReadAuthority(ctx, view.Repo, view.Relations, subjectType, subjectID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -201,7 +207,7 @@ func (u *ListSubjectPrivilegesUseCase) Execute(ctx context.Context, subjectType 
 	}
 
 	// 9. Enriched repo read (JOIN role_name, keyset paginated).
-	rd, err := u.repo.Reader(ctx)
+	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return nil, "", shared.MapRepoErr(err)
 	}
@@ -218,7 +224,7 @@ func (u *ListSubjectPrivilegesUseCase) Execute(ctx context.Context, subjectType 
 	// прочитать по идентификатору. Вопрос идёт через ТУ ЖЕ функцию, которой
 	// пользуются List / ListByScope / ListByAccount, — второе написание того же
 	// вопроса разошлось бы с ними молча.
-	visible, verr := visibleOnNarrowedPage(ctx, u.queries, privilegeBindingIDs(out))
+	visible, verr := visibleOnNarrowedPage(ctx, view.Queries, privilegeBindingIDs(out))
 	if verr != nil {
 		return nil, "", verr
 	}

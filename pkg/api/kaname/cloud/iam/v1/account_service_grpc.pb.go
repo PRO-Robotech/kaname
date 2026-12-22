@@ -23,13 +23,16 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AccountService_Get_FullMethodName               = "/kaname.cloud.iam.v1.AccountService/Get"
-	AccountService_List_FullMethodName              = "/kaname.cloud.iam.v1.AccountService/List"
-	AccountService_Create_FullMethodName            = "/kaname.cloud.iam.v1.AccountService/Create"
-	AccountService_Update_FullMethodName            = "/kaname.cloud.iam.v1.AccountService/Update"
-	AccountService_Delete_FullMethodName            = "/kaname.cloud.iam.v1.AccountService/Delete"
-	AccountService_ListOperations_FullMethodName    = "/kaname.cloud.iam.v1.AccountService/ListOperations"
-	AccountService_ListAllOperations_FullMethodName = "/kaname.cloud.iam.v1.AccountService/ListAllOperations"
+	AccountService_Get_FullMethodName                 = "/kaname.cloud.iam.v1.AccountService/Get"
+	AccountService_List_FullMethodName                = "/kaname.cloud.iam.v1.AccountService/List"
+	AccountService_Create_FullMethodName              = "/kaname.cloud.iam.v1.AccountService/Create"
+	AccountService_Update_FullMethodName              = "/kaname.cloud.iam.v1.AccountService/Update"
+	AccountService_Delete_FullMethodName              = "/kaname.cloud.iam.v1.AccountService/Delete"
+	AccountService_Suspend_FullMethodName             = "/kaname.cloud.iam.v1.AccountService/Suspend"
+	AccountService_Resume_FullMethodName              = "/kaname.cloud.iam.v1.AccountService/Resume"
+	AccountService_GetSuspensionStatus_FullMethodName = "/kaname.cloud.iam.v1.AccountService/GetSuspensionStatus"
+	AccountService_ListOperations_FullMethodName      = "/kaname.cloud.iam.v1.AccountService/ListOperations"
+	AccountService_ListAllOperations_FullMethodName   = "/kaname.cloud.iam.v1.AccountService/ListAllOperations"
 )
 
 // AccountServiceClient is the client API for AccountService service.
@@ -63,6 +66,17 @@ type AccountServiceClient interface {
 	// is the first step of a self-registered tenant leaving the platform: delete
 	// the projects, then the Account, then the identity (`UserService.Delete`).
 	Delete(ctx context.Context, in *DeleteAccountRequest, opts ...grpc.CallOption) (*operation.Operation, error)
+	// Suspend access to the account in Kaname.
+	// Requires the platform operator role and a TOTP step-up in this session
+	// within the last five minutes, including when returning a previous operation.
+	Suspend(ctx context.Context, in *SuspendAccountRequest, opts ...grpc.CallOption) (*operation.Operation, error)
+	// Restore access to the specified suspended revision.
+	// Requires the platform operator role and a TOTP step-up in this session
+	// within the last five minutes, including when returning a previous operation.
+	Resume(ctx context.Context, in *ResumeAccountRequest, opts ...grpc.CallOption) (*operation.Operation, error)
+	// Read only the access state. The handler checks the current owner or
+	// platform operator even while ordinary account reads are suspended.
+	GetSuspensionStatus(ctx context.Context, in *GetAccountSuspensionStatusRequest, opts ...grpc.CallOption) (*AccountSuspensionStatus, error)
 	// Lists short operation outcomes for the current resource instance.
 	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(ctx context.Context, in *ListAccountOperationsRequest, opts ...grpc.CallOption) (*ListAccountOperationsResponse, error)
@@ -133,6 +147,36 @@ func (c *accountServiceClient) Delete(ctx context.Context, in *DeleteAccountRequ
 	return out, nil
 }
 
+func (c *accountServiceClient) Suspend(ctx context.Context, in *SuspendAccountRequest, opts ...grpc.CallOption) (*operation.Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(operation.Operation)
+	err := c.cc.Invoke(ctx, AccountService_Suspend_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) Resume(ctx context.Context, in *ResumeAccountRequest, opts ...grpc.CallOption) (*operation.Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(operation.Operation)
+	err := c.cc.Invoke(ctx, AccountService_Resume_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) GetSuspensionStatus(ctx context.Context, in *GetAccountSuspensionStatusRequest, opts ...grpc.CallOption) (*AccountSuspensionStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AccountSuspensionStatus)
+	err := c.cc.Invoke(ctx, AccountService_GetSuspensionStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *accountServiceClient) ListOperations(ctx context.Context, in *ListAccountOperationsRequest, opts ...grpc.CallOption) (*ListAccountOperationsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListAccountOperationsResponse)
@@ -184,6 +228,17 @@ type AccountServiceServer interface {
 	// is the first step of a self-registered tenant leaving the platform: delete
 	// the projects, then the Account, then the identity (`UserService.Delete`).
 	Delete(context.Context, *DeleteAccountRequest) (*operation.Operation, error)
+	// Suspend access to the account in Kaname.
+	// Requires the platform operator role and a TOTP step-up in this session
+	// within the last five minutes, including when returning a previous operation.
+	Suspend(context.Context, *SuspendAccountRequest) (*operation.Operation, error)
+	// Restore access to the specified suspended revision.
+	// Requires the platform operator role and a TOTP step-up in this session
+	// within the last five minutes, including when returning a previous operation.
+	Resume(context.Context, *ResumeAccountRequest) (*operation.Operation, error)
+	// Read only the access state. The handler checks the current owner or
+	// platform operator even while ordinary account reads are suspended.
+	GetSuspensionStatus(context.Context, *GetAccountSuspensionStatusRequest) (*AccountSuspensionStatus, error)
 	// Lists short operation outcomes for the current resource instance.
 	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(context.Context, *ListAccountOperationsRequest) (*ListAccountOperationsResponse, error)
@@ -218,6 +273,15 @@ func (UnimplementedAccountServiceServer) Update(context.Context, *UpdateAccountR
 }
 func (UnimplementedAccountServiceServer) Delete(context.Context, *DeleteAccountRequest) (*operation.Operation, error) {
 	return nil, status.Error(codes.Unimplemented, "method Delete not implemented")
+}
+func (UnimplementedAccountServiceServer) Suspend(context.Context, *SuspendAccountRequest) (*operation.Operation, error) {
+	return nil, status.Error(codes.Unimplemented, "method Suspend not implemented")
+}
+func (UnimplementedAccountServiceServer) Resume(context.Context, *ResumeAccountRequest) (*operation.Operation, error) {
+	return nil, status.Error(codes.Unimplemented, "method Resume not implemented")
+}
+func (UnimplementedAccountServiceServer) GetSuspensionStatus(context.Context, *GetAccountSuspensionStatusRequest) (*AccountSuspensionStatus, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetSuspensionStatus not implemented")
 }
 func (UnimplementedAccountServiceServer) ListOperations(context.Context, *ListAccountOperationsRequest) (*ListAccountOperationsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListOperations not implemented")
@@ -336,6 +400,60 @@ func _AccountService_Delete_Handler(srv interface{}, ctx context.Context, dec fu
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AccountService_Suspend_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SuspendAccountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).Suspend(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_Suspend_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).Suspend(ctx, req.(*SuspendAccountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_Resume_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResumeAccountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).Resume(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_Resume_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).Resume(ctx, req.(*ResumeAccountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_GetSuspensionStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAccountSuspensionStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).GetSuspensionStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_GetSuspensionStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).GetSuspensionStatus(ctx, req.(*GetAccountSuspensionStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AccountService_ListOperations_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListAccountOperationsRequest)
 	if err := dec(in); err != nil {
@@ -398,6 +516,18 @@ var AccountService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Delete",
 			Handler:    _AccountService_Delete_Handler,
+		},
+		{
+			MethodName: "Suspend",
+			Handler:    _AccountService_Suspend_Handler,
+		},
+		{
+			MethodName: "Resume",
+			Handler:    _AccountService_Resume_Handler,
+		},
+		{
+			MethodName: "GetSuspensionStatus",
+			Handler:    _AccountService_GetSuspensionStatus_Handler,
 		},
 		{
 			MethodName: "ListOperations",

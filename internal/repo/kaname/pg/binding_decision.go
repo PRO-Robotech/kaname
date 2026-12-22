@@ -533,6 +533,9 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 			return err
 		}
 	}
+	if err = w.requireActiveBinding(ctx, b, plan.nativeBudget); err != nil {
+		return err
+	}
 	if b.RoleID != roleID {
 		return kaname.ErrAuthorityClassificationChanged
 	}

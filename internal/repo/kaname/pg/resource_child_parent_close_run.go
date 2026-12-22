@@ -121,6 +121,9 @@ func (r *ResourceDecisionRunner) runChildParentCloseOnce(ctx context.Context, co
 	if err = proposal.recheckCatalogs(ctx, writer, stage.parents); err != nil {
 		return time.Time{}, err
 	}
+	if err = writer.requireActiveRegistration(ctx, stage.footprint, authzguard.PermissionDenied()); err != nil {
+		return time.Time{}, err
+	}
 	if err = proposal.finalize(ctx, writer, lifetime, budget); err != nil {
 		return time.Time{}, stage.authorization.finalAuthorityError(err)
 	}

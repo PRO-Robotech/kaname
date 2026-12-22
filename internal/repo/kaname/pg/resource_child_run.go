@@ -141,6 +141,9 @@ func (r *ResourceDecisionRunner) runUserChildRegistrationOnce(ctx context.Contex
 	if err = proposal.recheckCatalogs(ctx, writer, stage.parents); err != nil {
 		return time.Time{}, err
 	}
+	if err = writer.requireActiveRegistration(ctx, *stage.footprint, childPermissionDenied); err != nil {
+		return time.Time{}, err
+	}
 	if stage.grant != nil {
 		if err = stage.grant.hold(ctx, proposal, writer); err != nil {
 			return time.Time{}, err

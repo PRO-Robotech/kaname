@@ -48,6 +48,7 @@ type policyWriteRequest struct {
 	roleNative           *roleNativeRequest
 	groupNative          *groupAdditionNativeRequest
 	serviceRestore       *serviceAccountRestoreSnapshot
+	suspension           *accountAccessGate
 
 	// Shared with the native group candidate snapshot when supplied.
 	remainingReceiptBytes *int
@@ -247,8 +248,20 @@ func (p *GrantPolicyWriters) discoverPolicyPlanWithRows(ctx context.Context, tx 
 	if err := chargeNativePolicyBudget(nativeBudget, initialRows, 2+in.consumedReads); err != nil {
 		return nil, err
 	}
+	const isolationSQL = "SELECT current_setting('transaction_isolation')"
 	var isolation string
-	if err := tx.QueryRow(ctx, `SELECT current_setting('transaction_isolation')`).Scan(&isolation); err != nil {
+	if in.suspension != nil {
+		// A missing owner cannot be planned. Reject it on the discovery
+		// snapshot just like a foreign account, before resolving authority.
+		// A present row never grants access. The locked decision still runs.
+		err := tx.QueryRow(ctx, isolationSQL+" FROM ONLY kaname.accounts WHERE id=$1", string(in.suspension.state.Account)).Scan(&isolation)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, accessDenied()
+		}
+		if err != nil {
+			return nil, err
+		}
+	} else if err := tx.QueryRow(ctx, isolationSQL).Scan(&isolation); err != nil {
 		return nil, err
 	}
 	if isolation != "repeatable read" {

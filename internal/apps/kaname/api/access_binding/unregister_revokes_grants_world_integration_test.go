@@ -158,7 +158,7 @@ func (w *urxWorld) rewire() {
 	del := accessbindingapp.NewDeleteAccessBindingUseCase(w.repo, w.ops).WithRelationStore(w.door, nil)
 	lsp := accessbindingapp.NewListSubjectPrivilegesUseCase(w.repo).WithRelationStore(w.door, nil).WithRelationQueries(w.door)
 	list := accessbindingapp.NewListUseCase(w.repo).WithRelationStore(w.door).WithRelationQueries(w.door)
-	expand := accessbindingapp.NewExpandAccessUseCase(w.door).WithGrantAuthority(w.repo, w.door, nil)
+	expand := accessbindingapp.NewFixtureExpansion(w.door, w.repo, w.door, nil)
 	revoke := accessbindingapp.NewRevokeAccessBindingUseCase(w.repo, w.ops).WithRelationStore(w.door, nil)
 	w.abx = accessbindingapp.NewHandler(create, del, get, nil, nil, nil, lsp).
 		WithList(list).WithExpandAccess(expand).WithRevoke(revoke)

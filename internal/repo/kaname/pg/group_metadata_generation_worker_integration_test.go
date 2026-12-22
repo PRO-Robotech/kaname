@@ -83,6 +83,14 @@ func TestResourceObjectWorkerRetiresExistingGroupGeneration(t *testing.T) {
 	groupID, projectID := string(group.ID), f.scenes[1].Project
 	generation := seedGeneration(t, groupID, projectID, "{}")
 	requireGeneration(t, groupID, projectID, generation, true)
+	// The pending group and the affected project belong to different
+	// accounts. Both must be active before the generation can retire.
+	for _, scene := range f.scenes {
+		setGen1Suspension(t, r, scene.Account, true)
+		require.ErrorIs(t, f.engine.ReconcileObject(r.ctx, "iam.project", projectID), kaname.ErrAccountReconcileSuspended)
+		requireGeneration(t, groupID, projectID, generation, true)
+		setGen1Suspension(t, r, scene.Account, false)
+	}
 	resourcePublicRequireNoError(t, f.engine.ReconcileObject(r.ctx, "iam.project", projectID))
 	requireGeneration(t, groupID, projectID, generation, false)
 	// Повтор уже обработанного события видит чистый снимок.
