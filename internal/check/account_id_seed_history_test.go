@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -23,14 +24,29 @@ import (
 // AID-39 observes both ends of a rename. The live form gate deliberately
 // resolves through the rename, which would lose the historical collision.
 type accountSeedHistory struct {
-	counts   map[string]int
-	roles    map[string]string
-	system   bool
-	findings []string
+	counts      map[string]int
+	transitions map[accountSeedRoleTransition]int
+	system      bool
+	findings    []string
+}
+
+const (
+	accountSeedBaseline = "0001_initial.sql"
+	accountSeedRoleMove = "20261214090000_system_roles_carry_canonical_ids.sql"
+)
+
+type accountSeedRoleTransition struct {
+	insertFile string
+	seedRename
+}
+
+var accountSeedRoleTransitions = []accountSeedRoleTransition{
+	{accountSeedBaseline, seedRename{file: accountSeedRoleMove, table: "kaname.roles", from: "rol000000000sysadmin", to: "rol58ksy03r9xd053my3"}},
+	{accountSeedBaseline, seedRename{file: accountSeedRoleMove, table: "kaname.roles", from: "rol000000000sysviewer", to: "rol6ht762gm6sj2cdvan"}},
 }
 
 func inspectAccountSeedHistory(sources map[string]string) accountSeedHistory {
-	result := accountSeedHistory{counts: map[string]int{}, roles: map[string]string{}}
+	result := accountSeedHistory{counts: map[string]int{}, transitions: map[accountSeedRoleTransition]int{}}
 	var names []string
 	for path := range sources {
 		names = append(names, path)
@@ -62,16 +78,20 @@ func inspectAccountSeedHistory(sources map[string]string) accountSeedHistory {
 					continue
 				}
 				if table == "kaname.roles" {
-					result.roles[move.to] = id
+					result.transitions[accountSeedRoleTransition{path, move}]++
 				}
 				checkID(move.file, table, move.to)
 				id = move.to
 			}
 		}
 	}
-	for _, target := range []string{domain.SystemAdminRoleID, domain.SystemViewerRoleID} {
-		if result.roles[target] == "" {
-			result.findings = append(result.findings, "missing system role transition to "+target)
+	if len(result.counts) == 0 {
+		result.findings = append(result.findings, "migration history contains no seeded IDs")
+	}
+	for _, transition := range accountSeedRoleTransitions {
+		if n := result.transitions[transition]; n != 1 {
+			result.findings = append(result.findings, fmt.Sprintf("%s: expected one system role transition %s (%s) -> %s, found %d",
+				transition.file, transition.from, transition.insertFile, transition.to, n))
 		}
 	}
 	return result
@@ -85,18 +105,19 @@ func TestAccountIDSeedHistory(t *testing.T) {
 	for _, p := range paths {
 		data, err := os.ReadFile(p) // #nosec G304 -- indexed migrations in this repository
 		require.NoError(t, err)
-		sources[filepath.Base(p)] = string(data)
+		name := filepath.Base(p)
+		require.NotContains(t, sources, name, "duplicate migration filename %s", p)
+		sources[name] = string(data)
 	}
 	history := inspectAccountSeedHistory(sources)
 	t.Logf("migrations=%d id counts=%v", len(sources), history.counts)
 	require.Empty(t, history.findings)
 	require.NotEmpty(t, history.counts)
 	require.True(t, history.system)
-	for _, target := range []string{domain.SystemAdminRoleID, domain.SystemViewerRoleID} {
-		before := history.roles[target]
-		require.Equal(t, domain.AccountIDReserved, domain.JudgeAccountID(before))
-		require.Equal(t, domain.AccountIDReserved, domain.JudgeAccountID(target))
-		t.Logf("role %s -> %s", before, target)
+	for _, transition := range accountSeedRoleTransitions {
+		require.Equal(t, domain.AccountIDReserved, domain.JudgeAccountID(transition.from))
+		require.Equal(t, domain.AccountIDReserved, domain.JudgeAccountID(transition.to))
+		t.Logf("role %s (%s) -> %s (%s)", transition.from, transition.insertFile, transition.to, transition.file)
 	}
 	// Change just the ID of the added role. The production verdict does not
 	// depend on which seed history was loaded.
@@ -140,16 +161,40 @@ END $seed$;`
 		require.Contains(t, got.findings[0], "kaname.roles")
 	}
 	delete(sources, injected)
-	const change = "20261214090000_system_roles_carry_canonical_ids.sql"
-	original := sources[change]
+	original := sources[accountSeedRoleMove]
 	require.NotEmpty(t, original)
-	for target, prior := range history.roles {
-		if target != domain.SystemAdminRoleID && target != domain.SystemViewerRoleID {
-			continue
-		}
-		sources[change] = strings.Replace(original, "SET id = '"+target+"' WHERE id = '"+prior+"'", "SET id = id WHERE id = '"+prior+"'", 1)
-		require.Equal(t, []string{"missing system role transition to " + target}, inspectAccountSeedHistory(sources).findings)
-		sources[change] = original
+	for _, transition := range accountSeedRoleTransitions {
+		t.Run("without "+transition.from, func(t *testing.T) {
+			statement := fmt.Sprintf("UPDATE %s SET id = '%s' WHERE id = '%s';", transition.table, transition.to, transition.from)
+			require.Equal(t, 1, strings.Count(original, statement))
+			sources[transition.file] = strings.Replace(original, statement, "NULL;", 1)
+			t.Cleanup(func() { sources[transition.file] = original })
+			findings := inspectAccountSeedHistory(sources).findings
+			require.Len(t, findings, 1)
+			require.Contains(t, findings[0], transition.from)
+			require.Contains(t, findings[0], transition.to)
+			require.Contains(t, findings[0], transition.file)
+		})
+		require.Empty(t, inspectAccountSeedHistory(sources).findings)
 	}
-	require.Empty(t, inspectAccountSeedHistory(sources).findings)
+	delete(sources, accountSeedRoleMove)
+	missing := inspectAccountSeedHistory(sources).findings
+	require.Len(t, missing, len(accountSeedRoleTransitions))
+	for i, transition := range accountSeedRoleTransitions {
+		require.Contains(t, missing[i], transition.from)
+		require.Contains(t, missing[i], transition.file)
+	}
+	require.Contains(t, inspectAccountSeedHistory(nil).findings, "migration history contains no seeded IDs")
+}
+
+// TestAccountIDRecognizerSource is the file predicate from AID-39.
+func TestAccountIDRecognizerSource(t *testing.T) {
+	const file = "account_id_form.go"
+	path := platformtree.RequirePath(t, "services/iam/internal/domain/"+file)
+	data, err := os.ReadFile(path) // #nosec G304 -- resolved repository source for AID-39
+	require.NoError(t, err)
+	require.NotEmpty(t, strings.TrimSpace(string(data)), "%s", path)
+	catalogCalls := regexp.MustCompile(`KnownPrefixes\(|KnownHyphenPrefixes\(|HasKnownPrefix\(|corevalidate\.`)
+	require.NotRegexp(t, catalogCalls, string(data), "%s calls a foundation catalog", path)
+	t.Logf("%s: bytes=%d foundation catalog references=0", file, len(data))
 }
