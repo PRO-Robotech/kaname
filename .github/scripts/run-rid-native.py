@@ -270,6 +270,7 @@ RID10_NESTED = frozenset({
 })
 RID07_NEWMAN_SOURCE = "cmd/kaname/installation_newman_conflict_test.go"
 RID07_NEWMAN_PHASE_MARKER = "RID07_NEWMAN_PHASE"
+RID07_CATALOG_ONLY_SOURCE = "cmd/kaname/installation_public_lifecycle_fixture_test.go"
 RID10_SNAPSHOT_SOURCE = "cmd/kaname/installation_newman_midrun_test.go"
 RID10_PHASE_MARKER = "RID10_PHASE"
 RID12_NEWMAN_SOURCE = "cmd/kaname/installation_newman_closed_shape_test.go"
@@ -1908,10 +1909,18 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
 
 
 def startup_diagnostics(evidence, root_test, predicates, diagnostics, binary_sha):
-    # Только первый fail, уже связанный с точным require.NoError после StartBase.
+    # Только первый fail на точной проверке результата запуска.
     site = diagnostics.get("firstFailureSite", {})
     if diagnostics.get("status") != "complete" or site.get("status") != "matched":
         return {"status": "first-failure-site-unavailable"}
+    conflict_case = "independent_lawful_role_target_subject_creator_conflicts_each_FAILED_PRECONDITION"
+    catalog_only = (
+        root_test == CASES["registry-installation-rid07"][0]
+        and conflict_case in predicates
+        and site.get("file") == RID07_CATALOG_ONLY_SOURCE
+        and site.get("test") in {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]
+                                 if name.startswith(conflict_case + "/")}
+    )
     fixture_source = "cmd/kaname/installation_native_fixture_test.go"
     names = {root_test + "/" + name for name in predicates}
     if root_test == CATALOG_PUBLICATION_TEST:
@@ -1920,7 +1929,14 @@ def startup_diagnostics(evidence, root_test, predicates, diagnostics, binary_sha
         names = {name + "/" + mode for name in names for mode in ("S1", "S2")}
     if root_test == CASES["registry-installation-rid02"][0]:
         names.update(root_test + "/" + name for name in RID02_NESTED)
-    if site.get("file") != fixture_source or site.get("test") not in names:
+    serve_dir = "serve-001"
+    wrong_site = "not-first-startbase-failure"
+    if catalog_only:
+        fixture_source = RID07_CATALOG_ONLY_SOURCE
+        # 003 — уже проверенный отказ установки, 004 — восстановление каталога.
+        serve_dir = "serve-004"
+        wrong_site = "not-first-catalog-only-failure"
+    elif site.get("file") != fixture_source or site.get("test") not in names:
         return {"status": "not-first-startbase-failure"}
     try:
         source_lines = (ROOT / fixture_source).read_text(encoding="utf-8").splitlines()
@@ -1928,13 +1944,17 @@ def startup_diagnostics(evidence, root_test, predicates, diagnostics, binary_sha
         return {"status": "unavailable-fixture-source"}
     location = site.get("line")
     if type(location) is not int or not 2 <= location <= len(source_lines):
-        return {"status": "not-first-startbase-failure"}
+        return {"status": wrong_site}
     tail = [line.strip() for line in source_lines[max(0, location - 5):location]]
     stock_base = ["base, err := session.StartBase(ctx, f.writerPlan)", "require.NoError(t, err)"]
     selectable_base = ["base, err = options.accessLabelGiven.authority.startBase(t, f)", "} else {",
                        "base, err = session.StartBase(ctx, f.writerPlan)", "}", "require.NoError(t, err)"]
-    if tail[-2:] != stock_base and tail != selectable_base:
-        return {"status": "not-first-startbase-failure"}
+    if catalog_only:
+        if tail[-2:] != ["p, err := w.f.session.StartMountedCatalogOnly(w.f.given.ctx, input, w.delivery.RegistrationWriters, dir)",
+                         "require.NoError(t, err)"]:
+            return {"status": wrong_site}
+    elif tail[-2:] != stock_base and tail != selectable_base:
+        return {"status": wrong_site}
     name = site["test"]
     events = diagnostics.get("events", [])
     first = next((i for i, row in enumerate(events) if row.get("action") == "fail"), None)
@@ -1979,18 +1999,22 @@ def startup_diagnostics(evidence, root_test, predicates, diagnostics, binary_sha
 
     try:
         need(receipt(("test-identity.json",)) == {"testIdentity": name})
-        process = receipt(("serve-001", "process", "process.json"))
-        terminal = receipt(("serve-001", "process", "terminal.json"))
+        process_dir = (serve_dir, "process")
+        process = receipt((*process_dir, "process.json"))
+        terminal = receipt((*process_dir, "terminal.json"))
+        wait = receipt((*process_dir, "catalog-only-await.json")) if catalog_only else None
         result = {"status": "observed", "process": "receipt-absent", "terminal": "receipt-absent"}
+        if catalog_only:
+            result.update(phase="catalog-only", readinessWait={"status": "receipt-absent"})
         if process is None:
-            need(terminal is None)
+            need(terminal is None and wait is None)
             return result  # Не утверждаем, что exec точно не происходил без process receipt.
         need(type(process) is dict and set(process) == {"pid", "binarySHA256", "configSHA256"})
         need(type(process["pid"]) is int and 0 < process["pid"] <= 2147483647)
         need(isinstance(binary_sha, str) and re.fullmatch(r"[a-f0-9]{64}", binary_sha))
         need(process["binarySHA256"] == binary_sha)
         need(isinstance(process["configSHA256"], str) and re.fullmatch(r"[a-f0-9]{64}", process["configSHA256"]))
-        config = read(("serve-001", "config.yaml"), 65536)
+        config = read((serve_dir, "config.yaml"), 65536)
         need(config is not None and hashlib.sha256(config).hexdigest() == process["configSHA256"])
         result["process"] = "matched-binary-and-config"
         if terminal is not None:
@@ -1998,6 +2022,18 @@ def startup_diagnostics(evidence, root_test, predicates, diagnostics, binary_sha
             need(type(terminal["pid"]) is int and terminal["pid"] == process["pid"] and terminal["exited"] is True)
             need(type(terminal["exitCode"]) is int and -1 <= terminal["exitCode"] <= 255)
             result.update(terminal="matched-process", exitCode=terminal["exitCode"])
+        if catalog_only:
+            if wait is None:
+                return result
+            need(type(wait) is dict and set(wait) == {"pid", "outcome", "stage"})
+            need(type(wait["pid"]) is int and wait["pid"] == process["pid"])
+            need(wait["outcome"] in ("process-exited", "deadline", "canceled"))
+            need(wait["stage"] in ("not-probed", "tls", "jwks", "readyz", "unknown"))
+            result["readinessWait"] = {"status": "matched-process", "outcome": wait["outcome"], "stage": wait["stage"]}
+            # terminal.json после очистки не доказывает выход во время AwaitReady.
+            if wait["outcome"] != "process-exited":
+                return result
+            need(terminal is not None)
         # main.go bootstrap logger пишет эти четыре сообщения только в stderr.
         messages = {"refusal domain declaration failed": "refusal-domain",
                     "config load failed": "config-load", "config validation failed": "config-validation",
@@ -2016,7 +2052,7 @@ def startup_diagnostics(evidence, root_test, predicates, diagnostics, binary_sha
                     "internal listener mTLS creds: ": "internal-listener-mtls",
                     "metrics listener mTLS config: ": "metrics-listener-mtls"}
         try:
-            raw = read(("serve-001", "process", "stderr.jsonl"), 262144)
+            raw = read((*process_dir, "stderr.jsonl"), 262144)
             if raw is None:
                 result["bootstrap"] = {"status": "log-absent"}
                 return result

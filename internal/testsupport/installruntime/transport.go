@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PRO-Robotech/corelib/grpcsrv"
@@ -80,7 +81,7 @@ func NewWire(pki, publicURL, issuanceURL, jwksURL string) (*Wire, error) {
 func (w *Wire) Close() { w.http.CloseIdleConnections() }
 
 func (w *Wire) ListenersReady(ctx context.Context) error {
-	for _, port := range w.ports.All() {
+	if err := checkNativeListeners(ctx, w.ports, func(ctx context.Context, port int) error {
 		dialer := tls.Dialer{Config: w.publicTLS.Clone()}
 		conn, err := dialer.DialContext(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err != nil {
@@ -89,8 +90,31 @@ func (w *Wire) ListenersReady(ctx context.Context) error {
 		if err := conn.Close(); err != nil {
 			return fmt.Errorf("закрытие проверочного TLS соединения не выполнено")
 		}
+		return nil
+	}); err != nil {
+		return &probeError{"tls", err}
 	}
-	return w.JWKSReady(ctx)
+	if err := w.JWKSReady(ctx); err != nil {
+		return &probeError{"jwks", err}
+	}
+	return nil
+}
+
+// Пока первый порт закрыт, одной пробы достаточно. Остальные семь
+// рукопожатий независимы и делят тот же срок одной попытки. Ждём все
+// результаты, даже при ошибке, чтобы попытки не перекрывались.
+func checkNativeListeners(ctx context.Context, ports NativePorts, probe func(context.Context, int) error) error {
+	all := ports.All()
+	if err := probe(ctx, all[0]); err != nil {
+		return err
+	}
+	var group sync.WaitGroup
+	results := make([]error, len(all)-1)
+	for i, port := range all[1:] {
+		group.Go(func() { results[i] = probe(ctx, port) })
+	}
+	group.Wait()
+	return errors.Join(results...)
 }
 
 func (w *Wire) request(ctx context.Context, method, endpoint string, headers http.Header, body []byte) (int, http.Header, []byte, error) {

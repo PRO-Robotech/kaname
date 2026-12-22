@@ -107,38 +107,61 @@ func Start(ctx context.Context, in Input) (*Process, error) {
 	return p, nil
 }
 
+type awaitError struct {
+	outcome, stage string
+	cause          error
+}
+
+func (e *awaitError) Error() string {
+	return fmt.Sprintf("serve readiness: %s (%s)", e.outcome, e.stage)
+}
+func (e *awaitError) Unwrap() error { return e.cause }
+
 // AwaitReady требует настоящую пробу слушателя/приложения, переданную
-// фикстурой; одного журнала запуска или живого PID недостаточно для установления готовности.
+// фикстурой. Готовность после окончания попытки или выхода процесса недействительна.
 func (p *Process) AwaitReady(ctx context.Context, probe func(context.Context) error) error {
 	if probe == nil {
 		return errors.New("readiness probe is required")
 	}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
-	for {
+	stage := "not-probed"
+	stopped := func() error {
 		select {
 		case <-p.done:
-			return fmt.Errorf("serve exited before readiness: %w", p.ExitError())
-		case <-ctx.Done():
-			return ctx.Err()
+			return &awaitError{"process-exited", stage, p.ExitError()}
 		default:
+		}
+		if err := ctx.Err(); err != nil {
+			outcome := "canceled"
+			if errors.Is(err, context.DeadlineExceeded) {
+				outcome = "deadline"
+			}
+			return &awaitError{outcome, stage, err}
+		}
+		return nil
+	}
+	for {
+		if err := stopped(); err != nil {
+			return err
 		}
 		attempt, cancel := context.WithTimeout(ctx, time.Second)
 		err := probe(attempt)
+		if err == nil {
+			err = attempt.Err()
+		}
 		cancel()
 		if err == nil {
-			select {
-			case <-p.done:
-				return errors.New("serve exited during readiness probe")
-			default:
-				return nil
-			}
+			return stopped()
+		}
+		stage = "unknown"
+		var failed *probeError
+		if errors.As(err, &failed) {
+			stage = failed.stage
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
 		case <-p.done:
-			return errors.New("serve exited before readiness")
 		case <-ticker.C:
 		}
 	}
