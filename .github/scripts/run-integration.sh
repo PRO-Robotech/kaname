@@ -1473,23 +1473,33 @@ if total == 24:
     # kaname#1061, CI 50946613815. Шарды № 3, 6 и 16 заняли 1530, 1532
     # и 1407 с. Выбранные тесты заняли 235,74, 277,62 и 158,54 с.
     # Шарды № 2, 12 и 20 заняли 1040, 797 и 904 с и уже запускают эти пакеты.
-    move(2, 1, migration, 236, [
+    move(2, 1, migration, 199, [
         "TestAccessBindingPairInSet_PairRowIsNotRemoved",
-        "TestAccessBindingTargetForm_HeadRefusesTheFormOutsideTheContract",
         "TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate",
         "TestIntegration_TheGuardAgainstOrphanedGrantsIsTheSubjectRef",
     ])
-    move(5, 11, pg, 278, [
-        "TestInviteDecisionWaitsBeforeFinalClock",
+    # В повторе 50950846508 № 2 занял 1171 с, № 17 — 966 с.
+    move(2, 16, migration, 37, ["TestAccessBindingTargetForm_HeadRefusesTheFormOutsideTheContract"])
+    # В повторе 50950846508 № 12 занял 1215 с. Оставляем ему одну
+    # пробу, а три остальные переносим в существующий вызов PG № 20.
+    move(5, 11, pg, 71, ["TestInviteDecisionWaitsBeforeFinalClock"])
+    move(5, 19, pg, 206, [
         "TestRoleSelectorMoveSequenceMigrationRoundTrip",
         "TestServiceAccountMetadataMigrationRoundTrip",
         "TestSignedExternalMirrorWithdrawalIsAtomicAndSubtractive",
     ])
-    move(15, 19, pg, 159, [
+    # В 50747335812 № 20 занял 1222 с. Переносим только две PG-пробы
+    # в этот вызов, третью получает уже запланированный вызов № 6.
+    move(15, 19, pg, 105, [
         "TestBindingGen1MetadataGuardMigrationRoundTripACL",
-        "TestGroupCreationDowngradeRequiresExplicitOwnerDeactivation",
         "TestGroupGen1MetadataDowngradeKeepsRawGuard",
     ])
+    move(15, 5, pg, 54, ["TestGroupCreationDowngradeRequiresExplicitOwnerDeactivation"])
+    # В повторе 50950846508 на № 1 и № 7 ушло 1351 и 1414 с.
+    # Эти три теста прошли за 66,34, 73,49 и 38,67 с на своих шардах.
+    move(0, 13, ab, 66, ["TestFullBind_FB06_BindKeepsTheAccountAnchor"])
+    move(6, 15, pg, 73, ["TestRoleActualUpdateFinalDecisionAfterLegacyWait"])
+    move(6, 20, pg, 39, ["TestIntegration_ActiveProducerWithoutAWayInIsRefused"])
     # В этих пакетах дополнение остаётся у исходного владельца. Точные
     # имена на новом исполнителе также проходят обязательную сверку RUN/PASS.
     for pkg, seconds, names in [
@@ -1528,9 +1538,12 @@ if total == 24:
     # CI 50946613815: в задании № 10 (1393 с) пакет занял 180,65 с.
     # Задание № 4 заняло 746 с и уже запускает обычные пакеты.
     whole[api + "access_binding/publicreadmodule"] = 3
-    whole[internal + "subscriptionjournal"] = 19
-    # 50604540028, индекс 20 занял 1367 с, из них 87 с в scopesourcecensus.
-    whole[internal + "scopesourcecensus"] = 19
+    # В 50747335812 subscriptionjournal занял 159 с из 1222 с задания № 20.
+    # Задание № 11 заняло 1104 с, в повторе 50950846508 — 897 с.
+    whole[internal + "subscriptionjournal"] = 10
+    # В 50747335812 scopesourcecensus занял 78 с в № 20. Для новых
+    # PG-проб освобождаем это время: № 9 занял 1036 с, в повторе — 1060 с.
+    whole[internal + "scopesourcecensus"] = 8
     # В 50629195544 задание 12 заняло 1351 с. Оба пакета вместе стоили
     # 86 с в 50618908679, а получатель (№ 6) занял 909 и 906 с.
     whole[api + "audit"] = 5

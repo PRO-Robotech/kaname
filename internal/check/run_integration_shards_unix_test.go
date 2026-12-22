@@ -974,7 +974,8 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	const internal = "github.com/PRO-Robotech/kaname/internal/"
 	whole := map[string]string{
 		internal + "testsupport/accesssnapshot":                      "5",
-		internal + "scopesourcecensus":                               "19",
+		internal + "scopesourcecensus":                               "8",
+		internal + "subscriptionjournal":                             "10",
 		internal + "apps/kaname/api/audit":                           "5",
 		internal + "apps/kaname/api/bootstrap_token":                 "5",
 		internal + "apps/kaname/api/cluster":                         "21",
@@ -1025,7 +1026,7 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	}
 	slices.Sort(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n") + "\n"))
-	require.Equal(t, "eee22441767eb284321c9f5cd5d46dff25c66e3f2e27465cbe0ce369cb88942a", fmt.Sprintf("%x", sum))
+	require.Equal(t, "485b9ee54fea435724d8b34829ad82a294854d60038fcf4c51221ed24e044028", fmt.Sprintf("%x", sum))
 	require.Len(t, next.calls, 3)
 	require.Contains(t, next.calls[1], verdict)
 	require.Contains(t, next.calls[2], service)
