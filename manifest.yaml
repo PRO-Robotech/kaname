@@ -66,6 +66,7 @@
 
 apiVersion: iam/v1
 module: iam
+revision: 1
 
 resources:
 

@@ -2,6 +2,7 @@
 # Тестовое объявление: network родитель subnet, оба типа допускают метки.
 apiVersion: iam/v1
 module: vpc
+revision: 1
 resources:
   - name: network
     objectType: vpc_network

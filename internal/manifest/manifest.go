@@ -445,6 +445,9 @@ func LoadWithReferent(data []byte, referent TypeReferent, opts ...LoadOption) (*
 	if rerr != nil {
 		return nil, rerr
 	}
+	if loadOpts.requireRevision && !revisionDeclared {
+		return nil, ErrRevisionRequired
+	}
 	// Ключи `module` и `children` у вложенного правила роли — по сырому узлу,
 	// ДО строгого разбора: он отверг бы их общим «неизвестное поле», не назвав
 	// причины (kaname#874, rolechildren.go).

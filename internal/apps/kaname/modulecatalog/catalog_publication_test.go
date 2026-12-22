@@ -13,6 +13,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -85,6 +86,43 @@ func TestCatalogPublicationRequiresCurrentPlanAndRepeatsWithoutWriting(t *testin
 	require.Len(t, w.calls, before)
 }
 
+func TestCatalogPublicationRepeatsButNeverAdvancesPriorRegistry(t *testing.T) {
+	ctx := verbCtx()
+	raw, err := publicreadfixture.Read(publicreadfixture.PriorEditionFile)
+	require.NoError(t, err)
+	raw, err = publicreadfixture.WithWrites(raw)
+	require.NoError(t, err)
+	raw, err = publicreadfixture.WithRevision(raw, 1)
+	require.NoError(t, err)
+	part, err := modulecatalog.NewBaselinePublishedPart("registry", raw)
+	require.NoError(t, err)
+	doc, err := manifest.Load(raw)
+	require.NoError(t, err)
+	rows, err := modulecatalog.RowsOf(doc)
+	require.NoError(t, err)
+	w := writerWithPublishedPart(t, part, rows)
+	before := w.head
+	repeat, err := modulecatalog.PlanCatalogPublication(ctx, w, "registry", raw, len(raw))
+	require.NoError(t, err)
+	require.Equal(t, modulecatalog.RevisionRepeat, repeat.Revision.Outcome)
+	confirmed, err := modulecatalog.ApplyCatalogPublication(ctx, w, "registry", raw, len(raw), repeat.StateToken)
+	require.NoError(t, err)
+	require.Equal(t, before, confirmed)
+	next, err := publicreadfixture.WithRevision(raw, 2)
+	require.NoError(t, err)
+	_, err = modulecatalog.PlanCatalogPublication(ctx, w, "registry", next, len(next))
+	require.ErrorIs(t, err, modulecatalog.ErrPublicationDocument)
+	require.ErrorContains(t, err, "registry_registry")
+	_, err = modulecatalog.ApplyCatalogPublication(ctx, w, "registry", next, len(next), repeat.StateToken)
+	require.ErrorIs(t, err, modulecatalog.ErrPublicationDocument)
+	require.ErrorContains(t, err, "registry_registry")
+	require.Equal(t, before, w.head)
+	require.Equal(t, part, w.part.PublishedPart)
+	require.Empty(t, w.calls)
+	require.Zero(t, w.partsWritten)
+	require.Zero(t, w.reprojections)
+}
+
 func TestCatalogPublicationExtendsArchivedManifestWithoutAppliedEdition(t *testing.T) {
 	const module = "erp"
 	const maxBytes = 65536
@@ -102,16 +140,7 @@ func TestCatalogPublicationExtendsArchivedManifestWithoutAppliedEdition(t *testi
 	require.NoError(t, err)
 	rows, err := modulecatalog.RowsOf(oldManifest)
 	require.NoError(t, err)
-	live := catalog.Rows{Modules: []string{module}, Resources: rows.Resources, Verbs: rows.Verbs}
-	canonical, err := catalog.CanonicalJSON(catalog.Halves{Live: live})
-	require.NoError(t, err)
-	part := modulecatalog.LatestPart{PublishedPart: old}
-	text, _, err := modulecatalog.ReconstructPublishedModel([]modulecatalog.LatestPart{part})
-	require.NoError(t, err)
-	w := &publicationWriter{live: live, part: &part, head: modulecatalog.PublishedModel{
-		Revision: 1, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(text))),
-		CatalogID: fmt.Sprintf("%x", sha256.Sum256(canonical)), Text: text,
-	}}
+	w := writerWithPublishedPart(t, old, rows)
 
 	more := strings.Replace(catalogPublicationDeclaration, "revision: 1", "revision: 2", 1)
 	more += "      - {name: approve, class: update}\n"
@@ -124,6 +153,20 @@ func TestCatalogPublicationExtendsArchivedManifestWithoutAppliedEdition(t *testi
 	require.Equal(t, int64(2), applied.Revision)
 	require.Equal(t, int64(2), w.applied[module].Revision)
 	require.Len(t, w.live.Verbs, len(rows.Verbs)+1)
+}
+
+func writerWithPublishedPart(t *testing.T, old modulecatalog.PublishedPart, rows modulecatalog.Declared) *publicationWriter {
+	t.Helper()
+	live := catalog.Rows{Modules: []string{old.Module}, Resources: rows.Resources, Verbs: rows.Verbs}
+	canonical, err := catalog.CanonicalJSON(catalog.Halves{Live: live})
+	require.NoError(t, err)
+	part := modulecatalog.LatestPart{PublishedPart: old}
+	text, _, err := modulecatalog.ReconstructPublishedModel([]modulecatalog.LatestPart{part})
+	require.NoError(t, err)
+	return &publicationWriter{live: live, part: &part, head: modulecatalog.PublishedModel{
+		Revision: 1, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(text))),
+		CatalogID: fmt.Sprintf("%x", sha256.Sum256(canonical)), Text: text,
+	}}
 }
 
 type publicationWriter struct {

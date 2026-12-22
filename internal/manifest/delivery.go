@@ -96,6 +96,19 @@ func LoadDelivered(root string, opts ...LoadOption) (CheckReport, error) {
 	return report, deliveredReportError(root, report)
 }
 
+// Contract is selected by the operator, never by a delivered document.
+type Contract string
+
+// ContractCurrent requires numbered deliveries with the current registry blocks.
+const ContractCurrent Contract = "current"
+
+func (c Contract) Validate() error {
+	if c != "" && c != ContractCurrent {
+		return fmt.Errorf("manifests.contract: expected current or an unset value")
+	}
+	return nil
+}
+
 // DeliveredDocument связывает разобранный манифест с точными байтами его
 // единственного чтения. Path относителен корню доставки; Bytes не нормализованы.
 type DeliveredDocument struct {

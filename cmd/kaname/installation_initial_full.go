@@ -188,7 +188,8 @@ func completeInitialFullInstallation(ctx context.Context, cfg config.Config, poo
 		return ctx, nil, err
 	}
 	if err := writer.RunInWriteTx(ctx, func(ctx context.Context, writer modulecatalog.CatalogWriter) error {
-		census, err := modulecatalog.NewApplier(initialFullCatalogTx{writer}).ApplyAll(ctx, initial.manifests)
+		applier := modulecatalog.NewApplier(initialFullCatalogTx{writer}).WithDeliveryContract(cfg.Manifests.Contract)
+		census, err := applier.ApplyAll(ctx, initial.manifests)
 		if err != nil {
 			return err
 		}

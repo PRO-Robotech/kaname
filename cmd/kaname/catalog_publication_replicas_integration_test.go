@@ -181,7 +181,12 @@ func publishReplicaDocument(t *testing.T, adminCtx context.Context, replica *pub
 	t.Helper()
 	plan, err := replica.publication.PlanPublication(adminCtx, &iamv1.PlanCatalogPublicationRequest{Module: "erp", Document: []byte(document)})
 	require.NoError(t, err)
-	op, err := replica.publication.ApplyPublication(adminCtx, &iamv1.ApplyCatalogPublicationRequest{Module: "erp", Document: []byte(document), StateToken: plan.GetStateToken()})
+	return applyReplicaPublication(t, adminCtx, replica, &iamv1.ApplyCatalogPublicationRequest{Module: "erp", Document: []byte(document), StateToken: plan.GetStateToken()})
+}
+
+func applyReplicaPublication(t *testing.T, adminCtx context.Context, replica *publicationReplica, req *iamv1.ApplyCatalogPublicationRequest) *iamv1.ApplyCatalogPublicationResponse {
+	t.Helper()
+	op, err := replica.publication.ApplyPublication(adminCtx, req)
 	require.NoError(t, err)
 	require.True(t, op.GetDone())
 	response := &iamv1.ApplyCatalogPublicationResponse{}
@@ -189,14 +194,8 @@ func publishReplicaDocument(t *testing.T, adminCtx context.Context, replica *pub
 	return response
 }
 
-func TestCatalogPublicationTwoContinuingReplicasTransport(t *testing.T) {
-	if testing.Short() {
-		t.Skip("requires PostgreSQL")
-	}
-	t.Setenv(catalogSnapshotRefreshKnob, "15000")
-	base, ownerPool, _, logger := bootRolesOnLiveBase(t)
-	ctx, cancel := context.WithTimeout(base, 180*time.Second)
-	defer cancel()
+func seedPublicationReplicaUsers(t *testing.T, ctx context.Context, ownerPool *pgxpool.Pool) (string, string) {
+	t.Helper()
 	operator, _ := fullStartupSeedPerson(t, ctx, ownerPool, "catalog operator")
 	reader, _ := fullStartupSeedPerson(t, ctx, ownerPool, "ordinary reader")
 	tx, err := ownerPool.Begin(ctx)
@@ -207,6 +206,18 @@ func TestCatalogPublicationTwoContinuingReplicasTransport(t *testing.T) {
 	require.True(t, created)
 	require.NoError(t, kanamepg.NewFGAOutboxEmitter().EmitWriteTx(ctx, tx, []service.RelationTuple{{User: "user:" + operator, Relation: "system_admin", Object: "cluster:" + domain.ClusterSingletonID}}))
 	require.NoError(t, tx.Commit(ctx))
+	return operator, reader
+}
+
+func TestCatalogPublicationTwoContinuingReplicasTransport(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	t.Setenv(catalogSnapshotRefreshKnob, "15000")
+	base, ownerPool, _, logger := bootRolesOnLiveBase(t)
+	ctx, cancel := context.WithTimeout(base, 180*time.Second)
+	defer cancel()
+	operator, reader := seedPublicationReplicaUsers(t, ctx, ownerPool)
 	_, bundle := fullStartupTestBundle(t, ctx, ownerPool)
 	owner := kanamepg.New(ownerPool, nil)
 	baseline, err := owner.BootstrapCatalogPublication(ctx, bundle, nil)

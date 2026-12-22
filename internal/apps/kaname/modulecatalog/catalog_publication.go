@@ -16,6 +16,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
+	"github.com/PRO-Robotech/kaname/internal/modelcompose"
 )
 
 // ErrPublicationOperatorDenied означает отказ в допуске оператора регистрации.
@@ -226,6 +227,14 @@ func planCatalogPublicationLocked(ctx context.Context, writer CatalogPublication
 		return CatalogPublicationPlan{}, ErrBeyondAnchor
 	}
 	outcome := JudgeRevision(previous, edition)
+	// Только под замком известна подтверждённая пара номера и отпечатка.
+	// Повтор выдаёт её без записи. Порядковый номер старой части без
+	// объявленной редакции сам по себе не даёт права на такой повтор.
+	if outcome != RevisionRepeat || catalogPrevious == nil {
+		if err := modelcompose.RequireCurrentRegistry(m); err != nil {
+			return CatalogPublicationPlan{}, fmt.Errorf("%w: %w", ErrPublicationDocument, err)
+		}
+	}
 	report := RevisionReport{Outcome: outcome, Declared: edition, Previous: previous}
 	if err := refusalOf(m.Module, report); err != nil {
 		return CatalogPublicationPlan{}, err

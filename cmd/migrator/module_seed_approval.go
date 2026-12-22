@@ -100,8 +100,7 @@ func (selected moduleSeedApprovalOptions) validate() error {
 	return nil
 }
 
-// The approval command selects an explicit migrator credential. The service
-// configuration may carry the ordinary runtime LOGIN and is never loaded here.
+// The approval command selects its owner DSN from the explicit migrator credential.
 func moduleSeedOwnerDSN(opts *rootOptions) (string, error) {
 	if _, err := migratorcli.ResolveDialectSpec(opts.dialect); err != nil {
 		return "", err
@@ -125,23 +124,17 @@ func (selected moduleSeedApprovalOptions) loadDocuments() (moduleSeedDocuments, 
 	if err != nil {
 		return moduleSeedDocuments{}, err
 	}
-	var documents []manifest.DeliveredDocument
-	if selected.manifestDir != "" {
-		documents, err = manifest.LoadDeliveredDocuments(selected.manifestDir)
-		if err != nil {
-			return moduleSeedDocuments{}, err
-		}
+	delivery, err := loadMigrationDelivery(selected.manifestDir)
+	if err != nil {
+		return moduleSeedDocuments{}, err
 	}
-	delivered := make([]*manifest.Manifest, 0, len(documents))
-	for _, doc := range documents {
-		delivered = append(delivered, doc.Manifest)
-	}
-	if err := moduleseed.Preflight(own, delivered); err != nil {
+	if err := moduleseed.Preflight(own, delivery.manifests); err != nil {
 		return moduleSeedDocuments{}, err
 	}
 	return moduleSeedDocuments{
-		own:      manifest.DeliveredDocument{Manifest: own, Bytes: servicemanifest.Raw()},
-		delivery: documents, manifests: delivered,
+		own:       manifest.DeliveredDocument{Manifest: own, Bytes: servicemanifest.Raw()},
+		delivery:  delivery.documents,
+		manifests: delivery.manifests,
 	}, nil
 }
 

@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 )
 
@@ -70,7 +71,7 @@ func loadDeliveredManifests(logger *slog.Logger, cfg config.ManifestsConfig) ([]
 		return nil, nil, nil
 	}
 
-	documents, report, err := manifest.LoadDeliveredDocumentsWithReport(cfg.Dir)
+	documents, report, err := modulecatalog.LoadDelivery(cfg.Dir, cfg.Contract)
 	logger.Info("перепись доставки манифестов модулей",
 		slog.String("dir", cfg.Dir),
 		slog.Bool("required", cfg.Required),

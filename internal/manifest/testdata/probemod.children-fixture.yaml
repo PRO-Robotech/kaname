@@ -23,6 +23,7 @@
 
 apiVersion: iam/v1
 module: probemod
+revision: 1
 
 resources:
 
