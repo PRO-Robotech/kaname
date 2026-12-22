@@ -800,7 +800,17 @@ func (s *AuthorizeService) CheckRelation(ctx context.Context, req CheckRelationR
 		if !ok {
 			return result, fmt.Errorf("Illegal argument object")
 		}
-		return s.checkAccount(ctx, CheckRequest{Resource: ResourceRef{Type: typ, ID: id}}, func(p *AuthorizeService) (*CheckResult, error) { return p.CheckRelation(ctx, req) })
+		target := CheckRequest{Resource: ResourceRef{Type: typ, ID: id}}
+		result, err = s.checkAccount(ctx, target, func(p *AuthorizeService) (*CheckResult, error) {
+			return p.CheckRelation(ctx, req)
+		})
+		// scope_grant is retired. Its denial reason comes entirely from the request.
+		if err == nil && typ == "scope_grant" && !result.Allowed && len(result.DenyReasons) == 0 {
+			result.DenyReasons = pathDenyReasons(req.Subject, func() string {
+				return denyReasonText(req.Subject, req.Relation, req.Object, "", nil)
+			})
+		}
+		return result, err
 	}
 	denied, derr := s.admissionDenied(ctx, req.Subject)
 	if derr != nil {
