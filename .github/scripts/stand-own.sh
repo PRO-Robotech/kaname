@@ -1545,14 +1545,17 @@ ext_run_key() {
 }
 
 record_route() {
-  mkdir -p "$RUNDIR"
+  local pending
+  mkdir -p "$RUNDIR" || return 75
+  pending="$(mktemp "$RUNDIR/route.XXXXXX")" || return 75
   if [ "$ROUTE" = external ]; then
     say "маршрут стенда: внешний кластер, пространство $EXT_NS, ключ запуска $EXT_RUN (основание: $PROOF)"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' external "$EXT_NS" "$EXT_TASK" "$EXT_CTX" "$EXT_KCFG" "$EXT_RUN" > "$ROUTE_FILE"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' external "$EXT_NS" "$EXT_TASK" "$EXT_CTX" "$EXT_KCFG" "$EXT_RUN" > "$pending" || return 75
   else
     say "маршрут стенда: локальный docker (основание: $WHY${PROOF:+; $PROOF})"
-    printf 'local\n' > "$ROUTE_FILE"
+    printf 'local\n' > "$pending" || return 75
   fi
+  mv -f "$pending" "$ROUTE_FILE" || return 75
   printf '%s route=%s ns=%s why=%s proof=%s run=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     "$ROUTE" "${EXT_NS:--}" "${WHY:--}" "${PROOF:--}" "${EXT_RUN:--}" >> "$ROUTE_LOG"
 }
@@ -2039,6 +2042,8 @@ ext_up() {
   local rc
   ext_claim_ns || return $?
   trap ext_abort EXIT
+  # До подтверждения ключа прежний маршрут остаётся пригодным для down.
+  record_route || exit $?
   ext_put_config || exit $?
   ext_put_pod || exit $?
   ext_wait_running || exit $?
@@ -2068,7 +2073,8 @@ up_local() {
 up_external() {
   need_tool kubectl
   make_pki; registry_world_prepare || return $?
-  build_binaries; ext_up
+  build_binaries || return $?
+  ext_up || return $?
   say "===== стенд поднят во внешнем кластере ($EXT_NS): своя база + свой УЦ, без платформы и без поставщика ====="
   ext_listeners_report
 }
@@ -2086,9 +2092,11 @@ stand_up() {
   if [ "$ROUTE" = external ]; then
     ext_name_ns || return $?
     ext_run_key
+    up_external
+  else
+    record_route || return $?
+    up_local
   fi
-  record_route
-  if [ "$ROUTE" = external ]; then up_external; else up_local; fi
 }
 
 stand_down() {
@@ -3337,6 +3345,7 @@ case "$line" in
     ns="${line#*delete namespace }"; ns="${ns%% *}"
     grep -qxF -- "$ns" "$S/stuck" 2>/dev/null || rm -f "$S/ns/$ns" "$S/labels/$ns" ;;
   *" label namespace "*)
+    [ ! -e "$S/label-denied" ] || exit 1
     ns="${line#* label namespace }"; ns="${ns%% *}"
     [ -f "$S/ns/$ns" ] || { echo "Error from server (NotFound): namespaces \"$ns\" not found" >&2; exit 1; }
     rest="${line#* label namespace "$ns" }"
@@ -3403,7 +3412,7 @@ EOF
           export KANAME_STAND_KUBECONFIG="${SELFTEST_KCFG-$TMP/kc-u--prof.yaml}" KANAME_STAND_TASK="${SELFTEST_TASK-841}"
           [ -n "${SELFTEST_CTX:-}" ] && export KANAME_STAND_CONTEXT="$SELFTEST_CTX"
           RUNDIR="$TMP/run-route"; rm -rf "$RUNDIR"; ROUTE_FILE="$RUNDIR/route"; ROUTE_LOG="$RUNDIR/route.log"
-          up_external() { echo "ВНЕШНИЙ ПУТЬ: $EXT_NS"; }
+          up_external() { record_route && echo "ВНЕШНИЙ ПУТЬ: $EXT_NS"; }
           up_local()    { echo "ЛОКАЛЬНЫЙ ПУТЬ"; }
           rc=0; stand_up || rc=$?
           echo "--- журнал маршрута:"; cat "$ROUTE_LOG" 2>/dev/null
@@ -3494,13 +3503,21 @@ EOF
           RUNDIR="$TMP/run-down"; rm -rf "$RUNDIR"
           ROUTE_FILE="$RUNDIR/route"; ROUTE_LOG="$RUNDIR/route.log"
           FORWARD_PID="$RUNDIR/forward.pid"; FORWARD_ON="$RUNDIR/forward.on"
-          up_external() { ext_claim_ns; }
+          up_external() { ext_claim_ns && record_route; }
           ( stand_up ) || exit 9
           kc_other_runner
-          "${1:-:}"
+          "${1:-:}" || exit 8
           ( EXT_NS=""; EXT_TASK=""; EXT_RUN=""; stand_down ) )
     }
     dw_stuck() { kc_stuck t841-kaname-own; }
+    dw_label_denied() {
+        local rc=0
+        cp "$ROUTE_FILE" "$RUNDIR/first-route" || return 1
+        : > "$SELFTEST_KC/label-denied"
+        ( stand_up ) || rc=$?
+        [ "$rc" = 75 ] && cmp "$RUNDIR/first-route" "$ROUTE_FILE"
+    }
+    world_down_after_denied_label() { down_world dw_label_denied; }
     world_down_other_alive() { down_world; }
     world_down_left_other_alive() { down_world dw_stuck; }
 
@@ -3920,6 +3937,7 @@ EOF
     assert 1  "(−) своё осталось, второй раннер жив — 1"                      world_ext_left_other_alive "задачи 841 во внешнем кластере: 1" "чужих стендов задачи: 1" "задачи 841 во внешнем кластере: 0"
     # Ключ — из файла маршрута подъёма: `down` — другой процесс.
     assert 0  "(+) up и down разными процессами, второй раннер жив — 0"      world_down_other_alive "чужих стендов задачи: 1" "задачи 841 во внешнем кластере: 0" "УСЛОВИЕ НЕ СОЗДАНО"
+    assert 0  "(+) неудачный повторный подъём сохранил прежний маршрут" world_down_after_denied_label "проверьте право patch namespaces" "пространство t841-kaname-own снято" "ключ запуска изменился"
     assert 1  "(−) up и down разными процессами, своё осталось — 1"          world_down_left_other_alive "задачи 841 во внешнем кластере: 1" "-" "задачи 841 во внешнем кластере: 0"
     # Ключа нет — судится вся задача: ложный красный допустим, ложный зелёный — нет.
     assert 1  "(+) старый файл маршрута — перепись всей задачи, чужой засчитан"  world_ext_census_no_key "ключа запуска нет" "задачи 841 во внешнем кластере: 1" "чужих стендов задачи"
