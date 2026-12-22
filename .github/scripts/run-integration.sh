@@ -1541,7 +1541,6 @@ if total == 24:
         internal + "moduleroleparity",
     }, 20)
     whole[api + "listvisibility"] = 8
-    whole[api + "session_revocations"] = 8
     whole[api + "user"] = 8
     # На 21 в том же прогоне ушло 1388 с. Переносим три пакета целиком.
     # Индекс 15 занял 1338 с в 50604540028. Переносим 48 с на индекс 5,
@@ -1556,9 +1555,6 @@ if total == 24:
     # В 50747335812 subscriptionjournal занял 159 с из 1222 с задания № 20.
     # Задание № 11 заняло 1104 с, в повторе 50950846508 — 897 с.
     whole[internal + "subscriptionjournal"] = 10
-    # В 50747335812 scopesourcecensus занял 78 с в № 20. Для новых
-    # PG-проб освобождаем это время: № 9 занял 1036 с, в повторе — 1060 с.
-    whole[internal + "scopesourcecensus"] = 8
     # В 50629195544 задание 12 заняло 1351 с. Оба пакета вместе стоили
     # 86 с в 50618908679, а получатель (№ 6) занял 909 и 906 с.
     whole[api + "audit"] = 5
@@ -1567,11 +1563,18 @@ if total == 24:
     # на № 22 (806 с), где уже есть запуск неразделённых пакетов.
     whole[api + "cluster"] = 21
     whole[internal + "authzguard"] = 18
-    # В том же CI № 21 занял 1335 с. Обычные пакеты освобождают запас
-    # у получателей PG и встраиваются в общие вызовы № 4 и № 9.
+    # В CI 50966581327 № 21 занял 1335 с. Для получателей PG
+    # освобождаем время переносом целых пакетов в № 4 и № 9.
     whole[internal + "service"] = 3
-    whole[api + "sa_keys"] = 8
     whole[internal + "repo/cursorplan"] = 8
+    # В CI 50979628640 № 9 занял 1651 с. Пять пакетов заняли 375 с.
+    # № 5 и № 15 получают по одному пакету перед имеющейся частью.
+    # Остальные включаем в групповые вызовы № 11, № 19 и № 22.
+    whole[api + "sa_keys"] = 4
+    whole[internal + "scopesourcecensus"] = 14
+    whole[api + "user_tokens"] = 10
+    whole[internal + "authzmap"] = 18
+    whole[api + "session_revocations"] = 21
     for k, (i, weight, pkg) in enumerate(owners):
         if pkg in whole:
             dest = whole[pkg]

@@ -989,10 +989,13 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	const internal = "github.com/PRO-Robotech/kaname/internal/"
 	whole := map[string]string{
 		internal + "testsupport/accesssnapshot":                      "5",
-		internal + "scopesourcecensus":                               "8",
+		internal + "scopesourcecensus":                               "14",
 		internal + "subscriptionjournal":                             "10",
 		internal + "service":                                         "3",
-		internal + "apps/kaname/api/sa_keys":                         "8",
+		internal + "apps/kaname/api/sa_keys":                         "4",
+		internal + "apps/kaname/api/user_tokens":                     "10",
+		internal + "authzmap":                                        "18",
+		internal + "apps/kaname/api/session_revocations":             "21",
 		internal + "repo/cursorplan":                                 "8",
 		internal + "apps/kaname/api/audit":                           "5",
 		internal + "apps/kaname/api/bootstrap_token":                 "5",
@@ -1051,6 +1054,20 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	}
 	require.Contains(t, next.calls[1], verdict)
 	require.Contains(t, next.calls[2], service)
+	for _, tc := range []struct{ shard, pkg, filter, part string }{
+		{"4/24", internal + "apps/kaname/api/sa_keys", "-skip", shardAccessBinding},
+		{"14/24", internal + "scopesourcecensus", "-run", shardMigratorCLI},
+	} {
+		o := runShardFixture(t, script, tc.shard, false, false, measured)
+		require.Zero(t, o.rc, o.output)
+		require.Len(t, o.calls, 2)
+		for _, call := range o.calls {
+			requireShardPackageParallelism(t, call)
+		}
+		require.Equal(t, []string{tc.pkg}, o.calls[0][9:])
+		require.Equal(t, tc.filter, o.calls[1][9])
+		require.Equal(t, tc.part, o.calls[1][len(o.calls[1])-1])
+	}
 	for _, shard := range []string{"17/24", "19/24", "20/24", "21/24", "22/24", "23/24"} {
 		for _, defect := range []string{"run-missing", "run-duplicate", "run-one-skipped", "run-wrong-package"} {
 			o := runShardFixture(t, script, shard, false, false, measured, "FAKE_DEFECT="+defect)
