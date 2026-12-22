@@ -30,6 +30,7 @@ func TestAccountStatusRequiresWiredAuthorization(t *testing.T) {
 		{"другой аккаунт", handler, "AccountAccessStatus(ctx, domain.AccountID(req.GetAccountId()))", `AccountAccessStatus(ctx, domain.AccountID("other"))`},
 		{"игнорирование отказа", handler, "if err != nil {\n\t\treturn nil, err\n\t}\n\tif string(s.Account)", "if false && err != nil {return nil,err}\n if string(s.Account)"},
 		{"обход транзакции", control, "w, err := c.open(ctx, &g)", "return g.state,nil\nw, err := c.open(ctx, &g)"},
+		{"потерян уровень прямого входа", control, "_, err = authzguard.RequirePublicPrincipalACR(ctx, acr)", "err = authzguard.RequireTrustedACR(ctx, acr)"},
 		{"не проверяется сеанс", control, "active, err := accountAccessSessionCurrent(", "active, err := otherSession("},
 		{"подмена результата после запроса", control, "g.state.ChangedAt = time.Time{}", "g.owner = true; g.state.ChangedAt = time.Time{}"},
 		{"подмена владельца", control, "Scan(&g.owner,", "Scan(&other, "},

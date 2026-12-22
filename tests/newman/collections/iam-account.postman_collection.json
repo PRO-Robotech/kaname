@@ -51169,13 +51169,13 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "// per-step auth: bearer from env 'jwtHumanAccRsvStepUp'",
-                  "const __t = pm.environment.get('jwtHumanAccRsvStepUp') || pm.variables.get('jwtHumanAccRsvStepUp') || '';",
+                  "// per-step auth: bearer from env 'jwtHumanAccRsv'",
+                  "const __t = pm.environment.get('jwtHumanAccRsv') || pm.variables.get('jwtHumanAccRsv') || '';",
                   "if (__t) {",
                   "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
                   "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtHumanAccRsvStepUp is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtHumanAccRsvStepUp is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtHumanAccRsv is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtHumanAccRsv is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -51319,7 +51319,11 @@
                   "  let j; try { j = pm.response.json(); } catch (e) { j = {}; }",
                   "  pm.expect(j.code, JSON.stringify(j)).to.eql(7);",
                   "});",
-                  "pm.test('no operation receipt', () => pm.expect(pm.response.json()).not.to.have.property('id'));"
+                  "pm.test('no operation receipt', () => pm.expect(pm.response.json()).not.to.have.property('id'));",
+                  "pm.test('no step-up challenge', () => {",
+                  "  pm.expect(pm.response.text()).not.to.include('authz.step_up');",
+                  "  pm.expect(pm.response.headers.get('WWW-Authenticate') || '').not.to.include('insufficient_user_authentication');",
+                  "});"
                 ]
               }
             }
@@ -51416,7 +51420,11 @@
                   "  let j; try { j = pm.response.json(); } catch (e) { j = {}; }",
                   "  pm.expect(j.code, JSON.stringify(j)).to.eql(7);",
                   "});",
-                  "pm.test('no operation receipt', () => pm.expect(pm.response.json()).not.to.have.property('id'));"
+                  "pm.test('no operation receipt', () => pm.expect(pm.response.json()).not.to.have.property('id'));",
+                  "pm.test('no step-up challenge', () => {",
+                  "  pm.expect(pm.response.text()).not.to.include('authz.step_up');",
+                  "  pm.expect(pm.response.headers.get('WWW-Authenticate') || '').not.to.include('insufficient_user_authentication');",
+                  "});"
                 ]
               }
             }

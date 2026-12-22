@@ -129,7 +129,7 @@ func accountStatusDecision(files map[string]*ast.File) bool {
 			`if !domain.IsAccountID(string(id)){return g,status.Error(codes.InvalidArgument,"invalid account ID")}`,
 			"login,ok,err:=authzguard.ResolveOperationLogin(ctx,c.sessions)", "if err!=nil{return g,accessUnavailable()}",
 			`if !ok || login.Principal.Type!="user" || login.Principal.ID=="" || login.Session=="" || !login.Scope.Allows(id) { return g,accessDenied() }`,
-			`acr:="1"`, `if changing {acr="2"}`, "if err=authzguard.RequireTrustedACR(ctx,acr); err!=nil{return g,err}",
+			`acr:="1"`, `if changing {acr="2"}`, "if _,err=authzguard.RequirePublicPrincipalACR(ctx,acr); err!=nil{return g,err}",
 			"g.actor,g.session,g.changing=domain.UserID(login.Principal.ID),login.Session,changing", "g.state.Account=id", "return g,nil") {
 		return false
 	}

@@ -107,7 +107,7 @@ func (c *AccountSuspensionControl) login(ctx context.Context, id domain.AccountI
 	if changing {
 		acr = "2"
 	}
-	if err = authzguard.RequireTrustedACR(ctx, acr); err != nil {
+	if _, err = authzguard.RequirePublicPrincipalACR(ctx, acr); err != nil {
 		return g, err
 	}
 	g.actor, g.session, g.changing = domain.UserID(login.Principal.ID), login.Session, changing
