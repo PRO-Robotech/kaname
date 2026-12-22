@@ -246,6 +246,23 @@ func shardEvidence(t *testing.T, o shardOutcome, name string) string {
 	return string(body)
 }
 
+func requireShardPackageParallelism(t *testing.T, call []string) {
+	t.Helper()
+	require.GreaterOrEqual(t, len(call), 10)
+	require.Equal(t, []string{"test", "-tags=integration", "-race", "-count=1", "-timeout", "25m", "-p"}, call[:7])
+	require.Equal(t, "-json", call[8])
+	packages := call[9:]
+	if packages[0] == "-run" || packages[0] == "-skip" {
+		require.Len(t, packages, 3)
+		packages = packages[2:]
+	}
+	want := "1"
+	if len(packages) == 1 {
+		want = "2"
+	}
+	require.Equal(t, want, call[7], "параллелизм сборки для аргументов пакетов %v", packages)
+}
+
 func TestRunIntegrationShardsUseContainerTestBinaryDependencies(t *testing.T) {
 	script := runIntegrationSource(t)
 	const transitive = "example.test/container-transitive"
@@ -285,8 +302,7 @@ func TestRunIntegrationShardsTwoSlowCasesCoverTheWholePlan(t *testing.T) {
 		}
 		require.Len(t, o.calls, wantCalls)
 		for _, call := range o.calls {
-			require.Contains(t, call, "-race")
-			require.Contains(t, strings.Join(call, " "), "-timeout 25m -p 1")
+			requireShardPackageParallelism(t, call)
 			filtered := false
 			for i, arg := range call {
 				if arg == "-run" || arg == "-skip" {
@@ -382,6 +398,7 @@ func TestRunIntegrationShardsPlanFallbackAndUnpartitionedMode(t *testing.T) {
 		o := runShardFixture(t, runIntegrationSource(t), shard, false, false)
 		require.Zero(t, o.rc, o.output)
 		require.Len(t, o.calls, 1)
+		requireShardPackageParallelism(t, o.calls[0])
 		require.NotContains(t, o.calls[0], "-run")
 		require.NotContains(t, o.calls[0], "-skip")
 		require.Contains(t, o.calls[0], shardAccessBinding)
@@ -456,8 +473,7 @@ func TestRunIntegrationShardsMigrationsAreExclusiveWithoutLosingTail(t *testing.
 					require.Equal(t, shardMigrations, o.calls[0][len(o.calls[0])-1])
 				}
 				for _, call := range o.calls {
-					require.Contains(t, call, "-race")
-					require.Contains(t, strings.Join(call, " "), "-timeout 25m -p 1")
+					requireShardPackageParallelism(t, call)
 					for i, arg := range call {
 						if arg == "-run" || arg == "-skip" {
 							require.Equal(t, map[int]string{0: "-skip", 1: "-run"}[shard], arg)
@@ -707,8 +723,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 		require.Positive(t, units, "непустота судится по исполнению")
 		require.NotEmpty(t, o.calls)
 		for _, call := range o.calls {
-			require.Contains(t, call, "-race")
-			require.Contains(t, strings.Join(call, " "), "-timeout 25m -p 1")
+			requireShardPackageParallelism(t, call)
 			for _, arg := range call {
 				if arg == shardAccessBinding || arg == shardPG || arg == shardMigrations || arg == shardMigratorCLI || arg == shardDeploy || strings.HasPrefix(arg, "example.test/") {
 					seen[arg]++
@@ -716,7 +731,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			}
 		}
 		if shard == shardDeployIndex {
-			require.Equal(t, [][]string{{"test", "-tags=integration", "-race", "-count=1", "-timeout", "25m", "-p", "1", "-json", shardDeploy}}, o.calls)
+			require.Equal(t, [][]string{{"test", "-tags=integration", "-race", "-count=1", "-timeout", "25m", "-p", "2", "-json", shardDeploy}}, o.calls)
 			require.Equal(t, shardDeploy+"\n", shardEvidence(t, o, "executed-packages.txt"))
 			require.Equal(t, "0\n", shardEvidence(t, o, "go-test-packages-exit-code.txt"))
 		} else if shard < 8 || shard >= 10 {
@@ -976,6 +991,9 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 		internal + "testsupport/accesssnapshot":                      "5",
 		internal + "scopesourcecensus":                               "8",
 		internal + "subscriptionjournal":                             "10",
+		internal + "service":                                         "3",
+		internal + "apps/kaname/api/sa_keys":                         "8",
+		internal + "repo/cursorplan":                                 "8",
 		internal + "apps/kaname/api/audit":                           "5",
 		internal + "apps/kaname/api/bootstrap_token":                 "5",
 		internal + "apps/kaname/api/cluster":                         "21",
@@ -1026,8 +1044,11 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	}
 	slices.Sort(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n") + "\n"))
-	require.Equal(t, "485b9ee54fea435724d8b34829ad82a294854d60038fcf4c51221ed24e044028", fmt.Sprintf("%x", sum))
+	require.Equal(t, "c156ffe43171b43a4551b887358e45983fa3e1e40c927548dc5c7f9229cf186a", fmt.Sprintf("%x", sum))
 	require.Len(t, next.calls, 3)
+	for _, call := range next.calls {
+		requireShardPackageParallelism(t, call)
+	}
 	require.Contains(t, next.calls[1], verdict)
 	require.Contains(t, next.calls[2], service)
 	for _, shard := range []string{"17/24", "19/24", "20/24", "21/24", "22/24", "23/24"} {

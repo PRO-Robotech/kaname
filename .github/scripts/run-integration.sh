@@ -54,10 +54,11 @@
 # есть уходит в красное. Страж здесь закрывает свой, узкий класс — и написано
 # ровно это, а не то, что звучало бы внушительнее.
 #
-# `-p 1` ВНУТРИ прогона: пакеты сериализуются. Под `-race` и состязание за Docker
-# параллельные контейнерные пакеты голодают друг у друга ресурсы, и кейсы на
-# конкуренцию (CAS/UNIQUE/EXCLUDE/SKIP LOCKED) начинают флакать — то есть давать
-# красное там, где ничего не сломано.
+# Вызовы с несколькими пакетами используют `-p 1`: под `-race` и при состязании
+# за Docker одновременные контейнерные пробы могут давать ложные отказы.
+# Одно точное имя пакета допускает `-p 2` для сборки его зависимостей.
+# Каждый такой вызов по-прежнему запускает один тестовый бинарник, а шард
+# дожидается завершения вызова перед следующим.
 #
 # `-tags=integration` СЕГОДНЯ НЕ ИМЕЕТ ПРЕДМЕТА, и это сказано числом, а не
 # обещанием: файлов под `//go:build integration` в дереве НОЛЬ —
@@ -237,8 +238,8 @@ if [ "$with_db" -ne "$selected" ]; then
 fi
 echo ""
 
-# РАСКЛАДКА ПО ШАРДАМ (kaname#840). Пакеты внутри прогона идут по одному (`-p 1`,
-# довод выше), поэтому срок задания — СУММА времён пакетов: замер 2026-10-15 —
+# РАСКЛАДКА ПО ШАРДАМ (kaname#840). Тестовые бинарники пакетов исполняются
+# по одному, поэтому срок задания — СУММА времён пакетов: замер 2026-10-15 —
 # 1549 с на прогоне 38766280699 и 2133 с без четырёх недошедших пакетов на
 # 38781486845 (тот же состав из 36 пакетов, другой пул исполнителей), и второй
 # снят пределом задания без единого FAIL. Предел поднимать — значит отложить ту
@@ -1500,6 +1501,20 @@ if total == 24:
     move(0, 13, ab, 66, ["TestFullBind_FB06_BindKeepsTheAccountAnchor"])
     move(6, 15, pg, 73, ["TestRoleActualUpdateFinalDecisionAfterLegacyWait"])
     move(6, 20, pg, 39, ["TestIntegration_ActiveProducerWithoutAWayInIsRefused"])
+    # kaname#1061, CI 50966581327. № 7 занял 1344 с, № 20 — 1456 с.
+    # Измеренные 37,11, 100,24 и 77,36 с идут в уже запланированные вызовы PG.
+    move(19, 11, pg, 100, ["TestBindingWithdrawalLastPageRollbackAndHeldFold"])
+    move(19, 20, pg, 77, ["TestModuleWithdrawalCompletesUnderTenantRolesAtScale"])
+    move(6, 20, pg, 37, ["TestBindingStageActualEntryPointsCoverLastPageAndStrict"])
+    # В CI 50966581327 № 2 занял 1518 с. Пробы миграций по 72,33 и
+    # 72,41 с получает № 24 (851 с). Его пробу на 66,39 с принимает № 17
+    # (959 с). Ещё одна проба на 38,65 с возвращается на № 3 (926 с).
+    move(1, 23, migration, 145, [
+        "TestA197_06_ExistingWindowsAreCarriedOverWithoutReset",
+        "TestMRW18_DeliveryStillJoiningTheRetiredGroupGetsANamedRefusal",
+    ])
+    move(23, 16, migration, 66, ["TestIORIRegistrationAuthorityMigrationPreservesHistoryOnDown"])
+    move(1, 2, migration, 39, ["TestIntegration_TheGuardAgainstOrphanedGrantsIsTheSubjectRef"])
     # В этих пакетах дополнение остаётся у исходного владельца. Точные
     # имена на новом исполнителе также проходят обязательную сверку RUN/PASS.
     for pkg, seconds, names in [
@@ -1522,8 +1537,8 @@ if total == 24:
     # обычного пакета переносим владельца и единственный вызов вместе.
     whole = dict.fromkeys({
         "github.com/PRO-Robotech/kaname/tools/authzformbench",
-        internal + "repo/cursorplan", internal + "repo/kaname/pg/parentedge",
-        internal + "moduleroleparity", api + "sa_keys",
+        internal + "repo/kaname/pg/parentedge",
+        internal + "moduleroleparity",
     }, 20)
     whole[api + "listvisibility"] = 8
     whole[api + "session_revocations"] = 8
@@ -1552,6 +1567,11 @@ if total == 24:
     # на № 22 (806 с), где уже есть запуск неразделённых пакетов.
     whole[api + "cluster"] = 21
     whole[internal + "authzguard"] = 18
+    # В том же CI № 21 занял 1335 с. Обычные пакеты освобождают запас
+    # у получателей PG и встраиваются в общие вызовы № 4 и № 9.
+    whole[internal + "service"] = 3
+    whole[api + "sa_keys"] = 8
+    whole[internal + "repo/cursorplan"] = 8
     for k, (i, weight, pkg) in enumerate(owners):
         if pkg in whole:
             dest = whole[pkg]
@@ -1756,8 +1776,14 @@ fi
 # Обычный непартиционированный прогон сохраняет прежние имена свидетельств.
 run_tests() {
     local packages="$1" mode="$2" label="$3" pattern="${4:-$partition_pattern}" part_package="${5:-$partition_package}"
-    local raw log rc out decode_rc verdict_rc
+    local raw log rc out decode_rc verdict_rc package_parallel=1
     local destination="${evidence:-$work}" filter=()
+    # Проверяем весь список как одно имя из go list, с компонентами пути.
+    # Шаблон `...` может раскрыться в несколько пакетов.
+    if [[ "$packages" =~ ^[[:alnum:]_][[:alnum:]_.~+-]*(/[[:alnum:]_][[:alnum:]_.~+-]*)+$ &&
+          "$packages" != *...* ]]; then
+        package_parallel=2
+    fi
     command_red=0
     [ -z "$mode" ] || filter=("-$mode" "$pattern")
     raw="$destination/$label.json"
@@ -1766,7 +1792,7 @@ run_tests() {
         rc=0
         # При set -u Bash 3.2 считает пустой массив необъявленным.
         # shellcheck disable=SC2086
-        go test -tags=integration -race -count=1 -timeout "$TIMEOUT" -p 1 -json ${filter[@]+"${filter[@]}"} $packages > "$raw" 2>&1 || rc=$?
+        go test -tags=integration -race -count=1 -timeout "$TIMEOUT" -p "$package_parallel" -json ${filter[@]+"${filter[@]}"} $packages > "$raw" 2>&1 || rc=$?
         printf '%s\n' "$rc" > "$destination/$label-exit-code.txt" || return 2
         decode_rc=0
         python3 - "$raw" "$log" "$mode" "$part_package" "$pattern" "$packages" <<'PYDECODE' || decode_rc=$?
@@ -1843,7 +1869,7 @@ PYDECODE
     else
         log="$work/go-test.log"
         # shellcheck disable=SC2086
-        go test -tags=integration -race -count=1 -timeout "$TIMEOUT" -p 1 $packages 2>&1 | tee "$log"
+        go test -tags=integration -race -count=1 -timeout "$TIMEOUT" -p "$package_parallel" $packages 2>&1 | tee "$log"
         rc="${PIPESTATUS[0]}"
         out=0
         "$ROOT/.github/scripts/classify-integration-outcome.sh" "$rc" "$log" || out=$?
