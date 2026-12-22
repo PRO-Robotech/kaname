@@ -11,6 +11,14 @@ import (
 	"time"
 )
 
+type probeError struct {
+	stage string
+	cause error
+}
+
+func (e *probeError) Error() string { return e.stage + ": " + e.cause.Error() }
+func (e *probeError) Unwrap() error { return e.cause }
+
 // ReadinessStatus проверяет настоящий диагностический маршрут готовности с теми же
 // проверенными CA/клиентским TLS фикстуры. Рукопожатие TLS или один JWKS не означают готовность.
 func (w *Wire) ReadinessStatus(ctx context.Context) (int, error) {
@@ -23,13 +31,13 @@ func (w *Wire) ProductionReady(ctx context.Context) error {
 	}
 	code, _, raw, err := w.request(ctx, http.MethodGet, fmt.Sprintf("https://localhost:%d/readyz", w.ports.Metrics), nil, nil)
 	if err != nil {
-		return err
+		return &probeError{"readyz", err}
 	}
 	var body struct {
 		Status string `json:"status"`
 	}
 	if code != http.StatusOK || json.Unmarshal(raw, &body) != nil || body.Status != "ready" {
-		return fmt.Errorf("production readiness unavailable: HTTP %d", code)
+		return &probeError{"readyz", fmt.Errorf("production readiness unavailable: HTTP %d", code)}
 	}
 	return nil
 }

@@ -2299,7 +2299,7 @@ CASES.append(Case(
         *reliable_delete("delete-default-project", "/iam/v1/projects/{{aid30Prj}}", auth=_a30s, op_key="aid30Prj",
                          terminal_codes=(200,), require_operation=True),
         *reliable_delete("delete-xg", "/iam/v1/accounts/{{aid30Xg}}", auth=_a30s, op_key="aid30Acc",
-                         terminal_codes=(200,), require_operation=True),
+                         terminal_codes=(200,), require_operation=True, retry_unapplied=True),
         _aid_get_absent("xg-is-gone", "aid30Xg", _a30),
         _aid_create("create-xg-again", {"id": "{{aid30Xg}}"}, _a30),
         assert_private_op_error(6, "ALREADY_EXISTS"),

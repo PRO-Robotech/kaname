@@ -2,6 +2,7 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Pure subprocess/pipe controls, never Kaname/API/public acceptance."""
+import hashlib
 import importlib.util
 import json
 import tempfile
@@ -907,6 +908,99 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                 result = self.diagnose_role_markers(suite, [output], case=case, trace=trace, trace_line=line)
                 self.assertNotIn("newmanPhase", result)
                 self.assertNotIn("operationFailure", result)
+
+    def test_rid07_catalog_only_startup_requires_the_owned_restart_and_observed_exit(self):
+        h = self.hosted
+        suite = "registry-installation-rid07"
+        root, predicates, _ = h.CASES[suite]
+        conflict = "independent_lawful_role_target_subject_creator_conflicts_each_FAILED_PRECONDITION"
+        case = conflict + "/creator/S2"
+        identity = root + "/" + case
+        source = h.RID07_CATALOG_ONLY_SOURCE
+        lines = (h.ROOT / source).read_text(encoding="utf-8").splitlines()
+        assertion = next(i + 1 for i, line in enumerate(lines, 1)
+                         if line.strip().startswith("p, err := w.f.session.StartMountedCatalogOnly("))
+        self.assertEqual(lines[assertion - 1].strip(), "require.NoError(t, err)")
+        origin_source = "cmd/kaname/serve.go"
+        origin_line = next(i + 2 for i, line in enumerate((h.ROOT / origin_source).read_text().splitlines(), 1)
+                           if line.strip() == 'listener, err := net.Listen("tcp", publicAddr)')
+        digest = "a" * 64
+        config = b"private-config: unit-secret\n"
+        process_receipt = {"pid": 404, "binarySHA256": digest, "configSHA256": hashlib.sha256(config).hexdigest()}
+        terminal_receipt = {"pid": 404, "exited": True, "exitCode": 1}
+        wait_receipt = {"pid": 404, "outcome": "process-exited", "stage": "tls"}
+        boot = {"time": "fixture", "level": "ERROR", "msg": "kaname exited with error", "err": "unit-secret"}
+        origin = {"time": "fixture", "level": "ERROR", "msg": "kaname startup error origin",
+                  "source": origin_source, "line": origin_line, "class": "address-in-use"}
+
+        def write(path, *records):
+            path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory)
+            fixture = evidence / ("case-" + hashlib.sha256(identity.encode()).hexdigest())
+            refusal = fixture / "serve-003" / "process"
+            refusal.mkdir(parents=True)
+            identity_path = fixture / "test-identity.json"
+            write(identity_path, {"testIdentity": identity})
+            (refusal.parent / "config.yaml").write_bytes(config)
+            write(refusal / "process.json", dict(process_receipt, pid=303))
+            write(refusal / "terminal.json", dict(terminal_receipt, pid=303))
+            write(refusal / "stderr.jsonl", {**origin, "class": "other"}, boot)
+
+            def diagnose(*, selected=predicates, **changes):
+                arguments = {"trace": source, "trace_line": assertion, "case": case, **changes}
+                events = self.diagnose_role_markers(suite, [], selected_predicates=selected, **arguments)
+                result = h.startup_diagnostics(evidence, root, selected, events, digest)
+                self.assertNotIn("unit-secret", json.dumps(result))
+                return result
+
+            observed = diagnose()
+            self.assertEqual(observed["phase"], "catalog-only")
+            self.assertEqual(observed["process"], "receipt-absent")
+            self.assertNotIn("startupOrigin", observed)
+
+            restart = fixture / "serve-004" / "process"
+            restart.mkdir(parents=True)
+            (restart.parent / "config.yaml").write_bytes(config)
+            write(restart / "process.json", process_receipt)
+            write(restart / "terminal.json", terminal_receipt)
+            write(restart / "stderr.jsonl", origin, boot)
+            wait_path = restart / "catalog-only-await.json"
+            for wait in (None, dict(wait_receipt, outcome="deadline"), dict(wait_receipt, outcome="canceled")):
+                if wait is not None:
+                    write(wait_path, wait)
+                observed = diagnose()
+                self.assertEqual(observed["terminal"], "matched-process")
+                expected_wait = ({"status": "receipt-absent"} if wait is None else
+                                 {"status": "matched-process", "outcome": wait["outcome"], "stage": "tls"})
+                self.assertEqual(observed["readinessWait"], expected_wait)
+                self.assertNotIn("startupOrigin", observed)
+
+            write(wait_path, wait_receipt)
+            observed = diagnose()
+            self.assertEqual(observed["readinessWait"],
+                             {"status": "matched-process", "outcome": "process-exited", "stage": "tls"})
+            self.assertEqual(observed["startupOrigin"], {"status": "matched-return", "source": origin_source,
+                                                         "line": origin_line, "class": "address-in-use"})
+            self.assertEqual(observed["bootstrap"]["status"], "fatal-exit-matched")
+
+            for path, valid, invalid in (
+                    (identity_path, {"testIdentity": identity}, {"testIdentity": identity + "/unit-secret"}),
+                    (wait_path, wait_receipt, dict(wait_receipt, pid=303)),
+                    (wait_path, wait_receipt, dict(wait_receipt, stage="unit-secret")),
+                    (restart / "terminal.json", terminal_receipt, dict(terminal_receipt, pid=303)),
+                    (restart / "process.json", process_receipt, dict(process_receipt, binarySHA256="b" * 64)),
+                    (restart / "process.json", process_receipt, dict(process_receipt, configSHA256="b" * 64))):
+                with self.subTest(path=path.name, invalid=invalid):
+                    write(path, invalid)
+                    self.assertEqual(diagnose(), {"status": "invalid-or-unavailable"})
+                    write(path, valid)
+            for changes in ({"trace_line": assertion + 1}, {"active": False}, {"end": "pass"},
+                            {"selected": predicates - {conflict}},
+                            {"case": "one-axis-only_twin_for_each_conflict_is_idempotent_exact_match/creator/S2"}):
+                with self.subTest(changes=changes):
+                    self.assertNotIn("startupOrigin", diagnose(**changes))
 
     def test_rid05_primary_rows_failure_is_bounded_to_the_first_matching_failed_leaf(self):
         h = self.hosted

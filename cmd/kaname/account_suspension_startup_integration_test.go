@@ -205,13 +205,14 @@ func TestAccountSuspensionStartup(t *testing.T) {
 			command := &iamv1.SuspendAccountRequest{AccountId: id, Reason: iamv1.SuspendAccountRequest_REASON_ABUSE, IdempotencyKey: "suspend-startup"}
 			operator := session
 			operator.ID, operator.UserID = "hss-00000000000000085", domain.UserID(actor)
+			operator.AuthenticatedAt = now.Add(-10 * time.Minute)
 			raw, e := domain.NewSessionBearer()
 			require.NoError(t, e)
 			operatorWriter, e := kanamepg.NewHumanSessionRepo(db).Writer(ctx)
 			require.NoError(t, e)
 			defer func() { _ = operatorWriter.Rollback(ctx) }()
 			require.NoError(t, operatorWriter.InsertSession(ctx, operator, raw.Digest()))
-			require.NoError(t, operatorWriter.RememberFirstAuthentication(ctx, operator.UserID, now))
+			require.NoError(t, operatorWriter.RememberFirstAuthentication(ctx, operator.UserID, operator.AuthenticatedAt))
 			require.NoError(t, operatorWriter.Commit(ctx))
 			high := call(actor, operator.ID, "2")
 			var challenge metadata.MD
@@ -220,14 +221,18 @@ func TestAccountSuspensionStartup(t *testing.T) {
 			require.NotEmpty(t, challenge.Get(iamerr.StepUpChallengeTrailer))
 			_, e = client.Suspend(high, command)
 			require.Equal(t, codes.PermissionDenied, status.Code(e), "%v", e)
-			step, e := kanamepg.NewHumanSessionRepo(db).Writer(ctx)
-			require.NoError(t, e)
-			defer func() { _ = step.Rollback(ctx) }()
-			fresh, e := domain.NewSessionBearer()
-			require.NoError(t, e)
-			_, e = step.PresentInSession(ctx, operator.ID, []string{"totp"}, "2", fresh.Digest(), humansession.PresentationTime{At: time.Now().UTC(), TOTP: humansession.ConfirmTOTPStepUp})
-			require.NoError(t, e)
-			require.NoError(t, step.Commit(ctx))
+			confirmOperatorFactor := func() {
+				t.Helper()
+				step, err := kanamepg.NewHumanSessionRepo(db).Writer(ctx)
+				require.NoError(t, err)
+				defer func() { _ = step.Rollback(ctx) }()
+				fresh, err := domain.NewSessionBearer()
+				require.NoError(t, err)
+				_, err = step.PresentInSession(ctx, operator.ID, []string{"totp"}, "2", fresh.Digest(), humansession.PresentationTime{At: time.Now().UTC(), TOTP: humansession.ConfirmTOTPStepUp})
+				require.NoError(t, err)
+				require.NoError(t, step.Commit(ctx))
+			}
+			confirmOperatorFactor()
 			get := func(target string, visible bool) {
 				t.Helper()
 				person, mirror := owner, "reg_a"
@@ -339,7 +344,30 @@ func TestAccountSuspensionStartup(t *testing.T) {
 				get(neighbor, true)
 				require.Equal(t, "1", rest("/suspensionStatus", "", http.StatusOK)["revision"])
 			}
-			restore, e := client.Resume(high, &iamv1.ResumeAccountRequest{AccountId: id, Reason: iamv1.ResumeAccountRequest_REASON_ABUSE_RESOLVED, ExpectedRevision: 1, IdempotencyKey: "resume-startup"})
+			resumeCommand := &iamv1.ResumeAccountRequest{AccountId: id, Reason: iamv1.ResumeAccountRequest_REASON_ABUSE_RESOLVED, ExpectedRevision: 1, IdempotencyKey: "resume-startup"}
+			for _, expired := range []bool{false, true} {
+				tag, e := db.Exec(ctx, `UPDATE kaname.human_sessions
+ SET second_factor_verified_at = CASE WHEN $2 THEN clock_timestamp() - interval '301 seconds' END
+ WHERE id = $1`, string(operator.ID), expired)
+				require.NoError(t, e)
+				require.EqualValues(t, 1, tag.RowsAffected())
+				denied, e := client.Resume(high, resumeCommand)
+				require.Equal(t, codes.PermissionDenied, status.Code(e), "expired proof %t: %v", expired, e)
+				require.Nil(t, denied)
+			}
+			state, e = client.GetSuspensionStatus(ownerCtx, req)
+			require.NoError(t, e)
+			require.True(t, state.GetSuspended())
+			require.EqualValues(t, 1, state.GetRevision())
+			var commands, resumeOperations int
+			require.NoError(t, db.QueryRow(ctx, `SELECT
+ (SELECT count(*) FROM kaname.authority_account_access_commands WHERE account_id = $1),
+ (SELECT count(*) FROM kaname.operations WHERE account_id = $1 AND metadata_type = $2)`,
+				id, "type.googleapis.com/kaname.cloud.iam.v1.ResumeAccountMetadata").Scan(&commands, &resumeOperations))
+			require.Equal(t, 1, commands)
+			require.Zero(t, resumeOperations)
+			confirmOperatorFactor()
+			restore, e := client.Resume(high, resumeCommand)
 			require.NoError(t, e)
 			require.True(t, restore.GetDone())
 			require.Nil(t, restore.GetError())

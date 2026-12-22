@@ -1392,25 +1392,24 @@ CASES.append(Case(
     priority="P1",
     steps=[
         *confirmed_creation(
-            Step(
-                name="create-grants-host-project",
-                method="POST",
-                path="/iam/v1/projects",
-                body={
-                    "accountId": "{{accountAId}}",
-                    "name": "prjkeepgrants-{{runId}}",
-                    "description": "newman refused-delete keeps grants host",
-                },
-                auth="jwtAccountAdminA",
-                test_script=[
-                    *assert_status(200),
-                    *assert_iam_operation_envelope(),
-                    *save_from_response("j.id", "opId"),
-                ],
+            *retry_unapplied_operation(
+                Step(
+                    name="create-grants-host-project",
+                    method="POST",
+                    path="/iam/v1/projects",
+                    body={
+                        "accountId": "{{accountAId}}",
+                        "name": "prjkeepgrants-{{runId}}",
+                        "description": "newman refused-delete keeps grants host",
+                    },
+                    auth="jwtAccountAdminA",
+                    test_script=[*assert_status(200), *assert_iam_operation_envelope()],
+                ),
+                op_var="keepGrantsProjectOpId",
             ),
-            poll_operation_until_done(),
-            assert_op_success(),
-            result_var="keepGrantsProjectId",
+            # Re-read the same terminal result. A second read cannot resubmit the mutation.
+            assert_op_success(op_var="keepGrantsProjectOpId", poll_cap=0),
+            result_var="keepGrantsProjectId", op_var="keepGrantsProjectOpId",
         ),
         retry_until_authorized(Step(
             name="get-grants-host-project",

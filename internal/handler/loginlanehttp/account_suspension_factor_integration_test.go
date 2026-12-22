@@ -20,7 +20,7 @@ func TestAccountSuspensionUsesOnlyTOTPStepUp(t *testing.T) {
 	h := newSUAStand(t)
 	// Keep the synthetic ceremony clock behind the database even after
 	// advancing through enrollment. Proof must use database time.
-	h.clock.Advance(-2 * time.Minute)
+	h.clock.Advance(-12 * time.Minute)
 	p := h.person(t, "suspension")
 	h.withCode(t, p)
 	s := h.login(t, p)
@@ -66,7 +66,7 @@ func TestAccountSuspensionUsesOnlyTOTPStepUp(t *testing.T) {
 	require.Nil(t, stamp(other))
 	requireAuthFailed(t, "account-factor", h.stepUpCode(t, s, "totp", step))
 	check(first)
-	h.clock.Advance(10 * time.Minute)
+	h.clock.Advance(20 * time.Minute)
 	r = h.stepUpPassword(t, s, integrationPassword, h.csrfFor(t, domain.FormStepUp, s.form))
 	require.Equal(t, http.StatusOK, r.status)
 	s = rotated(t, "account-password", r, s)
@@ -80,12 +80,27 @@ func TestAccountSuspensionUsesOnlyTOTPStepUp(t *testing.T) {
 	require.True(t, last.Equal(h.clock.Now()))
 	require.Greater(t, last.Sub(first), 300*time.Second)
 	check(first)
-	// Even when the session is already at level 2, fresh proof must replace the old time.
+	// Age the proof in the test database. Advancing the ceremony clock does not age database time.
+	var authenticated, expired time.Time
+	require.NoError(t, h.pool.QueryRow(h.ctx, `UPDATE kaname.human_sessions
+ SET second_factor_verified_at = clock_timestamp() - interval '301 seconds'
+ WHERE id = $1 RETURNING authenticated_at, second_factor_verified_at`, string(sid)).Scan(&authenticated, &expired))
+	require.True(t, expired.After(authenticated))
+	require.Greater(t, dbNow().Sub(expired), 5*time.Minute)
+	require.Equal(t, "2", h.levelOf(t, s))
+	newStep := h.totpNow(t, p)
 	began = dbNow()
-	s = h.raiseByCode(t, p, s)
+	r = h.stepUpCode(t, s, "totp", newStep)
+	require.Equal(t, http.StatusOK, r.status)
+	s = rotated(t, "account-factor-renewal", r, s)
+	require.Equal(t, sid, h.recordOf(t, s.bearer.Value))
 	proof := readProof(began)
 	require.True(t, proof.After(first))
+	require.Nil(t, stamp(other))
+	requireAuthFailed(t, "account-factor-renewal", h.stepUpCode(t, s, "totp", newStep))
 	check(proof)
+	require.Equal(t, "1", h.levelOf(t, sibling))
+	require.Nil(t, stamp(other))
 	h.clock.Advance(time.Second)
 	r = h.stepUpCode(t, s, "lookup_secret", p.codes[0])
 	require.Equal(t, http.StatusOK, r.status)
