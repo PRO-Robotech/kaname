@@ -303,7 +303,7 @@ func TestAuthorityBootstrapRefusesAmbiguousOrIncompatibleInputs(t *testing.T) {
 		want string
 	}
 	cases := []refusal{
-		{"unknown_contract", []string{"moduleManifests.contract=curent"}, "moduleManifests.contract"},
+		{"unknown_contract", []string{"moduleManifests.contract=Current"}, "moduleManifests.contract"},
 		{"boolean_contract", []string{"moduleManifests.contract=false"}, "moduleManifests.contract"},
 		{"legacy_participation", []string{"authorityProtocol.participation=legacy"}, "authorityProtocol.participation=participant"},
 		{"empty_participation", []string{"authorityProtocol.participation="}, "authorityProtocol.participation=participant"},

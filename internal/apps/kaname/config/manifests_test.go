@@ -27,7 +27,7 @@ func TestManifestDeliveryContract(t *testing.T) {
 		{name: "existing"},
 		{name: "file", file: "current", want: manifest.ContractCurrent},
 		{name: "environment", env: "current", want: manifest.ContractCurrent},
-		{name: "typo", file: "curent", want: "curent", refuse: true},
+		{name: "wrong case", file: "Current", want: "Current", refuse: true},
 		{name: "bad override", file: "current", env: "unknown", want: "unknown", refuse: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
