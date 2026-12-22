@@ -20,6 +20,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/PRO-Robotech/kaname/internal/manifest"
 )
 
 // Fingerprint — отпечаток ВСЕХ таблиц, которых применитель касается.
@@ -38,15 +40,44 @@ import (
 // (`internal/repo/kaname/pg`): снятая из запроса колонка краснит её строку.
 func Fingerprint(t testing.TB, ctx context.Context, pool *pgxpool.Pool) string {
 	t.Helper()
+	return fingerprint(t, ctx, pool, nil, nil, nil)
+}
+
+// FirstDeliveryFingerprint вычисляет ожидаемое состояние ДО первого применения
+// к миграционному посеву. По Д2 kaname#865 единственный допустимый сдвиг
+// при неизменных правах — точные пары редакций из пронумерованных документов.
+// Применитель и его отчёт в вычислении ожидания не участвуют.
+func FirstDeliveryFingerprint(t testing.TB, ctx context.Context, pool *pgxpool.Pool, docs ...*manifest.Manifest) string {
+	t.Helper()
+	var modules, digests []string
+	var revisions []int64
+	for _, doc := range docs {
+		previous, digest := Applied(t, ctx, pool, doc.Module)
+		if previous != nil || digest != nil {
+			t.Fatalf("в посеве модуля %s уже есть применённая редакция", doc.Module)
+		}
+		if n, ok := doc.Revision(); ok {
+			modules = append(modules, doc.Module)
+			revisions = append(revisions, n)
+			digests = append(digests, doc.Digest())
+		}
+	}
+	return fingerprint(t, ctx, pool, modules, revisions, digests)
+}
+
+func fingerprint(t testing.TB, ctx context.Context, pool *pgxpool.Pool, modules []string, revisions []int64, digests []string) string {
+	t.Helper()
 	var fp string
 	if err := pool.QueryRow(ctx, `
 		SELECT md5(coalesce(string_agg(x, '|' ORDER BY x), '')) FROM (
 		  SELECT 'm:' || module || ':' || live::text ||
 		         ':' || coalesce(retired_reason, '') ||
-		         ':' || coalesce(applied_revision::text, '-') ||
-		         ':' || coalesce(applied_digest, '-') ||
+		         ':' || coalesce(expected.revision::text, applied_revision::text, '-') ||
+		         ':' || coalesce(expected.digest, applied_digest, '-') ||
 		         ':' || class_grants_only_on_containers::text AS x
 		    FROM kaname.catalog_module
+		    LEFT JOIN unnest($1::text[], $2::bigint[], $3::text[])
+		         AS expected(name, revision, digest) ON expected.name = module
 		  UNION ALL
 		  SELECT 'r:' || dotted || ':' || live::text ||
 		         ':' || coalesce(retired_reason, '') ||
@@ -71,7 +102,7 @@ func Fingerprint(t testing.TB, ctx context.Context, pool *pgxpool.Pool) string {
 		  UNION ALL
 		  SELECT 'or:' || role_id || ':' || object_type || ':' || verb || ':' || source
 		    FROM kaname.role_grant_orphan
-		) s`).Scan(&fp); err != nil {
+		) s`, modules, revisions, digests).Scan(&fp); err != nil {
 		t.Fatalf("отпечаток шести таблиц не снят: %v", err)
 	}
 	return fp

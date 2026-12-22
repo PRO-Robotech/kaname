@@ -135,6 +135,7 @@ func load(path string) (Config, *viper.Viper, error) {
 	// переименованию не подлежит: это контракт с оператором.
 	for key, env := range map[string]string{
 		"manifests.dir":           "KANAME_MANIFESTS__DIR",
+		"manifests.contract":      "KANAME_MANIFESTS__CONTRACT",
 		"manifests.required":      "KANAME_MANIFESTS__REQUIRED",
 		"manifests.compose-model": "KANAME_MANIFESTS__COMPOSE_MODEL",
 		"manifests.admission":     "KANAME_MANIFESTS__ADMISSION",

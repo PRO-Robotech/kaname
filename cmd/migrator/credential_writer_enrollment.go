@@ -155,6 +155,10 @@ func newWriterEnrollmentCmd(opts *rootOptions, spec writerEnrollmentCommand) *co
 			if executorDSN == "" || !config.DSNNamesAHost(executorDSN) {
 				return errors.New("--executor-dsn-from-env должен указывать на DSN executor с заданным хостом")
 			}
+			delivery, err := loadMigrationDelivery(selected.manifestDir)
+			if err != nil {
+				return err
+			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 			defer cancel()
 			owner, err := pgxpool.New(ctx, ownerDSN)
@@ -168,7 +172,7 @@ func newWriterEnrollmentCmd(opts *rootOptions, spec writerEnrollmentCommand) *co
 			}
 			defer executor.Close()
 			repo := kanamepg.New(owner, nil)
-			target, err := selected.load(ctx, repo, kanamepg.NewCatalogRepo(owner))
+			target, err := selected.load(ctx, repo, kanamepg.NewCatalogRepo(owner), delivery.manifests)
 			if err != nil {
 				return err
 			}
@@ -239,7 +243,7 @@ func (selected writerEnrollmentOptions) validate() error {
 	return nil
 }
 
-func (selected writerEnrollmentOptions) load(ctx context.Context, repo *kanamepg.Repository, catalogReader *kanamepg.CatalogRepo) (kanamepg.WriterEnrollment, error) {
+func (selected writerEnrollmentOptions) load(ctx context.Context, repo *kanamepg.Repository, catalogReader *kanamepg.CatalogRepo, manifests []*manifest.Manifest) (kanamepg.WriterEnrollment, error) {
 	target := kanamepg.WriterEnrollment{Full: selected.full, RuntimeRole: selected.runtimeRole, ExecutorRole: selected.executorRole}
 	if selected.publication {
 		publication, err := repo.LoadPublicationAuthorityBundle(ctx)
@@ -252,14 +256,6 @@ func (selected writerEnrollmentOptions) load(ctx context.Context, repo *kanamepg
 		}
 		target.Bundle, target.Revision, target.Digest = publication.Bundle, publication.Revision, publication.Digest
 	} else {
-		var manifests []*manifest.Manifest
-		if selected.manifestDir != "" {
-			delivery, err := manifest.LoadDelivered(selected.manifestDir)
-			if err != nil {
-				return target, err
-			}
-			manifests = delivery.Manifests
-		}
 		source, report, err := modelcompose.Compose(authzmodel.DSL, manifests)
 		if err != nil {
 			return target, err

@@ -53,6 +53,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogstate"
 )
 
 // deliveryOfShippedManifests раскладывает ПОСТАВЛЯЕМЫЕ манифесты дерева в
@@ -109,25 +110,25 @@ func TestModuleCatalogBootSequenceConvergesTheCatalogAndKeepsTheParityGuardGreen
 	t.Logf("доставка: осмотрено файлов %d · прочитано манифестов %d · модули %v",
 		report.PathsSeen, report.ManifestsRead, report.Modules())
 
-	before := stateFingerprint(t, ctx, pool)
+	want := catalogstate.FirstDeliveryFingerprint(t, ctx, pool, report.Manifests...)
 	modsBefore, resBefore, verbsBefore := catalogRowCensus(t, ctx, pool)
 
 	// ── шаг 2: применение ──────────────────────────────────────────────────
 	census, err := applier.ApplyAll(ctx, report.Manifests)
 	require.NoError(t, err, "применение доставленных манифестов отказало — старт службы "+
 		"не состоялся бы: %s", census)
+	require.NoError(t, catalogfixture.CheckDelivery(census))
 	require.Equal(t, len(report.Manifests), census.Applied,
 		"применены не все доставленные манифесты: %s", census)
 	t.Logf("применение: %s", census)
 
-	// Каталог ПОСЛЕ применения совпадает с объявленным: применение поставляемых
-	// манифестов к посеянному каталогу не двигает ни строки — это и есть условие,
-	// при котором применителя можно было посадить, не сломав старт.
+	// Первая доставка записывает пары редакций. Строки прав и проекции
+	// остаются прежними. Повтор ниже сверяет уже зафиксированное состояние.
 	require.False(t, census.Changed(),
 		"применение доставленных манифестов СДВИНУЛО каталог — страж паритета ниже "+
 			"отказал бы, и служба не поднялась бы: %s", census)
-	require.Equal(t, before, stateFingerprint(t, ctx, pool),
-		"отпечаток состояния изменился при переписи «изменений ноль» — перепись лжёт")
+	settled := stateFingerprint(t, ctx, pool)
+	require.Equal(t, want, settled, "после первой доставки допустима только запись объявленных редакций")
 
 	modsAfter, resAfter, verbsAfter := catalogRowCensus(t, ctx, pool)
 	require.Equal(t, [3]int{modsBefore, resBefore, verbsBefore}, [3]int{modsAfter, resAfter, verbsAfter},
@@ -156,7 +157,7 @@ func TestModuleCatalogBootSequenceConvergesTheCatalogAndKeepsTheParityGuardGreen
 	require.False(t, second.Changed(),
 		"ВТОРОЕ применение подряд объявило изменения — перезапуск пода двигал бы "+
 			"каталог: %s", second)
-	require.Equal(t, before, stateFingerprint(t, ctx, pool),
+	require.Equal(t, settled, stateFingerprint(t, ctx, pool),
 		"второе применение сдвинуло состояние")
 	_, perr2 := seed.AssertCatalogParity(ctx, repo, seed.ImageAnchor())
 	require.NoError(t, perr2, "страж отверг каталог после ВТОРОГО применения")

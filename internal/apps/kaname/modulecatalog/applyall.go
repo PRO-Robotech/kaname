@@ -175,6 +175,13 @@ func (c *Census) add(m *manifest.Manifest, rep Report) {
 // по-разному.
 func (a *Applier) ApplyAll(ctx context.Context, manifests []*manifest.Manifest) (Census, error) {
 	var census Census
+	// Each write has its own transaction. Reject an invalid suffix before
+	// committing a valid prefix, including callers that bypass the loader.
+	for i, m := range manifests {
+		if err := a.checkDelivery(m); err != nil {
+			return census, fmt.Errorf("manifests[%d]: %w", i, err)
+		}
+	}
 	for _, m := range manifests {
 		rep, err := a.Apply(ctx, m)
 		if err != nil {

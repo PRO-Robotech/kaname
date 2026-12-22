@@ -788,6 +788,10 @@ authMode: production
 #         keys: [registry.manifest.yaml]
 moduleManifests:
   dir: /etc/kaname/manifests
+  # current требует положительную revision и действующую форму registry
+  # во всей доставке. Применяется и службой, и authority-bootstrap.
+  # Включать после сверки всех документов. Пустая строка сохраняет совместимость.
+  contract: ""
   configMaps: []
 
 # Необязательный защищённый вход установки. Пустая карта не создаёт секцию

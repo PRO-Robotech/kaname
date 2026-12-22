@@ -13,7 +13,6 @@ import (
 	"github.com/PRO-Robotech/corelib/migratorcli/cobraargs"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
-	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/modelcompose"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -40,25 +39,19 @@ func newBootstrapPublicationCmd(opts *rootOptions) *cobra.Command {
 }
 
 func bootstrapPublication(cmd *cobra.Command, opts *rootOptions, dir string) error {
-	var manifests []*manifest.Manifest
-	var parts []modulecatalog.PublishedPart
-	if dir != "" {
-		delivery, err := manifest.LoadDeliveredDocuments(dir)
-		if err != nil {
-			return err
-		}
-		manifests = make([]*manifest.Manifest, 0, len(delivery))
-		parts = make([]modulecatalog.PublishedPart, 0, len(delivery))
-		for _, doc := range delivery {
-			part, err := modulecatalog.NewBaselinePublishedPart(doc.Manifest.Module, doc.Bytes)
-			if err != nil {
-				return fmt.Errorf("подготовить манифест %s: %w", doc.Path, err)
-			}
-			manifests = append(manifests, doc.Manifest)
-			parts = append(parts, part)
-		}
+	delivery, err := loadMigrationDelivery(dir)
+	if err != nil {
+		return err
 	}
-	model, report, err := modelcompose.Compose(authzmodel.DSL, manifests)
+	var parts []modulecatalog.PublishedPart
+	for _, doc := range delivery.documents {
+		part, err := modulecatalog.NewBaselinePublishedPart(doc.Manifest.Module, doc.Bytes)
+		if err != nil {
+			return fmt.Errorf("подготовить манифест %s: %w", doc.Path, err)
+		}
+		parts = append(parts, part)
+	}
+	model, report, err := modelcompose.Compose(authzmodel.DSL, delivery.manifests)
 	if err != nil {
 		return err
 	}
@@ -77,7 +70,7 @@ func bootstrapPublication(cmd *cobra.Command, opts *rootOptions, dir string) err
 	if err != nil {
 		return err
 	}
-	bundle, _, err := authorityDeliveredBundle(ctx, model, report.KeyTerms, manifests, rows)
+	bundle, _, err := authorityDeliveredBundle(ctx, model, report.KeyTerms, delivery.manifests, rows)
 	if err != nil {
 		return err
 	}

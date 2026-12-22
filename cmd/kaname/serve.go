@@ -554,6 +554,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		// вызову конструктора в правой части, и цепочка увела бы применителя
 		// из-под его наблюдения — молча.
 		catalogApplier = catalogApplier.WithObserver(metricsReg.NewModuleCatalogRecorder())
+		catalogApplier = catalogApplier.WithDeliveryContract(cfg.Manifests.Contract)
 		// Применённые ПОЛНОСТЬЮ — ровно они едут применителям ролей и посева ниже
 		// (kaname#865, Д3): модуль, пропущенный как младшая редакция либо
 		// отвергнутый конфликтом содержимого, не получает и их. Опора паритета выше

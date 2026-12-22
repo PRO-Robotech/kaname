@@ -14,7 +14,46 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
+	"github.com/PRO-Robotech/kaname/internal/manifest"
 )
+
+func TestManifestDeliveryContract(t *testing.T) {
+	const key = "KANAME_MANIFESTS__CONTRACT"
+	for _, tt := range []struct {
+		name, file, env string
+		want            manifest.Contract
+		refuse          bool
+	}{
+		{name: "existing"},
+		{name: "file", file: "current", want: manifest.ContractCurrent},
+		{name: "environment", env: "current", want: manifest.ContractCurrent},
+		{name: "wrong case", file: "Current", want: "Current", refuse: true},
+		{name: "bad override", file: "current", env: "unknown", want: "unknown", refuse: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(key, tt.env)
+			body := manifestsChartShapedConfig
+			if tt.file != "" {
+				body += "  contract: " + tt.file + "\n"
+			}
+			cfg, err := config.Load(writeConfig(t, body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Manifests.Contract; got != tt.want {
+				t.Fatalf("manifests.contract = %q, want %q", got, tt.want)
+			}
+			err = cfg.Manifests.Validate()
+			if tt.refuse {
+				if err == nil || !strings.Contains(err.Error(), "manifests.contract") {
+					t.Fatalf("expected manifests.contract rejection, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
 
 // manifestsChartShapedConfig — ТА ЖЕ форма, которую рендерит
 // charts/kaname/templates/configmap.yaml при объявленном источнике.

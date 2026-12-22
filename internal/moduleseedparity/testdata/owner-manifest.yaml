@@ -4,6 +4,7 @@
 # Группа не имеет членов и не совпадает с защищённой прежней личностью установки.
 apiVersion: iam/v1
 module: iam
+revision: 1
 seed:
   groups:
     - name: parity-owned-group

@@ -97,7 +97,8 @@ type LoadOption func(*loadOptions)
 // спрашиваем и о существовании отношения не утверждаем НИЧЕГО. Уверенный
 // вердикт по недочитанному был бы вымыслом.
 type loadOptions struct {
-	oracle RelationOracle
+	oracle          RelationOracle
+	requireRevision bool
 	// modules — набор модулей, внесённый вызывающим; см. [WithModuleSet].
 	modules domain.ModuleSet
 }

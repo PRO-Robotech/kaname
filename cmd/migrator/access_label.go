@@ -12,7 +12,6 @@ import (
 	"github.com/PRO-Robotech/corelib/migratorcli/cobraargs"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
-	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/modelcompose"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -106,19 +105,14 @@ func newIssueInitialAccessLabelApplyCmd(opts *rootOptions) *cobra.Command {
 			if staged && initial.Project != "" {
 				return errors.New("--staged поддерживает определения iam.user и iam.project на уровне аккаунта")
 			}
-			var manifests []*manifest.Manifest
-			if dir != "" {
-				delivery, err := manifest.LoadDelivered(dir)
-				if err != nil {
-					return err
-				}
-				manifests = delivery.Manifests
+			delivery, err := loadMigrationDelivery(dir)
+			if err != nil {
+				return err
 			}
 			var source string
 			var report modelcompose.Report
 			if !fromPublication {
-				var err error
-				source, report, err = modelcompose.Compose(authzmodel.DSL, manifests)
+				source, report, err = modelcompose.Compose(authzmodel.DSL, delivery.manifests)
 				if err != nil {
 					return err
 				}
@@ -159,7 +153,7 @@ func newIssueInitialAccessLabelApplyCmd(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			bundle, _, err := authorityDeliveredBundle(ctx, source, report.KeyTerms, manifests, rows)
+			bundle, _, err := authorityDeliveredBundle(ctx, source, report.KeyTerms, delivery.manifests, rows)
 			if err != nil {
 				return err
 			}

@@ -419,7 +419,8 @@ const (
 // Путь ГЛАГОЛА — отдельный тип (`VerbApplier`), а не поле-переключатель этого:
 // см. `applyLane`.
 type Applier struct {
-	tx TxRunner
+	tx       TxRunner
+	contract manifest.Contract
 	// obs — наблюдатель применения; nil означает «не наблюдаем» (см. observe.go).
 	obs Observer
 	// lane — полоса. У этого типа она всегда одна и та же, и ставит её
@@ -534,6 +535,9 @@ func (a *Applier) apply(ctx context.Context, m *manifest.Manifest, conf *confirm
 	}
 	who, err := actorOf(a.lane, principal, established)
 	if err != nil {
+		return Report{Module: moduleNameOf(m)}, err
+	}
+	if err := a.checkDelivery(m); err != nil {
 		return Report{Module: moduleNameOf(m)}, err
 	}
 

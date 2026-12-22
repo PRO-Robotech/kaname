@@ -192,7 +192,7 @@ func readPodDelivery(t *testing.T, rendered string) podDelivery {
 
 // deliveryEnvKeys — ручки доставки, которыми чарт отдаёт процессу каталог
 // (привязка — `internal/apps/kaname/config/load.go`).
-var deliveryEnvKeys = []string{"KANAME_MANIFESTS__DIR", "KANAME_MANIFESTS__REQUIRED"}
+var deliveryEnvKeys = []string{"KANAME_MANIFESTS__DIR", "KANAME_MANIFESTS__REQUIRED", "KANAME_MANIFESTS__CONTRACT"}
 
 func TestModuleManifests_TwoListedConfigMapsLandAsFilesInTheDeliveryDir(t *testing.T) {
 	sets := append(moduleManifestsEntry(0, "registry-module-manifest", "registry.manifest.yaml"),

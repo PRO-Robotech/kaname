@@ -1088,6 +1088,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	moduleEditions := kanamepg.NewCatalogRepo(pool)
 	makeModuleHandler := func(writer *kanamepg.CatalogWriteRepo) *moduleapp.Handler {
 		moduleApplier := modulecatalog.NewVerbApplier(writer)
+		moduleApplier = moduleApplier.WithDeliveryContract(cfg.Manifests.Contract)
 		return moduleapp.NewHandler(
 			moduleapp.NewPlanUseCase(moduleDelivery, catalogRows, modulePlanState).WithAdminChecker(relationStore),
 			moduleapp.NewApplyUseCase(moduleDelivery, moduleApplier, opsRepo, logger).WithAdminChecker(relationStore),

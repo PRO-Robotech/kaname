@@ -31,6 +31,14 @@
     величины, и действующий выбирал бы порядок переменных, а не оператор. */}}
 {{- $mm := .Values.moduleManifests | default dict }}
 {{- $mmList := $mm.configMaps | default list }}
+{{- $mmContract := get $mm "contract" }}
+{{- if or (not (kindIs "string" $mmContract)) (not (has $mmContract (list "" "current"))) }}
+{{- fail "moduleManifests.contract: допустимо current или пустая строка" }}
+{{- end }}
+{{- $contractKey := "KANAME_MANIFESTS__CONTRACT" }}
+{{- if or (hasKey (.Values.env | default dict) $contractKey) (hasKey (.Values.secrets | default dict) $contractKey) }}
+{{- fail "KANAME_MANIFESTS__CONTRACT в env либо secrets задаёт контракт только службе. Для службы и начальной загрузки задайте moduleManifests.contract" }}
+{{- end }}
 {{- $mmDir := "" }}
 {{- if $mmList }}
 {{- if not (kindIs "slice" $mmList) }}
@@ -388,6 +396,10 @@ exit 1` }}
               readOnly: true
           {{- end }}
           env:
+            {{- if and $mmList $mmContract }}
+            - name: {{ $contractKey }}
+              value: {{ $mmContract | quote }}
+            {{- end }}
             - name: MIGRATOR_DSN
               valueFrom:
                 secretKeyRef:
@@ -522,6 +534,10 @@ exit 1` }}
               value: {{ $mmDir | quote }}
             - name: KANAME_MANIFESTS__REQUIRED
               value: "true"
+            {{- if $mmContract }}
+            - name: {{ $contractKey }}
+              value: {{ $mmContract | quote }}
+            {{- end }}
             {{- end }}
             {{- range $k, $v := .Values.env }}
             - name: {{ $k }}

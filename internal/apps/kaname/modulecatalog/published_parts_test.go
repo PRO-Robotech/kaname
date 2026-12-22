@@ -16,6 +16,42 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReconstructPublishedModelKeepsPriorRegistryWhenAnotherModulePublishes(t *testing.T) {
+	old, err := publicreadfixture.Read(publicreadfixture.PriorEditionFile)
+	require.NoError(t, err)
+	old, err = publicreadfixture.WithWrites(old)
+	require.NoError(t, err)
+	prior, err := modulecatalog.NewBaselinePublishedPart("registry", old)
+	require.NoError(t, err)
+	edition, err := prior.DeclaredEdition()
+	require.NoError(t, err)
+	require.Nil(t, edition)
+	require.NotEmpty(t, prior.Edition.Digest)
+	original := prior.Edition
+	parts := []modulecatalog.LatestPart{{PublishedPart: prior}}
+	model, _, err := modulecatalog.ReconstructPublishedModel(parts)
+	require.NoError(t, err)
+	require.Equal(t, authzmodel.DSL, model)
+
+	raw, err := publicreadfixture.Read(publicreadfixture.ProbemodFile)
+	require.NoError(t, err)
+	raw, err = publicreadfixture.WithRevision(raw, 2)
+	require.NoError(t, err)
+	probe, err := modulecatalog.ParseCatalogPublicationDocument("probemod", raw, len(raw))
+	require.NoError(t, err)
+	parts = append(parts, modulecatalog.LatestPart{PublishedPart: modulecatalog.PublishedPart{
+		Module: probe.Module, Document: raw, Edition: *modulecatalog.DeclaredEdition(probe),
+	}})
+	updated, _, err := modulecatalog.ReconstructPublishedModel(parts)
+	require.NoError(t, err)
+	require.NotEqual(t, model, updated)
+	require.Equal(t, old, parts[0].Document)
+	require.Equal(t, original, parts[0].Edition)
+	parts[0].Edition.Digest = "sha256:" + strings.Repeat("0", 64)
+	_, _, err = modulecatalog.ReconstructPublishedModel(parts)
+	require.ErrorContains(t, err, "registry")
+}
+
 func TestReconstructPublishedModelChecksPartAndRestoresAdmissionTerms(t *testing.T) {
 	raw, err := publicreadfixture.Read(publicreadfixture.ProbemodFile)
 	require.NoError(t, err)

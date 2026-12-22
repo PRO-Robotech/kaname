@@ -74,7 +74,8 @@ func Raw() []byte { return raw }
 // (`make module-manifest-check`, `iamctl validate`), а копия побайтово равна
 // тому, что она судила.
 func Load(opts ...manifest.LoadOption) (*manifest.Manifest, error) {
-	m, err := manifest.Load(raw, opts...)
+	options := append([]manifest.LoadOption{manifest.RequireRevision()}, opts...)
+	m, err := manifest.Load(raw, options...)
 	if err != nil {
 		return nil, fmt.Errorf("встроенный манифест службы: %w", err)
 	}

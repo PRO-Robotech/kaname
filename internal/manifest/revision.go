@@ -40,6 +40,15 @@ import (
 // стоит в документе (Д7).
 var ErrRevisionNotPositive = errors.New("manifest: revision must be a positive integer")
 
+// ErrRevisionRequired applies to a new delivery, never to an archived part.
+var ErrRevisionRequired = errors.New("manifest: revision is required")
+
+// RequireRevision rejects missing keys without synthesizing a revision or
+// changing the bytes used by the digest and the signed seed approval.
+func RequireRevision() LoadOption {
+	return func(o *loadOptions) { o.requireRevision = true }
+}
+
 // revisionKeyName — имя ключа верхнего уровня оболочки.
 const revisionKeyName = "revision"
 
