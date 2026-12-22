@@ -189,7 +189,8 @@ func TestModuleCatalogApplierIsIdempotent(t *testing.T) {
 }
 
 // TestModuleCatalogApplierAgreesWithTheSeededCatalog — применение ПОСТАВЛЯЕМОГО
-// манифеста к посеянному каталогу не меняет ни строки.
+// манифеста к посеянному каталогу сохраняет права и заводит объявленную
+// пару редакции. При повторе весь отпечаток должен остаться прежним.
 //
 // Это и есть условие, при котором применителя можно посадить, не сломав старт:
 // страж паритета сверяет живые строки с литералом, и применение, сдвинувшее хоть
@@ -204,21 +205,39 @@ func TestModuleCatalogApplierAgreesWithTheSeededCatalog(t *testing.T) {
 	// посадке, и вердикт выносился бы о чужом дереве (kacho#2254, #108).
 	paths := platformManifestPaths(t)
 
-	before := stateFingerprint(t, ctx, pool)
-	applied := 0
+	docs := make([]*manifest.Manifest, 0, len(paths))
 	for _, p := range paths {
 		m, lerr := manifest.Load(readPlatformManifest(t, p))
 		require.NoError(t, lerr, "разобрать %s", p)
+		docs = append(docs, m)
+	}
+	want := catalogstate.FirstDeliveryFingerprint(t, ctx, pool, docs...)
+	for _, m := range docs {
 		rep, aerr := applier.Apply(ctx, m)
-		require.NoError(t, aerr, "применить %s", p)
+		require.NoError(t, aerr, "применить %s", m.Module)
 		require.Falsef(t, rep.Changed(),
 			"применение поставляемого манифеста %s сдвинуло каталог — следующий старт "+
 				"отказал бы стражем паритета: %s", m.Module, rep)
-		applied++
+		outcome := modulecatalog.RevisionUndeclaredOverUnapplied
+		if _, ok := m.Revision(); ok {
+			outcome = modulecatalog.RevisionFirst
+		}
+		require.Equal(t, outcome, rep.Revision.Outcome, "модуль %s", m.Module)
 	}
-	t.Logf("перепись: применено манифестов %d, изменений ноль", applied)
-	require.Equal(t, before, stateFingerprint(t, ctx, pool),
-		"поставляемые манифесты изменили посеянный каталог")
+	t.Logf("перепись: применено манифестов %d, изменений прав ноль", len(docs))
+	settled := stateFingerprint(t, ctx, pool)
+	require.Equal(t, want, settled, "кроме объявленных редакций посев должен остаться неизменным")
+	for _, m := range docs {
+		rep, err := applier.Apply(ctx, m)
+		require.NoError(t, err)
+		require.False(t, rep.Changed(), "повтор изменил каталог модуля %s", m.Module)
+		if _, ok := m.Revision(); ok {
+			require.Equal(t, modulecatalog.RevisionRepeat, rep.Revision.Outcome)
+		} else {
+			require.Equal(t, modulecatalog.RevisionUndeclaredOverUnapplied, rep.Revision.Outcome)
+		}
+	}
+	require.Equal(t, settled, stateFingerprint(t, ctx, pool), "повтор изменил состояние")
 }
 
 // TestModuleCatalogWithdrawalOrderIsHeldByTheKey — порядок «переселить, затем
