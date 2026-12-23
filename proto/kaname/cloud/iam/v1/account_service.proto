@@ -425,6 +425,11 @@ message ExternalIssuerChange {
     DisableExternalIssuerCommand disable = 4;
     RetireExternalIssuerCommand retire = 5;
   }
+
+  // Optional idempotency key (1 to 128 ASCII letters, digits, hyphens, or
+  // underscores). Replaying the same command and inputs with the same key
+  // returns the original Operation; changing inputs returns ALREADY_EXISTS.
+  string idempotency_key = 6;
 }
 
 message DeleteAccountRequest {

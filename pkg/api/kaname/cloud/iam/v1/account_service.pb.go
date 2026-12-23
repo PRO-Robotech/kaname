@@ -1071,9 +1071,13 @@ type ExternalIssuerChange struct {
 	//	*ExternalIssuerChange_RevokeKey
 	//	*ExternalIssuerChange_Disable
 	//	*ExternalIssuerChange_Retire
-	Command       isExternalIssuerChange_Command `protobuf_oneof:"command"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Command isExternalIssuerChange_Command `protobuf_oneof:"command"`
+	// Optional idempotency key (1 to 128 ASCII letters, digits, hyphens, or
+	// underscores). Replaying the same command and inputs with the same key
+	// returns the original Operation; changing inputs returns ALREADY_EXISTS.
+	IdempotencyKey string `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ExternalIssuerChange) Reset() {
@@ -1156,6 +1160,13 @@ func (x *ExternalIssuerChange) GetRetire() *RetireExternalIssuerCommand {
 		}
 	}
 	return nil
+}
+
+func (x *ExternalIssuerChange) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
 }
 
 type isExternalIssuerChange_Command interface {
@@ -1765,14 +1776,15 @@ const file_kaname_cloud_iam_v1_account_service_proto_rawDesc = "" +
 	"\x1bRetireExternalIssuerCommand\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12#\n" +
-	"\rexpected_etag\x18\x02 \x01(\tR\fexpectedEtag\"\xc0\x03\n" +
+	"\rexpected_etag\x18\x02 \x01(\tR\fexpectedEtag\"\xe9\x03\n" +
 	"\x14ExternalIssuerChange\x12J\n" +
 	"\x06create\x18\x01 \x01(\v20.kaname.cloud.iam.v1.CreateExternalIssuerCommandH\x00R\x06create\x12`\n" +
 	"\x0eprepare_policy\x18\x02 \x01(\v27.kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommandH\x00R\rpreparePolicy\x12T\n" +
 	"\n" +
 	"revoke_key\x18\x03 \x01(\v23.kaname.cloud.iam.v1.RevokeExternalIssuerKeyCommandH\x00R\trevokeKey\x12M\n" +
 	"\adisable\x18\x04 \x01(\v21.kaname.cloud.iam.v1.DisableExternalIssuerCommandH\x00R\adisable\x12J\n" +
-	"\x06retire\x18\x05 \x01(\v20.kaname.cloud.iam.v1.RetireExternalIssuerCommandH\x00R\x06retireB\t\n" +
+	"\x06retire\x18\x05 \x01(\v20.kaname.cloud.iam.v1.RetireExternalIssuerCommandH\x00R\x06retire\x12'\n" +
+	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKeyB\t\n" +
 	"\acommand\"5\n" +
 	"\x14DeleteAccountRequest\x12\x1d\n" +
 	"\n" +

@@ -5,26 +5,35 @@ package account
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // ExternalIssuerStore is the persistence port used by AccountService to read
-// and mutate account-scoped R4 external workload issuers (ADR-0004).
+// and mutate account-scoped R4 external workload issuers (ADR-0004/0006).
 type ExternalIssuerStore interface {
 	ListExternalIssuers(ctx context.Context, accountID, providerID string, pageSize int, pageToken string) ([]workloadfed.ExternalIssuerDetails, string, error)
 	CountNonRetiredIssuers(ctx context.Context, accountID string) (int64, error)
@@ -35,6 +44,21 @@ type ExternalIssuerStore interface {
 	RetireIssuerWithETag(ctx context.Context, providerID, accountID, expectedETag, actor string) (workloadfed.ExternalIssuer, error)
 }
 
+// AtomicExternalIssuerStore is an optional transactional upgrade implemented by
+// PostgreSQL repositories to commit external_issuer_change mutations, audit,
+// Operation completion, and idempotency records in one transaction (ADR-0006).
+type AtomicExternalIssuerStore interface {
+	LookupExternalIssuerCommandIdempotency(ctx context.Context, accountID, actorUserID string, requestKey [32]byte) (operationID string, requestDigest [32]byte, found bool, err error)
+	ExecuteExternalIssuerCommandAtomic(ctx context.Context, req workloadfed.ExternalIssuerCommandRequest, buildResponse func(workloadfed.ExternalIssuerCommandOutcome) (respType string, respData []byte, err error)) (outcome workloadfed.ExternalIssuerCommandOutcome, existingOpID string, err error)
+}
+
+var externalIssuerIdempotencyKeyRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+const (
+	externalIssuerCursorPrefix = "ei1."
+	maxExternalIssuerCursorLen = 1024
+)
+
 func maskContainsExternalIssuer(mask []string) bool {
 	for _, p := range mask {
 		if p == "external_issuer_change" || p == "externalIssuerChange" {
@@ -42,6 +66,181 @@ func maskContainsExternalIssuer(mask []string) bool {
 		}
 	}
 	return false
+}
+
+func resolveExternalIssuerIdempotencyKey(ctx context.Context, change *iamv1.ExternalIssuerChange) (string, error) {
+	bodyKey := strings.TrimSpace(change.GetIdempotencyKey())
+	var hdrKey string
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		vals := md.Get("idempotency-key")
+		if len(vals) > 1 {
+			return "", shared.InvalidArg("idempotency_key", "duplicate idempotency-key metadata")
+		}
+		if len(vals) == 1 {
+			hdrKey = strings.TrimSpace(vals[0])
+		}
+	}
+	if bodyKey != "" && hdrKey != "" && bodyKey != hdrKey {
+		return "", shared.InvalidArg("idempotency_key", "idempotency_key in request body and metadata differ")
+	}
+	key := bodyKey
+	if key == "" {
+		key = hdrKey
+	}
+	if key != "" && !externalIssuerIdempotencyKeyRE.MatchString(key) {
+		return "", shared.InvalidArg("idempotency_key", "idempotency_key must match ^[A-Za-z0-9_-]{1,128}$")
+	}
+	return key, nil
+}
+
+func computeExternalIssuerCommandDigest(accountID string, change *iamv1.ExternalIssuerChange) ([32]byte, error) {
+	clone, ok := proto.Clone(change).(*iamv1.ExternalIssuerChange)
+	if !ok || clone == nil {
+		return [32]byte{}, fmt.Errorf("clone external_issuer_change")
+	}
+	clone.IdempotencyKey = ""
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(clone)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte("kaname.r4.external_issuer_change.v1:"))
+	_, _ = h.Write([]byte(accountID))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(raw)
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum, nil
+}
+
+func buildExternalIssuerCommandRequest(
+	accountID, actor string,
+	change *iamv1.ExternalIssuerChange,
+) (workloadfed.ExternalIssuerCommandRequest, error) {
+	req := workloadfed.ExternalIssuerCommandRequest{
+		AccountID:   accountID,
+		ActorUserID: actor,
+	}
+	switch cmd := change.GetCommand().(type) {
+	case *iamv1.ExternalIssuerChange_Create:
+		c := cmd.Create
+		if c == nil || strings.TrimSpace(c.GetName()) == "" || strings.TrimSpace(c.GetIssuer()) == "" {
+			return req, fmt.Errorf("%w: create requires name and issuer", workloadfed.ErrInvalidArgument)
+		}
+		prof := workloadfed.Profile(c.GetProfile())
+		mode := workloadfed.TrustMode(c.GetTrustMode())
+		if !prof.Valid() || !mode.Valid() {
+			return req, fmt.Errorf("%w: invalid profile or trust_mode", workloadfed.ErrInvalidArgument)
+		}
+		pinnedKeys, err := protoKeysToDomain(c.GetPinnedKeys())
+		if err != nil {
+			return req, err
+		}
+		if mode == workloadfed.TrustModePinned && len(pinnedKeys) == 0 {
+			return req, fmt.Errorf("%w: PINNED trust_mode requires pinned_keys", workloadfed.ErrInvalidArgument)
+		}
+		req.Kind = workloadfed.CommandCreateIssuer
+		req.Issuer = workloadfed.ExternalIssuer{
+			AccountID: accountID,
+			Name:      c.GetName(),
+			Issuer:    c.GetIssuer(),
+			Profile:   prof,
+			NotAfter:  protoTimestampPtr(c.GetNotAfter()),
+		}
+		req.Policy = workloadfed.IssuerPolicy{
+			AccountID:                accountID,
+			Version:                  1,
+			TrustMode:                mode,
+			SourceConfig:             stringMapToAny(c.GetSourceConfig()),
+			AllowedAlgorithms:        append([]string(nil), c.GetAllowedAlgorithms()...),
+			MaxJWTLifetimeSeconds:    int(c.GetMaxJwtLifetimeSeconds()),
+			MaxAccessTokenTTLSeconds: int(c.GetMaxAccessTokenTtlSeconds()),
+			NotAfter:                 protoTimestampPtr(c.GetNotAfter()),
+		}
+		req.InitialKeys = pinnedKeys
+		return req, nil
+
+	case *iamv1.ExternalIssuerChange_PreparePolicy:
+		c := cmd.PreparePolicy
+		if c == nil || strings.TrimSpace(c.GetProviderId()) == "" || strings.TrimSpace(c.GetExpectedEtag()) == "" {
+			return req, fmt.Errorf("%w: prepare_policy requires provider_id and expected_etag", workloadfed.ErrInvalidArgument)
+		}
+		mode := workloadfed.TrustMode(c.GetTrustMode())
+		if !mode.Valid() {
+			return req, fmt.Errorf("%w: invalid trust_mode", workloadfed.ErrInvalidArgument)
+		}
+		pinnedKeys, err := protoKeysToDomain(c.GetPinnedKeys())
+		if err != nil {
+			return req, err
+		}
+		if mode == workloadfed.TrustModePinned && len(pinnedKeys) == 0 {
+			return req, fmt.Errorf("%w: PINNED trust_mode requires pinned_keys", workloadfed.ErrInvalidArgument)
+		}
+		req.Kind = workloadfed.CommandPreparePolicy
+		req.ProviderID = c.GetProviderId()
+		req.ExpectedETag = c.GetExpectedEtag()
+		req.Policy = workloadfed.IssuerPolicy{
+			ProviderID:               c.GetProviderId(),
+			AccountID:                accountID,
+			TrustMode:                mode,
+			SourceConfig:             stringMapToAny(c.GetSourceConfig()),
+			AllowedAlgorithms:        append([]string(nil), c.GetAllowedAlgorithms()...),
+			MaxJWTLifetimeSeconds:    int(c.GetMaxJwtLifetimeSeconds()),
+			MaxAccessTokenTTLSeconds: int(c.GetMaxAccessTokenTtlSeconds()),
+			NotAfter:                 protoTimestampPtr(c.GetNotAfter()),
+		}
+		req.InitialKeys = pinnedKeys
+		return req, nil
+
+	case *iamv1.ExternalIssuerChange_RevokeKey:
+		c := cmd.RevokeKey
+		if c == nil || strings.TrimSpace(c.GetProviderId()) == "" || strings.TrimSpace(c.GetExpectedEtag()) == "" || strings.TrimSpace(c.GetKeyId()) == "" {
+			return req, fmt.Errorf("%w: revoke_key requires provider_id, expected_etag, and key_id", workloadfed.ErrInvalidArgument)
+		}
+		req.Kind = workloadfed.CommandRevokeKey
+		req.ProviderID = c.GetProviderId()
+		req.ExpectedETag = c.GetExpectedEtag()
+		req.KeyID = c.GetKeyId()
+		req.Reason = c.GetReason()
+		req.RetainPeriod = 24 * time.Hour
+		return req, nil
+
+	case *iamv1.ExternalIssuerChange_Disable:
+		c := cmd.Disable
+		if c == nil || strings.TrimSpace(c.GetProviderId()) == "" || strings.TrimSpace(c.GetExpectedEtag()) == "" {
+			return req, fmt.Errorf("%w: disable requires provider_id and expected_etag", workloadfed.ErrInvalidArgument)
+		}
+		req.Kind = workloadfed.CommandDisableIssuer
+		req.ProviderID = c.GetProviderId()
+		req.ExpectedETag = c.GetExpectedEtag()
+		return req, nil
+
+	case *iamv1.ExternalIssuerChange_Retire:
+		c := cmd.Retire
+		if c == nil || strings.TrimSpace(c.GetProviderId()) == "" || strings.TrimSpace(c.GetExpectedEtag()) == "" {
+			return req, fmt.Errorf("%w: retire requires provider_id and expected_etag", workloadfed.ErrInvalidArgument)
+		}
+		req.Kind = workloadfed.CommandRetireIssuer
+		req.ProviderID = c.GetProviderId()
+		req.ExpectedETag = c.GetExpectedEtag()
+		return req, nil
+
+	default:
+		return req, fmt.Errorf("%w: unknown external_issuer_change command", workloadfed.ErrInvalidArgument)
+	}
+}
+
+func outcomeToChangeResult(o workloadfed.ExternalIssuerCommandOutcome) *iamv1.ExternalIssuerChangeResult {
+	return &iamv1.ExternalIssuerChangeResult{
+		ProviderId:        o.ProviderID,
+		State:             string(o.State),
+		Etag:              o.ETag,
+		ObjectRevision:    o.ObjectRevision,
+		AssertionAudience: o.AssertionAudience,
+		PolicyVersion:     o.PolicyVersion,
+		PolicyDigest:      o.PolicyDigest,
+		RevokedKeyId:      o.RevokedKeyID,
+	}
 }
 
 func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, in UpdateAccountInput) (*operations.Operation, error) {
@@ -62,15 +261,20 @@ func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, 
 		return nil, shared.InvalidArg("external_issuer_change", "external_issuer_change command is required")
 	}
 
-	// Privileged human-only gate: machine principals are explicitly refused.
-	principal := operations.PrincipalFromContext(ctx)
-	if principal.Type != "user" {
-		return nil, authzguard.PermissionDenied()
+	idempotencyKey, err := resolveExternalIssuerIdempotencyKey(ctx, in.ExternalIssuerChange)
+	if err != nil {
+		return nil, err
 	}
 
-	// ACR2 step-up enforcement (emits RFC 9470 PreconditionFailure for ACR1).
-	if err := authzguard.RequireTrustedACR(ctx, "2"); err != nil {
+	// Privileged human-only gate with ACR2 step-up enforcement on BOTH direct
+	// presented-credential (:9098/:9090) and trusted-forwarder (:9091) paths
+	// (emits RFC 9470 PreconditionFailure for ACR1; machine principals refused).
+	principal, err := authzguard.RequirePublicPrincipalACR(ctx, "2")
+	if err != nil {
 		return nil, err
+	}
+	if principal.Type != "user" {
+		return nil, authzguard.PermissionDenied()
 	}
 
 	rd, err := u.repo.Reader(ctx)
@@ -100,11 +304,43 @@ func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, 
 	}
 
 	actor := authzguard.PrincipalUserID(ctx)
-	result, err := u.applyExternalIssuerCommand(ctx, string(in.ID), in.ExternalIssuerChange, actor)
+	cmdReq, err := buildExternalIssuerCommandRequest(string(in.ID), actor, in.ExternalIssuerChange)
 	if err != nil {
 		return nil, mapWorkloadFedErr(err)
 	}
 
+	if idempotencyKey != "" {
+		digest, derr := computeExternalIssuerCommandDigest(string(in.ID), in.ExternalIssuerChange)
+		if derr != nil {
+			return nil, status.Error(codes.Internal, "internal error")
+		}
+		cmdReq.HasIdempotencyKey = true
+		cmdReq.RequestKey = sha256.Sum256([]byte(idempotencyKey))
+		cmdReq.RequestDigest = digest
+	}
+
+	atomicStore, hasAtomic := u.workloadFed.(AtomicExternalIssuerStore)
+	if cmdReq.HasIdempotencyKey && hasAtomic {
+		existingOpID, savedDigest, found, lerr := atomicStore.LookupExternalIssuerCommandIdempotency(
+			ctx, string(in.ID), actor, cmdReq.RequestKey,
+		)
+		if lerr != nil {
+			return nil, mapWorkloadFedErr(lerr)
+		}
+		if found {
+			if savedDigest != cmdReq.RequestDigest {
+				return nil, status.Error(codes.AlreadyExists, workloadfed.ErrIdempotencyConflict.Error())
+			}
+			existingOp, gerr := u.opsRepo.Get(ctx, existingOpID)
+			if gerr != nil {
+				return nil, status.Error(codes.Unavailable, "failed to load idempotent operation")
+			}
+			return existingOp, nil
+		}
+	}
+
+	// Create Operation BEFORE mutating issuer state so every committed change
+	// has a durable Operation identity (ADR-0006, FR-IAM-23).
 	op, err := operations.NewFromContext(ctx,
 		domain.PrefixOperationIAM,
 		fmt.Sprintf("Update account %s external issuer", in.ID),
@@ -116,6 +352,54 @@ func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, 
 	if err := u.opsRepo.Create(ctx, op); err != nil {
 		return nil, err
 	}
+	cmdReq.OperationID = op.ID
+
+	if hasAtomic {
+		var builtResp *anypb.Any
+		_, existingOpID, aerr := atomicStore.ExecuteExternalIssuerCommandAtomic(
+			ctx,
+			cmdReq,
+			func(outcome workloadfed.ExternalIssuerCommandOutcome) (string, []byte, error) {
+				acctPb, merr := marshalAccountToPb(current)
+				if merr != nil {
+					return "", nil, merr
+				}
+				acctPb.ExternalIssuerChangeResult = outcomeToChangeResult(outcome)
+				respAny, anerr := anypb.New(acctPb)
+				if anerr != nil {
+					return "", nil, anerr
+				}
+				builtResp = respAny
+				return respAny.GetTypeUrl(), respAny.GetValue(), nil
+			},
+		)
+		if aerr != nil {
+			mapped := mapWorkloadFedErr(aerr)
+			_ = u.opsRepo.MarkError(ctx, op.ID, status.Convert(mapped).Proto())
+			return nil, mapped
+		}
+		if existingOpID != "" {
+			// A concurrent identical request won the idempotency lock first.
+			_ = u.opsRepo.MarkError(ctx, op.ID, status.New(codes.Aborted, "superseded by concurrent idempotent operation").Proto())
+			existingOp, gerr := u.opsRepo.Get(ctx, existingOpID)
+			if gerr != nil {
+				return nil, status.Error(codes.Unavailable, "failed to load idempotent operation")
+			}
+			return existingOp, nil
+		}
+		op.Done = true
+		op.Response = builtResp
+		return &op, nil
+	}
+
+	// Non-atomic store fallback (unit-test doubles): Operation is already created
+	// above; MarkDone errors are NEVER ignored.
+	result, err := u.applyExternalIssuerCommand(ctx, cmdReq)
+	if err != nil {
+		mapped := mapWorkloadFedErr(err)
+		_ = u.opsRepo.MarkError(ctx, op.ID, status.Convert(mapped).Proto())
+		return nil, mapped
+	}
 
 	acctPb, err := marshalAccountToPb(current)
 	if err != nil {
@@ -126,7 +410,9 @@ func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, 
 	if err != nil {
 		return nil, status.Error(codes.Internal, "internal error")
 	}
-	_ = u.opsRepo.MarkDone(ctx, op.ID, respAny)
+	if err := u.opsRepo.MarkDone(ctx, op.ID, respAny); err != nil {
+		return nil, status.Error(codes.Unavailable, "failed to finalize operation")
+	}
 	op.Done = true
 	op.Response = respAny
 	return &op, nil
@@ -134,163 +420,201 @@ func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, 
 
 func (u *UpdateAccountUseCase) applyExternalIssuerCommand(
 	ctx context.Context,
-	accountID string,
-	change *iamv1.ExternalIssuerChange,
-	actor string,
+	req workloadfed.ExternalIssuerCommandRequest,
 ) (*iamv1.ExternalIssuerChangeResult, error) {
-	switch cmd := change.GetCommand().(type) {
-	case *iamv1.ExternalIssuerChange_Create:
-		c := cmd.Create
-		if c == nil || strings.TrimSpace(c.GetName()) == "" || strings.TrimSpace(c.GetIssuer()) == "" {
-			return nil, fmt.Errorf("%w: create requires name and issuer", workloadfed.ErrInvalidArgument)
-		}
-		prof := workloadfed.Profile(c.GetProfile())
-		mode := workloadfed.TrustMode(c.GetTrustMode())
-		if !prof.Valid() || !mode.Valid() {
-			return nil, fmt.Errorf("%w: invalid profile or trust_mode", workloadfed.ErrInvalidArgument)
-		}
-		pinnedKeys, err := protoKeysToDomain(c.GetPinnedKeys())
+	switch req.Kind {
+	case workloadfed.CommandCreateIssuer:
+		iss, pol, err := u.workloadFed.CreateIssuerWithInitialKeys(ctx, req.Issuer, req.Policy, req.InitialKeys, req.ActorUserID)
 		if err != nil {
 			return nil, err
 		}
-		if mode == workloadfed.TrustModePinned && len(pinnedKeys) == 0 {
-			return nil, fmt.Errorf("%w: PINNED trust_mode requires pinned_keys", workloadfed.ErrInvalidArgument)
-		}
-		iss, pol, err := u.workloadFed.CreateIssuerWithInitialKeys(ctx,
-			workloadfed.ExternalIssuer{
-				AccountID: accountID,
-				Name:      c.GetName(),
-				Issuer:    c.GetIssuer(),
-				Profile:   prof,
-				NotAfter:  protoTimestampPtr(c.GetNotAfter()),
-			},
-			workloadfed.IssuerPolicy{
-				AccountID:                accountID,
-				Version:                  1,
-				TrustMode:                mode,
-				SourceConfig:             stringMapToAny(c.GetSourceConfig()),
-				AllowedAlgorithms:        append([]string(nil), c.GetAllowedAlgorithms()...),
-				MaxJWTLifetimeSeconds:    int(c.GetMaxJwtLifetimeSeconds()),
-				MaxAccessTokenTTLSeconds: int(c.GetMaxAccessTokenTtlSeconds()),
-				NotAfter:                 protoTimestampPtr(c.GetNotAfter()),
-			},
-			pinnedKeys,
-			actor,
-		)
-		if err != nil {
-			return nil, err
-		}
-		return &iamv1.ExternalIssuerChangeResult{
-			ProviderId:        iss.ID,
-			State:             string(iss.State),
-			Etag:              iss.ETag,
+		return outcomeToChangeResult(workloadfed.ExternalIssuerCommandOutcome{
+			ProviderID:        iss.ID,
+			State:             iss.State,
+			ETag:              iss.ETag,
 			ObjectRevision:    iss.ObjectRevision,
 			AssertionAudience: iss.AssertionAudience,
 			PolicyVersion:     pol.Version,
 			PolicyDigest:      pol.Digest,
-		}, nil
+		}), nil
 
-	case *iamv1.ExternalIssuerChange_PreparePolicy:
-		c := cmd.PreparePolicy
-		if c == nil || strings.TrimSpace(c.GetProviderId()) == "" || strings.TrimSpace(c.GetExpectedEtag()) == "" {
-			return nil, fmt.Errorf("%w: prepare_policy requires provider_id and expected_etag", workloadfed.ErrInvalidArgument)
-		}
-		mode := workloadfed.TrustMode(c.GetTrustMode())
-		if !mode.Valid() {
-			return nil, fmt.Errorf("%w: invalid trust_mode", workloadfed.ErrInvalidArgument)
-		}
-		pinnedKeys, err := protoKeysToDomain(c.GetPinnedKeys())
+	case workloadfed.CommandPreparePolicy:
+		iss, pol, err := u.workloadFed.PreparePolicyWithETag(ctx, req.Policy, req.ExpectedETag, req.InitialKeys, req.ActorUserID)
 		if err != nil {
 			return nil, err
 		}
-		if mode == workloadfed.TrustModePinned && len(pinnedKeys) == 0 {
-			return nil, fmt.Errorf("%w: PINNED trust_mode requires pinned_keys", workloadfed.ErrInvalidArgument)
-		}
-		iss, pol, err := u.workloadFed.PreparePolicyWithETag(ctx,
-			workloadfed.IssuerPolicy{
-				ProviderID:               c.GetProviderId(),
-				AccountID:                accountID,
-				TrustMode:                mode,
-				SourceConfig:             stringMapToAny(c.GetSourceConfig()),
-				AllowedAlgorithms:        append([]string(nil), c.GetAllowedAlgorithms()...),
-				MaxJWTLifetimeSeconds:    int(c.GetMaxJwtLifetimeSeconds()),
-				MaxAccessTokenTTLSeconds: int(c.GetMaxAccessTokenTtlSeconds()),
-				NotAfter:                 protoTimestampPtr(c.GetNotAfter()),
-			},
-			c.GetExpectedEtag(),
-			pinnedKeys,
-			actor,
-		)
-		if err != nil {
-			return nil, err
-		}
-		return &iamv1.ExternalIssuerChangeResult{
-			ProviderId:        iss.ID,
-			State:             string(iss.State),
-			Etag:              iss.ETag,
+		return outcomeToChangeResult(workloadfed.ExternalIssuerCommandOutcome{
+			ProviderID:        iss.ID,
+			State:             iss.State,
+			ETag:              iss.ETag,
 			ObjectRevision:    iss.ObjectRevision,
 			AssertionAudience: iss.AssertionAudience,
 			PolicyVersion:     pol.Version,
 			PolicyDigest:      pol.Digest,
-		}, nil
+		}), nil
 
-	case *iamv1.ExternalIssuerChange_RevokeKey:
-		c := cmd.RevokeKey
-		if c == nil || strings.TrimSpace(c.GetProviderId()) == "" || strings.TrimSpace(c.GetExpectedEtag()) == "" || strings.TrimSpace(c.GetKeyId()) == "" {
-			return nil, fmt.Errorf("%w: revoke_key requires provider_id, expected_etag, and key_id", workloadfed.ErrInvalidArgument)
-		}
+	case workloadfed.CommandRevokeKey:
 		iss, rev, err := u.workloadFed.RevokeIssuerKeyWithETag(
-			ctx, c.GetProviderId(), accountID, c.GetKeyId(), c.GetReason(), c.GetExpectedEtag(), actor, 24*time.Hour,
+			ctx, req.ProviderID, req.AccountID, req.KeyID, req.Reason, req.ExpectedETag, req.ActorUserID, req.RetainPeriod,
 		)
 		if err != nil {
 			return nil, err
 		}
-		return &iamv1.ExternalIssuerChangeResult{
-			ProviderId:        iss.ID,
-			State:             string(iss.State),
-			Etag:              iss.ETag,
+		return outcomeToChangeResult(workloadfed.ExternalIssuerCommandOutcome{
+			ProviderID:        iss.ID,
+			State:             iss.State,
+			ETag:              iss.ETag,
 			ObjectRevision:    iss.ObjectRevision,
 			AssertionAudience: iss.AssertionAudience,
-			RevokedKeyId:      rev.KeyID,
-		}, nil
+			RevokedKeyID:      rev.KeyID,
+		}), nil
 
-	case *iamv1.ExternalIssuerChange_Disable:
-		c := cmd.Disable
-		if c == nil || strings.TrimSpace(c.GetProviderId()) == "" || strings.TrimSpace(c.GetExpectedEtag()) == "" {
-			return nil, fmt.Errorf("%w: disable requires provider_id and expected_etag", workloadfed.ErrInvalidArgument)
-		}
-		iss, err := u.workloadFed.DisableIssuerWithETag(ctx, c.GetProviderId(), accountID, c.GetExpectedEtag(), actor)
+	case workloadfed.CommandDisableIssuer:
+		iss, err := u.workloadFed.DisableIssuerWithETag(ctx, req.ProviderID, req.AccountID, req.ExpectedETag, req.ActorUserID)
 		if err != nil {
 			return nil, err
 		}
-		return &iamv1.ExternalIssuerChangeResult{
-			ProviderId:        iss.ID,
-			State:             string(iss.State),
-			Etag:              iss.ETag,
+		return outcomeToChangeResult(workloadfed.ExternalIssuerCommandOutcome{
+			ProviderID:        iss.ID,
+			State:             iss.State,
+			ETag:              iss.ETag,
 			ObjectRevision:    iss.ObjectRevision,
 			AssertionAudience: iss.AssertionAudience,
-		}, nil
+		}), nil
 
-	case *iamv1.ExternalIssuerChange_Retire:
-		c := cmd.Retire
-		if c == nil || strings.TrimSpace(c.GetProviderId()) == "" || strings.TrimSpace(c.GetExpectedEtag()) == "" {
-			return nil, fmt.Errorf("%w: retire requires provider_id and expected_etag", workloadfed.ErrInvalidArgument)
-		}
-		iss, err := u.workloadFed.RetireIssuerWithETag(ctx, c.GetProviderId(), accountID, c.GetExpectedEtag(), actor)
+	case workloadfed.CommandRetireIssuer:
+		iss, err := u.workloadFed.RetireIssuerWithETag(ctx, req.ProviderID, req.AccountID, req.ExpectedETag, req.ActorUserID)
 		if err != nil {
 			return nil, err
 		}
-		return &iamv1.ExternalIssuerChangeResult{
-			ProviderId:        iss.ID,
-			State:             string(iss.State),
-			Etag:              iss.ETag,
+		return outcomeToChangeResult(workloadfed.ExternalIssuerCommandOutcome{
+			ProviderID:        iss.ID,
+			State:             iss.State,
+			ETag:              iss.ETag,
 			ObjectRevision:    iss.ObjectRevision,
 			AssertionAudience: iss.AssertionAudience,
-		}, nil
+		}), nil
 
 	default:
 		return nil, fmt.Errorf("%w: unknown external_issuer_change command", workloadfed.ErrInvalidArgument)
 	}
+}
+
+type externalIssuerCursorScope struct {
+	accountID     string
+	principalType string
+	principalID   string
+	sessionID     string
+	credentialID  string
+	providerID    string
+	pageSize      int
+}
+
+func externalIssuerCursorScopeFromContext(ctx context.Context, accountID, providerID string, effectivePageSize int) externalIssuerCursorScope {
+	p := operations.PrincipalFromContext(ctx)
+	sid, _ := callerorigin.SessionIDFrom(ctx)
+	cid, _ := callerorigin.CredentialIDFrom(ctx)
+	return externalIssuerCursorScope{
+		accountID:     accountID,
+		principalType: p.Type,
+		principalID:   p.ID,
+		sessionID:     sid,
+		credentialID:  cid,
+		providerID:    strings.TrimSpace(providerID),
+		pageSize:      effectivePageSize,
+	}
+}
+
+// encodeExternalIssuerCursor binds the pagination cursor cryptographically to
+// (account, caller principal/session/credential, provider filter, page_size, last_id).
+// No caller identity, session, or credential appears in clear text in the token.
+func (s externalIssuerCursorScope) encode(lastProviderID string) string {
+	if lastProviderID == "" {
+		return ""
+	}
+	body := base64.RawURLEncoding.EncodeToString([]byte(lastProviderID))
+	view, _ := json.Marshal([]string{
+		s.accountID,
+		s.principalType,
+		s.principalID,
+		s.sessionID,
+		s.credentialID,
+		s.providerID,
+		strconv.Itoa(s.pageSize),
+		body,
+	})
+	digest := sha256.Sum256(view)
+	return externalIssuerCursorPrefix + base64.RawURLEncoding.EncodeToString(digest[:]) + "." + body
+}
+
+func (s externalIssuerCursorScope) decode(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	invalid := shared.InvalidArg("external_issuers_page_token", "external_issuers_page_token is invalid or does not match caller and query")
+	if s.providerID != "" || len(raw) > maxExternalIssuerCursorLen {
+		return "", invalid
+	}
+	rest, ok := strings.CutPrefix(raw, externalIssuerCursorPrefix)
+	if !ok {
+		return "", invalid
+	}
+	_, body, ok := strings.Cut(rest, ".")
+	if !ok || body == "" {
+		return "", invalid
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(body)
+	if err != nil || len(decoded) == 0 {
+		return "", invalid
+	}
+	lastID := string(decoded)
+	if s.encode(lastID) != raw {
+		return "", invalid
+	}
+	return lastID, nil
+}
+
+// filterExternalIssuerBindingsBySAKeyListVisibility narrows active_bindings on
+// each issuer strictly to ServiceAccounts where the caller holds SAKey.List
+// visibility (iam_service_account#v_list), failing closed on missing or
+// unavailable relation checks (ADR-0006, FR-IAM-23).
+func (u *GetAccountUseCase) filterExternalIssuerBindingsBySAKeyListVisibility(
+	ctx context.Context,
+	items []workloadfed.ExternalIssuerDetails,
+) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if u.relations == nil {
+		return authzguard.AuthzBackendUnavailable()
+	}
+	saVisible := make(map[string]bool)
+	for i := range items {
+		var visibleCount int64
+		if len(items[i].ActiveBindingsBySA) > 0 {
+			svaIDs := make([]string, 0, len(items[i].ActiveBindingsBySA))
+			for svaID := range items[i].ActiveBindingsBySA {
+				svaIDs = append(svaIDs, svaID)
+			}
+			sort.Strings(svaIDs)
+			for _, svaID := range svaIDs {
+				allowed, cached := saVisible[svaID]
+				if !cached {
+					var err error
+					allowed, err = authzguard.AllowsVerb(ctx, u.relations, "v_list", "iam_service_account", svaID)
+					if err != nil {
+						return authzguard.AuthzBackendUnavailable()
+					}
+					saVisible[svaID] = allowed
+				}
+				if allowed {
+					visibleCount += items[i].ActiveBindingsBySA[svaID]
+				}
+			}
+		}
+		items[i].ActiveBindings = visibleCount
+	}
+	return nil
 }
 
 func externalIssuersToPb(items []workloadfed.ExternalIssuerDetails, nextToken string) *iamv1.ExternalIssuerPage {
@@ -358,6 +682,8 @@ func mapWorkloadFedErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, workloadfed.ErrIdempotencyConflict):
+		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, workloadfed.ErrETagMismatch), errors.Is(err, workloadfed.ErrGenerationConflict):
 		return status.Error(codes.Aborted, err.Error())
 	case errors.Is(err, workloadfed.ErrRetirePrecondition),

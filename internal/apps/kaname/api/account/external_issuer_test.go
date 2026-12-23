@@ -9,7 +9,9 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"sort"
 	"testing"
 	"time"
 
@@ -17,51 +19,70 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 type fakeExternalIssuerStore struct {
-	issuers  map[string]workloadfed.ExternalIssuer
-	policies map[string][]workloadfed.IssuerPolicy
-	keys     map[string][]workloadfed.IssuerKey
-	revoked  map[string]bool
-	bindings map[string]int64
+	issuers      map[string]workloadfed.ExternalIssuer
+	policies     map[string][]workloadfed.IssuerPolicy
+	keys         map[string][]workloadfed.IssuerKey
+	revoked      map[string]bool
+	bindings     map[string]int64
+	bindingsBySA map[string]map[string]int64
+	onMutate     func()
 }
 
 func newFakeExternalIssuerStore() *fakeExternalIssuerStore {
 	return &fakeExternalIssuerStore{
-		issuers:  map[string]workloadfed.ExternalIssuer{},
-		policies: map[string][]workloadfed.IssuerPolicy{},
-		keys:     map[string][]workloadfed.IssuerKey{},
-		revoked:  map[string]bool{},
-		bindings: map[string]int64{},
+		issuers:      map[string]workloadfed.ExternalIssuer{},
+		policies:     map[string][]workloadfed.IssuerPolicy{},
+		keys:         map[string][]workloadfed.IssuerKey{},
+		revoked:      map[string]bool{},
+		bindings:     map[string]int64{},
+		bindingsBySA: map[string]map[string]int64{},
 	}
 }
 
-func (f *fakeExternalIssuerStore) ListExternalIssuers(_ context.Context, accountID, providerID string, pageSize int, _ string) ([]workloadfed.ExternalIssuerDetails, string, error) {
-	var out []workloadfed.ExternalIssuerDetails
-	for _, iss := range f.issuers {
+func (f *fakeExternalIssuerStore) ListExternalIssuers(_ context.Context, accountID, providerID string, pageSize int, pageToken string) ([]workloadfed.ExternalIssuerDetails, string, error) {
+	ids := make([]string, 0, len(f.issuers))
+	for id, iss := range f.issuers {
 		if iss.AccountID != accountID {
 			continue
 		}
-		if providerID != "" && iss.ID != providerID {
+		if providerID != "" && id != providerID {
 			continue
 		}
+		if providerID == "" && pageToken != "" && id <= pageToken {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]workloadfed.ExternalIssuerDetails, 0, len(ids))
+	for _, id := range ids {
+		iss := f.issuers[id]
+		bySA := make(map[string]int64, len(f.bindingsBySA[id]))
+		for sva, cnt := range f.bindingsBySA[id] {
+			bySA[sva] = cnt
+		}
 		out = append(out, workloadfed.ExternalIssuerDetails{
-			Issuer:         iss,
-			Policies:       f.policies[iss.ID],
-			Keys:           f.keys[iss.ID],
-			RevokedKeyIDs:  f.revoked,
-			ActiveBindings: f.bindings[iss.ID],
+			Issuer:             iss,
+			Policies:           f.policies[iss.ID],
+			Keys:               f.keys[iss.ID],
+			RevokedKeyIDs:      f.revoked,
+			ActiveBindings:     f.bindings[iss.ID],
+			ActiveBindingsBySA: bySA,
 		})
 	}
-	if pageSize > 0 && len(out) > pageSize {
+	if providerID == "" && pageSize > 0 && len(out) > pageSize {
 		next := out[pageSize-1].Issuer.ID
 		return out[:pageSize], next, nil
 	}
@@ -79,6 +100,9 @@ func (f *fakeExternalIssuerStore) CountNonRetiredIssuers(_ context.Context, acco
 }
 
 func (f *fakeExternalIssuerStore) CreateIssuerWithInitialKeys(_ context.Context, issuer workloadfed.ExternalIssuer, policy workloadfed.IssuerPolicy, initialKeys []workloadfed.IssuerKey, _ string) (workloadfed.ExternalIssuer, workloadfed.IssuerPolicy, error) {
+	if f.onMutate != nil {
+		f.onMutate()
+	}
 	now := time.Now().UTC()
 	if issuer.ID == "" {
 		issuer.ID = fmt.Sprintf("wip_test%d", len(f.issuers)+1)
@@ -399,4 +423,272 @@ func TestAccountExternalIssuer_AuthZStepUpETagLifecycleAndDeleteGuard(t *testing
 	var retResp iamv1.Account
 	require.NoError(t, retOp.GetResponse().UnmarshalTo(&retResp))
 	require.Equal(t, "RETIRED", retResp.GetExternalIssuerChangeResult().GetState())
+}
+
+type failingMarkDoneOpsRepo struct {
+	*fakeOpsRepo
+	failMarkDone bool
+}
+
+func (r *failingMarkDoneOpsRepo) MarkDone(ctx context.Context, id string, resp *anypb.Any) error {
+	if r.failMarkDone {
+		return errors.New("simulated MarkDone database outage")
+	}
+	return r.fakeOpsRepo.MarkDone(ctx, id, resp)
+}
+
+func TestAccountExternalIssuer_OperationCreatedBeforeMutateAndMarkDoneErrorsChecked(t *testing.T) {
+	fga := newStubFGA()
+	acctRepo := &authzAcctRepo{ownerUserID: authzOwnerID}
+	ops := &failingMarkDoneOpsRepo{fakeOpsRepo: newFakeOpsRepo()}
+	wfStore := newFakeExternalIssuerStore()
+
+	opExistedAtMutation := false
+	wfStore.onMutate = func() {
+		ops.mu.Lock()
+		opExistedAtMutation = len(ops.ops) == 1
+		ops.mu.Unlock()
+	}
+
+	updateUC := NewUpdateAccountUseCase(acctRepo, ops).
+		WithRelationStore(fga, nil).
+		WithWorkloadFederation(wfStore)
+	handler := NewHandler(nil, updateUC, nil, nil, nil)
+
+	req := &iamv1.UpdateAccountRequest{
+		AccountId:  authzAcctID,
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"external_issuer_change"}},
+		ExternalIssuerChange: &iamv1.ExternalIssuerChange{
+			IdempotencyKey: "create-op-order-1",
+			Command: &iamv1.ExternalIssuerChange_Create{
+				Create: &iamv1.CreateExternalIssuerCommand{
+					Name:              "k8s-order",
+					Issuer:            "https://k8s-order.internal",
+					Profile:           "KUBERNETES",
+					TrustMode:         "MANAGED_PUSH",
+					AllowedAlgorithms: []string{"ES256"},
+				},
+			},
+		},
+	}
+
+	// 1. MarkDone failure MUST be returned to caller (never silently ignored),
+	//    and Operation MUST already exist before store mutation begins.
+	ops.failMarkDone = true
+	_, err := handler.Update(userCtxWithACR(authzOwnerID, "2"), req)
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.True(t, opExistedAtMutation, "Operation must be created before mutating issuer state")
+
+	// 2. Invalid idempotency_key is refused synchronously before creating any Operation.
+	badKeyReq := &iamv1.UpdateAccountRequest{
+		AccountId:  authzAcctID,
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"external_issuer_change"}},
+		ExternalIssuerChange: &iamv1.ExternalIssuerChange{
+			IdempotencyKey: "bad key with spaces!",
+			Command:        req.ExternalIssuerChange.Command,
+		},
+	}
+	opsBefore := len(ops.ops)
+	_, err = handler.Update(userCtxWithACR(authzOwnerID, "2"), badKeyReq)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.Equal(t, opsBefore, len(ops.ops))
+}
+
+func TestAccountGetExternalIssuers_BoundCursorAndSAKeyListVisibility(t *testing.T) {
+	fga := newStubFGA()
+	const viewerID = "usr0000000000000view"
+	const otherViewerID = "usr0000000000000othr"
+	const sysAdminID = "usr0000000000000sadm"
+	const saVisible = "sva0000000000000001v"
+	const saHidden = "sva0000000000000002h"
+
+	fga.allow("user:"+viewerID, "v_get", "account:"+authzAcctID)
+	fga.allow("user:"+otherViewerID, "v_get", "account:"+authzAcctID)
+	fga.allow("user:"+viewerID, "v_list", "iam_service_account:"+saVisible)
+	fga.allow("user:"+sysAdminID, "system_admin", "cluster:"+domain.ClusterSingletonID)
+
+	acctRepo := &authzAcctRepo{ownerUserID: authzOwnerID}
+	wfStore := newFakeExternalIssuerStore()
+	now := time.Now().UTC()
+	for i := 1; i <= 3; i++ {
+		id := fmt.Sprintf("wip_vis_%02d", i)
+		wfStore.issuers[id] = workloadfed.ExternalIssuer{
+			ID:                id,
+			AccountID:         authzAcctID,
+			Name:              fmt.Sprintf("cluster-%d", i),
+			Issuer:            "https://kubernetes.default.svc.cluster.local",
+			Profile:           workloadfed.ProfileKubernetes,
+			AssertionAudience: "https://iam.kaname.internal/r4/" + id,
+			State:             workloadfed.IssuerStateActive,
+			ETag:              "v1",
+			ObjectRevision:    1,
+			CreatedAt:         now,
+			UpdatedAt:         now,
+		}
+	}
+	wfStore.bindings["wip_vis_01"] = 5
+	wfStore.bindingsBySA["wip_vis_01"] = map[string]int64{
+		saVisible: 2,
+		saHidden:  3,
+	}
+
+	getUC := NewGetAccountUseCase(acctRepo).
+		WithRelationStore(fga).
+		WithWorkloadFederation(wfStore)
+	handler := NewHandler(nil, nil, nil, getUC, nil)
+
+	viewerCtx := callerorigin.WithSessionID(userCtxWithACR(viewerID, "1"), "ses_viewer_1")
+	otherViewerCtx := callerorigin.WithSessionID(userCtxWithACR(otherViewerID, "1"), "ses_other_1")
+	viewerDiffSessionCtx := callerorigin.WithSessionID(userCtxWithACR(viewerID, "1"), "ses_viewer_2")
+	adminCtx := userCtxWithACR(sysAdminID, "1")
+
+	// 1. Page 1 for viewer: sees only SAKey.List-visible bindings (2, NOT 5) and gets bound cursor.
+	page1, err := handler.Get(viewerCtx, &iamv1.GetAccountRequest{
+		AccountId:               authzAcctID,
+		IncludeExternalIssuers:  true,
+		ExternalIssuersPageSize: 1,
+	})
+	require.NoError(t, err)
+	require.Len(t, page1.GetExternalIssuers().GetItems(), 1)
+	require.Equal(t, "wip_vis_01", page1.GetExternalIssuers().GetItems()[0].GetId())
+	require.Equal(t, int64(2), page1.GetExternalIssuers().GetItems()[0].GetActiveBindingsCount(),
+		"active_bindings_count must exclude SAs invisible to caller's SAKey.List")
+	tok1 := page1.GetExternalIssuers().GetNextPageToken()
+	require.NotEmpty(t, tok1)
+	require.Contains(t, tok1, externalIssuerCursorPrefix)
+
+	// 2. Other viewer with zero SAKey.List grants sees active_bindings_count == 0.
+	otherPage1, err := handler.Get(otherViewerCtx, &iamv1.GetAccountRequest{
+		AccountId:               authzAcctID,
+		IncludeExternalIssuers:  true,
+		ExternalIssuersPageSize: 1,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(0), otherPage1.GetExternalIssuers().GetItems()[0].GetActiveBindingsCount())
+
+	// 3. Cluster system_admin sees all 5 bindings.
+	adminPage1, err := handler.Get(adminCtx, &iamv1.GetAccountRequest{
+		AccountId:               authzAcctID,
+		IncludeExternalIssuers:  true,
+		ExternalIssuersPageSize: 1,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(5), adminPage1.GetExternalIssuers().GetItems()[0].GetActiveBindingsCount())
+
+	// 4. Same caller + same session + same page_size advances cleanly to page 2.
+	page2, err := handler.Get(viewerCtx, &iamv1.GetAccountRequest{
+		AccountId:                authzAcctID,
+		IncludeExternalIssuers:   true,
+		ExternalIssuersPageSize:  1,
+		ExternalIssuersPageToken: tok1,
+	})
+	require.NoError(t, err)
+	require.Len(t, page2.GetExternalIssuers().GetItems(), 1)
+	require.Equal(t, "wip_vis_02", page2.GetExternalIssuers().GetItems()[0].GetId())
+
+	// 5. Replaying tok1 as a different caller, different session, different page_size,
+	//    with provider_id filter, or tampered bytes MUST fail InvalidArgument.
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		req  *iamv1.GetAccountRequest
+	}{
+		{
+			name: "cross_caller",
+			ctx:  otherViewerCtx,
+			req: &iamv1.GetAccountRequest{
+				AccountId: authzAcctID, IncludeExternalIssuers: true, ExternalIssuersPageSize: 1, ExternalIssuersPageToken: tok1,
+			},
+		},
+		{
+			name: "different_session",
+			ctx:  viewerDiffSessionCtx,
+			req: &iamv1.GetAccountRequest{
+				AccountId: authzAcctID, IncludeExternalIssuers: true, ExternalIssuersPageSize: 1, ExternalIssuersPageToken: tok1,
+			},
+		},
+		{
+			name: "changed_page_size",
+			ctx:  viewerCtx,
+			req: &iamv1.GetAccountRequest{
+				AccountId: authzAcctID, IncludeExternalIssuers: true, ExternalIssuersPageSize: 2, ExternalIssuersPageToken: tok1,
+			},
+		},
+		{
+			name: "with_provider_filter",
+			ctx:  viewerCtx,
+			req: &iamv1.GetAccountRequest{
+				AccountId: authzAcctID, IncludeExternalIssuers: true, ExternalIssuerProviderId: "wip_vis_01", ExternalIssuersPageToken: tok1,
+			},
+		},
+		{
+			name: "raw_unbound_id",
+			ctx:  viewerCtx,
+			req: &iamv1.GetAccountRequest{
+				AccountId: authzAcctID, IncludeExternalIssuers: true, ExternalIssuersPageSize: 1, ExternalIssuersPageToken: "wip_vis_01",
+			},
+		},
+		{
+			name: "tampered_cursor",
+			ctx:  viewerCtx,
+			req: &iamv1.GetAccountRequest{
+				AccountId: authzAcctID, IncludeExternalIssuers: true, ExternalIssuersPageSize: 1, ExternalIssuersPageToken: tok1 + "x",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := handler.Get(tc.ctx, tc.req)
+			require.Equal(t, codes.InvalidArgument, status.Code(err))
+		})
+	}
+}
+
+func TestAccountExternalIssuerUpdate_DirectPresentedCredentialACR(t *testing.T) {
+	acctRepo := &authzAcctRepo{ownerUserID: authzOwnerID}
+	ops := newFakeOpsRepo()
+	wf := newFakeExternalIssuerStore()
+	uc := NewUpdateAccountUseCase(acctRepo, ops).WithWorkloadFederation(wf)
+
+	makeDirectCtx := func(principalType, principalID, acr string) context.Context {
+		ctx := operations.WithPrincipal(context.Background(), operations.Principal{
+			Type: principalType, ID: principalID,
+		})
+		ctx = callerorigin.With(ctx, callerorigin.PresentedCredential)
+		if acr != "" {
+			ctx = callerorigin.WithAssurance(ctx, acr)
+		}
+		return ctx
+	}
+
+	req := UpdateAccountInput{
+		ID:         domain.AccountID(authzAcctID),
+		UpdateMask: []string{"external_issuer_change"},
+		ExternalIssuerChange: &iamv1.ExternalIssuerChange{
+			Command: &iamv1.ExternalIssuerChange_Create{
+				Create: &iamv1.CreateExternalIssuerCommand{
+					Name:                     "kind-direct",
+					Issuer:                   "https://kubernetes.default.svc.cluster.local",
+					Profile:                  "KUBERNETES",
+					TrustMode:                "MANAGED_PUSH",
+					SourceConfig:             map[string]string{"source_ref": "kind-direct"},
+					AllowedAlgorithms:        []string{"RS256"},
+					MaxJwtLifetimeSeconds:    3600,
+					MaxAccessTokenTtlSeconds: 300,
+				},
+			},
+		},
+	}
+
+	// Direct presented credential with ACR1 is refused with step-up PreconditionFailure.
+	_, err := uc.Execute(makeDirectCtx("user", authzOwnerID, "1"), req)
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// Direct presented credential for a service_account is refused (human-only).
+	_, err = uc.Execute(makeDirectCtx("service_account", "sva0000000000000001a", ""), req)
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// Direct presented credential for Account owner with ACR2 succeeds.
+	op, err := uc.Execute(makeDirectCtx("user", authzOwnerID, "2"), req)
+	require.NoError(t, err)
+	require.True(t, op.Done)
 }

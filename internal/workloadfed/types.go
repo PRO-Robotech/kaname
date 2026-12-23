@@ -135,6 +135,7 @@ var (
 	ErrPublisherForbidden         = errors.New("workloadfed: publisher identity or source_ref is not approved for this policy")
 	ErrEnrollmentInvalid          = errors.New("workloadfed: iori workload enrollment is missing, mismatched, revoked, or expired")
 	ErrEnrollmentRevisionConflict = errors.New("workloadfed: iori workload enrollment revision conflict")
+	ErrIdempotencyConflict        = errors.New("workloadfed: idempotency key already used with different request")
 )
 
 // ExternalIssuer represents one account-scoped external OIDC issuer registration.
@@ -359,11 +360,59 @@ type OIDCPolicyTarget struct {
 // ExternalIssuerDetails bundles an ExternalIssuer with its policies and registered keys
 // for Account.Get management responses.
 type ExternalIssuerDetails struct {
-	Issuer         ExternalIssuer
-	Policies       []IssuerPolicy
-	Keys           []IssuerKey
-	RevokedKeyIDs  map[string]bool
-	ActiveBindings int64
+	Issuer             ExternalIssuer
+	Policies           []IssuerPolicy
+	Keys               []IssuerKey
+	RevokedKeyIDs      map[string]bool
+	ActiveBindings     int64
+	ActiveBindingsBySA map[string]int64
+}
+
+// ExternalIssuerCommandKind names the closed set of privileged Account.Update
+// external_issuer_change commands (ADR-0004/0006).
+type ExternalIssuerCommandKind string
+
+const (
+	CommandCreateIssuer  ExternalIssuerCommandKind = "create"
+	CommandPreparePolicy ExternalIssuerCommandKind = "prepare_policy"
+	CommandRevokeKey     ExternalIssuerCommandKind = "revoke_key"
+	CommandDisableIssuer ExternalIssuerCommandKind = "disable"
+	CommandRetireIssuer  ExternalIssuerCommandKind = "retire"
+)
+
+// ExternalIssuerCommandRequest carries a validated privileged external issuer
+// command executed atomically alongside its Operation completion and optional
+// idempotency record (ADR-0006, FR-IAM-23).
+type ExternalIssuerCommandRequest struct {
+	Kind              ExternalIssuerCommandKind
+	AccountID         string
+	ActorUserID       string
+	OperationID       string
+	HasIdempotencyKey bool
+	RequestKey        [32]byte
+	RequestDigest     [32]byte
+
+	Issuer       ExternalIssuer
+	Policy       IssuerPolicy
+	InitialKeys  []IssuerKey
+	ProviderID   string
+	ExpectedETag string
+	KeyID        string
+	Reason       string
+	RetainPeriod time.Duration
+}
+
+// ExternalIssuerCommandOutcome holds the committed result of an external issuer
+// management command used to assemble the Operation response payload.
+type ExternalIssuerCommandOutcome struct {
+	ProviderID        string
+	State             IssuerState
+	ETag              string
+	ObjectRevision    int64
+	AssertionAudience string
+	PolicyVersion     int64
+	PolicyDigest      string
+	RevokedKeyID      string
 }
 
 // IssueProviderRefBindingInput specifies an atomic PROVIDER_REF binding creation

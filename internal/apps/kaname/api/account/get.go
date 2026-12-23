@@ -43,7 +43,9 @@ func (u *GetAccountUseCase) WithWorkloadFederation(store ExternalIssuerStore) *G
 }
 
 // externalIssuersPage returns a deterministic page of account-scoped external
-// issuers after Account.Get has already authorized v_get on the account.
+// issuers after Account.Get has already authorized v_get on the account,
+// binding the pagination cursor to caller + query and restricting active
+// binding counts to ServiceAccounts visible via SAKey.List (ADR-0006).
 func (u *GetAccountUseCase) externalIssuersPage(
 	ctx context.Context,
 	accountID domain.AccountID,
@@ -54,14 +56,26 @@ func (u *GetAccountUseCase) externalIssuersPage(
 	if pageSize < 0 || pageSize > 200 {
 		return nil, shared.InvalidArg("external_issuers_page_size", "must be in [0..200]")
 	}
+	effectiveSize := int(pageSize)
+	if effectiveSize == 0 {
+		effectiveSize = 50
+	}
+	cursorScope := externalIssuerCursorScopeFromContext(ctx, string(accountID), providerID, effectiveSize)
+	afterID, err := cursorScope.decode(pageToken)
+	if err != nil {
+		return nil, err
+	}
 	if u.workloadFed == nil {
 		return nil, status.Error(codes.Unavailable, "workload federation store unavailable")
 	}
-	items, next, err := u.workloadFed.ListExternalIssuers(ctx, string(accountID), providerID, int(pageSize), pageToken)
+	items, nextLastID, err := u.workloadFed.ListExternalIssuers(ctx, string(accountID), providerID, effectiveSize, afterID)
 	if err != nil {
 		return nil, mapWorkloadFedErr(err)
 	}
-	return externalIssuersToPb(items, next), nil
+	if err := u.filterExternalIssuerBindingsBySAKeyListVisibility(ctx, items); err != nil {
+		return nil, err
+	}
+	return externalIssuersToPb(items, cursorScope.encode(nextLastID)), nil
 }
 
 // WithRelationStore wires the FGA client used to authorize the read via the
