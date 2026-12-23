@@ -56,7 +56,13 @@ func (u *ListByRoleUseCase) Execute(ctx context.Context, roleID string, f repoab
 	// Read + fill the dual subjects[]/legacy projection via the shared read
 	// skeleton; the reader-tx is released before the per-row authority filter
 	// (requireGrantAuthority opens its own reader).
-	out, next, err := readBindingsWithSubjects(ctx, u.repo, func(rd Reader) ([]domain.AccessBinding, string, error) {
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	defer view.Close(ctx)
+
+	out, next, err := readBindingsWithSubjects(ctx, view.Repo, func(rd Reader) ([]domain.AccessBinding, string, error) {
 		return rd.AccessBindings().ListByRole(ctx, domain.RoleID(roleID), f)
 	})
 	if err != nil {
@@ -67,7 +73,7 @@ func (u *ListByRoleUseCase) Execute(ctx context.Context, roleID string, f repoab
 	// administer (grant-authority holder / admin). requireGrantAuthority opens its
 	// own reader, so the list reader is released first. Self-grants (the caller is
 	// the subject) are also visible.
-	authority := &pageAuthority{repo: u.repo, relations: u.relations}
+	authority := &pageAuthority{repo: view.Repo, relations: view.Relations}
 	filtered := out[:0:0]
 	for _, b := range out {
 		if callerIsSubjectOf(ctx, b) {

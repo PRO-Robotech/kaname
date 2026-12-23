@@ -242,6 +242,23 @@ func TestAccessKey_F7_06_GoodAssertionPasses(t *testing.T) {
 	}
 }
 
+func TestAccessKey_AssertionUsesCurrentAlgorithmList(t *testing.T) {
+	t.Parallel()
+	auth, key := registered(t, webauthntest.AlgEdDSA)
+	assertion := auth.Assert(t, webauthntest.AssertionOptions{Challenge: challenge, Origin: origin, RPID: rpID})
+	in := webauthnverify.AssertionInput{
+		Challenge: challenge, Binding: binding(t, webauthntest.AlgEdDSA),
+		ClientDataJSON: assertion.ClientDataJSON, AuthenticatorData: assertion.AuthenticatorData,
+		Signature: assertion.Signature, PublicKey: key.PublicKey, Algorithm: key.Algorithm,
+	}
+	_, err := webauthnverify.VerifyAssertion(in)
+	require.NoError(t, err)
+
+	in.Binding = binding(t, webauthntest.AlgES256)
+	_, err = webauthnverify.VerifyAssertion(in)
+	requireRefusal(t, err, webauthnverify.ReasonAlgorithmNotAllowed)
+}
+
 // TestAccessKey_F7_07_ForgedSignatureIsRefused — подпись не сверяется с
 // открытым ключом строки.
 func TestAccessKey_F7_07_ForgedSignatureIsRefused(t *testing.T) {

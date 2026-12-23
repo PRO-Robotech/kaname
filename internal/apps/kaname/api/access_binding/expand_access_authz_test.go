@@ -53,7 +53,7 @@ func TestExpandAccess_B3_ForeignObject_Denied(t *testing.T) {
 	exp := &fakeLister{byNode: map[string][]string{
 		"account:acc_foreign#viewer": {"user:usr_secret_member"},
 	}}
-	uc := NewExpandAccessUseCase(exp).WithGrantAuthority(repo, &denyingFGA{}, nil)
+	uc := NewFixtureExpansion(exp, repo, &denyingFGA{}, nil)
 
 	res, _, err := uc.Execute(foreignCtx(), "account", "acc_foreign", "viewer", 0)
 	require.Error(t, err, "ExpandAccess on a foreign object MUST be denied (B3)")
@@ -70,7 +70,7 @@ func TestExpandAccess_B3_OwnObject_Allowed(t *testing.T) {
 	exp := &fakeLister{byNode: map[string][]string{
 		"account:acc_mine#viewer": {"user:usr_a---------------", "user:usr_b---------------"},
 	}}
-	uc := NewExpandAccessUseCase(exp).WithGrantAuthority(repo, &denyingFGA{}, nil)
+	uc := NewFixtureExpansion(exp, repo, &denyingFGA{}, nil)
 
 	ctx := newOwnerContext("usr_owner-----------")
 	res, _, err := uc.Execute(ctx, "account", "acc_mine", "viewer", 0)
@@ -90,7 +90,7 @@ func TestExpandAccess_B3_DelegatedAdmin_Allowed(t *testing.T) {
 		"compute_instance:inst_x#v_delete": {"user:usr_a---------------"},
 	}}
 	// recordingFGA.Check returns true → delegated admin path passes.
-	uc := NewExpandAccessUseCase(exp).WithGrantAuthority(repo, newRecordingFGA(), nil)
+	uc := NewFixtureExpansion(exp, repo, newRecordingFGA(), nil)
 
 	res, _, err := uc.Execute(foreignCtx(), "compute_instance", "inst_x", "v_delete", 0)
 	require.NoError(t, err, "a delegated FGA admin may expand the object")
@@ -104,7 +104,7 @@ func TestExpandAccess_B3_DelegatedAdmin_Allowed(t *testing.T) {
 func TestExpandAccess_B2_UnknownRelation_Rejected(t *testing.T) {
 	repo := newABFakeRepo("usr_owner-----------", "acc_mine", "", "rol_x", "viewer", domain.Permissions{"iam.access_bindings.get"})
 	exp := &fakeLister{byNode: map[string][]string{}}
-	uc := NewExpandAccessUseCase(exp).WithGrantAuthority(repo, newRecordingFGA(), nil)
+	uc := NewFixtureExpansion(exp, repo, newRecordingFGA(), nil)
 
 	ctx := newOwnerContext("usr_owner-----------")
 	for _, rel := range []string{"sg_compute_instance", "owner", "g_admin_compute_instance", "totally_bogus", "v_teleport"} {
@@ -155,7 +155,7 @@ func TestExpandAccess_B2_KnownRelations_Accepted(t *testing.T) {
 		exp := &fakeLister{byNode: map[string][]string{
 			c.objectType + ":" + c.objectID + "#" + c.relation: {"user:usr_a---------------"},
 		}}
-		uc := NewExpandAccessUseCase(exp).WithGrantAuthority(repo, newRecordingFGA(), nil)
+		uc := NewFixtureExpansion(exp, repo, newRecordingFGA(), nil)
 		_, _, err := uc.Execute(ctx, c.objectType, c.objectID, c.relation, 0)
 		require.NoError(t, err, "объявленная пара %s.%s обязана проходить вход", c.objectType, c.relation)
 		assert.Equal(t, 1, exp.calls, "объявленная пара %s.%s обязана доходить до источника",
@@ -185,7 +185,7 @@ func TestExpandAccess_B2_SurfaceRelationOnAForeignType_Rejected(t *testing.T) {
 	}
 	for _, c := range foreign {
 		exp := &fakeLister{byNode: map[string][]string{}}
-		uc := NewExpandAccessUseCase(exp).WithGrantAuthority(repo, newRecordingFGA(), nil)
+		uc := NewFixtureExpansion(exp, repo, newRecordingFGA(), nil)
 		_, _, err := uc.Execute(ctx, c.objectType, c.objectID, c.relation, 0)
 		require.Error(t, err, "пара %s.%s не объявлена — вход обязан её отвергнуть", c.objectType, c.relation)
 		assert.Equal(t, codes.InvalidArgument, status.Code(err),

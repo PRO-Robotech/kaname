@@ -87,7 +87,13 @@ func (u *GetAccountUseCase) Execute(ctx context.Context, id domain.AccountID) (d
 	if err := shared.ValidateAccountID(string(id)); err != nil {
 		return domain.Account{}, err
 	}
-	rd, err := u.repo.Reader(ctx)
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, nil)
+	if err != nil {
+		return domain.Account{}, err
+	}
+	defer view.Close(ctx)
+
+	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return domain.Account{}, shared.MapRepoErr(err)
 	}
@@ -97,7 +103,7 @@ func (u *GetAccountUseCase) Execute(ctx context.Context, id domain.AccountID) (d
 	if err != nil {
 		return domain.Account{}, shared.MapRepoErr(err)
 	}
-	allowed, azErr := authzguard.AllowsVGet(ctx, u.relations, "account", string(id))
+	allowed, azErr := authzguard.AllowsVGet(ctx, view.Relations, "account", string(id))
 	if azErr != nil {
 		// The read gate could not be evaluated. Not a denial, and above all not
 		// "does not exist" — say so, and let the client retry.

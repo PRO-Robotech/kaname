@@ -38,10 +38,16 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/PRO-Robotech/kaname/internal/manifest"
 )
 
 // ManifestsConfig — секция `manifests` конфигурации службы.
 type ManifestsConfig struct {
+	// Contract selects the checks on newly delivered documents. An unset
+	// contract keeps installations that predate numbered deliveries readable.
+	Contract manifest.Contract `mapstructure:"contract"`
+
 	// Dir — каталог, в который посадка монтирует манифесты модулей.
 	//
 	// Пустой означает «доставка не объявлена», и это законное состояние ровно
@@ -149,6 +155,9 @@ var admissionValues = []string{AdmissionByContent}
 // которого поле и заводилось, — и замены ему в дереве нет: проверка объявлений
 // профилей стенд, доставку не объявивший, законным СЧИТАЕТ.
 func (c ManifestsConfig) Validate() error {
+	if err := c.Contract.Validate(); err != nil {
+		return err
+	}
 	if c.Required && c.Dir == "" {
 		return fmt.Errorf(
 			"manifests.required объявлен, а manifests.dir пуст — посадка опирается на " +

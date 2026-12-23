@@ -190,6 +190,10 @@ func (r *ResourceDecisionRunner) runResourceObjectOnce(ctx context.Context, conn
 			return nil, err
 		}
 	}
+	accounts, err := prepared.reconcileAccounts(ctx, parents)
+	if err != nil {
+		return nil, err
+	}
 	global, err := source.requiresGlobalPredicate()
 	if err != nil {
 		return nil, err
@@ -229,6 +233,9 @@ func (r *ResourceDecisionRunner) runResourceObjectOnce(ctx context.Context, conn
 		return nil, err
 	}
 	if err = proposal.recheckCatalogs(ctx, writer, parents); err != nil {
+		return nil, err
+	}
+	if err = writer.requireReconcileAccounts(ctx, accounts, budget); err != nil {
 		return nil, err
 	}
 	if err = proposal.finalize(ctx, writer, lifetime, budget); err != nil {

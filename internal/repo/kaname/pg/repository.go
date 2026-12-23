@@ -72,7 +72,7 @@ func (r *Repository) Writer(ctx context.Context) (kaname.Writer, error) {
 	if err := prepareOperationCreation(ctx, tx, nil); err != nil {
 		return nil, errors.Join(err, policyRollback(ctx, tx))
 	}
-	return &writeTx{readTx: readTx{tx: tx}}, nil
+	return &writeTx{readTx: readTx{tx: tx}, accountAdmission: &authorityFence{mode: kaname.AuthorityFenceGlobal}}, nil
 }
 
 // Close — освобождает pgxpool.

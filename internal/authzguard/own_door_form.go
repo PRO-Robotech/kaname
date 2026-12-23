@@ -121,7 +121,8 @@ type IDFormJudge interface {
 //   - вызывающий назван (`callerNamed`, тот же предикат, что у двери) и вопрос
 //     не уходит своему решателю (`questionGoesToItsOwnDecider` — тот же метод);
 //   - извлечение удалось и идентификатор не отсутствует (`objectIDAbsent` —
-//     одно определение с дверью). Пустое — не неверная форма, а отсутствие: его
+//     одно определение с дверью). У профиля по членству пустой ID проверяется
+//     как неверная форма (kaname#292). У остальных глаголов пустое — отсутствие: его
 //     канон — другой текст, а у `RoleService/Create` и
 //     `AuthorizeService/BatchCheck` пустое законно. Строка из одних пробелов —
 //     не отсутствие, а неверная форма: идентификатором она не бывает ни при
@@ -203,7 +204,7 @@ func (d *OwnDoor) FormUnary(judge IDFormJudge) (grpc.UnaryServerInterceptor, err
 			return handler(ctx, req)
 		}
 		objectType, objectID, err := extract(req)
-		if err != nil || objectIDAbsent(objectID) {
+		if err != nil || (objectIDAbsent(objectID) && objectType != "membership") {
 			// Извлечение отказало либо поля нет — судить нечего; вопрос
 			// остаётся двери и обработчику, как и до звена. Отсутствие —
 			// то же определение, которым дверь решает, уходит ли вопрос

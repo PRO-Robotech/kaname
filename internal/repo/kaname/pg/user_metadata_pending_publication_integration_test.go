@@ -43,6 +43,9 @@ func TestUserAccessLabelsPendingRequiresCurrentPublication(t *testing.T) {
 	writer, err := roles.InstalledUserAccessLabels(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, writer)
+	t.Run("seat requires active account lookup", func(t *testing.T) {
+		verifySuspensionReaderSetup(t, r, name, func() error { _, err := roles.InstalledUserAccessLabels(ctx); return err })
+	})
 	t.Run("public admission", func(t *testing.T) {
 		checkSignedLabelAdmission(t, r, actor, target, writer.CreateUserAccessLabelsOperation)
 	})

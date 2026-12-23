@@ -12,7 +12,7 @@
 входа. Пока файла не было, прогонщик набора печатал «УСЛОВИЕ НЕ СОЗДАНО: …
 посева церемонии нет» на каждом запуске.
 
-ГДЕ ОН ИСПОЛНЯЕТСЯ — ДВА РЕЖИМА.
+ГДЕ ОН ИСПОЛНЯЕТСЯ — ТРИ РЕЖИМА.
 
   * Стенд чарта посадки `own` (`.github/scripts/stand-chart.sh`, задание
     `chart-own`): зовёт его подкоманда
@@ -28,6 +28,10 @@
     под ней выдаёт токен уровня «2». Уровень и субъект каждого токена
     утверждаются по его составу. Собственные фронты этого стенда держат взаимный
     TLS, поэтому посев предъявляет им лист службы.
+  * СВЁРТКА (`--failclosed`) в задании `stand`: один человек с подтверждённым
+    адресом и один клиент церемонии. Предъявитель уровня «1» обязан прочитать
+    личный аккаунт владельца с кодом 200 до остановки базы. В окружение уходят
+    только `jwtHumanCeremony` и `ceremonyAccountId`.
 
 ВСЁ ДЕЛАЕТСЯ ГЛАГОЛАМИ ПРОДУКТА — СЕМЬ ШАГОВ, И КАЖДЫЙ УТВЕРЖДАЕТ СВОЙ ИСХОД:
 
@@ -871,6 +875,29 @@ def ceremony_bearer(stand, client: tuple[str, str], session: str, user: str,
     return token, assert_human(stand, token, user)
 
 
+def seed_failclosed(stand, lane, http, mailbox, suffix: str, domain: str,
+                    sleep=time.sleep) -> dict:
+    """Готовит одного владельца перед волной свёртки базы."""
+    boot, principal = bootstrap(stand)
+    client = create_confidential(stand, principal, f"ceremony-failclosed-{suffix}", [REDIRECT])
+    email = f"ceremony-failclosed-{suffix}@{domain}"
+    session, user = new_human(lane, mailbox, email, secrets.token_urlsafe(24), sleep)
+    token, _ = ceremony_bearer(stand, client, session, user, "1")
+    tenant = own_seed.resolve_tenant(http, stand.own, boot, email)
+    if tenant["userId"] != user:
+        raise Finding("личный аккаунт найден у другого человека, чем вошедший")
+    account_id = tenant["accountId"]
+    code, account = http.json_ask(f"{stand.own}/iam/v1/accounts/{account_id}", token=token)
+    if code != 200:
+        raise Finding(f"контроль до свёртки: чтение личного аккаунта человеком "
+                      f"ответило {code}, ждали 200")
+    if (not isinstance(account, dict) or account.get("id") != account_id
+            or account.get("ownerUserId") != user):
+        raise Finding("контроль до свёртки: ответ не подтвердил id личного аккаунта и его владельца")
+    say("  ok   до свёртки базы человек уровня «1» прочитал свой аккаунт (200)")
+    return {"jwtHumanCeremony": token, "ceremonyAccountId": account_id}
+
+
 def slot_slug(slot: str) -> str:
     """Слот → часть адреса почты: `AccRdDerive` → `acc-rd-derive`."""
     out = []
@@ -881,18 +908,26 @@ def slot_slug(slot: str) -> str:
     return "".join(out)
 
 
-def revoked_binding(http, public, token, bid):
+def revoked_binding(http, public, token, bid, *, audit_reader=None):
     """Public soft revoke: completed operation AND the same retained audit row."""
     code, before = http.json_ask(f"{public}/iam/v1/accessBindings/{bid}", token=token)
     if code != 200 or before.get("id") != bid or before.get("status") != "ACTIVE":
         raise Finding("Esc revoke target is not a visible ACTIVE binding")
     response = own_seed.post_operation(http, public, token,
                                        f"/iam/v1/accessBindings/{bid}:revoke", {}, "Esc public soft revoke")
-    code, retained = http.json_ask(f"{public}/iam/v1/accessBindings/{bid}", token=token)
+    # The last owner loses v_get on the binding as part of this Revoke.
+    # Only the audit read uses the independent administrator. The caller
+    # still performs the mutation and awaits its own operation.
+    url = f"{public}/iam/v1/accessBindings/{bid}"
+    code, retained = http.json_ask(url, token=token if audit_reader is None else audit_reader)
     if ((response.get("id") and (response["id"] != bid or response.get("status") != "REVOKED"))
             or code != 200 or retained.get("id") != bid
             or retained.get("status") != "REVOKED" or not retained.get("revokedAt")):
         raise Finding("Esc soft revoke did not retain the same REVOKED audit row")
+    if audit_reader is not None:
+        code, hidden = http.json_ask(url, token=token)
+        if (code, hidden.get("code")) not in ((403, 7), (404, 5)) or hidden.get("id"):
+            raise Finding("Esc former owner still reads the revoked owner binding")
     say("  ok   Esc public soft revoke: operation done; same binding retained REVOKED")
 
 
@@ -1059,7 +1094,8 @@ def seed_wave(stand, lane, http, mailbox, suffix: str, domain: str,
                 raise Finding("Esc owner binding protection could not be cleared by its owner")
             own_seed.await_operation(http, stand.own, human, op["id"])
     for binding in ordered:
-        revoked_binding(http, stand.own, human, binding["id"])
+        revoked_binding(http, stand.own, human, binding["id"],
+                        audit_reader=boot if binding["id"] == owner_bid else None)
     # Все семь проверок идут после завершённого Revoke владельца, до первого
     # жёсткого удаления привязки. Сохранённое поле владельца переживает потерю прав.
     owner_rights(False)
@@ -1114,6 +1150,7 @@ def seed_wave(stand, lane, http, mailbox, suffix: str, domain: str,
 
 
 BASE_KEYS = MINTED_ADDRESSES + MINTED_CLIENTS + MINTED_CEREMONY + MINTED_SUPERVISOR
+FAILCLOSED_KEYS = ("jwtHumanCeremony", "ceremonyAccountId")
 
 
 def env_patch(values: dict, keys: tuple[str, ...] = BASE_KEYS) -> dict:
@@ -1133,20 +1170,23 @@ def run(args: argparse.Namespace) -> int:
     for name in ("lane_url", "issuance_url", "own_url", "grpc_addr", "pki"):
         if not getattr(args, name):
             raise Unmet(f"не назван --{name.replace('_', '-')} — поверхности, которую сеять, нет")
-    # Приёмник писем — условие ОБОИХ режимов: людей, которых посев заводит сам
-    # (волна; надзор облака стенда чарта), подтверждает код из письма.
+    # Людей, которых посев заводит сам, подтверждает код из письма.
     if not args.mailbox_url:
         raise Unmet("не назван --mailbox-url — код подтверждения адреса заводимых "
                     "людей читать неоткуда")
     pki = pathlib.Path(args.pki)
     env_file = pathlib.Path(args.env_file)
     stand = Surfaces(pki, args.grpc_addr, args.issuance_url, args.own_url, ROOT / "proto",
-                     present_service_leaf=args.wave)
+                     present_service_leaf=args.wave or args.failclosed)
     # Полоса — тем же клиентом, что у посева полосы входа, и с ТЕМ ЖЕ адресом
     # источника: оба — посевы, а не наборы, и окно частоты наборов они не трогают.
     lane = LaneHttp(args.lane_url, pki)
 
-    if args.wave:
+    if args.failclosed:
+        values = seed_failclosed(stand, lane, own_seed.Http(pki), own_seed.Mailbox(args.mailbox_url),
+                                 secrets.token_hex(4), args.email_domain)
+        keys = FAILCLOSED_KEYS
+    elif args.wave:
         values = seed_wave(stand, lane, own_seed.Http(pki), own_seed.Mailbox(args.mailbox_url),
                            secrets.token_hex(4), args.email_domain)
         keys = WAVE_KEYS
@@ -1463,11 +1503,15 @@ class _WaveWorld:
             token = kw.get("token", "")
             sub = (self.base.BOOT_PRINCIPAL if token == self.base.BOOT_TOKEN
                    else token_claims(token).get("sub"))
-            if sub in self.esc_subjects and method != "GET":
+            if sub in self.esc_subjects:
                 owner_active = any(b["subjectId"] == sub and b["scopeType"] == "iam.account"
                                    and b["status"] == "ACTIVE" for b in self.esc_bindings.values())
-                if not owner_active:
+                if not owner_active and (method != "GET" or not self.inj.get("esc_owner_still_reads")):
                     return 403, {"code": 7}
+            elif (sub == self.base.BOOT_PRINCIPAL and method == "GET"
+                  and binding["subjectId"] in self.esc_subjects and binding["scopeType"] == "iam.account"
+                  and binding["status"] == "REVOKED" and self.inj.get("esc_audit_unreadable")):
+                return 404, {"code": 5}
             if method == "GET":
                 return 200, dict(binding)
             if method == "PATCH":
@@ -1560,6 +1604,68 @@ def _census_surface() -> str | None:
     return mod.surface_of("", {"iamRegistryTokenBaseUrl", "ownRestBaseUrl"}), mod
 
 
+def self_test_failclosed() -> None:
+    from contextlib import redirect_stderr, redirect_stdout
+    from io import StringIO
+    from unittest.mock import patch
+
+    print("=== посев перед свёрткой базы (--failclosed) ===")
+    module = sys.modules[__name__]
+
+    def invoke(account_status=200, **inject):
+        world = _WaveWorld(letter_lag=0, **inject)
+        ask = world.json_ask
+
+        def read(url, **kw):
+            if account_status != 200 and "/iam/v1/accounts/" in url:
+                return account_status, {}
+            return ask(url, **kw)
+
+        errors = StringIO()
+        with (patch.object(module, "Surfaces", return_value=world) as surfaces,
+              patch.object(module, "LaneHttp", return_value=world),
+              patch.object(own_seed, "Http", return_value=world),
+              patch.object(own_seed, "Mailbox", return_value=_Mail(world)),
+              patch.object(world, "json_ask", side_effect=read) as requests,
+              patch.object(module, "write_env", return_value=2) as write,
+              redirect_stderr(errors)):
+            rc = main(["--failclosed", "--lane-url", world.own, "--issuance-url", world.issuance,
+                       "--own-url", world.own, "--grpc-addr", "127.0.0.1:1",
+                       "--pki", "/nonexistent-pki", "--mailbox-url", world.own,
+                       "--env-file", "/nonexistent/env.json", "--email-domain", "stand.invalid"])
+        return rc, world, surfaces.call_args, requests.call_args_list, write.call_args, errors.getvalue()
+
+    rc, world, tls, requests, saved, _ = invoke()
+    values = saved.args[0] if saved else {}
+    token = values.get("jwtHumanCeremony")
+    account_id = values.get("ceremonyAccountId")
+    person = next(iter(world.people.values()), {})
+    claims = token_claims(token) if token else {}
+    _c("один подтверждённый человек уровня «1», один клиент; в окружение уходят два ключа",
+       rc == 0 and len(world.people) == len(world.base.clients) == 1
+       and not world.admins and person.get("verified") is True
+       and claims.get("kaname_principal_type") == "user" and claims.get("acr") == "1"
+       and claims.get("sub") == person.get("id") and set(values) == set(FAILCLOSED_KEYS))
+    _c("автономный стенд предъявляет лист службы, аккаунт прочитан своим предъявителем",
+       tls.kwargs["present_service_leaf"] is True and any(
+           request.args == (f"{world.own}/iam/v1/accounts/{account_id}",)
+           and request.kwargs.get("token") == token for request in requests))
+
+    for opts, reason in (({"account_status": 503}, "ответило 503, ждали 200"),
+                         ({"esc_owner_removed": True}, "не подтвердил id личного аккаунта и его владельца")):
+        rc, _, _, _, saved, errors = invoke(**opts)
+        _c("окружение не записано, если " + reason,
+           rc == RC_FINDING and saved is None and reason in errors)
+
+    for options in ([], ["--wave"], ["--failclosed"]):
+        output = StringIO()
+        with redirect_stdout(output):
+            rc = main(options + ["--minted-keys"])
+        _c("перечень --minted-keys сохраняет обе прежние группы ключей " + str(options),
+           rc == 0 and tuple(output.getvalue().splitlines()) == WAVE_KEYS + MINTED_SUPERVISOR
+           and set(FAILCLOSED_KEYS) <= set(WAVE_KEYS))
+
+
 def self_test() -> int:
     import tempfile
 
@@ -1645,6 +1751,8 @@ def self_test() -> int:
             ("esc_refused", "Esc revoke target is not a visible ACTIVE binding"),
             ("esc_revoke_stale", "Esc soft revoke did not retain the same REVOKED audit row"),
             ("esc_revoke_removes_row", "Esc soft revoke did not retain the same REVOKED audit row"),
+            ("esc_audit_unreadable", "Esc soft revoke did not retain the same REVOKED audit row"),
+            ("esc_owner_still_reads", "Esc former owner still reads the revoked owner binding"),
             ("esc_delete_stale", "Esc binding still readable after completed hard deletion"),
             ("esc_revoke_right_stale", "Esc soft revoke binding-derived right or lawful twin disagrees"),
             ("esc_lawful_twin_denied", "Esc soft revoke binding-derived right or lawful twin disagrees"),
@@ -1750,12 +1858,14 @@ def self_test() -> int:
         _c(f"(+) {label} — находка, причина названа",
            got[0] == "finding" and needle in got[1], f"{got}")
     ns = argparse.Namespace(lane_url="https://x", issuance_url="https://x", own_url="https://x",
-                            grpc_addr="127.0.0.1:1", pki="/nonexistent-pki", wave=False,
+                            grpc_addr="127.0.0.1:1", pki="/nonexistent-pki", wave=False, failclosed=False,
                             mailbox_url="", email_domain="stand.invalid",
                             env_file="/nonexistent/env.json", env_template="/nonexistent/t.json")
     got = _outcome(lambda: run(ns))
     _c("(+) стенд чарта не назвал приёмник писем — условие не создано, и названо, чего нет",
        got[0] == "unmet" and "--mailbox-url" in got[1], f"{got}")
+
+    self_test_failclosed()
 
     try:
         surface, census = _census_surface()
@@ -1778,12 +1888,12 @@ def self_test() -> int:
           "«поверхность молчит» и «листов нет» отличимы от находки кодом; волна различает "
           "уровень сессии и уровень токена, разных людей и подтверждённый адрес, а письмо "
           "регистрации дожидается, не прося второго раньше интервала Р9; объявленные "
-          "ключи сходятся с записью в обоих режимах, а поверхность и природа ключей — с "
+          "ключи сходятся с записью, а поверхность и природа ключей — с "
           "переписью долга.")
     return 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     env = os.environ.get
     ap.add_argument("--lane-url", default=env("KANAME_CEREMONY_LANE_URL", ""),
@@ -1802,10 +1912,13 @@ def main() -> int:
     ap.add_argument("--env-template",
                     default=str(ROOT / "tests" / "newman" / "environments"
                                 / "local.postman_environment.template.json"))
-    ap.add_argument("--wave", action="store_true",
-                    help="волна церемонии автономного стенда: посев сам заводит людей "
-                         "(регистрация, подтверждение адреса, второй фактор) и пишет все "
-                         "ключи волны; без флага — человек стенда чарта из окружения")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--wave", action="store_true",
+                      help="волна церемонии автономного стенда: посев сам заводит людей "
+                           "(регистрация, подтверждение адреса, второй фактор) и пишет все "
+                           "ключи волны; без режима — человек стенда чарта из окружения")
+    mode.add_argument("--failclosed", action="store_true",
+                      help="один человек уровня 1 для волны свёртки базы автономного стенда")
     ap.add_argument("--mailbox-url", default=env("KANAME_CEREMONY_MAILBOX_URL", ""),
                     help="адрес чтения приёмника писем стенда (люди, которых посев заводит сам)")
     ap.add_argument("--email-domain", default="kaname.local",
@@ -1815,7 +1928,7 @@ def main() -> int:
     ap.add_argument("--minted-surface", action="store_true",
                     help="напечатать поверхность, для которой посев куёт, и выйти")
     ap.add_argument("--self-test", action="store_true")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if args.minted_keys:
         for k in MINTED_KEYS:
             print(k)

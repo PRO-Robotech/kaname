@@ -38,6 +38,7 @@ func verifyCurrentGroupMetadataRoutines(t *testing.T) {
 		"kaname.authority_metadata_group_access_label_ready_v1()",
 		"kaname.authority_metadata_group_access_label_ready_v2()",
 		"kaname.authority_metadata_group_access_label_ready_v3()",
+		"kaname.authority_metadata_group_access_label_ready_v4()",
 		"kaname._authority_metadata_group_exports_v1(oid,boolean)",
 	} {
 		t.Run(signature, func(t *testing.T) {
@@ -142,12 +143,21 @@ func TestFullGroupReadinessVerifiesGen1Guard(t *testing.T) {
 	const restoreOperation = installOperation + "id" + onGroup + always
 	var originalOperation string
 	require.NoError(t, r.admin.QueryRow(r.ctx, "SELECT pg_get_functiondef($1::regprocedure)", operation).Scan(&originalOperation))
+	const fence = "kaname.account_scope_requires_active()"
+	const installFence = "CREATE OR REPLACE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON kaname.groups FOR EACH ROW EXECUTE FUNCTION " + fence
+	var originalFence string
+	require.NoError(t, r.admin.QueryRow(r.ctx, "SELECT pg_get_functiondef($1::regprocedure)", fence).Scan(&originalFence))
 	const guard = "kaname._authority_group_gen1_label_guard_v1()"
 	var original string
 	require.NoError(t, r.admin.QueryRow(r.ctx, "SELECT pg_get_functiondef($1::regprocedure)", guard).Scan(&original))
 	cases := []struct {
 		name, alter, restore string
 	}{
+		{"suspension missing", "DROP TRIGGER account_scope_requires_active ON kaname.groups", installFence},
+		{"suspension disabled", "ALTER TABLE kaname.groups DISABLE TRIGGER account_scope_requires_active", "ALTER TABLE kaname.groups ENABLE TRIGGER account_scope_requires_active"},
+		{"suspension update only", "CREATE OR REPLACE TRIGGER account_scope_requires_active AFTER UPDATE ON kaname.groups FOR EACH ROW EXECUTE FUNCTION " + fence, installFence},
+		{"suspension body", "CREATE OR REPLACE FUNCTION " + fence + ` RETURNS trigger LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ BEGIN RETURN NULL; END; $$`, originalFence},
+		{"suspension ACL", "GRANT EXECUTE ON FUNCTION " + fence + " TO PUBLIC", "REVOKE EXECUTE ON FUNCTION " + fence + " FROM PUBLIC"},
 		{"operation disabled", "ALTER TABLE kaname.groups DISABLE TRIGGER operation_instance_changed", always},
 		{"operation not always", "ALTER TABLE kaname.groups ENABLE TRIGGER operation_instance_changed", always},
 		{"operation missing", "DROP TRIGGER operation_instance_changed ON kaname.groups", restoreOperation},
@@ -196,7 +206,7 @@ func TestFullGroupReadinessVerifiesGen1Guard(t *testing.T) {
 		})
 		var enabled bool
 		require.NoError(t, r.runtime.QueryRow(r.ctx,
-			"SELECT kaname.authority_metadata_group_access_label_ready_v3()").Scan(&enabled))
+			"SELECT kaname.authority_metadata_group_access_label_ready_v4()").Scan(&enabled))
 		require.False(t, enabled)
 	})
 	ready(t)

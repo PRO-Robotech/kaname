@@ -207,6 +207,26 @@ func TestVisibleSet_BatchedWorstCasePageCost(t *testing.T) {
 		int64(len(rels))*validate.MaxPageSize, f.nTuples.Load(), BatchParallelism)
 }
 
+type serialPageChecker struct{ *fakeBatchChecker }
+
+func (serialPageChecker) RequiresSerialChecks() bool { return true }
+
+func TestVisibleSet_SerialPageChecks(t *testing.T) {
+	ids, _ := worstCasePage()
+	ids = ids[:2*MaxBatchChecksPerRequest+1]
+	f := newFakeBatchChecker()
+	f.sleep = 5 * time.Millisecond
+	for _, id := range ids {
+		f.granted[RelationsFor("t")[0]+"|t:"+id] = true
+	}
+	got, err := VisibleSet(context.Background(), serialPageChecker{f}, "user:u1", "t", ids)
+	require.NoError(t, err)
+	require.Len(t, got, len(ids))
+	require.Equal(t, []int{MaxBatchChecksPerRequest, MaxBatchChecksPerRequest, 1}, f.observedBatchSizes())
+	require.Equal(t, 1, f.observedMaxInFlightBatches())
+	require.Zero(t, f.nSingle.Load())
+}
+
 // TestVisibleSet_BatchesRunConcurrently — the partitions of one page must not be
 // issued one after another.
 //

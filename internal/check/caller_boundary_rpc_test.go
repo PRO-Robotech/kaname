@@ -24,7 +24,9 @@ func TestCallerBoundaryRPCRegistrationRejectsSwappedListeners(t *testing.T) {
 	require.NoError(t, err)
 	for _, want := range []struct{ wire, pkg, method string }{
 		{iamv1.InternalIAMService_Check_FullMethodName, "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam", "Check"},
-		{subscriptionv1.InternalSubscriptionService_Subscribe_FullMethodName, "github.com/PRO-Robotech/corelib/subscription", "Subscribe"},
+		// The registered receiver must guard every delivery. Registering
+		// the embedded Corelib server directly would skip account checks.
+		{subscriptionv1.InternalSubscriptionService_Subscribe_FullMethodName, "github.com/PRO-Robotech/kaname/internal/subscriptionjournal", "Subscribe"},
 	} {
 		index := slices.IndexFunc(registered, func(rpc boundaryRPC) bool { return rpc.Wire == want.wire && rpc.Listener == "internal" })
 		require.NotEqual(t, -1, index, "missing internal registration for %s", want.wire)

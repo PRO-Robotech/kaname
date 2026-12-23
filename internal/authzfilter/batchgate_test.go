@@ -56,13 +56,15 @@ var visibilityEntryPoints = map[string]int{
 
 // wantVisibilityCallSites — how many call sites exist in the use-case tree today.
 //
-// Pinned as a number so a TENTH read surface cannot be added without a human
+// Pinned as a number so another read surface cannot be added without a human
 // re-reading this gate. That is the whole reason the count is here: the
 // per-site assertion below already covers every site the scan finds, but a new
 // surface that never calls these functions at all is invisible to it, and a
 // surface that does call them is invisible to nothing except a count that
 // changed.
-const wantVisibilityCallSites = 9
+// The two subscription checks each resolve one project or one journal row
+// on a pinned transaction. Removal anchors already use bounded batches.
+const wantVisibilityCallSites = 11
 
 type visibilityCallSite struct {
 	file      string

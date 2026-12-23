@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
@@ -21,16 +22,36 @@ import (
 
 func TestRegistryCheckRequiresLiveParentOnDecisionSnapshot(t *testing.T) {
 	r, owner := writerProtocolRigBeforePreparation(t)
+	pa := string(seedProject(t, r.ctx, owner, domain.AccountID(r.a), "registry-one").ID)
+	pb := string(seedProject(t, r.ctx, owner, domain.AccountID(r.b), "registry-two").ID)
 	fixture, err := r.admin.Begin(r.ctx)
 	require.NoError(t, err)
 	defer lifecycleRollback(t, fixture)
 	register := func(kind, id string, chain ...string) {
 		t.Helper()
-		out, err := resource_mirror.UpsertTx(r.ctx, fixture, resource_mirror.Row{ObjectType: kind, ObjectID: id, SourceVersion: time.Now().UTC(), ParentChain: chain})
+		project, account := pa, r.a
+		if id == "reg_b" || (len(chain) > 0 && chain[0] == "registry_registry:reg_b") {
+			project, account = pb, r.b
+		}
+		if id == "edge_scope" {
+			project = ""
+			account = ""
+		}
+		if id == "conflicting_account" {
+			account = r.b
+		}
+		if id == "missing_scope" {
+			project, account = "", ""
+		}
+		out, err := resource_mirror.UpsertTx(r.ctx, fixture, resource_mirror.Row{ObjectType: kind, ObjectID: id, SourceVersion: time.Now().UTC(), ParentChain: chain, ParentProjectID: project, ParentAccountID: account})
 		require.NoError(t, err)
 		require.True(t, out.Applied)
 	}
 	register("registry.registries", "reg_a")
+	register("registry.registries", "missing_scope")
+	register("registry.registries", "edge_scope", "project:"+pa)
+	register("registry.registries", "conflicting_account")
+	register("registry.repositories", "child_conflict", "registry_registry:reg_a", "project:"+pb)
 	register("registry.registries", "reg_b")
 	register("registry.repositories", "rep_opaque", "registry_registry:reg_a")
 	register("registry.repositories", "reg_a/other", "registry_registry:reg_b")
@@ -75,6 +96,22 @@ func TestRegistryCheckRequiresLiveParentOnDecisionSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, r.repo.WithRegistryScope(wrong, "reg_a", "", check), iamerr.ErrUnavailable)
 	require.Equal(t, 4, calls)
+	blockedCalls := 0
+	isolated := func(_ pgx.Tx, _ time.Time) error { blockedCalls++; return nil }
+	require.ErrorIs(t, r.repo.WithRegistryScope(ctx, "missing_scope", "", isolated), iamerr.ErrPermissionDenied)
+	require.ErrorIs(t, r.repo.WithRegistryScope(ctx, "conflicting_account", "", isolated), iamerr.ErrPermissionDenied)
+	require.ErrorIs(t, r.repo.WithRegistryScope(ctx, "reg_a", "child_conflict", isolated), iamerr.ErrPermissionDenied)
+	require.NoError(t, r.repo.WithRegistryScope(ctx, "edge_scope", "", func(pgx.Tx, time.Time) error { return nil }))
+	setSuspensionFixture(t, r, r.a, true, 0)
+	require.ErrorIs(t, r.repo.WithRegistryScope(ctx, "edge_scope", "", isolated), iamerr.ErrPermissionDenied)
+	require.ErrorIs(t, r.repo.WithRegistryScope(ctx, "reg_a", "", isolated), iamerr.ErrPermissionDenied)
+	require.ErrorIs(t, r.repo.WithRegistryScope(ctx, "reg_a", "rep_opaque", isolated), iamerr.ErrPermissionDenied)
+	require.Zero(t, blockedCalls)
+	require.NoError(t, r.repo.WithRegistryScope(ctx, "reg_b", "reg_a/other", isolated))
+	require.Equal(t, 1, blockedCalls)
+	setSuspensionFixture(t, r, r.a, false, 1)
+	require.NoError(t, r.repo.WithRegistryScope(ctx, "reg_a", "rep_opaque", isolated))
+	require.Equal(t, 2, blockedCalls)
 	require.NoError(t, r.repo.WithRegistryScope(ctx, "reg_a", "rep_opaque", func(tx pgx.Tx, at time.Time) error {
 		contract, err := kanamepg.NewPublishedFullWriterContract(ctx, r.repo, first)
 		require.NoError(t, err)

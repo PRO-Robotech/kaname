@@ -151,6 +151,10 @@ func (r *Resolver) Resolve(ctx context.Context, op operations.Operation) (operat
 			return interrupted(), nil
 		}
 		return done(response), nil
+	case *iamv1.SuspendAccountMetadata, *iamv1.ResumeAccountMetadata:
+		// The receipt commits in the same transaction as the transition.
+		// A later change of state cannot prove that this command ran.
+		return interrupted(), nil
 	case *iamv1.UnblockUserMetadata:
 		// The signed effect commits its receipt together with the audit and state.
 		// A pending row proves no completion, even if the target is already ACTIVE.

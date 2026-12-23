@@ -10,17 +10,16 @@ package workloadfed
 import (
 	"errors"
 	"time"
+
+	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
 // RFC 8693 protocol constants and R4 policy ceilings (declared in this package
 // to avoid mutating corelib/go.mod during the P0 slice; see ADR-0003).
 const (
-	// #nosec G101 -- standard RFC 8693 grant type URI, not a credential.
 	GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
-	// #nosec G101 -- standard RFC 8693 token type URI, not a credential.
-	TokenTypeJWT = "urn:ietf:params:oauth:token-type:jwt"
-	// #nosec G101 -- standard RFC 8693 token type URI, not a credential.
-	TokenTypeAccessToken = "urn:ietf:params:oauth:token-type:access_token"
+	TokenTypeJWT           = "urn:ietf:params:oauth:token-type:jwt"
+	TokenTypeAccessToken   = "urn:ietf:params:oauth:token-type:access_token"
 
 	// ModeR4ProviderRef is the closed signed claim value marking an R4
 	// PROVIDER_REF exchanged access token in kaname_fed_mode.
@@ -365,4 +364,36 @@ type ExternalIssuerDetails struct {
 	Keys           []IssuerKey
 	RevokedKeyIDs  map[string]bool
 	ActiveBindings int64
+}
+
+// IssueProviderRefBindingInput specifies an atomic PROVIDER_REF binding creation
+// or in-place replacement (when ReplacesKeyID is non-empty).
+type IssueProviderRefBindingInput struct {
+	CredentialID      domain.SAOAuthClientID
+	SvaID             domain.ServiceAccountID
+	CreatedByUserID   domain.UserID
+	Name              string
+	Description       string
+	DeclaredAudiences []string
+	ExpiresAt         *time.Time
+	ProviderID        string
+	PolicyVersion     int64
+	PolicyDigest      string
+	Subject           string
+	Constraints       ProfileConstraints
+	NotAfter          *time.Time
+	ReplacesKeyID     domain.SAOAuthClientID
+	Actor             string
+}
+
+// ProviderRefBindingSpec carries the validated PROVIDER_REF binding payload
+// committed atomically through the enrolled SAKeyIssueWriter (ADR-0005).
+type ProviderRefBindingSpec struct {
+	ProviderID    string
+	PolicyVersion int64
+	PolicyDigest  string
+	Subject       string
+	Constraints   ProfileConstraints
+	NotAfter      *time.Time
+	ReplacesKeyID domain.SAOAuthClientID
 }

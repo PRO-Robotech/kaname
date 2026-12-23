@@ -46,6 +46,7 @@ import (
 	"github.com/PRO-Robotech/corelib/listnarrow"
 
 	"github.com/PRO-Robotech/kaname/internal/authzfilter"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 )
 
 // scopeKey — ключ памятки вердиктов об областях: у партии обычно один субъект и
@@ -89,8 +90,15 @@ type RemovalScopes interface {
 // Сужатель строится из этого клиента (`listnarrow.New`), поэтому владелец
 // отвечает на КАЖДЫЙ пообъектный вопрос, оставаясь при штатном типе сужателя.
 type NarrowClient struct {
-	door     Door
-	removals RemovalScopes
+	door         Door
+	removals     RemovalScopes
+	publications *authzsnapshot.Store
+}
+
+func (c *NarrowClient) WithPublications(store *authzsnapshot.Store) *NarrowClient {
+	next := *c
+	next.publications = store
+	return &next
 }
 
 // NewNarrowClient — сборка из композиционного корня.
@@ -118,6 +126,13 @@ func (c *NarrowClient) BatchCheck(ctx context.Context, checks []listnarrow.Check
 	}
 
 	// Первая половина вопроса: про сам предмет, как у списков.
+	if c.publications != nil {
+		var err error
+		ctx, err = c.publications.Pin(ctx)
+		if err != nil {
+			return nil, unavailable()
+		}
+	}
 	if err := c.askAboutSubjects(ctx, checks, out); err != nil {
 		return nil, err
 	}
@@ -126,6 +141,9 @@ func (c *NarrowClient) BatchCheck(ctx context.Context, checks []listnarrow.Check
 	// снятие. Живого предмета она не касается by construction.
 	if err := c.askAboutCapturedScopes(ctx, checks, out); err != nil {
 		return nil, err
+	}
+	if c.publications != nil && c.publications.ConfirmPin(ctx) != nil {
+		return nil, unavailable()
 	}
 	return out, nil
 }

@@ -33,7 +33,7 @@ func TestRevoked_FederationR4ChainEnforcement(t *testing.T) {
 	}
 
 	t.Run("active R4 chain is allowed", func(t *testing.T) {
-		r := &stubReader{fedActive: map[string]bool{"soc_01": true}}
+		r := &stubReader{enabledOwner: "sva_01", fedActive: map[string]bool{"soc_01": true}}
 		revoked, err := tokenrevocation.Revoked(context.Background(), r, claims(validR4Claims()))
 		require.NoError(t, err)
 		require.False(t, revoked)
@@ -50,7 +50,7 @@ func TestRevoked_FederationR4ChainEnforcement(t *testing.T) {
 	})
 
 	t.Run("inactive R4 chain revokes token while sibling remains active", func(t *testing.T) {
-		r := &stubReader{fedActive: map[string]bool{"soc_01": false, "soc_02": true}}
+		r := &stubReader{enabledOwner: "sva_01", fedActive: map[string]bool{"soc_01": false, "soc_02": true}}
 		rev1, err := tokenrevocation.Revoked(context.Background(), r, claims(validR4Claims()))
 		require.NoError(t, err)
 		require.True(t, rev1)
@@ -63,7 +63,7 @@ func TestRevoked_FederationR4ChainEnforcement(t *testing.T) {
 	})
 
 	t.Run("unknown mode or missing required R4 claims fail closed", func(t *testing.T) {
-		r := &stubReader{fedActive: map[string]bool{"soc_01": true}}
+		r := &stubReader{enabledOwner: "sva_01", fedActive: map[string]bool{"soc_01": true}}
 		for _, mutate := range []func(map[string]any){
 			func(m map[string]any) { m[domain.ClaimFederationMode] = "unknown_mode" },
 			func(m map[string]any) { delete(m, domain.ClaimFederationProviderID) },
@@ -82,7 +82,7 @@ func TestRevoked_FederationR4ChainEnforcement(t *testing.T) {
 	})
 
 	t.Run("store error returns unavailable third outcome", func(t *testing.T) {
-		r := &stubReader{fedErr: errors.New("primary pg unreachable")}
+		r := &stubReader{enabledOwner: "sva_01", fedErr: errors.New("primary pg unreachable")}
 		revoked, err := tokenrevocation.Revoked(context.Background(), r, claims(validR4Claims()))
 		require.Error(t, err)
 		require.False(t, revoked)

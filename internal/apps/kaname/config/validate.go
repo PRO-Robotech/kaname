@@ -82,7 +82,7 @@ func (c Config) Validate() error {
 	// церемонии, а не при включённом эндпоинте: без церемонии точки нет.
 	errs = multierr.Append(errs, c.AuthN.ValidateCeremonyPace())
 	// Предпосылки готовности R4 workload token-exchange и E03 потолка свежести
-	// (kaname#1185, #1186, ADR-0005).
+	// (kaname#1185, kaname#1186, ADR-0005).
 	errs = multierr.Append(errs, c.AuthN.ValidateWorkloadFederationReadiness())
 
 	// Страж докерной полосы выдачи (задача kacho#1184): адресат, которому она

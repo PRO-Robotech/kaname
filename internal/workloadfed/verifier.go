@@ -136,13 +136,10 @@ func (v *Verifier) VerifySubjectToken(ctx context.Context, raw string) (Verified
 		return refuseExchange(clientassertion.OutcomeMalformedSerialization, "%v", err)
 	}
 	if critRaw, hasCrit := header["crit"]; hasCrit {
-		critList, ok := toStringSlice(critRaw)
-		if !ok || len(critList) == 0 {
-			return refuseExchange(clientassertion.OutcomeUnsupportedCritical, "malformed crit header")
-		}
-		if understood, _ := tokenpolicy.CriticalHeadersUnderstood(critList); !understood {
-			return refuseExchange(clientassertion.OutcomeUnsupportedCritical, "unsupported critical header")
-		}
+		// External workload subject_tokens do not negotiate any critical JWS
+		// header extensions; per RFC 7515 §4.1.11 any crit header fails closed.
+		_ = critRaw
+		return refuseExchange(clientassertion.OutcomeUnsupportedCritical, "unsupported critical header")
 	}
 
 	alg, _ := header["alg"].(string)

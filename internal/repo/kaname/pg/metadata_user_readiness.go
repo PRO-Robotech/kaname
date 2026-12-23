@@ -18,7 +18,7 @@ const (
 )
 
 // Тела проверяются по pg_catalog до первого вызова функции готовности.
-const userReadinessCatalogSQL = `
+const userReadinessFunctionsSQL = `
 WITH root AS (
     SELECT c.relowner, n.oid AS namespace
     FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid
@@ -67,7 +67,9 @@ WITH root AS (
            WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
                WHEN true THEN CASE (SELECT version FROM policy_reservation)
                    WHEN 3 THEN CASE (SELECT installed FROM removal_version)
-                       WHEN true THEN '56bc67069d90a16f2fa98b312c36e3c93ac874e76ce810941ac2211e6899ef48'
+                       WHEN true THEN CASE WHEN to_regclass('kaname.active_account_ids') IS NOT NULL
+                           THEN '9cf7619b9a5cb2f0d01ae6fb2fcb0f01917a50d113e129a06757c94fbad5f2c0'
+                           ELSE '56bc67069d90a16f2fa98b312c36e3c93ac874e76ce810941ac2211e6899ef48' END
                        WHEN false THEN '2232a9561ce0b50424b42f591d0b6674c1cbdbe730a14dde61ec4d77c3725acb' END
                    WHEN 2 THEN '3c51143426d3627eb6ecfa9122d88432dbf904fb557a8493b8b33cad0fa6a9de'
                    WHEN 1 THEN '7048e153f4a5df007c53886e5c4389ab679851be663b2d75fe4451465e4fbcce'
@@ -83,7 +85,9 @@ WITH root AS (
            WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
                WHEN true THEN CASE (SELECT version FROM policy_reservation)
                    WHEN 3 THEN CASE (SELECT installed FROM removal_version)
-                       WHEN true THEN '1f8da7ec53b1530ebf3d92566db892485cc42dd5d88708a80bb5e58a647e1d8c'
+                       WHEN true THEN CASE WHEN to_regclass('kaname.active_account_ids') IS NOT NULL
+                           THEN '93bcbab82535fc2aebdc49c7a5f2e91e3c22a6b5324fe287446c262b1f7c7bad'
+                           ELSE '1f8da7ec53b1530ebf3d92566db892485cc42dd5d88708a80bb5e58a647e1d8c' END
                        WHEN false THEN '0bfd74c64703dbd515d153e7a57f54c6c42206e016ff4ee8283589177502475c' END
                    WHEN 2 THEN 'dd20c67e13aa76f3dfadc4b1259104c12d871dfda385a9d443d0da33fcffe029'
                    WHEN 1 THEN '0dbb5a83230a1192206cda3662c8b6cbeb242237b7715262e96542fa0db562e9'
@@ -121,7 +125,22 @@ WITH root AS (
         OR p.proname IN ('authority_user_access_labels_operation_create_v1','_authority_user_access_labels_operation_create_v1',
                          '_authority_user_access_labels_operation_guard_v1'))
 )
-SELECT NOT EXISTS (SELECT FROM root) OR EXISTS (SELECT FROM enabled), (SELECT count(*) FROM verified)=3`
+SELECT NOT EXISTS (SELECT FROM root) OR EXISTS (SELECT FROM enabled),
+       (SELECT count(*) FROM verified)=3`
+
+const userReadinessCatalogSQL = userReadinessFunctionsSQL + `
+       AND EXISTS (
+           SELECT FROM root r
+             JOIN pg_catalog.pg_class v ON v.relnamespace=r.namespace AND v.relowner=r.relowner
+             JOIN pg_catalog.pg_class a ON a.relnamespace=r.namespace AND a.relowner=r.relowner
+            WHERE v.relname='active_account_ids' AND v.relkind='v'
+              AND v.reloptions @> ARRAY['security_barrier=true']
+              AND a.relname='authority_account_access_state' AND a.relkind='r'
+              AND current_user=session_user
+              AND pg_catalog.has_table_privilege(current_user,v.oid,'SELECT')
+              AND NOT pg_catalog.has_table_privilege(current_user,v.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+              AND NOT pg_catalog.has_table_privilege(current_user,a.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+       )`
 
 // InstalledUserAccessLabels возвращает порт только для явно разрешённого User.Update.
 // Пустой результат соответствует закрытому набору ACL, включая прежнюю версию схемы.

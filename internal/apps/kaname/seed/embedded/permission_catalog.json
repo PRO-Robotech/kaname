@@ -2649,6 +2649,17 @@
     "required_acr_min": "1"
   },
   {
+    "fqn": "kaname.cloud.iam.v1.AccountService/GetSuspensionStatus",
+    "permission": "iam.accounts.getSuspensionStatus",
+    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "required_acr_min": "1",
+    "scope_filtered": true
+  },
+  {
     "fqn": "kaname.cloud.iam.v1.AccountService/List",
     "permission": "iam.accounts.list",
     "required_relation": "",
@@ -2678,6 +2689,26 @@
     },
     "required_acr_min": "1",
     "scope_filtered": true
+  },
+  {
+    "fqn": "kaname.cloud.iam.v1.AccountService/Resume",
+    "permission": "iam.accounts.resume",
+    "required_relation": "system_admin",
+    "scope_extractor": {
+      "object_type": "cluster",
+      "from_request_field": "*"
+    },
+    "required_acr_min": "2"
+  },
+  {
+    "fqn": "kaname.cloud.iam.v1.AccountService/Suspend",
+    "permission": "iam.accounts.suspend",
+    "required_relation": "system_admin",
+    "scope_extractor": {
+      "object_type": "cluster",
+      "from_request_field": "*"
+    },
+    "required_acr_min": "2"
   },
   {
     "fqn": "kaname.cloud.iam.v1.AccountService/Update",
@@ -3078,6 +3109,7 @@
       "object_type": "",
       "from_request_field": ""
     },
+    "required_acr_min": "2",
     "exempt_reason": "INTERNAL_LISTENER"
   },
   {
@@ -3636,6 +3668,17 @@
       "from_request_field": "user_id"
     },
     "required_acr_min": "1"
+  },
+  {
+    "fqn": "kaname.cloud.iam.v1.UserService/GetByMembership",
+    "permission": "iam.users.getByMembership",
+    "required_relation": "profile_reader",
+    "scope_extractor": {
+      "object_type": "membership",
+      "from_request_field": "membership_id"
+    },
+    "required_acr_min": "1",
+    "hide_existence": true
   },
   {
     "fqn": "kaname.cloud.iam.v1.UserService/Invite",

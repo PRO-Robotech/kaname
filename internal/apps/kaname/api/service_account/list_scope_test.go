@@ -100,6 +100,10 @@ func (r *scopeSAReader) Rollback(context.Context) error             { return nil
 
 type scopeSARdr struct{ parent *scopeSARepo }
 
+func (r *scopeSARdr) LookupIdentity(ctx context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
+	return r.Get(ctx, id)
+}
+
 func (r *scopeSARdr) Get(context.Context, domain.ServiceAccountID) (domain.ServiceAccount, error) {
 	return domain.ServiceAccount{}, nil
 }

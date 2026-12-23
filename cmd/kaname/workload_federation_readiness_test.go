@@ -30,10 +30,10 @@ func TestValidateWorkloadFederationRuntimeReadiness(t *testing.T) {
 
 	require.NoError(t, validateWorkloadFederationRuntimeReadiness(cfg, true, 2*time.Second))
 
-	// Missing trust management store (#1185) must block grant and discovery.
+	// Missing trust management store (kaname#1185) must block grant and discovery.
 	err := validateWorkloadFederationRuntimeReadiness(cfg, false, 2*time.Second)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "#1185")
+	require.Contains(t, err.Error(), "kaname#1185")
 
 	// Introspection positive confirmation age > 2s must fail closed.
 	err = validateWorkloadFederationRuntimeReadiness(cfg, true, 5*time.Second)

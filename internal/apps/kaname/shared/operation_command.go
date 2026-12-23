@@ -101,6 +101,10 @@ func OperationCommandAtAdmission(ctx context.Context, metadata *anypb.Any) (Oper
 		// new global person and cannot attach the invitation to that person.
 	case *iamv1.UpdateAccountMetadata:
 		return point("iam.account", m.AccountId)
+	case *iamv1.SuspendAccountMetadata:
+		return point("iam.account", m.AccountId)
+	case *iamv1.ResumeAccountMetadata:
+		return point("iam.account", m.AccountId)
 	case *iamv1.DeleteAccountMetadata:
 		return point("iam.account", m.AccountId)
 	case *iamv1.CreateGrantDelegationMetadata:

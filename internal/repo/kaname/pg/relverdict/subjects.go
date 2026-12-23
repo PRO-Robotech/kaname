@@ -98,6 +98,7 @@ scope(s_type, s_id, depth) AS (
              SELECT pe.parent_type, pe.parent_id
                FROM kaname.resource_scope_edge pe
               WHERE pe.object_type = s.s_type AND pe.object_id = s.s_id
+                AND ` + profileParentSQL + `
               ORDER BY pe.depth
               LIMIT $10::int
            ) e
@@ -140,6 +141,7 @@ named(subject, pending) AS (
       JOIN scope_distinct sc ON sc.s_type = f.object_type AND sc.s_id = f.object_id
       JOIN fact_atom fa
         ON fa.relation = f.relation
+       AND ` + profileFactSQL + `
        AND CASE WHEN fa.parent_type = ''
                 THEN sc.depth = 0
                 ELSE fa.parent_type = sc.s_type
@@ -200,6 +202,9 @@ func subjectsQuerySQL(labelTable string, nesting bool) (string, error) {
 
 // Subjects отдаёт страницу субъектов, имеющих отношение на объекте.
 func Subjects(ctx context.Context, q pgx.Tx, in SubjectsQuery) (subjects []string, nextAfter string, err error) {
+	if in.ObjectType == "membership" {
+		return nil, "", errMembershipEnumeration
+	}
 	if in.ObjectType == "" || in.ObjectID == "" || in.Relation == "" {
 		return nil, "", fmt.Errorf("relverdict: неполный вопрос о субъектах %+v — пустой "+
 			"список за него неотличим от честного «никто не имеет»", in)

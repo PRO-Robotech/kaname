@@ -303,7 +303,7 @@ func (uc *ConfirmSecondFactorUseCase) Execute(ctx context.Context, in ConfirmInp
 	}); err != nil {
 		return ConfirmOutput{}, ErrStoreUnavailable
 	}
-	rec, err := presentInSession(ctx, w, resolved.Session, assurance.TOTPPresented(), bearer.Digest(), now)
+	rec, err := presentInSession(ctx, w, resolved.Session, assurance.TOTPPresented(), bearer.Digest(), PresentationTime{At: now})
 	if err != nil {
 		return ConfirmOutput{}, ErrStoreUnavailable
 	}

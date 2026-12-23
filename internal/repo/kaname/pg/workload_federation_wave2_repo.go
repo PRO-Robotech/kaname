@@ -700,17 +700,9 @@ SELECT thumbprint_sha256
 			return wrapPgErr(err, "ExternalIssuerKey", keyID)
 		}
 
-		err = tx.QueryRow(ctx, `
-INSERT INTO kaname.external_issuer_key_revocations (
-    id, provider_id, key_id, thumbprint_sha256, reason, revoked_by, revoked_at, retain_until
-) VALUES ($1, $2, $3, $4, $5, $6, now(), now() + make_interval(secs => $7))
-ON CONFLICT (provider_id, key_id) DO UPDATE
-   SET retain_until = GREATEST(kaname.external_issuer_key_revocations.retain_until, EXCLUDED.retain_until)
-RETURNING id, provider_id, key_id, thumbprint_sha256, reason, revoked_by, revoked_at, retain_until`,
-			newWorkloadID("wkr_"), providerID, keyID, thumb, reason, actor, retainDuration.Seconds(),
-		).Scan(&outRev.ID, &outRev.ProviderID, &outRev.KeyID, &outRev.ThumbprintSHA256, &outRev.Reason, &outRev.RevokedBy, &outRev.RevokedAt, &outRev.RetainUntil)
+		outRev, err = insertKeyRevocationTx(ctx, tx, newWorkloadID("wkr_"), providerID, keyID, thumb, reason, actor, retainDuration)
 		if err != nil {
-			return wrapPgErr(err, "ExternalIssuerKeyRevocation", keyID)
+			return err
 		}
 
 		newRev := outIssuer.ObjectRevision + 1

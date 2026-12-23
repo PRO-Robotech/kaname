@@ -525,7 +525,7 @@ authn:
   # значение — отказ старта с именем ручки. Объявляет их профиль:
   #   login:
   #     sessionTtl: 24h               # абсолютный срок нашей сессии
-  #     cookieDomain: none            # `none` — печенье только на хост (kacho#1222)
+  #     cookieDomain: none            # прежний Domain допустим только для удаления старых печений
   #     addressAttempts: 5            # неверных предъявлений на адрес почты…
   #     addressWindow: 15m            # …за окно
   #     sourceAttempts: 50            # …и на источник запроса за окно
@@ -744,7 +744,7 @@ authn:
     #   authorizeInFlightCeiling: 32
     # workloadFederationExchangeEnabled — переключатель полосы RFC 8693
     # workload token-exchange (Р4, kaname#1186, ADR-0005). По умолчанию выключен;
-    # при true страж старта требует revocationCacheTtl <= 2s и готовности #1185.
+    # при true страж старта требует revocationCacheTtl <= 2s и готовности kaname#1185.
     workloadFederationExchangeEnabled: false
     #
     # Источник — адрес из X-Forwarded-For только у пира с проверенным
@@ -792,6 +792,10 @@ authMode: production
 #         keys: [registry.manifest.yaml]
 moduleManifests:
   dir: /etc/kaname/manifests
+  # current требует положительную revision и действующую форму registry
+  # во всей доставке. Применяется и службой, и authority-bootstrap.
+  # Включать после сверки всех документов. Пустая строка сохраняет совместимость.
+  contract: ""
   configMaps: []
 
 # Необязательный защищённый вход установки. Пустая карта не создаёт секцию

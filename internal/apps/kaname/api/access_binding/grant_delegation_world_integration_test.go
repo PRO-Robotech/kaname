@@ -236,6 +236,10 @@ func newGDWorld(t *testing.T) *gdWorld {
 		Target:    allInScopeTarget(),
 	}, "мир Д: выдача admin человеку usr-E на acc-A")
 
+	// Право читать выбранных межаккаунтных делегатов уже предоставлено
+	// владельцу и распорядителю A. Другие учётки в их список не входят.
+	w.grantDelegateRead([]domain.UserID{w.usrA, w.usrE}, w.svaIss, w.svaIss2, w.svaOther)
+
 	// ── положительные контроли посева ──────────────────────────────────────
 	// usr-E проходит Путь 2 (`admin` на области acc-A).
 	w.pollRelation("user:"+string(w.usrE), "admin", "account:"+string(w.accA), true,
@@ -287,6 +291,30 @@ func gdSeedTuple(t *testing.T, ctx context.Context, pool *pgxpool.Pool, subject,
 		VALUES ('fga.tuple.write', jsonb_build_object('user', $1::text, 'relation', $2::text, 'object', $3::text), now())`,
 		subject, relation, object)
 	require.NoErrorf(t, err, "посев мира Д: факт %s %s %s", subject, relation, object)
+}
+
+func (w *gdWorld) grantDelegateRead(readers []domain.UserID, delegates ...string) {
+	w.t.Helper()
+	subjects := make([]*iamv1.Subject, 0, len(readers))
+	for _, reader := range readers {
+		subjects = append(subjects, userSubject(reader))
+	}
+	targets := make([]*iamv1.ResourceRef, 0, len(delegates))
+	for _, delegate := range delegates {
+		targets = append(targets, &iamv1.ResourceRef{Type: "iam.serviceAccount", Id: delegate})
+	}
+	w.createDoneX(asUser(w.ctx, w.usrS), &iamv1.CreateAccessBindingRequest{
+		Subjects:  subjects,
+		RoleId:    string(w.roleByName("iam.service_account.view")),
+		ScopeType: "iam.account",
+		ScopeId:   string(w.accS),
+		Target:    resourcesTarget(targets...),
+	}, "мир Д: чтение учёток, выбранных для межаккаунтного делегирования")
+	for _, reader := range readers {
+		for _, delegate := range delegates {
+			w.requireRelation("user:"+string(reader), "v_get", "iam_service_account:"+delegate, true, "контроль выдачи права чтения")
+		}
+	}
 }
 
 // deliverDoc — доставка манифеста из фикстур путём старта мира П6.
@@ -377,7 +405,7 @@ func (w *gdWorld) buildHandlers() {
 		WithUpdate(update).
 		WithRevoke(w.abRevoke).
 		WithListByRole(accessbindingapp.NewListByRoleUseCase(w.repo).WithRelationStore(w.door, nil)).
-		WithExpandAccess(accessbindingapp.NewExpandAccessUseCase(w.door).WithGrantAuthority(w.repo, w.door, nil))
+		WithExpandAccess(accessbindingapp.NewFixtureExpansion(w.door, w.repo, w.door, nil))
 
 	w.projects = projectapp.NewHandler(
 		projectapp.NewCreateProjectUseCase(w.repo, w.ops).WithRelationStore(w.door, nil),

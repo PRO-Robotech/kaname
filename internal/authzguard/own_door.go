@@ -70,6 +70,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -78,6 +79,8 @@ import (
 	"github.com/PRO-Robotech/corelib/authz"
 	"github.com/PRO-Robotech/corelib/authz/catalogderive"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // OwnDoorProtoPackages — пакеты контракта, чьи службы iam поднимает на своих
@@ -241,6 +244,8 @@ type OwnDoorOptions struct {
 	// никого не спрашивает: дверь без решателя пропускала бы всех, оставаясь на
 	// вид провязанной.
 	SelfCheck RelationChecker
+	// ObjectDecisions rechecks the owner and its state before both verdict paths.
+	ObjectDecisions ObjectDecisions
 
 	// Logger — журнал звена. nil → slog.Default().
 	Logger *slog.Logger
@@ -301,18 +306,18 @@ func NewOwnDoor(opts OwnDoorOptions) (*OwnDoor, error) {
 	for _, method := range CallerAuthorityGatedMethods() {
 		bypass[method] = full[method].Extract
 	}
-	newInner := func() *authz.Interceptor {
+	newInner := func(method string) *authz.Interceptor {
 		return authz.NewInterceptor(authz.InterceptorOptions{
 			ServiceName:         "kaname",
 			Map:                 full,
-			Client:              checkAdapter{inner: opts.SelfCheck},
+			Client:              checkAdapter{inner: opts.SelfCheck, decisions: opts.ObjectDecisions, method: method},
 			Cache:               authz.NewCache(opts.PositiveTTL),
 			Logger:              logger,
 			CheckTimeout:        opts.CheckTimeout,
 			DenyRateLimitPerSec: opts.DenyRateLimitPerSec,
 		})
 	}
-	return &OwnDoor{inner: newInner(), newInner: newInner, bypass: bypass, full: full}, nil
+	return &OwnDoor{inner: newInner(""), newInner: newInner, bypass: bypass, full: full, liveObjects: opts.ObjectDecisions != nil}, nil
 }
 
 // OwnDoor — собственная дверь iam вместе с поправкой на вопросы о правах.
@@ -321,9 +326,10 @@ func NewOwnDoor(opts OwnDoorOptions) (*OwnDoor, error) {
 // корень и пробы обязаны собирать её одинаково, иначе проба судила бы вторую
 // проводку, которой в проде нет.
 type OwnDoor struct {
-	inner     *authz.Interceptor
-	newInner  func() *authz.Interceptor
-	published atomic.Pointer[publicationDoor]
+	inner       *authz.Interceptor
+	liveObjects bool
+	newInner    func(string) *authz.Interceptor
+	published   atomic.Pointer[publicationDoor]
 	// bypass — методы, которыми у модели СПРАШИВАЮТ, а не действуют. Значение —
 	// извлекатель объекта, ВЫВЕДЕННЫЙ из аннотаций контракта: им дверь и решает,
 	// назвал ли запрос область, о которой можно спросить. Карта строится один
@@ -354,7 +360,7 @@ func (d *OwnDoor) unaryForPublication(snapshot *authzsnapshot.Snapshot) (grpc.Un
 		}
 		if next == nil {
 			next = &publicationDoor{revision: snapshot.Revision, digest: snapshot.Digest, catalogID: snapshot.CatalogID,
-				unary: d.newInner().Unary()}
+				unary: d.newInner("").Unary()}
 		}
 		if d.published.CompareAndSwap(current, next) {
 			return next.unary, nil
@@ -455,8 +461,9 @@ func (d *OwnDoor) unary(fresh bool) grpc.UnaryServerInterceptor {
 				return nil, err
 			}
 		}
-		if fresh {
-			door = d.newInner().Unary()
+		// A positive cached verdict alone cannot prove the account is still active.
+		if fresh || d.liveObjects {
+			door = d.newInner(info.FullMethod).Unary()
 		}
 		return door(ctx, req, info, handler)
 	}
@@ -472,6 +479,9 @@ func (d *OwnDoor) Stream() grpc.StreamServerInterceptor {
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		if d.questionGoesToItsOwnDecider(ss.Context(), info.FullMethod, nil) {
 			return handler(srv, ss)
+		}
+		if d.liveObjects {
+			return d.newInner("").Stream()(srv, ss, info, handler)
 		}
 		return door(srv, ss, info, handler)
 	}
@@ -528,9 +538,56 @@ func (d *OwnDoor) Stream() grpc.StreamServerInterceptor {
 // второе мнение не нужно»). Дверь так не делает — она повторяет `verdict`, ответ
 // которого уже получают край и шесть соседей. Дверь, отвечающая по сети одно, а на
 // своём слушателе другое, была бы двумя местами об одном предмете.
-type checkAdapter struct{ inner RelationChecker }
+type checkAdapter struct {
+	inner     RelationChecker
+	decisions ObjectDecisions
+	method    string // from grpc.UnaryServerInfo, never request metadata
+}
+
+// ObjectDecisions supplies a scoped reader for exactly one request.
+type ObjectDecisions interface {
+	WithObjectDecision(context.Context, string, func(RelationChecker, bool) (bool, error)) (bool, error)
+}
+
+// AllowMissingUserReset preserves the administrator's NotFound response.
+// Only the two login reset actions may ask. An unknown generation of an
+// existing user is not proof of absence. Never query grants on a missing ID.
+func AllowMissingUserReset(ctx context.Context, reader RelationChecker, subject, id string) (bool, error) {
+	if len(id) != domain.ShortIDLen || !strings.HasPrefix(id, domain.PrefixUser) {
+		return false, nil
+	}
+	probe, ok := reader.(interface {
+		UserAbsent(context.Context, string) (bool, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	admin, err := SubjectIsClusterAdminPlainE(ctx, reader, subject)
+	if err != nil || !admin {
+		return false, err
+	}
+	return probe.UserAbsent(ctx, id)
+}
 
 func (a checkAdapter) Check(ctx context.Context, subject, relation, object string) (bool, error) {
+	if relation == "profile_reader" && strings.HasPrefix(object, "membership:") {
+		return a.checkMembershipProfile(ctx, subject, relation, object)
+	}
+	if a.decisions != nil {
+		return a.decisions.WithObjectDecision(ctx, object, func(reader RelationChecker, active bool) (bool, error) {
+			if !active {
+				id, user := strings.CutPrefix(object, "iam_user:")
+				if user && relation == "identity_suspender" {
+					switch a.method {
+					case iamv1.UserService_ResetAccessKeys_FullMethodName, iamv1.UserService_ResetSecondFactor_FullMethodName:
+						return AllowMissingUserReset(ctx, reader, subject, id)
+					}
+				}
+				return false, nil
+			}
+			return (checkAdapter{inner: reader}).Check(ctx, subject, relation, object)
+		})
+	}
 	allowed, err := a.inner.Check(ctx, subject, relation, object)
 	if err != nil {
 		// Вопрос об объекте не ответил. Надзор здесь НЕ спрашивается — ровно
@@ -553,6 +610,29 @@ func (a checkAdapter) Check(ctx context.Context, subject, relation, object strin
 		return false, adminErr
 	}
 	return admin, nil
+}
+
+// The membership decision includes cluster administrators and checks membership
+// liveness. A separate cluster grant cannot override this decision.
+func (a checkAdapter) checkMembershipProfile(ctx context.Context, subject, relation, object string) (bool, error) {
+	var allowed bool
+	var err error
+	if a.decisions == nil {
+		allowed, err = a.inner.Check(ctx, subject, relation, object)
+	} else {
+		allowed, err = a.decisions.WithObjectDecision(ctx, object, func(reader RelationChecker, active bool) (bool, error) {
+			if !active {
+				return false, nil
+			}
+			return reader.Check(ctx, subject, relation, object)
+		})
+	}
+	if err == nil && !allowed {
+		// corelib's owner text table lacks membership. Its explicit hidden
+		// verdict uses the same neutral status as the membership handler.
+		return false, authz.ErrHideExistence
+	}
+	return allowed, err
 }
 
 // isSuperGateQuestion — дверь спрашивает ровно то же, что спросил бы надзор.

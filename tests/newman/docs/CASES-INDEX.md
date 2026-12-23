@@ -65,7 +65,7 @@
 | `IAM-USR-LS-AUTHZ-ANON-DENY` | `AUTHZ-USR-LS-A-ANON` |
 | `IAM-WAI-GT-AUTHZ-ANON-DENY` | `IBT-10-ONLY-FACADE-ISSUED-RS256-IS-ACCEPTED` · `anonymous-is-rejected` |
 
-Всего кейсов: 1316
+Всего кейсов: 1317
 
 ## Перепись по модулям
 
@@ -80,7 +80,7 @@
 | `cases/iam-access-binding-redesign.py` | 19 |
 | `cases/iam-access-binding-revocation-reason.py` | 2 |
 | `cases/iam-account-redesign.py` | 9 |
-| `cases/iam-account.py` | 59 |
+| `cases/iam-account.py` | 60 |
 | `cases/iam-authz-grant-check-propagation.py` | 10 |
 | `cases/iam-flat-authz-vbc.py` | 2 |
 | `cases/iam-grant-delegation.py` | 20 |
@@ -528,7 +528,7 @@
 - `IAM-PRJ-RD-UP-ACCOUNT-IMMUTABLE-NEG`
 - `IAM-PRJ-RD-CR-DUP-NAME-PER-ACCOUNT`
 
-## `cases/iam-account.py` — 59 кейсов
+## `cases/iam-account.py` — 60 кейсов
 
 > В #656 для `IAM-ACC-CR-NEG-OWNER-MISSING` остаётся
 > `IAM-ACC-RD-CR-OWNER-INBODY-ATTACKER-NEG` с тем же переданным владельцем.
@@ -595,6 +595,7 @@
 - `IAM-ACC-ID-23`
 - `IAM-ACC-ID-25`
 - `IAM-ACC-F4-29-RESERVED-PREFIX-ON-CREATE`
+- `IAM-ACC-SUSPENSION-OWNER`
 - `IAM-ACC-F4-30-RESERVED-PREFIX-ON-RENAME`
 
 ## `cases/iam-authz-grant-check-propagation.py` — 10 кейсов
@@ -723,7 +724,7 @@
 
 ## `cases/iam-membership-read.py` — 7 кейсов
 
-> Case-set чтения принадлежности человека аккаунту (IAM-ID-2, стадия S1).
+> Чтение членства (IAM-ID-2, стадия S1) и профиля по его идентификатору (IAM-ID-1-31, стадия S3.1).
 
 - `IAM-ID2-LIST-CRUD-OK`
 - `IAM-ID2-INVITED-PENDING-OK`

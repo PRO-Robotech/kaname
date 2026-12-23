@@ -331,19 +331,24 @@ func (a *Asker) AllowedMany(
 	ctx context.Context, subject, objectType string, objectIDs []string, relation string,
 	condCtx map[string]any,
 ) ([]bool, error) {
-	if a == nil || a.pool == nil {
+	if a == nil || (a.pool == nil && a.transaction == nil) {
 		return nil, fmt.Errorf("relverdict: источник не собран")
 	}
 	if len(objectIDs) == 0 {
 		return nil, nil
 	}
-	tx, err := a.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, fmt.Errorf("relverdict: транзакция чтения: %w", err)
+	tx := a.transaction
+	if tx == nil {
+		var err error
+		tx, err = a.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, fmt.Errorf("relverdict: транзакция чтения: %w", err)
+		}
+		defer func() { _ = rollback(ctx, tx) }()
 	}
-	defer func() { _ = rollback(ctx, tx) }()
 
 	verdicts, grounds, aerr := AskMany(ctx, tx, QueryMany{
+		DecisionAt:    a.decisionAt,
 		PreparedPlans: a.plansForContext(ctx),
 		Subject:       subject, ObjectType: objectType, ObjectIDs: objectIDs, Relation: relation,
 		Context: condCtx,
@@ -459,14 +464,18 @@ func (a *Asker) Subjects(ctx context.Context, objectType, objectID, relation str
 // сверять их поэлементно значило бы объявлять расхождением разную форму записи.
 // Одинаково обе стороны называют одно: кто в итоге получает право.
 func (a *Asker) Sources(ctx context.Context, objectType, objectID, relation string) ([]string, error) {
-	if a == nil || a.pool == nil {
+	if a == nil || (a.pool == nil && a.transaction == nil) {
 		return nil, fmt.Errorf("relverdict: источник не собран")
 	}
-	tx, err := a.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, fmt.Errorf("relverdict: транзакция чтения: %w", err)
+	tx := a.transaction
+	if tx == nil {
+		var err error
+		tx, err = a.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, fmt.Errorf("relverdict: транзакция чтения: %w", err)
+		}
+		defer func() { _ = rollback(ctx, tx) }()
 	}
-	defer func() { _ = rollback(ctx, tx) }()
 
 	sources, err := expandPrepared(ctx, tx, a.plansForContext(ctx), objectType, objectID, relation)
 	if err != nil {

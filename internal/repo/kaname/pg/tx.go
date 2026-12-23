@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
@@ -35,28 +36,29 @@ import (
 
 // readTx — kaname.Reader поверх pgx.Tx (TxOptions{AccessMode: ReadOnly}).
 type readTx struct {
-	tx pgx.Tx
+	view publicView
+	tx   pgx.Tx
 }
 
 func (r *readTx) Accounts() account.ReaderIface { return &accountReader{tx: r.tx} }
 
 func (r *readTx) Projects() project.ReaderIface {
-	return &projectReader{tx: r.tx}
+	return &projectReader{tx: r.tx, view: r.view}
 }
 func (r *readTx) Users() user.ReaderIface {
-	return &userReader{tx: r.tx}
+	return &userReader{tx: r.tx, view: r.view}
 }
 func (r *readTx) ServiceAccounts() service_account.ReaderIface {
-	return &saReader{tx: r.tx}
+	return &saReader{tx: r.tx, view: r.view}
 }
 func (r *readTx) Groups() group.ReaderIface {
-	return &groupReader{tx: r.tx}
+	return &groupReader{tx: r.tx, view: r.view}
 }
 func (r *readTx) Roles() role.ReaderIface {
-	return &roleReader{tx: r.tx}
+	return &roleReader{tx: r.tx, view: r.view}
 }
 func (r *readTx) AccessBindings() access_binding.ReaderIface {
-	return &abReader{tx: r.tx}
+	return &abReader{tx: r.tx, view: r.view}
 }
 
 func (r *readTx) Visibility() visibility.ReaderIface {
@@ -68,6 +70,7 @@ func (r *readTx) Rollback(ctx context.Context) error { return r.tx.Rollback(ctx)
 
 // writeTx — kaname.Writer поверх pgx.Tx (RW).
 type writeTx struct {
+	accountAdmission      *authorityFence
 	installationOperation *pendingInstallationOperation
 	readTx
 	// ownerFKHint — owner id of the account inserted on this tx (if any). Set by
@@ -95,8 +98,8 @@ func (w *writeTx) ProjectsW() project.WriterIface {
 }
 func (w *writeTx) UsersW() user.WriterIface {
 	return &userWriter{
-		userReader:         userReader{tx: w.tx},
-		membershipHintSink: &w.membershipHint,
+		userReader:       userReader{tx: w.tx},
+		membershipWriter: w,
 	}
 }
 func (w *writeTx) ServiceAccountsW() service_account.WriterIface {
@@ -192,6 +195,11 @@ func (w *writeTx) EmitReconcileEventWithID(ctx context.Context, eventType, objec
 // ошибкой: отказ по частоте обязан быть неотличим для вызывающего от ответа в
 // норме (Р9), и различать их вправе только счётчик исходов у use-case.
 func (w *writeTx) EmitInviteMail(ctx context.Context, intent outboxtypes.InviteMailIntent) (bool, error) {
+	// ResendInvite runs asynchronously. An earlier membership check or
+	// operation admission cannot authorize mail after suspension.
+	if err := w.requireMembershipAccount(ctx, domain.AccountID(intent.AccountID)); err != nil {
+		return false, err
+	}
 	admitted, err := chargeInviteMailWindowTx(ctx, w.tx, mailWindowInvite, intent.To, intent.Limit)
 	if err != nil {
 		return false, err

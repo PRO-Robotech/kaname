@@ -414,7 +414,6 @@ type AccessBinding struct {
 	//   - On read the server fills BOTH: `subjects[]` (full set) AND the legacy
 	//     `subject_type`/`subject_id` (= the FIRST subject) so pre-existing clients
 	//     do not break. The projection is output-only, not the source of truth.
-	//
 	// A future cleanup drops the legacy single fields and the projection.
 	Subjects []*Subject `protobuf:"bytes,19,rep,name=subjects,proto3" json:"subjects,omitempty"`
 	// Specifies if the binding is protected from deletion (modeled after
@@ -462,9 +461,9 @@ type AccessBinding struct {
 	// has no way to tell "still propagating" from "granted the wrong thing" — and
 	// nothing to poll. This field is that signal, WITHOUT a server-side barrier:
 	//
-	//	unset → nothing has materialized yet (still propagating, OR the binding
-	//	        materializes nothing per-object — see below);
-	//	set   → per-object access was live as of this instant.
+	//   unset → nothing has materialized yet (still propagating, OR the binding
+	//           materializes nothing per-object — see below);
+	//   set   → per-object access was live as of this instant.
 	//
 	// Reading it is a plain `Get`/`List`, so a client can poll it in exactly the
 	// same bounded-retry loop it already runs against the transient 403 — the

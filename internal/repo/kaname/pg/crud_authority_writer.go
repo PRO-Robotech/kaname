@@ -394,6 +394,9 @@ func (stage *crudStage) authorize(ctx context.Context, writer *authorityWriteTx,
 		// OLD уже перепроверен под оградой. Отказ по неизменяемости не открывает writer body.
 		return semantic, stage.refuseSystemRoleDelete(ctx, semantic, actor)
 	}
+	if err == nil {
+		err = stage.requireActiveTarget(ctx, writer, budget)
+	}
 	// Право спрашивается по OLD после последнего physical wait и единственного final clock.
 	for q := range stage.questions.roots {
 		if err != nil {
@@ -415,6 +418,49 @@ func (stage *crudStage) authorize(ctx context.Context, writer *authorityWriteTx,
 		}
 	}
 	return semantic, err
+}
+
+// The proposal has rechecked the exact OLD row under the final fence.
+// Preserve the existing not-found path. A missing row cannot be deleted.
+func (stage *crudStage) requireActiveTarget(ctx context.Context, w *authorityWriteTx, budget *relverdict.AdministrativeReadBudget) error {
+	switch stage.intent.Command {
+	case "account.create":
+		return nil
+	case "service_account.create", "project.create":
+		if stage.capture.NativeType != "account" {
+			return kaname.ErrSourceUnconfirmed
+		}
+		return w.requireActiveEffect(ctx, domain.AccountID(stage.capture.NativeID), budget)
+	}
+	var source struct {
+		Primary struct {
+			Row *struct {
+				ID      string           `json:"id"`
+				Account domain.AccountID `json:"account_id"`
+				Project domain.ProjectID `json:"project_id"`
+			} `json:"row"`
+		} `json:"primary"`
+	}
+	if err := json.Unmarshal(stage.capture.Sources, &source); err != nil {
+		return err
+	}
+	row := source.Primary.Row
+	if row == nil {
+		return nil
+	}
+	id := row.Account
+	switch stage.intent.Command {
+	case "account.delete":
+		id = domain.AccountID(row.ID)
+	case "service_account.delete", "project.delete":
+	case "role.delete":
+		if row.Project != "" {
+			return w.requireActiveProject(ctx, row.Project, budget)
+		}
+	default:
+		return kaname.ErrSourceUnconfirmed
+	}
+	return w.requireActiveEffect(ctx, id, budget)
 }
 
 func (stage *crudStage) refuseSystemRoleDelete(ctx context.Context, semantic *semanticAuthorityWriteTx, actor domain.Subject) error {

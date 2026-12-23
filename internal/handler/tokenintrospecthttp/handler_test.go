@@ -62,6 +62,8 @@ func (stubRevocations) PersonMarks(context.Context, []string) (map[string]bool, 
 	return map[string]bool{}, nil
 }
 
+func (stubRevocations) ServiceAccountEnabled(context.Context, string) (bool, error) { return true, nil }
+
 func (s stubRevocations) FamilyRevoked(_ context.Context, jti string) (bool, error) {
 	if s.familyErr != nil {
 		return false, s.familyErr

@@ -93,7 +93,7 @@ func TestRepositoryEntryConnectionFailureAndRecovery(t *testing.T) {
 			}
 			return opened{r.(*readTx).tx, r.Rollback}, nil
 		}},
-		{"MembershipReader", replica, "entry_replica", "on", "repeatable read", func(t *testing.T, c context.Context) (opened, error) {
+		{"MembershipReader", primary, "entry_primary", "on", "repeatable read", func(t *testing.T, c context.Context) (opened, error) {
 			s, e := repo.MembershipReader(c)
 			if e != nil {
 				require.Nil(t, s)

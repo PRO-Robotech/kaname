@@ -30,6 +30,100 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Required. Only REASON_ABUSE is supported.
+type SuspendAccountRequest_Reason int32
+
+const (
+	SuspendAccountRequest_REASON_UNSPECIFIED SuspendAccountRequest_Reason = 0
+	SuspendAccountRequest_REASON_ABUSE       SuspendAccountRequest_Reason = 1
+)
+
+// Enum value maps for SuspendAccountRequest_Reason.
+var (
+	SuspendAccountRequest_Reason_name = map[int32]string{
+		0: "REASON_UNSPECIFIED",
+		1: "REASON_ABUSE",
+	}
+	SuspendAccountRequest_Reason_value = map[string]int32{
+		"REASON_UNSPECIFIED": 0,
+		"REASON_ABUSE":       1,
+	}
+)
+
+func (x SuspendAccountRequest_Reason) Enum() *SuspendAccountRequest_Reason {
+	p := new(SuspendAccountRequest_Reason)
+	*p = x
+	return p
+}
+
+func (x SuspendAccountRequest_Reason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SuspendAccountRequest_Reason) Descriptor() protoreflect.EnumDescriptor {
+	return file_kaname_cloud_iam_v1_account_service_proto_enumTypes[0].Descriptor()
+}
+
+func (SuspendAccountRequest_Reason) Type() protoreflect.EnumType {
+	return &file_kaname_cloud_iam_v1_account_service_proto_enumTypes[0]
+}
+
+func (x SuspendAccountRequest_Reason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SuspendAccountRequest_Reason.Descriptor instead.
+func (SuspendAccountRequest_Reason) EnumDescriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{13, 0}
+}
+
+// Required. Only REASON_ABUSE_RESOLVED is supported.
+type ResumeAccountRequest_Reason int32
+
+const (
+	ResumeAccountRequest_REASON_UNSPECIFIED    ResumeAccountRequest_Reason = 0
+	ResumeAccountRequest_REASON_ABUSE_RESOLVED ResumeAccountRequest_Reason = 1
+)
+
+// Enum value maps for ResumeAccountRequest_Reason.
+var (
+	ResumeAccountRequest_Reason_name = map[int32]string{
+		0: "REASON_UNSPECIFIED",
+		1: "REASON_ABUSE_RESOLVED",
+	}
+	ResumeAccountRequest_Reason_value = map[string]int32{
+		"REASON_UNSPECIFIED":    0,
+		"REASON_ABUSE_RESOLVED": 1,
+	}
+)
+
+func (x ResumeAccountRequest_Reason) Enum() *ResumeAccountRequest_Reason {
+	p := new(ResumeAccountRequest_Reason)
+	*p = x
+	return p
+}
+
+func (x ResumeAccountRequest_Reason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ResumeAccountRequest_Reason) Descriptor() protoreflect.EnumDescriptor {
+	return file_kaname_cloud_iam_v1_account_service_proto_enumTypes[1].Descriptor()
+}
+
+func (ResumeAccountRequest_Reason) Type() protoreflect.EnumType {
+	return &file_kaname_cloud_iam_v1_account_service_proto_enumTypes[1]
+}
+
+func (x ResumeAccountRequest_Reason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ResumeAccountRequest_Reason.Descriptor instead.
+func (ResumeAccountRequest_Reason) EnumDescriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{14, 0}
+}
+
 type GetAccountRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// ID of the Account resource to return.
@@ -1143,6 +1237,182 @@ func (x *DeleteAccountRequest) GetAccountId() string {
 	return ""
 }
 
+type SuspendAccountRequest struct {
+	state     protoimpl.MessageState       `protogen:"open.v1"`
+	AccountId string                       `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	Reason    SuspendAccountRequest_Reason `protobuf:"varint,2,opt,name=reason,proto3,enum=kaname.cloud.iam.v1.SuspendAccountRequest_Reason" json:"reason,omitempty"`
+	// Required. Reuse the same key only for an identical request by the same
+	// operator. Use 1 to 128 ASCII letters, digits, hyphens or underscores.
+	IdempotencyKey string `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *SuspendAccountRequest) Reset() {
+	*x = SuspendAccountRequest{}
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SuspendAccountRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SuspendAccountRequest) ProtoMessage() {}
+
+func (x *SuspendAccountRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SuspendAccountRequest.ProtoReflect.Descriptor instead.
+func (*SuspendAccountRequest) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *SuspendAccountRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *SuspendAccountRequest) GetReason() SuspendAccountRequest_Reason {
+	if x != nil {
+		return x.Reason
+	}
+	return SuspendAccountRequest_REASON_UNSPECIFIED
+}
+
+func (x *SuspendAccountRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type ResumeAccountRequest struct {
+	state     protoimpl.MessageState      `protogen:"open.v1"`
+	AccountId string                      `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	Reason    ResumeAccountRequest_Reason `protobuf:"varint,2,opt,name=reason,proto3,enum=kaname.cloud.iam.v1.ResumeAccountRequest_Reason" json:"reason,omitempty"`
+	// Same requirements and key space as Suspend.
+	IdempotencyKey string `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	// Required. Must equal the positive revision from GetSuspensionStatus.
+	ExpectedRevision int64 `protobuf:"varint,4,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ResumeAccountRequest) Reset() {
+	*x = ResumeAccountRequest{}
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResumeAccountRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResumeAccountRequest) ProtoMessage() {}
+
+func (x *ResumeAccountRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResumeAccountRequest.ProtoReflect.Descriptor instead.
+func (*ResumeAccountRequest) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *ResumeAccountRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *ResumeAccountRequest) GetReason() ResumeAccountRequest_Reason {
+	if x != nil {
+		return x.Reason
+	}
+	return ResumeAccountRequest_REASON_UNSPECIFIED
+}
+
+func (x *ResumeAccountRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+func (x *ResumeAccountRequest) GetExpectedRevision() int64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
+}
+
+type GetAccountSuspensionStatusRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAccountSuspensionStatusRequest) Reset() {
+	*x = GetAccountSuspensionStatusRequest{}
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAccountSuspensionStatusRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAccountSuspensionStatusRequest) ProtoMessage() {}
+
+func (x *GetAccountSuspensionStatusRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAccountSuspensionStatusRequest.ProtoReflect.Descriptor instead.
+func (*GetAccountSuspensionStatusRequest) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *GetAccountSuspensionStatusRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
 type ListAccountOperationsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// ID of the Account resource to list operations for.
@@ -1162,7 +1432,7 @@ type ListAccountOperationsRequest struct {
 
 func (x *ListAccountOperationsRequest) Reset() {
 	*x = ListAccountOperationsRequest{}
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[13]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1174,7 +1444,7 @@ func (x *ListAccountOperationsRequest) String() string {
 func (*ListAccountOperationsRequest) ProtoMessage() {}
 
 func (x *ListAccountOperationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[13]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1187,7 +1457,7 @@ func (x *ListAccountOperationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAccountOperationsRequest.ProtoReflect.Descriptor instead.
 func (*ListAccountOperationsRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{13}
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ListAccountOperationsRequest) GetAccountId() string {
@@ -1230,7 +1500,7 @@ type ListAccountOperationsResponse struct {
 
 func (x *ListAccountOperationsResponse) Reset() {
 	*x = ListAccountOperationsResponse{}
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[14]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1242,7 +1512,7 @@ func (x *ListAccountOperationsResponse) String() string {
 func (*ListAccountOperationsResponse) ProtoMessage() {}
 
 func (x *ListAccountOperationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[14]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1255,7 +1525,7 @@ func (x *ListAccountOperationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAccountOperationsResponse.ProtoReflect.Descriptor instead.
 func (*ListAccountOperationsResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{14}
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ListAccountOperationsResponse) GetOperations() []*operation.Operation {
@@ -1290,7 +1560,7 @@ type ListAllAccountOperationsRequest struct {
 
 func (x *ListAllAccountOperationsRequest) Reset() {
 	*x = ListAllAccountOperationsRequest{}
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[15]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1302,7 +1572,7 @@ func (x *ListAllAccountOperationsRequest) String() string {
 func (*ListAllAccountOperationsRequest) ProtoMessage() {}
 
 func (x *ListAllAccountOperationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[15]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1315,7 +1585,7 @@ func (x *ListAllAccountOperationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAllAccountOperationsRequest.ProtoReflect.Descriptor instead.
 func (*ListAllAccountOperationsRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{15}
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ListAllAccountOperationsRequest) GetAccountId() string {
@@ -1351,7 +1621,7 @@ type ListAllAccountOperationsResponse struct {
 
 func (x *ListAllAccountOperationsResponse) Reset() {
 	*x = ListAllAccountOperationsResponse{}
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[16]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1363,7 +1633,7 @@ func (x *ListAllAccountOperationsResponse) String() string {
 func (*ListAllAccountOperationsResponse) ProtoMessage() {}
 
 func (x *ListAllAccountOperationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[16]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1376,7 +1646,7 @@ func (x *ListAllAccountOperationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAllAccountOperationsResponse.ProtoReflect.Descriptor instead.
 func (*ListAllAccountOperationsResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{16}
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ListAllAccountOperationsResponse) GetOperations() []*operation.Operation {
@@ -1506,6 +1776,26 @@ const file_kaname_cloud_iam_v1_account_service_proto_rawDesc = "" +
 	"\acommand\"5\n" +
 	"\x14DeleteAccountRequest\x12\x1d\n" +
 	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\"\xde\x01\n" +
+	"\x15SuspendAccountRequest\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12I\n" +
+	"\x06reason\x18\x02 \x01(\x0e21.kaname.cloud.iam.v1.SuspendAccountRequest.ReasonR\x06reason\x12'\n" +
+	"\x0fidempotency_key\x18\x03 \x01(\tR\x0eidempotencyKey\"2\n" +
+	"\x06Reason\x12\x16\n" +
+	"\x12REASON_UNSPECIFIED\x10\x00\x12\x10\n" +
+	"\fREASON_ABUSE\x10\x01\"\x92\x02\n" +
+	"\x14ResumeAccountRequest\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12H\n" +
+	"\x06reason\x18\x02 \x01(\x0e20.kaname.cloud.iam.v1.ResumeAccountRequest.ReasonR\x06reason\x12'\n" +
+	"\x0fidempotency_key\x18\x03 \x01(\tR\x0eidempotencyKey\x12+\n" +
+	"\x11expected_revision\x18\x04 \x01(\x03R\x10expectedRevision\";\n" +
+	"\x06Reason\x12\x16\n" +
+	"\x12REASON_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15REASON_ABUSE_RESOLVED\x10\x01\"B\n" +
+	"!GetAccountSuspensionStatusRequest\x12\x1d\n" +
+	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\"\x9a\x01\n" +
 	"\x1cListAccountOperationsRequest\x12\x1d\n" +
 	"\n" +
@@ -1530,7 +1820,7 @@ const file_kaname_cloud_iam_v1_account_service_proto_rawDesc = "" +
 	"\n" +
 	"operations\x18\x01 \x03(\v2\x1c.corelib.operation.OperationR\n" +
 	"operations\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\xbb\v\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\x8b\x11\n" +
 	"\x0eAccountService\x12\xad\x01\n" +
 	"\x03Get\x12&.kaname.cloud.iam.v1.GetAccountRequest\x1a\x1c.kaname.cloud.iam.v1.Account\"`\x8a\xb5\x18\x10iam.accounts.get\x92\xb5\x18\x05v_get\x9a\xb5\x18\x15\n" +
 	"\aaccount\x12\n" +
@@ -1545,7 +1835,14 @@ const file_kaname_cloud_iam_v1_account_service_proto_rawDesc = "" +
 	"\x06Delete\x12).kaname.cloud.iam.v1.DeleteAccountRequest\x1a\x1c.corelib.operation.Operation\"\x98\x01\x8a\xb5\x18\x13iam.accounts.delete\x92\xb5\x18\bv_delete\x9a\xb5\x18\x15\n" +
 	"\aaccount\x12\n" +
 	"account_id\xa2\xb5\x18\x012\xb2\xd2*.\n" +
-	"\x15DeleteAccountMetadata\x12\x15google.protobuf.Empty\x82\xd3\xe4\x93\x02\x1f*\x1d/iam/v1/accounts/{account_id}\x12\xdd\x01\n" +
+	"\x15DeleteAccountMetadata\x12\x15google.protobuf.Empty\x82\xd3\xe4\x93\x02\x1f*\x1d/iam/v1/accounts/{account_id}\x12\xf6\x01\n" +
+	"\aSuspend\x12*.kaname.cloud.iam.v1.SuspendAccountRequest\x1a\x1c.corelib.operation.Operation\"\xa0\x01\x8a\xb5\x18\x14iam.accounts.suspend\x92\xb5\x18\fsystem_admin\x9a\xb5\x18\f\n" +
+	"\acluster\x12\x01*\xa2\xb5\x18\x012\xb2\xd2*/\n" +
+	"\x16SuspendAccountMetadata\x12\x15google.protobuf.Empty\x82\xd3\xe4\x93\x02*:\x01*\"%/iam/v1/accounts/{account_id}:suspend\x12\xf1\x01\n" +
+	"\x06Resume\x12).kaname.cloud.iam.v1.ResumeAccountRequest\x1a\x1c.corelib.operation.Operation\"\x9d\x01\x8a\xb5\x18\x13iam.accounts.resume\x92\xb5\x18\fsystem_admin\x9a\xb5\x18\f\n" +
+	"\acluster\x12\x01*\xa2\xb5\x18\x012\xb2\xd2*.\n" +
+	"\x15ResumeAccountMetadata\x12\x15google.protobuf.Empty\x82\xd3\xe4\x93\x02):\x01*\"$/iam/v1/accounts/{account_id}:resume\x12\xe0\x01\n" +
+	"\x13GetSuspensionStatus\x126.kaname.cloud.iam.v1.GetAccountSuspensionStatusRequest\x1a,.kaname.cloud.iam.v1.AccountSuspensionStatus\"c\x8a\xb5\x18 iam.accounts.getSuspensionStatus\xa2\xb5\x18\x011\xb0\xb5\x18\x01\x82\xd3\xe4\x93\x020\x12./iam/v1/accounts/{account_id}/suspensionStatus\x12\xdd\x01\n" +
 	"\x0eListOperations\x121.kaname.cloud.iam.v1.ListAccountOperationsRequest\x1a2.kaname.cloud.iam.v1.ListAccountOperationsResponse\"d\x8a\xb5\x18'iam.account_operationses.listOperations\xa2\xb5\x18\x011\xb0\xb5\x18\x01\x82\xd3\xe4\x93\x02*\x12(/iam/v1/accounts/{account_id}/operations\x12\x83\x02\n" +
 	"\x11ListAllOperations\x124.kaname.cloud.iam.v1.ListAllAccountOperationsRequest\x1a5.kaname.cloud.iam.v1.ListAllAccountOperationsResponse\"\x80\x01\x8a\xb5\x18 iam.account_operationses.listAll\x92\xb5\x18\x06v_list\x9a\xb5\x18\x15\n" +
 	"\aaccount\x12\n" +
@@ -1563,78 +1860,93 @@ func file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP() []byte {
 	return file_kaname_cloud_iam_v1_account_service_proto_rawDescData
 }
 
-var file_kaname_cloud_iam_v1_account_service_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_kaname_cloud_iam_v1_account_service_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_kaname_cloud_iam_v1_account_service_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_kaname_cloud_iam_v1_account_service_proto_goTypes = []any{
-	(*GetAccountRequest)(nil),                  // 0: kaname.cloud.iam.v1.GetAccountRequest
-	(*ListAccountsRequest)(nil),                // 1: kaname.cloud.iam.v1.ListAccountsRequest
-	(*ListAccountsResponse)(nil),               // 2: kaname.cloud.iam.v1.ListAccountsResponse
-	(*CreateAccountRequest)(nil),               // 3: kaname.cloud.iam.v1.CreateAccountRequest
-	(*UpdateAccountRequest)(nil),               // 4: kaname.cloud.iam.v1.UpdateAccountRequest
-	(*ExternalIssuerPublicKeyInput)(nil),       // 5: kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput
-	(*CreateExternalIssuerCommand)(nil),        // 6: kaname.cloud.iam.v1.CreateExternalIssuerCommand
-	(*PrepareExternalIssuerPolicyCommand)(nil), // 7: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand
-	(*RevokeExternalIssuerKeyCommand)(nil),     // 8: kaname.cloud.iam.v1.RevokeExternalIssuerKeyCommand
-	(*DisableExternalIssuerCommand)(nil),       // 9: kaname.cloud.iam.v1.DisableExternalIssuerCommand
-	(*RetireExternalIssuerCommand)(nil),        // 10: kaname.cloud.iam.v1.RetireExternalIssuerCommand
-	(*ExternalIssuerChange)(nil),               // 11: kaname.cloud.iam.v1.ExternalIssuerChange
-	(*DeleteAccountRequest)(nil),               // 12: kaname.cloud.iam.v1.DeleteAccountRequest
-	(*ListAccountOperationsRequest)(nil),       // 13: kaname.cloud.iam.v1.ListAccountOperationsRequest
-	(*ListAccountOperationsResponse)(nil),      // 14: kaname.cloud.iam.v1.ListAccountOperationsResponse
-	(*ListAllAccountOperationsRequest)(nil),    // 15: kaname.cloud.iam.v1.ListAllAccountOperationsRequest
-	(*ListAllAccountOperationsResponse)(nil),   // 16: kaname.cloud.iam.v1.ListAllAccountOperationsResponse
-	nil,                                        // 17: kaname.cloud.iam.v1.CreateAccountRequest.LabelsEntry
-	nil,                                        // 18: kaname.cloud.iam.v1.CreateAccountRequest.AccessLabelsEntry
-	nil,                                        // 19: kaname.cloud.iam.v1.UpdateAccountRequest.LabelsEntry
-	nil,                                        // 20: kaname.cloud.iam.v1.UpdateAccountRequest.AccessLabelsEntry
-	nil,                                        // 21: kaname.cloud.iam.v1.CreateExternalIssuerCommand.SourceConfigEntry
-	nil,                                        // 22: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.SourceConfigEntry
-	(*Account)(nil),                            // 23: kaname.cloud.iam.v1.Account
-	(*fieldmaskpb.FieldMask)(nil),              // 24: google.protobuf.FieldMask
-	(*timestamppb.Timestamp)(nil),              // 25: google.protobuf.Timestamp
-	(*operation.Operation)(nil),                // 26: corelib.operation.Operation
+	(SuspendAccountRequest_Reason)(0),          // 0: kaname.cloud.iam.v1.SuspendAccountRequest.Reason
+	(ResumeAccountRequest_Reason)(0),           // 1: kaname.cloud.iam.v1.ResumeAccountRequest.Reason
+	(*GetAccountRequest)(nil),                  // 2: kaname.cloud.iam.v1.GetAccountRequest
+	(*ListAccountsRequest)(nil),                // 3: kaname.cloud.iam.v1.ListAccountsRequest
+	(*ListAccountsResponse)(nil),               // 4: kaname.cloud.iam.v1.ListAccountsResponse
+	(*CreateAccountRequest)(nil),               // 5: kaname.cloud.iam.v1.CreateAccountRequest
+	(*UpdateAccountRequest)(nil),               // 6: kaname.cloud.iam.v1.UpdateAccountRequest
+	(*ExternalIssuerPublicKeyInput)(nil),       // 7: kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput
+	(*CreateExternalIssuerCommand)(nil),        // 8: kaname.cloud.iam.v1.CreateExternalIssuerCommand
+	(*PrepareExternalIssuerPolicyCommand)(nil), // 9: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand
+	(*RevokeExternalIssuerKeyCommand)(nil),     // 10: kaname.cloud.iam.v1.RevokeExternalIssuerKeyCommand
+	(*DisableExternalIssuerCommand)(nil),       // 11: kaname.cloud.iam.v1.DisableExternalIssuerCommand
+	(*RetireExternalIssuerCommand)(nil),        // 12: kaname.cloud.iam.v1.RetireExternalIssuerCommand
+	(*ExternalIssuerChange)(nil),               // 13: kaname.cloud.iam.v1.ExternalIssuerChange
+	(*DeleteAccountRequest)(nil),               // 14: kaname.cloud.iam.v1.DeleteAccountRequest
+	(*SuspendAccountRequest)(nil),              // 15: kaname.cloud.iam.v1.SuspendAccountRequest
+	(*ResumeAccountRequest)(nil),               // 16: kaname.cloud.iam.v1.ResumeAccountRequest
+	(*GetAccountSuspensionStatusRequest)(nil),  // 17: kaname.cloud.iam.v1.GetAccountSuspensionStatusRequest
+	(*ListAccountOperationsRequest)(nil),       // 18: kaname.cloud.iam.v1.ListAccountOperationsRequest
+	(*ListAccountOperationsResponse)(nil),      // 19: kaname.cloud.iam.v1.ListAccountOperationsResponse
+	(*ListAllAccountOperationsRequest)(nil),    // 20: kaname.cloud.iam.v1.ListAllAccountOperationsRequest
+	(*ListAllAccountOperationsResponse)(nil),   // 21: kaname.cloud.iam.v1.ListAllAccountOperationsResponse
+	nil,                                        // 22: kaname.cloud.iam.v1.CreateAccountRequest.LabelsEntry
+	nil,                                        // 23: kaname.cloud.iam.v1.CreateAccountRequest.AccessLabelsEntry
+	nil,                                        // 24: kaname.cloud.iam.v1.UpdateAccountRequest.LabelsEntry
+	nil,                                        // 25: kaname.cloud.iam.v1.UpdateAccountRequest.AccessLabelsEntry
+	nil,                                        // 26: kaname.cloud.iam.v1.CreateExternalIssuerCommand.SourceConfigEntry
+	nil,                                        // 27: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.SourceConfigEntry
+	(*Account)(nil),                            // 28: kaname.cloud.iam.v1.Account
+	(*fieldmaskpb.FieldMask)(nil),              // 29: google.protobuf.FieldMask
+	(*timestamppb.Timestamp)(nil),              // 30: google.protobuf.Timestamp
+	(*operation.Operation)(nil),                // 31: corelib.operation.Operation
+	(*AccountSuspensionStatus)(nil),            // 32: kaname.cloud.iam.v1.AccountSuspensionStatus
 }
 var file_kaname_cloud_iam_v1_account_service_proto_depIdxs = []int32{
-	23, // 0: kaname.cloud.iam.v1.ListAccountsResponse.accounts:type_name -> kaname.cloud.iam.v1.Account
-	17, // 1: kaname.cloud.iam.v1.CreateAccountRequest.labels:type_name -> kaname.cloud.iam.v1.CreateAccountRequest.LabelsEntry
-	18, // 2: kaname.cloud.iam.v1.CreateAccountRequest.access_labels:type_name -> kaname.cloud.iam.v1.CreateAccountRequest.AccessLabelsEntry
-	24, // 3: kaname.cloud.iam.v1.UpdateAccountRequest.update_mask:type_name -> google.protobuf.FieldMask
-	19, // 4: kaname.cloud.iam.v1.UpdateAccountRequest.labels:type_name -> kaname.cloud.iam.v1.UpdateAccountRequest.LabelsEntry
-	20, // 5: kaname.cloud.iam.v1.UpdateAccountRequest.access_labels:type_name -> kaname.cloud.iam.v1.UpdateAccountRequest.AccessLabelsEntry
-	11, // 6: kaname.cloud.iam.v1.UpdateAccountRequest.external_issuer_change:type_name -> kaname.cloud.iam.v1.ExternalIssuerChange
-	25, // 7: kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput.not_before:type_name -> google.protobuf.Timestamp
-	25, // 8: kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput.not_after:type_name -> google.protobuf.Timestamp
-	21, // 9: kaname.cloud.iam.v1.CreateExternalIssuerCommand.source_config:type_name -> kaname.cloud.iam.v1.CreateExternalIssuerCommand.SourceConfigEntry
-	25, // 10: kaname.cloud.iam.v1.CreateExternalIssuerCommand.not_after:type_name -> google.protobuf.Timestamp
-	5,  // 11: kaname.cloud.iam.v1.CreateExternalIssuerCommand.pinned_keys:type_name -> kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput
-	22, // 12: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.source_config:type_name -> kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.SourceConfigEntry
-	25, // 13: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.not_after:type_name -> google.protobuf.Timestamp
-	5,  // 14: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.pinned_keys:type_name -> kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput
-	6,  // 15: kaname.cloud.iam.v1.ExternalIssuerChange.create:type_name -> kaname.cloud.iam.v1.CreateExternalIssuerCommand
-	7,  // 16: kaname.cloud.iam.v1.ExternalIssuerChange.prepare_policy:type_name -> kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand
-	8,  // 17: kaname.cloud.iam.v1.ExternalIssuerChange.revoke_key:type_name -> kaname.cloud.iam.v1.RevokeExternalIssuerKeyCommand
-	9,  // 18: kaname.cloud.iam.v1.ExternalIssuerChange.disable:type_name -> kaname.cloud.iam.v1.DisableExternalIssuerCommand
-	10, // 19: kaname.cloud.iam.v1.ExternalIssuerChange.retire:type_name -> kaname.cloud.iam.v1.RetireExternalIssuerCommand
-	26, // 20: kaname.cloud.iam.v1.ListAccountOperationsResponse.operations:type_name -> corelib.operation.Operation
-	26, // 21: kaname.cloud.iam.v1.ListAllAccountOperationsResponse.operations:type_name -> corelib.operation.Operation
-	0,  // 22: kaname.cloud.iam.v1.AccountService.Get:input_type -> kaname.cloud.iam.v1.GetAccountRequest
-	1,  // 23: kaname.cloud.iam.v1.AccountService.List:input_type -> kaname.cloud.iam.v1.ListAccountsRequest
-	3,  // 24: kaname.cloud.iam.v1.AccountService.Create:input_type -> kaname.cloud.iam.v1.CreateAccountRequest
-	4,  // 25: kaname.cloud.iam.v1.AccountService.Update:input_type -> kaname.cloud.iam.v1.UpdateAccountRequest
-	12, // 26: kaname.cloud.iam.v1.AccountService.Delete:input_type -> kaname.cloud.iam.v1.DeleteAccountRequest
-	13, // 27: kaname.cloud.iam.v1.AccountService.ListOperations:input_type -> kaname.cloud.iam.v1.ListAccountOperationsRequest
-	15, // 28: kaname.cloud.iam.v1.AccountService.ListAllOperations:input_type -> kaname.cloud.iam.v1.ListAllAccountOperationsRequest
-	23, // 29: kaname.cloud.iam.v1.AccountService.Get:output_type -> kaname.cloud.iam.v1.Account
-	2,  // 30: kaname.cloud.iam.v1.AccountService.List:output_type -> kaname.cloud.iam.v1.ListAccountsResponse
-	26, // 31: kaname.cloud.iam.v1.AccountService.Create:output_type -> corelib.operation.Operation
-	26, // 32: kaname.cloud.iam.v1.AccountService.Update:output_type -> corelib.operation.Operation
-	26, // 33: kaname.cloud.iam.v1.AccountService.Delete:output_type -> corelib.operation.Operation
-	14, // 34: kaname.cloud.iam.v1.AccountService.ListOperations:output_type -> kaname.cloud.iam.v1.ListAccountOperationsResponse
-	16, // 35: kaname.cloud.iam.v1.AccountService.ListAllOperations:output_type -> kaname.cloud.iam.v1.ListAllAccountOperationsResponse
-	29, // [29:36] is the sub-list for method output_type
-	22, // [22:29] is the sub-list for method input_type
-	22, // [22:22] is the sub-list for extension type_name
-	22, // [22:22] is the sub-list for extension extendee
-	0,  // [0:22] is the sub-list for field type_name
+	28, // 0: kaname.cloud.iam.v1.ListAccountsResponse.accounts:type_name -> kaname.cloud.iam.v1.Account
+	22, // 1: kaname.cloud.iam.v1.CreateAccountRequest.labels:type_name -> kaname.cloud.iam.v1.CreateAccountRequest.LabelsEntry
+	23, // 2: kaname.cloud.iam.v1.CreateAccountRequest.access_labels:type_name -> kaname.cloud.iam.v1.CreateAccountRequest.AccessLabelsEntry
+	29, // 3: kaname.cloud.iam.v1.UpdateAccountRequest.update_mask:type_name -> google.protobuf.FieldMask
+	24, // 4: kaname.cloud.iam.v1.UpdateAccountRequest.labels:type_name -> kaname.cloud.iam.v1.UpdateAccountRequest.LabelsEntry
+	25, // 5: kaname.cloud.iam.v1.UpdateAccountRequest.access_labels:type_name -> kaname.cloud.iam.v1.UpdateAccountRequest.AccessLabelsEntry
+	13, // 6: kaname.cloud.iam.v1.UpdateAccountRequest.external_issuer_change:type_name -> kaname.cloud.iam.v1.ExternalIssuerChange
+	30, // 7: kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput.not_before:type_name -> google.protobuf.Timestamp
+	30, // 8: kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput.not_after:type_name -> google.protobuf.Timestamp
+	26, // 9: kaname.cloud.iam.v1.CreateExternalIssuerCommand.source_config:type_name -> kaname.cloud.iam.v1.CreateExternalIssuerCommand.SourceConfigEntry
+	30, // 10: kaname.cloud.iam.v1.CreateExternalIssuerCommand.not_after:type_name -> google.protobuf.Timestamp
+	7,  // 11: kaname.cloud.iam.v1.CreateExternalIssuerCommand.pinned_keys:type_name -> kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput
+	27, // 12: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.source_config:type_name -> kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.SourceConfigEntry
+	30, // 13: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.not_after:type_name -> google.protobuf.Timestamp
+	7,  // 14: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.pinned_keys:type_name -> kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput
+	8,  // 15: kaname.cloud.iam.v1.ExternalIssuerChange.create:type_name -> kaname.cloud.iam.v1.CreateExternalIssuerCommand
+	9,  // 16: kaname.cloud.iam.v1.ExternalIssuerChange.prepare_policy:type_name -> kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand
+	10, // 17: kaname.cloud.iam.v1.ExternalIssuerChange.revoke_key:type_name -> kaname.cloud.iam.v1.RevokeExternalIssuerKeyCommand
+	11, // 18: kaname.cloud.iam.v1.ExternalIssuerChange.disable:type_name -> kaname.cloud.iam.v1.DisableExternalIssuerCommand
+	12, // 19: kaname.cloud.iam.v1.ExternalIssuerChange.retire:type_name -> kaname.cloud.iam.v1.RetireExternalIssuerCommand
+	0,  // 20: kaname.cloud.iam.v1.SuspendAccountRequest.reason:type_name -> kaname.cloud.iam.v1.SuspendAccountRequest.Reason
+	1,  // 21: kaname.cloud.iam.v1.ResumeAccountRequest.reason:type_name -> kaname.cloud.iam.v1.ResumeAccountRequest.Reason
+	31, // 22: kaname.cloud.iam.v1.ListAccountOperationsResponse.operations:type_name -> corelib.operation.Operation
+	31, // 23: kaname.cloud.iam.v1.ListAllAccountOperationsResponse.operations:type_name -> corelib.operation.Operation
+	2,  // 24: kaname.cloud.iam.v1.AccountService.Get:input_type -> kaname.cloud.iam.v1.GetAccountRequest
+	3,  // 25: kaname.cloud.iam.v1.AccountService.List:input_type -> kaname.cloud.iam.v1.ListAccountsRequest
+	5,  // 26: kaname.cloud.iam.v1.AccountService.Create:input_type -> kaname.cloud.iam.v1.CreateAccountRequest
+	6,  // 27: kaname.cloud.iam.v1.AccountService.Update:input_type -> kaname.cloud.iam.v1.UpdateAccountRequest
+	14, // 28: kaname.cloud.iam.v1.AccountService.Delete:input_type -> kaname.cloud.iam.v1.DeleteAccountRequest
+	15, // 29: kaname.cloud.iam.v1.AccountService.Suspend:input_type -> kaname.cloud.iam.v1.SuspendAccountRequest
+	16, // 30: kaname.cloud.iam.v1.AccountService.Resume:input_type -> kaname.cloud.iam.v1.ResumeAccountRequest
+	17, // 31: kaname.cloud.iam.v1.AccountService.GetSuspensionStatus:input_type -> kaname.cloud.iam.v1.GetAccountSuspensionStatusRequest
+	18, // 32: kaname.cloud.iam.v1.AccountService.ListOperations:input_type -> kaname.cloud.iam.v1.ListAccountOperationsRequest
+	20, // 33: kaname.cloud.iam.v1.AccountService.ListAllOperations:input_type -> kaname.cloud.iam.v1.ListAllAccountOperationsRequest
+	28, // 34: kaname.cloud.iam.v1.AccountService.Get:output_type -> kaname.cloud.iam.v1.Account
+	4,  // 35: kaname.cloud.iam.v1.AccountService.List:output_type -> kaname.cloud.iam.v1.ListAccountsResponse
+	31, // 36: kaname.cloud.iam.v1.AccountService.Create:output_type -> corelib.operation.Operation
+	31, // 37: kaname.cloud.iam.v1.AccountService.Update:output_type -> corelib.operation.Operation
+	31, // 38: kaname.cloud.iam.v1.AccountService.Delete:output_type -> corelib.operation.Operation
+	31, // 39: kaname.cloud.iam.v1.AccountService.Suspend:output_type -> corelib.operation.Operation
+	31, // 40: kaname.cloud.iam.v1.AccountService.Resume:output_type -> corelib.operation.Operation
+	32, // 41: kaname.cloud.iam.v1.AccountService.GetSuspensionStatus:output_type -> kaname.cloud.iam.v1.AccountSuspensionStatus
+	19, // 42: kaname.cloud.iam.v1.AccountService.ListOperations:output_type -> kaname.cloud.iam.v1.ListAccountOperationsResponse
+	21, // 43: kaname.cloud.iam.v1.AccountService.ListAllOperations:output_type -> kaname.cloud.iam.v1.ListAllAccountOperationsResponse
+	34, // [34:44] is the sub-list for method output_type
+	24, // [24:34] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_kaname_cloud_iam_v1_account_service_proto_init() }
@@ -1655,13 +1967,14 @@ func file_kaname_cloud_iam_v1_account_service_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kaname_cloud_iam_v1_account_service_proto_rawDesc), len(file_kaname_cloud_iam_v1_account_service_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   23,
+			NumEnums:      2,
+			NumMessages:   26,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_kaname_cloud_iam_v1_account_service_proto_goTypes,
 		DependencyIndexes: file_kaname_cloud_iam_v1_account_service_proto_depIdxs,
+		EnumInfos:         file_kaname_cloud_iam_v1_account_service_proto_enumTypes,
 		MessageInfos:      file_kaname_cloud_iam_v1_account_service_proto_msgTypes,
 	}.Build()
 	File_kaname_cloud_iam_v1_account_service_proto = out.File

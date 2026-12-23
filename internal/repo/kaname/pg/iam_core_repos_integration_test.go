@@ -410,6 +410,33 @@ func TestIamExtRepos_6_6_6_SAOAuth_Insert_Happy(t *testing.T) {
 	require.NoError(t, tx.Commit(ctx))
 	assert.Equal(t, domain.CredentialKindKeypair, out.CredentialKind)
 	assert.Nil(t, out.LastUsedAt)
+
+	setState := func(suspended bool) {
+		t.Helper()
+		tag, e := pool.Exec(ctx, `UPDATE kaname.authority_account_access_state SET suspended=$2,revision=revision+1 WHERE account_id=$1 AND suspended<>$2`, accID, suspended)
+		require.NoError(t, e)
+		require.EqualValues(t, 1, tag.RowsAffected())
+	}
+	next := out
+	next.ID = domain.SAOAuthClientID(domain.NewKac127ID(domain.PrefixSAOAuthClient))
+	setState(true)
+	tx = mustBeginTx(t, ctx, pool)
+	_, err = repo.Insert(ctx, tx, next)
+	require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
+	require.NoError(t, tx.Rollback(ctx))
+	tx = mustBeginTx(t, ctx, pool)
+	_, _, removed, err := repo.DeleteOwnedByID(ctx, tx, out.SvaID, out.ID)
+	require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
+	require.False(t, removed)
+	require.NoError(t, tx.Rollback(ctx))
+	setState(false)
+	tx = mustBeginTx(t, ctx, pool)
+	_, err = repo.Insert(ctx, tx, next)
+	require.NoError(t, err)
+	_, _, removed, err = repo.DeleteOwnedByID(ctx, tx, out.SvaID, out.ID)
+	require.NoError(t, err)
+	require.True(t, removed)
+	require.NoError(t, tx.Commit(ctx))
 }
 
 // TestIamExtRepos_6_6_7a_SAOAuth_DuplicateID_Unique — повтор идентификатора

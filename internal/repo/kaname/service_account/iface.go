@@ -13,6 +13,9 @@ import (
 )
 
 type ReaderIface interface {
+	// LookupIdentity resolves a global principal. A suspended home
+	// account hides resource fields without disabling the principal.
+	LookupIdentity(context.Context, domain.ServiceAccountID) (domain.ServiceAccount, error)
 	Get(ctx context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error)
 	List(ctx context.Context, filter ListFilter) ([]domain.ServiceAccount, string, error)
 }

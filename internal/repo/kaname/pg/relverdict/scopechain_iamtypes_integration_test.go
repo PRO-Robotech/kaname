@@ -400,12 +400,21 @@ func TestR7_4_06_AccountGrantReachesIAMsOwnTypes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration")
 	}
-	withTx(t, func(ctx context.Context, tx pgx.Tx) {
+	withHistoricalGrants(t, func(ctx context.Context, tx pgx.Tx) {
 		r74AssertFiveTypesAreTheDerivableOnesMinusHierarchy(t)
 		seedTenant(t, ctx, tx)
 		r74SeedFiveOwnObjects(t, ctx, tx)
 		r74SeedGrantRole(t, ctx, tx, "rol-grant")
 
+		// S4 — положительный контроль: выдача ПРЯМО на каждый объект.
+		exec(t, ctx, tx,
+			`INSERT INTO kaname.users (id, external_id, email, account_id)
+			 VALUES ('usr-s4', 'ext-s4', 's4@kacho.local', 'acc-1')`)
+		for _, o := range r74FiveOwnTypes {
+			r74SeedBinding(t, ctx, tx,
+				"acb-s4-"+o.modelType, "usr-s4", "rol-grant", o.modelType, o.id)
+		}
+	}, func(ctx context.Context, tx pgx.Tx) {
 		// S1 — выдача на АККАУНТ `acc-1`.
 		exec(t, ctx, tx,
 			`INSERT INTO kaname.users (id, external_id, email, account_id)
@@ -420,15 +429,6 @@ func TestR7_4_06_AccountGrantReachesIAMsOwnTypes(t *testing.T) {
 		// S3 — такая же выдача в ЧУЖОМ аккаунте.
 		r74SeedForeignAccount(t, ctx, tx, "acc-9", "usr-s3")
 		r74SeedBinding(t, ctx, tx, "acb-s3", "usr-s3", "rol-grant", "account", "acc-9")
-
-		// S4 — положительный контроль: выдача ПРЯМО на каждый объект.
-		exec(t, ctx, tx,
-			`INSERT INTO kaname.users (id, external_id, email, account_id)
-			 VALUES ('usr-s4', 'ext-s4', 's4@kacho.local', 'acc-1')`)
-		for _, o := range r74FiveOwnTypes {
-			r74SeedBinding(t, ctx, tx,
-				"acb-s4-"+o.modelType, "usr-s4", "rol-grant", o.modelType, o.id)
-		}
 
 		for _, o := range r74FiveOwnTypes {
 			// ПОЛОЖИТЕЛЬНЫЙ КОНТРОЛЬ ПЕРВЫМ: вопрос, отвечавший `allow` и до
@@ -680,26 +680,26 @@ func TestR7_4_09_BindingOutsideTheThreeScopesGetsNoParent(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration")
 	}
-	withTx(t, func(ctx context.Context, tx pgx.Tx) {
+	bindings := []r74ScopedBinding{
+		{id: "acb-c-acc", scopeType: "account", scopeID: "acc-1",
+			wantParent: "account:acc-1", why: "область — аккаунт, ярус иерархии есть"},
+		{id: "acb-c-prj", scopeType: "project", scopeID: "prj-1",
+			wantParent: "project:prj-1", why: "область — проект, ярус иерархии есть"},
+		{id: "acb-c-clu", scopeType: "cluster", scopeID: "cluster_root",
+			wantParent: "cluster:cluster_root", why: "область — кластер, ярус иерархии есть"},
+		{id: "acb-c-res", scopeType: "vpc_network", scopeID: "net-1",
+			wantParent: "", why: "область — ресурс арендатора: яруса, к которому подниматься, нет"},
+		{id: "acb-c-any", scopeType: "*", scopeID: "*",
+			wantParent: "", why: "область — подстановка: конкретного объекта она не называет"},
+	}
+	withHistoricalGrants(t, func(ctx context.Context, tx pgx.Tx) {
 		seedTenant(t, ctx, tx)
 		r74SeedInertRole(t, ctx, tx)
 
-		bindings := []r74ScopedBinding{
-			{id: "acb-c-acc", scopeType: "account", scopeID: "acc-1",
-				wantParent: "account:acc-1", why: "область — аккаунт, ярус иерархии есть"},
-			{id: "acb-c-prj", scopeType: "project", scopeID: "prj-1",
-				wantParent: "project:prj-1", why: "область — проект, ярус иерархии есть"},
-			{id: "acb-c-clu", scopeType: "cluster", scopeID: "cluster_root",
-				wantParent: "cluster:cluster_root", why: "область — кластер, ярус иерархии есть"},
-			{id: "acb-c-res", scopeType: "vpc_network", scopeID: "net-1",
-				wantParent: "", why: "область — ресурс арендатора: яруса, к которому подниматься, нет"},
-			{id: "acb-c-any", scopeType: "*", scopeID: "*",
-				wantParent: "", why: "область — подстановка: конкретного объекта она не называет"},
-		}
 		for _, b := range bindings {
 			r74SeedBinding(t, ctx, tx, b.id, "usr-1", r74InertRole, b.scopeType, b.scopeID)
 		}
-
+	}, func(ctx context.Context, tx pgx.Tx) {
 		var withParent, without int
 		for _, b := range bindings {
 			got := r74ChainParents(t, ctx, tx, "iam_access_binding", b.id, nil)

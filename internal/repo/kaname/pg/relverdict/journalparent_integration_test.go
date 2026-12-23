@@ -46,6 +46,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/require"
 
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/pkg/ownerregister"
@@ -182,8 +184,20 @@ func TestScopeChainTakesTheParentFromTheJournalNotTheStateTable(t *testing.T) {
 		}
 
 		// ── (1) КОНТРОЛЬ ПЕРВЫМ: до самого проекта обход доходит ──────────────
-		grant("acb-prj", "project", "prj-journal", "usr-1")
-		if got := ask("user:usr-1", "net-j"); got != relverdict.Allow {
+		// A journal edge is readable but does not prove a live grant owner.
+		child, err := tx.Begin(ctx)
+		require.NoError(t, err)
+		_, err = child.Exec(ctx, "INSERT INTO kaname.access_bindings (id,subject_type,subject_id,role_id,resource_type,resource_id,status) VALUES ('acb-missing','user','usr-1','rol-any','project','prj-journal','ACTIVE')")
+		var reason *pgconn.PgError
+		require.ErrorAs(t, err, &reason)
+		require.Equal(t, "55000", reason.Code)
+		require.Equal(t, "account_scope_unconfirmed", reason.ConstraintName)
+		require.NoError(t, child.Rollback(ctx))
+
+		registerThroughProducer(t, ctx, tx, catalogFormOf(t, "vpc_network"), "net-live",
+			ownerregister.ParentChain(nil, "prj-1", ""), "prj-1", "", base.Add(2*time.Millisecond))
+		grant("acb-prj", "project", "prj-1", "usr-1")
+		if got := ask("user:usr-1", "net-live"); got != relverdict.Allow {
 			t.Fatalf("выдача на САМ проект не достала до объекта: %s. Контроль провален — "+
 				"утверждения ниже ничего не сказали бы о высоте цепи", got)
 		}

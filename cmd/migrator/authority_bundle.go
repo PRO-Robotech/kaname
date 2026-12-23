@@ -59,19 +59,14 @@ func newAuthorityBundleCmd(opts *rootOptions) *cobra.Command {
 			if action == "bootstrap" && strings.TrimSpace(runtimeRole) == "" {
 				return errors.New("укажите --runtime-role существующего обычного LOGIN")
 			}
-			var manifests []*manifest.Manifest
-			if dir != "" {
-				delivery, err := manifest.LoadDelivered(dir)
-				if err != nil {
-					return err
-				}
-				manifests = delivery.Manifests
+			delivery, err := loadMigrationDelivery(dir)
+			if err != nil {
+				return err
 			}
 			var source string
 			var report modelcompose.Report
 			if !fromPublication {
-				var err error
-				source, report, err = modelcompose.Compose(authzmodel.DSL, manifests)
+				source, report, err = modelcompose.Compose(authzmodel.DSL, delivery.manifests)
 				if err != nil {
 					return err
 				}
@@ -109,8 +104,8 @@ func newAuthorityBundleCmd(opts *rootOptions) *cobra.Command {
 				if uninitialized {
 					// Предварительное чтение не разрешает запись: адаптер заново
 					// проверяет uninitialized под замками каждой транзакции каталога.
-					applier := modulecatalog.NewApplier(kanamepg.NewMetadataBootstrapCatalogRepo(pool))
-					census, err := applier.ApplyAll(ctx, manifests)
+					applier := modulecatalog.NewApplier(kanamepg.NewMetadataBootstrapCatalogRepo(pool)).WithDeliveryContract(delivery.contract)
+					census, err := applier.ApplyAll(ctx, delivery.manifests)
 					if err != nil {
 						return err
 					}
@@ -123,7 +118,7 @@ func newAuthorityBundleCmd(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			bundle, editions, err := authorityDeliveredBundle(ctx, source, report.KeyTerms, manifests, rows)
+			bundle, editions, err := authorityDeliveredBundle(ctx, source, report.KeyTerms, delivery.manifests, rows)
 			if err != nil {
 				return err
 			}

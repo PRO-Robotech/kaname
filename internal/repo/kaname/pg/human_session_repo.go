@@ -1213,7 +1213,7 @@ func (w *humanSessionWriter) RotateBearer(ctx context.Context, id domain.HumanSe
 // и уровень, поднятый конкурентом, не откатывается. Ответ — то, что ЛЕГЛО
 // (`RETURNING`), кардинальность — тот же оператор: строки нет либо она снята —
 // NOT_FOUND.
-func (w *humanSessionWriter) PresentInSession(ctx context.Context, id domain.HumanSessionID, methods []string, candidate string, digest domain.BearerDigest, presentedAt time.Time) (humansession.PresentedRecord, error) {
+func (w *humanSessionWriter) PresentInSession(ctx context.Context, id domain.HumanSessionID, methods []string, candidate string, digest domain.BearerDigest, presentedAt humansession.PresentationTime) (humansession.PresentedRecord, error) {
 	if digest == "" {
 		return humansession.PresentedRecord{}, iamerr.Wrapf(iamerr.ErrInvalidArg, "Illegal argument human_session.bearer_digest: required")
 	}
@@ -1234,10 +1234,16 @@ func (w *humanSessionWriter) PresentInSession(ctx context.Context, id domain.Hum
 		                             ELSE assurance_level
 		                           END,
 		       bearer_digest     = $4,
-		       last_presented_at = $5
+		       last_presented_at = $5,
+		       second_factor_verified_at = CASE
+		           WHEN $6 THEN clock_timestamp()
+		           WHEN $7 THEN NULL
+		           ELSE second_factor_verified_at
+		       END
 		 WHERE id = $1 AND ended_at IS NULL
 		RETURNING presented_methods, assurance_level`,
-		string(id), methods, candidate, string(digest), presentedAt).Scan(&rec.Methods, &rec.Level)
+		string(id), methods, candidate, string(digest), presentedAt.At,
+		presentedAt.TOTP == humansession.ConfirmTOTPStepUp, presentedAt.TOTP == humansession.ForgetTOTPTime).Scan(&rec.Methods, &rec.Level)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return humansession.PresentedRecord{}, iamerr.Wrapf(iamerr.ErrNotFound, "HumanSession %s not found", id)
 	}

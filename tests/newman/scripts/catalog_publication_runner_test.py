@@ -31,6 +31,11 @@ class PublicationReceiptControls(unittest.TestCase):
             "firstConvergenceMs": 501, "secondConvergenceMs": 502, "configuredWindowMs": 15000,
             "unchangedMigrationHead": 20261122000000, "migrationLedgerSHA256": "d" * 64,
             "transport": "production REST TLS presented Bearer", "owner": "migrator follow-publications",
+            "protectedSelector": {
+                "modelRevision": "3", "modelDigest": "sha256:" + "c" * 64,
+                "refusalGRPCCodes": {"unpublished": 3, "ordinary": 3, "undeclared": 3, "clusterOnly": 3},
+                "acceptedRoleId": "rol0123456789abcdefg",
+            },
         }
         self.write("test-identity.json", {"testIdentity": RUNNER.CATALOG_PUBLICATION_TEST})
         self.pg_caps = {"containerId": "e" * 64, "memory": 1 << 30, "memorySwap": 1 << 30, "nanoCPUs": 10**9}
@@ -56,6 +61,7 @@ class PublicationReceiptControls(unittest.TestCase):
         result = self.judge()
         self.assertTrue(result["ok"])
         self.assertEqual(result["receiptSHA256"], RUNNER.sha(self.root / "publication-native-observations.json"))
+        self.assertEqual(result["protectedSelector"], self.observed["protectedSelector"])
 
     def test_refuses_wrong_identity_hash_revision_window_and_extra_fields(self):
         changes = ({"test": "Other"}, {"binarySHA256": "e" * 64}, {"migratorSHA256": "e" * 64},
@@ -67,6 +73,36 @@ class PublicationReceiptControls(unittest.TestCase):
         for change in changes:
             with self.subTest(change=change):
                 self.write("publication-native-observations.json", dict(self.observed, **change))
+                with self.assertRaises(RUNNER.Rejected):
+                    self.judge()
+
+    def test_requires_selector_proof_bound_to_final_model_with_canonical_role_id(self):
+        observed = self.observed.copy()
+        selector = observed.pop("protectedSelector")
+        self.write("publication-native-observations.json", observed)
+        with self.assertRaises(RUNNER.Rejected):
+            self.judge()
+        missing_role_id = selector.copy()
+        del missing_role_id["acceptedRoleId"]
+        invalid_proofs = (None, missing_role_id, dict(selector, extra=0),
+                          dict(selector, modelRevision="2"), dict(selector, modelDigest="sha256:" + "d" * 64),
+                          dict(selector, acceptedRoleId="rolshort"), dict(selector, acceptedRoleId="rol" + "i" * 17))
+        for invalid in invalid_proofs:
+            with self.subTest(proof=invalid):
+                self.write("publication-native-observations.json", dict(observed, protectedSelector=invalid))
+                with self.assertRaises(RUNNER.Rejected):
+                    self.judge()
+
+    def test_requires_exact_selector_refusals_with_integer_invalid_argument(self):
+        selector = self.observed["protectedSelector"]
+        refusals = selector["refusalGRPCCodes"]
+        missing_case = refusals.copy()
+        del missing_case["clusterOnly"]
+        for invalid in ([], missing_case, dict(refusals, extra=3),
+                        dict(refusals, ordinary=7), dict(refusals, ordinary=3.0)):
+            with self.subTest(refusals=invalid):
+                proof = dict(selector, refusalGRPCCodes=invalid)
+                self.write("publication-native-observations.json", dict(self.observed, protectedSelector=proof))
                 with self.assertRaises(RUNNER.Rejected):
                     self.judge()
 
@@ -104,12 +140,17 @@ class PublicationReceiptControls(unittest.TestCase):
         receipt.write_bytes(original[:-1] + b',"test":"duplicate"}')
         with self.assertRaises(RUNNER.Rejected):
             self.judge()
+        receipt.write_bytes(original.replace(b'"ordinary": 3', b'"ordinary": 3, "ordinary": 3'))
+        with self.assertRaises(RUNNER.Rejected):
+            self.judge()
         receipt.write_bytes(original + b" " * 16384)
         with self.assertRaises(RUNNER.Rejected):
             self.judge()
 
-    def test_test_judge_requires_all_six_refusals_and_package_terminal(self):
+    def test_test_judge_requires_all_publication_cases_and_package_terminal(self):
         root, predicates, _ = RUNNER.CASES[RUNNER.CATALOG_PUBLICATION_SUITE]
+        selector_case = "protected-selector-authoring"
+        selector_test = root + "/" + selector_case
         rows = [{"Package": RUNNER.PACKAGE, "Test": name, "Action": action}
                 for name in [root, *(root + "/" + predicate for predicate in sorted(predicates))]
                 for action in ("run", "pass")]
@@ -118,12 +159,15 @@ class PublicationReceiptControls(unittest.TestCase):
         def judge(values):
             path.write_text("".join(json.dumps(value) + "\n" for value in values))
             return RUNNER.judge_test(path, root, predicates)
-        self.assertEqual(judge(rows)["passedTests"], 7)
+        verdict = judge(rows)
+        self.assertEqual(verdict["passedTests"], 8)
+        self.assertIn(selector_case, verdict["directPredicates"])
+        missing_selector = [row for row in rows if row.get("Test") != selector_test]
         skipped = copy.deepcopy(rows)
-        skipped[3]["Action"] = "skip"
+        next(row for row in skipped if row.get("Test") == selector_test and row["Action"] == "pass")["Action"] = "skip"
         extra = rows[:-1] + [{"Package": RUNNER.PACKAGE, "Test": root + "/anonymous/extra", "Action": action}
                              for action in ("run", "pass")] + rows[-1:]
-        for invalid in (rows[:-1], rows[:2] + rows[4:], skipped, extra):
+        for invalid in (rows[:-1], rows[:2] + rows[4:], missing_selector, skipped, extra):
             with self.subTest(invalid=invalid):
                 with self.assertRaises(RUNNER.Rejected):
                     judge(invalid)

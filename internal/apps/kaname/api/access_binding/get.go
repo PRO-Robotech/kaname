@@ -56,7 +56,13 @@ func (u *GetAccessBindingUseCase) Execute(ctx context.Context, id domain.AccessB
 	if err := authzguard.RequireAuthenticated(ctx); err != nil {
 		return domain.AccessBinding{}, err
 	}
-	rd, err := u.repo.Reader(ctx)
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, u.queries)
+	if err != nil {
+		return domain.AccessBinding{}, err
+	}
+	defer view.Close(ctx)
+
+	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return domain.AccessBinding{}, shared.MapRepoErr(err)
 	}
@@ -122,7 +128,7 @@ func (u *GetAccessBindingUseCase) Execute(ctx context.Context, id domain.AccessB
 	// opens its own Reader; holding two concurrently on the same fake/real
 	// pool is unnecessary.
 	_ = rd.Rollback(ctx)
-	if err := requireGrantAuthority(ctx, u.repo, u.relations, string(got.ResourceType), got.ResourceID); err == nil {
+	if err := requireGrantAuthority(ctx, view.Repo, view.Relations, string(got.ResourceType), got.ResourceID); err == nil {
 		return got, nil
 	}
 	// D-6 additive path: a label-selector grant materializes viewer/v_list on the
@@ -135,7 +141,7 @@ func (u *GetAccessBindingUseCase) Execute(ctx context.Context, id domain.AccessB
 	// relations engine capped server-side at 1000 with no continuation token — past that
 	// population a caller's OWN granted binding fell outside the prefix and this Get
 	// returned 403 forever (internal/authzfilter package doc).
-	visible, verr := bindingVisibleToCaller(ctx, u.queries, string(got.ID))
+	visible, verr := bindingVisibleToCaller(ctx, view.Queries, string(got.ID))
 	if verr != nil {
 		return domain.AccessBinding{}, verr
 	}

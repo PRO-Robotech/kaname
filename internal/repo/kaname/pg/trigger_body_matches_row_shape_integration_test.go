@@ -54,11 +54,11 @@ package pg_test
 //	A. поле не принадлежит НИ ОДНОЙ из них — находка безусловно: исполнение
 //	   отвергнет строку на любой из таблиц;
 //	B. поле принадлежит СОСЕДНЕЙ таблице, но не этой, и тело НИ РАЗУ не называет
-//	   `TG_TABLE_NAME` — находка: различать таблицы нечем, значит ветка выполнится
+//	   `TG_TABLE_NAME` и не сравнивает TG_RELID с regclass — находка: различать таблицы нечем, значит ветка выполнится
 //	   и на той, у которой поля нет.
 //
 // ГРАНИЦА НАЗВАНА ЧЕСТНО: гейт не судит, ВЕРНО ли расставлены ветки. Функция на
-// двух таблицах, называющая `TG_TABLE_NAME` хотя бы раз, признаётся различающей —
+// двух таблицах, различающая по TG_TABLE_NAME или TG_RELID хотя бы раз, признаётся различающей —
 // разбирать поток управления plpgsql он не берётся, и притворяться, что берётся,
 // было бы хуже, чем сказать это вслух.
 
@@ -91,6 +91,8 @@ func (c triggerFieldCensus) String() string {
 }
 
 var (
+	// stripSQLNoise replaces the quoted relation by two single quotes.
+	triggerRelationGuard = regexp.MustCompile(`(?i)\bTG_RELID\s*=\s*''\s*::\s*(?:pg_catalog\.)?regclass\b`)
 	// Обращение к полю записи в теле plpgsql. Регистр в plpgsql не значим,
 	// поэтому разбор нечувствителен к нему.
 	triggerFieldRefRe = regexp.MustCompile(`(?i)\b(NEW|OLD)\.([a-z_][a-z0-9_]*)`)
@@ -200,7 +202,7 @@ func findTriggerFieldDrift(ctx context.Context, t *testing.T, pool *pgxpool.Pool
 	for _, tr := range triggers {
 		tables[tr.Table] = true
 		body := stripSQLNoise(tr.Body)
-		discriminates := strings.Contains(strings.ToUpper(body), "TG_TABLE_NAME")
+		discriminates := strings.Contains(strings.ToUpper(body), "TG_TABLE_NAME") || triggerRelationGuard.MatchString(body)
 
 		seen := map[string]bool{}
 		for _, m := range triggerFieldRefRe.FindAllStringSubmatch(body, -1) {
@@ -226,7 +228,7 @@ func findTriggerFieldDrift(ctx context.Context, t *testing.T, pool *pgxpool.Pool
 				seen[field] = true
 				findings = append(findings, fmt.Sprintf(
 					"%s.%s: триггер %q обращается к %s.%s; колонка %q есть у соседней таблицы %q, "+
-						"которую обслуживает та же функция, но тело НИ РАЗУ не называет TG_TABLE_NAME — "+
+						"которую обслуживает та же функция, но нет ни TG_TABLE_NAME, ни сравнения TG_RELID с regclass — "+
 						"различать таблицы нечем, и ветка выполнится на той, у которой поля нет (42703)",
 					schema, tr.Table, tr.Trigger, strings.ToUpper(m[1]), field, field, sibling))
 				continue
@@ -321,6 +323,9 @@ func TestJournalAcceptsAWriteAfterEveryMigration(t *testing.T) {
 // состояние, которого не заводила, и её падение не должно оставлять после себя
 // сломанную таблицу продукта.
 func TestTriggerBodyFieldRefsProvenByInjection(t *testing.T) {
+	require.True(t, triggerRelationGuard.MatchString(stripSQLNoise("IF TG_RELID='kaname.groups'::regclass THEN")))
+	require.False(t, triggerRelationGuard.MatchString(stripSQLNoise("PERFORM TG_RELID; -- TG_RELID='a'::regclass")))
+	require.False(t, triggerRelationGuard.MatchString(stripSQLNoise("PERFORM 'TG_RELID = ''a''::regclass'")))
 	if testing.Short() {
 		t.Skip("skipping integration test")
 	}

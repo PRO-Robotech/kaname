@@ -298,7 +298,7 @@ const lmUserSchemas = `n.nspname NOT IN ('pg_catalog', 'information_schema')
 	   AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp\_%'`
 
 // lmScanContainment спрашивает каталог и каждую колонку.
-func lmScanContainment(t *testing.T, pool *pgxpool.Pool, needle string) lmContainment {
+func lmScanContainment(t *testing.T, pool *pgxpool.Pool, needle, runtimeRole string) lmContainment {
 	t.Helper()
 	ctx := context.Background()
 	c := lmContainment{Hits: map[string]int{}, Relations: map[string]int{}}
@@ -455,7 +455,7 @@ func lmScanContainment(t *testing.T, pool *pgxpool.Pool, needle string) lmContai
 	// языке, чья грамматика распознавателю неизвестна, судится без неё.
 	approvedOID, defects := lmInviteLockApproval(t, pool)
 	c.InviteLockDefects = defects
-	custodyOIDs, defects := lmCustodyApprovals(t, pool)
+	custodyOIDs, defects := lmCustodyApprovals(t, pool, runtimeRole)
 	c.CustodyDefects = defects
 	c.ApprovedCustody = make(map[string]uint32, len(custodyOIDs))
 	prows, err := pool.Query(ctx, `
@@ -532,7 +532,7 @@ func TestLoginVerifierStaysInsideTheSchema(t *testing.T) {
 	pool := lmPool(t)
 	lmWriteSentinel(t, pool, "lmstay")
 
-	c := lmScanContainment(t, pool, lmSentinel)
+	c := lmScanContainment(t, pool, lmSentinel, "")
 	t.Log(c.Census())
 	lmRequireCensus(t, c)
 	lmRequireCustodyOIDs(t, pool, c)
@@ -908,7 +908,7 @@ func TestLoginVerifierContainmentGateInjection(t *testing.T) {
 				}
 			}
 
-			c := lmScanContainment(t, pool, lmSentinel)
+			c := lmScanContainment(t, pool, lmSentinel, "")
 			t.Log(c.Census())
 			lmRequireCensus(t, c)
 
@@ -962,7 +962,7 @@ var lmInviteLockPins = []lmRoutinePin{
 
 // Имена аргументов заданы для скалярных ABI новых подпрограмм. Для замыкания
 // Invite сохраняется проверка точной сигнатуры и существующего типа результата.
-func lmPinnedRoutineOID(t *testing.T, pool *pgxpool.Pool, pin lmRoutinePin, arguments []string) (uint32, string) {
+func lmPinnedRoutineOID(t *testing.T, pool *pgxpool.Pool, pin lmRoutinePin, arguments []string, runtimeRole string) (uint32, string) {
 	t.Helper()
 	var oid uint32
 	var src string
@@ -970,22 +970,26 @@ func lmPinnedRoutineOID(t *testing.T, pool *pgxpool.Pool, pin lmRoutinePin, argu
 	err := pool.QueryRow(context.Background(), `
 			SELECT p.oid, p.prosrc,
 			       coalesce(p.proowner = (SELECT relowner FROM pg_class WHERE oid='kaname.user_login_methods'::regclass)
-			       AND p.prokind='f' AND p.prosecdef=$6 AND NOT p.proleakproof AND NOT p.proisstrict
+			       AND p.prokind='f' AND p.prosecdef=$6 AND NOT p.proleakproof AND p.proisstrict=$8
 			       AND p.proparallel='u' AND p.pronargdefaults=0 AND p.provariadic=0
 			       AND l.lanname=$3 AND p.provolatile::text=$4 AND pg_get_function_result(p.oid)=$5
 			       AND ($7::text[] IS NULL OR
-			            (coalesce(p.proargnames,ARRAY[]::text[])=$7 AND p.proargmodes IS NULL
-			             AND p.proallargtypes IS NULL AND NOT p.proretset))
+			            (coalesce(p.proargnames,ARRAY[]::text[])=$7 AND
+			             CASE WHEN $9::boolean THEN
+			                 p.proargmodes='{i,i,i,i,t,t,t,t,t}'::"char"[] AND p.proretset
+			             ELSE p.proargmodes IS NULL AND p.proallargtypes IS NULL AND NOT p.proretset END))
 			       AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']::text[]
 			       AND coalesce(pg_get_function_sqlbody(p.oid),'')=''
-			       AND (SELECT count(*)=CASE WHEN $2::boolean THEN 2 ELSE 1 END
+			       AND (SELECT count(*)=CASE WHEN $2::boolean OR ($9 AND $10::text<>'') THEN 2 ELSE 1 END
 			            AND bool_and(a.grantor=p.proowner AND a.privilege_type='EXECUTE'
 			                         AND NOT a.is_grantable
-			                         AND (a.grantee=p.proowner OR ($2::boolean AND a.grantee=0)))
+			                         AND (a.grantee=p.proowner OR ($2::boolean AND a.grantee=0)
+			                           OR ($9 AND $10::text<>'' AND a.grantee=to_regrole(quote_ident($10)))))
 			              FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a),false)
 			  FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
 			 WHERE p.oid=to_regprocedure($1)`, pin.signature, pin.publicExecute, pin.language,
-		pin.volatility, pin.result, pin.securityDefiner, arguments).Scan(&oid, &src, &metadata)
+		pin.volatility, pin.result, pin.securityDefiner, arguments,
+		pin.signature == lmAccountFactor || pin.signature == lmAccountLock, pin.signature == lmAccountLock, runtimeRole).Scan(&oid, &src, &metadata)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, pin.signature + ": нет точной сигнатуры"
 	}
@@ -1003,7 +1007,7 @@ func lmInviteLockApproval(t *testing.T, pool *pgxpool.Pool) (uint32, []string) {
 	var approved uint32
 	var defects []string
 	for _, pin := range lmInviteLockPins {
-		oid, defect := lmPinnedRoutineOID(t, pool, pin, nil)
+		oid, defect := lmPinnedRoutineOID(t, pool, pin, nil, "")
 		if defect != "" {
 			defects = append(defects, defect)
 		}
@@ -1017,9 +1021,9 @@ func lmInviteLockApproval(t *testing.T, pool *pgxpool.Pool) (uint32, []string) {
 	return approved, nil
 }
 
-func lmRequireApprovedContainment(t *testing.T, pool *pgxpool.Pool) {
+func lmRequireApprovedContainment(t *testing.T, r protocolRig) {
 	t.Helper()
-	c := lmScanContainment(t, pool, lmSentinel)
+	c := lmScanContainment(t, r.admin, lmSentinel, r.role)
 	lmRequireCensus(t, c)
 	require.Equal(t, 1, c.ApprovedInviteLock, "допущен ровно один точный invite preflight")
 	require.Empty(t, c.Findings(), c.Census())
@@ -1106,7 +1110,7 @@ func lmExerciseInviteLock(t *testing.T, r protocolRig, binding bool) {
 func TestLoginVerifierInvitePreflightApprovedLock(t *testing.T) {
 	r := identityLifecycleSingle(t, writerProtocolRig(t))
 	lmWriteSentinel(t, r.admin, "lminvite")
-	lmRequireApprovedContainment(t, r.admin)
+	lmRequireApprovedContainment(t, r)
 	before := lmQueryStrings(t, r.admin, `SELECT to_jsonb(m)::text FROM kaname.user_login_methods m ORDER BY user_id,kind`)
 	for _, strict := range []bool{false, true} {
 		if strict {
@@ -1123,7 +1127,7 @@ func TestLoginVerifierInvitePreflightApprovedLock(t *testing.T) {
 				})
 			}
 			require.Equal(t, before, lmQueryStrings(t, r.admin, `SELECT to_jsonb(m)::text FROM kaname.user_login_methods m ORDER BY user_id,kind`))
-			lmRequireApprovedContainment(t, r.admin)
+			lmRequireApprovedContainment(t, r)
 		})
 	}
 }
@@ -1222,7 +1226,7 @@ func TestLoginVerifierInvitePreflightApprovalInjection(t *testing.T) {
 		t.Run(sc.name, func(t *testing.T) {
 			r := identityLifecycleSingle(t, writerProtocolRig(t))
 			lmWriteSentinel(t, r.admin, fmt.Sprintf("lminvneg%d", i))
-			lmRequireApprovedContainment(t, r.admin)
+			lmRequireApprovedContainment(t, r)
 			var outerBefore, outerAfter string
 			require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT prosrc FROM pg_proc WHERE oid=to_regprocedure($1)`, lmInvitePreflight).Scan(&outerBefore))
 			sc.mutate(t, r)
@@ -1247,7 +1251,7 @@ func TestLoginVerifierInvitePreflightApprovalInjection(t *testing.T) {
 				require.NoError(t, err, "инъекция должна действительно унести материал")
 				require.Contains(t, n.Payload, lmSentinel)
 			}
-			c := lmScanContainment(t, r.admin, lmSentinel)
+			c := lmScanContainment(t, r.admin, lmSentinel, r.role)
 			lmRequireCensus(t, c)
 			require.Zero(t, c.ApprovedInviteLock, "подмена отменяет исключение, несмотря на прежнее имя")
 			require.Contains(t, strings.Join(c.InviteLockDefects, "\n"), sc.want)

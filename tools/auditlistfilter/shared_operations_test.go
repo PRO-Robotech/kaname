@@ -36,35 +36,39 @@ func TestSharedListOperations_NarrowsByCaller(t *testing.T) {
 	}
 	shared := read("apps/kaname/shared/list_operations.go")
 	repo := read("repo/kaname/pg/operation_history_page.go")
-	if missing := missingScope(t, shared, repo); missing != "" {
+	owner := read("repo/kaname/pg/operation_owner.go")
+	if missing := missingScope(t, owner, shared, repo); missing != "" {
 		t.Fatalf("unproven ListOperations scope: %s", missing)
+	}
+	if missingScope(t, strings.ReplaceAll(owner, "kaname.active_account_ids", "other"), shared, repo) == "" {
+		t.Error("accepted cluster history without active account scope")
 	}
 	for _, remove := range []string{
 		"operations.ListForCaller", "&& !allAuthors", "r.ResourceOperationsPage",
 		"authzguard.ResolveOperationLogin", "authzguard.AllowsVerb", "r.beginPage",
 		"p.login.Principal.ID", "kaname.operation_history_allowed", "a.principal_id=@person",
-		"a.target_generation=nullif(@generation,'')::uuid",
+		"a.target_generation=nullif(@generation,'')::uuid", "kaname.active_account_ids",
 	} {
 		a, b := strings.ReplaceAll(shared, remove, "other"), strings.ReplaceAll(repo, remove, "other")
 		if remove == "&& !allAuthors" {
 			a = strings.ReplaceAll(shared, remove, "")
 		}
-		if missingScope(t, a, b) == "" {
+		if missingScope(t, owner, a, b) == "" {
 			t.Errorf("accepted missing %q", remove)
 		}
 	}
-	if missingScope(t, shared, strings.Replace(repo, "WHERE p.valid", "LIMIT @limit WHERE p.valid", 1)) == "" {
+	if missingScope(t, owner, shared, strings.Replace(repo, "WHERE p.valid", "LIMIT @limit WHERE p.valid", 1)) == "" {
 		t.Error("accepted pagination before caller filtering")
 	}
 }
 
 // Inspect executable declarations without comments. A call in a different
 // function or an unused query cannot vouch for the page we actually serve.
-func missingScope(t *testing.T, shared, repo string) string {
+func missingScope(t *testing.T, owner, shared, repo string) string {
 	t.Helper()
 	bodies := map[string]string{}
-	var sql string
-	for _, source := range []string{shared, repo} {
+	literals := map[string]string{}
+	for _, source := range []string{owner, shared, repo} {
 		fs := token.NewFileSet()
 		f, err := parser.ParseFile(fs, "", source, 0)
 		if err != nil {
@@ -84,20 +88,23 @@ func missingScope(t *testing.T, shared, repo string) string {
 				}
 				for _, spec := range d.Specs {
 					v := spec.(*ast.ValueSpec)
-					if len(v.Names) != 1 || v.Names[0].Name != "operationPageSQL" || len(v.Values) != 1 {
+					if len(v.Names) != 1 || len(v.Values) != 1 {
 						continue
 					}
-					if lit, ok := v.Values[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-						sql, err = strconv.Unquote(lit.Value)
-						if err != nil {
-							t.Fatal(err)
-						}
+					name := v.Names[0].Name
+					if name != "operationAccountVisible" && name != "operationPageSQL" {
+						continue
 					}
+					value, ok := operationLiteral(v.Values[0], literals)
+					if !ok {
+						return "unresolved " + name
+					}
+					literals[name] = value
 				}
 			}
 		}
 	}
-	before, _, ok := strings.Cut(strings.Join(strings.Fields(sql), " "), " LIMIT ")
+	before, _, ok := strings.Cut(strings.Join(strings.Fields(literals["operationPageSQL"]), " "), " LIMIT ")
 	if !ok {
 		return "operationPageSQL LIMIT"
 	}
@@ -128,6 +135,10 @@ func missingScope(t *testing.T, shared, repo string) string {
 		"operationPageSQL": {
 			"(@mode<>'history' OR (@kind='user' AND kaname.operation_history_allowed(@type,@target,@person)))",
 			"WHERE p.valid AND (",
+			"(@account='' OR EXISTS (SELECT FROM kaname.active_account_ids enabled WHERE enabled.account_id=@account))",
+			"(@mode<>'cluster' OR (",
+			"EXISTS (SELECT FROM kaname.active_account_ids active WHERE active.account_id=a.account_id)",
+			"kaname.operation_instance_matches('iam.account',a.account_id,a.account_generation)",
 			"(@mode='history' OR (@mode='own' AND a.principal_type=@kind AND a.principal_id=@person))",
 			"AND a.target_type=@type AND a.target_id=@target AND a.target_generation=nullif(@generation,'')::uuid",
 		},
@@ -139,4 +150,22 @@ func missingScope(t *testing.T, shared, repo string) string {
 		}
 	}
 	return ""
+}
+
+// Resolve only literal SQL and previously inspected constants. Reject
+// dynamic fragments rather than guessing which predicates they contain.
+func operationLiteral(e ast.Expr, known map[string]string) (string, bool) {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		text, err := strconv.Unquote(x.Value)
+		return text, x.Kind == token.STRING && err == nil
+	case *ast.BinaryExpr:
+		a, aok := operationLiteral(x.X, known)
+		b, bok := operationLiteral(x.Y, known)
+		return a + b, x.Op == token.ADD && aok && bok
+	case *ast.Ident:
+		text, ok := known[x.Name]
+		return text, ok
+	}
+	return "", false
 }

@@ -122,6 +122,28 @@ func Test865_17_RevisionDeclarednessIsJudgedOnTheNode(t *testing.T) {
 	})
 }
 
+func Test865_20_CurrentDeliveryRequiresRevision(t *testing.T) {
+	doc := revisionDoc(t, "1")
+	without, err := publicreadfixture.WithoutRevision(doc)
+	require.NoError(t, err)
+	legacy, err := manifest.Load(without)
+	require.NoError(t, err)
+	_, declared := legacy.Revision()
+	require.False(t, declared)
+	rejected, err := manifest.Load(without, manifest.RequireRevision())
+	require.EqualError(t, err, "manifest: revision is required")
+	require.Nil(t, rejected)
+	m, err := manifest.Load(doc, manifest.RequireRevision())
+	require.NoError(t, err)
+	n, declared := m.Revision()
+	require.True(t, declared)
+	require.EqualValues(t, 1, n)
+	for _, invalid := range []string{"0", "-1", "3.5", "\"1\"", "9223372036854775808", "~"} {
+		_, err = manifest.Load(revisionDoc(t, invalid), manifest.RequireRevision())
+		require.Error(t, err, "revision %s", invalid)
+	}
+}
+
 func replaceOnceT(t *testing.T, s, old, repl string) string {
 	t.Helper()
 	i := indexOnce(s, old)

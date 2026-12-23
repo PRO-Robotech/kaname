@@ -83,11 +83,18 @@ func TestIntegration_WorkloadFederationR4P0SchemaInvariants(t *testing.T) {
 		VALUES ('wip_r4_dup_aud_003', 'acc_r4_b_00000000002', 'prod-dup', 'https://oidc.cluster.example/other', 'KUBERNETES', 'https://kaname.example/r4/wip_r4_acc_a_00001', 'ACTIVE', 'etag-1')`)
 	require.Error(t, err)
 
-	// 2. Legacy KEYPAIR row with NULL trust_format (bootstrap v1 compatibility) must still succeed.
+	// 2. Legacy KEYPAIR row omitting trust_format defaults cleanly to 'INLINE',
+	// while explicit NULL trust_format is rejected after Wave 3 NOT NULL tightening.
 	_, err = db.Exec(`
 		INSERT INTO kaname.service_account_oauth_clients
 			(id, sva_id, created_by_user_id, public_key_pem, key_algorithm, trusted_subjects, credential_kind, secret_hash, trust_format)
-		VALUES ('soc00000000000000001', 'sva_r4_a_00000000001', 'usr_r4_a_00000000001', 'PEM', 'ES256', '[]'::jsonb, 'KEYPAIR', '\x'::bytea, NULL)`)
+		VALUES ('soc00000000000000000', 'sva_r4_a_00000000001', 'usr_r4_a_00000000001', 'PEM', 'ES256', '[]'::jsonb, 'KEYPAIR', '\x'::bytea, NULL)`)
+	require.Error(t, err)
+
+	_, err = db.Exec(`
+		INSERT INTO kaname.service_account_oauth_clients
+			(id, sva_id, created_by_user_id, public_key_pem, key_algorithm, trusted_subjects, credential_kind, secret_hash)
+		VALUES ('soc00000000000000001', 'sva_r4_a_00000000001', 'usr_r4_a_00000000001', 'PEM', 'ES256', '[]'::jsonb, 'KEYPAIR', '\x'::bytea)`)
 	require.NoError(t, err)
 
 	// 3. PROVIDER_REF row with non-empty trusted_subjects or non-empty key_algorithm must fail shape CHECK.
@@ -193,14 +200,16 @@ func TestIntegration_WorkloadFederationR4P0DownGuardAndRollback(t *testing.T) {
 		VALUES ('soc00000000000000099', 'sva_r4_dn_0000000001', 'usr_r4_dn_0000000001', '', '', '[]'::jsonb, 'FEDERATED', '\x'::bytea, 'PROVIDER_REF')`)
 	require.NoError(t, err)
 
-	// Down must refuse while active PROVIDER_REF rows exist.
-	_, err = provider.Down(ctx)
+	// Down past P0 migration (20261222160000) must refuse while active PROVIDER_REF rows exist.
+	_, err = provider.DownTo(ctx, 20261221161000)
 	require.Error(t, err)
 
-	// Removing PROVIDER_REF row permits clean rollback and re-apply.
+	// Re-apply up cleanly, remove PROVIDER_REF row, then verify clean full rollback and re-apply.
+	_, err = provider.Up(ctx)
+	require.NoError(t, err)
 	_, err = db.Exec(`DELETE FROM kaname.service_account_oauth_clients WHERE id = 'soc00000000000000099'`)
 	require.NoError(t, err)
-	_, err = provider.Down(ctx)
+	_, err = provider.DownTo(ctx, 20261221161000)
 	require.NoError(t, err)
 	_, err = provider.Up(ctx)
 	require.NoError(t, err)

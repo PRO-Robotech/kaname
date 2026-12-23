@@ -19,7 +19,6 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
-	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -35,8 +34,6 @@ type ExternalIssuerStore interface {
 	DisableIssuerWithETag(ctx context.Context, providerID, accountID, expectedETag, actor string) (workloadfed.ExternalIssuer, error)
 	RetireIssuerWithETag(ctx context.Context, providerID, accountID, expectedETag, actor string) (workloadfed.ExternalIssuer, error)
 }
-
-var _ ExternalIssuerStore = (*kanamepg.WorkloadFederationRepo)(nil)
 
 func maskContainsExternalIssuer(mask []string) bool {
 	for _, p := range mask {

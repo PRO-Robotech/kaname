@@ -67,11 +67,18 @@ func (revKeyValidator) Validate(_ context.Context, clientID, _ string) (registry
 }
 
 // revCutoffs — хранилище отсечек правила: ключ отсечки → момент.
-type revCutoffs struct{ before map[string]time.Time }
+type revCutoffs struct {
+	before   map[string]time.Time
+	disabled string
+}
 
 func (c revCutoffs) RevokedBefore(_ context.Context, key string) (time.Time, bool, error) {
 	t, ok := c.before[key]
 	return t, ok, nil
+}
+
+func (c revCutoffs) ServiceAccountEnabled(_ context.Context, id string) (bool, error) {
+	return id != c.disabled, nil
 }
 
 func (revCutoffs) FamilyRevoked(context.Context, string) (bool, error) { return false, nil }
@@ -116,6 +123,10 @@ func assertCutByItsCredentialOnly(t *testing.T, lane, raw string) {
 	require.NoError(t, err)
 	require.False(t, revoked, "%s: токен без единой отсечки отвергнут — правило отвергает всё, проба ничего не меряет", lane)
 
+	revoked, err = tokenrevocation.Revoked(ctx, revCutoffs{disabled: revSvaID}, claims)
+	require.NoError(t, err)
+	require.True(t, revoked, "%s: текущее отключение учётки должно учитываться и без поля вида принципала", lane)
+
 	revoked, err = tokenrevocation.Revoked(ctx, revCutoffs{before: map[string]time.Time{revCredID: revokedAt}}, claims)
 	require.NoError(t, err)
 	require.True(t, revoked,
@@ -150,4 +161,15 @@ func TestKeyMaterialWindowTokenIsCutByRevokingItsCredential(t *testing.T) {
 	})
 	require.NoError(t, err, "окно открыто — прежний вид обязан приниматься")
 	assertCutByItsCredentialOnly(t, "окно ключевого материала", out.Token)
+}
+
+func TestAnonymousRegistryTokenIsNotAServiceAccount(t *testing.T) {
+	const anonymous = "registry-anonymous"
+	out, err := NewLocalMinter(f1bSigner(t), 5*time.Minute).MintToken(t.Context(), registrytokenuc.MintInput{
+		Subject: anonymous, Audience: revRegistry, Scope: registrytokenuc.AnonymousReadScope,
+	})
+	require.NoError(t, err)
+	revoked, err := tokenrevocation.Revoked(t.Context(), revCutoffs{disabled: anonymous}, revClaims(t, out.AccessToken))
+	require.NoError(t, err)
+	require.False(t, revoked)
 }

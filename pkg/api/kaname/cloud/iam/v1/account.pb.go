@@ -861,6 +861,167 @@ func (x *DeleteAccountMetadata) GetAccountId() string {
 	return ""
 }
 
+// The authenticated operator, session and reason are not public metadata.
+type SuspendAccountMetadata struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SuspendAccountMetadata) Reset() {
+	*x = SuspendAccountMetadata{}
+	mi := &file_kaname_cloud_iam_v1_account_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SuspendAccountMetadata) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SuspendAccountMetadata) ProtoMessage() {}
+
+func (x *SuspendAccountMetadata) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_account_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SuspendAccountMetadata.ProtoReflect.Descriptor instead.
+func (*SuspendAccountMetadata) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *SuspendAccountMetadata) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+type ResumeAccountMetadata struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResumeAccountMetadata) Reset() {
+	*x = ResumeAccountMetadata{}
+	mi := &file_kaname_cloud_iam_v1_account_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResumeAccountMetadata) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResumeAccountMetadata) ProtoMessage() {}
+
+func (x *ResumeAccountMetadata) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_account_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResumeAccountMetadata.ProtoReflect.Descriptor instead.
+func (*ResumeAccountMetadata) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *ResumeAccountMetadata) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+// The latest committed IAM transition. This does not report whether an
+// external workload has stopped. No actor, credentials or audit details.
+type AccountSuspensionStatus struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	Suspended bool                   `protobuf:"varint,2,opt,name=suspended,proto3" json:"suspended,omitempty"`
+	// Zero for an account which has never been suspended.
+	Revision int64 `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	// Absent until the first transition.
+	ChangedAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=changed_at,json=changedAt,proto3" json:"changed_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AccountSuspensionStatus) Reset() {
+	*x = AccountSuspensionStatus{}
+	mi := &file_kaname_cloud_iam_v1_account_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccountSuspensionStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccountSuspensionStatus) ProtoMessage() {}
+
+func (x *AccountSuspensionStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_account_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccountSuspensionStatus.ProtoReflect.Descriptor instead.
+func (*AccountSuspensionStatus) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *AccountSuspensionStatus) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *AccountSuspensionStatus) GetSuspended() bool {
+	if x != nil {
+		return x.Suspended
+	}
+	return false
+}
+
+func (x *AccountSuspensionStatus) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *AccountSuspensionStatus) GetChangedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ChangedAt
+	}
+	return nil
+}
+
 var File_kaname_cloud_iam_v1_account_proto protoreflect.FileDescriptor
 
 const file_kaname_cloud_iam_v1_account_proto_rawDesc = "" +
@@ -958,7 +1119,20 @@ const file_kaname_cloud_iam_v1_account_proto_rawDesc = "" +
 	"account_id\x18\x01 \x01(\tR\taccountId\"6\n" +
 	"\x15DeleteAccountMetadata\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountIdBBZ@github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1b\x06proto3"
+	"account_id\x18\x01 \x01(\tR\taccountId\"7\n" +
+	"\x16SuspendAccountMetadata\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\"6\n" +
+	"\x15ResumeAccountMetadata\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\"\xad\x01\n" +
+	"\x17AccountSuspensionStatus\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12\x1c\n" +
+	"\tsuspended\x18\x02 \x01(\bR\tsuspended\x12\x1a\n" +
+	"\brevision\x18\x03 \x01(\x03R\brevision\x129\n" +
+	"\n" +
+	"changed_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tchangedAtBBZ@github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1b\x06proto3"
 
 var (
 	file_kaname_cloud_iam_v1_account_proto_rawDescOnce sync.Once
@@ -972,7 +1146,7 @@ func file_kaname_cloud_iam_v1_account_proto_rawDescGZIP() []byte {
 	return file_kaname_cloud_iam_v1_account_proto_rawDescData
 }
 
-var file_kaname_cloud_iam_v1_account_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_kaname_cloud_iam_v1_account_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_kaname_cloud_iam_v1_account_proto_goTypes = []any{
 	(*Account)(nil),                    // 0: kaname.cloud.iam.v1.Account
 	(*ExternalIssuerKeySummary)(nil),   // 1: kaname.cloud.iam.v1.ExternalIssuerKeySummary
@@ -983,36 +1157,40 @@ var file_kaname_cloud_iam_v1_account_proto_goTypes = []any{
 	(*CreateAccountMetadata)(nil),      // 6: kaname.cloud.iam.v1.CreateAccountMetadata
 	(*UpdateAccountMetadata)(nil),      // 7: kaname.cloud.iam.v1.UpdateAccountMetadata
 	(*DeleteAccountMetadata)(nil),      // 8: kaname.cloud.iam.v1.DeleteAccountMetadata
-	nil,                                // 9: kaname.cloud.iam.v1.Account.LabelsEntry
-	nil,                                // 10: kaname.cloud.iam.v1.Account.AccessLabelsEntry
-	nil,                                // 11: kaname.cloud.iam.v1.ExternalIssuerPolicy.SourceConfigEntry
-	(*timestamppb.Timestamp)(nil),      // 12: google.protobuf.Timestamp
+	(*SuspendAccountMetadata)(nil),     // 9: kaname.cloud.iam.v1.SuspendAccountMetadata
+	(*ResumeAccountMetadata)(nil),      // 10: kaname.cloud.iam.v1.ResumeAccountMetadata
+	(*AccountSuspensionStatus)(nil),    // 11: kaname.cloud.iam.v1.AccountSuspensionStatus
+	nil,                                // 12: kaname.cloud.iam.v1.Account.LabelsEntry
+	nil,                                // 13: kaname.cloud.iam.v1.Account.AccessLabelsEntry
+	nil,                                // 14: kaname.cloud.iam.v1.ExternalIssuerPolicy.SourceConfigEntry
+	(*timestamppb.Timestamp)(nil),      // 15: google.protobuf.Timestamp
 }
 var file_kaname_cloud_iam_v1_account_proto_depIdxs = []int32{
-	9,  // 0: kaname.cloud.iam.v1.Account.labels:type_name -> kaname.cloud.iam.v1.Account.LabelsEntry
-	12, // 1: kaname.cloud.iam.v1.Account.created_at:type_name -> google.protobuf.Timestamp
-	10, // 2: kaname.cloud.iam.v1.Account.access_labels:type_name -> kaname.cloud.iam.v1.Account.AccessLabelsEntry
+	12, // 0: kaname.cloud.iam.v1.Account.labels:type_name -> kaname.cloud.iam.v1.Account.LabelsEntry
+	15, // 1: kaname.cloud.iam.v1.Account.created_at:type_name -> google.protobuf.Timestamp
+	13, // 2: kaname.cloud.iam.v1.Account.access_labels:type_name -> kaname.cloud.iam.v1.Account.AccessLabelsEntry
 	4,  // 3: kaname.cloud.iam.v1.Account.external_issuers:type_name -> kaname.cloud.iam.v1.ExternalIssuerPage
 	5,  // 4: kaname.cloud.iam.v1.Account.external_issuer_change_result:type_name -> kaname.cloud.iam.v1.ExternalIssuerChangeResult
-	12, // 5: kaname.cloud.iam.v1.ExternalIssuerKeySummary.not_before:type_name -> google.protobuf.Timestamp
-	12, // 6: kaname.cloud.iam.v1.ExternalIssuerKeySummary.not_after:type_name -> google.protobuf.Timestamp
-	12, // 7: kaname.cloud.iam.v1.ExternalIssuerKeySummary.created_at:type_name -> google.protobuf.Timestamp
-	12, // 8: kaname.cloud.iam.v1.ExternalIssuerPolicy.not_after:type_name -> google.protobuf.Timestamp
-	12, // 9: kaname.cloud.iam.v1.ExternalIssuerPolicy.created_at:type_name -> google.protobuf.Timestamp
-	11, // 10: kaname.cloud.iam.v1.ExternalIssuerPolicy.source_config:type_name -> kaname.cloud.iam.v1.ExternalIssuerPolicy.SourceConfigEntry
-	12, // 11: kaname.cloud.iam.v1.ExternalIssuer.not_after:type_name -> google.protobuf.Timestamp
-	12, // 12: kaname.cloud.iam.v1.ExternalIssuer.disabled_at:type_name -> google.protobuf.Timestamp
-	12, // 13: kaname.cloud.iam.v1.ExternalIssuer.retired_at:type_name -> google.protobuf.Timestamp
-	12, // 14: kaname.cloud.iam.v1.ExternalIssuer.created_at:type_name -> google.protobuf.Timestamp
-	12, // 15: kaname.cloud.iam.v1.ExternalIssuer.updated_at:type_name -> google.protobuf.Timestamp
+	15, // 5: kaname.cloud.iam.v1.ExternalIssuerKeySummary.not_before:type_name -> google.protobuf.Timestamp
+	15, // 6: kaname.cloud.iam.v1.ExternalIssuerKeySummary.not_after:type_name -> google.protobuf.Timestamp
+	15, // 7: kaname.cloud.iam.v1.ExternalIssuerKeySummary.created_at:type_name -> google.protobuf.Timestamp
+	15, // 8: kaname.cloud.iam.v1.ExternalIssuerPolicy.not_after:type_name -> google.protobuf.Timestamp
+	15, // 9: kaname.cloud.iam.v1.ExternalIssuerPolicy.created_at:type_name -> google.protobuf.Timestamp
+	14, // 10: kaname.cloud.iam.v1.ExternalIssuerPolicy.source_config:type_name -> kaname.cloud.iam.v1.ExternalIssuerPolicy.SourceConfigEntry
+	15, // 11: kaname.cloud.iam.v1.ExternalIssuer.not_after:type_name -> google.protobuf.Timestamp
+	15, // 12: kaname.cloud.iam.v1.ExternalIssuer.disabled_at:type_name -> google.protobuf.Timestamp
+	15, // 13: kaname.cloud.iam.v1.ExternalIssuer.retired_at:type_name -> google.protobuf.Timestamp
+	15, // 14: kaname.cloud.iam.v1.ExternalIssuer.created_at:type_name -> google.protobuf.Timestamp
+	15, // 15: kaname.cloud.iam.v1.ExternalIssuer.updated_at:type_name -> google.protobuf.Timestamp
 	2,  // 16: kaname.cloud.iam.v1.ExternalIssuer.policies:type_name -> kaname.cloud.iam.v1.ExternalIssuerPolicy
 	1,  // 17: kaname.cloud.iam.v1.ExternalIssuer.keys:type_name -> kaname.cloud.iam.v1.ExternalIssuerKeySummary
 	3,  // 18: kaname.cloud.iam.v1.ExternalIssuerPage.items:type_name -> kaname.cloud.iam.v1.ExternalIssuer
-	19, // [19:19] is the sub-list for method output_type
-	19, // [19:19] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	15, // 19: kaname.cloud.iam.v1.AccountSuspensionStatus.changed_at:type_name -> google.protobuf.Timestamp
+	20, // [20:20] is the sub-list for method output_type
+	20, // [20:20] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_kaname_cloud_iam_v1_account_proto_init() }
@@ -1026,7 +1204,7 @@ func file_kaname_cloud_iam_v1_account_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kaname_cloud_iam_v1_account_proto_rawDesc), len(file_kaname_cloud_iam_v1_account_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -76,7 +76,13 @@ func (u *GetRoleUseCase) Execute(ctx context.Context, id domain.RoleID) (domain.
 	if err := shared.ValidateResourceID(string(id), domain.PrefixRole, "role"); err != nil {
 		return domain.Role{}, err
 	}
-	rd, err := u.repo.Reader(ctx)
+	view, err := shared.OpenResourceRead(ctx, u.repo, nil, u.relationQueries)
+	if err != nil {
+		return domain.Role{}, err
+	}
+	defer view.Close(ctx)
+
+	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return domain.Role{}, shared.MapRepoErr(err)
 	}
@@ -107,7 +113,7 @@ func (u *GetRoleUseCase) Execute(ctx context.Context, id domain.RoleID) (domain.
 		// id ∉ set → NOT_FOUND (no existence leak); FGA error/nil port →
 		// Unavailable (fail-closed).
 		principal := operations.PrincipalFromContext(ctx)
-		visible, verr := resolveVisibleRoleIDs(ctx, u.relationQueries, principal, []string{string(id)})
+		visible, verr := resolveVisibleRoleIDs(ctx, view.Queries, principal, []string{string(id)})
 		if verr != nil {
 			return domain.Role{}, verr // already a fail-closed Unavailable status
 		}

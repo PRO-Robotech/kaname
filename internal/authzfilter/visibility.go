@@ -60,8 +60,8 @@ import (
 
 // The predicate below. A row belongs on a public List page exactly when the caller may
 // read that row by id, so the page predicate IS the relation the gateway's per-RPC
-// Check enforces on a single-object read (`<Service>/Get` in the generated permission
-// catalog) — `v_get` for every iam type but one.
+// Check enforces on a single-object read in the generated permission catalog.
+// The membership profile list uses the `profile_reader` relation of GetByMembership.
 //
 // It used to be the union `viewer ∪ v_list`, and that was not wider access but a
 // DIVERGENCE, working in both directions. Tier relations (`viewer`/`editor`/`admin`)
@@ -122,6 +122,8 @@ var pageRelations = map[string][]string{
 	"iam_group":           {"v_get"},
 	"iam_service_account": {"v_get"},
 	"iam_access_binding":  {"v_get"},
+
+	"membership": {"profile_reader"}, // membership profile matches UserService.GetByMembership
 
 	"iam_role": {"viewer", "v_list"}, // read has no catalog relation — see above
 }
@@ -284,6 +286,15 @@ func Visible(ctx context.Context, chk ObjectChecker, subject, objectType, id str
 	return false, nil
 }
 
+// A reader backed by one transaction must serialize the complete check,
+// including subject admission. Independent connections can still fan out.
+func checkWorkers(checker any, parallelism, pending int) int {
+	if serial, ok := checker.(interface{ RequiresSerialChecks() bool }); ok && serial.RequiresSerialChecks() {
+		return min(1, pending)
+	}
+	return min(parallelism, pending)
+}
+
 // VisibleSet returns the subset of `ids` visible to `subject`, as a set. It is
 // the page-scoped form: callers read a page from their OWN database by cursor
 // FIRST (so page_size/page_token validation keeps running before any authz
@@ -328,10 +339,7 @@ func VisibleSet(ctx context.Context, chk ObjectChecker, subject, objectType stri
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	workers := DefaultParallelism
-	if len(pending) < workers {
-		workers = len(pending)
-	}
+	workers := checkWorkers(chk, DefaultParallelism, len(pending))
 	queue := make(chan string)
 
 	var (
@@ -467,10 +475,7 @@ func batchRelationRound(
 	// which keeps the second relation's partitioning deterministic.
 	allowed := make([]bool, len(ids))
 
-	workers := BatchParallelism
-	if len(parts) < workers {
-		workers = len(parts)
-	}
+	workers := checkWorkers(bc, BatchParallelism, len(parts))
 	queue := make(chan partition)
 
 	var (

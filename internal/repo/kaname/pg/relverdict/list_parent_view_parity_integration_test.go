@@ -97,9 +97,7 @@ func TestListParentLookupMatchesCanonicalScopeView(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: PostgreSQL")
 	}
-	// Существующие helpers дают30s TX, независимый5s rollback и bounded pool cleanup.
-	h := newReportSeed(t)
-	h.transaction(t, false, func(ctx context.Context, tx pgx.Tx) {
+	withHistoricalGrants(t, func(ctx context.Context, tx pgx.Tx) {
 		seedTenant(t, ctx, tx)
 		r74SeedFiveOwnObjects(t, ctx, tx)
 		exec(t, ctx, tx, `INSERT INTO kaname.roles(id,name,permissions,rules,project_id)
@@ -109,6 +107,7 @@ func TestListParentLookupMatchesCanonicalScopeView(t *testing.T) {
 		r74SeedBinding(t, ctx, tx, "acb-parity-cluster", "usr-1", r74InertRole, "cluster", "cluster_root")
 		r74SeedBinding(t, ctx, tx, "acb-parity-resource", "usr-1", r74InertRole, "vpc_network", "net-parity")
 		r74SeedBinding(t, ctx, tx, "acb-parity-any", "usr-1", r74InertRole, "*", "*")
+	}, func(ctx context.Context, tx pgx.Tx) {
 		type rootCase struct {
 			name, typ, id string
 			parents       []listParentParityRow

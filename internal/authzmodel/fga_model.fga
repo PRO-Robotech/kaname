@@ -331,6 +331,8 @@ type account
     # The account's OWN admin is deliberately absent: level 3 cascades WITHIN the
     # account, and the account object is the boundary of that scope, not inside it.
     define super_admin: any_admin from cluster
+    # Suspension is a platform action with no directly assignable holders.
+    define identity_suspender: super_admin
     # Explicit installation assignment only; no inherited cluster/admin authority.
     define fga_writer: [service_account]
     define owner: [user]
@@ -461,6 +463,17 @@ type project
 # / Condition are project-scoped (their `parent` cascades from the Project
 # the binding is attached to).
 # ---------------------------------------------------------------------------
+
+# Member profile read (kaname#292). Only the live membership row supplies
+# account and subject. profile_grantee projects a current iam.user get
+# binding onto that person within this account or the installation. None
+# of these three inputs is writable as a tuple or a role on membership.
+type membership
+  relations
+    define account: [account]
+    define subject: [user]
+    define profile_grantee: [user, service_account, group#member]
+    define profile_reader: subject or profile_grantee or admin from account
 
 type iam_user
   relations

@@ -452,6 +452,10 @@ func (w *ceremonyWorld) seedPersonWithAccount(existingAccount string) {
 // seedSession — сессия человека НАШЕГО входа (контракт Ф1) продуктовым
 // писателем хранилища сессий и прочитанная обратно его же читателем.
 func (w *ceremonyWorld) seedSession(level string) ceremonySession {
+	return w.seedScopedSession(level, domain.OperationScope{Global: true})
+}
+
+func (w *ceremonyWorld) seedScopedSession(level string, scope domain.OperationScope) ceremonySession {
 	w.t.Helper()
 	methods := []string{"password"}
 	if level != "1" {
@@ -459,11 +463,9 @@ func (w *ceremonyWorld) seedSession(level string) ceremonySession {
 	}
 	authAt := time.Now().Add(-5 * time.Minute).UTC().Truncate(time.Microsecond)
 	s := domain.HumanSession{
-		ID:     domain.HumanSessionID("hss-" + strings.ToLower(ids.NewID("hss")[3:])),
-		UserID: w.user,
-		// Simulate the person-wide login issued by IssueSession. A missing
-		// scope represents an unconfirmed session and must stay unreadable.
-		OperationScope:   domain.OperationScope{Global: true},
+		ID:               domain.HumanSessionID("hss-" + strings.ToLower(ids.NewID("hss")[3:])),
+		UserID:           w.user,
+		OperationScope:   scope,
 		AuthenticatedAt:  authAt,
 		LastPresentedAt:  authAt,
 		ExpiresAt:        authAt.Add(12 * time.Hour),

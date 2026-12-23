@@ -621,6 +621,28 @@ func TestAccessKey_F7_06_AssertionPassesAndNamesTheCaller(t *testing.T) {
 	require.Equal(t, h.now, *after.LastUsedAt)
 }
 
+func TestAccessKey_StoredAlgorithmIsCheckedAgainstCurrentPolicy(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	legacy := webauthntest.New(t, webauthntest.AlgEdDSA)
+	allowed := webauthntest.New(t, webauthntest.AlgES256)
+	key := h.mustRegister(alice, legacy)
+	h.mustRegister(alice, allowed)
+	h.deps.Binding.Algorithms = []webauthnverify.Algorithm{webauthnverify.AlgES256}
+
+	_, err := h.assertWith(alice, legacy, webauthntest.AssertionOptions{})
+	requireUnifiedRefusal(t, err)
+	require.Equal(t, 1, h.obs.refusal(access_keys.LaneAssertion, access_keys.RefusalAlgorithmNotAllowed))
+	after, found, err := h.store.KeyByCredentialID(h.ctx(), legacy.CredentialID())
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Nil(t, after.LastUsedAt)
+	require.Equal(t, key.SignCount, after.SignCount)
+
+	_, err = h.assertWith(alice, allowed, webauthntest.AssertionOptions{})
+	require.NoError(t, err)
+}
+
 // TestAccessKey_F7_07_F7_09_ForgedAndUnknownAreOneRefusal — подделанная подпись
 // и неизвестное удостоверение: один отказ побайтово; момент и счётчик не
 // сдвинулись.
@@ -1143,7 +1165,7 @@ func TestAccessKey_F7_33_RegistrationDoesNotWriteTheSession(t *testing.T) {
 	t.Parallel()
 	var w access_keys.Writer
 	_, presents := w.(interface {
-		PresentInSession(context.Context, domain.HumanSessionID, []string, string, domain.BearerDigest, time.Time) (humansession.PresentedRecord, error)
+		PresentInSession(context.Context, domain.HumanSessionID, []string, string, domain.BearerDigest, humansession.PresentationTime) (humansession.PresentedRecord, error)
 	})
 	require.False(t, presents, "порт записи ключа не пополняет множество предъявленного (Ф7-33)")
 }

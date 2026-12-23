@@ -46,7 +46,7 @@ import (
 )
 
 // dropsExpected — храповик: сколько снятий объявлено в цепи службы.
-const dropsExpected = 2
+const dropsExpected = 3
 
 func TestIntegration_IamDropsAreMeasured(t *testing.T) {
 	rep := dropguardtest.Run(t, dropguardtest.Options{
@@ -56,8 +56,9 @@ func TestIntegration_IamDropsAreMeasured(t *testing.T) {
 
 		// The ratchet, declared rather than inferred. It moved 0 -> 1 with the
 		// retirement of kaname.limits (kaname#58) and 1 -> 2 with the retirement
-		// of subject consent (kaname#404); adding a third drop moves it
-		// again and turns this red until somebody declares that too.
+		// of subject consent (kaname#404). The third statement is inside
+		// the anchor rewrite function. Its session-local marker is absent
+		// throughout migration on a fresh install (kaname#1061).
 		DropsExpected: dropsExpected,
 	})
 

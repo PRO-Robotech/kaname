@@ -177,14 +177,25 @@ func awaitPublicationReplicas(t *testing.T, ctx context.Context, replicas []*pub
 	}, catalogSnapshotRefreshPeriod(), 20*time.Millisecond, "both continuing replicas must expose the published revision and exact action set within the configured window")
 }
 
-func TestCatalogPublicationTwoContinuingReplicasTransport(t *testing.T) {
-	if testing.Short() {
-		t.Skip("requires PostgreSQL")
-	}
-	t.Setenv(catalogSnapshotRefreshKnob, "15000")
-	base, ownerPool, _, logger := bootRolesOnLiveBase(t)
-	ctx, cancel := context.WithTimeout(base, 180*time.Second)
-	defer cancel()
+func publishReplicaDocument(t *testing.T, adminCtx context.Context, replica *publicationReplica, document string) *iamv1.ApplyCatalogPublicationResponse {
+	t.Helper()
+	plan, err := replica.publication.PlanPublication(adminCtx, &iamv1.PlanCatalogPublicationRequest{Module: "erp", Document: []byte(document)})
+	require.NoError(t, err)
+	return applyReplicaPublication(t, adminCtx, replica, &iamv1.ApplyCatalogPublicationRequest{Module: "erp", Document: []byte(document), StateToken: plan.GetStateToken()})
+}
+
+func applyReplicaPublication(t *testing.T, adminCtx context.Context, replica *publicationReplica, req *iamv1.ApplyCatalogPublicationRequest) *iamv1.ApplyCatalogPublicationResponse {
+	t.Helper()
+	op, err := replica.publication.ApplyPublication(adminCtx, req)
+	require.NoError(t, err)
+	require.True(t, op.GetDone())
+	response := &iamv1.ApplyCatalogPublicationResponse{}
+	require.NoError(t, op.GetResponse().UnmarshalTo(response))
+	return response
+}
+
+func seedPublicationReplicaUsers(t *testing.T, ctx context.Context, ownerPool *pgxpool.Pool) (string, string) {
+	t.Helper()
 	operator, _ := fullStartupSeedPerson(t, ctx, ownerPool, "catalog operator")
 	reader, _ := fullStartupSeedPerson(t, ctx, ownerPool, "ordinary reader")
 	tx, err := ownerPool.Begin(ctx)
@@ -195,6 +206,18 @@ func TestCatalogPublicationTwoContinuingReplicasTransport(t *testing.T) {
 	require.True(t, created)
 	require.NoError(t, kanamepg.NewFGAOutboxEmitter().EmitWriteTx(ctx, tx, []service.RelationTuple{{User: "user:" + operator, Relation: "system_admin", Object: "cluster:" + domain.ClusterSingletonID}}))
 	require.NoError(t, tx.Commit(ctx))
+	return operator, reader
+}
+
+func TestCatalogPublicationTwoContinuingReplicasTransport(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	t.Setenv(catalogSnapshotRefreshKnob, "15000")
+	base, ownerPool, _, logger := bootRolesOnLiveBase(t)
+	ctx, cancel := context.WithTimeout(base, 180*time.Second)
+	defer cancel()
+	operator, reader := seedPublicationReplicaUsers(t, ctx, ownerPool)
 	_, bundle := fullStartupTestBundle(t, ctx, ownerPool)
 	owner := kanamepg.New(ownerPool, nil)
 	baseline, err := owner.BootstrapCatalogPublication(ctx, bundle, nil)
@@ -215,19 +238,8 @@ func TestCatalogPublicationTwoContinuingReplicasTransport(t *testing.T) {
 		}
 	}
 
-	publish := func(replica *publicationReplica, document string) *iamv1.ApplyCatalogPublicationResponse {
-		t.Helper()
-		plan, err := replica.publication.PlanPublication(adminCtx, &iamv1.PlanCatalogPublicationRequest{Module: "erp", Document: []byte(document)})
-		require.NoError(t, err)
-		op, err := replica.publication.ApplyPublication(adminCtx, &iamv1.ApplyCatalogPublicationRequest{Module: "erp", Document: []byte(document), StateToken: plan.GetStateToken()})
-		require.NoError(t, err)
-		require.True(t, op.GetDone())
-		response := &iamv1.ApplyCatalogPublicationResponse{}
-		require.NoError(t, op.GetResponse().UnmarshalTo(response))
-		return response
-	}
 	firstStarted := time.Now()
-	first := publish(replicas[0], replicaPublicationDocument)
+	first := publishReplicaDocument(t, adminCtx, replicas[0], replicaPublicationDocument)
 	require.Equal(t, baseline.Revision+1, first.GetModelRevision())
 	activateReplicaPublication(t, ctx, owner, first.GetModelRevision())
 	awaitPublicationReplicas(t, readerCtx, replicas, first.GetModelRevision(), first.GetModelDigest(), []string{"get", "sign"})
@@ -237,13 +249,13 @@ func TestCatalogPublicationTwoContinuingReplicasTransport(t *testing.T) {
 	// writer generation; a startup-only contract cannot pass this step.
 	secondDocument := strings.Replace(replicaPublicationDocument, "revision: 1", "revision: 2", 1) + "      - {name: approve, class: update}\n"
 	secondStarted := time.Now()
-	second := publish(replicas[1], secondDocument)
+	second := publishReplicaDocument(t, adminCtx, replicas[1], secondDocument)
 	require.Equal(t, first.GetModelRevision()+1, second.GetModelRevision())
 	activateReplicaPublication(t, ctx, owner, second.GetModelRevision())
 	awaitPublicationReplicas(t, readerCtx, replicas, second.GetModelRevision(), second.GetModelDigest(), []string{"get", "sign", "approve"})
 	require.Less(t, time.Since(secondStarted), catalogSnapshotRefreshPeriod(), "extension, owner activation and both replica refreshes fit the configured window")
 
-	repeated := publish(replicas[0], secondDocument)
+	repeated := publishReplicaDocument(t, adminCtx, replicas[0], secondDocument)
 	require.Equal(t, second.GetModelRevision(), repeated.GetModelRevision())
 	require.Equal(t, second.GetModelDigest(), repeated.GetModelDigest())
 	assertUnchanged := func(t *testing.T) {

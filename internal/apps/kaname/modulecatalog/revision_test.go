@@ -128,6 +128,23 @@ func Test865_33_PlanVerdictPrecedence(t *testing.T) {
 	}
 }
 
+func Test865_23_CurrentDeliveryRejectsBeforeFirstTransaction(t *testing.T) {
+	ready := probemodAt(t, 1, true)
+	missing := fixtureManifest("alpha", "widgets")
+	tx := &recordingTx{w: &recordingWriter{}}
+	applier := modulecatalog.NewApplier(tx).WithDeliveryContract(manifest.ContractCurrent)
+	_, err := applier.Apply(t.Context(), missing)
+	require.EqualError(t, err, "modulecatalog: manifest revision is not declared")
+	require.Zero(t, tx.txOpen)
+	_, err = applier.ApplyAll(t.Context(), []*manifest.Manifest{ready, missing})
+	require.ErrorContains(t, err, "modulecatalog: manifest revision is not declared")
+	require.Zero(t, tx.txOpen)
+	census, err := applier.ApplyAll(t.Context(), []*manifest.Manifest{ready})
+	require.NoError(t, err)
+	require.Equal(t, 1, census.Applied)
+	require.Equal(t, 1, tx.commits)
+}
+
 // TestApplyAllNamesStaleAndConflictAndGoesOn — путь СТАРТА (Д3): младшая
 // редакция и конфликт — строки переписи, а не отказ; обход идёт дальше, а
 // перечень применённых манифестов — ровно применённые.

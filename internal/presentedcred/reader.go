@@ -186,7 +186,7 @@ type Config struct {
 	Keys KeySetSource
 	// Revocations — авторитет отзыва.
 	Revocations RevocationReader
-	// RevocationCacheTTL — срок кеша ПОЛОЖИТЕЛЬНОГО вердикта, он же
+	// RevocationCacheTTL — срок кеша положительного вердикта для человека,
 	// объявленное окно отзыва.
 	RevocationCacheTTL time.Duration
 	// Clock — источник времени. Передаётся, а не берётся из окружения: без
@@ -643,6 +643,11 @@ func (r *Reader) keySnapshot(ctx context.Context, forced bool) (map[string]domai
 // Кешируется только «не отозван». Отрицательный вердикт не кешируется намеренно:
 // восстановленный доступ не должен ждать истечения записи.
 func (r *Reader) revoked(ctx context.Context, raw string, claims jwt.MapClaims) (bool, error) {
+	// Отключение машины должно вступать в силу на всех репликах сразу
+	// после фиксации. Сохранённое до этой транзакции решение уже устарело.
+	if claims[domain.ClaimPrincipalType] == string(domain.SubjectTypeServiceAccount) {
+		return tokenrevocation.Revoked(ctx, r.cfg.Revocations, claims)
+	}
 	key := verdictKey(raw)
 	now := r.now()
 

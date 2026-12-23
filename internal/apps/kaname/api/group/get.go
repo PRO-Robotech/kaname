@@ -43,7 +43,13 @@ func (u *GetGroupUseCase) Execute(ctx context.Context, id domain.GroupID) (domai
 	if err := shared.ValidateResourceID(string(id), domain.PrefixGroup, "group"); err != nil {
 		return domain.Group{}, err
 	}
-	rd, err := u.repo.Reader(ctx)
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, nil)
+	if err != nil {
+		return domain.Group{}, err
+	}
+	defer view.Close(ctx)
+
+	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return domain.Group{}, shared.MapRepoErr(err)
 	}
@@ -52,7 +58,7 @@ func (u *GetGroupUseCase) Execute(ctx context.Context, id domain.GroupID) (domai
 	if err != nil {
 		return domain.Group{}, shared.MapRepoErr(err)
 	}
-	allowed, azErr := authzguard.AllowsVGet(ctx, u.relations, "iam_group", string(id))
+	allowed, azErr := authzguard.AllowsVGet(ctx, view.Relations, "iam_group", string(id))
 	if azErr != nil {
 		// The read gate could not be evaluated. Not a denial, and above all not
 		// "does not exist" — say so, and let the client retry.

@@ -197,7 +197,31 @@ func (s *Session) startCatalogOnly(ctx context.Context, in RIDDeliveryFixture, p
 	}
 	ready, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	return p, p.AwaitReady(ready, s.Probe)
+	return p, p.awaitCatalogReady(ready, s.Probe)
+}
+
+// Фиксируем исход до остановки процесса. Последующий terminal.json сам
+// по себе не отличает ранний выход от очистки после тайм-аута.
+func (p *Process) awaitCatalogReady(ctx context.Context, probe func(context.Context) error) error {
+	err := p.AwaitReady(ctx, probe)
+	var failure *awaitError
+	if !errors.As(err, &failure) {
+		return err
+	}
+	receipt, marshalErr := json.Marshal(map[string]any{"pid": p.cmd.Process.Pid, "outcome": failure.outcome, "stage": failure.stage})
+	if marshalErr != nil {
+		return errors.Join(err, marshalErr)
+	}
+	root, rootErr := os.OpenRoot(filepath.Dir(p.StdoutPath))
+	if rootErr != nil {
+		return errors.Join(err, rootErr)
+	}
+	f, openErr := root.OpenFile("catalog-only-await.json", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if openErr != nil {
+		return errors.Join(err, openErr, root.Close())
+	}
+	_, writeErr := f.Write(receipt)
+	return errors.Join(err, writeErr, f.Close(), root.Close())
 }
 
 // Штатное ограничение частоты читается из настоящего HTTP Retry-After, со свежим подписанным JTI

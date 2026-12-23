@@ -166,17 +166,9 @@ func (p *SAKeyIssueWriter) IssueSAKey(ctx context.Context, actor domain.Subject,
 	return persisted, nil
 }
 
-// ProviderRefBindingSpec carries the validated PROVIDER_REF binding payload
-// committed atomically through the enrolled SAKeyIssueWriter (ADR-0005).
-type ProviderRefBindingSpec struct {
-	ProviderID    string
-	PolicyVersion int64
-	PolicyDigest  string
-	Subject       string
-	Constraints   workloadfed.ProfileConstraints
-	NotAfter      *time.Time
-	ReplacesKeyID domain.SAOAuthClientID
-}
+// ProviderRefBindingSpec aliases workloadfed.ProviderRefBindingSpec for callers
+// using the enrolled SAKeyIssueWriter directly (ADR-0005).
+type ProviderRefBindingSpec = workloadfed.ProviderRefBindingSpec
 
 // IssueProviderRefSAKey issues a FEDERATED PROVIDER_REF credential and its
 // federated_subject_bindings row (plus optional atomic replaces_key_id
@@ -288,6 +280,9 @@ func encodeProviderRefSAKeyIssue(row domain.ServiceAccountOAuthClient, spec Prov
 }
 
 func encodeSAKeyIssue(row domain.ServiceAccountOAuthClient) ([]byte, []byte, error) {
+	if domain.ValidateTrustedSubjectCount(len(row.TrustedSubjects)) != nil {
+		return nil, nil, iamerr.ErrInvalidArg
+	}
 	trust := make([]saKeyIssueTrust, 0, len(row.TrustedSubjects))
 	for _, ts := range row.TrustedSubjects {
 		subject, ok := ts.LiteralSubject()
@@ -395,6 +390,18 @@ func (p *SAKeyIssueWriter) open(ctx context.Context, conn *pgxpool.Conn, actor d
 		return nil, err
 	}
 	if err = policy.protectPolicyPlan(ctx, w, plan); err != nil {
+		return nil, err
+	}
+	// The issuer holds the service account and its policy sources. Check
+	// the owner after the final wait, before any key or trust row is written.
+	if err = chargeNativePolicyBudget(plan.nativeBudget, 1, 1); err != nil {
+		return nil, err
+	}
+	var account domain.AccountID
+	if err = tx.QueryRow(ctx, `SELECT account_id FROM ONLY kaname.service_accounts WHERE id=$1`, target).Scan(&account); err != nil {
+		return nil, err
+	}
+	if err = w.requireActiveEffect(ctx, account, plan.nativeBudget); err != nil {
 		return nil, err
 	}
 	return &preparedSAKeyIssue{w, plan, restore, cluster, actor, target}, nil

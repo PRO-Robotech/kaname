@@ -162,6 +162,9 @@ func (l *TokenLane) refuseExchange(r *http.Request, w http.ResponseWriter, clien
 		// обновления клиент выбрасывать не должен.
 		l.refuse(r, w, http.StatusServiceUnavailable, "temporarily_unavailable", OutcomeExchangeUnavailable, clientID,
 			"the issuance rule could not be asked: "+err.Error())
+	case errors.Is(err, domain.ErrCeremonyScopeInactive):
+		l.refuse(r, w, http.StatusBadRequest, "invalid_grant", OutcomeExchangeGrantRefused, clientID,
+			"the session scope is not active")
 	case errors.Is(err, domain.ErrAccessTokenFamilyNotLive):
 		// Запись выпуска отвергнута: семейство гранта умерло ВО ВРЕМЯ операции
 		// (одновременный повтор токена обновления отозвал его раньше, чем этот

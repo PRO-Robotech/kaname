@@ -210,6 +210,7 @@ func (r *Repository) enterAuthority(ctx context.Context, tx pgx.Tx, in kaname.Au
 		return nil, err
 	}
 	w := &authorityWriteTx{population: population, writeTx: &writeTx{readTx: readTx{tx: tx}}, fence: authorityFence{mode: mode, accounts: slices.Clone(accounts), decisionAt: at.UTC()}}
+	w.writeTx.accountAdmission = &w.fence
 	return w, nil
 }
 

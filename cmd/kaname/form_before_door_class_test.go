@@ -17,6 +17,7 @@ package main
 // публичного слушателя отвечает `INVALID_ARGUMENT` с текстом обработчика
 // дословно, решатель модели не спрошен, обработчик не позван, причины рубежа
 // прав `AUTHZ_DENIED` в деталях нет.
+// Для каждого глагола с областью account также проверяем семь входов §11.5.
 //
 // # Порядок проверок несущий
 //
@@ -26,7 +27,7 @@ package main
 // от субъекта `service_account:<sva-…>`, отчеканенного удостоверением (условие
 // ревью K7-N2). Близнец, не дошедший до двери, — «запрос не построен»: вердикта
 // у глагола НЕТ, и это отдельная категория, а не находка. Только после близнеца
-// гоняются три входа неверной формы. Обратный порядок дал бы сломанной фикстуре
+// проверяются входы неверной формы. Обратный порядок дал бы сломанной фикстуре
 // (субъект не назвался, порог доверия остановил запрос раньше формы) выдать
 // себя за отсутствующую ступень формы.
 //
@@ -43,8 +44,8 @@ package main
 // # Перечень выводится ДВАЖДЫ, и выводы сверяются
 //
 // Один вывод у пробы и у ступени слеп к сужению: глагол, выпавший из функции
-// класса, выпал бы из обоих разом, и проба зеленела бы на 57 глаголах так же,
-// как на 58. Поэтому второй вывод — встроенный каталог прав службы
+// класса, выпал бы из обоих разом, и проба зеленела бы на неполном наборе.
+// Поэтому второй вывод — встроенный каталог прав службы
 // (`internal/apps/kaname/seed/embedded/permission_catalog.json`, предикат «по
 // предмету» §11.2 приёмки), прочитанный своим разбором, без `catalogderive` и
 // без функции класса. Проба обходит ОБЪЕДИНЕНИЕ двух выводов: выпавший из
@@ -85,6 +86,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -146,6 +148,7 @@ var formProbeKinds = map[string]struct{ prefix, name string }{
 	"iam_group":           {domain.PrefixGroup, "group"},
 	"iam_role":            {domain.PrefixRole, "role"},
 	"iam_access_binding":  {domain.PrefixAccessBinding, "access binding"},
+	"membership":          {"mbr-", "membership"},
 }
 
 // formProbeWellFormed — правильная форма вида: приставка и 17 знаков до длины
@@ -239,7 +242,11 @@ func formProbePublicMethods(t *testing.T) map[string]struct{} {
 			t.Fatalf("%s — не служба", name)
 		}
 		for j := 0; j < sd.Methods().Len(); j++ {
-			out["/"+name+"/"+string(sd.Methods().Get(j).Name())] = struct{}{}
+			method := "/" + name + "/" + string(sd.Methods().Get(j).Name())
+			if _, duplicate := out[method]; duplicate {
+				t.Fatalf("публичный метод %s зарегистрирован повторно", method)
+			}
+			out[method] = struct{}{}
 		}
 	}
 	return out
@@ -293,9 +300,8 @@ const formProbeCatalogPath = "../../internal/apps/kaname/seed/embedded/permissio
 const formProbeExempt = "<exempt>"
 
 // formProbeClassCensus — перепись класса по видам объекта, §11.2 приёмки:
-// Включает семь ListOperations с отдельной проверкой в обработчике (kaname#1248).
-// 16 · 15 · 9 · 7 · 5 · 3 · 3, сумма 58. Число ТОЧНОЕ, а не потолок: новый
-// глагол класса меняет эту таблицу вместе с приёмкой, а выпавший краснит пробу.
+// Включает семь ListOperations с проверкой в обработчике (kaname#1248)
+// и чтение профиля по членству (kaname#292). Сумма 59.
 var formProbeClassCensus = map[string]int{
 	"account":             16,
 	"iam_user":            15,
@@ -304,6 +310,7 @@ var formProbeClassCensus = map[string]int{
 	"project":             5,
 	"iam_role":            3,
 	"iam_access_binding":  3,
+	"membership":          1,
 }
 
 // formProbeCatalogRow — строка каталога прав, разобранная своим типом.
@@ -355,15 +362,18 @@ func formProbeCatalogClass(t *testing.T) []formProbeVerb {
 // formProbeDisagreement — расхождения двух выводов класса поглаголово: глагол
 // одного вывода без другого либо с другим полем или видом. Пусто — сошлись.
 func formProbeDisagreement(stage, catalog []formProbeVerb) []string {
-	byMethod := func(vs []formProbeVerb) map[string]formProbeVerb {
+	var out []string
+	byMethod := func(source string, vs []formProbeVerb) map[string]formProbeVerb {
 		m := make(map[string]formProbeVerb, len(vs))
 		for _, v := range vs {
+			if _, duplicate := m[v.method]; duplicate {
+				out = append(out, v.method+": повтор метода в источнике «"+source+"»")
+			}
 			m[v.method] = v
 		}
 		return m
 	}
-	s, c := byMethod(stage), byMethod(catalog)
-	var out []string
+	s, c := byMethod("функция класса ступени", stage), byMethod("каталог прав", catalog)
 	for m, cv := range c {
 		sv, ok := s[m]
 		switch {
@@ -521,6 +531,24 @@ func formProbeTwinFailure(o formProbeOutcome, relation, object string) string {
 	return ""
 }
 
+func formProbeRefusalFailure(o formProbeOutcome, name, id string) string {
+	want := "invalid " + name + " id '" + id + "'"
+	var why []string
+	if o.code() != codes.InvalidArgument || o.message() != want {
+		why = append(why, "ответ "+o.code().String()+" "+strconv.Quote(o.message())+", ожидался InvalidArgument "+strconv.Quote(want))
+	}
+	if len(o.asked) != 0 {
+		why = append(why, "решатель спрошен "+strconv.Itoa(len(o.asked))+" раз, первый — "+o.asked[0].relation+"@"+o.asked[0].object)
+	}
+	if o.reached {
+		why = append(why, "обработчик позван")
+	}
+	if o.authzDenied() {
+		why = append(why, "в деталях ErrorInfo AUTHZ_DENIED")
+	}
+	return strings.Join(why, "; ")
+}
+
 func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *testing.T) {
 	catalog, err := seed.LoadPermissionRegistry(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
@@ -536,7 +564,9 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 		domain.ClaimPrincipalType: "service_account",
 		domain.ClaimPrincipalID:   formProbeSA,
 	}))
-	call := formProbeCaller(t, testPublicChainInputs{reader: reader, catalog: catalog, prodMode: true})
+	chainInputs := testPublicChainInputs{reader: reader, catalog: catalog, prodMode: true}
+	call := formProbeCaller(t, chainInputs)
+	t.Run("AccountService.Create", func(t *testing.T) { accountIDCreateAdmission(t, saCtx, chainInputs) })
 
 	t.Run("редакция закрепляется до проверки формы", func(t *testing.T) {
 		pinRefusal := status.Error(codes.Unavailable, "publication pin refused")
@@ -573,18 +603,23 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 		name string
 		vs   []formProbeVerb
 	}{{"функция класса ступени", class}, {"каталог прав", catalogClass}} {
-		for _, m := range formProbeCensusMismatch(formProbeUnion(side.vs, history)) {
+		for _, m := range formProbeCensusMismatch(append(slices.Clone(side.vs), history...)) {
 			census = append(census, side.name+": "+m)
+		}
+		if n := len(formProbeUnion(side.vs, history)); n != len(side.vs)+len(history) {
+			census = append(census, side.name+": повтор метода в общей переписи")
 		}
 	}
 	verbs := formProbeUnion(class, catalogClass)
 
 	var (
-		byKind       = map[string]int{}
-		built        int
-		unbuildable  []string
-		findings     []string
-		formAnswered int
+		byKind                                         = map[string]int{}
+		built                                          int
+		unbuildable                                    []string
+		findings                                       []string
+		formAnswered                                   int
+		formInputs                                     int
+		accountInputs, accountAccepted, accountRefused int
 	)
 	for _, v := range verbs {
 		byKind[v.kind]++
@@ -602,6 +637,9 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 		// ПОЛОЖИТЕЛЬНЫЙ БЛИЗНЕЦ — первым: фикстура проверяется до вопроса о
 		// ступени формы.
 		good := formProbeWellFormed(kind.prefix)
+		if v.kind == "membership" {
+			good = "mbr-ghjkmnpqrstvwxyz0"
+		}
 		req, ok := formProbeRequest(v.method, v.field, good)
 		if !ok {
 			unbuildable = append(unbuildable, v.method+": поле "+v.field+" не строится")
@@ -625,7 +663,34 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 			other = domain.PrefixAccount
 		}
 		inputs := []string{formProbeNoPrefix, kind.prefix + "123", formProbeWellFormed(other)}
+		if v.kind == "membership" {
+			inputs = append(inputs,
+				"", "mbr0123456789abcdef0", "mbr-0123456789abcdefi",
+				"mbr-0123456789abcdefl", "mbr-0123456789abcdefo",
+				"mbr-0123456789abcdefu", "mbr-0123456789abcdefA",
+			)
+		}
 		if v.kind == "account" {
+			for _, tc := range accountIDReferenceCases {
+				areq, ok := formProbeRequest(v.method, v.field, tc.id)
+				if !ok {
+					findings = append(findings, v.method+" ["+tc.id+"]: запрос не построен")
+					continue
+				}
+				accountInputs++
+				out := call(saCtx, v.method, areq)
+				if tc.accepted {
+					if why := formProbeTwinFailure(out, entry.Relation, "account:"+tc.id); why != "" {
+						findings = append(findings, v.method+" ["+tc.id+"]: "+why)
+					} else {
+						accountAccepted++
+					}
+				} else if why := formProbeRefusalFailure(out, kind.name, tc.id); why != "" {
+					findings = append(findings, v.method+" ["+tc.id+"]: "+why)
+				} else {
+					accountRefused++
+				}
+			}
 			// Все три прежних входа допустимы для клиентского ID. Буква
 			// «o» в notfnd не входит в алфавит генератора, форма не занята.
 			for _, id := range inputs {
@@ -638,23 +703,9 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 		}
 		for _, bad := range inputs {
 			breq, _ := formProbeRequest(v.method, v.field, bad)
-			o := call(saCtx, v.method, breq)
-			want := "invalid " + kind.name + " id '" + bad + "'"
-			var why []string
-			if o.code() != codes.InvalidArgument || o.message() != want {
-				why = append(why, "ответ "+o.code().String()+" "+strconv.Quote(o.message())+", ожидался InvalidArgument "+strconv.Quote(want))
-			}
-			if len(o.asked) != 0 {
-				why = append(why, "решатель спрошен "+strconv.Itoa(len(o.asked))+" раз, первый — "+o.asked[0].relation+"@"+o.asked[0].object)
-			}
-			if o.reached {
-				why = append(why, "обработчик позван")
-			}
-			if o.authzDenied() {
-				why = append(why, "в деталях ErrorInfo AUTHZ_DENIED")
-			}
-			if len(why) > 0 {
-				findings = append(findings, v.method+" ["+bad+"]: "+strings.Join(why, "; "))
+			formInputs++
+			if why := formProbeRefusalFailure(call(saCtx, v.method, breq), kind.name, bad); why != "" {
+				findings = append(findings, v.method+" ["+bad+"]: "+why)
 				continue
 			}
 			formAnswered++
@@ -677,7 +728,7 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 	// (б) безымянный вызывающий (KE-3): в непроизводственной посадке политика
 	// его пропускает, и ступень формы ему не отвечает.
 	anonCall := formProbeCaller(t, testPublicChainInputs{reader: reader, catalog: catalog, prodMode: false})
-	// (в) пустое поле (KE-9): отсутствие — не неверная форма.
+	// (в) пустое поле (KE-9). Для профиля по членству оно проверено выше.
 	for _, v := range verbs {
 		kind, known := formProbeKinds[v.kind]
 		if !known {
@@ -685,10 +736,16 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 		}
 		malformed := formProbeMalformed(v.kind)
 		if req, ok := formProbeRequest(v.method, v.field, malformed); ok {
-			if o := anonCall(context.Background(), v.method, req); o.code() == codes.InvalidArgument &&
-				o.message() == "invalid "+kind.name+" id '"+malformed+"'" {
+			o := anonCall(context.Background(), v.method, req)
+			if v.kind == "membership" && (o.code() != codes.Unauthenticated || len(o.asked) != 0 || o.reached) {
+				controls = append(controls, v.method+" (безымянный): ожидался отказ до формы и решателя: "+o.String())
+			}
+			if o.code() == codes.InvalidArgument && o.message() == "invalid "+kind.name+" id '"+malformed+"'" {
 				controls = append(controls, v.method+" (безымянный): ступень формы ответила анониму: "+o.String())
 			}
+		}
+		if v.kind == "membership" {
+			continue
 		}
 		if req, ok := formProbeRequest(v.method, v.field, ""); ok {
 			if o := call(saCtx, v.method, req); o.code() == codes.InvalidArgument &&
@@ -712,7 +769,20 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 		"контролей вне класса нарушено %d · проводка K6-N2 нарушений %d",
 		len(verbs), strings.Join(kinds, ", "), len(class), len(catalogClass), len(disagreement), len(census),
 		len(typedScope), built, len(unbuildable),
-		formAnswered, 3*built, len(findings), len(controls), len(structural))
+		formAnswered, formInputs, len(findings), len(controls), len(structural))
+	historyAccounts := 0
+	for _, v := range history {
+		if v.kind == "account" {
+			historyAccounts++
+		}
+	}
+	t.Logf("kaname#1091: методов %d = %d + %d, account %d = %d + %d; цепочка account: к решателю %d, отказов до решателя и обработчика %d, всего входов %d",
+		len(verbs)+len(history), len(verbs), len(history), byKind["account"]+historyAccounts, byKind["account"], historyAccounts,
+		accountAccepted, accountRefused, accountInputs)
+	if accountInputs != 105 || accountAccepted != 45 || accountRefused != 60 {
+		t.Errorf("§11.5: проверено %d/105 входов, к решателю дошли %d/45, отказов до решателя и обработчика %d/60",
+			accountInputs, accountAccepted, accountRefused)
+	}
 
 	if len(disagreement) > 0 {
 		t.Errorf("два вывода класса расходятся (%d) — ступень судит не тот перечень, что объявлен каталогом:\n  %s",
@@ -1566,6 +1636,12 @@ func TestIAM_PNE_1_21_A_ClassCrossCheckNamesANarrowedVerb(t *testing.T) {
 	moved := append([]formProbeVerb{{method: victim.method, field: "other_id", kind: victim.kind}}, narrowed...)
 	if got := formProbeDisagreement(moved, full); len(got) != 1 || !strings.Contains(got[0], "@other_id") {
 		t.Fatalf("сверка не назвала глагол с другим полем области: %v", got)
+	}
+	allWithDuplicate := append(slices.Clone(full), victim)
+	for _, sides := range [][2][]formProbeVerb{{allWithDuplicate, full}, {full, allWithDuplicate}} {
+		if got := formProbeDisagreement(sides[0], sides[1]); len(got) != 1 || !strings.HasPrefix(got[0], victim.method+":") {
+			t.Errorf("сверка не назвала повтор метода %s: %v", victim.method, got)
+		}
 	}
 }
 

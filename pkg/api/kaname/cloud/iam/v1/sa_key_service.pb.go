@@ -72,6 +72,8 @@ type IssueSAKeyRequest struct {
 	// ключом издателя (задача kacho#1124).
 	//
 	// Каждый элемент сужает, какая внешняя пара вправе выступать за этот ключ.
+	// На один ключ допускается до 32 записей включительно. При превышении
+	// предела запрос отклоняется целиком до создания операции.
 	// Пустой перечень — обычный вид с ключевым материалом.
 	TrustedSubjects []*TrustedSubject `protobuf:"bytes,5,rep,name=trusted_subjects,json=trustedSubjects,proto3" json:"trusted_subjects,omitempty"`
 	// Federation OUT — и СУЖЕНИЕ адресатов этого ключа (задача kacho#1136).

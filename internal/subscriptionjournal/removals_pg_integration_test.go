@@ -18,7 +18,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -35,19 +34,15 @@ func TestMain(m *testing.M) {
 	}))
 }
 
-// freshSchema — своя база с накатанной цепью миграций.
+// Для каждой пробы PostgreSQL копирует отдельную базу из шаблона,
+// который TestMain подготовил всей цепью миграций.
 func freshSchema(t *testing.T) (*pgxpool.Pool, *sql.DB) {
 	t.Helper()
-	dsn := pgtest.NewEmptyDB(t)
+	dsn := pgtest.NewDB(t)
 
 	sqlDB, err := sql.Open("pgx", dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	goose.SetBaseFS(migrations.FS)
-	require.NoError(t, goose.SetDialect("postgres"))
-	goose.SetLogger(goose.NopLogger())
-	require.NoError(t, goose.Up(sqlDB, "."))
-
 	pool, err := pgxpool.New(context.Background(), dsn)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)

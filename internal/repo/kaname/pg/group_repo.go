@@ -34,7 +34,8 @@ import (
 )
 
 type groupReader struct {
-	tx pgx.Tx
+	view publicView
+	tx   pgx.Tx
 }
 
 const groupCols = "id, account_id, name, description, labels, created_at, access_labels"
@@ -48,7 +49,7 @@ const groupUpdateQ = `UPDATE groups SET` + mutableTripletSetSQL +
 
 func (r *groupReader) Get(ctx context.Context, id domain.GroupID) (domain.Group, error) {
 	row := r.tx.QueryRow(ctx,
-		fmt.Sprintf(`SELECT %s FROM groups WHERE id = $1`, groupCols), string(id))
+		fmt.Sprintf(`SELECT %s FROM groups WHERE id = $1`+r.view.and(activeAccount), groupCols), string(id))
 	g, err := scanGroup(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -64,7 +65,7 @@ func (r *groupReader) List(ctx context.Context, f group.ListFilter) ([]domain.Gr
 	if err != nil {
 		return nil, "", err
 	}
-	conditions := []string{}
+	conditions := r.view.where(activeAccount)
 	args := []any{}
 	argIdx := 1
 	if f.AccountID != "" {
@@ -173,8 +174,7 @@ func (r *groupReader) IsMember(ctx context.Context, groupID domain.GroupID, memb
 		     SELECT 1 FROM group_members
 		      WHERE group_id    = $1
 		        AND member_type = $2
-		        AND member_id   = $3
-		 )`,
+		        AND member_id   = $3`+r.view.and(activeGroup)+`)`,
 		string(groupID), string(memberType), string(memberID),
 	).Scan(&ok)
 	if err != nil {
@@ -212,7 +212,7 @@ func (r *groupReader) ListMembers(ctx context.Context, groupID domain.GroupID, p
 		 FROM group_members
 		 WHERE group_id = $1%s
 		 ORDER BY added_at ASC, member_id ASC
-		 LIMIT $%d`, cursor, len(args))
+		 LIMIT $%d`, cursor+r.view.and(activeGroup), len(args))
 
 	rows, err := r.tx.Query(ctx, q, args...)
 	if err != nil {
@@ -248,6 +248,16 @@ func (r *groupReader) ListMembers(ctx context.Context, groupID domain.GroupID, p
 // одного ответа было бы две несогласованные границы.
 const maxMembersInGrantSurface = maxListPageSize
 
+// membersOfGroupsSelect — начало запроса состава. Оно общее для публичных
+// и служебных чтений. Проверка публичной области стоит до сортировки и предела.
+const membersOfGroupsSelect = `
+		SELECT group_id, member_type, member_id, added_at
+		  FROM group_members
+		 WHERE group_id = ANY($1)`
+const membersOfGroupsOrder = `
+		 ORDER BY group_id ASC, added_at ASC, member_id ASC
+		 LIMIT $2`
+
 // membersOfGroupsSQL — оператор состава, вынесенный КОНСТАНТОЙ ради того, чтобы
 // проба замеряла ИМЕННО ЕГО.
 //
@@ -256,12 +266,7 @@ const maxMembersInGrantSurface = maxListPageSize
 // первую тысячу. Утверждать это можно только по плану настоящего оператора —
 // проба, переписавшая текст своей рукой, замеряла бы ДРУГОЙ запрос и осталась бы
 // зелёной при снятом пределе.
-const membersOfGroupsSQL = `
-		SELECT group_id, member_type, member_id, added_at
-		  FROM group_members
-		 WHERE group_id = ANY($1)
-		 ORDER BY group_id ASC, added_at ASC, member_id ASC
-		 LIMIT $2`
+const membersOfGroupsSQL = membersOfGroupsSelect + membersOfGroupsOrder
 
 // MembersOfGroups — состав нескольких групп одним обращением, ограниченный
 // сверху, с честным признаком усечения.
@@ -295,7 +300,8 @@ func (r *groupReader) MembersOfGroups(ctx context.Context, groupIDs []domain.Gro
 	}
 	sort.Strings(ids)
 
-	rows, err := r.tx.Query(ctx, membersOfGroupsSQL, ids, maxMembersInGrantSurface+1)
+	q := membersOfGroupsSelect + r.view.and(activeGroup) + membersOfGroupsOrder
+	rows, err := r.tx.Query(ctx, q, ids, maxMembersInGrantSurface+1)
 	if err != nil {
 		return nil, nil, mapErr(err, "", "")
 	}

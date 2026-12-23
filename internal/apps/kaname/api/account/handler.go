@@ -30,13 +30,14 @@ import (
 type Handler struct {
 	iamv1.UnimplementedAccountServiceServer
 
-	create    *CreateAccountUseCase
-	update    *UpdateAccountUseCase
-	delete    *DeleteAccountUseCase
-	get       *GetAccountUseCase
-	list      *ListAccountsUseCase
-	listOp    *shared.ListOperationsUseCase
-	listAllOp *ListAllOperationsUseCase
+	create     *CreateAccountUseCase
+	update     *UpdateAccountUseCase
+	delete     *DeleteAccountUseCase
+	get        *GetAccountUseCase
+	list       *ListAccountsUseCase
+	listOp     *shared.ListOperationsUseCase
+	listAllOp  *ListAllOperationsUseCase
+	suspension SuspensionControl
 }
 
 // NewHandler собирает Handler из готовых use-case'ов. Composition root —

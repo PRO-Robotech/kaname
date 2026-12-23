@@ -535,25 +535,8 @@ UPDATE kaname.external_issuers
 	return out, idempotentReplay, err
 }
 
-// IssueProviderRefBindingInput specifies an atomic PROVIDER_REF binding creation
-// or in-place replacement (when ReplacesKeyID is non-empty).
-type IssueProviderRefBindingInput struct {
-	CredentialID      domain.SAOAuthClientID
-	SvaID             domain.ServiceAccountID
-	CreatedByUserID   domain.UserID
-	Name              string
-	Description       string
-	DeclaredAudiences []string
-	ExpiresAt         *time.Time
-	ProviderID        string
-	PolicyVersion     int64
-	PolicyDigest      string
-	Subject           string
-	Constraints       workloadfed.ProfileConstraints
-	NotAfter          *time.Time
-	ReplacesKeyID     domain.SAOAuthClientID
-	Actor             string
-}
+// IssueProviderRefBindingInput aliases workloadfed.IssueProviderRefBindingInput.
+type IssueProviderRefBindingInput = workloadfed.IssueProviderRefBindingInput
 
 // IssueProviderRefBinding atomically creates (or replaces via ReplacesKeyID) a
 // FEDERATED PROVIDER_REF credential and its federated_subject_bindings row,
@@ -821,6 +804,28 @@ RETURNING provider_id, subject, previous_sva_id, min_iat, retain_until, updated_
 	return fence, err
 }
 
+func insertKeyRevocationTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	revocationID, providerID, keyID, thumb, reason, actor string,
+	retainDuration time.Duration,
+) (workloadfed.KeyRevocation, error) {
+	var out workloadfed.KeyRevocation
+	err := tx.QueryRow(ctx, `
+INSERT INTO kaname.external_issuer_key_revocations (
+    id, provider_id, key_id, thumbprint_sha256, reason, revoked_by, revoked_at, retain_until
+) VALUES ($1, $2, $3, $4, $5, $6, now(), now() + make_interval(secs => $7))
+ON CONFLICT (provider_id, key_id) DO UPDATE
+   SET retain_until = GREATEST(kaname.external_issuer_key_revocations.retain_until, EXCLUDED.retain_until)
+RETURNING id, provider_id, key_id, thumbprint_sha256, reason, revoked_by, revoked_at, retain_until`,
+		revocationID, providerID, keyID, thumb, reason, actor, retainDuration.Seconds(),
+	).Scan(&out.ID, &out.ProviderID, &out.KeyID, &out.ThumbprintSHA256, &out.Reason, &out.RevokedBy, &out.RevokedAt, &out.RetainUntil)
+	if err != nil {
+		return workloadfed.KeyRevocation{}, wrapPgErr(err, "ExternalIssuerKeyRevocation", keyID)
+	}
+	return out, nil
+}
+
 // RevokeIssuerKey records an emergency key revocation by internal key ID and
 // RFC 7638 thumbprint across all generations of the provider, atomically writing
 // audit_outbox and FEDERATION_KEY_REVOKED.
@@ -866,17 +871,9 @@ SELECT thumbprint_sha256
 			return wrapPgErr(err, "ExternalIssuerKey", keyID)
 		}
 
-		err = tx.QueryRow(ctx, `
-INSERT INTO kaname.external_issuer_key_revocations (
-    id, provider_id, key_id, thumbprint_sha256, reason, revoked_by, revoked_at, retain_until
-) VALUES ($1, $2, $3, $4, $5, $6, now(), now() + make_interval(secs => $7))
-ON CONFLICT (provider_id, key_id) DO UPDATE
-   SET retain_until = GREATEST(kaname.external_issuer_key_revocations.retain_until, EXCLUDED.retain_until)
-RETURNING id, provider_id, key_id, thumbprint_sha256, reason, revoked_by, revoked_at, retain_until`,
-			revocationID, providerID, keyID, thumb, reason, actor, retainDuration.Seconds(),
-		).Scan(&out.ID, &out.ProviderID, &out.KeyID, &out.ThumbprintSHA256, &out.Reason, &out.RevokedBy, &out.RevokedAt, &out.RetainUntil)
+		out, err = insertKeyRevocationTx(ctx, tx, revocationID, providerID, keyID, thumb, reason, actor, retainDuration)
 		if err != nil {
-			return wrapPgErr(err, "ExternalIssuerKeyRevocation", keyID)
+			return err
 		}
 
 		newRev := objRev + 1
@@ -1349,11 +1346,13 @@ func (r *WorkloadFederationRepo) ConfirmExchangeAndAudit(
 	}
 
 	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		// 0. Lock kaname.accounts (FOR KEY SHARE) and verify active/non-suspended state.
+		// 0. Lock kaname.accounts (FOR KEY SHARE) and verify active/non-suspended state
+		// against kaname.active_account_ids (kaname#1061).
 		var accountActive bool
 		err := tx.QueryRow(ctx, `
-SELECT (to_jsonb(a)->>'suspended_at' IS NULL)
-       AND (COALESCE(NULLIF(to_jsonb(a)->>'status', ''), 'ACTIVE') = 'ACTIVE')
+SELECT EXISTS (
+    SELECT 1 FROM kaname.active_account_ids aa WHERE aa.account_id = a.id
+)
   FROM kaname.accounts a
  WHERE a.id = $1
    FOR KEY SHARE`, req.AccountID).Scan(&accountActive)

@@ -109,14 +109,12 @@ type AuthorizeCheckRequest struct {
 	Action string `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
 	// Optional opaque condition-evaluation context.
 	// Reserved keys:
-	//
-	//	acr_value           string  ("1" / "2" / "3")
-	//	amr_claims          list<string>  (["webauthn", "pwd"])
-	//	mfa_at              timestamp seconds
-	//	current_time        timestamp seconds (server overwrites with now())
-	//	client_ip           string  (IPv4/IPv6 literal)
-	//	device_attestation  string
-	//
+	//   acr_value           string  ("1" / "2" / "3")
+	//   amr_claims          list<string>  (["webauthn", "pwd"])
+	//   mfa_at              timestamp seconds
+	//   current_time        timestamp seconds (server overwrites with now())
+	//   client_ip           string  (IPv4/IPv6 literal)
+	//   device_attestation  string
 	// Unknown keys are passed through to FGA Conditions and ignored if no
 	// condition consumes them.
 	Context *structpb.Struct `protobuf:"bytes,4,opt,name=context,proto3" json:"context,omitempty"`
@@ -213,10 +211,9 @@ type AuthorizeCheckResponse struct {
 	Allowed bool `protobuf:"varint,1,opt,name=allowed,proto3" json:"allowed,omitempty"`
 	// Short ordered list of reasons for a deny. Empty on allow.
 	// Examples:
-	//
-	//	["mfa_fresh: acr=2 (need 3)"]
-	//	["non_expired: now() >= expires_at(2026-05-01T00:00:00Z)"]
-	//	["no path"]
+	//   ["mfa_fresh: acr=2 (need 3)"]
+	//   ["non_expired: now() >= expires_at(2026-05-01T00:00:00Z)"]
+	//   ["no path"]
 	DenyReasons []string `protobuf:"bytes,2,rep,name=deny_reasons,json=denyReasons,proto3" json:"deny_reasons,omitempty"`
 	// Timestamp at which the decision was made (truncated to seconds).
 	CheckedAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=checked_at,json=checkedAt,proto3" json:"checked_at,omitempty"`

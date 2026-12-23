@@ -146,7 +146,7 @@ func TestExpandAccess_GroupGrantResolvesToItsMembers_OnTheForm(t *testing.T) {
 	// (делегированный администратор), а не через владельца аккаунта в БД. Так
 	// проверяется именно тот путь, который остался единственным для объектов без
 	// владельца в схеме.
-	uc := NewExpandAccessUseCase(door).WithGrantAuthority(nil, door, nil)
+	uc := NewFixtureExpansion(door, nil, door, nil)
 
 	principals, truncated, err := uc.Execute(auditorCtx(), "account", "acc_A", "viewer", 0)
 	require.NoError(t, err)
@@ -174,7 +174,7 @@ func TestExpandAccess_ForeignObjectIsDeniedAndLeaksNothing_OnTheForm(t *testing.
 	ctx := context.Background()
 	seedExpandFixture(t, ctx, pool)
 
-	uc := NewExpandAccessUseCase(door).WithGrantAuthority(nil, door, nil)
+	uc := NewFixtureExpansion(door, nil, door, nil)
 
 	// Положительный контроль: на СВОЁМ объекте тот же вызывающий проходит.
 	_, _, err := uc.Execute(auditorCtx(), "account", "acc_A", "viewer", 0)

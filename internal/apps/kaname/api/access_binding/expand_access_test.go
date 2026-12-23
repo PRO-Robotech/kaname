@@ -16,6 +16,7 @@ package access_binding
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,8 +24,17 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 
+	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
+
+// NewFixtureExpansion lets the existing grant tests supply independent
+// repositories and relation doubles. Production requires one active snapshot.
+func NewFixtureExpansion(l PrincipalLister, repo Repo, rel clients.RelationStore, logger *slog.Logger) *ExpandAccessUseCase {
+	return &ExpandAccessUseCase{logger: logger, open: func(context.Context, string, string) (expansionRead, error) {
+		return expansionRead{repo: repo, relations: rel, lister: l, close: func() {}}, nil
+	}}
+}
 
 // fakeLister models the real FGA ListUsers: keyed by "type:id#relation" it returns
 // the CONCRETE principals (user:/service_account:) that hold the relation, with
@@ -63,7 +73,7 @@ func authedCtx() context.Context {
 // The gate itself is unconditional and is covered in
 // expand_access_gate_mandatory_test.go / expand_access_authz_test.go.
 func authorizedUC(l PrincipalLister) *ExpandAccessUseCase {
-	return NewExpandAccessUseCase(l).WithGrantAuthority(nil, newRecordingFGA(), nil)
+	return NewFixtureExpansion(l, nil, newRecordingFGA(), nil)
 }
 
 func TestExpandAccess_E31_GroupExpandedToConcretePrincipals(t *testing.T) {
@@ -127,7 +137,7 @@ func TestExpandAccess_AnonymousRejected(t *testing.T) {
 }
 
 func TestExpandAccess_ValidatesRequest(t *testing.T) {
-	uc := NewExpandAccessUseCase(&fakeLister{})
+	uc := NewExpandAccessUseCase(nil, nil)
 	ctx := authedCtx()
 	_, _, err := uc.Execute(ctx, "", "inst_x", "v_delete", 0)
 	require.Error(t, err, "empty object_type → INVALID_ARGUMENT")

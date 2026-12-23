@@ -85,6 +85,9 @@ func TestInviteDecisionFullContractPublicDoors(t *testing.T) {
 				editorOnly := f
 				editorOnly.actor = editor
 				requireInviteGrantDenied(t, editorOnly, email, membership, optional)
+				setSuspensionFixture(t, f.r, f.r.a, true, 0)
+				requireInviteGrantDenied(t, f, email, membership, optional)
+				setSuspensionFixture(t, f.r, f.r.a, false, 1)
 				requireInviteGranted(t, f, email, foreign, membership, optional)
 				authorityWaitReleased(t, f.r.runtime)
 			})

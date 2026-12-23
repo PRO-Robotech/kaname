@@ -51,7 +51,12 @@ const issuanceFamilyFK = "access_tokens_family_live_fk"
 // НЕ пишет: её берёт умолчание, и ключ сверяет его с живым семейством.
 const recordIssuanceSQL = `
 INSERT INTO kaname.access_tokens (jti, family_id, issued_at, expires_at)
-VALUES ($1, $2, $3, $4)`
+SELECT $1, $2, $3, $4
+ WHERE NOT EXISTS (
+    SELECT FROM kaname.token_families f
+    JOIN kaname.human_sessions s ON s.id=f.session_id
+    WHERE f.id=$2 AND s.operation_scope='account' AND NOT (` + ceremonyScopeSQL + `)
+ )`
 
 // familyRevokedOfIssuanceSQL — ЕДИНСТВЕННЫЙ оператор, читающий решение «отозвано
 // ли семейство выпуска». Второго написания в дереве нет и быть не должно: его
@@ -125,7 +130,10 @@ const issuanceBackstopMessage = "access token issuance record refused a value th
 // вместо исхода заведения. Держит сцена `RecordAccessToken` пробы
 // `oauth_ceremony_isolation_integration_test.go`.
 //
-// # ИСХОДОВ ДВА
+// # Исходы записи
+//
+// Приостановка области сессии прекращает выпуск без отзыва семейства.
+// Для проверки используются только сохранённые в БД данные сессии.
 //
 // Семейства нет либо оно отозвано — `domain.ErrAccessTokenFamilyNotLive`: это
 // решает ключ базы, а не проверка перед вставкой, и это исход ЗАВЕДЕНИЯ — выдача
@@ -150,18 +158,21 @@ func (r *OAuthCeremonyRepo) RecordAccessToken(ctx context.Context, jti, familyID
 	case !expiresAt.After(issuedAt):
 		return issuanceDefect(ctx, familyID, "expires_at", "must be after issued_at")
 	}
-	// Выпуск ОБМЕНА КОДА записывается в транзакции запроса, открытой погашением
-	// (`oauth_ceremony_vaults.go`): замок строки кода держит отставших, пока
-	// запись и пара опередившего не закреплены. Вне обмена кода — своя
-	// транзакция на названном уровне.
-	if tx, ok := requestTx(ctx); ok {
-		if _, err := tx.Exec(ctx, recordIssuanceSQL, jti, familyID, issuedAt, expiresAt); err != nil {
-			return issuanceRefusal(ctx, err, jti, familyID)
-		}
-		return nil
+	// Share the code exchange or refresh transaction when one is open.
+	// An issuer called before the unit begins still checks the bound scope
+	// in its own write. The family FK continues to decide revocation.
+	exec := r.execWriter
+	if u, ok := unitFrom(ctx); ok {
+		exec = u.tx.Exec
+	} else if tx, ok := requestTx(ctx); ok {
+		exec = tx.Exec
 	}
-	if _, err := r.execWriter(ctx, recordIssuanceSQL, jti, familyID, issuedAt, expiresAt); err != nil {
+	tag, err := exec(ctx, recordIssuanceSQL, jti, familyID, issuedAt, expiresAt)
+	if err != nil {
 		return issuanceRefusal(ctx, err, jti, familyID)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrCeremonyScopeInactive
 	}
 	return nil
 }
@@ -185,7 +196,7 @@ func issuanceDefect(ctx context.Context, familyID, field, rule string) error {
 //     дефект службы, пока перепись `checkValueLanes` объявляет таблицу
 //     написанной службой целиком (`issuanceTable: nil`). Это объявление —
 //     ЕДИНСТВЕННЫЙ дом решения «каждое значение записи производит служба»
-//     (довод — «ИСХОДОВ ДВА» у `RecordAccessToken`); писатель его спрашивает и
+//     (довод — «Исходы записи» у `RecordAccessToken`); писатель его спрашивает и
 //     выводит из него следствие на весь класс — проверки, первичный ключ, пустое
 //     значение, — поэтому ограничение, заведённое позже, решено без правки
 //     здесь. Своего суждения о полосе у писателя нет: держит

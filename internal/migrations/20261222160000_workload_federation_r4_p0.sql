@@ -298,7 +298,7 @@ CREATE TABLE kaname.federation_invalidation_events (
         ])
     ),
     CONSTRAINT federation_invalidation_events_account_fk FOREIGN KEY (account_id)
-        REFERENCES kaname.accounts (id) ON DELETE RESTRICT,
+        REFERENCES kaname.accounts (id) ON DELETE CASCADE,
     CONSTRAINT federation_invalidation_events_object_id_ck CHECK (length(object_id) BETWEEN 1 AND 128),
     CONSTRAINT federation_invalidation_events_revision_ck CHECK (object_revision >= 1)
 );

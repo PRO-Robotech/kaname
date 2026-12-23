@@ -59,6 +59,13 @@ pair lock. Exact ACTIVE creator/axes matches retain their resource identity;
 conflicting ACTIVE state and REVOKED-only history refuse installation without
 replacement. Ordinary explicit Create retains its existing replacement policy.
 
+For `GrantDelegationService.Create`, grant authority on the selected account
+allows delegation to its service accounts. When the delegate belongs to another
+account, the caller must also be authorized to read that service account.
+An unreadable foreign delegate and a missing delegate both return
+`PERMISSION_DENIED` with `permission denied` before an operation is created.
+Installation applies its own admitted administrator authority.
+
 The normal Operation is created with a fresh proposed GD ID before opening the
 writer transaction. The writer locks that pending Operation row before the pair
 lock, then checks actual current authority using the admitted production verdict

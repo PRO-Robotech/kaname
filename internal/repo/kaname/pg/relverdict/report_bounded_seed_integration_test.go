@@ -152,7 +152,12 @@ func seedBoundedStrengthPoint(t *testing.T, h *r7CostSeed, f *strFixture, p scal
 			labels = map[string]string{"env": "dev"}
 		}
 		var matches bool
-		must(t, tx.QueryRow(ctx, `SELECT labels=$1::jsonb FROM kaname.resource_mirror WHERE object_type=$2 AND object_id=$3`, strJSON(t, labels), strCatalogType, f.allowObj).Scan(&matches))
+		if p.Axis == scalegrid.AxisS {
+			must(t, tx.QueryRow(ctx, `SELECT a.labels=$1::jsonb AND d.labels=$2::jsonb
+ FROM kaname.projects a CROSS JOIN kaname.projects d WHERE a.id=$3 AND d.id=$4`, strJSON(t, labels), strJSON(t, map[string]string{"env": "dev"}), f.allowObj, f.denyObj).Scan(&matches))
+		} else {
+			must(t, tx.QueryRow(ctx, `SELECT labels=$1::jsonb FROM kaname.resource_mirror WHERE object_type=$2 AND object_id=$3`, strJSON(t, labels), strCatalogType, f.allowObj).Scan(&matches))
+		}
 		if !matches {
 			t.Fatalf("неверная раскраска особого объекта %s", f.allowObj)
 		}

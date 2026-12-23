@@ -928,8 +928,8 @@ func fullMeasurementReadonly(sql string) (bool, string) {
 		return true, "producer subject existence: closed subject kinds"
 	case "29008f7505746b7219412819a19e012a0ed89cbac143ca139f2ad3a97addbcaf":
 		return true, "native current role row"
-	case "8898e47bdcdae82f9fd1e9ced71381907e844ac236292253b7e50f62e4c8c6e0":
-		return true, "iam_group administrative verdict: fixed readonly arms and scope view"
+	case "c2f96f32b599359db73713782b0ada9316161ffec2ed66aeb0042c0527a8c591":
+		return true, "iam_group administrative verdict: fixed readonly arms, live profile and scope view"
 	case "752feef666740ee449d70d58011ce86650e13f2f68908e612ba1ef396e6b34d8":
 		return true, "role projection preliminary authored policy"
 	case "ea81c05019b330729945262033be69dfbe20f249a8e1762b0c3b8462bd3da327":
@@ -947,7 +947,7 @@ func fullMeasurementReadonly(sql string) (bool, string) {
 
 func fullMeasurementApprovedBuiltinSQL(sql string) bool {
 	switch fmt.Sprintf("%x", sha256.Sum256([]byte(sql))) {
-	case "8898e47bdcdae82f9fd1e9ced71381907e844ac236292253b7e50f62e4c8c6e0",
+	case "c2f96f32b599359db73713782b0ada9316161ffec2ed66aeb0042c0527a8c591",
 		"30ba37f3757bb017644cc8d06bbacedba1587f7ce4298f26022345ca4b946d5a":
 		return true
 	default:
@@ -968,7 +968,7 @@ func fullMeasurementBuiltinResolution(ctx context.Context, conn *pgx.Conn) (bool
  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
                   WHERE n.nspname <> 'pg_catalog' AND n.nspname=ANY(pg_catalog.current_schemas(true))
                     AND p.proname IN ('substr','array_remove','length','split_part','min','unnest',
-                                      'jsonb_typeof','jsonb_build_array','jsonb_build_object'))`).Scan(&safe)
+                                      'jsonb_typeof','jsonb_build_array','jsonb_build_object','bool_or','count'))`).Scan(&safe)
 	return safe, err
 }
 
@@ -1086,7 +1086,7 @@ FROM kaname.roles r WHERE r.id=$1 AND r.live`},
 		{"33f5c09ef262763d9dcfe33dfca620bb7e2adf2b1bc8236eaa84bae13df2d3ec", `SELECT subject_type,subject_id FROM kaname.access_binding_subjects WHERE binding_id=$1 ORDER BY subject_type,subject_id LIMIT 33`},
 		{"358002ea0acc2694daff4084685a08f59b4ee67b11c5738dccc10f9b329ce0a9", `SELECT CASE $1 WHEN 'user' THEN EXISTS(SELECT 1 FROM kaname.users WHERE id=$2) WHEN 'service_account' THEN EXISTS(SELECT 1 FROM kaname.service_accounts WHERE id=$2) WHEN 'group' THEN EXISTS(SELECT 1 FROM kaname.groups WHERE id=$2) WHEN 'system_class' THEN $2 IN ('anonymous','authenticated') ELSE false END`},
 		{"29008f7505746b7219412819a19e012a0ed89cbac143ca139f2ad3a97addbcaf", `SELECT id, cluster_id, account_id, project_id, name, description, permissions, rules, is_system, owner_module, created_at, updated_at, labels, access_labels,live FROM kaname.roles WHERE id=$1`},
-		{"8898e47bdcdae82f9fd1e9ced71381907e844ac236292253b7e50f62e4c8c6e0", `
+		{"c2f96f32b599359db73713782b0ada9316161ffec2ed66aeb0042c0527a8c591", `
 WITH RECURSIVE
 -- scope — ОБЛАСТИ, на которые может быть сделана действующая выдача: сам объект
 -- и вся его цепь предков.
@@ -1167,6 +1167,9 @@ scope(s_type, s_id, depth) AS (
              SELECT pe.parent_type, pe.parent_id
                FROM kaname.resource_scope_edge pe
               WHERE pe.object_type = s.s_type AND pe.object_id = s.s_id
+                AND CASE WHEN s.s_type = 'iam_user' AND pe.parent_type = 'account'
+    THEN EXISTS (SELECT FROM kaname.active_account_ids a WHERE a.account_id = pe.parent_id)
+    ELSE true END
               ORDER BY pe.depth
               LIMIT $12::int
            ) e
@@ -1413,6 +1416,22 @@ SELECT src.cond_name, src.cond_params, src.arm, src.object_type, src.object_id, 
       JOIN scope_distinct sc ON sc.s_type = f.object_type AND sc.s_id = f.object_id
       JOIN fact_atom fa
         ON fa.relation = f.relation
+       AND CASE WHEN f.object_type = 'iam_user' THEN (
+    SELECT count(*) = 0 OR bool_or(
+        holder.status = 'ACTIVE' AND (holder.expires_at IS NULL OR holder.expires_at > $13::timestamptz)
+        AND CASE
+            WHEN holder.scope = 1 AND holder.resource_type = 'cluster' THEN holder.resource_id = (SELECT id FROM ONLY kaname.clusters)
+            WHEN holder.scope = 2 AND holder.resource_type = 'account' THEN EXISTS (
+                SELECT FROM kaname.active_account_ids a WHERE a.account_id = holder.resource_id)
+            WHEN holder.scope = 3 AND holder.resource_type = 'project' THEN EXISTS (
+                SELECT FROM kaname.projects p JOIN kaname.active_account_ids a ON a.account_id = p.account_id
+                WHERE p.id = holder.resource_id)
+            ELSE false END
+    ) IS TRUE
+    FROM (SELECT 'iam_user:' || f.object_id AS object, f.relation, f.subject AS fga_user) wanted
+    JOIN kaname.access_binding_emitted_tuples e USING (object, relation, fga_user)
+    LEFT JOIN kaname.access_bindings holder ON holder.id = e.binding_id
+) ELSE true END
        AND CASE WHEN fa.parent_type = ''
                 THEN sc.depth = 0
                 ELSE fa.parent_type = sc.s_type
@@ -1536,7 +1555,7 @@ func fullMeasurementCheck(t *testing.T, r protocolRig, trace *fullMeasurementTra
 				reason = "unproven pg_catalog aggregate identity or visible user overload"
 			}
 		}
-		if ok && queryHash == "8898e47bdcdae82f9fd1e9ced71381907e844ac236292253b7e50f62e4c8c6e0" {
+		if ok && queryHash == "c2f96f32b599359db73713782b0ada9316161ffec2ed66aeb0042c0527a8c591" {
 			resolutionCtx := context.WithValue(ctx, fullMeasurementLabel{}, label+"_freshness_resolution")
 			var resolutionErr error
 			ok, resolutionErr = fullMeasurementFreshnessFunctionResolution(resolutionCtx, conn)

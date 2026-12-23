@@ -66,6 +66,7 @@
 
 apiVersion: iam/v1
 module: iam
+revision: 1
 
 resources:
 
@@ -80,6 +81,9 @@ resources:
     cascade:
       - {relation: any_admin, from: cluster}
     notes:
+      - before: identity_suspender
+        text: |
+          # Suspension is a platform action with no directly assignable holders.
       - before: fga_writer
         text: |
           # Explicit installation assignment only; no inherited cluster/admin authority.
@@ -180,6 +184,9 @@ resources:
           # даёт снять членство, несущее живую выдачу, поэтому «сперва отозвать права,
           # потом исключить» энфорсится конструкцией, а не памятью.
     relations:
+      - name: identity_suspender
+        definition: super_admin
+        position: beforeTiers
       - name: fga_writer
         definition: '[service_account]'
         position: beforeTiers

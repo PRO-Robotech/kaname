@@ -50,6 +50,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 	"github.com/PRO-Robotech/kaname/internal/observability/metrics"
@@ -186,7 +187,8 @@ type services struct {
 	// Полем, а не вторым построением: сужатель подписки обязан спрашивать ровно
 	// то, чем гейтится чтение, и второе значение здесь однажды уже дало два
 	// действующих источника ответа на один вопрос об одном объекте.
-	subscriptionDoor subscriptionjournal.Door
+	subscriptionDoor        subscriptionjournal.Door
+	subscriptionPublication *authzsnapshot.Store
 
 	// identityQuotaHandler — чтение квот, носителем которых является личность
 	// (число аккаунтов). ТОЛЬКО чтение: величину назначает администратор облака.
@@ -225,7 +227,8 @@ type services struct {
 	// Пока у `runServe` не было доступа к этому значению, «отдать стражу
 	// правильное» было невыполнимо — не из-за недосмотра, а из-за раскладки.
 	// Поле закрывает именно это.
-	ownGates *authzcascade.Client
+	ownGates         *authzcascade.Client
+	accountDecisions *kanamepg.PrimaryAccountDecisions
 }
 
 // ownGateWiringComplaint сообщает, почему собственным стражам авторизации iam нельзя доверять
@@ -308,6 +311,8 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	if len(referencePlans) == 1 {
 		rolePlans = referencePlans[0]
 	}
+	accountDecisions := kanamepg.NewPrimaryAccountDecisions(pool, rolePlans)
+	views := accountDecisions.PublicViews(kanameRepo)
 	_ = slavePool // kanameRepo собирается и передаётся из main()
 
 	// sharedClock — ОДИН источник моментов, сравниваемых с отсечкой отзыва-всех,
@@ -409,14 +414,14 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		WithWorkloadFederation(workloadFedRepo)
 	accountDelete := accountapp.NewDeleteAccountUseCase(kanameRepo, opsRepo).
 		WithWorkloadFederation(workloadFedRepo)
-	accountGet := accountapp.NewGetAccountUseCase(kanameRepo).
+	accountGet := accountapp.NewGetAccountUseCase(views).
 		WithRelationStore(relationStore).
 		WithWorkloadFederation(workloadFedRepo)
 	// listScanRec — съём стоимости страницы для списков с добором (kacho#653).
 	// Один экземпляр на сборку: гистограммы размечены видом ресурса.
 	listScanRec := metricsReg.NewListScanRecorder()
 
-	accountList := accountapp.NewListAccountsUseCase(kanameRepo).WithRelationStore(relationStore).
+	accountList := accountapp.NewListAccountsUseCase(views).WithRelationStore(relationStore).
 		WithListScanRecorder(listScanRec)
 	accountListAllOps := accountapp.NewListAllOperationsUseCase(kanameRepo, opsRepo).
 		WithRelationStore(relationStore, logger)
@@ -445,15 +450,15 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		// измерено 7м30с в очереди плюс 65с обхода до исчезновения кортежа.
 		WithObjectReconciler(rsabReconciler)
 	projectDelete := projectapp.NewDeleteProjectUseCase(kanameRepo, opsRepo)
-	projectGet := projectapp.NewGetProjectUseCase(kanameRepo).WithRelationStore(relationStore)
-	projectList := projectapp.NewListProjectsUseCase(kanameRepo).WithRelationStore(relationStore).
+	projectGet := projectapp.NewGetProjectUseCase(views).WithRelationStore(relationStore)
+	projectList := projectapp.NewListProjectsUseCase(views).WithRelationStore(relationStore).
 		WithListScanRecorder(listScanRec)
 	projectHandler := projectapp.NewHandler(projectCreate, projectUpdate, projectDelete, projectGet, projectList).
 		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.project", relationStore))
 
 	// UserService + InternalUserService.
-	userGet := userapp.NewGetUserUseCase(kanameRepo).WithRelationStore(relationStore)
-	userList := userapp.NewListUsersUseCase(kanameRepo).WithRelationStore(relationStore).
+	userGet := userapp.NewGetUserUseCase(views).WithRelationStore(relationStore)
+	userList := userapp.NewListUsersUseCase(views).WithRelationStore(relationStore).
 		WithListScanRecorder(listScanRec)
 	userUpdate := userapp.NewUpdateUserUseCase(kanameRepo, opsRepo).
 		// То же исправление задержки отзыва, что у accountUpdate выше: iam.user выбирается по меткам,
@@ -465,6 +470,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	userInvite := userapp.NewInviteUserUseCase(kanameRepo, opsRepo, relationStore).
 		// Both public entry points require the selected profile's signed runner.
 		WithInviteDecisions(nil).
+		WithLegacyRPCDisabled(cfg.Invite.DisableLegacyRPC).
 		WithRelationStore(relationStore, logger).
 		WithObjectReconciler(rsabReconciler).
 		// Срок строки приглашения (приёмка ID-MAIL-1, §10 п. 22). Величина
@@ -484,11 +490,12 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// Повторная отправка письма приглашения — то, что приходит взамен снятого
 	// поля ссылки (ID-MAIL-1, §10 п. 9). Право приглашать спрашивается у того
 	// же клиента, что у Invite; ограничение частоты и счётчик — те же.
-	userResendInvite := userapp.NewResendInviteUseCase(kanameRepo, opsRepo, relationStore,
+	userResendInvite := userapp.NewResendInviteUseCase(views, opsRepo, accountDecisions,
 		inviteMailRateLimit(cfg), metricsReg.InviteMailIntentRecorder())
 	// Unblock доступен после подключения подписанной команды выбранного профиля.
 	userHandler := userapp.NewHandler(userGet, userList, userUpdate, userDelete, userInvite,
 		userBlock, nil, userRemoveFromAccount).
+		WithGetByMembership(userapp.NewGetUserByMembershipUseCase(views).WithRelationStore(relationStore)).
 		WithResendInvite(userResendInvite).
 		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.user", relationStore))
 	internalUserHandler := userapp.NewInternalHandler(userGet)
@@ -505,8 +512,8 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		// пути RegisterResource.
 		WithObjectReconciler(rsabReconciler, logger)
 	saDelete := serviceaccountapp.NewDeleteServiceAccountUseCase(kanameRepo, opsRepo)
-	saGet := serviceaccountapp.NewGetServiceAccountUseCase(kanameRepo).WithRelationStore(relationStore)
-	saList := serviceaccountapp.NewListServiceAccountsUseCase(kanameRepo).WithRelationStore(relationStore).
+	saGet := serviceaccountapp.NewGetServiceAccountUseCase(views).WithRelationStore(relationStore)
+	saList := serviceaccountapp.NewListServiceAccountsUseCase(views).WithRelationStore(relationStore).
 		WithListScanRecorder(listScanRec)
 	// Disable / Enable — писатели состояния, определяющего, может ли служебная
 	// учётная запись аутентифицироваться. Хук токена, выдача ключей
@@ -532,8 +539,8 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		// задержка отзыва равна глубине очереди сверки FIFO (измерено 7м30с).
 		WithObjectReconciler(rsabReconciler, logger)
 	groupDelete := groupapp.NewDeleteGroupUseCase(kanameRepo, opsRepo)
-	groupGet := groupapp.NewGetGroupUseCase(kanameRepo).WithRelationStore(relationStore)
-	groupList := groupapp.NewListGroupsUseCase(kanameRepo).WithRelationStore(relationStore).
+	groupGet := groupapp.NewGetGroupUseCase(views).WithRelationStore(relationStore)
+	groupList := groupapp.NewListGroupsUseCase(views).WithRelationStore(relationStore).
 		WithListScanRecorder(listScanRec)
 	// Р3 (kaname#1037): участник в группу с действующими выдачами — только с правом
 	// выдавать на каждой их области; та же дверь решения, что у
@@ -544,7 +551,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// ListMembers называет группу в запросе, поэтому повторно спрашивает модель об
 	// этой группе по `v_list` — тому же отношению, которое требует входная дверь,
 	// и на том же уровне, что уже есть у двух соседних чтений.
-	groupListMembers := groupapp.NewListMembersUseCase(kanameRepo).WithRelationStore(relationStore)
+	groupListMembers := groupapp.NewListMembersUseCase(views).WithRelationStore(relationStore)
 	groupHandler := groupapp.NewHandler(groupCreate, groupUpdate, groupDelete, groupGet, groupList,
 		groupAdd, groupRemove, groupListMembers).
 		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.group", relationStore))
@@ -617,11 +624,11 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// ПОЛЬЗОВАТЕЛЬСКИЕ роли проверяются по объектам тем же множеством FGA v_list, что и List
 	// (чтение равно применению, D-45). relationStore всегда не nil, поэтому Get пользовательской роли
 	// закрывается отказом при сбое FGA (Unavailable, D-47), не раскрывая тело.
-	roleGet := roleapp.NewGetRoleUseCase(kanameRepo, catalogSource).WithRelationStore(relationStore)
+	roleGet := roleapp.NewGetRoleUseCase(views, catalogSource).WithRelationStore(relationStore)
 	// roleList — фильтрация области по объектам: множество FGA v_list на
 	// iam_role пересекается с каталогом (системные роли проходят мимо). relationStore
 	// всегда не nil, поэтому List закрывается отказом при сбое FGA (D-47).
-	roleList := roleapp.NewListRolesUseCase(kanameRepo, catalogSource).WithRelationStore(relationStore).
+	roleList := roleapp.NewListRolesUseCase(views, catalogSource).WithRelationStore(relationStore).
 		WithListScanRecorder(listScanRec)
 	roleHandler := roleapp.NewHandler(roleCreate, roleUpdate, roleDelete, roleGet, roleList).
 		RequireRoleMutationAuthority().
@@ -663,10 +670,10 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// (дверь решения) удовлетворяет ОБОИМ портам: RelationStore (Check) и RelationQueries
 	// (контекстная и постраничная формы); WithRelationQueries провязывает базовую
 	// видимость по объектам.
-	abGet := accessbindingapp.NewGetAccessBindingUseCase(kanameRepo).
+	abGet := accessbindingapp.NewGetAccessBindingUseCase(views).
 		WithRelationStore(relationStore, logger).
 		WithRelationQueries(relationStore)
-	abListByScope := accessbindingapp.NewListByScopeUseCase(kanameRepo).
+	abListByScope := accessbindingapp.NewListByScopeUseCase(views).
 		WithRelationStore(relationStore, logger).
 		WithRelationQueries(relationStore)
 	// F11 (IAM-1-32): единый List — проталкивание viewer ∪ v_list (тот же базовый
@@ -680,7 +687,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// из ОДНОЙ точки чтения — иначе две поверхности об одном предмете расходятся
 	// молча. Читатель тот же, что обслуживает `InternalClusterService.ListAdmins`:
 	// второй завёл бы второй способ ответить на один вопрос.
-	abList := accessbindingapp.NewListUseCase(kanameRepo).
+	abList := accessbindingapp.NewListUseCase(views).
 		WithRelationStore(relationStore).
 		WithRelationQueries(relationStore).
 		WithClusterAdmins(kanamepg.NewClusterAdminGrantReader(pool)).
@@ -691,10 +698,10 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// и делегированного распорядителя, RelationQueries сужает СТРАНИЦУ полосы
 	// распорядителя построчно (kacho#1354). Непровязанный порт этим чтением
 	// ОТКАЗЫВАЕТ — провязка здесь не удобство, а условие работоспособности полосы.
-	abListBySub := accessbindingapp.NewListBySubjectUseCase(kanameRepo).
+	abListBySub := accessbindingapp.NewListBySubjectUseCase(views).
 		WithRelationStore(relationStore, logger).
 		WithRelationQueries(relationStore)
-	abListByAcc := accessbindingapp.NewListByAccountUseCase(kanameRepo).
+	abListByAcc := accessbindingapp.NewListByAccountUseCase(views).
 		WithRelationStore(relationStore, logger).
 		WithRelationQueries(relationStore)
 	// ListSubjectPrivileges — обогащённое чтение себя либо администратором аккаунта.
@@ -704,26 +711,21 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// вызывающего (kacho#1354). Непровязанный порт этим чтением ОТКАЗЫВАЕТ, поэтому
 	// провязка здесь — не удобство, а условие работоспособности полосы
 	// распорядителя аккаунта.
-	abListSubjPriv := accessbindingapp.NewListSubjectPrivilegesUseCase(kanameRepo).
+	abListSubjPriv := accessbindingapp.NewListSubjectPrivilegesUseCase(views).
 		WithRelationStore(relationStore, logger).
 		WithRelationQueries(relationStore)
 	// ListAssignableRoles — роли, допустимые для привязки к ресурсу,
 	// с аннотацией scope_group. Тот же страж полномочий выдачи, что у ListByScope/Create
 	// (RelationStore провязан, чтобы пути полномочий делегированного администратора и области кластера
 	// разрешались).
-	abListAssignable := accessbindingapp.NewListAssignableRolesUseCase(kanameRepo).
+	abListAssignable := accessbindingapp.NewListAssignableRolesUseCase(views).
 		WithRelationStore(relationStore, logger)
 	// Аудит ListByRole (тот же фильтр области по полномочиям выдачи, что у
 	// других RPC List) и аудит действующих субъектов ExpandAccess
 	// (раскрывает множества пользователей групп через ListSubjects двери).
-	abListByRole := accessbindingapp.NewListByRoleUseCase(kanameRepo).
+	abListByRole := accessbindingapp.NewListByRoleUseCase(views).
 		WithRelationStore(relationStore, logger)
-	// ExpandAccess: дверь решения также раскрывает множества пользователей (ListSubjects)
-	// И RelationStore для стража полномочий выдачи по объекту (В3 — вызывающий может
-	// раскрывать «кто может X» только на объектах, которыми им разрешено управлять, по
-	// ТОМУ ЖЕ предикату requireGrantAuthority, который применяют ListByScope/ListByRole).
-	abExpandAccess := accessbindingapp.NewExpandAccessUseCase(relationStore).
-		WithGrantAuthority(kanameRepo, relationStore, logger)
+	abExpandAccess := accessbindingapp.NewExpandAccessUseCase(accountDecisions, logger)
 	// Делегированный путь права выдавать (kaname#986, Р2): делегат выдаёт, отзывает
 	// и удаляет выдачи в пределах своего делегирования. Один экземпляр на три глагола
 	// — тот же, что у мира проб (`gdWireGrantPath`).
@@ -738,8 +740,8 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	grantDelegationRevoke := grantdelegationapp.NewRevokeGrantDelegationUseCase(kanameRepo, opsRepo).WithRelationStore(relationStore, logger)
 	grantDelegationHandler := grantdelegationapp.NewHandler(
 		grantDelegationCreate,
-		grantdelegationapp.NewGetGrantDelegationUseCase(kanameRepo).WithRelationStore(relationStore),
-		grantdelegationapp.NewListGrantDelegationsUseCase(kanameRepo).WithRelationStore(relationStore),
+		grantdelegationapp.NewGetGrantDelegationUseCase(views).WithRelationStore(relationStore),
+		grantdelegationapp.NewListGrantDelegationsUseCase(views).WithRelationStore(relationStore),
 		grantDelegationRevoke,
 	).WithUpdate(grantDelegationUpdate)
 
@@ -754,7 +756,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		WithRevoke(abRevoke)
 
 	// ── Провязка ядра авторизации ─────────────────────────────────────────────────
-	authzServices := buildAuthZServices(kanameRepo, relationStore, kanamepg.NewHumanSessionRepo(pool),
+	authzServices := buildAuthZServices(views, relationStore, accountDecisions, kanamepg.NewHumanSessionRepo(pool),
 		catalogSource, listSubjectsAliases, metricsReg, cfg.AuthN.Mode.IsProduction(), moduleRoster)
 	// InternalIAMService — LookupSubject (для перехватчика аутентификации
 	// api-gateway) и Check (делегирует AuthorizeService.CheckRelation
@@ -762,7 +764,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// на внешнем эндпоинте (запрет #6). Прежнее «только прямой gRPC» здесь
 	// неверно — api-gateway также выставляет эти два метода по REST на своём
 	// ВНУТРЕННЕМ мультиплексоре; инвариант — внутренний доступ, а не прямой gRPC.
-	lookupSubject := internaliamapp.NewLookupSubjectUseCase(kanameRepo)
+	lookupSubject := internaliamapp.NewLookupSubjectUseCase(views)
 	// SEC-C — прокси FGA: RegisterResource / UnregisterResource ставят
 	// кортеж иерархии владельца в kaname.fga_outbox в одной транзакции писателя, из которой
 	// триггер сворачивает прямой факт в том же коммите. Минимальные полномочия обеспечивает
@@ -928,7 +930,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		WithAdminChecker(relationStore).
 		// F5 (IAM-1-13): GetRoleCompiled — внутренняя проекция скомпилированных прав
 		// (две проекции; публичный RoleService несёт только rules[]).
-		WithRoleCompiledReader(roleapp.NewGetRoleCompiledUseCase(kanameRepo))
+		WithRoleCompiledReader(roleapp.NewGetRoleCompiledUseCase(views))
 	// ЧИТАТЕЛЬ ПЕРЕПИСИ ИСХОДОВ ПОЛОСЫ БАЗОВОГО СЕКРЕТА — вплотную к построению
 	// (kaname#379). Наружу полоса отвечает одним отказом на любую причину;
 	// отсечка отзыва-всех, «строки нет» и «секрет не тот» различимы только в
@@ -1094,6 +1096,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	moduleEditions := kanamepg.NewCatalogRepo(pool)
 	makeModuleHandler := func(writer *kanamepg.CatalogWriteRepo) *moduleapp.Handler {
 		moduleApplier := modulecatalog.NewVerbApplier(writer)
+		moduleApplier = moduleApplier.WithDeliveryContract(cfg.Manifests.Contract)
 		return moduleapp.NewHandler(
 			moduleapp.NewPlanUseCase(moduleDelivery, catalogRows, modulePlanState).WithAdminChecker(relationStore),
 			moduleapp.NewApplyUseCase(moduleDelivery, moduleApplier, opsRepo, logger).WithAdminChecker(relationStore),
@@ -1180,6 +1183,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 
 		// ЗНАЧЕНИЕ, которое держат стражи, собираемые в runServe.
 		ownGates:          relationStore,
+		accountDecisions:  accountDecisions,
 		bindingReconciler: rsabReconciler,
 	}
 }
@@ -1373,7 +1377,7 @@ type authzServiceBundle struct {
 //
 // catalogSource — каталог модулей из живых строк, тот же экземпляр, что у ролей и
 // выдач: из него вопрос анонимной самопроверки берёт глагол типа (kaname#994).
-func buildAuthZServices(kanameRepo kanamerepo.Repository, ownGates *authzcascade.Client,
+func buildAuthZServices(kanameRepo kanamerepo.Repository, ownGates *authzcascade.Client, decisions *kanamepg.PrimaryAccountDecisions,
 	sessions service.SessionRecords, catalogSource catalog.Source, listSubjectsAliases map[string]service.ListSubjectsActionTarget,
 	metricsReg *metrics.Registry, prodMode bool, modules moduleidentity.Roster) authzServiceBundle {
 
@@ -1385,6 +1389,7 @@ func buildAuthZServices(kanameRepo kanamerepo.Repository, ownGates *authzcascade
 		Relations:           ownGates,
 		ClusterAdminChecker: ownGates,
 		SessionRecords:      sessions,
+		AccountDecisions:    decisions,
 		Catalog:             catalogSource,
 		ListSubjectsAliases: listSubjectsAliases,
 	})
@@ -1412,7 +1417,7 @@ func buildAuthZServices(kanameRepo kanamerepo.Repository, ownGates *authzcascade
 		edgeAuthz = metrics.NewInstrumentedSubjectAuthorizer(authSvc, metricsReg)
 	}
 	authzH := authorizeapp.NewHandler(edgeAuthz, whoAmIUC).
-		WithCallerAuthority(ownGates).
+		WithCallerAuthority(decisions).
 		WithInsecureAnonymousPeer(!prodMode).
 		WithModuleRoster(modules)
 

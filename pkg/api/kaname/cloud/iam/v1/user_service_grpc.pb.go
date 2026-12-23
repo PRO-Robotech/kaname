@@ -24,6 +24,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	UserService_Get_FullMethodName               = "/kaname.cloud.iam.v1.UserService/Get"
+	UserService_GetByMembership_FullMethodName   = "/kaname.cloud.iam.v1.UserService/GetByMembership"
 	UserService_List_FullMethodName              = "/kaname.cloud.iam.v1.UserService/List"
 	UserService_Invite_FullMethodName            = "/kaname.cloud.iam.v1.UserService/Invite"
 	UserService_ResendInvite_FullMethodName      = "/kaname.cloud.iam.v1.UserService/ResendInvite"
@@ -55,7 +56,14 @@ const (
 type UserServiceClient interface {
 	// Returns the specified User resource.
 	Get(ctx context.Context, in *GetUserRequest, opts ...grpc.CallOption) (*User, error)
-	// Retrieves the list of User resources scoped by Account.
+	// Returns the profile of the user linked to the specified membership.
+	// The profile contains id, email, display_name, invite_status and created_at.
+	// Returns NOT_FOUND when access is denied, the membership is missing, or its
+	// account is suspended.
+	GetByMembership(ctx context.Context, in *GetUserByMembershipRequest, opts ...grpc.CallOption) (*User, error)
+	// Lists users. With account_id, each returned user passes the profile read
+	// check on their membership in that account and uses the GetByMembership
+	// projection. An account with no visible profiles returns an empty page.
 	List(ctx context.Context, in *ListUsersRequest, opts ...grpc.CallOption) (*ListUsersResponse, error)
 	// Invite a user by email. Если user уже invited в этот Account
 	// (idempotent re-invite) — Operation возвращается, AB опционально создается.
@@ -435,6 +443,16 @@ func (c *userServiceClient) Get(ctx context.Context, in *GetUserRequest, opts ..
 	return out, nil
 }
 
+func (c *userServiceClient) GetByMembership(ctx context.Context, in *GetUserByMembershipRequest, opts ...grpc.CallOption) (*User, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(User)
+	err := c.cc.Invoke(ctx, UserService_GetByMembership_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *userServiceClient) List(ctx context.Context, in *ListUsersRequest, opts ...grpc.CallOption) (*ListUsersResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListUsersResponse)
@@ -563,7 +581,14 @@ func (c *userServiceClient) ListOperations(ctx context.Context, in *ListUserOper
 type UserServiceServer interface {
 	// Returns the specified User resource.
 	Get(context.Context, *GetUserRequest) (*User, error)
-	// Retrieves the list of User resources scoped by Account.
+	// Returns the profile of the user linked to the specified membership.
+	// The profile contains id, email, display_name, invite_status and created_at.
+	// Returns NOT_FOUND when access is denied, the membership is missing, or its
+	// account is suspended.
+	GetByMembership(context.Context, *GetUserByMembershipRequest) (*User, error)
+	// Lists users. With account_id, each returned user passes the profile read
+	// check on their membership in that account and uses the GetByMembership
+	// projection. An account with no visible profiles returns an empty page.
 	List(context.Context, *ListUsersRequest) (*ListUsersResponse, error)
 	// Invite a user by email. Если user уже invited в этот Account
 	// (idempotent re-invite) — Operation возвращается, AB опционально создается.
@@ -936,6 +961,9 @@ type UnimplementedUserServiceServer struct{}
 func (UnimplementedUserServiceServer) Get(context.Context, *GetUserRequest) (*User, error) {
 	return nil, status.Error(codes.Unimplemented, "method Get not implemented")
 }
+func (UnimplementedUserServiceServer) GetByMembership(context.Context, *GetUserByMembershipRequest) (*User, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetByMembership not implemented")
+}
 func (UnimplementedUserServiceServer) List(context.Context, *ListUsersRequest) (*ListUsersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method List not implemented")
 }
@@ -1004,6 +1032,24 @@ func _UserService_Get_Handler(srv interface{}, ctx context.Context, dec func(int
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(UserServiceServer).Get(ctx, req.(*GetUserRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _UserService_GetByMembership_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetUserByMembershipRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UserServiceServer).GetByMembership(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: UserService_GetByMembership_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UserServiceServer).GetByMembership(ctx, req.(*GetUserByMembershipRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1216,6 +1262,10 @@ var UserService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Get",
 			Handler:    _UserService_Get_Handler,
+		},
+		{
+			MethodName: "GetByMembership",
+			Handler:    _UserService_GetByMembership_Handler,
 		},
 		{
 			MethodName: "List",

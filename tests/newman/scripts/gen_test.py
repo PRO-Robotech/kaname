@@ -1209,6 +1209,153 @@ def test_refused_project_delete_requires_a_committed_child_and_grant():
     assert "pm.expect.fail('keepGrantsAcbId was not confirmed')" in delete
 
 
+def test_1251_account_delete_and_project_create_retry_only_a_confirmed_rollback():
+    import re
+    import subprocess
+
+    driver = r"""
+const assert = require('node:assert/strict');
+const {submit, poll, confirm, check, history, op, cap, receipt} = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map();
+const replaceIn = text => text.replace(/\{\{(\w+)\}\}/g, (literal, key) => env.get(key) ?? literal);
+function run(step, body, code=200) {
+  const out = {next:null, errors:[], skipped:false};
+  let time = 0;
+  const pm = {
+    info: {requestName:step.name},
+    variables: {get:k=>env.get(k), has:k=>env.has(k), replaceIn},
+    request: {url:step.url, headers:{upsert:()=>{}}},
+    response: {code, json:()=>{if (body === undefined) throw new Error('invalid JSON'); return body;},
+               text:()=>JSON.stringify(body)},
+    environment: {get:k=>env.get(k), set:(k,v)=>env.set(k,v), unset:k=>env.delete(k)},
+    execution: {setNextRequest:n=>{out.next=n;}, skipRequest:()=>{out.skipped=true;}},
+    test: (name, fn) => {try {fn();} catch (error) {out.errors.push(name + ': ' + error.message);}},
+    expect: Object.assign(v=>({to:{eql:w=>assert.deepEqual(v,w), match:r=>assert.match(v,r),
+      be:{a:t=>assert.equal(typeof v,t), oneOf:values=>assert(values.includes(v))}}}), {fail:assert.fail}),
+  };
+  for (const script of [step.pre, step.test]) {
+    if (!out.skipped) new Function('pm','Date',script)(pm,{now:()=>time+=500});
+  }
+  return out;
+}
+const ok = next => ({next, errors:[], skipped:false});
+function reject(result) {
+  assert.equal(result.next,null);
+  assert(result.errors.length > 0);
+}
+const error = {code:10, message:'conflicting concurrent change, the operation was not applied; submit a new request',
+               details:[]};
+const {response, ...publicFields} = receipt;
+const pending = id => ({...publicFields, id, done:false});
+const aborted = id => ({...publicFields, id, done:true, error});
+const success = id => ({...receipt, id});
+const start = () => {
+  env.clear();
+  for (const [k,v] of Object.entries({ownRestBaseUrl:'http://own', baseUrl:'http://gateway', runId:'1251',
+    aid30Xg:'godjee-aid30', accountAId:'acc1', jwtAccountAdminA:'token', jwtHumanAidAdm30:'token',
+    jwtHumanAidAdm30StepUp:'stepup', keepGrantsProjectId:'stale', [op]:'iopstale'})) env.set(k,v);
+  assert.deepEqual(run(submit,pending('iop1')),ok(null));
+  assert.equal(env.get(op),'iop1');
+};
+const observe = (body,status) => run(poll,body,status);
+const rollback = () => assert.deepEqual(observe(aborted('iop1')),ok(submit.name));
+start();
+assert.deepEqual(observe(success('iop1')),ok(null));
+start();
+assert.deepEqual(observe(pending('iop1')),ok(poll.name));
+rollback();
+assert.deepEqual(run(submit,pending('iop2')),ok(null));
+assert.equal(env.get(op),'iop2');
+assert.deepEqual(observe(success('iop2')),ok(null));
+if (history) {
+  reject(run(confirm, aborted('iop2')));
+  reject(run(confirm, success('iop1')));
+  reject(run(confirm, pending('iop2')));
+  assert.deepEqual(run(confirm, success('iop2')),ok(null));
+  const row = {id:'prj1',accountId:'acc1',name:'prjkeepgrants-1251'};
+  assert(!env.has('keepGrantsProjectId'));
+  reject(run(check,{projects:[row,{...row,id:'prj2'}]}));
+  assert.deepEqual(run(check,{projects:[row]}),ok(null));
+  reject(run(history,{operations:[{...success('iop1'),description:'Create',createdAt:'2026-01-01T00:00:00Z'}]}));
+  assert(!env.has('keepGrantsProjectId'));
+  assert.deepEqual(run(confirm,success('iop2')),ok(null));
+  assert.deepEqual(run(check,{projects:[row]}),ok(null));
+  assert.deepEqual(run(history,{operations:[{...success('iop2'),description:'Create',createdAt:'2026-01-01T00:00:00Z'}]}),ok(null));
+  assert.equal(env.get('keepGrantsProjectId'),'prj1');
+} else {
+  reject(run(check,{id:'godjee-aid30'}));
+  assert.deepEqual(run(check,{code:5,message:'Account godjee-aid30 not found'},404),ok(null));
+}
+
+for (const [body,status] of [
+  [aborted('iop2'),200], [aborted('iop1'),503], [aborted('iop1'),404], [undefined,200],
+  [{...aborted('iop1'),done:false},200], [{...aborted('iop1'),done:'true'},200],
+  [{...aborted('iop1'),response:null},200], [{...aborted('iop1'),metadata:{}},200],
+  [{...aborted('iop1'),error:{...error, code:9}},200],
+  [{...aborted('iop1'),error:{...error, code:'10'}},200],
+  [{...aborted('iop1'),error:{...error, details:[{}]}},200],
+  [{...aborted('iop1'),error:{...error, message:'conflicting concurrent change, retry the request'}},200],
+  [{...aborted('iop1'),error:{...error, message:error.message+'!'}},200],
+  [{...success('iop1'),error:null},200],
+  [{...success('iop1'),response:{...response,value:{id:'provisional'}}},200],
+]) {
+  start();
+  reject(observe(body,status));
+  if (history) assert(!env.has('keepGrantsProjectId'));
+}
+for (const [body,status] of [[pending('iop1'),200],[pending('iop2'),404],[pending('iop2'),403],
+                            [{code:10,message:error.message},409],[{done:false},200],[undefined,200]]) {
+  start();
+  rollback();
+  reject(run(submit,body,status));
+  assert(!env.has(op));
+  assert(observe(success('iop1')).skipped);
+}
+for (const invalid of [aborted('iop2'),success('iop1')]) {
+  start();
+  rollback();
+  assert.deepEqual(run(submit,pending('iop2')),ok(null));
+  reject(observe(invalid));
+}
+start();
+for (let i=0; i<cap; i++) assert.deepEqual(observe(pending('iop1')),ok(poll.name));
+reject(observe(aborted('iop1')));
+start();
+for (let i=1; i<cap; i++) assert.deepEqual(observe(pending('iop1')),ok(poll.name));
+rollback();
+assert.deepEqual(run(submit,pending('iop2')),ok(null));
+reject(observe(pending('iop2')));
+"""
+    scenarios = [
+        ("iam-account", "IAM-ACC-ID-30", "delete-xg", "delete-xg-await", "xg-is-gone", None),
+        ("iam-project", "IAM-PRJ-DL-STATE-REFUSAL-KEEPS-GRANTS", "create-grants-host-project", "poll-op",
+         "create-grants-host-project-read-created", "create-grants-host-project-verify-creation"),
+    ]
+    fixture = Path(__file__).resolve().parents[3] / "internal/repo/kaname/pg/testdata/operation_success.json"
+    wire_receipt = json.loads(fixture.read_text())
+    failures = []
+    for collection, case_id, submit, poll, check, history in scenarios:
+        module = gen.load_cases_module(gen.CASES_DIR / f"{collection}.py", gen._INJECTED,
+                                       before=gen._reset_step_name_counters)
+        items = _items(next(case for case in module.CASES if case.id == case_id))
+
+        def script(name):
+            item = items[name]
+            return {"name": item["name"], "url": gen._url_raw(item),
+                    "pre": _script(item, "prerequest"), "test": _script(item, "test")}
+
+        receipt = script(poll)
+        op = re.search(r"/operations/\{\{(\w+)\}\}", receipt["url"])[1]
+        scripts = {"submit": script(submit), "poll": receipt, "check": script(check),
+                   "history": script(history) if history else None, "op": op, "cap": gen.POLL_CAP,
+                   "confirm": script("assert-op-success") if history else None, "receipt": wire_receipt}
+        proc = subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True,
+                              capture_output=True, timeout=15)
+        if proc.returncode:
+            failures.append(f"{case_id}: {proc.stderr}")
+    assert not failures, "\n".join(failures)
+
+
 def test_visibility_fixtures_retry_only_rolled_back_creates_and_finish_before_parity_bindings():
     fixture = gen.load_cases_module(gen.CASES_DIR / "rbac-visibility-set.py", gen._INJECTED,
                                     before=gen._reset_step_name_counters)

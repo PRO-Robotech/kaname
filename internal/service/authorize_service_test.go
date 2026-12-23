@@ -10,8 +10,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/catalog"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 )
 
@@ -259,6 +261,45 @@ func TestAuthorize_CheckRelation_RichDenyAlso(t *testing.T) {
 	// No action available on CheckRelation — action segment must NOT appear.
 	if strings.Contains(got, "(action") {
 		t.Errorf("unexpected action segment in CheckRelation deny: %q", got)
+	}
+}
+
+type closedAccountDecisions struct{ err error }
+
+func (d closedAccountDecisions) WithAccountDecisions(_ context.Context, _ []ResourceRef, read func(DecisionReader, time.Time, []bool) error) error {
+	if d.err != nil {
+		return d.err
+	}
+	return read(struct{ DecisionReader }{}, time.Unix(100, 0), []bool{false})
+}
+
+func TestAuthorize_CheckRelation_ScopeGrantDenyReason(t *testing.T) {
+	const scopeGrant = "scope_grant:account|acc_a|compute_instance"
+	for _, tc := range []struct {
+		name, subject, relation, object, reason string
+		scopeErr                                error
+	}{
+		{
+			name: "retired scope grant", subject: "user:usr_bob", relation: "v_delete", object: scopeGrant,
+			reason: `subject user:usr_bob lacks relation "v_delete" on scope_grant:account|acc_a|compute_instance; no direct relations granted`,
+		},
+		{name: "anonymous", subject: domain.SpeakerAnonymous, relation: "v_delete", object: scopeGrant},
+		{name: "suspended account project", subject: "user:usr_bob", relation: "v_get", object: "project:prj_a"},
+		{name: "primary unavailable", subject: "user:usr_bob", relation: "v_delete", object: scopeGrant, scopeErr: iamerr.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewAuthorizeService(AuthorizeServiceConfig{AccountDecisions: closedAccountDecisions{err: tc.scopeErr}})
+			got, err := svc.CheckRelation(t.Context(), CheckRelationRequest{Subject: tc.subject, Relation: tc.relation, Object: tc.object})
+			if !errors.Is(err, tc.scopeErr) {
+				t.Fatalf("got error %v, want %v", err, tc.scopeErr)
+			}
+			if tc.scopeErr != nil {
+				return
+			}
+			if got == nil || got.Allowed || strings.Join(got.DenyReasons, "; ") != tc.reason {
+				t.Fatalf("got %+v, want allowed=false reason=%q", got, tc.reason)
+			}
+		})
 	}
 }
 

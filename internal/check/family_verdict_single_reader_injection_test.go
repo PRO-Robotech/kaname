@@ -38,6 +38,7 @@ func familyRevokedOf(string) (bool, error) { return false, nil }
 	fvRuleSrc = `package tokenrevocation
 
 import "github.com/golang-jwt/jwt/v5"
+import owner "github.com/PRO-Robotech/kaname/internal/domain"
 
 type FamilyReader interface{ FamilyRevoked(jti string) (bool, error) }
 
@@ -53,6 +54,7 @@ const (
 )
 
 func Keys(claims jwt.MapClaims) []string {
+	_, _ = claims[owner.ClaimPrincipalType], claims[owner.ClaimPrincipalID]
 	var out []string
 	if sub, _ := claims["sub"].(string); sub != "" {
 		out = append(out, sub)
@@ -246,6 +248,18 @@ func familyKey(claims jwt.MapClaims) string {
 	if len(found) != 1 || !strings.Contains(found[0], "kaname_token_family_id") ||
 		!strings.Contains(found[0], "tokenrevocation/family_key.go") {
 		t.Fatalf("ключ семейства среди ключей отсечки обязан дать ОДНУ находку с именем и координатой, получено %v", found)
+	}
+}
+
+func TestFamilyVerdictGate_DomainClaimNeedsAnExactImportAndName(t *testing.T) {
+	for _, line := range []string{
+		`import d "other/domain"` + "\n" + `func read(c jwt.MapClaims) any { return c[d.ClaimPrincipalID] }`,
+		`import d "github.com/PRO-Robotech/kaname/internal/domain"` + "\n" + `func read(c jwt.MapClaims) any { return c[d.Unlisted] }`,
+	} {
+		census, found := fvFindings(t, fvRuleWith("package tokenrevocation\nimport \"github.com/golang-jwt/jwt/v5\"\n"+line))
+		if len(found) != 1 || len(census.UnresolvedClaims) != 1 {
+			t.Fatalf("unknown selector must remain unresolved: %v", found)
+		}
 	}
 }
 

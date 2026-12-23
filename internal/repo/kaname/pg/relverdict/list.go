@@ -279,6 +279,11 @@ needed_candidate AS MATERIALIZED (
              -- (ND-08). Любая вложенная строка здесь консервативно проходит.
              WHERE rs.container_type IS NOT NULL OR ({{necessary_object_predicate}})
         )
+     -- Кандидатов уже не больше $4. Сохраняем ту же границу при
+     -- материализации отобранных корней. Скалярный подзапрос меняет
+     -- оценку кардинальности в PostgreSQL 16. Иначе даже при пустом
+     -- отборе каждый заход тратит секунды на JIT неисполняемой рекурсии.
+     LIMIT (SELECT $4::int)
 ),
 adjudicated AS MATERIALIZED (
 SELECT c.object_id,
@@ -360,6 +365,7 @@ SELECT c.object_id,
                              SELECT parent_type, parent_id, depth FROM fallback
                               WHERE NOT EXISTS (SELECT 1 FROM physical)
                             ) pe
+                      WHERE ` + profileParentSQL + `
                       ORDER BY pe.depth
                       LIMIT $12::int
                    ) e
@@ -401,6 +407,7 @@ SELECT c.object_id,
             ON sc.s_type = f.object_type AND sc.s_id = f.object_id
           JOIN fact_atom fa
             ON fa.relation = f.relation
+           AND ` + profileFactSQL + `
            AND CASE WHEN fa.parent_type = ''
                     THEN sc.depth = 0
                     ELSE fa.parent_type = sc.s_type
@@ -418,6 +425,7 @@ SELECT c.object_id,
             ON sc.s_type = f.object_type AND sc.s_id = f.object_id
           JOIN fact_atom fa
             ON fa.relation = f.relation
+           AND ` + profileFactSQL + `
            AND CASE WHEN fa.parent_type = ''
                     THEN sc.depth = 0
                     ELSE fa.parent_type = sc.s_type
@@ -509,6 +517,9 @@ func listQuerySQL(labelTable string, nesting bool) (string, error) {
 // одном снимке значило бы обещать больше, чем обещает курсор между страницами, —
 // то есть обещать разное на соседних границах одного и того же обхода.
 func List(ctx context.Context, q pgx.Tx, in ListQuery) (ids []string, nextAfterID string, err error) {
+	if in.ObjectType == "membership" {
+		return nil, "", errMembershipEnumeration
+	}
 	if in.Subject == "" || in.ObjectType == "" || in.Relation == "" {
 		return nil, "", fmt.Errorf("relverdict: неполный вопрос перечисления %+v — пустая "+
 			"часть делает ответ бессмысленным, а пустой список за него неотличим от "+

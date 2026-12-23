@@ -46,15 +46,15 @@ func TestPresentedCred_R4InvalidationAndExpClamp(t *testing.T) {
 		return err
 	}
 
-	// Initial call succeeds and populates cache (clamped to exp = +10s, not 30s).
+	// Initial call succeeds; service_account tokens always re-verify live state
+	// without relying on a stale positive cache entry (kaname#906 + R4 E03).
 	require.NoError(t, invoke())
 	askedBefore := s.revs.askedTimes()
-
-	// Within exp and before invalidation, cached verdict answers without re-asking.
 	require.NoError(t, invoke())
-	require.Equal(t, askedBefore, s.revs.askedTimes())
+	require.Greater(t, s.revs.askedTimes(), askedBefore)
 
-	// Revoke R4 chain, then call InvalidateAll -> next call immediately sees revocation without waiting for cache TTL.
+	// Revoking the R4 chain takes effect immediately on the very next call.
+	askedBefore = s.revs.askedTimes()
 	s.revs.revokeFamily("fed:soc_r4_01")
 	s.reader.InvalidateAll()
 

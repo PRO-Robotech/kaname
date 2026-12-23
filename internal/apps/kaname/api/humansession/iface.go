@@ -275,7 +275,7 @@ type Writer interface {
 	// Ответ — то, что ЛЕГЛО, и копии уровня читают его, а не кандидата.
 	// Кардинальность судит тот же оператор: строки нет либо она снята —
 	// NOT_FOUND.
-	PresentInSession(ctx context.Context, id domain.HumanSessionID, methods []string, candidate string, digest domain.BearerDigest, presentedAt time.Time) (PresentedRecord, error)
+	PresentInSession(ctx context.Context, id domain.HumanSessionID, methods []string, candidate string, digest domain.BearerDigest, presentedAt PresentationTime) (PresentedRecord, error)
 	// UpsertCutoff — операция записи отсечки (§4.1 п.17): момент монотонен;
 	// причина и актор идут за ПРИНЯТЫМ моментом, на равных стоит последняя.
 	UpsertCutoff(ctx context.Context, u domain.UserTokenRevocation, revokedBy domain.UserID) error

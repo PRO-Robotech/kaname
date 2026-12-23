@@ -27,9 +27,10 @@ import (
 // owner, terminal, recovery and retention ports remain on the same pool.
 type OperationRepo struct {
 	operations.FullRepo
-	pool     *pgxpool.Pool
-	sessions *HumanSessionRepo
-	claimer  interface {
+	pool       *pgxpool.Pool
+	sessions   *HumanSessionRepo
+	suspension *AccountSuspensionControl
+	claimer    interface {
 		ClaimForExecution(context.Context, string) (bool, error)
 	}
 }
@@ -64,6 +65,11 @@ func (r *OperationRepo) CreateWithPrincipal(ctx context.Context, op operations.O
 // A trusted internal task without a public login can still record its work.
 // It cannot mint a readable public receipt just by naming a principal.
 func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p operations.Principal, explicit bool) error {
+	// Only the dedicated operator path may create a transition. A generic
+	// admission has no session, revision or idempotency proof for the worker.
+	if op.Metadata.MessageIs(&iamv1.SuspendAccountMetadata{}) || op.Metadata.MessageIs(&iamv1.ResumeAccountMetadata{}) {
+		return authzguard.PermissionDenied()
+	}
 	caller, verified := authzguard.VerifiedPublicPrincipal(ctx)
 	if !verified {
 		if callerorigin.IsPresentedCredential(ctx) {
@@ -107,7 +113,7 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 	if by == "" || by == "anonymous" {
 		by = p.ID
 	}
-	tag, err := r.pool.Exec(ctx, admitOperationSQL, pgx.NamedArgs{
+	args := pgx.NamedArgs{
 		"id": op.ID, "description": op.Description, "created": op.CreatedAt, "modified": op.ModifiedAt, "by": by,
 		"subject_type": p.Type, "subject_id": p.ID, "display": p.DisplayName,
 		"metadata_type": op.Metadata.TypeUrl, "metadata_data": op.Metadata.Value,
@@ -116,12 +122,32 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 		"object_type": command.Object.Type, "object_id": command.Object.ID,
 		"write_proof": operationCreationDigest(ctx, op.ID), "proposed": proposed, "mirror": command.Mirror, "session": string(login.Session),
 		"global": login.Scope.Global, "account": string(login.Scope.AccountID),
-	})
+	}
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return unavailableOperationProof()
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// Keep the exact coordinate, including both ancestors, across any wait.
+	// The second statement obtains a fresh snapshot of the session and source.
+	var held []byte
+	err = tx.QueryRow(ctx, lockAdmissionScopeSQL, args).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return authzguard.PermissionDenied()
+	}
+	if err != nil {
+		return unavailableOperationProof()
+	}
+	args["held"] = held
+	tag, err := tx.Exec(ctx, admitOperationSQL, args)
 	if err != nil {
 		return mapErr(err, "Operation.Admit", op.ID)
 	}
 	if tag.RowsAffected() != 1 {
 		return authzguard.PermissionDenied()
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return mapErr(err, "Operation.Commit", op.ID)
 	}
 	return nil
 }
@@ -188,7 +214,7 @@ func operationIndexes(op operations.Operation) (resource, account string) {
 // The two inserts share a statement and snapshot. An unconfirmed scope
 // inserts neither row. A proposed ID never adopts a pre-existing object's
 // generation, even if it already exists at the instant of admission.
-const admitOperationSQL = `
+const operationSourceSQL = `
 WITH source AS (
  SELECT generation,account_id,account_generation,project_id,project_generation
    FROM kaname.operation_live_target(@source_type,@source_id)
@@ -204,13 +230,21 @@ WITH source AS (
       coalesce(nullif(m.parent_project_id,''),m.parent_account_id)) t
      ON t.account_id=m.parent_account_id
   WHERE @mirror AND m.object_type=@source_type AND m.object_id=@source_id
-), allowed AS (
+), candidate AS (
  SELECT s.* FROM source s
   WHERE (@global OR s.account_id=@account)
     AND ((@session='' AND @global) OR EXISTS (
       SELECT FROM kaname.operation_live_session(@subject_id,@session,NULL) l
        WHERE (l.scope_mode='global' AND @global) OR
              (NOT @global AND l.scope_mode='account' AND l.account_id=s.account_id AND l.generation=s.account_generation)))
+)`
+
+const lockAdmissionScopeSQL = operationSourceSQL + `
+ SELECT to_jsonb(s) FROM candidate s
+ WHERE s.account_id IS NULL OR kaname.operation_hold_active_account(s.account_id,s.account_generation)`
+
+const admitOperationSQL = operationSourceSQL + `, allowed AS (
+ SELECT s.* FROM candidate s WHERE to_jsonb(s)=@held::jsonb
 ), pending AS (
  INSERT INTO kaname.operations
   (id,description,created_at,created_by,modified_at,done,metadata_type,metadata_data,resource_id,account_id,

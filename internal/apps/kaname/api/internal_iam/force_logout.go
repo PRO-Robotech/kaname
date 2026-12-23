@@ -194,12 +194,9 @@ func (h *Handler) WithAdminChecker(c authzguard.RelationChecker) *Handler {
 // Unavailable (nothing was decided, an identical retry is worth making). Both are
 // verbatim and non-leaking.
 //
-// acr step-up (required_acr_min) is enforced separately by the internal acr-floor
-// (authzguard.ACRFloor) chained on the :9091 listener BEFORE this handler: when
-// ForceLogout's catalog acr_min>0 (latent-until-policy today), the trusted
-// forwarded acr (corelib grpcsrv x-kacho-token-acr) must satisfy it or the call
-// is rejected with a step-up signal. This gate stays the per-user ReBAC Check;
-// acr is no longer a gap on the internal route.
+// For human administrators, the internal listener's ACR floor enforces the
+// catalog's required_acr_min=2 before this handler and returns a step-up signal
+// when the trusted gateway forwards a lower level. This gate checks authority.
 // The subject is named by SubjectFromPrincipal, not by joining "user:" to the id.
 // `PrincipalUserID` deliberately admits `service_account` and `system` as well as
 // `user`, so prefixing its result with "user:" asked the store about a subject that

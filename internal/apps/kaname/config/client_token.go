@@ -133,7 +133,7 @@ const MaxWorkloadFederationRevocationCacheTTL = 2 * time.Second
 
 // ValidateWorkloadFederationReadiness enforces the prerequisite gates before
 // enabling RFC 8693 workload token-exchange and advertising it in OAuth
-// discovery (kaname#1185, #1186, ADR-0005):
+// discovery (kaname#1185, kaname#1186, ADR-0005):
 //   - client-token endpoint and own token-signing must be enabled;
 //   - when presented-credential reception is enabled, its positive revocation
 //     cache TTL MUST stay within the E03/R4 2s freshness ceiling (refusing 30s

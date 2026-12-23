@@ -54,10 +54,11 @@
 # есть уходит в красное. Страж здесь закрывает свой, узкий класс — и написано
 # ровно это, а не то, что звучало бы внушительнее.
 #
-# `-p 1` ВНУТРИ прогона: пакеты сериализуются. Под `-race` и состязание за Docker
-# параллельные контейнерные пакеты голодают друг у друга ресурсы, и кейсы на
-# конкуренцию (CAS/UNIQUE/EXCLUDE/SKIP LOCKED) начинают флакать — то есть давать
-# красное там, где ничего не сломано.
+# Вызовы с несколькими пакетами используют `-p 1`: под `-race` и при состязании
+# за Docker одновременные контейнерные пробы могут давать ложные отказы.
+# Одно точное имя пакета допускает `-p 2` для сборки его зависимостей.
+# Каждый такой вызов по-прежнему запускает один тестовый бинарник, а шард
+# дожидается завершения вызова перед следующим.
 #
 # `-tags=integration` СЕГОДНЯ НЕ ИМЕЕТ ПРЕДМЕТА, и это сказано числом, а не
 # обещанием: файлов под `//go:build integration` в дереве НОЛЬ —
@@ -237,8 +238,8 @@ if [ "$with_db" -ne "$selected" ]; then
 fi
 echo ""
 
-# РАСКЛАДКА ПО ШАРДАМ (kaname#840). Пакеты внутри прогона идут по одному (`-p 1`,
-# довод выше), поэтому срок задания — СУММА времён пакетов: замер 2026-10-15 —
+# РАСКЛАДКА ПО ШАРДАМ (kaname#840). Тестовые бинарники пакетов исполняются
+# по одному, поэтому срок задания — СУММА времён пакетов: замер 2026-10-15 —
 # 1549 с на прогоне 38766280699 и 2133 с без четырёх недошедших пакетов на
 # 38781486845 (тот же состав из 36 пакетов, другой пул исполнителей), и второй
 # снят пределом задания без единого FAIL. Предел поднимать — значит отложить ту
@@ -1267,6 +1268,34 @@ if total == 24:
         "TestAccessLabelStorageMigrationRoundTripKeepsAuthorityClosure",
         "TestInviteFiniteDeadlineRenewalKeepsHeldArtifacts",
     ])
+    # В прогоне 50747335812 индекс 7 занял 1346 с, индекс 15 занял 986 с.
+    # Для kaname#1061 учитываем 55 с сверх общей подготовки PostgreSQL с -race.
+    # В старом весе остатка их ещё нет. Сохраняем один запуск пакета.
+    move(pg_remainder_shard, pg_additional_shard, pg, 0, [
+        "TestAccountSuspensionAndRemoval",
+        "TestAccountSuspensionCommands",
+        "TestAccountSuspensionConcurrentRetryAndRollback",
+        "TestAccountSuspensionDecisionsOnPrimary",
+        "TestAccountSuspensionEarlierOperations",
+        "TestAccountSuspensionFullControl",
+        "TestAccountSuspensionIsolatesSignedWriters",
+        "TestAccountSuspensionMigrations",
+        "TestAccountSuspensionOperatorAuthority",
+        "TestAccountSuspensionOperatorSeatPrivileges",
+        "TestAccountSuspensionOperatorWaitsForRevoke",
+        "TestAccountSuspensionResourceRegistration",
+        "TestAccountSuspensionStatus",
+        "TestAccountSuspensionStorage",
+        "TestAccountSuspensionTransitionOverlapsOperation",
+        "TestAccountSuspensionVisiblePages",
+    ])
+    loads[pg_additional_shard] += 55
+    # В том же прогоне проверки регистрации заняли 39,47 и 2,79 с.
+    # Оба сценария теперь проверяют приостановку через обработчики Kaname.
+    move(pg_remainder_shard, pg_additional_shard, pg, 42, [
+        "TestIORIRegistrationPrimaryLifecycle",
+        "TestModuleRegistrationListRequiresCurrentWriterAndLiveScope",
+    ])
     move(7, 20, pg, 455, [
         "Test865_06_RaceOfTwoRevisionsEndsOnTheNewer",
         "Test865_31_RaceOfTwoContentsUnderOneRevision",
@@ -1414,6 +1443,90 @@ if total == 24:
         "TestServiceAccountCreator_SAC34_RaceCreateAgainstRevoke",
         "TestServiceAccountCreator_SAC35_RaceCreateAgainstNewGrant",
     ])
+    # kaname#1061, прогон 50909454906. Индексы 11 и 16 заняли 1389 и 1429 с.
+    # На индексах 3, 4, 20 и 22 запас в двух последних прогонах был меньше
+    # 80 с. Переносим целые тесты в уже запланированные вызовы тех же пакетов.
+    move(11, 6, pg, 171, [
+        "TestEnrolledPersonalBootstrapGrantThroughInviteActivation",
+        "TestRoleActualUpdateFinalDecisionAfterLegacyWait",
+    ])
+    move(20, 6, pg, 38, [
+        "TestIntegration_AWI_06_UnblockWithoutAWayInIsRefused",
+    ])
+    move(16, 2, migration, 125, [
+        "TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate",
+    ])
+    move(16, 1, migration, 74, [
+        "TestIntegration_SecretVerifierLivesOnlyOnASecretClient",
+        "TestIntegration_ClientSecretVerifierTakesThePasswordProducersValue",
+    ])
+    move(3, 17, ab, 79, [
+        "TestGrantDelegation_GDU05_SetsBoundsAndNoop",
+        "TestGrantDelegation_GD16_PersonAndGroupOnlyFromTheDelegationAccount",
+    ])
+    move(4, 17, ab, 54, [
+        "TestCreateAuthority_IsTheParentWriteTier_NotAPerObjectVerb",
+        "TestPermanentProject_PB25_DeclaredTypeWithoutChainProjectIsRefused",
+    ])
+    move(22, 17, ab, 55, [
+        "TestGrantDelegation_GDU08_ActorAuthorityFirst",
+    ])
+    # kaname#1061, CI 50946613815. Шарды № 3, 6 и 16 заняли 1530, 1532
+    # и 1407 с. Выбранные тесты заняли 235,74, 277,62 и 158,54 с.
+    # Шарды № 2, 12 и 20 заняли 1040, 797 и 904 с и уже запускают эти пакеты.
+    move(2, 1, migration, 199, [
+        "TestAccessBindingPairInSet_PairRowIsNotRemoved",
+        "TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate",
+        "TestIntegration_TheGuardAgainstOrphanedGrantsIsTheSubjectRef",
+    ])
+    # В повторе 50950846508 № 2 занял 1171 с, № 17 — 966 с.
+    move(2, 16, migration, 37, ["TestAccessBindingTargetForm_HeadRefusesTheFormOutsideTheContract"])
+    # В повторе 50950846508 № 12 занял 1215 с. Оставляем ему одну
+    # пробу, а три остальные переносим в существующий вызов PG № 20.
+    move(5, 11, pg, 71, ["TestInviteDecisionWaitsBeforeFinalClock"])
+    move(5, 19, pg, 206, [
+        "TestRoleSelectorMoveSequenceMigrationRoundTrip",
+        "TestServiceAccountMetadataMigrationRoundTrip",
+        "TestSignedExternalMirrorWithdrawalIsAtomicAndSubtractive",
+    ])
+    # В 50747335812 № 20 занял 1222 с. Переносим только две PG-пробы
+    # в этот вызов, третью получает уже запланированный вызов № 6.
+    move(15, 19, pg, 105, [
+        "TestBindingGen1MetadataGuardMigrationRoundTripACL",
+        "TestGroupGen1MetadataDowngradeKeepsRawGuard",
+    ])
+    move(15, 5, pg, 54, ["TestGroupCreationDowngradeRequiresExplicitOwnerDeactivation"])
+    # В повторе 50950846508 на № 1 и № 7 ушло 1351 и 1414 с.
+    # Эти три теста прошли за 66,34, 73,49 и 38,67 с на своих шардах.
+    move(0, 13, ab, 66, ["TestFullBind_FB06_BindKeepsTheAccountAnchor"])
+    move(6, 15, pg, 73, ["TestRoleActualUpdateFinalDecisionAfterLegacyWait"])
+    move(6, 20, pg, 39, ["TestIntegration_ActiveProducerWithoutAWayInIsRefused"])
+    # kaname#1061, CI 50966581327. № 7 занял 1344 с, № 20 — 1456 с.
+    # Измеренные 37,11, 100,24 и 77,36 с идут в уже запланированные вызовы PG.
+    move(19, 11, pg, 100, ["TestBindingWithdrawalLastPageRollbackAndHeldFold"])
+    move(19, 20, pg, 77, ["TestModuleWithdrawalCompletesUnderTenantRolesAtScale"])
+    move(6, 20, pg, 37, ["TestBindingStageActualEntryPointsCoverLastPageAndStrict"])
+    # В CI 50966581327 № 2 занял 1518 с. Пробы миграций по 72,33 и
+    # 72,41 с получает № 24 (851 с). Его пробу на 66,39 с принимает № 17
+    # (959 с). Ещё одна проба на 38,65 с возвращается на № 3 (926 с).
+    move(1, 23, migration, 145, [
+        "TestA197_06_ExistingWindowsAreCarriedOverWithoutReset",
+        "TestMRW18_DeliveryStillJoiningTheRetiredGroupGetsANamedRefusal",
+    ])
+    move(23, 16, migration, 66, ["TestIORIRegistrationAuthorityMigrationPreservesHistoryOnDown"])
+    move(1, 2, migration, 39, ["TestIntegration_TheGuardAgainstOrphanedGrantsIsTheSubjectRef"])
+    # В двух полных запусках CI 50991411507 № 4 занял 1476 и 1442 с.
+    # Четыре пробы AccessBinding (153 и 142 с) переходят в уже
+    # существующие вызовы того же пакета на № 1, № 14 и № 23.
+    move(3, 0, ab, 34, ["TestFreshRoleCutoverRefusalPreservesExistingCanonicalBinding"])
+    move(3, 13, ab, 72, [
+        "TestGrantDelegation_GDU02_AllAxesAtomic",
+        "TestGrantDelegation_GDU15_GrantAndRevokeOrdering",
+    ])
+    move(3, 22, ab, 48, ["TestUnregistrationLookupUsesIndexes"])
+    # В обеих попытках CI 51010231236 на № 11 ушло 1492 и 1503 с.
+    # Пробу на 62 и 66 с получает существующая группа истории в № 15.
+    move(10, 14, migrator_cli, 66, ["TestIORIHistoryBootstrapResumesAsDatabaseOwner"])
     # В этих пакетах дополнение остаётся у исходного владельца. Точные
     # имена на новом исполнителе также проходят обязательную сверку RUN/PASS.
     for pkg, seconds, names in [
@@ -1436,11 +1549,10 @@ if total == 24:
     # обычного пакета переносим владельца и единственный вызов вместе.
     whole = dict.fromkeys({
         "github.com/PRO-Robotech/kaname/tools/authzformbench",
-        internal + "repo/cursorplan", internal + "repo/kaname/pg/parentedge",
-        internal + "moduleroleparity", api + "sa_keys",
+        internal + "repo/kaname/pg/parentedge",
+        internal + "moduleroleparity",
     }, 20)
     whole[api + "listvisibility"] = 8
-    whole[api + "session_revocations"] = 8
     whole[api + "user"] = 8
     # На 21 в том же прогоне ушло 1388 с. Переносим три пакета целиком.
     # Индекс 15 занял 1338 с в 50604540028. Переносим 48 с на индекс 5,
@@ -1449,10 +1561,12 @@ if total == 24:
     whole[internal + "moduleseedparity"] = 21
     whole[pg + "/resource_mirror"] = 21
     whole[api + "internal_iam"] = 9
-    whole[api + "access_binding/publicreadmodule"] = 9
-    whole[internal + "subscriptionjournal"] = 19
-    # 50604540028, индекс 20 занял 1367 с, из них 87 с в scopesourcecensus.
-    whole[internal + "scopesourcecensus"] = 19
+    # CI 50946613815: в задании № 10 (1393 с) пакет занял 180,65 с.
+    # Задание № 4 заняло 746 с и уже запускает обычные пакеты.
+    whole[api + "access_binding/publicreadmodule"] = 3
+    # В 50747335812 subscriptionjournal занял 159 с из 1222 с задания № 20.
+    # Задание № 11 заняло 1104 с, в повторе 50950846508 — 897 с.
+    whole[internal + "subscriptionjournal"] = 10
     # В 50629195544 задание 12 заняло 1351 с. Оба пакета вместе стоили
     # 86 с в 50618908679, а получатель (№ 6) занял 909 и 906 с.
     whole[api + "audit"] = 5
@@ -1461,6 +1575,21 @@ if total == 24:
     # на № 22 (806 с), где уже есть запуск неразделённых пакетов.
     whole[api + "cluster"] = 21
     whole[internal + "authzguard"] = 18
+    # В CI 50966581327 № 21 занял 1335 с. Для получателей PG
+    # освобождаем время переносом целых пакетов в № 4 и № 9.
+    whole[internal + "service"] = 3
+    whole[internal + "repo/cursorplan"] = 8
+    # В CI 50979628640 № 9 занял 1651 с. Пять пакетов заняли 375 с.
+    # № 5 и № 15 получают по одному пакету перед имеющейся частью.
+    # Остальные включаем в групповые вызовы № 11, № 19 и № 22.
+    whole[api + "sa_keys"] = 4
+    whole[internal + "scopesourcecensus"] = 14
+    whole[api + "user_tokens"] = 10
+    whole[internal + "authzmap"] = 18
+    whole[api + "session_revocations"] = 21
+    # Во второй попытке 51010231236 № 19 занял 1354 с. Пакет на 40 с
+    # переходит в групповой вызов № 9 (1059 и 1011 с в двух попытках).
+    whole[api + "readauthz"] = 8
     for k, (i, weight, pkg) in enumerate(owners):
         if pkg in whole:
             dest = whole[pkg]
@@ -1665,8 +1794,14 @@ fi
 # Обычный непартиционированный прогон сохраняет прежние имена свидетельств.
 run_tests() {
     local packages="$1" mode="$2" label="$3" pattern="${4:-$partition_pattern}" part_package="${5:-$partition_package}"
-    local raw log rc out decode_rc verdict_rc
+    local raw log rc out decode_rc verdict_rc package_parallel=1
     local destination="${evidence:-$work}" filter=()
+    # Проверяем весь список как одно имя из go list, с компонентами пути.
+    # Шаблон `...` может раскрыться в несколько пакетов.
+    if [[ "$packages" =~ ^[[:alnum:]_][[:alnum:]_.~+-]*(/[[:alnum:]_][[:alnum:]_.~+-]*)+$ &&
+          "$packages" != *...* ]]; then
+        package_parallel=2
+    fi
     command_red=0
     [ -z "$mode" ] || filter=("-$mode" "$pattern")
     raw="$destination/$label.json"
@@ -1675,7 +1810,7 @@ run_tests() {
         rc=0
         # При set -u Bash 3.2 считает пустой массив необъявленным.
         # shellcheck disable=SC2086
-        go test -tags=integration -race -count=1 -timeout "$TIMEOUT" -p 1 -json ${filter[@]+"${filter[@]}"} $packages > "$raw" 2>&1 || rc=$?
+        go test -tags=integration -race -count=1 -timeout "$TIMEOUT" -p "$package_parallel" -json ${filter[@]+"${filter[@]}"} $packages > "$raw" 2>&1 || rc=$?
         printf '%s\n' "$rc" > "$destination/$label-exit-code.txt" || return 2
         decode_rc=0
         python3 - "$raw" "$log" "$mode" "$part_package" "$pattern" "$packages" <<'PYDECODE' || decode_rc=$?
@@ -1752,7 +1887,7 @@ PYDECODE
     else
         log="$work/go-test.log"
         # shellcheck disable=SC2086
-        go test -tags=integration -race -count=1 -timeout "$TIMEOUT" -p 1 $packages 2>&1 | tee "$log"
+        go test -tags=integration -race -count=1 -timeout "$TIMEOUT" -p "$package_parallel" $packages 2>&1 | tee "$log"
         rc="${PIPESTATUS[0]}"
         out=0
         "$ROOT/.github/scripts/classify-integration-outcome.sh" "$rc" "$log" || out=$?

@@ -83,6 +83,9 @@ const (
 	// ModuleResourceWithdrawal снимает регистрацию или публичную выдачу
 	// модуля-владельца по проверенной личности и fga_writer в удержанной области.
 	ModuleResourceWithdrawal
+	// TargetAccountSuspensionWithdrawal closes all access for one account
+	// after the cluster gate and the operator check on this account.
+	TargetAccountSuspensionWithdrawal
 )
 
 // CatalogDeclaration формирует владелец операции по тем же проверкам,

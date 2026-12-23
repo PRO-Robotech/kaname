@@ -76,6 +76,12 @@ func wrapPgErr(err error, kindHint, idHint string) error {
 		}
 		return err
 	}
+	if pgErr.Code == "42501" && pgErr.ConstraintName == "account_scope_suspended" {
+		return iamerr.ErrPermissionDenied
+	}
+	if pgErr.Code == "55000" && pgErr.ConstraintName == "account_scope_unconfirmed" {
+		return iamerr.ErrUnavailable
+	}
 	switch pgErr.Code {
 	// Отказ учёта числа ресурсов — ПЕРЕД общими классами. Его SQLSTATE'ы
 	// поднимает единственный производитель платформы (`kacho_quota_refuse`,

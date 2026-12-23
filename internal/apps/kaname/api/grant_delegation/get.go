@@ -53,7 +53,13 @@ func (u *GetGrantDelegationUseCase) Execute(ctx context.Context, id domain.Grant
 	if err := validateDelegationID(id); err != nil {
 		return domain.GrantDelegation{}, err
 	}
-	d, err := loadDelegation(ctx, u.repo, id)
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, nil)
+	if err != nil {
+		return domain.GrantDelegation{}, err
+	}
+	defer view.Close(ctx)
+
+	d, err := loadDelegation(ctx, view.Repo, id)
 	if err != nil {
 		return domain.GrantDelegation{}, err
 	}
@@ -61,7 +67,7 @@ func (u *GetGrantDelegationUseCase) Execute(ctx context.Context, id domain.Grant
 	if d.IsDelegate(caller.Type, caller.ID) {
 		return d, nil
 	}
-	if err := requireAccountGrantAuthority(ctx, u.repo, u.relations, d.AccountID); err != nil {
+	if err := requireAccountGrantAuthority(ctx, view.Repo, view.Relations, d.AccountID); err != nil {
 		return domain.GrantDelegation{}, err
 	}
 	return d, nil

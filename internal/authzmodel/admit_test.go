@@ -104,10 +104,10 @@ func TestAdmitLegalTwinFromCanonIsAdmitted(t *testing.T) {
 	if !rep.Admitted() {
 		t.Fatalf("законный близнец из канона обязан быть допущен; находки: %v; перепись: %s", rep.Findings, rep.Census())
 	}
-	if rep.TypesSeen != 37 || rep.TypesNew != 1 {
-		t.Fatalf("перепись: типов осмотрено %d (ждали 37), новых %d (ждали 1)", rep.TypesSeen, rep.TypesNew)
+	if rep.TypesSeen != 38 || rep.TypesNew != 1 {
+		t.Fatalf("перепись: типов осмотрено %d (ждали 38), новых %d (ждали 1)", rep.TypesSeen, rep.TypesNew)
 	}
-	if !strings.Contains(rep.Census(), "типов осмотрено 37, новых 1, находок 0") {
+	if !strings.Contains(rep.Census(), "типов осмотрено 38, новых 1, находок 0") {
 		t.Fatalf("перепись обязана печататься в форме нормы §5 п. 3, получено: %s", rep.Census())
 	}
 }
@@ -128,7 +128,7 @@ func TestAdmitTypeNameAlreadyCarriedByCanon(t *testing.T) {
 		t.Fatalf("находка обязана называть ЧИСЛО вхождений, получено %q", got[0].Text)
 	}
 	// Переопределение канонического имени новым типом НЕ считается новым типом:
-	// формулировка через множество здесь молчит (различных имён по-прежнему 36).
+	// формулировка через множество здесь молчит (различных имён по-прежнему 37).
 	if rep.TypesNew != 0 {
 		t.Fatalf("новых типов обязано быть 0, получено %d", rep.TypesNew)
 	}
@@ -323,8 +323,9 @@ func TestAdmitLawfulDerivationIsExpressible(t *testing.T) {
 	if n := len(findingsOf(rep, RuleD5)); n != 0 {
 		t.Fatalf("законная форма вывода обязана проходить, находок Д5′: %d", n)
 	}
-	// В каноне невыразимых пар 0 из 276. Право `iam_grant_access_label#apply`
-	// добавило одно прямое внутреннее отношение к 275 объявлениям.
+	// В каноне невыразимых пар 0 из 281. Четыре отношения membership в #292
+	// увеличили число пар с 277 до 281. Право `account#identity_suspender`
+	// добавило к 276 объявлениям одно производное отношение.
 	// До того — перемерено после заведения `registry_registry#public_reader`
 	// (kaname#856): было 270; до того — после снятия `cluster#console`
 	// (kacho#1820), было 272. План `public_reader from parent` выразим.
@@ -342,8 +343,8 @@ func TestAdmitLawfulDerivationIsExpressible(t *testing.T) {
 			}
 		}
 	}
-	if pairs != 276 || bad != 0 {
-		t.Fatalf("канон: невыразимых пар %d из %d (ждали 0 из 276)", bad, pairs)
+	if pairs != 281 || bad != 0 {
+		t.Fatalf("канон: невыразимых пар %d из %d (ждали 0 из 281)", bad, pairs)
 	}
 }
 
@@ -457,7 +458,7 @@ func TestAdmitTypeNameOutsideIdentifierForm(t *testing.T) {
 	if !strings.Contains(got[0].Text, "acme widget") {
 		t.Fatalf("находка обязана называть ПРЕДЪЯВЛЕННОЕ имя, получено %q", got[0].Text)
 	}
-	// Положительный близнец: все 36 имён типов канона форме удовлетворяют.
+	// Положительный близнец: все 37 имён типов канона форме удовлетворяют.
 	re := regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	m, err := authzplan.ParseModel(DSL)
 	if err != nil {
@@ -469,8 +470,8 @@ func TestAdmitTypeNameOutsideIdentifierForm(t *testing.T) {
 			bad++
 		}
 	}
-	if len(m.Types) != 36 || bad != 0 {
-		t.Fatalf("канон: имён вне формы %d из %d (ждали 0 из 36)", bad, len(m.Types))
+	if len(m.Types) != 37 || bad != 0 {
+		t.Fatalf("канон: имён вне формы %d из %d (ждали 0 из 37)", bad, len(m.Types))
 	}
 }
 
@@ -494,7 +495,7 @@ func TestAdmitRelationDeclaredTwiceInOneType(t *testing.T) {
 	if !strings.Contains(got[0].Text, "2") {
 		t.Fatalf("находка обязана называть число объявлений, получено %q", got[0].Text)
 	}
-	// Положительный близнец: в каноне 276 объявлений и 0 имён, объявленных дважды
+	// Положительный близнец: в каноне 281 объявлений и 0 имён, объявленных дважды
 	// (два внутренних полномочия добавлены в kaname#1034);
 	// (было 271 — до заведения `account#service_account_creator`, kaname#1003);
 	// до того 270 — перемерено после заведения `registry_registry#public_reader`,
@@ -516,8 +517,8 @@ func TestAdmitRelationDeclaredTwiceInOneType(t *testing.T) {
 			}
 		}
 	}
-	if decls != 276 || dups != 0 {
-		t.Fatalf("канон: объявлений %d (ждали 276), дублей имени %d (ждали 0)", decls, dups)
+	if decls != 281 || dups != 0 {
+		t.Fatalf("канон: объявлений %d (ждали 281), дублей имени %d (ждали 0)", decls, dups)
 	}
 }
 
@@ -618,7 +619,7 @@ func TestAdmitLawfulDerivationSourcesAreSilent(t *testing.T) {
 	}
 }
 
-// ── §2.1 · запретное множество канона: 5 из 276, транзитивных сверх прямых 0 ──
+// ── §2.1 · запретное множество канона: 5 из 281, транзитивных сверх прямых 0 ──
 //
 // Это ПРОИЗВОДИТЕЛЬ премиссы, которой ревизия круга 4 (§17.5) не нашла ни одного:
 // «два ребра и три дают на каноне один ответ» названо там числом-ориентиром, а
@@ -628,6 +629,8 @@ func TestAdmitLawfulDerivationSourcesAreSilent(t *testing.T) {
 //
 // ЧИСЛО СТОИТ В ИМЕНИ, и потому имя движется вместе с каноном: всякое снятие
 // или заведение объявления переименовывает эту пробу.
+// `account#identity_suspender` увеличило 276 до 277 без wildcard.
+// Четыре отношения membership в #292 увеличили 277 до 281 без wildcard.
 // `iam_grant_access_label#apply` увеличило 275 до 276 без wildcard;
 // до того kaname#1034: два прямых внутренних полномочия увеличили 273 до 275 без wildcard;
 // до того kaname#1031: прямое account#fga_writer увеличило 272 до 273 без wildcard;
@@ -638,7 +641,7 @@ func TestAdmitLawfulDerivationSourcesAreSilent(t *testing.T) {
 // реестра (Р9 «Способ» приёмки anonymous-and-authenticated-are-subject-classes.md);
 // до того — снятие `v_get` с типа `iam_role` (kacho#1922), 271 → 270. Так и
 // задумано: имя, называющее величину, не вправе пережить её молча.
-func TestCanonWildcardSetIsFiveOfTwoHundredSeventySix(t *testing.T) {
+func TestCanonWildcardSetIsFiveOfTwoHundredEightyOne(t *testing.T) {
 	m, err := authzplan.ParseModel(DSL)
 	if err != nil {
 		t.Fatalf("разбор канона: %v", err)
@@ -660,8 +663,8 @@ func TestCanonWildcardSetIsFiveOfTwoHundredSeventySix(t *testing.T) {
 			}
 		}
 	}
-	if pairs != 276 {
-		t.Fatalf("пар (тип, отношение) в каноне %d, ждали 276 — числа приёмки перемеряются, а не помнятся", pairs)
+	if pairs != 281 {
+		t.Fatalf("пар (тип, отношение) в каноне %d, ждали 281 — числа приёмки перемеряются, а не помнятся", pairs)
 	}
 	wantDirect := []string{"cluster.viewer", "registry_repository.v_get",
 		"registry_registry.public_reader", "registry_registry.v_get", "registry_registry.v_list"}

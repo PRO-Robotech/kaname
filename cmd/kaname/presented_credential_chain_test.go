@@ -72,6 +72,10 @@ func (chainRevocations) PersonMarks(context.Context, []string) (map[string]bool,
 	return map[string]bool{}, nil
 }
 
+func (chainRevocations) ServiceAccountEnabled(context.Context, string) (bool, error) {
+	return true, nil
+}
+
 func (chainRevocations) FamilyRevoked(context.Context, string) (bool, error) { return false, nil }
 
 func (chainRevocations) FederationChainActive(context.Context, workloadfed.ChainRef) (bool, error) {

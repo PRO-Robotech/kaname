@@ -15,6 +15,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
@@ -120,6 +121,16 @@ func TestProjectCreateGen1SignedPublicHeldGrant(t *testing.T) {
 			require.False(t, accessible)
 
 			name := "project-gen1-" + phase
+			if phase == "active" {
+				setGen1Suspension(t, r, r.a, true)
+				snap := sevenCRUDSnapshot(t, w)
+				target := domain.Project{ID: domain.ProjectID(rawID), AccountID: account.ID, Name: domain.ProjectName(name), Labels: domain.Labels{"team": "blue"}}
+				actor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(owner)}
+				_, e := writer.CreateProject(declarerCtx(r.ctx, owner), target, actor)
+				require.ErrorIs(t, e, iamerr.ErrPermissionDenied)
+				require.Equal(t, snap, sevenCRUDSnapshot(t, w))
+				setGen1Suspension(t, r, r.a, false)
+			}
 			before := sevenCRUDSnapshot(t, w)
 			denied := create(t, writer, editor, name, codes.PermissionDenied)
 			require.Equal(t, before, sevenCRUDSnapshot(t, w))

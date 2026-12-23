@@ -606,7 +606,23 @@ func collectFromDirs(protoDirs []string, cmdDir, root string) (Census, error) {
 					c.Unresolved = append(c.Unresolved, rpc)
 					continue
 				}
-				evidence, resolved := idx.narrowsPage(m)
+				var evidence string
+				resolved := true
+				missing := "карта объявила авторизацию по данным, а страница не сужается"
+				if svc == "AccountService" && m == "GetSuspensionStatus" {
+					// Решение для владельца или оператора принимает первичная БД.
+					missing = "не подтверждены текущий сеанс и право чтения статуса запрошенного аккаунта"
+					// Сужение страницы в другом месте этого RPC не заменяет проверку.
+					if relPkg == "internal/apps/kaname/api/account" && filepath.Clean(cmdDir) == filepath.Join(root, "cmd", "kaname") {
+						proof, proofErr := check.CensusAccountSuspensionStatusQuestion(root)
+						if proofErr != nil {
+							return c, fmt.Errorf("путь статуса аккаунта: %w", proofErr)
+						}
+						evidence = proof
+					}
+				} else {
+					evidence, resolved = idx.narrowsPage(m)
+				}
 				if !resolved {
 					c.Unresolved = append(c.Unresolved, rpc)
 					continue
@@ -614,7 +630,7 @@ func collectFromDirs(protoDirs []string, cmdDir, root string) (Census, error) {
 				if evidence == "" {
 					c.Verdicts = append(c.Verdicts, Verdict{
 						RPC: rpc, Category: CategoryUngated, Package: relPkg,
-						Evidence: "карта объявила авторизацию по данным, а страница не сужается",
+						Evidence: missing,
 					})
 					continue
 				}

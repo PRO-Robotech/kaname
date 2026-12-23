@@ -42,7 +42,7 @@ import (
 
 // validateWorkloadFederationRuntimeReadiness enforces all runtime prerequisites
 // before activating RFC 8693 workload token-exchange or advertising it in OAuth
-// discovery (kaname#1185, #1186, ADR-0005).
+// discovery (kaname#1185, kaname#1186, ADR-0005).
 func validateWorkloadFederationRuntimeReadiness(
 	cfg config.Config,
 	hasTrustStore bool,
@@ -55,7 +55,7 @@ func validateWorkloadFederationRuntimeReadiness(
 		return fmt.Errorf("workload federation readiness: %w", err)
 	}
 	if !hasTrustStore {
-		return fmt.Errorf("workload federation readiness: trust management store (#1185) is not wired")
+		return fmt.Errorf("workload federation readiness: trust management store (kaname#1185) is not wired")
 	}
 	if introspectMaxAge <= 0 || introspectMaxAge > workloadfed.MaxR4FreshnessWindow {
 		return fmt.Errorf("workload federation readiness: introspection max positive confirmation age %s exceeds E03/R4 ceiling %s",

@@ -95,6 +95,9 @@ var checkValueLanes = map[string]*checkTableLanes{
 	"authority_access_label_dirty_root": nil,
 	// Перечень допустимых значений присылает владелец в AddAccessLabelValues.
 	"authority_access_label_value": {caller: []string{"authority_access_label_value_label_value_check"}},
+	// Ревизии, время и хеш ключа повтора записывает механизм приостановки.
+	"authority_account_access_state":    nil,
+	"authority_account_access_commands": nil,
 	// Служба установки связывает LOGIN ролей исполнения и пишет их профили.
 	"authority_account_create_executor": nil,
 	"authority_group_create_executor":   nil,

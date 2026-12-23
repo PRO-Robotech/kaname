@@ -164,11 +164,28 @@ func TestMembershipMirrorActivationTransitionAndRollback(t *testing.T) {
 	}
 	activate(false)
 	require.Equal(t, before, snapshot(), "rollback снимает user/member/journal/FGA изменения")
+	// The first invited account is suspended. The second invitation
+	// remains live, and a removed third membership never reappears.
+	tag, err := r.admin.Exec(r.ctx, `UPDATE kaname.authority_account_access_state SET suspended=true,revision=1 WHERE account_id=$1`, r.a)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
 	activate(true)
+	visible := func() []string {
+		t.Helper()
+		var ids []string
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT array_agg(m.account_id ORDER BY m.account_id)
+         FROM kaname.memberships m JOIN kaname.active_account_ids a USING(account_id)
+         WHERE m.user_id=$1 AND m.state='ACTIVE'`, uid).Scan(&ids))
+		return ids
+	}
+	require.Equal(t, []string{r.b}, visible())
+	_, err = r.admin.Exec(r.ctx, `UPDATE kaname.authority_account_access_state SET suspended=false,revision=2 WHERE account_id=$1`, r.a)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{r.a, r.b}, visible())
 	require.NotEqual(t, before, snapshot())
 	// Законное для схемы чужое PENDING не активируется повторно от правки
 	// дома/пригласившего/no-op и ACTIVE↔BLOCKED. Локальная ветка не меняется.
-	tag, err := r.admin.Exec(r.ctx, `UPDATE kaname.memberships SET state='PENDING' WHERE user_id=$1 AND account_id=$2`, string(uid), r.b)
+	tag, err = r.admin.Exec(r.ctx, `UPDATE kaname.memberships SET state='PENDING' WHERE user_id=$1 AND account_id=$2`, string(uid), r.b)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, tag.RowsAffected())
 	var foreignBefore, foreignAfter string

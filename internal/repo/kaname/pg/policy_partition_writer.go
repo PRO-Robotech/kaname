@@ -117,6 +117,9 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 		// Не вызываем internal rediscover(owner-only): потерялся бы полный actor
 		// footprint. Любое изменение возвращает целую новую RR/RC попытку.
 		w, e := p.repo.enterAuthority(ctx, tx, intent, owners, intent.Plan.Mode, intent.Plan.Accounts, false, "decision", plan)
+		if e == nil && in.suspension != nil {
+			e = in.suspension.lock(ctx, w.tx)
+		}
 		if e == nil {
 			in.groupNative.recordAdmissionStage("hold-policy")
 			e = p.protectPolicyPlan(ctx, w, plan)
@@ -131,6 +134,9 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 			if e == nil {
 				e = groupStage.finalize(ctx, w, plan)
 			}
+		}
+		if e == nil && in.groupNative != nil {
+			e = w.requireActiveGroup(ctx, in.groupNative.member.GroupID, plan.nativeBudget)
 		}
 		if e != nil {
 			if cleanup := policyRollback(ctx, tx); cleanup != nil {

@@ -30,6 +30,7 @@
 
 apiVersion: iam/v1
 module: vpc
+revision: 1
 
 resources:
 

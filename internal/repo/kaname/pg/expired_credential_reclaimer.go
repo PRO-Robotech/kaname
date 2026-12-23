@@ -380,28 +380,32 @@ SELECT credential_id, provider_id, account_id, sva_id, subject, object_revision
 	return out, rows.Err()
 }
 
-func (r *ExpiredCredentialReclaimer) fenceReclaimedProviderRef(
-	ctx context.Context, tx pgx.Tx, b reclaimedProviderRefBinding,
-) error {
-	fenceQ := fmt.Sprintf(`
-INSERT INTO %s.federation_subject_fences (
+const (
+	reclaimerFenceProviderRefSQL = `
+INSERT INTO kaname.federation_subject_fences (
     provider_id, subject, previous_sva_id, min_iat, retain_until, updated_at
 ) VALUES (
     $1, $2, $3, now(), now() + interval '24 hours', now()
 )
 ON CONFLICT (provider_id, subject) DO UPDATE
    SET previous_sva_id = EXCLUDED.previous_sva_id,
-       min_iat         = GREATEST(%[1]s.federation_subject_fences.min_iat, EXCLUDED.min_iat),
-       retain_until    = GREATEST(%[1]s.federation_subject_fences.retain_until, EXCLUDED.retain_until),
-       updated_at      = now()`, r.schema)
-	if _, err := tx.Exec(ctx, fenceQ, b.ProviderID, b.Subject, b.SvaID); err != nil {
+       min_iat         = GREATEST(kaname.federation_subject_fences.min_iat, EXCLUDED.min_iat),
+       retain_until    = GREATEST(kaname.federation_subject_fences.retain_until, EXCLUDED.retain_until),
+       updated_at      = now();`
+
+	reclaimerInvalidationEventSQL = `
+INSERT INTO kaname.federation_invalidation_events (
+    event_id, kind, account_id, object_id, object_revision
+) VALUES ($1, $2, $3, $4, $5);`
+)
+
+func (r *ExpiredCredentialReclaimer) fenceReclaimedProviderRef(
+	ctx context.Context, tx pgx.Tx, b reclaimedProviderRefBinding,
+) error {
+	if _, err := tx.Exec(ctx, reclaimerFenceProviderRefSQL, b.ProviderID, b.Subject, b.SvaID); err != nil {
 		return err
 	}
-	invQ := fmt.Sprintf(`
-INSERT INTO %s.federation_invalidation_events (
-    event_id, kind, account_id, object_id, object_revision
-) VALUES ($1, $2, $3, $4, $5)`, r.schema)
-	_, err := tx.Exec(ctx, invQ,
+	_, err := tx.Exec(ctx, reclaimerInvalidationEventSQL,
 		newAuditEventID(),
 		string(workloadfed.InvalidationBindingRevoked),
 		b.AccountID,

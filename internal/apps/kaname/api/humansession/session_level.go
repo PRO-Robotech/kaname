@@ -45,6 +45,22 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
+// PresentationTime описывает одно предъявление. Множество способов сессии
+// накапливается и само по себе не доказывает свежесть второго фактора.
+type PresentationTime struct {
+	At   time.Time
+	TOTP TOTPChange
+}
+
+// TOTPChange применяется в одной записи с ротацией носителя.
+type TOTPChange uint8
+
+const (
+	KeepTOTPTime TOTPChange = iota
+	ConfirmTOTPStepUp
+	ForgetTOTPTime
+)
+
 // presentInSession — предъявление act внутри сессии s одной записью:
 // множество, уровень, новый носитель и момент. Ответ — то, что легло.
 //
@@ -54,7 +70,7 @@ import (
 // флагов запись не хранит, и прежние слова `webauthn` в правило по-прежнему не
 // переводятся (шапка).
 func presentInSession(ctx context.Context, w Writer, s domain.HumanSession, act assurance.Presentation,
-	digest domain.BearerDigest, at time.Time,
+	digest domain.BearerDigest, at PresentationTime,
 ) (PresentedRecord, error) {
 	methods := withMethod(s.PresentedMethods, act.Method())
 	return w.PresentInSession(ctx, s.ID, methods, candidateLevel(s.AssuranceLevel, s.PresentedMethods, act), digest, at)

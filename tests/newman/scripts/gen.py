@@ -1906,11 +1906,19 @@ def _subject_reads(name: str, auth: str, account_var: str, subject: str, kind: s
     return [listing, membership]
 
 
+_PUBLIC_OPERATION_FIELDS = (
+    "(j.metadata === undefined || j.metadata === null) && "
+    "['description', 'createdBy', 'principalId', 'principalType', 'principalDisplayName']"
+    ".every(field => j[field] === undefined || j[field] === '')"
+)
+
+
 def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
                       retry_unapplied_to: Optional[str] = None, *, poll_cap: int = POLL_CAP,
                       poll_delay_ms: int = 500, retry_once_var: Optional[str] = None,
                       retry_unapplied_delays_ms: Tuple[int, ...] = (),
-                      direct_refusal_var: Optional[str] = None) -> Step:
+                      direct_refusal_var: Optional[str] = None,
+                      strict_terminal_retry: bool = False) -> Step:
     """Опрашивает /operations/{op_var} до done и утверждает успех: response есть, error нет.
 
     The auth parameter ensures the step carries a valid Bearer token; by default
@@ -1931,11 +1939,15 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
     this operation. An opted-in step keeps one polling budget across requests.
     retry_once_var shares one resubmission with the create request.
     A delay sequence assigns one terminal resubmission to each entry.
+    A strict terminal retry requires a public receipt and spends one of the
+    original polling intervals on resubmission.
     """
     if retry_unapplied_delays_ms and (
         not retry_unapplied_to or retry_once_var or any(delay <= 0 for delay in retry_unapplied_delays_ms)
     ):
         raise ValueError("terminal retries need positive delays, a destination, and no shared retry")
+    if strict_terminal_retry and not (retry_unapplied_to and retry_once_var):
+        raise ValueError("strict terminal retry requires one resubmission and a destination")
 
     identity, retry, before_poll = [], [], []
     read_response = "const j = pm.response.json();"
@@ -1968,6 +1980,17 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
             delay = [
                 f"  const wait = {json.dumps(retry_unapplied_delays_ms)}[retired.length];",
                 "  const retryAt = Date.now() + wait;",
+                "  while (Date.now() < retryAt) void 0;",
+            ]
+        if strict_terminal_retry:
+            current_id += (" && typeof j.done === 'boolean' && " + _PUBLIC_OPERATION_FIELDS +
+                           " && (j.error === undefined || (j.error && typeof j.error.code === 'number'))" +
+                           " && (j.done || (j.error === undefined && j.response === undefined))")
+            remaining += (" && (j.error?.details === undefined || "
+                          "(Array.isArray(j.error.details) && j.error.details.length === 0))")
+            delay = [
+                "  pm.environment.set('_opOkCount', String(pc + 1));",
+                f"  const retryAt = Date.now() + {poll_delay_ms};",
                 "  while (Date.now() < retryAt) void 0;",
             ]
         identity = [
@@ -2016,6 +2039,40 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
                     "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                     "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
                 ])
+
+
+def retry_unapplied_operation(request: Step, op_var: str) -> Tuple[Step, Step]:
+    """Submit again once after a matching, public receipt confirms rollback."""
+    op = js_str(op_var)
+    retired_var = op_var + "Unapplied"
+    retired = js_str(retired_var)
+    pending = js_str(retired_var + "Pending")
+    poll = assert_op_success(auth=request.auth, op_var=op_var, retry_unapplied_to=request.name,
+                             retry_once_var=retired_var, strict_terminal_retry=True)
+    return replace(request, pre_script=[
+        f"if (pm.environment.get({pending}) !== '1') {{",
+        f"  pm.environment.unset({retired});",
+        "  pm.environment.unset('_opOkCount');",
+        "  pm.environment.unset('_opOkStarted');",
+        "}",
+        f"pm.environment.unset({pending});",
+        f"pm.environment.unset({op});",
+        *request.pre_script,
+    ], test_script=[
+        *request.test_script,
+        "if (pm.response.code !== 200) return;",
+        "{",
+        "  let j; try { j = pm.response.json(); } catch { j = null; }",
+        "  const fresh = j && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) &&",
+        f"    j.id !== pm.environment.get({retired}) && typeof j.done === 'boolean' &&",
+        f"    {_PUBLIC_OPERATION_FIELDS} && j.response === undefined && j.error === undefined;",
+        "  pm.test('admission identifies a fresh public operation', () => pm.expect(Boolean(fresh)).to.eql(true));",
+        f"  if (fresh) pm.environment.set({op}, j.id);",
+        "}",
+    ]), replace(poll, name="poll-op", test_script=[
+        *poll.test_script,
+        *assert_empty_operation_receipt(op_var),
+    ])
 
 
 # ---------------------------------------------------------------------------
@@ -2304,7 +2361,7 @@ def assert_gone_principal(collections_dir: Path, out=sys.stderr) -> int:
 def reliable_delete(name: str, path: str, auth: str = "jwtAccountAdminA",
                     op_key: Optional[str] = None,
                     terminal_codes=(200, 404),
-                    require_operation: bool = False) -> List[Step]:
+                    require_operation: bool = False, *, retry_unapplied: bool = False) -> List[Step]:
     """RELIABLE teardown DELETE: retry PAST the 403 window, then AWAIT the operation.
 
     ONE implementation, shared — because six copies of this teardown existed and five of
@@ -2342,29 +2399,39 @@ def reliable_delete(name: str, path: str, auth: str = "jwtAccountAdminA",
     run is a finding, not something to swallow. The revoke is async, so the second step
     awaits the Operation; without it the case can end while the revoke is still in flight
     and the binding is still ACTIVE for whoever runs next.
+
+    retry_unapplied permits one resubmission after a confirmed terminal rollback.
+    The resubmission uses the operation polling budget and has no new 403 window.
     """
     op_var = "_" + (op_key or re.sub(r"[^A-Za-z0-9]", "", name)) + "RevOp"
+    if retry_unapplied and not (terminal_codes == (200,) and require_operation):
+        raise ValueError("a repeated DELETE must require a successful operation")
+    request = poll_request_until_status(
+        name=name,
+        method="DELETE",
+        path=path,
+        auth=auth,
+        expect_code=200,
+        retry_on=(403,),
+        retry_guard=f"!pm.environment.get({js_str(op_var + 'Unapplied')})" if retry_unapplied else None,
+        test_script=[
+            "let j; try { j = pm.response.json(); } catch (e) { j = null; }",
+            f"pm.environment.unset({js_str(op_var)});",
+            "pm.test('teardown: removed or already gone — a persistent 403 means it SURVIVES the run', "
+            f"() => pm.expect(pm.response.code, JSON.stringify(j)).to.be.oneOf([{', '.join(str(c) for c in terminal_codes)}]));",
+        ] + ([
+            "pm.test('teardown: DELETE вернул саму операцию (200 без неё = ждать нечего, "
+            "и отсутствие отзыва прочиталось бы как отзыв)', "
+            "() => pm.expect(j && j.id, JSON.stringify(j)).to.match(/^iop[a-z0-9]+$/));",
+        ] if require_operation else []) + ([] if retry_unapplied else [
+            f"if (pm.response.code === 200 && j && j.id) pm.environment.set({js_str(op_var)}, j.id);",
+        ]),
+    )
+    if retry_unapplied:
+        request, poll = retry_unapplied_operation(request, op_var)
+        return [request, replace(poll, name=f"{name}-await")]
     return [
-        poll_request_until_status(
-            name=name,
-            method="DELETE",
-            path=path,
-            auth=auth,
-            expect_code=200,
-            retry_on=(403,),
-            test_script=[
-                "let j; try { j = pm.response.json(); } catch (e) { j = null; }",
-                f"pm.environment.unset({js_str(op_var)});",
-                "pm.test('teardown: removed or already gone — a persistent 403 means it SURVIVES the run', "
-                f"() => pm.expect(pm.response.code, JSON.stringify(j)).to.be.oneOf([{', '.join(str(c) for c in terminal_codes)}]));",
-            ] + ([
-                "pm.test('teardown: DELETE вернул саму операцию (200 без неё = ждать нечего, "
-                "и отсутствие отзыва прочиталось бы как отзыв)', "
-                "() => pm.expect(j && j.id, JSON.stringify(j)).to.match(/^iop[a-z0-9]+$/));",
-            ] if require_operation else []) + [
-                f"if (pm.response.code === 200 && j && j.id) pm.environment.set({js_str(op_var)}, j.id);",
-            ],
-        ),
+        request,
         Step(
             name=f"{name}-await",
             method="GET",
@@ -2679,6 +2746,7 @@ _INJECTED = {
     "report_then_skip": report_then_skip,
     "precondition_not_met": precondition_not_met,
     "poll_operation_until_done": poll_operation_until_done,
+    "retry_unapplied_operation": retry_unapplied_operation,
     "retry_until_authorized": _rya,
     "retry_until_present": _rup,
     "get_until_gone": get_until_gone,

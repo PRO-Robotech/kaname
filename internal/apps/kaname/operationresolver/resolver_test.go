@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/PRO-Robotech/corelib/operations"
@@ -88,6 +89,25 @@ func TestResolve_NilMetadata(t *testing.T) {
 	res, err := r.Resolve(context.Background(), operations.Operation{ID: "iop_1"})
 	require.NoError(t, err)
 	require.Equal(t, operations.OutcomeSkip, res.Outcome)
+}
+
+func TestAccountSuspensionRecoveryNeverInfersSuccessFromCurrentState(t *testing.T) {
+	for _, m := range []proto.Message{
+		&iamv1.SuspendAccountMetadata{AccountId: "acc00000000000000001"},
+		&iamv1.ResumeAccountMetadata{AccountId: "acc00000000000000001"},
+	} {
+		t.Run(string(m.ProtoReflect().Descriptor().Name()), func(t *testing.T) {
+			metadata, err := anypb.New(m)
+			require.NoError(t, err)
+			repo := &primaryRouteProbe{cause: context.DeadlineExceeded}
+			result, err := New(repo, nil, nil).Resolve(t.Context(), operations.Operation{ID: "iop00000000000000001", Metadata: metadata})
+			require.NoError(t, err)
+			require.Equal(t, operations.OutcomeInterrupted, result.Outcome)
+			require.Nil(t, result.Response)
+			require.Zero(t, repo.primary)
+			require.Zero(t, repo.ordinary)
+		})
+	}
 }
 
 func TestUserUnblockRecoveryInterruptsPendingOperationWithoutReader(t *testing.T) {

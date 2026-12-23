@@ -272,6 +272,12 @@ func projectCreationFullProtectedError(err error) error {
 }
 
 func projectCreationMethod(ctx context.Context, w *plannedSemanticWriteTx, account domain.ScopeAnchor, budget *relverdict.AdministrativeReadBudget) error {
+	if account.Type != "account" {
+		return kaname.ErrSourceUnconfirmed
+	}
+	if err := w.requireActiveEffect(ctx, domain.AccountID(account.ID), budget); err != nil {
+		return err
+	}
 	cost, err := w.AdmitSourceActor(ctx, w.actor)
 	if err := chargeNativePolicyBudget(budget, cost.Rows, cost.Reads); err != nil {
 		return err

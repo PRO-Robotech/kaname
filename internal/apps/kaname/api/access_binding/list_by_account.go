@@ -74,10 +74,16 @@ func (u *ListByAccountUseCase) Execute(
 	if err := authzguard.RequireAuthenticated(ctx); err != nil {
 		return nil, "", err
 	}
-	isAdmin := requireGrantAuthority(ctx, u.repo, u.relations, "account", accountID) == nil
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, u.queries)
+	if err != nil {
+		return nil, "", err
+	}
+	defer view.Close(ctx)
+
+	isAdmin := requireGrantAuthority(ctx, view.Repo, view.Relations, "account", accountID) == nil
 
 	// E-34: fill subjects[] on the account-audit list too (shared read skeleton).
-	rows, next, err := readBindingsWithSubjects(ctx, u.repo, func(rd Reader) ([]domain.AccessBinding, string, error) {
+	rows, next, err := readBindingsWithSubjects(ctx, view.Repo, func(rd Reader) ([]domain.AccessBinding, string, error) {
 		return rd.AccessBindings().ListByAccount(ctx, domain.AccountID(accountID), f)
 	})
 	if err != nil {
@@ -86,7 +92,7 @@ func (u *ListByAccountUseCase) Execute(
 	if isAdmin {
 		return rows, next, nil
 	}
-	visible, ok, verr := visibleBindingIDsOnPage(ctx, u.queries, bindingIDs(rows))
+	visible, ok, verr := visibleBindingIDsOnPage(ctx, view.Queries, bindingIDs(rows))
 	if verr != nil {
 		return nil, "", verr
 	}

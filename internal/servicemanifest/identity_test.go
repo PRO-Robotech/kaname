@@ -60,4 +60,7 @@ func TestEmbeddedManifestLoadsWithTheSameJudgeAsTheTree(t *testing.T) {
 	if m.Module != "iam" {
 		t.Fatalf("встроенный манифест объявляет модуль %q, а не iam", m.Module)
 	}
+	if revision, declared := m.Revision(); !declared || revision <= 0 {
+		t.Fatalf("встроенный манифест iam должен объявлять положительную редакцию, получено (%d, %t)", revision, declared)
+	}
 }

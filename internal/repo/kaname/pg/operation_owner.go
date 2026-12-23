@@ -16,6 +16,19 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
+// RequireOperationAccountGate runs with the actual application connection.
+// An installation which has not enabled the new guard cannot serve traffic.
+func (r *OperationRepo) RequireOperationAccountGate(ctx context.Context) error {
+	var ready bool
+	err := r.pool.QueryRow(ctx, `SELECT
+  has_function_privilege(current_user,'kaname.operation_hold_active_account(text,uuid)','EXECUTE') AND
+  has_table_privilege(current_user,'kaname.active_account_ids','SELECT')`).Scan(&ready)
+	if err != nil || !ready {
+		return unavailableOperationProof()
+	}
+	return nil
+}
+
 // Separate the wire port from the original repository. In particular,
 // verification of an already committed write in a recovery path still
 // needs its internal, typed payload.
@@ -43,11 +56,27 @@ func (r *operationOwnerReads) owner(ctx context.Context, id string, owner operat
 		"global": login.Scope.Global, "session": string(login.Session), "account": string(login.Scope.AccountID)}, nil
 }
 
+// The trusted admission carries the account and generation. A user's
+// historical home or the caller-supplied operation index is never a scope.
+// A committed deletion leaves its author a receipt even after the account
+// disappears. The detail query independently requires a live generation.
+const operationAccountVisible = `(
+ (a.account_id IS NULL AND a.account_generation IS NULL AND NOT a.mirror AND
+    (a.target_type IN ('iam.user','iam.cluster','iam.role','iam.accessBinding')
+     OR (a.proposed AND a.target_type='iam.account' AND a.target_generation IS NULL)))
+ OR (a.account_id IS NOT NULL AND a.account_generation IS NOT NULL AND (
+   (EXISTS (SELECT FROM kaname.active_account_ids active WHERE active.account_id=a.account_id)
+    AND kaname.operation_instance_matches('iam.account',a.account_id,a.account_generation))
+   OR (o.done AND NOT EXISTS (SELECT FROM ONLY kaname.accounts live WHERE live.id=a.account_id))
+ )))`
+
 // Ownership, original admission and scope are all predicates of both
 // statements. An account login never acquires the legacy account-wide OR.
 // No authority to view the live resource is necessary for a receipt.
-const operationOwnerPredicate = `
+const operationOwnerAdmission = `
  o.id=@id AND a.operation_id=o.id
+ AND o.metadata_type NOT IN ('type.googleapis.com/kaname.cloud.iam.v1.SuspendAccountMetadata',
+                             'type.googleapis.com/kaname.cloud.iam.v1.ResumeAccountMetadata')
  AND a.issued_at=o.created_at AND a.metadata_type=o.metadata_type
  AND o.principal_type=@kind AND o.principal_id=@person
  AND a.principal_type=@kind AND a.principal_id=@person
@@ -57,13 +86,26 @@ const operationOwnerPredicate = `
             (NOT @global AND l.scope_mode='account' AND l.account_id=@account
              AND l.account_id=a.account_id AND l.generation=a.account_generation)))`
 
+const operationOwnerPredicate = operationOwnerAdmission + ` AND ` + operationAccountVisible
+
+// Account.Delete commits before the worker records its terminal result.
+// In that interval a global login can still poll its own minimal receipt.
+// Keep this case out of cancellation, history and typed result queries.
+const pendingAccountDeletionReceipt = `(
+ @global AND NOT o.done AND NOT a.proposed AND NOT a.mirror
+ AND a.metadata_type='type.googleapis.com/kaname.cloud.iam.v1.DeleteAccountMetadata'
+ AND a.target_type='iam.account' AND a.target_id=a.account_id
+ AND a.target_generation=a.account_generation
+ AND NOT EXISTS (SELECT FROM ONLY kaname.accounts live WHERE live.id=a.account_id)
+)`
+
 // Compare the single retryable outcome in storage. Neither the stored
 // free text nor details are read into this receipt.
 const readOwnerReceiptSQL = `SELECT o.done,o.error_code,
  coalesce(o.error_code=10 AND o.error_message=@unapplied AND o.error_details IS NULL
           AND o.response_type IS NULL AND o.response_data IS NULL,false)
  FROM ONLY kaname.operations o JOIN ONLY kaname.operation_admissions a ON a.operation_id=o.id
- WHERE ` + operationOwnerPredicate
+ WHERE ` + operationOwnerAdmission + ` AND (` + operationAccountVisible + ` OR ` + pendingAccountDeletionReceipt + `)`
 
 func (r *operationOwnerReads) GetOwned(ctx context.Context, id string, owner operations.Owner) (*operations.Operation, error) {
 	args, err := r.owner(ctx, id, owner)
@@ -71,6 +113,9 @@ func (r *operationOwnerReads) GetOwned(ctx context.Context, id string, owner ope
 		return nil, err
 	}
 	receipt, err := r.receipt(ctx, id, args)
+	if errors.Is(err, operations.ErrNotFound) && r.suspension != nil && args["kind"] == "user" && args["session"] != "" {
+		return r.suspension.receipt(ctx, id, owner.PrincipalID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -89,6 +134,11 @@ func (r *operationOwnerReads) receipt(ctx context.Context, id string, args pgx.N
 	if err != nil {
 		return nil, unavailableOperationProof()
 	}
+	return minimalOperationReceipt(id, op.Done, code, unapplied), nil
+}
+
+func minimalOperationReceipt(id string, done bool, code *int32, unapplied bool) *operations.Operation {
+	op := &operations.Operation{ID: id, Done: done}
 	if op.Done {
 		if code != nil {
 			op.Error = &rpcstatus.Status{Code: *code}
@@ -99,7 +149,7 @@ func (r *operationOwnerReads) receipt(ctx context.Context, id string, args pgx.N
 			op.Response = &anypb.Any{TypeUrl: "type.googleapis.com/google.protobuf.Empty"}
 		}
 	}
-	return op, nil
+	return op
 }
 
 // The creation trigger takes this same lock before recording a commit.
@@ -108,6 +158,13 @@ func (r *operationOwnerReads) receipt(ctx context.Context, id string, args pgx.N
 const lockOwnerSQL = `SELECT true FROM ONLY kaname.operations o
  JOIN ONLY kaname.operation_admissions a ON a.operation_id=o.id
  WHERE ` + operationOwnerPredicate + ` FOR UPDATE OF o`
+
+// Wait after locking the operation but before the final authorization
+// statement. The transition may have committed while Cancel was waiting.
+const holdOperationScopeSQL = `SELECT o.done OR a.account_id IS NULL
+ OR kaname.operation_hold_active_account(a.account_id,a.account_generation)
+ FROM ONLY kaname.operations o JOIN ONLY kaname.operation_admissions a ON a.operation_id=o.id
+ WHERE ` + operationOwnerPredicate
 
 // Match the Corelib terminal CAS, including idempotence, with admission
 // and scope in the UPDATE itself. A preliminary Get cannot authorize it.
@@ -138,6 +195,13 @@ func (r *operationOwnerReads) CancelOwned(ctx context.Context, id string, owner 
 		return nil, operations.ErrNotFound
 	}
 	if err != nil || !found {
+		return nil, unavailableOperationProof()
+	}
+	err = tx.QueryRow(ctx, holdOperationScopeSQL, args).Scan(&found)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !found) {
+		return nil, operations.ErrNotFound
+	}
+	if err != nil {
 		return nil, unavailableOperationProof()
 	}
 	tag, err := tx.Exec(ctx, cancelOwnerSQL, args)

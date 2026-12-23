@@ -454,6 +454,10 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 		}
 	}
 	stage = "authorize-invite"
+	// The target, not a returning person's home, owns this invitation.
+	if err = w.requireActiveEffect(ctx, in.AccountID, plan.nativeBudget); err != nil {
+		return err
+	}
 	if err = chargeNativePolicyBudget(plan.nativeBudget, 1, 1); err != nil {
 		return err
 	}

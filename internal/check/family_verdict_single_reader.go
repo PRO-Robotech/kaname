@@ -53,7 +53,8 @@
 //
 // Утверждение считается прочитанным правилом, когда в файле каталога правила
 // индексируется параметр типа `jwt.MapClaims`: литералом, константой пакета
-// либо переменной цикла по перечню-литералу пакета.
+// либо переменной цикла по перечню-литералу пакета. Для полей служебной
+// учётки учитываются также константы из импортированного пакета domain.
 //
 // ─────────────────────────────────────────────────────────────────────────────
 // ЧЕГО РАЗБОР НЕ ВИДИТ — НАЗВАНО
@@ -95,6 +96,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
 // FamilyVerdictRulePackage — каталог правила отзыва, единственного вправе
@@ -120,7 +123,6 @@ var issuanceTableMarkers = []string{"kaname.access_tokens", " access_tokens"}
 // `TestTokenClaimsAreAssembledInOnePlace`).
 const (
 	familyUserGrantField        = "kaname_user_token_id"
-	familySAKeyField            = "kaname_sa_key_id"
 	familyAccountIDField        = "kaname_account_id"
 	familyFedModeField          = "kaname_fed_mode"
 	familyFedProviderIDField    = "kaname_fed_provider_id"
@@ -138,13 +140,23 @@ const (
 var familyVerdictFieldDecisions = map[string]string{
 	"sub":                       "ключ отсечки: субъект",
 	familyUserGrantField:        "ключ отсечки: клиент пользовательского токена",
-	familySAKeyField:            "ключ отсечки и идентификатор привязки Р4: клиент ключа служебной учётки",
+	domain.ClaimSAKeyID:         "ключ отсечки и идентификатор привязки Р4: клиент ключа служебной учётки",
+	domain.ClaimPrincipalType:   "выбор проверки состояния служебной учётки",
+	domain.ClaimPrincipalID:     "сверка владельца служебного токена с субъектом отсечки",
 	"jti":                       "идентификатор выпуска: единственный вход к записи выпуска",
 	familyAccountIDField:        "координата аккаунта для проверки цепочки Р4",
 	familyFedModeField:          "подписанный признак происхождения Р4 (не семейство OAuth)",
 	familyFedProviderIDField:    "идентификатор внешнего издателя Р4 для проверки активной цепочки",
 	familyFedPolicyVersionField: "неизменяемая версия политики издателя Р4",
 	familyFedSourceKeyIDField:   "внутренний идентификатор исходного ключа издателя Р4",
+}
+
+// Разрешаем только известные имена из конкретного импорта. Любой другой
+// селектор должен попасть в UnresolvedClaims.
+var familyDomainClaims = map[string]string{
+	"ClaimPrincipalType": domain.ClaimPrincipalType,
+	"ClaimPrincipalID":   domain.ClaimPrincipalID,
+	"ClaimSAKeyID":       domain.ClaimSAKeyID,
 }
 
 // issuanceWriterMethod — писатель записи выпуска: идентификатор выпуска →
@@ -418,6 +430,7 @@ func censusRuleClaims(fset *token.FileSet, rule []ruleFile, out *FamilyVerdictCe
 		}
 	}
 	for _, rf := range rule {
+		domainPkg := localImportName(rf.file, "github.com/PRO-Robotech/kaname/internal/domain", "domain")
 		for _, d := range rf.file.Decls {
 			fn, ok := d.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
@@ -446,6 +459,14 @@ func censusRuleClaims(fset *token.FileSet, rule []ruleFile, out *FamilyVerdictCe
 					if v, ok := stringLit(node.Index); ok {
 						note(v, node.Pos(), rf.name)
 						return true
+					}
+					if sel, ok := node.Index.(*ast.SelectorExpr); ok {
+						pkg, imported := sel.X.(*ast.Ident)
+						v, known := familyDomainClaims[sel.Sel.Name]
+						if imported && pkg.Name == domainPkg && pkg.Obj == nil && known {
+							note(v, node.Pos(), rf.name)
+							return true
+						}
 					}
 					if id, ok := node.Index.(*ast.Ident); ok {
 						if v, known := consts[id.Name]; known {

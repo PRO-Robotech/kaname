@@ -292,6 +292,10 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		return startupFailureAt(err)
 	}
 
+	if err := opsRepo.RequireOperationAccountGate(ctx); err != nil {
+		return startupFailureAt(err)
+	}
+
 	// Фоновая уборка терминальных строк таблицы операций.
 	//
 	// Строка заводится КАЖДОЙ мутацией — контракт объявляет мутации асинхронными,
@@ -552,6 +556,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		// вызову конструктора в правой части, и цепочка увела бы применителя
 		// из-под его наблюдения — молча.
 		catalogApplier = catalogApplier.WithObserver(metricsReg.NewModuleCatalogRecorder())
+		catalogApplier = catalogApplier.WithDeliveryContract(cfg.Manifests.Contract)
 		// Применённые ПОЛНОСТЬЮ — ровно они едут применителям ролей и посева ниже
 		// (kaname#865, Д3): модуль, пропущенный как младшая редакция либо
 		// отвергнутый конфликтом содержимого, не получает и их. Опора паритета выше
@@ -1023,6 +1028,11 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			metadataWriters = participants.metadata
 		}
 	}
+	if cfg.AuthorityProtocol.Participant() {
+		if err := svcs.wireAccountSuspension(ctx, kanameRepo, opsRepo, fullStartup, stagedCredentialBundle); err != nil {
+			return startupFailureAt(fmt.Errorf("account suspension authority: %w", err))
+		}
+	}
 	if err := svcs.wireSAKeyIssueAdmission(ctx, kanameRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle); err != nil {
 		return startupFailureAt(fmt.Errorf("SA key issue admission: %w", err))
 	}
@@ -1391,8 +1401,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// ban #16. Собственные пообъектные стражи iam (AllowsVGet) по этой же
 	// причине никогда не были default-off.
 	publicObjectDoor, err := authzguard.NewOwnDoor(authzguard.OwnDoorOptions{
-		SelfCheck: svcs.ownGates,
-		Logger:    logger,
+		SelfCheck:       svcs.ownGates,
+		ObjectDecisions: svcs.accountDecisions,
+		Logger:          logger,
 		// Окно отзыва — величина ОПЕРАТОРА посадки, а не платформы: кешируется
 		// только положительный вердикт, поэтому срок жизни записи и есть время,
 		// которое субъект с отобранным правом продолжает проходить.
@@ -1403,6 +1414,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	}
 	var publicationPin grpc.UnaryServerInterceptor
 	if publication != nil {
+		svcs.subscriptionPublication = publication.store
 		publicationPin, err = authorizeapp.PublicationUnary(publication.store)
 		if err != nil {
 			return startupFailureAt(err)

@@ -34,6 +34,16 @@ func NewMintedTokenRevocationRepo(pool *pgxpool.Pool) *MintedTokenRevocationRepo
 	return &MintedTokenRevocationRepo{pool: pool}
 }
 
+// ServiceAccountEnabled читает состояние владельца в момент проверки токена.
+// Отсутствие строки даёт обычный отказ без раскрытия причины предъявителю.
+func (r *MintedTokenRevocationRepo) ServiceAccountEnabled(ctx context.Context, id string) (bool, error) {
+	enabled, err := NewSubjectStateReader(r.pool).ServiceAccountEnabled(ctx, id)
+	if errors.Is(err, iamerr.ErrInvalidArg) {
+		return false, nil
+	}
+	return enabled, err
+}
+
 // RevokedBefore возвращает момент, раньше которого токены субъекта
 // недействительны.
 //
@@ -231,6 +241,8 @@ SELECT EXISTS (
       FROM kaname.external_issuers i
       JOIN kaname.accounts a
         ON a.id = i.account_id
+      JOIN kaname.active_account_ids aa
+        ON aa.account_id = a.id
       JOIN kaname.external_issuer_policies p
         ON p.provider_id = i.id
        AND p.version = $2
@@ -256,8 +268,6 @@ SELECT EXISTS (
      WHERE i.id = $1
        AND i.account_id = $6
        AND i.state = 'ACTIVE'
-       AND (to_jsonb(a)->>'suspended_at' IS NULL)
-       AND (COALESCE(NULLIF(to_jsonb(a)->>'status', ''), 'ACTIVE') = 'ACTIVE')
        AND (i.not_after IS NULL OR clock_timestamp() < i.not_after)
        AND (p.not_after IS NULL OR clock_timestamp() < p.not_after)
        AND (b.not_after IS NULL OR clock_timestamp() < b.not_after)

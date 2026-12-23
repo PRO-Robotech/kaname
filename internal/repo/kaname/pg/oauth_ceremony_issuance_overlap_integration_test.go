@@ -167,8 +167,7 @@ func productArm(repo *kanamepg.OAuthCeremonyRepo) issuanceArm {
 
 // composedArm — выдача, собранная из операторов продукта: замки в данном
 // порядке, затем заведение семейства данным оператором, на том же названном
-// уровне изоляции. Ноль строк сессии и ноль вставленных разбираются так же, как
-// в продукте.
+// уровне изоляции. Различает отсутствие сессии, приостановку и истечение срока.
 func composedArm(pool *pgxpool.Pool, name string, control bool, locks []ceremonyLock, insertSQL string) issuanceArm {
 	return issuanceArm{name: name, control: control, issue: func(ctx context.Context, sc domain.CeremonyContext, _ int) error {
 		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -181,15 +180,18 @@ func composedArm(pool *pgxpool.Pool, name string, control bool, locks []ceremony
 				return err
 			}
 		}
-		var sessionRows, inserted int
+		var scopeAllowed *bool
+		var inserted int
 		// Шестой довод — снимок уровня гранта (`token_families.acr`, kaname#423).
 		if err := tx.QueryRow(ctx, insertSQL, sc.FamilyID, sc.ClientID, sc.UserID, sc.SessionID, sc.Scope, "1").
-			Scan(&sessionRows, &inserted); err != nil {
+			Scan(&scopeAllowed, &inserted); err != nil {
 			return err
 		}
 		switch {
-		case sessionRows == 0:
+		case scopeAllowed == nil:
 			return domain.ErrCeremonySessionUnknown
+		case !*scopeAllowed:
+			return domain.ErrCeremonyScopeInactive
 		case inserted == 0:
 			return domain.ErrCeremonySessionNotLive
 		}

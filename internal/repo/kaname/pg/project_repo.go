@@ -30,7 +30,8 @@ import (
 
 // projectReader — Get/List/CountByAccount поверх pgx.Tx.
 type projectReader struct {
-	tx pgx.Tx
+	view publicView
+	tx   pgx.Tx
 }
 
 const projectCols = "id, account_id, name, description, labels, created_at, access_labels"
@@ -44,7 +45,7 @@ const projectUpdateQ = `UPDATE projects SET` + mutableTripletSetSQL +
 
 // Get — Kachō contract: well-formed-но-несуществующий → NotFound "Project <id> not found".
 func (r *projectReader) Get(ctx context.Context, id domain.ProjectID) (domain.Project, error) {
-	q := fmt.Sprintf(`SELECT %s FROM projects WHERE id = $1`, projectCols)
+	q := fmt.Sprintf(`SELECT %s FROM projects WHERE id = $1`+r.view.and(activeAccount), projectCols)
 	row := r.tx.QueryRow(ctx, q, string(id))
 	p, err := scanProject(row)
 	if err != nil {
@@ -63,7 +64,7 @@ func (r *projectReader) List(ctx context.Context, f project.ListFilter) ([]domai
 		return nil, "", err
 	}
 
-	conditions := []string{}
+	conditions := r.view.where(activeAccount)
 	args := []any{}
 	argIdx := 1
 
@@ -155,7 +156,7 @@ func (r *projectReader) List(ctx context.Context, f project.ListFilter) ([]domai
 // Production path не использует (DELETE-WHERE-NOT-EXISTS в account_repo race-safe).
 func (r *projectReader) CountByAccount(ctx context.Context, accountID domain.AccountID) (int64, error) {
 	var n int64
-	err := r.tx.QueryRow(ctx, `SELECT count(*) FROM projects WHERE account_id = $1`, string(accountID)).Scan(&n)
+	err := r.tx.QueryRow(ctx, `SELECT count(*) FROM projects WHERE account_id = $1`+r.view.and(activeAccount), string(accountID)).Scan(&n)
 	if err != nil {
 		return 0, mapErr(err, "", string(accountID))
 	}

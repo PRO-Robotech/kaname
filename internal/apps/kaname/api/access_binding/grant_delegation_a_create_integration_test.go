@@ -9,17 +9,20 @@ package access_binding_test
 // возможностей → тело сценария (шапка `grant_delegation_world_integration_test.go`).
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -271,7 +274,6 @@ func TestGrantDelegation_GD06_RolesAndTypesOfOneModuleNotIAM(t *testing.T) {
 	w.requireSubject("GD-06")
 
 	const nope = "rol00000000000000099"
-	const noSA = "sva00000000000000099"
 	rows := []struct {
 		name string
 		body string
@@ -295,10 +297,6 @@ func TestGrantDelegation_GD06_RolesAndTypesOfOneModuleNotIAM(t *testing.T) {
 		{"e", w.withRole(w.d1Map(w.svaIss), nope), "Role " + nope + " not found"},
 		{"f", w.withRole(w.d1Map(w.svaIss), w.rolRegGet),
 			fmt.Sprintf("role %s is not declared by a module manifest", w.rolRegGet)},
-		{"g", func() string {
-			m := w.d1Map(noSA)
-			return mustJSON(t, m)
-		}(), "ServiceAccount " + noSA + " not found"},
 	}
 	for _, r := range rows {
 		o := w.gdMutate(asUser(w.ctx, w.usrA), "Create", r.body)
@@ -307,6 +305,43 @@ func TestGrantDelegation_GD06_RolesAndTypesOfOneModuleNotIAM(t *testing.T) {
 	}
 	assert.Zero(t, len(w.listAllDelegations(asUser(w.ctx, w.usrA), w.accA)), "GD-06: делегирований в acc-A нет")
 	w.createDelegation(asUser(w.ctx, w.usrA), w.d1Body(w.svaIss), "GD-06 близнец (GD-01)")
+}
+
+func TestGrantDelegation_CreateHidesAnUnreadableForeignDelegate(t *testing.T) {
+	w := newGDWorld(t)
+	w.requireSubject("ответ Create для скрытого делегата")
+	caller := asUser(w.ctx, w.usrA)
+	foreign := seedServiceAccount(t, w.ctx, w.pool, w.accB, "sva-gd-unreadable")
+	const absent = "sva00000000000000099"
+
+	var before, after int
+	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM kaname.operations`).Scan(&before))
+	hidden := w.gdMutate(caller, "Create", w.d1Body(foreign))
+	missing := w.gdMutate(caller, "Create", w.d1Body(absent))
+	for _, attempt := range []gdOp{hidden, missing} {
+		require.Empty(t, attempt.opID)
+		requireRefusal(t, attempt.syncErr, codes.PermissionDenied, "permission denied", "делегат недоступен")
+	}
+	require.True(t, proto.Equal(status.Convert(hidden.syncErr).Proto(), status.Convert(missing.syncErr).Proto()))
+	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM kaname.operations`).Scan(&after))
+	require.Equal(t, before, after)
+	require.Empty(t, w.listAllDelegations(caller, w.accA))
+
+	w.createDelegation(caller, w.d1Body(w.svaA2), "делегат на аккаунте вызывающего")
+
+	// Одного соединения должно хватать и для чтения состава, и для v_get.
+	// Это воспроизводит занятый пул GD-50 без зависимости от числа CPU.
+	cfg := w.pool.Config()
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(w.ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	one := wireSCWorld(t, w.ctx, pool)
+	w.updateRepo, w.updateDoor = one.repo, one.door
+	w.buildHandlers()
+	ctx, cancel := context.WithTimeout(caller, 10*time.Second)
+	defer cancel()
+	w.createDelegation(ctx, w.d1Body(w.svaIss), "доступный межаккаунтный делегат")
 }
 
 // GD-07 — одно действующее делегирование на пару «аккаунт, делегат».

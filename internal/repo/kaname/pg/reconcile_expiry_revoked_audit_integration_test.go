@@ -89,6 +89,7 @@ func TestExpireBinding_WritesRevokedAuditLikeRevoke(t *testing.T) {
 	expRole := seedRulesRole(t, ctx, pool, fx.repo, fx.prj, "au920exp", domain.Rules{forwardAnchorRule()})
 	revRole := seedRulesRole(t, ctx, pool, fx.repo, fx.prj, "au920rev", domain.Rules{forwardAnchorRule()})
 	expired := insertThinBinding(t, ctx, fx.repo, fx.member, expRole, fx.prj)
+	(&ledgerProbe{pool: pool, bid: expired}).expireInPast(t)
 	revoked := insertThinBinding(t, ctx, fx.repo, fx.member, revRole, fx.prj)
 
 	// Образец формы — настоящий отзыв второй выдачи того же субъекта.

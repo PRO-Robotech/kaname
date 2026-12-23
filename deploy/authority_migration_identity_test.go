@@ -243,6 +243,36 @@ func TestAuthorityBootstrapUsesExplicitIdentityAndSharedDelivery(t *testing.T) {
 	})
 }
 
+func TestAuthorityBootstrapAndServiceShareManifestContract(t *testing.T) {
+	const key = "KANAME_MANIFESTS__CONTRACT"
+	settings := []string{
+		"authorityProtocol.bootstrapRuntimeRole=actual_runtime",
+		"authorityProtocol.participation=participant",
+		"db.migrationDSNSecretName=authority-migration",
+		"db.migrationDSNSecretKey=dsn",
+		"moduleManifests.contract=current",
+	}
+	settings = append(settings, moduleManifestsEntry(0, "registry-module-manifest", "registry.manifest.yaml")...)
+	for _, version := range []string{"1.32.0", "1.33.0"} {
+		t.Run(version, func(t *testing.T) {
+			out := renderAuthorityMigrationChart(t, version, settings...)
+			specs := podSpecsOfDeployments(t, out)
+			require.Len(t, specs, 1)
+			initContainers := specs[0]["initContainers"].([]any)
+			require.Len(t, initContainers, 2)
+			bootstrap := initContainers[1].(map[string]any)
+			require.Equal(t, "authority-bootstrap", bootstrap["name"])
+			require.ElementsMatch(t, []any{
+				map[string]any{"name": "MIGRATOR_DSN", "valueFrom": map[string]any{
+					"secretKeyRef": map[string]any{"name": "authority-migration", "key": "dsn"},
+				}},
+				map[string]any{"name": key, "value": "current"},
+			}, bootstrap["env"])
+			require.Equal(t, "current", readPodDelivery(t, out).Env[key])
+		})
+	}
+}
+
 // Отсутствие явного opt-in сохраняет прежние staged/FULL пути без второго init.
 func TestAuthorityBootstrapDisabledPreservesExistingInit(t *testing.T) {
 	for _, settings := range [][]string{
@@ -273,6 +303,8 @@ func TestAuthorityBootstrapRefusesAmbiguousOrIncompatibleInputs(t *testing.T) {
 		want string
 	}
 	cases := []refusal{
+		{"unknown_contract", []string{"moduleManifests.contract=Current"}, "moduleManifests.contract"},
+		{"boolean_contract", []string{"moduleManifests.contract=false"}, "moduleManifests.contract"},
 		{"legacy_participation", []string{"authorityProtocol.participation=legacy"}, "authorityProtocol.participation=participant"},
 		{"empty_participation", []string{"authorityProtocol.participation="}, "authorityProtocol.participation=participant"},
 		{"legacy_participation_env", []string{"env.KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=legacy"}, "KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=participant"},

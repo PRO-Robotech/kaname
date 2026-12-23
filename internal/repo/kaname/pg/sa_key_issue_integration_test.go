@@ -23,6 +23,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
@@ -166,6 +167,44 @@ func TestEnrolledSAKeyIssueRequiresHeldGrantForForeignRegistry(t *testing.T) {
 						require.Equal(t, id, response.GetKeyId())
 						require.Equal(t, spec.kind == iamv1.CredentialKind_CREDENTIAL_KIND_SECRET, response.GetSecret() != "")
 						require.Equal(t, spec.kind == iamv1.CredentialKind_CREDENTIAL_KIND_KEYPAIR, response.GetPrivateKeyPem() != "")
+					}
+					if spec.kind == iamv1.CredentialKind_CREDENTIAL_KIND_KEYPAIR {
+						toggle := func(on bool) {
+							t.Helper()
+							if suffix == "full" {
+								var rev int64
+								require.NoError(t, r.admin.QueryRow(ctx, `SELECT revision FROM kaname.authority_account_access_state WHERE account_id=$1`, r.a).Scan(&rev))
+								setSuspensionFixture(t, r, r.a, on, rev)
+							} else {
+								setGen1Suspension(t, r, r.a, on)
+							}
+						}
+						list := func(want int) {
+							t.Helper()
+							keys, next, e := repo.List(ctx, tc.id, "", 1)
+							require.NoError(t, e)
+							require.Empty(t, next)
+							require.Len(t, keys, want)
+						}
+						list(1)
+						row, e := repo.Get(ctx, domain.SAOAuthClientID(id))
+						require.NoError(t, e)
+						row.ID = domain.SAOAuthClientID(ids.NewID(domain.PrefixSAOAuthClient))
+						row.Name = domain.OAuthClientName("deferred-" + suffix)
+						toggle(true)
+						list(0)
+						_, _, e = repo.AccountForServiceAccount(ctx, tc.id)
+						require.ErrorIs(t, e, iamerr.ErrNotFound)
+						actor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(editor)}
+						_, e = writer.IssueSAKey(declarerCtx(ctx, editor), actor, row)
+						require.ErrorIs(t, e, iamerr.ErrPermissionDenied)
+						var stored bool
+						require.NoError(t, r.admin.QueryRow(ctx, `SELECT EXISTS(SELECT FROM kaname.service_account_oauth_clients WHERE id=$1)`, row.ID).Scan(&stored))
+						require.False(t, stored)
+						toggle(false)
+						list(1)
+						_, e = writer.IssueSAKey(declarerCtx(ctx, editor), actor, row)
+						require.NoError(t, e)
 					}
 					touch, err := r.runtime.Begin(ctx)
 					require.NoError(t, err)

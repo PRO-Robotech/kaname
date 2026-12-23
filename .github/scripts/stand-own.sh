@@ -1117,7 +1117,9 @@ unfold_db() {
 # запрос может, только пройдя рубеж предъявителя, а тот под свёрткой отвечает
 # единым 401 (KAN-REV-03, KAN-DENY-01), как только ему понадобится база: при
 # устаревшем снимке набора ключей либо вердикте об отзыве. Значит условие
-# коллекции — ОБА кеша свежи на всё её время.
+# коллекции — ОБА кеша свежи на всё её время. Для человека кеш допуска
+# действует до конца окна. Состояние машины служба запрашивает при каждом
+# предъявлении, поэтому тот же машинный запрос после остановки получает 401.
 #
 # Прежняя волна предъявляла удостоверения «для прогрева» сразу после соседних
 # коллекций. Окна не скользящие, поэтому такое предъявление было ПОПАДАНИЕМ и
@@ -1133,9 +1135,8 @@ unfold_db() {
 #   3. свёртка базы;
 #   4. страж ДО вызовов: если от t0 прошло столько, что запаса окна не осталось,
 #      коллекция не гоняется, исход — УСЛОВИЕ НЕ СОЗДАНО (75);
-#   5. коллекция; страж ПОСЛЕ: красное, полученное, когда окно уже могло
-#      истечь, — тоже 75 с названной причиной, а не красное о дереве. Красное
-#      внутри окна и зелёное отдаются как есть: утверждения коллекции не тронуты.
+#   5. коллекция и контроль окна после неё. За пределами окна нельзя
+#      отличить отказ при чтении отзыва машины от истечения снимка ключей.
 #
 # Часы и пауза — функции, чтобы самопроверка судила этот же код подставным
 # временем, не выжидая сроков.
@@ -1212,15 +1213,21 @@ EOF
   say "тишина $quiet с без предъявлений: снимок ключей $key_s с, кеш отзыва $rev_s с, запас $WAVE_MARGIN_S с — прогрев обязан быть промахом обоих кешей"
   pause_s "$quiet"
   t0="$(now_s)"
-  for key in jwtBootstrap jwtAccountAdminA; do
+  for key in jwtBootstrap jwtAccountAdminA jwtHumanCeremony; do
     code="$(present_own "$env_file" "$own" "$key")"
     if [ "$code" != "200" ]; then
       unmet "предъявитель $key не принят фронтом при ЖИВОЙ базе (код $code) — свёртка не начиналась, коллекция authz-failclosed НЕ гонялась, вердикта о дереве нет"
       exit "$RC_UNMET"
     fi
-    say "контроль до свёртки: $key принят фронтом (200) после тишины — окна обоих кешей начаты этим предъявлением"
+    say "контроль до свёртки: $key принят фронтом (200) после тишины"
   done
   db_fold_routed
+  code="$(present_own "$env_file" "$own" jwtAccountAdminA)"
+  if [ "$code" != "401" ]; then
+    fail "после свёртки машинный запрос должен получить 401 при проверке отзыва, получен код $code"
+    exit 1
+  fi
+  say "контроль после свёртки: машинный запрос отклонён (401)"
   t_ready="$(now_s)"
   if [ $(( t_ready - t0 + WAVE_MARGIN_S )) -ge "$window" ]; then
     unmet "окно свежих кешей истекло до вызовов: от прогрева прошло $(( t_ready - t0 )) с из $window с, запас $WAVE_MARGIN_S с — коллекция authz-failclosed НЕ гонялась, вердикта о дереве нет"
@@ -1231,9 +1238,8 @@ EOF
   say "окно свежих кешей $window с, к началу коллекции от прогрева прошло $(( t_ready - t0 )) с"
 }
 
-# failclosed_judge <код коллекции> — страж ПОСЛЕ вызовов. Красное, полученное,
-# когда окно уже могло истечь, — 75 с названной причиной; иначе код коллекции
-# как есть: зелёное и красное внутри окна — вердикт о дереве.
+# failclosed_judge <код коллекции> — за окном исход не подтверждает условие
+# волны. Внутри окна передаём код коллекции без изменений.
 failclosed_judge() {
   local rc="${1:-}" t0 window t_end
   if ! [[ "$rc" =~ ^[0-9]+$ ]]; then
@@ -1245,8 +1251,8 @@ failclosed_judge() {
     exit "$RC_UNMET"
   fi
   t_end="$(now_s)"
-  if [ "$rc" -ne 0 ] && [ $(( t_end - t0 )) -ge "$window" ]; then
-    unmet "окно свежих кешей истекло посреди коллекции: от прогрева до её конца $(( t_end - t0 )) с при окне $window с — её красное (код $rc) может быть верным 401 рубежа предъявителя, вердикта о дереве нет"
+  if [ $(( t_end - t0 )) -ge "$window" ]; then
+    unmet "окно свежих кешей истекло посреди коллекции. От прогрева прошло $(( t_end - t0 )) с при окне $window с. Результат коллекции (код $rc) не подтверждает поведение в заданном окне"
     exit "$RC_UNMET"
   fi
   say "коллекция завершилась: от прогрева $(( t_end - t0 )) с из окна $window с (код $rc)"
@@ -1289,8 +1295,20 @@ failclosed_judge() {
 #
 # СНЯТИЕ — `down` той же задачей: проброс, журнал службы в `$RUNDIR/kaname.log`,
 # пространство (только помеченное этим стендом, чужое не трогается), затем
-# перепись помеченных пространств задачи — исход числом, ненулевой остаток — 1.
-# Подъём, не дошедший до конца, снимает созданное сам.
+# перепись — исход числом, ненулевой остаток — 1. Подъём, не дошедший до конца,
+# снимает созданное сам.
+#
+# ПЕРЕПИСЬ СУДИТ СВОЙ ЗАПУСК (kaname#944). Раннеров одной задачи
+# бывает два сразу (у каждого своё имя пространства), и перепись по меткам задачи
+# краснила снятие одного живым пространством другого: код 1 при коде команды 0.
+# Поэтому подъём ставит пространству метку запуска `kaname.io/run` — ключ,
+# выработанный этим запуском (время старта UTC, pid, случайная часть) и записанный
+# в файл маршрута, чтобы `down` другим процессом судил тот же ключ. Исход переписи
+# — лишь пространства с этим ключом; прочие стенды own задачи печатаются строкой
+# «чужих стендов задачи: N» и исхода не меняют: их снимает их раннер, а брошенные —
+# срок `kacho.io/expires` и общая перепись остатка. Ключа нет (файл маршрута
+# прежней формы, `census` без подъёма) — судится вся задача, как прежде: ложный
+# красный возможен, ложный зелёный — нет.
 #
 # СБОРКА И НАБОРЫ БЕЗ МАШИНЫ — `runner` (раздел «РАННЕР» ниже, kaname#940): машина
 # заводит пространство и pod раннера, а подъём этим же путём, посев и наборы идут в pod.
@@ -1301,6 +1319,7 @@ EXT_TTL_HOURS="${KANAME_STAND_TTL_HOURS:-12}"
 EXT_POD=kaname-own
 EXT_MARK_LABEL="kaname.io/stand"
 EXT_MARK=own
+EXT_RUN_LABEL="kaname.io/run"
 EXT_PKI=/stand/pki
 EXT_BIN=/stand/bin
 MAILBOX_IMAGE="${KANAME_STAND_MAILBOX_IMAGE:-python:3.12-alpine}"
@@ -1309,7 +1328,7 @@ ROUTE_LOG="$RUNDIR/route.log"
 FORWARD_PID="$RUNDIR/forward.pid"
 FORWARD_LOG="$RUNDIR/forward.log"
 FORWARD_ON="$RUNDIR/forward.on"
-EXT_KCFG=""; EXT_CTX=""; EXT_PROF=""; EXT_TASK=""; EXT_NS=""
+EXT_KCFG=""; EXT_CTX=""; EXT_PROF=""; EXT_TASK=""; EXT_NS=""; EXT_RUN=""
 ROUTE=local; WHY=""; PROOF=""
 # Префикс исполнения наката: пустой — накатчик машины; внешний путь подставляет exec пода.
 MIGRATOR_RUN=()
@@ -1521,32 +1540,48 @@ ext_name_ns() {
   fi
 }
 
+# ext_run_key — ключ ЭТОГО запуска (раздел «ПЕРЕПИСЬ СУДИТ СВОЙ ЗАПУСК» выше):
+# время старта UTC, pid и 32 случайных бита — значение метки (не длиннее 63 знаков,
+# латиница, цифры и дефис). Уже выработанный не меняется.
+ext_run_key() {
+  local rnd
+  [ -z "$EXT_RUN" ] || return 0
+  rnd="$(od -An -N4 -tx4 /dev/urandom 2>/dev/null | tr -d ' \n')"
+  EXT_RUN="r$(date -u +%Y%m%d%H%M%S)-$$-${rnd:-$RANDOM$RANDOM}"
+}
+
 record_route() {
-  mkdir -p "$RUNDIR"
+  local pending
+  mkdir -p "$RUNDIR" || return 75
+  pending="$(mktemp "$RUNDIR/route.XXXXXX")" || return 75
   if [ "$ROUTE" = external ]; then
-    say "маршрут стенда: внешний кластер, пространство $EXT_NS (основание: $PROOF)"
-    printf '%s\t%s\t%s\t%s\t%s\n' external "$EXT_NS" "$EXT_TASK" "$EXT_CTX" "$EXT_KCFG" > "$ROUTE_FILE"
+    say "маршрут стенда: внешний кластер, пространство $EXT_NS, ключ запуска $EXT_RUN (основание: $PROOF)"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' external "$EXT_NS" "$EXT_TASK" "$EXT_CTX" "$EXT_KCFG" "$EXT_RUN" > "$pending" || return 75
   else
     say "маршрут стенда: локальный docker (основание: $WHY${PROOF:+; $PROOF})"
-    printf 'local\n' > "$ROUTE_FILE"
+    printf 'local\n' > "$pending" || return 75
   fi
-  printf '%s route=%s ns=%s why=%s proof=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    "$ROUTE" "${EXT_NS:--}" "${WHY:--}" "${PROOF:--}" >> "$ROUTE_LOG"
+  mv -f "$pending" "$ROUTE_FILE" || return 75
+  printf '%s route=%s ns=%s why=%s proof=%s run=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$ROUTE" "${EXT_NS:--}" "${WHY:--}" "${PROOF:--}" "${EXT_RUN:--}" >> "$ROUTE_LOG"
 }
 
 # route_load — 0, если идущий стенд поднят внешним путём (координаты — из файла
-# маршрута подъёма, а не заново: снимать надо то, что подняли).
+# маршрута подъёма, а не заново: снимать надо то, что подняли). Ключа запуска в
+# файле прежней формы нет — EXT_RUN пуст, перепись судит всю задачу.
 route_load() {
   local kind
   [ -f "$ROUTE_FILE" ] || return 1
-  IFS=$'\t' read -r kind EXT_NS EXT_TASK EXT_CTX EXT_KCFG < "$ROUTE_FILE" || return 1
+  IFS=$'\t' read -r kind EXT_NS EXT_TASK EXT_CTX EXT_KCFG EXT_RUN < "$ROUTE_FILE" || return 1
   [ "$kind" = external ] && [ -n "$EXT_NS" ]
 }
 
 # ext_mark <пространство> — метка стенда; код 3 — пространства нет, 75 — не прочитано.
 ext_mark() {
-  local out rc
-  out="$(kc get namespace "$1" -o "jsonpath={.metadata.labels.kaname\.io/stand}" 2>&1)"; rc=$?
+  local out rc labels='{.metadata.labels.kaname\.io/stand}'
+  # При снятии обе метки нужны из одного и того же чтения пространства.
+  if [ "${2:-}" = with-run ]; then labels+='{"|"}{.metadata.labels.kaname\.io/run}'; fi
+  out="$(kc get namespace "$1" -o "jsonpath=$labels" 2>&1)"; rc=$?
   if [ "$rc" -ne 0 ]; then
     case "$out" in *NotFound*|*"not found"*) return 3 ;; esac
     unmet "пространство $1 не прочитано: $(printf '%s\n' "$out" | head -n 1 | mask | cut -c1-300)"
@@ -1555,9 +1590,10 @@ ext_mark() {
   printf '%s' "$out"
 }
 
-# ext_claim_ns — своё пространство: заводится с метками и сроком ОДНОЙ записью
-# (`create`, не `apply`: существующее чужое не перепомечается); уже заведённое
-# этим стендом переиспользуется, предыдущий под снимается.
+# ext_claim_ns — своё пространство: заводится с метками, ключом запуска и сроком
+# ОДНОЙ записью (`create`, не `apply`: существующее чужое не перепомечается); уже
+# заведённое этим стендом переиспользуется — ключ запуска переписывается на этот
+# (перепись сноса судит его), предыдущий под снимается.
 ext_claim_ns() {
   local mark rc expires
   if [ -n "$IN_POD" ]; then
@@ -1565,13 +1601,20 @@ ext_claim_ns() {
     say "пространство $EXT_NS — раннера (заведено машиной): стенд ставится в нём"
     return 0
   fi
+  [ -n "$EXT_RUN" ] || { refuse "ключ запуска не выработан — пространство без него перепись сноса не отличит от соседнего"; return 64; }
   mark="$(ext_mark "$EXT_NS")"; rc=$?
   if [ "$rc" -eq 0 ]; then
     if [ "$mark" != "$EXT_MARK" ]; then
       unmet "пространство $EXT_NS есть и заведено не этим стендом — не трогаю"
       return 75
     fi
+    if [ "$RUNNER_UP" = 1 ]; then
+      unmet "пространство $EXT_NS появилось после проверки раннера — не переиспользую"
+      return 75
+    fi
     say "пространство $EXT_NS заведено этим стендом раньше — переподнимаю в нём"
+    kc label namespace "$EXT_NS" "$EXT_RUN_LABEL=$EXT_RUN" --overwrite >/dev/null 2>&1 ||
+      { unmet "ключ запуска пространству $EXT_NS не поставлен — проверьте право patch namespaces для повторного подъёма"; return 75; }
     kc -n "$EXT_NS" delete pod "$EXT_POD" --ignore-not-found --wait=true >/dev/null 2>&1
     kc -n "$EXT_NS" delete secret kaname-own-env kaname-own-pki --ignore-not-found >/dev/null 2>&1
     kc -n "$EXT_NS" delete configmap kaname-own-mailbox --ignore-not-found >/dev/null 2>&1
@@ -1590,6 +1633,7 @@ metadata:
     kacho.io/repo: kaname
     kacho.io/kind: stand-own
     $EXT_MARK_LABEL: $EXT_MARK
+    $EXT_RUN_LABEL: $EXT_RUN
     # Учётка раннера заводит поды в этом пространстве: привилегированного пода,
     # тома узла и сети узла среда в нём не допустит, что бы ни прислали.
     pod-security.kubernetes.io/enforce: baseline
@@ -1922,11 +1966,15 @@ ext_teardown_ns() {
     say "объекты стенда в пространстве $EXT_NS сняты; пространство снимает раннер машины"
     return 0
   fi
-  mark="$(ext_mark "$EXT_NS")"; rc=$?
+  mark="$(ext_mark "$EXT_NS" with-run)"; rc=$?
   if [ "$rc" -eq 3 ]; then say "пространства $EXT_NS нет — снимать нечего"; return 0; fi
   [ "$rc" -eq 0 ] || return 75
-  if [ "$mark" != "$EXT_MARK" ]; then
+  if [ "${mark%%|*}" != "$EXT_MARK" ]; then
     unmet "пространство $EXT_NS заведено не этим стендом — не снимаю"
+    return 75
+  fi
+  if [ "$mark" != "$EXT_MARK|$EXT_RUN" ]; then
+    unmet "пространство $EXT_NS — ключ запуска изменился, не снимаю"
     return 75
   fi
   kc delete namespace "$EXT_NS" --wait=true --timeout=300s >/dev/null 2>&1 || {
@@ -1940,9 +1988,12 @@ ext_down() {
   ext_teardown_ns
 }
 
-# ext_census — перепись помеченных пространств задачи; остаток — число, не ноль — 1.
+# ext_census — перепись после сноса: исход судит пространства СВОЕГО запуска (ключ
+# EXT_RUN), остаток — число, не ноль — 1; прочие стенды own задачи — строкой «чужих
+# стендов задачи: N», исхода не меняют. Ключа нет — судится вся задача (раздел
+# «ПЕРЕПИСЬ СУДИТ СВОЙ ЗАПУСК» выше).
 ext_census() {
-  local out rc n
+  local out rc n task_sel sel
   if [ -n "$IN_POD" ]; then
     out="$(kc -n "$EXT_NS" get pod "$EXT_POD" --ignore-not-found -o name 2>&1)"; rc=$?
     if [ "$rc" -ne 0 ]; then
@@ -1954,13 +2005,29 @@ ext_census() {
     [ "$n" -eq 0 ]
     return
   fi
-  out="$(kc get namespaces -l "kacho.io/repo=kaname,$EXT_MARK_LABEL=$EXT_MARK,kacho.io/task=$EXT_TASK" -o name 2>&1)"; rc=$?
+  task_sel="kacho.io/repo=kaname,$EXT_MARK_LABEL=$EXT_MARK,kacho.io/task=$EXT_TASK"
+  sel="$task_sel"
+  if [ -z "$EXT_RUN" ]; then
+    say "перепись: ключа запуска нет — судится вся задача $EXT_TASK, стенды других раннеров засчитываются"
+  else
+    sel="$sel,$EXT_RUN_LABEL=$EXT_RUN"
+  fi
+  out="$(kc get namespaces -l "$sel" -o name 2>&1)"; rc=$?
   if [ "$rc" -ne 0 ]; then
     unmet "перепись пространств не прочитана: $(printf '%s\n' "$out" | head -n 1 | mask | cut -c1-300)"
     return 75
   fi
   n="$(grep -c '^namespace/' <<< "$out")"
-  say "перепись: стендов own задачи $EXT_TASK во внешнем кластере: $n"
+  say "перепись: стендов own задачи $EXT_TASK во внешнем кластере: $n${EXT_RUN:+ (запуска $EXT_RUN)}"
+  if [ -n "$EXT_RUN" ]; then
+    # Чужие стенды задачи — числом; непрочитанная строка исхода не меняет, но названа.
+    out="$(kc get namespaces -l "$task_sel,$EXT_RUN_LABEL!=$EXT_RUN" -o name 2>&1)"; rc=$?
+    if [ "$rc" -eq 0 ]; then
+      say "перепись: чужих стендов задачи: $(grep -c '^namespace/' <<< "$out") (другие запуски задачи $EXT_TASK; исхода не меняют — их снимает их раннер либо срок kacho.io/expires)"
+    else
+      say "перепись: чужих стендов задачи: не прочитано ($(printf '%s\n' "$out" | head -n 1 | mask | cut -c1-200)); исхода не меняет"
+    fi
+  fi
   [ "$n" -eq 0 ]
 }
 
@@ -1981,6 +2048,8 @@ ext_up() {
   local rc
   ext_claim_ns || return $?
   trap ext_abort EXIT
+  # До подтверждения ключа прежний маршрут остаётся пригодным для down.
+  record_route || exit $?
   ext_put_config || exit $?
   ext_put_pod || exit $?
   ext_wait_running || exit $?
@@ -2010,7 +2079,8 @@ up_local() {
 up_external() {
   need_tool kubectl
   make_pki; registry_world_prepare || return $?
-  build_binaries; ext_up
+  build_binaries || return $?
+  ext_up || return $?
   say "===== стенд поднят во внешнем кластере ($EXT_NS): своя база + свой УЦ, без платформы и без поставщика ====="
   ext_listeners_report
 }
@@ -2027,9 +2097,12 @@ stand_up() {
   fi
   if [ "$ROUTE" = external ]; then
     ext_name_ns || return $?
+    ext_run_key
+    up_external
+  else
+    record_route || return $?
+    up_local
   fi
-  record_route
-  if [ "$ROUTE" = external ]; then up_external; else up_local; fi
 }
 
 stand_down() {
@@ -2192,8 +2265,9 @@ ext_unfold() {
 #                 а её отчёты не доставлены целиком (в выводе — доставлено из скольких, код
 #                 команды, последняя строка отказа забора); оба — «не выполнилось», а не красное;
 #   снятие        пространство снимается ВСЕГДА (успех, падение, сигнал; SIGKILL — сроком
-#                 kacho.io/expires), затем перепись пространств задачи; ненулевой остаток
-#                 при коде 0 команды — код 1.
+#                 kacho.io/expires), затем перепись своего пространства ключом запуска
+#                 (kaname#944; стенды других раннеров задачи — числом, исхода не меняют);
+#                 ненулевой остаток при коде 0 команды — код 1.
 # Срок pod — KANAME_STAND_RUNNER_DEADLINE (с, умолчание 10800), готовности — 600 с.
 # ГРАНИЦА: инструменты ставятся из сети на каждом прогоне (apt, node, npm) — минуты;
 # образ раннера с ними — отдельный предмет.
@@ -2540,7 +2614,7 @@ runner_explain() {
   kc -n "$EXT_NS" get events --field-selector "involvedObject.name=$RUNNER_POD" --sort-by=.lastTimestamp 2>/dev/null | tail -n 5 | mask >&2
 }
 
-# runner_on_exit — снятие ВСЕГДА: журнал, пространство, перепись задачи.
+# runner_on_exit — снятие ВСЕГДА: журнал, пространство, перепись запуска.
 # shellcheck disable=SC2329  # зовётся ловушкой EXIT в runner_main
 runner_on_exit() {
   local rc=$? left=0
@@ -2550,7 +2624,7 @@ runner_on_exit() {
     ext_teardown_ns || { runner_warn "СНЯТИЕ $EXT_NS НЕ ПРОШЛО — остаток снимет срок kacho.io/expires либо stand-own.sh down"; [ "$rc" -ne 0 ] || rc=1; }
     ext_census || { left=1; [ "$rc" -ne 0 ] || rc=1; }
   fi
-  say "раннер: код $rc$([ "$left" = 1 ] && printf ' — остаток пространств задачи не ноль (выше)')"
+  say "раннер: код $rc$([ "$left" = 1 ] && printf ' — остаток своего пространства не ноль (выше)')"
   exit "$rc"
 }
 
@@ -2611,6 +2685,7 @@ runner_main() {
     return "$RUNNER_UNMET"
   fi
   ext_name_ns || return $?
+  ext_run_key
   mark="$(ext_mark "$EXT_NS")"; mrc=$?
   case "$mrc" in
     3) ;;
@@ -2975,7 +3050,11 @@ EOF
 #!/bin/sh
 cat >/dev/null
 echo "предъявлено фронту в $(cat "$SELFTEST_CLOCK")" >&2
-printf '%s' "${SELFTEST_CURL_CODE:-200}"
+if [ "$(cat "$SELFTEST_PG_STATE")" = false ]; then
+  printf '%s' "${SELFTEST_FOLDED_CODE:-401}"
+else
+  printf '%s' "${SELFTEST_CURL_CODE:-200}"
+fi
 EOF
     cat > "$TMP/pg-slow/docker" <<'EOF'
 #!/bin/sh
@@ -3150,6 +3229,8 @@ EOF
     world_wave_ok()            { wave_world 0 2; }
     world_wave_red_inside()    { wave_world 1 2; }
     world_wave_red_expired()   { wave_world 1 31; }
+    world_wave_green_expired() { wave_world 0 31; }
+    world_wave_machine_cached(){ ( export SELFTEST_FOLDED_CODE=200; wave_world 0 2 ); }
     world_wave_slow_fold()     { wave_world 0 2 "$TMP/pg-slow"; }
     world_wave_rev_longer()    { ( REVOCATION_CACHE_TTL=45s; wave_world 0 2 ); }
     world_wave_window_smaller(){ ( KEY_SET_TTL=1m; wave_world 1 31 ); }
@@ -3225,7 +3306,11 @@ EOF
     #
     # Подложный kubectl отвечает из каталога состояния `SELFTEST_KC`: контексты,
     # ответ права, узлы, пространства (файл на пространство, содержимое — метка
-    # стенда), вывод `/proc/net/tcp` пода. Ни одна проба не говорит с кластером.
+    # стенда; метки целиком — строками «ключ=значение» в labels/), вывод
+    # `/proc/net/tcp` пода. Перепись выбирает пространства по селектору меток так же,
+    # как сервер (`=` и `!=`; иная форма — отказ, а не тихое совпадение), а снос
+    # пространства, названного в stuck, «проходит», оставляя его на месте — так
+    # перепись судится отдельно от сноса. Ни одна проба не говорит с кластером.
     mkdir -p "$TMP/kc" "$TMP/xdg-empty"
     cat > "$TMP/kc/kubectl" <<'EOF'
 #!/usr/bin/env bash
@@ -3249,17 +3334,51 @@ case "$line" in
   *"get namespace "*)
     ns="${line#*get namespace }"; ns="${ns%% *}"
     [ -f "$S/ns/$ns" ] || { echo "Error from server (NotFound): namespaces \"$ns\" not found" >&2; exit 1; }
-    cat "$S/ns/$ns" ;;
+    case "$line" in
+      *io/run*) printf '%s|%s' "$(cat "$S/ns/$ns")" "$(sed -n 's|^kaname.io/run=||p' "$S/labels/$ns")" ;;
+      *) cat "$S/ns/$ns" ;;
+    esac ;;
   *"get namespaces"*)
-    for f in "$S"/ns/*; do [ -f "$f" ] && [ "$(cat "$f")" = own ] && echo "namespace/${f##*/}"; done; exit 0 ;;
+    sel=""; case "$line" in *" -l="*) sel="${line#* -l=}"; sel="${sel%% *}" ;; esac
+    IFS=, read -ra terms <<< "$sel"
+    for f in "$S"/ns/*; do
+      [ -f "$f" ] || continue
+      ns="${f##*/}"; ok=1
+      for t in "${terms[@]}"; do
+        case "$t" in
+          *"!="*) grep -qxF -- "${t%%!=*}=${t#*!=}" "$S/labels/$ns" 2>/dev/null && ok=0 ;;
+          *=*)    grep -qxF -- "$t" "$S/labels/$ns" 2>/dev/null || ok=0 ;;
+          *) echo "подложный kubectl: форма селектора «$t» не поддержана" >&2; exit 2 ;;
+        esac
+      done
+      [ "$ok" = 1 ] && echo "namespace/$ns"
+    done; exit 0 ;;
   *"delete namespace "*)
-    ns="${line#*delete namespace }"; ns="${ns%% *}"; rm -f "$S/ns/$ns" ;;
+    ns="${line#*delete namespace }"; ns="${ns%% *}"
+    grep -qxF -- "$ns" "$S/stuck" 2>/dev/null || rm -f "$S/ns/$ns" "$S/labels/$ns" ;;
+  *" label namespace "*)
+    [ ! -e "$S/label-denied" ] || exit 1
+    ns="${line#* label namespace }"; ns="${ns%% *}"
+    [ -f "$S/ns/$ns" ] || { echo "Error from server (NotFound): namespaces \"$ns\" not found" >&2; exit 1; }
+    rest="${line#* label namespace "$ns" }"
+    for t in $rest; do
+      case "$t" in
+        --*) ;;
+        *=*) { grep -vF -- "${t%%=*}=" "$S/labels/$ns" 2>/dev/null; echo "$t"; } > "$S/labels/$ns.new"
+             mv -f "$S/labels/$ns.new" "$S/labels/$ns" ;;
+      esac
+    done ;;
   *"create -f -"*)
-    # Заведение пространства запоминается его меткой стенда — перепись и снос видят его.
+    # Заведение пространства запоминается его меткой стенда и всеми метками — перепись
+    # и снос видят его.
     body="$(cat)"
     if grep -q '^kind: Namespace' <<< "$body"; then
       ns="$(sed -n 's/^  name: //p' <<< "$body" | head -n 1)"
       sed -n 's/^    kaname.io\/stand: //p' <<< "$body" > "$S/ns/$ns"
+      awk '/^  labels:/ {on = 1; next}
+           on && /^    #/ {next}
+           on && /^    [^ ]/ {k = $1; sub(/:$/, "", k); v = $2; gsub(/"/, "", v); print k "=" v; next}
+           on {on = 0}' <<< "$body" > "$S/labels/$ns"
     fi ;;
   *"version -o=json"*) echo '{"serverVersion": {"gitVersion": "v1.31.2"}}' ;;
   *"get pod kaname-own"*"--ignore-not-found"*) [ -f "$S/pod" ] && echo pod/kaname-own; exit 0 ;;
@@ -3290,7 +3409,7 @@ EOF
     # право есть, два узла профиля. Настройка мира меняет ОДИН факт.
     kc_reset() {
         export SELFTEST_KC="$TMP/kc-state"
-        rm -rf "$SELFTEST_KC"; mkdir -p "$SELFTEST_KC/ns"
+        rm -rf "$SELFTEST_KC"; mkdir -p "$SELFTEST_KC/ns" "$SELFTEST_KC/labels"
         printf 'u--prof-infra\nu--prof-client\n' > "$SELFTEST_KC/contexts"
         printf 'node/prof-client-aaa-1\nnode/prof-client-aaa-2\n' > "$SELFTEST_KC/nodes"
         : > "$SELFTEST_KC/calls"
@@ -3305,7 +3424,7 @@ EOF
           export KANAME_STAND_KUBECONFIG="${SELFTEST_KCFG-$TMP/kc-u--prof.yaml}" KANAME_STAND_TASK="${SELFTEST_TASK-841}"
           [ -n "${SELFTEST_CTX:-}" ] && export KANAME_STAND_CONTEXT="$SELFTEST_CTX"
           RUNDIR="$TMP/run-route"; rm -rf "$RUNDIR"; ROUTE_FILE="$RUNDIR/route"; ROUTE_LOG="$RUNDIR/route.log"
-          up_external() { echo "ВНЕШНИЙ ПУТЬ: $EXT_NS"; }
+          up_external() { record_route && echo "ВНЕШНИЙ ПУТЬ: $EXT_NS"; }
           up_local()    { echo "ЛОКАЛЬНЫЙ ПУТЬ"; }
           rc=0; stand_up || rc=$?
           echo "--- журнал маршрута:"; cat "$ROUTE_LOG" 2>/dev/null
@@ -3322,22 +3441,97 @@ EOF
     world_route_bad_override(){ ( SELFTEST_CTX="u--prof-infra"; route_world ); }
     world_route_no_task()     { ( SELFTEST_TASK=""; ROOT="$TMP/empty"; route_world ); }
 
+    # kc_ns <пространство> <метка стенда> [ключ запуска] — пространство задачи 841 в
+    # подложном кластере с метками, как их ставит ext_claim_ns; без ключа — пространство,
+    # заведённое до kaname#944 (метки запуска нет).
+    kc_ns() {
+        echo "$2" > "$SELFTEST_KC/ns/$1"
+        { echo kacho.io/task=841; echo kacho.io/stand=test; echo kacho.io/repo=kaname
+          echo kacho.io/kind=stand-own; echo "kaname.io/stand=$2"
+          [ -z "${3:-}" ] || echo "kaname.io/run=$3"; } > "$SELFTEST_KC/labels/$1"
+    }
+    # kc_stuck <пространство> — снос «проходит», пространство остаётся: перепись судится
+    # отдельно от сноса.
+    kc_stuck() { echo "$1" >> "$SELFTEST_KC/stuck"; }
+    # Второй раннер той же задачи: своё имя пространства, свой ключ запуска, жив.
+    kc_other_runner() { kc_ns t841-kaname-own-b own r-selftest-other; }
+
     # ext_world <действие> — снос и перепись пространства внешнего пути.
     ext_world() {
         ( PATH="$TMP/kc:$PATH"; kc_reset
           EXT_KCFG="$TMP/kc-u--prof.yaml"; EXT_CTX="u--prof-client"; EXT_TASK=841; EXT_NS="t841-kaname-own"
+          EXT_RUN=r-selftest-own
           RUNDIR="$TMP/run-ext"; rm -rf "$RUNDIR"; mkdir -p "$RUNDIR"
           ROUTE_FILE="$RUNDIR/route"; FORWARD_PID="$RUNDIR/forward.pid"; FORWARD_ON="$RUNDIR/forward.on"
           "$1" )
     }
-    ext_down_own()      { echo own > "$SELFTEST_KC/ns/$EXT_NS"; ext_down && ext_census; }
-    ext_down_foreign()  { echo other > "$SELFTEST_KC/ns/$EXT_NS"; ext_down; }
-    ext_claim_foreign() { echo other > "$SELFTEST_KC/ns/$EXT_NS"; ext_claim_ns; }
-    ext_census_left()   { echo own > "$SELFTEST_KC/ns/$EXT_NS"; ext_census; }
+    ext_down_own()      { kc_ns "$EXT_NS" own "$EXT_RUN"; ext_down && ext_census; }
+    ext_down_foreign()  { kc_ns "$EXT_NS" other; ext_down; }
+    ext_down_stale() {
+        local rc=0
+        kc_ns "$EXT_NS" own r-selftest-replacement
+        ext_down || rc=$?
+        [ -f "$SELFTEST_KC/ns/$EXT_NS" ] || return 1
+        return "$rc"
+    }
+    ext_down_legacy() { EXT_RUN=""; kc_ns "$EXT_NS" own; ext_down && ext_census; }
+    ext_claim_foreign() { kc_ns "$EXT_NS" other; ext_claim_ns; }
+    ext_census_left()   { kc_ns "$EXT_NS" own "$EXT_RUN"; ext_census; }
+    # kaname#944: своё снято, второй раннер задачи жив — его пространство числом, исход 0.
+    ext_down_other_alive() { kc_ns "$EXT_NS" own "$EXT_RUN"; kc_other_runner; ext_down && ext_census; }
+    # …и близнец: своё после сноса осталось при том же живом соседе — 1.
+    ext_left_other_alive() { kc_ns "$EXT_NS" own "$EXT_RUN"; kc_stuck "$EXT_NS"; kc_other_runner; ext_down && ext_census; }
+    # Ключа запуска нет (файл маршрута старой формы, `census` без подъёма): судится вся
+    # задача, как до kaname#944, — чужой засчитан, ложного зелёного нет.
+    ext_census_no_key() {
+        printf '%s\t%s\t%s\t%s\t%s\n' external "$EXT_NS" "$EXT_TASK" "$EXT_CTX" "$EXT_KCFG" > "$ROUTE_FILE"
+        kc_other_runner
+        route_load && ext_census
+    }
+    ext_claim_reused() {
+        kc_ns "$EXT_NS" own r-selftest-before
+        ext_claim_ns && grep -qxF "kaname.io/run=$EXT_RUN" "$SELFTEST_KC/labels/$EXT_NS" || return 1
+        ext_census
+    }
     world_ext_down_own()      { ext_world ext_down_own; }
     world_ext_down_foreign()  { ext_world ext_down_foreign; }
+    world_ext_down_stale()    { ext_world ext_down_stale; }
+    world_ext_down_legacy()   { ext_world ext_down_legacy; }
     world_ext_claim_foreign() { ext_world ext_claim_foreign; }
     world_ext_census_left()   { ext_world ext_census_left; }
+    world_ext_down_other_alive() { ext_world ext_down_other_alive; }
+    world_ext_left_other_alive() { ext_world ext_left_other_alive; }
+    world_ext_census_no_key()    { ext_world ext_census_no_key; }
+    world_ext_claim_reused()     { ext_world ext_claim_reused; }
+
+    # down_world <настройка> — `up` и `down` РАЗНЫМИ процессами: ключ запуска доезжает
+    # до переписи сноса только файлом маршрута подъёма. Подъём подменён заведением
+    # пространства, второй раннер задачи жив всё время.
+    down_world() {
+        ( PATH="$TMP/kc:$PATH"; kc_reset
+          export XDG_CONFIG_HOME="$TMP/xdg-empty"
+          unset KACHO_REMOTE_KUBECONFIG KANAME_STAND_CONTEXT KANAME_STAND_PROFILE
+          export KANAME_STAND_KUBECONFIG="$TMP/kc-u--prof.yaml" KANAME_STAND_TASK=841
+          RUNDIR="$TMP/run-down"; rm -rf "$RUNDIR"
+          ROUTE_FILE="$RUNDIR/route"; ROUTE_LOG="$RUNDIR/route.log"
+          FORWARD_PID="$RUNDIR/forward.pid"; FORWARD_ON="$RUNDIR/forward.on"
+          up_external() { ext_claim_ns && record_route; }
+          ( stand_up ) || exit 9
+          kc_other_runner
+          "${1:-:}" || exit 8
+          ( EXT_NS=""; EXT_TASK=""; EXT_RUN=""; stand_down ) )
+    }
+    dw_stuck() { kc_stuck t841-kaname-own; }
+    dw_label_denied() {
+        local rc=0
+        cp "$ROUTE_FILE" "$RUNDIR/first-route" || return 1
+        : > "$SELFTEST_KC/label-denied"
+        ( stand_up ) || rc=$?
+        [ "$rc" = 75 ] && cmp "$RUNDIR/first-route" "$ROUTE_FILE"
+    }
+    world_down_after_denied_label() { down_world dw_label_denied; }
+    world_down_other_alive() { down_world; }
+    world_down_left_other_alive() { down_world dw_stuck; }
 
     # Слушатели пода — по таблице сокетов ядра, а не по пробросу: проброс
     # принимает соединение и тогда, когда в поде порт никто не слушает.
@@ -3540,7 +3734,11 @@ EOF
     rw_reports_cmd125()       { rw_reports; rw_cmd125; }
     rw_reports_cut_setup125() { rw_reports_cut; rw_setup125; }
     rw_reports_cut_cmd125()   { rw_reports_cut; rw_cmd125; }
-    rw_ns_exists() { echo own > "$SELFTEST_KC/ns/t841-kaname-own"; }
+    rw_ns_exists() { kc_ns t841-kaname-own own r-selftest-before; }
+    rw_other_alive() { kc_other_runner; }
+    rw_left_other_alive() { kc_other_runner; kc_stuck t841-kaname-own; }
+    world_runner_other_alive()      { runner_world rw_other_alive; }
+    world_runner_left_other_alive() { runner_world rw_left_other_alive; }
     world_runner_ok()        { runner_world; }
     world_runner_rc3()       { runner_world rw_rc3; }
     world_runner_pod_gone()  { runner_world rw_pod_gone; }
@@ -3690,6 +3888,8 @@ EOF
     assert 1  "(+) волна: красное внутри окна — код коллекции"            world_wave_red_inside "коллекция исполнялась" "код 1" "УСЛОВИЕ НЕ СОЗДАНО"
     # (+) один факт против близнеца выше: коллекция кончилась за окном.
     assert 75 "(+) волна: красное за окном — 75, причина названа"        world_wave_red_expired "истекло посреди коллекции" "коллекция исполнялась" "НАХОДКА"
+    assert 75 "(+) волна: успех за окном не доказывает свежесть ключей" world_wave_green_expired "истекло посреди коллекции" "коллекция исполнялась" "коллекция завершилась"
+    assert 1  "(+) волна: допуск машины после свёртки недопустим" world_wave_machine_cached "должен получить 401" "получен код 200" "коллекция исполнялась"
     # (+) окно истекло ещё до вызовов — коллекция не гоняется вовсе.
     assert 75 "(+) волна: окно истекло до вызовов — 75, коллекции нет"   world_wave_slow_fold "истекло до вызовов" "-" "коллекция исполнялась"
     # (+) тишина — функция ПОСАДКИ: другой срок кеша отзыва даёт другую тишину.
@@ -3739,7 +3939,23 @@ EOF
     # (+) законный близнец переписи: оставшееся пространство она видит.
     assert 1  "(+) пространство осталось — перепись 1, код 1"                world_ext_census_left "задачи 841 во внешнем кластере: 1" "-" "задачи 841 во внешнем кластере: 0"
     assert 75 "(+) снос чужого пространства — отказ, не снято"               world_ext_down_foreign "заведено не этим стендом" "-" "снято"
+    assert 75 "(+) прежний запуск не снимает новое одноимённое пространство" world_ext_down_stale "ключ запуска изменился" "-" "снято"
+    assert 0  "(−) прежний маршрут снимает пространство без ключа" world_ext_down_legacy "пространство t841-kaname-own снято" "ключа запуска нет" "НАХОДКА"
     assert 75 "(+) подъём в чужое пространство — отказ, не заведено"          world_ext_claim_foreign "заведено не этим стендом" "-" "НАХОДКА"
+
+    echo "--- ось 10а: перепись после сноса судит СВОЁ пространство ключом запуска, чужие стенды задачи — числом (kaname#944)"
+    # (+) снос своего при живом пространстве второго раннера той же задачи: прежняя
+    # перепись по задаче краснела здесь ложно (журнал полосы kaname#940).
+    assert 0  "(+) своё снято, второй раннер жив — 0, чужой числом"          world_ext_down_other_alive "чужих стендов задачи: 1" "задачи 841 во внешнем кластере: 0" "задачи 841 во внешнем кластере: 1"
+    # (−) законный близнец, один факт: своё после сноса осталось — 1 при том же соседе.
+    assert 1  "(−) своё осталось, второй раннер жив — 1"                      world_ext_left_other_alive "задачи 841 во внешнем кластере: 1" "чужих стендов задачи: 1" "задачи 841 во внешнем кластере: 0"
+    # Ключ — из файла маршрута подъёма: `down` — другой процесс.
+    assert 0  "(+) up и down разными процессами, второй раннер жив — 0"      world_down_other_alive "чужих стендов задачи: 1" "задачи 841 во внешнем кластере: 0" "УСЛОВИЕ НЕ СОЗДАНО"
+    assert 0  "(+) неудачный повторный подъём сохранил прежний маршрут" world_down_after_denied_label "проверьте право patch namespaces" "пространство t841-kaname-own снято" "ключ запуска изменился"
+    assert 1  "(−) up и down разными процессами, своё осталось — 1"          world_down_left_other_alive "задачи 841 во внешнем кластере: 1" "-" "задачи 841 во внешнем кластере: 0"
+    # Ключа нет — судится вся задача: ложный красный допустим, ложный зелёный — нет.
+    assert 1  "(+) старый файл маршрута — перепись всей задачи, чужой засчитан"  world_ext_census_no_key "ключа запуска нет" "задачи 841 во внешнем кластере: 1" "чужих стендов задачи"
+    assert 1  "(+) повторный подъём — ключ обновлён, перепись находит свой стенд" world_ext_claim_reused "задачи 841 во внешнем кластере: 1" "чужих стендов задачи: 0" "-"
 
     echo "--- ось 11: слушатели пода — по таблице сокетов ядра, а не по пробросу"
     assert 0  "(−) оба порта в LISTEN — слушатели на месте"                 world_tcp_both "все слушатели пода на месте" "-" "НЕ слушает"
@@ -3781,6 +3997,8 @@ EOF
     assert 3  "(+) команда pod 3 — код 3, пространство снято всё равно"      world_runner_rc3 "раннер: код 3" "задачи 841 во внешнем кластере: 0" "УСЛОВИЕ НЕ СОЗДАНО"
     assert 125 "(+) pod вышел без кода — 125, не красное"                    world_runner_pod_gone "кода команды из pod нет" "задачи 841 во внешнем кластере: 0" "раннер: код 0"
     assert 0  "(−) исходники больше буфера канала — доставлены, код 0"      world_runner_big_src "раннер: код 0" "-" "в pod не доставлены"
+    assert 0  "(+) раннер: второй раннер задачи жив — код команды 0, чужой числом" world_runner_other_alive "чужих стендов задачи: 1" "раннер: код 0" "остаток"
+    assert 1  "(−) раннер: своё пространство осталось при живом соседе — 1"      world_runner_left_other_alive "задачи 841 во внешнем кластере: 1" "остаток своего пространства не ноль" "раннер: код 0"
     assert 125 "(+) приёмник исходников в pod отказал — 125, не красное"     world_runner_src_refused "в pod не доставлены" "задачи 841 во внешнем кластере: 0" "раннер: код 0"
     assert 64 "(+) правка вне коммита — 64 до записи"                        world_runner_dirty "правки вне коммита" "-" "ЗАПИСЬ В КЛАСТЕР БЫЛА"
     assert 125 "(+) кубконфиг не назван — 125, локального подъёма нет"      world_runner_unnamed "pod раннеру ставить негде" "-" "ЗАПИСЬ В КЛАСТЕР БЫЛА"

@@ -96,6 +96,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -286,6 +288,7 @@ scope(s_type, s_id, depth) AS (
              SELECT pe.parent_type, pe.parent_id
                FROM kaname.resource_scope_edge pe
               WHERE pe.object_type = s.s_type AND pe.object_id = s.s_id
+                AND ` + profileParentSQL + `
               ORDER BY pe.depth
               LIMIT $12::int
            ) e
@@ -495,15 +498,7 @@ const grantArmSQL = `
     -- в базе (замер — проба объёма матрицы и сетка масштаба). OFFSET 0 не даёт
     -- подзапросу раствориться в соединении: он и есть ограда порядка.
     SELECT ''::text AS cond_name, '{}'::jsonb AS cond_params, rs.arm AS arm
-      FROM speaker_pair sp
-      {{scope_join}}
-      CROSS JOIN LATERAL (
-             SELECT s.binding_id, s.subject_type, s.subject_id
-               FROM kaname.access_binding_subjects s
-              WHERE s.subject_type  = sp.s_type AND s.subject_id  = sp.s_id
-                AND s.resource_type = sc.s_type AND s.resource_id = sc.s_id
-             OFFSET 0
-           ) bs
+` + grantSubjectsSQL + `
       JOIN kaname.access_bindings b ON b.id = bs.binding_id
       JOIN kaname.role_verb rv
         ON rv.role_id = b.role_id AND rv.object_type = $9::text
@@ -522,6 +517,19 @@ const grantArmSQL = `
        AND b.revoked_at IS NULL
        AND ({{arm_predicate}})
 `
+
+// The indexed speaker/scope lookup can be shared across users of one
+// account. Whether a binding covers an individual user is still decided
+// by grantArmPredicate with that user's ID and labels.
+const grantSubjectsSQL = `      FROM speaker_pair sp
+      {{scope_join}}
+      CROSS JOIN LATERAL (
+             SELECT s.binding_id, s.subject_type, s.subject_id
+               FROM kaname.access_binding_subjects s
+              WHERE s.subject_type  = sp.s_type AND s.subject_id  = sp.s_id
+                AND s.resource_type = sc.s_type AND s.resource_id = sc.s_id
+             OFFSET 0
+           ) bs`
 
 // factArmSQL — ТЕЛО ВЕТВИ ПРЯМЫХ ФАКТОВ, единственное в дереве.
 //
@@ -545,6 +553,7 @@ const factArmSQL = `
       {{scope_join}}
       JOIN fact_atom fa
         ON fa.relation = f.relation
+       AND ` + profileFactSQL + `
        AND CASE WHEN fa.parent_type = ''
                 THEN sc.depth = 0
                 ELSE fa.parent_type = sc.s_type
@@ -601,6 +610,17 @@ func Ask(ctx context.Context, q pgx.Tx, in Query) (Verdict, Grounds, error) {
 		return Unknown, g, fmt.Errorf("relverdict: неполный вопрос %+v — пустая часть делает "+
 			"ответ бессмысленным, и отдавать за него Deny значит выдавать незнание за отказ", in)
 	}
+	if in.ObjectType == "membership" {
+		answers, grounds, err := AskMany(ctx, q, QueryMany{
+			PreparedPlans: in.PreparedPlans, DecisionAt: in.DecisionAt,
+			Subject: in.Subject, ObjectType: in.ObjectType, ObjectIDs: []string{in.ObjectID},
+			Relation: in.Relation, Context: in.Context,
+		})
+		if err != nil {
+			return Unknown, g, err
+		}
+		return answers[0], grounds[0], nil
+	}
 	factParents, factRelations, bindVerbs, err := sourcesOfPrepared(in.PreparedPlans, in.ObjectType, in.Relation)
 	if err != nil {
 		// Тип, не объявленный моделью, — ОТКАЗ, а не ошибка. Разница в том, что
@@ -643,7 +663,7 @@ func Ask(ctx context.Context, q pgx.Tx, in Query) (Verdict, Grounds, error) {
 	if !in.DecisionAt.IsZero() {
 		// Общую ветвь используют также списки. Меняем только прямой Ask нового
 		// writer; прежние вызовы без времени сохраняют now() своей транзакции.
-		sql, err = replaceOnce(sql, "b.expires_at > now()", "b.expires_at > $13::timestamptz")
+		sql, err = bindDecisionTime(sql)
 		if err != nil {
 			return Unknown, g, err
 		}
@@ -755,6 +775,8 @@ func Ask(ctx context.Context, q pgx.Tx, in Query) (Verdict, Grounds, error) {
 // отношение и доводы условий общие, различаются ТОЛЬКО идентификаторы. Другой
 // формы у страницы не бывает by construction — страница списка однородна.
 type QueryMany struct {
+	// Match the decision instant of the corresponding point check.
+	DecisionAt time.Time
 	// PreparedPlans — явная модель всей партии; nil сохраняет модель процесса, как у Query.
 	PreparedPlans PlanSource
 	// Subject — целиком, как у прямого вопроса.
@@ -851,6 +873,7 @@ scope(object_id, s_type, s_id, depth) AS (
              SELECT pe.parent_type, pe.parent_id
                FROM kaname.resource_scope_edge pe
               WHERE pe.object_type = s.s_type AND pe.object_id = s.s_id
+                AND ` + profileParentSQL + `
               ORDER BY pe.depth
               LIMIT $12::int
            ) e
@@ -864,7 +887,11 @@ scope(object_id, s_type, s_id, depth) AS (
 scope_distinct(object_id, s_type, s_id, depth) AS (
     SELECT object_id, s_type, s_id, min(depth) FROM scope GROUP BY object_id, s_type, s_id
 ),
-speaker_pair(s_type, s_id, via) AS (
+` + batchSourcesSQL + batchResultsSQL
+
+// The speaker set, plan facts and per-object result shape are shared
+// by graph-backed objects and native membership reads.
+const batchSourcesSQL = `speaker_pair(s_type, s_id, via) AS (
     -- СУБЪЕКТ ВЫДАЧИ — ПАРОЙ КОЛОНОК, а не склейкой: склейка выводит колонки
     -- из-под индекса и превращает сужение в фильтр (довод — у verdictSQL).
     SELECT split_part($1::text, ':', 1),
@@ -905,7 +932,9 @@ speaker(subject) AS (
 ),
 fact_atom(parent_type, relation) AS (
     SELECT * FROM unnest($4::text[], $5::text[])
-)
+)`
+
+const batchResultsSQL = `
 -- Порядок ветвей тот же, что у прямого вопроса, и по той же причине: каждая
 -- строка ветви выдач безусловна by construction, поэтому она отвечает на вопрос
 -- первой же строкой и ограничена одной строкой НА ОБЪЕКТ.
@@ -989,25 +1018,40 @@ func AskMany(ctx context.Context, q pgx.Tx, in QueryMany) ([]Verdict, []Grounds,
 	}
 	// Имя каталога читается ПЕРЕД выбором оси: ось выбирается по нему же
 	// (kacho#2036), и второго чтения каталога ради неё не заводится.
-	catalogType, nesting, err := catalogTypeName(ctx, q, in.ObjectType)
+	var sql, labelTable string
+	var args []any
+	if in.ObjectType == "membership" {
+		if in.Relation != "profile_reader" {
+			return make([]Verdict, len(in.ObjectIDs)), make([]Grounds, len(in.ObjectIDs)), nil
+		}
+		sql, args, labelTable, err = membershipProfileQuery(in, factParents, factRelations)
+	} else {
+		catalogType, nesting, e := catalogTypeName(ctx, q, in.ObjectType)
+		if e != nil {
+			return nil, nil, e
+		}
+		labelTable, err = labelAxisOf(catalogType, in.ObjectType)
+		if err != nil {
+			return nil, nil, err
+		}
+		sql, err = verdictManyQuerySQL(labelTable, nesting)
+		args = []any{
+			in.Subject, in.ObjectType, in.ObjectIDs,
+			factParents, factRelations, bindVerbs, MaxAncestorDepth, maxConditionRows,
+			catalogType, classSlot(in.Subject, 0), classSlot(in.Subject, 1), hierarchy.MaxImmediateParents,
+		}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
-
-	labelTable, err := labelAxisOf(catalogType, in.ObjectType)
-	if err != nil {
-		return nil, nil, err
+	if in.ObjectType != "membership" && !in.DecisionAt.IsZero() {
+		sql, err = bindDecisionTime(sql)
+		if err != nil {
+			return nil, nil, err
+		}
+		args = append(args, in.DecisionAt)
 	}
-
-	sql, err := verdictManyQuerySQL(labelTable, nesting)
-	if err != nil {
-		return nil, nil, err
-	}
-	rows, err := q.Query(ctx, sql,
-		in.Subject, in.ObjectType, in.ObjectIDs,
-		factParents, factRelations, bindVerbs, MaxAncestorDepth, maxConditionRows,
-		catalogType, classSlot(in.Subject, 0), classSlot(in.Subject, 1), hierarchy.MaxImmediateParents,
-	)
+	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("relverdict: запрос о странице: %w", err)
 	}
@@ -1029,44 +1073,72 @@ func AskMany(ctx context.Context, q pgx.Tx, in QueryMany) ([]Verdict, []Grounds,
 		grounds[i].SetExhausted = true
 	}
 	sources := make([][]source, n)
-	rowsRead := make([]int, n)
 	settled := make([]bool, n) // позиция уже отвечена безусловным основанием
-
+	var proof membershipProof
 	for rows.Next() {
 		var (
-			ord  int64
-			s    source
-			arm  string
-			slot int
+			s      source
+			arm    string
+			one    [1]int64
+			holder []byte
 		)
-		if err := rows.Scan(&ord, &s.name, &s.params, &arm); err != nil {
+		positions := one[:]
+		if in.ObjectType == "membership" {
+			err = rows.Scan(&positions, &s.name, &s.params, &arm, &holder)
+		} else {
+			err = rows.Scan(&one[0], &s.name, &s.params, &arm)
+		}
+		if err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("relverdict: разбор источника страницы: %w", err)
 		}
-		slot = int(ord) - 1
-		if slot < 0 || slot >= n {
+		if len(positions) == 0 || len(positions) > n {
 			rows.Close()
-			return nil, nil, fmt.Errorf("relverdict: запрос вернул позицию %d при партии из %d — "+
-				"связь строки с вопросом потеряна, и вердикт по ней был бы вердиктом о чужом объекте",
-				ord, n)
-		}
-		if settled[slot] {
-			// Разбор позиции прекращён её безусловным основанием. Дочитывать её
-			// строки не нужно и не было нужно: остальные источники ответа не
-			// меняют.
-			continue
-		}
-		rowsRead[slot]++
-		if arm == "labels" {
-			grounds[slot].LabelArm = true
+			return nil, nil, fmt.Errorf("relverdict: invalid position count %d for batch of %d", len(positions), n)
 		}
 		s.pending = arm == pendingFactArm
-		if s.name == "" && !s.pending {
-			settled[slot] = true
-			grounds[slot].SetExhausted = false
-			continue
+		current, checked := true, holder == nil
+		for _, ord := range positions {
+			slot := int(ord) - 1
+			if slot < 0 || slot >= n {
+				rows.Close()
+				return nil, nil, fmt.Errorf("relverdict: запрос вернул позицию %d при партии из %d — "+
+					"связь строки с вопросом потеряна, и вердикт по ней был бы вердиктом о чужом объекте", ord, n)
+			}
+			if settled[slot] {
+				continue
+			}
+			if !checked {
+				current, err = proof.confirm(ctx, in.PreparedPlans, holder)
+				if err != nil {
+					rows.Close()
+					return nil, nil, fmt.Errorf("relverdict: membership holder: %w", err)
+				}
+				checked = true
+			}
+			if !current {
+				continue
+			}
+			if arm == "labels" {
+				grounds[slot].LabelArm = true
+			}
+			if s.name == "" && !s.pending {
+				settled[slot] = true
+				grounds[slot].SetExhausted = false
+				continue
+			}
+			if len(sources[slot]) >= maxConditionRows {
+				continue
+			}
+			// Different live producers can attest to the same condition.
+			// The ordinary query already deduplicates them in SQL.
+			if in.ObjectType == "membership" && slices.ContainsFunc(sources[slot], func(prev source) bool {
+				return prev.name == s.name && prev.pending == s.pending && reflect.DeepEqual(prev.params, s.params)
+			}) {
+				continue
+			}
+			sources[slot] = append(sources[slot], s)
 		}
-		sources[slot] = append(sources[slot], s)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -1082,7 +1154,7 @@ func AskMany(ctx context.Context, q pgx.Tx, in QueryMany) ([]Verdict, []Grounds,
 		// Усечение определяется ПРИЧИНОЙ остановки, а не длиной среза: позиция,
 		// отвеченная основанием, сюда не доходит, поэтому достигнутый предел —
 		// это и есть усечение, и ничто другое (довод — у Ask).
-		if rowsRead[i] >= maxConditionRows {
+		if len(sources[i]) >= maxConditionRows {
 			return verdicts[:i], grounds[:i], fmt.Errorf(
 				"relverdict: различных условий на объект %q %d и более — набор усечён, и вердикт "+
 					"по нему давать нельзя", in.ObjectIDs[i], maxConditionRows)

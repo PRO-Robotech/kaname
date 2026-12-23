@@ -307,6 +307,16 @@ func validCatalogWithdrawal(d catalogGrantDeclaration) bool {
 				"acc00000000000000001": &iamv1.RemoveUserFromAccountRequest{UserId: "usr00000000000000002", AccountId: "acc00000000000000001"},
 				"acc00000000000000002": &iamv1.RemoveUserFromAccountRequest{UserId: "usr00000000000000001", AccountId: "acc00000000000000002"},
 			})
+	case grantpolicy.TargetAccountSuspensionWithdrawal:
+		a := d.contract.Annotations
+		if d.fullMethod != iamv1.AccountService_Suspend_FullMethodName || d.coordinate != (catalogGrantVerb{"iam", "account", "suspend"}) ||
+			d.effect != grantpolicy.ChangesHolders || d.dispatch.Public || d.dispatch.Extract == nil || d.dispatch.Relation != "system_admin" ||
+			a.RequiredRelation != "system_admin" || a.Permission != "iam.accounts.suspend" || a.ScopeObjectType != "cluster" ||
+			a.ScopeFromRequestField != "*" || a.ScopeObjectTypeFromRequest != "" {
+			return false
+		}
+		object, target, err := d.dispatch.Extract(&iamv1.SuspendAccountRequest{AccountId: "acc00000000000000001"})
+		return err == nil && object == "cluster" && target == domain.ClusterSingletonID
 	case grantpolicy.TargetUserBlockWithdrawal:
 		return d.fullMethod == iamv1.UserService_Block_FullMethodName &&
 			d.coordinate == (catalogGrantVerb{"iam", "user", "block"}) &&

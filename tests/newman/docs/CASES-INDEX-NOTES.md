@@ -151,7 +151,7 @@
 
 ## `cases/iam-membership-read.py`
 
-> Case-set чтения принадлежности человека аккаунту (IAM-ID-2, стадия S1).
+> Чтение членства (IAM-ID-2, стадия S1) и профиля по его идентификатору (IAM-ID-1-31, стадия S3.1).
 
 ## `cases/iam-permission-catalog.py`
 

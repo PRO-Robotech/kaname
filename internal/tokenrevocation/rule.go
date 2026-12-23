@@ -45,6 +45,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/PRO-Robotech/kaname/internal/admission"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
@@ -68,6 +69,9 @@ type FederationChainReader interface {
 // от «не отозван».
 type Reader interface {
 	RevokedBefore(ctx context.Context, subject string) (time.Time, bool, error)
+	// Удалённая или отключённая учётка возвращает false. Ошибка чтения
+	// оставляет решение неизвестным.
+	ServiceAccountEnabled(ctx context.Context, id string) (bool, error)
 	FamilyReader
 	// PersonMarks — второй вопрос правила (kaname#456, Р5а): токен, чей
 	// субъект — человек с неподтверждённым адресом, недействителен. Вопрос
@@ -214,12 +218,32 @@ func Revoked(ctx context.Context, r Reader, claims jwt.MapClaims) (bool, error) 
 	if err != nil || familyRevoked {
 		return familyRevoked, err
 	}
+	sub, _ := claims["sub"].(string)
+	kind, hasKind := claims[domain.ClaimPrincipalType]
+	// У токена реестра без полей принципала есть ключ служебной учётки.
+	// Анонимный выпуск этого поля не несёт.
+	key, _ := claims[domain.ClaimSAKeyID].(string)
+	if kind == string(domain.SubjectTypeServiceAccount) || (!hasKind && key != "") {
+		// Отсечка выше сохраняет отзыв после повторного включения. Текущее
+		// состояние отдельно закрывает выдачу, совпавшую с отключением.
+		id, hasID := claims[domain.ClaimPrincipalID]
+		if sub == "" || ((hasKind || hasID) && id != sub) {
+			return true, nil
+		}
+		enabled, err := r.ServiceAccountEnabled(ctx, sub)
+		if err != nil {
+			return false, err
+		}
+		if !enabled {
+			return true, nil
+		}
+		return federationChainRevoked(ctx, r, sub, claims)
+	}
 	// Субъект — человек с неподтверждённым ТЕКУЩИМ адресом: токен
 	// недействителен на предъявлении, пока адрес не подтверждён, и снова
 	// действителен после — до своего срока и своих отсечек (Р5а). Отсечкой это
 	// не записывается: отсечка не покрыла бы выданного до посадки и была бы
 	// вторым выражением одного факта.
-	sub, _ := claims["sub"].(string)
 	admitted, err := admission.ID(ctx, r, sub)
 	if err != nil {
 		return false, err
@@ -227,6 +251,10 @@ func Revoked(ctx context.Context, r Reader, claims jwt.MapClaims) (bool, error) 
 	if !admitted {
 		return true, nil
 	}
+	return federationChainRevoked(ctx, r, sub, claims)
+}
+
+func federationChainRevoked(ctx context.Context, r Reader, sub string, claims jwt.MapClaims) (bool, error) {
 	// Происхождение Р4: если токен помечен признаком федерации нагрузок,
 	// проверяем всю цепочку (provider -> policy -> key -> binding -> credential -> SA)
 	// на primary. Неполные, невалидные или неизвестные поля происхождения

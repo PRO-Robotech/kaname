@@ -23,6 +23,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -277,27 +278,19 @@ type lane struct {
 	stub *stubLane
 }
 
-func newLane(t *testing.T, stub *stubLane, cookieDomain string) *lane {
+func newLane(t *testing.T, stub *stubLane, legacyCookieDomain string) *lane {
 	t.Helper()
-	l := newLaneOver(t, stub, cookieDomain)
+	l := newLaneOver(t, stub, legacyCookieDomain)
 	l.stub = stub
 	return l
 }
 
 // newLaneOver — слушатель над ЛЮБЫМИ глаголами: дублёром либо настоящим
 // вариантом использования (интеграционная проба входа со вторым фактором).
-func newLaneOver(t *testing.T, verbs loginlanehttp.Lane, cookieDomain string) *lane {
+func newLaneOver(t *testing.T, verbs loginlanehttp.Lane, legacyCookieDomain string) *lane {
 	t.Helper()
 	ca := newCA(t)
-	h, err := loginlanehttp.New(loginlanehttp.Config{
-		SessionTTL:    24 * time.Hour,
-		CookieDomain:  cookieDomain,
-		TrustDomain:   grpcsrv.NewTrustDomain(trustDomain),
-		Modules:       laneRoster(t),
-		RefusalDomain: "iam.kaname.cloud",
-		Logger:        slog.New(slog.DiscardHandler),
-	}, verbs)
-	require.NoError(t, err)
+	h := laneHandler(t, verbs, legacyCookieDomain)
 	srv := httptest.NewUnstartedServer(h)
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.cert)
@@ -310,6 +303,20 @@ func newLaneOver(t *testing.T, verbs loginlanehttp.Lane, cookieDomain string) *l
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return &lane{srv: srv, ca: ca}
+}
+
+func laneHandler(t *testing.T, verbs loginlanehttp.Lane, legacyCookieDomain string) *loginlanehttp.Handler {
+	t.Helper()
+	h, err := loginlanehttp.New(loginlanehttp.Config{
+		SessionTTL:         24 * time.Hour,
+		LegacyCookieDomain: legacyCookieDomain,
+		TrustDomain:        grpcsrv.NewTrustDomain(trustDomain),
+		Modules:            laneRoster(t),
+		RefusalDomain:      "iam.kaname.cloud",
+		Logger:             slog.New(slog.DiscardHandler),
+	}, verbs)
+	require.NoError(t, err)
+	return h
 }
 
 func (l *lane) client(t *testing.T, san string) *http.Client {
@@ -429,7 +436,7 @@ func TestLane_F3_35_CSRFIssuesAContextAndAToken(t *testing.T) {
 func TestLane_F3_01_LoginIssuesTheSessionCookieAndANewFormContext(t *testing.T) {
 	bearer, _ := domain.NewSessionBearer()
 	stub := &stubLane{loginOut: humansession.LoginOutput{View: sessionView(), Bearer: bearer}}
-	l := newLane(t, stub, "console.example.invalid")
+	l := newLane(t, stub, "")
 	c := l.client(t, gatewaySAN)
 	tok, ctxCk := l.csrf(t, c, "login", nil)
 
@@ -459,9 +466,10 @@ func TestLane_F3_01_LoginIssuesTheSessionCookieAndANewFormContext(t *testing.T) 
 	require.True(t, sc.Secure)
 	require.Equal(t, http.SameSiteLaxMode, sc.SameSite)
 	require.Equal(t, "/", sc.Path)
-	require.Equal(t, "console.example.invalid", sc.Domain, "Ф3-06: Domain на посадке с именем")
+	require.Empty(t, sc.Domain)
 	fc := cookieNamed(r.cookies, "kaname_form")
 	require.NotNil(t, fc, "Ф3-37: контекст сменён входом")
+	require.Empty(t, fc.Domain)
 	require.NotEqual(t, ctxCk.Value, fc.Value)
 
 	require.Len(t, stub.loginIn, 1)
@@ -482,6 +490,110 @@ func TestLane_F3_07_NoDomainKeyOnAddressPosture(t *testing.T) {
 	require.Equal(t, http.StatusOK, r.status, r.body)
 	for _, raw := range r.header.Values("Set-Cookie") {
 		require.NotContains(t, strings.ToLower(raw), "domain=", "Ф3-07: ключа Domain нет: %s", raw)
+	}
+}
+
+func TestLane_LegacyCookiesAreReplacedOnLoginAndSessionIsRemovedOnLogout(t *testing.T) {
+	console := &url.URL{Scheme: "https", Host: "console.example.invalid"}
+	subdomain := &url.URL{Scheme: "https", Host: "other.console.example.invalid"}
+	for _, legacyDomain := range []string{console.Host, "example.invalid"} {
+		t.Run(legacyDomain, func(t *testing.T) {
+			bearer, err := domain.NewSessionBearer()
+			require.NoError(t, err)
+			stub := &stubLane{loginOut: humansession.LoginOutput{View: sessionView(), Bearer: bearer}}
+			h := laneHandler(t, stub, legacyDomain)
+			ca := newCA(t)
+			cert := ca.leaf(t, gatewaySAN, x509.ExtKeyUsageClientAuth)
+			leaf, err := x509.ParseCertificate(cert.Certificate[0])
+			require.NoError(t, err)
+			jar, err := cookiejar.New(nil)
+			require.NoError(t, err)
+			serve := func(method, path string, form map[string]string) *httptest.ResponseRecorder {
+				body, err := json.Marshal(form)
+				require.NoError(t, err)
+				req := httptest.NewRequest(method, console.String()+path, bytes.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				req.TLS.VerifiedChains = [][]*x509.Certificate{{leaf, ca.cert}}
+				for _, cookie := range jar.Cookies(console) {
+					req.AddCookie(cookie)
+				}
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				return rec
+			}
+			oldForm, err := humansession.NewFormContext()
+			require.NoError(t, err)
+			jar.SetCookies(console, []*http.Cookie{
+				{Name: loginlanehttp.CookieForm, Domain: legacyDomain, Value: oldForm, Path: "/", Secure: true},
+				{Name: loginlanehttp.CookieSession, Domain: legacyDomain, Value: "prior-session", Path: "/", Secure: true},
+			})
+			require.Len(t, jar.Cookies(subdomain), 2)
+			if legacyDomain != console.Host {
+				form, err := humansession.NewFormContext()
+				require.NoError(t, err)
+				jar.SetCookies(console, []*http.Cookie{
+					{Name: loginlanehttp.CookieForm, Value: form, Path: "/", Secure: true},
+					{Name: loginlanehttp.CookieSession, Value: "prior-host-session", Path: "/", Secure: true},
+				})
+				require.Len(t, jar.Cookies(console), 4, "переход начинается с двух одноимённых копий каждого печенья")
+			}
+
+			csrf := serve(http.MethodGet, loginlanehttp.PathCSRF+"?form=login", nil)
+			require.Equal(t, http.StatusOK, csrf.Code, csrf.Body.String())
+			var token struct {
+				CSRFToken string `json:"csrfToken"`
+			}
+			require.NoError(t, json.Unmarshal(csrf.Body.Bytes(), &token))
+			login := serve(http.MethodPost, loginlanehttp.PathLogin,
+				map[string]string{"email": "a@example.invalid", "password": "pw", "csrfToken": token.CSRFToken})
+			require.Equal(t, http.StatusOK, login.Code, login.Body.String())
+			checkCookie := func(cookie *http.Cookie) {
+				t.Helper()
+				require.Equal(t, "/", cookie.Path)
+				require.True(t, cookie.HttpOnly)
+				require.True(t, cookie.Secure)
+				require.Equal(t, http.SameSiteLaxMode, cookie.SameSite)
+			}
+			issued := login.Result().Cookies()
+			require.Len(t, issued, 4)
+			for i := 0; i < len(issued); i += 2 {
+				legacy, fresh := issued[i], issued[i+1]
+				checkCookie(legacy)
+				checkCookie(fresh)
+				require.Equal(t, fresh.Name, legacy.Name)
+				require.Equal(t, legacyDomain, legacy.Domain)
+				require.Empty(t, legacy.Value)
+				require.Equal(t, -1, legacy.MaxAge)
+				require.Empty(t, fresh.Domain)
+				require.NotEmpty(t, fresh.Value)
+			}
+			jar.SetCookies(console, issued)
+			require.Empty(t, jar.Cookies(subdomain))
+			cookies := jar.Cookies(console)
+			require.Len(t, cookies, 2)
+			require.Equal(t, bearer.CookieValue(), cookieNamed(cookies, loginlanehttp.CookieSession).Value)
+			form := cookieNamed(cookies, loginlanehttp.CookieForm)
+			csrf = serve(http.MethodGet, loginlanehttp.PathCSRF+"?form=logout", nil)
+			require.Equal(t, http.StatusOK, csrf.Code, csrf.Body.String())
+			require.NoError(t, json.Unmarshal(csrf.Body.Bytes(), &token))
+			logout := serve(http.MethodPost, loginlanehttp.PathLogout, map[string]string{"csrfToken": token.CSRFToken})
+			require.Equal(t, http.StatusOK, logout.Code, logout.Body.String())
+			expired := logout.Result().Cookies()
+			require.Len(t, expired, 2)
+			for _, cookie := range expired {
+				checkCookie(cookie)
+				require.Equal(t, loginlanehttp.CookieSession, cookie.Name)
+				require.Empty(t, cookie.Value)
+				require.Equal(t, -1, cookie.MaxAge)
+			}
+			require.Equal(t, legacyDomain, expired[0].Domain)
+			require.Empty(t, expired[1].Domain)
+			require.Len(t, stub.logoutIn, 1)
+			require.Equal(t, bearer.CookieValue(), stub.logoutIn[0].CookieValue())
+			jar.SetCookies(console, expired)
+			require.Equal(t, []*http.Cookie{form}, jar.Cookies(console))
+			require.Empty(t, jar.Cookies(subdomain))
+		})
 	}
 }
 

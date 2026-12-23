@@ -18,7 +18,7 @@ import (
 )
 
 func sameDelegationScope(a, b delegationScope) bool {
-	return a.global == b.global && a.creator == b.creator && slices.Equal(a.accounts, b.accounts) && slices.Equal(a.refs, b.refs)
+	return a.account == b.account && a.global == b.global && a.creator == b.creator && slices.Equal(a.accounts, b.accounts) && slices.Equal(a.refs, b.refs)
 }
 func delegationPolicyError(err error) error {
 	if policyRetry(err) {
@@ -206,6 +206,12 @@ func (w *grantDelegationRevokeTx) RefreshGrantDelegationDecision(ctx context.Con
 	if err := w.stage.recheck(ctx, w.authorityWriteTx); err != nil {
 		return delegationRevokeStageError(err)
 	}
+	if w.stage.policy == nil {
+		return kaname.ErrSourceUnconfirmed
+	}
+	if err := w.requireActiveEffect(ctx, w.delegation.AccountID, w.stage.policy.nativeBudget); err != nil {
+		return err
+	}
 	_, err := w.tx.Exec(ctx, `SELECT kaname.authority_binding_withdrawal_sequence_finalize_v3()`)
 	return delegationRevokeStageError(err)
 }
@@ -222,5 +228,5 @@ func (w *grantDelegationWriteTx) protectDelegationSources(ctx context.Context) e
 		return err
 	}
 	w.fence.decisionAt = at.UTC()
-	return ctx.Err()
+	return w.requireActiveEffect(ctx, w.policyScope.account, w.policyPlan.nativeBudget)
 }

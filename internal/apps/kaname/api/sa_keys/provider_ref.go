@@ -17,7 +17,6 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
-	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -25,7 +24,7 @@ import (
 // ProviderRefStore is the persistence port used by SAKeyService for R4
 // PROVIDER_REF federated bindings (ADR-0004, kaname#1188).
 type ProviderRefStore interface {
-	IssueProviderRefBinding(ctx context.Context, in kanamepg.IssueProviderRefBindingInput) (workloadfed.SubjectBinding, error)
+	IssueProviderRefBinding(ctx context.Context, in workloadfed.IssueProviderRefBindingInput) (workloadfed.SubjectBinding, error)
 	RevokeProviderRefBinding(ctx context.Context, svaID domain.ServiceAccountID, credentialID domain.SAOAuthClientID, actor string, fenceRetention time.Duration) (workloadfed.SubjectFence, error)
 	GetSubjectBindingsBySA(ctx context.Context, svaID domain.ServiceAccountID) (map[string]workloadfed.SubjectBinding, error)
 	IsProviderRefCredential(ctx context.Context, svaID domain.ServiceAccountID, credentialID domain.SAOAuthClientID) (bool, error)
@@ -39,7 +38,7 @@ type ProviderRefIssueWriter interface {
 		ctx context.Context,
 		actor domain.Subject,
 		row domain.ServiceAccountOAuthClient,
-		spec kanamepg.ProviderRefBindingSpec,
+		spec workloadfed.ProviderRefBindingSpec,
 	) (domain.ServiceAccountOAuthClient, error)
 }
 
@@ -48,11 +47,6 @@ type ProviderRefIssueWriter interface {
 type ProviderRefGrantChecker interface {
 	AuthorizeProviderRefIssue(ctx context.Context, actor domain.Subject, target domain.ServiceAccountID) error
 }
-
-var (
-	_ ProviderRefStore       = (*kanamepg.WorkloadFederationRepo)(nil)
-	_ ProviderRefIssueWriter = (*kanamepg.SAKeyIssueWriter)(nil)
-)
 
 func validateProviderRefIssueInput(in IssueInput, kind domain.CredentialKind) error {
 	if len(in.TrustedSubjects) > 0 {
@@ -113,7 +107,7 @@ func (u *IssueSAKeyUseCase) doIssueProviderRef(
 				CredentialKind:    domain.CredentialKindFederated,
 			}
 			var err error
-			persisted, err = u.providerRefWriter.IssueProviderRefSAKey(ctx, subject, row, kanamepg.ProviderRefBindingSpec{
+			persisted, err = u.providerRefWriter.IssueProviderRefSAKey(ctx, subject, row, workloadfed.ProviderRefBindingSpec{
 				ProviderID:    ref.GetProviderId(),
 				PolicyVersion: ref.GetPolicyVersion(),
 				PolicyDigest:  ref.GetPolicyDigest(),
@@ -149,7 +143,7 @@ func (u *IssueSAKeyUseCase) doIssueProviderRef(
 				return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Issue.providerRefGrant", err)
 			}
 			var err error
-			binding, err = u.workloadFed.IssueProviderRefBinding(ctx, kanamepg.IssueProviderRefBindingInput{
+			binding, err = u.workloadFed.IssueProviderRefBinding(ctx, workloadfed.IssueProviderRefBindingInput{
 				CredentialID:      keyID,
 				SvaID:             in.ServiceAccountID,
 				CreatedByUserID:   domain.UserID(in.CreatedByUserID),
@@ -198,7 +192,7 @@ func (u *IssueSAKeyUseCase) doIssueProviderRef(
 			}
 		}
 		var err error
-		binding, err = u.workloadFed.IssueProviderRefBinding(ctx, kanamepg.IssueProviderRefBindingInput{
+		binding, err = u.workloadFed.IssueProviderRefBinding(ctx, workloadfed.IssueProviderRefBindingInput{
 			CredentialID:      keyID,
 			SvaID:             in.ServiceAccountID,
 			CreatedByUserID:   domain.UserID(in.CreatedByUserID),

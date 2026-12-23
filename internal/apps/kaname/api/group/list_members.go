@@ -72,9 +72,15 @@ func (u *ListMembersUseCase) Execute(ctx context.Context, in ListMembersInput) (
 	if err != nil {
 		return ListMembersOutput{}, err
 	}
+	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, nil)
+	if err != nil {
+		return ListMembersOutput{}, err
+	}
+	defer view.Close(ctx)
+
 	// Authorized BEFORE the storage is read: a refusal that has already fetched
 	// the roster has paid for the answer it claims to withhold.
-	allowed, azErr := authzguard.AllowsVerb(ctx, u.relations, "v_list", "iam_group", string(in.GroupID))
+	allowed, azErr := authzguard.AllowsVerb(ctx, view.Relations, "v_list", "iam_group", string(in.GroupID))
 	if azErr != nil {
 		return ListMembersOutput{}, shared.MapRepoErr(iamerr.ErrUnavailable)
 	}
@@ -82,7 +88,7 @@ func (u *ListMembersUseCase) Execute(ctx context.Context, in ListMembersInput) (
 		return ListMembersOutput{}, shared.MapRepoErr(
 			iamerr.Wrapf(iamerr.ErrNotFound, "Group %s not found", in.GroupID))
 	}
-	rd, err := u.repo.Reader(ctx)
+	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return ListMembersOutput{}, shared.MapRepoErr(err)
 	}
