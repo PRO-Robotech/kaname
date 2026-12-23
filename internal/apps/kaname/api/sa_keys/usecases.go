@@ -253,6 +253,9 @@ func (u *IssueSAKeyUseCase) Execute(ctx context.Context, in IssueInput) (*operat
 	if in.TTLSeconds < 0 {
 		return nil, status.Error(codes.InvalidArgument, "ttl_seconds must be >= 0")
 	}
+	if err := domain.ValidateTrustedSubjectCount(len(in.TrustedSubjects)); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	// Вид разрешается СИНХРОННО, до любой записи. У служебной учётки
 	// федеративный вид достижим — поле, которым он задаётся, у неё есть.
 	kind, kerr := domain.ResolveIssuedKind(in.CredentialKind, len(in.TrustedSubjects) > 0, true)

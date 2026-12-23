@@ -405,7 +405,8 @@ type AssertionResult struct {
 }
 
 // VerifyAssertion — норма §7.2: клиентские данные, хэш имени, бит присутствия,
-// подпись над `authData || SHA-256(clientDataJSON)` открытым ключом строки.
+// подпись над `authData || SHA-256(clientDataJSON)` открытым ключом строки и
+// соответствие алгоритма действующему перечню посадки.
 func VerifyAssertion(in AssertionInput) (AssertionResult, error) {
 	if err := judgeClientData(in.ClientDataJSON, ClientDataTypeGet, in.Challenge, in.Binding); err != nil {
 		return AssertionResult{}, err
@@ -428,6 +429,9 @@ func VerifyAssertion(in AssertionInput) (AssertionResult, error) {
 	msg := append(append([]byte(nil), in.AuthenticatorData...), h[:]...)
 	if !verifySignature(alg, pub, msg, in.Signature) {
 		return AssertionResult{}, refuse(ReasonSignature, "")
+	}
+	if !in.Binding.allowsAlgorithm(alg) {
+		return AssertionResult{}, refuse(ReasonAlgorithmNotAllowed, alg.Name())
 	}
 	return AssertionResult{Flags: ad.Flags, SignCount: ad.SignCount}, nil
 }

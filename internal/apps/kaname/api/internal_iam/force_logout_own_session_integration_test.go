@@ -43,7 +43,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
+	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 
@@ -51,6 +55,8 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/momentclock"
@@ -119,10 +125,27 @@ func TestIntegration_ForceLogoutEndsOurOwnLoginSession(t *testing.T) {
 	require.Equal(t, humansession.SessionFound, reason,
 		"фикстура не создала живой сессии — отрицание ниже зеленело бы на пустом месте")
 
-	_, err = h.ForceLogout(forceLogoutAdminCtx(), &iamv1.ForceLogoutRequest{
+	req := &iamv1.ForceLogoutRequest{
 		UserId: string(uid),
 		Reason: "admin-force-logout",
-	})
+	}
+	reg, err := seed.LoadPermissionRegistry(ctx, nil)
+	require.NoError(t, err)
+	floor := authzguard.NewACRFloor(reg, authzguard.GatewayFrontedInternalRPCs()).WithProductionMode(true).Unary()
+	invoke := func(level string) error {
+		admin := forceLogoutAdminCtx()
+		admin = grpcsrv.WithTrustedPrincipal(admin, operations.PrincipalFromContext(admin), true)
+		_, err := floor(grpcsrv.WithTrustedACR(admin, level, true), req,
+			&grpc.UnaryServerInfo{FullMethod: iamv1.InternalIAMService_ForceLogout_FullMethodName},
+			func(ctx context.Context, _ any) (any, error) { return h.ForceLogout(ctx, req) })
+		return err
+	}
+	require.Equal(t, codes.PermissionDenied, status.Code(invoke("1")))
+	_, reason, err = sessions.Resolve(ctx, domain.BearerDigest(ownSessionBearerDigest), time.Now().UTC())
+	require.NoError(t, err)
+	require.Equal(t, humansession.SessionFound, reason, "сеанс жив после запроса администратора с уровнем 1")
+
+	err = invoke("2")
 	require.NoError(t, err, "принудительный выход")
 
 	// ПРЕДМЕТ: после выхода тот же носитель сессии не даёт.

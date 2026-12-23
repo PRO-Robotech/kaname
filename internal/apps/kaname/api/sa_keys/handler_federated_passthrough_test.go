@@ -23,6 +23,7 @@ package sa_keys
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,7 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -45,6 +47,51 @@ func wireTrustedSubject() *iamv1.TrustedSubject {
 		PublicKeyPem:   testIssuerPublicKeyPEM,
 		KeyAlgorithm:   "ES256",
 	}
+}
+
+func TestFederatedIssueSubjectLimit(t *testing.T) {
+	const limit = 32 // Published limit per key.
+	require.Equal(t, limit, domain.MaxTrustedSubjectsPerKey)
+	ctx := operations.WithPrincipal(t.Context(), operations.Principal{Type: "user", ID: "usr00000000000000007"})
+	req := &iamv1.IssueSAKeyRequest{ServiceAccountId: "sva00000000000000001"}
+	for i := range limit {
+		s := wireTrustedSubject()
+		s.SubjectPattern = fmt.Sprintf("^worker-%d$", i)
+		req.TrustedSubjects = append(req.TrustedSubjects, s)
+	}
+	ops := &stubOpsRepo{}
+	trust := &fakeTrustedIssuers{}
+	uc := NewIssueSAKeyUseCase(&stubSAClientRepo{}, &stubTx{}, ops).WithOwnIssuance().WithTrustedIssuerWriter(trust)
+	_, err := NewHandler(uc, nil, nil).Issue(ctx, req)
+	require.NoError(t, err)
+	waitForOp(t, ops)
+	require.Nil(t, ops.lastErr)
+	require.Len(t, trust.calls, 1)
+	require.Len(t, trust.calls[0].subjects, limit)
+	for i, got := range trust.calls[0].subjects {
+		require.Equal(t, req.TrustedSubjects[i].SubjectPattern, got.SubjectPattern)
+	}
+
+	// No repository or operation store is needed for either rejection.
+	uc = NewIssueSAKeyUseCase(nil, nil, nil).WithOwnIssuance()
+	h := NewHandler(uc, nil, nil)
+	req.TrustedSubjects = append(req.TrustedSubjects, nil)
+	op, err := h.Issue(ctx, req)
+	require.Nil(t, op)
+	require.Equal(t, codes.InvalidArgument, grpcstatus.Code(err))
+	require.Equal(t, "trusted_subjects: at most 32 entries allowed", grpcstatus.Convert(err).Message())
+	in := trustedIssuerInput()
+	in.TrustedSubjects = make([]domain.TrustedSubject, limit+1)
+	started, directErr := uc.Execute(ctx, in)
+	require.Nil(t, started)
+	require.Equal(t, codes.InvalidArgument, grpcstatus.Code(directErr))
+	require.Equal(t, grpcstatus.Convert(err).Message(), grpcstatus.Convert(directErr).Message())
+
+	req.TrustedSubjects = []*iamv1.TrustedSubject{nil}
+	op, err = h.Issue(ctx, req)
+	require.Nil(t, op)
+	require.Equal(t, codes.InvalidArgument, grpcstatus.Code(err))
+	require.Equal(t, "trusted_subjects[0]: required", grpcstatus.Convert(err).Message())
 }
 
 // TestHandlerIssue_Federated_IssuerKeyMaterialReachesTheTrustList — положительная

@@ -40,12 +40,10 @@ package service_account
 // also make them the only mutations in this service that answer inline, which is
 // a contract decision, not a fix to smuggle in here.
 //
-// WHAT IT DOES NOT DO. Access tokens already minted are not invalidated here;
-// they run out on their own schedule. What stops at once is every path that
-// mints a NEW one — the token hook (client_credentials and federated
-// assertion), key issuance, and the docker-registry token endpoint. This is
-// stated because the difference matters to whoever reaches for the control in
-// an incident.
+// При переходе в отключённое состояние триггер
+// service_account_deactivation_cuts_minted_tokens в той же транзакции
+// записывает отсечку выдачи. Enable её сохраняет. Kaname проверяет
+// и эту отсечку, и текущее состояние при каждом предъявлении токена.
 
 import (
 	"context"

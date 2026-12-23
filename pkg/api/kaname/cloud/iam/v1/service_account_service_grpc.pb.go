@@ -98,9 +98,9 @@ type ServiceAccountServiceClient interface {
 	// account that is already disabled succeeds and reports it disabled — the
 	// safe direction of this control must never be the one that fails on retry.
 	//
-	// Already-issued access tokens are NOT invalidated by this call; they expire
-	// on their own schedule. What stops immediately is every path that mints a
-	// NEW one.
+	// When the operation commits, Kaname rejects previously issued access
+	// tokens for this service account. Enabling the account again preserves
+	// the revocation cutoff. Wait for the operation to complete.
 	Disable(ctx context.Context, in *DisableServiceAccountRequest, opts ...grpc.CallOption) (*operation.Operation, error)
 	// Enables the specified service account: it may authenticate again.
 	//
@@ -268,9 +268,9 @@ type ServiceAccountServiceServer interface {
 	// account that is already disabled succeeds and reports it disabled — the
 	// safe direction of this control must never be the one that fails on retry.
 	//
-	// Already-issued access tokens are NOT invalidated by this call; they expire
-	// on their own schedule. What stops immediately is every path that mints a
-	// NEW one.
+	// When the operation commits, Kaname rejects previously issued access
+	// tokens for this service account. Enabling the account again preserves
+	// the revocation cutoff. Wait for the operation to complete.
 	Disable(context.Context, *DisableServiceAccountRequest) (*operation.Operation, error)
 	// Enables the specified service account: it may authenticate again.
 	//

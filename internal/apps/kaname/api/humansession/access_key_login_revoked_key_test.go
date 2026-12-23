@@ -30,7 +30,7 @@ import (
 
 // loginWithKeyRow — вход ключом над дублёрами; seeded — лежит ли строка ключа
 // в хранилище транзакции выдачи (снята ли она после чтения входом).
-func loginWithKeyRow(t *testing.T, seeded bool, stored, reported uint32) (*harness, domain.User, error) {
+func loginWithKeyRow(t *testing.T, seeded bool, stored, reported uint32, policy ...webauthnverify.Algorithm) (*harness, domain.User, error) {
 	t.Helper()
 	h := newHarness(t, nil)
 	u := h.person(t, "usr-akrv", "akrv@example.invalid", "", true)
@@ -43,11 +43,13 @@ func loginWithKeyRow(t *testing.T, seeded bool, stored, reported uint32) (*harne
 	if seeded {
 		h.store.accessKeyRows[keys.key.ID] = u.ID
 	}
+	if len(policy) == 0 {
+		policy = []webauthnverify.Algorithm{webauthnverify.AlgES256}
+	}
 	now := func() time.Time { return h.clock }
 	deps := humansession.AccessKeyLoginDeps{
 		Store: h.store, Keys: keys, Methods: fakeMethods{h.store},
-		Binding: webauthnverify.Binding{RPID: clkRPID, Origins: []string{clkOrigin},
-			Algorithms: []webauthnverify.Algorithm{webauthnverify.AlgES256}},
+		Binding:      webauthnverify.Binding{RPID: clkRPID, Origins: []string{clkOrigin}, Algorithms: policy},
 		ChallengeTTL: access_keys.ChallengeTTL, UserVerification: access_keys.UserVerificationAssertion,
 		Limits: limits(), TTL: ucTTL, Observer: h.obs, Now: now,
 		Logger: slog.New(slog.DiscardHandler), CutoffClock: momentclock.Func(now),
@@ -94,6 +96,12 @@ func TestAccessKeyLogin_KeyStillThereAtIssueIssuesTheSession(t *testing.T) {
 	h, u, err := loginWithKeyRow(t, true, 0, 1)
 	require.NoError(t, err)
 	require.Equal(t, 1, liveRowsOf(h, u.ID))
+}
+
+func TestAccessKeyLogin_PreviouslyRegisteredAlgorithmMustStillBeAllowed(t *testing.T) {
+	h, u, err := loginWithKeyRow(t, true, 0, 1, webauthnverify.AlgEdDSA)
+	require.ErrorIs(t, err, humansession.ErrAuthenticationFailed)
+	require.Zero(t, liveRowsOf(h, u.ID))
 }
 
 func TestAccessKeyLogin_RegressionObservedOnlyForRejectedSignatureCounter(t *testing.T) {

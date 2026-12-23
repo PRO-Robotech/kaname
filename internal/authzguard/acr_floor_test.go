@@ -35,7 +35,7 @@ const (
 	revokeMethod = "/kaname.cloud.iam.v1.InternalSessionRevocationsService/Revoke"
 	// registerNonGateway — a NON-gateway-fronted internal RPC (module SA caller).
 	registerNonGateway = "/kaname.cloud.iam.v1.InternalIAMService/RegisterResource"
-	// forceLogoutMethod — gateway-fronted, acr_min=0 in prod (raised to 2 only in the fixture).
+	// forceLogoutMethod — gateway-fronted administrative session termination requires level 2.
 	forceLogoutMethod = "/kaname.cloud.iam.v1.InternalIAMService/ForceLogout"
 )
 
@@ -54,7 +54,7 @@ func realisticCatalog() fakeACRCatalog {
 		"kaname.cloud.iam.v1.InternalClusterService/ListAdmins":        "1",
 		"kaname.cloud.iam.v1.InternalClusterService/Get":               "1",
 		"kaname.cloud.iam.v1.InternalSessionRevocationsService/Revoke": "", // acr_min 0
-		"kaname.cloud.iam.v1.InternalIAMService/ForceLogout":           "", // acr_min 0 (prod)
+		"kaname.cloud.iam.v1.InternalIAMService/ForceLogout":           "2",
 	}
 }
 
@@ -152,21 +152,16 @@ func TestACRFloor_0407_DevMode_NoOp(t *testing.T) {
 	}
 }
 
-// ── fixture raises required_acr_min>0 on a previously-0 RPC ──────────────────
-
-func TestACRFloor_0408_FixtureRaisesAcrMin_FloorFires(t *testing.T) {
-	// Fixture catalog: ForceLogout now requires acr_min=2.
-	cat := realisticCatalog()
-	cat["kaname.cloud.iam.v1.InternalIAMService/ForceLogout"] = "2"
-	f := NewACRFloor(cat, GatewayFrontedInternalRPCs()).WithProductionMode(true)
+func TestACRFloor_0408_ForceLogoutRequiresLevelTwo(t *testing.T) {
+	f := newACRFloor(true)
 
 	// acr=1 < 2 → denied.
 	if status.Code(f.allow(gatewayACRCtx("1"), forceLogoutMethod)) != codes.PermissionDenied {
-		t.Fatalf("fixture acr_min=2 on ForceLogout: acr=1 must be denied")
+		t.Fatalf("acr_min=2 on ForceLogout: acr=1 must be denied")
 	}
 	// acr=2 → passes the floor.
 	if err := f.allow(gatewayACRCtx("2"), forceLogoutMethod); err != nil {
-		t.Fatalf("fixture acr_min=2 on ForceLogout: acr=2 must pass, got %v", err)
+		t.Fatalf("acr_min=2 on ForceLogout: acr=2 must pass, got %v", err)
 	}
 }
 

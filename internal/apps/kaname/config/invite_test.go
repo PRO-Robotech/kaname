@@ -106,3 +106,20 @@ func TestInviteTTL_EnvKnobReachesTheProcess(t *testing.T) {
 			"имя названо оператору в INSTALL.md и не читается разбором")
 	assert.Equal(t, 36*time.Hour, got.Invite.TTLOrDefault())
 }
+
+func TestInviteLegacyRPCOptIn(t *testing.T) {
+	const key = "KANAME_INVITE__DISABLE_LEGACY_RPC"
+	t.Setenv(key, "")
+	cfg, err := config.Load("")
+	require.NoError(t, err)
+	require.False(t, cfg.Invite.DisableLegacyRPC)
+
+	t.Setenv(key, "true")
+	cfg, err = config.Load("")
+	require.NoError(t, err)
+	require.True(t, cfg.Invite.DisableLegacyRPC)
+
+	t.Setenv(key, "not-a-boolean")
+	_, err = config.Load("")
+	require.ErrorContains(t, err, "invite.disable-legacy-rpc")
+}

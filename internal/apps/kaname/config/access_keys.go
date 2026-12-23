@@ -28,7 +28,7 @@ package config
 // стартует; всякий результат церемонии и всякое утверждение отвергаются (Ф7-44,
 // Ф7-10). Переменная окружения пустой быть не может — загрузчик читает пустую
 // переменную как незаданную, — поэтому «никого» объявляется СЛОВОМ `none`, как
-// у домена печенья (`CookieDomainNone`); в файле настроек — пустым списком.
+// у настройки прежнего домена печенья (`CookieDomainNone`); в файле настроек — пустым списком.
 //
 // У перечня алгоритмов «никого» не бывает by construction: перечень, не
 // допускающий ни одного алгоритма, делает церемонию невыполнимой, то есть
@@ -107,9 +107,9 @@ func accessKeyBad(key string, value any, why string) error {
 // reDNSLabel — метка доменного имени: строчные буквы, цифры, дефис не по краям.
 var reDNSLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
-// validRPID — доменное имя строчными: метки через точку, без схемы, порта,
+// validDNSName — доменное имя строчными: метки через точку, без схемы, порта,
 // пути и без литерала адреса.
-func validRPID(s string) bool {
+func validDNSName(s string) bool {
 	if s == "" || len(s) > 253 || net.ParseIP(s) != nil {
 		return false
 	}
@@ -130,7 +130,7 @@ func (c AccessKeysConfig) ValidateRPID() error {
 			"привязывает каждый ключ; пустого значения у него не бывает. Задайте доменное имя строчными, "+
 			"без схемы, порта и пути (WebAuthn L2 §5.1.3)")
 	}
-	if !validRPID(rp) {
+	if !validDNSName(rp) {
 		return accessKeyBad(key, rp, "имя доверяющей стороны обязано быть доменным именем строчными — метки через "+
 			"точку, без схемы, порта, пути и без литерала адреса (у него доменного имени нет by construction; "+
 			"посадка без имени объявляет перечень происхождений пустым — «никого»)")
@@ -230,7 +230,7 @@ func (c AccessKeysConfig) ValidateOrigins() error {
 		if i := strings.LastIndexByte(host, ':'); i >= 0 {
 			host = host[:i]
 		}
-		if validRPID(rp) && !hostUnderRPID(host, rp) {
+		if validDNSName(rp) && !hostUnderRPID(host, rp) {
 			errs = multierr.Append(errs, fmt.Errorf("%s = %v (%s): хост происхождения не лежит под именем доверяющей стороны "+
 				"%s = %q (%s) — ни одна церемония на таком происхождении не выполнима (WebAuthn L2 §5.1.3): "+
 				"объявлена не политика, а поломка",

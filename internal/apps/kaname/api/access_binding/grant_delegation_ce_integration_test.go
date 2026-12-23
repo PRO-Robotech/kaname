@@ -400,6 +400,7 @@ func TestGrantDelegation_CE13_AccountDeleteOutcomeIsUnchangedByADelegation(t *te
 		verifyAddresses(t, w.ctx, w.pool)
 		acc := seedAccountByOwner(t, w.ctx, w.pool, "acc-ce13-"+tag, owner)
 		if withDelegation {
+			w.grantDelegateRead([]domain.UserID{owner}, w.svaIss)
 			w.createDelegation(asUser(w.ctx, owner), w.delegationBody(acc, w.svaIss,
 				[]domain.RoleID{w.rolPuller}, []string{"registry.registries"}, []string{"SUBJECT_TYPE_SERVICE_ACCOUNT"}),
 				"CE-13 Дано: делегирование на аккаунт "+tag)

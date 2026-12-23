@@ -28,7 +28,7 @@ func TestLane_F4_01_RegisterIssuesTheSessionCookieAndANewFormContext(t *testing.
 	view := sessionView()
 	view.EmailVerified = false
 	stub := &stubLane{registerOut: registration.Output{View: view, Bearer: bearer}}
-	l := newLane(t, stub, "console.example.invalid")
+	l := newLane(t, stub, "")
 	c := l.client(t, gatewaySAN)
 	tok, ctxCk := l.csrf(t, c, "register", nil)
 

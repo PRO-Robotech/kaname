@@ -744,6 +744,35 @@ func TestGrantDelegationOrdinaryCreateRechecksLiveAuthorityInsideParticipant(t *
 	}
 }
 
+func TestGrantDelegationParticipantAcceptsReadableForeignDelegate(t *testing.T) {
+	w := delegationUCFixture(t)
+	w.input.DelegateID = seedSAID(t, w.r.ctx, w.r.admin, w.r.b, "delegation-foreign-recipient")
+	txn, err := lifecycleOwner(w.r).Writer(w.r.ctx)
+	require.NoError(t, err)
+	defer func() { _ = txn.Rollback(context.WithoutCancel(w.r.ctx)) }()
+	binding, err := bindingset.Insert(w.r.ctx, txn.AccessBindingsW(), domain.AccessBinding{
+		ID:           domain.AccessBindingID(ids.NewID("acb")),
+		SubjectType:  domain.SubjectTypeUser,
+		SubjectID:    domain.SubjectID(w.owner),
+		RoleID:       domain.SystemRoleID("iam.service_account.view"),
+		ResourceType: "account",
+		ResourceID:   w.r.b,
+		Scope:        domain.ScopeAccount,
+		Status:       domain.AccessBindingStatusActive,
+		Target: domain.AccessTarget{Resources: []domain.ResourceRef{
+			{Type: "iam.serviceAccount", ID: w.input.DelegateID},
+		}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, txn.Commit(w.r.ctx))
+	engine := reconcile.New(kanamepg.NewReconcileAdapter(w.r.admin, w.source), slog.Default(), w.source)
+	require.NoError(t, engine.ReconcileBinding(w.r.ctx, binding.ID))
+	allowed, err := w.door.Check(w.r.ctx, "user:"+w.owner, "v_get", "iam_service_account:"+w.input.DelegateID)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	w.create(t, w.owner, false)
+}
+
 func delegationProtocolContext(ctx context.Context, d domain.GrantDelegation) context.Context {
 	return operations.WithPrincipal(ctx, operations.Principal{Type: d.DelegatedBy.Type, ID: d.DelegatedBy.ID})
 }

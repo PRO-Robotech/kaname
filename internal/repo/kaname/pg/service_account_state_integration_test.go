@@ -22,6 +22,8 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
+	"github.com/PRO-Robotech/kaname/internal/tokenrevocation"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
@@ -213,6 +215,42 @@ func TestFullServiceAccountStateActualEnableDisableNoopAuditAndDenied(t *testing
 	require.Error(t, err)
 	require.NoError(t, raw.Rollback(w.r.ctx))
 	require.Equal(t, before, saStateSnapshot(t, w))
+}
+
+func TestServiceAccountDisableRevokesIssuedAccessAcrossEnable(t *testing.T) {
+	w := saStateFixture(t, false)
+	ctx := w.r.ctx
+	owner := string(w.sa.ID)
+	reader := kanamepg.NewMintedTokenRevocationRepo(w.r.runtime)
+	check := func(issued time.Time, wantRevoked bool) {
+		t.Helper()
+		revoked, err := tokenrevocation.Revoked(ctx, reader, jwt.MapClaims{
+			"sub": owner, "iat": float64(issued.Unix()),
+			domain.ClaimPrincipalType: "service_account", domain.ClaimPrincipalID: owner,
+		})
+		require.NoError(t, err)
+		require.Equal(t, wantRevoked, revoked)
+	}
+	setEnabled := func(enabled bool) {
+		t.Helper()
+		op, err := w.execute(declarerCtx(ctx, w.actor), enabled)
+		require.NoError(t, err)
+		require.Nil(t, awaitOperation(t, ctx, w.ops, op.ID).Error)
+	}
+	before := time.Now().UTC().Add(-time.Minute)
+	check(before, false)
+	setEnabled(false)
+	check(before, true)
+	at, found, err := reader.RevokedBefore(ctx, owner)
+	require.NoError(t, err)
+	require.True(t, found)
+	// После отсечки состояние учётки остаётся самостоятельным условием.
+	after := at.Add(time.Second)
+	check(after, true)
+	setEnabled(true)
+	check(before, true)
+	check(at, true)
+	check(after, false)
 }
 
 func TestFullServiceAccountEnableRequiresAuthorityForDirectClusterGrant(t *testing.T) {

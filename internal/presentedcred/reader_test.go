@@ -348,6 +348,25 @@ func TestKAN_REV_01_RevokedIsRefusedAfterTheCacheWindow(t *testing.T) {
 	}
 }
 
+func TestServiceAccountChecksRevocationAtEveryPresentation(t *testing.T) {
+	const owner = "sva00000000000000001"
+	s := newStand(t, withCacheTTL(time.Minute))
+	m := goodMint(s.key, s.now)
+	m.subject = owner
+	m.claims[domain.ClaimPrincipalType] = "service_account"
+	m.claims[domain.ClaimPrincipalID] = owner
+	m.claims[domain.ClaimSAKeyID] = "soc00000000000000001"
+	raw := m.sign(t)
+	for range 2 {
+		p, seen, err := s.present(t, raw)
+		if err != nil || !seen || p.ID != owner {
+			t.Fatalf("active service account: principal=%v, seen=%t, err=%v", p, seen, err)
+		}
+	}
+	s.revs.revoke(owner, s.now)
+	assertRefused(t, s, raw)
+}
+
 // TestKAN_REV_02_NotRevokedKeepsBeingAccepted — ПОЛОЖИТЕЛЬНЫЙ БЛИЗНЕЦ REV-01,
 // отличается ровно отсутствием записи отзыва. Без него «после отзыва
 // отвергается» зеленело бы на читателе, отвергающем ВСЁ по истечении кеша.

@@ -129,6 +129,13 @@ SSL_CLIENT_KEY=""
 SSL_EXTRA_CA=""
 INT_FRONT_CERT=""
 INT_FRONT_KEY=""
+INT_FRONT_LIST=""
+owner_env=""
+cleanup_run_inputs() {
+  if [[ -n "$INT_FRONT_LIST" ]]; then rm -f "$INT_FRONT_LIST"; fi
+  if [[ -n "$owner_env" ]]; then rm -f "$owner_env"; fi
+}
+trap cleanup_run_inputs EXIT
 REMINT_BOOTSTRAP=0
 
 # `--help` ОТВЕЧАЕТ И НЕ ГОНЯЕТ. Прежде его не было вовсе, и неизвестный флаг
@@ -235,7 +242,6 @@ if [[ -n "$INT_FRONT_CERT" || -n "$INT_FRONT_KEY" ]]; then
   fi
   _int_base="${BASH_REMATCH[1]}"
   INT_FRONT_LIST="$(mktemp "${TMPDIR:-/tmp}/run-sh-cert-list.XXXXXX")"
-  trap 'rm -f "$INT_FRONT_LIST"' EXIT
   jq -n --arg m "${_int_base}/*" \
         --arg c "$(realpath "$INT_FRONT_CERT")" --arg k "$(realpath "$INT_FRONT_KEY")" \
         '[{name: "внутренний фронт службы", matches: [$m], cert: {src: $c}, key: {src: $k}}]' \
@@ -582,6 +588,26 @@ case "$_preflight_rc" in
     echo "ПРЕДПОЛЁТ НЕ ИСПОЛНЕН (код $_preflight_rc) — о годности посева не" >&2
     echo "известно ничего; гоню дальше, но причину отказа читайте с этим в виду." >&2 ;;
 esac
+
+# В коллекции остановки БД роль распорядителя A выполняет владелец личного
+# аккаунта. Его допуск проверен до остановки и ещё раз в предполёте. Машину
+# проверяет stand-own.sh отдельно. Не меняем исходное окружение других волн.
+if [[ ${#SERVICES[@]} -eq 1 && "${SERVICES[0]:-}" == authz-failclosed ]]; then
+  owner_env="$(mktemp "${TMPDIR:-/tmp}/failclosed-owner.XXXXXX")"
+  jq -e '
+    (.values | map(select(.enabled != false)) | from_entries) as $v
+    | select([$v.jwtHumanCeremony, $v.ceremonyAccountId, $v.ownRestBaseUrl]
+             | all(type == "string" and length > 0))
+    | .values = [
+        {key: "ownRestBaseUrl", value: $v.ownRestBaseUrl, enabled: true},
+        {key: "baseUrl", value: $v.ownRestBaseUrl, enabled: true},
+        {key: "runId", value: $v.runId, enabled: true},
+        {key: "jwtAccountAdminA", value: $v.jwtHumanCeremony, enabled: true},
+        {key: "accountAId", value: $v.ceremonyAccountId, enabled: true}
+      ]
+  ' "$ENV" > "$owner_env" || { echo "Для authz-failclosed требуется владелец личного аккаунта" >&2; exit 75; }
+  ENV="$owner_env"
+fi
 
 if [[ ${#SERVICES[@]} -gt 0 ]]; then
   for _s in "${SERVICES[@]}"; do

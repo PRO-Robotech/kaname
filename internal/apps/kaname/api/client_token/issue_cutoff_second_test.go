@@ -40,6 +40,10 @@ func (r cutoffRevocations) RevokedBefore(_ context.Context, subject string) (tim
 	return time.Time{}, false, nil
 }
 
+func (cutoffRevocations) ServiceAccountEnabled(context.Context, string) (bool, error) {
+	return true, nil
+}
+
 func (cutoffRevocations) FamilyRevoked(context.Context, string) (bool, error) { return false, nil }
 
 func (cutoffRevocations) PersonMarks(context.Context, []string) (map[string]bool, error) {

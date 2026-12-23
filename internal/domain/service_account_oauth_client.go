@@ -86,6 +86,18 @@ type ServiceAccountOAuthClient struct {
 	Labels Labels
 }
 
+// MaxTrustedSubjectsPerKey ограничивает число разборов открытого ключа
+// и записей доверия в одной операции выдачи. Пустой список допустим
+// для остальных видов удостоверений.
+const MaxTrustedSubjectsPerKey = 32
+
+func ValidateTrustedSubjectCount(n int) error {
+	if n > MaxTrustedSubjectsPerKey {
+		return fmt.Errorf("trusted_subjects: at most %d entries allowed", MaxTrustedSubjectsPerKey)
+	}
+	return nil
+}
+
 // TrustedSubject — one (issuer, subject) tuple permitted to assert a federated
 // ServiceAccountOAuthClient. `Issuer` MUST match the external OIDC `iss` claim
 // verbatim; `SubjectPattern` is a LITERAL-anchored exact subject (`^<literal>$`,
@@ -225,6 +237,9 @@ func isPublicHTTPSIssuer(raw string) bool {
 }
 
 func (c ServiceAccountOAuthClient) Validate() error {
+	if err := ValidateTrustedSubjectCount(len(c.TrustedSubjects)); err != nil {
+		return err
+	}
 	var errs error
 	errs = multierr.Append(errs, c.ID.Validate())
 	errs = multierr.Append(errs, c.Description.Validate())

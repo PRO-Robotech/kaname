@@ -87,10 +87,13 @@ func (h *Handler) Issue(ctx context.Context, req *iamv1.IssueSAKeyRequest) (*ope
 	// которые вызывающий прислал.
 	var ts []domain.TrustedSubject
 	if raw := req.GetTrustedSubjects(); len(raw) > 0 {
+		if err := domain.ValidateTrustedSubjectCount(len(raw)); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
 		ts = make([]domain.TrustedSubject, 0, len(raw))
-		for _, r := range raw {
+		for i, r := range raw {
 			if r == nil {
-				continue
+				return nil, status.Errorf(codes.InvalidArgument, "trusted_subjects[%d]: required", i)
 			}
 			ts = append(ts, domain.TrustedSubject{
 				Issuer:         r.GetIssuer(),
