@@ -35,6 +35,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/momentclock"
 	"github.com/PRO-Robotech/kaname/internal/tokenrevocation"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 // errCredRowAbsent — строки с таким идентификатором в реестре нет.
@@ -75,6 +76,10 @@ func (c credCutoffs) RevokedBefore(_ context.Context, key string) (time.Time, bo
 }
 
 func (credCutoffs) FamilyRevoked(context.Context, string) (bool, error) { return false, nil }
+
+func (credCutoffs) FederationChainActive(context.Context, workloadfed.ChainRef) (bool, error) {
+	return true, nil
+}
 
 func (credCutoffs) PersonMarks(context.Context, []string) (map[string]bool, error) {
 	return map[string]bool{}, nil

@@ -42,6 +42,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/presentedcred"
 	"github.com/PRO-Robotech/kaname/internal/signingkeygen"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 const (
@@ -72,6 +73,10 @@ func (chainRevocations) PersonMarks(context.Context, []string) (map[string]bool,
 }
 
 func (chainRevocations) FamilyRevoked(context.Context, string) (bool, error) { return false, nil }
+
+func (chainRevocations) FederationChainActive(context.Context, workloadfed.ChainRef) (bool, error) {
+	return true, nil
+}
 
 // chainReader строит читателя и годный токен к нему.
 func chainReader(t *testing.T) (*presentedcred.Reader, string) {

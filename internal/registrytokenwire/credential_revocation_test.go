@@ -33,6 +33,7 @@ import (
 	registrytokenuc "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/registry_token"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/tokenrevocation"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 const (
@@ -74,6 +75,10 @@ func (c revCutoffs) RevokedBefore(_ context.Context, key string) (time.Time, boo
 }
 
 func (revCutoffs) FamilyRevoked(context.Context, string) (bool, error) { return false, nil }
+
+func (revCutoffs) FederationChainActive(context.Context, workloadfed.ChainRef) (bool, error) {
+	return true, nil
+}
 
 func (revCutoffs) PersonMarks(context.Context, []string) (map[string]bool, error) {
 	return map[string]bool{}, nil

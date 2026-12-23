@@ -24,6 +24,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/clientassertion"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/tokenrevocation"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 // cutoffRevocations — читатель правила отзыва: отсечка владельца, семейства
@@ -41,6 +42,10 @@ func (r cutoffRevocations) RevokedBefore(_ context.Context, subject string) (tim
 }
 
 func (cutoffRevocations) FamilyRevoked(context.Context, string) (bool, error) { return false, nil }
+
+func (cutoffRevocations) FederationChainActive(context.Context, workloadfed.ChainRef) (bool, error) {
+	return true, nil
+}
 
 func (cutoffRevocations) PersonMarks(context.Context, []string) (map[string]bool, error) {
 	return map[string]bool{}, nil

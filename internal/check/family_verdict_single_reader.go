@@ -115,8 +115,18 @@ var familyVerdictRuleFuncs = map[string]bool{"Revoked": true, "FamilyRevoked": t
 // принимается и со схемой, и без неё.
 var issuanceTableMarkers = []string{"kaname.access_tokens", " access_tokens"}
 
-// familyUserGrantField — имя утверждения о клиенте пользовательского токена.
-const familyUserGrantField = "kaname_user_token_id"
+// Имена утверждений токена, вынесенные в константы (чтобы карта решений
+// ниже не считалась второй сборкой состава утверждений гейтом
+// `TestTokenClaimsAreAssembledInOnePlace`).
+const (
+	familyUserGrantField        = "kaname_user_token_id"
+	familySAKeyField            = "kaname_sa_key_id"
+	familyAccountIDField        = "kaname_account_id"
+	familyFedModeField          = "kaname_fed_mode"
+	familyFedProviderIDField    = "kaname_fed_provider_id"
+	familyFedPolicyVersionField = "kaname_fed_policy_version"
+	familyFedSourceKeyIDField   = "kaname_fed_source_key_id"
+)
 
 // familyVerdictFieldDecisions — ЗАКРЫТЫЙ перечень утверждений, которые правило
 // вправе читать, с решением по каждому. Утверждение, заведённое в правиле без
@@ -126,10 +136,15 @@ const familyUserGrantField = "kaname_user_token_id"
 // и переименованию не подлежат), значения — проза решения для текста находки;
 // ни одно не участвует в проверке подлинности.
 var familyVerdictFieldDecisions = map[string]string{
-	"sub":                "ключ отсечки: субъект",
-	familyUserGrantField: "ключ отсечки: клиент пользовательского токена",
-	"kaname_sa_key_id":   "ключ отсечки: клиент ключа служебной учётки",
-	"jti":                "идентификатор выпуска: единственный вход к записи выпуска",
+	"sub":                       "ключ отсечки: субъект",
+	familyUserGrantField:        "ключ отсечки: клиент пользовательского токена",
+	familySAKeyField:            "ключ отсечки и идентификатор привязки Р4: клиент ключа служебной учётки",
+	"jti":                       "идентификатор выпуска: единственный вход к записи выпуска",
+	familyAccountIDField:        "координата аккаунта для проверки цепочки Р4",
+	familyFedModeField:          "подписанный признак происхождения Р4 (не семейство OAuth)",
+	familyFedProviderIDField:    "идентификатор внешнего издателя Р4 для проверки активной цепочки",
+	familyFedPolicyVersionField: "неизменяемая версия политики издателя Р4",
+	familyFedSourceKeyIDField:   "внутренний идентификатор исходного ключа издателя Р4",
 }
 
 // issuanceWriterMethod — писатель записи выпуска: идентификатор выпуска →

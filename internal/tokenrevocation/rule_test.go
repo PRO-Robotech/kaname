@@ -13,6 +13,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/PRO-Robotech/kaname/internal/tokenrevocation"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 type stubReader struct {
@@ -26,6 +27,18 @@ type stubReader struct {
 	families    map[string]bool
 	familyErr   error
 	familyAsked []string
+
+	fedActive map[string]bool
+	fedErr    error
+	fedAsked  []workloadfed.ChainRef
+}
+
+func (s *stubReader) FederationChainActive(_ context.Context, ref workloadfed.ChainRef) (bool, error) {
+	s.fedAsked = append(s.fedAsked, ref)
+	if s.fedErr != nil {
+		return false, s.fedErr
+	}
+	return s.fedActive[ref.CredentialID], nil
 }
 
 // PersonMarks — строк людей в мире дублёра нет: предмет этих проб — отзыв, а

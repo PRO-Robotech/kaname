@@ -33,6 +33,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/presentedcred"
 	"github.com/PRO-Robotech/kaname/internal/signingkeygen"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 const (
@@ -278,6 +279,18 @@ func (s *stubRevocations) FamilyRevoked(_ context.Context, jti string) (bool, er
 		return false, s.familyErr
 	}
 	return s.families[jti], nil
+}
+
+func (s *stubRevocations) FederationChainActive(_ context.Context, ref workloadfed.ChainRef) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return false, s.err
+	}
+	if s.families == nil {
+		return true, nil
+	}
+	return !s.families["fed:"+ref.CredentialID], nil
 }
 
 // revokeFamily отзывает семейство, которому принадлежит выпуск с этим
