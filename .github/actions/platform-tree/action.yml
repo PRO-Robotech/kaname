@@ -79,6 +79,7 @@ runs:
       continue-on-error: true
       with:
         repository: PRO-Robotech/kacho
+        ref: refs/heads/main
         path: ${{ inputs.path }}
         fetch-depth: 1
         sparse-checkout: |
@@ -105,13 +106,21 @@ runs:
       shell: bash
       env:
         TREE: ${{ github.workspace }}/${{ inputs.path }}
+        CHECKOUT_COMMIT: ${{ steps.fetch.outputs.commit }}
         GIT_NO_LAZY_FETCH: '1'
       run: |
         set -euo pipefail
         cd "$TREE"
-        revision=$(git rev-parse --verify 'HEAD^{commit}')
-        main=$(git for-each-ref --points-at="$revision" --format='%(refname)' refs/remotes/origin/main)
-        echo "KANAME_SEED_SOURCE sha=$revision main=${main:-unconfirmed}"
+        if ! git show-ref --verify --quiet refs/remotes/origin/main ||
+           ! revision=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}'); then
+          echo 'KANAME_SEED_SOURCE error=origin-main-unavailable' >&2
+          exit 1
+        fi
+        if [[ "$revision" != "$CHECKOUT_COMMIT" ]]; then
+          echo "KANAME_SEED_SOURCE sha=$revision main=refs/remotes/origin/main error=checkout-commit-mismatch" >&2
+          exit 1
+        fi
+        echo "KANAME_SEED_SOURCE sha=$revision main=refs/remotes/origin/main"
         count_lines() {
           local hits rc
           if hits=$(git grep --no-color -F -c -h -e "account: $1" "$revision" -- ":(top,glob)$2"); then
@@ -125,7 +134,10 @@ runs:
         for module in compute nlb registry storage vpc '*'; do
           path="services/$module/manifest.yaml"
           if [[ "$module" != '*' ]]; then
-            entry=$(git ls-tree "$revision" -- "$path")
+            if ! entry=$(git ls-tree "$revision" -- "$path"); then
+              echo "KANAME_SEED_LINES path=$path error=ls-tree" >&2
+              exit 1
+            fi
             if [[ -z "$entry" ]]; then
               echo "KANAME_SEED_LINES path=$path missing"
               continue
@@ -134,10 +146,15 @@ runs:
               echo "KANAME_SEED_LINES path=$path not-regular"
               continue
             fi
-            git cat-file -e "$revision:$path"
+            if ! git cat-file -e "refs/remotes/origin/main:$path"; then
+              echo "KANAME_SEED_LINES path=$path error=cat-file" >&2
+              exit 1
+            fi
           fi
-          old=$(count_lines kacho-system "$path")
-          current=$(count_lines system "$path")
+          if ! old=$(count_lines kacho-system "$path") || ! current=$(count_lines system "$path"); then
+            echo "KANAME_SEED_LINES path=$path error=count-lines" >&2
+            exit 1
+          fi
           echo "KANAME_SEED_LINES path=$path kacho-system=$old system=$current"
         done
 
