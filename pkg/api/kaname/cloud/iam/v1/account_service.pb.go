@@ -17,6 +17,7 @@ import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	fieldmaskpb "google.golang.org/protobuf/types/known/fieldmaskpb"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -32,9 +33,19 @@ const (
 type GetAccountRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// ID of the Account resource to return.
-	AccountId     string `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	AccountId string `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// Optional maximum number of external issuers returned when
+	// include_external_issuers is true (0 selects default 50, max 200).
+	ExternalIssuersPageSize int64 `protobuf:"varint,2,opt,name=external_issuers_page_size,json=externalIssuersPageSize,proto3" json:"external_issuers_page_size,omitempty"`
+	// Optional pagination cursor for external issuers.
+	ExternalIssuersPageToken string `protobuf:"bytes,3,opt,name=external_issuers_page_token,json=externalIssuersPageToken,proto3" json:"external_issuers_page_token,omitempty"`
+	// Optional single provider ID filter for external issuers.
+	ExternalIssuerProviderId string `protobuf:"bytes,4,opt,name=external_issuer_provider_id,json=externalIssuerProviderId,proto3" json:"external_issuer_provider_id,omitempty"`
+	// When true, populates Account.external_issuers with the account's R4
+	// workload federation issuers.
+	IncludeExternalIssuers bool `protobuf:"varint,5,opt,name=include_external_issuers,json=includeExternalIssuers,proto3" json:"include_external_issuers,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *GetAccountRequest) Reset() {
@@ -72,6 +83,34 @@ func (x *GetAccountRequest) GetAccountId() string {
 		return x.AccountId
 	}
 	return ""
+}
+
+func (x *GetAccountRequest) GetExternalIssuersPageSize() int64 {
+	if x != nil {
+		return x.ExternalIssuersPageSize
+	}
+	return 0
+}
+
+func (x *GetAccountRequest) GetExternalIssuersPageToken() string {
+	if x != nil {
+		return x.ExternalIssuersPageToken
+	}
+	return ""
+}
+
+func (x *GetAccountRequest) GetExternalIssuerProviderId() string {
+	if x != nil {
+		return x.ExternalIssuerProviderId
+	}
+	return ""
+}
+
+func (x *GetAccountRequest) GetIncludeExternalIssuers() bool {
+	if x != nil {
+		return x.IncludeExternalIssuers
+	}
+	return false
 }
 
 type ListAccountsRequest struct {
@@ -357,9 +396,13 @@ type UpdateAccountRequest struct {
 	// всю карту, в том числе очищает при пустом/отсутствующем поле.
 	// При пустой маске отсутствие/пустая proto3 map сохраняет карту;
 	// непустая map задаёт замену. Для очистки нужна явная маска access_labels.
-	AccessLabels  map[string]string `protobuf:"bytes,6,rep,name=access_labels,json=accessLabels,proto3" json:"access_labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	AccessLabels map[string]string `protobuf:"bytes,6,rep,name=access_labels,json=accessLabels,proto3" json:"access_labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Privileged R4 external issuer lifecycle command. Requires
+	// update_mask=["external_issuer_change"] exclusively, human principal,
+	// ACR2, and Account owner or cluster system_admin authority.
+	ExternalIssuerChange *ExternalIssuerChange `protobuf:"bytes,7,opt,name=external_issuer_change,json=externalIssuerChange,proto3" json:"external_issuer_change,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *UpdateAccountRequest) Reset() {
@@ -434,6 +477,627 @@ func (x *UpdateAccountRequest) GetAccessLabels() map[string]string {
 	return nil
 }
 
+func (x *UpdateAccountRequest) GetExternalIssuerChange() *ExternalIssuerChange {
+	if x != nil {
+		return x.ExternalIssuerChange
+	}
+	return nil
+}
+
+// ExternalIssuerPublicKeyInput supplies one public verification key for PINNED
+// external issuer policies.
+type ExternalIssuerPublicKeyInput struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Kid           string                 `protobuf:"bytes,1,opt,name=kid,proto3" json:"kid,omitempty"`
+	Algorithm     string                 `protobuf:"bytes,2,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	PublicKeyPem  string                 `protobuf:"bytes,3,opt,name=public_key_pem,json=publicKeyPem,proto3" json:"public_key_pem,omitempty"`
+	NotBefore     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=not_before,json=notBefore,proto3" json:"not_before,omitempty"`
+	NotAfter      *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExternalIssuerPublicKeyInput) Reset() {
+	*x = ExternalIssuerPublicKeyInput{}
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExternalIssuerPublicKeyInput) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExternalIssuerPublicKeyInput) ProtoMessage() {}
+
+func (x *ExternalIssuerPublicKeyInput) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExternalIssuerPublicKeyInput.ProtoReflect.Descriptor instead.
+func (*ExternalIssuerPublicKeyInput) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ExternalIssuerPublicKeyInput) GetKid() string {
+	if x != nil {
+		return x.Kid
+	}
+	return ""
+}
+
+func (x *ExternalIssuerPublicKeyInput) GetAlgorithm() string {
+	if x != nil {
+		return x.Algorithm
+	}
+	return ""
+}
+
+func (x *ExternalIssuerPublicKeyInput) GetPublicKeyPem() string {
+	if x != nil {
+		return x.PublicKeyPem
+	}
+	return ""
+}
+
+func (x *ExternalIssuerPublicKeyInput) GetNotBefore() *timestamppb.Timestamp {
+	if x != nil {
+		return x.NotBefore
+	}
+	return nil
+}
+
+func (x *ExternalIssuerPublicKeyInput) GetNotAfter() *timestamppb.Timestamp {
+	if x != nil {
+		return x.NotAfter
+	}
+	return nil
+}
+
+// CreateExternalIssuerCommand registers a new account-scoped external issuer
+// and its initial immutable policy version 1.
+type CreateExternalIssuerCommand struct {
+	state                    protoimpl.MessageState          `protogen:"open.v1"`
+	Name                     string                          `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Issuer                   string                          `protobuf:"bytes,2,opt,name=issuer,proto3" json:"issuer,omitempty"`
+	Profile                  string                          `protobuf:"bytes,3,opt,name=profile,proto3" json:"profile,omitempty"`
+	TrustMode                string                          `protobuf:"bytes,4,opt,name=trust_mode,json=trustMode,proto3" json:"trust_mode,omitempty"`
+	SourceConfig             map[string]string               `protobuf:"bytes,5,rep,name=source_config,json=sourceConfig,proto3" json:"source_config,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	AllowedAlgorithms        []string                        `protobuf:"bytes,6,rep,name=allowed_algorithms,json=allowedAlgorithms,proto3" json:"allowed_algorithms,omitempty"`
+	MaxJwtLifetimeSeconds    int32                           `protobuf:"varint,7,opt,name=max_jwt_lifetime_seconds,json=maxJwtLifetimeSeconds,proto3" json:"max_jwt_lifetime_seconds,omitempty"`
+	MaxAccessTokenTtlSeconds int32                           `protobuf:"varint,8,opt,name=max_access_token_ttl_seconds,json=maxAccessTokenTtlSeconds,proto3" json:"max_access_token_ttl_seconds,omitempty"`
+	NotAfter                 *timestamppb.Timestamp          `protobuf:"bytes,9,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"`
+	PinnedKeys               []*ExternalIssuerPublicKeyInput `protobuf:"bytes,10,rep,name=pinned_keys,json=pinnedKeys,proto3" json:"pinned_keys,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *CreateExternalIssuerCommand) Reset() {
+	*x = CreateExternalIssuerCommand{}
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateExternalIssuerCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateExternalIssuerCommand) ProtoMessage() {}
+
+func (x *CreateExternalIssuerCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateExternalIssuerCommand.ProtoReflect.Descriptor instead.
+func (*CreateExternalIssuerCommand) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *CreateExternalIssuerCommand) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CreateExternalIssuerCommand) GetIssuer() string {
+	if x != nil {
+		return x.Issuer
+	}
+	return ""
+}
+
+func (x *CreateExternalIssuerCommand) GetProfile() string {
+	if x != nil {
+		return x.Profile
+	}
+	return ""
+}
+
+func (x *CreateExternalIssuerCommand) GetTrustMode() string {
+	if x != nil {
+		return x.TrustMode
+	}
+	return ""
+}
+
+func (x *CreateExternalIssuerCommand) GetSourceConfig() map[string]string {
+	if x != nil {
+		return x.SourceConfig
+	}
+	return nil
+}
+
+func (x *CreateExternalIssuerCommand) GetAllowedAlgorithms() []string {
+	if x != nil {
+		return x.AllowedAlgorithms
+	}
+	return nil
+}
+
+func (x *CreateExternalIssuerCommand) GetMaxJwtLifetimeSeconds() int32 {
+	if x != nil {
+		return x.MaxJwtLifetimeSeconds
+	}
+	return 0
+}
+
+func (x *CreateExternalIssuerCommand) GetMaxAccessTokenTtlSeconds() int32 {
+	if x != nil {
+		return x.MaxAccessTokenTtlSeconds
+	}
+	return 0
+}
+
+func (x *CreateExternalIssuerCommand) GetNotAfter() *timestamppb.Timestamp {
+	if x != nil {
+		return x.NotAfter
+	}
+	return nil
+}
+
+func (x *CreateExternalIssuerCommand) GetPinnedKeys() []*ExternalIssuerPublicKeyInput {
+	if x != nil {
+		return x.PinnedKeys
+	}
+	return nil
+}
+
+// PrepareExternalIssuerPolicyCommand creates a new immutable policy version on
+// an active external issuer under ETag CAS without mutating existing bindings.
+type PrepareExternalIssuerPolicyCommand struct {
+	state                    protoimpl.MessageState          `protogen:"open.v1"`
+	ProviderId               string                          `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	ExpectedEtag             string                          `protobuf:"bytes,2,opt,name=expected_etag,json=expectedEtag,proto3" json:"expected_etag,omitempty"`
+	TrustMode                string                          `protobuf:"bytes,3,opt,name=trust_mode,json=trustMode,proto3" json:"trust_mode,omitempty"`
+	SourceConfig             map[string]string               `protobuf:"bytes,4,rep,name=source_config,json=sourceConfig,proto3" json:"source_config,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	AllowedAlgorithms        []string                        `protobuf:"bytes,5,rep,name=allowed_algorithms,json=allowedAlgorithms,proto3" json:"allowed_algorithms,omitempty"`
+	MaxJwtLifetimeSeconds    int32                           `protobuf:"varint,6,opt,name=max_jwt_lifetime_seconds,json=maxJwtLifetimeSeconds,proto3" json:"max_jwt_lifetime_seconds,omitempty"`
+	MaxAccessTokenTtlSeconds int32                           `protobuf:"varint,7,opt,name=max_access_token_ttl_seconds,json=maxAccessTokenTtlSeconds,proto3" json:"max_access_token_ttl_seconds,omitempty"`
+	NotAfter                 *timestamppb.Timestamp          `protobuf:"bytes,8,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"`
+	PinnedKeys               []*ExternalIssuerPublicKeyInput `protobuf:"bytes,9,rep,name=pinned_keys,json=pinnedKeys,proto3" json:"pinned_keys,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *PrepareExternalIssuerPolicyCommand) Reset() {
+	*x = PrepareExternalIssuerPolicyCommand{}
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PrepareExternalIssuerPolicyCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PrepareExternalIssuerPolicyCommand) ProtoMessage() {}
+
+func (x *PrepareExternalIssuerPolicyCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PrepareExternalIssuerPolicyCommand.ProtoReflect.Descriptor instead.
+func (*PrepareExternalIssuerPolicyCommand) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *PrepareExternalIssuerPolicyCommand) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *PrepareExternalIssuerPolicyCommand) GetExpectedEtag() string {
+	if x != nil {
+		return x.ExpectedEtag
+	}
+	return ""
+}
+
+func (x *PrepareExternalIssuerPolicyCommand) GetTrustMode() string {
+	if x != nil {
+		return x.TrustMode
+	}
+	return ""
+}
+
+func (x *PrepareExternalIssuerPolicyCommand) GetSourceConfig() map[string]string {
+	if x != nil {
+		return x.SourceConfig
+	}
+	return nil
+}
+
+func (x *PrepareExternalIssuerPolicyCommand) GetAllowedAlgorithms() []string {
+	if x != nil {
+		return x.AllowedAlgorithms
+	}
+	return nil
+}
+
+func (x *PrepareExternalIssuerPolicyCommand) GetMaxJwtLifetimeSeconds() int32 {
+	if x != nil {
+		return x.MaxJwtLifetimeSeconds
+	}
+	return 0
+}
+
+func (x *PrepareExternalIssuerPolicyCommand) GetMaxAccessTokenTtlSeconds() int32 {
+	if x != nil {
+		return x.MaxAccessTokenTtlSeconds
+	}
+	return 0
+}
+
+func (x *PrepareExternalIssuerPolicyCommand) GetNotAfter() *timestamppb.Timestamp {
+	if x != nil {
+		return x.NotAfter
+	}
+	return nil
+}
+
+func (x *PrepareExternalIssuerPolicyCommand) GetPinnedKeys() []*ExternalIssuerPublicKeyInput {
+	if x != nil {
+		return x.PinnedKeys
+	}
+	return nil
+}
+
+// RevokeExternalIssuerKeyCommand records an emergency key revocation by key ID
+// and thumbprint across all generations of the provider.
+type RevokeExternalIssuerKeyCommand struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	ExpectedEtag  string                 `protobuf:"bytes,2,opt,name=expected_etag,json=expectedEtag,proto3" json:"expected_etag,omitempty"`
+	KeyId         string                 `protobuf:"bytes,3,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	Reason        string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeExternalIssuerKeyCommand) Reset() {
+	*x = RevokeExternalIssuerKeyCommand{}
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeExternalIssuerKeyCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeExternalIssuerKeyCommand) ProtoMessage() {}
+
+func (x *RevokeExternalIssuerKeyCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeExternalIssuerKeyCommand.ProtoReflect.Descriptor instead.
+func (*RevokeExternalIssuerKeyCommand) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *RevokeExternalIssuerKeyCommand) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *RevokeExternalIssuerKeyCommand) GetExpectedEtag() string {
+	if x != nil {
+		return x.ExpectedEtag
+	}
+	return ""
+}
+
+func (x *RevokeExternalIssuerKeyCommand) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
+}
+
+func (x *RevokeExternalIssuerKeyCommand) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+// DisableExternalIssuerCommand disables an external issuer across all policies.
+type DisableExternalIssuerCommand struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	ExpectedEtag  string                 `protobuf:"bytes,2,opt,name=expected_etag,json=expectedEtag,proto3" json:"expected_etag,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DisableExternalIssuerCommand) Reset() {
+	*x = DisableExternalIssuerCommand{}
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DisableExternalIssuerCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DisableExternalIssuerCommand) ProtoMessage() {}
+
+func (x *DisableExternalIssuerCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DisableExternalIssuerCommand.ProtoReflect.Descriptor instead.
+func (*DisableExternalIssuerCommand) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *DisableExternalIssuerCommand) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *DisableExternalIssuerCommand) GetExpectedEtag() string {
+	if x != nil {
+		return x.ExpectedEtag
+	}
+	return ""
+}
+
+// RetireExternalIssuerCommand permanently retires a DISABLED external issuer
+// once zero active subject bindings reference it.
+type RetireExternalIssuerCommand struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	ExpectedEtag  string                 `protobuf:"bytes,2,opt,name=expected_etag,json=expectedEtag,proto3" json:"expected_etag,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RetireExternalIssuerCommand) Reset() {
+	*x = RetireExternalIssuerCommand{}
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RetireExternalIssuerCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RetireExternalIssuerCommand) ProtoMessage() {}
+
+func (x *RetireExternalIssuerCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RetireExternalIssuerCommand.ProtoReflect.Descriptor instead.
+func (*RetireExternalIssuerCommand) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *RetireExternalIssuerCommand) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *RetireExternalIssuerCommand) GetExpectedEtag() string {
+	if x != nil {
+		return x.ExpectedEtag
+	}
+	return ""
+}
+
+// ExternalIssuerChange carries exactly one privileged external issuer command.
+type ExternalIssuerChange struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Command:
+	//
+	//	*ExternalIssuerChange_Create
+	//	*ExternalIssuerChange_PreparePolicy
+	//	*ExternalIssuerChange_RevokeKey
+	//	*ExternalIssuerChange_Disable
+	//	*ExternalIssuerChange_Retire
+	Command       isExternalIssuerChange_Command `protobuf_oneof:"command"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExternalIssuerChange) Reset() {
+	*x = ExternalIssuerChange{}
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExternalIssuerChange) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExternalIssuerChange) ProtoMessage() {}
+
+func (x *ExternalIssuerChange) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExternalIssuerChange.ProtoReflect.Descriptor instead.
+func (*ExternalIssuerChange) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *ExternalIssuerChange) GetCommand() isExternalIssuerChange_Command {
+	if x != nil {
+		return x.Command
+	}
+	return nil
+}
+
+func (x *ExternalIssuerChange) GetCreate() *CreateExternalIssuerCommand {
+	if x != nil {
+		if x, ok := x.Command.(*ExternalIssuerChange_Create); ok {
+			return x.Create
+		}
+	}
+	return nil
+}
+
+func (x *ExternalIssuerChange) GetPreparePolicy() *PrepareExternalIssuerPolicyCommand {
+	if x != nil {
+		if x, ok := x.Command.(*ExternalIssuerChange_PreparePolicy); ok {
+			return x.PreparePolicy
+		}
+	}
+	return nil
+}
+
+func (x *ExternalIssuerChange) GetRevokeKey() *RevokeExternalIssuerKeyCommand {
+	if x != nil {
+		if x, ok := x.Command.(*ExternalIssuerChange_RevokeKey); ok {
+			return x.RevokeKey
+		}
+	}
+	return nil
+}
+
+func (x *ExternalIssuerChange) GetDisable() *DisableExternalIssuerCommand {
+	if x != nil {
+		if x, ok := x.Command.(*ExternalIssuerChange_Disable); ok {
+			return x.Disable
+		}
+	}
+	return nil
+}
+
+func (x *ExternalIssuerChange) GetRetire() *RetireExternalIssuerCommand {
+	if x != nil {
+		if x, ok := x.Command.(*ExternalIssuerChange_Retire); ok {
+			return x.Retire
+		}
+	}
+	return nil
+}
+
+type isExternalIssuerChange_Command interface {
+	isExternalIssuerChange_Command()
+}
+
+type ExternalIssuerChange_Create struct {
+	Create *CreateExternalIssuerCommand `protobuf:"bytes,1,opt,name=create,proto3,oneof"`
+}
+
+type ExternalIssuerChange_PreparePolicy struct {
+	PreparePolicy *PrepareExternalIssuerPolicyCommand `protobuf:"bytes,2,opt,name=prepare_policy,json=preparePolicy,proto3,oneof"`
+}
+
+type ExternalIssuerChange_RevokeKey struct {
+	RevokeKey *RevokeExternalIssuerKeyCommand `protobuf:"bytes,3,opt,name=revoke_key,json=revokeKey,proto3,oneof"`
+}
+
+type ExternalIssuerChange_Disable struct {
+	Disable *DisableExternalIssuerCommand `protobuf:"bytes,4,opt,name=disable,proto3,oneof"`
+}
+
+type ExternalIssuerChange_Retire struct {
+	Retire *RetireExternalIssuerCommand `protobuf:"bytes,5,opt,name=retire,proto3,oneof"`
+}
+
+func (*ExternalIssuerChange_Create) isExternalIssuerChange_Command() {}
+
+func (*ExternalIssuerChange_PreparePolicy) isExternalIssuerChange_Command() {}
+
+func (*ExternalIssuerChange_RevokeKey) isExternalIssuerChange_Command() {}
+
+func (*ExternalIssuerChange_Disable) isExternalIssuerChange_Command() {}
+
+func (*ExternalIssuerChange_Retire) isExternalIssuerChange_Command() {}
+
 type DeleteAccountRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// ID of the Account resource to delete.
@@ -444,7 +1108,7 @@ type DeleteAccountRequest struct {
 
 func (x *DeleteAccountRequest) Reset() {
 	*x = DeleteAccountRequest{}
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[5]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -456,7 +1120,7 @@ func (x *DeleteAccountRequest) String() string {
 func (*DeleteAccountRequest) ProtoMessage() {}
 
 func (x *DeleteAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[5]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -469,7 +1133,7 @@ func (x *DeleteAccountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAccountRequest.ProtoReflect.Descriptor instead.
 func (*DeleteAccountRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{5}
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *DeleteAccountRequest) GetAccountId() string {
@@ -498,7 +1162,7 @@ type ListAccountOperationsRequest struct {
 
 func (x *ListAccountOperationsRequest) Reset() {
 	*x = ListAccountOperationsRequest{}
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[6]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -510,7 +1174,7 @@ func (x *ListAccountOperationsRequest) String() string {
 func (*ListAccountOperationsRequest) ProtoMessage() {}
 
 func (x *ListAccountOperationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[6]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -523,7 +1187,7 @@ func (x *ListAccountOperationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAccountOperationsRequest.ProtoReflect.Descriptor instead.
 func (*ListAccountOperationsRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{6}
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ListAccountOperationsRequest) GetAccountId() string {
@@ -566,7 +1230,7 @@ type ListAccountOperationsResponse struct {
 
 func (x *ListAccountOperationsResponse) Reset() {
 	*x = ListAccountOperationsResponse{}
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[7]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -578,7 +1242,7 @@ func (x *ListAccountOperationsResponse) String() string {
 func (*ListAccountOperationsResponse) ProtoMessage() {}
 
 func (x *ListAccountOperationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[7]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -591,7 +1255,7 @@ func (x *ListAccountOperationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAccountOperationsResponse.ProtoReflect.Descriptor instead.
 func (*ListAccountOperationsResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{7}
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ListAccountOperationsResponse) GetOperations() []*operation.Operation {
@@ -626,7 +1290,7 @@ type ListAllAccountOperationsRequest struct {
 
 func (x *ListAllAccountOperationsRequest) Reset() {
 	*x = ListAllAccountOperationsRequest{}
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[8]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -638,7 +1302,7 @@ func (x *ListAllAccountOperationsRequest) String() string {
 func (*ListAllAccountOperationsRequest) ProtoMessage() {}
 
 func (x *ListAllAccountOperationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[8]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -651,7 +1315,7 @@ func (x *ListAllAccountOperationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAllAccountOperationsRequest.ProtoReflect.Descriptor instead.
 func (*ListAllAccountOperationsRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{8}
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ListAllAccountOperationsRequest) GetAccountId() string {
@@ -687,7 +1351,7 @@ type ListAllAccountOperationsResponse struct {
 
 func (x *ListAllAccountOperationsResponse) Reset() {
 	*x = ListAllAccountOperationsResponse{}
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[9]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -699,7 +1363,7 @@ func (x *ListAllAccountOperationsResponse) String() string {
 func (*ListAllAccountOperationsResponse) ProtoMessage() {}
 
 func (x *ListAllAccountOperationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[9]
+	mi := &file_kaname_cloud_iam_v1_account_service_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -712,7 +1376,7 @@ func (x *ListAllAccountOperationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAllAccountOperationsResponse.ProtoReflect.Descriptor instead.
 func (*ListAllAccountOperationsResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{9}
+	return file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ListAllAccountOperationsResponse) GetOperations() []*operation.Operation {
@@ -733,10 +1397,14 @@ var File_kaname_cloud_iam_v1_account_service_proto protoreflect.FileDescriptor
 
 const file_kaname_cloud_iam_v1_account_service_proto_rawDesc = "" +
 	"\n" +
-	")kaname/cloud/iam/v1/account_service.proto\x12\x13kaname.cloud.iam.v1\x1a\x1cgoogle/api/annotations.proto\x1a google/protobuf/field_mask.proto\x1a\x1ecorelib/api/v1/operation.proto\x1a!kaname/cloud/iam/v1/account.proto\x1a!corelib/operation/operation.proto\x1a$corelib/authz/v1/authz_options.proto\"2\n" +
+	")kaname/cloud/iam/v1/account_service.proto\x12\x13kaname.cloud.iam.v1\x1a\x1cgoogle/api/annotations.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ecorelib/api/v1/operation.proto\x1a!kaname/cloud/iam/v1/account.proto\x1a!corelib/operation/operation.proto\x1a$corelib/authz/v1/authz_options.proto\"\xa7\x02\n" +
 	"\x11GetAccountRequest\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\"i\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12;\n" +
+	"\x1aexternal_issuers_page_size\x18\x02 \x01(\x03R\x17externalIssuersPageSize\x12=\n" +
+	"\x1bexternal_issuers_page_token\x18\x03 \x01(\tR\x18externalIssuersPageToken\x12=\n" +
+	"\x1bexternal_issuer_provider_id\x18\x04 \x01(\tR\x18externalIssuerProviderId\x128\n" +
+	"\x18include_external_issuers\x18\x05 \x01(\bR\x16includeExternalIssuers\"i\n" +
 	"\x13ListAccountsRequest\x12\x1b\n" +
 	"\tpage_size\x18\x01 \x01(\x03R\bpageSize\x12\x1d\n" +
 	"\n" +
@@ -757,7 +1425,7 @@ const file_kaname_cloud_iam_v1_account_service_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a?\n" +
 	"\x11AccessLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xd5\x03\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb6\x04\n" +
 	"\x14UpdateAccountRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12;\n" +
@@ -766,13 +1434,76 @@ const file_kaname_cloud_iam_v1_account_service_proto_rawDesc = "" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\x04 \x01(\tR\vdescription\x12M\n" +
 	"\x06labels\x18\x05 \x03(\v25.kaname.cloud.iam.v1.UpdateAccountRequest.LabelsEntryR\x06labels\x12`\n" +
-	"\raccess_labels\x18\x06 \x03(\v2;.kaname.cloud.iam.v1.UpdateAccountRequest.AccessLabelsEntryR\faccessLabels\x1a9\n" +
+	"\raccess_labels\x18\x06 \x03(\v2;.kaname.cloud.iam.v1.UpdateAccountRequest.AccessLabelsEntryR\faccessLabels\x12_\n" +
+	"\x16external_issuer_change\x18\a \x01(\v2).kaname.cloud.iam.v1.ExternalIssuerChangeR\x14externalIssuerChange\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a?\n" +
 	"\x11AccessLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"5\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe8\x01\n" +
+	"\x1cExternalIssuerPublicKeyInput\x12\x10\n" +
+	"\x03kid\x18\x01 \x01(\tR\x03kid\x12\x1c\n" +
+	"\talgorithm\x18\x02 \x01(\tR\talgorithm\x12$\n" +
+	"\x0epublic_key_pem\x18\x03 \x01(\tR\fpublicKeyPem\x129\n" +
+	"\n" +
+	"not_before\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tnotBefore\x127\n" +
+	"\tnot_after\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\bnotAfter\"\xe1\x04\n" +
+	"\x1bCreateExternalIssuerCommand\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
+	"\x06issuer\x18\x02 \x01(\tR\x06issuer\x12\x18\n" +
+	"\aprofile\x18\x03 \x01(\tR\aprofile\x12\x1d\n" +
+	"\n" +
+	"trust_mode\x18\x04 \x01(\tR\ttrustMode\x12g\n" +
+	"\rsource_config\x18\x05 \x03(\v2B.kaname.cloud.iam.v1.CreateExternalIssuerCommand.SourceConfigEntryR\fsourceConfig\x12-\n" +
+	"\x12allowed_algorithms\x18\x06 \x03(\tR\x11allowedAlgorithms\x127\n" +
+	"\x18max_jwt_lifetime_seconds\x18\a \x01(\x05R\x15maxJwtLifetimeSeconds\x12>\n" +
+	"\x1cmax_access_token_ttl_seconds\x18\b \x01(\x05R\x18maxAccessTokenTtlSeconds\x127\n" +
+	"\tnot_after\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\bnotAfter\x12R\n" +
+	"\vpinned_keys\x18\n" +
+	" \x03(\v21.kaname.cloud.iam.v1.ExternalIssuerPublicKeyInputR\n" +
+	"pinnedKeys\x1a?\n" +
+	"\x11SourceConfigEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xef\x04\n" +
+	"\"PrepareExternalIssuerPolicyCommand\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12#\n" +
+	"\rexpected_etag\x18\x02 \x01(\tR\fexpectedEtag\x12\x1d\n" +
+	"\n" +
+	"trust_mode\x18\x03 \x01(\tR\ttrustMode\x12n\n" +
+	"\rsource_config\x18\x04 \x03(\v2I.kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.SourceConfigEntryR\fsourceConfig\x12-\n" +
+	"\x12allowed_algorithms\x18\x05 \x03(\tR\x11allowedAlgorithms\x127\n" +
+	"\x18max_jwt_lifetime_seconds\x18\x06 \x01(\x05R\x15maxJwtLifetimeSeconds\x12>\n" +
+	"\x1cmax_access_token_ttl_seconds\x18\a \x01(\x05R\x18maxAccessTokenTtlSeconds\x127\n" +
+	"\tnot_after\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\bnotAfter\x12R\n" +
+	"\vpinned_keys\x18\t \x03(\v21.kaname.cloud.iam.v1.ExternalIssuerPublicKeyInputR\n" +
+	"pinnedKeys\x1a?\n" +
+	"\x11SourceConfigEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x95\x01\n" +
+	"\x1eRevokeExternalIssuerKeyCommand\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12#\n" +
+	"\rexpected_etag\x18\x02 \x01(\tR\fexpectedEtag\x12\x15\n" +
+	"\x06key_id\x18\x03 \x01(\tR\x05keyId\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"d\n" +
+	"\x1cDisableExternalIssuerCommand\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12#\n" +
+	"\rexpected_etag\x18\x02 \x01(\tR\fexpectedEtag\"c\n" +
+	"\x1bRetireExternalIssuerCommand\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12#\n" +
+	"\rexpected_etag\x18\x02 \x01(\tR\fexpectedEtag\"\xc0\x03\n" +
+	"\x14ExternalIssuerChange\x12J\n" +
+	"\x06create\x18\x01 \x01(\v20.kaname.cloud.iam.v1.CreateExternalIssuerCommandH\x00R\x06create\x12`\n" +
+	"\x0eprepare_policy\x18\x02 \x01(\v27.kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommandH\x00R\rpreparePolicy\x12T\n" +
+	"\n" +
+	"revoke_key\x18\x03 \x01(\v23.kaname.cloud.iam.v1.RevokeExternalIssuerKeyCommandH\x00R\trevokeKey\x12M\n" +
+	"\adisable\x18\x04 \x01(\v21.kaname.cloud.iam.v1.DisableExternalIssuerCommandH\x00R\adisable\x12J\n" +
+	"\x06retire\x18\x05 \x01(\v20.kaname.cloud.iam.v1.RetireExternalIssuerCommandH\x00R\x06retireB\t\n" +
+	"\acommand\"5\n" +
 	"\x14DeleteAccountRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\"\x9a\x01\n" +
@@ -832,54 +1563,78 @@ func file_kaname_cloud_iam_v1_account_service_proto_rawDescGZIP() []byte {
 	return file_kaname_cloud_iam_v1_account_service_proto_rawDescData
 }
 
-var file_kaname_cloud_iam_v1_account_service_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_kaname_cloud_iam_v1_account_service_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_kaname_cloud_iam_v1_account_service_proto_goTypes = []any{
-	(*GetAccountRequest)(nil),                // 0: kaname.cloud.iam.v1.GetAccountRequest
-	(*ListAccountsRequest)(nil),              // 1: kaname.cloud.iam.v1.ListAccountsRequest
-	(*ListAccountsResponse)(nil),             // 2: kaname.cloud.iam.v1.ListAccountsResponse
-	(*CreateAccountRequest)(nil),             // 3: kaname.cloud.iam.v1.CreateAccountRequest
-	(*UpdateAccountRequest)(nil),             // 4: kaname.cloud.iam.v1.UpdateAccountRequest
-	(*DeleteAccountRequest)(nil),             // 5: kaname.cloud.iam.v1.DeleteAccountRequest
-	(*ListAccountOperationsRequest)(nil),     // 6: kaname.cloud.iam.v1.ListAccountOperationsRequest
-	(*ListAccountOperationsResponse)(nil),    // 7: kaname.cloud.iam.v1.ListAccountOperationsResponse
-	(*ListAllAccountOperationsRequest)(nil),  // 8: kaname.cloud.iam.v1.ListAllAccountOperationsRequest
-	(*ListAllAccountOperationsResponse)(nil), // 9: kaname.cloud.iam.v1.ListAllAccountOperationsResponse
-	nil,                                      // 10: kaname.cloud.iam.v1.CreateAccountRequest.LabelsEntry
-	nil,                                      // 11: kaname.cloud.iam.v1.CreateAccountRequest.AccessLabelsEntry
-	nil,                                      // 12: kaname.cloud.iam.v1.UpdateAccountRequest.LabelsEntry
-	nil,                                      // 13: kaname.cloud.iam.v1.UpdateAccountRequest.AccessLabelsEntry
-	(*Account)(nil),                          // 14: kaname.cloud.iam.v1.Account
-	(*fieldmaskpb.FieldMask)(nil),            // 15: google.protobuf.FieldMask
-	(*operation.Operation)(nil),              // 16: corelib.operation.Operation
+	(*GetAccountRequest)(nil),                  // 0: kaname.cloud.iam.v1.GetAccountRequest
+	(*ListAccountsRequest)(nil),                // 1: kaname.cloud.iam.v1.ListAccountsRequest
+	(*ListAccountsResponse)(nil),               // 2: kaname.cloud.iam.v1.ListAccountsResponse
+	(*CreateAccountRequest)(nil),               // 3: kaname.cloud.iam.v1.CreateAccountRequest
+	(*UpdateAccountRequest)(nil),               // 4: kaname.cloud.iam.v1.UpdateAccountRequest
+	(*ExternalIssuerPublicKeyInput)(nil),       // 5: kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput
+	(*CreateExternalIssuerCommand)(nil),        // 6: kaname.cloud.iam.v1.CreateExternalIssuerCommand
+	(*PrepareExternalIssuerPolicyCommand)(nil), // 7: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand
+	(*RevokeExternalIssuerKeyCommand)(nil),     // 8: kaname.cloud.iam.v1.RevokeExternalIssuerKeyCommand
+	(*DisableExternalIssuerCommand)(nil),       // 9: kaname.cloud.iam.v1.DisableExternalIssuerCommand
+	(*RetireExternalIssuerCommand)(nil),        // 10: kaname.cloud.iam.v1.RetireExternalIssuerCommand
+	(*ExternalIssuerChange)(nil),               // 11: kaname.cloud.iam.v1.ExternalIssuerChange
+	(*DeleteAccountRequest)(nil),               // 12: kaname.cloud.iam.v1.DeleteAccountRequest
+	(*ListAccountOperationsRequest)(nil),       // 13: kaname.cloud.iam.v1.ListAccountOperationsRequest
+	(*ListAccountOperationsResponse)(nil),      // 14: kaname.cloud.iam.v1.ListAccountOperationsResponse
+	(*ListAllAccountOperationsRequest)(nil),    // 15: kaname.cloud.iam.v1.ListAllAccountOperationsRequest
+	(*ListAllAccountOperationsResponse)(nil),   // 16: kaname.cloud.iam.v1.ListAllAccountOperationsResponse
+	nil,                                        // 17: kaname.cloud.iam.v1.CreateAccountRequest.LabelsEntry
+	nil,                                        // 18: kaname.cloud.iam.v1.CreateAccountRequest.AccessLabelsEntry
+	nil,                                        // 19: kaname.cloud.iam.v1.UpdateAccountRequest.LabelsEntry
+	nil,                                        // 20: kaname.cloud.iam.v1.UpdateAccountRequest.AccessLabelsEntry
+	nil,                                        // 21: kaname.cloud.iam.v1.CreateExternalIssuerCommand.SourceConfigEntry
+	nil,                                        // 22: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.SourceConfigEntry
+	(*Account)(nil),                            // 23: kaname.cloud.iam.v1.Account
+	(*fieldmaskpb.FieldMask)(nil),              // 24: google.protobuf.FieldMask
+	(*timestamppb.Timestamp)(nil),              // 25: google.protobuf.Timestamp
+	(*operation.Operation)(nil),                // 26: corelib.operation.Operation
 }
 var file_kaname_cloud_iam_v1_account_service_proto_depIdxs = []int32{
-	14, // 0: kaname.cloud.iam.v1.ListAccountsResponse.accounts:type_name -> kaname.cloud.iam.v1.Account
-	10, // 1: kaname.cloud.iam.v1.CreateAccountRequest.labels:type_name -> kaname.cloud.iam.v1.CreateAccountRequest.LabelsEntry
-	11, // 2: kaname.cloud.iam.v1.CreateAccountRequest.access_labels:type_name -> kaname.cloud.iam.v1.CreateAccountRequest.AccessLabelsEntry
-	15, // 3: kaname.cloud.iam.v1.UpdateAccountRequest.update_mask:type_name -> google.protobuf.FieldMask
-	12, // 4: kaname.cloud.iam.v1.UpdateAccountRequest.labels:type_name -> kaname.cloud.iam.v1.UpdateAccountRequest.LabelsEntry
-	13, // 5: kaname.cloud.iam.v1.UpdateAccountRequest.access_labels:type_name -> kaname.cloud.iam.v1.UpdateAccountRequest.AccessLabelsEntry
-	16, // 6: kaname.cloud.iam.v1.ListAccountOperationsResponse.operations:type_name -> corelib.operation.Operation
-	16, // 7: kaname.cloud.iam.v1.ListAllAccountOperationsResponse.operations:type_name -> corelib.operation.Operation
-	0,  // 8: kaname.cloud.iam.v1.AccountService.Get:input_type -> kaname.cloud.iam.v1.GetAccountRequest
-	1,  // 9: kaname.cloud.iam.v1.AccountService.List:input_type -> kaname.cloud.iam.v1.ListAccountsRequest
-	3,  // 10: kaname.cloud.iam.v1.AccountService.Create:input_type -> kaname.cloud.iam.v1.CreateAccountRequest
-	4,  // 11: kaname.cloud.iam.v1.AccountService.Update:input_type -> kaname.cloud.iam.v1.UpdateAccountRequest
-	5,  // 12: kaname.cloud.iam.v1.AccountService.Delete:input_type -> kaname.cloud.iam.v1.DeleteAccountRequest
-	6,  // 13: kaname.cloud.iam.v1.AccountService.ListOperations:input_type -> kaname.cloud.iam.v1.ListAccountOperationsRequest
-	8,  // 14: kaname.cloud.iam.v1.AccountService.ListAllOperations:input_type -> kaname.cloud.iam.v1.ListAllAccountOperationsRequest
-	14, // 15: kaname.cloud.iam.v1.AccountService.Get:output_type -> kaname.cloud.iam.v1.Account
-	2,  // 16: kaname.cloud.iam.v1.AccountService.List:output_type -> kaname.cloud.iam.v1.ListAccountsResponse
-	16, // 17: kaname.cloud.iam.v1.AccountService.Create:output_type -> corelib.operation.Operation
-	16, // 18: kaname.cloud.iam.v1.AccountService.Update:output_type -> corelib.operation.Operation
-	16, // 19: kaname.cloud.iam.v1.AccountService.Delete:output_type -> corelib.operation.Operation
-	7,  // 20: kaname.cloud.iam.v1.AccountService.ListOperations:output_type -> kaname.cloud.iam.v1.ListAccountOperationsResponse
-	9,  // 21: kaname.cloud.iam.v1.AccountService.ListAllOperations:output_type -> kaname.cloud.iam.v1.ListAllAccountOperationsResponse
-	15, // [15:22] is the sub-list for method output_type
-	8,  // [8:15] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	23, // 0: kaname.cloud.iam.v1.ListAccountsResponse.accounts:type_name -> kaname.cloud.iam.v1.Account
+	17, // 1: kaname.cloud.iam.v1.CreateAccountRequest.labels:type_name -> kaname.cloud.iam.v1.CreateAccountRequest.LabelsEntry
+	18, // 2: kaname.cloud.iam.v1.CreateAccountRequest.access_labels:type_name -> kaname.cloud.iam.v1.CreateAccountRequest.AccessLabelsEntry
+	24, // 3: kaname.cloud.iam.v1.UpdateAccountRequest.update_mask:type_name -> google.protobuf.FieldMask
+	19, // 4: kaname.cloud.iam.v1.UpdateAccountRequest.labels:type_name -> kaname.cloud.iam.v1.UpdateAccountRequest.LabelsEntry
+	20, // 5: kaname.cloud.iam.v1.UpdateAccountRequest.access_labels:type_name -> kaname.cloud.iam.v1.UpdateAccountRequest.AccessLabelsEntry
+	11, // 6: kaname.cloud.iam.v1.UpdateAccountRequest.external_issuer_change:type_name -> kaname.cloud.iam.v1.ExternalIssuerChange
+	25, // 7: kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput.not_before:type_name -> google.protobuf.Timestamp
+	25, // 8: kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput.not_after:type_name -> google.protobuf.Timestamp
+	21, // 9: kaname.cloud.iam.v1.CreateExternalIssuerCommand.source_config:type_name -> kaname.cloud.iam.v1.CreateExternalIssuerCommand.SourceConfigEntry
+	25, // 10: kaname.cloud.iam.v1.CreateExternalIssuerCommand.not_after:type_name -> google.protobuf.Timestamp
+	5,  // 11: kaname.cloud.iam.v1.CreateExternalIssuerCommand.pinned_keys:type_name -> kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput
+	22, // 12: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.source_config:type_name -> kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.SourceConfigEntry
+	25, // 13: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.not_after:type_name -> google.protobuf.Timestamp
+	5,  // 14: kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand.pinned_keys:type_name -> kaname.cloud.iam.v1.ExternalIssuerPublicKeyInput
+	6,  // 15: kaname.cloud.iam.v1.ExternalIssuerChange.create:type_name -> kaname.cloud.iam.v1.CreateExternalIssuerCommand
+	7,  // 16: kaname.cloud.iam.v1.ExternalIssuerChange.prepare_policy:type_name -> kaname.cloud.iam.v1.PrepareExternalIssuerPolicyCommand
+	8,  // 17: kaname.cloud.iam.v1.ExternalIssuerChange.revoke_key:type_name -> kaname.cloud.iam.v1.RevokeExternalIssuerKeyCommand
+	9,  // 18: kaname.cloud.iam.v1.ExternalIssuerChange.disable:type_name -> kaname.cloud.iam.v1.DisableExternalIssuerCommand
+	10, // 19: kaname.cloud.iam.v1.ExternalIssuerChange.retire:type_name -> kaname.cloud.iam.v1.RetireExternalIssuerCommand
+	26, // 20: kaname.cloud.iam.v1.ListAccountOperationsResponse.operations:type_name -> corelib.operation.Operation
+	26, // 21: kaname.cloud.iam.v1.ListAllAccountOperationsResponse.operations:type_name -> corelib.operation.Operation
+	0,  // 22: kaname.cloud.iam.v1.AccountService.Get:input_type -> kaname.cloud.iam.v1.GetAccountRequest
+	1,  // 23: kaname.cloud.iam.v1.AccountService.List:input_type -> kaname.cloud.iam.v1.ListAccountsRequest
+	3,  // 24: kaname.cloud.iam.v1.AccountService.Create:input_type -> kaname.cloud.iam.v1.CreateAccountRequest
+	4,  // 25: kaname.cloud.iam.v1.AccountService.Update:input_type -> kaname.cloud.iam.v1.UpdateAccountRequest
+	12, // 26: kaname.cloud.iam.v1.AccountService.Delete:input_type -> kaname.cloud.iam.v1.DeleteAccountRequest
+	13, // 27: kaname.cloud.iam.v1.AccountService.ListOperations:input_type -> kaname.cloud.iam.v1.ListAccountOperationsRequest
+	15, // 28: kaname.cloud.iam.v1.AccountService.ListAllOperations:input_type -> kaname.cloud.iam.v1.ListAllAccountOperationsRequest
+	23, // 29: kaname.cloud.iam.v1.AccountService.Get:output_type -> kaname.cloud.iam.v1.Account
+	2,  // 30: kaname.cloud.iam.v1.AccountService.List:output_type -> kaname.cloud.iam.v1.ListAccountsResponse
+	26, // 31: kaname.cloud.iam.v1.AccountService.Create:output_type -> corelib.operation.Operation
+	26, // 32: kaname.cloud.iam.v1.AccountService.Update:output_type -> corelib.operation.Operation
+	26, // 33: kaname.cloud.iam.v1.AccountService.Delete:output_type -> corelib.operation.Operation
+	14, // 34: kaname.cloud.iam.v1.AccountService.ListOperations:output_type -> kaname.cloud.iam.v1.ListAccountOperationsResponse
+	16, // 35: kaname.cloud.iam.v1.AccountService.ListAllOperations:output_type -> kaname.cloud.iam.v1.ListAllAccountOperationsResponse
+	29, // [29:36] is the sub-list for method output_type
+	22, // [22:29] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_kaname_cloud_iam_v1_account_service_proto_init() }
@@ -888,13 +1643,20 @@ func file_kaname_cloud_iam_v1_account_service_proto_init() {
 		return
 	}
 	file_kaname_cloud_iam_v1_account_proto_init()
+	file_kaname_cloud_iam_v1_account_service_proto_msgTypes[11].OneofWrappers = []any{
+		(*ExternalIssuerChange_Create)(nil),
+		(*ExternalIssuerChange_PreparePolicy)(nil),
+		(*ExternalIssuerChange_RevokeKey)(nil),
+		(*ExternalIssuerChange_Disable)(nil),
+		(*ExternalIssuerChange_Retire)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kaname_cloud_iam_v1_account_service_proto_rawDesc), len(file_kaname_cloud_iam_v1_account_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

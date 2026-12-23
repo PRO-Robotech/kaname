@@ -37,6 +37,12 @@ func NewHandler(issue *IssueSAKeyUseCase, revoke *RevokeSAKeyUseCase, list *List
 func (h *Handler) RequireIssueWriter(w IssueWriter) {
 	h.issue.requiresIssueWriter = true
 	h.issue.issueWriter = w
+	if pw, ok := w.(ProviderRefIssueWriter); ok {
+		h.issue.providerRefWriter = pw
+	}
+	if checker, ok := w.(ProviderRefGrantChecker); ok {
+		h.issue.providerRefGrant = checker
+	}
 }
 
 // Issue implements SAKeyService.Issue.
@@ -122,7 +128,9 @@ func (h *Handler) Issue(ctx context.Context, req *iamv1.IssueSAKeyRequest) (*ope
 		// Federation OUT — caller-supplied external audience(s).
 		// Пусто → адресата не назвали. Приставка не провязана (решение kacho#2575),
 		// поэтому умолчание приходит от посадки, а не отсюда.
-		Audience: req.GetAudience(),
+		Audience:           req.GetAudience(),
+		FederatedReference: req.GetFederatedReference(),
+		ReplacesKeyID:      domain.SAOAuthClientID(req.GetReplacesKeyId()),
 	})
 	if err != nil {
 		return nil, err
@@ -168,9 +176,17 @@ func (h *Handler) List(ctx context.Context, req *iamv1.ListSAKeysRequest) (*iamv
 		// корнем, и запись доезжает до того же приёмника (задача kacho#2507).
 		return nil, mapPGErrLogged(ctx, nil, "sa_keys.List", err)
 	}
+	bindings, berr := h.list.providerRefBindings(ctx, domain.ServiceAccountID(req.GetServiceAccountId()))
+	if berr != nil {
+		return nil, mapPGErrLogged(ctx, nil, "sa_keys.List.bindings", berr)
+	}
 	out := make([]*iamv1.ServiceAccountOAuthClient, 0, len(rows))
 	for _, c := range rows {
-		out = append(out, saClientToProto(c))
+		pb := saClientToProto(c)
+		if b, ok := bindings[string(c.ID)]; ok {
+			pb.FederatedReference = subjectBindingToProto(b)
+		}
+		out = append(out, pb)
 	}
 	return &iamv1.ListSAKeysResponse{Keys: out, NextPageToken: nextToken}, nil
 }

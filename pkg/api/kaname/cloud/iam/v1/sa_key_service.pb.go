@@ -36,12 +36,12 @@ type IssueSAKeyRequest struct {
 	// Description of the SAKey.
 	Description string `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
 	// Optional ISO duration in seconds. Смысл ЗНАЧЕНИЯ 0 ЗАВИСИТ ОТ ВИДА:
-	//   - KEYPAIR / FEDERATED — 0 означает «срок не назван», и применяется
+	//   * KEYPAIR / FEDERATED — 0 означает «срок не назван», и применяется
 	//     умолчание УСТАНОВКИ (`authn.sakey-default-ttl`, умолчание процесса —
 	//     90 суток). Ключ без срока выдаётся лишь установкой, обнулившей это
 	//     умолчание. Названный срок сверх потолка установки
 	//     (`authn.sakey-max-ttl`, умолчание процесса — 365 суток) ОТВЕРГАЕТСЯ;
-	//   - SECRET — 0 означает «срок не назван», применяется умолчание политики;
+	//   * SECRET — 0 означает «срок не назван», применяется умолчание политики;
 	//     БЕССРОЧНОГО СЕКРЕТА НЕ БЫВАЕТ НИ В КАКОМ НАПИСАНИИ, и срок сверх
 	//     потолка политики ОТВЕРГАЕТСЯ, а не урезается молча.
 	TtlSeconds int64 `protobuf:"varint,3,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`
@@ -97,10 +97,9 @@ type IssueSAKeyRequest struct {
 	// объявленный (из числа допущенных посадкой) становится адресатом обмена,
 	// не назвавшего адресата явно.
 	// Examples:
-	//
-	//	audience: ["sts.example.com"]
-	//	audience: ["//iam.example.com/projects/123/locations/global/workloadIdentityPools/kacho/providers/main"]
-	//	audience: ["api://acme-prod"]          // external federated credential
+	//   audience: ["sts.example.com"]
+	//   audience: ["//iam.example.com/projects/123/locations/global/workloadIdentityPools/kacho/providers/main"]
+	//   audience: ["api://acme-prod"]          // external federated credential
 	Audience []string `protobuf:"bytes,6,rep,name=audience,proto3" json:"audience,omitempty"`
 	// Tenant-facing имя токена (человекочитаемая метка ключа). Задаётся один раз при
 	// выпуске, immutable (у токена нет Update RPC). Пусто допустимо.
@@ -117,8 +116,16 @@ type IssueSAKeyRequest struct {
 	// потока — отвергается синхронно с именем поля, а не выпускается ключевой
 	// парой.
 	CredentialKind CredentialKind `protobuf:"varint,9,opt,name=credential_kind,json=credentialKind,proto3,enum=kaname.cloud.iam.v1.CredentialKind" json:"credential_kind,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// R4 PROVIDER_REF federated binding specification. Mutually exclusive with
+	// trusted_subjects; requires credential_kind = CREDENTIAL_KIND_FEDERATED and
+	// at least one declared output audience.
+	FederatedReference *FederatedReference `protobuf:"bytes,10,opt,name=federated_reference,json=federatedReference,proto3" json:"federated_reference,omitempty"`
+	// Optional existing PROVIDER_REF key ID to atomically replace in one
+	// transaction (preserving SA credential quota slot and recording revocation
+	// cutoff on the replaced credential).
+	ReplacesKeyId string `protobuf:"bytes,11,opt,name=replaces_key_id,json=replacesKeyId,proto3" json:"replaces_key_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *IssueSAKeyRequest) Reset() {
@@ -214,26 +221,38 @@ func (x *IssueSAKeyRequest) GetCredentialKind() CredentialKind {
 	return CredentialKind_CREDENTIAL_KIND_UNSPECIFIED
 }
 
+func (x *IssueSAKeyRequest) GetFederatedReference() *FederatedReference {
+	if x != nil {
+		return x.FederatedReference
+	}
+	return nil
+}
+
+func (x *IssueSAKeyRequest) GetReplacesKeyId() string {
+	if x != nil {
+		return x.ReplacesKeyId
+	}
+	return ""
+}
+
 // TrustedSubject — one (issuer, subject_pattern) tuple allowed to assert this
 // SA under the RFC 7523 jwt-bearer grant.
 type TrustedSubject struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// External OIDC issuer URL (matches the `iss` claim of the assertion).
 	// Examples:
-	//
-	//	https://token.actions.githubusercontent.com   (GitHub Actions)
-	//	https://gitlab.com                            (GitLab CI)
-	//	https://kubernetes.default.svc.cluster.local  (in-cluster k8s SAs)
-	//	https://idp.example.com/<tenant>/v2.0          (external OIDC IdP)
+	//   https://token.actions.githubusercontent.com   (GitHub Actions)
+	//   https://gitlab.com                            (GitLab CI)
+	//   https://kubernetes.default.svc.cluster.local  (in-cluster k8s SAs)
+	//   https://idp.example.com/<tenant>/v2.0          (external OIDC IdP)
 	Issuer string `protobuf:"bytes,1,opt,name=issuer,proto3" json:"issuer,omitempty"`
 	// Exact subject the external `sub` claim must equal, written as `^<subject>$`.
 	// The value is a literal, not a pattern: the enclosed subject carries none of
 	// the characters . \ * + ? ( ) [ ] { } | ^ $ and is compared with `sub` byte
 	// for byte. Any other form is refused with INVALID_ARGUMENT at issuance.
 	// Examples:
-	//
-	//	^repo:acme/infra:ref:refs/heads/main$
-	//	^system:serviceaccount:kacho-prod:ci-runner$
+	//   ^repo:acme/infra:ref:refs/heads/main$
+	//   ^system:serviceaccount:kacho-prod:ci-runner$
 	SubjectPattern string `protobuf:"bytes,2,opt,name=subject_pattern,json=subjectPattern,proto3" json:"subject_pattern,omitempty"`
 	// Открытый ключ ИЗДАТЕЛЯ в форме SPKI PEM — тот, которым подписано внешнее
 	// утверждение (задача kacho#1124).
@@ -815,7 +834,7 @@ var File_kaname_cloud_iam_v1_sa_key_service_proto protoreflect.FileDescriptor
 
 const file_kaname_cloud_iam_v1_sa_key_service_proto_rawDesc = "" +
 	"\n" +
-	"(kaname/cloud/iam/v1/sa_key_service.proto\x12\x13kaname.cloud.iam.v1\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ecorelib/api/v1/operation.proto\x1a)kaname/cloud/iam/v1/credential_kind.proto\x1a6kaname/cloud/iam/v1/service_account_oauth_client.proto\x1a(kaname/cloud/iam/v1/secret_options.proto\x1a!corelib/operation/operation.proto\x1a$corelib/authz/v1/authz_options.proto\"\x86\x04\n" +
+	"(kaname/cloud/iam/v1/sa_key_service.proto\x12\x13kaname.cloud.iam.v1\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ecorelib/api/v1/operation.proto\x1a)kaname/cloud/iam/v1/credential_kind.proto\x1a6kaname/cloud/iam/v1/service_account_oauth_client.proto\x1a(kaname/cloud/iam/v1/secret_options.proto\x1a!corelib/operation/operation.proto\x1a$corelib/authz/v1/authz_options.proto\"\x88\x05\n" +
 	"\x11IssueSAKeyRequest\x12,\n" +
 	"\x12service_account_id\x18\x01 \x01(\tR\x10serviceAccountId\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12\x1f\n" +
@@ -826,7 +845,10 @@ const file_kaname_cloud_iam_v1_sa_key_service_proto_rawDesc = "" +
 	"\baudience\x18\x06 \x03(\tR\baudience\x12\x12\n" +
 	"\x04name\x18\a \x01(\tR\x04name\x12J\n" +
 	"\x06labels\x18\b \x03(\v22.kaname.cloud.iam.v1.IssueSAKeyRequest.LabelsEntryR\x06labels\x12L\n" +
-	"\x0fcredential_kind\x18\t \x01(\x0e2#.kaname.cloud.iam.v1.CredentialKindR\x0ecredentialKind\x1a9\n" +
+	"\x0fcredential_kind\x18\t \x01(\x0e2#.kaname.cloud.iam.v1.CredentialKindR\x0ecredentialKind\x12X\n" +
+	"\x13federated_reference\x18\n" +
+	" \x01(\v2'.kaname.cloud.iam.v1.FederatedReferenceR\x12federatedReference\x12&\n" +
+	"\x0freplaces_key_id\x18\v \x01(\tR\rreplacesKeyId\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x9c\x01\n" +
@@ -905,28 +927,30 @@ var file_kaname_cloud_iam_v1_sa_key_service_proto_goTypes = []any{
 	(*RevokeSAKeyMetadata)(nil),       // 8: kaname.cloud.iam.v1.RevokeSAKeyMetadata
 	nil,                               // 9: kaname.cloud.iam.v1.IssueSAKeyRequest.LabelsEntry
 	(CredentialKind)(0),               // 10: kaname.cloud.iam.v1.CredentialKind
-	(*ServiceAccountOAuthClient)(nil), // 11: kaname.cloud.iam.v1.ServiceAccountOAuthClient
-	(*timestamppb.Timestamp)(nil),     // 12: google.protobuf.Timestamp
-	(*operation.Operation)(nil),       // 13: corelib.operation.Operation
+	(*FederatedReference)(nil),        // 11: kaname.cloud.iam.v1.FederatedReference
+	(*ServiceAccountOAuthClient)(nil), // 12: kaname.cloud.iam.v1.ServiceAccountOAuthClient
+	(*timestamppb.Timestamp)(nil),     // 13: google.protobuf.Timestamp
+	(*operation.Operation)(nil),       // 14: corelib.operation.Operation
 }
 var file_kaname_cloud_iam_v1_sa_key_service_proto_depIdxs = []int32{
 	1,  // 0: kaname.cloud.iam.v1.IssueSAKeyRequest.trusted_subjects:type_name -> kaname.cloud.iam.v1.TrustedSubject
 	9,  // 1: kaname.cloud.iam.v1.IssueSAKeyRequest.labels:type_name -> kaname.cloud.iam.v1.IssueSAKeyRequest.LabelsEntry
 	10, // 2: kaname.cloud.iam.v1.IssueSAKeyRequest.credential_kind:type_name -> kaname.cloud.iam.v1.CredentialKind
-	11, // 3: kaname.cloud.iam.v1.IssueSAKeyResponse.key:type_name -> kaname.cloud.iam.v1.ServiceAccountOAuthClient
-	11, // 4: kaname.cloud.iam.v1.ListSAKeysResponse.keys:type_name -> kaname.cloud.iam.v1.ServiceAccountOAuthClient
-	12, // 5: kaname.cloud.iam.v1.RevokeSAKeyResponse.revoked_at:type_name -> google.protobuf.Timestamp
-	0,  // 6: kaname.cloud.iam.v1.SAKeyService.Issue:input_type -> kaname.cloud.iam.v1.IssueSAKeyRequest
-	4,  // 7: kaname.cloud.iam.v1.SAKeyService.List:input_type -> kaname.cloud.iam.v1.ListSAKeysRequest
-	6,  // 8: kaname.cloud.iam.v1.SAKeyService.Revoke:input_type -> kaname.cloud.iam.v1.RevokeSAKeyRequest
-	13, // 9: kaname.cloud.iam.v1.SAKeyService.Issue:output_type -> corelib.operation.Operation
-	5,  // 10: kaname.cloud.iam.v1.SAKeyService.List:output_type -> kaname.cloud.iam.v1.ListSAKeysResponse
-	13, // 11: kaname.cloud.iam.v1.SAKeyService.Revoke:output_type -> corelib.operation.Operation
-	9,  // [9:12] is the sub-list for method output_type
-	6,  // [6:9] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	11, // 3: kaname.cloud.iam.v1.IssueSAKeyRequest.federated_reference:type_name -> kaname.cloud.iam.v1.FederatedReference
+	12, // 4: kaname.cloud.iam.v1.IssueSAKeyResponse.key:type_name -> kaname.cloud.iam.v1.ServiceAccountOAuthClient
+	12, // 5: kaname.cloud.iam.v1.ListSAKeysResponse.keys:type_name -> kaname.cloud.iam.v1.ServiceAccountOAuthClient
+	13, // 6: kaname.cloud.iam.v1.RevokeSAKeyResponse.revoked_at:type_name -> google.protobuf.Timestamp
+	0,  // 7: kaname.cloud.iam.v1.SAKeyService.Issue:input_type -> kaname.cloud.iam.v1.IssueSAKeyRequest
+	4,  // 8: kaname.cloud.iam.v1.SAKeyService.List:input_type -> kaname.cloud.iam.v1.ListSAKeysRequest
+	6,  // 9: kaname.cloud.iam.v1.SAKeyService.Revoke:input_type -> kaname.cloud.iam.v1.RevokeSAKeyRequest
+	14, // 10: kaname.cloud.iam.v1.SAKeyService.Issue:output_type -> corelib.operation.Operation
+	5,  // 11: kaname.cloud.iam.v1.SAKeyService.List:output_type -> kaname.cloud.iam.v1.ListSAKeysResponse
+	14, // 12: kaname.cloud.iam.v1.SAKeyService.Revoke:output_type -> corelib.operation.Operation
+	10, // [10:13] is the sub-list for method output_type
+	7,  // [7:10] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_kaname_cloud_iam_v1_sa_key_service_proto_init() }

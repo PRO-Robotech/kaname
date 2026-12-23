@@ -7,6 +7,7 @@ package kaname.cloud.iam.v1;
 
 import "google/api/annotations.proto";
 import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
 import "corelib/api/v1/operation.proto";
 import "kaname/cloud/iam/v1/account.proto";
 import "corelib/operation/operation.proto";
@@ -160,6 +161,20 @@ service AccountService {
 message GetAccountRequest {
   // ID of the Account resource to return.
   string account_id = 1;
+
+  // Optional maximum number of external issuers returned when
+  // include_external_issuers is true (0 selects default 50, max 200).
+  int64 external_issuers_page_size = 2;
+
+  // Optional pagination cursor for external issuers.
+  string external_issuers_page_token = 3;
+
+  // Optional single provider ID filter for external issuers.
+  string external_issuer_provider_id = 4;
+
+  // When true, populates Account.external_issuers with the account's R4
+  // workload federation issuers.
+  bool include_external_issuers = 5;
 }
 
 message ListAccountsRequest {
@@ -282,6 +297,83 @@ message UpdateAccountRequest {
   // При пустой маске отсутствие/пустая proto3 map сохраняет карту;
   // непустая map задаёт замену. Для очистки нужна явная маска access_labels.
   map<string, string> access_labels = 6;
+
+  // Privileged R4 external issuer lifecycle command. Requires
+  // update_mask=["external_issuer_change"] exclusively, human principal,
+  // ACR2, and Account owner or cluster system_admin authority.
+  ExternalIssuerChange external_issuer_change = 7;
+}
+
+// ExternalIssuerPublicKeyInput supplies one public verification key for PINNED
+// external issuer policies.
+message ExternalIssuerPublicKeyInput {
+  string kid = 1;
+  string algorithm = 2;
+  string public_key_pem = 3;
+  google.protobuf.Timestamp not_before = 4;
+  google.protobuf.Timestamp not_after = 5;
+}
+
+// CreateExternalIssuerCommand registers a new account-scoped external issuer
+// and its initial immutable policy version 1.
+message CreateExternalIssuerCommand {
+  string name = 1;
+  string issuer = 2;
+  string profile = 3;
+  string trust_mode = 4;
+  map<string, string> source_config = 5;
+  repeated string allowed_algorithms = 6;
+  int32 max_jwt_lifetime_seconds = 7;
+  int32 max_access_token_ttl_seconds = 8;
+  google.protobuf.Timestamp not_after = 9;
+  repeated ExternalIssuerPublicKeyInput pinned_keys = 10;
+}
+
+// PrepareExternalIssuerPolicyCommand creates a new immutable policy version on
+// an active external issuer under ETag CAS without mutating existing bindings.
+message PrepareExternalIssuerPolicyCommand {
+  string provider_id = 1;
+  string expected_etag = 2;
+  string trust_mode = 3;
+  map<string, string> source_config = 4;
+  repeated string allowed_algorithms = 5;
+  int32 max_jwt_lifetime_seconds = 6;
+  int32 max_access_token_ttl_seconds = 7;
+  google.protobuf.Timestamp not_after = 8;
+  repeated ExternalIssuerPublicKeyInput pinned_keys = 9;
+}
+
+// RevokeExternalIssuerKeyCommand records an emergency key revocation by key ID
+// and thumbprint across all generations of the provider.
+message RevokeExternalIssuerKeyCommand {
+  string provider_id = 1;
+  string expected_etag = 2;
+  string key_id = 3;
+  string reason = 4;
+}
+
+// DisableExternalIssuerCommand disables an external issuer across all policies.
+message DisableExternalIssuerCommand {
+  string provider_id = 1;
+  string expected_etag = 2;
+}
+
+// RetireExternalIssuerCommand permanently retires a DISABLED external issuer
+// once zero active subject bindings reference it.
+message RetireExternalIssuerCommand {
+  string provider_id = 1;
+  string expected_etag = 2;
+}
+
+// ExternalIssuerChange carries exactly one privileged external issuer command.
+message ExternalIssuerChange {
+  oneof command {
+    CreateExternalIssuerCommand create = 1;
+    PrepareExternalIssuerPolicyCommand prepare_policy = 2;
+    RevokeExternalIssuerKeyCommand revoke_key = 3;
+    DisableExternalIssuerCommand disable = 4;
+    RetireExternalIssuerCommand retire = 5;
+  }
 }
 
 message DeleteAccountRequest {

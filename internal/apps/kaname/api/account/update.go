@@ -42,7 +42,8 @@ type UpdateAccountInput struct {
 	Labels       domain.Labels // nil → не применять (если в mask нет)
 	AccessLabels domain.Labels
 	// OwnerUserID нельзя менять: hard-immutable. Если попало в mask → 400.
-	UpdateMask []string
+	UpdateMask           []string
+	ExternalIssuerChange *iamv1.ExternalIssuerChange
 }
 
 // Account-mutable fields exposed via UpdateMask.
@@ -98,13 +99,21 @@ type UpdateAccountUseCase struct {
 	// A LABEL change flips iam-direct selector membership, so the object must be
 	// re-materialized; nil-safe, the co-committed reconcile event + periodic sweep
 	// remain the backstop.
-	reconciler ObjectReconciler
-	logger     *slog.Logger
+	reconciler  ObjectReconciler
+	workloadFed ExternalIssuerStore
+	logger      *slog.Logger
 }
 
 // NewUpdateAccountUseCase.
 func NewUpdateAccountUseCase(r Repo, opsRepo operations.Repo) *UpdateAccountUseCase {
 	return &UpdateAccountUseCase{repo: r, opsRepo: opsRepo}
+}
+
+// WithWorkloadFederation wires the R4 external issuer store used by privileged
+// Account.Update external_issuer_change commands.
+func (u *UpdateAccountUseCase) WithWorkloadFederation(store ExternalIssuerStore) *UpdateAccountUseCase {
+	u.workloadFed = store
+	return u
 }
 
 // WithObjectReconciler wires the post-commit per-object materializer used on a LABEL
@@ -125,6 +134,9 @@ func (u *UpdateAccountUseCase) WithRelationStore(relations clients.RelationStore
 // Execute — sync validate mask + load current + apply diff + create Operation +
 // запуск worker'а doUpdate.
 func (u *UpdateAccountUseCase) Execute(ctx context.Context, in UpdateAccountInput) (*operations.Operation, error) {
+	if in.ExternalIssuerChange != nil || maskContainsExternalIssuer(in.UpdateMask) {
+		return u.executeExternalIssuerChange(ctx, in)
+	}
 	// Anti-anon + ownership check.
 	if err := authzguard.RequireAuthenticated(ctx); err != nil {
 		return nil, err

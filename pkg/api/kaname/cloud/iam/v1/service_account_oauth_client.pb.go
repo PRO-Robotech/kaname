@@ -75,8 +75,11 @@ type ServiceAccountOAuthClient struct {
 	// читателем НЕ вычисляется и из состава прочих полей не выводится. По нему
 	// читатель узнаёт, какое поле ответа выдачи было заполнено.
 	CredentialKind CredentialKind `protobuf:"varint,11,opt,name=credential_kind,json=credentialKind,proto3,enum=kaname.cloud.iam.v1.CredentialKind" json:"credential_kind,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// R4 PROVIDER_REF federated subject binding metadata (populated only for
+	// FEDERATED credentials backed by an account external issuer).
+	FederatedReference *FederatedReference `protobuf:"bytes,12,opt,name=federated_reference,json=federatedReference,proto3" json:"federated_reference,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ServiceAccountOAuthClient) Reset() {
@@ -179,11 +182,467 @@ func (x *ServiceAccountOAuthClient) GetCredentialKind() CredentialKind {
 	return CredentialKind_CREDENTIAL_KIND_UNSPECIFIED
 }
 
+func (x *ServiceAccountOAuthClient) GetFederatedReference() *FederatedReference {
+	if x != nil {
+		return x.FederatedReference
+	}
+	return nil
+}
+
+// KubernetesConstraints restricts KUBERNETES profile claims on a binding.
+type KubernetesConstraints struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Namespace          string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	ServiceAccountName string                 `protobuf:"bytes,2,opt,name=service_account_name,json=serviceAccountName,proto3" json:"service_account_name,omitempty"`
+	ServiceAccountUid  string                 `protobuf:"bytes,3,opt,name=service_account_uid,json=serviceAccountUid,proto3" json:"service_account_uid,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *KubernetesConstraints) Reset() {
+	*x = KubernetesConstraints{}
+	mi := &file_kaname_cloud_iam_v1_service_account_oauth_client_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *KubernetesConstraints) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*KubernetesConstraints) ProtoMessage() {}
+
+func (x *KubernetesConstraints) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_service_account_oauth_client_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use KubernetesConstraints.ProtoReflect.Descriptor instead.
+func (*KubernetesConstraints) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_service_account_oauth_client_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *KubernetesConstraints) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *KubernetesConstraints) GetServiceAccountName() string {
+	if x != nil {
+		return x.ServiceAccountName
+	}
+	return ""
+}
+
+func (x *KubernetesConstraints) GetServiceAccountUid() string {
+	if x != nil {
+		return x.ServiceAccountUid
+	}
+	return ""
+}
+
+// IoriConstraints restricts IORI profile claims on a binding.
+type IoriConstraints struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	ClusterId         string                 `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	AccountId         string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	ApplicationId     string                 `protobuf:"bytes,3,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	NamespaceUid      string                 `protobuf:"bytes,4,opt,name=namespace_uid,json=namespaceUid,proto3" json:"namespace_uid,omitempty"`
+	ServiceAccountUid string                 `protobuf:"bytes,5,opt,name=service_account_uid,json=serviceAccountUid,proto3" json:"service_account_uid,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *IoriConstraints) Reset() {
+	*x = IoriConstraints{}
+	mi := &file_kaname_cloud_iam_v1_service_account_oauth_client_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IoriConstraints) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IoriConstraints) ProtoMessage() {}
+
+func (x *IoriConstraints) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_service_account_oauth_client_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IoriConstraints.ProtoReflect.Descriptor instead.
+func (*IoriConstraints) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_service_account_oauth_client_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *IoriConstraints) GetClusterId() string {
+	if x != nil {
+		return x.ClusterId
+	}
+	return ""
+}
+
+func (x *IoriConstraints) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *IoriConstraints) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *IoriConstraints) GetNamespaceUid() string {
+	if x != nil {
+		return x.NamespaceUid
+	}
+	return ""
+}
+
+func (x *IoriConstraints) GetServiceAccountUid() string {
+	if x != nil {
+		return x.ServiceAccountUid
+	}
+	return ""
+}
+
+// GitHubActionsConstraints restricts GITHUB_ACTIONS profile claims on a binding.
+type GitHubActionsConstraints struct {
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	RepositoryOwnerId       string                 `protobuf:"bytes,1,opt,name=repository_owner_id,json=repositoryOwnerId,proto3" json:"repository_owner_id,omitempty"`
+	RepositoryId            string                 `protobuf:"bytes,2,opt,name=repository_id,json=repositoryId,proto3" json:"repository_id,omitempty"`
+	AllowedRefs             []string               `protobuf:"bytes,3,rep,name=allowed_refs,json=allowedRefs,proto3" json:"allowed_refs,omitempty"`
+	AllowedEnvironments     []string               `protobuf:"bytes,4,rep,name=allowed_environments,json=allowedEnvironments,proto3" json:"allowed_environments,omitempty"`
+	RequireReusableWorkflow bool                   `protobuf:"varint,5,opt,name=require_reusable_workflow,json=requireReusableWorkflow,proto3" json:"require_reusable_workflow,omitempty"`
+	AllowedJobWorkflowRefs  []string               `protobuf:"bytes,6,rep,name=allowed_job_workflow_refs,json=allowedJobWorkflowRefs,proto3" json:"allowed_job_workflow_refs,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *GitHubActionsConstraints) Reset() {
+	*x = GitHubActionsConstraints{}
+	mi := &file_kaname_cloud_iam_v1_service_account_oauth_client_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GitHubActionsConstraints) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GitHubActionsConstraints) ProtoMessage() {}
+
+func (x *GitHubActionsConstraints) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_service_account_oauth_client_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GitHubActionsConstraints.ProtoReflect.Descriptor instead.
+func (*GitHubActionsConstraints) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_service_account_oauth_client_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *GitHubActionsConstraints) GetRepositoryOwnerId() string {
+	if x != nil {
+		return x.RepositoryOwnerId
+	}
+	return ""
+}
+
+func (x *GitHubActionsConstraints) GetRepositoryId() string {
+	if x != nil {
+		return x.RepositoryId
+	}
+	return ""
+}
+
+func (x *GitHubActionsConstraints) GetAllowedRefs() []string {
+	if x != nil {
+		return x.AllowedRefs
+	}
+	return nil
+}
+
+func (x *GitHubActionsConstraints) GetAllowedEnvironments() []string {
+	if x != nil {
+		return x.AllowedEnvironments
+	}
+	return nil
+}
+
+func (x *GitHubActionsConstraints) GetRequireReusableWorkflow() bool {
+	if x != nil {
+		return x.RequireReusableWorkflow
+	}
+	return false
+}
+
+func (x *GitHubActionsConstraints) GetAllowedJobWorkflowRefs() []string {
+	if x != nil {
+		return x.AllowedJobWorkflowRefs
+	}
+	return nil
+}
+
+// GitLabCIConstraints restricts GITLAB_CI profile claims on a binding.
+type GitLabCIConstraints struct {
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	JobProjectId           string                 `protobuf:"bytes,1,opt,name=job_project_id,json=jobProjectId,proto3" json:"job_project_id,omitempty"`
+	AllowedRefs            []string               `protobuf:"bytes,2,rep,name=allowed_refs,json=allowedRefs,proto3" json:"allowed_refs,omitempty"`
+	AllowedRefTypes        []string               `protobuf:"bytes,3,rep,name=allowed_ref_types,json=allowedRefTypes,proto3" json:"allowed_ref_types,omitempty"`
+	AllowedPipelineSources []string               `protobuf:"bytes,4,rep,name=allowed_pipeline_sources,json=allowedPipelineSources,proto3" json:"allowed_pipeline_sources,omitempty"`
+	RequireRefProtected    bool                   `protobuf:"varint,5,opt,name=require_ref_protected,json=requireRefProtected,proto3" json:"require_ref_protected,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *GitLabCIConstraints) Reset() {
+	*x = GitLabCIConstraints{}
+	mi := &file_kaname_cloud_iam_v1_service_account_oauth_client_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GitLabCIConstraints) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GitLabCIConstraints) ProtoMessage() {}
+
+func (x *GitLabCIConstraints) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_service_account_oauth_client_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GitLabCIConstraints.ProtoReflect.Descriptor instead.
+func (*GitLabCIConstraints) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_service_account_oauth_client_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *GitLabCIConstraints) GetJobProjectId() string {
+	if x != nil {
+		return x.JobProjectId
+	}
+	return ""
+}
+
+func (x *GitLabCIConstraints) GetAllowedRefs() []string {
+	if x != nil {
+		return x.AllowedRefs
+	}
+	return nil
+}
+
+func (x *GitLabCIConstraints) GetAllowedRefTypes() []string {
+	if x != nil {
+		return x.AllowedRefTypes
+	}
+	return nil
+}
+
+func (x *GitLabCIConstraints) GetAllowedPipelineSources() []string {
+	if x != nil {
+		return x.AllowedPipelineSources
+	}
+	return nil
+}
+
+func (x *GitLabCIConstraints) GetRequireRefProtected() bool {
+	if x != nil {
+		return x.RequireRefProtected
+	}
+	return false
+}
+
+// FederatedReference binds a FEDERATED PROVIDER_REF SA credential to one
+// account external issuer, pinned immutable policy version + digest, exact sub,
+// and typed profile claim constraints.
+type FederatedReference struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	PolicyVersion int64                  `protobuf:"varint,2,opt,name=policy_version,json=policyVersion,proto3" json:"policy_version,omitempty"`
+	PolicyDigest  string                 `protobuf:"bytes,3,opt,name=policy_digest,json=policyDigest,proto3" json:"policy_digest,omitempty"`
+	Subject       string                 `protobuf:"bytes,4,opt,name=subject,proto3" json:"subject,omitempty"`
+	// Types that are valid to be assigned to Constraints:
+	//
+	//	*FederatedReference_Kubernetes
+	//	*FederatedReference_Iori
+	//	*FederatedReference_GithubActions
+	//	*FederatedReference_GitlabCi
+	Constraints   isFederatedReference_Constraints `protobuf_oneof:"constraints"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FederatedReference) Reset() {
+	*x = FederatedReference{}
+	mi := &file_kaname_cloud_iam_v1_service_account_oauth_client_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FederatedReference) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FederatedReference) ProtoMessage() {}
+
+func (x *FederatedReference) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_service_account_oauth_client_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FederatedReference.ProtoReflect.Descriptor instead.
+func (*FederatedReference) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_service_account_oauth_client_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *FederatedReference) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *FederatedReference) GetPolicyVersion() int64 {
+	if x != nil {
+		return x.PolicyVersion
+	}
+	return 0
+}
+
+func (x *FederatedReference) GetPolicyDigest() string {
+	if x != nil {
+		return x.PolicyDigest
+	}
+	return ""
+}
+
+func (x *FederatedReference) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *FederatedReference) GetConstraints() isFederatedReference_Constraints {
+	if x != nil {
+		return x.Constraints
+	}
+	return nil
+}
+
+func (x *FederatedReference) GetKubernetes() *KubernetesConstraints {
+	if x != nil {
+		if x, ok := x.Constraints.(*FederatedReference_Kubernetes); ok {
+			return x.Kubernetes
+		}
+	}
+	return nil
+}
+
+func (x *FederatedReference) GetIori() *IoriConstraints {
+	if x != nil {
+		if x, ok := x.Constraints.(*FederatedReference_Iori); ok {
+			return x.Iori
+		}
+	}
+	return nil
+}
+
+func (x *FederatedReference) GetGithubActions() *GitHubActionsConstraints {
+	if x != nil {
+		if x, ok := x.Constraints.(*FederatedReference_GithubActions); ok {
+			return x.GithubActions
+		}
+	}
+	return nil
+}
+
+func (x *FederatedReference) GetGitlabCi() *GitLabCIConstraints {
+	if x != nil {
+		if x, ok := x.Constraints.(*FederatedReference_GitlabCi); ok {
+			return x.GitlabCi
+		}
+	}
+	return nil
+}
+
+type isFederatedReference_Constraints interface {
+	isFederatedReference_Constraints()
+}
+
+type FederatedReference_Kubernetes struct {
+	Kubernetes *KubernetesConstraints `protobuf:"bytes,5,opt,name=kubernetes,proto3,oneof"`
+}
+
+type FederatedReference_Iori struct {
+	Iori *IoriConstraints `protobuf:"bytes,6,opt,name=iori,proto3,oneof"`
+}
+
+type FederatedReference_GithubActions struct {
+	GithubActions *GitHubActionsConstraints `protobuf:"bytes,7,opt,name=github_actions,json=githubActions,proto3,oneof"`
+}
+
+type FederatedReference_GitlabCi struct {
+	GitlabCi *GitLabCIConstraints `protobuf:"bytes,8,opt,name=gitlab_ci,json=gitlabCi,proto3,oneof"`
+}
+
+func (*FederatedReference_Kubernetes) isFederatedReference_Constraints() {}
+
+func (*FederatedReference_Iori) isFederatedReference_Constraints() {}
+
+func (*FederatedReference_GithubActions) isFederatedReference_Constraints() {}
+
+func (*FederatedReference_GitlabCi) isFederatedReference_Constraints() {}
+
 var File_kaname_cloud_iam_v1_service_account_oauth_client_proto protoreflect.FileDescriptor
 
 const file_kaname_cloud_iam_v1_service_account_oauth_client_proto_rawDesc = "" +
 	"\n" +
-	"6kaname/cloud/iam/v1/service_account_oauth_client.proto\x12\x13kaname.cloud.iam.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a)kaname/cloud/iam/v1/credential_kind.proto\"\xcd\x04\n" +
+	"6kaname/cloud/iam/v1/service_account_oauth_client.proto\x12\x13kaname.cloud.iam.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a)kaname/cloud/iam/v1/credential_kind.proto\"\xa7\x05\n" +
 	"\x19ServiceAccountOAuthClient\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x15\n" +
 	"\x06sva_id\x18\x02 \x01(\tR\x05svaId\x12 \n" +
@@ -198,10 +657,49 @@ const file_kaname_cloud_iam_v1_service_account_oauth_client_proto_rawDesc = "" +
 	"\x04name\x18\t \x01(\tR\x04name\x12R\n" +
 	"\x06labels\x18\n" +
 	" \x03(\v2:.kaname.cloud.iam.v1.ServiceAccountOAuthClient.LabelsEntryR\x06labels\x12L\n" +
-	"\x0fcredential_kind\x18\v \x01(\x0e2#.kaname.cloud.iam.v1.CredentialKindR\x0ecredentialKind\x1a9\n" +
+	"\x0fcredential_kind\x18\v \x01(\x0e2#.kaname.cloud.iam.v1.CredentialKindR\x0ecredentialKind\x12X\n" +
+	"\x13federated_reference\x18\f \x01(\v2'.kaname.cloud.iam.v1.FederatedReferenceR\x12federatedReference\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x03\x10\x04R\x0fhydra_client_idBBZ@github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1b\x06proto3"
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x03\x10\x04R\x0fhydra_client_id\"\x97\x01\n" +
+	"\x15KubernetesConstraints\x12\x1c\n" +
+	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x120\n" +
+	"\x14service_account_name\x18\x02 \x01(\tR\x12serviceAccountName\x12.\n" +
+	"\x13service_account_uid\x18\x03 \x01(\tR\x11serviceAccountUid\"\xcb\x01\n" +
+	"\x0fIoriConstraints\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x01 \x01(\tR\tclusterId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12%\n" +
+	"\x0eapplication_id\x18\x03 \x01(\tR\rapplicationId\x12#\n" +
+	"\rnamespace_uid\x18\x04 \x01(\tR\fnamespaceUid\x12.\n" +
+	"\x13service_account_uid\x18\x05 \x01(\tR\x11serviceAccountUid\"\xbc\x02\n" +
+	"\x18GitHubActionsConstraints\x12.\n" +
+	"\x13repository_owner_id\x18\x01 \x01(\tR\x11repositoryOwnerId\x12#\n" +
+	"\rrepository_id\x18\x02 \x01(\tR\frepositoryId\x12!\n" +
+	"\fallowed_refs\x18\x03 \x03(\tR\vallowedRefs\x121\n" +
+	"\x14allowed_environments\x18\x04 \x03(\tR\x13allowedEnvironments\x12:\n" +
+	"\x19require_reusable_workflow\x18\x05 \x01(\bR\x17requireReusableWorkflow\x129\n" +
+	"\x19allowed_job_workflow_refs\x18\x06 \x03(\tR\x16allowedJobWorkflowRefs\"\xf8\x01\n" +
+	"\x13GitLabCIConstraints\x12$\n" +
+	"\x0ejob_project_id\x18\x01 \x01(\tR\fjobProjectId\x12!\n" +
+	"\fallowed_refs\x18\x02 \x03(\tR\vallowedRefs\x12*\n" +
+	"\x11allowed_ref_types\x18\x03 \x03(\tR\x0fallowedRefTypes\x128\n" +
+	"\x18allowed_pipeline_sources\x18\x04 \x03(\tR\x16allowedPipelineSources\x122\n" +
+	"\x15require_ref_protected\x18\x05 \x01(\bR\x13requireRefProtected\"\xd5\x03\n" +
+	"\x12FederatedReference\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12%\n" +
+	"\x0epolicy_version\x18\x02 \x01(\x03R\rpolicyVersion\x12#\n" +
+	"\rpolicy_digest\x18\x03 \x01(\tR\fpolicyDigest\x12\x18\n" +
+	"\asubject\x18\x04 \x01(\tR\asubject\x12L\n" +
+	"\n" +
+	"kubernetes\x18\x05 \x01(\v2*.kaname.cloud.iam.v1.KubernetesConstraintsH\x00R\n" +
+	"kubernetes\x12:\n" +
+	"\x04iori\x18\x06 \x01(\v2$.kaname.cloud.iam.v1.IoriConstraintsH\x00R\x04iori\x12V\n" +
+	"\x0egithub_actions\x18\a \x01(\v2-.kaname.cloud.iam.v1.GitHubActionsConstraintsH\x00R\rgithubActions\x12G\n" +
+	"\tgitlab_ci\x18\b \x01(\v2(.kaname.cloud.iam.v1.GitLabCIConstraintsH\x00R\bgitlabCiB\r\n" +
+	"\vconstraintsBBZ@github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1b\x06proto3"
 
 var (
 	file_kaname_cloud_iam_v1_service_account_oauth_client_proto_rawDescOnce sync.Once
@@ -215,24 +713,34 @@ func file_kaname_cloud_iam_v1_service_account_oauth_client_proto_rawDescGZIP() [
 	return file_kaname_cloud_iam_v1_service_account_oauth_client_proto_rawDescData
 }
 
-var file_kaname_cloud_iam_v1_service_account_oauth_client_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_kaname_cloud_iam_v1_service_account_oauth_client_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_kaname_cloud_iam_v1_service_account_oauth_client_proto_goTypes = []any{
 	(*ServiceAccountOAuthClient)(nil), // 0: kaname.cloud.iam.v1.ServiceAccountOAuthClient
-	nil,                               // 1: kaname.cloud.iam.v1.ServiceAccountOAuthClient.LabelsEntry
-	(*timestamppb.Timestamp)(nil),     // 2: google.protobuf.Timestamp
-	(CredentialKind)(0),               // 3: kaname.cloud.iam.v1.CredentialKind
+	(*KubernetesConstraints)(nil),     // 1: kaname.cloud.iam.v1.KubernetesConstraints
+	(*IoriConstraints)(nil),           // 2: kaname.cloud.iam.v1.IoriConstraints
+	(*GitHubActionsConstraints)(nil),  // 3: kaname.cloud.iam.v1.GitHubActionsConstraints
+	(*GitLabCIConstraints)(nil),       // 4: kaname.cloud.iam.v1.GitLabCIConstraints
+	(*FederatedReference)(nil),        // 5: kaname.cloud.iam.v1.FederatedReference
+	nil,                               // 6: kaname.cloud.iam.v1.ServiceAccountOAuthClient.LabelsEntry
+	(*timestamppb.Timestamp)(nil),     // 7: google.protobuf.Timestamp
+	(CredentialKind)(0),               // 8: kaname.cloud.iam.v1.CredentialKind
 }
 var file_kaname_cloud_iam_v1_service_account_oauth_client_proto_depIdxs = []int32{
-	2, // 0: kaname.cloud.iam.v1.ServiceAccountOAuthClient.expires_at:type_name -> google.protobuf.Timestamp
-	2, // 1: kaname.cloud.iam.v1.ServiceAccountOAuthClient.last_used_at:type_name -> google.protobuf.Timestamp
-	2, // 2: kaname.cloud.iam.v1.ServiceAccountOAuthClient.created_at:type_name -> google.protobuf.Timestamp
-	1, // 3: kaname.cloud.iam.v1.ServiceAccountOAuthClient.labels:type_name -> kaname.cloud.iam.v1.ServiceAccountOAuthClient.LabelsEntry
-	3, // 4: kaname.cloud.iam.v1.ServiceAccountOAuthClient.credential_kind:type_name -> kaname.cloud.iam.v1.CredentialKind
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	7,  // 0: kaname.cloud.iam.v1.ServiceAccountOAuthClient.expires_at:type_name -> google.protobuf.Timestamp
+	7,  // 1: kaname.cloud.iam.v1.ServiceAccountOAuthClient.last_used_at:type_name -> google.protobuf.Timestamp
+	7,  // 2: kaname.cloud.iam.v1.ServiceAccountOAuthClient.created_at:type_name -> google.protobuf.Timestamp
+	6,  // 3: kaname.cloud.iam.v1.ServiceAccountOAuthClient.labels:type_name -> kaname.cloud.iam.v1.ServiceAccountOAuthClient.LabelsEntry
+	8,  // 4: kaname.cloud.iam.v1.ServiceAccountOAuthClient.credential_kind:type_name -> kaname.cloud.iam.v1.CredentialKind
+	5,  // 5: kaname.cloud.iam.v1.ServiceAccountOAuthClient.federated_reference:type_name -> kaname.cloud.iam.v1.FederatedReference
+	1,  // 6: kaname.cloud.iam.v1.FederatedReference.kubernetes:type_name -> kaname.cloud.iam.v1.KubernetesConstraints
+	2,  // 7: kaname.cloud.iam.v1.FederatedReference.iori:type_name -> kaname.cloud.iam.v1.IoriConstraints
+	3,  // 8: kaname.cloud.iam.v1.FederatedReference.github_actions:type_name -> kaname.cloud.iam.v1.GitHubActionsConstraints
+	4,  // 9: kaname.cloud.iam.v1.FederatedReference.gitlab_ci:type_name -> kaname.cloud.iam.v1.GitLabCIConstraints
+	10, // [10:10] is the sub-list for method output_type
+	10, // [10:10] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_kaname_cloud_iam_v1_service_account_oauth_client_proto_init() }
@@ -241,13 +749,19 @@ func file_kaname_cloud_iam_v1_service_account_oauth_client_proto_init() {
 		return
 	}
 	file_kaname_cloud_iam_v1_credential_kind_proto_init()
+	file_kaname_cloud_iam_v1_service_account_oauth_client_proto_msgTypes[5].OneofWrappers = []any{
+		(*FederatedReference_Kubernetes)(nil),
+		(*FederatedReference_Iori)(nil),
+		(*FederatedReference_GithubActions)(nil),
+		(*FederatedReference_GitlabCi)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kaname_cloud_iam_v1_service_account_oauth_client_proto_rawDesc), len(file_kaname_cloud_iam_v1_service_account_oauth_client_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

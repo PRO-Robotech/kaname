@@ -19,6 +19,8 @@ import (
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -29,11 +31,19 @@ type DeleteAccountUseCase struct {
 	crudFactory    kanamerepo.AccountDeleteWriterFactory
 	repo           Repo
 	opsRepo        operations.Repo
+	workloadFed    ExternalIssuerStore
 }
 
 // NewDeleteAccountUseCase.
 func NewDeleteAccountUseCase(r Repo, opsRepo operations.Repo) *DeleteAccountUseCase {
 	return &DeleteAccountUseCase{repo: r, opsRepo: opsRepo}
+}
+
+// WithWorkloadFederation wires the R4 external issuer store checked before
+// allowing Account.Delete (non-retired external issuers block deletion).
+func (u *DeleteAccountUseCase) WithWorkloadFederation(store ExternalIssuerStore) *DeleteAccountUseCase {
+	u.workloadFed = store
+	return u
 }
 
 // Execute — sync id-validate + create Operation + worker doDelete.
@@ -63,6 +73,16 @@ func (u *DeleteAccountUseCase) Execute(ctx context.Context, id domain.AccountID)
 	_ = rd.Rollback(ctx)
 	if err != nil {
 		return nil, shared.MapRepoErr(err)
+	}
+	if u.workloadFed != nil {
+		cnt, cerr := u.workloadFed.CountNonRetiredIssuers(ctx, string(id))
+		if cerr != nil {
+			return nil, shared.MapRepoErr(cerr)
+		}
+		if cnt > 0 {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"Account %s contains %d non-retired external issuers and cannot be deleted", id, cnt)
+		}
 	}
 
 	op, err := operations.NewFromContext(ctx,
