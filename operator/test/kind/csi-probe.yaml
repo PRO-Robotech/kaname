@@ -12,7 +12,7 @@ spec:
     roleName: kaname-csi
     audience: openbao-kaname-csi
     baoAuthMountPath: jwt-operator
-    baoAddress: https://kaname-bao-public.openbao-ci.svc.cluster.local:8200
+    baoAddress: https://kaname-bao.openbao-ci.svc.cluster.local:8200
     baoTLSServerName: openbao-cluster-kaname-bao.local
     baoCACertPath: /etc/openbao-ci/tls/ca.crt
     objects: |

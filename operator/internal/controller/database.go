@@ -13,6 +13,10 @@ import (
 
 var cnpgGroupVersion = schema.GroupVersion{Group: "postgresql.cnpg.io", Version: "v1"}
 
+// Kaname's migration suite is qualified on PostgreSQL 16 independently of the
+// changing default major in the CloudNativePG controller.
+const defaultCNPGImage = "ghcr.io/cloudnative-pg/postgresql:16.16-202612210809-system-bookworm@sha256:742ef4be065a668cf7a4d366de59c63880b4ee56d7ebbc6551d4796b2a891561"
+
 type databasePlan struct {
 	Cluster        client.Object
 	Objects        []client.Object
@@ -127,6 +131,8 @@ func newCNPGCluster(i *KanameInstallation, name, bundleSecret, serverSecret, rep
 	}
 	if cluster.ImageName != "" {
 		spec["imageName"] = cluster.ImageName
+	} else {
+		spec["imageName"] = defaultCNPGImage
 	}
 	if instances > 1 {
 		spec["affinity"] = map[string]any{

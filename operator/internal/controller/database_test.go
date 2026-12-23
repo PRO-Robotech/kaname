@@ -28,6 +28,7 @@ func TestPlanNewCloudNativePG(t *testing.T) {
 	assertCNPGField(t, cluster, int64(1), "spec", "instances")
 	assertCNPGField(t, cluster, false, "spec", "enableSuperuserAccess")
 	assertCNPGField(t, cluster, "30Gi", "spec", "storage", "size")
+	assertCNPGField(t, cluster, defaultCNPGImage, "spec", "imageName")
 	assertCNPGField(t, cluster, "kaname", "spec", "bootstrap", "initdb", "database")
 	assertCNPGField(t, cluster, "kaname_owner", "spec", "bootstrap", "initdb", "owner")
 	assertCNPGField(t, cluster, map[string]any{
