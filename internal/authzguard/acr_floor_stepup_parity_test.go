@@ -74,8 +74,7 @@ func TestACRFloor_VerdictParity_IAMVsSharedRule(t *testing.T) {
 	acrValues := []string{"", "0", "1", "2", "3", "weird-unknown"}
 
 	// Drive every gateway-fronted method the realistic catalog knows, so both the
-	// acr_min=2 arm (GrantAdmin/RevokeAdmin/…) and the acr_min=0 arm
-	// (Revoke/ForceLogout — no requirement) are covered.
+	// acr_min=2 arm (GrantAdmin, ForceLogout) and the acr_min=0 arm (Revoke) are covered.
 	methods := []string{grantAdminMethod, revokeMethod, forceLogoutMethod}
 	catalog := realisticCatalog()
 

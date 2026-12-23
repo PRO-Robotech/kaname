@@ -20,11 +20,20 @@ import (
 	"testing/synctest"
 	"time"
 
+	authzv1 "github.com/PRO-Robotech/corelib/api/corelib/authz/v1"
+	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
+	"github.com/PRO-Robotech/corelib/grpcsrv"
+	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/momentclock"
@@ -189,6 +198,46 @@ func ownSessionHandler(own *recordingOwnSessions) (*Handler, *recordingForceLogo
 		WithOperations(ops).
 		WithOwnSessions(own).WithCutoffClock(momentclock.Func(time.Now))
 	return h, ops
+}
+
+func TestForceLogout_GatewayRequiresLevelTwoBeforeWriting(t *testing.T) {
+	const required = "2"
+	const method = iamv1.InternalIAMService_ForceLogout_FullMethodName
+	contract := iamv1.File_kaname_cloud_iam_v1_internal_iam_service_proto.Services().ByName("InternalIAMService").Methods().ByName("ForceLogout")
+	require.Equal(t, required, proto.GetExtension(contract.Options(), authzv1.E_RequiredAcrMin))
+	reg, err := seed.LoadPermissionRegistry(context.Background(), nil)
+	require.NoError(t, err)
+	require.Equal(t, required, reg.RequiredACRMin(method[1:]))
+	floor := authzguard.NewACRFloor(reg, authzguard.GatewayFrontedInternalRPCs()).WithProductionMode(true).Unary()
+	writer := &recordingOwnWriter{ended: 2}
+	sessions := ownSessionsScripted(writer)
+	h, ops := ownSessionHandler(sessions)
+	ctx := grpcsrv.WithTrustedPrincipal(adminCtx(), operations.Principal{Type: "user", ID: testAdminID}, true)
+	req := &iamv1.ForceLogoutRequest{UserId: "usr_victim"}
+	invoke := func(acr string) (any, error) {
+		return floor(grpcsrv.WithTrustedACR(ctx, acr, true), req, &grpc.UnaryServerInfo{FullMethod: method},
+			func(ctx context.Context, _ any) (any, error) { return h.ForceLogout(ctx, req) })
+	}
+	for _, acr := range []string{"", "1"} {
+		out, err := invoke(acr)
+		require.Nil(t, out)
+		st := status.Convert(err)
+		require.Equal(t, codes.PermissionDenied, st.Code())
+		require.Len(t, st.Details(), 1)
+		detail, ok := st.Details()[0].(*errdetails.PreconditionFailure)
+		require.True(t, ok)
+		require.Len(t, detail.GetViolations(), 1)
+		require.Equal(t, "authz.step_up", detail.GetViolations()[0].GetType())
+		require.Equal(t, "acr_values:2", detail.GetViolations()[0].GetSubject())
+		require.Empty(t, sessions.opens)
+		require.Empty(t, ops.calls)
+	}
+	out, err := invoke(required)
+	require.NoError(t, err)
+	require.True(t, out.(*operationpb.Operation).GetDone())
+	require.Equal(t, []string{"end", "cutoff", "event", "commit"}, writer.calls)
+	require.True(t, writer.committed)
+	require.Equal(t, []string{"create", "markdone-with-metadata"}, ops.calls)
 }
 
 // TestForceLogout_EndsOurOwnLoginSession — снятие идёт по НАШЕМУ имени субъекта,

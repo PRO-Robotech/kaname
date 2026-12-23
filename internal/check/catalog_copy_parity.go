@@ -655,6 +655,33 @@ var catalogReannotatedEntries = []CatalogReannotatedEntry{
 	operationHistoryTransition("Role", "role", "iam_role"),
 	operationHistoryTransition("ServiceAccount", "service_account", "iam_service_account"),
 	operationHistoryTransition("User", "user", "iam_user"),
+	{
+		FQN: "kaname.cloud.iam.v1.InternalIAMService/ForceLogout",
+		EdgeBody: `  {
+    "fqn": "kaname.cloud.iam.v1.InternalIAMService/ForceLogout",
+    "permission": "\u003cexempt\u003e",
+    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "exempt_reason": "INTERNAL_LISTENER"
+  }`,
+		OwnBody: `  {
+    "fqn": "kaname.cloud.iam.v1.InternalIAMService/ForceLogout",
+    "permission": "\u003cexempt\u003e",
+    "required_relation": "",
+    "scope_extractor": {
+      "object_type": "",
+      "from_request_field": ""
+    },
+    "required_acr_min": "2",
+    "exempt_reason": "INTERNAL_LISTENER"
+  }`,
+		Why:     "Прежняя запись ForceLogout не содержит уровня. В режиме production внутренний слушатель Kaname требует уровень 2 перед входом в обработчик и при прежнем каталоге края.",
+		Removal: "Снять запись, когда порождённый каталог края содержит required_acr_min 2 для InternalIAMService/ForceLogout.",
+		Refs:    "Kaname #293; исходная копия без расхождений в catalogparity main: https://github.com/PRO-Robotech/kaname/actions/runs/51290664572/job/158440863802",
+	},
 }
 
 // Both bodies are fixed here independently of the files under comparison.

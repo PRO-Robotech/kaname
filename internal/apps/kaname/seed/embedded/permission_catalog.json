@@ -3109,6 +3109,7 @@
       "object_type": "",
       "from_request_field": ""
     },
+    "required_acr_min": "2",
     "exempt_reason": "INTERNAL_LISTENER"
   },
   {
