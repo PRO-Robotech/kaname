@@ -547,10 +547,19 @@ func TestLane_LegacyCookiesAreReplacedOnLoginAndSessionIsRemovedOnLogout(t *test
 			login := serve(http.MethodPost, loginlanehttp.PathLogin,
 				map[string]string{"email": "a@example.invalid", "password": "pw", "csrfToken": token.CSRFToken})
 			require.Equal(t, http.StatusOK, login.Code, login.Body.String())
+			checkCookie := func(cookie *http.Cookie) {
+				t.Helper()
+				require.Equal(t, "/", cookie.Path)
+				require.True(t, cookie.HttpOnly)
+				require.True(t, cookie.Secure)
+				require.Equal(t, http.SameSiteLaxMode, cookie.SameSite)
+			}
 			issued := login.Result().Cookies()
 			require.Len(t, issued, 4)
 			for i := 0; i < len(issued); i += 2 {
 				legacy, fresh := issued[i], issued[i+1]
+				checkCookie(legacy)
+				checkCookie(fresh)
 				require.Equal(t, fresh.Name, legacy.Name)
 				require.Equal(t, legacyDomain, legacy.Domain)
 				require.Empty(t, legacy.Value)
@@ -572,6 +581,7 @@ func TestLane_LegacyCookiesAreReplacedOnLoginAndSessionIsRemovedOnLogout(t *test
 			expired := logout.Result().Cookies()
 			require.Len(t, expired, 2)
 			for _, cookie := range expired {
+				checkCookie(cookie)
 				require.Equal(t, loginlanehttp.CookieSession, cookie.Name)
 				require.Empty(t, cookie.Value)
 				require.Equal(t, -1, cookie.MaxAge)
