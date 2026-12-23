@@ -38,16 +38,27 @@ service UserService {
     option (corelib.authz.v1.required_acr_min) = "1";
   }
 
-  // Retrieves the list of User resources scoped by Account.
+  // Returns the profile of the user linked to the specified membership.
+  // The profile contains id, email, display_name, invite_status and created_at.
+  // Returns NOT_FOUND when access is denied, the membership is missing, or its
+  // account is suspended.
+  rpc GetByMembership (GetUserByMembershipRequest) returns (User) {
+    option (google.api.http) = { get: "/iam/v1/memberships/{membership_id}/user" };
+    option (corelib.authz.v1.permission)        = "iam.users.getByMembership";
+    option (corelib.authz.v1.required_relation) = "profile_reader";
+    option (corelib.authz.v1.scope_extractor)   = {
+      object_type:        "membership"
+      from_request_field: "membership_id"
+    };
+    option (corelib.authz.v1.required_acr_min) = "1";
+    option (corelib.authz.v1.hide_existence) = true;
+  }
+
+  // Lists users. With account_id, each returned user passes the profile read
+  // check on their membership in that account and uses the GetByMembership
+  // projection. An account with no visible profiles returns an empty page.
   rpc List (ListUsersRequest) returns (ListUsersResponse) {
     option (google.api.http) = { get: "/iam/v1/users" };
-    // User.List is default-deny via a SCOPE-FILTER, not
-    // a PermissionDenied. The kaname handler returns 200 with only the
-    // Users in Accounts where the principal is a member (EMPTY list when the
-    // caller is not a member of the requested Account — never 403). The
-    // handler is the authoritative scope-filter gate, so the gateway
-    // middleware exempts this RPC. Anonymous is still rejected by the IAM
-    // anti-anonymous interceptor.
     // Сужение происходит НА ДАННЫХ, и это объявлено машинно, а не прозой:
     // обработчик читает страницу курсором и спрашивает модель про идентификаторы
     // ЭТОЙ страницы. Единого объекта, про который край мог бы спросить заранее,
@@ -575,6 +586,12 @@ message GetUserRequest {
   string user_id = 1;
 }
 
+message GetUserByMembershipRequest {
+  // ID returned by MembershipService, in mbr- form with a 17-character
+  // lowercase Crockford base32 suffix.
+  string membership_id = 1;
+}
+
 message ListUsersRequest {
   // Account-scope filter. Required для регулярного user (default-deny
   // фильтрует Users по Account). system-admin может оставить пустым (видит всех).
@@ -591,9 +608,9 @@ message ListUsersRequest {
   // A filter expression. Exactly one term, in the form `field="value"`.
   //
   //   email="a@b.io"          exact match, case-insensitive
-  //   external_id="..."       exact match
+  //   external_id="..."       exact match, available without account_id
   //   invite_status="ACTIVE"  exact match
-  //   search="min.ops"        case-insensitive SUBSTRING over email AND id
+  //   search="min.ops"        case-insensitive substring in email or id
   //
   // `search` is the term a console types into: a User has no `name`, and the
   // exact-match terms above only answer someone who already knows the whole
@@ -601,6 +618,8 @@ message ListUsersRequest {
   //
   // Обычные метки сравниваются на точное равенство. Пример `labels.env = "prod"`.
   // Ключ должен существовать в карте `labels`, в том числе при поиске пустого значения.
+  // Requests with account_id support email, invite_status and search.
+  // An external_id or labels filter with account_id returns INVALID_ARGUMENT.
   string filter = 3;
 }
 

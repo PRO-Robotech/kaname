@@ -15,6 +15,7 @@ package authzguard_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	// Дверь выводит карту из дескрипторов, ВЛИНКОВАННЫХ в бинарь. Процесс iam
@@ -31,6 +33,7 @@ import (
 	_ "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	_ "github.com/PRO-Robotech/corelib/api/corelib/quota/v1"
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
@@ -224,6 +227,32 @@ func TestOwnDoor_DenyIsByteIdenticalToAGenuineMiss(t *testing.T) {
 	// поверхности не встречается, и его появление само стало бы приметой.
 	if strings.Contains(dS.Message(), "project:") {
 		t.Errorf("в отказе течёт имя типа модели: %q", dS.Message())
+	}
+}
+
+func TestOwnDoor_MembershipProfileRefusesWithTheHandlerStatus(t *testing.T) {
+	const id = "mbr-0123456789abcdef0"
+	const subject = "user:" + strangerUser
+	store := &grantStore{allow: map[string]bool{
+		subject + "|system_admin|" + authzguard.ClusterObject(): true,
+	}}
+	door := doorUnder(t, store)
+	req := &iamv1.GetUserByMembershipRequest{MembershipId: id}
+	info := &grpc.UnaryServerInfo{FullMethod: iamv1.UserService_GetByMembership_FullMethodName}
+	hit := false
+	_, err := door(tenantCtx(strangerUser), req, info, reached(&hit))
+	want := status.Convert(shared.MembershipProfileNotFound()).Proto()
+	if hit || !proto.Equal(status.Convert(err).Proto(), want) {
+		t.Fatalf("membership refusal got %v, handler reached %t, want %v", err, hit, want)
+	}
+	if !slices.Equal(store.asked, []string{subject + "|profile_reader|membership:" + id}) {
+		t.Fatalf("expected just the membership decision, got %v", store.asked)
+	}
+
+	store.err = context.DeadlineExceeded
+	_, err = door(tenantCtx(strangerUser), req, info, reached(&hit))
+	if hit || status.Code(err) != codes.Unavailable {
+		t.Fatalf("membership decision unavailable: got %v, handler reached %t", err, hit)
 	}
 }
 

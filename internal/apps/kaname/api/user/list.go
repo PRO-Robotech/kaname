@@ -3,53 +3,9 @@
 
 package user
 
-// list.go — ListUsersUseCase. Единая модель видимости (паритет с
-// account/serviceAccount/role List): результат фильтруется через UNION
-// FGA-отношений
-//
-//	visible(id) = Check(subj,"viewer","iam_user:"+id)
-//	            ∨ Check(subj,"v_list","iam_user:"+id)
-//
-// спрашиваемых для КАНДИДАТОВ, отобранных сужённо (задача kacho#645, см. ниже).
-// Перечисление у МОДЕЛИ («перечислить всё видимое и пересечь») остаётся
-// запрещённым. У прежнего движка оно молча резалось серверным пределом без
-// продолжения; движка нет, а запрет остаётся по существу — вопрос «перечисли
-// всё видимое» неограничен по построению, и ответ на него страницей не является
-// (см. internal/authzfilter).
-//
-// # Страница этого списка — страница ВИДИМОГО (задача kacho#645)
-//
-// Прежде страница бралась окном по всей таблице, и видимое вычиталось после.
-// Такой порядок теряет всякую строку, перед которой по времени создания лежит
-// больше `page_size` невидимых: до сужения она не доезжает вовсе, и арендатор
-// получает 200 с пустым массивом, тогда как чтение того же объекта по
-// идентификатору отвечает 200.
-//
-// Теперь страница ОТБИРАЕТСЯ сужённой: КАНДИДАТЫ — из собственной БД iam
-// (`internal/repo/kaname/visibility`, надмножество видимого), ВЕРДИКТ — у модели
-// прав по каждому кандидату, ДОГРУЗКА — пока страница не полна. Форма цикла и
-// его инварианты изложены один раз, у соседа-проекта (api/project/list.go).
-//
-// Токен теперь обозначает границу ВИДИМОЙ последовательности — последнюю
-// ОТДАННУЮ строку, видимую по построению, — и выдаётся только когда за отданной
-// страницей уже прочитана и осуждена видимая строка. Форма токена сменилась и
-// несёт признак: обход, начатый прежней сборкой, отвергается, а не продолжается
-// приблизительно.
-//
-//   - ветка `viewer` — user'ы, на которые принципал держит viewer-tier
-//     (account-admin/owner резолвит viewer на каждого user'а своего аккаунта через
-//     account-tier cascade; self-tuple iam_user:<U>#subject@user:<U> резолвится в
-//     viewer-ветку — self-floor);
-//   - ветка `v_list` — user'ы, выданные ТОЛЬКО `iam.user.{get,list}` через
-//     names/labels-селектор (object-only `iam_user:<id> # v_list @ subj`, БЕЗ
-//     viewer-каскада — see-in-selector-without-content).
-//
-// Устраняет прежнюю membership-over-show модель (любой член аккаунта видел ВСЕХ
-// user'ов аккаунта без per-object грантов, T3.3 D-5). Инварианты сохранены:
-//   - anonymous → empty ДО любого FGA-вызова (fail-closed, не Unavailable);
-//     не-forwarded principal (включая system/bootstrap fallback) — тоже anonymous;
-//   - FGA-ошибка на любой relation → Unavailable (никогда partial/owner-only);
-//   - cluster-admin/operator/owner покрыты той же веткой `viewer` (tier-cascade).
+// List scans candidates in keyset order until it has a visible page and a
+// visible lookahead row. The explicit account path judges memberships. The
+// unscoped path judges global identities and preserves its self floor.
 
 import (
 	"context"
@@ -70,8 +26,7 @@ import (
 
 type ListUsersUseCase struct {
 	repo Repo
-	// relationQueries — FGA ListObjects-порт, резолвящий visible-set принципала на
-	// iam_user. При nil use-case fail-closed (никогда unfiltered).
+	// relationQueries supplies a verdict for every candidate that needs one.
 	relationQueries clients.RelationQueries
 
 	// listScan — узкий порт наблюдаемости стоимости страницы (kacho#653).
@@ -83,7 +38,6 @@ func NewListUsersUseCase(r Repo) *ListUsersUseCase {
 	return &ListUsersUseCase{repo: r}
 }
 
-// WithRelationStore wires the FGA ListObjects client (паритет с account/SA/role List).
 // WithListScanRecorder провязывает съём стоимости страницы (kacho#653).
 func (uc *ListUsersUseCase) WithListScanRecorder(rec shared.ListScanRecorder) *ListUsersUseCase {
 	uc.listScan = rec
@@ -95,7 +49,7 @@ func (uc *ListUsersUseCase) WithRelationStore(relations clients.RelationQueries)
 	return uc
 }
 
-// fgaUserType — the object type this list asks the model about.
+// fgaUserType is the model object type for global identities.
 const fgaUserType = "iam_user"
 
 func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]domain.User, string, error) {
@@ -110,6 +64,11 @@ func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]d
 	after, err := shared.DecodeVisiblePageToken("page_token", f.PageToken)
 	if err != nil {
 		return nil, "", err
+	}
+	if f.AccountID != "" {
+		if _, err := user.ParseProfileFilter(f.Filter); err != nil {
+			return nil, "", shared.MapRepoErr(err)
+		}
 	}
 	// Anonymous → empty (default-deny) ДО любого FGA-вызова. authzguard.IsAnonymous
 	// относит сюда и не-forwarded principal (api-gateway не передал заголовки →
@@ -128,8 +87,6 @@ func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]d
 		return nil, "", shared.MapRepoErr(iamerr.ErrUnavailable)
 	}
 
-	// ВОПРОС О СУБЪЕКТЕ — один на запрос, вне цикла набора страницы. Его отказ —
-	// отказ запроса, а не «этот вызывающий не администратор».
 	view, err := shared.OpenResourceRead(ctx, uc.repo, nil, uc.relationQueries)
 	if err != nil {
 		return nil, "", err
@@ -140,9 +97,12 @@ func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]d
 	uc.repo = view.Repo
 	uc.relationQueries = view.Queries
 
-	clusterAdmin, err := authzguard.SubjectIsClusterAdminE(ctx, uc.relationQueries, subject)
-	if err != nil {
-		return nil, "", shared.MapRepoErr(iamerr.ErrUnavailable)
+	var clusterAdmin bool
+	if f.AccountID == "" {
+		clusterAdmin, err = authzguard.SubjectIsClusterAdminE(ctx, uc.relationQueries, subject)
+		if err != nil {
+			return nil, "", shared.MapRepoErr(iamerr.ErrUnavailable)
+		}
 	}
 
 	rd, err := uc.repo.Reader(ctx)
@@ -150,6 +110,12 @@ func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]d
 		return nil, "", shared.MapRepoErr(err)
 	}
 	defer func() { _ = rd.Rollback(ctx) }()
+
+	if f.AccountID != "" {
+		// The account membership restricts candidates, including the caller and
+		// installation administrators. The membership relation decides every row.
+		return uc.collectVisiblePage(ctx, rd.Users(), subject, "", nil, f, after)
+	}
 
 	scope, err := uc.subjectScope(ctx, rd, principal, clusterAdmin)
 	if err != nil {
@@ -167,7 +133,13 @@ func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]d
 	if principal.Type == domain.PrincipalTypeUser && principal.ID != "" {
 		self = principal.ID
 	}
-	return uc.collectVisiblePage(ctx, rd, subject, self, scope, f, after)
+	candidates := scope.Candidates(fgaUserType)
+	if candidates != nil && self != "" {
+		objects := make([]string, 0, len(candidates.ObjectIDs)+1)
+		objects = append(objects, candidates.ObjectIDs...)
+		candidates.ObjectIDs = append(objects, self)
+	}
+	return uc.collectVisiblePage(ctx, rd.Users(), subject, self, candidates, f, after)
 }
 
 // subjectScope resolves the structural facts of the caller once per request.
@@ -195,24 +167,19 @@ func (uc *ListUsersUseCase) subjectScope(
 	return scope, nil
 }
 
-// collectVisiblePage fills one page with visible rows, reading candidates until
-// the page is full or the caller's own candidates are exhausted.
-//
-// `self` is the caller's own user id — the floor of this surface. It enters the
-// CANDIDATE set as well as the verdict, because the caller's own row may sit
-// arbitrarily far past a raw window: a floor applied to an already-taken page is
-// the original defect wearing a floor's name.
-//
-// Каждый кандидат ставится модели: полосы «без вердикта» здесь нет ни у кого.
-// Прежде она была — параметром `unfiltered` под системный бутстрап, — и не
-// исполнялась НИ ПРИ КАКОМ входе: замыкание по личности выше по Execute относит
-// бутстрап к анонимным (authzguard.IsAnonymous). Ветка снята вместе с параметром
-// (kacho#648); несужённая страница администратору облака остаётся достижимой, но по
-// структурному пути — scope.Unrestricted из subjectScope.
+// collectVisiblePage fills a page in the repository's keyset order.
 func (uc *ListUsersUseCase) collectVisiblePage(
-	ctx context.Context, rd kanamerepo.Reader, subject, self string,
-	scope visibility.Scope, f user.ListFilter, after *shared.VisibleCursor,
+	ctx context.Context, users user.ReaderIface, subject, self string,
+	candidates *visibility.PageScope, f user.ListFilter, after *shared.VisibleCursor,
 ) ([]domain.User, string, error) {
+	var profiles user.ProfileReader
+	if f.AccountID != "" {
+		var ok bool
+		profiles, ok = users.(user.ProfileReader)
+		if !ok {
+			return nil, "", shared.MapRepoErr(iamerr.ErrUnavailable)
+		}
+	}
 	want := shared.EffectiveListPageSize(f.PageSize)
 	// One row beyond the page: a non-empty token is issued only when a visible row
 	// past this page has ALREADY been read and judged (C2).
@@ -224,18 +191,6 @@ func (uc *ListUsersUseCase) collectVisiblePage(
 	chunk := safeconv.IntToInt32(need)
 	if chunk > shared.MaxListPageSize {
 		chunk = shared.MaxListPageSize
-	}
-	candidates := scope.Candidates(fgaUserType)
-	if candidates != nil && self != "" {
-		// A copy: Scope.Candidates hands back a fresh PageScope, but the slice it
-		// carries is the Scope's own. Appending in place would grow a memo shared
-		// with every other projection of this scope.
-		objects := make([]string, 0, len(candidates.ObjectIDs)+1)
-		objects = append(objects, candidates.ObjectIDs...)
-		candidates = &visibility.PageScope{
-			AccountIDs: candidates.AccountIDs,
-			ObjectIDs:  append(objects, self),
-		}
 	}
 
 	var cursor *user.Cursor
@@ -249,7 +204,7 @@ func (uc *ListUsersUseCase) collectVisiblePage(
 
 	scan := shared.ListScan{}
 	for len(visible) < need {
-		rows, _, err := rd.Users().List(ctx, user.ListFilter{
+		rows, _, err := users.List(ctx, user.ListFilter{
 			AccountID:  f.AccountID,
 			AccountIDs: f.AccountIDs,
 			Filter:     f.Filter,
@@ -267,7 +222,12 @@ func (uc *ListUsersUseCase) collectVisiblePage(
 		last := rows[len(rows)-1]
 		cursor = &user.Cursor{CreatedAt: last.CreatedAt, ID: string(last.ID)}
 
-		judged, err := uc.judge(ctx, subject, self, rows)
+		var judged []domain.User
+		if profiles != nil {
+			judged, err = uc.judgeMembershipProfiles(ctx, profiles, subject, f.AccountID, rows)
+		} else {
+			judged, err = uc.judge(ctx, subject, self, rows)
+		}
 		if err != nil {
 			return nil, "", err
 		}
@@ -306,13 +266,9 @@ func (uc *ListUsersUseCase) judge(
 			ask = append(ask, string(u.ID))
 		}
 	}
-	granted := map[string]bool{}
-	if len(ask) > 0 {
-		var err error
-		granted, err = authzfilter.VisibleSet(ctx, uc.relationQueries, subject, fgaUserType, ask)
-		if err != nil {
-			return nil, shared.MapRepoErr(iamerr.ErrUnavailable)
-		}
+	granted, err := uc.visibleSet(ctx, subject, fgaUserType, ask)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]domain.User, 0, len(rows))
 	for _, u := range rows {
@@ -321,6 +277,46 @@ func (uc *ListUsersUseCase) judge(
 		}
 	}
 	return out, nil
+}
+
+// judgeMembershipProfiles resolves membership IDs for the whole candidate chunk
+// and applies the same relation as the point read.
+func (uc *ListUsersUseCase) judgeMembershipProfiles(
+	ctx context.Context, profiles user.ProfileReader, subject string, accountID domain.AccountID, rows []domain.User,
+) ([]domain.User, error) {
+	ids := make([]domain.UserID, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	memberships, err := profiles.MembershipProfileIDs(ctx, accountID, ids)
+	if err != nil {
+		return nil, shared.MapRepoErr(iamerr.ErrUnavailable)
+	}
+	ask := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if id := memberships[row.ID]; id != "" {
+			ask = append(ask, string(id))
+		}
+	}
+	granted, err := uc.visibleSet(ctx, subject, membershipProfileType, ask)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.User, 0, len(rows))
+	for _, row := range rows {
+		if granted[string(memberships[row.ID])] {
+			out = append(out, membershipProfile(row))
+		}
+	}
+	return out, nil
+}
+
+func (uc *ListUsersUseCase) visibleSet(ctx context.Context, subject, objectType string, ids []string) (map[string]bool, error) {
+	visible, err := authzfilter.VisibleSet(ctx, uc.relationQueries, subject, objectType, ids)
+	if err != nil {
+		return nil, shared.MapRepoErr(iamerr.ErrUnavailable)
+	}
+	return visible, nil
 }
 
 // userPrincipalSubject builds the FGA subject string: `user:<id>` / `service_account:<id>`.

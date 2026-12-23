@@ -240,6 +240,8 @@ import dedent from 'ts-dedent'
 <ApiOperation method="GET" endpoint="/iam/v1/accounts/{account_id}/memberships/{membership_id}">
 
 Возвращает членство в названном аккаунте.
+Для чтения профиля используйте идентификатор `id` из этой записи. Профиль требует
+отдельного права `profile_reader` на членстве. [UserService.GetByMembership](/api/user#get-by-membership)
 
 <CodeBlock language="bash">
   {dedent`

@@ -429,7 +429,11 @@ func (s *AuthorizeService) Check(ctx context.Context, req CheckRequest) (*CheckR
 		}
 		return s.checkAccount(ctx, req, func(p *AuthorizeService) (*CheckResult, error) { return p.Check(ctx, req) })
 	}
-	return s.check(ctx, req, nil)
+	result, err := s.check(ctx, req, nil)
+	if req.Resource.Type == "membership" && result != nil {
+		result.DenyReasons = nil
+	}
+	return result, err
 }
 
 // check is the Check implementation parameterized by an optional cluster-admin
@@ -487,7 +491,7 @@ func (s *AuthorizeService) checkInPass(ctx context.Context, req CheckRequest, ca
 		return result, err
 	}
 	result.Allowed = allowed
-	if !allowed {
+	if !allowed && req.Resource.Type != "membership" {
 		result.DenyReasons = pathDenyReasons(p.subject, func() string {
 			return denyReasonText(p.subject, p.relation, p.object, p.action,
 				s.readSubjectRelations(ctx, p.subject, p.object))
@@ -669,6 +673,9 @@ func (s *AuthorizeService) formatDenyReason(ctx context.Context, subject, relati
 // нет»: записи о выдаче неподтверждённому, существующие у него, спросившему о
 // нём наружу не называются.
 func (s *AuthorizeService) NeutralDenyReasons(ctx context.Context, req CheckRequest) []string {
+	if req.Resource.Type == "membership" {
+		return nil
+	}
 	p := s.planCheck(ctx, req, s.now().UTC(), s.catalogFacts(ctx))
 	if p.invalid != nil {
 		return []string{p.invalid.Error()}
@@ -834,7 +841,9 @@ func (s *AuthorizeService) CheckRelation(ctx context.Context, req CheckRelationR
 		return result, derr
 	}
 	if denied {
-		result.DenyReasons = []string{DenyReasonEmailNotVerified}
+		if !strings.HasPrefix(req.Object, "membership:") {
+			result.DenyReasons = []string{DenyReasonEmailNotVerified}
+		}
 		return result, nil
 	}
 
@@ -846,7 +855,7 @@ func (s *AuthorizeService) CheckRelation(ctx context.Context, req CheckRelationR
 		return result, err
 	}
 	result.Allowed = allowed
-	if !allowed {
+	if !allowed && !strings.HasPrefix(req.Object, "membership:") {
 		// CheckRelation is the gateway/internal path — same rich-deny format as the
 		// public Check (no `action` available here, so the action segment is omitted).
 		result.DenyReasons = pathDenyReasons(req.Subject, func() string {
@@ -954,6 +963,16 @@ func (s *AuthorizeService) BatchCheck(ctx context.Context, reqs []CheckRequest) 
 		return s.batchAccounts(ctx, reqs)
 	}
 	out := make([]*CheckResult, len(reqs))
+	// An inactive target has no denial details. Every path to a profile
+	// denial (including admission and unsupported actions) must agree.
+	// Wait for all workers before touching any result slots.
+	defer func() {
+		for i, r := range out {
+			if r != nil && reqs[i].Resource.Type == "membership" {
+				r.DenyReasons = nil
+			}
+		}
+	}()
 	if len(reqs) == 0 {
 		return out, nil
 	}
