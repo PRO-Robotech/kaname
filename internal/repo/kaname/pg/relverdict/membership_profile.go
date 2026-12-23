@@ -38,7 +38,8 @@ native AS (
       CROSS JOIN LATERAL (
 {{fact_arm}}
        WHERE (f.object_type='account' AND f.relation='owner' AND EXISTS (
-                  SELECT FROM ONLY kaname.accounts a WHERE a.id=f.object_id AND f.subject='user:' || a.owner_user_id))
+                  SELECT FROM ONLY kaname.accounts a WHERE a.id=f.object_id
+                     AND starts_with(f.subject,'user:') AND a.owner_user_id=substr(f.subject,6)))
           OR (f.object_type='cluster' AND f.relation='system_admin' AND EXISTS (
                   SELECT FROM ONLY kaname.cluster_admin_grants ca
                    WHERE ca.cluster_id=f.object_id AND ca.subject_type=split_part(f.subject,':',1)
@@ -106,7 +107,8 @@ SELECT o.positions, h.cond_name, h.cond_params, h.arm,
     SELECT DISTINCT ON (f.object_type, f.object_id, f.relation, f.cond_name, f.cond_params, f.arm,
                         holder.scope, holder.resource_type, holder.resource_id, holder.role_id, holder.target,
                         CASE WHEN f.object_type='account' AND holder.recipient_kind='group'
-                                  AND f.subject='group:' || holder.recipient_id || '#member'
+                                  AND starts_with(f.subject,'group:') AND right(f.subject,7)='#member'
+                                  AND holder.recipient_id=left(substr(f.subject,7),-7)
                              THEN NULL ELSE f.subject END)
            f.*, holder.*
       FROM (
@@ -124,12 +126,11 @@ const membershipAncestorSQL = `
       JOIN LATERAL (
         SELECT b.id AS binding_id, b.scope, b.target, b.resource_type, b.resource_id, b.role_id,
                bs.subject_type AS recipient_kind, bs.subject_id AS recipient_id, e.object, b.expires_at
-          FROM ONLY kaname.access_binding_emitted_tuples e
+          FROM (SELECT f.object_type || ':' || f.object_id AS object, f.relation, f.subject AS fga_user) wanted
+          JOIN ONLY kaname.access_binding_emitted_tuples e USING (object, relation, fga_user)
           JOIN ONLY kaname.access_bindings b ON b.id=e.binding_id
           JOIN ONLY kaname.access_binding_subjects bs ON bs.binding_id=b.id
-         WHERE e.object=f.object_type || ':' || f.object_id
-           AND e.relation=f.relation AND e.fga_user=f.subject
-           AND bs.subject_type=split_part(f.subject,':',1)
+         WHERE bs.subject_type=split_part(f.subject,':',1)
            AND bs.subject_id=split_part(split_part(f.subject,':',2),'#',1)
            AND b.status='ACTIVE' AND b.revoked_at IS NULL
            AND ((b.scope=2 AND b.resource_type='account' AND f.object_type='account' AND b.resource_id=f.object_id)
@@ -196,7 +197,7 @@ func membershipProfileQuery(in QueryMany, parents, relations []string) (string, 
 	}
 	grant = `
     SELECT ''::text AS cond_name, '{}'::jsonb AS cond_params, ''::text AS arm
-     WHERE $7::boolean AND $1::text = 'user:' || o.user_id
+     WHERE $7::boolean AND starts_with($1::text,'user:') AND o.user_id=substr($1::text,6)
     UNION ALL
 ` + grant + `
        AND candidate.account_id=o.account_id
