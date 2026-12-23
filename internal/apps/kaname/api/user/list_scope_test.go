@@ -210,6 +210,44 @@ func profileFixture() *scopeUserRepo {
 }
 
 func TestListUsers_PageMembershipRequiresReadRelation(t *testing.T) {
+	// Keep the original three global decisions and exercise both list
+	// contracts with the very same caller, user and relation store.
+	for _, tc := range []struct {
+		name, relation string
+		wantGlobal     []string
+	}{
+		{name: "ярус — Get откажет", relation: "viewer"},
+		{name: "объектный грант-селектор", relation: "v_list"},
+		{name: "отношение, которым гейтится Get", relation: "v_get", wantGlobal: []string{listUser1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const caller = "usr0000000000000deaf"
+			ctx := ctxListUser(caller)
+			repo := profileFixture()
+			fga := newUserUnionFGAStub()
+			fga.set(tc.relation, "user:"+caller, "iam_user:"+listUser1)
+			uc := NewListUsersUseCase(repo).WithRelationStore(fga)
+			global, _, err := uc.Execute(ctx, repouser.ListFilter{})
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.wantGlobal, userIDs(global))
+			require.Contains(t, fga.calls, "v_get iam_user:"+listUser1)
+
+			account := repouser.ListFilter{AccountID: listAcctA}
+			scoped, _, err := uc.Execute(ctx, account)
+			require.NoError(t, err)
+			require.Empty(t, scoped)
+			require.Contains(t, fga.calls, "profile_reader membership:"+listMbr1A)
+
+			fga.set("profile_reader", "user:"+caller, "membership:"+listMbr1A)
+			scoped, _, err = uc.Execute(ctx, account)
+			require.NoError(t, err)
+			require.Equal(t, []string{listUser1}, userIDs(scoped))
+			global, _, err = uc.Execute(ctx, repouser.ListFilter{})
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.wantGlobal, userIDs(global))
+		})
+	}
+
 	for _, tc := range []struct {
 		name, relation, object string
 		wantSeen               []string
