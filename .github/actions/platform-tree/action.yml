@@ -114,7 +114,7 @@ runs:
         echo "KANAME_SEED_SOURCE sha=$revision main=${main:-unconfirmed}"
         count_lines() {
           local hits rc
-          if hits=$(git grep --no-color -F -c -h -e "account: $1" "$revision" -- "$2"); then
+          if hits=$(git grep --no-color -F -c -h -e "account: $1" "$revision" -- ":(top,glob)$2"); then
             awk '{ total += $1 } END { print total + 0 }' <<<"$hits"
           else
             rc=$?
