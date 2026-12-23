@@ -33,10 +33,36 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/clienttokenwire"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/handler/clienttokenhttp"
+	"github.com/PRO-Robotech/kaname/internal/handler/tokenintrospecthttp"
 	"github.com/PRO-Robotech/kaname/internal/issuingsource"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/tokensigner"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
+
+// validateWorkloadFederationRuntimeReadiness enforces all runtime prerequisites
+// before activating RFC 8693 workload token-exchange or advertising it in OAuth
+// discovery (kaname#1185, #1186, ADR-0005).
+func validateWorkloadFederationRuntimeReadiness(
+	cfg config.Config,
+	hasTrustStore bool,
+	introspectMaxAge time.Duration,
+) error {
+	if !cfg.AuthN.ClientToken.WorkloadFederationExchangeEnabled {
+		return nil
+	}
+	if err := cfg.AuthN.ValidateWorkloadFederationReadiness(); err != nil {
+		return fmt.Errorf("workload federation readiness: %w", err)
+	}
+	if !hasTrustStore {
+		return fmt.Errorf("workload federation readiness: trust management store (#1185) is not wired")
+	}
+	if introspectMaxAge <= 0 || introspectMaxAge > workloadfed.MaxR4FreshnessWindow {
+		return fmt.Errorf("workload federation readiness: introspection max positive confirmation age %s exceeds E03/R4 ceiling %s",
+			introspectMaxAge, workloadfed.MaxR4FreshnessWindow)
+	}
+	return nil
+}
 
 // credentialLanePeerTimeout — предел времени ОДНОГО внешнего вызова на полосах
 // удостоверений: выдачи токена, предъявления базового секрета, заведения и
@@ -80,6 +106,9 @@ func buildClientTokenEndpoint(
 		// Правило адреса источника — ключ оси П3; без него окно отказов
 		// ключевалось бы ничем.
 		return nil, fmt.Errorf("client token endpoint is enabled but the source address rule is not wired")
+	}
+	if err := validateWorkloadFederationRuntimeReadiness(cfg, pool != nil, tokenintrospecthttp.DefaultMaxPositiveConfirmationAge); err != nil {
+		return nil, err
 	}
 
 	// Состав утверждений собирают ТЕ ЖЕ функции, что и на пути обратного
@@ -137,6 +166,8 @@ func clientTokenBuildConfig(cfg config.Config, issuer string, logger *slog.Logge
 		// Ключ П3 — правило адреса источника поверхности выдачи (Р7), одно на
 		// обе точки.
 		Source: source,
+		// Флаг полосы RFC 8693 workload token exchange (Р4, kaname#1186).
+		WorkloadExchangeEnabled: cfg.AuthN.ClientToken.WorkloadFederationExchangeEnabled,
 	}
 }
 

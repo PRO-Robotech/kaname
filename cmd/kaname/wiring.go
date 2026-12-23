@@ -388,6 +388,8 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		rsabReconciler = rsabReconciler.WithSizeRecorder(bindingSizeRecorder)
 	}
 
+	workloadFedRepo := kanamepg.NewWorkloadFederationRepo(pool)
+
 	// AccountService.
 	accountCreate := accountapp.NewCreateAccountUseCase(kanameRepo, opsRepo).
 		RequireAccountCreationAuthority().
@@ -403,9 +405,13 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		// такой же провязки здесь путь iam имел только совместно коммитимое событие
 		// сверки, поэтому задержка отзыва равнялась глубине очереди сверки FIFO —
 		// измерено 7м30с в очереди плюс 65с обхода до исчезновения кортежа.
-		WithObjectReconciler(rsabReconciler)
-	accountDelete := accountapp.NewDeleteAccountUseCase(kanameRepo, opsRepo)
-	accountGet := accountapp.NewGetAccountUseCase(kanameRepo).WithRelationStore(relationStore)
+		WithObjectReconciler(rsabReconciler).
+		WithWorkloadFederation(workloadFedRepo)
+	accountDelete := accountapp.NewDeleteAccountUseCase(kanameRepo, opsRepo).
+		WithWorkloadFederation(workloadFedRepo)
+	accountGet := accountapp.NewGetAccountUseCase(kanameRepo).
+		WithRelationStore(relationStore).
+		WithWorkloadFederation(workloadFedRepo)
 	// listScanRec — съём стоимости страницы для списков с добором (kacho#653).
 	// Один экземпляр на сборку: гистограммы размечены видом ресурса.
 	listScanRec := metricsReg.NewListScanRecorder()
@@ -1273,6 +1279,8 @@ func buildSAKeysHandler(pool *pgxpool.Pool, opsRepo operations.Repo, cfg config.
 	// изменением отображения ключа (запрет #10). Полезная нагрузка не несёт ключевого материала.
 	auditEmitter := kanamepg.NewAuditOutboxEmitter(pool)
 
+	workloadFedRepo := kanamepg.NewWorkloadFederationRepo(pool)
+
 	issueUC := sakeysapp.NewIssueSAKeyUseCase(saClientRepo, kanamepg.NewPoolTxBeginner(pool), opsRepo)
 	// Есть ли у посадки токен-эндпоинт — решается ЗДЕСЬ, в единственном месте
 	// сборки: это свойство посадки, и use-case его не выводит.
@@ -1282,6 +1290,7 @@ func buildSAKeysHandler(pool *pgxpool.Pool, opsRepo operations.Repo, cfg config.
 	// Перечень доверенных издателей федеративного ключа — НАША таблица (kacho#1124):
 	// писатель провязан здесь, читает её проверка утверждения на пути запроса.
 	issueUC.WithTrustedIssuerWriter(kanamepg.NewTrustedIssuerRepo(pool))
+	issueUC.WithWorkloadFederation(workloadFedRepo)
 	issueUC.WithAuditEmitter(auditEmitter)
 	// Ограничение срока машинного удостоверения. Ключ служебной учётки — то,
 	// чем аутентифицируется машина, а машинные субъекты освобождены от
@@ -1292,9 +1301,10 @@ func buildSAKeysHandler(pool *pgxpool.Pool, opsRepo operations.Repo, cfg config.
 	issueUC.MaxTTL = cfg.AuthN.SAKeyMaxTTL
 	issueUC.WithLogger(logger)
 	revokeUC := sakeysapp.NewRevokeSAKeyUseCase(saClientRepo, kanamepg.NewPoolTxBeginner(pool), opsRepo)
+	revokeUC.WithWorkloadFederation(workloadFedRepo)
 	revokeUC.WithAuditEmitter(auditEmitter)
 	revokeUC.WithLogger(logger)
-	listKeysUC := sakeysapp.NewListSAKeysUseCase(saClientRepo)
+	listKeysUC := sakeysapp.NewListSAKeysUseCase(saClientRepo).WithWorkloadFederation(workloadFedRepo)
 
 	// Посадка контура печатается ВСЕГДА: оператору, разбирающему выдачу, это
 	// первое, что нужно знать.
