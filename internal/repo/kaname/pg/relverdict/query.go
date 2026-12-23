@@ -96,6 +96,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -880,7 +882,7 @@ scope(object_id, s_type, s_id, depth) AS (
 scope_distinct(object_id, s_type, s_id, depth) AS (
     SELECT object_id, s_type, s_id, min(depth) FROM scope GROUP BY object_id, s_type, s_id
 ),
-` + batchSourcesSQL
+` + batchSourcesSQL + batchResultsSQL
 
 // The speaker set, plan facts and per-object result shape are shared
 // by graph-backed objects and native membership reads.
@@ -925,7 +927,9 @@ speaker(subject) AS (
 ),
 fact_atom(parent_type, relation) AS (
     SELECT * FROM unnest($4::text[], $5::text[])
-)
+)`
+
+const batchResultsSQL = `
 -- Порядок ветвей тот же, что у прямого вопроса, и по той же причине: каждая
 -- строка ветви выдач безусловна by construction, поэтому она отвечает на вопрос
 -- первой же строкой и ограничена одной строкой НА ОБЪЕКТ.
@@ -1035,7 +1039,7 @@ func AskMany(ctx context.Context, q pgx.Tx, in QueryMany) ([]Verdict, []Grounds,
 	if err != nil {
 		return nil, nil, err
 	}
-	if !in.DecisionAt.IsZero() {
+	if in.ObjectType != "membership" && !in.DecisionAt.IsZero() {
 		sql, err = bindDecisionTime(sql)
 		if err != nil {
 			return nil, nil, err
@@ -1064,44 +1068,72 @@ func AskMany(ctx context.Context, q pgx.Tx, in QueryMany) ([]Verdict, []Grounds,
 		grounds[i].SetExhausted = true
 	}
 	sources := make([][]source, n)
-	rowsRead := make([]int, n)
 	settled := make([]bool, n) // позиция уже отвечена безусловным основанием
-
+	var proof membershipProof
 	for rows.Next() {
 		var (
-			ord  int64
-			s    source
-			arm  string
-			slot int
+			s      source
+			arm    string
+			one    [1]int64
+			holder []byte
 		)
-		if err := rows.Scan(&ord, &s.name, &s.params, &arm); err != nil {
+		positions := one[:]
+		if in.ObjectType == "membership" {
+			err = rows.Scan(&positions, &s.name, &s.params, &arm, &holder)
+		} else {
+			err = rows.Scan(&one[0], &s.name, &s.params, &arm)
+		}
+		if err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("relverdict: разбор источника страницы: %w", err)
 		}
-		slot = int(ord) - 1
-		if slot < 0 || slot >= n {
+		if len(positions) == 0 || len(positions) > n {
 			rows.Close()
-			return nil, nil, fmt.Errorf("relverdict: запрос вернул позицию %d при партии из %d — "+
-				"связь строки с вопросом потеряна, и вердикт по ней был бы вердиктом о чужом объекте",
-				ord, n)
-		}
-		if settled[slot] {
-			// Разбор позиции прекращён её безусловным основанием. Дочитывать её
-			// строки не нужно и не было нужно: остальные источники ответа не
-			// меняют.
-			continue
-		}
-		rowsRead[slot]++
-		if arm == "labels" {
-			grounds[slot].LabelArm = true
+			return nil, nil, fmt.Errorf("relverdict: invalid position count %d for batch of %d", len(positions), n)
 		}
 		s.pending = arm == pendingFactArm
-		if s.name == "" && !s.pending {
-			settled[slot] = true
-			grounds[slot].SetExhausted = false
-			continue
+		current, checked := true, holder == nil
+		for _, ord := range positions {
+			slot := int(ord) - 1
+			if slot < 0 || slot >= n {
+				rows.Close()
+				return nil, nil, fmt.Errorf("relverdict: запрос вернул позицию %d при партии из %d — "+
+					"связь строки с вопросом потеряна, и вердикт по ней был бы вердиктом о чужом объекте", ord, n)
+			}
+			if settled[slot] {
+				continue
+			}
+			if !checked {
+				current, err = proof.confirm(ctx, in.PreparedPlans, holder)
+				if err != nil {
+					rows.Close()
+					return nil, nil, fmt.Errorf("relverdict: membership holder: %w", err)
+				}
+				checked = true
+			}
+			if !current {
+				continue
+			}
+			if arm == "labels" {
+				grounds[slot].LabelArm = true
+			}
+			if s.name == "" && !s.pending {
+				settled[slot] = true
+				grounds[slot].SetExhausted = false
+				continue
+			}
+			if len(sources[slot]) >= maxConditionRows {
+				continue
+			}
+			// Different live producers can attest to the same condition.
+			// The ordinary query already deduplicates them in SQL.
+			if in.ObjectType == "membership" && slices.ContainsFunc(sources[slot], func(prev source) bool {
+				return prev.name == s.name && prev.pending == s.pending && reflect.DeepEqual(prev.params, s.params)
+			}) {
+				continue
+			}
+			sources[slot] = append(sources[slot], s)
 		}
-		sources[slot] = append(sources[slot], s)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -1117,7 +1149,7 @@ func AskMany(ctx context.Context, q pgx.Tx, in QueryMany) ([]Verdict, []Grounds,
 		// Усечение определяется ПРИЧИНОЙ остановки, а не длиной среза: позиция,
 		// отвеченная основанием, сюда не доходит, поэтому достигнутый предел —
 		// это и есть усечение, и ничто другое (довод — у Ask).
-		if rowsRead[i] >= maxConditionRows {
+		if len(sources[i]) >= maxConditionRows {
 			return verdicts[:i], grounds[:i], fmt.Errorf(
 				"relverdict: различных условий на объект %q %d и более — набор усечён, и вердикт "+
 					"по нему давать нельзя", in.ObjectIDs[i], maxConditionRows)
