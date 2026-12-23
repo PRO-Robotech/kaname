@@ -18,7 +18,7 @@ func TestDatabaseAccessRequiresWritableTargetAndRoleBoundaries(t *testing.T) {
 	migrator := databaseAccess{
 		evidence: databaseEvidence{User: user, HasSchema: true},
 		database: database, writable: true, directLogin: true, canUseTemporary: true,
-		canCreateSchemas: true, canManageSchema: true, canPrepareMigrations: true,
+		ownsDatabase: true, canCreateSchemas: true, canManageSchema: true, canPrepareMigrations: true,
 	}
 	for _, test := range []struct {
 		name   string
@@ -91,6 +91,14 @@ func TestDatabaseAccessRequiresWritableTargetAndRoleBoundaries(t *testing.T) {
 		{
 			name: "role writer granted to another role", role: roleWriterDatabaseRole,
 			change: func(a *databaseAccess) { a.hasMembers = true }, reason: "granted to other roles",
+		},
+		{
+			name: "runtime owns database even without CREATE", role: runtimeDatabaseRole,
+			change: func(a *databaseAccess) { a.ownsDatabase = true }, reason: "permanent DDL privileges",
+		},
+		{
+			name: "migrator with CREATE but no ownership", role: migratorDatabaseRole,
+			change: func(a *databaseAccess) { a.ownsDatabase = false }, reason: "must own the database",
 		},
 		{
 			name: "migrator without database CREATE", role: migratorDatabaseRole,

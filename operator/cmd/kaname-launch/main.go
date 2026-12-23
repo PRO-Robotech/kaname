@@ -157,6 +157,12 @@ func initialize(ctx context.Context, roleFile string) error {
 		closeContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = lock.Close(closeContext)
+		// When a waiting Pod receives SIGTERM, pgx cancels its query on a
+		// separate goroutine. Let that request finish before the process exits.
+		select {
+		case <-lock.PgConn().CleanupDone():
+		case <-closeContext.Done():
+		}
 	}()
 	executor, err := checkConnection(ctx, executorDSN, roleWriterDatabaseRole)
 	if err != nil {

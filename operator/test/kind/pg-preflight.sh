@@ -22,7 +22,10 @@ pg_resume_controller() {
   k -n cnpg-system scale deployment/cnpg-controller-manager --replicas=1
   k -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=3m
   kn wait --for=create clusters.postgresql.cnpg.io/kaname-pg --timeout=3m
-  cluster_uid=$(kn get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.metadata.uid}')
+  cluster_uid=$(kn get clusters.postgresql.cnpg.io/kaname-pg -o json |
+    jq -er 'select((.status.readyInstances // 0)==0) | .metadata.uid')
+  absent=$(kn get deploy/kaname-api --ignore-not-found -o name)
+  [[ -z $absent ]]
   kn rollout restart deploy/kaname-installation-operator
   kn rollout status deploy/kaname-installation-operator --timeout=3m
   kn wait --for=condition=Ready clusters.postgresql.cnpg.io/kaname-pg --timeout=6m
@@ -125,10 +128,16 @@ SQL
 pg_failed_init() {
   local name=$1 generation=$2 container=$3 reason=$4 expected=$5 latest pod output
   latest=$(kn get "kanameinstallation/$name" -o json) || return
-  jq -e --arg reason "$reason" --argjson g "$generation" '
+  jq -e --arg reason "$reason" --arg init "$container" --argjson g "$generation" '
+    def condition($type; $state; $why): any(.status.conditions[]?;
+      .type==$type and .status==$state and .reason==$why and .observedGeneration==$g);
     .metadata.generation==$g and .status.observedGeneration==$g and
-    any(.status.conditions[]?; .type=="Ready" and .status=="False" and .reason==$reason and .observedGeneration==$g) and
-    any(.status.conditions[]?; .type=="MigrationsReady" and .status=="False" and .observedGeneration==$g) and
+    condition("Ready";"False";$reason) and
+    (if $init=="db-check" then
+       condition("DatabaseReady";"False";$reason) and condition("MigrationsReady";"False";"DatabaseCheckRequired")
+     else
+       condition("DatabaseReady";"True";"RuntimeVerified") and condition("MigrationsReady";"False";$reason)
+     end) and
     (.status.migrationRevision // "")==""' <<< "$latest" >/dev/null || return
   local uid revision_id
   uid=$(jq -er '.metadata.uid' <<< "$latest") || return
@@ -160,13 +169,15 @@ pg_expect_failure() {
 pg_verify_preflight() {
   [[ $profile == external ]]
   assert_kind_context
-  local role probe name=pg-preflight defect source
+  local role probe name=kaname defect source generation
   local connection='PostgreSQL connection or certificate verification failed'
   pg_no_cnpg_api
   for role in readonly notemp ddl member limited; do pg_fixture_login "$role"; done
   pg_admin "ALTER ROLE ci_readonly SET default_transaction_read_only=on;
     REVOKE TEMPORARY ON DATABASE kaname FROM ci_notemp;
     GRANT CREATE ON SCHEMA public TO ci_ddl;
+    GRANT CREATE ON DATABASE kaname TO ci_limited;
+    GRANT CREATE ON SCHEMA public TO ci_limited;
     GRANT kaname_migrator TO ci_member;"
   for role in runtime migrator role-writer; do
     openssl rand -hex 32 | tr -d '\n' | kn create secret generic "pg-ci-bad-$role" \
@@ -180,10 +191,13 @@ pg_verify_preflight() {
   pg_probe_manifest pg-ca | jq '.spec.tls.trustBundles.secretRefs |= map(select(has("nameSuffix")))' |
     pg_expect_failure pg-ca unknown-ca db-check "$connection"
   kn delete kanameinstallation/pg-ca --timeout=2m
-  probe=$(pg_probe_manifest "$name")
+  # Keep the same installation all the way from the first missing Secret to
+  # the two healthy replicas used by the product suite.
+  probe=$(installation | jq '.spec.replicas=1')
   jq '.spec.postgres.credentials.runtime.source.secret.name="pg-ci-absent"' <<< "$probe" |
     kn apply --server-side -f -
   pg_expect_missing_mount "$name" pg-ci-absent
+  pg_preflight_uid=$(kn get "kanameinstallation/$name" -o 'jsonpath={.metadata.uid}')
   for defect in bad-runtime readonly notemp ddl member; do
     case "$defect" in
       bad-runtime) source=$connection ;;
@@ -195,14 +209,25 @@ pg_verify_preflight() {
     jq --arg secret "pg-ci-$defect" '.spec.postgres.credentials.runtime.source.secret.name=$secret' <<< "$probe" |
       pg_expect_failure "$name" "$defect" db-check "$source"
   done
-  local absent
-  absent=$(kn get "secret/$name-authn" --ignore-not-found -o name)
-  [[ -z $absent ]]
-  for defect in bad-migrator migrator-create bad-role-writer writer-ddl writer-notemp duplicate-login; do
+  # Restore the writer port without touching the CR. A deliberately invalid
+  # migrator makes the next successful db-check observable before any migration.
+  k -n kaname-external-db patch service/postgres --type=json \
+    -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":1}]'
+  jq '.spec.postgres.credentials.migrator.source.secret.name="pg-ci-bad-migrator"' <<< "$probe" |
+    pg_expect_failure "$name" unreachable db-check "$connection"
+  generation=$(kn get "kanameinstallation/$name" -o 'jsonpath={.metadata.generation}')
+  test -z "$(kn get "secret/$name-authn" --ignore-not-found -o name)"
+  assert_no_installation_jobs "$pg_preflight_uid"
+  k -n kaname-external-db patch service/postgres --type=json \
+    -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":5432}]'
+  pg_wait 190 'db-check recovery and rejected migration login' pg_failed_init \
+    "$name" "$generation" initialize-db InitializationFailed "migration login: $connection"
+  pg_lock_cold
+  stamp "Recovered PostgreSQL connectivity and rejected bad-migrator at initialize-db in generation $generation"
+  for defect in migrator-owner bad-role-writer writer-ddl writer-notemp duplicate-login; do
     local key=migrator secret="pg-ci-$defect"
     case "$defect" in
-      bad-migrator) source="migration login: $connection" ;;
-      migrator-create) secret=pg-ci-limited; source='migration login requires database CREATE' ;;
+      migrator-owner) secret=pg-ci-limited; source='migration login must own the database' ;;
       bad-role-writer) key=roleWriter; source="role-writer login: $connection" ;;
       writer-ddl) key=roleWriter; secret=pg-ci-ddl; source='role-writer login: PostgreSQL application login has permanent DDL privileges' ;;
       writer-notemp) key=roleWriter; secret=pg-ci-notemp; source='role-writer login: PostgreSQL login requires TEMPORARY' ;;
@@ -214,6 +239,8 @@ pg_verify_preflight() {
     jq --arg key "$key" --arg secret "$secret" '.spec.postgres.credentials[$key].source.secret.name=$secret' <<< "$probe" |
       pg_expect_failure "$name" "$defect" initialize-db "$source"
   done
-  kn delete "kanameinstallation/$name" --timeout=2m
-  pg_admin "REVOKE kaname_migrator FROM ci_member;"
+  pg_admin "REVOKE kaname_migrator FROM ci_member;
+    REVOKE ALL ON DATABASE kaname FROM ci_readonly, ci_notemp, ci_ddl, ci_member, ci_limited;
+    REVOKE CREATE ON SCHEMA public FROM ci_ddl, ci_limited;
+    DROP ROLE ci_readonly, ci_notemp, ci_ddl, ci_member, ci_limited;"
 }

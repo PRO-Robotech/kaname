@@ -62,25 +62,24 @@ pg_restore_compare_source() {
 }
 
 pg_restore_copy_database() {
-  # Both clients use the fixture's local Unix socket. The archive never leaves the Pod.
-  # shellcheck disable=SC2016 # Bash expands the pipeline statuses inside the PostgreSQL Pod.
-  k -n kaname-external-db exec deployment/postgres -c postgres -- timeout 105 bash -eu -o pipefail -c '
-    psql -Xqw -v ON_ERROR_STOP=1 -U postgres -d postgres \
-      -c "CREATE DATABASE kaname_restored OWNER kaname_migrator TEMPLATE template0" \
-      -c "REVOKE ALL ON DATABASE kaname_restored FROM PUBLIC" \
-      -c "GRANT CONNECT, TEMPORARY ON DATABASE kaname_restored TO kaname_runtime, kaname_role_writer"
-    set +e
-    pg_dump -w -U postgres -d kaname -Fc 2>/dev/null |
-      pg_restore -w -U postgres -d kaname_restored --single-transaction --exit-on-error 2>/dev/null
-    status=("${PIPESTATUS[@]}")
-    if (( status[0] != 0 || status[1] != 0 )); then
-      printf "Logical PostgreSQL restore failed (pg_dump=%s pg_restore=%s)\n" "${status[@]}" >&2
-      exit 1
-    fi
+  # A physical backup preserves object identities used by the authority catalog.
+  # Use a new data directory, socket and TLS port inside this disposable fixture.
+  k -n kaname-external-db exec deployment/postgres -c postgres -- timeout 180 sh -ec '
+    copy=/tmp/kaname-pg-restore
+    test ! -e "$copy"
+    pg_basebackup -w -U postgres -D "$copy" --checkpoint=fast -X stream
+    pg_verifybackup "$copy"
+    pg_ctl -D "$copy" -l /tmp/kaname-pg-restore.log -t 60 -w \
+      -o "-p 55432 -k /tmp -c ssl=on -c ssl_cert_file=/pg-tls/tls.crt -c ssl_key_file=/pg-tls/tls.key -c hba_file=/etc/postgres/pg_hba.conf" start
   '
+  pg_restore_sql "$(pg_restore_state_sql)" | diff -u "$work/pg-external-state" -
+  pg_restore_sql 'CREATE TABLE kind_restore_fixture.restored_only (id integer)'
+  test "$(pg_admin "SELECT to_regclass('kind_restore_fixture.restored_only') IS NULL")" = t
+}
+
+pg_restore_sql() {
   k -n kaname-external-db exec deployment/postgres -c postgres -- \
-    psql -XqAtw -v ON_ERROR_STOP=1 -U postgres -d kaname_restored -c "$(pg_restore_state_sql)" |
-    diff -u "$work/pg-external-state" -
+    psql -XqAtw -v ON_ERROR_STOP=1 -h /tmp -p 55432 -U postgres -d kaname -c "$1"
 }
 
 pg_restore_workload_pods() {
@@ -134,7 +133,7 @@ pg_verify_restore() (
   resource="kanameinstallation/$name"
   installation | jq --arg name "$name" '
     .metadata.name = $name | .spec.replicas = 1 |
-    .spec.postgres.database = "kaname_restored" | .spec.postgres.endpoint.port = 6432
+    .spec.postgres.endpoint.port = 6433
   ' | kn create -f -
   kn wait '--for=jsonpath={.status.conditions[?(@.type=="Ready")].reason}=KeyRecoveryRequired' \
     "$resource" --timeout=100s
@@ -160,8 +159,8 @@ pg_verify_restore() (
 
   kn patch "$resource" --type=json --patch '[{"op":"replace","path":"/spec/access/encryptionKeys/source",
     "value":{"secret":{"name":"kaname-authn"}}}]'
-  kn wait --for=condition=Ready "$resource" --timeout=130s
-  kn get "$resource" -o json | jq -e --arg uid "$uid" --arg endpoint "$pg_host:6432" '
+  kn wait --for=condition=Ready "$resource" --timeout=180s
+  kn get "$resource" -o json | jq -e --arg uid "$uid" --arg endpoint "$pg_host:6433" '
     .metadata.generation as $generation | .status as $status |
     .metadata.uid == $uid and $status.observedGeneration == $generation and
     $status.readyReplicas == 1 and $status.databaseEndpoint == $endpoint and
@@ -177,12 +176,17 @@ pg_verify_restore() (
     length == 1 and all(.[]; any(.spec.volumes[]?; .name == "authn" and .secret.secretName == "kaname-authn" and
       .secret.optional != true) and all(.spec.volumes[]?; .name != "authn-ready") and
       any(.spec.containers[] | select(.name == "kaname") | .env[];
-        .name == "KANAME_PG_DATABASE" and .value == "kaname_restored") and
+        .name == "KANAME_PG_DATABASE" and .value == "kaname") and
+      any(.spec.containers[] | select(.name == "kaname") | .env[];
+        .name == "KANAME_PG_PORT" and .value == "6433") and
       any(.status.containerStatuses[]?; .name == "kaname" and .ready))
   ' >/dev/null
   assert_no_installation_jobs "$uid"
   pg_restore_protected_session "$name"
-  kn delete "$resource" --wait=false
+  kn delete "$resource" --timeout=2m
+  pg_restore_sql "$(pg_restore_state_sql)" | diff -u "$work/pg-external-state" -
   pg_restore_compare_source
+  k -n kaname-external-db exec deployment/postgres -c postgres -- \
+    pg_ctl -D /tmp/kaname-pg-restore -m fast -w stop
   stamp 'Restored Kaname started with the original wrapping keys and retained source resources were unchanged'
 )

@@ -127,7 +127,9 @@ install_external_postgres() (
   rm -f -- "$inputs/admin" "$inputs/runtime" "$inputs/migrator" "$inputs/role-writer"
   k apply -f "$fixtures/external-postgres.yaml"
   if [[ $profile = external ]]; then
-    k -n kaname-external-db patch service/postgres --type=json -p '[{"op":"replace","path":"/spec/ports/0/port","value":6432}]'
+    k -n kaname-external-db patch service/postgres --type=json -p '[
+      {"op":"replace","path":"/spec/ports/0/port","value":6432},
+      {"op":"add","path":"/spec/ports/-","value":{"name":"restored","port":6433,"targetPort":55432}}]'
   fi
   k -n kaname-external-db wait --for=condition=Ready certificate/external-postgres --timeout=3m
   k -n kaname-external-db rollout status deploy/postgres --timeout=4m
@@ -324,17 +326,10 @@ deploy() {
     external) pg_verify_preflight ;;
     external-csi) pg_lock_start ;;
   esac
-  if [[ $profile = external ]]; then
-    # Break the fixture's backend port, keeping the installation's immutable
-    # writer endpoint and the PostgreSQL credentials unchanged.
-    k -n kaname-external-db patch service/postgres --type=json \
-      -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":1}]'
-  fi
   stamp 'Applying KanameInstallation'
-  installation | kn apply -f -
+  installation | kn apply --server-side -f -
   case "$profile" in
     cnpg) pg_resume_controller ;;
-    external) verify_unreachable_database ;;
     external-csi)
       pg_expect_missing_mount kaname kaname-runtime
       k apply -f "$fixtures/product-csi.yaml"
@@ -342,38 +337,16 @@ deploy() {
   esac
   kn wait --for=condition=Ready kanameinstallation/kaname --timeout=12m
   kn rollout status deploy/kaname-api --timeout=2m
+  if [[ $profile = external ]]; then
+    test "$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')" = "$pg_preflight_uid"
+    stamp 'Corrected the original installation in place and started both API replicas'
+  fi
   assert_provenance
   pg_verify_admission
   pg_verify_database
   verify_initial_tls
   kn apply -f "$fixtures/public-edge.yaml"
   kn rollout status deploy/kaname-ci-edge --timeout=3m
-}
-
-verify_unreachable_database() {
-  local current uid pods keys
-  kn wait '--for=jsonpath={.status.conditions[?(@.type=="DatabaseReady")].reason}=DatabaseCheckFailed' \
-    kanameinstallation/kaname --timeout=5m
-  current=$(kn get kanameinstallation/kaname -o json)
-  uid=$(jq -er '.metadata.uid' <<< "$current")
-  jq -e '
-    .metadata.generation as $generation |
-    any(.status.conditions[]; .type == "DatabaseReady" and .status == "False" and
-      .reason == "DatabaseCheckFailed" and .observedGeneration == $generation)' <<< "$current" >/dev/null
-  pods=$(api_pods_for_current_revision "$uid")
-  jq -e '
-    def failed: (.state.terminated.exitCode // 0) != 0 or (.lastState.terminated.exitCode // 0) != 0;
-    def never_started: .state.running == null and .state.terminated == null and
-      .lastState.terminated == null and (.restartCount // 0) == 0;
-    any(.items[].status.initContainerStatuses[]?; .name == "db-check" and failed) and
-    all(.items[].status.initContainerStatuses[]?; .name != "initialize-db" or never_started) and
-    all(.items[].status.containerStatuses[]?; .name != "kaname" or never_started)' <<< "$pods" >/dev/null
-  keys=$(kn get secret/kaname-authn --ignore-not-found -o name)
-  test -z "$keys"
-  assert_no_installation_jobs "$uid"
-  stamp 'Verified unreachable PostgreSQL blocked initialization, application startup, and wrapping key generation'
-  k -n kaname-external-db patch service/postgres --type=json \
-    -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":5432}]'
 }
 
 wait_current_installation() {

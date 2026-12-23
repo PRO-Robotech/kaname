@@ -18,6 +18,7 @@ metadata:
   namespace: kaname-external-db
 data:
   pg_hba.conf: |
+    local replication postgres peer
     local all all trust
     hostnossl all all all reject
     hostssl all all all scram-sha-256

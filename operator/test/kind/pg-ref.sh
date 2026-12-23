@@ -22,29 +22,34 @@ pg_ref_installation() {
     if $ca != "" then .spec.tls.trustBundles.secretRefs += [{name:$ca,key:"ca.crt"}] else . end'
 }
 
-pg_ref_verify_missing() {
-  local name=$1 db_cluster=$2 database=$3 runtime=$4 migrator=$5 role_writer=$6 current uid unexpected
+pg_ref_verify_blocked() {
+  local name=$1 db_cluster=$2 database=$3 runtime=$4 migrator=$5 role_writer=$6 reason=$7 current uid unexpected
   pg_ref_installation "$name" "$db_cluster" "$database" "$runtime" "$migrator" "$role_writer" | kn create -f -
-  kn wait '--for=jsonpath={.status.conditions[?(@.type=="DatabaseReady")].reason}=ClusterPending' \
+  kn wait '--for=jsonpath={.status.conditions[?(@.type=="DatabaseReady")].reason}='"$reason" \
     "kanameinstallation/$name" --timeout=3m
   current=$(kn get "kanameinstallation/$name" -o json)
   uid=$(jq -er '.metadata.uid' <<< "$current")
-  jq -e '
+  jq -e --arg reason "$reason" '
     .metadata.generation as $generation | .status as $status |
     $status.observedGeneration == $generation and
     all(("DatabaseReady", "Ready"); . as $type |
       any($status.conditions[]; .type == $type and .status == "False" and
-        .reason == "ClusterPending" and .observedGeneration == $generation)) and
+        .reason == $reason and .observedGeneration == $generation and
+        ($reason=="ClusterPending" or (.message | contains("bootstrap owner"))))) and
     ($status.migrationRevision // "") == "" and all($status.inventory[]?; .kind != "Job")
   ' <<< "$current" >/dev/null
-  unexpected=$(kn get --ignore-not-found -o name "clusters.postgresql.cnpg.io/$db_cluster" \
+  if [[ $reason == ClusterPending ]]; then
+    unexpected=$(kn get --ignore-not-found -o name "clusters.postgresql.cnpg.io/$db_cluster")
+    [[ -z $unexpected ]]
+  fi
+  unexpected=$(kn get --ignore-not-found -o name \
     "clusters.postgresql.cnpg.io/$name-pg" "databases.postgresql.cnpg.io/$name-pg" \
     "databaseroles.postgresql.cnpg.io/$name-pg-runtime" "databaseroles.postgresql.cnpg.io/$name-pg-migrator" \
     "databaseroles.postgresql.cnpg.io/$name-pg-role-writer" "deploy/$name-api" "secret/$name-authn")
   [[ -z $unexpected ]]
   assert_no_installation_jobs "$uid"
   kn delete "kanameinstallation/$name" --timeout=3m
-  stamp 'Missing clusterRef blocked database preparation, key generation and Pod startup'
+  stamp "Verified clusterRef $reason blocked database preparation, key generation and Pod startup"
 }
 
 pg_ref_create_cluster() {
@@ -157,7 +162,7 @@ pg_verify_cluster_ref() {
   suffix=$(openssl rand -hex 4)
   name="kaname-pgref-$suffix"
   db_cluster="kaname-ci-tenant-pg-$suffix"
-  pg_ref_verify_missing "$name-missing" "$db_cluster" "$database" "$runtime" "$migrator" "$role_writer"
+  pg_ref_verify_blocked "$name-missing" "$db_cluster" "$database" "$runtime" "$migrator" "$role_writer" ClusterPending
 
   image=$(kn get clusters.postgresql.cnpg.io/kaname-pg -o json | jq -er '.spec.imageName')
   pg_ref_create_cluster "$db_cluster" "$bootstrap_database" "$bootstrap_owner" "$image"
@@ -170,6 +175,7 @@ pg_verify_cluster_ref() {
     .databaseOwner == $owner and .tableOwner == $owner and .workMem == "8MB" and .marker == $marker
   ' <<< "$original_before" >/dev/null
   stamp "Independent CNPG Cluster $db_cluster is Ready with a native CA and preexisting data"
+  pg_ref_verify_blocked "$name-conflict" "$db_cluster" "$database" "$runtime" "$bootstrap_owner" "$role_writer" PostgreSQLFailed
 
   pg_ref_installation "$name" "$db_cluster" "$database" "$runtime" "$migrator" "$role_writer" "$ca" | kn create -f -
   kn wait --for=condition=Ready "kanameinstallation/$name" --timeout=10m

@@ -27,6 +27,7 @@ type databaseAccess struct {
 	directLogin          bool
 	elevated             bool
 	canUseTemporary      bool
+	ownsDatabase         bool
 	canCreateSchemas     bool
 	canManageSchema      bool
 	inheritsOrHasRoles   bool
@@ -45,22 +46,42 @@ const databaseAccessQuery = `
 		r.rolcanlogin AND current_user = session_user AND pg_catalog.current_setting('role') = 'none',
 		r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls,
 		pg_catalog.has_database_privilege(r.oid, d.oid, 'TEMPORARY'),
+		d.datdba = r.oid,
 		pg_catalog.has_database_privilege(r.oid, d.oid, 'CREATE'),
-		d.datdba = r.oid OR EXISTS (
+		EXISTS (
 			SELECT FROM pg_catalog.pg_namespace n
 			WHERE n.nspname IN ('public', 'kaname')
 			  AND (n.nspowner = r.oid OR pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE'))
+		) OR EXISTS (
+			SELECT FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = 'kaname' AND (c.relowner = r.oid OR
+				(c.relkind IN ('r', 'p') AND pg_catalog.has_table_privilege(r.oid, c.oid, 'TRIGGER')))
+		) OR EXISTS (
+			SELECT FROM pg_catalog.pg_proc f
+			JOIN pg_catalog.pg_namespace n ON n.oid = f.pronamespace
+			WHERE n.nspname = 'kaname' AND f.proowner = r.oid
 		),
 		r.rolinherit OR EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE member = r.oid),
 		EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE roleid = r.oid),
-		(
-			pg_catalog.to_regclass('goose_db_version') IS NOT NULL OR EXISTS (
+		CASE WHEN pg_catalog.to_regclass('goose_db_version') IS NOT NULL THEN
+			EXISTS (
+				SELECT FROM pg_catalog.pg_class c
+				JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+				WHERE c.oid = pg_catalog.to_regclass('goose_db_version')
+				  AND n.nspname IN ('public', 'kaname') AND c.relkind = 'r'
+				  AND c.relowner = r.oid
+				  AND pg_catalog.has_table_privilege(r.oid, c.oid, 'SELECT')
+				  AND pg_catalog.has_table_privilege(r.oid, c.oid, 'INSERT')
+			)
+		ELSE
+			EXISTS (
 				SELECT FROM pg_catalog.pg_namespace n
 				WHERE n.nspname = pg_catalog.current_schema()
 				  AND n.nspname IN ('public', 'kaname')
 				  AND pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE')
 			)
-		) AND NOT EXISTS (
+		END AND NOT EXISTS (
 			SELECT FROM pg_catalog.pg_namespace n
 			WHERE n.nspname = 'kaname'
 			  AND (n.nspowner <> r.oid
@@ -81,7 +102,7 @@ func openCheckedConnection(ctx context.Context, dsn string, role databaseRole) (
 	var access databaseAccess
 	err = conn.QueryRow(ctx, databaseAccessQuery).Scan(
 		&access.evidence.User, &access.database, &access.evidence.HasSchema, &access.writable,
-		&access.directLogin, &access.elevated, &access.canUseTemporary, &access.canCreateSchemas,
+		&access.directLogin, &access.elevated, &access.canUseTemporary, &access.ownsDatabase, &access.canCreateSchemas,
 		&access.canManageSchema, &access.inheritsOrHasRoles, &access.hasMembers, &access.canPrepareMigrations,
 	)
 	if err != nil {
@@ -116,13 +137,19 @@ func (access databaseAccess) validate(database, user string, role databaseRole) 
 		return errors.New("PostgreSQL login requires TEMPORARY on the database")
 	}
 	if role == migratorDatabaseRole {
-		if !access.canCreateSchemas || !access.canPrepareMigrations {
-			return errors.New("PostgreSQL migration login requires database CREATE and permission to prepare the Kaname schema and version table")
+		if !access.ownsDatabase {
+			return errors.New("PostgreSQL migration login must own the database")
+		}
+		if !access.canCreateSchemas {
+			return errors.New("PostgreSQL migration login requires database CREATE")
+		}
+		if !access.canPrepareMigrations {
+			return errors.New("PostgreSQL migration login needs permission to prepare the Kaname schema and version table")
 		}
 		return nil
 	}
 	switch {
-	case access.canCreateSchemas || access.canManageSchema:
+	case access.ownsDatabase || access.canCreateSchemas || access.canManageSchema:
 		return errors.New("PostgreSQL application login has permanent DDL privileges on the database or application schema")
 	case access.inheritsOrHasRoles:
 		return errors.New("PostgreSQL application login must use NOINHERIT and have no role memberships")

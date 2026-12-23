@@ -114,6 +114,29 @@ pg_ha_diagnostics() {
   " || true
 }
 
+pg_verify_reader_rejected() {
+  local name=kaname-reader generation uid absent
+  installation | jq --arg name "$name" '
+    .metadata.name = $name | .spec.replicas = 1 |
+    .spec.postgres = {provider:"External",database:"kaname",tls:{sslMode:"verify-full"},
+      endpoint:{host:"kaname-pg-ro.kaname.svc",port:5432}, credentials:{
+        runtime:{source:{secret:{name:"kaname-pg-runtime-password"}}},
+        migrator:{source:{secret:{name:"kaname-pg-app"}}},
+        roleWriter:{source:{secret:{name:"kaname-pg-role-writer-password"}}}}} |
+    del(.spec.tls.certificates["postgres-server"], .spec.tls.certificates["postgres-replication"]) |
+    .spec.tls.trustBundles.secretRefs += [{name:"kaname-workload-ca",key:"tls.crt"}]
+  ' | kn create -f -
+  generation=$(kn get "kanameinstallation/$name" -o 'jsonpath={.metadata.generation}')
+  uid=$(kn get "kanameinstallation/$name" -o 'jsonpath={.metadata.uid}')
+  pg_wait 120 'rejection of the CNPG read-only Service' pg_failed_init \
+    "$name" "$generation" db-check DatabaseCheckFailed 'unavailable as a writable database'
+  absent=$(kn get "secret/$name-authn" --ignore-not-found -o name)
+  [[ -z $absent ]]
+  assert_no_installation_jobs "$uid"
+  kn delete "kanameinstallation/$name" --timeout=2m
+  stamp 'Verified db-check rejected a real CNPG standby over TLS before migrations and key generation'
+}
+
 pg_verify_ha() (
   [[ ${profile:-} = cnpg-ha ]] || exit 2
   assert_kind_context
@@ -150,6 +173,7 @@ pg_verify_ha() (
   ' >/dev/null
   pg_wait 60 'the Kaname and CNPG disruption budgets' pg_ha_budgets_ready "$uid" "$cluster_uid"
   stamp 'Verified worker placement, bound PVCs, disruption budgets, writer endpoint and two streaming quorum replicas'
+  pg_verify_reader_rejected
 
   probe=public.kaname_ci_ha_$(openssl rand -hex 8)
   pg_ha_write "CREATE TABLE $probe (marker text PRIMARY KEY); INSERT INTO $probe VALUES ('before');" "$primary"

@@ -31,7 +31,6 @@ pg_lock_cold() {
 pg_lock_release() {
   local released
   [[ ${pg_lock_app:-} =~ ^kaname-ci-init-lock-[[:xdigit:]]{16}$ ]] || return 1
-  pg_admin "ALTER ROLE kaname_migrator IN DATABASE kaname RESET client_connection_check_interval;" || return
   released=$(pg_admin "SELECT pg_terminate_backend(a.pid, 5000)
     FROM pg_locks l JOIN pg_stat_activity a USING (pid)
     WHERE $pg_lock_match AND l.granted AND l.mode = 'ExclusiveLock'
@@ -45,9 +44,6 @@ pg_lock_start() {
   pg_lock_cold
   pg_lock_app=kaname-ci-init-lock-$(openssl rand -hex 8)
   pg_lock_log=$(mktemp "$work/pg-initialization-lock.XXXXXXXX")
-  # A blocked backend can otherwise outlive its Pod until the next socket I/O.
-  # This setting is scoped to the fixture's migration role in this database.
-  pg_admin "ALTER ROLE kaname_migrator IN DATABASE kaname SET client_connection_check_interval = '1s';"
   k -n kaname-external-db exec deployment/postgres -c postgres -- env "PGAPPNAME=$pg_lock_app" \
     PGOPTIONS='-c lock_timeout=8000 -c statement_timeout=610000' PGCONNECT_TIMEOUT=5 \
     psql -XqAtw -v ON_ERROR_STOP=1 -U postgres -d kaname \

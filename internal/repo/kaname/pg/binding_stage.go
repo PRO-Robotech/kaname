@@ -370,6 +370,59 @@ func (p *BindingStageParticipant) stage(ctx context.Context, id domain.AccessBin
 	return p.stageAttempt(ctx, id, converge, nil)
 }
 
+// The verifier runs as the function owner on the same backend after the
+// staging transaction commits. It only needs the columns it compares.
+const bindingStageSpoolSQL = `DO $stage$
+DECLARE
+    verifier_oid oid;
+    verifier name;
+    spool_oid oid;
+    spool_owner oid;
+    prior_path text := pg_catalog.current_setting('search_path');
+BEGIN
+    PERFORM pg_catalog.set_config('search_path', 'pg_catalog,pg_temp', true);
+    CREATE TEMP TABLE kaname_binding_stage(
+        seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        phase integer NOT NULL,
+        body jsonb NOT NULL
+    ) ON COMMIT PRESERVE ROWS;
+
+    SELECT r.oid, r.rolname, spool.oid, spool.relowner
+    INTO verifier_oid, verifier, spool_oid, spool_owner
+    FROM pg_catalog.pg_class protocol
+    JOIN pg_catalog.pg_namespace n ON n.oid=protocol.relnamespace AND n.nspowner=protocol.relowner
+    JOIN pg_catalog.pg_roles r ON r.oid=protocol.relowner
+    JOIN pg_catalog.pg_proc p ON p.pronamespace=n.oid AND p.proowner=r.oid
+    JOIN pg_catalog.pg_class spool ON spool.relnamespace=pg_catalog.pg_my_temp_schema()
+    WHERE protocol.oid='kaname.authority_writer_protocol'::pg_catalog.regclass
+      AND p.oid='kaname.authority_binding_stage_sequence_prepare_v3(pg_catalog.text,pg_catalog.text[],pg_catalog.jsonb,pg_catalog.int4,pg_catalog.int4)'::pg_catalog.regprocedure
+      AND p.prosecdef
+      AND spool.relname='kaname_binding_stage' AND spool.relpersistence='t' AND spool.relkind='r'
+      AND spool.relowner=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=current_user);
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'binding stage verifier owner differs' USING ERRCODE='42501';
+    END IF;
+
+    IF verifier_oid <> spool_owner THEN
+        EXECUTE pg_catalog.format('GRANT SELECT (seq, body) ON TABLE pg_temp.kaname_binding_stage TO %I', verifier);
+    END IF;
+
+    IF EXISTS (
+        SELECT FROM pg_catalog.pg_class c CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) acl
+        WHERE c.oid=spool_oid AND acl.grantee<>spool_owner
+    ) OR (
+        SELECT pg_catalog.count(*)=CASE WHEN verifier_oid=spool_owner THEN 0 ELSE 2 END
+           AND COALESCE(pg_catalog.bool_and(a.attname IN ('seq','body') AND acl.grantee=verifier_oid
+                AND acl.grantor=spool_owner AND acl.privilege_type='SELECT' AND NOT acl.is_grantable), true)
+        FROM pg_catalog.pg_attribute a CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
+        WHERE a.attrelid=spool_oid AND acl.grantee<>spool_owner
+    ) IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'binding stage verifier column grants differ' USING ERRCODE='42501';
+    END IF;
+    PERFORM pg_catalog.set_config('search_path', prior_path, true);
+END;
+$stage$`
+
 func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.AccessBindingID, converge bool, conflict *bindingSnapshotConflict) (result *bindingStage, err error) {
 	conn, err := p.owner.repo.master.Acquire(ctx)
 	if err != nil {
@@ -396,7 +449,7 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 		_ = tx.Rollback(cleanup)
 	}()
 	// CREATE без IF NOT EXISTS: чужой заранее созданный temp spool не принимается.
-	if _, err = tx.Exec(ctx, `CREATE TEMP TABLE kaname_binding_stage(seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,phase integer NOT NULL,body jsonb NOT NULL) ON COMMIT PRESERVE ROWS`); err != nil {
+	if _, err = tx.Exec(ctx, bindingStageSpoolSQL); err != nil {
 		return nil, err
 	}
 	if err = createGrantChildSpool(ctx, tx); err != nil {

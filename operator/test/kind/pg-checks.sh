@@ -85,6 +85,42 @@ pg_verify_database() {
   stamp "Verified PostgreSQL 16 writer $endpoint, schema ownership, three limited logins and TLS sessions"
   pg_verify_migrations
   pg_verify_logins
+  pg_verify_binding_convergence "$uid"
+}
+
+# Ready does not cover background reconciliation. Only the replica holding
+# the singleton lock reports its census. Never print raw application logs.
+pg_binding_census() {
+  local uid=$1 pods pod
+  pods=$(api_pods_for_current_revision "$uid" | jq -er '
+    .items | select(length == 2 and all(.[];
+      any(.status.containerStatuses[]?; .name=="kaname" and .ready))) | .[].metadata.name') || return
+  for pod in $pods; do
+    kn --request-timeout=15s logs "$pod" -c kaname --tail=-1 |
+      jq -Rc 'fromjson? | select(.component=="p8_backfill" and has("bindings_examined")) |
+        {level,bindings_examined,bindings_reconciled,bindings_deferred,bindings_failed,chunks}' || return
+  done
+}
+
+pg_verify_binding_convergence() {
+  local uid=$1 censuses deadline=$((SECONDS + 360))
+  while ((SECONDS < deadline)); do
+    censuses=$(pg_binding_census "$uid")
+    if [[ -n $censuses ]]; then
+      if ! jq -se 'all(.[];
+        .level=="INFO" and .bindings_examined>0 and .chunks>0 and
+        .bindings_reconciled==.bindings_examined and .bindings_deferred==0 and .bindings_failed==0
+      )' <<< "$censuses" >/dev/null; then
+        printf 'PostgreSQL binding reconciliation failed: %s\n' "$censuses" >&2
+        return 1
+      fi
+      stamp "Verified PostgreSQL binding reconciliation: $(jq -sc . <<< "$censuses")"
+      return 0
+    fi
+    sleep 5
+  done
+  echo 'No binding reconciliation census from the current Kaname replicas' >&2
+  return 1
 }
 
 # Reuse the exact read-only volumes and ServiceAccount of the current API.
