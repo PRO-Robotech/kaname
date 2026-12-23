@@ -25,11 +25,25 @@ SELECT jsonb_build_object(
                                    ORDER BY grantee, privilege_type, is_grantable)
                   FROM aclexplode(coalesce(d.datacl, acldefault('d', d.datdba)))),
   'schemaOwner', (SELECT nspowner::regrole FROM pg_namespace WHERE nspname = 'kaname'),
+  'markerTableOwner', (SELECT relowner::regrole FROM pg_class WHERE oid = 'kind_restore_fixture.marker'::regclass),
   'versions', (SELECT jsonb_agg(version_id ORDER BY version_id)
                FROM public.goose_db_version WHERE is_applied AND version_id > 0),
   'runtimeReadsMigrationVersion', has_column_privilege('kaname_runtime', 'public.goose_db_version', 'version_id', 'SELECT'),
   'authorityPhase', (SELECT phase FROM kaname.authority_semantic_identity WHERE singleton),
   'marker', (SELECT value FROM kind_restore_fixture.marker WHERE singleton)
+)
+FROM pg_database d WHERE d.datname = current_database();
+SQL
+}
+
+pg_restore_identity_sql() {
+  cat <<'SQL'
+SELECT jsonb_build_object(
+  'database', d.oid,
+  'authority', 'kaname.authority_semantic_identity'::regclass::oid,
+  'bindings', 'kaname.access_bindings'::regclass::oid,
+  'migrations', 'public.goose_db_version'::regclass::oid,
+  'marker', 'kind_restore_fixture.marker'::regclass::oid
 )
 FROM pg_database d WHERE d.datname = current_database();
 SQL
@@ -48,8 +62,10 @@ pg_record_external() {
     COMMIT;" >/dev/null
   pg_restore_source_resources > "$work/pg-external-resources"
   pg_admin "$(pg_restore_state_sql)" > "$work/pg-external-state"
+  pg_admin "$(pg_restore_identity_sql)" > "$work/pg-external-identity"
   jq -e --arg marker "$revision" '
     .databaseOwner == "kaname_migrator" and .schemaOwner == "kaname_migrator" and
+    .markerTableOwner == "kaname_migrator" and
     (.versions | type == "array" and length > 0) and .runtimeReadsMigrationVersion and
     .authorityPhase == "active" and .marker == $marker
   ' "$work/pg-external-state" >/dev/null
@@ -57,13 +73,21 @@ pg_record_external() {
 }
 
 pg_restore_compare_source() {
-  pg_restore_source_resources | diff -u "$work/pg-external-resources" -
-  pg_admin "$(pg_restore_state_sql)" | diff -u "$work/pg-external-state" -
+  pg_restore_source_resources | diff -u "$work/pg-external-resources" - || return
+  pg_admin "$(pg_restore_state_sql)" | cmp -s "$work/pg-external-state" - || {
+    printf 'Source PostgreSQL state changed during recovery\n' >&2
+    return 1
+  }
+  pg_admin "$(pg_restore_identity_sql)" | cmp -s "$work/pg-external-identity" - || {
+    printf 'Source PostgreSQL object identities changed during recovery\n' >&2
+    return 1
+  }
 }
 
-pg_restore_copy_database() {
+pg_restore_physical() {
   # A physical backup preserves object identities used by the authority catalog.
   # Use a new data directory, socket and TLS port inside this disposable fixture.
+  # shellcheck disable=SC2016 # The PostgreSQL container expands this script.
   k -n kaname-external-db exec deployment/postgres -c postgres -- timeout 180 sh -ec '
     copy=/tmp/kaname-pg-restore
     test ! -e "$copy"
@@ -72,14 +96,87 @@ pg_restore_copy_database() {
     pg_ctl -D "$copy" -l /tmp/kaname-pg-restore.log -t 60 -w \
       -o "-p 55432 -k /tmp -c ssl=on -c ssl_cert_file=/pg-tls/tls.crt -c ssl_key_file=/pg-tls/tls.key -c hba_file=/etc/postgres/pg_hba.conf" start
   '
-  pg_restore_sql "$(pg_restore_state_sql)" | diff -u "$work/pg-external-state" -
-  pg_restore_sql 'CREATE TABLE kind_restore_fixture.restored_only (id integer)'
-  test "$(pg_admin "SELECT to_regclass('kind_restore_fixture.restored_only') IS NULL")" = t
+}
+
+pg_restore_logical() {
+  local database=$1
+  # The second server already has the fixture's distinct logins. A new database
+  # from template0 exercises archive restore with fresh database and relation OIDs.
+  # shellcheck disable=SC2016 # The PostgreSQL container expands this script.
+  k -n kaname-external-db exec deployment/postgres -c postgres -- timeout 180 sh -ec '
+    database=$1
+    archive=$(mktemp)
+    trap "rm -f -- \"$archive\"" EXIT
+    if ! pg_dump -w -U postgres -p 5432 -d kaname -Fc -f "$archive" 2>/dev/null; then
+      printf "Could not dump the source PostgreSQL database\n" >&2
+      exit 1
+    fi
+    # A restore into an explicitly named database applies object grants. Its
+    # database-level owner and grants are provisioned as in the source fixture.
+    psql -Xqw -v ON_ERROR_STOP=1 -h /tmp -p 55432 -U postgres -d postgres -v database="$database" <<"SQL"
+CREATE DATABASE :"database" WITH OWNER kaname_migrator TEMPLATE template0;
+REVOKE ALL ON DATABASE :"database" FROM PUBLIC;
+GRANT CONNECT, TEMPORARY ON DATABASE :"database" TO kaname_runtime, kaname_role_writer;
+SQL
+    if ! pg_restore -w -U postgres -h /tmp -p 55432 -d "$database" --single-transaction --exit-on-error "$archive" 2>/dev/null; then
+      printf "Could not restore the PostgreSQL archive into the new database\n" >&2
+      exit 1
+    fi
+  ' sh "$database"
 }
 
 pg_restore_sql() {
+  local database=$1 sql=$2
   k -n kaname-external-db exec deployment/postgres -c postgres -- \
-    psql -XqAtw -v ON_ERROR_STOP=1 -h /tmp -p 55432 -U postgres -d kaname -c "$1"
+    psql -XqAtw -v ON_ERROR_STOP=1 -h /tmp -p 55432 -U postgres -d "$database" -c "$sql"
+}
+
+pg_restore_verify_function_acls() {
+  local database=$1 result
+  # Force the regression to exercise implicit defaults. Probe the two rejection
+  # paths transactionally, before any application connection or migration.
+  result=$(pg_restore_sql "$database" "
+    BEGIN;
+    SET LOCAL ROLE kaname_migrator;
+    SELECT count(*) = 4 AND bool_and(proacl IS NULL AND proowner=current_user::regrole)
+    FROM pg_catalog.pg_proc
+    WHERE oid IN (
+      'kaname.authority_access_label_fact_fresh_v1(text,text,text,text)'::regprocedure,
+      'kaname.authority_role_own_retention_prepare_v1(integer,integer,integer)'::regprocedure,
+      'kaname.authority_role_own_retention_verify_v1(jsonb,integer)'::regprocedure,
+      'kaname.authority_role_gen1_installation_required_v1()'::regprocedure);
+    SELECT kaname._authority_full_contract_storage_v3() AND kaname.authority_access_label_storage_valid_v1();
+    SAVEPOINT original_acl;
+    REVOKE EXECUTE ON FUNCTION kaname.authority_access_label_fact_fresh_v1(text,text,text,text) FROM PUBLIC;
+    SELECT NOT kaname._authority_full_contract_storage_v3();
+    ROLLBACK TO original_acl;
+    GRANT EXECUTE ON FUNCTION kaname.authority_role_own_retention_verify_v1(jsonb,integer) TO kaname_runtime;
+    SELECT NOT kaname.authority_access_label_storage_valid_v1();
+    ROLLBACK;")
+  [[ $result == $'t\nt\nt\nt' ]] || {
+    printf 'Logical restore failed the default, revoked or additional function privilege checks\n' >&2
+    return 1
+  }
+  stamp 'Logical restore verified four implicit function ACLs and rejected revoked and extra privileges'
+}
+
+pg_restore_assert_state() {
+  local database=$1
+  pg_restore_sql "$database" "$(pg_restore_state_sql)" | cmp -s "$work/pg-external-state" - || {
+    printf 'Restored PostgreSQL owners, grants, migration history or fixture data differ in %s\n' "$database" >&2
+    return 1
+  }
+}
+
+pg_restore_assert_isolation() {
+  local database=$1
+  pg_restore_sql "$database" 'BEGIN;
+    SET LOCAL ROLE kaname_migrator;
+    CREATE TABLE kind_restore_fixture.restored_only (id integer PRIMARY KEY);
+    INSERT INTO kind_restore_fixture.restored_only VALUES (1);
+    COMMIT;'
+  test "$(pg_restore_sql "$database" 'SELECT id = 1 FROM kind_restore_fixture.restored_only')" = t
+  test "$(pg_admin "SELECT to_regclass('kind_restore_fixture.restored_only') IS NULL")" = t
 }
 
 pg_restore_workload_pods() {
@@ -115,25 +212,22 @@ print("Restored user signed in and listed their current session over mTLS; anony
 PYTHON
 }
 
-pg_verify_restore() (
-  [[ $profile = external ]]
-  assert_kind_context
-  local original suffix name resource current uid generated
+pg_restore_binding_census() {
+  local pod=$1
+  kn --request-timeout=15s logs "$pod" -c kaname --tail=-1 |
+    jq -eRc 'fromjson? | objects | select(.component == "p8_backfill" and has("bindings_examined")) |
+      {level,bindings_examined,bindings_reconciled,bindings_deferred,bindings_failed,chunks}'
+}
+
+pg_restore_verify_application() (
+  local database=$1 method=$2 name=$3 resource="kanameinstallation/$3"
+  local current uid generated deployment_revision pod censuses
   # shellcheck disable=SC2034 # forward and cleanup_forwards use this array.
   forwards=()
   trap cleanup_forwards EXIT
-  original=$(kn get kanameinstallation/kaname --ignore-not-found -o name)
-  [[ -z $original ]]
-  pg_restore_compare_source
-  pg_restore_copy_database
-  stamp 'Restored the external database with its owners, grants, data and migration history'
-
-  suffix=$(openssl rand -hex 4)
-  name="kaname-recovery-$suffix"
-  resource="kanameinstallation/$name"
-  installation | jq --arg name "$name" '
+  installation | jq --arg name "$name" --arg database "$database" '
     .metadata.name = $name | .spec.replicas = 1 |
-    .spec.postgres.endpoint.port = 6433
+    .spec.postgres.database = $database | .spec.postgres.endpoint.port = 6433
   ' | kn create -f -
   kn wait '--for=jsonpath={.status.conditions[?(@.type=="Ready")].reason}=KeyRecoveryRequired' \
     "$resource" --timeout=100s
@@ -155,7 +249,7 @@ pg_verify_restore() (
   generated=$(kn get "secret/$name-authn" --ignore-not-found -o name)
   [[ -z $generated ]]
   assert_no_installation_jobs "$uid"
-  stamp 'Restored schema blocked application startup and generation of replacement keys'
+  stamp "$method restore reached KeyRecoveryRequired and blocked application startup and replacement keys"
 
   kn patch "$resource" --type=json --patch '[{"op":"replace","path":"/spec/access/encryptionKeys/source",
     "value":{"secret":{"name":"kaname-authn"}}}]'
@@ -167,26 +261,71 @@ pg_verify_restore() (
     all(("DatabaseReady", "MigrationsReady", "Ready"); . as $type | any($status.conditions[];
       .type == $type and .status == "True" and .observedGeneration == $generation))
   ' >/dev/null
-  local deployment_revision
   deployment_revision=$(kn get "deploy/$name-api" -o json | jq -er --arg uid "$uid" '
     select(any(.metadata.ownerReferences[]?; .uid == $uid and .controller)) |
     .spec.template.metadata.annotations["install.kaname.cloud/revision"]')
-  pg_restore_workload_pods "$uid" | jq -e --arg revision "$deployment_revision" '
-    [.items[] | select(.metadata.annotations["install.kaname.cloud/revision"] == $revision)] |
-    length == 1 and all(.[]; any(.spec.volumes[]?; .name == "authn" and .secret.secretName == "kaname-authn" and
-      .secret.optional != true) and all(.spec.volumes[]?; .name != "authn-ready") and
-      any(.spec.containers[] | select(.name == "kaname") | .env[];
-        .name == "KANAME_PG_DATABASE" and .value == "kaname") and
-      any(.spec.containers[] | select(.name == "kaname") | .env[];
-        .name == "KANAME_PG_PORT" and .value == "6433") and
-      any(.status.containerStatuses[]?; .name == "kaname" and .ready))
-  ' >/dev/null
+  pod=$(pg_restore_workload_pods "$uid" |
+    jq -er --arg revision "$deployment_revision" --arg database "$database" '
+      [.items[] | select(.metadata.annotations["install.kaname.cloud/revision"] == $revision)] |
+      select(length == 1) | .[0] |
+      select(any(.spec.volumes[]?; .name == "authn" and .secret.secretName == "kaname-authn" and
+        .secret.optional != true) and all(.spec.volumes[]?; .name != "authn-ready") and
+        any(.spec.containers[] | select(.name == "kaname") | .env[];
+          .name == "KANAME_PG_DATABASE" and .value == $database) and
+        any(.spec.containers[] | select(.name == "kaname") | .env[];
+          .name == "KANAME_PG_PORT" and .value == "6433") and
+        any(.status.containerStatuses[]?; .name == "kaname" and .ready)) |
+      .metadata.name')
   assert_no_installation_jobs "$uid"
   pg_restore_protected_session "$name"
+  censuses=$(pg_wait 360 "$method restore binding reconciliation" pg_restore_binding_census "$pod")
+  if ! jq -se 'length > 0 and all(.[];
+    .level == "INFO" and .bindings_examined > 0 and .chunks > 0 and
+    .bindings_reconciled == .bindings_examined and .bindings_deferred == 0 and .bindings_failed == 0
+  )' <<< "$censuses" >/dev/null; then
+    printf '%s restore binding reconciliation failed: %s\n' "$method" "$censuses" >&2
+    return 1
+  fi
+  stamp "$method restore binding reconciliation: $(jq -sc . <<< "$censuses")"
+  test "$(pg_restore_sql "$database" "
+    SELECT count(DISTINCT usename) = 2 AND bool_and(ssl)
+    FROM pg_stat_activity JOIN pg_stat_ssl USING (pid)
+    WHERE datname = current_database() AND usename IN ('kaname_runtime', 'kaname_role_writer')")" = t
   kn delete "$resource" --timeout=2m
-  pg_restore_sql "$(pg_restore_state_sql)" | diff -u "$work/pg-external-state" -
+  pg_restore_assert_state "$database"
   pg_restore_compare_source
+)
+
+pg_verify_restore() {
+  [[ $profile = external ]]
+  assert_kind_context
+  local original suffix database
+  original=$(kn get kanameinstallation/kaname --ignore-not-found -o name)
+  [[ -z $original ]]
+  pg_restore_compare_source
+
+  suffix=$(openssl rand -hex 4)
+  pg_restore_physical
+  pg_restore_assert_state kaname
+  pg_restore_sql kaname "$(pg_restore_identity_sql)" | cmp -s "$work/pg-external-identity" -
+  pg_restore_assert_isolation kaname
+  stamp 'Physical restore preserved PostgreSQL owners, grants, data, migration history and object identities'
+  pg_restore_verify_application kaname Physical "kaname-recovery-$suffix"
+
+  database="kaname_logical_restore_$suffix"
+  pg_restore_logical "$database"
+  pg_restore_assert_state "$database"
+  pg_restore_verify_function_acls "$database"
+  pg_restore_sql "$database" "$(pg_restore_identity_sql)" |
+    jq -e --slurpfile source "$work/pg-external-identity" '
+      keys == ($source[0] | keys) and
+      all(to_entries[]; .key as $name | .value != $source[0][$name])
+    ' >/dev/null
+  pg_restore_assert_isolation "$database"
+  stamp 'Logical pg_dump/pg_restore preserved PostgreSQL owners, grants, data and migration history with new object identities'
+  pg_restore_verify_application "$database" Logical "kaname-logical-recovery-$suffix"
+
   k -n kaname-external-db exec deployment/postgres -c postgres -- \
     pg_ctl -D /tmp/kaname-pg-restore -m fast -w stop
-  stamp 'Restored Kaname started with the original wrapping keys and retained source resources were unchanged'
-)
+  stamp 'Both restored installations started with the original wrapping keys and the retained source was unchanged'
+}

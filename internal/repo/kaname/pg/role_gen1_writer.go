@@ -104,9 +104,11 @@ SELECT EXISTS(SELECT FROM authority_owner o JOIN pg_catalog.pg_proc p ON p.prona
       AND p.prorettype='boolean'::regtype AND NOT p.proretset
       AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
       AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='2d46668e4e308425e4ea040de43f3197cba57ed68d9b282a72dc035a435ae9b8'
-      AND EXISTS(SELECT FROM pg_catalog.aclexplode(p.proacl) a WHERE a.grantee=0 AND a.grantor=p.proowner
+      AND EXISTS(SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+        WHERE a.grantee=0 AND a.grantor=p.proowner
         AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)
-      AND NOT EXISTS(SELECT FROM pg_catalog.aclexplode(p.proacl) a WHERE a.grantee NOT IN (0,p.proowner)))
+      AND NOT EXISTS(SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+        WHERE a.grantee NOT IN (0,p.proowner)))
  AND EXISTS(SELECT FROM authority_owner o JOIN pg_catalog.pg_class c ON c.relnamespace=o.namespace AND c.relowner=o.owner
     WHERE c.relname='authority_role_gen1_installation' AND c.relkind='r' AND c.relpersistence='p'
       AND NOT EXISTS(SELECT FROM pg_catalog.aclexplode(coalesce(c.relacl,pg_catalog.acldefault('r',c.relowner))) a
