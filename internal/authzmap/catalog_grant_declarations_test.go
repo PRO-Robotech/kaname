@@ -1418,10 +1418,8 @@ func TestCatalogGrantWithdrawalsJoinProduction(t *testing.T) {
 				}
 			case iamv1.SAKeyService_Revoke_FullMethodName:
 				expansionMethods = []string{iamv1.SAKeyService_Issue_FullMethodName}
-			case iamv1.UserService_Delete_FullMethodName:
-				expansionMethods = []string{iamv1.UserService_Invite_FullMethodName}
-			case iamv1.UserService_RemoveFromAccount_FullMethodName:
-				expansionMethods = []string{iamv1.UserService_Invite_FullMethodName, iamv1.MembershipService_Create_FullMethodName}
+			case iamv1.UserService_Delete_FullMethodName, iamv1.UserService_RemoveFromAccount_FullMethodName:
+				expansionMethods = []string{iamv1.MembershipService_Create_FullMethodName}
 			case iamv1.UserService_Block_FullMethodName, iamv1.UserService_ResetAccessKeys_FullMethodName:
 				expansionMethods = []string{iamv1.UserService_ResetSecondFactor_FullMethodName, iamv1.UserService_Unblock_FullMethodName}
 			case iamv1.AccountService_Delete_FullMethodName:

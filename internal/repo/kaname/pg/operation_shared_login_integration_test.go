@@ -26,6 +26,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/tokenpolicy"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
@@ -210,13 +211,13 @@ func TestOperationTarget_SharedMembershipRefusals(t *testing.T) {
 	create := user.NewInviteUserUseCase(storage, repo, grantInvitation(l.a)).
 		WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 5, Window: time.Hour}, nil).
 		WithObjectReconciler(rec)
-	in := user.InviteUserInput{AccountID: l.a, Email: "member@example.org", ProjectID: domain.ProjectID(pid), RoleID: domain.SystemViewerRoleID}
-	op, err := create.Execute(writer, in)
+	in := membershipapp.CreateInput{AccountID: l.a, Email: "member@example.org", ProjectID: domain.ProjectID(pid), RoleID: domain.SystemViewerRoleID}
+	op, err := create.CreateMembership(writer, in)
 	require.NoError(t, err)
 	require.Nil(t, awaitOperation(t, ctx, repo, op.ID).Error)
 	var uid, bid string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT subject_id,id FROM kaname.access_bindings WHERE resource_id=$1 AND role_id=$2`, pid, string(in.RoleID)).Scan(&uid, &bid))
-	again, err := create.Execute(writer, in)
+	again, err := create.CreateMembership(writer, in)
 	require.NoError(t, err)
 	duplicate := awaitOperation(t, ctx, repo, again.ID)
 	require.Equal(t, int32(codes.AlreadyExists), duplicate.Error.GetCode(), "%v", duplicate.Error)
@@ -237,7 +238,7 @@ func TestOperationTarget_SharedMembershipRefusals(t *testing.T) {
 	require.Equal(t, "1", info.Metadata["blocking_binding_count"])
 	checkHoldDetail(t, read(remove.ID), "")
 
-	unbound, err := create.Execute(writer, user.InviteUserInput{AccountID: l.a, Email: "unbound@example.org"})
+	unbound, err := create.CreateMembership(writer, membershipapp.CreateInput{AccountID: l.a, Email: "unbound@example.org"})
 	require.NoError(t, err)
 	require.Nil(t, awaitOperation(t, ctx, repo, unbound.ID).Error)
 	var person string

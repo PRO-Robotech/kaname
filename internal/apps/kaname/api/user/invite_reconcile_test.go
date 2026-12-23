@@ -9,11 +9,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
 type inviteReconcileRecorder struct {
-	ObjectReconciler
 	objectTypes []string
 	bindingID   domain.AccessBindingID
 	grantError  error
@@ -51,7 +51,7 @@ func TestInvite_FinishesAfterGrantReconcileDeadline(t *testing.T) {
 		WithInviteMailRateLimit(cmMailLimit, nil).
 		WithObjectReconciler(reconciler)
 
-	op, err := uc.Execute(inviteCtx(), InviteUserInput{
+	op, err := uc.CreateMembership(inviteCtx(), membershipapp.CreateInput{
 		AccountID: invPrincAccount,
 		Email:     inviteLogEmail,
 		ProjectID: inviteLogProject,

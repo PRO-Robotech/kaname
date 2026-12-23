@@ -375,8 +375,6 @@ func RegisterDefaults(v *viper.Viper) {
 	// Ключ объявлен ЗДЕСЬ, потому что без объявления переменная окружения
 	// `KANAME_INVITE__TTL` не связывается вовсе: viper связывает то, что знает.
 	v.SetDefault("invite.ttl", time.Duration(0))
-	// Enable explicitly after migrating clients to MembershipService.Create.
-	v.SetDefault("invite.disable-legacy-rpc", false)
 	// invite.mail-rate-limit — ограничение частоты писем на адрес (ID-MAIL-1,
 	// Р14, MAIL-42/43). Умолчание объявлено ЗДЕСЬ и положительно: молчащий
 	// профиль ограничение не снимает, а явный ноль доезжает до поля нулём и

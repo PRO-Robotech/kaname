@@ -137,7 +137,7 @@
 | пункт | класс | решение | механизм | проба |
 |---|---|---|---|---|
 | A198-1 | U | Р1, Р2 — истёкшая строка остаётся | истечение вычисляется, строка не удаляется — `internal/repo/kaname/pg/user_repo.go:716` | `TestA198_01_ExpiredInviteAddressIsTheOneRefusalAndNothingChanges`, `TestA198_03_RemovingTheRowReleasesTheRegistration` |
-| A198-2 | UN | Р3, Р5 — продление одним правилом | одно выражение срока на всех ветвях — `user_repo.go:629`…`:631` | `TestA198_05_TheSecondVerbExtendsTheDeadlineTheSameWay`, `TestA198_06_ReInvitingNeverShortensTheDeadline`, `TestA198_07_ReInvitingARedeemedRowChangesNothing` |
+| A198-2 | UN | Р3, Р5 — продление одним правилом | одно выражение срока на всех ветвях — `user_repo.go:629`…`:631` | `TestA198_05_CreateMembershipExtendsTheDeadlineAndKeepsTheMembershipID`, `TestA198_06_ReInvitingNeverShortensTheDeadline`, `TestA198_07_ReInvitingARedeemedRowChangesNothing` |
 
 ## §13 `first-password-from-a-live-session.md` — `72825c63`
 

@@ -298,7 +298,7 @@ ID трассируются в имена проб: `CAP-<NN>`. ID стабил�
 
 **Given** `target` существует, активен, администратором кластера не является
 **And** отображаемое имя `target` — `CAP target {{runId}}` (непусто; задано посевом §4
-приглашением `UserService.Invite` с полем `displayName` и сохранено активацией)
+приглашением `MembershipService.Create` с полем `displayName` и сохранено активацией)
 
 **When** `h-admin/2` вызывает `POST /iam/v1/cluster/admins` с телом:
   - `subjectType` = `USER`
@@ -794,7 +794,7 @@ REST-фронте службы не конструируемы
 | ID | что производит «Тогда» | координата | чем измерено / исход |
 |---|---|---|---|
 | CAP-01, 02 | сценарии чтения + дверь + транспорт | З3, З5; новый обработчик близнеца | заказан: `kaname#661` |
-| CAP-03 | `GrantAdminUseCase`, операция `iop`, перечень с почтой; `subjectDisplayName` | З3, З17; Н1; имя `target` — `UserService.Invite` (`display_name`, `invite.go`) и сохранение активацией (`ActivateInvite`, `COALESCE(NULLIF($2,''), display_name)`, `user_repo.go:678`) | почта — есть (`cluster_admin_grant_reader.go`); имя в ответе — **заказан** `kaname#661` (транспорт); посев имени — **заказан** `kaname#661` (§4) |
+| CAP-03 | `GrantAdminUseCase`, операция `iop`, перечень с почтой; `subjectDisplayName` | З3, З17; Н1; имя `target` — `MembershipService.Create` (`display_name`, `invite.go`) и сохранение активацией (`ActivateInvite`, `COALESCE(NULLIF($2,''), display_name)`, `user_repo.go:678`) | почта — есть (`cluster_admin_grant_reader.go`); имя в ответе — **заказан** `kaname#661` (транспорт); посев имени — **заказан** `kaname#661` (§4) |
 | CAP-04, 06 | идемпотентность и реактивация по UNIQUE + CAS | `cluster_admin_grant_writer.go` `Grant`/`Reactivate`; `changed` в `grant_admin.go` | есть; проба через близнеца — `kaname#661` |
 | CAP-05 | `RevokeAdminUseCase`, аудит снятия | З9, З12 | есть |
 | CAP-07 | дверь (карта из аннотаций Р1) + `RequireClusterAdmin` | З4, З5 | есть механизм; аннотации — `kaname#661`; слот `h-plain` — **заказан** `kaname#661` (посев §4) |
@@ -830,8 +830,8 @@ REST-фронте службы не конструируемы
   доказательство её видимости модели — тем же порядком, что у соседних слотов.
 - **Имя `target`.** Самостоятельная регистрация полосой поле `displayName` отвергает как лишнее
   (`loginlanehttp/register_test.go`), правка человека имя не меняет (`UpdateUserRequest` —
-  только `labels`). Поэтому `target` заводится **приглашением**: `POST /iam/v1/users:invite`
-  (`UserService.Invite`) под предъявителем слота-админа в его личный аккаунт, тело —
+  только `labels`). Поэтому `target` заводится **приглашением**: `POST /iam/v1/memberships`
+  (`MembershipService.Create`) под предъявителем слота-админа в его личный аккаунт, тело —
   `accountId`, `email` = адрес `target` с `{{runId}}`, `displayName = "CAP target {{runId}}"`;
   затем `target` регистрируется полосой тем же адресом и подтверждает адрес кодом письма —
   активация строку приглашения не переименовывает (пустое имя активации сохраняет прежнее).

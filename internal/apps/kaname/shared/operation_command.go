@@ -97,8 +97,6 @@ func OperationCommandAtAdmission(ctx context.Context, metadata *anypb.Any) (Oper
 			return OperationCommand{}, false
 		}
 		return create("iam.accessBinding", m.AccessBindingId, parent)
-		// Invitations can reuse an existing person. Their candidate ID is not a
-		// new global person and cannot attach the invitation to that person.
 	case *iamv1.UpdateAccountMetadata:
 		return point("iam.account", m.AccountId)
 	case *iamv1.SuspendAccountMetadata:
@@ -113,13 +111,13 @@ func OperationCommandAtAdmission(ctx context.Context, metadata *anypb.Any) (Oper
 		return point("iam.account", m.AccountId)
 	case *iamv1.RevokeGrantDelegationMetadata:
 		return point("iam.account", m.AccountId)
-	case *iamv1.InviteUserMetadata:
-		return point("iam.account", m.AccountId)
 	case *iamv1.ResendInviteMetadata:
 		return point("iam.account", m.AccountId)
 	case *iamv1.RemoveUserFromAccountMetadata:
 		return point("iam.account", m.AccountId)
 	case *iamv1.CreateMembershipMetadata:
+		// Invitations can reuse an existing person. Their candidate ID
+		// cannot attach the operation to that person.
 		return point("iam.account", m.AccountId)
 	case *iamv1.UpdateProjectMetadata:
 		return point("iam.project", m.ProjectId)

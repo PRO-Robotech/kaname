@@ -259,7 +259,7 @@ kubectl -n kacho logs -l app=kaname --since=30m | grep 'owner-binding reconcile 
 2. **`invite_status = PENDING` и `invite_expires_at` в прошлом** либо исход `invite-not-valid`
    → приглашение истекло или снято до подтверждения: верный код отвергается
    `INVITE_NOT_VALID`, исход откатывается, и участником человек не становится. Лечится новым
-   приглашением (`UserService.Invite` либо `MembershipService.Create`).
+   приглашением (`MembershipService.Create`).
 3. **Личность `ACTIVE`, членство есть, а прав нет** → в журнале `owner-binding reconcile
    failed (sweep will retry)`: материализация привязки после коммита не прошла. Исход
    регистрации и подтверждения она не гейтит — намерение лежит в очереди сверки той же

@@ -635,7 +635,7 @@ pg_additional = [
     "TestForwardAllocationReceiptCannotCommitUnappliedOrReplay",
     "TestForwardAllocationReceiptGooseRoundTrip",
     "TestForwardAllocationReceiptOriginalPrivilegesAndSignedBoundary",
-    "TestFreshInviteGrantThroughBothDoors",
+    "TestFreshInviteGrantThroughMembershipCreate",
     "TestFullAccountCreateProtectedApplyAndGrant",
     "TestFullAccountCreateRequiresGrantForNewHolders",
     "TestFullBindingMetadataLabelGrant",

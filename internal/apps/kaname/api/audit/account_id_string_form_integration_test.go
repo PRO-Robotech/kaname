@@ -515,8 +515,8 @@ func aid29Sites(env *testEnv, caller, member domain.UserID) []aid29Site {
 			return err
 		}},
 		{"user/invite.go", func(ctx context.Context, rel *relationDouble, id string) error {
-			_, err := userapp.NewInviteUserUseCase(env.repo, env.opsRepo, rel).WithRelationStore(rel, logger).
-				Execute(ctx, userapp.InviteUserInput{AccountID: domain.AccountID(id), Email: "aid29-invitee@example.invalid"})
+			_, err := userapp.NewInviteUserUseCase(env.repo, env.opsRepo, rel).WithLogger(logger).
+				CreateMembership(ctx, membershipapp.CreateInput{AccountID: domain.AccountID(id), Email: "aid29-invitee@example.invalid"})
 			return err
 		}},
 		{"user/remove_from_account.go", func(ctx context.Context, _ *relationDouble, id string) error {

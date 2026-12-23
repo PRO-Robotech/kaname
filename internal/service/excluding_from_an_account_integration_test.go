@@ -66,7 +66,7 @@ func TestExcludingFromAnAccountIsReachableFromInsideThatAccountOnly(t *testing.T
 	// источник per-RPC решения края. Литерал означал бы, что проба утверждает о
 	// СВОЁМ представлении гейта, а не о действующем.
 	exclRel, exclType := actingAsGateFromCatalog(t, "kaname.cloud.iam.v1.UserService/RemoveFromAccount")
-	admitRel, admitType := actingAsGateFromCatalog(t, "kaname.cloud.iam.v1.UserService/Invite")
+	admitRel, admitType := actingAsGateFromCatalog(t, "kaname.cloud.iam.v1.MembershipService/Create")
 	require.Equalf(t, "account", exclType,
 		"исключение гейтится не на объекте аккаунта (%s) — предмет пробы сменился", exclType)
 	require.Equalf(t, "account", admitType,

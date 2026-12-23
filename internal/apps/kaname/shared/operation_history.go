@@ -15,6 +15,8 @@ import (
 
 const iamOperationTypePrefix = "type.googleapis.com/kaname.cloud.iam.v1."
 
+const archivedInviteType = iamOperationTypePrefix + "InviteUserMetadata"
+
 // Only entries reviewed here may label an action. The service and result
 // columns are checked against the RPC descriptors. The internal and public
 // cluster routes intentionally share the same metadata and response types.
@@ -66,7 +68,6 @@ var operationKinds = map[string]operationKind{
 	"DisableServiceAccountMetadata":   {action: "Disable", response: "ServiceAccount", service: "ServiceAccountService"},
 	"EnableServiceAccountMetadata":    {action: "Enable", response: "ServiceAccount", service: "ServiceAccountService"},
 	"RevokeMetadata":                  {action: "Revoke", response: "SessionRevocation", service: "InternalSessionRevocationsService"},
-	"InviteUserMetadata":              {action: "Invite", response: "User", service: "UserService"},
 	"ResendInviteMetadata":            {action: "ResendInvite", response: "User", service: "UserService"},
 	"UpdateUserMetadata":              {action: "Update", response: "User", service: "UserService"},
 	"DeleteUserMetadata":              {action: "Delete", response: "google.protobuf.Empty", service: "UserService"},
@@ -138,6 +139,11 @@ func HistoryOperationToProto(op *operations.Operation) *operationpb.Operation {
 	out.ModifiedAt = TimestampProto(op.ModifiedAt)
 	if kind, ok := knownOperationKind(op.Metadata, op.Response); ok {
 		out.Description = kind.action
+	} else if op.Metadata.GetTypeUrl() == archivedInviteType &&
+		(op.Response == nil || op.Response.GetTypeUrl() == iamOperationTypePrefix+"User") {
+		// Historical rows keep their original wire type. The tag is only a
+		// display label, and the archived payload stays in storage.
+		out.Description = "Invite"
 	}
 	return out
 }

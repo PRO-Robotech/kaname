@@ -3681,16 +3681,6 @@
     "hide_existence": true
   },
   {
-    "fqn": "kaname.cloud.iam.v1.UserService/Invite",
-    "permission": "iam.users.invite",
-    "required_relation": "editor",
-    "scope_extractor": {
-      "object_type": "account",
-      "from_request_field": "account_id"
-    },
-    "required_acr_min": "2"
-  },
-  {
     "fqn": "kaname.cloud.iam.v1.UserService/List",
     "permission": "iam.users.list",
     "required_relation": "",

@@ -216,7 +216,7 @@ func TestUserMetadataSignedProtectedOperationCommit(t *testing.T) {
 		require.Equal(t, "user metadata requires the enrolled executor and ordinary runtime", pgErr.Message)
 	})
 	update := userapp.NewUpdateUserUseCase(w.full, w.ops)
-	handler := userapp.NewHandler(nil, nil, update, nil, nil, nil, nil, nil).WithUserAccessLabelsWriter(userMetadataLoggingWriter{
+	handler := userapp.NewHandler(nil, nil, update, nil, nil, nil, nil).WithUserAccessLabelsWriter(userMetadataLoggingWriter{
 		UserAccessLabelsWriter: writer,
 		logger:                 slog.New(slog.NewTextHandler(t.Output(), nil)),
 	})

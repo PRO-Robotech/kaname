@@ -915,7 +915,7 @@ CASES.append(Case(
 # аккаунта, и личный из них — один.
 #
 # «ДАНО» СТРОИТСЯ ГЛАГОЛАМИ ПРОДУКТА, а не посевом хранилища. Приглашение без
-# выдачи роли (`POST /iam/v1/users:invite` без `projectId`/`roleId`) — тот же
+# выдачи роли (`POST /iam/v1/memberships` без `projectId`/`roleId`) — тот же
 # производитель строки приглашения, что у посева, только снаружи; глагол требует
 # уровня «2» (`required_acr_min`), и единственный человек стенда `chart-own`, у
 # которого он есть, — надзор облака (его адрес, пароль и секрет фактора пишет
@@ -946,7 +946,7 @@ _ISSUANCE_WHY = ("поверхность выдачи службы: точка �
 _AUTHORIZE = "/iam/v1/authorize"
 _EXCHANGE_PATH = "/iam/v1/token"
 _ME = "/iam/v1/me"
-_INVITE = "/iam/v1/users:invite"
+_INVITE = "/iam/v1/memberships"
 _SUPERVISOR_KEYS = ("cloudSupervisorEmail", "cloudSupervisorPassword", "cloudSupervisorTotpSecret")
 _SUPERVISOR_WHY = ("надзор облака стенда — единственный человек стенда `chart-own` с уровнем "
                    "«2», которого требует глагол приглашения; его адрес, пароль и секрет фактора "

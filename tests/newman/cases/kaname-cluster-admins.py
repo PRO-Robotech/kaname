@@ -581,7 +581,7 @@ CASES.append(Case(
             *_message("'User ' + " + _env("ceremonyCapBlockedUserId") + " + ' is blocked'", "CAP-12 blocked"),
         ]),
         *confirmed_invitation(
-            Step(name="cap12-invite-pending", method="POST", path="/iam/v1/users:invite",
+            Step(name="cap12-invite-pending", method="POST", path="/iam/v1/memberships",
                  pre_script=[
                      "const __dom = (pm.environment.get('ceremonyCapTargetEmail') || '').split('@')[1] || '';",
                      "pm.environment.set('capPendingEmail', 'cap-pending-' + pm.variables.get('runId') + '@' + __dom);",

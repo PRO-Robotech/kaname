@@ -301,9 +301,9 @@ const formProbeExempt = "<exempt>"
 
 // formProbeClassCensus — перепись класса по видам объекта, §11.2 приёмки:
 // Включает семь ListOperations с проверкой в обработчике (kaname#1248)
-// и чтение профиля по членству (kaname#292). Сумма 59.
+// и чтение профиля по членству (kaname#292). После снятия Invite всего 58 методов.
 var formProbeClassCensus = map[string]int{
-	"account":             16,
+	"account":             15,
 	"iam_user":            15,
 	"iam_service_account": 9,
 	"iam_group":           7,
@@ -779,8 +779,9 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 	t.Logf("kaname#1091: методов %d = %d + %d, account %d = %d + %d; цепочка account: к решателю %d, отказов до решателя и обработчика %d, всего входов %d",
 		len(verbs)+len(history), len(verbs), len(history), byKind["account"]+historyAccounts, byKind["account"], historyAccounts,
 		accountAccepted, accountRefused, accountInputs)
-	if accountInputs != 105 || accountAccepted != 45 || accountRefused != 60 {
-		t.Errorf("§11.5: проверено %d/105 входов, к решателю дошли %d/45, отказов до решателя и обработчика %d/60",
+	// У 14 методов аккаунта с проверкой на входе по три допустимых и четыре неверных ID.
+	if accountInputs != 98 || accountAccepted != 42 || accountRefused != 56 {
+		t.Errorf("§11.5: проверено %d/98 входов, к решателю дошли %d/42, отказов до решателя и обработчика %d/56",
 			accountInputs, accountAccepted, accountRefused)
 	}
 

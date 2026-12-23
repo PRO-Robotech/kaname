@@ -85,9 +85,8 @@ type InviteMailRateLimitConfig struct {
 //	TTL           — срок строки приглашения: после него активация отвергается.
 //	MailRateLimit — ограничение частоты писем на адрес.
 type InviteConfig struct {
-	TTL              time.Duration             `mapstructure:"ttl"`
-	MailRateLimit    InviteMailRateLimitConfig `mapstructure:"mail-rate-limit"`
-	DisableLegacyRPC bool                      `mapstructure:"disable-legacy-rpc"`
+	TTL           time.Duration             `mapstructure:"ttl"`
+	MailRateLimit InviteMailRateLimitConfig `mapstructure:"mail-rate-limit"`
 }
 
 // TTLOrDefault — срок, под которым выдаётся приглашение.

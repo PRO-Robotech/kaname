@@ -15,7 +15,7 @@
 1. **Self-signup** — регистрация полосы входа (`POST /iam/v1/auth/register`,
    `internal/apps/kaname/api/registration`): одной транзакцией заводятся личность,
    личный Account и проект, строка способа входа и сессия.
-2. **Invite-flow** через `UserService.Invite` — admin создает PENDING-запись с
+2. **Invite-flow** через `MembershipService.Create` — admin создает PENDING-запись с
    `external_id=""`; письмо приглашения ставится в `invite_mail_outbox` той же
    транзакцией и уходит нашим отправителем (ссылки-предъявителя оно не несёт;
    решение Р24 приёмки ID-MAIL-1); приглашённый регистрируется на тот же адрес, и
@@ -33,7 +33,7 @@
 **Ограничения:**
 - `external_id` immutable (изменение → identity-mismatch).
 - `account_id` immutable.
-- Создавать User напрямую нельзя — только регистрацией либо через Invite.
+- Создавать User напрямую нельзя — только регистрацией либо через создание членства.
 
 ## Доменная модель
 
@@ -77,19 +77,20 @@ sequenceDiagram
     participant DB as Postgres
     participant Invitee as Invitee inbox
 
-    Admin->>GW: POST /iam/v1/users:invite<br/>{"account_id":"acc","email":"bob@x","role_id":"rol_..."}
-    GW->>IAM: gRPC UserService.Invite
+    Admin->>GW: POST /iam/v1/memberships<br/>{"accountId":"acc","email":"bob@x","projectId":"prj_...","roleId":"rol_..."}
+    GW->>IAM: gRPC MembershipService.Create
     IAM->>IAM: AntiAnonymous + Validate (email)
-    IAM->>DB: BEGIN
     IAM->>DB: INSERT INTO operations
+    IAM->>DB: BEGIN
     IAM->>DB: INSERT INTO users (status=PENDING, external_id='', invited_by=$admin)
+    IAM->>DB: INSERT INTO memberships (user_id, account_id)
     IAM->>DB: INSERT INTO access_bindings (subject=user:usr_pending, role_id, scope=project)
     IAM->>DB: INSERT INTO fga_outbox (role-tuple + hierarchy)
     IAM->>DB: INSERT INTO invite_mail_windows (окно адресата, списание) + INSERT INTO invite_mail_outbox
     IAM->>DB: COMMIT
     IAM-->>Invitee: письмо приглашения (дренаж очереди, наш отправитель)
     IAM-->>GW: Operation
-    GW-->>Admin: 200 {operationId, userId:"usr_pending"}
+    GW-->>Admin: 200 {id:"iop_..."}
 
     Note over Invitee,DB: ─── ASYNC: invitee регистрируется на адрес из письма ───
     Invitee->>GW: POST /iam/v1/auth/register {email:"bob@x", password}
@@ -134,13 +135,13 @@ sequenceDiagram
 |----------|------------|-------------------------------------------------------|
 | `Get`    | sync       | Получает User по id.                                  |
 | `List`   | sync       | Список (filter by `account_id`).                      |
-| `Invite` | async      | Создает PENDING-User + AccessBinding + письмо приглашения (своя очередь, ограничение частоты на адрес) |
-| `ResendInvite` | async | Письмо приглашения ещё раз невыкупленному; то же право и ограничение частоты, что у `Invite`. |
+| `MembershipService.Create` | async      | Создает PENDING-User + AccessBinding + письмо приглашения (своя очередь, ограничение частоты на адрес) |
+| `ResendInvite` | async | Письмо приглашения ещё раз невыкупленному; то же право и ограничение частоты, что у `MembershipService.Create`. |
 | `Update` | async      | Единственное mutable-поле — `labels`.                 |
 | `Delete` | async      | Удаление. RESTRICT-FK если есть AccessBinding.        |
 | `Block`  | async      | Участие в Account'е запрещено. Идемпотентно по состоянию; `v_update` + порог повышенной аутентификации. |
 | `Unblock`| async      | Участие разрешено снова. Та же форма и то же право.   |
-| ~~`Create`~~ | — | **Намеренно отсутствует.** Используйте Invite или регистрацию. |
+| ~~`Create`~~ | — | **Намеренно отсутствует.** Используйте создание членства или регистрацию. |
 
 ### Internal gRPC (порт 9091)
 
@@ -158,7 +159,7 @@ sequenceDiagram
 |---------|-----------------------------------|----------------------------|
 | GET     | `/iam/v1/users/{userId}`          | `UserService.Get`         |
 | GET     | `/iam/v1/users`                   | `UserService.List`        |
-| POST    | `/iam/v1/users:invite`            | `UserService.Invite`      |
+| POST    | `/iam/v1/memberships`            | `MembershipService.Create`      |
 | PATCH   | `/iam/v1/users/{userId}`          | `UserService.Update`      |
 | DELETE  | `/iam/v1/users/{userId}`          | `UserService.Delete`      |
 | POST    | `/iam/v1/users/{userId}:block`    | `UserService.Block`       |
@@ -224,11 +225,11 @@ Account'а (`super_admin: admin from account`) и, каскадом, админ�
 
 ## Как пользоваться
 
-### Invite (curl)
+### Создание членства (curl)
 
 ```bash
 # Создает PENDING-User в Account acc_xxx с role rol_viewer на project prj_yyy.
-curl -X POST http://localhost:18080/iam/v1/users:invite \
+curl -X POST http://localhost:18080/iam/v1/memberships \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -237,7 +238,7 @@ curl -X POST http://localhost:18080/iam/v1/users:invite \
     "role_id":"rol_viewer",
     "project_id":"prj_yyy"
   }'
-# → {operationId, user_id:"usr_..."}
+# → {"id":"iop_..."}
 ```
 
 ### Get / List
@@ -251,7 +252,6 @@ curl "http://localhost:18080/iam/v1/users?account_id=acc_xxx" -H "Authorization:
 
 | Сценарий                                  | gRPC code             | HTTP | Текст                                          |
 |-------------------------------------------|------------------------|------|------------------------------------------------|
-| Email занят в Account (PENDING)           | `ALREADY_EXISTS`       | 409  | `User with email already invited`              |
 | Email невалиден                           | `INVALID_ARGUMENT`     | 400  | `Illegal argument email: invalid format`       |
 | Delete user, на которого ссылается binding| `FAILED_PRECONDITION`  | 400  | `user is referenced by access_bindings`        |
 | Update с `externalId` (через internal)    | `INVALID_ARGUMENT`     | 400  | `externalId is immutable after User.Create`    |
@@ -308,7 +308,7 @@ go test -short -count=1 -timeout 120s \
 ## Gotchas / известные ограничения
 
 - **PENDING row blocks email re-invite** — если Bob уже приглашен (PENDING),
-  повторный `Invite` с тем же email вернет `ALREADY_EXISTS`. Admin должен
+  повторный `MembershipService.Create` с тем же email вернет `ALREADY_EXISTS`. Admin должен
   Delete + повторить, либо ждать первого login (PENDING → ACTIVE автоматом).
 - **Bootstrap circular FK** — Account.owner_user_id → users(id); first User
   создается ДО Account (within-tx INSERT users → INSERT accounts с
