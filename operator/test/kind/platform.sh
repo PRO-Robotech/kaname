@@ -11,7 +11,7 @@ readonly cert_manager=v1.22.0 trust_manager=v0.25.0 cnpg=1.31.0 openbao=0.7.1
 readonly cert_csi=v0.16.0 store_csi=v1.6.0
 
 usage() {
-  printf 'Usage:\n  %s create CLUSTER /absolute/kubeconfig [standard|ha]\n  %s install CLUSTER /absolute/kubeconfig [with-csi] [without-cnpg]\n  %s delete CLUSTER /absolute/kubeconfig\n' "$0" "$0" "$0" >&2
+  printf 'Usage:\n  %s create CLUSTER /absolute/kubeconfig [standard|ha]\n  %s install CLUSTER /absolute/kubeconfig ([with-csi] [without-cnpg] | with-cert-csi | cnpg-only)\n  %s delete CLUSTER /absolute/kubeconfig\n' "$0" "$0" "$0" >&2
   exit 2
 }
 
@@ -113,6 +113,10 @@ install_trust_manager() {
   established crd/bundles.trust.cert-manager.io
   rollout cert-manager deploy/trust-manager
   k wait '--for=jsonpath={.webhooks[0].clientConfig.caBundle}' validatingwebhookconfiguration/trust-manager --timeout=2m
+}
+
+install_trust_fixtures() {
+  k apply -f "$fixtures/openbao-namespace.yaml"
   k apply -f "$fixtures/ca.yaml"
   k -n cert-manager wait --for=condition=Ready certificate/kaname-kind-root --timeout=2m
   k wait --for=condition=Ready clusterissuer/kaname-kind-ca --timeout=2m
@@ -128,6 +132,16 @@ install_cnpg() {
   k apply --server-side -f "https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v$cnpg/cnpg-$cnpg.yaml"
   established crd/clusters.postgresql.cnpg.io crd/databases.postgresql.cnpg.io crd/databaseroles.postgresql.cnpg.io
   rollout cnpg-system deploy/cnpg-controller-manager
+}
+
+assert_no_pki_crds() {
+  local groups group
+  groups=$(k get crd -o 'jsonpath={range .items[*]}{.spec.group}{"\n"}{end}')
+  while IFS= read -r group; do
+    case "$group" in
+      cert-manager.io|*.cert-manager.io|kubebao.org) die "Unexpected API group in CNPG-only platform: $group" ;;
+    esac
+  done <<< "$groups"
 }
 
 install_openbao() {
@@ -162,10 +176,25 @@ install_openbao() {
   log 'OpenBao authorization and CA-verified HTTPS succeeded'
 }
 
-install_csi() {
+wait_csi_driver() {
+  local driver=$1 nodes node
+  k get csidriver "$driver"
+  nodes=$(k get nodes -l '!node-role.kubernetes.io/control-plane' -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}')
+  [[ -n $nodes ]] || die 'No Kind worker nodes found for CSI checks'
+  while IFS= read -r node; do
+    k wait "--for=jsonpath={.spec.drivers[?(@.name==\"$driver\")].name}=$driver" "csinode/$node" --timeout=2m
+  done <<< "$nodes"
+}
+
+install_cert_csi() {
   apply_chart cert-manager-csi-driver oci://quay.io/jetstack/charts/cert-manager-csi-driver --version "$cert_csi" \
     --namespace cert-manager --kube-version 1.35.8
+  rollout cert-manager ds/cert-manager-csi-driver
+  wait_csi_driver csi.cert-manager.io
+}
 
+install_csi() {
+  install_cert_csi
   apply_chart secrets-store-csi-driver secrets-store-csi-driver --version "${store_csi#v}" \
     --repo https://kubernetes-sigs.github.io/secrets-store-csi-driver/charts \
     --namespace kube-system --kube-version 1.35.8 \
@@ -177,17 +206,9 @@ install_csi() {
   k -n openbao-ci get secret kaname-bao-tls-ca -o 'jsonpath={.data.ca\.crt}' | base64 -d |
     k -n csi create configmap openbao-ca --from-file=ca.crt=/dev/stdin --dry-run=client -o yaml | k apply -f -
 
-  rollout cert-manager ds/cert-manager-csi-driver
   rollout kube-system ds/csi-secrets-store
   rollout csi ds/openbao-csi-provider
-  k get csidriver csi.cert-manager.io secrets-store.csi.k8s.io
-  local nodes node
-  nodes=$(k get nodes -l '!node-role.kubernetes.io/control-plane' -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}')
-  [[ -n $nodes ]] || die 'No Kind worker nodes found for CSI checks'
-  while IFS= read -r node; do
-    k wait '--for=jsonpath={.spec.drivers[?(@.name=="csi.cert-manager.io")].name}=csi.cert-manager.io' "csinode/$node" --timeout=2m
-    k wait '--for=jsonpath={.spec.drivers[?(@.name=="secrets-store.csi.k8s.io")].name}=secrets-store.csi.k8s.io' "csinode/$node" --timeout=2m
-  done <<< "$nodes"
+  wait_csi_driver secrets-store.csi.k8s.io
   k apply -f "$fixtures/csi-probe.yaml"
   k -n openbao-ci rollout status deploy/kaname-csi-probe --timeout=3m
   k -n openbao-ci exec deploy/kaname-csi-probe -- cat /tls/tls.crt |
@@ -199,28 +220,53 @@ install_csi() {
 case "$action" in
   create) create_cluster "$@" ;;
   install)
-    with_csi=false with_cnpg=true
+    csi_mode=none with_cnpg=true cnpg_only=false
     for option in "$@"; do
       case "$option" in
-        with-csi) with_csi=true ;;
+        with-csi|with-cert-csi)
+          [[ $csi_mode = none || $csi_mode = "$option" ]] || usage
+          csi_mode=$option
+          ;;
         without-cnpg) with_cnpg=false ;;
+        cnpg-only) cnpg_only=true ;;
         *) usage ;;
       esac
     done
+    if "$cnpg_only" || [[ $csi_mode = with-cert-csi ]]; then
+      [[ $# -eq 1 ]] || usage
+    fi
     check_context
-    log "Installing dependencies: cert-manager $cert_manager, trust-manager $trust_manager, OpenBao Operator $openbao"
-    k apply -f "$fixtures/openbao-namespace.yaml"
+    if "$cnpg_only"; then
+      log "Installing CloudNativePG $cnpg"
+      install_cnpg
+      assert_no_pki_crds
+      log 'CNPG is ready and cert-manager, trust-manager and OpenBao CRDs are absent'
+      exit 0
+    fi
+    log "Installing dependencies: cert-manager $cert_manager, trust-manager $trust_manager"
     install_cert_manager
     install_trust_manager
+    if [[ $csi_mode != with-cert-csi ]]; then
+      install_trust_fixtures
+    fi
     if "$with_cnpg"; then
       log "Installing CloudNativePG $cnpg"
       install_cnpg
     fi
-    install_openbao
-    if "$with_csi"; then
-      log "Installing CSI drivers: cert-manager $cert_csi, Secrets Store $store_csi, OpenBao provider from the pinned override"
-      install_csi
+    if [[ $csi_mode != with-cert-csi ]]; then
+      log "Installing OpenBao Operator $openbao"
+      install_openbao
     fi
+    case "$csi_mode" in
+      with-cert-csi)
+        log "Installing cert-manager CSI driver $cert_csi"
+        install_cert_csi
+        ;;
+      with-csi)
+        log "Installing CSI drivers: cert-manager $cert_csi, Secrets Store $store_csi, OpenBao provider from the pinned override"
+        install_csi
+        ;;
+    esac
     log 'Platform dependencies are ready'
     ;;
   delete)

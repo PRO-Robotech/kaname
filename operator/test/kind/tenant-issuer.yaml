@@ -1,0 +1,33 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Independent of both KanameInstallation and the platform ClusterIssuer.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: kaname-ci-bootstrap
+  namespace: kaname
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: kaname-ci-issuer-ca
+  namespace: kaname
+spec:
+  isCA: true
+  secretName: kaname-ci-issuer-ca
+  commonName: Kaname tenant CA
+  duration: 72h
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Never}
+  issuerRef: {name: kaname-ci-bootstrap, kind: Issuer}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: kaname-ci-issuer
+  namespace: kaname
+spec:
+  ca:
+    secretName: kaname-ci-issuer-ca

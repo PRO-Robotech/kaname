@@ -174,29 +174,8 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 		}
 	}
 
-	tls, err := planTLS(ctx, s.Reader, i)
+	tls, err := s.syncTLS(ctx)
 	if err != nil {
-		return phaseFailure("Certificates", err)
-	}
-	for _, object := range tls.Retained {
-		if err := s.ensure(ctx, i, object, true); err != nil {
-			return phaseFailure("Certificates", err)
-		}
-	}
-	var tlsOwned []client.Object
-	for _, object := range tls.Objects {
-		if keepDatabaseTLS(i, tls, object) {
-			if err := s.ensure(ctx, i, object, true); err != nil {
-				return phaseFailure("Certificates", err)
-			}
-			continue
-		}
-		tlsOwned = append(tlsOwned, object)
-	}
-	if err := s.apply(ctx, tlsOwned...); err != nil {
-		return phaseFailure("Certificates", err)
-	}
-	if err := s.linkCertificateSecrets(ctx, tls.SecretOwners, tlsOwned); err != nil {
 		return phaseFailure("Certificates", err)
 	}
 	if !tls.Ready {
@@ -305,6 +284,40 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 	return "Ready", "Ready", "Kaname is running with its current migrations and desired replicas", nil
 }
 
+func (s *installationRun) syncTLS(ctx context.Context) (tlsPlan, error) {
+	i := s.i
+	plan, err := planTLS(ctx, s.Reader, i)
+	if err != nil {
+		return tlsPlan{}, err
+	}
+	for _, object := range plan.Retained {
+		if err := s.ensure(ctx, i, object, true); err != nil {
+			return tlsPlan{}, err
+		}
+	}
+	// A leaf can still be mounted after it stops needing a write.
+	for _, material := range plan.Certificates {
+		if material.SecretName != "" {
+			item := InventoryItem{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Secret", Name: material.SecretName}
+			s.desired[inventoryKey(item)] = true
+		}
+	}
+	var owned []client.Object
+	for _, object := range plan.Objects {
+		if keepDatabaseTLS(i, plan, object) {
+			if err := s.ensure(ctx, i, object, true); err != nil {
+				return tlsPlan{}, err
+			}
+			continue
+		}
+		owned = append(owned, object)
+	}
+	if err := s.apply(ctx, owned...); err != nil {
+		return tlsPlan{}, err
+	}
+	return plan, s.linkCertificateSecrets(ctx, plan.SecretOwners, owned)
+}
+
 func (s *installationRun) linkCertificateSecrets(ctx context.Context, owners []certificateSecretOwner, objects []client.Object) error {
 	for _, ownership := range owners {
 		current := slices.ContainsFunc(objects, func(object client.Object) bool {
@@ -346,7 +359,9 @@ func keepDatabaseTLS(i *KanameInstallation, plan tlsPlan, object client.Object) 
 	case "Certificate":
 		return name == i.Name+"-postgres-server" || name == i.Name+"-postgres-replication"
 	case "Secret":
-		return name == plan.BundleSecretName || name == i.Name+"-postgres-server-tls" || name == i.Name+"-postgres-replication-tls"
+		return name == plan.BundleSecretName ||
+			name == i.Name+"-postgres-server-tls" || name == i.Name+"-postgres-server-internal-tls" ||
+			name == i.Name+"-postgres-replication-tls" || name == i.Name+"-postgres-replication-internal-tls"
 	default:
 		return false
 	}

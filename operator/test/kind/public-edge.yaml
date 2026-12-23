@@ -106,6 +106,6 @@ spec:
         - name: client
           secret: {secretName: kaname-ci-edge-client, defaultMode: 0440}
         - name: trust
-          configMap: {name: kaname-kind-ca}
+          secret: {secretName: kaname-trust-bundle, items: [{key: ca.crt, path: ca.crt}]}
         - name: tmp
           emptyDir: {}

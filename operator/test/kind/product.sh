@@ -2,6 +2,7 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+# shellcheck source-path=SCRIPTDIR
 set -euo pipefail
 umask 077
 
@@ -79,14 +80,29 @@ EOF
 }
 
 install_support() {
-  k label namespace kaname kaname.cloud/kind-trust=enabled --overwrite
-  kn wait --for=create configmap/kaname-kind-ca --timeout=2m
-  kn get configmap kaname-kind-ca -o 'jsonpath={.data.ca\.crt}' > "$work/ca.crt"
+  if [[ $profile = cnpg* ]]; then
+    install_standalone_support_tls
+    if [[ $profile = cnpg ]]; then
+      local issuers
+      issuers=$(kn get issuer,clusterissuer -o name)
+      test -z "$issuers"
+      stamp 'No tenant Issuer or ClusterIssuer before installation'
+    fi
+  else
+    k label namespace kaname kaname.cloud/kind-trust=enabled --overwrite
+    kn wait --for=create configmap/kaname-kind-ca --timeout=2m
+    kn get configmap kaname-kind-ca -o 'jsonpath={.data.ca\.crt}' > "$work/ca.crt"
+    k apply -f "$fixtures/product-support-certificates.yaml"
+    kn wait --for=condition=Ready certificate/kaname-ci-mail certificate/kaname-ci-edge-client certificate/kaname-ci-edge-server --timeout=3m
+    if [[ $profile = external ]]; then
+      k apply -f "$fixtures/tenant-issuer.yaml"
+      kn wait --for=condition=Ready issuer/kaname-ci-issuer --timeout=3m
+    fi
+  fi
   openssl x509 -noout -in "$work/ca.crt"
   kn create secret generic kaname-kind-ca --from-file=ca.crt="$work/ca.crt"
   kn create configmap kaname-ci-mailbox --from-file="$repo/.github/scripts/stand-mailbox.py"
   k apply -f "$fixtures/product-support.yaml"
-  kn wait --for=condition=Ready certificate/kaname-ci-mail certificate/kaname-ci-edge-client certificate/kaname-ci-edge-server --timeout=3m
   kn rollout status deploy/kaname-ci-mail --timeout=3m
 }
 
@@ -139,10 +155,10 @@ install_product_csi() {
 }
 
 installation() {
-  local instances=1 issuer_mode=Secret postgres db_source=secret key_source='{"generated":{}}'
+  local instances=1 postgres db_source=secret key_source='{"generated":{}}'
   case "$profile" in
     cnpg-ha) instances=3 ;;
-    external-csi) issuer_mode=CSI; db_source=secretsStoreCSI; key_source='{"secretsStoreCSI":{"name":"kaname-app-authn"}}' ;;
+    external-csi) db_source=secretsStoreCSI; key_source='{"secretsStoreCSI":{"name":"kaname-app-authn"}}' ;;
   esac
   if [[ $profile = external* ]]; then
     postgres=$(jq -cn --arg host "$pg_host" --arg source "$db_source" '{provider:"External", endpoint:{host:$host}, credentials:{
@@ -153,8 +169,8 @@ installation() {
       roles:{runtime:"kaname_runtime",migrator:"kaname_migrator",roleWriter:"kaname_role_writer"},
       cloudNativePG:{cluster:{instances:$instances,storage:{size:"2Gi"}}}}')
   fi
-  jq -n --arg delivery "$issuer_mode" --argjson source "$key_source" --argjson postgres "$postgres" '
-    def cert($mode): {duration:"24h",source:{certManager:{delivery:$mode,issuerRef:{name:"kaname-kind-ca",kind:"ClusterIssuer"}}}};
+  jq -n -L "$fixtures" --arg profile "$profile" --argjson source "$key_source" --argjson postgres "$postgres" '
+    include "tls-profile";
     {apiVersion:"install.kaname.cloud/v1alpha1",kind:"KanameInstallation",metadata:{name:"kaname",namespace:"kaname"},
       spec:{replicas:2, exposure:{type:"ClusterIP"},
         access:{domain:"kaname.example.test",trustDomain:"kaname.example.test",serviceNameForm:"kaname-{service}",
@@ -162,10 +178,7 @@ installation() {
           trustedForwarderSANs:["spiffe://kaname.example.test/ns/kaname/sa/kaname-api-gateway"],encryptionKeys:{source:$source}},
         mail:{relay:"kaname-ci-mail.kaname.svc.cluster.local:465",from:"kaname@example.test",tlsMode:"implicit"},
         postgres:($postgres + {database:"kaname",tls:{sslMode:"verify-full"}}),
-        tls:{trustBundles:{enabled:true,secretRefs:[{name:"kaname-kind-ca",key:"ca.crt"}],target:{kind:"Secret",key:"ca.crt"}},
-          certificates:(["public-rest","public-grpc","internal-grpc","internal-rest","login-lane","registry-token","jwks","metrics","rest-upstream-client"]
-                        | map({key:.,value:cert($delivery)}) | from_entries | .["login-lane"].dnsNames=["localhost"]
-                        | if $postgres.provider == "CloudNativePG" then . + {"postgres-server":cert("Secret"),"postgres-replication":cert("Secret")} else . end)}}}'
+        tls:installation_tls($profile)}}'
 }
 
 api_pods_for_current_revision() {
@@ -249,7 +262,9 @@ assert_provenance() {
     kn get pod -l cnpg.io/cluster=kaname-pg -o json | jq -e --argjson replicas "$replicas" '
       ([.items[] | select(any(.status.conditions[]?; .type == "Ready" and .status == "True")) | .spec.nodeName] | unique | length) == $replicas' >/dev/null
   else
-    test -z "$(k get crd/clusters.postgresql.cnpg.io --ignore-not-found -o name)"
+    local cnpg_crd
+    cnpg_crd=$(k get crd/clusters.postgresql.cnpg.io --ignore-not-found -o name)
+    test -z "$cnpg_crd"
   fi
   if [[ $profile = external-csi ]]; then
     local fallback
@@ -272,7 +287,8 @@ install() {
   local topology=standard
   local -a deps=()
   case "$profile" in
-    cnpg-ha) topology=ha ;;
+    cnpg) deps=(with-cert-csi) ;;
+    cnpg-ha) topology=ha; deps=(cnpg-only) ;;
     external) deps=(without-cnpg) ;;
     external-csi) deps=(without-cnpg with-csi) ;;
   esac
@@ -302,6 +318,7 @@ deploy() {
   kn wait --for=condition=Ready kanameinstallation/kaname --timeout=12m
   kn rollout status deploy/kaname-api --timeout=2m
   assert_provenance
+  verify_initial_tls
   kn apply -f "$fixtures/public-edge.yaml"
   kn rollout status deploy/kaname-ci-edge --timeout=3m
 }
@@ -414,8 +431,9 @@ verify_lifecycle() {
 }
 
 forward() {
-  local service=$1 remote=$2 pid i logfile="$work/$1-forward.log"
-  kn port-forward --address 127.0.0.1 "service/$service" ":$remote" > "$logfile" 2>&1 &
+  local target=$1 remote=$2 pid i logfile="$work/${1##*/}-forward.log"
+  if [[ $target != pod/* ]]; then target="service/$target"; fi
+  kn port-forward --address 127.0.0.1 "$target" ":$remote" > "$logfile" 2>&1 &
   pid=$!
   forwards+=("$pid")
   for ((i=0; i<50; i++)); do
@@ -434,18 +452,18 @@ cleanup_forwards() {
   fi
 }
 
-product_tests() {
+product_tests() (
   local mailbox edge edge_port login response
+  forwards=()
   trap cleanup_forwards EXIT
   assert_kind_context
   assert_provenance
   mkdir -p "$work/pki"
-  cp "$work/ca.crt" "$work/pki/ca.crt"
+  public_bundle > "$work/pki/ca.crt"
   kn get secret kaname-ci-edge-client -o 'jsonpath={.data.tls\.crt}' | base64 -d > "$work/pki/edge.crt"
   kn get secret kaname-ci-edge-client -o 'jsonpath={.data.tls\.key}' | base64 -d > "$work/pki/edge.key"
   forward kaname-ci-mail 8025; mailbox="http://127.0.0.1:$forward_port"
   forward kaname-ci-edge 443; edge_port=$forward_port; edge="https://localhost:$edge_port"
-  forward kaname-internal 9100; login="https://localhost:$forward_port"
   local random_user
   random_user=$(openssl rand -hex 8)
   KANAME_STAND_LANE_EMAIL="kind-$random_user@kaname.example.test"
@@ -461,23 +479,37 @@ product_tests() {
   response=$(curl -sS --max-time 10 --cacert "$work/pki/ca.crt" -o /dev/null -w '%{http_code}' "$edge/readyz")
   [[ $response = 404 ]]
   stamp 'User registered, verified email and signed in through the HTTPS edge; anonymous Account.Get and diagnostics denied'
+  if [[ ${1:-} = edge-only ]]; then return 0; fi
+  forward kaname-internal 9100; login="https://localhost:$forward_port"
   python3 "$repo/tests/authz-fixtures/seed_login_lane.py" --base-url "$login" --pki "$work/pki" --mailbox-url "$mailbox"
   PYTHONDONTWRITEBYTECODE=1 python3 "$fixtures/product-folders.py" "$work/pki" "$work"
-}
+)
 
 diagnostics() {
   [[ -f $config ]] || return 0
   assert_kind_context
-  kn get kanameinstallation -o 'custom-columns=NAME:.metadata.name,PHASE:.status.conditions[*].reason' || true
-  kn get deploy,pod,job,certificate -o 'custom-columns=NAME:.metadata.name,PHASE:.status.phase,READY:.status.readyReplicas,REASONS:.status.conditions[*].reason' || true
+  kn get kanameinstallation -o json | jq -c '.items[] | {name:.metadata.name,generation:.metadata.generation,conditions:.status.conditions}' || true
+  if [[ $profile != cnpg-ha ]]; then
+    kn get certificate,issuer -o 'custom-columns=NAME:.metadata.name,READY:.status.conditions[*].status,REASON:.status.conditions[*].reason' || true
+  fi
+  kn get deploy,pod,job -o 'custom-columns=NAME:.metadata.name,PHASE:.status.phase,READY:.status.readyReplicas,REASONS:.status.conditions[*].reason' || true
 }
+
+source "$fixtures/stand-pki.sh"
+source "$fixtures/tls-existing.sh"
+source "$fixtures/tls-checks.sh"
 
 case "${1:-}" in
   install) install ;;
   deploy) deploy ;;
-  test) product_tests ;;
+  test)
+    product_tests
+    stamp 'Starting TLS lifecycle checks on the tested installation'
+    verify_tls_lifecycle
+    ;;
   lifecycle) verify_lifecycle ;;
+  tls) verify_tls_lifecycle ;;
   diagnostics) diagnostics ;;
   manifest) installation ;;
-  *) echo "Usage: $0 install|deploy|test|lifecycle|diagnostics|manifest" >&2; exit 2 ;;
+  *) echo "Usage: $0 install|deploy|test|lifecycle|tls|diagnostics|manifest" >&2; exit 2 ;;
 esac

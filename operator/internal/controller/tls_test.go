@@ -7,13 +7,19 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -47,7 +53,8 @@ func tlsTestClient(t *testing.T) client.Client {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	return fake.NewClientBuilder().WithScheme(scheme).Build()
+	AddToScheme(scheme)
+	return fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&KanameInstallation{}).Build()
 }
 
 func tlsTestSecret(t *testing.T, plan tlsPlan, name string) *corev1.Secret {
@@ -68,6 +75,126 @@ func tlsTestCertificate(t *testing.T, secret *corev1.Secret) *x509.Certificate {
 		t.Fatal(err)
 	}
 	return chain[0]
+}
+
+type withoutCertManager struct {
+	client.Reader
+}
+
+func (reader withoutCertManager) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+	gvk := object.GetObjectKind().GroupVersionKind()
+	if gvk.Group == certManagerGroup {
+		return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind}}
+	}
+	return reader.Reader.Get(ctx, key, object, opts...)
+}
+
+func newTLSRun(t *testing.T, i *KanameInstallation, c client.Client, reader client.Reader) *installationRun {
+	t.Helper()
+	if err := c.Create(t.Context(), i); err != nil {
+		t.Fatal(err)
+	}
+	return &installationRun{Reconciler: &Reconciler{Client: c, Reader: reader}, i: i}
+}
+
+func syncTestTLS(t *testing.T, s *installationRun) tlsPlan {
+	t.Helper()
+	s.desired = make(map[string]bool)
+	plan, err := s.syncTLS(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
+func TestTLSInternalCAKeepsLiveLeavesWithoutCertManager(t *testing.T) {
+	i := newTLSInstallation(true)
+	c := tlsTestClient(t)
+	s := newTLSRun(t, i, c, withoutCertManager{c})
+	initial := syncTestTLS(t, s)
+	if !initial.Ready {
+		t.Fatal(initial.Message)
+	}
+	name := initial.Certificates["metrics"].SecretName
+	before := tlsTestSecret(t, initial, name)
+	steady := syncTestTLS(t, s)
+	if !steady.Ready || steady.Revision != initial.Revision {
+		t.Fatalf("reconcile changed current TLS material: %s", steady.Message)
+	}
+	s.status.Inventory = append(s.status.Inventory, InventoryItem{
+		APIVersion: certManagerGroup + "/v1", Kind: "Certificate", Name: i.Name + "-old-role", UID: "old-cert",
+	})
+	if pending, err := s.prune(t.Context(), func(item InventoryItem) bool { return !s.desired[inventoryKey(item)] }); pending || err != nil {
+		t.Fatalf("cleanup touched desired leaves or waited on absent cert-manager CRDs: pending=%t err=%v", pending, err)
+	}
+	after := &corev1.Secret{}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(before), after); err != nil {
+		t.Fatal(err)
+	}
+	if before.ResourceVersion != after.ResourceVersion {
+		t.Fatal("stable leaf should neither be replaced nor rewritten")
+	}
+}
+
+func TestTLSInternalCARenewsAtDeadlineAndRevisesDeployment(t *testing.T) {
+	ctx := t.Context()
+	i := newTLSInstallation(false)
+	c := tlsTestClient(t)
+	metrics := i.Spec.TLS.Certificates["metrics"]
+	metrics.Duration, metrics.RenewBefore = "6m", "5m"
+	i.Spec.TLS.Certificates["metrics"] = metrics
+	now := time.Now().UTC().Truncate(time.Second)
+	initial, err := planTLSAt(ctx, c, i, now)
+	if err != nil || !initial.Ready {
+		t.Fatalf("initial TLS plan: %s, %v", initial.Message, err)
+	}
+	r := Reconciler{Client: c, Reader: c}
+	for _, object := range initial.Retained {
+		if err := r.ensure(ctx, i, object, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, object := range initial.Objects {
+		if err := r.ensure(ctx, i, object, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beforeRenewal, err := planTLSAt(ctx, c, i, now.Add(59*time.Second))
+	if err != nil || !beforeRenewal.Ready || beforeRenewal.Revision != initial.Revision {
+		t.Fatalf("certificate was not stable before renewal: %s, %v", beforeRenewal.Message, err)
+	}
+	atRenewal, err := planTLSAt(ctx, c, i, now.Add(time.Minute))
+	if err != nil || !atRenewal.Ready || len(atRenewal.Objects) != 2 || len(atRenewal.Retained) != 0 {
+		t.Fatalf("renewal should update only the leaf and reconcile the bundle: %s, %v", atRenewal.Message, err)
+	}
+	name := initial.Certificates["metrics"].SecretName
+	previous := tlsTestCertificate(t, tlsTestSecret(t, initial, name))
+	renewed := tlsTestCertificate(t, tlsTestSecret(t, atRenewal, name))
+	if previous.SerialNumber.Cmp(renewed.SerialNumber) == 0 || !renewed.NotAfter.After(previous.NotAfter) ||
+		renewed.CheckSignatureFrom(tlsTestCertificate(t, tlsTestSecret(t, initial, i.Name+"-install-ca"))) != nil {
+		t.Fatal("renewal did not issue a new certificate under the same CA")
+	}
+	workloads := workloadPlan{i: i, tls: initial, database: databasePlan{
+		Runtime: databaseSecret("runtime"), Migrator: databaseSecret("migrator"), RoleWriter: databaseSecret("role-writer"),
+	}}
+	config := &corev1.ConfigMap{}
+	before := workloads.deployment(config).Spec.Template.Annotations[revisionAnnotation]
+	workloads.tls = atRenewal
+	after := workloads.deployment(config).Spec.Template.Annotations[revisionAnnotation]
+	if before == after || before == "" || after == "" {
+		t.Fatal("renewal must change the Deployment Pod template without a spec update")
+	}
+	metrics.Source.InternalCA = &IssuerReference{Name: "new-root"}
+	i.Spec.TLS.Certificates["metrics"] = metrics
+	changedCA, err := planTLSAt(ctx, c, i, now)
+	if err != nil || !changedCA.Ready {
+		t.Fatalf("could not change the local issuer: %s, %v", changedCA.Message, err)
+	}
+	nextRoot := tlsTestCertificate(t, tlsTestSecret(t, changedCA, i.Name+"-new-root-ca"))
+	changed := tlsTestCertificate(t, tlsTestSecret(t, changedCA, name))
+	if changed.CheckSignatureFrom(nextRoot) != nil || changed.SerialNumber.Cmp(previous.SerialNumber) == 0 {
+		t.Fatal("changing InternalCA must reissue the leaf before its renewal deadline")
+	}
 }
 
 func TestTLSInternalCAProducesCanonicalIdentityAndStableRevision(t *testing.T) {
@@ -156,6 +283,296 @@ func TestTLSReconcilesRetainedCNPGCertManagerCertificate(t *testing.T) {
 		return
 	}
 	t.Fatal("PostgreSQL Certificate was not planned")
+}
+
+func TestTLSCertManagerBootstrapsDistinctRootsForCNPGAndCSI(t *testing.T) {
+	ctx := t.Context()
+	i := newTLSInstallation(true)
+	i.Spec.TLS.Issuers = map[string]ManagedIssuer{
+		"app": {Mode: "CertManagerCA"}, "db": {Mode: "CertManagerCA"},
+	}
+	for role, source := range map[string]CertManagerDelivery{
+		"public-rest":          {IssuerRef: IssuerReference{Name: "app"}, Delivery: "CSI"},
+		"jwks":                 {IssuerRef: IssuerReference{Name: "app"}},
+		"postgres-server":      {IssuerRef: IssuerReference{Name: "db"}},
+		"postgres-replication": {IssuerRef: IssuerReference{Name: "db"}},
+	} {
+		i.Spec.TLS.Certificates[role] = CertificateSpec{Source: CertificateSource{CertManager: &source}}
+	}
+	c := tlsTestClient(t)
+	s := newTLSRun(t, i, c, c)
+	initial := syncTestTLS(t, s)
+	if initial.Ready || !strings.Contains(initial.Message, "Waiting for cert-manager CA Secret") {
+		t.Fatalf("the planner must wait for cert-manager CA issuance: %s", initial.Message)
+	}
+	roots := make(map[string]*corev1.Secret)
+	for _, logical := range []string{"app", "db"} {
+		name := i.Name + "-" + logical
+		selfSigned := getTestCertManagerObject(t, c, i, "Issuer", name+"-selfsigned")
+		issuer := getTestCertManagerObject(t, c, i, "Issuer", name)
+		rootCertificate := getTestCertManagerObject(t, c, i, "Certificate", name+"-ca")
+		target, _, _ := unstructured.NestedString(issuer.Object, "spec", "ca", "secretName")
+		issuerName, _, _ := unstructured.NestedString(rootCertificate.Object, "spec", "issuerRef", "name")
+		isCA, _, _ := unstructured.NestedBool(rootCertificate.Object, "spec", "isCA")
+		_, selfSignedConfigured, _ := unstructured.NestedMap(selfSigned.Object, "spec", "selfSigned")
+		if target != rootCertificate.GetName() || issuerName != selfSigned.GetName() || !isCA || !selfSignedConfigured {
+			t.Fatal("incomplete managed CA bootstrap")
+		}
+		now := time.Now()
+		root, err := newTLSSecret(i.Namespace, target, &x509.Certificate{
+			Subject: pkix.Name{CommonName: target}, IsCA: true, BasicConstraintsValid: true,
+			KeyUsage:  x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root.Annotations = tlsIssuedAnnotations(i, target, selfSigned.GetName())
+		if err := c.Create(ctx, root); err != nil {
+			t.Fatal(err)
+		}
+		roots[logical] = root
+	}
+	for role, logical := range map[string]string{"jwks": "app", "postgres-server": "db", "postgres-replication": "db"} {
+		certificate := getTestCertManagerObject(t, c, i, "Certificate", i.Name+"-"+role)
+		secret := makeTestLeaf(t, i, role, initial.Certificates[role].SecretName, roots[logical])
+		secret.Annotations = tlsIssuedAnnotations(i, certificate.GetName(), i.Name+"-"+logical)
+		issuer, _, _ := unstructured.NestedString(certificate.Object, "spec", "issuerRef", "name")
+		if issuer != i.Name+"-"+logical {
+			t.Fatalf("certificate %s recorded the wrong CA Issuer: %s", role, issuer)
+		}
+		if err := c.Create(ctx, secret); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ready := syncTestTLS(t, s)
+	if !ready.Ready {
+		t.Fatal(ready.Message)
+	}
+	bundle := tlsTestSecret(t, ready, ready.BundleSecretName)
+	chain, err := parseCertificatePEM(bundle.Data[caKey])
+	if err != nil || len(chain) != 3 || len(bundle.Data) != 1 {
+		t.Fatalf("expected a public bundle containing every distinct root: count=%d err=%v", len(chain), err)
+	}
+	for _, root := range roots {
+		if !bytes.Contains(bundle.Data[caKey], root.Data[corev1.TLSCertKey]) {
+			t.Fatalf("bundle does not contain %s", root.Name)
+		}
+	}
+	csi := ready.Certificates["public-rest"].CSI
+	if csi == nil || csi.VolumeAttributes[certManagerDriver+"/issuer-name"] != i.Name+"-app" {
+		t.Fatal("CSI volume must use the namespaced CA Issuer")
+	}
+	postgres, err := planDatabase(i, ready.BundleSecretName, ready.Certificates["postgres-server"].SecretName,
+		ready.Certificates["postgres-replication"].SecretName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster := postgres.Cluster.(*unstructured.Unstructured)
+	for _, field := range []string{"serverCASecret", "clientCASecret"} {
+		name, _, _ := unstructured.NestedString(cluster.Object, "spec", "certificates", field)
+		if name != bundle.Name {
+			t.Errorf("CNPG %s should use %s, got %s", field, bundle.Name, name)
+		}
+	}
+	jwks := i.Spec.TLS.Certificates["jwks"]
+	jwks.Source.CertManager.IssuerRef.Name = "db"
+	i.Spec.TLS.Certificates["jwks"] = jwks
+	if err := c.Update(ctx, i); err != nil {
+		t.Fatal(err)
+	}
+	pending := syncTestTLS(t, s)
+	if pending.Ready || !strings.Contains(pending.Message, "Waiting for certificate jwks") {
+		t.Fatalf("a leaf from the previous Issuer was accepted during CA changes: %s", pending.Message)
+	}
+	name := ready.Certificates["jwks"].SecretName
+	stored := &corev1.Secret{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: i.Namespace, Name: name}, stored); err != nil {
+		t.Fatal(err)
+	}
+	stored.Data = makeTestLeaf(t, i, "jwks", name, roots["db"]).Data
+	stored.Annotations = tlsIssuedAnnotations(i, i.Name+"-jwks", i.Name+"-db")
+	if err := c.Update(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	reissued := syncTestTLS(t, s)
+	if !reissued.Ready || reissued.Revision == ready.Revision {
+		t.Fatalf("reissued leaf did not restore readiness under the new CA: %s", reissued.Message)
+	}
+}
+
+func TestTLSGeneratedSourceSwitchLeavesPreviousSecretAvailable(t *testing.T) {
+	const role = "login-lane"
+	certManager := CertificateSource{CertManager: &CertManagerDelivery{IssuerRef: IssuerReference{Name: "platform"}}}
+	internal := CertificateSource{InternalCA: &IssuerReference{Name: "install"}}
+	for _, tc := range []struct {
+		name       string
+		before     CertificateSource
+		after      CertificateSource
+		wantSuffix string
+	}{
+		{"to cert-manager", internal, certManager, "-cert-manager-tls"},
+		{"to InternalCA", certManager, internal, "-internal-tls"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			i := newTLSInstallation(false)
+			i.Spec.TLS.Certificates[role] = CertificateSpec{Source: tc.before}
+			c := tlsTestClient(t)
+			s := newTLSRun(t, i, c, c)
+			initial := syncTestTLS(t, s)
+			certificateName := i.Name + "-" + role
+			oldName := certificateName + "-tls"
+			root := &corev1.Secret{}
+			if err := c.Get(ctx, client.ObjectKey{Namespace: i.Namespace, Name: i.Name + "-install-ca"}, root); err != nil {
+				t.Fatal(err)
+			}
+			issue := func(name string) {
+				t.Helper()
+				leaf := makeTestLeaf(t, i, role, name, root)
+				leaf.Annotations = tlsIssuedAnnotations(i, certificateName, "platform")
+				if err := c.Create(ctx, leaf); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.before.CertManager != nil {
+				if initial.Ready {
+					t.Fatal("initial cert-manager Secret has yet to be issued")
+				}
+				earlySwitch := i.DeepCopyObject().(*KanameInstallation)
+				earlySwitch.Spec.TLS.Certificates[role] = CertificateSpec{Source: tc.after}
+				early, err := planTLS(ctx, c, earlySwitch)
+				if err != nil || !early.Ready || early.Certificates[role].SecretName != certificateName+tc.wantSuffix {
+					t.Fatalf("switch before first issuance would let two controllers write the same Secret: %s, %v", early.Message, err)
+				}
+				issue(oldName)
+				initial = syncTestTLS(t, s)
+			}
+			if !initial.Ready || initial.Certificates[role].SecretName != oldName {
+				t.Fatalf("unexpected initial Secret: %s", initial.Message)
+			}
+			key := client.ObjectKey{Namespace: i.Namespace, Name: oldName}
+			old := &corev1.Secret{}
+			if err := c.Get(ctx, key, old); err != nil {
+				t.Fatal(err)
+			}
+			i.Spec.TLS.Certificates[role] = CertificateSpec{Source: tc.after}
+			if err := c.Update(ctx, i); err != nil {
+				t.Fatal(err)
+			}
+			replacement := syncTestTLS(t, s)
+			newName := certificateName + tc.wantSuffix
+			if replacement.Certificates[role].SecretName != newName {
+				t.Fatalf("replacement should use %s, got %s", newName, replacement.Certificates[role].SecretName)
+			}
+			if tc.after.CertManager != nil {
+				if replacement.Ready {
+					t.Fatal("replacement cert-manager Secret has yet to be issued")
+				}
+				issue(newName)
+				replacement = syncTestTLS(t, s)
+			}
+			if !replacement.Ready || replacement.Revision == initial.Revision {
+				t.Fatalf("replacement did not produce a new ready TLS plan: %s", replacement.Message)
+			}
+			previous := &corev1.Secret{}
+			if err := c.Get(ctx, key, previous); err != nil || previous.ResourceVersion != old.ResourceVersion {
+				t.Fatalf("old Secret was modified before rollout: %v", err)
+			}
+			if _, err := s.prune(ctx, func(item InventoryItem) bool { return !s.desired[inventoryKey(item)] }); err != nil {
+				t.Fatal(err)
+			}
+			if tc.before.InternalCA != nil {
+				if err := c.Get(ctx, key, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+					t.Fatalf("obsolete InternalCA Secret was not pruned: %v", err)
+				}
+			} else {
+				certificate := (&tlsPlanner{installation: i}).certManagerObject("Certificate", certificateName, nil)
+				if err := c.Get(ctx, client.ObjectKeyFromObject(certificate), certificate); !apierrors.IsNotFound(err) {
+					t.Fatalf("obsolete cert-manager Certificate was not pruned: %v", err)
+				}
+				// The fake client does not perform Kubernetes garbage collection.
+				if err := c.Delete(ctx, previous); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stable := syncTestTLS(t, s)
+			if !stable.Ready || stable.Certificates[role].SecretName != newName || stable.Revision != replacement.Revision {
+				t.Fatalf("removing the old Secret changed the active material: %s", stable.Message)
+			}
+
+			external := makeTestLeaf(t, i, role, "supplied-login-tls", root)
+			if err := c.Create(ctx, external); err != nil {
+				t.Fatal(err)
+			}
+			i.Spec.TLS.Certificates[role] = CertificateSpec{Source: CertificateSource{ExistingSecret: &ObjectReference{Name: external.Name}}}
+			if err := c.Update(ctx, i); err != nil {
+				t.Fatal(err)
+			}
+			supplied := syncTestTLS(t, s)
+			if !supplied.Ready || supplied.Certificates[role].SecretName != external.Name {
+				t.Fatalf("supplied Secret was not used: %s", supplied.Message)
+			}
+			if _, err := s.prune(ctx, func(item InventoryItem) bool { return !s.desired[inventoryKey(item)] }); err != nil {
+				t.Fatal(err)
+			}
+			actual := &corev1.Secret{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(external), actual); err != nil || actual.ResourceVersion != external.ResourceVersion {
+				t.Fatalf("supplied Secret was modified during cleanup: %v", err)
+			}
+		})
+	}
+}
+
+func getTestCertManagerObject(t *testing.T, reader client.Reader, i *KanameInstallation, kind, name string) *unstructured.Unstructured {
+	t.Helper()
+	p := tlsPlanner{installation: i}
+	object := p.certManagerObject(kind, name, nil)
+	if err := reader.Get(t.Context(), client.ObjectKeyFromObject(object), object); err != nil {
+		t.Fatal(err)
+	}
+	return object
+}
+
+func tlsIssuedAnnotations(i *KanameInstallation, certificate, issuer string) map[string]string {
+	return map[string]string{
+		certificateForAnnotation:           string(i.UID),
+		"cert-manager.io/certificate-name": certificate,
+		"cert-manager.io/issuer-name":      issuer,
+		"cert-manager.io/issuer-kind":      "Issuer",
+		"cert-manager.io/issuer-group":     certManagerGroup,
+	}
+}
+
+func makeTestLeaf(t *testing.T, i *KanameInstallation, role, name string, root *corev1.Secret) *corev1.Secret {
+	t.Helper()
+	requests, err := tlsLeafRequests(i)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	ca, signer, err := localSigningCA(root, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range requests {
+		if request.role != role {
+			continue
+		}
+		template := &x509.Certificate{
+			Subject: pkix.Name{CommonName: request.commonName}, DNSNames: request.dnsNames,
+			KeyUsage:    x509.KeyUsageDigitalSignature,
+			ExtKeyUsage: []x509.ExtKeyUsage{request.usage},
+			NotBefore:   now.Add(-time.Minute), NotAfter: now.Add(10 * time.Minute),
+		}
+		leaf, err := newTLSSecret(i.Namespace, name, template, ca, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return leaf
+	}
+	t.Fatalf("no request for %s", role)
+	return nil
 }
 
 func TestTLSBundlePreservesCurrentPublicationForInvalidSource(t *testing.T) {
@@ -296,7 +713,7 @@ func TestTLSPlansOnlyProvenCertManagerSecretOwnership(t *testing.T) {
 			if err := c.Create(ctx, secret); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := p.certManagerSecret(certificate, secretName, issuer, scenario.retained); err != nil {
+			if _, _, err := p.certManagerSecret(certificate, secretName, "", issuer, scenario.retained); err != nil {
 				t.Fatal(err)
 			}
 			if !scenario.wantLink {

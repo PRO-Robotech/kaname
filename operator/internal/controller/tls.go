@@ -27,6 +27,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -96,12 +97,16 @@ type tlsPlanner struct {
 }
 
 func planTLS(ctx context.Context, reader client.Reader, i *KanameInstallation) (tlsPlan, error) {
+	return planTLSAt(ctx, reader, i, time.Now())
+}
+
+func planTLSAt(ctx context.Context, reader client.Reader, i *KanameInstallation, now time.Time) (tlsPlan, error) {
 	requests, err := tlsLeafRequests(i)
 	if err != nil {
 		return tlsPlan{}, err
 	}
 	p := tlsPlanner{
-		ctx: ctx, reader: reader, installation: i, now: time.Now(),
+		ctx: ctx, reader: reader, installation: i, now: now,
 		plan:       tlsPlan{Certificates: make(map[string]certificateMaterial, len(requests))},
 		localRoots: make(map[string]*corev1.Secret), managedRoots: make(map[string]*corev1.Secret),
 	}
@@ -274,14 +279,18 @@ func (p *tlsPlanner) planLeaf(request leafRequest, source CertificateSource) err
 			err = p.checkExistingSecretOwner(secret)
 		}
 	case source.InternalCA != nil:
-		secret, err = p.planInternalLeaf(request, secretName, *source.InternalCA)
+		secret, err = p.planInternalLeaf(request, name, *source.InternalCA)
+		if secret != nil {
+			secretName = secret.Name
+		}
 	case source.CertManager != nil:
-		var csi *corev1.CSIVolumeSource
-		secret, csi, err = p.planCertManagerLeaf(request, name, secretName, *source.CertManager)
-		if csi != nil {
-			p.plan.Certificates[request.role] = certificateMaterial{CSI: csi}
+		var material certificateMaterial
+		secret, material, err = p.planCertManagerLeaf(request, name, *source.CertManager)
+		if material.CSI != nil {
+			p.plan.Certificates[request.role] = material
 			return err
 		}
+		secretName = material.SecretName
 	}
 	if err != nil {
 		return err
@@ -388,7 +397,7 @@ func parseCertificatePEM(raw []byte) ([]*x509.Certificate, error) {
 	return certificates, nil
 }
 
-func (p *tlsPlanner) planInternalLeaf(request leafRequest, secretName string, ref IssuerReference) (*corev1.Secret, error) {
+func (p *tlsPlanner) planInternalLeaf(request leafRequest, name string, ref IssuerReference) (*corev1.Secret, error) {
 	if ref.Name == "" || (ref.Kind != "" && ref.Kind != "InternalCA") || ref.Group != "" {
 		return nil, errors.New("internalCA must name a local signing CA")
 	}
@@ -403,16 +412,14 @@ func (p *tlsPlanner) planInternalLeaf(request leafRequest, secretName string, re
 	if err != nil {
 		return nil, fmt.Errorf("retained signing CA Secret %s: %w", rootSecret.Name, err)
 	}
-	current, err := p.secret(secretName)
+	retained := managedPostgresTLS(p.installation) && strings.HasPrefix(request.role, "postgres-")
+	current, secretName, err := p.internalLeafSecret(name, retained)
 	if err != nil {
 		return nil, err
 	}
 	if current != nil {
-		retained := managedPostgresTLS(p.installation) && strings.HasPrefix(request.role, "postgres-")
-		if !owns(p.installation, current, retained) {
-			return nil, fmt.Errorf("Secret %s: %w", secretName, errResourceConflict)
-		}
 		if !current.DeletionTimestamp.IsZero() {
+			p.waitFor("Waiting for certificate %s Secret %s to terminate", request.role, secretName)
 			return nil, nil
 		}
 		chain, err := request.check(current, p.now)
@@ -445,6 +452,47 @@ func (p *tlsPlanner) planInternalLeaf(request leafRequest, secretName string, re
 	secret.Data[caKey] = rootSecret.Data[corev1.TLSCertKey]
 	p.plan.Objects = append(p.plan.Objects, secret)
 	return secret, nil
+}
+
+func (p *tlsPlanner) internalLeafSecret(certificateName string, retained bool) (*corev1.Secret, string, error) {
+	name := certificateName + "-tls"
+	current, err := p.secret(name)
+	if err != nil || (current != nil && owns(p.installation, current, retained)) {
+		return current, name, err
+	}
+	// Keep the previous issuer's Secret mounted through the rollout. A
+	// replacement already issued to the alternate name stays there after pruning.
+	alternateName := certificateName + "-internal-tls"
+	alternate, err := p.secret(alternateName)
+	if err != nil {
+		return nil, "", err
+	}
+	if alternate != nil {
+		if !owns(p.installation, alternate, retained) || alternate.Annotations[certificateDurationAnnotation] == "" {
+			return nil, "", fmt.Errorf("Secret %s: %w", alternateName, errResourceConflict)
+		}
+		return alternate, alternateName, nil
+	}
+	if current != nil {
+		if !issuedFor(p.installation, current, certificateName) {
+			return nil, "", fmt.Errorf("Secret %s: %w", name, errResourceConflict)
+		}
+		return nil, alternateName, nil
+	}
+	// A previous Certificate can still publish the default Secret even when
+	// issuance has not completed or its previous Secret was removed.
+	certificate := p.certManagerObject("Certificate", certificateName, nil)
+	if err := p.reader.Get(p.ctx, client.ObjectKeyFromObject(certificate), certificate); err != nil {
+		if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+			return nil, "", err
+		}
+	} else if target, _, _ := unstructured.NestedString(certificate.Object, "spec", "secretName"); target == name {
+		if !owns(p.installation, certificate, retained) {
+			return nil, "", fmt.Errorf("Certificate %s: %w", certificateName, errResourceConflict)
+		}
+		return nil, alternateName, nil
+	}
+	return nil, name, nil
 }
 
 func (p *tlsPlanner) internalRoot(issuerName string) (*corev1.Secret, error) {
@@ -542,10 +590,10 @@ func newTLSSecret(namespace, name string, template, parent *x509.Certificate, si
 	}, nil
 }
 
-func (p *tlsPlanner) planCertManagerLeaf(request leafRequest, name, secretName string, source CertManagerDelivery) (*corev1.Secret, *corev1.CSIVolumeSource, error) {
+func (p *tlsPlanner) planCertManagerLeaf(request leafRequest, name string, source CertManagerDelivery) (*corev1.Secret, certificateMaterial, error) {
 	ref := source.IssuerRef
 	if ref.Name == "" {
-		return nil, nil, errors.New("certManager.issuerRef.name is required")
+		return nil, certificateMaterial{}, errors.New("certManager.issuerRef.name is required")
 	}
 	if ref.Group == "" {
 		ref.Group = certManagerGroup
@@ -554,11 +602,11 @@ func (p *tlsPlanner) planCertManagerLeaf(request leafRequest, name, secretName s
 		ref.Kind = "Issuer"
 	}
 	if ref.Group != certManagerGroup || (ref.Kind != "Issuer" && ref.Kind != "ClusterIssuer") {
-		return nil, nil, errors.New("certManager.issuerRef must reference a cert-manager Issuer or ClusterIssuer")
+		return nil, certificateMaterial{}, errors.New("certManager.issuerRef must reference a cert-manager Issuer or ClusterIssuer")
 	}
 	if issuer, ok := p.installation.Spec.TLS.Issuers[ref.Name]; ok && ref.Kind == "Issuer" {
 		if err := p.planManagedIssuer(ref.Name, issuer); err != nil {
-			return nil, nil, err
+			return nil, certificateMaterial{}, err
 		}
 		ref.Name = p.installation.Name + "-" + ref.Name
 	}
@@ -568,21 +616,22 @@ func (p *tlsPlanner) planCertManagerLeaf(request leafRequest, name, secretName s
 	}
 	usages := []string{"digital signature", usage}
 	if request.duration < time.Hour || request.renewBefore < 5*time.Minute {
-		return nil, nil, errors.New("cert-manager requires duration of at least one hour and renewBefore of at least five minutes")
+		return nil, certificateMaterial{}, errors.New("cert-manager requires duration of at least one hour and renewBefore of at least five minutes")
 	}
 	if source.Delivery == "CSI" {
 		if strings.HasPrefix(request.role, "postgres-") {
-			return nil, nil, errors.New("CloudNativePG requires Secret certificate delivery")
+			return nil, certificateMaterial{}, errors.New("CloudNativePG requires Secret certificate delivery")
 		}
-		return nil, certManagerCSIVolume(request, ref, usages), nil
+		return nil, certificateMaterial{CSI: certManagerCSIVolume(request, ref, usages)}, nil
 	}
 	if source.Delivery != "" && source.Delivery != "Secret" {
-		return nil, nil, errors.New("certManager.delivery must be Secret or CSI")
+		return nil, certificateMaterial{}, errors.New("certManager.delivery must be Secret or CSI")
 	}
 	certificate := p.certManagerObject("Certificate", name, nil)
-	secret, err := p.certManagerSecret(certificate, secretName, ref, keepDatabaseTLS(p.installation, p.plan, certificate))
+	secret, secretName, err := p.certManagerSecret(certificate, name+"-tls", name+"-cert-manager-tls", ref,
+		keepDatabaseTLS(p.installation, p.plan, certificate))
 	if err != nil {
-		return nil, nil, err
+		return nil, certificateMaterial{}, err
 	}
 	spec := map[string]any{
 		"secretName": secretName, "issuerRef": certManagerReference(ref),
@@ -602,7 +651,7 @@ func (p *tlsPlanner) planCertManagerLeaf(request leafRequest, name, secretName s
 	}
 	certificate.Object["spec"] = spec
 	p.plan.Objects = append(p.plan.Objects, certificate)
-	return secret, nil, nil
+	return secret, certificateMaterial{SecretName: secretName}, nil
 }
 
 func certManagerCSIVolume(request leafRequest, ref IssuerReference, usages []string) *corev1.CSIVolumeSource {
@@ -663,7 +712,7 @@ func (p *tlsPlanner) planManagedIssuer(logical string, issuer ManagedIssuer) err
 		"privateKey":     map[string]any{"algorithm": "ECDSA", "size": int64(256), "rotationPolicy": "Never"},
 		"secretTemplate": p.certManagerSecretTemplate(false),
 	})
-	secret, err := p.certManagerSecret(root, rootName, ref, true)
+	secret, _, err := p.certManagerSecret(root, rootName, "", ref, true)
 	if err != nil {
 		return err
 	}
@@ -679,37 +728,45 @@ func (p *tlsPlanner) planManagedIssuer(logical string, issuer ManagedIssuer) err
 	return nil
 }
 
-func (p *tlsPlanner) certManagerSecret(certificate *unstructured.Unstructured, secretName string, ref IssuerReference, retained bool) (*corev1.Secret, error) {
+func (p *tlsPlanner) certManagerSecret(certificate *unstructured.Unstructured, secretName, alternateName string, ref IssuerReference, retained bool) (*corev1.Secret, string, error) {
 	current := &unstructured.Unstructured{}
 	current.SetGroupVersionKind(certificate.GroupVersionKind())
 	err := p.reader.Get(p.ctx, client.ObjectKeyFromObject(certificate), current)
 	if client.IgnoreNotFound(err) != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err == nil && !owns(p.installation, current, retained) {
-		return nil, fmt.Errorf("Certificate %s: %w", certificate.GetName(), errResourceConflict)
+		return nil, "", fmt.Errorf("Certificate %s: %w", certificate.GetName(), errResourceConflict)
+	}
+	target, _, _ := unstructured.NestedString(current.Object, "spec", "secretName")
+	if alternateName != "" && target == alternateName {
+		secretName = alternateName
 	}
 	secret, readErr := p.secret(secretName)
+	if readErr == nil && secret != nil && alternateName != "" && secretName != alternateName &&
+		owns(p.installation, secret, retained) && secret.Annotations[certificateDurationAnnotation] != "" {
+		// Never let cert-manager write into a Secret still used by the local issuer.
+		secretName = alternateName
+		secret, readErr = p.secret(secretName)
+	}
 	if readErr != nil || secret == nil {
-		return secret, readErr
+		return secret, secretName, readErr
 	}
 	// cert-manager may omit an owner reference on Secrets. Its annotations
 	// identify generated material only when the corresponding Certificate is ours.
 	annotations := secret.GetAnnotations()
-	if err != nil || annotations["cert-manager.io/certificate-name"] != certificate.GetName() ||
-		annotations[certificateForAnnotation] != string(p.installation.UID) {
-		return nil, fmt.Errorf("cert-manager target Secret %s: %w", secretName, errResourceConflict)
+	if err != nil || !issuedFor(p.installation, secret, certificate.GetName()) {
+		return nil, "", fmt.Errorf("cert-manager target Secret %s: %w", secretName, errResourceConflict)
 	}
 	if owner := metav1.GetControllerOf(secret); owner != nil && owner.UID != current.GetUID() {
-		return nil, fmt.Errorf("cert-manager target Secret %s: %w", secretName, errResourceConflict)
+		return nil, "", fmt.Errorf("cert-manager target Secret %s: %w", secretName, errResourceConflict)
 	}
 	if !current.GetDeletionTimestamp().IsZero() || !secret.DeletionTimestamp.IsZero() ||
 		annotations["cert-manager.io/issuer-name"] != ref.Name || annotations["cert-manager.io/issuer-kind"] != ref.Kind ||
 		annotations["cert-manager.io/issuer-group"] != ref.Group {
-		return nil, nil
+		return nil, secretName, nil
 	}
 	if !retained && current.GetUID() != "" && secret.UID != "" && len(secret.OwnerReferences) == 0 {
-		target, _, _ := unstructured.NestedString(current.Object, "spec", "secretName")
 		targetOwner, _, _ := unstructured.NestedString(current.Object, "spec", "secretTemplate", "annotations", certificateForAnnotation)
 		if target == secret.Name && targetOwner == string(p.installation.UID) && !p.referencesExistingSecret(secret.Name) {
 			p.plan.SecretOwners = append(p.plan.SecretOwners, certificateSecretOwner{
@@ -720,7 +777,12 @@ func (p *tlsPlanner) certManagerSecret(certificate *unstructured.Unstructured, s
 			})
 		}
 	}
-	return secret, nil
+	return secret, secretName, nil
+}
+
+func issuedFor(i *KanameInstallation, secret *corev1.Secret, certificateName string) bool {
+	return secret.Annotations["cert-manager.io/certificate-name"] == certificateName &&
+		secret.Annotations[certificateForAnnotation] == string(i.UID)
 }
 
 func (p *tlsPlanner) referencesExistingSecret(name string) bool {

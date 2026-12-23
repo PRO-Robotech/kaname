@@ -1,37 +1,6 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-apiVersion: cert-manager.io/v1
-kind: Certificate
-metadata:
-  name: kaname-ci-mail
-  namespace: kaname
-spec:
-  secretName: kaname-ci-mail-tls
-  issuerRef: {name: kaname-kind-ca, kind: ClusterIssuer}
-  dnsNames: [kaname-ci-mail.kaname.svc.cluster.local]
----
-apiVersion: cert-manager.io/v1
-kind: Certificate
-metadata:
-  name: kaname-ci-edge-client
-  namespace: kaname
-spec:
-  secretName: kaname-ci-edge-client
-  issuerRef: {name: kaname-kind-ca, kind: ClusterIssuer}
-  uris: [spiffe://kaname.example.test/ns/kaname/sa/kaname-api-gateway]
-  usages: [digital signature, client auth]
----
-apiVersion: cert-manager.io/v1
-kind: Certificate
-metadata:
-  name: kaname-ci-edge-server
-  namespace: kaname
-spec:
-  secretName: kaname-ci-edge-server
-  issuerRef: {name: kaname-kind-ca, kind: ClusterIssuer}
-  dnsNames: [localhost, kaname.example.test]
----
 apiVersion: v1
 kind: Service
 metadata:
