@@ -21,9 +21,12 @@ pg_restore_state_sql() {
   cat <<'SQL'
 SELECT jsonb_build_object(
   'databaseOwner', d.datdba::regrole,
-  'databaseACL', (SELECT jsonb_agg(jsonb_build_array(grantee, privilege_type, is_grantable)
-                                   ORDER BY grantee, privilege_type, is_grantable)
-                  FROM aclexplode(coalesce(d.datacl, acldefault('d', d.datdba)))),
+  'databaseACL', (SELECT jsonb_agg(jsonb_build_array(role_name, privilege_type, is_grantable)
+                                   ORDER BY role_name, privilege_type, is_grantable)
+                  FROM aclexplode(coalesce(d.datacl, acldefault('d', d.datdba)))
+                  CROSS JOIN LATERAL (
+                    SELECT CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(grantee)::text END AS role_name
+                  ) AS grantees),
   'schemaOwner', (SELECT nspowner::regrole FROM pg_namespace WHERE nspname = 'kaname'),
   'markerTableOwner', (SELECT relowner::regrole FROM pg_class WHERE oid = 'kind_restore_fixture.marker'::regclass),
   'versions', (SELECT jsonb_agg(version_id ORDER BY version_id)
@@ -100,14 +103,16 @@ pg_restore_physical() {
 
 pg_restore_logical() {
   local database=$1
-  # The second server already has the fixture's distinct logins. A new database
-  # from template0 exercises archive restore with fresh database and relation OIDs.
+  shift
+  # The destination server already has the fixture logins. A new database from
+  # template0 lets the archive recreate objects and their grants.
   # shellcheck disable=SC2016 # The PostgreSQL container expands this script.
   k -n kaname-external-db exec deployment/postgres -c postgres -- timeout 180 sh -ec '
     database=$1
+    shift
     archive=$(mktemp)
     trap "rm -f -- \"$archive\"" EXIT
-    if ! pg_dump -w -U postgres -p 5432 -d kaname -Fc -f "$archive" 2>/dev/null; then
+    if ! pg_dump -w -U postgres -p 5432 -d kaname -Fc -f "$archive" "$@" 2>/dev/null; then
       printf "Could not dump the source PostgreSQL database\n" >&2
       exit 1
     fi
@@ -122,13 +127,106 @@ SQL
       printf "Could not restore the PostgreSQL archive into the new database\n" >&2
       exit 1
     fi
-  ' sh "$database"
+  ' sh "$database" "$@"
 }
 
 pg_restore_sql() {
   local database=$1 sql=$2
   k -n kaname-external-db exec deployment/postgres -c postgres -- \
     psql -XqAtw -v ON_ERROR_STOP=1 -h /tmp -p 55432 -U postgres -d "$database" -c "$sql"
+}
+
+pg_restore_cluster_identity_sql() {
+  cat <<'SQL'
+SELECT jsonb_build_object(
+  'systemIdentifier', (SELECT system_identifier::text FROM pg_control_system()),
+  'serverMajor', current_setting('server_version_num')::int / 10000,
+  'roles', (SELECT jsonb_object_agg(rolname, oid::bigint) FROM pg_roles
+            WHERE rolname IN ('kaname_runtime', 'kaname_migrator', 'kaname_role_writer'))
+);
+SQL
+}
+
+pg_restore_fresh_cluster() {
+  local identity_sql source source_oids
+  identity_sql=$(pg_restore_cluster_identity_sql)
+  source=$(pg_admin "$identity_sql") || return
+  source_oids=$(jq -er '.roles | select(length == 3) | [.[]] | sort | join(",")' <<< "$source") || return
+
+  # shellcheck disable=SC2016 # The PostgreSQL container expands this script.
+  k -n kaname-external-db exec deployment/postgres -c postgres -- timeout 90 sh -ec '
+    fresh=/tmp/kaname-pg-fresh
+    test ! -e "$fresh"
+    initdb -D "$fresh" --username=postgres --auth-local=trust \
+      --auth-host=scram-sha-256 --pwfile="$POSTGRES_PASSWORD_FILE"
+    pg_ctl -D "$fresh" -l /tmp/kaname-pg-fresh.log -t 60 -w \
+      -o "-p 55432 -k /tmp -c listen_addresses=* -c ssl=on -c ssl_cert_file=/pg-tls/tls.crt -c ssl_key_file=/pg-tls/tls.key -c hba_file=/etc/postgres/pg_hba.conf" start
+  ' || return
+
+  # Rotation updates these application Secrets. The PostgreSQL Pod's fixture
+  # Secret still contains the initial passwords. Pass the current values by stdin.
+  # shellcheck disable=SC2016 # The PostgreSQL container expands this script.
+  if ! {
+    kn get secret/kaname-runtime secret/kaname-migrator secret/kaname-role-writer -o json |
+      jq -er '
+        (.items | INDEX(.metadata.name)) as $secrets |
+        [("kaname-runtime", "kaname-migrator", "kaname-role-writer") as $name |
+         $secrets[$name].data.password | @base64d] |
+        select(all(.[]; length == 64 and test("^[0-9a-f]+$"))) | .[]
+      ' 2>/dev/null || exit 1
+    cat <<'SQL'
+\getenv runtime_password PG_RUNTIME_NEW
+\getenv migrator_password PG_MIGRATOR_NEW
+\getenv writer_password PG_WRITER_NEW
+BEGIN;
+SET LOCAL kaname_restore.source_role_oids = :'source_oids';
+DO $fixture$
+DECLARE
+  source_oids oid[] := string_to_array(current_setting('kaname_restore.source_role_oids'), ',')::oid[];
+  last_source_oid oid := source_oids[cardinality(source_oids)];
+  placeholder_name text;
+  placeholder_oid oid;
+BEGIN
+  FOR placeholder_number IN 1..128 LOOP
+    placeholder_name := format('kind_restore_unused_%s', placeholder_number);
+    EXECUTE format('CREATE ROLE %I NOLOGIN NOINHERIT', placeholder_name);
+    SELECT oid INTO STRICT placeholder_oid FROM pg_roles WHERE rolname = placeholder_name;
+    EXIT WHEN placeholder_oid >= last_source_oid;
+  END LOOP;
+  IF (SELECT count(*) FROM pg_roles WHERE oid = ANY (source_oids)
+      AND starts_with(rolname::text, 'kind_restore_unused_') AND NOT rolcanlogin) <> cardinality(source_oids) THEN
+    RAISE EXCEPTION 'Source role identities were not occupied by NOLOGIN fixtures';
+  END IF;
+END;
+$fixture$;
+CREATE ROLE kaname_runtime LOGIN NOINHERIT PASSWORD :'runtime_password';
+CREATE ROLE kaname_migrator LOGIN NOINHERIT PASSWORD :'migrator_password';
+CREATE ROLE kaname_role_writer LOGIN NOINHERIT PASSWORD :'writer_password';
+COMMIT;
+SQL
+  } | k -n kaname-external-db exec -i deployment/postgres -c postgres -- timeout 60 sh -ec '
+    IFS= read -r PG_RUNTIME_NEW
+    IFS= read -r PG_MIGRATOR_NEW
+    IFS= read -r PG_WRITER_NEW
+    export PG_RUNTIME_NEW PG_MIGRATOR_NEW PG_WRITER_NEW
+    export PGOPTIONS="-c log_statement=none -c log_min_error_statement=panic"
+    exec psql -Xqw -v ON_ERROR_STOP=1 -v source_oids="$1" \
+      -h /tmp -p 55432 -U postgres -d postgres >/dev/null 2>&1
+  ' sh "$source_oids"; then
+    printf 'Could not provision roles on the fresh PostgreSQL cluster\n' >&2
+    return 1
+  fi
+
+  pg_restore_sql postgres "$identity_sql" | jq -e --argjson source "$source" '
+    .roles as $roles |
+    .serverMajor == 16 and .systemIdentifier != $source.systemIdentifier and
+    ($roles | keys) == ($source.roles | keys) and
+    all($source.roles | to_entries[]; $roles[.key] != .value)
+  ' >/dev/null || {
+    printf 'The fresh PostgreSQL cluster did not have a new system identifier and three new role OIDs\n' >&2
+    return 1
+  }
+  stamp 'Verified a separate PostgreSQL 16 system identifier and three changed Kaname role OIDs'
 }
 
 pg_restore_verify_function_acls() {
@@ -327,5 +425,20 @@ pg_verify_restore() {
 
   k -n kaname-external-db exec deployment/postgres -c postgres -- \
     pg_ctl -D /tmp/kaname-pg-restore -m fast -w stop
-  stamp 'Both restored installations started with the original wrapping keys and the retained source was unchanged'
+
+  database="kaname_rebound_restore_$suffix"
+  pg_restore_fresh_cluster
+  pg_restore_capture_roles
+  # This cache holds source transaction IDs. Preserve its schema and guards.
+  pg_restore_logical "$database" --exclude-table-data=kaname.registration_catalog_fence
+  pg_restore_assert_state "$database"
+  pg_restore_rebind_roles "$database"
+  pg_restore_verify_function_acls "$database"
+  pg_restore_assert_isolation "$database"
+  stamp 'Logical pg_dump/pg_restore into the fresh cluster preserved PostgreSQL owners, grants, data and migration history'
+  pg_restore_verify_application "$database" 'Fresh-cluster logical' "kaname-rebound-$suffix"
+
+  k -n kaname-external-db exec deployment/postgres -c postgres -- \
+    pg_ctl -D /tmp/kaname-pg-fresh -m fast -w stop
+  stamp 'All three restored installations started with the original wrapping keys and the retained source was unchanged'
 }

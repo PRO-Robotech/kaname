@@ -519,6 +519,7 @@ source "$fixtures/pg-lock.sh"
 source "$fixtures/pg-ha.sh"
 source "$fixtures/pg-ref.sh"
 source "$fixtures/pg-restore.sh"
+source "$fixtures/pg-rebind.sh"
 
 case "${1:-}" in
   install) install ;;
