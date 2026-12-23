@@ -44,6 +44,8 @@ func (r cutoffRule) RevokedBefore(ctx context.Context, subject string) (time.Tim
 	return r.UserRevokedBefore(ctx, subject)
 }
 
+func (cutoffRule) ServiceAccountEnabled(context.Context, string) (bool, error) { return true, nil }
+
 func (cutoffRule) FamilyRevoked(context.Context, string) (bool, error) { return false, nil }
 
 // issueAfterCutoff — выпуск по гранту сессии, аутентифицированной через

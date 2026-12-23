@@ -33,6 +33,16 @@ func NewMintedTokenRevocationRepo(pool *pgxpool.Pool) *MintedTokenRevocationRepo
 	return &MintedTokenRevocationRepo{pool: pool}
 }
 
+// ServiceAccountEnabled читает состояние владельца в момент проверки токена.
+// Отсутствие строки даёт обычный отказ без раскрытия причины предъявителю.
+func (r *MintedTokenRevocationRepo) ServiceAccountEnabled(ctx context.Context, id string) (bool, error) {
+	enabled, err := NewSubjectStateReader(r.pool).ServiceAccountEnabled(ctx, id)
+	if errors.Is(err, iamerr.ErrInvalidArg) {
+		return false, nil
+	}
+	return enabled, err
+}
+
 // RevokedBefore возвращает момент, раньше которого токены субъекта
 // недействительны.
 //

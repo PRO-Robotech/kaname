@@ -271,6 +271,10 @@ func (s *stubRevocations) unmark(id string) {
 	s.unverified[id] = true
 }
 
+func (*stubRevocations) ServiceAccountEnabled(context.Context, string) (bool, error) {
+	return true, nil
+}
+
 func (s *stubRevocations) FamilyRevoked(_ context.Context, jti string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

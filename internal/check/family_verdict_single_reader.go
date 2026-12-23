@@ -53,7 +53,8 @@
 //
 // Утверждение считается прочитанным правилом, когда в файле каталога правила
 // индексируется параметр типа `jwt.MapClaims`: литералом, константой пакета
-// либо переменной цикла по перечню-литералу пакета.
+// либо переменной цикла по перечню-литералу пакета. Для полей служебной
+// учётки учитываются также константы из импортированного пакета domain.
 //
 // ─────────────────────────────────────────────────────────────────────────────
 // ЧЕГО РАЗБОР НЕ ВИДИТ — НАЗВАНО
@@ -95,6 +96,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
 // FamilyVerdictRulePackage — каталог правила отзыва, единственного вправе
@@ -126,10 +129,20 @@ const familyUserGrantField = "kaname_user_token_id"
 // и переименованию не подлежат), значения — проза решения для текста находки;
 // ни одно не участвует в проверке подлинности.
 var familyVerdictFieldDecisions = map[string]string{
-	"sub":                "ключ отсечки: субъект",
-	familyUserGrantField: "ключ отсечки: клиент пользовательского токена",
-	"kaname_sa_key_id":   "ключ отсечки: клиент ключа служебной учётки",
-	"jti":                "идентификатор выпуска: единственный вход к записи выпуска",
+	"sub":                   "ключ отсечки: субъект",
+	familyUserGrantField:    "ключ отсечки: клиент пользовательского токена",
+	"kaname_sa_key_id":      "ключ отсечки: клиент ключа служебной учётки",
+	"kaname_principal_type": "выбор проверки состояния служебной учётки",
+	"kaname_principal_id":   "сверка владельца служебного токена с субъектом отсечки",
+	"jti":                   "идентификатор выпуска: единственный вход к записи выпуска",
+}
+
+// Разрешаем только известные имена из конкретного импорта. Любой другой
+// селектор должен попасть в UnresolvedClaims.
+var familyDomainClaims = map[string]string{
+	"ClaimPrincipalType": domain.ClaimPrincipalType,
+	"ClaimPrincipalID":   domain.ClaimPrincipalID,
+	"ClaimSAKeyID":       domain.ClaimSAKeyID,
 }
 
 // issuanceWriterMethod — писатель записи выпуска: идентификатор выпуска →
@@ -403,6 +416,7 @@ func censusRuleClaims(fset *token.FileSet, rule []ruleFile, out *FamilyVerdictCe
 		}
 	}
 	for _, rf := range rule {
+		domainPkg := localImportName(rf.file, "github.com/PRO-Robotech/kaname/internal/domain", "domain")
 		for _, d := range rf.file.Decls {
 			fn, ok := d.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
@@ -431,6 +445,14 @@ func censusRuleClaims(fset *token.FileSet, rule []ruleFile, out *FamilyVerdictCe
 					if v, ok := stringLit(node.Index); ok {
 						note(v, node.Pos(), rf.name)
 						return true
+					}
+					if sel, ok := node.Index.(*ast.SelectorExpr); ok {
+						pkg, imported := sel.X.(*ast.Ident)
+						v, known := familyDomainClaims[sel.Sel.Name]
+						if imported && pkg.Name == domainPkg && pkg.Obj == nil && known {
+							note(v, node.Pos(), rf.name)
+							return true
+						}
 					}
 					if id, ok := node.Index.(*ast.Ident); ok {
 						if v, known := consts[id.Name]; known {

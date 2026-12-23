@@ -232,6 +232,8 @@ func (noRevocations) PersonMarks(context.Context, []string) (map[string]bool, er
 	return map[string]bool{}, nil
 }
 
+func (noRevocations) ServiceAccountEnabled(context.Context, string) (bool, error) { return true, nil }
+
 func (noRevocations) FamilyRevoked(context.Context, string) (bool, error) { return false, nil }
 
 var _ = jwt.MapClaims{}
