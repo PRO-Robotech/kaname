@@ -207,7 +207,9 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 		return "PostgreSQL", "SharedDatabaseCredentials", "Runtime, migration and role-writer credentials must come from separate sources", nil
 	}
 	if ready, reason, err := s.ensureDatabase(ctx, database); err != nil {
-		return phaseFailure("PostgreSQL", err)
+		phase, failure, message, reconcileErr := phaseFailure("PostgreSQL", err)
+		s.condition("DatabaseReady", false, failure, message)
+		return phase, failure, message, reconcileErr
 	} else if !ready {
 		s.condition("DatabaseReady", false, reason, "Waiting for CloudNativePG to reconcile its current generation")
 		return "PostgreSQL", reason, "Waiting for CloudNativePG to reconcile its current generation", nil

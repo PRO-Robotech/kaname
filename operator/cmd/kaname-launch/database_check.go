@@ -1,0 +1,133 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type databaseRole int
+
+const (
+	runtimeDatabaseRole databaseRole = iota
+	migratorDatabaseRole
+	roleWriterDatabaseRole
+)
+
+type databaseAccess struct {
+	evidence             databaseEvidence
+	database             string
+	writable             bool
+	directLogin          bool
+	elevated             bool
+	canUseTemporary      bool
+	canCreateSchemas     bool
+	canManageSchema      bool
+	inheritsOrHasRoles   bool
+	hasMembers           bool
+	canPrepareMigrations bool
+}
+
+// Gen1 requires the two application logins to have NOINHERIT and no role
+// memberships. The dedicated role writer also cannot be granted to other roles.
+// Check this before the authority schema is present so migrations need not run
+// to discover a misconfigured login.
+const databaseAccessQuery = `
+	SELECT r.rolname, d.datname,
+		EXISTS (SELECT FROM pg_catalog.pg_namespace WHERE nspname = 'kaname'),
+		NOT pg_catalog.pg_is_in_recovery() AND pg_catalog.current_setting('transaction_read_only') = 'off',
+		r.rolcanlogin AND current_user = session_user AND pg_catalog.current_setting('role') = 'none',
+		r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls,
+		pg_catalog.has_database_privilege(r.oid, d.oid, 'TEMPORARY'),
+		pg_catalog.has_database_privilege(r.oid, d.oid, 'CREATE'),
+		d.datdba = r.oid OR EXISTS (
+			SELECT FROM pg_catalog.pg_namespace n
+			WHERE n.nspname IN ('public', 'kaname')
+			  AND (n.nspowner = r.oid OR pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE'))
+		),
+		r.rolinherit OR EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE member = r.oid),
+		EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE roleid = r.oid),
+		(
+			pg_catalog.to_regclass('goose_db_version') IS NOT NULL OR EXISTS (
+				SELECT FROM pg_catalog.pg_namespace n
+				WHERE n.nspname = pg_catalog.current_schema()
+				  AND n.nspname IN ('public', 'kaname')
+				  AND pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE')
+			)
+		) AND NOT EXISTS (
+			SELECT FROM pg_catalog.pg_namespace n
+			WHERE n.nspname = 'kaname'
+			  AND (n.nspowner <> r.oid
+				OR NOT pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
+				OR NOT pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE'))
+		)
+	FROM pg_catalog.pg_roles r
+	JOIN pg_catalog.pg_database d ON d.datname = pg_catalog.current_database()
+	WHERE r.rolname = session_user`
+
+func openCheckedConnection(ctx context.Context, dsn string, role databaseRole) (*pgx.Conn, databaseEvidence, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return nil, databaseEvidence{}, errors.New("PostgreSQL connection or certificate verification failed")
+	}
+	var access databaseAccess
+	err = conn.QueryRow(ctx, databaseAccessQuery).Scan(
+		&access.evidence.User, &access.database, &access.evidence.HasSchema, &access.writable,
+		&access.directLogin, &access.elevated, &access.canUseTemporary, &access.canCreateSchemas,
+		&access.canManageSchema, &access.inheritsOrHasRoles, &access.hasMembers, &access.canPrepareMigrations,
+	)
+	if err != nil {
+		_ = conn.Close(ctx)
+		return nil, databaseEvidence{}, authorityDatabaseError("inspect PostgreSQL connection and role privileges", err)
+	}
+	if err := access.validate(os.Getenv("KANAME_PG_DATABASE"), conn.Config().User, role); err != nil {
+		_ = conn.Close(ctx)
+		return nil, databaseEvidence{}, err
+	}
+	return conn, access.evidence, nil
+}
+
+func checkConnection(ctx context.Context, dsn string, role databaseRole) (databaseEvidence, error) {
+	conn, evidence, err := openCheckedConnection(ctx, dsn, role)
+	if err != nil {
+		return databaseEvidence{}, err
+	}
+	_ = conn.Close(ctx)
+	return evidence, nil
+}
+
+func (access databaseAccess) validate(database, user string, role databaseRole) error {
+	switch {
+	case access.database != database || !access.writable:
+		return errors.New("PostgreSQL target is unavailable as a writable database")
+	case access.evidence.User != user || !access.directLogin:
+		return errors.New("PostgreSQL session does not use the configured direct login")
+	case access.elevated:
+		return errors.New("PostgreSQL login has elevated role attributes")
+	case !access.canUseTemporary:
+		return errors.New("PostgreSQL login requires TEMPORARY on the database")
+	}
+	if role == migratorDatabaseRole {
+		if !access.canCreateSchemas || !access.canPrepareMigrations {
+			return errors.New("PostgreSQL migration login requires database CREATE and permission to prepare the Kaname schema and version table")
+		}
+		return nil
+	}
+	switch {
+	case access.canCreateSchemas || access.canManageSchema:
+		return errors.New("PostgreSQL application login has permanent DDL privileges on the database or application schema")
+	case access.inheritsOrHasRoles:
+		return errors.New("PostgreSQL application login must use NOINHERIT and have no role memberships")
+	case role == roleWriterDatabaseRole && access.hasMembers:
+		return errors.New("PostgreSQL role-writer login must not be granted to other roles")
+	}
+	return nil
+}

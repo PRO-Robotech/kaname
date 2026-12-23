@@ -122,10 +122,13 @@ install_external_postgres() (
   else
     kn create secret generic kaname-runtime --from-literal=username=kaname_runtime --from-file="password=$inputs/runtime"
     kn create secret generic kaname-migrator --from-literal=username=kaname_migrator --from-file="password=$inputs/migrator"
+    kn create secret generic kaname-role-writer --from-literal=username=kaname_role_writer --from-file="password=$inputs/role-writer"
   fi
-  kn create secret generic kaname-role-writer --from-literal=username=kaname_role_writer --from-file="password=$inputs/role-writer"
   rm -f -- "$inputs/admin" "$inputs/runtime" "$inputs/migrator" "$inputs/role-writer"
   k apply -f "$fixtures/external-postgres.yaml"
+  if [[ $profile = external ]]; then
+    k -n kaname-external-db patch service/postgres --type=json -p '[{"op":"replace","path":"/spec/ports/0/port","value":6432}]'
+  fi
   k -n kaname-external-db wait --for=condition=Ready certificate/external-postgres --timeout=3m
   k -n kaname-external-db rollout status deploy/postgres --timeout=4m
   stamp 'External PostgreSQL listener available'
@@ -140,18 +143,22 @@ install_product_csi() {
     printf '{"jwks":"%s","second_factor":"%s"}\n' "$jwks" "$second_factor"
     jq -cn --rawfile password "$inputs/runtime" '{username:"kaname_runtime",password:$password}'
     jq -cn --rawfile password "$inputs/migrator" '{username:"kaname_migrator",password:$password}'
+    jq -cn --rawfile password "$inputs/role-writer" '{username:"kaname_role_writer",password:$password}'
   } | k -n openbao-ci exec -i kaname-bao-0 -c openbao -- sh -ec '
     IFS= read -r jwt
     export BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/bao/tls/ca.crt BAO_TLS_SERVER_NAME=openbao-cluster-kaname-bao.local
     BAO_TOKEN="$(printf "%s" "$jwt" | bao write -field=token auth/jwt-operator/login role=kaname-app-seed jwt=-)"
     export BAO_TOKEN
-    for item in authn db-runtime db-migrator; do
+    for item in authn db-runtime db-migrator db-writer; do
       IFS= read -r document
       printf "%s\n" "$document" | bao write "kaname-fixture/$item" - >/dev/null
     done
     bao token revoke -self >/dev/null
   '
-  k apply -f "$fixtures/product-csi.yaml"
+  # Leave one class absent until kubelet reports a mount failure.
+  kn create --dry-run=client -f "$fixtures/product-csi.yaml" -o json |
+    jq -s '{apiVersion:"v1",kind:"List",items:[.[] | (.items // [.])[] | select(.metadata.name != "kaname-runtime")]}' |
+    kn apply -f -
 }
 
 installation() {
@@ -163,11 +170,14 @@ installation() {
   if [[ $profile = external* ]]; then
     postgres=$(jq -cn --arg host "$pg_host" --arg source "$db_source" '{provider:"External", endpoint:{host:$host}, credentials:{
       runtime:{source:{($source):{name:"kaname-runtime"}}},migrator:{source:{($source):{name:"kaname-migrator"}}},
-      roleWriter:{source:{secret:{name:"kaname-role-writer"}}}}}')
+      roleWriter:{source:{($source):{name:"kaname-role-writer"}}}}} |
+      if $source == "secret" then .endpoint.port=6432 else . end')
   else
     postgres=$(jq -cn --argjson instances "$instances" '{provider:"CloudNativePG",reclaimPolicy:"Retain",
       roles:{runtime:"kaname_runtime",migrator:"kaname_migrator",roleWriter:"kaname_role_writer"},
-      cloudNativePG:{cluster:{instances:$instances,storage:{size:"2Gi"}}}}')
+      cloudNativePG:{cluster:{instances:$instances,storage:{size:"2Gi",storageClass:"standard"}}}} |
+      if $instances == 3 then .cloudNativePG.cluster.postgresql.synchronous =
+        {method:"any",number:1,dataDurability:"required"} else . end')
   fi
   jq -n -L "$fixtures" --arg profile "$profile" --argjson source "$key_source" --argjson postgres "$postgres" '
     include "tls-profile";
@@ -268,14 +278,17 @@ assert_provenance() {
   fi
   if [[ $profile = external-csi ]]; then
     local fallback
-    jq -e '
-      def uses_csi($volume; $class): any(.volumes[];
-        .name == $volume and .csi.driver == "secrets-store.csi.k8s.io" and
-        .csi.volumeAttributes.secretProviderClass == $class and .csi.readOnly == true);
-      all(.items[]; .spec | uses_csi("authn"; "kaname-app-authn") and
-        uses_csi("database"; "kaname-runtime") and uses_csi("migration-database"; "kaname-migrator") and
+    jq -e --argjson credentials "$(jq -c '.spec.postgres.credentials' <<< "$installation")" '
+      def mounted($volume; $source): any(.volumes[];
+        .name == $volume and
+        (if $source.secret then .secret.secretName == $source.secret.name
+         else .csi.driver == "secrets-store.csi.k8s.io" and .csi.readOnly == true and
+           .csi.volumeAttributes.secretProviderClass == $source.secretsStoreCSI.name end));
+      all(.items[]; .spec | mounted("authn"; {secretsStoreCSI:{name:"kaname-app-authn"}}) and
+        mounted("database"; $credentials.runtime.source) and mounted("migration-database"; $credentials.migrator.source) and
+        mounted("role-writer"; $credentials.roleWriter.source) and
         ([.volumes[] | select(.csi.driver == "csi.cert-manager.io")] | length) == 9)' <<< "$pods" >/dev/null
-    fallback=$(kn get secrets kaname-runtime kaname-migrator --ignore-not-found -o name)
+    fallback=$(kn get secrets kaname-runtime kaname-migrator kaname-role-writer --ignore-not-found -o name)
     test -z "$fallback"
   fi
   jq -c '{generation:.metadata.generation,readyReplicas:.status.readyReplicas,image:.status.image,
@@ -306,6 +319,11 @@ deploy() {
   if [[ $profile = external* ]]; then install_external_postgres; fi
   stamp 'Applying native operator manifests'
   install_operator
+  case "$profile" in
+    cnpg) pg_pause_controller ;;
+    external) pg_verify_preflight ;;
+    external-csi) pg_lock_start ;;
+  esac
   if [[ $profile = external ]]; then
     # Break the fixture's backend port, keeping the installation's immutable
     # writer endpoint and the PostgreSQL credentials unchanged.
@@ -314,10 +332,19 @@ deploy() {
   fi
   stamp 'Applying KanameInstallation'
   installation | kn apply -f -
-  if [[ $profile = external ]]; then verify_unreachable_database; fi
+  case "$profile" in
+    cnpg) pg_resume_controller ;;
+    external) verify_unreachable_database ;;
+    external-csi)
+      pg_expect_missing_mount kaname kaname-runtime
+      k apply -f "$fixtures/product-csi.yaml"
+      pg_lock_verify ;;
+  esac
   kn wait --for=condition=Ready kanameinstallation/kaname --timeout=12m
   kn rollout status deploy/kaname-api --timeout=2m
   assert_provenance
+  pg_verify_admission
+  pg_verify_database
   verify_initial_tls
   kn apply -f "$fixtures/public-edge.yaml"
   kn rollout status deploy/kaname-ci-edge --timeout=3m
@@ -375,6 +402,8 @@ verify_lifecycle() {
   uid=$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')
   database=$(kn get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.metadata.uid}')
   keys=$(kn get secret/kaname-authn -o 'jsonpath={.metadata.uid}')
+  pg_admin "CREATE TABLE public.kaname_ci_upgrade (value text PRIMARY KEY);
+    INSERT INTO public.kaname_ci_upgrade VALUES ('$revision');"
   kn get kanameinstallation/kaname -o json | jq -e '
     (.status.inventory | length) > 0 and all(.status.inventory[]; .name | startswith("kaname-"))
   ' >/dev/null
@@ -427,7 +456,11 @@ verify_lifecycle() {
   test "$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')" = "$uid"
   test "$(kn get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.metadata.uid}')" = "$database"
   test "$(kn get secret/kaname-authn -o 'jsonpath={.metadata.uid}')" = "$keys"
+  test "$(pg_admin "SELECT value FROM public.kaname_ci_upgrade")" = "$revision"
   stamp 'Restored drift and verified an image rollout, pruning, and unchanged PostgreSQL and key identities'
+  pg_verify_migrations
+  pg_verify_cluster_ref
+  pg_verify_retention
 }
 
 forward() {
@@ -493,19 +526,43 @@ diagnostics() {
     kn get certificate,issuer -o 'custom-columns=NAME:.metadata.name,READY:.status.conditions[*].status,REASON:.status.conditions[*].reason' || true
   fi
   kn get deploy,pod,job -o 'custom-columns=NAME:.metadata.name,PHASE:.status.phase,READY:.status.readyReplicas,REASONS:.status.conditions[*].reason' || true
+  if [[ $profile = cnpg* ]]; then
+    kn get clusters.postgresql.cnpg.io,databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io,pvc || true
+  else
+    k -n kaname-external-db get deployment,pod,svc,pvc || true
+  fi
+  kn get pod -l install.kaname.cloud/workload=api -o json | jq -c '.items[] |
+    {name:.metadata.name,init:[.status.initContainerStatuses[]? | {name,restartCount,
+      reason:(.state.waiting.reason // .state.terminated.reason),code:(.state.terminated.exitCode // .lastState.terminated.exitCode)}]}' || true
 }
 
 source "$fixtures/stand-pki.sh"
 source "$fixtures/tls-existing.sh"
 source "$fixtures/tls-checks.sh"
+source "$fixtures/pg-checks.sh"
+source "$fixtures/pg-credentials.sh"
+source "$fixtures/pg-preflight.sh"
+source "$fixtures/pg-lock.sh"
+source "$fixtures/pg-ha.sh"
+source "$fixtures/pg-ref.sh"
+source "$fixtures/pg-restore.sh"
 
 case "${1:-}" in
   install) install ;;
   deploy) deploy ;;
   test)
     product_tests
+    if [[ $profile = external ]]; then
+      pg_rotate_passwords
+      pg_record_external
+    fi
     stamp 'Starting TLS lifecycle checks on the tested installation'
     verify_tls_lifecycle
+    case "$profile" in
+      cnpg-ha) pg_verify_ha ;;
+      external) pg_verify_restore ;;
+      external-csi) pg_verify_credential_switches ;;
+    esac
     ;;
   lifecycle) verify_lifecycle ;;
   tls) verify_tls_lifecycle ;;

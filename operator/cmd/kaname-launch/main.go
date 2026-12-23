@@ -74,7 +74,7 @@ func run(args []string) error {
 	if args[0] == "check-runtime" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		evidence, err := checkConnection(ctx, dsn, false)
+		evidence, err := checkConnection(ctx, dsn, runtimeDatabaseRole)
 		if err != nil {
 			return err
 		}
@@ -149,26 +149,22 @@ func initialize(ctx context.Context, roleFile string) error {
 	if err != nil {
 		return fmt.Errorf("role-writer login: %w", err)
 	}
-	owner, err := checkConnection(ctx, ownerDSN, true)
+	lock, owner, err := openCheckedConnection(ctx, ownerDSN, migratorDatabaseRole)
 	if err != nil {
 		return fmt.Errorf("migration login: %w", err)
-	}
-	executor, err := checkConnection(ctx, executorDSN, false)
-	if err != nil {
-		return fmt.Errorf("role-writer login: %w", err)
-	}
-	if owner.User == runtimeRole || executor.User == runtimeRole || executor.User == owner.User {
-		return errors.New("PostgreSQL migration, runtime and role-writer identities must be distinct")
-	}
-	lock, err := pgx.Connect(ctx, ownerDSN)
-	if err != nil {
-		return authorityDatabaseError("connect to PostgreSQL for the initialization lock", err)
 	}
 	defer func() {
 		closeContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = lock.Close(closeContext)
 	}()
+	executor, err := checkConnection(ctx, executorDSN, roleWriterDatabaseRole)
+	if err != nil {
+		return fmt.Errorf("role-writer login: %w", err)
+	}
+	if owner.User == runtimeRole || executor.User == runtimeRole || executor.User == owner.User {
+		return errors.New("PostgreSQL migration, runtime and role-writer identities must be distinct")
+	}
 
 	err = withInitializationLock(ctx, lock, func(ctx context.Context) error {
 		fmt.Println("Applying Kaname schema migrations")
@@ -258,6 +254,10 @@ func databaseURL(directory string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	user = strings.TrimSpace(user)
+	if user == "" {
+		return "", errors.New("mounted PostgreSQL username is blank")
+	}
 	password, err := readInput(directory, "password")
 	if err != nil {
 		return "", err
@@ -269,7 +269,7 @@ func databaseURL(directory string) (string, error) {
 	}
 	dsn := url.URL{
 		Scheme: "postgres", Host: net.JoinHostPort(host, port), Path: "/" + database,
-		User: url.UserPassword(strings.TrimSpace(user), password),
+		User: url.UserPassword(user, password),
 	}
 	parameters := dsn.Query()
 	parameters.Set("sslmode", "verify-full")
@@ -326,31 +326,6 @@ func readRuntimeRole(roleFile string) (string, error) {
 		return "", errors.New("checked PostgreSQL runtime role is empty")
 	}
 	return role, nil
-}
-
-func checkConnection(ctx context.Context, dsn string, migration bool) (databaseEvidence, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		return databaseEvidence{}, errors.New("PostgreSQL connection or certificate verification failed")
-	}
-	defer conn.Close(ctx)
-	var evidence databaseEvidence
-	var database string
-	var writable, privileged, canCreate bool
-	err = conn.QueryRow(ctx, `SELECT current_user, current_database(),
-		NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off',
-		(SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname = current_user),
-		has_database_privilege(current_user, current_database(), 'CREATE'),
-		to_regnamespace('kaname') IS NOT NULL`).Scan(&evidence.User, &database, &writable, &privileged, &canCreate, &evidence.HasSchema)
-	if err != nil || database != os.Getenv("KANAME_PG_DATABASE") || !writable {
-		return databaseEvidence{}, errors.New("PostgreSQL target is unavailable as a writable database")
-	}
-	if privileged || canCreate != migration {
-		return databaseEvidence{}, errors.New("PostgreSQL identity does not have the required role boundaries")
-	}
-	return evidence, nil
 }
 
 func grantVersionReader(ctx context.Context, dsn, runtimeRole string) error {

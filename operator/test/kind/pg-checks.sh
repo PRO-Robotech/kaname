@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Sourced by product.sh. Only the disposable Kind fixtures allow local postgres.
+# shellcheck disable=SC2154
+
+pg_wait() {
+  local seconds=$1 description=$2 deadline
+  shift 2
+  deadline=$((SECONDS + seconds))
+  until "$@"; do
+    if ((SECONDS >= deadline)); then
+      printf 'Timed out after %ss waiting for %s\n' "$seconds" "$description" >&2
+      return 1
+    fi
+    sleep 2
+  done
+}
+
+pg_admin() {
+  local sql=$1 pod=${2:-} namespace=kaname
+  if [[ $profile = external* ]]; then
+    namespace=kaname-external-db
+    pod=deployment/postgres
+  else
+    if [[ -z $pod ]]; then
+      pod=$(kn --request-timeout=10s get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.status.currentPrimary}') || return
+    fi
+    [[ $pod =~ ^kaname-pg-[0-9]+$ ]] || return 1
+  fi
+  timeout 25s kubectl --context "kind-$cluster" --kubeconfig "$config" -n "$namespace" exec "$pod" -c postgres -- \
+    env PGOPTIONS='-c statement_timeout=15000' psql -XqAtw -v ON_ERROR_STOP=1 -U postgres -d kaname -c "$sql"
+}
+
+pg_verify_migrations() {
+  local expected applied
+  # Compare the whole embedded lineage, including duplicates. Historical SQL
+  # lives in a separate directory and is intentionally excluded by go:embed.
+  expected=$(printf '%s\n' "$repo"/internal/migrations/[0-9]*.sql | sed -E 's@.*/0*([0-9]+)_.*@\1@' | sort -n)
+  applied=$(pg_admin "SET search_path = kaname, public;
+    SELECT version_id FROM goose_db_version WHERE is_applied AND version_id > 0 ORDER BY version_id;")
+  diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$applied")
+  test "$(pg_admin "SELECT phase FROM kaname.authority_semantic_identity WHERE singleton")" = active
+  stamp "Verified $(wc -l <<< "$applied") applied migrations through ${applied##*$'\n'} and active Gen1 authority"
+}
+
+pg_verify_database() {
+  local endpoint uid pgpod
+  uid=$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')
+  case "$profile" in
+    external) endpoint="$pg_host:6432" ;;
+    external-csi) endpoint="$pg_host:5432" ;;
+    cnpg*)
+      endpoint=kaname-pg-rw.kaname.svc:5432
+      kn get clusters.postgresql.cnpg.io/kaname-pg databases.postgresql.cnpg.io/kaname-pg \
+        databaseroles.postgresql.cnpg.io/kaname-pg-{migrator,runtime,role-writer} -o json |
+        jq -e --arg uid "$uid" '
+          .items | length == 5 and all(.[];
+            .metadata.annotations["install.kaname.cloud/retained-by"] == $uid and
+            (.metadata.ownerReferences // []) == [] and
+            (if .kind == "Cluster" then .spec.storage.size == "2Gi" and .spec.storage.storageClass == "standard" and
+              .spec.enableSuperuserAccess == false and .spec.bootstrap.initdb.owner == "kaname_migrator"
+            else .spec.cluster.name == "kaname-pg" and .status.applied and
+              .status.observedGeneration == .metadata.generation and
+              (if .kind == "DatabaseRole" then .spec.databaseRoleReclaimPolicy == "retain" and .spec.login
+               else .spec.name == "kaname" and .spec.owner == "kaname_migrator" and .spec.databaseReclaimPolicy == "retain" end)
+            end))' >/dev/null
+      pgpod=$(kn get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.status.currentPrimary}')
+      kn get endpointslices -l kubernetes.io/service-name=kaname-pg-rw -o json |
+        jq -e --arg pod "$pgpod" '[.items[].endpoints[] | select(.conditions.ready) | .targetRef.name] == [$pod]' >/dev/null
+      kn get pvc -l cnpg.io/cluster=kaname-pg -o json | jq -e '
+        (.items|length) > 0 and all(.items[]; .status.phase == "Bound" and
+          .spec.storageClassName == "standard" and .status.capacity.storage == "2Gi")' >/dev/null ;;
+  esac
+  test "$(kn get kanameinstallation/kaname -o 'jsonpath={.status.databaseEndpoint}')" = "$endpoint"
+  test "$(pg_admin "SELECT current_setting('server_version_num')::int / 10000 = 16
+    AND NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off'
+    AND (SELECT datdba::regrole::text FROM pg_database WHERE datname = current_database()) = 'kaname_migrator'
+    AND (SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname = 'kaname') = 'kaname_migrator'
+    AND (SELECT count(*) = 3 AND bool_and(rolcanlogin AND NOT (rolsuper OR rolcreatedb OR
+          rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit)) FROM pg_roles
+          WHERE rolname IN ('kaname_migrator','kaname_runtime','kaname_role_writer'))
+    AND (SELECT count(DISTINCT usename) = 2 AND bool_and(ssl) FROM pg_stat_activity JOIN pg_stat_ssl USING(pid)
+          WHERE datname = current_database() AND usename IN ('kaname_runtime','kaname_role_writer'));")" = t
+  stamp "Verified PostgreSQL 16 writer $endpoint, schema ownership, three limited logins and TLS sessions"
+  pg_verify_migrations
+  pg_verify_logins
+}
+
+# Reuse the exact read-only volumes and ServiceAccount of the current API.
+# The SQL client never mounts the migrator, the application keys or a token.
+pg_verify_logins() (
+  local name=kaname-ci-sql
+  assert_kind_context
+  kn get deploy/kaname-api -o json | jq --arg name "$name" '
+    .spec.template.spec as $pod | ($pod.containers[] | select(.name=="kaname")) as $app |
+    def needed: .name=="trust" or .name=="database" or .name=="role-writer";
+    {apiVersion:"v1",kind:"Pod",metadata:{name:$name},spec:{
+      restartPolicy:"Never",activeDeadlineSeconds:200,automountServiceAccountToken:false,
+      serviceAccountName:$pod.serviceAccountName,securityContext:$pod.securityContext,
+      volumes:[$pod.volumes[] | select(needed)],
+      containers:[{name:"psql",image:"mirror.gcr.io/library/postgres:16-alpine",
+        command:["sleep","180"],securityContext:$app.securityContext,
+        env:[$app.env[] | select(.name|startswith("KANAME_PG_"))],
+        volumeMounts:[$app.volumeMounts[] | select(needed)]}]}}' | kn create -f -
+  trap 'kn delete pod/"$name" --wait=false --ignore-not-found >/dev/null' EXIT
+  kn wait --for=condition=Ready "pod/$name" --timeout=150s
+  for role in runtime role_writer; do
+    kn exec -i "$name" -- sh -ec '
+      case "$1" in runtime) dir=/run/kaname/postgres ;; role_writer) dir=/run/kaname/role-writer ;; esac
+      export PGHOST=$KANAME_PG_HOST PGPORT=$KANAME_PG_PORT PGDATABASE=$KANAME_PG_DATABASE
+      export PGSSLROOTCERT=$KANAME_PG_ROOT_CA PGSSLMODE=verify-full PGCONNECT_TIMEOUT=5
+      PGUSER=$(cat "$dir/username")
+      PGPASSWORD=$(cat "$dir/password")
+      export PGUSER PGPASSWORD
+      test "$PGUSER" = "kaname_$1"
+      exec psql -XqwtA -v ON_ERROR_STOP=1
+    ' sh "$role" <<'SQL'
+BEGIN;
+CREATE TEMP TABLE ci_temporary (n int);
+INSERT INTO ci_temporary VALUES (1);
+DO $verify$
+BEGIN
+  IF session_user <> current_user OR NOT has_database_privilege(current_database(), 'CONNECT')
+    OR NOT has_database_privilege(current_database(), 'TEMPORARY')
+    OR has_database_privilege(current_database(), 'CREATE')
+    OR NOT (SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid())
+    OR pg_has_role('kaname_migrator', 'SET') THEN
+    RAISE EXCEPTION 'Unexpected application role or database grants';
+  END IF;
+  BEGIN
+    CREATE TABLE kaname.ci_persistent (n int);
+    RAISE EXCEPTION 'Unexpected DDL permission in kaname';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    CREATE TABLE public.ci_persistent (n int);
+    RAISE EXCEPTION 'Unexpected DDL permission in public';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    SET LOCAL ROLE kaname_migrator;
+    RAISE EXCEPTION 'Unexpected migration role membership';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+END
+$verify$;
+ROLLBACK;
+SQL
+    stamp "Verified $role over verify-full, CONNECT and TEMPORARY, denied persistent DDL and SET ROLE migrator"
+  done
+)
+
+pg_retained_resources() {
+  kn get clusters.postgresql.cnpg.io/kaname-pg databases.postgresql.cnpg.io/kaname-pg \
+    databaseroles.postgresql.cnpg.io/kaname-pg-{migrator,runtime,role-writer} \
+    secret/kaname-pg-{app,runtime-password,role-writer-password} secret/kaname-authn \
+    secret/kaname-trust-bundle secret/kaname-postgres-{server,replication}-tls \
+    certificate/kaname-postgres-{server,replication} \
+    -o 'custom-columns=KIND:.kind,NAME:.metadata.name,UID:.metadata.uid' --no-headers || return
+  kn get pvc -l cnpg.io/cluster=kaname-pg -o json |
+    jq -ce '.items | select(length==1 and .[0].status.phase=="Bound") | .[0] | [.metadata.uid,.spec.volumeName]'
+}
+
+pg_verify_retention() {
+  [[ $profile = cnpg ]]
+  assert_kind_context
+  local before uid absent
+  uid=$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')
+  before=$(pg_retained_resources)
+  kn delete kanameinstallation/kaname --timeout=3m
+  kn wait --for=delete pod -l "install.kaname.cloud/instance=$uid" --timeout=2m
+  absent=$(kn get deploy/kaname-api svc/kaname-api --ignore-not-found -o name)
+  [[ -z $absent ]]
+  test "$(pg_retained_resources)" = "$before"
+  test "$(pg_admin "SELECT value FROM public.kaname_ci_upgrade")" = "$revision"
+  pg_verify_migrations
+  stamp 'Retain preserved CNPG Cluster, Database, roles, credentials, TLS, PVC and the pre-upgrade write after uninstall'
+}

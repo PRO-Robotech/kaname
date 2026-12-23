@@ -60,6 +60,11 @@ spec:
         path: sys/policies/acl/kaname-db-migrator
         policy:
           policy: 'path "kaname-fixture/db-migrator" { capabilities = ["read"] }'
+      - name: fixture-db-writer-policy
+        operation: update
+        path: sys/policies/acl/kaname-db-writer
+        policy:
+          policy: 'path "kaname-fixture/db-writer" { capabilities = ["read"] }'
       - name: fixture-app-seed-policy
         operation: update
         path: sys/policies/acl/kaname-app-seed
@@ -68,6 +73,7 @@ spec:
             path "kaname-fixture/authn" { capabilities = ["create", "update"] }
             path "kaname-fixture/db-runtime" { capabilities = ["create", "update"] }
             path "kaname-fixture/db-migrator" { capabilities = ["create", "update"] }
+            path "kaname-fixture/db-writer" { capabilities = ["create", "update"] }
       - name: fixture-health-role
         operation: update
         path: auth/jwt-operator/role/kaname-fixture
@@ -117,6 +123,16 @@ spec:
           bound_subject: system:serviceaccount:kaname:kaname-api
           bound_audiences: [openbao-kaname-csi]
           token_policies: [kaname-db-migrator]
+          token_ttl: 5m
+      - name: fixture-db-writer-role
+        operation: update
+        path: auth/jwt-operator/role/kaname-db-writer
+        data:
+          role_type: jwt
+          user_claim: sub
+          bound_subject: system:serviceaccount:kaname:kaname-api
+          bound_audiences: [openbao-kaname-csi]
+          token_policies: [kaname-db-writer]
           token_ttl: 5m
       - name: fixture-app-seed-role
         operation: update
