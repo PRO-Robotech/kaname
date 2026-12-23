@@ -1,0 +1,145 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kaname-bao-fixture
+  namespace: openbao-ci
+automountServiceAccountToken: false
+---
+apiVersion: kubebao.org/v1alpha1
+kind: OpenBaoCluster
+metadata:
+  name: kaname-bao
+  namespace: openbao-ci
+spec:
+  version: "2.7.4"
+  replicas: 1
+  profile: Development
+  controllerJWTMode: Target
+  selfInit:
+    enabled: true
+    oidc:
+      enabled: true
+    requests:
+      - name: enable-fixture-kv
+        operation: update
+        path: sys/mounts/kaname-fixture
+        secretEngine:
+          type: kv
+          options:
+            version: "1"
+      - name: write-fixture-kv
+        operation: update
+        path: kaname-fixture/readiness
+        data:
+          value: kaname-kind-fixture
+      - name: fixture-health-policy
+        operation: update
+        path: sys/policies/acl/kaname-fixture
+        policy:
+          policy: 'path "sys/health" { capabilities = ["read"] }'
+      - name: fixture-csi-policy
+        operation: update
+        path: sys/policies/acl/kaname-csi
+        policy:
+          policy: 'path "kaname-fixture/readiness" { capabilities = ["read"] }'
+      - name: fixture-app-policy
+        operation: update
+        path: sys/policies/acl/kaname-app
+        policy:
+          policy: 'path "kaname-fixture/authn" { capabilities = ["read"] }'
+      - name: fixture-db-runtime-policy
+        operation: update
+        path: sys/policies/acl/kaname-db-runtime
+        policy:
+          policy: 'path "kaname-fixture/db-runtime" { capabilities = ["read"] }'
+      - name: fixture-db-migrator-policy
+        operation: update
+        path: sys/policies/acl/kaname-db-migrator
+        policy:
+          policy: 'path "kaname-fixture/db-migrator" { capabilities = ["read"] }'
+      - name: fixture-app-seed-policy
+        operation: update
+        path: sys/policies/acl/kaname-app-seed
+        policy:
+          policy: |
+            path "kaname-fixture/authn" { capabilities = ["create", "update"] }
+            path "kaname-fixture/db-runtime" { capabilities = ["create", "update"] }
+            path "kaname-fixture/db-migrator" { capabilities = ["create", "update"] }
+      - name: fixture-health-role
+        operation: update
+        path: auth/jwt-operator/role/kaname-fixture
+        data:
+          role_type: jwt
+          user_claim: sub
+          bound_subject: system:serviceaccount:openbao-ci:kaname-bao-fixture
+          bound_audiences: [openbao-kaname-fixture]
+          token_policies: [kaname-fixture]
+          token_ttl: 5m
+      - name: fixture-csi-role
+        operation: update
+        path: auth/jwt-operator/role/kaname-csi
+        data:
+          role_type: jwt
+          user_claim: sub
+          bound_subject: system:serviceaccount:openbao-ci:kaname-bao-fixture
+          bound_audiences: [openbao-kaname-csi]
+          token_policies: [kaname-csi]
+          token_ttl: 5m
+      - name: fixture-app-role
+        operation: update
+        path: auth/jwt-operator/role/kaname-app
+        data:
+          role_type: jwt
+          user_claim: sub
+          bound_subject: system:serviceaccount:kaname:kaname-api
+          bound_audiences: [openbao-kaname-csi]
+          token_policies: [kaname-app]
+          token_ttl: 5m
+      - name: fixture-db-runtime-role
+        operation: update
+        path: auth/jwt-operator/role/kaname-db-runtime
+        data:
+          role_type: jwt
+          user_claim: sub
+          bound_subject: system:serviceaccount:kaname:kaname-api
+          bound_audiences: [openbao-kaname-csi]
+          token_policies: [kaname-db-runtime]
+          token_ttl: 5m
+      - name: fixture-db-migrator-role
+        operation: update
+        path: auth/jwt-operator/role/kaname-db-migrator
+        data:
+          role_type: jwt
+          user_claim: sub
+          bound_subject: system:serviceaccount:kaname:kaname-migrate
+          bound_audiences: [openbao-kaname-csi]
+          token_policies: [kaname-db-migrator]
+          token_ttl: 5m
+      - name: fixture-app-seed-role
+        operation: update
+        path: auth/jwt-operator/role/kaname-app-seed
+        data:
+          role_type: jwt
+          user_claim: sub
+          bound_subject: system:serviceaccount:openbao-ci:kaname-bao-fixture
+          bound_audiences: [openbao-kaname-seed]
+          token_policies: [kaname-app-seed]
+          token_ttl: 5m
+  tls:
+    enabled: true
+    mode: OperatorManaged
+    rotationPeriod: "720h"
+  network:
+    trustedIngressPeers:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: csi
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: openbao-csi-provider
+  storage:
+    size: 2Gi
+  deletionPolicy: Retain

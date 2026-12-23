@@ -1,0 +1,10 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+apiVersion: kubebao.org/v1alpha1
+kind: OpenBaoTenant
+metadata:
+  name: openbao-ci
+  namespace: openbao-ci
+spec:
+  targetNamespace: openbao-ci

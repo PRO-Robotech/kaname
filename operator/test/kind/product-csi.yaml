@@ -1,0 +1,74 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: kaname-app-authn
+  namespace: kaname
+spec:
+  provider: openbao
+  parameters:
+    roleName: kaname-app
+    audience: openbao-kaname-csi
+    baoAuthMountPath: jwt-operator
+    baoAddress: https://kaname-bao-public.openbao-ci.svc.cluster.local:8200
+    baoTLSServerName: openbao-cluster-kaname-bao.local
+    baoCACertPath: /etc/openbao-ci/tls/ca.crt
+    objects: |
+      - objectName: jwks-keyring
+        secretPath: kaname-fixture/authn
+        secretKey: jwks
+        filePermission: 0444
+      - objectName: second-factor-keyring
+        secretPath: kaname-fixture/authn
+        secretKey: second_factor
+        filePermission: 0444
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: kaname-runtime
+  namespace: kaname
+spec:
+  provider: openbao
+  parameters:
+    roleName: kaname-db-runtime
+    audience: openbao-kaname-csi
+    baoAuthMountPath: jwt-operator
+    baoAddress: https://kaname-bao-public.openbao-ci.svc.cluster.local:8200
+    baoTLSServerName: openbao-cluster-kaname-bao.local
+    baoCACertPath: /etc/openbao-ci/tls/ca.crt
+    objects: |
+      - objectName: username
+        secretPath: kaname-fixture/db-runtime
+        secretKey: username
+        filePermission: 0444
+      - objectName: password
+        secretPath: kaname-fixture/db-runtime
+        secretKey: password
+        filePermission: 0444
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: kaname-migrator
+  namespace: kaname
+spec:
+  provider: openbao
+  parameters:
+    roleName: kaname-db-migrator
+    audience: openbao-kaname-csi
+    baoAuthMountPath: jwt-operator
+    baoAddress: https://kaname-bao-public.openbao-ci.svc.cluster.local:8200
+    baoTLSServerName: openbao-cluster-kaname-bao.local
+    baoCACertPath: /etc/openbao-ci/tls/ca.crt
+    objects: |
+      - objectName: username
+        secretPath: kaname-fixture/db-migrator
+        secretKey: username
+        filePermission: 0444
+      - objectName: password
+        secretPath: kaname-fixture/db-migrator
+        secretKey: password
+        filePermission: 0444

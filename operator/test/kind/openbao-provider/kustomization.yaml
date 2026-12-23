@@ -1,0 +1,43 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: csi
+resources:
+  - https://raw.githubusercontent.com/openbao/openbao-csi-provider/v2.0.3/deployment/openbao-csi-provider.yaml
+images:
+  - name: openbao/openbao-csi-provider
+    newTag: 2.0.3
+patches:
+  - patch: |-
+      $patch: delete
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: openbao-csi-provider-clusterrole
+  - patch: |-
+      $patch: delete
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: openbao-csi-provider-clusterrolebinding
+  - patch: |-
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: openbao-csi-provider
+        namespace: csi
+      spec:
+        template:
+          spec:
+            containers:
+              - name: provider-openbao-installer
+                volumeMounts:
+                  - name: openbao-ca
+                    mountPath: /etc/openbao-ci/tls
+                    readOnly: true
+            volumes:
+              - name: openbao-ca
+                configMap:
+                  name: openbao-ca

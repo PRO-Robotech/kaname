@@ -1,0 +1,161 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+apiVersion: install.kaname.cloud/v1alpha1
+kind: KanameInstallation
+metadata:
+  name: kaname-prod
+  namespace: kaname
+spec:
+  replicas: 3
+  exposure:
+    type: ClusterIP
+  access:
+    domain: iam.example.com
+    trustDomain: example.com
+    serviceNameForm: iam-{service}
+    registryToken:
+      issuer: https://tokens.example.com/iam/token
+      service: registry.example.com
+    trustedForwarderSANs:
+    - spiffe://example.com/ns/gateway/sa/iam-gateway
+    encryptionKeys:
+      source:
+        secretsStoreCSI:
+          apiGroup: secrets-store.csi.x-k8s.io
+          kind: SecretProviderClass
+          name: platform-kaname-authn
+          namespace: kaname
+  mail:
+    relay: smtp.example.com:587
+    from: kaname@example.com
+  postgres:
+    provider: External
+    endpoint:
+      host: postgres.example.com
+      port: 5432
+    database: kaname
+    tls:
+      sslMode: verify-full
+    credentials:
+      runtime:
+        source:
+          secretsStoreCSI:
+            apiGroup: secrets-store.csi.x-k8s.io
+            kind: SecretProviderClass
+            name: platform-kaname-db-runtime
+            namespace: kaname
+      migrator:
+        source:
+          secret:
+            name: kaname-prod-db-migrator
+            namespace: kaname
+      roleWriter:
+        source:
+          secret:
+            name: kaname-prod-db-role-writer
+            namespace: kaname
+  tls:
+    trustBundles:
+      enabled: true
+      secretRefs:
+      - nameSuffix: public-grpc-ca
+        key: ca.crt
+      - nameSuffix: internal-grpc-ca
+        key: ca.crt
+      - nameSuffix: workload-client-ca
+        key: ca.crt
+      - nameSuffix: rest-upstream-client-ca
+        key: ca.crt
+      - name: platform-gateway-client-ca
+        key: ca.crt
+      - name: platform-postgres-ca
+        key: ca.crt
+      target:
+        kind: Secret
+        nameSuffix: trust-bundle
+        key: ca.crt
+    certificates:
+      public-rest:
+        duration: 2160h
+        renewBefore: 360h
+        source:
+          certManager:
+            issuerRef:
+              kind: ClusterIssuer
+              name: kaname-public-rest-issuer
+            delivery: Secret
+      public-grpc:
+        duration: 1440h
+        renewBefore: 240h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: kaname-public-grpc-issuer
+            delivery: CSI
+      internal-grpc:
+        duration: 720h
+        renewBefore: 168h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: kaname-internal-grpc-issuer
+            delivery: CSI
+      internal-rest:
+        duration: 720h
+        renewBefore: 144h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: kaname-internal-rest-issuer
+            delivery: CSI
+      login-lane:
+        duration: 480h
+        renewBefore: 120h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: kaname-login-lane-issuer
+            delivery: CSI
+      registry-token:
+        duration: 2160h
+        renewBefore: 480h
+        source:
+          certManager:
+            issuerRef:
+              kind: ClusterIssuer
+              name: kaname-registry-token-issuer
+            delivery: Secret
+        dnsNames:
+        - tokens.example.com
+      jwks:
+        duration: 720h
+        renewBefore: 120h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: kaname-jwks-issuer
+            delivery: CSI
+      metrics:
+        duration: 720h
+        renewBefore: 96h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: kaname-metrics-issuer
+            delivery: CSI
+      rest-upstream-client:
+        duration: 168h
+        renewBefore: 48h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: kaname-rest-upstream-client-issuer
+            delivery: CSI

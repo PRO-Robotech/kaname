@@ -1,0 +1,549 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: kanameinstallations.install.kaname.cloud
+spec:
+  group: install.kaname.cloud
+  scope: Namespaced
+  names:
+    kind: KanameInstallation
+    listKind: KanameInstallationList
+    plural: kanameinstallations
+    singular: kanameinstallation
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Version
+          type: string
+          jsonPath: .status.kanameVersion
+        - name: Ready
+          type: integer
+          jsonPath: .status.readyReplicas
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: "self.metadata.name.matches('^[a-z]([a-z0-9-]{0,34}[a-z0-9])?$')"
+              message: metadata.name must be a DNS label of at most 36 characters starting with a letter
+          properties:
+            apiVersion:
+              type: string
+            kind:
+              type: string
+            metadata:
+              type: object
+            spec:
+              type: object
+              required: [access, mail, postgres, tls]
+              x-kubernetes-validations:
+                - rule: >-
+                    self.postgres.provider != 'CloudNativePG' || !has(self.postgres.cloudNativePG) ||
+                    !has(self.postgres.cloudNativePG.cluster) ||
+                    ('postgres-server' in self.tls.certificates && 'postgres-replication' in self.tls.certificates &&
+                    self.tls.trustBundles.target.key == 'ca.crt')
+                  message: a new CloudNativePG cluster requires postgres-server and postgres-replication certificates and a ca.crt trust bundle key
+              properties:
+                image: &image
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  pattern: '^\S+$'
+                imagePullSecrets:
+                  type: array
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
+                  items:
+                    type: object
+                    required: [name]
+                    properties:
+                      name: &objectName
+                        type: string
+                        minLength: 1
+                        maxLength: 253
+                        pattern: '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+                replicas:
+                  type: integer
+                  format: int32
+                  minimum: 1
+                  default: 3
+                exposure:
+                  type: object
+                  default: {}
+                  properties:
+                    type:
+                      type: string
+                      enum: [ClusterIP, LoadBalancer]
+                      default: ClusterIP
+                    annotations:
+                      type: object
+                      additionalProperties:
+                        type: string
+                access:
+                  type: object
+                  required: [domain, trustDomain, registryToken, trustedForwarderSANs]
+                  properties:
+                    domain: *objectName
+                    trustDomain: *objectName
+                    registryToken:
+                      type: object
+                      required: [issuer, service]
+                      properties:
+                        issuer: &httpsURL
+                          type: string
+                          maxLength: 2048
+                          pattern: '^https://[^\s]+$'
+                        service:
+                          type: string
+                          minLength: 1
+                          maxLength: 253
+                    trustedForwarderSANs:
+                      type: array
+                      minItems: 1
+                      x-kubernetes-list-type: set
+                      items:
+                        type: string
+                        maxLength: 512
+                        pattern: '^spiffe://[^/\s]+/ns/[^/\s]+/sa/[^/\s]+$'
+                    serviceNameForm:
+                      type: string
+                      maxLength: 128
+                      pattern: '^[a-z][a-z0-9-]*\{service\}$'
+                    encryptionKeys:
+                      type: object
+                      properties:
+                        source:
+                          type: object
+                          x-kubernetes-validations:
+                            - rule: >-
+                                (has(self.generated) ? 1 : 0) + (has(self.secret) ? 1 : 0) +
+                                (has(self.secretsStoreCSI) ? 1 : 0) == 1
+                              message: choose exactly one encryption key source
+                          properties:
+                            generated:
+                              type: object
+                            secret: &secretReference
+                              type: object
+                              required: [name]
+                              properties:
+                                name: *objectName
+                                kind:
+                                  type: string
+                                  enum: [Secret]
+                                apiGroup:
+                                  type: string
+                                  enum: ['']
+                                namespace: &referenceNamespace
+                                  description: Omit to use the installation namespace. Any explicit value must match it.
+                                  type: string
+                                  minLength: 1
+                                  maxLength: 63
+                                  pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                            secretsStoreCSI: &csiReference
+                              type: object
+                              required: [name]
+                              properties:
+                                name: *objectName
+                                kind:
+                                  type: string
+                                  enum: [SecretProviderClass]
+                                apiGroup:
+                                  type: string
+                                  enum: [secrets-store.csi.x-k8s.io]
+                                namespace: *referenceNamespace
+                mail:
+                  type: object
+                  required: [relay, from]
+                  properties:
+                    relay:
+                      type: string
+                      minLength: 1
+                      maxLength: 512
+                    from:
+                      type: string
+                      minLength: 1
+                      maxLength: 320
+                    tlsMode:
+                      type: string
+                      default: starttls
+                      enum: [starttls, implicit]
+                    loginURL: *httpsURL
+                postgres:
+                  type: object
+                  required: [provider, database]
+                  x-kubernetes-validations:
+                    - rule: >-
+                        self.provider == 'External'
+                        ? has(self.endpoint) && has(self.credentials) && !has(self.cloudNativePG) && !has(self.roles)
+                        : has(self.cloudNativePG) && has(self.roles) && !has(self.endpoint) && !has(self.credentials)
+                      message: External requires endpoint and credentials, and CloudNativePG requires cloudNativePG and roles
+                    - rule: "self.provider != 'CloudNativePG' || !(self.database in ['postgres', 'template0', 'template1'])"
+                      message: CloudNativePG requires an application database name
+                    - rule: self.provider == oldSelf.provider && self.database == oldSelf.database
+                      message: Use a separate installation and an explicit data transfer to change PostgreSQL provider or database
+                    - rule: self.provider != 'External' || self.endpoint == oldSelf.endpoint
+                      message: The PostgreSQL writer endpoint is part of the installation database identity
+                    - rule: >-
+                        self.provider != 'CloudNativePG' ||
+                        (self.roles == oldSelf.roles &&
+                        has(self.cloudNativePG.clusterRef) == has(oldSelf.cloudNativePG.clusterRef) &&
+                        (!has(self.cloudNativePG.clusterRef) || self.cloudNativePG.clusterRef == oldSelf.cloudNativePG.clusterRef))
+                      message: CloudNativePG Cluster binding and SQL roles are immutable for an installation
+                  properties:
+                    provider:
+                      type: string
+                      enum: [External, CloudNativePG]
+                    database:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                      pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*$'
+                    reclaimPolicy:
+                      type: string
+                      default: Retain
+                      enum: [Retain]
+                    endpoint:
+                      type: object
+                      required: [host]
+                      properties:
+                        host:
+                          type: string
+                          minLength: 1
+                          maxLength: 253
+                          pattern: '^[A-Za-z0-9_.:-]+$'
+                        port:
+                          type: integer
+                          format: int32
+                          minimum: 1
+                          maximum: 65535
+                          default: 5432
+                    roles:
+                      type: object
+                      required: [runtime, migrator, roleWriter]
+                      x-kubernetes-validations:
+                        - rule: self.runtime != self.migrator && self.runtime != self.roleWriter && self.migrator != self.roleWriter
+                          message: database runtime, migrator and role-writer logins must be distinct
+                      properties:
+                        runtime: &postgresRole
+                          type: string
+                          minLength: 1
+                          maxLength: 63
+                          pattern: '^[a-z_][a-z0-9_]*$'
+                          x-kubernetes-validations:
+                            - rule: "!(self in ['postgres', 'streaming_replica', 'public']) && !self.startsWith('pg_') && !self.startsWith('cnpg_')"
+                              message: use a dedicated unreserved PostgreSQL login role
+                        migrator: *postgresRole
+                        roleWriter: *postgresRole
+                    credentials:
+                      type: object
+                      required: [runtime, migrator, roleWriter]
+                      x-kubernetes-validations:
+                        - rule: >-
+                            !(has(self.runtime.source.secret) && has(self.migrator.source.secret) &&
+                            self.runtime.source.secret.name == self.migrator.source.secret.name) &&
+                            !(has(self.runtime.source.secretsStoreCSI) && has(self.migrator.source.secretsStoreCSI) &&
+                            self.runtime.source.secretsStoreCSI.name == self.migrator.source.secretsStoreCSI.name)
+                          message: runtime and migrator credentials require different sources
+                        - rule: >-
+                            !(has(self.runtime.source.secret) && has(self.roleWriter.source.secret) &&
+                            self.runtime.source.secret.name == self.roleWriter.source.secret.name) &&
+                            !(has(self.runtime.source.secretsStoreCSI) && has(self.roleWriter.source.secretsStoreCSI) &&
+                            self.runtime.source.secretsStoreCSI.name == self.roleWriter.source.secretsStoreCSI.name)
+                          message: runtime and role-writer credentials require different sources
+                        - rule: >-
+                            !(has(self.migrator.source.secret) && has(self.roleWriter.source.secret) &&
+                            self.migrator.source.secret.name == self.roleWriter.source.secret.name) &&
+                            !(has(self.migrator.source.secretsStoreCSI) && has(self.roleWriter.source.secretsStoreCSI) &&
+                            self.migrator.source.secretsStoreCSI.name == self.roleWriter.source.secretsStoreCSI.name)
+                          message: migrator and role-writer credentials require different sources
+                      properties:
+                        runtime: &credentialSource
+                          type: object
+                          required: [source]
+                          properties:
+                            source:
+                              type: object
+                              x-kubernetes-validations:
+                                - rule: has(self.secret) != has(self.secretsStoreCSI)
+                                  message: choose exactly one credential source
+                              properties:
+                                secret: *secretReference
+                                secretsStoreCSI: *csiReference
+                        migrator: *credentialSource
+                        roleWriter: *credentialSource
+                    tls:
+                      type: object
+                      default: {}
+                      properties:
+                        sslMode:
+                          type: string
+                          default: verify-full
+                          enum: [verify-full]
+                    cloudNativePG:
+                      type: object
+                      x-kubernetes-validations:
+                        - rule: has(self.cluster) != has(self.clusterRef)
+                          message: choose exactly one of cluster and clusterRef
+                      properties:
+                        clusterRef:
+                          type: object
+                          required: [name]
+                          properties:
+                            name: *objectName
+                            kind:
+                              type: string
+                              enum: [Cluster]
+                            apiGroup:
+                              type: string
+                              enum: [postgresql.cnpg.io]
+                            namespace: *referenceNamespace
+                        cluster:
+                          type: object
+                          required: [storage]
+                          x-kubernetes-validations:
+                            - rule: >-
+                                !has(self.postgresql) || !has(self.postgresql.synchronous) ||
+                                self.postgresql.synchronous.number < self.instances
+                              message: synchronous standbys must be fewer than the PostgreSQL instance count
+                          properties:
+                            instances:
+                              type: integer
+                              format: int32
+                              minimum: 1
+                              default: 1
+                            imageName: *image
+                            storage:
+                              type: object
+                              required: [size]
+                              properties:
+                                size:
+                                  type: string
+                                  maxLength: 32
+                                  x-kubernetes-validations:
+                                    - rule: "isQuantity(self) && quantity(self).isGreaterThan(quantity('0'))"
+                                      message: size must be a positive Kubernetes storage quantity
+                                storageClass: *objectName
+                            postgresql:
+                              type: object
+                              properties:
+                                synchronous:
+                                  type: object
+                                  required: [method, number]
+                                  properties:
+                                    method:
+                                      type: string
+                                      enum: [any, first]
+                                    number:
+                                      type: integer
+                                      format: int32
+                                      minimum: 1
+                                    dataDurability:
+                                      type: string
+                                      enum: [required, preferred]
+                tls:
+                  type: object
+                  required: [certificates]
+                  properties:
+                    trustBundles:
+                      type: object
+                      default: {}
+                      properties:
+                        enabled:
+                          type: boolean
+                          default: true
+                        secretRefs:
+                          type: array
+                          items:
+                            type: object
+                            x-kubernetes-validations:
+                              - rule: has(self.name) != has(self.nameSuffix)
+                                message: choose exactly one of name and nameSuffix
+                            properties:
+                              name: *objectName
+                              nameSuffix: &nameSuffix
+                                type: string
+                                minLength: 1
+                                maxLength: 63
+                                pattern: '^-?[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                              key: &secretKey
+                                type: string
+                                minLength: 1
+                                maxLength: 253
+                                pattern: '^[-._A-Za-z0-9]+$'
+                                default: ca.crt
+                        target:
+                          type: object
+                          default: {}
+                          properties:
+                            kind:
+                              type: string
+                              enum: [Secret]
+                              default: Secret
+                            nameSuffix:
+                              <<: *nameSuffix
+                              default: trust-bundle
+                            key: *secretKey
+                    certificates:
+                      type: object
+                      maxProperties: 11
+                      x-kubernetes-validations:
+                        - rule: >-
+                            ['public-rest', 'public-grpc', 'internal-grpc', 'internal-rest', 'login-lane',
+                            'registry-token', 'jwks', 'metrics', 'rest-upstream-client'].all(role, role in self)
+                          message: declare certificate sources for every Kaname application TLS role
+                        - rule: >-
+                            self.all(role, !role.startsWith('postgres-') || !has(self[role].source.certManager) ||
+                            self[role].source.certManager.delivery == 'Secret')
+                          message: CloudNativePG certificate sources must deliver to a Secret
+                      additionalProperties:
+                        type: object
+                        required: [source]
+                        properties:
+                          dnsNames:
+                            type: array
+                            x-kubernetes-list-type: set
+                            items: *objectName
+                          duration: &duration
+                            type: string
+                            minLength: 1
+                            maxLength: 64
+                          renewBefore: *duration
+                          source:
+                            type: object
+                            x-kubernetes-validations:
+                              - rule: >-
+                                  (has(self.internalCA) ? 1 : 0) + (has(self.existingSecret) ? 1 : 0) +
+                                  (has(self.certManager) ? 1 : 0) == 1
+                                message: choose exactly one certificate source
+                            properties:
+                              internalCA:
+                                type: object
+                                required: [name]
+                                properties:
+                                  name: *objectName
+                                  kind:
+                                    type: string
+                                    enum: [InternalCA]
+                                  group:
+                                    type: string
+                                    enum: ['']
+                              existingSecret: *secretReference
+                              certManager:
+                                type: object
+                                required: [issuerRef]
+                                properties:
+                                  issuerRef:
+                                    type: object
+                                    required: [name]
+                                    properties:
+                                      name: *objectName
+                                      kind:
+                                        type: string
+                                        enum: [Issuer, ClusterIssuer]
+                                        default: Issuer
+                                      group:
+                                        type: string
+                                        enum: [cert-manager.io]
+                                        default: cert-manager.io
+                                  delivery:
+                                    type: string
+                                    enum: [Secret, CSI]
+                                    default: Secret
+                    issuers:
+                      type: object
+                      additionalProperties:
+                        type: object
+                        required: [mode]
+                        properties:
+                          mode:
+                            type: string
+                            enum: [InternalCA, CertManagerCA]
+                          duration: *duration
+                restartToken:
+                  type: string
+                  maxLength: 512
+            status:
+              type: object
+              properties:
+                observedGeneration:
+                  type: integer
+                  format: int64
+                phase:
+                  type: string
+                kanameVersion:
+                  type: string
+                image:
+                  type: string
+                databaseEndpoint:
+                  type: string
+                readyReplicas:
+                  type: integer
+                  format: int32
+                  minimum: 0
+                desiredReplicas:
+                  type: integer
+                  format: int32
+                  minimum: 0
+                endpoint:
+                  type: string
+                registryEndpoint:
+                  type: string
+                migrationRevision:
+                  type: string
+                inventory:
+                  type: array
+                  items:
+                    type: object
+                    required: [apiVersion, kind, name, uid]
+                    properties:
+                      apiVersion:
+                        type: string
+                      kind:
+                        type: string
+                      name:
+                        type: string
+                      uid:
+                        type: string
+                conditions:
+                  type: array
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  items:
+                    type: object
+                    required: [lastTransitionTime, message, reason, status, type]
+                    properties:
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+                      message:
+                        type: string
+                        maxLength: 32768
+                      observedGeneration:
+                        type: integer
+                        format: int64
+                        minimum: 0
+                      reason:
+                        type: string
+                        minLength: 1
+                        maxLength: 1024
+                        pattern: '^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$'
+                      status:
+                        type: string
+                        enum: ['True', 'False', Unknown]
+                      type:
+                        type: string
+                        minLength: 1
+                        maxLength: 316

@@ -1,0 +1,83 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: kaname-ci-mail
+  namespace: kaname
+spec:
+  secretName: kaname-ci-mail-tls
+  issuerRef: {name: kaname-kind-ca, kind: ClusterIssuer}
+  dnsNames: [kaname-ci-mail.kaname.svc.cluster.local]
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: kaname-ci-edge-client
+  namespace: kaname
+spec:
+  secretName: kaname-ci-edge-client
+  issuerRef: {name: kaname-kind-ca, kind: ClusterIssuer}
+  uris: [spiffe://kaname.example.test/ns/kaname/sa/kaname-ci-edge]
+  usages: [digital signature, client auth]
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: kaname-ci-edge-server
+  namespace: kaname
+spec:
+  secretName: kaname-ci-edge-server
+  issuerRef: {name: kaname-kind-ca, kind: ClusterIssuer}
+  dnsNames: [localhost, kaname.example.test]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kaname-ci-mail
+  namespace: kaname
+spec:
+  selector: {app: kaname-ci-mail}
+  ports:
+    - {name: smtps, port: 465, targetPort: 1465}
+    - {name: http, port: 8025, targetPort: 8025}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kaname-ci-mail
+  namespace: kaname
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: kaname-ci-mail}
+  template:
+    metadata:
+      labels: {app: kaname-ci-mail}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: mail
+          image: mirror.gcr.io/library/python:3.12-alpine
+          command: [python3, /app/stand-mailbox.py, serve, --smtp-port, '1465', --http-port, '8025', --cert, /tls/tls.crt, --key, /tls/tls.key]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8025}
+          volumeMounts:
+            - {name: code, mountPath: /app, readOnly: true}
+            - {name: tls, mountPath: /tls, readOnly: true}
+      volumes:
+        - name: code
+          configMap: {name: kaname-ci-mailbox}
+        - name: tls
+          secret: {secretName: kaname-ci-mail-tls, defaultMode: 0440}

@@ -65,6 +65,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
+      operator_only:
+        description: Проверить сборку Kaname и установку через оператор на Kind
+        type: boolean
+        default: false
       srci04_initializer:
         description: Изолированная проверка восстановления администратора до FULL
         type: boolean
@@ -78,7 +82,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: e2e-newman-${{ github.ref }}${{ inputs.srci04_signed_public && '-srci04-signed-public' || (inputs.srci04_initializer && '-srci04-initializer' || '') }}
+  group: e2e-newman-${{ github.ref }}${{ inputs.operator_only && '-operator' || inputs.srci04_signed_public && '-srci04-signed-public' || (inputs.srci04_initializer && '-srci04-initializer' || '') }}
   cancel-in-progress: true
 
 # Используемые поставщики инструментов; эти объявления также питают bootstrap нативного исполнителя.
@@ -124,7 +128,7 @@ jobs:
   # запросе в main, на push и ручном запуске — полный прогон. Пропуск даёт `skipped`,
   # а сводный вердикт `prverdict` на черновике красный по построению.
   changes:
-    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.srci04_initializer && !inputs.srci04_signed_public) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.operator_only && !inputs.srci04_initializer && !inputs.srci04_signed_public) }}
     name: выбор затронутого (e2e-newman)
     runs-on: ubuntu-24.04
     # Полный поставщик сохранён: до 420 с на индекс снимка и конечный общий бюджет остальных стадий.
@@ -2703,6 +2707,12 @@ jobs:
           path: ${{ runner.temp }}/rid06-summary.json
           if-no-files-found: error
 
+  operator-kind:
+    name: Kaname через нативный оператор на Kind
+    needs: changes
+    if: ${{ !cancelled() && (inputs.operator_only || (needs.changes.result == 'success' && (needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'operator-kind')))) }}
+    uses: ./.github/workflows/kaname-operator-e2e.yml
+
   # ── ВЕРДИКТ СТВОЛА ──────────────────────────────────────────────────────────
   #
   # Держатель живёт в КАЖДОМ процессе, идущем на ствол, а не в одном из них.
@@ -3013,6 +3023,7 @@ jobs:
       - stand-ceremony
       - edgeselftests
       - chart-own
+      - operator-kind
       - srci04-initializer
       - rid01
       - rid02
@@ -3119,6 +3130,7 @@ jobs:
             "${{ needs.rid12-shards.result == 'skipped' && 'rid12-shards-not-run' || needs.rid12-shards.result }}" \
             "${{ needs.rid12.result == 'skipped' && 'rid12-not-run' || needs.rid12.result }}" \
             "${{ needs.chart-own.result }}" \
+            "${{ needs.operator-kind.result }}" \
             "${{ needs.srci04-initializer.result }}" || rc=$?
           case "$rc" in
             0) echo "ствол зелен — держателя заводить не из чего" ;;
@@ -3134,7 +3146,7 @@ jobs:
   prverdict:
     name: сводный вердикт запроса (e2e-newman)
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    needs: [changes, chart-own, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09-shards, rid09, rid10, rid11-shards, rid11, rid12-shards, rid12, published-full-positive, route-pings, stand, stand-ceremony-shards, stand-ceremony, suite]
+    needs: [changes, chart-own, operator-kind, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09-shards, rid09, rid10, rid11-shards, rid11, rid12-shards, rid12, published-full-positive, route-pings, stand, stand-ceremony-shards, stand-ceremony, suite]
     runs-on: ubuntu-24.04
     # Полный поставщик сохранён: до 420 с на индекс снимка и конечный общий бюджет остальных стадий.
     timeout-minutes: 15

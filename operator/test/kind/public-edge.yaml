@@ -1,0 +1,111 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kaname-ci-edge-nginx
+  namespace: kaname
+data:
+  nginx.conf: |
+    pid /tmp/nginx.pid;
+    error_log /dev/stderr warn;
+    events {}
+    http {
+      access_log off;
+      client_body_temp_path /tmp/client;
+      proxy_temp_path /tmp/proxy;
+      fastcgi_temp_path /tmp/fastcgi;
+      uwsgi_temp_path /tmp/uwsgi;
+      scgi_temp_path /tmp/scgi;
+      server {
+        listen 8443 ssl;
+        ssl_certificate /edge/tls.crt;
+        ssl_certificate_key /edge/tls.key;
+        ssl_protocols TLSv1.2 TLSv1.3;
+
+        proxy_ssl_verify on;
+        proxy_ssl_server_name on;
+        proxy_ssl_trusted_certificate /trust/ca.crt;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+
+        location ^~ /iam/v1/auth/ {
+          proxy_ssl_name kaname-internal.kaname.svc.cluster.local;
+          proxy_ssl_certificate /client/tls.crt;
+          proxy_ssl_certificate_key /client/tls.key;
+          proxy_pass https://kaname-internal.kaname.svc.cluster.local:9100;
+        }
+        location ^~ /iam/v1/ {
+          proxy_ssl_name kaname.example.test;
+          proxy_pass https://kaname-api.kaname.svc.cluster.local:9098;
+        }
+        location / { return 404; }
+      }
+    }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kaname-ci-edge
+  namespace: kaname
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kaname-ci-edge
+  namespace: kaname
+spec:
+  selector: {app: kaname-ci-edge}
+  ports:
+    - {name: https, port: 443, targetPort: 8443}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kaname-ci-edge
+  namespace: kaname
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: kaname-ci-edge}
+  template:
+    metadata:
+      labels: {app: kaname-ci-edge}
+    spec:
+      serviceAccountName: kaname-ci-edge
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: edge
+          image: mirror.gcr.io/library/nginx:1.28-alpine
+          command: [nginx, -c, /config/nginx.conf, -g, 'daemon off;']
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            tcpSocket: {port: 8443}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: edge, mountPath: /edge, readOnly: true}
+            - {name: client, mountPath: /client, readOnly: true}
+            - {name: trust, mountPath: /trust, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap: {name: kaname-ci-edge-nginx}
+        - name: edge
+          secret: {secretName: kaname-ci-edge-server, defaultMode: 0440}
+        - name: client
+          secret: {secretName: kaname-ci-edge-client, defaultMode: 0440}
+        - name: trust
+          configMap: {name: kaname-kind-ca}
+        - name: tmp
+          emptyDir: {}

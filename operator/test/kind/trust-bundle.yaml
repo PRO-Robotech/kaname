@@ -1,0 +1,18 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+apiVersion: trust.cert-manager.io/v1alpha1
+kind: Bundle
+metadata:
+  name: kaname-kind-ca
+spec:
+  sources:
+    - configMap:
+        name: kaname-kind-trust-source
+        key: ca.crt
+  target:
+    configMap:
+      key: ca.crt
+    namespaceSelector:
+      matchLabels:
+        kaname.cloud/kind-trust: enabled

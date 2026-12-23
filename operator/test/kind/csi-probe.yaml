@@ -1,0 +1,90 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: kaname-bao-fixture
+  namespace: openbao-ci
+spec:
+  provider: openbao
+  parameters:
+    roleName: kaname-csi
+    audience: openbao-kaname-csi
+    baoAuthMountPath: jwt-operator
+    baoAddress: https://kaname-bao-public.openbao-ci.svc.cluster.local:8200
+    baoTLSServerName: openbao-cluster-kaname-bao.local
+    baoCACertPath: /etc/openbao-ci/tls/ca.crt
+    objects: |
+      - objectName: value
+        secretPath: kaname-fixture/readiness
+        secretKey: value
+        filePermission: 0444
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kaname-csi-probe
+  namespace: openbao-ci
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kaname-csi-probe
+  template:
+    metadata:
+      labels:
+        app: kaname-csi-probe
+    spec:
+      serviceAccountName: kaname-bao-fixture
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: verify
+          image: busybox:1.37.0
+          command: [sh, -ec, 'sleep 86400']
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 10m, memory: 8Mi}
+            limits: {cpu: 50m, memory: 16Mi}
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -ec
+                - 'test -r /tls/tls.key && test -s /tls/tls.crt && test "$(cat /credentials/value)" = kaname-kind-fixture'
+          volumeMounts:
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+            - name: credentials
+              mountPath: /credentials
+              readOnly: true
+      volumes:
+        - name: tls
+          csi:
+            driver: csi.cert-manager.io
+            readOnly: true
+            volumeAttributes:
+              csi.cert-manager.io/issuer-kind: ClusterIssuer
+              csi.cert-manager.io/issuer-name: kaname-kind-ca
+              csi.cert-manager.io/dns-names: kaname-csi-probe.openbao-ci.svc.cluster.local
+              csi.cert-manager.io/key-usages: digital signature,server auth
+              csi.cert-manager.io/fs-group: "65532"
+              csi.cert-manager.io/duration: 24h
+        - name: credentials
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: kaname-bao-fixture

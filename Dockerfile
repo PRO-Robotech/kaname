@@ -112,7 +112,8 @@ RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/g
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /kaname-migrator ./cmd/migrator
 
 FROM mirror.gcr.io/library/alpine:3.24
-RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
+# Update apk with the other packages in a single upgrade transaction.
+RUN apk upgrade --no-preupgrade --no-cache && apk add --no-cache ca-certificates
 COPY --from=builder /kaname /usr/local/bin/kaname
 COPY --from=builder /kaname-migrator /usr/local/bin/kaname-migrator
 # ПРОВЕНАНС ОБРАЗА — из какого дерева он собран. Клеймо и файл берут величину из

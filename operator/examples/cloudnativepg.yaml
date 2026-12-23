@@ -1,0 +1,165 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+apiVersion: install.kaname.cloud/v1alpha1
+kind: KanameInstallation
+metadata:
+  name: kaname-prod
+  namespace: kaname
+spec:
+  replicas: 3
+  exposure:
+    type: ClusterIP
+  access:
+    domain: iam.example.com
+    trustDomain: example.com
+    serviceNameForm: iam-{service}
+    registryToken:
+      issuer: https://tokens.example.com/iam/token
+      service: registry.example.com
+    trustedForwarderSANs:
+    - spiffe://example.com/ns/gateway/sa/iam-gateway
+    encryptionKeys:
+      source:
+        generated: {}
+  mail:
+    relay: smtp.example.com:587
+    from: kaname@example.com
+  postgres:
+    provider: CloudNativePG
+    database: kaname
+    reclaimPolicy: Retain
+    roles:
+      runtime: kaname_runtime
+      migrator: kaname_migrator
+      roleWriter: kaname_role_writer
+    tls:
+      sslMode: verify-full
+    cloudNativePG:
+      cluster:
+        instances: 3
+        storage:
+          size: 100Gi
+          storageClass: postgres-ssd
+        postgresql:
+          synchronous:
+            method: any
+            number: 1
+            dataDurability: required
+  tls:
+    trustBundles:
+      enabled: true
+      secretRefs:
+      - nameSuffix: serving-ca
+        key: ca.crt
+      - name: platform-gateway-client-ca
+        key: ca.crt
+      target:
+        kind: Secret
+        nameSuffix: trust-bundle
+        key: ca.crt
+    certificates:
+      public-rest:
+        duration: 2160h
+        renewBefore: 360h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: serving
+            delivery: Secret
+      public-grpc:
+        duration: 1440h
+        renewBefore: 240h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: serving
+            delivery: Secret
+      internal-grpc:
+        duration: 720h
+        renewBefore: 168h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: serving
+            delivery: Secret
+      internal-rest:
+        duration: 720h
+        renewBefore: 144h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: serving
+            delivery: Secret
+      login-lane:
+        duration: 480h
+        renewBefore: 120h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: serving
+            delivery: Secret
+      registry-token:
+        duration: 2160h
+        renewBefore: 480h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: serving
+            delivery: Secret
+        dnsNames:
+        - tokens.example.com
+      jwks:
+        duration: 720h
+        renewBefore: 120h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: serving
+            delivery: Secret
+      metrics:
+        duration: 720h
+        renewBefore: 96h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: serving
+            delivery: Secret
+      rest-upstream-client:
+        duration: 168h
+        renewBefore: 48h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: serving
+            delivery: Secret
+      postgres-server:
+        duration: 720h
+        renewBefore: 168h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: serving
+            delivery: Secret
+      postgres-replication:
+        duration: 720h
+        renewBefore: 168h
+        source:
+          certManager:
+            issuerRef:
+              kind: Issuer
+              name: serving
+            delivery: Secret
+    issuers:
+      serving:
+        mode: CertManagerCA
