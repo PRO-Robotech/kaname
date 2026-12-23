@@ -348,6 +348,7 @@ func (a *Asker) AllowedMany(
 	}
 
 	verdicts, grounds, aerr := AskMany(ctx, tx, QueryMany{
+		DecisionAt:    a.decisionAt,
 		PreparedPlans: a.plansForContext(ctx),
 		Subject:       subject, ObjectType: objectType, ObjectIDs: objectIDs, Relation: relation,
 		Context: condCtx,

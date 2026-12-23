@@ -37,12 +37,12 @@ import (
 
 	"github.com/PRO-Robotech/corelib/authz/proxytuple"
 	"github.com/PRO-Robotech/kaname/internal/authzmap"
-	"github.com/PRO-Robotech/kaname/internal/grantcapability"
+	"github.com/PRO-Robotech/kaname/internal/registrationpolicy"
 )
 
 // TestProxyAdmittedResourceTypesAreInTheCatalog — ресурсный тип, допущенный общим
 // правилом приёма, обязан резолвиться в точечное имя каталога. Внутренние координаты
-// управляющих прав ресурсами не являются: их закрывает принимающая сторона Kaname
+// управляющих прав и чтения профиля по членству ресурсами не являются: их закрывает принимающая сторона Kaname
 // до каталога и вызова регистратора (TestRegistrationRejectsInternalGrantCoordinates).
 //
 // Домен вызывающего выводится из САМОГО типа (часть до первого `_`): именно так
@@ -54,7 +54,9 @@ func TestProxyAdmittedResourceTypesAreInTheCatalog(t *testing.T) {
 
 	var admitted, findings []string
 	for typ := range model.types {
-		if grantcapability.IsInternalObjectType(typ) {
+		if registrationpolicy.InternalGrantReference(typ) {
+			require.Error(t, registrationpolicy.ValidateShape("iam", "user:usr1", "owner", typ+":x"))
+			require.False(t, registrationpolicy.NamedPointerSubjectType(typ))
 			require.NotEmpty(t, nonGrantableModelTypes[typ], "внутренняя координата обязана быть явно описана как не-ресурс")
 			_, resource := authzmap.DottedType(typ)
 			require.False(t, resource, "управляющая координата не должна попадать в каталог ресурсов")

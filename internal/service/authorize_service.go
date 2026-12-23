@@ -541,7 +541,16 @@ func (s *AuthorizeService) planCheck(ctx context.Context, req CheckRequest, now 
 	// ярусом: ярус `viewer` объединяет `get` и `list`, и выданный `get` отвечал
 	// «да» на вопрос о `list` (kaname#995). Глагола в каталоге нет — отказ.
 	relation := strings.TrimSpace(req.RequiredRelation)
-	if relation == "" {
+	if req.Resource.Type == "membership" {
+		// This is a fixed read projection, not a catalog resource with
+		// independently grantable verbs. Unknown actions, aliases and
+		// wildcards have no administrator fallback on this coordinate.
+		if req.Action != "iam.users.getByMembership" || (relation != "" && relation != "profile_reader") || req.Resource.ID == "*" {
+			p.denyReason = "unsupported membership profile question"
+			return p
+		}
+		relation = "profile_reader"
+	} else if relation == "" {
 		relation = s.moduleVerbRelation(facts, req.Action, req.Resource.Type)
 	}
 	if relation == "" {
@@ -616,6 +625,11 @@ func (s *AuthorizeService) verdict(
 	}
 	if allowed {
 		return true, nil
+	}
+	// The profile plan already includes the cluster's administrator.
+	// A second question about the cluster would lose row existence.
+	if strings.HasPrefix(object, "membership:") {
+		return false, nil
 	}
 	admin, aerr := s.isClusterAdmin(ctx, caMemo, subject)
 	if aerr != nil {
@@ -791,6 +805,9 @@ func (s *AuthorizeService) CheckRelation(ctx context.Context, req CheckRelationR
 	}
 	// Публичная и межсервисная PDP-двери не являются координатором выдачи.
 	// Внутреннее решение идёт прямо через writer TransactionRelationChecker.
+	if strings.HasPrefix(req.Object, "membership:") && req.Relation != "profile_reader" {
+		return result, fmt.Errorf("Illegal argument membership relation %q", req.Relation)
+	}
 	if objectType, _, ok := splitFGAObject(req.Object); ok && grantcapability.IsInternalObjectType(objectType) {
 		return result, fmt.Errorf("Illegal argument object type %q", objectType)
 	}
@@ -861,6 +878,9 @@ func (s *AuthorizeService) verdictForRelation(
 	}
 	if allowed {
 		return true, nil
+	}
+	if strings.HasPrefix(req.Object, "membership:") {
+		return false, nil
 	}
 	admin, aerr := authzguard.SubjectIsClusterAdminPlainE(ctx, s.clusterAdmin, req.Subject)
 	if aerr != nil {
@@ -1238,6 +1258,10 @@ func (s *AuthorizeService) resolveRun(ctx context.Context, run *batchRun, caMemo
 		}
 		// Надзор администратора облака — авторитет на всём, и спрашивается ТОЛЬКО
 		// на отказе: общий разрешающий случай лишнего вопроса не делает.
+		if run.objectType == "membership" {
+			out[i] = &CheckResult{CheckedAt: now}
+			continue
+		}
 		admin, aerr := s.isClusterAdmin(ctx, caMemo, run.subject)
 		if aerr != nil {
 			return superGateUnavailable(aerr)
@@ -1298,7 +1322,7 @@ type ListSubjectsResult struct {
 
 // ListSubjects — subjects holding the named action on this resource.
 func (s *AuthorizeService) ListSubjects(ctx context.Context, req ListSubjectsRequest) (_ *ListSubjectsResult, err error) {
-	if grantcapability.IsInternalObjectType(req.ResourceType) {
+	if req.ResourceType == "membership" || grantcapability.IsInternalObjectType(req.ResourceType) {
 		return nil, fmt.Errorf("Illegal argument resource.type %q", req.ResourceType)
 	}
 	if s.relations == nil {
@@ -1373,7 +1397,7 @@ type ExpandResult struct {
 // (решение S6): поле, которое не заполняется никогда, обещает возможность,
 // которой нет.
 func (s *AuthorizeService) ExpandRelations(ctx context.Context, req ExpandRequest) (*ExpandResult, error) {
-	if grantcapability.IsInternalObjectType(req.ResourceType) {
+	if req.ResourceType == "membership" || grantcapability.IsInternalObjectType(req.ResourceType) {
 		return nil, fmt.Errorf("Illegal argument resource.type %q", req.ResourceType)
 	}
 	if s.relations == nil {

@@ -603,6 +603,17 @@ func Ask(ctx context.Context, q pgx.Tx, in Query) (Verdict, Grounds, error) {
 		return Unknown, g, fmt.Errorf("relverdict: неполный вопрос %+v — пустая часть делает "+
 			"ответ бессмысленным, и отдавать за него Deny значит выдавать незнание за отказ", in)
 	}
+	if in.ObjectType == "membership" {
+		answers, grounds, err := AskMany(ctx, q, QueryMany{
+			PreparedPlans: in.PreparedPlans, DecisionAt: in.DecisionAt,
+			Subject: in.Subject, ObjectType: in.ObjectType, ObjectIDs: []string{in.ObjectID},
+			Relation: in.Relation, Context: in.Context,
+		})
+		if err != nil {
+			return Unknown, g, err
+		}
+		return answers[0], grounds[0], nil
+	}
 	factParents, factRelations, bindVerbs, err := sourcesOfPrepared(in.PreparedPlans, in.ObjectType, in.Relation)
 	if err != nil {
 		// Тип, не объявленный моделью, — ОТКАЗ, а не ошибка. Разница в том, что
@@ -757,6 +768,8 @@ func Ask(ctx context.Context, q pgx.Tx, in Query) (Verdict, Grounds, error) {
 // отношение и доводы условий общие, различаются ТОЛЬКО идентификаторы. Другой
 // формы у страницы не бывает by construction — страница списка однородна.
 type QueryMany struct {
+	// Match the decision instant of the corresponding point check.
+	DecisionAt time.Time
 	// PreparedPlans — явная модель всей партии; nil сохраняет модель процесса, как у Query.
 	PreparedPlans PlanSource
 	// Subject — целиком, как у прямого вопроса.
@@ -867,7 +880,11 @@ scope(object_id, s_type, s_id, depth) AS (
 scope_distinct(object_id, s_type, s_id, depth) AS (
     SELECT object_id, s_type, s_id, min(depth) FROM scope GROUP BY object_id, s_type, s_id
 ),
-speaker_pair(s_type, s_id, via) AS (
+` + batchSourcesSQL
+
+// The speaker set, plan facts and per-object result shape are shared
+// by graph-backed objects and native membership reads.
+const batchSourcesSQL = `speaker_pair(s_type, s_id, via) AS (
     -- СУБЪЕКТ ВЫДАЧИ — ПАРОЙ КОЛОНОК, а не склейкой: склейка выводит колонки
     -- из-под индекса и превращает сужение в фильтр (довод — у verdictSQL).
     SELECT split_part($1::text, ':', 1),
@@ -992,25 +1009,40 @@ func AskMany(ctx context.Context, q pgx.Tx, in QueryMany) ([]Verdict, []Grounds,
 	}
 	// Имя каталога читается ПЕРЕД выбором оси: ось выбирается по нему же
 	// (kacho#2036), и второго чтения каталога ради неё не заводится.
-	catalogType, nesting, err := catalogTypeName(ctx, q, in.ObjectType)
+	var sql, labelTable string
+	var args []any
+	if in.ObjectType == "membership" {
+		if in.Relation != "profile_reader" {
+			return make([]Verdict, len(in.ObjectIDs)), make([]Grounds, len(in.ObjectIDs)), nil
+		}
+		sql, args, labelTable, err = membershipProfileQuery(in, factParents, factRelations)
+	} else {
+		catalogType, nesting, e := catalogTypeName(ctx, q, in.ObjectType)
+		if e != nil {
+			return nil, nil, e
+		}
+		labelTable, err = labelAxisOf(catalogType, in.ObjectType)
+		if err != nil {
+			return nil, nil, err
+		}
+		sql, err = verdictManyQuerySQL(labelTable, nesting)
+		args = []any{
+			in.Subject, in.ObjectType, in.ObjectIDs,
+			factParents, factRelations, bindVerbs, MaxAncestorDepth, maxConditionRows,
+			catalogType, classSlot(in.Subject, 0), classSlot(in.Subject, 1), hierarchy.MaxImmediateParents,
+		}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
-
-	labelTable, err := labelAxisOf(catalogType, in.ObjectType)
-	if err != nil {
-		return nil, nil, err
+	if !in.DecisionAt.IsZero() {
+		sql, err = bindDecisionTime(sql)
+		if err != nil {
+			return nil, nil, err
+		}
+		args = append(args, in.DecisionAt)
 	}
-
-	sql, err := verdictManyQuerySQL(labelTable, nesting)
-	if err != nil {
-		return nil, nil, err
-	}
-	rows, err := q.Query(ctx, sql,
-		in.Subject, in.ObjectType, in.ObjectIDs,
-		factParents, factRelations, bindVerbs, MaxAncestorDepth, maxConditionRows,
-		catalogType, classSlot(in.Subject, 0), classSlot(in.Subject, 1), hierarchy.MaxImmediateParents,
-	)
+	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("relverdict: запрос о странице: %w", err)
 	}
