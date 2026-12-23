@@ -379,12 +379,7 @@ product_tests() {
   [[ $response = 404 ]]
   stamp 'User registered, verified email and signed in through the HTTPS edge; anonymous Account.Get and diagnostics denied'
   python3 "$repo/tests/authz-fixtures/seed_login_lane.py" --base-url "$login" --pki "$work/pki" --mailbox-url "$mailbox"
-  (
-    cd "$repo/tests/newman"
-    ./scripts/run.sh --service kaname-login-lane --service kaname-recovery-lane \
-      --service kaname-second-factor --service kaname-registration --service kaname-address-verification \
-      --ssl-client-cert "$work/pki/edge.crt" --ssl-client-key "$work/pki/edge.key" --ssl-extra-ca-certs "$work/pki/ca.crt"
-  )
+  PYTHONDONTWRITEBYTECODE=1 python3 "$fixtures/product-folders.py" "$work/pki" "$work"
 }
 
 diagnostics() {

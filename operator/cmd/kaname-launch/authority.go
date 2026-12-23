@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -37,16 +38,44 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 		}
 	}
 
-	// Bootstrap verifies the existing model before any activation or enrollment.
-	// A different model requires the product's authority update procedure.
-	if err := runAuthorityCommand(ctx, ownerDSN, "", "bootstrap", "--runtime-role", runtimeRole, "--image-only"); err != nil {
-		return err
-	}
 	owner, err := pgx.Connect(ctx, ownerDSN)
 	if err != nil {
 		return errors.New("migration owner could not open PostgreSQL for authority setup")
 	}
 	defer owner.Close(ctx)
+
+	var directOwner bool
+	if err := owner.QueryRow(ctx, `SELECT current_user=session_user AND current_setting('role')='none'
+		AND EXISTS (SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_roles r ON r.oid=c.relowner
+			WHERE c.oid='kaname.authority_writer_protocol'::regclass AND r.rolname=session_user AND r.rolcanlogin)`).Scan(&directOwner); err != nil {
+		return authorityDatabaseError("check the authority migration owner", err)
+	}
+	if !directOwner {
+		return errors.New("authority setup requires the migration owner's distinct PostgreSQL login")
+	}
+	complete, err := readAuthorityCompletion(ctx, owner, runtimeRole, executorRole, verifier)
+	if err != nil {
+		return err
+	}
+	if complete != nil {
+		ready, err := complete.executorReady(ctx, executorDSN, runtimeRole, executorRole)
+		if err != nil {
+			return err
+		}
+		if ready {
+			if err := runAuthorityCommand(ctx, ownerDSN, "", "verify", "--image-only"); err != nil {
+				return err
+			}
+			fmt.Println("Reusing verified Kaname Gen1 authority preparation")
+			return nil
+		}
+	}
+
+	// Bootstrap verifies the existing model before any activation or enrollment.
+	// A different model requires the product's authority update procedure.
+	if err := runAuthorityCommand(ctx, ownerDSN, "", "bootstrap", "--runtime-role", runtimeRole, "--image-only"); err != nil {
+		return err
+	}
 
 	var phase string
 	if err := owner.QueryRow(ctx, `SELECT phase FROM kaname.authority_semantic_identity WHERE singleton`).Scan(&phase); err != nil {
@@ -84,6 +113,80 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 		return err
 	}
 	return runAuthorityCommand(ctx, ownerDSN, "", "stage-module-seed", "--gen1", "--image-only")
+}
+
+type authorityCompletion struct {
+	runtimeOID, executorOID       uint32
+	modelID, catalogID, projector string
+}
+
+type authorityCompletionReader interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+// The owner-only image approval is immutable and is staged last. An active
+// phase without the approval and matching enrolled LOGINs can be a partial
+// installation. Kaname startup still checks the exact embedded seed document.
+func readAuthorityCompletion(ctx context.Context, owner authorityCompletionReader, runtimeRole, executorRole, verifier string) (*authorityCompletion, error) {
+	const query = `SELECT runtime.oid, executor.oid, bundle.model_id, bundle.catalog_id, bundle.projector_version
+		FROM ONLY kaname.authority_role_actor_login AS pair
+		JOIN pg_catalog.pg_roles AS runtime ON (runtime.oid, runtime.rolname)=(pair.runtime_oid, pair.runtime_name)
+		JOIN pg_catalog.pg_roles AS executor ON (executor.oid, executor.rolname)=(pair.role_oid, pair.role_name)
+		JOIN ONLY kaname.authority_account_create_executor AS account
+			ON (account.runtime_oid, account.runtime_name, account.executor_oid, account.executor_name)=
+			   (pair.runtime_oid, pair.runtime_name, pair.role_oid, pair.role_name)
+		JOIN ONLY kaname.authority_sa_create_executor AS service_account
+			ON (service_account.runtime_oid, service_account.runtime_name, service_account.executor_oid, service_account.executor_name)=
+			   (pair.runtime_oid, pair.runtime_name, pair.role_oid, pair.role_name)
+		JOIN ONLY kaname.authority_sa_key_bootstrap_pin AS pin ON pin.runtime_oid=pair.runtime_oid
+		CROSS JOIN kaname.authority_protocol_read_bundle() AS bundle
+		WHERE pair.singleton AND account.singleton AND service_account.singleton AND pin.singleton
+			AND runtime.rolname::text=$1 AND executor.rolname::text=$2
+			AND runtime.oid<>executor.oid AND ($3='' OR pin.pem_sha256=$3)
+			AND kaname._authority_role_actor_ordinary_login_v1(runtime.oid)
+			AND kaname._authority_role_actor_ordinary_login_v1(executor.oid)
+			AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE roleid=executor.oid)
+			AND EXISTS (SELECT FROM ONLY kaname.authority_semantic_identity WHERE singleton AND phase='active')
+			AND EXISTS (SELECT FROM ONLY kaname.authority_writer_contract WHERE singleton AND required_contract=1 AND staged_contract=1)
+			AND EXISTS (SELECT FROM ONLY kaname.authority_module_seed_approval AS approval
+				WHERE approval.module='iam' AND approval.selection='image-own' AND approval.writer_contract=1
+					AND approval.publication_revision IS NULL AND approval.publication_digest IS NULL
+					AND (approval.model_id, approval.catalog_id, approval.projector_version)=
+					    (bundle.model_id, bundle.catalog_id, bundle.projector_version))
+			AND pg_catalog.has_schema_privilege(executor.oid, 'kaname', 'USAGE')
+			AND pg_catalog.has_function_privilege(executor.oid,
+				'kaname.authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text)', 'EXECUTE')`
+	var found authorityCompletion
+	err := owner.QueryRow(ctx, query, runtimeRole, executorRole, verifier).
+		Scan(&found.runtimeOID, &found.executorOID, &found.modelID, &found.catalogID, &found.projector)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, authorityDatabaseError("read completed Kaname Gen1 authority preparation", err)
+	}
+	return &found, nil
+}
+
+func (c authorityCompletion) executorReady(ctx context.Context, dsn, runtimeRole, executorRole string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return false, errors.New("could not connect as the Gen1 role writer to verify its enrollment")
+	}
+	defer conn.Close(ctx)
+	var ready bool
+	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT current_user=session_user AND EXISTS (
+			SELECT FROM pg_catalog.pg_roles WHERE oid=$1::oid AND rolname=session_user AND rolname::text=$2)
+			AND kaname.authority_module_seed_execute_ready_v1($3::oid, $4::text, 1, $5::text, $6::text, $7::text, 0::bigint, '') IS TRUE`,
+			c.executorOID, executorRole, c.runtimeOID, runtimeRole, c.modelID, c.catalogID, c.projector).Scan(&ready)
+	})
+	if err != nil {
+		return false, authorityDatabaseError("verify the Gen1 role writer enrollment", err)
+	}
+	return ready, nil
 }
 
 func authorityNeedsActivation(phase string) (bool, error) {

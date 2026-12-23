@@ -4,9 +4,13 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestAuthorityNeedsActivation(t *testing.T) {
@@ -57,5 +61,54 @@ func TestInvalidAuthorityVerifierFailsBeforeConnecting(t *testing.T) {
 	err := prepareAuthority(t.Context(), "owner", "executor", "user", "writer")
 	if err == nil || !strings.Contains(err.Error(), "bootstrap verifier digest") {
 		t.Fatalf("expected invalid verifier error, got %v", err)
+	}
+}
+
+type authorityTestRow func(...any) error
+
+func (r authorityTestRow) Scan(destinations ...any) error { return r(destinations...) }
+
+type authorityTestReader func(context.Context, string, ...any) pgx.Row
+
+func (r authorityTestReader) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	return r(ctx, query, args...)
+}
+
+func TestNoAuthorityCompletionResumesPreparation(t *testing.T) {
+	reader := authorityTestReader(func(context.Context, string, ...any) pgx.Row {
+		return authorityTestRow(func(...any) error { return pgx.ErrNoRows })
+	})
+	completed, err := readAuthorityCompletion(t.Context(), reader, "runtime", "executor", "")
+	if completed != nil || err != nil {
+		t.Fatalf("an absent receipt must permit preparation, got %+v and %v", completed, err)
+	}
+}
+
+func TestAuthorityCompletionUsesEnrolledRolesAndVerifier(t *testing.T) {
+	verified := authorityCompletion{runtimeOID: 1001, executorOID: 1002, modelID: "model", catalogID: "catalog", projector: "projector"}
+	verifier := strings.Repeat("e", 64)
+	reader := authorityTestReader(func(_ context.Context, _ string, args ...any) pgx.Row {
+		if !slices.Equal(args, []any{"runtime", "executor", verifier}) {
+			t.Fatal("authority completion did not select the requested role pair and verifier pin")
+		}
+		return authorityTestRow(func(destinations ...any) error {
+			*destinations[0].(*uint32), *destinations[1].(*uint32) = verified.runtimeOID, verified.executorOID
+			*destinations[2].(*string), *destinations[3].(*string), *destinations[4].(*string) = verified.modelID, verified.catalogID, verified.projector
+			return nil
+		})
+	})
+	completed, err := readAuthorityCompletion(t.Context(), reader, "runtime", "executor", verifier)
+	if completed == nil || *completed != verified || err != nil {
+		t.Fatalf("authority completion = %+v, error = %v", completed, err)
+	}
+}
+
+func TestAuthorityCompletionReadFailureStopsPreparation(t *testing.T) {
+	reader := authorityTestReader(func(context.Context, string, ...any) pgx.Row {
+		return authorityTestRow(func(...any) error { return errors.New("private database diagnostic") })
+	})
+	completed, err := readAuthorityCompletion(t.Context(), reader, "runtime", "executor", "")
+	if completed != nil || err == nil || strings.Contains(err.Error(), "private database diagnostic") {
+		t.Fatalf("receipt read failure should stop safely, got %+v and %v", completed, err)
 	}
 }

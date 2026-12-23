@@ -4,9 +4,14 @@
 package controller
 
 import (
+	"context"
 	"testing"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestDeploymentMountsMigratorCredentialsOnlyInDatabaseInit(t *testing.T) {
@@ -38,6 +43,32 @@ func TestDeploymentMountsMigratorCredentialsOnlyInDatabaseInit(t *testing.T) {
 	replacement := w.checkRuntime("second")
 	if probe.Name != replacement.Name || probe.Annotations[revisionAnnotation] == replacement.Annotations[revisionAnnotation] {
 		t.Fatal("preflight revisions must share a single Job name")
+	}
+}
+
+func TestRuntimeProbeReplacesAnOlderRevisionAtTheSameName(t *testing.T) {
+	ctx := context.Background()
+	i := newDatabaseTestInstallation()
+	i.UID = "installation"
+	w := workloadPlan{i: i, database: databasePlan{Runtime: databaseSecret("runtime")}}
+	old := w.checkRuntime("old")
+	old.UID = "previous-probe"
+	old.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(i, groupVersion.WithKind("KanameInstallation"))}
+	scheme := runtime.NewScheme()
+	if err := batchv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(old).Build()
+	s := &installationRun{Reconciler: &Reconciler{Client: client, Reader: client}, i: i}
+	if replacing, err := s.runtimeProbeReplacing(ctx, old); err != nil || replacing {
+		t.Fatalf("matching preflight should be reused: replacing=%v, %v", replacing, err)
+	}
+	next := w.checkRuntime("next")
+	if replacing, err := s.runtimeProbeReplacing(ctx, next); err != nil || !replacing {
+		t.Fatalf("changed preflight should wait for the previous Job: replacing=%v, %v", replacing, err)
+	}
+	if replacing, err := s.runtimeProbeReplacing(ctx, next); err != nil || replacing {
+		t.Fatalf("preflight should proceed after deletion: replacing=%v, %v", replacing, err)
 	}
 }
 
