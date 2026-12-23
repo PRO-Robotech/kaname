@@ -277,13 +277,12 @@ type Lane interface {
 	EndOtherOwnSessions(ctx context.Context, in humansession.EndOtherOwnSessionsInput) (humansession.EndOtherOwnSessionsOutput, error)
 }
 
-// Config — настройка слушателя. Срок и домен — величины профиля (Р3): срок без
-// умолчания; домен — имя либо пусто на адресной посадке («нет» разбирает
-// настройка, сюда приходит уже пустая строка).
+// Config — настройка слушателя. Срок сессии задаётся профилем.
 type Config struct {
-	SessionTTL   time.Duration
-	CookieDomain string
-	TrustDomain  grpcsrv.TrustDomain
+	SessionTTL time.Duration
+	// LegacyCookieDomain — прежний Domain, используемый только для удаления.
+	LegacyCookieDomain string
+	TrustDomain        grpcsrv.TrustDomain
 	// Modules — личности модулей установки (kaname#984): краем признаётся
 	// только объявленная пара, чья служба — край.
 	Modules       moduleidentity.Roster
@@ -624,7 +623,7 @@ func (h *Handler) csrf(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ctx = fresh
-		http.SetCookie(w, h.formCookie(ctx))
+		h.setHostCookie(w, h.formCookie(ctx))
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"csrfToken": humansession.FormToken(ctx, kind)})
 }
@@ -677,8 +676,8 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusServiceUnavailable, codeUnavailable, humansession.TextRequestNotPerformed, nil)
 		return
 	}
-	http.SetCookie(w, h.sessionCookie(out.Bearer))
-	http.SetCookie(w, h.formCookie(fresh))
+	h.setHostCookie(w, h.sessionCookie(out.Bearer))
+	h.setHostCookie(w, h.formCookie(fresh))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":    userJSON(out.View),
 		"session": sessionJSON(out.View),
@@ -713,8 +712,8 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusServiceUnavailable, codeUnavailable, humansession.TextRequestNotPerformed, nil)
 		return
 	}
-	http.SetCookie(w, h.sessionCookie(out.Bearer))
-	http.SetCookie(w, h.formCookie(fresh))
+	h.setHostCookie(w, h.sessionCookie(out.Bearer))
+	h.setHostCookie(w, h.formCookie(fresh))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":    userJSON(out.View),
 		"session": sessionJSON(out.View),
@@ -735,7 +734,7 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, humansession.TextLogoutNotPerformed)
 		return
 	}
-	http.SetCookie(w, h.endedSessionCookie())
+	h.setHostCookie(w, h.endedSessionCookie())
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
@@ -762,7 +761,7 @@ func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, humansession.TextRequestNotPerformed)
 		return
 	}
-	http.SetCookie(w, h.sessionCookie(out.Bearer))
+	h.setHostCookie(w, h.sessionCookie(out.Bearer))
 	writeJSON(w, http.StatusOK, map[string]any{"session": sessionJSON(out.View)})
 }
 
@@ -858,8 +857,8 @@ func (h *Handler) completeRecovery(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusServiceUnavailable, codeUnavailable, humansession.TextRequestNotPerformed, nil)
 		return
 	}
-	http.SetCookie(w, h.sessionCookie(out.Bearer))
-	http.SetCookie(w, h.formCookie(fresh))
+	h.setHostCookie(w, h.sessionCookie(out.Bearer))
+	h.setHostCookie(w, h.formCookie(fresh))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":    userJSON(out.View),
 		"session": sessionJSON(out.View),
@@ -939,7 +938,7 @@ func (h *Handler) confirmSecondFactor(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, humansession.TextRequestNotPerformed)
 		return
 	}
-	http.SetCookie(w, h.sessionCookie(out.Bearer))
+	h.setHostCookie(w, h.sessionCookie(out.Bearer))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"backupCodes":   out.BackupCodes,
 		"backupCodeSet": backupCodeSetJSON(out.BackupCodeSet),
@@ -1024,7 +1023,7 @@ func (h *Handler) removeSecondFactor(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, humansession.TextRequestNotPerformed)
 		return
 	}
-	http.SetCookie(w, h.sessionCookie(out.Bearer))
+	h.setHostCookie(w, h.sessionCookie(out.Bearer))
 	// Набора после снятия нет — ключа `backupCodeSet` нет (kaname#297 Р4).
 	writeJSON(w, http.StatusOK, map[string]any{"session": sessionJSON(out.View), "assurance": assuranceJSON(out.Assurance)})
 }
@@ -1054,7 +1053,7 @@ func (h *Handler) regenerateBackupCodes(w http.ResponseWriter, r *http.Request) 
 		h.writeError(w, err, humansession.TextRequestNotPerformed)
 		return
 	}
-	http.SetCookie(w, h.sessionCookie(out.Bearer))
+	h.setHostCookie(w, h.sessionCookie(out.Bearer))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"backupCodes":   out.BackupCodes,
 		"backupCodeSet": backupCodeSetJSON(out.BackupCodeSet),
@@ -1100,7 +1099,7 @@ func (h *Handler) stepUp(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, humansession.TextRequestNotPerformed)
 		return
 	}
-	http.SetCookie(w, h.sessionCookie(out.Bearer))
+	h.setHostCookie(w, h.sessionCookie(out.Bearer))
 	body := map[string]any{"session": sessionJSON(out.View), "assurance": assuranceJSON(out.Assurance)}
 	if out.BackupCodeSet != nil {
 		body["backupCodeSet"] = backupCodeSetJSON(*out.BackupCodeSet)
@@ -1184,7 +1183,7 @@ func (h *Handler) confirmEmailVerification(w http.ResponseWriter, r *http.Reques
 		h.writeError(w, err, humansession.TextRequestNotPerformed)
 		return
 	}
-	http.SetCookie(w, h.sessionCookie(out.Bearer))
+	h.setHostCookie(w, h.sessionCookie(out.Bearer))
 	writeJSON(w, http.StatusOK, map[string]any{"session": sessionJSON(out.View)})
 }
 
@@ -1239,7 +1238,7 @@ func (h *Handler) confirmEmailChange(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err, humansession.TextRequestNotPerformed)
 		return
 	}
-	http.SetCookie(w, h.sessionCookie(out.Bearer))
+	h.setHostCookie(w, h.sessionCookie(out.Bearer))
 	writeJSON(w, http.StatusOK, map[string]any{"session": sessionJSON(out.View)})
 }
 
@@ -1363,23 +1362,37 @@ func (h *Handler) endOtherOwnSessions(w http.ResponseWriter, r *http.Request) {
 
 // --- печенья (Р3) ---
 
-func (h *Handler) sessionCookie(b domain.SessionBearer) *http.Cookie {
-	return &http.Cookie{
-		Name: CookieSession, Value: b.CookieValue(), Path: "/", Domain: h.cfg.CookieDomain,
+// setHostCookie удаляет старую доменную запись до установки новой. Порядок
+// важен, если прежний Domain совпадает с текущим хостом и ключи записей равны.
+func (h *Handler) setHostCookie(w http.ResponseWriter, cookie http.Cookie) {
+	if h.cfg.LegacyCookieDomain != "" {
+		legacy := cookie
+		legacy.Domain = h.cfg.LegacyCookieDomain
+		legacy.Value = ""
+		legacy.MaxAge = -1
+		http.SetCookie(w, &legacy)
+	}
+	cookie.Domain = ""
+	http.SetCookie(w, &cookie)
+}
+
+func (h *Handler) sessionCookie(b domain.SessionBearer) http.Cookie {
+	return http.Cookie{
+		Name: CookieSession, Value: b.CookieValue(), Path: "/",
 		MaxAge: int(h.cfg.SessionTTL / time.Second), HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
 	}
 }
 
-func (h *Handler) endedSessionCookie() *http.Cookie {
-	return &http.Cookie{
-		Name: CookieSession, Value: "", Path: "/", Domain: h.cfg.CookieDomain,
+func (h *Handler) endedSessionCookie() http.Cookie {
+	return http.Cookie{
+		Name: CookieSession, Path: "/",
 		MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
 	}
 }
 
-func (h *Handler) formCookie(ctx string) *http.Cookie {
-	return &http.Cookie{
-		Name: CookieForm, Value: ctx, Path: "/", Domain: h.cfg.CookieDomain,
+func (h *Handler) formCookie(ctx string) http.Cookie {
+	return http.Cookie{
+		Name: CookieForm, Value: ctx, Path: "/",
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
 	}
 }

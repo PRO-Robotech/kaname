@@ -65,14 +65,25 @@ func TestLoginLane_F3_28_33_41_EveryKnobRefusesByNameUnderOwn(t *testing.T) {
 	t.Run("положительный контроль: годный профиль стартует, домен none — пустой ключ", func(t *testing.T) {
 		cfg := laneCfg()
 		require.NoError(t, cfg.Validate())
-		require.Empty(t, cfg.AuthN.Login.ResolvedCookieDomain())
-		cfg.AuthN.Login.CookieDomain = "console.example.invalid"
-		require.NoError(t, cfg.Validate())
-		require.Equal(t, "console.example.invalid", cfg.AuthN.Login.ResolvedCookieDomain())
+		require.Empty(t, cfg.AuthN.Login.ResolvedLegacyCookieDomain())
 		cfg.AuthN.Login.BreachCheck = "enabled"
 		cfg.AuthN.Login.BreachCheckURL = "https://breach.example.invalid"
 		require.NoError(t, cfg.Validate(), "Ф3-33: включена с адресом — старт")
 	})
+}
+
+func TestLoginLane_LegacyCookieDomain(t *testing.T) {
+	cfg := laneCfg()
+	cfg.AuthN.Login.CookieDomain = " .Example.Invalid "
+	require.NoError(t, cfg.Validate())
+	require.Equal(t, "example.invalid", cfg.AuthN.Login.ResolvedLegacyCookieDomain())
+
+	for _, value := range []string{"https://console.example.invalid", "console.example.invalid:443", "*.example.invalid", "127.0.0.1"} {
+		t.Run(value, func(t *testing.T) {
+			cfg.AuthN.Login.CookieDomain = value
+			require.ErrorContains(t, cfg.Validate(), "authn.login.cookie-domain")
+		})
+	}
 }
 
 // TestLoginLane_F3_42_MemoryBudgetArithmetic — ёмкость × память на потолке +

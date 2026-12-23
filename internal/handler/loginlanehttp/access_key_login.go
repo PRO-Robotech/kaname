@@ -147,8 +147,8 @@ func (h *Handler) accessKeyLogin(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusServiceUnavailable, codeUnavailable, humansession.TextRequestNotPerformed, nil)
 		return
 	}
-	http.SetCookie(w, h.sessionCookie(out.Bearer))
-	http.SetCookie(w, h.formCookie(fresh))
+	h.setHostCookie(w, h.sessionCookie(out.Bearer))
+	h.setHostCookie(w, h.formCookie(fresh))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":    userJSON(out.View),
 		"session": sessionJSON(out.View),
