@@ -175,17 +175,29 @@ assert_provenance() {
     any(.metadata.ownerReferences[]; .kind == "KanameInstallation" and .uid == $uid and .controller)' >/dev/null
   pods=$(kn get pod -l "install.kaname.cloud/instance=$uid,install.kaname.cloud/workload=api" -o json)
   jq -e --arg image "$product_image" '
+    def read_only_mount($name): any(.volumeMounts[]?; .name == $name and .readOnly == true);
+    def no_migration_mount: all(.volumeMounts[]?; .name != "migration-database");
     .items | length == 2 and all(.[];
-      any(.spec.containers[]; .name == "kaname" and .image == $image) and
+      .spec.serviceAccountName == "kaname-api" and .spec.automountServiceAccountToken == false and
+      any(.spec.initContainers[]?; .name == "initialize-db" and .image == $image and read_only_mount("migration-database")) and
+      all(.spec.initContainers[]?; .name == "initialize-db" or no_migration_mount) and
+      any(.status.initContainerStatuses[]?; .name == "initialize-db" and
+        .state.terminated.exitCode == 0 and (.imageID | length > 0)) and
+      all(.spec.containers[]; no_migration_mount) and
+      any(.spec.containers[]; .name == "kaname" and .image == $image and
+        read_only_mount("database") and read_only_mount("role-writer")) and
       any(.status.containerStatuses[]; .name == "kaname" and .ready and (.imageID | length > 0)))' <<< "$pods" >/dev/null
   for pod in $(jq -r '.items[].metadata.name' <<< "$pods"); do
     test "$(kn exec "$pod" -c kaname -- cat /etc/kacho/image-revision)" = "$revision"
   done
   jobs=$(kn get jobs -l "install.kaname.cloud/instance=$uid" -o json)
   jq -e --arg image "$product_image" '
-    def complete: any(.status.conditions[]?; .type == "Complete" and .status == "True");
-    def checked($name): any(.items[]; complete and any(.spec.template.spec.containers[]; .name == $name and .image == $image));
-    checked("check-runtime") and checked("bootstrap-authority")' <<< "$jobs" >/dev/null
+    (.items | length == 1) and .items[0].metadata.name == "kaname-db-check" and
+    all(.items[] | .spec.template.spec;
+      all((.containers[], .initContainers[]?); .name != "initialize-db" and .name != "migrate" and .name != "bootstrap-authority")) and
+    any(.items[];
+      any(.status.conditions[]?; .type == "Complete" and .status == "True") and
+      any(.spec.template.spec.containers[]; .name == "check-runtime" and .image == $image))' <<< "$jobs" >/dev/null
   if [[ $profile = cnpg* ]]; then
     local replicas=1
     if [[ $profile = cnpg-ha ]]; then replicas=3; fi
@@ -198,26 +210,27 @@ assert_provenance() {
   fi
   if [[ $profile = external-csi ]]; then
     local fallback
-    jq -e 'all(.items[]; .spec.serviceAccountName == "kaname-api" and
-      any(.spec.volumes[]; .name == "authn" and .csi.driver == "secrets-store.csi.k8s.io") and
-      any(.spec.volumes[]; .name == "database" and .csi.driver == "secrets-store.csi.k8s.io" and
-          .csi.volumeAttributes.secretProviderClass == "kaname-runtime" and .csi.readOnly) and
-      ([.spec.volumes[] | select(.csi.driver == "csi.cert-manager.io")] | length) == 9)' <<< "$pods" >/dev/null
     jq -e '
-      def uses_db_csi($name; $account; $class): any(.items[];
+      def uses_csi($volume; $class): any(.volumes[];
+        .name == $volume and .csi.driver == "secrets-store.csi.k8s.io" and
+        .csi.volumeAttributes.secretProviderClass == $class and .csi.readOnly == true);
+      all(.items[]; .spec | uses_csi("authn"; "kaname-app-authn") and
+        uses_csi("database"; "kaname-runtime") and uses_csi("migration-database"; "kaname-migrator") and
+        ([.volumes[] | select(.csi.driver == "csi.cert-manager.io")] | length) == 9)' <<< "$pods" >/dev/null
+    jq -e '
+      any(.items[];
         any(.status.conditions[]?; .type == "Complete" and .status == "True") and
-        any(.spec.template.spec.containers[]; .name == $name) and
-        .spec.template.spec.serviceAccountName == $account and
+        any(.spec.template.spec.containers[]; .name == "check-runtime") and
+        .spec.template.spec.serviceAccountName == "kaname-api" and
         any(.spec.template.spec.volumes[]; .name == "database" and .csi.driver == "secrets-store.csi.k8s.io" and
-            .csi.volumeAttributes.secretProviderClass == $class and .csi.readOnly));
-      uses_db_csi("check-runtime"; "kaname-api"; "kaname-runtime") and
-      uses_db_csi("bootstrap-authority"; "kaname-migrate"; "kaname-migrator")' <<< "$jobs" >/dev/null
+            .csi.volumeAttributes.secretProviderClass == "kaname-runtime" and .csi.readOnly) and
+        all(.spec.template.spec.volumes[]; .name != "migration-database"))' <<< "$jobs" >/dev/null
     fallback=$(kn get secrets kaname-runtime kaname-migrator --ignore-not-found -o name)
     test -z "$fallback"
   fi
   jq -c '{generation:.metadata.generation,readyReplicas:.status.readyReplicas,image:.status.image,
     phases:[.status.conditions[] | {type,reason,status,lastTransitionTime}]}' <<< "$installation"
-  stamp 'Verified ready owned product pods and completed jobs from checked-out image'
+  stamp 'Verified both product pods completed database initialization and the runtime connectivity check passed'
 }
 
 install() {
@@ -252,9 +265,10 @@ deploy() {
 }
 
 wait_current_installation() {
-  local generation current attempt
+  local uid=$1 generation current attempt
   generation=$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.generation}')
   for ((attempt=0; attempt<120; attempt++)); do
+    kn get jobs -l "install.kaname.cloud/instance=$uid" -o json | jq -e '(.items | length) <= 1' >/dev/null
     current=$(kn get kanameinstallation/kaname -o json)
     if jq -e --argjson generation "$generation" '
       .status.observedGeneration == $generation and
@@ -272,10 +286,11 @@ verify_lifecycle() {
   [[ $profile = cnpg ]] || exit 2
   assert_kind_context
   assert_provenance
-  local uid database keys actual_image custom_image
+  local uid database keys actual_image custom_image probe_uid
   uid=$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')
   database=$(kn get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.metadata.uid}')
   keys=$(kn get secret/kaname-authn -o 'jsonpath={.metadata.uid}')
+  probe_uid=$(kn get job/kaname-db-check -o 'jsonpath={.metadata.uid}')
   actual_image=$(kn get kanameinstallation/kaname -o 'jsonpath={.status.image}')
   kn get kanameinstallation/kaname -o json | jq -e '
     (.status.inventory | length) > 0 and all(.status.inventory[]; .name | startswith("kaname-"))
@@ -292,15 +307,16 @@ verify_lifecycle() {
   kind load docker-image --name "$cluster" "$custom_image"
   kn patch kanameinstallation/kaname --type=merge \
     --patch "$(jq -cn --arg image "$custom_image" '{spec:{replicas:1,image:$image}}')"
-  wait_current_installation
+  wait_current_installation "$uid"
   test -z "$(kn get pdb/kaname-api --ignore-not-found -o name)"
+  test "$(kn get job/kaname-db-check -o 'jsonpath={.metadata.uid}')" != "$probe_uid"
   kn get deploy/kaname-api -o json | jq -e --arg image "$custom_image" '
     .status.readyReplicas == 1 and any(.spec.template.spec.containers[]; .name == "kaname" and .image == $image)
   ' >/dev/null
   test "$(kn get kanameinstallation/kaname -o 'jsonpath={.status.image}')" = "$actual_image"
 
   kn patch kanameinstallation/kaname --type=merge --patch '{"spec":{"replicas":2,"image":null}}'
-  wait_current_installation
+  wait_current_installation "$uid"
   assert_provenance
   kn get pdb/kaname-api -o name
   test "$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')" = "$uid"

@@ -36,7 +36,7 @@ data:
     CREATE ROLE kaname_role_writer LOGIN NOINHERIT PASSWORD :'role_writer_password';
     CREATE DATABASE kaname OWNER kaname_migrator;
     REVOKE ALL ON DATABASE kaname FROM PUBLIC;
-    GRANT CONNECT ON DATABASE kaname TO kaname_runtime, kaname_role_writer;
+    GRANT CONNECT, TEMPORARY ON DATABASE kaname TO kaname_runtime, kaname_role_writer;
     \connect kaname
     REVOKE CREATE ON SCHEMA public FROM PUBLIC;
     SQL

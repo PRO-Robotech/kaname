@@ -114,7 +114,7 @@ spec:
         data:
           role_type: jwt
           user_claim: sub
-          bound_subject: system:serviceaccount:kaname:kaname-migrate
+          bound_subject: system:serviceaccount:kaname:kaname-api
           bound_audiences: [openbao-kaname-csi]
           token_policies: [kaname-db-migrator]
           token_ttl: 5m

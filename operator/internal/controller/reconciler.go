@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -226,11 +227,18 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 	}
 	workloads.database = database
 	s.status.DatabaseEndpoint = net.JoinHostPort(database.Host, strconv.Itoa(int(database.Port)))
-	if err := s.apply(ctx, workloads.serviceAccount(workloads.apiName()), workloads.serviceAccount(workloads.migrationName())); err != nil {
+	if err := s.apply(ctx, workloads.serviceAccount(workloads.apiName())); err != nil {
 		return phaseFailure("PostgreSQL", err)
 	}
-	probeRevision := shortHash(workloads.checkRuntime("template").Spec, tls.Revision, i.Spec.RestartToken)
+	probeRevision := shortHash(workloads.checkRuntime("").Spec, tls.Revision, i.Spec.RestartToken)
 	probe := workloads.checkRuntime(probeRevision)
+	if replace, err := s.runtimeProbeReplacing(ctx, probe); err != nil {
+		return phaseFailure("PostgreSQL", err)
+	} else if replace {
+		const message = "Waiting for the previous runtime preflight Job and its Pods to terminate"
+		s.condition("DatabaseReady", false, "PreflightReplacing", message)
+		return "PostgreSQL", "PreflightReplacing", message, nil
+	}
 	if err := s.apply(ctx, probe); err != nil {
 		return phaseFailure("PostgreSQL", err)
 	}
@@ -251,23 +259,22 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 		return phaseFailure("Authentication", err)
 	}
 	workloads.authn = auth
-	migrationRevision := shortHash(workloads.migrate("template", evidence.User).Spec, i.Spec.RestartToken)
-	migration := workloads.migrate(migrationRevision, evidence.User)
-	if err := s.apply(ctx, migration); err != nil {
+	if legacyJob, err := s.activeLegacyMigration(ctx); err != nil {
 		return phaseFailure("Migrations", err)
+	} else if legacyJob != "" {
+		message := fmt.Sprintf("Waiting for the previous release's migration Job %s to finish", legacyJob)
+		s.condition("MigrationsReady", false, "PreviousMigrationPending", message)
+		return "Migrations", "PreviousMigrationPending", message, nil
 	}
-	if !jobFinished(migration) {
-		return s.pendingJob(ctx, migration, "Migrations", "MigrationsReady")
-	}
-	s.status.MigrationRevision = migrationRevision
-	s.condition("MigrationsReady", true, "Migrated", "Applied the schema and prepared the runtime grants")
 
 	config, err := workloads.config()
 	if err != nil {
 		return phaseFailure("Rollout", err)
 	}
+	initialize := workloads.initializeDatabase(evidence.User)
+	migrationRevision := shortHash(initialize, database.Migrator, database.RoleWriter, i.Spec.RestartToken)
 	revision := shortHash(probeRevision, migrationRevision, config.Data, tls.Revision, i.Spec.Access.EncryptionKeys, i.Spec.ImagePullSecrets)
-	deployment := workloads.deployment(revision)
+	deployment := workloads.deployment(revision, initialize)
 	resources := []client.Object{config, workloads.service("api", publicListeners), workloads.service("internal", internalListeners), deployment}
 	if i.replicas() > 1 {
 		resources = append(resources, workloads.disruptionBudget())
@@ -276,10 +283,20 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 		return phaseFailure("Rollout", err)
 	}
 	s.status.ReadyReplicas = deployment.Status.ReadyReplicas
+	pods, err := s.workloadPods(ctx, revision)
+	if err != nil {
+		return phaseFailure("Rollout", err)
+	}
+	if reason, message := migrationPending(pods, i.replicas()); reason != "" {
+		s.condition("MigrationsReady", false, reason, message)
+		return "Migrations", reason, message, nil
+	}
+	s.status.MigrationRevision = migrationRevision
+	s.condition("MigrationsReady", true, "Migrated", "Database initialization completed in the current Pods")
 	if !deploymentReady(deployment, i.replicas()) {
 		return "Rollout", "RolloutPending", "Waiting for all replicas of the current Deployment generation", nil
 	}
-	actualImage, err := s.deployedImage(ctx, revision)
+	actualImage, err := deployedImage(pods, i.replicas())
 	if err != nil {
 		return phaseFailure("Rollout", err)
 	}
@@ -490,6 +507,53 @@ func jobFinished(job *batchv1.Job) bool {
 	return false
 }
 
+// Job templates are immutable. Reuse one name and wait for foreground
+// deletion before creating a new probe, including on rapid spec changes.
+func (s *installationRun) runtimeProbeReplacing(ctx context.Context, desired *batchv1.Job) (bool, error) {
+	var replacing bool
+	for _, item := range s.status.Inventory {
+		if item.APIVersion != batchv1.SchemeGroupVersion.String() || item.Kind != "Job" ||
+			!strings.HasPrefix(item.Name, desired.Name+"-") {
+			continue
+		}
+		absent, err := s.deleteInventory(ctx, s.i, item)
+		if err != nil {
+			return false, err
+		}
+		replacing = replacing || !absent
+	}
+	if replacing {
+		return true, nil
+	}
+	current := &batchv1.Job{}
+	if err := s.Reader.Get(ctx, client.ObjectKeyFromObject(desired), current); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return false, err
+		}
+		key := inventoryKey(inventoryItem(desired))
+		for index, item := range s.status.Inventory {
+			if inventoryKey(item) == key && item.UID != "" {
+				s.status.Inventory[index].UID = ""
+				return false, s.writeStatus(ctx)
+			}
+		}
+		return false, nil
+	}
+	if !owns(s.i, current, false) {
+		return false, fmt.Errorf("Job %s: %w", current.Name, errResourceConflict)
+	}
+	if !current.DeletionTimestamp.IsZero() {
+		return true, nil
+	}
+	if current.Annotations[revisionAnnotation] != desired.Annotations[revisionAnnotation] {
+		item := inventoryItem(desired)
+		item.UID = string(current.UID)
+		absent, err := s.deleteInventory(ctx, s.i, item)
+		return !absent, err
+	}
+	return false, nil
+}
+
 func (s *installationRun) pendingJob(ctx context.Context, job *batchv1.Job, phase, conditionType string) (string, string, string, error) {
 	for _, condition := range job.Status.Conditions {
 		if condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue {
@@ -515,19 +579,73 @@ func deploymentReady(deployment *appsv1.Deployment, replicas int32) bool {
 		status.ReadyReplicas == replicas && status.AvailableReplicas == replicas
 }
 
-func (s *installationRun) deployedImage(ctx context.Context, revision string) (string, error) {
+func (s *installationRun) activeLegacyMigration(ctx context.Context) (string, error) {
+	for _, item := range s.status.Inventory {
+		if item.APIVersion != batchv1.SchemeGroupVersion.String() || item.Kind != "Job" ||
+			!strings.HasPrefix(item.Name, s.i.Name+"-migrate-") {
+			continue
+		}
+		job := &batchv1.Job{}
+		if err := s.Reader.Get(ctx, client.ObjectKey{Namespace: s.i.Namespace, Name: item.Name}, job); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return "", err
+		}
+		if !owns(s.i, job, false) || (item.UID != "" && item.UID != string(job.UID)) {
+			continue
+		}
+		if !slices.ContainsFunc(job.Status.Conditions, func(condition batchv1.JobCondition) bool {
+			return condition.Status == corev1.ConditionTrue && (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed)
+		}) {
+			return item.Name, nil
+		}
+	}
+	return "", nil
+}
+
+func (s *installationRun) workloadPods(ctx context.Context, revision string) ([]corev1.Pod, error) {
 	pods := &corev1.PodList{}
 	if err := s.Reader.List(ctx, pods, client.InNamespace(s.i.Namespace), client.MatchingLabels{
 		instanceLabel: string(s.i.UID), workloadLabel: "api",
 	}); err != nil {
-		return "", err
+		return nil, err
 	}
+	return slices.DeleteFunc(pods.Items, func(pod corev1.Pod) bool {
+		return !pod.DeletionTimestamp.IsZero() || pod.Annotations[revisionAnnotation] != revision
+	}), nil
+}
+
+func migrationPending(pods []corev1.Pod, replicas int32) (reason, message string) {
+	var completed int32
+	for _, pod := range pods {
+		for _, status := range pod.Status.InitContainerStatuses {
+			if status.Name != databaseInitName {
+				continue
+			}
+			if terminated := status.State.Terminated; terminated != nil && terminated.ExitCode == 0 {
+				completed++
+				continue
+			}
+			failure := status.State.Terminated
+			if status.State.Waiting != nil && failure == nil {
+				failure = status.LastTerminationState.Terminated
+			}
+			if failure != nil && failure.ExitCode != 0 {
+				return "InitializationFailed", fmt.Sprintf("Pod %s database init exited with code %d; inspect the %s container", pod.Name, failure.ExitCode, databaseInitName)
+			}
+		}
+	}
+	if completed < replicas {
+		return "InitializationPending", fmt.Sprintf("Database initialization completed in %d of %d Pods", completed, replicas)
+	}
+	return "", ""
+}
+
+func deployedImage(pods []corev1.Pod, replicas int32) (string, error) {
 	var image string
 	var count int32
-	for _, pod := range pods.Items {
-		if !pod.DeletionTimestamp.IsZero() || pod.Annotations[revisionAnnotation] != revision {
-			continue
-		}
+	for _, pod := range pods {
 		for _, status := range pod.Status.ContainerStatuses {
 			if status.Name != "kaname" || !status.Ready || status.ImageID == "" {
 				continue
@@ -539,7 +657,7 @@ func (s *installationRun) deployedImage(ctx context.Context, revision string) (s
 			count++
 		}
 	}
-	if count != s.i.replicas() {
+	if count != replicas {
 		return "", nil
 	}
 	return image, nil

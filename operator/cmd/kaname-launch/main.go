@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -26,7 +27,14 @@ const (
 	roleWriterDirectory = "/run/kaname/role-writer"
 	keysDirectory       = "/run/kaname/authn"
 	terminationLog      = "/dev/termination-log"
+
+	// PostgreSQL advisory locks are database-scoped. Keep the same keys across
+	// Kaname versions so concurrent replicas and rollouts all serialize.
+	initializationLockNamespace int32 = 0x4b414e41
+	initializationLockKey       int32 = 0x494e4954
 )
+
+var errInitializationLockLost = errors.New("the PostgreSQL initialization lock session was lost")
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -50,12 +58,20 @@ func run(args []string) error {
 	if len(args) == 0 {
 		return errors.New("missing launch mode")
 	}
+	if args[0] == "initialize" {
+		if len(args) != 1 {
+			return errors.New("initialize does not take arguments")
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return initialize(ctx)
+	}
 	dsn, err := databaseURL(databaseDirectory)
 	if err != nil {
 		return err
 	}
 	if args[0] == "check-runtime" {
-		evidence, err := checkConnection(dsn, false)
+		evidence, err := checkConnection(context.Background(), dsn, false)
 		if err != nil {
 			return err
 		}
@@ -102,32 +118,6 @@ func run(args []string) error {
 			}
 		}
 		command = args[1:]
-	case "migrate", "bootstrap":
-		if _, err := checkConnection(dsn, true); err != nil {
-			return err
-		}
-		if args[0] == "bootstrap" {
-			runtimeRole := os.Getenv("KANAME_PG_RUNTIME_ROLE")
-			if err := grantVersionReader(dsn, runtimeRole); err != nil {
-				return err
-			}
-			writer, err := databaseURL(roleWriterDirectory)
-			if err != nil {
-				return err
-			}
-			writerIdentity, err := checkConnection(writer, false)
-			if err != nil {
-				return err
-			}
-			if writerIdentity.User == runtimeRole {
-				return errors.New("runtime and role-writer PostgreSQL identities must be distinct")
-			}
-			return prepareAuthority(context.Background(), dsn, writer, runtimeRole, writerIdentity.User)
-		}
-		if err := os.Setenv("MIGRATOR_DSN", dsn); err != nil {
-			return err
-		}
-		command = args[1:]
 	default:
 		return errors.New("invalid launch mode")
 	}
@@ -135,6 +125,114 @@ func run(args []string) error {
 		return supervise(context.Background(), command, os.Environ(), paths)
 	}
 	return syscall.Exec(command[0], command, os.Environ())
+}
+
+func initialize(ctx context.Context) error {
+	runtimeRole := os.Getenv("KANAME_PG_RUNTIME_ROLE")
+	if strings.TrimSpace(runtimeRole) == "" {
+		return errors.New("missing PostgreSQL runtime role")
+	}
+	ownerDSN, err := databaseURL(databaseDirectory)
+	if err != nil {
+		return fmt.Errorf("migration login: %w", err)
+	}
+	executorDSN, err := databaseURL(roleWriterDirectory)
+	if err != nil {
+		return fmt.Errorf("role-writer login: %w", err)
+	}
+	owner, err := checkConnection(ctx, ownerDSN, true)
+	if err != nil {
+		return fmt.Errorf("migration login: %w", err)
+	}
+	executor, err := checkConnection(ctx, executorDSN, false)
+	if err != nil {
+		return fmt.Errorf("role-writer login: %w", err)
+	}
+	if owner.User == runtimeRole || executor.User == runtimeRole || executor.User == owner.User {
+		return errors.New("PostgreSQL migration, runtime and role-writer identities must be distinct")
+	}
+	lock, err := pgx.Connect(ctx, ownerDSN)
+	if err != nil {
+		return authorityDatabaseError("connect to PostgreSQL for the initialization lock", err)
+	}
+	defer func() {
+		closeContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = lock.Close(closeContext)
+	}()
+
+	err = withInitializationLock(ctx, lock, func(ctx context.Context) error {
+		fmt.Println("Applying Kaname schema migrations")
+		if err := runMigrator(ctx, ownerDSN, "", "kaname-migrator up", "up"); err != nil {
+			return err
+		}
+		if err := grantVersionReader(ctx, ownerDSN, runtimeRole); err != nil {
+			return err
+		}
+		fmt.Println("Preparing Kaname Gen1 authority")
+		return prepareAuthority(ctx, ownerDSN, executorDSN, runtimeRole, executor.User)
+	})
+	if err == nil {
+		fmt.Println("PostgreSQL initialization complete")
+	}
+	return err
+}
+
+func withInitializationLock(ctx context.Context, lock *pgx.Conn, initialize func(context.Context) error) error {
+	fmt.Println("Waiting for the PostgreSQL initialization lock")
+	if _, err := lock.Exec(ctx, `SELECT pg_catalog.pg_advisory_lock($1, $2)`, initializationLockNamespace, initializationLockKey); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("waiting for the PostgreSQL initialization lock: %w", ctx.Err())
+		}
+		return authorityDatabaseError("acquire the PostgreSQL initialization lock", err)
+	}
+
+	workCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	finished, checked := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(checked)
+		monitorInitializationLock(workCtx, finished, time.Second, lock.Ping, cancel)
+	}()
+	err := initialize(workCtx)
+	close(finished)
+	<-checked
+	if cause := context.Cause(workCtx); cause != nil {
+		return cause
+	}
+	if err != nil {
+		return err
+	}
+	var released bool
+	if err := lock.QueryRow(ctx, `SELECT pg_catalog.pg_advisory_unlock($1, $2)`, initializationLockNamespace, initializationLockKey).Scan(&released); err != nil || !released {
+		return errInitializationLockLost
+	}
+	return nil
+}
+
+// The connection is dedicated to holding the lock. If it goes away, stop the
+// children instead of letting this replica continue past a detected lock loss.
+func monitorInitializationLock(ctx context.Context, finished <-chan struct{}, interval time.Duration,
+	check func(context.Context) error, cancel context.CancelCauseFunc,
+) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-finished:
+			return
+		case <-ticker.C:
+			checkCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+			err := check(checkCtx)
+			stop()
+			if err != nil {
+				cancel(errInitializationLockLost)
+				return
+			}
+		}
+	}
 }
 
 func readInput(directory, name string) (string, error) {
@@ -178,8 +276,8 @@ type databaseEvidence struct {
 	HasSchema bool   `json:"hasSchema"`
 }
 
-func checkConnection(dsn string, migration bool) (databaseEvidence, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func checkConnection(ctx context.Context, dsn string, migration bool) (databaseEvidence, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
@@ -200,17 +298,14 @@ func checkConnection(dsn string, migration bool) (databaseEvidence, error) {
 	if privileged || canCreate != migration {
 		return databaseEvidence{}, errors.New("PostgreSQL identity does not have the required role boundaries")
 	}
-	if migration && evidence.User == os.Getenv("KANAME_PG_RUNTIME_ROLE") {
-		return databaseEvidence{}, errors.New("migration and runtime PostgreSQL identities must be distinct")
-	}
 	return evidence, nil
 }
 
-func grantVersionReader(dsn, runtimeRole string) error {
+func grantVersionReader(ctx context.Context, dsn, runtimeRole string) error {
 	if runtimeRole == "" {
 		return errors.New("missing PostgreSQL runtime role")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {

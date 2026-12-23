@@ -36,7 +36,7 @@ func TestAuthorityCommandPassesCredentialsOnlyInEnvironment(t *testing.T) {
 	const ownerDSN = "postgres://migration:owner-password@db/kaname"
 	const executorDSN = "postgres://executor:executor-password@db/kaname"
 
-	command := authorityCommand(t.Context(), ownerDSN, executorDSN, "enroll-module-seed",
+	command := migratorCommand(t.Context(), ownerDSN, executorDSN, "authority-bundle", "enroll-module-seed",
 		"--executor-dsn-from-env", authorityExecutorDSNEnv)
 	want := []string{migratorPath, "authority-bundle", "enroll-module-seed", "--executor-dsn-from-env", authorityExecutorDSNEnv}
 	if !slices.Equal(command.Args, want) {

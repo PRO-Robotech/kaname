@@ -55,6 +55,7 @@ metadata:
   name: kaname-migrator
   namespace: kaname
 spec:
+  # The initialize-db container mounts these files through migration-database.
   provider: openbao
   parameters:
     roleName: kaname-db-migrator

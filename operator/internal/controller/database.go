@@ -191,8 +191,13 @@ func newCNPGDatabase(i *KanameInstallation, cluster string) *unstructured.Unstru
 				map[string]any{"name": pg.Roles.RoleWriter, "type": "grant"},
 				public,
 			},
-			"create":    []any{public, runtime, roleWriter},
-			"temporary": []any{public, runtime, roleWriter},
+			"create": []any{public, runtime, roleWriter},
+			// Gen1 uses transaction-local staging tables under both logins.
+			"temporary": []any{
+				map[string]any{"name": pg.Roles.Runtime, "type": "grant"},
+				map[string]any{"name": pg.Roles.RoleWriter, "type": "grant"},
+				public,
+			},
 		},
 		"schemas": []any{map[string]any{
 			// The initial Goose migration creates the kaname schema. The

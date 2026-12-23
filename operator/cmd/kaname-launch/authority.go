@@ -100,7 +100,7 @@ func authorityNeedsActivation(phase string) (bool, error) {
 // The product's stand-chart-authority-gen1.sql installs these contracts under
 // one owner transaction after the credential command has enrolled the pair.
 func installGen1Authority(ctx context.Context, owner *pgx.Conn, runtimeRole, executorRole string) error {
-	err := pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		for _, query := range []string{
 			`SELECT kaname.authority_protocol_drain()`,
 			`SELECT kaname.authority_binding_gen1_metadata_install_v1()`,
@@ -128,24 +128,29 @@ func authorityDatabaseError(action string, err error) error {
 	return fmt.Errorf("could not %s", action)
 }
 
-func authorityCommand(ctx context.Context, ownerDSN, executorDSN, action string, arguments ...string) *exec.Cmd {
-	command := exec.CommandContext(ctx, migratorPath, append([]string{"authority-bundle", action}, arguments...)...)
+func migratorCommand(ctx context.Context, ownerDSN, executorDSN string, arguments ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, migratorPath, arguments...)
 	command.Env = append(os.Environ(), "MIGRATOR_DSN="+ownerDSN, authorityExecutorDSNEnv+"="+executorDSN)
 	return command
 }
 
 func runAuthorityCommand(ctx context.Context, ownerDSN, executorDSN, action string, arguments ...string) error {
-	command := authorityCommand(ctx, ownerDSN, executorDSN, action, arguments...)
+	return runMigrator(ctx, ownerDSN, executorDSN, "authority-bundle "+action,
+		append([]string{"authority-bundle", action}, arguments...)...)
+}
+
+func runMigrator(ctx context.Context, ownerDSN, executorDSN, stage string, arguments ...string) error {
+	command := migratorCommand(ctx, ownerDSN, executorDSN, arguments...)
 	// Keep subprocess output private because database diagnostics can contain DSNs.
 	if err := command.Run(); err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("authority-bundle %s interrupted: %w", action, ctx.Err())
+			return fmt.Errorf("%s interrupted: %w", stage, context.Cause(ctx))
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return fmt.Errorf("authority-bundle %s exited with status %d", action, exit.ExitCode())
+			return fmt.Errorf("%s exited with status %d", stage, exit.ExitCode())
 		}
-		return fmt.Errorf("could not start authority-bundle %s", action)
+		return fmt.Errorf("could not start %s", stage)
 	}
 	return nil
 }

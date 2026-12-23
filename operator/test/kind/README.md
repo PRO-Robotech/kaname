@@ -18,14 +18,16 @@ operator/test/kind/platform.sh delete "$cluster" "$config"
 
 ## Сквозное задание продукта
 
-`Kaname Operator e2e` один раз собирает образ Kaname и образ оператора из точной ревизии checkout, сохраняет их идентификаторы и загружает те же образы в каждый отдельный Kind-кластер. После применения манифестов оператора `product.sh` создаёт `KanameInstallation`, дожидается текущего поколения `Ready` и проверяет обе Ready-реплики приложения и завершение задач работы с БД. Ревизия проверяется внутри каждого работающего контейнера Kaname. [Workflow](../../../.github/workflows/kaname-operator-e2e.yml).
+`Kaname Operator e2e` один раз собирает образ Kaname и образ оператора из точной ревизии checkout, сохраняет их идентификаторы и загружает те же образы в каждый отдельный Kind-кластер. После применения манифестов оператора `product.sh` создаёт `KanameInstallation` и дожидается текущего поколения `Ready`. Для обеих реплик он проверяет код выхода `0` контейнера `initialize-db`, готовность приложения и ревизию запущенного образа. Отдельная задача `check-runtime` проверяет подключение runtime к базе. [Workflow](../../../.github/workflows/kaname-operator-e2e.yml).
 
 | Ячейка CI | База и источники материала |
 | --- | --- |
 | `cnpg` | Управляемый CNPG Cluster с одной инстанцией, листья в Secret от cert-manager. |
 | `cnpg-ha` | Управляемый CNPG Cluster на трёх worker-узлах, листья в Secret от cert-manager. |
 | `external` | Отдельный PostgreSQL по TLS без CNPG API, листья и раздельные пароли мигратора, runtime и writer из Secret. |
-| `external-csi` | Отдельный PostgreSQL по TLS, листья из cert-manager CSI. Ключи приложения и отдельные реквизиты runtime и мигратора из OpenBao через Secrets Store CSI. |
+| `external-csi` | Отдельный PostgreSQL по TLS, листья из cert-manager CSI. Ключи приложения и реквизиты runtime и мигратора поступают из OpenBao через Secrets Store CSI. Role writer использует Secret. |
+
+CI проверяет, что том `migration-database` доступен для чтения только контейнеру `initialize-db`. Контейнер `kaname` читает тома `database` и `role-writer`. В сценарии `external-csi` один ServiceAccount Pod использует три отдельные роли OpenBao, каждая разрешает чтение своего пути, а Pod запускается с отключённым автоматическим монтированием токена ServiceAccount.
 
 В каждой ячейке выполняются регистрация, проверка SMTP-кода, вход и чтение текущей сессии через HTTPS-край с проверкой TLS и mTLS до Kaname. Публичная проба проверяет отказ `Account.Get` без удостоверения и отсутствие маршрута к `/readyz`. Коллекции Newman проверяют вход, восстановление, второй фактор, регистрацию и подтверждение адреса с теми же подами Kaname. В отчёт попадает очищенная копия результатов. Ячейка `cnpg` дополнительно проверяет восстановление Service, рестарт контроллера, rollout с пользовательским `spec.image` и удаление устаревшего PDB с сохранением UID PostgreSQL и ключей. Положительный публичный `Account.Get` обычного владельца и одноразовый допуск с WebAuthn остаются открытыми пунктами DoD.
 

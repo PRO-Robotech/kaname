@@ -127,6 +127,10 @@ func (r *Reconciler) deleteInventory(ctx context.Context, i *KanameInstallation,
 		return false, nil
 	}
 	uid, revision := current.GetUID(), current.GetResourceVersion()
-	err = r.Delete(ctx, current, client.Preconditions{UID: &uid, ResourceVersion: &revision})
+	options := []client.DeleteOption{client.Preconditions{UID: &uid, ResourceVersion: &revision}}
+	if item.APIVersion == "batch/v1" && item.Kind == "Job" {
+		options = append(options, client.PropagationPolicy(metav1.DeletePropagationForeground))
+	}
+	err = r.Delete(ctx, current, options...)
 	return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 }

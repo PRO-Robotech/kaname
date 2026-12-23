@@ -30,6 +30,8 @@ const (
 	wrappingKeysMount  = "/run/kaname/authn"
 	launcherPath       = "/run/kaname/tools/kaname-launch"
 	tlsDirectory       = "/run/kaname/tls"
+	databaseInitName   = "initialize-db"
+	migrationVolume    = "migration-database"
 	workloadLabel      = "install.kaname.cloud/workload"
 	revisionAnnotation = "install.kaname.cloud/revision"
 )
@@ -66,8 +68,7 @@ type workloadPlan struct {
 	authn         corev1.Volume
 }
 
-func (w workloadPlan) apiName() string       { return w.i.Name + "-api" }
-func (w workloadPlan) migrationName() string { return w.i.Name + "-migrate" }
+func (w workloadPlan) apiName() string { return w.i.Name + "-api" }
 
 func (w workloadPlan) labels() map[string]string {
 	return map[string]string{instanceLabel: string(w.i.UID), workloadLabel: "api"}
@@ -204,13 +205,13 @@ func (w workloadPlan) pod(account string, credential CredentialSource) corev1.Po
 	}
 }
 
-func (w workloadPlan) workloadContainer(name string, command ...string) corev1.Container {
+func (w workloadPlan) workloadContainer(name, databaseVolume string, command ...string) corev1.Container {
 	return corev1.Container{
 		Name: name, Image: w.image, ImagePullPolicy: corev1.PullIfNotPresent,
 		Command: append([]string{launcherPath}, command...), SecurityContext: hardened(),
 		Resources: tasksResources(),
 		VolumeMounts: []corev1.VolumeMount{
-			readOnlyMount("tools", path.Dir(launcherPath)), readOnlyMount("trust", path.Dir(bundlePath)), readOnlyMount("database", postgresMount),
+			readOnlyMount("tools", path.Dir(launcherPath)), readOnlyMount("trust", path.Dir(bundlePath)), readOnlyMount(databaseVolume, postgresMount),
 		},
 		Env: []corev1.EnvVar{
 			{Name: "KANAME_PG_HOST", Value: w.database.Host}, {Name: "KANAME_PG_PORT", Value: strconv.Itoa(int(w.database.Port))},
@@ -251,44 +252,44 @@ func credentialsVolume(name string, ref CredentialReference, items []corev1.KeyT
 
 func (w workloadPlan) checkRuntime(revision string) *batchv1.Job {
 	pod := w.pod(w.apiName(), w.database.Runtime)
-	pod.Containers = []corev1.Container{w.workloadContainer("check-runtime", "check-runtime")}
-	return w.job(w.i.Name+"-db-check-"+revision, pod)
-}
-
-func (w workloadPlan) migrate(revision, runtimeRole string) *batchv1.Job {
-	pod := w.pod(w.migrationName(), w.database.Migrator)
-	schemaMigration := w.workloadContainer("migrate", "migrate", "/usr/local/bin/kaname-migrator", "up")
-	bootstrap := w.workloadContainer("bootstrap-authority", "bootstrap", "/usr/local/bin/kaname-migrator")
-	attachRoleWriter(&pod, &bootstrap, w.database.RoleWriter)
-	roleEnv := corev1.EnvVar{Name: "KANAME_PG_RUNTIME_ROLE", Value: runtimeRole}
-	schemaMigration.Env = append(schemaMigration.Env, roleEnv)
-	bootstrap.Env = append(bootstrap.Env, roleEnv)
-	pod.InitContainers = append(pod.InitContainers, schemaMigration)
-	pod.Containers = []corev1.Container{bootstrap}
-	return w.job(w.i.Name+"-migrate-"+revision, pod)
-}
-
-func (w workloadPlan) job(name string, pod corev1.PodSpec) *batchv1.Job {
+	pod.Containers = []corev1.Container{w.workloadContainer("check-runtime", "database", "check-runtime")}
 	pod.RestartPolicy = corev1.RestartPolicyNever
 	return &batchv1.Job{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: w.i.Namespace},
+		TypeMeta: metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
+		ObjectMeta: metav1.ObjectMeta{Name: w.i.Name + "-db-check", Namespace: w.i.Namespace,
+			Annotations: map[string]string{revisionAnnotation: revision}},
 		Spec: batchv1.JobSpec{
-			BackoffLimit: ptr.To(int32(3)), ActiveDeadlineSeconds: ptr.To(int64(600)),
+			BackoffLimit: ptr.To(int32(1)), ActiveDeadlineSeconds: ptr.To(int64(600)),
 			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{instanceLabel: string(w.i.UID)}}, Spec: pod},
 		},
 	}
 }
 
-func (w workloadPlan) deployment(revision string) *appsv1.Deployment {
+func (w workloadPlan) initializeDatabase(runtimeRole string) corev1.Container {
+	init := w.workloadContainer(databaseInitName, migrationVolume, "initialize")
+	init.Env = append(init.Env, corev1.EnvVar{Name: "KANAME_PG_RUNTIME_ROLE", Value: runtimeRole})
+	init.VolumeMounts = append(init.VolumeMounts, readOnlyMount("role-writer", roleWriterMount))
+	return init
+}
+
+func (w workloadPlan) deployment(revision string, initialize corev1.Container) *appsv1.Deployment {
 	pod := w.pod(w.apiName(), w.database.Runtime)
+	pod.InitContainers = append(pod.InitContainers, initialize)
+	pod.Volumes = append(pod.Volumes,
+		credentialsVolume(migrationVolume, w.database.Migrator.Source, []corev1.KeyToPath{
+			{Key: "username", Path: "username"}, {Key: "password", Path: "password"},
+		}),
+		credentialsVolume("role-writer", w.database.RoleWriter.Source, []corev1.KeyToPath{
+			{Key: "username", Path: "username"}, {Key: "password", Path: "password"},
+		}),
+	)
 	pod.Volumes = append(pod.Volumes, w.authn, corev1.Volume{Name: "config", VolumeSource: corev1.VolumeSource{
 		ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: w.i.Name + "-config"}},
 	}})
-	container := w.workloadContainer("kaname", "serve", "/usr/local/bin/kaname", "serve")
-	attachRoleWriter(&pod, &container, w.database.RoleWriter)
+	container := w.workloadContainer("kaname", "database", "serve", "/usr/local/bin/kaname", "serve")
 	container.Env = append(container.Env, corev1.EnvVar{Name: "KANAME_CONFIG_PATH", Value: configPath})
-	container.VolumeMounts = append(container.VolumeMounts, readOnlyMount("config", path.Dir(configPath)), readOnlyMount(w.authn.Name, wrappingKeysMount))
+	container.VolumeMounts = append(container.VolumeMounts, readOnlyMount("role-writer", roleWriterMount),
+		readOnlyMount("config", path.Dir(configPath)), readOnlyMount(w.authn.Name, wrappingKeysMount))
 	container.Resources = corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m"), corev1.ResourceMemory: resource.MustParse("256Mi")},
 		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1280Mi")},
@@ -356,13 +357,6 @@ func (w workloadPlan) deployment(revision string) *appsv1.Deployment {
 			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: w.labels(), Annotations: map[string]string{revisionAnnotation: revision}}, Spec: pod},
 		},
 	}
-}
-
-func attachRoleWriter(pod *corev1.PodSpec, container *corev1.Container, credential CredentialSource) {
-	pod.Volumes = append(pod.Volumes, credentialsVolume("role-writer", credential.Source, []corev1.KeyToPath{
-		{Key: "username", Path: "username"}, {Key: "password", Path: "password"},
-	}))
-	container.VolumeMounts = append(container.VolumeMounts, readOnlyMount("role-writer", roleWriterMount))
 }
 
 func diagnosticProbe(route string, period, failures int32) *corev1.Probe {

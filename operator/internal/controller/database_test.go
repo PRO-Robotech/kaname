@@ -66,11 +66,13 @@ func TestPlanNewCloudNativePG(t *testing.T) {
 	}
 	assertCNPGField(t, database, "kaname_owner", "spec", "owner")
 	assertCNPGField(t, database, "retain", "spec", "databaseReclaimPolicy")
-	assertCNPGField(t, database, []any{
+	requiredDatabasePrivileges := []any{
 		map[string]any{"name": "kaname_runtime", "type": "grant"},
 		map[string]any{"name": "kaname_role_writer", "type": "grant"},
 		map[string]any{"name": "public", "type": "revoke"},
-	}, "spec", "permissions", "connect")
+	}
+	assertCNPGField(t, database, requiredDatabasePrivileges, "spec", "permissions", "connect")
+	assertCNPGField(t, database, requiredDatabasePrivileges, "spec", "permissions", "temporary")
 	assertCNPGField(t, database, []any{map[string]any{
 		"name": "public", "owner": "kaname_owner",
 		"permissions": map[string]any{
