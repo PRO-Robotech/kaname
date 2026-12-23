@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
@@ -83,6 +84,17 @@ func ValidateResourceID(id, prefix, resourceName string) error {
 func ValidateAccountID(id string) error {
 	if !domain.IsAccountID(id) {
 		return status.Errorf(codes.InvalidArgument, "invalid account id '%s'", id)
+	}
+	return nil
+}
+
+// ValidateMembershipID checks the canonical mbr- form used by profile reads.
+func ValidateMembershipID(id string) error {
+	const prefix = ids.PrefixMembershipHyphen
+	body, ok := strings.CutPrefix(id, prefix+"-")
+	// IsValid checks the canonical alphabet and body length in the joined form.
+	if !ok || len(id) != domain.ShortIDLen+1 || !ids.IsValid(prefix+body, prefix) {
+		return status.Errorf(codes.InvalidArgument, "invalid membership id '%s'", id)
 	}
 	return nil
 }

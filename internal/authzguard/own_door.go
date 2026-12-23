@@ -570,6 +570,9 @@ func AllowMissingUserReset(ctx context.Context, reader RelationChecker, subject,
 }
 
 func (a checkAdapter) Check(ctx context.Context, subject, relation, object string) (bool, error) {
+	if relation == "profile_reader" && strings.HasPrefix(object, "membership:") {
+		return a.checkMembershipProfile(ctx, subject, relation, object)
+	}
 	if a.decisions != nil {
 		return a.decisions.WithObjectDecision(ctx, object, func(reader RelationChecker, active bool) (bool, error) {
 			if !active {
@@ -607,6 +610,29 @@ func (a checkAdapter) Check(ctx context.Context, subject, relation, object strin
 		return false, adminErr
 	}
 	return admin, nil
+}
+
+// The membership decision includes cluster administrators and checks membership
+// liveness. A separate cluster grant cannot override this decision.
+func (a checkAdapter) checkMembershipProfile(ctx context.Context, subject, relation, object string) (bool, error) {
+	var allowed bool
+	var err error
+	if a.decisions == nil {
+		allowed, err = a.inner.Check(ctx, subject, relation, object)
+	} else {
+		allowed, err = a.decisions.WithObjectDecision(ctx, object, func(reader RelationChecker, active bool) (bool, error) {
+			if !active {
+				return false, nil
+			}
+			return reader.Check(ctx, subject, relation, object)
+		})
+	}
+	if err == nil && !allowed {
+		// corelib's owner text table lacks membership. Its explicit hidden
+		// verdict uses the same neutral status as the membership handler.
+		return false, authz.ErrHideExistence
+	}
+	return allowed, err
 }
 
 // isSuperGateQuestion — дверь спрашивает ровно то же, что спросил бы надзор.

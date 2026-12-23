@@ -540,10 +540,51 @@ func applyDeliveredSeed(ctx context.Context, t *testing.T, pool *pgxpool.Pool, m
 		}
 		delivered = append(delivered, m)
 	}
+	spellings := deliveredAccountSpellings(delivered)
 	applier := moduleseed.NewApplier(kanamepg.NewModuleSeedWriteRepo(pool))
 	census, err := applier.Apply(ctx, own, delivered)
 	t.Logf("перепись применения посева: %s", census)
 	require.NoError(t, err, "применитель посева отказал — живой стороны сверки не существует")
+	_, written := (moduleseed.Census{Reports: census.Reports}).Totals()
+	t.Logf("перепись доставленного посева: манифестов %d · account в serviceAccounts, groups и joins до нормализации "+
+		"(system=%d, kacho-system=%d, прочих=%d) · строк записано %d",
+		census.Manifests, spellings.system, spellings.kachoSystem, spellings.other, written)
+}
+
+type accountSpellings struct {
+	system, kachoSystem, other int
+}
+
+// deliveredAccountSpellings считает каждое употребление account, в том числе
+// обе стороны вступления. Значения берутся из входа до declaredSpelling.
+func deliveredAccountSpellings(delivered []*manifest.Manifest) accountSpellings {
+	var counts accountSpellings
+	count := func(account string) {
+		switch account {
+		case "system":
+			counts.system++
+		case "kacho-system":
+			counts.kachoSystem++
+		default:
+			counts.other++
+		}
+	}
+	for _, m := range delivered {
+		if m.Seed == nil {
+			continue
+		}
+		for _, sa := range m.Seed.ServiceAccounts {
+			count(sa.Account)
+		}
+		for _, g := range m.Seed.Groups {
+			count(g.Account)
+		}
+		for _, j := range m.Seed.Joins {
+			count(j.ServiceAccount.Account)
+			count(j.Group.Account)
+		}
+	}
+	return counts
 }
 
 // stateOf — обе стороны одного модуля. Объявленное считается ЗДЕСЬ же, поэтому

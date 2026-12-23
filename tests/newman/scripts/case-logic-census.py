@@ -182,7 +182,7 @@ def route_evidence(cases, collections):
     seen.add((proof["method"], proof["pathTemplate"]))
     pins[case_id].append(dict(method=proof["method"], path_template=proof["pathTemplate"],
                               request_index=index, lane="rid11"))
-    if len(seen) != 101:
+    if len(seen) != 102:
         raise ValueError("неполная перепись постоянных пингов #655")
 
     # При той же нумерации из каталога сравниваем и три отдельных запроса FULL.
@@ -197,7 +197,7 @@ def route_evidence(cases, collections):
             raise ValueError(f"селектор FULL расходится с коллекцией: {step}")
         seen.add(("POST", template))
         pins[case_id].append(dict(method="POST", path_template=template, request_index=index, lane="full"))
-    if len(seen) != 104:
+    if len(seen) != 105:
         raise ValueError("неполная перепись пингов #655")
     return pins, dict(catalog_sha256=digest(catalog.read_bytes()), verified_selectors=len(seen),
                       assigned_cases=len(pins), full_requests=collections[name]["leaf_count"])

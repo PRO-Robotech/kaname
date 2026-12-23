@@ -55,6 +55,9 @@ type publicIDForm struct{}
 // Judges — знает ли судья форму вида. Звено спрашивает это при сборке по
 // каждому виду своего класса и отказывает в сборке на незнакомом.
 func (publicIDForm) Judges(objectType string) bool {
+	if objectType == "membership" {
+		return true
+	}
 	_, _, ok := idFormOf(objectType)
 	return ok
 }
@@ -65,8 +68,11 @@ func (publicIDForm) Judges(objectType string) bool {
 // вида хоть одного глагола класса. Ветвь всё же отвечает отказом, а не
 // пропуском: пропуск выдал бы незнакомый вид за годную форму.
 func (publicIDForm) Check(objectType, objectID string) error {
-	if objectType == "account" {
+	switch objectType {
+	case "account":
 		return shared.ValidateAccountID(objectID)
+	case "membership":
+		return shared.ValidateMembershipID(objectID)
 	}
 	prefix, name, ok := idFormOf(objectType)
 	if !ok {

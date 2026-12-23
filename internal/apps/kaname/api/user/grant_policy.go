@@ -15,6 +15,7 @@ import (
 func GrantDeclarations() []grantpolicy.CatalogDeclaration {
 	return []grantpolicy.CatalogDeclaration{
 		{FullMethod: iamv1.UserService_Get_FullMethodName, Effect: grantpolicy.UnchangedAccess},
+		{FullMethod: iamv1.UserService_GetByMembership_FullMethodName, Effect: grantpolicy.UnchangedAccess},
 		{FullMethod: iamv1.UserService_List_FullMethodName, Effect: grantpolicy.UnchangedAccess},
 		{FullMethod: iamv1.UserService_ListOperations_FullMethodName, Effect: grantpolicy.UnchangedAccess},
 		{

@@ -60,8 +60,8 @@ import (
 
 // The predicate below. A row belongs on a public List page exactly when the caller may
 // read that row by id, so the page predicate IS the relation the gateway's per-RPC
-// Check enforces on a single-object read (`<Service>/Get` in the generated permission
-// catalog) — `v_get` for every iam type but one.
+// Check enforces on a single-object read in the generated permission catalog.
+// The membership profile list uses the `profile_reader` relation of GetByMembership.
 //
 // It used to be the union `viewer ∪ v_list`, and that was not wider access but a
 // DIVERGENCE, working in both directions. Tier relations (`viewer`/`editor`/`admin`)
@@ -122,6 +122,8 @@ var pageRelations = map[string][]string{
 	"iam_group":           {"v_get"},
 	"iam_service_account": {"v_get"},
 	"iam_access_binding":  {"v_get"},
+
+	"membership": {"profile_reader"}, // membership profile matches UserService.GetByMembership
 
 	"iam_role": {"viewer", "v_list"}, // read has no catalog relation — see above
 }

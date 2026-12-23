@@ -488,6 +488,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// Unblock доступен после подключения подписанной команды выбранного профиля.
 	userHandler := userapp.NewHandler(userGet, userList, userUpdate, userDelete, userInvite,
 		userBlock, nil, userRemoveFromAccount).
+		WithGetByMembership(userapp.NewGetUserByMembershipUseCase(views).WithRelationStore(relationStore)).
 		WithResendInvite(userResendInvite).
 		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.user", relationStore))
 	internalUserHandler := userapp.NewInternalHandler(userGet)

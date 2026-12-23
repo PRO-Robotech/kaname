@@ -79,6 +79,7 @@ runs:
       continue-on-error: true
       with:
         repository: PRO-Robotech/kacho
+        ref: refs/heads/main
         path: ${{ inputs.path }}
         fetch-depth: 1
         sparse-checkout: |
@@ -97,6 +98,65 @@ runs:
       shell: bash
       run: |
         echo "::error title=УСЛОВИЕ НЕ СОЗДАНО::выборка дерева платформы дала «${{ steps.fetch.outcome }}». Сверки и пробы, судящие манифесты всего набора модулей, вердикта не дадут — это третий исход, а не находка."
+
+    # K8. В применителе оба имени могут разрешаться в одну строку.
+    # Считаем строки исходного коммита до подстановки манифеста Kaname.
+    - name: написание аккаунта в исходных манифестах
+      if: steps.fetch.outcome == 'success'
+      shell: bash
+      env:
+        TREE: ${{ github.workspace }}/${{ inputs.path }}
+        CHECKOUT_COMMIT: ${{ steps.fetch.outputs.commit }}
+        GIT_NO_LAZY_FETCH: '1'
+      run: |
+        set -euo pipefail
+        cd "$TREE"
+        if ! git show-ref --verify --quiet refs/remotes/origin/main ||
+           ! revision=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}'); then
+          echo 'KANAME_SEED_SOURCE error=origin-main-unavailable' >&2
+          exit 1
+        fi
+        if [[ "$revision" != "$CHECKOUT_COMMIT" ]]; then
+          echo "KANAME_SEED_SOURCE sha=$revision main=refs/remotes/origin/main error=checkout-commit-mismatch" >&2
+          exit 1
+        fi
+        echo "KANAME_SEED_SOURCE sha=$revision main=refs/remotes/origin/main"
+        count_lines() {
+          local hits rc
+          if hits=$(git grep --no-color -F -c -h -e "account: $1" "$revision" -- ":(top,glob)$2"); then
+            awk '{ total += $1 } END { print total + 0 }' <<<"$hits"
+          else
+            rc=$?
+            if [[ "$rc" != 1 ]]; then return "$rc"; fi
+            echo 0
+          fi
+        }
+        for module in compute nlb registry storage vpc '*'; do
+          path="services/$module/manifest.yaml"
+          if [[ "$module" != '*' ]]; then
+            if ! entry=$(git ls-tree "$revision" -- "$path"); then
+              echo "KANAME_SEED_LINES path=$path error=ls-tree" >&2
+              exit 1
+            fi
+            if [[ -z "$entry" ]]; then
+              echo "KANAME_SEED_LINES path=$path missing"
+              continue
+            fi
+            if [[ "$entry" != '100644 blob '* && "$entry" != '100755 blob '* ]]; then
+              echo "KANAME_SEED_LINES path=$path not-regular"
+              continue
+            fi
+            if ! git cat-file -e "refs/remotes/origin/main:$path"; then
+              echo "KANAME_SEED_LINES path=$path error=cat-file" >&2
+              exit 1
+            fi
+          fi
+          if ! old=$(count_lines kacho-system "$path") || ! current=$(count_lines system "$path"); then
+            echo "KANAME_SEED_LINES path=$path error=count-lines" >&2
+            exit 1
+          fi
+          echo "KANAME_SEED_LINES path=$path kacho-system=$old system=$current"
+        done
 
     - name: второй операнд достраивается манифестом этого модуля
       id: operand

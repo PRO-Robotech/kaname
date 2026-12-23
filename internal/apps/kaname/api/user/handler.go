@@ -25,19 +25,20 @@ import (
 type Handler struct {
 	iamv1.UnimplementedUserServiceServer
 
-	get           *GetUserUseCase
-	list          *ListUsersUseCase
-	update        *UpdateUserUseCase
-	delete        *DeleteUserUseCase
-	invite        *InviteUserUseCase
-	block         *BlockUserUseCase
-	unblock       *UnblockUserUseCase
-	signedUnblock *signedUserUnblockUseCase
-	remove        *RemoveFromAccountUseCase
-	resend        *ResendInviteUseCase
-	listOp        *shared.ListOperationsUseCase
-	reset         secondFactorResetExecutor
-	keys          *ResetAccessKeysUseCase
+	get             *GetUserUseCase
+	getByMembership *GetUserByMembershipUseCase
+	list            *ListUsersUseCase
+	update          *UpdateUserUseCase
+	delete          *DeleteUserUseCase
+	invite          *InviteUserUseCase
+	block           *BlockUserUseCase
+	unblock         *UnblockUserUseCase
+	signedUnblock   *signedUserUnblockUseCase
+	remove          *RemoveFromAccountUseCase
+	resend          *ResendInviteUseCase
+	listOp          *shared.ListOperationsUseCase
+	reset           secondFactorResetExecutor
+	keys            *ResetAccessKeysUseCase
 }
 
 func NewHandler(g *GetUserUseCase, l *ListUsersUseCase, u *UpdateUserUseCase, d *DeleteUserUseCase,
@@ -99,6 +100,26 @@ func (h *Handler) Get(ctx context.Context, req *iamv1.GetUserRequest) (*iamv1.Us
 		return nil, err
 	}
 	pb, err := userToPb(u)
+	if err != nil {
+		return nil, status.Error(codes.Internal, "internal error")
+	}
+	return pb, nil
+}
+
+func (h *Handler) WithGetByMembership(uc *GetUserByMembershipUseCase) *Handler {
+	h.getByMembership = uc
+	return h
+}
+
+func (h *Handler) GetByMembership(ctx context.Context, req *iamv1.GetUserByMembershipRequest) (*iamv1.User, error) {
+	if h.getByMembership == nil {
+		return nil, status.Error(codes.Unimplemented, "membership profile read is not wired")
+	}
+	u, err := h.getByMembership.Execute(ctx, domain.MembershipID(req.GetMembershipId()))
+	if err != nil {
+		return nil, err
+	}
+	pb, err := userToPb(*u)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "internal error")
 	}

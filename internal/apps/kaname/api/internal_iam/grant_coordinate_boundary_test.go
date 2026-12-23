@@ -42,7 +42,7 @@ func requireGrantCoordinateRefusal(t *testing.T, err error) {
 // Разрешающие порты доказывают, что отказ даёт именно граница координат.
 // Оба RPC дополнены законным входом: полное отключение регистратора не зеленеет.
 func TestRegistrationRejectsInternalGrantCoordinates(t *testing.T) {
-	for _, typ := range []string{grantcapability.ScopeObjectType, grantcapability.RoleObjectType} {
+	for _, typ := range []string{grantcapability.ScopeObjectType, grantcapability.RoleObjectType, "membership"} {
 		cases := []struct{ name, subject, relation, object string }{
 			{"owner_object", "user:usr1", "owner", typ + ":coordinate"},
 			{"hierarchy_object", "project:prj1", "project", typ + ":coordinate"},
@@ -74,7 +74,7 @@ func TestRegistrationRejectsInternalGrantCoordinates(t *testing.T) {
 }
 
 func TestNamedPointersRejectInternalGrantCoordinates(t *testing.T) {
-	for _, typ := range []string{grantcapability.ScopeObjectType, grantcapability.RoleObjectType} {
+	for _, typ := range []string{grantcapability.ScopeObjectType, grantcapability.RoleObjectType, "membership"} {
 		if namedPointerSubjectType(typ) {
 			t.Fatalf("внутренняя координата %q принята как родитель ресурса", typ)
 		}

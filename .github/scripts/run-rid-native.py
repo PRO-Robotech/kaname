@@ -176,7 +176,7 @@ CASES = {
     SRCI04_PUBLIC_SUITE: (SRCI04_PUBLIC_TEST, frozenset({SRCI04_INITIALIZER_CHILD}), 3),
     CATALOG_PUBLICATION_SUITE: (CATALOG_PUBLICATION_TEST, frozenset({
         "anonymous", "non-operator", "invalid-document", "revision-collision", "type-ownership-collision",
-        "foreign-type-ownership-collision",
+        "foreign-type-ownership-collision", "protected-selector-authoring",
     }), 0),
     'registry-installation-rid11': ('TestRID_11_InputAuthnAuthorityBackend', frozenset({
         RID11_INPUT_AUTHN_MATRIX_CASE,
@@ -2219,6 +2219,7 @@ def judge_publication_receipt(evidence, artifact_hashes):
         "test", "replicaPIDs", "binarySHA256", "migratorSHA256", "firstRevision",
         "finalRevision", "finalDigest", "firstConvergenceMs", "secondConvergenceMs",
         "configuredWindowMs", "unchangedMigrationHead", "migrationLedgerSHA256", "transport", "owner",
+        "protectedSelector",
     })
     need(observed["test"] == CATALOG_PUBLICATION_TEST)
     need(observed["binarySHA256"] == artifact_hashes["kaname"])
@@ -2232,6 +2233,17 @@ def judge_publication_receipt(evidence, artifact_hashes):
         need(type(observed[field]) is int and 0 <= observed[field] <= observed["configuredWindowMs"])
     need(observed["transport"] == "production REST TLS presented Bearer")
     need(observed["owner"] == "migrator follow-publications")
+    selector = observed["protectedSelector"]
+    need(type(selector) is dict and set(selector) == {
+        "modelRevision", "modelDigest", "refusalGRPCCodes", "acceptedRoleId",
+    })
+    need(selector["modelRevision"] == observed["finalRevision"] and selector["modelDigest"] == observed["finalDigest"])
+    refusals = selector["refusalGRPCCodes"]
+    need(type(refusals) is dict and set(refusals) == {"unpublished", "ordinary", "undeclared", "clusterOnly"})
+    # The Go test requires codes.InvalidArgument for each refusal.
+    need(all(type(code) is int and code == 3 for code in refusals.values()))
+    role_id = selector["acceptedRoleId"]
+    need(type(role_id) is str and re.fullmatch(r"rol[0-9a-hjkmnp-tv-z]{17}", role_id))
     pids = observed["replicaPIDs"]
     need(type(pids) is list and len(pids) == 2 and all(type(pid) is int and pid > 0 for pid in pids))
     need(pids[0] != pids[1])

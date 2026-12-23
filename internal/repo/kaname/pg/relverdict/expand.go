@@ -220,6 +220,9 @@ func Expand(ctx context.Context, q pgx.Tx, objectType, objectID, relation string
 // expandPrepared разбирает основания по той же явной модели, что прямой вопрос и партия.
 // nil сохраняет контракт Expand: используется модель процесса.
 func expandPrepared(ctx context.Context, q pgx.Tx, plans PlanSource, objectType, objectID, relation string) ([]Source, error) {
+	if objectType == "membership" {
+		return nil, errMembershipEnumeration
+	}
 	if objectType == "" || objectID == "" || relation == "" {
 		return nil, fmt.Errorf("relverdict: неполный вопрос разбора (%q,%q,%q) — пустой "+
 			"список за него неотличим от честного «оснований нет»", objectType, objectID, relation)

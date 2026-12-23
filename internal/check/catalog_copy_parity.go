@@ -348,6 +348,12 @@ var catalogPendingEntries = []CatalogPendingEntry{
 		Removal: "копия края содержит ResourceMetadataService/Update после обновления пина Kaname и генерации каталога",
 		Refs:    "PRO-Robotech/kaname#1043",
 	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.UserService/GetByMembership",
+		Why:     "Публичное чтение профиля по членству объявлено в Kaname. Действующий каталог шлюза не содержит этого глагола.",
+		Removal: "Копия шлюза содержит UserService/GetByMembership после обновления пина Kaname и генерации каталога.",
+		Refs:    "PRO-Robotech/kaname#292",
+	},
 }
 
 const (
