@@ -38,7 +38,7 @@ ancestors(account_id, s_type, s_id, depth) AS (
     SELECT account_id, 'cluster', c.id, 2 FROM accounts CROSS JOIN ONLY kaname.clusters c
 ),
 native AS (
-    SELECT o.account_id, src.cond_name, src.cond_params, src.arm
+    SELECT o.account_id, src.cond_name, src.cond_params, src.arm AS freshness
       FROM accounts o
       CROSS JOIN LATERAL (
 {{fact_arm}}
@@ -53,7 +53,7 @@ native AS (
 ),
 remaining AS (
     SELECT i.* FROM ids i WHERE NOT EXISTS (
-        SELECT FROM native n WHERE n.account_id=i.account_id AND n.cond_name='' AND n.arm=''
+        SELECT FROM native n WHERE n.account_id=i.account_id AND n.cond_name='' AND n.freshness=''
     )
 ),
 granted AS (
@@ -69,7 +69,7 @@ unresolved AS (
      WHERE NOT EXISTS (SELECT FROM granted g WHERE g.ord=remaining.ord)
      GROUP BY account_id
 )
-SELECT a.positions, n.cond_name, n.cond_params, n.arm, NULL::jsonb AS proof
+SELECT a.positions, n.cond_name, n.cond_params, n.freshness AS arm, NULL::jsonb AS proof
   FROM native n JOIN accounts a USING (account_id)
 UNION ALL
 SELECT ARRAY[g.ord], g.cond_name, g.cond_params, g.arm, NULL::jsonb FROM granted g
