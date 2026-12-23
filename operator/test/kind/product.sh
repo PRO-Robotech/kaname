@@ -291,7 +291,7 @@ verify_lifecycle() {
   [[ $profile = cnpg ]] || exit 2
   assert_kind_context
   assert_provenance
-  local uid database keys actual_image custom_image probe_uid
+  local uid database keys actual_image custom_image probe_uid metrics_source
   uid=$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')
   database=$(kn get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.metadata.uid}')
   keys=$(kn get secret/kaname-authn -o 'jsonpath={.metadata.uid}')
@@ -307,23 +307,36 @@ verify_lifecycle() {
   kn rollout restart deploy/kaname-installation-operator
   kn rollout status deploy/kaname-installation-operator --timeout=2m
 
+  metrics_source=$(installation | jq -c '.spec.tls.certificates.metrics.source')
+  kn get secret/kaname-metrics-tls -o json | jq -c '
+    {apiVersion,kind,metadata:{name:"kaname-ci-metrics-tls",namespace:.metadata.namespace},type,data}
+  ' | kn apply --server-side -f -
   custom_image="kaname:override-$revision"
   docker image tag "$product_image" "$custom_image"
   kind load docker-image --name "$cluster" "$custom_image"
-  kn patch kanameinstallation/kaname --type=merge \
-    --patch "$(jq -cn --arg image "$custom_image" '{spec:{replicas:1,image:$image}}')"
+  kn patch kanameinstallation/kaname --type=json --patch "$(jq -cn --arg image "$custom_image" '[
+    {op:"replace", path:"/spec/replicas", value:1},
+    {op:"add", path:"/spec/image", value:$image},
+    {op:"replace", path:"/spec/tls/certificates/metrics/source", value:{existingSecret:{name:"kaname-ci-metrics-tls"}}}
+  ]')"
   wait_current_installation "$uid"
   test -z "$(kn get pdb/kaname-api --ignore-not-found -o name)"
+  kn wait --for=delete certificate/kaname-metrics secret/kaname-metrics-tls --timeout=2m
   test "$(kn get job/kaname-db-check -o 'jsonpath={.metadata.uid}')" != "$probe_uid"
   kn get deploy/kaname-api -o json | jq -e --arg image "$custom_image" '
     .status.readyReplicas == 1 and any(.spec.template.spec.containers[]; .name == "kaname" and .image == $image)
   ' >/dev/null
   test "$(kn get kanameinstallation/kaname -o 'jsonpath={.status.image}')" = "$actual_image"
 
-  kn patch kanameinstallation/kaname --type=merge --patch '{"spec":{"replicas":2,"image":null}}'
+  kn patch kanameinstallation/kaname --type=json --patch "$(jq -cn --argjson source "$metrics_source" '[
+    {op:"replace", path:"/spec/replicas", value:2},
+    {op:"remove", path:"/spec/image"},
+    {op:"replace", path:"/spec/tls/certificates/metrics/source", value:$source}
+  ]')"
   wait_current_installation "$uid"
   assert_provenance
   kn get pdb/kaname-api -o name
+  kn get secret/kaname-ci-metrics-tls -o name
   test "$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')" = "$uid"
   test "$(kn get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.metadata.uid}')" = "$database"
   test "$(kn get secret/kaname-authn -o 'jsonpath={.metadata.uid}')" = "$keys"

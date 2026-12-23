@@ -35,6 +35,8 @@ CI проверяет, что том `migration-database` доступен дл�
 
 Вручную матрица запускается из `e2e-newman` с входом `operator_only=true`.
 
+Проверка обновления в ячейке `cnpg` также меняет источник TLS для метрик и проверяет удаление устаревших Certificate и выпущенного Secret. Предоставленный тестом Secret остаётся доступен после возврата к выдаче через cert-manager.
+
 | Компонент | Версия и исходный артефакт |
 | --- | --- |
 | Kind и Kubernetes | [Kind v0.33.0, Kubernetes 1.35.8](https://github.com/kubernetes-sigs/kind/releases/tag/v0.33.0) |

@@ -234,6 +234,120 @@ func TestTLSCertManagerSourcesAndGeneratedSecretConflict(t *testing.T) {
 	}
 }
 
+func TestTLSPlansOnlyProvenCertManagerSecretOwnership(t *testing.T) {
+	const certificateName = "claim-registry-token"
+	const secretName = certificateName + "-tls"
+	owner := metav1.OwnerReference{
+		APIVersion: certManagerGroup + "/v1", Kind: "Certificate", Name: certificateName, UID: "certificate-uid",
+	}
+	issuer := IssuerReference{Group: certManagerGroup, Kind: "ClusterIssuer", Name: "platform"}
+	for _, scenario := range []struct {
+		name     string
+		retained bool
+		owners   []metav1.OwnerReference
+		target   string
+		external bool
+		wantLink bool
+	}{
+		{name: "generated", wantLink: true},
+		{name: "already linked", owners: []metav1.OwnerReference{owner}},
+		{name: "foreign owner", owners: []metav1.OwnerReference{{APIVersion: "v1", Kind: "Secret", Name: "foreign", UID: "foreign-uid"}}},
+		{name: "changed Certificate target", target: "another-tls"},
+		{name: "referenced as existing", external: true},
+		{name: "retained Certificate", retained: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			ctx := t.Context()
+			i := newTLSInstallation(false)
+			if scenario.external {
+				i.Spec.TLS.Certificates["public-rest"] = CertificateSpec{Source: CertificateSource{
+					ExistingSecret: &ObjectReference{Name: secretName},
+				}}
+			}
+			c := tlsTestClient(t)
+			p := tlsPlanner{ctx: ctx, reader: c, installation: i}
+			target := secretName
+			if scenario.target != "" {
+				target = scenario.target
+			}
+			certificate := p.certManagerObject("Certificate", certificateName, map[string]any{
+				"secretName": target, "secretTemplate": p.certManagerSecretTemplate(false),
+			})
+			certificate.SetUID(owner.UID)
+			if scenario.retained {
+				certificate.SetAnnotations(map[string]string{retainedByAnnotation: string(i.UID)})
+			} else {
+				certificate.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(i, groupVersion.WithKind("KanameInstallation"))})
+			}
+			if err := c.Create(ctx, certificate); err != nil {
+				t.Fatal(err)
+			}
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Namespace: i.Namespace, Name: secretName, UID: "secret-uid", OwnerReferences: scenario.owners,
+				Annotations: map[string]string{
+					certificateForAnnotation:           string(i.UID),
+					"cert-manager.io/certificate-name": certificateName,
+					"cert-manager.io/issuer-name":      issuer.Name,
+					"cert-manager.io/issuer-kind":      issuer.Kind,
+					"cert-manager.io/issuer-group":     issuer.Group,
+				},
+			}}
+			secret.Data = map[string][]byte{corev1.TLSPrivateKeyKey: []byte("fixture key")}
+			if err := c.Create(ctx, secret); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.certManagerSecret(certificate, secretName, issuer, scenario.retained); err != nil {
+				t.Fatal(err)
+			}
+			if !scenario.wantLink {
+				if len(p.plan.SecretOwners) != 0 {
+					t.Fatal("unexpected Secret owner link")
+				}
+				return
+			}
+			if len(p.plan.SecretOwners) != 1 {
+				t.Fatalf("expected one Secret owner link, got %d", len(p.plan.SecretOwners))
+			}
+			link := p.plan.SecretOwners[0]
+			if link.Owner != owner || link.Secret.UID != secret.UID || link.Secret.ResourceVersion != secret.ResourceVersion ||
+				len(link.Secret.OwnerReferences) != 0 || len(link.Secret.Data) != 0 {
+				t.Fatal("link does not carry the exact Certificate owner and a metadata-only Secret snapshot")
+			}
+			stored := &corev1.Secret{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(secret), stored); err != nil || len(stored.OwnerReferences) != 0 {
+				t.Fatalf("planning mutated stored Secret metadata: %v", err)
+			}
+		})
+	}
+}
+
+func TestTLSExistingSecretCanOnlyDependOnKeptCertificate(t *testing.T) {
+	ctx := t.Context()
+	i := newTLSInstallation(false)
+	c := tlsTestClient(t)
+	p := tlsPlanner{ctx: ctx, reader: c, installation: i}
+	certificate := p.certManagerObject("Certificate", "claim-registry-token", nil)
+	certificate.SetUID("certificate-uid")
+	certificate.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(i, groupVersion.WithKind("KanameInstallation"))})
+	if err := c.Create(ctx, certificate); err != nil {
+		t.Fatal(err)
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: "claim-registry-token-tls", Namespace: i.Namespace,
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: certificate.GetAPIVersion(), Kind: certificate.GetKind(), Name: certificate.GetName(), UID: certificate.GetUID(),
+		}},
+		Annotations: map[string]string{certificateForAnnotation: string(i.UID), "cert-manager.io/certificate-name": certificate.GetName()},
+	}}
+	if err := p.checkExistingSecretOwner(secret); !errors.Is(err, errResourceConflict) {
+		t.Fatalf("Secret linked to a Certificate due for pruning was accepted: %v", err)
+	}
+	i.Spec.TLS.Certificates["registry-token"] = CertificateSpec{Source: CertificateSource{CertManager: &CertManagerDelivery{Delivery: "Secret"}}}
+	if err := p.checkExistingSecretOwner(secret); err != nil {
+		t.Fatalf("Secret linked to a desired Certificate was rejected: %v", err)
+	}
+}
+
 func TestTLSExistingSecretsAndExternalBundleAreOnlyRead(t *testing.T) {
 	ctx := context.Background()
 	c := tlsTestClient(t)

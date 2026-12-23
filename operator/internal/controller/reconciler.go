@@ -191,6 +191,9 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 	if err := s.apply(ctx, tlsOwned...); err != nil {
 		return phaseFailure("Certificates", err)
 	}
+	if err := s.linkCertificateSecrets(ctx, tls.SecretOwners, tlsOwned); err != nil {
+		return phaseFailure("Certificates", err)
+	}
 	if !tls.Ready {
 		s.condition("CertificatesReady", false, "CertificatesPending", tls.Message)
 		return "Certificates", "CertificatesPending", tls.Message, nil
@@ -321,6 +324,26 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 		return "Cleanup", "Pruning", "Waiting for obsolete managed objects to terminate", nil
 	}
 	return "Ready", "Ready", "Kaname is running with its current migrations and desired replicas", nil
+}
+
+func (s *installationRun) linkCertificateSecrets(ctx context.Context, owners []certificateSecretOwner, objects []client.Object) error {
+	for _, ownership := range owners {
+		current := slices.ContainsFunc(objects, func(object client.Object) bool {
+			return object.GetObjectKind().GroupVersionKind().Kind == "Certificate" &&
+				object.GetName() == ownership.Owner.Name && object.GetUID() == ownership.Owner.UID &&
+				object.GetDeletionTimestamp().IsZero()
+		})
+		if !current {
+			return fmt.Errorf("Certificate %s changed before linking its issued Secret", ownership.Owner.Name)
+		}
+		// Only metadata belongs to this patch. cert-manager writes the contents.
+		secret := ownership.Secret.DeepCopy()
+		secret.OwnerReferences = append(secret.OwnerReferences, ownership.Owner)
+		if err := s.Patch(ctx, secret, client.MergeFromWithOptions(ownership.Secret, client.MergeFromWithOptimisticLock{})); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func keepDatabaseTLS(i *KanameInstallation, plan tlsPlan, object client.Object) bool {

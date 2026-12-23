@@ -47,6 +47,7 @@ const (
 type tlsPlan struct {
 	Objects          []client.Object
 	Retained         []client.Object
+	SecretOwners     []certificateSecretOwner
 	BundleSecretName string
 	BundleKey        string
 	TrustRevision    [sha256.Size]byte
@@ -54,6 +55,11 @@ type tlsPlan struct {
 	Certificates     map[string]certificateMaterial
 	Ready            bool
 	Message          string
+}
+
+type certificateSecretOwner struct {
+	Secret *corev1.Secret
+	Owner  metav1.OwnerReference
 }
 
 type certificateMaterial struct {
@@ -266,6 +272,9 @@ func (p *tlsPlanner) planLeaf(request leafRequest, source CertificateSource) err
 		}
 		secretName = ref.Name
 		secret, err = p.secret(secretName)
+		if err == nil && secret != nil {
+			err = p.checkExistingSecretOwner(secret)
+		}
 	case source.InternalCA != nil:
 		secret, err = p.planInternalLeaf(request, secretName, *source.InternalCA)
 	case source.CertManager != nil:
@@ -701,7 +710,52 @@ func (p *tlsPlanner) certManagerSecret(certificate *unstructured.Unstructured, s
 		annotations["cert-manager.io/issuer-group"] != ref.Group {
 		return nil, nil
 	}
+	if !retained && current.GetUID() != "" && secret.UID != "" && len(secret.OwnerReferences) == 0 {
+		target, _, _ := unstructured.NestedString(current.Object, "spec", "secretName")
+		targetOwner, _, _ := unstructured.NestedString(current.Object, "spec", "secretTemplate", "annotations", certificateForAnnotation)
+		if target == secret.Name && targetOwner == string(p.installation.UID) && !p.referencesExistingSecret(secret.Name) {
+			p.plan.SecretOwners = append(p.plan.SecretOwners, certificateSecretOwner{
+				Secret: &corev1.Secret{ObjectMeta: *secret.ObjectMeta.DeepCopy()},
+				Owner: metav1.OwnerReference{
+					APIVersion: current.GetAPIVersion(), Kind: current.GetKind(), Name: current.GetName(), UID: current.GetUID(),
+				},
+			})
+		}
+	}
 	return secret, nil
+}
+
+func (p *tlsPlanner) referencesExistingSecret(name string) bool {
+	for _, certificate := range p.installation.Spec.TLS.Certificates {
+		if ref := certificate.Source.ExistingSecret; ref != nil && ref.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *tlsPlanner) checkExistingSecretOwner(secret *corev1.Secret) error {
+	annotations := secret.GetAnnotations()
+	if annotations[certificateForAnnotation] != string(p.installation.UID) {
+		return nil
+	}
+	for _, owner := range secret.OwnerReferences {
+		if owner.APIVersion != certManagerGroup+"/v1" || owner.Kind != "Certificate" || owner.Name != annotations["cert-manager.io/certificate-name"] {
+			continue
+		}
+		role, _ := strings.CutPrefix(owner.Name, p.installation.Name+"-")
+		if source := p.installation.Spec.TLS.Certificates[role].Source.CertManager; source != nil && source.Delivery != "CSI" {
+			continue
+		}
+		certificate := p.certManagerObject("Certificate", owner.Name, nil)
+		if err := p.reader.Get(p.ctx, client.ObjectKeyFromObject(certificate), certificate); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if certificate.GetUID() == owner.UID && owns(p.installation, certificate, false) {
+			return fmt.Errorf("existingSecret %s depends on an obsolete managed Certificate: %w", secret.Name, errResourceConflict)
+		}
+	}
+	return nil
 }
 
 func (p *tlsPlanner) certManagerSecretTemplate(cnpgReload bool) map[string]any {
