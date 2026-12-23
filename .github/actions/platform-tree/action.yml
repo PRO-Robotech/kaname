@@ -98,6 +98,49 @@ runs:
       run: |
         echo "::error title=УСЛОВИЕ НЕ СОЗДАНО::выборка дерева платформы дала «${{ steps.fetch.outcome }}». Сверки и пробы, судящие манифесты всего набора модулей, вердикта не дадут — это третий исход, а не находка."
 
+    # K8. В применителе оба имени могут разрешаться в одну строку.
+    # Считаем строки исходного коммита до подстановки манифеста Kaname.
+    - name: написание аккаунта в исходных манифестах
+      if: steps.fetch.outcome == 'success'
+      shell: bash
+      env:
+        TREE: ${{ github.workspace }}/${{ inputs.path }}
+        GIT_NO_LAZY_FETCH: '1'
+      run: |
+        set -euo pipefail
+        cd "$TREE"
+        revision=$(git rev-parse --verify 'HEAD^{commit}')
+        main=$(git for-each-ref --points-at="$revision" --format='%(refname)' refs/remotes/origin/main)
+        echo "KANAME_SEED_SOURCE sha=$revision main=${main:-unconfirmed}"
+        count_lines() {
+          local hits rc
+          if hits=$(git grep --no-color -F -c -h -e "account: $1" "$revision" -- "$2"); then
+            awk '{ total += $1 } END { print total + 0 }' <<<"$hits"
+          else
+            rc=$?
+            if [[ "$rc" != 1 ]]; then return "$rc"; fi
+            echo 0
+          fi
+        }
+        for module in compute nlb registry storage vpc '*'; do
+          path="services/$module/manifest.yaml"
+          if [[ "$module" != '*' ]]; then
+            entry=$(git ls-tree "$revision" -- "$path")
+            if [[ -z "$entry" ]]; then
+              echo "KANAME_SEED_LINES path=$path missing"
+              continue
+            fi
+            if [[ "$entry" != '100644 blob '* && "$entry" != '100755 blob '* ]]; then
+              echo "KANAME_SEED_LINES path=$path not-regular"
+              continue
+            fi
+            git cat-file -e "$revision:$path"
+          fi
+          old=$(count_lines kacho-system "$path")
+          current=$(count_lines system "$path")
+          echo "KANAME_SEED_LINES path=$path kacho-system=$old system=$current"
+        done
+
     - name: второй операнд достраивается манифестом этого модуля
       id: operand
       if: steps.fetch.outcome == 'success'
