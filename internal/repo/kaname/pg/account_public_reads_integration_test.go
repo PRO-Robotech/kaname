@@ -75,11 +75,17 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 	ba, bb := makeBinding(r.a), makeBinding(r.b)
 	_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.group_members(group_id,member_type,member_id) VALUES($1,'user',$2)`, string(g.ID), admin)
 	require.NoError(t, err)
-	_, err = r.admin.Exec(r.ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject) VALUES
+	// Account-scoped profile reads require a live grant behind the system_admin fact.
+	tx := mustBeginTx(t, r.ctx, r.admin)
+	_, created, err := kanamepg.NewClusterAdminGrantWriter(r.admin).Grant(r.ctx, tx, domain.GrantSubjectTypeUser, domain.SubjectID(admin), admin)
+	require.NoError(t, err)
+	require.True(t, created)
+	_, err = tx.Exec(r.ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject) VALUES
  ('cluster',$1,'system_admin',$2),('project',$3,'viewer',$2),('project',$3,'v_get',$2),('project',$4,'v_get',$2),
  ('iam_user',$5,'viewer',$2),('iam_user',$5,'v_get',$2)`,
 		domain.ClusterSingletonID, "user:"+admin, string(middle.ID), string(last.ID), member)
 	require.NoError(t, err)
+	require.NoError(t, tx.Commit(r.ctx))
 	const credential = "soc0000000000000cx11"
 	secret, hash, err := credsecret.Mint(credential)
 	require.NoError(t, err)
