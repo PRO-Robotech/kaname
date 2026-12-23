@@ -1,11 +1,13 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Case-set чтения принадлежности человека аккаунту (IAM-ID-2, стадия S1).
+"""Чтение членства (IAM-ID-2, стадия S1) и профиля по его идентификатору (IAM-ID-1-31, стадия S3.1).
 
 Covered RPCs:
   MembershipService.List (GET /iam/v1/accounts/{accountId}/memberships)
   MembershipService.Get  (GET /iam/v1/accounts/{accountId}/memberships/{membershipId})
+  UserService.GetByMembership (GET /iam/v1/memberships/{membershipId}/user)
+  UserService.List (GET /iam/v1/users с accountId)
 
 Что здесь проверяется по существу
 ---------------------------------
@@ -55,7 +57,7 @@ CRUD fixture dependency:
       задание `stand-ceremony`), а сама коллекция попадает в неё ВЫВОДОМ ИЗ ДЕРЕВА —
       по ключу предъявителя человека (`tests/authz-fixtures/ceremony_credentials.py --stems`).
 
-verifies: IAM-ID-2-01, -02, -03, -04, -05, -12, -13.
+verifies: IAM-ID-2-01, -02, -03, -04, -05, -12, -13; IAM-ID-1-31.
 """
 
 # ДОМ МОДУЛЯ — репозиторий его ПРЕДМЕТА (e2e-flow.md §7а, решение владельца
@@ -217,9 +219,12 @@ CASES.append(Case(
 # Положительный контроль состояния остаётся на аккаунте A: он утверждает, что
 # поле РАЗЛИЧАЕТ, и для этого ему довольно любого членства в состоянии «активно».
 # ---------------------------------------------------------------------------
+PENDING_EMAIL = "mbr-pending-{{runId}}@kacho.local"
+PENDING_DISPLAY_NAME = "membership pending {{runId}}"
+
 CASES.append(Case(
     id="IAM-ID2-INVITED-PENDING-OK",
-    title="Приглашённый ЧЕЛОВЕКОМ в его аккаунт виден как PENDING с непустым invitedBy; активный сосед — ACTIVE",
+    title="Приглашённый человеком виден как PENDING, запись членства называет пригласившего, а профиль и список совпадают",
     classes=["CRUD", "STATE"],
     priority="P0",
     steps=[
@@ -227,7 +232,7 @@ CASES.append(Case(
             name="invite-fresh-person", poll_name="invite-poll", kind="Membership",
             auth="jwtHumanCeremonyStepUp", account_var="ceremonyAccountId",
             op_var="mbrInvOp", result_var="mbrInvUserId", poll_cap=60,
-            fields={"email": "mbr-pending-{{runId}}@kacho.local", "displayName": "membership pending {{runId}}"},
+            fields={"email": PENDING_EMAIL, "displayName": PENDING_DISPLAY_NAME},
         ),
         Step(
             name="read-invited-membership",
@@ -251,9 +256,62 @@ CASES.append(Case(
                 "  pm.expect(j.memberships, JSON.stringify(j)).to.be.an('array').with.lengthOf(1);",
                 "  const m = j.memberships[0];",
                 "  pm.expect(m.accountId, JSON.stringify(m)).to.eql(pm.environment.get('ceremonyAccountId'));",
+                "  pm.expect(m.userId, JSON.stringify(m)).to.eql(pm.environment.get('mbrInvUserId'));",
+                "  pm.expect(m.id, JSON.stringify(m)).to.match(/^mbr-[0-9a-z]{17}$/);",
                 "  pm.expect(m.state, JSON.stringify(m)).to.eql('PENDING');",
                 "  pm.expect(m.invitedBy, JSON.stringify(m)).to.eql(pm.environment.get('ceremonyUserId'));",
                 "  pm.expect(m.createdAt, JSON.stringify(m)).to.match(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/);",
+                "});",
+                *save_from_response("j.memberships[0].id", "mbrInvMembershipId"),
+            ],
+        ),
+        Step(
+            name="read-invited-profile-by-membership",
+            method="GET",
+            path="/iam/v1/memberships/{{mbrInvMembershipId}}/user",
+            auth="jwtHumanCeremony",
+            test_script=[
+                *assert_status(200),
+                "pm.test('профиль принадлежит приглашённому в прочитанном членстве', () => {",
+                "  const u = pm.response.json();",
+                "  pm.expect(u).to.include({",
+                "    id: pm.environment.get('mbrInvUserId'),",
+                f"    email: pm.variables.replaceIn({_q(PENDING_EMAIL)}),",
+                f"    displayName: pm.variables.replaceIn({_q(PENDING_DISPLAY_NAME)}),",
+                "    inviteStatus: 'PENDING',",
+                "  });",
+                "  pm.expect(u.createdAt).to.match(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/);",
+                "  pm.expect(Number.isFinite(Date.parse(u.createdAt)), u.createdAt).to.eql(true);",
+                "});",
+                "pm.test('профиль скрывает пригласившего, внешний ID и метки', () => {",
+                "  const u = pm.response.json();",
+                "  const scalars = ['invitedBy', 'externalId'];",
+                "  const maps = ['labels', 'accessLabels'];",
+                "  pm.expect(Object.keys(u).filter(field => ![...scalars, ...maps].includes(field)))",
+                "    .to.have.members(['id', 'email', 'displayName', 'inviteStatus', 'createdAt']);",
+                "  for (const field of scalars) {",
+                "    pm.expect([undefined, ''], field).to.include(u[field]);",
+                "  }",
+                "  for (const field of maps) {",
+                "    if (u[field] !== undefined) pm.expect(u[field], field).to.be.an('object').that.is.empty;",
+                "  }",
+                "});",
+                *_save_body("mbrInvProfile"),
+            ],
+        ),
+        Step(
+            name="list-invited-profile-by-account",
+            method="GET",
+            path="/iam/v1/users?accountId={{ceremonyAccountId}}&filter=email%3D%22"
+                 + PENDING_EMAIL.replace("@", "%40") + "%22",
+            auth="jwtHumanCeremony",
+            test_script=[
+                *assert_status(200),
+                "pm.test('список аккаунта даёт ту же проекцию профиля', () => {",
+                "  const list = pm.response.json();",
+                "  const profile = JSON.parse(pm.environment.get('mbrInvProfile'));",
+                "  pm.expect(list.users).to.eql([profile]);",
+                "  pm.expect([undefined, '']).to.include(list.nextPageToken);",
                 "});",
             ],
         ),

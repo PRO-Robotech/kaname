@@ -13,7 +13,7 @@
     "iam-invite-resend": "7e04608a449ea442390ed0958bacdaa6eb36eba1b4cc3f800b315cc704cd60d8",
     "iam-membership-create": "57ded8ec518598d2b346edfe3ae70da062c48f29165de69bc3b4cbe375bc894a",
     "iam-membership-mine": "cf2e0dc05341aa8f122630605f3b4d9fc3697c26239248c4f5d825fc9b2128d6",
-    "iam-membership-read": "ce5a27f7bae634e469316b69a1e52d1df8317f989d9cecae5099072cbeecc332",
+    "iam-membership-read": "fdab514096f49f849b5dfa637e91706ae358103a6d48e00a698db9b4b981a653",
     "iam-permission-catalog": "32596050cbfbdba995bd0f93cb80c391ce460cc1227b57e55a943bab005e2bf4",
     "iam-project": "3e5c620cbdae465f51d0697d78ac5adc3292069af61d5ceb0ef70c145fa20789",
     "iam-rbac-subjects": "39d053693e25ad95c172aa7182b3c168e8513d1816c3d6639f915eb8987cc826",
@@ -65,7 +65,7 @@
     "pkg/api/kaname/cloud/iam/v1/sa_key_service.pb.gw.go": "ca90ec25038552e6860267e5d44eed2cc9aeae805ae76147aa35cd698999ac35",
     "pkg/api/kaname/cloud/iam/v1/service_account_service.pb.gw.go": "4647c674103693e01019726bb3cd906d72ec58f43bc513414c778073cfad454d",
     "pkg/api/kaname/cloud/iam/v1/session_revocations_service.pb.gw.go": "6bbf97adef5602e3625d6a31e419d34e8052c5ffd3db7d592e02ff3cb1132a61",
-    "pkg/api/kaname/cloud/iam/v1/user_service.pb.gw.go": "aa6cb21318802405b3fdd070a28e39a0496759dad064c01f995ffc3cc91e96b1",
+    "pkg/api/kaname/cloud/iam/v1/user_service.pb.gw.go": "ddf8db42444849cfa2d131fbea6a342b2a8784763971ae064a127e23fc76b252",
     "pkg/api/kaname/cloud/iam/v1/user_token_service.pb.gw.go": "527a639eb7642b5c918cd9baf39444089ffd501b8b05094b90a0e968a54cdcf4"
   },
   "publishedFull": [
@@ -124,6 +124,7 @@
     ["GET", "/iam/v1/groups/{group_id}:listMembers", "own", "iam-group", 37, 200, ["status 200"]],
     ["GET", "/iam/v1/me", "identity", "iam-whoami", 0, 200, ["status 200"]],
     ["GET", "/iam/v1/me/memberships", "identity", "iam-membership-mine", 24, 200, ["status 200"]],
+    ["GET", "/iam/v1/memberships/{membership_id}/user", "identity", "iam-membership-read", 7, 200, ["status 200", "профиль принадлежит приглашённому в прочитанном членстве", "профиль скрывает пригласившего, внешний ID и метки"]],
     ["GET", "/iam/v1/permissionCatalog", "own", "iam-permission-catalog", 0, 200, ["status 200"]],
     ["GET", "/iam/v1/projects", "identity", "authz-deny", 53, 200, ["[AUTHZ-PRJ-LS-A-NOB] EMPTY: status 200"]],
     ["GET", "/iam/v1/projects/{project_id}", "identity", "authz-deny", 57, 200, ["[AUTHZ-PRJ-GT-A1-PA1] ALLOW: HTTP 200 (чтение разрешено)"]],

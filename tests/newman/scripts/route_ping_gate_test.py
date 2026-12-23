@@ -31,9 +31,9 @@ def link_directory(source, destination, excluded):
 
 def check_injections(artifacts, evaluate):
     positive = evaluate(artifacts)
-    require((positive["status"], positive["examined"], positive["covered"]) == ("passed", 104, 104),
-            "контрольный набор должен покрывать 104 маршрута")
-    print("Контрольный набор: 104/104, зелёный", flush=True)
+    require((positive["status"], positive["examined"], positive["covered"]) == ("passed", 105, 105),
+            "контрольный набор должен покрывать 105 маршрутов")
+    print("Контрольный набор: 105/105, зелёный", flush=True)
 
     data = json.loads(GATE.with_name("route-ping-gate-data.json").read_bytes())
     selector, = (row for row in data["ordinary"] if " ".join(row[:2]) == ROUTE)
@@ -44,9 +44,9 @@ def check_injections(artifacts, evaluate):
         empty = temp / "empty"
         empty.mkdir()
         result = evaluate(empty)
-        require((result["status"], result["covered"], len(result["missing"])) == ("red", 0, 104),
-                "пустой набор должен показать 0/104 и быть красным")
-        print("Пустой набор: 0/104, красный", flush=True)
+        require((result["status"], result["covered"], len(result["missing"])) == ("red", 0, 105),
+                "пустой набор должен показать 0/105 и быть красным")
+        print("Пустой набор: 0/105, красный", flush=True)
 
         injected = temp / "injected"
         link_directory(artifacts, injected, OWN_ARTIFACT)
@@ -61,15 +61,15 @@ def check_injections(artifacts, evaluate):
         (own / "own-front" / filename).write_text(json.dumps(report, ensure_ascii=False))
         result = evaluate(injected)
         require((result["status"], result["covered"], result["missing"], result["unavailableEvidence"]) ==
-                ("red", 103, [ROUTE], []), "снятый пинг должен дать единственный пропущенный маршрут")
-        print(f"Снят пинг: 103/104, красный, {ROUTE}", flush=True)
+                ("red", 104, [ROUTE], []), "снятый пинг должен дать единственный пропущенный маршрут")
+        print(f"Снят пинг: 104/105, красный, {ROUTE}", flush=True)
 
         executions.extend((ping, ping))
         (own / "own-front" / filename).write_text(json.dumps(report, ensure_ascii=False))
         result = evaluate(injected)
         require((result["status"], result["covered"], result["duplicate"], result["missing"]) ==
-                ("red", 103, [ROUTE], []), "два свидетельства должны дать единственный дубликат")
-        print(f"Дублирован пинг: 103/104, красный, {ROUTE}", flush=True)
+                ("red", 104, [ROUTE], []), "два свидетельства должны дать единственный дубликат")
+        print(f"Дублирован пинг: 104/105, красный, {ROUTE}", flush=True)
 
 
 def gate_result(root, artifacts, run_id):
@@ -108,7 +108,7 @@ def test_route_pings_cannot_be_resubmitted_by_a_later_step():
 
 def test_empty_without_stand(tmp_path):
     result = gate_result(GATE.resolve().parents[3], tmp_path, 1)
-    assert (result["status"], result["covered"], len(result["missing"])) == ("red", 0, 104)
+    assert (result["status"], result["covered"], len(result["missing"])) == ("red", 0, 105)
 
 
 def run_controls(artifacts, evaluate):
