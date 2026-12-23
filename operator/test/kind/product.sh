@@ -291,12 +291,11 @@ verify_lifecycle() {
   [[ $profile = cnpg ]] || exit 2
   assert_kind_context
   assert_provenance
-  local uid database keys actual_image custom_image probe_uid metrics_source
+  local uid database keys custom_image probe_uid metrics_source override_pod
   uid=$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')
   database=$(kn get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.metadata.uid}')
   keys=$(kn get secret/kaname-authn -o 'jsonpath={.metadata.uid}')
   probe_uid=$(kn get job/kaname-db-check -o 'jsonpath={.metadata.uid}')
-  actual_image=$(kn get kanameinstallation/kaname -o 'jsonpath={.status.image}')
   kn get kanameinstallation/kaname -o json | jq -e '
     (.status.inventory | length) > 0 and all(.status.inventory[]; .name | startswith("kaname-"))
   ' >/dev/null
@@ -320,13 +319,28 @@ verify_lifecycle() {
     {op:"replace", path:"/spec/tls/certificates/metrics/source", value:{existingSecret:{name:"kaname-ci-metrics-tls"}}}
   ]')"
   wait_current_installation "$uid"
-  test -z "$(kn get pdb/kaname-api --ignore-not-found -o name)"
+  if [[ -n $(kn get pdb/kaname-api --ignore-not-found -o name) ]]; then
+    echo 'Obsolete PodDisruptionBudget survived the rollout' >&2
+    return 1
+  fi
   kn wait --for=delete certificate/kaname-metrics secret/kaname-metrics-tls --timeout=2m
-  test "$(kn get job/kaname-db-check -o 'jsonpath={.metadata.uid}')" != "$probe_uid"
+  if [[ $(kn get job/kaname-db-check -o 'jsonpath={.metadata.uid}') = "$probe_uid" ]]; then
+    echo 'Runtime preflight was not replaced for the new image reference' >&2
+    return 1
+  fi
   kn get deploy/kaname-api -o json | jq -e --arg image "$custom_image" '
     .status.readyReplicas == 1 and any(.spec.template.spec.containers[]; .name == "kaname" and .image == $image)
   ' >/dev/null
-  test "$(kn get kanameinstallation/kaname -o 'jsonpath={.status.image}')" = "$actual_image"
+  # Kind may assign a different repository digest when importing an alias of
+  # the same image. Verify the loaded content and the actual running image ID.
+  test "$(docker image inspect --format '{{.Id}}' "$custom_image")" = "$(docker image inspect --format '{{.Id}}' "$product_image")"
+  override_pod=$(kn get pods -l "install.kaname.cloud/instance=$uid,install.kaname.cloud/workload=api" -o json |
+    jq -er --arg image "$custom_image" '
+      [.items[] | select(.metadata.deletionTimestamp == null and any(.spec.containers[]; .name == "kaname" and .image == $image))
+        | {name:.metadata.name,imageID:(.status.containerStatuses[] | select(.name == "kaname" and .ready).imageID)}]
+      | select(length == 1) | .[0]')
+  test "$(kn get kanameinstallation/kaname -o 'jsonpath={.status.image}')" = "$(jq -er '.imageID' <<< "$override_pod")"
+  test "$(kn exec "$(jq -er '.name' <<< "$override_pod")" -c kaname -- cat /etc/kacho/image-revision)" = "$revision"
 
   kn patch kanameinstallation/kaname --type=json --patch "$(jq -cn --argjson source "$metrics_source" '[
     {op:"replace", path:"/spec/replicas", value:2},
