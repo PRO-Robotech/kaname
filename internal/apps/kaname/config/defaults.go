@@ -286,6 +286,7 @@ func RegisterDefaults(v *viper.Viper) {
 	v.SetDefault("authn.client-token.failed-proof-window", "0s")
 	v.SetDefault("authn.client-token.authorize-per-source-per-sec", 0)
 	v.SetDefault("authn.client-token.authorize-in-flight-ceiling", 0)
+	v.SetDefault("authn.client-token.workload-federation-exchange-enabled", false)
 	// SA-key одноразовый private_key_pem отдаётся только в op.response; клиент
 	// поллит Operation.Get, чтобы его забрать. Затирание выдерживает это окно,
 	// иначе клиент проигрывает гонку и получает ПУСТОЕ поле (затирание очищает

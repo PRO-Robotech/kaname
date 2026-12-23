@@ -331,6 +331,11 @@ func TestF2_33_EveryAuthenticationRefusalLooksIdenticalAndEachHasItsOwnCounter(t
 		// входов раньше человека — ровно так, как и задумана.
 		clientassertion.OutcomeIssuerUntrusted,
 		clientassertion.OutcomeTrustExpired,
+		// Исходы Р4 федерации нагрузок (kaname#1186).
+		clientassertion.OutcomeSnapshotStale,
+		clientassertion.OutcomeKeyRevoked,
+		clientassertion.OutcomeProfileClaimMismatch,
+		clientassertion.OutcomeReassignmentFenced,
 		clientassertion.OutcomeSignatureMismatch,
 		clientassertion.OutcomeAudienceMismatch,
 		clientassertion.OutcomeExpiryMissing,
@@ -346,6 +351,7 @@ func TestF2_33_EveryAuthenticationRefusalLooksIdenticalAndEachHasItsOwnCounter(t
 	}
 	issuerOutcomes := []clientassertion.Outcome{
 		clientassertion.OutcomeAudienceNotAllowed,
+		clientassertion.OutcomeTargetAmbiguous,
 		clientassertion.OutcomeClientExpired,
 		clientassertion.OutcomeOwnerNotActive,
 		// Отсечка отзыва-всех владельца (kaname#379): отказ по ней выглядит

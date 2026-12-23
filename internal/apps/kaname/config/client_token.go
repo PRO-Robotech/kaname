@@ -83,6 +83,10 @@ type ClientTokenConfig struct {
 	// авторизации, НА ПРОЦЕСС, свой — не общий с потолком обменов. Нужна
 	// собранной церемонии.
 	AuthorizeInFlightCeiling int `mapstructure:"authorize-in-flight-ceiling"`
+	// WorkloadFederationExchangeEnabled — флаг включения полосы RFC 8693
+	// workload token exchange (Р4, kaname#1186). Управляет синхронно и
+	// маршрутизацией POST /iam/v1/token, и публикацией grant_type в discovery.
+	WorkloadFederationExchangeEnabled bool `mapstructure:"workload-federation-exchange-enabled"`
 }
 
 // CeremonyAssembled — собрана ли собственная церемония OAuth: включён
@@ -118,6 +122,46 @@ func (a AuthNConfig) ValidateCeremonyPace() error {
 			"authn.client-token.authorize-in-flight-ceiling must be declared as a positive number of "+
 				"concurrent authorization requests, per replica, while the own ceremony is on (got %d) — "+
 				"zero means «no ceiling»", c.AuthorizeInFlightCeiling))
+	}
+	return errs
+}
+
+// MaxWorkloadFederationRevocationCacheTTL is the E03/R4 upper bound (2s) on
+// positive revocation confirmation freshness required before enabling R4
+// workload token-exchange and discovery (kaname#1186, ADR-0005).
+const MaxWorkloadFederationRevocationCacheTTL = 2 * time.Second
+
+// ValidateWorkloadFederationReadiness enforces the prerequisite gates before
+// enabling RFC 8693 workload token-exchange and advertising it in OAuth
+// discovery (kaname#1185, #1186, ADR-0005):
+//   - client-token endpoint and own token-signing must be enabled;
+//   - when presented-credential reception is enabled, its positive revocation
+//     cache TTL MUST stay within the E03/R4 2s freshness ceiling (refusing 30s
+//     legacy profiles from silently widening R4 revocation windows).
+func (a AuthNConfig) ValidateWorkloadFederationReadiness() error {
+	if !a.ClientToken.WorkloadFederationExchangeEnabled {
+		return nil
+	}
+	var errs error
+	if !a.ClientToken.Enabled {
+		errs = multierr.Append(errs, fmt.Errorf(
+			"authn.client-token.workload-federation-exchange-enabled is true while authn.client-token.enabled is false — "+
+				"RFC 8693 token-exchange requires the platform token endpoint"))
+	}
+	if !a.TokenSigning.Enabled {
+		errs = multierr.Append(errs, fmt.Errorf(
+			"authn.client-token.workload-federation-exchange-enabled is true while authn.token-signing.enabled is false — "+
+				"RFC 8693 token-exchange requires own token signing"))
+	}
+	if a.PresentedCredential.Enabled {
+		ttl := a.PresentedCredential.RevocationCacheTTL
+		if ttl <= 0 || ttl > MaxWorkloadFederationRevocationCacheTTL {
+			errs = multierr.Append(errs, fmt.Errorf(
+				"authn.presented-credential.revocation-cache-ttl=%s exceeds the R4/E03 freshness ceiling %s while "+
+					"authn.client-token.workload-federation-exchange-enabled is true — narrow revocation-cache-ttl to <= %s "+
+					"(e.g. deploy/values.prod.r4.yaml) before enabling R4 token-exchange and discovery",
+				ttl, MaxWorkloadFederationRevocationCacheTTL, MaxWorkloadFederationRevocationCacheTTL))
+		}
 	}
 	return errs
 }
