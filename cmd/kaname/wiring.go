@@ -464,6 +464,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	userInvite := userapp.NewInviteUserUseCase(kanameRepo, opsRepo, relationStore).
 		// Both public entry points require the selected profile's signed runner.
 		WithInviteDecisions(nil).
+		WithLegacyRPCDisabled(cfg.Invite.DisableLegacyRPC).
 		WithRelationStore(relationStore, logger).
 		WithObjectReconciler(rsabReconciler).
 		// Срок строки приглашения (приёмка ID-MAIL-1, §10 п. 22). Величина

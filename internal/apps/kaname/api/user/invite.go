@@ -144,6 +144,7 @@ type InviteUserUseCase struct {
 	mailIntents               InviteMailIntentObserver
 	inviteDecisions           InviteDecisionRunner
 	inviteDecisionsConfigured bool
+	legacyRPCDisabled         bool
 }
 
 // InviteMailIntentObserver — узкий порт наблюдаемости намерения отправки.
@@ -180,6 +181,12 @@ func NewInviteUserUseCase(
 // (`config.InviteConfig.TTLOrDefault`), где его судит страж старта.
 func (uc *InviteUserUseCase) WithInviteTTL(ttl time.Duration) *InviteUserUseCase {
 	uc.inviteTTL = ttl
+	return uc
+}
+
+// WithLegacyRPCDisabled controls admission of new UserService.Invite operations.
+func (uc *InviteUserUseCase) WithLegacyRPCDisabled(disabled bool) *InviteUserUseCase {
+	uc.legacyRPCDisabled = disabled
 	return uc
 }
 
@@ -222,6 +229,9 @@ func (uc *InviteUserUseCase) Execute(ctx context.Context, in InviteUserInput) (*
 	adm, err := uc.admit(ctx, in)
 	if err != nil {
 		return nil, err
+	}
+	if uc.legacyRPCDisabled {
+		return nil, status.Error(codes.FailedPrecondition, "UserService.Invite is disabled. Use MembershipService.Create.")
 	}
 	op, err := operations.NewFromContext(ctx,
 		domain.PrefixOperationIAM,
