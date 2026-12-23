@@ -22,7 +22,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/resource_mirror"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -203,18 +206,20 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	}
 	type actionCheck struct {
 		action, objectType, id, relation string
-		allowed                          bool
+		allowed, hidden                  bool
 	}
 	type actionDecision struct {
-		Allowed     bool     `json:"allowed"`
-		DenyReasons []string `json:"denyReasons"`
+		Allowed     bool      `json:"allowed"`
+		DenyReasons []string  `json:"denyReasons"`
+		CheckedAt   time.Time `json:"checkedAt"`
 	}
 	checkActions := func(replica *nativePublicationReplica, principal *installruntime.VerifiedOperator, checks ...actionCheck) {
 		t.Helper()
 		verify := func(decision actionDecision, check actionCheck) {
 			t.Helper()
+			require.False(t, decision.CheckedAt.IsZero(), "missing decision for %s", check.action)
 			require.Equal(t, check.allowed, decision.Allowed, "%s on %s:%s", check.action, check.objectType, check.id)
-			if check.allowed {
+			if check.allowed || check.hidden {
 				require.Empty(t, decision.DenyReasons)
 			} else if check.relation == "" {
 				require.Equal(t, []string{fmt.Sprintf("action %q does not resolve to a known relation", check.action)}, decision.DenyReasons)
@@ -248,12 +253,14 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 			verify(decision, checks[i])
 		}
 	}
-	contractAction := func(action, relation string) actionCheck {
-		return actionCheck{action: "erp." + action, objectType: "erp_contract_item", id: "unregistered-contract", relation: relation}
-	}
-	undeclaredResource := contractAction("someOtherResource.get", "")
+	// До проверки глагола Kaname проверяет существование объекта в действующем
+	// аккаунте. Публикация типа сама по себе не создаёт такой объект.
+	missing := actionCheck{action: "erp.contract.get", objectType: "erp_contract_item", id: "unregistered-contract", hidden: true}
+	missingUnknown := missing
+	missingUnknown.action = "erp.someOtherResource.get"
 	for _, replica := range replicas {
-		checkActions(replica, credential, undeclaredResource, contractAction("contract.get", ""))
+		checkActions(replica, credential, missingUnknown, missing)
+		checkActions(replica, f.operator, missing)
 	}
 	const clusterResource = `  - name: globalrecord
     objectType: erp_global_record
@@ -272,17 +279,25 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	require.Equal(t, "2", first.ModelRevision)
 	converge(started, firstDocument, first, []string{"get", "sign"})
 	firstElapsed := time.Since(started)
+	contractID, networkID, instanceID := ids.NewID("ctr"), ids.NewID("net"), ids.NewID("ins")
+	seedPublishedActionTargets(t, f, contractID, networkID, instanceID)
+	gatewayID := authzguard.ServiceAccountIDForService("api-gateway")
+	require.Contains(t, f.baseline.ServiceAccounts, gatewayID)
+	contractAction := func(action, relation string) actionCheck {
+		return actionCheck{action: "erp." + action, objectType: "erp_contract_item", id: contractID, relation: relation}
+	}
+	undeclaredResource := contractAction("someOtherResource.get", "")
+	adminControl := contractAction("contract.get", "v_get")
+	adminControl.allowed = true
 	for _, replica := range replicas {
 		checkActions(replica, credential,
-			contractAction("contract.get", "v_get"), undeclaredResource,
+			missing, contractAction("contract.get", "v_get"), undeclaredResource,
 			contractAction("contract.sign", "v_sign"), contractAction("contract.approve", ""),
-			actionCheck{action: "vpc.networks.get", objectType: "vpc_network", id: "vpcn00000000000000001", relation: "v_get"},
-			actionCheck{action: "compute.instances.get", objectType: "compute_instance", id: "inst00000000000000001", relation: "v_get"},
-			actionCheck{action: "iam.service_accounts.get", objectType: "iam_service_account", id: "sva00000000000000001", relation: "v_get"},
+			actionCheck{action: "vpc.networks.get", objectType: "vpc_network", id: networkID, relation: "v_get"},
+			actionCheck{action: "compute.instances.get", objectType: "compute_instance", id: instanceID, relation: "v_get"},
+			actionCheck{action: "iam.service_accounts.get", objectType: "iam_service_account", id: gatewayID, relation: "v_get"},
 		)
-		adminControl := contractAction("contract.get", "v_get")
-		adminControl.allowed = true
-		checkActions(replica, f.operator, adminControl, undeclaredResource, contractAction("contract.approve", ""))
+		checkActions(replica, f.operator, adminControl, missing, undeclaredResource, contractAction("contract.approve", ""))
 	}
 	secondDocument := strings.Replace(replicaPublicationDocument, "revision: 1", "revision: 2", 1) + "      - {name: approve, class: update}\n" + clusterResource
 	started = time.Now()
@@ -292,9 +307,10 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	secondElapsed := time.Since(started)
 	for _, replica := range replicas {
 		checkActions(replica, credential,
-			contractAction("contract.get", "v_get"), undeclaredResource,
+			missing, contractAction("contract.get", "v_get"), undeclaredResource,
 			contractAction("contract.sign", "v_sign"), contractAction("contract.approve", "v_approve"), contractAction("contract.cancel", ""),
 		)
+		checkActions(replica, f.operator, adminControl, missing, undeclaredResource, contractAction("contract.cancel", ""))
 	}
 	var selectorProof nativePublishedSelectorProof
 	t.Run("protected-selector-authoring", func(t *testing.T) {
@@ -440,6 +456,32 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	receipt, err := json.Marshal(map[string]any{"test": t.Name(), "replicaPIDs": []int{replicas[0].pid, replicas[1].pid}, "binarySHA256": f.session.BinarySHA256, "migratorSHA256": migratorDigest, "firstRevision": first.ModelRevision, "finalRevision": second.ModelRevision, "finalDigest": second.ModelDigest, "firstConvergenceMs": firstElapsed.Milliseconds(), "secondConvergenceMs": secondElapsed.Milliseconds(), "configuredWindowMs": window.Milliseconds(), "unchangedMigrationHead": migrationHead, "migrationLedgerSHA256": hex.EncodeToString(migrationDigest[:]), "transport": "production REST TLS presented Bearer", "owner": "migrator follow-publications", "protectedSelector": selectorProof})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(f.session.Root, "publication-native-observations.json"), receipt, 0600))
+}
+
+// Данные для Check и BatchCheck появляются после измерения сходимости первой
+// редакции. Обе реплики видят те же экземпляры и после смены набора глаголов.
+func seedPublishedActionTargets(t *testing.T, f *installationNativeWorld, contract, network, instance string) {
+	t.Helper()
+	ctx := f.given.ctx
+	project := ids.NewID(domain.PrefixProject)
+	tx, err := f.given.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	_, err = tx.Exec(ctx, `INSERT INTO kaname.projects(id,account_id,name) VALUES($1,$2,'publication-read')`, project, f.tenantID)
+	require.NoError(t, err)
+	for _, row := range []resource_mirror.Row{
+		{ObjectType: "erp.contract", ObjectID: contract},
+		{ObjectType: "vpc.network", ObjectID: network},
+		{ObjectType: "compute.instance", ObjectID: instance},
+	} {
+		row.ParentProjectID, row.ParentAccountID = project, f.tenantID
+		row.ParentChain = []string{"project:" + project, "account:" + f.tenantID}
+		row.SourceVersion = time.Now().UTC()
+		out, e := resource_mirror.UpsertTx(ctx, tx, row)
+		require.NoError(t, e)
+		require.True(t, out.Applied, "missing live %s instance", row.ObjectType)
+	}
+	require.NoError(t, tx.Commit(ctx))
 }
 
 type nativePublicationModel struct {
