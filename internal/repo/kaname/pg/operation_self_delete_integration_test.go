@@ -52,7 +52,7 @@ func checkSelfDeleteReply(t *testing.T, rest, drain bool) {
 	repo, err := pg.NewOperationRepo(pool, shared.NewTerminalRefusalRepo(operations.NewRepo(pool, "kaname")))
 	require.NoError(t, err)
 	remove := user.NewDeleteUserUseCase(pg.New(pool, nil), repo)
-	var server iamv1.UserServiceServer = user.NewHandler(nil, nil, nil, remove, nil, nil, nil, nil)
+	var server iamv1.UserServiceServer = user.NewHandler(nil, nil, nil, remove, nil, nil, nil)
 	if drain {
 		server = drainBeforeUserReply{server}
 	}

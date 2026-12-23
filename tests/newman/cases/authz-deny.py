@@ -4,7 +4,7 @@
 """Case-set authz-deny для kaname.
 
 Проверяет default-deny matrix для 6 субъектов на Account/Project/Group/SA/AB/User/Role,
-плюс UserService.Invite (CanInviteUsers) и UserService.List scope-filter.
+плюс MembershipService.Create и UserService.List scope-filter.
 
 Семантика:
   - DENY  → 403 + grpc 7 + "permission denied" (ANON без токена → 401 + grpc 16)
@@ -924,47 +924,23 @@ for subj in SUBJECTS:
 
 
 # ---------------------------------------------------------------------------
-# UserService.Invite (CanInviteUsers = Check editor on account)
+# MembershipService.Create (editor on the target account)
 # ---------------------------------------------------------------------------
 
 for subj in SUBJECTS:
-    # Тело приглашения — МИНИМАЛЬНО ЗАКОННОЕ, и это второй предмет задачи kacho#710.
-    #
-    # Строка спрашивает `CanInviteUsers` — право приглашать В АККАУНТ. Прежнее тело
-    # несло `roleId` без `projectId`, а `InviteUserUseCase.Execute` объявляет эти
-    # поля парными и отвергает такую пару СИНХРОННО, шагом 1, — то есть раньше
-    # `canInviteUsers` (шаг 2, `internal/apps/kaname/api/user/invite.go`).
-    # Значит ALLOW-строки до заявленного предмета не доходили ни разу.
-    #
-    # Снят `roleId`, а не добавлен `projectId`, и выбор здесь содержательный:
-    # приглашение БЕЗ выдачи остаётся приглашением в аккаунт — ровно тем, что
-    # объявлено областью (`invite-to-account-A`/`-B`) и что гейтит `canInviteUsers`.
-    # Добавление `projectId` сделало бы строку приглашением в ПРОЕКТ: другой
-    # предмет, другая область, другая клетка матрицы.
-    #
-    # DENY-строки предмет сохраняют и от правки не зависят: `UserService/Invite`
-    # гейтится краем (`editor` на `account` из `account_id`), поэтому субъект без
-    # права получает `403` ещё до тела.
-    #
-    # Повтор прогона безопасен: адрес почты постоянный, и повторное приглашение
-    # того же адреса в тот же аккаунт идемпотентно (`GetByAccountEmail` → строка
-    # существует → вставки нет). С `projectId` этого свойства не было бы: выдача
-    # вставляется СТРОГО, повторная сталкивается на частичной уникальности активного
-    # гранта, и откатывается всё приглашение целиком — то есть второй прогон подряд
-    # красил бы строку.
+    # Матрица проверяет право editor на аккаунт из account_id. Тело задаёт
+    # только аккаунт и адрес, поэтому повтор того же запроса идемпотентен.
     emit("INV-A", "Invite user в account-A", "invite-to-account-A",
-         "POST", "/iam/v1/users:invite",
+         "POST", "/iam/v1/memberships",
          {"accountId":"{{accountAId}}","email": f"authz-invtarget-{subj[0].lower()}@example.com"}, subj)
     emit("INV-B", "Invite user в account-B", "invite-to-account-B",
-         "POST", "/iam/v1/users:invite",
+         "POST", "/iam/v1/memberships",
          {"accountId":"{{accountBId}}","email": f"authz-invtarget-{subj[0].lower()}@example.com"}, subj)
 
-# КОНТРОЛЬ ФОРМЫ к INV (kacho#710) — парный к ACCT-UPFORM выше и по той же причине:
-# без него правка тела сняла бы заодно утверждение «`roleId` без `projectId`
-# отвергается синхронно». Предъявитель — тот, у кого право приглашать в account-A
-# ЕСТЬ, иначе `400` был бы неотличим от отказа края.
+# Контроль формы к INV (kacho#710): редактор аккаунта A с одним roleId
+# получает синхронный INVALID_ARGUMENT по отсутствующему projectId.
 emit("INV-FORMA", "Invite user в account-A с roleId без projectId", "invite-to-account-A",
-     "POST", "/iam/v1/users:invite",
+     "POST", "/iam/v1/memberships",
      {"accountId":"{{accountAId}}","email":"authz-invform@example.com","roleId":ROLE_VIEW},
      SUBJECT_BY_CODE["AAA"],
      allow_lane="sync-reject",

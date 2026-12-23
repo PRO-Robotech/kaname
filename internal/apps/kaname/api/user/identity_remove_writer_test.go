@@ -27,7 +27,7 @@ func TestIdentityRemoveHandlerUsesParticipantWithoutLegacyFallback(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			repo := &identitySelectionRepo{Repo: newUpdUserRepo()}
 			ops := newUpdOpsRepo()
-			h := NewHandler(nil, nil, NewUpdateUserUseCase(repo, ops), NewDeleteUserUseCase(repo, ops), nil,
+			h := NewHandler(nil, nil, NewUpdateUserUseCase(repo, ops), NewDeleteUserUseCase(repo, ops),
 				NewBlockUserUseCase(repo, ops), NewUnblockUserUseCase(repo, ops),
 				NewRemoveFromAccountUseCase(repo, ops)).WithIdentityLifecycleWriter(factory)
 			ctx := ownerCtx()

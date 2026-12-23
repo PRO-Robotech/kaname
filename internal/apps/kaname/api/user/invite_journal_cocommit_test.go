@@ -26,6 +26,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
@@ -40,7 +41,7 @@ func inviteEmitted(t *testing.T) []service.RelationTuple {
 
 	ctx := operations.WithPrincipal(context.Background(),
 		operations.Principal{Type: "user", ID: "usr0000000000000invj"})
-	op, err := uc.Execute(ctx, InviteUserInput{
+	op, err := uc.CreateMembership(ctx, membershipapp.CreateInput{
 		AccountID: domain.AccountID(invPrincAccount),
 		Email:     domain.Email(invPrincEmail),
 	})

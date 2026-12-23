@@ -130,4 +130,19 @@
 #   kaname#746 (kaname#881, 89c5c5051); решатель на первом прогоне ствола: «находок
 #   разобрано 0 · записей перечня 3 · записей без предмета 3», rc=1 (прогон
 #   40074110516).
-breaks: []
+breaks:
+  - rule: RPC_NO_DELETE
+    path: kaname/cloud/iam/v1/user_service.proto
+    symbol: UserService.Invite
+    reason: Приглашение создаётся через MembershipService.Create с теми же проверками прав на аккаунт.
+    issue: kaname#293
+  - rule: MESSAGE_NO_DELETE
+    path: kaname/cloud/iam/v1/user_service.proto
+    symbol: InviteUserRequest
+    reason: После снятия UserService.Invite клиенты передают поля приглашения в CreateMembershipRequest.
+    issue: kaname#293
+  - rule: MESSAGE_NO_DELETE
+    path: kaname/cloud/iam/v1/user.proto
+    symbol: InviteUserMetadata
+    reason: Новые приглашения сохраняют CreateMembershipMetadata и Membership. Старые операции сохраняют прежнюю метку в истории.
+    issue: kaname#293

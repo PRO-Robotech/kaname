@@ -122,7 +122,7 @@ func TestResetSecondFactorStartupSignedAdmission(t *testing.T) {
 
 			ops := &resetStartupOperationRepo{Repo: shared.NewTerminalRefusalRepo(operations.NewRepo(runtime, "kaname")),
 				claims: make(chan string, 1), resume: make(chan struct{}, 1)}
-			svcs := &services{userHandler: userapp.NewHandler(userapp.NewGetUserUseCase(primary), nil, nil, nil, nil, nil, nil, nil)}
+			svcs := &services{userHandler: userapp.NewHandler(userapp.NewGetUserUseCase(primary), nil, nil, nil, nil, nil, nil)}
 			svcs.wireResetSecondFactor(primary, ops, profile, roles, seat, staged)
 			request := &iamv1.ResetSecondFactorRequest{UserId: target}
 			presented := func(user string, acr string) context.Context {
@@ -139,7 +139,7 @@ func TestResetSecondFactorStartupSignedAdmission(t *testing.T) {
 				return caller
 			}
 			caller := pin(presented(actor, "2"))
-			unsigned := &services{userHandler: userapp.NewHandler(userapp.NewGetUserUseCase(primary), nil, nil, nil, nil, nil, nil, nil)}
+			unsigned := &services{userHandler: userapp.NewHandler(userapp.NewGetUserUseCase(primary), nil, nil, nil, nil, nil, nil)}
 			unsigned.wireResetSecondFactor(primary, ops, nil, nil, nil, nil)
 			op, err := unsigned.userHandler.ResetSecondFactor(caller, request)
 			require.Nil(t, op)

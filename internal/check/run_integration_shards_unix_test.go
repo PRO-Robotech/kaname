@@ -673,7 +673,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 					}
 				case "7":
 					require.Equal(t, "skip", fields[2])
-					require.Equal(t, "1ec5ac8ff4ae70119dcc91b0d7baee49486de84e6063025c4bd1de7d81672a0f",
+					require.Equal(t, "f736d605595ca6bdb179db31ad77540b3555e2879e095ee1e6bcd8d250428e60",
 						fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "дополнение исключает все точные части PG")
 				case "11":
 					require.Equal(t, "run", fields[2])
@@ -708,7 +708,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			if fields[0] == "15" {
 				require.Equal(t, []string{"15", shardPG, "run"}, fields[:3])
 				require.Len(t, strings.Split(fields[3][2:len(fields[3])-2], "|"), 111)
-				require.Equal(t, "f7edc2e56f822397bd854043d9360a1e12952cdd1f731ed577fb1dd93bb040a0",
+				require.Equal(t, "503df000eba076d5267b4768fdad02c74fffb997b5afbd880dd158bd37a6a6e9",
 					fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный выбор дополнительной части PG")
 			}
 			if fields[0] == "14" || fields[1] == shardMigratorCLI {
@@ -1048,7 +1048,7 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	}
 	slices.Sort(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n") + "\n"))
-	require.Equal(t, "687a994ea57b93c233fa42f9b4ab99a737e3c90f859432851349b8d19e6fe5f3", fmt.Sprintf("%x", sum))
+	require.Equal(t, "e6dfde82b91778a956ae121d0591af52b5f30efda99ac065346472643be09728", fmt.Sprintf("%x", sum))
 	require.Len(t, next.calls, 3)
 	for _, call := range next.calls {
 		requireShardPackageParallelism(t, call)

@@ -577,10 +577,9 @@ def seed_cap(stand, lane, http, mailbox, person, ceremony, boot: str,
 
     name = CAP_TARGET_NAME.format(suffix)
     target_email = f"ceremony-cap-target-{suffix}@{domain}"
-    own_seed.post_operation(http, stand.own, step_up, "/iam/v1/users:invite",
-                                      {"accountId": tenant["accountId"], "email": target_email,
-                                       "displayName": name},
-                                      "приглашение цели набора администраторов")
+    own_seed.post_operation(http, stand.own, step_up, "/iam/v1/memberships",
+                            {"accountId": tenant["accountId"], "email": target_email, "displayName": name},
+                            "приглашение цели набора администраторов")
     invited = own_seed.listed_fixture(http, stand.own, step_up, "users", "users",
                                       {"accountId": tenant["accountId"]}, {"email": target_email},
                                       "приглашённый участник")
@@ -1535,7 +1534,7 @@ class _WaveWorld:
             op_id = f"iop{len(self.ops)}"
             self.ops[op_id] = dict(binding)
             return 200, {"id": op_id}
-        if kw.get("method") == "POST" and url.endswith("/iam/v1/users:invite"):
+        if kw.get("method") == "POST" and url.endswith("/iam/v1/memberships"):
             body = kw["body"]
             uid = self._uid(len(self.people) + 1)
             name = "" if self.inj.get("target_name_lost") else body.get("displayName", "")
@@ -1544,8 +1543,9 @@ class _WaveWorld:
             # «первое письмо» как письмо регистрации, спотыкался бы на нём.
             self.letters.setdefault(body["email"], []).append(
                 (self.now, "Вас пригласили в аккаунт.\n"))
-            self.ops[f"iop{len(self.ops)}"] = {"id": uid, "displayName": name}
-            return 200, {"id": f"iop{len(self.ops) - 1}"}
+            op_id = f"iop{len(self.ops)}"
+            self.ops[op_id] = {"accountId": body["accountId"], "userId": uid, "state": "PENDING"}
+            return 200, {"id": op_id}
         if kw.get("method") == "POST" and url.endswith("/iam/v1/serviceAccounts"):
             self.ops[f"iop{len(self.ops)}"] = {**kw["body"], "id": f"sva{len(self.ops):017d}", "enabled": True}
             return 200, {"id": f"iop{len(self.ops) - 1}"}

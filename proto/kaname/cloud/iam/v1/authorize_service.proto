@@ -501,7 +501,7 @@ message AccountMembership {
   // Coarse role classification derived from ACTIVE AccessBindings on the
   // account. Values: `owner` (caller is `accounts.owner_user_id`),
   // `admin` / `editor` / `viewer` (last segment of the role id / role name
-  // — same mapping as `UserService.Invite::resolveRoleRelation`).
+  // — same mapping as `MembershipService.Create::resolveRoleRelation`).
   // Unrecognised roles fall back to `viewer`. Empty list is valid when
   // the caller has implicit visibility (e.g. owner without explicit
   // AccessBinding row) — UI should treat empty == `viewer`.

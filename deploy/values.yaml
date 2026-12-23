@@ -356,8 +356,8 @@ invite:
 # одна (`invite_mail_outbox`), дренаж один, узел, отправитель и удостоверение
 # одни. Виды письма:
 #
-#   `mail.invite.send`        приглашение — UserService.Invite,
-#                             MembershipService.Create, UserService.ResendInvite;
+#   `mail.invite.send`        приглашение — MembershipService.Create,
+#                             UserService.ResendInvite;
 #   `mail.recovery.send`      код восстановления доступа — полоса входа;
 #   `mail.verification.send`  код подтверждения адреса — регистрация и запрос
 #                             письма на полосе входа;

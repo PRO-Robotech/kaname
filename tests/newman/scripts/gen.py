@@ -1811,8 +1811,8 @@ def confirmed_invitation(request: Step, *polls: Step, result_var: str, op_var: s
     A single user may belong to more than one account. The user's historical
     home account cannot stand in for the membership in this request.
     """
-    if request.path not in ("/iam/v1/users:invite", "/iam/v1/memberships") or request.method != "POST":
-        raise ValueError(f"{request.name}: an invitation is required")
+    if request.path != "/iam/v1/memberships" or request.method != "POST":
+        raise ValueError(f"{request.name}: a membership creation request is required")
     if result_var == same_as or (active and not same_as):
         raise ValueError("the known identity must be independent of the lookup result")
     account = re.fullmatch(r"\{\{(\w+)\}\}", request.body["accountId"])

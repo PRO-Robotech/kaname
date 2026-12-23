@@ -61,7 +61,7 @@ const (
 	// accountExclusionRPC — RPC исключения из аккаунта.
 	accountExclusionRPC = "kaname.cloud.iam.v1.UserService/RemoveFromAccount"
 	// accountAdmissionRPC — вторая половина пары: приглашение в аккаунт.
-	accountAdmissionRPC = "kaname.cloud.iam.v1.UserService/Invite"
+	accountAdmissionRPC = "kaname.cloud.iam.v1.MembershipService/Create"
 )
 
 // exclusionVerdict — то, что предикат ГОВОРИТ о паре «приглашение ↔ исключение».

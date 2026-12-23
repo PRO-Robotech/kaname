@@ -33,8 +33,8 @@ const (
 // synthContracts — контракт БЕЗ поля времени сдачи (законное состояние).
 func synthContracts() map[string]string {
 	return map[string]string{
-		"user.proto":       "message InviteUserMetadata {\n  string user_id = 1;\n}\n",
-		"membership.proto": "message Membership {\n  string id = 1;\n}\n",
+		"membership.proto":         "message Membership {\n  string id = 1;\n}\n",
+		"membership_service.proto": "message CreateMembershipMetadata {\n  string account_id = 1;\n  string user_id = 2;\n}\n",
 	}
 }
 

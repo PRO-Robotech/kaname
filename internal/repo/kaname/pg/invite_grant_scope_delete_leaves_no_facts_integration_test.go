@@ -36,6 +36,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
@@ -63,7 +64,7 @@ func TestProjectDelete_InviteGrantLeavesNoFacts(t *testing.T) {
 	uc := user.NewInviteUserUseCase(e.repo, e.ops, inviteAllowAll{}).
 		WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 100, Window: time.Hour}, nil).
 		WithObjectReconciler(rec)
-	op, err := uc.Execute(principalCtx(uid), user.InviteUserInput{
+	op, err := uc.CreateMembership(principalCtx(uid), membershipapp.CreateInput{
 		AccountID: accID,
 		Email:     domain.Email("invitee-670@example.com"),
 		ProjectID: prj,

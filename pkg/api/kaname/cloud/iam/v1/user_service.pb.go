@@ -263,91 +263,6 @@ func (x *ListUsersResponse) GetNextPageToken() string {
 	return ""
 }
 
-// Invite a user by email.
-type InviteUserRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Account where the user is invited. Required.
-	AccountId string `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	// Email of the invitee. Required, case-insensitive lookup.
-	Email string `protobuf:"bytes,2,opt,name=email,proto3" json:"email,omitempty"`
-	// Display name to seed the User-row (optional; empty — the local part of the
-	// address). Activation by address confirmation keeps it.
-	DisplayName string `protobuf:"bytes,3,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
-	// Optional: project_id + role_id pair to create AccessBinding atomically.
-	// Если оба не заполнены — только invite-row создается (admin позже выдает роли
-	// через AccessBindingService.Create).
-	ProjectId string `protobuf:"bytes,4,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
-	// ID of the Role granted to the invited user on acceptance. Empty grants nothing.
-	RoleId        string `protobuf:"bytes,5,opt,name=role_id,json=roleId,proto3" json:"role_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *InviteUserRequest) Reset() {
-	*x = InviteUserRequest{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *InviteUserRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*InviteUserRequest) ProtoMessage() {}
-
-func (x *InviteUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use InviteUserRequest.ProtoReflect.Descriptor instead.
-func (*InviteUserRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *InviteUserRequest) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
-	}
-	return ""
-}
-
-func (x *InviteUserRequest) GetEmail() string {
-	if x != nil {
-		return x.Email
-	}
-	return ""
-}
-
-func (x *InviteUserRequest) GetDisplayName() string {
-	if x != nil {
-		return x.DisplayName
-	}
-	return ""
-}
-
-func (x *InviteUserRequest) GetProjectId() string {
-	if x != nil {
-		return x.ProjectId
-	}
-	return ""
-}
-
-func (x *InviteUserRequest) GetRoleId() string {
-	if x != nil {
-		return x.RoleId
-	}
-	return ""
-}
-
 // ResendInviteRequest — повторная отправка письма приглашения.
 type ResendInviteRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -363,7 +278,7 @@ type ResendInviteRequest struct {
 
 func (x *ResendInviteRequest) Reset() {
 	*x = ResendInviteRequest{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[5]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -375,7 +290,7 @@ func (x *ResendInviteRequest) String() string {
 func (*ResendInviteRequest) ProtoMessage() {}
 
 func (x *ResendInviteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[5]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -388,7 +303,7 @@ func (x *ResendInviteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResendInviteRequest.ProtoReflect.Descriptor instead.
 func (*ResendInviteRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{5}
+	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ResendInviteRequest) GetUserId() string {
@@ -432,7 +347,7 @@ type UpdateUserRequest struct {
 
 func (x *UpdateUserRequest) Reset() {
 	*x = UpdateUserRequest{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[6]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -444,7 +359,7 @@ func (x *UpdateUserRequest) String() string {
 func (*UpdateUserRequest) ProtoMessage() {}
 
 func (x *UpdateUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[6]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -457,7 +372,7 @@ func (x *UpdateUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateUserRequest.ProtoReflect.Descriptor instead.
 func (*UpdateUserRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{6}
+	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *UpdateUserRequest) GetUserId() string {
@@ -498,7 +413,7 @@ type DeleteUserRequest struct {
 
 func (x *DeleteUserRequest) Reset() {
 	*x = DeleteUserRequest{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[7]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -510,7 +425,7 @@ func (x *DeleteUserRequest) String() string {
 func (*DeleteUserRequest) ProtoMessage() {}
 
 func (x *DeleteUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[7]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -523,7 +438,7 @@ func (x *DeleteUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteUserRequest.ProtoReflect.Descriptor instead.
 func (*DeleteUserRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{7}
+	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *DeleteUserRequest) GetUserId() string {
@@ -552,7 +467,7 @@ type RemoveUserFromAccountRequest struct {
 
 func (x *RemoveUserFromAccountRequest) Reset() {
 	*x = RemoveUserFromAccountRequest{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[8]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -564,7 +479,7 @@ func (x *RemoveUserFromAccountRequest) String() string {
 func (*RemoveUserFromAccountRequest) ProtoMessage() {}
 
 func (x *RemoveUserFromAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[8]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -577,7 +492,7 @@ func (x *RemoveUserFromAccountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveUserFromAccountRequest.ProtoReflect.Descriptor instead.
 func (*RemoveUserFromAccountRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{8}
+	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *RemoveUserFromAccountRequest) GetUserId() string {
@@ -606,7 +521,7 @@ type BlockUserRequest struct {
 
 func (x *BlockUserRequest) Reset() {
 	*x = BlockUserRequest{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[9]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -618,7 +533,7 @@ func (x *BlockUserRequest) String() string {
 func (*BlockUserRequest) ProtoMessage() {}
 
 func (x *BlockUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[9]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -631,7 +546,7 @@ func (x *BlockUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlockUserRequest.ProtoReflect.Descriptor instead.
 func (*BlockUserRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{9}
+	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *BlockUserRequest) GetUserId() string {
@@ -652,7 +567,7 @@ type UnblockUserRequest struct {
 
 func (x *UnblockUserRequest) Reset() {
 	*x = UnblockUserRequest{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[10]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -664,7 +579,7 @@ func (x *UnblockUserRequest) String() string {
 func (*UnblockUserRequest) ProtoMessage() {}
 
 func (x *UnblockUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[10]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -677,7 +592,7 @@ func (x *UnblockUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnblockUserRequest.ProtoReflect.Descriptor instead.
 func (*UnblockUserRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{10}
+	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *UnblockUserRequest) GetUserId() string {
@@ -698,7 +613,7 @@ type ResetSecondFactorRequest struct {
 
 func (x *ResetSecondFactorRequest) Reset() {
 	*x = ResetSecondFactorRequest{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[11]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -710,7 +625,7 @@ func (x *ResetSecondFactorRequest) String() string {
 func (*ResetSecondFactorRequest) ProtoMessage() {}
 
 func (x *ResetSecondFactorRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[11]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -723,7 +638,7 @@ func (x *ResetSecondFactorRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetSecondFactorRequest.ProtoReflect.Descriptor instead.
 func (*ResetSecondFactorRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{11}
+	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ResetSecondFactorRequest) GetUserId() string {
@@ -744,7 +659,7 @@ type ResetAccessKeysRequest struct {
 
 func (x *ResetAccessKeysRequest) Reset() {
 	*x = ResetAccessKeysRequest{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[12]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -756,7 +671,7 @@ func (x *ResetAccessKeysRequest) String() string {
 func (*ResetAccessKeysRequest) ProtoMessage() {}
 
 func (x *ResetAccessKeysRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[12]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -769,7 +684,7 @@ func (x *ResetAccessKeysRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetAccessKeysRequest.ProtoReflect.Descriptor instead.
 func (*ResetAccessKeysRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{12}
+	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ResetAccessKeysRequest) GetUserId() string {
@@ -797,7 +712,7 @@ type ListUserOperationsRequest struct {
 
 func (x *ListUserOperationsRequest) Reset() {
 	*x = ListUserOperationsRequest{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[13]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -809,7 +724,7 @@ func (x *ListUserOperationsRequest) String() string {
 func (*ListUserOperationsRequest) ProtoMessage() {}
 
 func (x *ListUserOperationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[13]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -822,7 +737,7 @@ func (x *ListUserOperationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUserOperationsRequest.ProtoReflect.Descriptor instead.
 func (*ListUserOperationsRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{13}
+	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ListUserOperationsRequest) GetUserId() string {
@@ -865,7 +780,7 @@ type ListUserOperationsResponse struct {
 
 func (x *ListUserOperationsResponse) Reset() {
 	*x = ListUserOperationsResponse{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[14]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -877,7 +792,7 @@ func (x *ListUserOperationsResponse) String() string {
 func (*ListUserOperationsResponse) ProtoMessage() {}
 
 func (x *ListUserOperationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[14]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -890,7 +805,7 @@ func (x *ListUserOperationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUserOperationsResponse.ProtoReflect.Descriptor instead.
 func (*ListUserOperationsResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{14}
+	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ListUserOperationsResponse) GetOperations() []*operation.Operation {
@@ -925,15 +840,7 @@ const file_kaname_cloud_iam_v1_user_service_proto_rawDesc = "" +
 	"\x06filter\x18\x03 \x01(\tR\x06filter\"l\n" +
 	"\x11ListUsersResponse\x12/\n" +
 	"\x05users\x18\x01 \x03(\v2\x19.kaname.cloud.iam.v1.UserR\x05users\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xa3\x01\n" +
-	"\x11InviteUserRequest\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\x12\x14\n" +
-	"\x05email\x18\x02 \x01(\tR\x05email\x12!\n" +
-	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\x12\x1d\n" +
-	"\n" +
-	"project_id\x18\x04 \x01(\tR\tprojectId\x12\x17\n" +
-	"\arole_id\x18\x05 \x01(\tR\x06roleId\"M\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"M\n" +
 	"\x13ResendInviteRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1d\n" +
 	"\n" +
@@ -975,18 +882,14 @@ const file_kaname_cloud_iam_v1_user_service_proto_rawDesc = "" +
 	"\n" +
 	"operations\x18\x01 \x03(\v2\x1c.corelib.operation.OperationR\n" +
 	"operations\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\xdf\x16\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\x93\x15\n" +
 	"\vUserService\x12\x9c\x01\n" +
 	"\x03Get\x12#.kaname.cloud.iam.v1.GetUserRequest\x1a\x19.kaname.cloud.iam.v1.User\"U\x8a\xb5\x18\riam.users.get\x92\xb5\x18\x05v_get\x9a\xb5\x18\x13\n" +
 	"\biam_user\x12\auser_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02\x19\x12\x17/iam/v1/users/{user_id}\x12\xe7\x01\n" +
 	"\x0fGetByMembership\x12/.kaname.cloud.iam.v1.GetUserByMembershipRequest\x1a\x19.kaname.cloud.iam.v1.User\"\x87\x01\x8a\xb5\x18\x19iam.users.getByMembership\x92\xb5\x18\x0eprofile_reader\x9a\xb5\x18\x1b\n" +
 	"\n" +
 	"membership\x12\rmembership_id\xa2\xb5\x18\x011\xa8\xb5\x18\x01\x82\xd3\xe4\x93\x02*\x12(/iam/v1/memberships/{membership_id}/user\x12\x82\x01\n" +
-	"\x04List\x12%.kaname.cloud.iam.v1.ListUsersRequest\x1a&.kaname.cloud.iam.v1.ListUsersResponse\"+\x8a\xb5\x18\x0eiam.users.list\xb0\xb5\x18\x01\x82\xd3\xe4\x93\x02\x0f\x12\r/iam/v1/users\x12\xc9\x01\n" +
-	"\x06Invite\x12&.kaname.cloud.iam.v1.InviteUserRequest\x1a\x1c.corelib.operation.Operation\"y\x8a\xb5\x18\x10iam.users.invite\x92\xb5\x18\x06editor\x9a\xb5\x18\x15\n" +
-	"\aaccount\x12\n" +
-	"account_id\xa2\xb5\x18\x012\xb2\xd2*\x1a\n" +
-	"\x12InviteUserMetadata\x12\x04User\x82\xd3\xe4\x93\x02\x19:\x01*\"\x14/iam/v1/users:invite\x12\xea\x01\n" +
+	"\x04List\x12%.kaname.cloud.iam.v1.ListUsersRequest\x1a&.kaname.cloud.iam.v1.ListUsersResponse\"+\x8a\xb5\x18\x0eiam.users.list\xb0\xb5\x18\x01\x82\xd3\xe4\x93\x02\x0f\x12\r/iam/v1/users\x12\xea\x01\n" +
 	"\fResendInvite\x12(.kaname.cloud.iam.v1.ResendInviteRequest\x1a\x1c.corelib.operation.Operation\"\x91\x01\x8a\xb5\x18\x16iam.users.resendInvite\x92\xb5\x18\x06editor\x9a\xb5\x18\x15\n" +
 	"\aaccount\x12\n" +
 	"account_id\xa2\xb5\x18\x012\xb2\xd2*\x1c\n" +
@@ -1027,63 +930,60 @@ func file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP() []byte {
 	return file_kaname_cloud_iam_v1_user_service_proto_rawDescData
 }
 
-var file_kaname_cloud_iam_v1_user_service_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_kaname_cloud_iam_v1_user_service_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_kaname_cloud_iam_v1_user_service_proto_goTypes = []any{
 	(*GetUserRequest)(nil),               // 0: kaname.cloud.iam.v1.GetUserRequest
 	(*GetUserByMembershipRequest)(nil),   // 1: kaname.cloud.iam.v1.GetUserByMembershipRequest
 	(*ListUsersRequest)(nil),             // 2: kaname.cloud.iam.v1.ListUsersRequest
 	(*ListUsersResponse)(nil),            // 3: kaname.cloud.iam.v1.ListUsersResponse
-	(*InviteUserRequest)(nil),            // 4: kaname.cloud.iam.v1.InviteUserRequest
-	(*ResendInviteRequest)(nil),          // 5: kaname.cloud.iam.v1.ResendInviteRequest
-	(*UpdateUserRequest)(nil),            // 6: kaname.cloud.iam.v1.UpdateUserRequest
-	(*DeleteUserRequest)(nil),            // 7: kaname.cloud.iam.v1.DeleteUserRequest
-	(*RemoveUserFromAccountRequest)(nil), // 8: kaname.cloud.iam.v1.RemoveUserFromAccountRequest
-	(*BlockUserRequest)(nil),             // 9: kaname.cloud.iam.v1.BlockUserRequest
-	(*UnblockUserRequest)(nil),           // 10: kaname.cloud.iam.v1.UnblockUserRequest
-	(*ResetSecondFactorRequest)(nil),     // 11: kaname.cloud.iam.v1.ResetSecondFactorRequest
-	(*ResetAccessKeysRequest)(nil),       // 12: kaname.cloud.iam.v1.ResetAccessKeysRequest
-	(*ListUserOperationsRequest)(nil),    // 13: kaname.cloud.iam.v1.ListUserOperationsRequest
-	(*ListUserOperationsResponse)(nil),   // 14: kaname.cloud.iam.v1.ListUserOperationsResponse
-	nil,                                  // 15: kaname.cloud.iam.v1.UpdateUserRequest.LabelsEntry
-	nil,                                  // 16: kaname.cloud.iam.v1.UpdateUserRequest.AccessLabelsEntry
-	(*User)(nil),                         // 17: kaname.cloud.iam.v1.User
-	(*fieldmaskpb.FieldMask)(nil),        // 18: google.protobuf.FieldMask
-	(*operation.Operation)(nil),          // 19: corelib.operation.Operation
+	(*ResendInviteRequest)(nil),          // 4: kaname.cloud.iam.v1.ResendInviteRequest
+	(*UpdateUserRequest)(nil),            // 5: kaname.cloud.iam.v1.UpdateUserRequest
+	(*DeleteUserRequest)(nil),            // 6: kaname.cloud.iam.v1.DeleteUserRequest
+	(*RemoveUserFromAccountRequest)(nil), // 7: kaname.cloud.iam.v1.RemoveUserFromAccountRequest
+	(*BlockUserRequest)(nil),             // 8: kaname.cloud.iam.v1.BlockUserRequest
+	(*UnblockUserRequest)(nil),           // 9: kaname.cloud.iam.v1.UnblockUserRequest
+	(*ResetSecondFactorRequest)(nil),     // 10: kaname.cloud.iam.v1.ResetSecondFactorRequest
+	(*ResetAccessKeysRequest)(nil),       // 11: kaname.cloud.iam.v1.ResetAccessKeysRequest
+	(*ListUserOperationsRequest)(nil),    // 12: kaname.cloud.iam.v1.ListUserOperationsRequest
+	(*ListUserOperationsResponse)(nil),   // 13: kaname.cloud.iam.v1.ListUserOperationsResponse
+	nil,                                  // 14: kaname.cloud.iam.v1.UpdateUserRequest.LabelsEntry
+	nil,                                  // 15: kaname.cloud.iam.v1.UpdateUserRequest.AccessLabelsEntry
+	(*User)(nil),                         // 16: kaname.cloud.iam.v1.User
+	(*fieldmaskpb.FieldMask)(nil),        // 17: google.protobuf.FieldMask
+	(*operation.Operation)(nil),          // 18: corelib.operation.Operation
 }
 var file_kaname_cloud_iam_v1_user_service_proto_depIdxs = []int32{
-	17, // 0: kaname.cloud.iam.v1.ListUsersResponse.users:type_name -> kaname.cloud.iam.v1.User
-	18, // 1: kaname.cloud.iam.v1.UpdateUserRequest.update_mask:type_name -> google.protobuf.FieldMask
-	15, // 2: kaname.cloud.iam.v1.UpdateUserRequest.labels:type_name -> kaname.cloud.iam.v1.UpdateUserRequest.LabelsEntry
-	16, // 3: kaname.cloud.iam.v1.UpdateUserRequest.access_labels:type_name -> kaname.cloud.iam.v1.UpdateUserRequest.AccessLabelsEntry
-	19, // 4: kaname.cloud.iam.v1.ListUserOperationsResponse.operations:type_name -> corelib.operation.Operation
+	16, // 0: kaname.cloud.iam.v1.ListUsersResponse.users:type_name -> kaname.cloud.iam.v1.User
+	17, // 1: kaname.cloud.iam.v1.UpdateUserRequest.update_mask:type_name -> google.protobuf.FieldMask
+	14, // 2: kaname.cloud.iam.v1.UpdateUserRequest.labels:type_name -> kaname.cloud.iam.v1.UpdateUserRequest.LabelsEntry
+	15, // 3: kaname.cloud.iam.v1.UpdateUserRequest.access_labels:type_name -> kaname.cloud.iam.v1.UpdateUserRequest.AccessLabelsEntry
+	18, // 4: kaname.cloud.iam.v1.ListUserOperationsResponse.operations:type_name -> corelib.operation.Operation
 	0,  // 5: kaname.cloud.iam.v1.UserService.Get:input_type -> kaname.cloud.iam.v1.GetUserRequest
 	1,  // 6: kaname.cloud.iam.v1.UserService.GetByMembership:input_type -> kaname.cloud.iam.v1.GetUserByMembershipRequest
 	2,  // 7: kaname.cloud.iam.v1.UserService.List:input_type -> kaname.cloud.iam.v1.ListUsersRequest
-	4,  // 8: kaname.cloud.iam.v1.UserService.Invite:input_type -> kaname.cloud.iam.v1.InviteUserRequest
-	5,  // 9: kaname.cloud.iam.v1.UserService.ResendInvite:input_type -> kaname.cloud.iam.v1.ResendInviteRequest
-	6,  // 10: kaname.cloud.iam.v1.UserService.Update:input_type -> kaname.cloud.iam.v1.UpdateUserRequest
-	7,  // 11: kaname.cloud.iam.v1.UserService.Delete:input_type -> kaname.cloud.iam.v1.DeleteUserRequest
-	8,  // 12: kaname.cloud.iam.v1.UserService.RemoveFromAccount:input_type -> kaname.cloud.iam.v1.RemoveUserFromAccountRequest
-	9,  // 13: kaname.cloud.iam.v1.UserService.Block:input_type -> kaname.cloud.iam.v1.BlockUserRequest
-	10, // 14: kaname.cloud.iam.v1.UserService.Unblock:input_type -> kaname.cloud.iam.v1.UnblockUserRequest
-	11, // 15: kaname.cloud.iam.v1.UserService.ResetSecondFactor:input_type -> kaname.cloud.iam.v1.ResetSecondFactorRequest
-	12, // 16: kaname.cloud.iam.v1.UserService.ResetAccessKeys:input_type -> kaname.cloud.iam.v1.ResetAccessKeysRequest
-	13, // 17: kaname.cloud.iam.v1.UserService.ListOperations:input_type -> kaname.cloud.iam.v1.ListUserOperationsRequest
-	17, // 18: kaname.cloud.iam.v1.UserService.Get:output_type -> kaname.cloud.iam.v1.User
-	17, // 19: kaname.cloud.iam.v1.UserService.GetByMembership:output_type -> kaname.cloud.iam.v1.User
-	3,  // 20: kaname.cloud.iam.v1.UserService.List:output_type -> kaname.cloud.iam.v1.ListUsersResponse
-	19, // 21: kaname.cloud.iam.v1.UserService.Invite:output_type -> corelib.operation.Operation
-	19, // 22: kaname.cloud.iam.v1.UserService.ResendInvite:output_type -> corelib.operation.Operation
-	19, // 23: kaname.cloud.iam.v1.UserService.Update:output_type -> corelib.operation.Operation
-	19, // 24: kaname.cloud.iam.v1.UserService.Delete:output_type -> corelib.operation.Operation
-	19, // 25: kaname.cloud.iam.v1.UserService.RemoveFromAccount:output_type -> corelib.operation.Operation
-	19, // 26: kaname.cloud.iam.v1.UserService.Block:output_type -> corelib.operation.Operation
-	19, // 27: kaname.cloud.iam.v1.UserService.Unblock:output_type -> corelib.operation.Operation
-	19, // 28: kaname.cloud.iam.v1.UserService.ResetSecondFactor:output_type -> corelib.operation.Operation
-	19, // 29: kaname.cloud.iam.v1.UserService.ResetAccessKeys:output_type -> corelib.operation.Operation
-	14, // 30: kaname.cloud.iam.v1.UserService.ListOperations:output_type -> kaname.cloud.iam.v1.ListUserOperationsResponse
-	18, // [18:31] is the sub-list for method output_type
-	5,  // [5:18] is the sub-list for method input_type
+	4,  // 8: kaname.cloud.iam.v1.UserService.ResendInvite:input_type -> kaname.cloud.iam.v1.ResendInviteRequest
+	5,  // 9: kaname.cloud.iam.v1.UserService.Update:input_type -> kaname.cloud.iam.v1.UpdateUserRequest
+	6,  // 10: kaname.cloud.iam.v1.UserService.Delete:input_type -> kaname.cloud.iam.v1.DeleteUserRequest
+	7,  // 11: kaname.cloud.iam.v1.UserService.RemoveFromAccount:input_type -> kaname.cloud.iam.v1.RemoveUserFromAccountRequest
+	8,  // 12: kaname.cloud.iam.v1.UserService.Block:input_type -> kaname.cloud.iam.v1.BlockUserRequest
+	9,  // 13: kaname.cloud.iam.v1.UserService.Unblock:input_type -> kaname.cloud.iam.v1.UnblockUserRequest
+	10, // 14: kaname.cloud.iam.v1.UserService.ResetSecondFactor:input_type -> kaname.cloud.iam.v1.ResetSecondFactorRequest
+	11, // 15: kaname.cloud.iam.v1.UserService.ResetAccessKeys:input_type -> kaname.cloud.iam.v1.ResetAccessKeysRequest
+	12, // 16: kaname.cloud.iam.v1.UserService.ListOperations:input_type -> kaname.cloud.iam.v1.ListUserOperationsRequest
+	16, // 17: kaname.cloud.iam.v1.UserService.Get:output_type -> kaname.cloud.iam.v1.User
+	16, // 18: kaname.cloud.iam.v1.UserService.GetByMembership:output_type -> kaname.cloud.iam.v1.User
+	3,  // 19: kaname.cloud.iam.v1.UserService.List:output_type -> kaname.cloud.iam.v1.ListUsersResponse
+	18, // 20: kaname.cloud.iam.v1.UserService.ResendInvite:output_type -> corelib.operation.Operation
+	18, // 21: kaname.cloud.iam.v1.UserService.Update:output_type -> corelib.operation.Operation
+	18, // 22: kaname.cloud.iam.v1.UserService.Delete:output_type -> corelib.operation.Operation
+	18, // 23: kaname.cloud.iam.v1.UserService.RemoveFromAccount:output_type -> corelib.operation.Operation
+	18, // 24: kaname.cloud.iam.v1.UserService.Block:output_type -> corelib.operation.Operation
+	18, // 25: kaname.cloud.iam.v1.UserService.Unblock:output_type -> corelib.operation.Operation
+	18, // 26: kaname.cloud.iam.v1.UserService.ResetSecondFactor:output_type -> corelib.operation.Operation
+	18, // 27: kaname.cloud.iam.v1.UserService.ResetAccessKeys:output_type -> corelib.operation.Operation
+	13, // 28: kaname.cloud.iam.v1.UserService.ListOperations:output_type -> kaname.cloud.iam.v1.ListUserOperationsResponse
+	17, // [17:29] is the sub-list for method output_type
+	5,  // [5:17] is the sub-list for method input_type
 	5,  // [5:5] is the sub-list for extension type_name
 	5,  // [5:5] is the sub-list for extension extendee
 	0,  // [0:5] is the sub-list for field type_name
@@ -1101,7 +1001,7 @@ func file_kaname_cloud_iam_v1_user_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kaname_cloud_iam_v1_user_service_proto_rawDesc), len(file_kaname_cloud_iam_v1_user_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   17,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

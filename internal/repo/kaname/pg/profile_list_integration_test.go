@@ -138,7 +138,7 @@ func TestMembershipProfileList(t *testing.T) {
 	probe := unusedPageRelations{t}
 	list := userapp.NewListUsersUseCase(repo).WithRelationStore(probe).WithListScanRecorder(recorder)
 	point := userapp.NewGetUserByMembershipUseCase(repo).WithRelationStore(probe)
-	h := userapp.NewHandler(nil, list, nil, nil, nil, nil, nil, nil).WithGetByMembership(point)
+	h := userapp.NewHandler(nil, list, nil, nil, nil, nil, nil).WithGetByMembership(point)
 
 	scoped := &iamv1.ListUsersRequest{AccountId: r.a, PageSize: 1, Filter: `search="s31-page-"`}
 	for i, record := range visible {

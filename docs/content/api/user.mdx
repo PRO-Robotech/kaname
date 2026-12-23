@@ -22,7 +22,7 @@ import dedent from 'ts-dedent'
 
 Пользователи заводятся не через `Create`. Человек заводит себя сам регистрацией на
 [полосе входа](/api/auth-lane), и регистрация той же транзакцией заводит ему личный аккаунт; в
-**чужой** аккаунт он попадает **приглашением** (`Invite`) по email: backend
+**чужой** аккаунт он попадает **приглашением** (`MembershipService.Create`) по email: backend
 создаёт строку личности (если её ещё нет) и членство в аккаунте, которое становится `ACTIVE`,
 когда приглашённый подтвердит этот адрес на полосе входа; у человека с уже активной личностью —
 сразу. Публичного `Create` нет (раздел «Методы» ниже).
@@ -100,13 +100,13 @@ import dedent from 'ts-dedent'
 
 ## Методы
 
-`UserService` — чтение (`Get`/`List`), приглашение (`Invite`), исключение из аккаунта
+`UserService` — чтение (`Get`/`List`), повторная отправка письма (`ResendInvite`), исключение из аккаунта
 (`RemoveFromAccount`), обновление меток (`Update`), запрет и разрешение входа
 (`Block`/`Unblock`), сброс второго фактора (`ResetSecondFactor`), сброс ключей доступа
 (`ResetAccessKeys`), удаление личности
 (`Delete`) и журнал операций. Классического `Create` нет. Личность заводят два пути, и
 перечень закрыт: регистрация без приглашения на [полосе входа](/api/auth-lane)
-(`POST /iam/v1/auth/register`) и приглашение (`Invite`).
+(`POST /iam/v1/auth/register`) и приглашение (`MembershipService.Create`).
 
 :::info Что чьё
 
@@ -115,7 +115,7 @@ import dedent from 'ts-dedent'
 
 | действие | чьё | что затрагивает |
 |---|---|---|
-| `Invite` / `RemoveFromAccount` | **аккаунта** (`editor` / `member_remover`) | участие человека в **этом** аккаунте |
+| `MembershipService.Create` / `RemoveFromAccount` | **аккаунта** (`editor` / `member_remover`) | участие человека в **этом** аккаунте |
 | `Update` (метки) | **облака** (`record_writer`) | запись личности — во всех её аккаунтах |
 | `Block` / `Unblock` | **облака** (`identity_suspender`) | вход на платформу целиком |
 | `ResetSecondFactor` | **облака** (`identity_suspender`) | второй фактор личности и все её сессии |
@@ -232,66 +232,19 @@ import dedent from 'ts-dedent'
 
 </ApiOperation>
 
-### Invite — пригласить пользователя {#invite}
+### Приглашение в аккаунт {#invite}
 
-<ApiOperation method="POST" endpoint="/iam/v1/users:invite" async>
-
-Приглашает пользователя по email: создаётся `PENDING`-строка. Идемпотентно — повторное
-приглашение уже приглашённого возвращает `Operation` без дублирования. Опционально — сразу
-выдать роль на проекте (`projectId` + `roleId`), тогда AccessBinding создаётся атомарно.
-Требует `editor` на аккаунте и **уровень аутентификации `2`** — это поверхность выдачи прав,
-и порог у неё тот же, что у `AccessBindingService.Create` ([step-up](/architecture/authz#step-up)).
-Асинхронно (`response: User`).
-
-:::note У глагола есть преемник на ресурсе членства
-Тот же поток доступен как [`MembershipService.Create`](/api/membership#create) —
-`POST /iam/v1/memberships`, `response: Membership`. Оба глагола живут рядом до снятия
-`InviteUserRequest`; на одну пару «человек × аккаунт» любым из них приходится одно членство.
-Новым клиентам — преемник: он отвечает членством, то есть тем, что и заводится.
-:::
-
-<CodeBlock language="bash">
-  {dedent`
-    curl -X POST 'http://localhost:18080/iam/v1/users:invite' \\
-      -H 'Authorization: Bearer <JWT>' \\
-      -H 'Content-Type: application/json' \\
-      -d '{
-            "accountId": "acc2bkd71802av7dywa8",
-            "email": "dev@acme.example",
-            "displayName": "Dev One"
-          }'
-  `}
-</CodeBlock>
-
-Дождитесь успешного исхода [операции](/api/operations). Проверьте пользователя
-по адресу в списке нужного аккаунта и его членство в этом аккаунте. Публичная
-квитанция не раскрывает предварительный ID или ссылку первого входа.
-Служба сама отправляет приглашение через очередь.
-
-**Когда письмо уходит — одно правило на оба глагола** (`Invite` и
-[`MembershipService.Create`](/api/membership#create) — один поток, измерено по коду
-`internal/apps/kaname/api/user/invite.go`): письмо ставится в очередь, пока личность ещё **не
-активирована** (`inviteStatus = PENDING`), — и на первом приглашении, и на **повторном** того же
-адреса в тот же аккаунт, в пределах ограничения частоты `invite.mailRateLimit`. Активной
-личности (`ACTIVE`) и заблокированной письмо не уходит: приглашать некуда. В боевом режиме без
-`inviteMail.relay` и `inviteMail.from` служба не стартует; вне его письмо не уходит, и это
-видно счётчиком исходов отправки. Ссылку на страницу входа письмо несёт, если объявлен `inviteMail.loginUrl`;
-одноразового предъявителя оно не несёт — доступ даёт владение почтовым ящиком.
-
-Срок приглашения общий для всех членств пользователя. Для `PENDING` оба глагола сохраняют
-более дальний срок и проверяют полномочия перед продлением. При создании и повторе
-приглашения в дополнительный аккаунт без роли на проекте действует
-[правило сохранения действующего срока](/api/membership#create).
-Срок у активной или заблокированной личности остаётся прежним. `ResendInvite` срока не меняет.
-
-</ApiOperation>
+Для приглашения вызовите [`MembershipService.Create`](/api/membership#create).
+Метод создаёт членство по адресу электронной почты. Повторный вызов для той
+же пары сохраняет ID членства. Чтобы повторить отправку письма без продления
+срока приглашения, используйте `ResendInvite`.
 
 ### ResendInvite — отправить письмо приглашения ещё раз {#resend-invite}
 
 <ApiOperation method="POST" endpoint="/iam/v1/users/{user_id}:resendInvite" async>
 
 Письмо приглашения уходит ещё раз тому, кто приглашён в названный аккаунт и ещё не выкупил
-приглашение. Требует `editor` на аккаунте и уровень `2` — то же, что у `Invite`. Асинхронно
+приглашение. Требует `editor` на аккаунте и уровень `2` — то же, что у `MembershipService.Create`. Асинхронно
 (`response: User`, `metadata: ResendInviteMetadata{userId, accountId}`).
 
 <CodeBlock language="bash">
@@ -308,7 +261,7 @@ import dedent from 'ts-dedent'
 `FAILED_PRECONDITION`; срок приглашения истёк — `FAILED_PRECONDITION` с указанием пригласить
 заново (срок есть свойство выдачи, и повтор письма его не двигает).
 
-**Ограничение частоты** стоит на обоих глаголах, отправляющих письмо, — `Invite` и
+**Ограничение частоты** стоит на обоих глаголах, отправляющих письмо, — `MembershipService.Create` и
 `ResendInvite`: одному адресу за окно уходит не больше `invite.mailRateLimit.maxPerWindow`
 писем (умолчание три в час). Сверх нормы вызов отвечает так же, как в норме, а письмо не
 отправляется — отказ по частоте не является оракулом; оператор видит его счётчиком
@@ -360,7 +313,7 @@ account/project). Identity-поля (`externalId` и прочие, заводи�
 своих аккаунтах человек продолжает работать с той же записью — тот же `id`, та же почта, то
 же состояние, те же метки.
 
-Требует `member_remover` на **аккаунте** — по определению тот же круг, что у `Invite`.
+Требует `member_remover` на **аккаунте** — по определению тот же круг, что у `MembershipService.Create`.
 Тело обязано называть `accountId`: членство есть пара, и вывести вторую половину из первой
 нельзя. Асинхронно.
 
@@ -523,9 +476,7 @@ ACCESS_KEYS_NOT_ENROLLED` и текстом `user has no access key to reset`: �
   <tbody>
     <tr><td>Get/Update/Delete несуществующего пользователя</td><td><code>NOT_FOUND</code></td><td><code>"User &lt;id&gt; not found"</code></td></tr>
     <tr><td>Identity-поле в <code>updateMask</code></td><td><code>INVALID_ARGUMENT</code></td><td><code>"&lt;field&gt; is immutable after User.Create"</code></td></tr>
-    <tr><td>Invite без <code>editor</code> на аккаунте</td><td><code>PERMISSION_DENIED</code></td><td>Приглашать может только editor/admin аккаунта</td></tr>
-    <tr><td>Invite без <code>accountId</code></td><td><code>PERMISSION_DENIED</code> через край · <code>INVALID_ARGUMENT</code> на собственном фронте</td><td>Две полосы: край отвергает вызов без области до сервиса; собственный REST-фронт службы (<code>:9098</code>) доводит до сервиса, и тот отвечает синхронно <code>"Illegal argument account_id: required"</code></td></tr>
-    <tr><td>Invite сессией уровня <code>1</code> либо базовым токеном</td><td><code>UNAUTHENTICATED</code></td><td>Порог <code>2</code>. Сессии и JWT доступа — <a href="/api/rest-surface#step-up">указание повысить уровень</a> (текст называет шаг, вызов несёт <code>acr_values</code>); базовому токену, у которого церемонии повышения нет, — ответ, неотличимый от негодного удостоверения, намеренно. Форма та же, что у <a href="/api/membership#create"><code>MembershipService.Create</code></a>: порог у обоих глаголов один</td></tr>
+
     <tr><td>List без <code>accountId</code> (обычный пользователь)</td><td><code>INVALID_ARGUMENT</code></td><td>Scope-фильтр требует аккаунт</td></tr>
     <tr><td><code>Delete</code> личности, владеющей аккаунтом</td><td><code>FAILED_PRECONDITION</code></td><td><code>"User &lt;id&gt; owns accounts and cannot be deleted: delete Account &lt;A&gt; first (accounts owned: &lt;N&gt;)"</code> в исходе операции, <code>REFERENCE_IN_USE</code>, <code>metadata.resource_type = account</code> — сначала удалите аккаунт</td></tr>
     <tr><td><code>Delete</code> личности с действующей выдачей либо членством в группе</td><td><code>FAILED_PRECONDITION</code></td><td><code>"User &lt;id&gt; has active access bindings and cannot be deleted: AccessBinding &lt;B&gt; on &lt;type&gt; &lt;id&gt; is revoked by an administrator of that &lt;type&gt; (active bindings: &lt;N&gt;)"</code> · <code>"User &lt;id&gt; is a member of one or more groups and cannot be deleted: Group &lt;G&gt; removes the member by its administrator (groups: &lt;N&gt;)"</code>; <code>REFERENCE_IN_USE</code>, <code>metadata.resource_type</code> — <code>access_binding</code> · <code>group</code>; снять выдачу или членство может только администратор её области или группы; отозванная выдача не держит</td></tr>

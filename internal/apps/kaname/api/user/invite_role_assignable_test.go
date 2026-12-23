@@ -36,6 +36,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -134,7 +135,7 @@ func inviteCtx() context.Context {
 
 func inviteWith(r domain.Role) (*operations.Operation, error) {
 	uc := NewInviteUserUseCase(&inviteRoleRepo{role: r}, nil, allowChecker{})
-	return uc.Execute(inviteCtx(), InviteUserInput{
+	return uc.CreateMembership(inviteCtx(), membershipapp.CreateInput{
 		AccountID: inviterAccount,
 		Email:     "invitee@example.test",
 		ProjectID: inviteProject,

@@ -6,31 +6,22 @@ package user
 // create_membership_outcome_test.go — ИСХОД, а не вызов: `MembershipService.Create`
 // на живой базе (kaname#181, предикат снятия пп. 3–4; IAM-ID-1-01/-02/-05).
 //
-// Утверждается СОСТОЯНИЕ таблиц и то, что видит `MembershipService.List`
-// названного аккаунта, — а не то, что писатель не отказал. «Не отказал» зеленело
-// бы и тогда, когда членство не появилось вовсе, и тогда, когда второй глагол
-// завёл бы вторую строку.
-//
-// Два глагола на одну пару «человек × аккаунт» дают ОДНУ строку членства В
-// ЛЮБОМ ПОРЯДКЕ, и оба порядка прогоняются: порядок — тот единственный факт,
-// которым положительный близнец отличается от своего зеркала.
-//
-// Предел письма приглашения провязан пробам как УСЛОВИЕ прохождения глагола, а
-// не как предмет: без него настоящий писатель отвергает намерение («there is no
-// value meaning «unlimited»»), отказ прячется за фиксированным INTERNAL, и
-// приглашение не проходит — решение kacho#1774 (Р22, MAIL-25), а не умолчание.
-// Величина та же, что у модульных проб (`cmMailLimit`); наблюдатель исходов не
-// нужен — исход письма здесь не утверждается.
+// Проверки смотрят на строки в базе и в `MembershipService.List`.
+// Повторное создание сохраняет идентификаторы человека и членства, в том числе
+// для уже существующей строки приглашения. Создание членства во втором
+// аккаунте сохраняет первое членство.
 
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	coredb "github.com/PRO-Robotech/corelib/db"
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/pgtest"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -75,10 +66,10 @@ func membershipOf(t *testing.T, ops *fakeUsrOps, op *operations.Operation) *iamv
 	return m
 }
 
-// TestIntegration_KAN181_CreateMembershipThenInviteIsOneRow проверяет
+// TestIntegration_KAN181_RepeatedCreateMembershipKeepsOneRow проверяет
 // переиспользование человека и членства в аккаунте A (IAM-ID1-MBR-CREATE-OK)
 // и сохранение ID членства A после записи в B (IAM-ID1-MBR-CREATE-SECOND-ACCOUNT).
-func TestIntegration_KAN181_CreateMembershipThenInviteIsOneRow(t *testing.T) {
+func TestIntegration_KAN181_RepeatedCreateMembershipKeepsOneRow(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test (requires Docker)")
 	}
@@ -94,7 +85,6 @@ func TestIntegration_KAN181_CreateMembershipThenInviteIsOneRow(t *testing.T) {
 	ctx = operations.WithPrincipal(ctx, operations.Principal{Type: "user", ID: string(admin)})
 	const email = domain.Email("fresh-cm1@example.com")
 
-	// ── новый глагол ─────────────────────────────────────────────────────────
 	op, err := uc.CreateMembership(ctx, membershipapp.CreateInput{AccountID: acc, Email: email})
 	require.NoError(t, err)
 	metadata := &iamv1.CreateMembershipMetadata{}
@@ -115,25 +105,6 @@ func TestIntegration_KAN181_CreateMembershipThenInviteIsOneRow(t *testing.T) {
 	assert.Equal(t, created.GetId(), string(rows[0].ID), "ответ операции и список называют ОДНУ строку")
 	assert.Equal(t, domain.MembershipStatePending, rows[0].State)
 
-	// ── повтор ПРЕЖНИМ глаголом той же пары ──────────────────────────────────
-	op2, err := uc.Execute(ctx, InviteUserInput{AccountID: acc, Email: email})
-	require.NoError(t, err)
-	done2 := awaitUsrOp(t, ops, op2.ID)
-	require.Nil(t, done2.Error)
-	invited := &iamv1.User{}
-	require.NoError(t, done2.Response.UnmarshalTo(invited))
-	assert.Equal(t, string(uid), invited.GetId())
-
-	assert.Equal(t, 1, countRows(t, ctx, pool,
-		`SELECT count(*) FROM kaname.memberships WHERE user_id = $1 AND account_id = $2`, string(uid), string(acc)),
-		"два глагола на одну пару — ОДНО членство")
-	assert.Equal(t, 1, countRows(t, ctx, pool,
-		`SELECT count(*) FROM kaname.users WHERE lower(email) = lower($1)`, string(email)),
-		"строка человека одна")
-	again := listedMemberships(t, ctx, repo, acc, uid)
-	require.Len(t, again, 1)
-	assert.Equal(t, created.GetId(), string(again[0].ID), "идентификатор членства переиспользуется")
-
 	repeatOp, err := uc.CreateMembership(ctx, membershipapp.CreateInput{AccountID: acc, Email: email})
 	require.NoError(t, err)
 	repeatMetadata := &iamv1.CreateMembershipMetadata{}
@@ -143,6 +114,16 @@ func TestIntegration_KAN181_CreateMembershipThenInviteIsOneRow(t *testing.T) {
 	repeated := membershipOf(t, ops, repeatOp)
 	assert.Equal(t, created.GetId(), repeated.GetId())
 	assert.Equal(t, string(uid), repeated.GetUserId())
+
+	assert.Equal(t, 1, countRows(t, ctx, pool,
+		`SELECT count(*) FROM kaname.memberships WHERE user_id = $1 AND account_id = $2`, string(uid), string(acc)),
+		"повторное создание сохраняет одно членство")
+	assert.Equal(t, 1, countRows(t, ctx, pool,
+		`SELECT count(*) FROM kaname.users WHERE lower(email) = lower($1)`, string(email)),
+		"строка человека одна")
+	again := listedMemberships(t, ctx, repo, acc, uid)
+	require.Len(t, again, 1)
+	assert.Equal(t, created.GetId(), string(again[0].ID), "идентификатор членства переиспользуется")
 
 	t.Run("second-account-keeps-first-membership-id", func(t *testing.T) {
 		beforeB := listedMemberships(t, ctx, repo, acc, uid)
@@ -177,10 +158,9 @@ func TestIntegration_KAN181_CreateMembershipThenInviteIsOneRow(t *testing.T) {
 	})
 }
 
-// TestIntegration_KAN181_InviteThenCreateMembershipIsOneRow — ЗЕРКАЛО: порядок
-// обратный, исход тот же. Без него «не удваивает» было бы свойством одного
-// порядка вызовов.
-func TestIntegration_KAN181_InviteThenCreateMembershipIsOneRow(t *testing.T) {
+// TestIntegration_KAN181_CreateMembershipReusesExistingPendingMembership
+// проверяет приглашение, сохранённое писателем до вызова Create.
+func TestIntegration_KAN181_CreateMembershipReusesExistingPendingMembership(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test (requires Docker)")
 	}
@@ -196,13 +176,21 @@ func TestIntegration_KAN181_InviteThenCreateMembershipIsOneRow(t *testing.T) {
 	ctx = operations.WithPrincipal(ctx, operations.Principal{Type: "user", ID: string(admin)})
 	const email = domain.Email("fresh-cm2@example.com")
 
-	op1, err := uc.Execute(ctx, InviteUserInput{AccountID: acc, Email: email})
+	w, err := repo.Writer(ctx)
 	require.NoError(t, err)
-	done1 := awaitUsrOp(t, ops, op1.ID)
-	require.Nil(t, done1.Error)
-	invited := &iamv1.User{}
-	require.NoError(t, done1.Response.UnmarshalTo(invited))
-	uid := domain.UserID(invited.GetId())
+	t.Cleanup(func() { _ = w.Rollback(ctx) })
+	invited, inserted, err := w.UsersW().InsertPending(ctx, domain.User{
+		ID:           domain.UserID(ids.NewID(domain.PrefixUser)),
+		AccountID:    acc,
+		Email:        email,
+		DisplayName:  "Previously Invited",
+		InviteStatus: domain.InviteStatusPending,
+		InvitedBy:    admin,
+	}, time.Time{})
+	require.NoError(t, err)
+	require.True(t, inserted)
+	require.NoError(t, w.Commit(ctx))
+	uid := invited.ID
 	before := listedMemberships(t, ctx, repo, acc, uid)
 	require.Len(t, before, 1)
 
@@ -210,14 +198,14 @@ func TestIntegration_KAN181_InviteThenCreateMembershipIsOneRow(t *testing.T) {
 	require.NoError(t, err)
 	created := membershipOf(t, ops, op2)
 	assert.Equal(t, string(before[0].ID), created.GetId(),
-		"повтор новым глаголом отвечает ТОЙ ЖЕ строкой — идентификатор вычислен из пары")
+		"повторное создание отвечает той же строкой членства")
 	assert.Equal(t, string(uid), created.GetUserId(), "человек тот же")
 	assert.Equal(t, 1, countRows(t, ctx, pool,
 		`SELECT count(*) FROM kaname.memberships WHERE user_id = $1 AND account_id = $2`, string(uid), string(acc)))
 }
 
 // TestIntegration_KAN181_KnownEmailIntoSecondAccountKeepsOneUserRow —
-// IAM-ID-1-02 новым глаголом: у человека, действующего в A, приглашение в B
+// IAM-ID-1-02: у человека, действующего в A, приглашение в B
 // строки НЕ заводит, а добавляет членство в B — сразу ACTIVE (предикат п. 4).
 func TestIntegration_KAN181_KnownEmailIntoSecondAccountKeepsOneUserRow(t *testing.T) {
 	if testing.Short() {

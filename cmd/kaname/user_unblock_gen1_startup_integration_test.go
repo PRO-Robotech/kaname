@@ -138,7 +138,7 @@ func testSignedUserUnblockStartup(t *testing.T, phase string, ownedHome bool) {
 		require.NoError(t, err)
 		block = userapp.NewBlockUserUseCase(primary, repo).WithIdentityLifecycleWriter(admission)
 	}
-	svcs := &services{userHandler: userapp.NewHandler(userapp.NewGetUserUseCase(primary), nil, nil, nil, nil, block,
+	svcs := &services{userHandler: userapp.NewHandler(userapp.NewGetUserUseCase(primary), nil, nil, nil, block,
 		userapp.NewUnblockUserUseCase(primary, ops), nil)}
 	var publicationPin grpc.UnaryServerInterceptor
 	if full {

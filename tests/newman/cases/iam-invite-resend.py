@@ -8,8 +8,8 @@ ID-MAIL-1, §10 п. 9; MAIL-36, MAIL-37, MAIL-38, MAIL-25; задача прод
 
 Что утверждается, каждое отрицание — в паре с положительным контролем:
 
-  RESEND-OK      приглашение свежего адреса → повторная отправка → Operation
-                 done без ошибки, ответ — строка человека (MAIL-38).
+  RESEND-OK      MembershipService.Create для свежего адреса → повторная отправка →
+                 публичная квитанция Operation с done без ошибки (MAIL-38).
   RESEND-SAME    приглашение того же адреса повторяется — исход тот, который
                  объявляет контракт (Operation done), а не отказ по уникальности
                  (MAIL-36); повторные отправки СВЕРХ ограничения частоты отвечают
@@ -56,7 +56,7 @@ def _poll_op(op_var):
         "pm.environment.unset('_pollStarted');",
         "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
         "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-        "pm.test('operation carries the response row', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
+        "pm.test('operation carries the success receipt', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
     ]
 
 
@@ -65,7 +65,7 @@ def _invite(tag, out_var):
         Step(
             name=f"invite-{tag}",
             method="POST",
-            path="/iam/v1/users:invite",
+            path="/iam/v1/memberships",
             body={"accountId": "{{accountAId}}", "email": f"resend-{tag}-{{{{runId}}}}@kacho.local"},
             auth="jwtAccountAdminA",
             test_script=[
@@ -108,7 +108,7 @@ def _poll(name, op_var):
 # ---------------------------------------------------------------------------
 CASES.append(Case(
     id="IAM-USR-RESEND-OK",
-    title="Пригласить свежий адрес → ResendInvite → Operation done, ответ — строка (MAIL-38)",
+    title="Пригласить свежий адрес → ResendInvite → публичная квитанция без ошибки (MAIL-38)",
     classes=["CRUD"],
     priority="P0",
     steps=[
@@ -120,9 +120,9 @@ CASES.append(Case(
 
 # ---------------------------------------------------------------------------
 # MAIL-36 / MAIL-25: повтор приглашения идемпотентен; отправки сверх нормы
-# отвечают тем же исходом. Умолчание нормы — 3 письма в час на адрес
-# (invite.mail-rate-limit); приглашение — первое письмо, две повторные — норма,
-# третья и четвёртая — сверх нормы, и исход у них ТОТ ЖЕ.
+# отвечают тем же исходом. При профиле по умолчанию (3 письма в час на адрес)
+# два Create для PENDING-адреса и первый ResendInvite заполняют окно. Следующие
+# ResendInvite проверяют ту же публичную квитанцию после заполнения окна.
 CASES.append(Case(
     id="IAM-USR-RESEND-SAME-OUTCOME",
     title="Повтор приглашения идемпотентен; отправки сверх нормы неотличимы от нормы (MAIL-36, MAIL-25)",
@@ -134,7 +134,7 @@ CASES.append(Case(
             Step(
                 name="invite-same-again",
                 method="POST",
-                path="/iam/v1/users:invite",
+                path="/iam/v1/memberships",
                 body={"accountId": "{{accountAId}}", "email": "resend-same-{{runId}}@kacho.local"},
                 auth="jwtAccountAdminA",
                 test_script=[

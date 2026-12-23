@@ -11,12 +11,14 @@ import (
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type inviteRetirementReport struct {
@@ -74,17 +76,17 @@ func TestInviteRetirementReportUsesCompletePrimarySnapshot(t *testing.T) {
 	}
 
 	repo := operations.NewRepo(pool, "kaname")
-	insert := func(t *testing.T, metadata proto.Message, alternateURL bool) operations.Operation {
+	insert := func(t *testing.T, metadata *anypb.Any) operations.Operation {
 		t.Helper()
-		op, err := operations.NewFromContext(ctx, "iop", "test invite metadata", metadata)
+		op, err := operations.NewFromContext(ctx, "iop", "test invite metadata", nil)
 		require.NoError(t, err)
-		if alternateURL {
-			op.Metadata.TypeUrl = "legacy.example/types/" + string(metadata.ProtoReflect().Descriptor().FullName())
-		}
+		op.Metadata = metadata
 		require.NoError(t, repo.Create(ctx, op))
 		return op
 	}
-	insert(t, &iamv1.CreateMembershipMetadata{AccountId: ids.NewID(domain.PrefixAccount), UserId: ids.NewID(domain.PrefixUser)}, false)
+	current, err := anypb.New(&iamv1.CreateMembershipMetadata{AccountId: ids.NewID(domain.PrefixAccount), UserId: ids.NewID(domain.PrefixUser)})
+	require.NoError(t, err)
+	insert(t, current)
 	for _, tc := range []struct {
 		name, input string
 		elapsed     time.Duration
@@ -122,12 +124,14 @@ func TestInviteRetirementReportUsesCompletePrimarySnapshot(t *testing.T) {
 		})
 	}
 
-	metadata := &iamv1.InviteUserMetadata{UserId: ids.NewID(domain.PrefixUser), AccountId: ids.NewID(domain.PrefixAccount)}
-	done := insert(t, metadata, false)
-	reply, err := anypb.New(&iamv1.User{Id: metadata.GetUserId()})
+	const oldType = "kaname.cloud.iam.v1.InviteUserMetadata"
+	const oldUser = "usr00000000000000001"
+	// Raw snapshots of the archived message, ordering user_id before account_id.
+	done := insert(t, &anypb.Any{TypeUrl: "type.googleapis.com/" + oldType, Value: []byte("\x0a\x14" + oldUser + "\x12\x14acc00000000000000001")})
+	reply, err := anypb.New(&iamv1.User{Id: oldUser})
 	require.NoError(t, err)
 	require.NoError(t, repo.MarkDone(ctx, done.ID, reply))
-	pending := insert(t, &iamv1.InviteUserMetadata{UserId: ids.NewID(domain.PrefixUser), AccountId: ids.NewID(domain.PrefixAccount)}, true)
+	pending := insert(t, &anypb.Any{TypeUrl: "legacy.example/types/" + oldType, Value: []byte("\x0a\x14usr00000000000000002\x12\x14acc00000000000000002")})
 
 	t.Run("remaining rows block regardless of time", func(t *testing.T) {
 		tx, now := snapshot(t, database)
@@ -146,6 +150,10 @@ func TestInviteRetirementReportUsesCompletePrimarySnapshot(t *testing.T) {
 		require.True(t, stored.Done)
 		require.True(t, proto.Equal(done.Metadata, stored.Metadata))
 		require.True(t, proto.Equal(reply, stored.Response))
+		history := shared.HistoryOperationToProto(stored)
+		require.Equal(t, "Invite", history.GetDescription())
+		require.Nil(t, history.GetMetadata())
+		require.True(t, history.GetResponse().MessageIs(&emptypb.Empty{}))
 		open, err := repo.Get(ctx, pending.ID)
 		require.NoError(t, err)
 		require.False(t, open.Done)

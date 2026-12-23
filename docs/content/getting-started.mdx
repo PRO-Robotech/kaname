@@ -240,7 +240,7 @@ Production-режим обязывает mTLS на публичном и interna
 <CodeBlock language="bash">
   {dedent`
     # интерактивной сессией уровня 2 — печенье kaname_session=…
-    curl -X POST 'http://localhost:18080/iam/v1/users:invite' \\
+    curl -X POST 'http://localhost:18080/iam/v1/memberships' \\
       -H "Cookie: $SESSION_COOKIE" \\
       -H 'Content-Type: application/json' \\
       -d '{

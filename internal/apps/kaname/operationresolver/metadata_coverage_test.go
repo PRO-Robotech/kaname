@@ -106,7 +106,6 @@ var unresolvedMetadata = []string{
 	// Увидеть это удалось не сразу: проба спрашивала координату дерева платформы
 	// и пропускала себя целиком, поэтому самоистечение сработало МОЛЧА и
 	// пролежало непрочитанным (kaname#108).
-	"InviteUserMetadata",
 	"IssueSAKeyMetadata",
 	"IssueUserTokenMetadata",
 	"RemoveGroupMemberMetadata",

@@ -8,14 +8,12 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
-// GrantDeclarations описывает все публичные операции членства по их
-// исполняемым путям. Создание использует общий поток user.InviteUserUseCase;
-// декларация не меняет его политику приглашения и выдачи роли.
+// GrantDeclarations описывает исполняемые пути публичных операций членства.
 func GrantDeclarations() []grantpolicy.CatalogDeclaration {
 	return []grantpolicy.CatalogDeclaration{
 		{
-			// Общий с User.Invite подписанный сценарий проверяет Grant на новое
-			// членство, в том числе без проекта, и на дополнительную выдачу.
+			// Подписанный писатель проверяет Grant на новое членство и выдачу
+			// на проект. Продление проверяет право на аккаунт и источники доступа.
 			FullMethod:    iamv1.MembershipService_Create_FullMethodName,
 			Effect:        grantpolicy.ChangesHoldersAndTier,
 			Direction:     grantpolicy.ExpandsOrMixesAccess,

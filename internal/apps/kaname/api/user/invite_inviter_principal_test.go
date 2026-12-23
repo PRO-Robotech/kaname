@@ -49,6 +49,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -80,7 +81,7 @@ func inviteStamped(t *testing.T, p operations.Principal) domain.UserID {
 	uc := NewInviteUserUseCase(repo, ops, invPrincAllowAll{})
 
 	ctx := operations.WithPrincipal(context.Background(), p)
-	op, err := uc.Execute(ctx, InviteUserInput{
+	op, err := uc.CreateMembership(ctx, membershipapp.CreateInput{
 		AccountID: domain.AccountID(invPrincAccount),
 		Email:     domain.Email(invPrincEmail),
 	})

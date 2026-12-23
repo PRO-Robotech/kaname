@@ -77,8 +77,6 @@ var userImmutableFields = map[string]string{
 
 // ObjectForwardReconciler — narrow post-commit port: re-materialize the per-object
 // access of ONE iam-native object across the bindings whose selectors match it.
-// Deliberately narrower than the invite-flow ObjectReconciler (which also carries
-// ReconcileBinding): this path never materializes a binding, only an object.
 // Implemented by reconcile.Reconciler (the SAME single materialization path the
 // reconcile worker and the cross-service RegisterResource drive). nil-safe: when
 // unwired, the co-committed reconcile event + the periodic sweep remain the
