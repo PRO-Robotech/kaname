@@ -274,9 +274,26 @@ func (u *CreateGrantDelegationUseCase) validateComposition(ctx context.Context, 
 		}
 		defer view.Close(ctx)
 	}
-	rd, err := view.Repo.Reader(ctx)
+	module, delegate, err := readDelegationComposition(ctx, view.Repo, d)
 	if err != nil {
-		return "", shared.MapRepoErr(err)
+		return "", err
+	}
+	if installation {
+		if delegate == nil {
+			return "", status.Errorf(codes.FailedPrecondition, "ServiceAccount %s not found", d.DelegateID)
+		}
+	} else if err := requireDelegateVisibility(ctx, delegate, view.Relations, d); err != nil {
+		return "", err
+	}
+	return module, nil
+}
+
+// Обычный Reader возвращает соединение в пул до обращения к v_get.
+// У заимствованного Reader снимок остаётся открыт до view.Close.
+func readDelegationComposition(ctx context.Context, repo Repo, d domain.GrantDelegation) (string, *domain.ServiceAccount, error) {
+	rd, err := repo.Reader(ctx)
+	if err != nil {
+		return "", nil, shared.MapRepoErr(err)
 	}
 	defer func() { _ = rd.Rollback(ctx) }()
 
@@ -286,36 +303,42 @@ func (u *CreateGrantDelegationUseCase) validateComposition(ctx context.Context, 
 	// несуществующий аккаунт: ссылка `account_id` внешнего ключа не несёт.
 	if _, gerr := rd.Accounts().Get(ctx, d.AccountID); gerr != nil {
 		if stderrors.Is(gerr, iamerr.ErrNotFound) {
-			return "", status.Errorf(codes.FailedPrecondition, "Account %s not found", d.AccountID)
+			return "", nil, status.Errorf(codes.FailedPrecondition, "Account %s not found", d.AccountID)
 		}
-		return "", shared.MapRepoErr(gerr)
+		return "", nil, shared.MapRepoErr(gerr)
 	}
 
 	module, err := delegationModule(ctx, rd, d)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if installation {
-		if _, gerr := rd.ServiceAccounts().Get(ctx, d.DelegateID); gerr != nil {
-			if stderrors.Is(gerr, iamerr.ErrNotFound) {
-				return "", status.Errorf(codes.FailedPrecondition, "ServiceAccount %s not found", d.DelegateID)
-			}
-			return "", shared.MapRepoErr(gerr)
-		}
-	} else if err := requireDelegationDelegate(ctx, rd, view.Relations, d); err != nil {
-		return "", err
+	delegate, err := readDelegationDelegate(ctx, rd, d.DelegateID)
+	return module, delegate, err
+}
+
+func readDelegationDelegate(ctx context.Context, rd Reader, id domain.ServiceAccountID) (*domain.ServiceAccount, error) {
+	delegate, err := rd.ServiceAccounts().Get(ctx, id)
+	if stderrors.Is(err, iamerr.ErrNotFound) {
+		return nil, nil
 	}
-	return module, nil
+	if err != nil {
+		return nil, shared.MapRepoErr(err)
+	}
+	return &delegate, nil
+}
+
+func requireDelegationDelegate(ctx context.Context, rd Reader, checker authzguard.RelationChecker, d domain.GrantDelegation) error {
+	delegate, err := readDelegationDelegate(ctx, rd, d.DelegateID)
+	if err != nil {
+		return err
+	}
+	return requireDelegateVisibility(ctx, delegate, checker, d)
 }
 
 // Account grant authority covers delegates in that account. A foreign delegate
 // must already be readable by the caller through the service-account read gate.
-func requireDelegationDelegate(ctx context.Context, rd Reader, checker authzguard.RelationChecker, d domain.GrantDelegation) error {
-	delegate, err := rd.ServiceAccounts().Get(ctx, d.DelegateID)
-	if err != nil && !stderrors.Is(err, iamerr.ErrNotFound) {
-		return shared.MapRepoErr(err)
-	}
-	if err == nil && delegate.AccountID == d.AccountID {
+func requireDelegateVisibility(ctx context.Context, delegate *domain.ServiceAccount, checker authzguard.RelationChecker, d domain.GrantDelegation) error {
+	if delegate != nil && delegate.AccountID == d.AccountID {
 		return nil
 	}
 	// Consult the same permissions for a missing ID and a foreign account.
@@ -323,7 +346,7 @@ func requireDelegationDelegate(ctx context.Context, rd Reader, checker authzguar
 	if checkErr != nil {
 		return authzguard.AuthzBackendUnavailable()
 	}
-	if err != nil || !allowed {
+	if delegate == nil || !allowed {
 		return authzguard.PermissionDenied()
 	}
 	return nil

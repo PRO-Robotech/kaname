@@ -9,12 +9,14 @@ package access_binding_test
 // возможностей → тело сценария (шапка `grant_delegation_world_integration_test.go`).
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -326,7 +328,20 @@ func TestGrantDelegation_CreateHidesAnUnreadableForeignDelegate(t *testing.T) {
 	require.Empty(t, w.listAllDelegations(caller, w.accA))
 
 	w.createDelegation(caller, w.d1Body(w.svaA2), "делегат на аккаунте вызывающего")
-	w.createDelegation(caller, w.d1Body(w.svaIss), "доступный межаккаунтный делегат")
+
+	// Одного соединения должно хватать и для чтения состава, и для v_get.
+	// Это воспроизводит занятый пул GD-50 без зависимости от числа CPU.
+	cfg := w.pool.Config()
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(w.ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	one := wireSCWorld(t, w.ctx, pool)
+	w.updateRepo, w.updateDoor = one.repo, one.door
+	w.buildHandlers()
+	ctx, cancel := context.WithTimeout(caller, 10*time.Second)
+	defer cancel()
+	w.createDelegation(ctx, w.d1Body(w.svaIss), "доступный межаккаунтный делегат")
 }
 
 // GD-07 — одно действующее делегирование на пару «аккаунт, делегат».
