@@ -2,8 +2,9 @@
 
 ## Назначение
 
-**User** — строка членства личности человека в Account'е. Личность заводит сама
-служба: регистрация полосы входа чеканит субъект (`external_id`,
+**User** описывает человека на платформе. Участие в каждом аккаунте
+описывает отдельное членство (`Membership`). Личность создаёт служба.
+Регистрация создаёт субъект (`external_id`,
 `domain.NewOwnLaneSubject`), способ входа и второй фактор хранятся у неё же
 (`login_methods`, `UserService.ResetSecondFactor`). Строка `users` несёт то, что
 нужно для авторизации и audit'а: `external_id`, `email`, `display_name`,
@@ -15,7 +16,7 @@
 1. **Self-signup** — регистрация полосы входа (`POST /iam/v1/auth/register`,
    `internal/apps/kaname/api/registration`): одной транзакцией заводятся личность,
    личный Account и проект, строка способа входа и сессия.
-2. **Invite-flow** через `MembershipService.Create` — admin создает PENDING-запись с
+2. **Приглашение** через `MembershipService.Create`. Для нового адреса администратор создаёт строку PENDING с
    `external_id=""`; письмо приглашения ставится в `invite_mail_outbox` той же
    транзакцией и уходит нашим отправителем (ссылки-предъявителя оно не несёт;
    решение Р24 приёмки ID-MAIL-1); приглашённый регистрируется на тот же адрес, и
@@ -135,7 +136,7 @@ sequenceDiagram
 |----------|------------|-------------------------------------------------------|
 | `Get`    | sync       | Получает User по id.                                  |
 | `List`   | sync       | Список (filter by `account_id`).                      |
-| `MembershipService.Create` | async      | Создает PENDING-User + AccessBinding + письмо приглашения (своя очередь, ограничение частоты на адрес) |
+| `MembershipService.Create` | async      | Создаёт членство по адресу. При необходимости выдаёт роль на проекте и ставит письмо в очередь. |
 | `ResendInvite` | async | Письмо приглашения ещё раз невыкупленному; то же право и ограничение частоты, что у `MembershipService.Create`. |
 | `Update` | async      | Единственное mutable-поле — `labels`.                 |
 | `Delete` | async      | Удаление. RESTRICT-FK если есть AccessBinding.        |
@@ -301,23 +302,23 @@ go test -short -count=1 -timeout 120s \
   display_name, invite_status, invited_by, created_at`.
 - **Indexes:** PK `users_pkey(id)`; partial UNIQUE `users_account_external_id_unique`
   `WHERE external_id <> ''`; UNIQUE `users_account_email_unique(account_id, lower(email))`;
-  INDEX `users_email_idx(lower(email))`, partial `users_email_pending_idx`,
+  UNIQUE `users_identity_email_uniq(lower(email))`, INDEX `users_email_idx(lower(email))`, partial `users_email_pending_idx`,
   `users_active_external_id_idx`.
 - **CHECK:** `users_invite_status_consistency` (PENDING ⇔ external_id='').
 
 ## Gotchas / известные ограничения
 
-- **PENDING row blocks email re-invite** — если Bob уже приглашен (PENDING),
-  повторный `MembershipService.Create` с тем же email вернет `ALREADY_EXISTS`. Admin должен
-  Delete + повторить, либо ждать первого login (PENDING → ACTIVE автоматом).
+- Повторный `MembershipService.Create` для того же адреса и аккаунта
+  сохраняет ID членства. Пока приглашение в состоянии `PENDING`, служба
+  проверяет право продления и применяет ограничение частоты писем.
+  Для повторной отправки без продления срока есть `UserService.ResendInvite`.
 - **Bootstrap circular FK** — Account.owner_user_id → users(id); first User
   создается ДО Account (within-tx INSERT users → INSERT accounts с
   owner_user_id=just-created). Postgres допускает forward-ref внутри одной TX.
-- **Email — НЕ уникален** глобально (даже не per-Account, кроме PENDING).
-  Один человек может быть User'ом в N аккаунтах через одну email-у.
-- **Self-signup vs invite race** — если Bob делает self-signup в момент,
-  когда Alice его invite'ит, есть окно, в котором создаются 2 row:
-  bootstrap (ACTIVE, отдельный Account) + PENDING-invite. Деталь в работе.
+- Индекс `users_identity_email_uniq` обеспечивает уникальность адреса без
+  учёта регистра. Приглашение в другой аккаунт создаёт второе членство
+  того же пользователя. При одновременной регистрации и приглашении
+  сверяйте ID пользователя по итоговой строке членства.
 
 ## Связанные компоненты
 
