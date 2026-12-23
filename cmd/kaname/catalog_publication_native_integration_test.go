@@ -25,6 +25,9 @@ import (
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/authorityprotocol"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/resource_mirror"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	"github.com/stretchr/testify/require"
@@ -158,7 +161,7 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 		ridAwaitRoleProjectionsAt(t, ctx, replica.process, "publication-role-authoring")
 	}
 
-	publish := func(replica *nativePublicationReplica, document string) nativePublicationModel {
+	publish := func(replica *nativePublicationReplica, document string) (nativePublicationModel, string) {
 		t.Helper()
 		var plan nativePublicationModel
 		code, err := replica.wire.JSON(ctx, http.MethodPost, "/iam/v1/catalog/modules/erp:planPublication", f.operator.Bearer(), map[string]any{"document": []byte(document)}, &plan)
@@ -171,13 +174,20 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 		require.Equal(t, http.StatusOK, code)
 		require.True(t, operation.Done)
 		require.Nil(t, operation.Error)
-		require.NoError(t, replica.wire.ConfirmPublicReceipt(ctx, f.operator.Bearer(), operation.ID))
 		stored := f.ridOperatorPrimary(t, operation)
 		var result nativePublicationModel
 		require.NoError(t, json.Unmarshal(stored.Response, &result))
 		require.Equal(t, plan.ModelRevision, result.ModelRevision)
 		require.Equal(t, plan.ModelDigest, result.ModelDigest)
-		return result
+		return result, operation.ID
+	}
+	// После Apply новая редакция ещё ожидает активации владельцем.
+	// Когда обе реплики подтвердили её, каждая должна отдать квитанцию.
+	confirmReceipt := func(id string) {
+		t.Helper()
+		for _, replica := range replicas {
+			require.NoError(t, replica.wire.ConfirmPublicReceipt(ctx, f.operator.Bearer(), id))
+		}
 	}
 	converge := func(started time.Time, document string, model nativePublicationModel, expected []string) {
 		t.Helper()
@@ -275,12 +285,13 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	beforePublication := refuseNativePublishedSelector(t, f, replicas[1], "erp_selector_unpublished", "contract",
 		"matchAccessLabels", "unknown module 'erp'")
 	started := time.Now()
-	first := publish(replicas[0], firstDocument)
+	first, firstID := publish(replicas[0], firstDocument)
 	require.Equal(t, "2", first.ModelRevision)
 	converge(started, firstDocument, first, []string{"get", "sign"})
 	firstElapsed := time.Since(started)
+	confirmReceipt(firstID)
 	contractID, networkID, instanceID := ids.NewID("ctr"), ids.NewID("net"), ids.NewID("ins")
-	seedPublishedActionTargets(t, f, contractID, networkID, instanceID)
+	seedPublishedActionTargets(t, f, first, contractID, networkID, instanceID)
 	gatewayID := authzguard.ServiceAccountIDForService("api-gateway")
 	require.Contains(t, f.baseline.ServiceAccounts, gatewayID)
 	contractAction := func(action, relation string) actionCheck {
@@ -301,10 +312,11 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	}
 	secondDocument := strings.Replace(replicaPublicationDocument, "revision: 1", "revision: 2", 1) + "      - {name: approve, class: update}\n" + clusterResource
 	started = time.Now()
-	second := publish(replicas[1], secondDocument)
+	second, secondID := publish(replicas[1], secondDocument)
 	require.Equal(t, "3", second.ModelRevision)
 	converge(started, secondDocument, second, []string{"get", "sign", "approve"})
 	secondElapsed := time.Since(started)
+	confirmReceipt(secondID)
 	for _, replica := range replicas {
 		checkActions(replica, credential,
 			missing, contractAction("contract.get", "v_get"), undeclaredResource,
@@ -372,7 +384,8 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 		t.Helper()
 		require.Equal(t, accepted, readStoredCatalog(t), "повтор или отказ не меняет строки каталога и активную редакцию")
 	}
-	repeated := publish(replicas[0], secondDocument)
+	repeated, repeatedID := publish(replicas[0], secondDocument)
+	confirmReceipt(repeatedID)
 	require.Equal(t, second.ModelRevision, repeated.ModelRevision)
 	require.Equal(t, second.ModelDigest, repeated.ModelDigest)
 	assertUnchanged(t)
@@ -460,11 +473,19 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 
 // Данные для Check и BatchCheck появляются после измерения сходимости первой
 // редакции. Обе реплики видят те же экземпляры и после смены набора глаголов.
-func seedPublishedActionTargets(t *testing.T, f *installationNativeWorld, contract, network, instance string) {
+func seedPublishedActionTargets(t *testing.T, f *installationNativeWorld, model nativePublicationModel, contract, network, instance string) {
 	t.Helper()
 	ctx := f.given.ctx
+	published, err := kanamepg.New(f.given.pool, nil).LoadPublicationAuthorityBundle(ctx)
+	require.NoError(t, err)
+	require.Equal(t, model.ModelRevision, strconv.FormatInt(published.Revision, 10))
+	require.Equal(t, model.ModelDigest, published.Digest)
+	id := published.Bundle.Identity()
+	profile, err := authorityprotocol.NewPublishedFullContract(ctx, f.given.pool,
+		id.ModelID, id.CatalogID, id.ProjectorVersion, published.Revision, published.Digest)
+	require.NoError(t, err)
 	project := ids.NewID(domain.PrefixProject)
-	tx, err := f.given.pool.Begin(ctx)
+	tx, err := authorityprotocol.OpenParticipant(profile.Context(ctx), f.given.pool, kaname.AuthorityBinding)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	_, err = tx.Exec(ctx, `INSERT INTO kaname.projects(id,account_id,name) VALUES($1,$2,'publication-read')`, project, f.tenantID)
