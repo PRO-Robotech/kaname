@@ -177,13 +177,24 @@ install_openbao() {
 }
 
 wait_csi_driver() {
-  local driver=$1 nodes node
+  local driver=$1 workers registered missing deadline=$((SECONDS + 120))
   k get csidriver "$driver"
-  nodes=$(k get nodes -l '!node-role.kubernetes.io/control-plane' -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}')
-  [[ -n $nodes ]] || die 'No Kind worker nodes found for CSI checks'
-  while IFS= read -r node; do
-    k wait "--for=jsonpath={.spec.drivers[?(@.name==\"$driver\")].name}=$driver" "csinode/$node" --timeout=2m
-  done <<< "$nodes"
+  workers=$(k get nodes -l '!node-role.kubernetes.io/control-plane' -o json |
+    jq -ce '[.items[].metadata.name] | select(length > 0)')
+  # A Ready DaemonSet can precede kubelet registration. CSINode.spec.drivers
+  # may still be null, which causes kubectl wait's JSONPath filter to abort.
+  while :; do
+    registered=$(k get csinodes -o json | jq -c --arg driver "$driver" '
+      [.items[] | select(any(.spec.drivers[]?; .name == $driver)) | .metadata.name]')
+    missing=$(jq -nr --argjson workers "$workers" --argjson registered "$registered" '
+      ($workers - $registered) | join(", ")')
+    if [[ -z $missing ]]; then
+      log "Verified $driver registration on every Kind worker"
+      return
+    fi
+    ((SECONDS < deadline)) || die "Timed out waiting for $driver on $missing"
+    sleep 2
+  done
 }
 
 install_cert_csi() {
