@@ -19,11 +19,14 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   - 2026-10-25 · круг 2 · APPROVED (блокирующих 0) ·
     `43622b181b782b8ee969d77de33412a9adc12dfbe17f39a25de5f652c3df37c1` ·
     `docs/specs/reviews/delegated-grants-stay-within-the-delegation/43622b181b782b8ee969d77de33412a9adc12dfbe17f39a25de5f652c3df37c1.yaml`
+  - 2026-10-25 · круг 3 · APPROVED ·
+    `7512fd96c7aeb85f352fd55954cfb881fa7c8610169574adb2291155bb690fe6` ·
+    `docs/specs/reviews/delegated-grants-stay-within-the-delegation/7512fd96c7aeb85f352fd55954cfb881fa7c8610169574adb2291155bb690fe6.yaml`
 - **Дата:** 2026-12-23 · **редакция:** 4. Изменения первых трёх редакций описаны в §10 и §11.
-- **Правка после вердикта круга 2** в рамках #293. В таблице ошибок и GD-06 уточнены
+- **Правка после вердикта круга 3** в рамках #293. В таблице ошибок и GD-06 уточнены
   условия выбора делегата. Для публичного `Create` строки g и h требуют одинакового
   отказа. Между аккаунтами нужен доступ к чтению выбранного делегата. У внутреннего
-  `ExecuteInstallation` остаётся собственное условие. Результат круга 2 относится
+  `ExecuteInstallation` остаётся собственное условие. Результат круга 3 относится
   к прежнему тексту. Проверки этой правки описаны в тестах
   `TestGrantDelegation_CreateHidesAnUnreadableForeignDelegate` и
   `TestGrantDelegationParticipantAcceptsReadableForeignDelegate`.
