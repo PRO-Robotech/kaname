@@ -43,12 +43,18 @@ type databaseCheckStatus struct {
 func databaseChecks(pods []corev1.Pod, replicas int32, expectedRole string) databaseCheckStatus {
 	var completed int32
 	var hasSchema bool
+	var failed string
 	role := expectedRole
 	for index := range pods {
 		pod := &pods[index]
 		result, failure := initResult(pod, databaseCheckName)
 		if failure != "" {
-			return databaseCheckStatus{reason: "DatabaseCheckFailed", message: failure}
+			// A transport failure on one node must not prevent a healthy
+			// replica from bootstrapping a confirmed empty database.
+			if failed == "" {
+				failed = failure
+			}
+			continue
 		}
 		if result == nil {
 			continue
@@ -70,7 +76,10 @@ func databaseChecks(pods []corev1.Pod, replicas int32, expectedRole string) data
 		completed++
 	}
 	status := databaseCheckStatus{confirmed: completed > 0, hasSchema: hasSchema}
-	if completed < replicas {
+	if failed != "" {
+		status.reason = "DatabaseCheckFailed"
+		status.message = failed
+	} else if completed < replicas {
 		status.reason = "DatabaseCheckPending"
 		status.message = fmt.Sprintf("db-check completed in %d of %d Pods", completed, replicas)
 	} else {

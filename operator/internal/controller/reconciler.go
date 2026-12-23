@@ -432,6 +432,12 @@ const (
 	factorKey = "second-factor-encryption-key-hex"
 )
 
+// A restored Secret from a different installation must not release a Pod
+// that is still waiting for its own keys, even when the names are identical.
+func (i *KanameInstallation) keyReadinessMarker() string {
+	return "ready-" + string(i.UID)
+}
+
 // The boolean requests first-time key generation after a successful db-check.
 // Existing Secret and CSI references always remain mandatory and read-only.
 func (s *installationRun) authVolume(ctx context.Context) (corev1.Volume, bool, error) {
@@ -468,7 +474,7 @@ func (s *installationRun) authVolume(ctx context.Context) (corev1.Volume, bool, 
 	}
 	// Pre-upgrade Secrets have no marker. Keep their mandatory mount and
 	// exact contents, including when the Secret is immutable.
-	if marker, ok := secret.Data["ready"]; ok {
+	if marker, ok := secret.Data[s.i.keyReadinessMarker()]; ok {
 		if string(marker) != "true" {
 			return corev1.Volume{}, false, errors.New("invalid authentication Secret readiness marker")
 		}
@@ -487,7 +493,7 @@ func (s *installationRun) createAuthSecret(ctx context.Context) error {
 			Annotations: map[string]string{retainedByAnnotation: string(s.i.UID)},
 		},
 		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{jwksKey: generatedWrappingKey(), factorKey: generatedWrappingKey(), "ready": []byte("true")},
+		Data: map[string][]byte{jwksKey: generatedWrappingKey(), factorKey: generatedWrappingKey(), s.i.keyReadinessMarker(): []byte("true")},
 	}
 	if err := s.Create(ctx, secret, fieldManager); err != nil {
 		return err

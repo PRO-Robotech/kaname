@@ -187,8 +187,9 @@ assert_api_pods() {
     def no_migration_mount: all(.volumeMounts[]?; .name != "migration-database");
     def completed_init($name; $image_id): any(.status.initContainerStatuses[]?;
       .name == $name and .state.terminated.exitCode == 0 and .imageID == $image_id);
-    def has_authn_marker: any(.spec.volumes[]?; .name == "authn-ready" and
-      .secret.secretName == "kaname-authn" and .secret.items == [{key:"ready",path:"ready"}]);
+    def has_authn_marker: .metadata.labels["install.kaname.cloud/instance"] as $uid |
+      any(.spec.volumes[]?; .name == "authn-ready" and .secret.secretName == "kaname-authn" and
+        .secret.items == [{key:("ready-" + $uid),path:"ready"}]);
     .items | length == $replicas and ([.[].spec.nodeName] | unique | length) == $replicas and all(.[];
       ([.status.containerStatuses[]? | select(.name == "kaname" and .ready) | .imageID] | first) as $image_id |
       ($image_id | type == "string" and length > 0) and
@@ -289,9 +290,15 @@ deploy() {
   if [[ $profile = external* ]]; then install_external_postgres; fi
   stamp 'Applying native operator manifests'
   install_operator
-  if [[ $profile = external ]]; then verify_unreachable_database; fi
+  if [[ $profile = external ]]; then
+    # Break the fixture's backend port, keeping the installation's immutable
+    # writer endpoint and the PostgreSQL credentials unchanged.
+    k -n kaname-external-db patch service/postgres --type=json \
+      -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":1}]'
+  fi
   stamp 'Applying KanameInstallation'
   installation | kn apply -f -
+  if [[ $profile = external ]]; then verify_unreachable_database; fi
   kn wait --for=condition=Ready kanameinstallation/kaname --timeout=12m
   kn rollout status deploy/kaname-api --timeout=2m
   assert_provenance
@@ -301,8 +308,6 @@ deploy() {
 
 verify_unreachable_database() {
   local current uid pods keys
-  # The fixture's PostgreSQL Service exposes only 5432.
-  installation | jq '.spec.postgres.endpoint.port = 1' | kn apply -f -
   kn wait '--for=jsonpath={.status.conditions[?(@.type=="DatabaseReady")].reason}=DatabaseCheckFailed' \
     kanameinstallation/kaname --timeout=5m
   current=$(kn get kanameinstallation/kaname -o json)
@@ -323,6 +328,8 @@ verify_unreachable_database() {
   test -z "$keys"
   assert_no_installation_jobs "$uid"
   stamp 'Verified unreachable PostgreSQL blocked initialization, application startup, and wrapping key generation'
+  k -n kaname-external-db patch service/postgres --type=json \
+    -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":5432}]'
 }
 
 wait_current_installation() {

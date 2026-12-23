@@ -29,6 +29,7 @@ func TestPodChecksRuntimeBeforeMigrationWithSeparateCredentials(t *testing.T) {
 		},
 		authn: secretVolume("authn", "keys", nil),
 	}
+	w.i.UID = "installation"
 	w.authn.Secret.Optional = ptr.To(true)
 	deployment := w.deployment(&corev1.ConfigMap{})
 	pod := deployment.Spec.Template.Spec
@@ -71,7 +72,7 @@ func TestPodChecksRuntimeBeforeMigrationWithSeparateCredentials(t *testing.T) {
 	}
 	if !slices.ContainsFunc(pod.Volumes, func(v corev1.Volume) bool {
 		return v.Name == "authn-ready" && v.Secret != nil && v.Secret.SecretName == "keys" &&
-			reflect.DeepEqual(v.Secret.Items, []corev1.KeyToPath{{Key: "ready", Path: "ready"}})
+			reflect.DeepEqual(v.Secret.Items, []corev1.KeyToPath{{Key: "ready-installation", Path: "ready"}})
 	}) {
 		t.Fatal("the migration gate must expose only the non-secret readiness marker")
 	}
@@ -144,6 +145,12 @@ func TestKeyGenerationRequiresAuthenticatedFreshDatabase(t *testing.T) {
 	status := &failed.Status.InitContainerStatuses[0]
 	status.State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
 	status.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{ExitCode: 1}
+	for _, pods := range [][]corev1.Pod{{fresh, failed}, {failed, fresh}} {
+		result := databaseChecks(pods, 2, "runtime")
+		if !result.confirmed || result.hasSchema || result.reason != "DatabaseCheckFailed" {
+			t.Fatalf("unavailable replica must not block independent checks or report overall readiness: %+v", result)
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		pods   []corev1.Pod
@@ -151,7 +158,7 @@ func TestKeyGenerationRequiresAuthenticatedFreshDatabase(t *testing.T) {
 		reason string
 	}{
 		{"pending", nil, "", "DatabaseCheckPending"},
-		{"crash loop", []corev1.Pod{fresh, failed}, "", "DatabaseCheckFailed"},
+		{"crash loop", []corev1.Pod{failed}, "", "DatabaseCheckFailed"},
 		{"missing schema bit", []corev1.Pod{checkedPod(`{"user":"runtime"}`)}, "", "DatabaseCheckFailed"},
 		{"unexpected identity", []corev1.Pod{fresh}, "different", "UnexpectedRuntimeIdentity"},
 		{"different external logins", []corev1.Pod{fresh, checkedPod(`{"user":"other","hasSchema":false}`)}, "", "UnexpectedRuntimeIdentity"},
@@ -186,7 +193,7 @@ func TestKeyGenerationRequiresAuthenticatedFreshDatabase(t *testing.T) {
 	if err := s.Reader.Get(ctx, client.ObjectKey{Namespace: s.i.Namespace, Name: "iam-authn"}, keys); err != nil {
 		t.Fatal(err)
 	}
-	if string(keys.Data["ready"]) != "true" || len(keys.Data[jwksKey]) != 64 || len(keys.Data[factorKey]) != 64 {
+	if string(keys.Data["ready-installation"]) != "true" || len(keys.Data[jwksKey]) != 64 || len(keys.Data[factorKey]) != 64 {
 		t.Fatal("missing generated keys or marker")
 	}
 	if err := s.createAuthSecret(ctx); !apierrors.IsAlreadyExists(err) {

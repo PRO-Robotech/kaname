@@ -278,7 +278,7 @@ func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
 	if secret := w.authn.Secret; secret != nil && ptr.Deref(secret.Optional, false) {
 		// Kubelet must be able to start db-check before the first key rings
 		// exist. Only the non-secret marker is projected into the migrator.
-		gate := secretVolume("authn-ready", secret.SecretName, []corev1.KeyToPath{{Key: "ready", Path: "ready"}})
+		gate := secretVolume("authn-ready", secret.SecretName, []corev1.KeyToPath{{Key: w.i.keyReadinessMarker(), Path: "ready"}})
 		gate.Secret.Optional = ptr.To(true)
 		pod.Volumes = append(pod.Volumes, gate)
 		initialize.VolumeMounts = append(initialize.VolumeMounts, readOnlyMount(gate.Name, authReadyPath))
