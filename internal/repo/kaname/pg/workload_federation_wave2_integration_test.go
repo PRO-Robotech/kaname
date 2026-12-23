@@ -5,6 +5,7 @@ package pg_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -22,9 +23,14 @@ import (
 
 type pgTestSIEMSink struct {
 	received []auditdelivery.Record
+	failOnce bool
 }
 
 func (s *pgTestSIEMSink) DeliverBatch(_ context.Context, records []auditdelivery.Record) (auditdelivery.BatchReceipt, error) {
+	if s.failOnce {
+		s.failOnce = false
+		return auditdelivery.BatchReceipt{}, errors.New("simulated SIEM outage")
+	}
 	acked := make(map[string]time.Time, len(records))
 	now := time.Now().UTC()
 	for _, r := range records {
@@ -240,20 +246,40 @@ SELECT count(*) FROM kaname.federation_subject_fences
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(invEvents), 3)
 
-	// 7. E05 PGOutboxStore + Shipper delivers ALL committed audit_outbox rows with per-account continuity!
+	// 7. E05 PGOutboxStore + Shipper delivers ALL committed audit_outbox rows
+	//    via kaname.audit_outbox_sink_deliveries EVEN AFTER the built-in log
+	//    shipper marks kaname.audit_outbox.status = 'sent', and survives an
+	//    outage + retry with DB clock_timestamp() alignment (ADR-0006, FR-IAM-24).
+	_, err = pool.Exec(ctx, `UPDATE kaname.audit_outbox SET status = 'sent', sent_at = clock_timestamp()`)
+	require.NoError(t, err)
+
 	pgStore := auditdelivery.NewPGOutboxStore(pool)
-	sink := &pgTestSIEMSink{}
+	sink := &pgTestSIEMSink{failOnce: true}
 	shipper, err := auditdelivery.NewShipper(auditdelivery.ShipperConfig{
-		Store:     pgStore,
-		Sink:      sink,
-		BatchSize: 100,
+		Store:       pgStore,
+		Sink:        sink,
+		BatchSize:   100,
+		BaseBackoff: 5 * time.Millisecond,
+		MaxBackoff:  20 * time.Millisecond,
 	})
 	require.NoError(t, err)
 
-	expectedBefore, err := pgStore.ClaimPending(ctx, time.Now().UTC().Add(time.Minute), 500, false)
+	dbNow, err := pgStore.Now(ctx)
+	require.NoError(t, err)
+	expectedBefore, err := pgStore.ClaimPending(ctx, dbNow, 500, false)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(expectedBefore), 6)
 
+	// First pass fails (simulated SIEM outage) -> schedules retry in audit_outbox_sink_deliveries.
+	deliveredFail, err := shipper.ShipOnce(ctx)
+	require.Error(t, err)
+	require.Zero(t, deliveredFail)
+	pendingAfterFail, err := pgStore.PendingCount(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(len(expectedBefore)), pendingAfterFail)
+
+	// Wait past the 5ms DB retry backoff, then recover and deliver 100% of events.
+	time.Sleep(25 * time.Millisecond)
 	delivered, err := shipper.ShipOnce(ctx)
 	require.NoError(t, err)
 	require.Equal(t, len(expectedBefore), delivered)
@@ -264,4 +290,10 @@ SELECT count(*) FROM kaname.federation_subject_fences
 
 	continuity := auditdelivery.VerifyContinuity(expectedBefore, sink.received)
 	require.True(t, continuity.AllContinuous, "expected unbroken per-account continuity: %+v", continuity)
+
+	// Second independent sink still observes all committed rows independently.
+	secondStore := auditdelivery.NewPGOutboxStoreForSink(pool, "siem-secondary")
+	secondPending, err := secondStore.PendingCount(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(len(expectedBefore)), secondPending)
 }

@@ -58,6 +58,13 @@ type OutboxStore interface {
 	PendingCount(ctx context.Context) (int64, error)
 }
 
+// AuthoritativeClock is an optional interface implemented by database-backed
+// OutboxStore implementations so Shipper aligns due checks and retry backoff to
+// PostgreSQL clock_timestamp() instead of local host clocks (ADR-0006).
+type AuthoritativeClock interface {
+	Now(ctx context.Context) (time.Time, error)
+}
+
 // ShipperConfig configures the E05 audit outbox shipper.
 type ShipperConfig struct {
 	Store            OutboxStore
@@ -91,6 +98,7 @@ type Shipper struct {
 	maxOutboxDepth   int64
 	emergencyReserve int64
 	clock            func() time.Time
+	customClock      bool
 	logger           *slog.Logger
 
 	mu             sync.Mutex
@@ -134,6 +142,7 @@ func NewShipper(cfg ShipperConfig) (*Shipper, error) {
 		}
 	}
 	clock := cfg.Clock
+	customClock := clock != nil
 	if clock == nil {
 		clock = time.Now
 	}
@@ -150,6 +159,7 @@ func NewShipper(cfg ShipperConfig) (*Shipper, error) {
 		maxOutboxDepth:   maxDepth,
 		emergencyReserve: reserve,
 		clock:            clock,
+		customClock:      customClock,
 		logger:           logger,
 		deliveredIDs:     make(map[string]time.Time),
 	}, nil
@@ -189,6 +199,15 @@ func (s *Shipper) AdmitEnqueue(pendingDepth int64, eventType string) error {
 // event_ids as sent, and schedules exponential backoff retries for the rest.
 func (s *Shipper) ShipOnce(ctx context.Context) (int, error) {
 	now := s.clock().UTC()
+	if !s.customClock {
+		if dbClock, ok := s.store.(AuthoritativeClock); ok {
+			dbNow, err := dbClock.Now(ctx)
+			if err != nil {
+				return 0, fmt.Errorf("auditdelivery: authoritative clock: %w", err)
+			}
+			now = dbNow.UTC()
+		}
+	}
 	pending, err := s.store.PendingCount(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("auditdelivery: pending count: %w", err)
