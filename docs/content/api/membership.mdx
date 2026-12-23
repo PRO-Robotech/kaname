@@ -151,8 +151,8 @@ import dedent from 'ts-dedent'
 <ApiOperation method="POST" endpoint="/iam/v1/memberships" async>
 
 Заводит членство: приглашает человека по почте в названный аккаунт. Требует `editor` на
-аккаунте и повышенный уровень входа. Асинхронно — `response: Membership`,
-`metadata: CreateMembershipMetadata`.
+аккаунте и повышенный уровень входа (ACR 2). В операции хранятся результат
+`Membership` и метаданные `CreateMembershipMetadata`.
 
 <CodeBlock language="bash">
   {dedent`
@@ -206,32 +206,35 @@ import dedent from 'ts-dedent'
 «человек × аккаунт» приходится **одно** членство, и `id` у него тот же.
 
 :::note Откуда брать идентификаторы после `done`
-`metadata.accountId` известен до исполнения. `metadata.userId` — строка человека, если почта
-известна платформе на момент принятия, иначе идентификатор, который получит новая строка;
-арбитр остаётся транзакция. Идентификатор **членства** в `metadata` не называется вовсе — он
-вычисляется из пары в транзакции. Читайте `response` после `done` и `!error`: там `id`,
-`userId` и `state` действующие.
+Опросите `GET /operations/{id}` от имени автора. Дождитесь `done: true` и проверьте
+отсутствие `error`. В публичной квитанции результат пустой. В сохранённых метаданных
+`userId` выбирается до транзакции и может измениться при конкурирующей регистрации.
 :::
+
+Пример успешной квитанции в сокращённом виде.
 
 <CodeBlock language="json">
   {dedent`
     {
-      "id": "iop3b8t1nq6yk2xw0f9mzc",
+      "id": "iop3b8t1nq6yk2xw0f9m",
       "done": true,
-      "metadata": { "accountId": "acc2bkd71802av7dywa8", "userId": "usrbr69ze0ftz3jf7396" },
+      "metadata": null,
       "response": {
-        "id": "mbr-4h7q2xk9v0m3n5rst",
-        "accountId": "acc2bkd71802av7dywa8",
-        "accountName": "acme",
-        "userId": "usrbr69ze0ftz3jf7396",
-        "state": "PENDING",
-        "invitedBy": "usr7kd3m1qz84v0hnpxc",
-        "createdAt": "2026-06-24T10:00:00Z",
-        "updatedAt": "2026-06-24T10:00:00Z"
+        "@type": "type.googleapis.com/google.protobuf.Empty",
+        "value": {}
       }
     }
   `}
 </CodeBlock>
+
+1. Используйте подтверждённый `userId`. Если известна только почта, найдите пользователя
+   через `GET /iam/v1/users` с `accountId` и фильтром `email="person@example.com"`.
+   Сверьте адрес без учёта регистра. Нужен доступ к профилю по этому членству
+   (`profile_reader`). Одного `editor` на аккаунте для чтения профиля недостаточно.
+2. Вызовите `GET /iam/v1/accounts/{account_id}/memberships` с фильтром
+   `userId="usrbr69ze0ftz3jf7396"`, подставив подтверждённый ID. Для списка нужен
+   `viewer` на аккаунте. Сверьте `accountId` и `userId` в ответе. Используйте `id`
+   и `state` найденного членства. Если совпадение не подтверждено, остановитесь.
 
 </ApiOperation>
 
