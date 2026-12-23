@@ -498,15 +498,7 @@ const grantArmSQL = `
     -- в базе (замер — проба объёма матрицы и сетка масштаба). OFFSET 0 не даёт
     -- подзапросу раствориться в соединении: он и есть ограда порядка.
     SELECT ''::text AS cond_name, '{}'::jsonb AS cond_params, rs.arm AS arm
-      FROM speaker_pair sp
-      {{scope_join}}
-      CROSS JOIN LATERAL (
-             SELECT s.binding_id, s.subject_type, s.subject_id
-               FROM kaname.access_binding_subjects s
-              WHERE s.subject_type  = sp.s_type AND s.subject_id  = sp.s_id
-                AND s.resource_type = sc.s_type AND s.resource_id = sc.s_id
-             OFFSET 0
-           ) bs
+` + grantSubjectsSQL + `
       JOIN kaname.access_bindings b ON b.id = bs.binding_id
       JOIN kaname.role_verb rv
         ON rv.role_id = b.role_id AND rv.object_type = $9::text
@@ -525,6 +517,19 @@ const grantArmSQL = `
        AND b.revoked_at IS NULL
        AND ({{arm_predicate}})
 `
+
+// The indexed speaker/scope lookup can be shared across users of one
+// account. Whether a binding covers an individual user is still decided
+// by grantArmPredicate with that user's ID and labels.
+const grantSubjectsSQL = `      FROM speaker_pair sp
+      {{scope_join}}
+      CROSS JOIN LATERAL (
+             SELECT s.binding_id, s.subject_type, s.subject_id
+               FROM kaname.access_binding_subjects s
+              WHERE s.subject_type  = sp.s_type AND s.subject_id  = sp.s_id
+                AND s.resource_type = sc.s_type AND s.resource_id = sc.s_id
+             OFFSET 0
+           ) bs`
 
 // factArmSQL — ТЕЛО ВЕТВИ ПРЯМЫХ ФАКТОВ, единственное в дереве.
 //
