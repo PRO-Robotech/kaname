@@ -230,7 +230,7 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 	if err := s.apply(ctx, workloads.serviceAccount(workloads.apiName())); err != nil {
 		return phaseFailure("PostgreSQL", err)
 	}
-	probeRevision := shortHash(workloads.checkRuntime("").Spec, tls.Revision, i.Spec.RestartToken)
+	probeRevision := shortHash(workloads.checkRuntime("").Spec, tls.TrustRevision, i.Spec.RestartToken)
 	probe := workloads.checkRuntime(probeRevision)
 	if replace, err := s.runtimeProbeReplacing(ctx, probe); err != nil {
 		return phaseFailure("PostgreSQL", err)

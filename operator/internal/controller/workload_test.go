@@ -22,6 +22,9 @@ func TestDeploymentMountsMigratorCredentialsOnlyInDatabaseInit(t *testing.T) {
 	if pod.ServiceAccountName != w.apiName() || len(pod.InitContainers) != 2 || pod.InitContainers[1].Name != databaseInitName {
 		t.Fatal("database init must precede Kaname in the application Pod")
 	}
+	if pod.EnableServiceLinks == nil || *pod.EnableServiceLinks {
+		t.Fatal("Kubernetes Service variables must not override Kaname configuration")
+	}
 	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
 		for _, container := range containers {
 			for _, mount := range container.VolumeMounts {

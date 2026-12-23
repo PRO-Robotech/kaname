@@ -177,7 +177,7 @@ assert_provenance() {
   jq -e --arg image "$product_image" '
     def read_only_mount($name): any(.volumeMounts[]?; .name == $name and .readOnly == true);
     def no_migration_mount: all(.volumeMounts[]?; .name != "migration-database");
-    .items | length == 2 and all(.[];
+    .items | length == 2 and ([.[].spec.nodeName] | unique | length) == 2 and all(.[];
       .spec.serviceAccountName == "kaname-api" and .spec.automountServiceAccountToken == false and
       any(.spec.initContainers[]?; .name == "initialize-db" and .image == $image and read_only_mount("migration-database")) and
       all(.spec.initContainers[]?; .name == "initialize-db" or no_migration_mount) and

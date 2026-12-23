@@ -186,7 +186,10 @@ func readOnlyMount(name, location string) corev1.VolumeMount {
 func (w workloadPlan) pod(account string, credential CredentialSource) corev1.PodSpec {
 	return corev1.PodSpec{
 		ServiceAccountName: account, AutomountServiceAccountToken: ptr.To(false),
-		ImagePullSecrets: w.i.Spec.ImagePullSecrets,
+		// Service discovery uses DNS. Kubernetes' generated KANAME_*_PORT
+		// variables would otherwise be read as Kaname configuration.
+		EnableServiceLinks: ptr.To(false),
+		ImagePullSecrets:   w.i.Spec.ImagePullSecrets,
 		SecurityContext: &corev1.PodSecurityContext{
 			RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(serviceUID)), RunAsGroup: ptr.To(int64(serviceUID)), FSGroup: ptr.To(int64(serviceUID)),
 			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
@@ -342,7 +345,12 @@ func (w workloadPlan) deployment(revision string, initialize corev1.Container) *
 	minDomains := int32(2)
 	if w.i.replicas() > 1 {
 		pod.TopologySpreadConstraints = []corev1.TopologySpreadConstraint{
-			{MaxSkew: 1, MinDomains: &minDomains, TopologyKey: corev1.LabelHostname, WhenUnsatisfiable: corev1.DoNotSchedule, LabelSelector: selector},
+			{
+				MaxSkew: 1, MinDomains: &minDomains, TopologyKey: corev1.LabelHostname,
+				WhenUnsatisfiable: corev1.DoNotSchedule, LabelSelector: selector,
+				NodeTaintsPolicy: ptr.To(corev1.NodeInclusionPolicyHonor),
+				MatchLabelKeys:   []string{appsv1.DefaultDeploymentUniqueLabelKey},
+			},
 			{MaxSkew: 1, TopologyKey: corev1.LabelTopologyZone, WhenUnsatisfiable: corev1.ScheduleAnyway, LabelSelector: selector},
 		}
 	}

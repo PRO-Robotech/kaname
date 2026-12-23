@@ -49,6 +49,7 @@ type tlsPlan struct {
 	Retained         []client.Object
 	BundleSecretName string
 	BundleKey        string
+	TrustRevision    [sha256.Size]byte
 	Revision         string
 	Certificates     map[string]certificateMaterial
 	Ready            bool
@@ -138,6 +139,7 @@ func planTLS(ctx context.Context, reader client.Reader, i *KanameInstallation) (
 		return tlsPlan{}, err
 	}
 	revision.Write(materials)
+	p.plan.TrustRevision = sha256.Sum256(bundle)
 	p.plan.Revision = hex.EncodeToString(revision.Sum(nil))
 	p.plan.Ready = true
 	p.plan.Message = "TLS certificates and trust bundle are ready"
