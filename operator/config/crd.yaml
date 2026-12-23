@@ -507,7 +507,7 @@ spec:
                   type: array
                   items:
                     type: object
-                    required: [apiVersion, kind, name, uid]
+                    required: [apiVersion, kind, name]
                     properties:
                       apiVersion:
                         type: string
@@ -517,6 +517,7 @@ spec:
                         type: string
                       uid:
                         type: string
+                        minLength: 1
                 conditions:
                   type: array
                   x-kubernetes-list-type: map

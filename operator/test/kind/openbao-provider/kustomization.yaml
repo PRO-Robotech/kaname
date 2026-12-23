@@ -8,7 +8,9 @@ resources:
   - https://raw.githubusercontent.com/openbao/openbao-csi-provider/v2.0.3/deployment/openbao-csi-provider.yaml
 images:
   - name: openbao/openbao-csi-provider
+    newName: quay.io/openbao/openbao-csi-provider
     newTag: 2.0.3
+    digest: sha256:ad30d5f6223f30f62e8df6e444b84af5b05402a70c09712415dd1d7f139c027e
 patches:
   - patch: |-
       $patch: delete
