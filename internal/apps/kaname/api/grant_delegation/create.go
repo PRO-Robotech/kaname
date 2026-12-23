@@ -113,7 +113,7 @@ func (u *CreateGrantDelegationUseCase) execute(ctx context.Context, in CreateInp
 	if err := requireAccountGrantAuthority(ctx, u.repo, u.relations, d.AccountID); err != nil {
 		return nil, err
 	}
-	module, err := u.validateComposition(ctx, d)
+	module, err := u.validateComposition(ctx, d, installation)
 	if err != nil {
 		return nil, err
 	}
@@ -264,8 +264,17 @@ func subjectTypesOf(names []string) ([]domain.SubjectType, error) {
 // существует; каждая роль существует и объявлена манифестом модуля; роли, их
 // правила и типы цели — одного модуля M; M ≠ `iam`; делегат существует.
 // Отдаёт M.
-func (u *CreateGrantDelegationUseCase) validateComposition(ctx context.Context, d domain.GrantDelegation) (string, error) {
-	rd, err := u.repo.Reader(ctx)
+func (u *CreateGrantDelegationUseCase) validateComposition(ctx context.Context, d domain.GrantDelegation, installation bool) (string, error) {
+	view := shared.ResourceRead{Repo: u.repo, Relations: u.relations}
+	if !installation {
+		var err error
+		view, err = shared.OpenResourceRead(ctx, u.repo, u.relations, nil)
+		if err != nil {
+			return "", err
+		}
+		defer view.Close(ctx)
+	}
+	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return "", shared.MapRepoErr(err)
 	}
@@ -286,13 +295,38 @@ func (u *CreateGrantDelegationUseCase) validateComposition(ctx context.Context, 
 	if err != nil {
 		return "", err
 	}
-	if _, gerr := rd.ServiceAccounts().Get(ctx, d.DelegateID); gerr != nil {
-		if stderrors.Is(gerr, iamerr.ErrNotFound) {
-			return "", status.Errorf(codes.FailedPrecondition, "ServiceAccount %s not found", d.DelegateID)
+	if installation {
+		if _, gerr := rd.ServiceAccounts().Get(ctx, d.DelegateID); gerr != nil {
+			if stderrors.Is(gerr, iamerr.ErrNotFound) {
+				return "", status.Errorf(codes.FailedPrecondition, "ServiceAccount %s not found", d.DelegateID)
+			}
+			return "", shared.MapRepoErr(gerr)
 		}
-		return "", shared.MapRepoErr(gerr)
+	} else if err := requireDelegationDelegate(ctx, rd, view.Relations, d); err != nil {
+		return "", err
 	}
 	return module, nil
+}
+
+// Account grant authority covers delegates in that account. A foreign delegate
+// must already be readable by the caller through the service-account read gate.
+func requireDelegationDelegate(ctx context.Context, rd Reader, checker authzguard.RelationChecker, d domain.GrantDelegation) error {
+	delegate, err := rd.ServiceAccounts().Get(ctx, d.DelegateID)
+	if err != nil && !stderrors.Is(err, iamerr.ErrNotFound) {
+		return shared.MapRepoErr(err)
+	}
+	if err == nil && delegate.AccountID == d.AccountID {
+		return nil
+	}
+	// Consult the same permissions for a missing ID and a foreign account.
+	allowed, checkErr := authzguard.AllowsVGet(ctx, checker, "iam_service_account", string(d.DelegateID))
+	if checkErr != nil {
+		return authzguard.AuthzBackendUnavailable()
+	}
+	if err != nil || !allowed {
+		return authzguard.PermissionDenied()
+	}
+	return nil
 }
 
 // doCreate — строка делегирования и строка аудита в одной транзакции писателя
@@ -327,6 +361,9 @@ func (u *CreateGrantDelegationUseCase) doCreate(ctx context.Context, d domain.Gr
 				return domain.GrantDelegation{}, err
 			}
 			if err := requireAccountGrantAuthorityWithOwner(ctx, checker, d.AccountID, func(ctx context.Context) (domain.UserID, error) { return accountOwnerFromReader(ctx, w, d.AccountID) }); err != nil {
+				return domain.GrantDelegation{}, err
+			}
+			if err := requireDelegationDelegate(ctx, w, checker, d); err != nil {
 				return domain.GrantDelegation{}, err
 			}
 			d.CreatedAt = delegationDecisionAt(w, d.CreatedAt)

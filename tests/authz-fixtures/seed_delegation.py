@@ -133,7 +133,8 @@ def run(args):
     public = required("ownRestBaseUrl")
     token_url = required("iamRegistryTokenBaseUrl") + "/iam/v1/token"
     account_a, account_b = required("accountAId"), required("accountBId")
-    if account_a == account_b:
+    delegate_account = required("ceremonyAccountId")
+    if len({account_a, account_b, delegate_account}) != 3:
         raise own.Finding("delegation fixture accounts must be distinct")
     required("gdRegistryId")
     required("gdRegistryProjectId")
@@ -141,7 +142,7 @@ def run(args):
     # Ceremony нужна плану registry; пустое Дано H восстанавливается после его restart.
     prepare_esc_given(http, public, values)
     admin_a = required("jwtAccountAdminAStepUp")
-    admin_b = required("jwtAccountAdminB")
+    delegate_owner = required("jwtHumanCeremonyStepUp")
     roles = []
     for name in ("registry.puller", "registry.pusher", "registry.admin"):
         role_id = own.builtin_role_id(http, public, admin_a, name)
@@ -160,7 +161,7 @@ def run(args):
              "gdRolePullerId": roles[0], "gdRolePusherId": roles[1], "gdRoleAdminId": roles[2]}
     ledger = {"runId": run_id, "roles": roles, "subjects": []}
     for account, admin, prefix, id_key, token_key in (
-        (account_b, admin_b, "gd-edge-delegate", "gdDelegateSaId", "jwtGDDelegate"),
+        (delegate_account, delegate_owner, "gd-edge-delegate", "gdDelegateSaId", "jwtGDDelegate"),
         (account_a, admin_a, "gd-group-delegate", "gdGroupDelegateSaId", "jwtGDGroupDelegate"),
     ):
         subject = own.make_service_account(http, public, admin, account,
@@ -173,6 +174,20 @@ def run(args):
         own.assert_serves(http, public, token, "/iam/v1/me", prefix)
         patch.update({id_key: subject, token_key: token})
         ledger["subjects"].append({"id": subject, "accountId": account, "directBindings": 0})
+    # GDU uses its account's own delegate. GD-E uses the same delegate from A
+    # with a read grant restricted to that one service account.
+    code, me = http.json_ask(public + "/iam/v1/me", token=admin_a)
+    kind, _, admin_a_id = me.get("subject", "").partition(":")
+    if code != 200 or kind != "service_account" or not admin_a_id:
+        raise own.Finding("GD-E delegator's service account is unconfirmed")
+    delegate = patch["gdDelegateSaId"]
+    reader_role = own.builtin_role_id(http, public, delegate_owner, "iam.service_account.view")
+    own.post_operation(http, public, delegate_owner, "/iam/v1/accessBindings", {
+        "subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": admin_a_id}],
+        "roleId": reader_role, "scopeType": "iam.account", "scopeId": delegate_account,
+        "target": {"resources": {"resources": [{"type": "iam.serviceAccount", "id": delegate}]}},
+    }, "GD-E: право чтения выбранного делегата")
+    own.assert_serves(http, public, admin_a, "/iam/v1/serviceAccounts/" + delegate, "GD-E: чтение делегата")
     seed_update_given(args, http, values, patch, ledger, run_id)
     own.write_env(patch, env_file, env_file)
     Path(args.ledger).write_text(json.dumps(ledger, indent=2) + "\n")

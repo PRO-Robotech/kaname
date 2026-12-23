@@ -20,6 +20,7 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -271,7 +272,6 @@ func TestGrantDelegation_GD06_RolesAndTypesOfOneModuleNotIAM(t *testing.T) {
 	w.requireSubject("GD-06")
 
 	const nope = "rol00000000000000099"
-	const noSA = "sva00000000000000099"
 	rows := []struct {
 		name string
 		body string
@@ -295,10 +295,6 @@ func TestGrantDelegation_GD06_RolesAndTypesOfOneModuleNotIAM(t *testing.T) {
 		{"e", w.withRole(w.d1Map(w.svaIss), nope), "Role " + nope + " not found"},
 		{"f", w.withRole(w.d1Map(w.svaIss), w.rolRegGet),
 			fmt.Sprintf("role %s is not declared by a module manifest", w.rolRegGet)},
-		{"g", func() string {
-			m := w.d1Map(noSA)
-			return mustJSON(t, m)
-		}(), "ServiceAccount " + noSA + " not found"},
 	}
 	for _, r := range rows {
 		o := w.gdMutate(asUser(w.ctx, w.usrA), "Create", r.body)
@@ -307,6 +303,30 @@ func TestGrantDelegation_GD06_RolesAndTypesOfOneModuleNotIAM(t *testing.T) {
 	}
 	assert.Zero(t, len(w.listAllDelegations(asUser(w.ctx, w.usrA), w.accA)), "GD-06: делегирований в acc-A нет")
 	w.createDelegation(asUser(w.ctx, w.usrA), w.d1Body(w.svaIss), "GD-06 близнец (GD-01)")
+}
+
+func TestGrantDelegation_CreateHidesAnUnreadableForeignDelegate(t *testing.T) {
+	w := newGDWorld(t)
+	w.requireSubject("ответ Create для скрытого делегата")
+	caller := asUser(w.ctx, w.usrA)
+	foreign := seedServiceAccount(t, w.ctx, w.pool, w.accB, "sva-gd-unreadable")
+	const absent = "sva00000000000000099"
+
+	var before, after int
+	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM kaname.operations`).Scan(&before))
+	hidden := w.gdMutate(caller, "Create", w.d1Body(foreign))
+	missing := w.gdMutate(caller, "Create", w.d1Body(absent))
+	for _, attempt := range []gdOp{hidden, missing} {
+		require.Empty(t, attempt.opID)
+		requireRefusal(t, attempt.syncErr, codes.PermissionDenied, "permission denied", "делегат недоступен")
+	}
+	require.True(t, proto.Equal(status.Convert(hidden.syncErr).Proto(), status.Convert(missing.syncErr).Proto()))
+	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM kaname.operations`).Scan(&after))
+	require.Equal(t, before, after)
+	require.Empty(t, w.listAllDelegations(caller, w.accA))
+
+	w.createDelegation(caller, w.d1Body(w.svaA2), "делегат на аккаунте вызывающего")
+	w.createDelegation(caller, w.d1Body(w.svaIss), "доступный межаккаунтный делегат")
 }
 
 // GD-07 — одно действующее делегирование на пару «аккаунт, делегат».
