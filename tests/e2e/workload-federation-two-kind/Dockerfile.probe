@@ -1,0 +1,9 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+FROM alpine:3.21
+
+COPY workload-probe /usr/local/bin/workload-probe
+USER 65532:65532
+
+ENTRYPOINT ["/usr/local/bin/workload-probe"]
+CMD ["serve"]
