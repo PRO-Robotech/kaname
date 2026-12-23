@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -31,7 +30,10 @@ const (
 	wrappingKeysMount  = "/run/kaname/authn"
 	launcherPath       = "/run/kaname/tools/kaname-launch"
 	tlsDirectory       = "/run/kaname/tls"
+	databaseCheckName  = "db-check"
+	databaseCheckPath  = "/run/kaname/db-check"
 	databaseInitName   = "initialize-db"
+	authReadyPath      = "/run/kaname/authn-ready"
 	migrationVolume    = "migration-database"
 	workloadLabel      = "install.kaname.cloud/workload"
 	revisionAnnotation = "install.kaname.cloud/revision"
@@ -190,9 +192,9 @@ func readOnlyMount(name, location string) corev1.VolumeMount {
 	return corev1.VolumeMount{Name: name, MountPath: location, ReadOnly: true}
 }
 
-func (w workloadPlan) pod(account string, credential CredentialSource) corev1.PodSpec {
+func (w workloadPlan) pod() corev1.PodSpec {
 	return corev1.PodSpec{
-		ServiceAccountName: account, AutomountServiceAccountToken: ptr.To(false),
+		ServiceAccountName: w.apiName(), AutomountServiceAccountToken: ptr.To(false),
 		// Service discovery uses DNS. Kubernetes' generated KANAME_*_PORT
 		// variables would otherwise be read as Kaname configuration.
 		EnableServiceLinks: ptr.To(false),
@@ -203,8 +205,11 @@ func (w workloadPlan) pod(account string, credential CredentialSource) corev1.Po
 		},
 		Volumes: []corev1.Volume{
 			{Name: "tools", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			{Name: databaseCheckName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+				Medium: corev1.StorageMediumMemory, SizeLimit: ptr.To(resource.MustParse("1Mi")),
+			}}},
 			secretVolume("trust", w.tls.BundleSecretName, []corev1.KeyToPath{{Key: w.tls.BundleKey, Path: "ca.crt"}}),
-			credentialsVolume("database", credential.Source, []corev1.KeyToPath{{Key: "username", Path: "username"}, {Key: "password", Path: "password"}}),
+			credentialsVolume("database", w.database.Runtime.Source, []corev1.KeyToPath{{Key: "username", Path: "username"}, {Key: "password", Path: "password"}}),
 		},
 		InitContainers: []corev1.Container{{
 			Name: "install-launcher", Image: w.operatorImage,
@@ -260,31 +265,27 @@ func credentialsVolume(name string, ref CredentialReference, items []corev1.KeyT
 	return secretVolume(name, ref.Secret.Name, items)
 }
 
-func (w workloadPlan) checkRuntime(revision string) *batchv1.Job {
-	pod := w.pod(w.apiName(), w.database.Runtime)
-	pod.Containers = []corev1.Container{w.workloadContainer("check-runtime", "database", "check-runtime")}
-	pod.RestartPolicy = corev1.RestartPolicyNever
-	return &batchv1.Job{
-		TypeMeta: metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
-		ObjectMeta: metav1.ObjectMeta{Name: w.i.Name + "-db-check", Namespace: w.i.Namespace,
-			Annotations: map[string]string{revisionAnnotation: revision}},
-		Spec: batchv1.JobSpec{
-			BackoffLimit: ptr.To(int32(1)), ActiveDeadlineSeconds: ptr.To(int64(600)),
-			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{instanceLabel: string(w.i.UID)}}, Spec: pod},
-		},
+func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
+	pod := w.pod()
+	check := w.workloadContainer(databaseCheckName, "database", "check-runtime")
+	check.Env = append(check.Env, corev1.EnvVar{Name: "KANAME_PG_RUNTIME_ROLE", Value: w.database.RuntimeRole})
+	check.VolumeMounts = append(check.VolumeMounts, corev1.VolumeMount{Name: databaseCheckName, MountPath: databaseCheckPath})
+
+	initialize := w.workloadContainer(databaseInitName, migrationVolume, "initialize")
+	initialize.VolumeMounts = append(initialize.VolumeMounts, readOnlyMount("role-writer", roleWriterMount),
+		readOnlyMount(databaseCheckName, databaseCheckPath))
+	container := w.workloadContainer("kaname", "database", "serve", "/usr/local/bin/kaname", "serve")
+	if secret := w.authn.Secret; secret != nil && ptr.Deref(secret.Optional, false) {
+		// Kubelet must be able to start db-check before the first key rings
+		// exist. Only the non-secret marker is projected into the migrator.
+		gate := secretVolume("authn-ready", secret.SecretName, []corev1.KeyToPath{{Key: "ready", Path: "ready"}})
+		gate.Secret.Optional = ptr.To(true)
+		pod.Volumes = append(pod.Volumes, gate)
+		initialize.VolumeMounts = append(initialize.VolumeMounts, readOnlyMount(gate.Name, authReadyPath))
+		initialize.Env = append(initialize.Env, corev1.EnvVar{Name: "KANAME_AUTHN_READY_FILE", Value: path.Join(authReadyPath, "ready")})
+		container.Env = append(container.Env, corev1.EnvVar{Name: "KANAME_WAIT_FOR_AUTHN", Value: "true"})
 	}
-}
-
-func (w workloadPlan) initializeDatabase(runtimeRole string) corev1.Container {
-	init := w.workloadContainer(databaseInitName, migrationVolume, "initialize")
-	init.Env = append(init.Env, corev1.EnvVar{Name: "KANAME_PG_RUNTIME_ROLE", Value: runtimeRole})
-	init.VolumeMounts = append(init.VolumeMounts, readOnlyMount("role-writer", roleWriterMount))
-	return init
-}
-
-func (w workloadPlan) deployment(revision string, initialize corev1.Container) *appsv1.Deployment {
-	pod := w.pod(w.apiName(), w.database.Runtime)
-	pod.InitContainers = append(pod.InitContainers, initialize)
+	pod.InitContainers = append(pod.InitContainers, check, initialize)
 	pod.Volumes = append(pod.Volumes,
 		credentialsVolume(migrationVolume, w.database.Migrator.Source, []corev1.KeyToPath{
 			{Key: "username", Path: "username"}, {Key: "password", Path: "password"},
@@ -296,7 +297,6 @@ func (w workloadPlan) deployment(revision string, initialize corev1.Container) *
 	pod.Volumes = append(pod.Volumes, w.authn, corev1.Volume{Name: "config", VolumeSource: corev1.VolumeSource{
 		ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: w.i.Name + "-config"}},
 	}})
-	container := w.workloadContainer("kaname", "database", "serve", "/usr/local/bin/kaname", "serve")
 	container.Env = append(container.Env, corev1.EnvVar{Name: "KANAME_CONFIG_PATH", Value: configPath})
 	container.VolumeMounts = append(container.VolumeMounts, readOnlyMount("role-writer", roleWriterMount),
 		readOnlyMount("config", path.Dir(configPath)), readOnlyMount(w.authn.Name, wrappingKeysMount))
@@ -361,6 +361,7 @@ func (w workloadPlan) deployment(revision string, initialize corev1.Container) *
 			{MaxSkew: 1, TopologyKey: corev1.LabelTopologyZone, WhenUnsatisfiable: corev1.ScheduleAnyway, LabelSelector: selector},
 		}
 	}
+	revision := shortHash(pod, config.Data, w.tls.Revision, w.i.Spec.RestartToken)
 	return &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
 		ObjectMeta: metav1.ObjectMeta{Name: w.apiName(), Namespace: w.i.Namespace},

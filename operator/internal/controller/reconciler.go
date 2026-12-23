@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -50,7 +51,6 @@ func (r *Reconciler) SetupWithManager(manager ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(manager).
 		For(&KanameInstallation{}).
 		Owns(&appsv1.Deployment{}).
-		Owns(&batchv1.Job{}).
 		Owns(&corev1.Service{}).
 		Complete(r)
 }
@@ -160,6 +160,11 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 	if image == "" || s.OperatorImage == "" || s.ReleaseVersion == "" {
 		return "Validate", "ReleaseMissing", "The operator release must specify its own image, the Kaname image and the Kaname version", nil
 	}
+	// The old read-only probes can be removed even if this installation is
+	// blocked on a dependency. Never interrupt a migration from an old release.
+	if err := s.pruneLegacyChecks(ctx); err != nil {
+		return phaseFailure("Cleanup", err)
+	}
 	workloads := workloadPlan{i: i, image: image, operatorImage: s.OperatorImage}
 	if i.Spec.Exposure.Type != string(corev1.ServiceTypeLoadBalancer) {
 		for _, edge := range []*corev1.Service{workloads.edgeService("https", publicListeners[1]), workloads.edgeService("tokens", publicListeners[2])} {
@@ -233,31 +238,7 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 	if err := s.apply(ctx, workloads.serviceAccount(workloads.apiName())); err != nil {
 		return phaseFailure("PostgreSQL", err)
 	}
-	probeRevision := shortHash(workloads.checkRuntime("").Spec, tls.TrustRevision, i.Spec.RestartToken)
-	probe := workloads.checkRuntime(probeRevision)
-	if replace, err := s.runtimeProbeReplacing(ctx, probe); err != nil {
-		return phaseFailure("PostgreSQL", err)
-	} else if replace {
-		const message = "Waiting for the previous runtime preflight Job and its Pods to terminate"
-		s.condition("DatabaseReady", false, "PreflightReplacing", message)
-		return "PostgreSQL", "PreflightReplacing", message, nil
-	}
-	if err := s.apply(ctx, probe); err != nil {
-		return phaseFailure("PostgreSQL", err)
-	}
-	if !jobFinished(probe) {
-		return s.pendingJob(ctx, probe, "PostgreSQL", "DatabaseReady")
-	}
-	var evidence databaseEvidence
-	if err := s.jobResult(ctx, probe, &evidence); err != nil {
-		return phaseFailure("PostgreSQL", err)
-	}
-	if evidence.User == "" || (database.RuntimeRole != "" && evidence.User != database.RuntimeRole) {
-		return "PostgreSQL", "UnexpectedRuntimeIdentity", "The database probe authenticated as an unexpected role", nil
-	}
-	s.condition("DatabaseReady", true, "RuntimeVerified", "Verified the writable database and limited runtime identity over TLS")
-
-	auth, err := s.authVolume(ctx, !evidence.HasSchema && s.status.MigrationRevision == "")
+	auth, generateKeys, err := s.authVolume(ctx)
 	if err != nil {
 		return phaseFailure("Authentication", err)
 	}
@@ -274,10 +255,9 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 	if err != nil {
 		return phaseFailure("Rollout", err)
 	}
-	initialize := workloads.initializeDatabase(evidence.User)
-	migrationRevision := shortHash(initialize, database.Migrator, database.RoleWriter, i.Spec.RestartToken)
-	revision := shortHash(probeRevision, migrationRevision, config.Data, tls.Revision, i.Spec.Access.EncryptionKeys, i.Spec.ImagePullSecrets)
-	deployment := workloads.deployment(revision, initialize)
+	deployment := workloads.deployment(config)
+	revision := deployment.Spec.Template.Annotations[revisionAnnotation]
+	migrationRevision := shortHash(deployment.Spec.Template.Spec.InitContainers, database.Runtime, database.Migrator, database.RoleWriter, i.Spec.RestartToken)
 	resources := []client.Object{config, workloads.service("api", publicListeners), workloads.service("internal", internalListeners), deployment}
 	if i.replicas() > 1 {
 		resources = append(resources, workloads.disruptionBudget())
@@ -286,13 +266,12 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 		return phaseFailure("Rollout", err)
 	}
 	s.status.ReadyReplicas = deployment.Status.ReadyReplicas
-	pods, err := s.workloadPods(ctx, revision)
+	pods, err := s.workloadPods(ctx, deployment, revision)
 	if err != nil {
 		return phaseFailure("Rollout", err)
 	}
-	if reason, message := migrationPending(pods, i.replicas()); reason != "" {
-		s.condition("MigrationsReady", false, reason, message)
-		return "Migrations", reason, message, nil
+	if phase, reason, message, err := s.observeInitialization(ctx, pods, database.RuntimeRole, generateKeys); phase != "" {
+		return phase, reason, message, err
 	}
 	s.status.MigrationRevision = migrationRevision
 	s.condition("MigrationsReady", true, "Migrated", "Database initialization completed in the current Pods")
@@ -318,7 +297,7 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 			return "Exposure", "LoadBalancerPending", "Waiting for the public TLS services to receive addresses", nil
 		}
 	}
-	if pending, err := s.prune(ctx); err != nil {
+	if pending, err := s.prune(ctx, func(item InventoryItem) bool { return !s.desired[inventoryKey(item)] }); err != nil {
 		return phaseFailure("Cleanup", err)
 	} else if pending {
 		return "Cleanup", "Pruning", "Waiting for obsolete managed objects to terminate", nil
@@ -448,45 +427,73 @@ func (s *installationRun) ensureDatabase(ctx context.Context, plan databasePlan)
 	return true, "CNPGReady", nil
 }
 
-func (s *installationRun) authVolume(ctx context.Context, fresh bool) (corev1.Volume, error) {
+const (
+	jwksKey   = "jwks-encryption-key-hex"
+	factorKey = "second-factor-encryption-key-hex"
+)
+
+// The boolean requests first-time key generation after a successful db-check.
+// Existing Secret and CSI references always remain mandatory and read-only.
+func (s *installationRun) authVolume(ctx context.Context) (corev1.Volume, bool, error) {
 	const name = "authn"
-	const jwksKey = "jwks-encryption-key-hex"
-	const factorKey = "second-factor-encryption-key-hex"
 	source := s.i.Spec.Access.EncryptionKeys.Source
 	items := []corev1.KeyToPath{{Key: jwksKey, Path: "jwks-keyring"}, {Key: factorKey, Path: "second-factor-keyring"}}
 	if source.SecretsStoreCSI != nil || source.Secret != nil {
 		ref := CredentialReference{SecretsStoreCSI: source.SecretsStoreCSI, Secret: source.Secret}
 		if source.Generated != nil {
-			return corev1.Volume{}, errors.New("choose only one source for the authentication key rings")
+			return corev1.Volume{}, false, errors.New("choose only one source for the authentication key rings")
 		}
 		if err := validateCredentials(s.i.Namespace, ref); err != nil {
-			return corev1.Volume{}, err
+			return corev1.Volume{}, false, err
 		}
-		return credentialsVolume(name, ref, items), nil
+		return credentialsVolume(name, ref, items), false, nil
 	}
-	secret := &corev1.Secret{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
-		ObjectMeta: metav1.ObjectMeta{Name: s.i.Name + "-authn", Namespace: s.i.Namespace},
-	}
-	key := client.ObjectKeyFromObject(secret)
+	key := client.ObjectKey{Namespace: s.i.Namespace, Name: s.i.Name + "-authn"}
+	volume := secretVolume(name, key.Name, items)
+	secret := &corev1.Secret{}
 	if err := s.Reader.Get(ctx, key, secret); err != nil {
 		if !apierrors.IsNotFound(err) {
-			return corev1.Volume{}, err
+			return corev1.Volume{}, false, err
 		}
-		if !fresh {
-			return corev1.Volume{}, errors.New("restore the original authentication key rings for the existing PostgreSQL schema")
+		if s.status.MigrationRevision != "" || meta.FindStatusCondition(s.status.Conditions, "GeneratedKeysReady") != nil {
+			const message = "Restore the original authentication key rings for the existing installation"
+			s.condition("GeneratedKeysReady", false, "KeyRecoveryRequired", message)
+			return corev1.Volume{}, false, errors.New(message)
 		}
-		secret.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"}
-		secret.Type = corev1.SecretTypeOpaque
-		secret.Data = map[string][]byte{jwksKey: generatedWrappingKey(), factorKey: generatedWrappingKey()}
-		if err := s.ensure(ctx, s.i, secret, true); err != nil {
-			return corev1.Volume{}, err
-		}
+		volume.Secret.Optional = ptr.To(true)
+		return volume, true, nil
 	}
-	if secret.GetAnnotations()[retainedByAnnotation] != string(s.i.UID) || len(secret.Data[jwksKey]) == 0 || len(secret.Data[factorKey]) == 0 {
-		return corev1.Volume{}, errors.New("authentication Secret has another owner or is missing required key rings")
+	if !owns(s.i, secret, true) || len(secret.Data[jwksKey]) == 0 || len(secret.Data[factorKey]) == 0 {
+		return corev1.Volume{}, false, errors.New("authentication Secret has another owner or is missing required key rings")
 	}
-	return secretVolume(name, secret.Name, items), nil
+	// Pre-upgrade Secrets have no marker. Keep their mandatory mount and
+	// exact contents, including when the Secret is immutable.
+	if marker, ok := secret.Data["ready"]; ok {
+		if string(marker) != "true" {
+			return corev1.Volume{}, false, errors.New("invalid authentication Secret readiness marker")
+		}
+		volume.Secret.Optional = ptr.To(true)
+	}
+	s.condition("GeneratedKeysReady", true, "KeysAvailable", "The retained authentication key rings are available")
+	return volume, false, nil
+}
+
+func (s *installationRun) createAuthSecret(ctx context.Context) error {
+	// Create only. Never apply freshly generated keys over a concurrent restore.
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: s.i.Name + "-authn", Namespace: s.i.Namespace,
+			Labels:      map[string]string{instanceLabel: string(s.i.UID)},
+			Annotations: map[string]string{retainedByAnnotation: string(s.i.UID)},
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{jwksKey: generatedWrappingKey(), factorKey: generatedWrappingKey(), "ready": []byte("true")},
+	}
+	if err := s.Create(ctx, secret, fieldManager); err != nil {
+		return err
+	}
+	s.condition("GeneratedKeysReady", true, "KeysAvailable", "The retained authentication key rings are available")
+	return nil
 }
 
 func generatedWrappingKey() []byte {
@@ -498,108 +505,20 @@ func generatedWrappingKey() []byte {
 	return encoded
 }
 
-type databaseEvidence struct {
-	User      string `json:"user"`
-	HasSchema bool   `json:"hasSchema"`
-}
-
-func (s *installationRun) jobResult(ctx context.Context, job *batchv1.Job, result any) error {
-	pods := &corev1.PodList{}
-	if err := s.Reader.List(ctx, pods, client.InNamespace(job.Namespace), client.MatchingLabels{"batch.kubernetes.io/job-name": job.Name}); err != nil {
-		return err
-	}
-	for _, pod := range pods.Items {
-		if !metav1.IsControlledBy(&pod, job) || pod.Status.Phase != corev1.PodSucceeded {
-			continue
-		}
-		for _, container := range pod.Status.ContainerStatuses {
-			if terminated := container.State.Terminated; container.Name == "check-runtime" && terminated != nil && terminated.ExitCode == 0 {
-				return json.Unmarshal([]byte(terminated.Message), result)
-			}
-		}
-	}
-	return errors.New("the database probe did not report an authenticated identity")
-}
-
-func jobFinished(job *batchv1.Job) bool {
-	for _, condition := range job.Status.Conditions {
-		if condition.Type == batchv1.JobComplete && condition.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-	return false
-}
-
-// Job templates are immutable. Reuse one name and wait for foreground
-// deletion before creating a new probe, including on rapid spec changes.
-func (s *installationRun) runtimeProbeReplacing(ctx context.Context, desired *batchv1.Job) (bool, error) {
-	var replacing bool
-	for _, item := range s.status.Inventory {
-		if item.APIVersion != batchv1.SchemeGroupVersion.String() || item.Kind != "Job" ||
-			!strings.HasPrefix(item.Name, desired.Name+"-") {
-			continue
-		}
-		absent, err := s.deleteInventory(ctx, s.i, item)
-		if err != nil {
-			return false, err
-		}
-		replacing = replacing || !absent
-	}
-	if replacing {
-		return true, nil
-	}
-	current := &batchv1.Job{}
-	if err := s.Reader.Get(ctx, client.ObjectKeyFromObject(desired), current); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return false, err
-		}
-		key := inventoryKey(inventoryItem(desired))
-		for index, item := range s.status.Inventory {
-			if inventoryKey(item) == key && item.UID != "" {
-				s.status.Inventory[index].UID = ""
-				return false, s.writeStatus(ctx)
-			}
-		}
-		return false, nil
-	}
-	if !owns(s.i, current, false) {
-		return false, fmt.Errorf("Job %s: %w", current.Name, errResourceConflict)
-	}
-	if !current.DeletionTimestamp.IsZero() {
-		return true, nil
-	}
-	if current.Annotations[revisionAnnotation] != desired.Annotations[revisionAnnotation] {
-		item := inventoryItem(desired)
-		item.UID = string(current.UID)
-		absent, err := s.deleteInventory(ctx, s.i, item)
-		return !absent, err
-	}
-	return false, nil
-}
-
-func (s *installationRun) pendingJob(ctx context.Context, job *batchv1.Job, phase, conditionType string) (string, string, string, error) {
-	for _, condition := range job.Status.Conditions {
-		if condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue {
-			if time.Since(condition.LastTransitionTime.Time) > time.Minute {
-				if _, err := s.deleteInventory(ctx, s.i, inventoryItem(job)); err != nil {
-					return phaseFailure(phase, err)
-				}
-			}
-			message := fmt.Sprintf("Job %s failed; check its Pod events and logs", job.Name)
-			s.condition(conditionType, false, "JobFailed", message)
-			return phase, "JobFailed", message, nil
-		}
-	}
-	message := fmt.Sprintf("Waiting for Job %s", job.Name)
-	s.condition(conditionType, false, "JobPending", message)
-	return phase, "JobPending", message, nil
-}
-
 func deploymentReady(deployment *appsv1.Deployment, replicas int32) bool {
 	status := deployment.Status
 	return deployment.Generation != 0 && status.ObservedGeneration == deployment.Generation &&
 		status.Replicas == replicas && status.UpdatedReplicas == replicas &&
 		status.ReadyReplicas == replicas && status.AvailableReplicas == replicas
+}
+
+func (s *installationRun) pruneLegacyChecks(ctx context.Context) error {
+	name := s.i.Name + "-db-check"
+	_, err := s.prune(ctx, func(item InventoryItem) bool {
+		return item.APIVersion == "batch/v1" && item.Kind == "Job" &&
+			(item.Name == name || strings.HasPrefix(item.Name, name+"-"))
+	})
+	return err
 }
 
 func (s *installationRun) activeLegacyMigration(ctx context.Context) (string, error) {
@@ -627,42 +546,43 @@ func (s *installationRun) activeLegacyMigration(ctx context.Context) (string, er
 	return "", nil
 }
 
-func (s *installationRun) workloadPods(ctx context.Context, revision string) ([]corev1.Pod, error) {
+func (s *installationRun) workloadPods(ctx context.Context, deployment *appsv1.Deployment, revision string) ([]corev1.Pod, error) {
 	pods := &corev1.PodList{}
 	if err := s.Reader.List(ctx, pods, client.InNamespace(s.i.Namespace), client.MatchingLabels{
 		instanceLabel: string(s.i.UID), workloadLabel: "api",
 	}); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(pods.Items, func(pod corev1.Pod) bool {
-		return !pod.DeletionTimestamp.IsZero() || pod.Annotations[revisionAnnotation] != revision
-	}), nil
-}
-
-func migrationPending(pods []corev1.Pod, replicas int32) (reason, message string) {
-	var completed int32
-	for _, pod := range pods {
-		for _, status := range pod.Status.InitContainerStatuses {
-			if status.Name != databaseInitName {
-				continue
+	// A successful db-check can authorize initial key generation. Only use
+	// results from the current Deployment's ReplicaSets, never labels alone.
+	replicaSets := make(map[string]*appsv1.ReplicaSet)
+	var current []corev1.Pod
+	for _, pod := range pods.Items {
+		if !pod.DeletionTimestamp.IsZero() || pod.Annotations[revisionAnnotation] != revision ||
+			pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
+			continue
+		}
+		ref := metav1.GetControllerOf(&pod)
+		if ref == nil || ref.Kind != "ReplicaSet" || ref.APIVersion != appsv1.SchemeGroupVersion.String() {
+			continue
+		}
+		rs := replicaSets[ref.Name]
+		if rs == nil {
+			rs = &appsv1.ReplicaSet{}
+			if err := s.Reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: ref.Name}, rs); err != nil {
+				if apierrors.IsNotFound(err) {
+					continue
+				}
+				return nil, err
 			}
-			if terminated := status.State.Terminated; terminated != nil && terminated.ExitCode == 0 {
-				completed++
-				continue
-			}
-			failure := status.State.Terminated
-			if status.State.Waiting != nil && failure == nil {
-				failure = status.LastTerminationState.Terminated
-			}
-			if failure != nil && failure.ExitCode != 0 {
-				return "InitializationFailed", fmt.Sprintf("Pod %s database init exited with code %d; inspect the %s container", pod.Name, failure.ExitCode, databaseInitName)
-			}
+			replicaSets[ref.Name] = rs
+		}
+		if ref.UID == rs.UID && rs.DeletionTimestamp.IsZero() && metav1.IsControlledBy(rs, deployment) &&
+			rs.Spec.Template.Annotations[revisionAnnotation] == revision {
+			current = append(current, pod)
 		}
 	}
-	if completed < replicas {
-		return "InitializationPending", fmt.Sprintf("Database initialization completed in %d of %d Pods", completed, replicas)
-	}
-	return "", ""
+	return current, nil
 }
 
 func deployedImage(pods []corev1.Pod, replicas int32) (string, error) {
@@ -695,11 +615,11 @@ func loadBalancerReady(service *corev1.Service) bool {
 	return false
 }
 
-func (s *installationRun) prune(ctx context.Context) (bool, error) {
+func (s *installationRun) prune(ctx context.Context, obsolete func(InventoryItem) bool) (bool, error) {
 	remaining := make([]InventoryItem, 0, len(s.status.Inventory))
 	pending := false
 	for _, item := range s.status.Inventory {
-		if s.desired[inventoryKey(item)] {
+		if !obsolete(item) {
 			remaining = append(remaining, item)
 			continue
 		}

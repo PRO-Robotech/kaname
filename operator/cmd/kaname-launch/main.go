@@ -26,6 +26,7 @@ const (
 	databaseDirectory   = "/run/kaname/postgres"
 	roleWriterDirectory = "/run/kaname/role-writer"
 	keysDirectory       = "/run/kaname/authn"
+	runtimeRoleFile     = "/run/kaname/db-check/runtime-role"
 	terminationLog      = "/dev/termination-log"
 
 	// PostgreSQL advisory locks are database-scoped. Keep the same keys across
@@ -64,22 +65,20 @@ func run(args []string) error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return initialize(ctx)
+		return initialize(ctx, runtimeRoleFile)
 	}
 	dsn, err := databaseURL(databaseDirectory)
 	if err != nil {
 		return err
 	}
 	if args[0] == "check-runtime" {
-		evidence, err := checkConnection(context.Background(), dsn, false)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		evidence, err := checkConnection(ctx, dsn, false)
 		if err != nil {
 			return err
 		}
-		data, err := json.Marshal(evidence)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(terminationLog, data, 0600)
+		return writeRuntimeCheckEvidence(os.Getenv("KANAME_PG_RUNTIME_ROLE"), evidence, runtimeRoleFile, terminationLog)
 	}
 	if len(args) < 2 {
 		return errors.New("missing program to launch")
@@ -105,10 +104,15 @@ func run(args []string) error {
 		if err := os.Setenv("KANAME_ROLE_WRITER_DB_PASSWORD", password); err != nil {
 			return err
 		}
-		for _, key := range []struct{ file, env string }{
-			{"jwks-keyring", "KANAME_JWKS_ENC_KEY"},
-			{"second-factor-keyring", "KANAME_SECOND_FACTOR_ENC_KEY"},
-		} {
+		if os.Getenv("KANAME_WAIT_FOR_AUTHN") == "true" {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			err := waitForAuthnKeyrings(ctx, keysDirectory)
+			stop()
+			if err != nil {
+				return err
+			}
+		}
+		for _, key := range authnKeyrings {
 			value, err := readInput(keysDirectory, key.file)
 			if err != nil {
 				return err
@@ -127,10 +131,15 @@ func run(args []string) error {
 	return syscall.Exec(command[0], command, os.Environ())
 }
 
-func initialize(ctx context.Context) error {
-	runtimeRole := os.Getenv("KANAME_PG_RUNTIME_ROLE")
-	if strings.TrimSpace(runtimeRole) == "" {
-		return errors.New("missing PostgreSQL runtime role")
+func initialize(ctx context.Context, roleFile string) error {
+	runtimeRole, err := readRuntimeRole(roleFile)
+	if err != nil {
+		return err
+	}
+	if readyFile := os.Getenv("KANAME_AUTHN_READY_FILE"); readyFile != "" {
+		if err := waitForAuthnReady(ctx, readyFile); err != nil {
+			return err
+		}
 	}
 	ownerDSN, err := databaseURL(databaseDirectory)
 	if err != nil {
@@ -274,6 +283,49 @@ func databaseURL(directory string) (string, error) {
 type databaseEvidence struct {
 	User      string `json:"user"`
 	HasSchema bool   `json:"hasSchema"`
+}
+
+func writeRuntimeCheckEvidence(expected string, evidence databaseEvidence, roleFile, logFile string) error {
+	if strings.TrimSpace(evidence.User) == "" {
+		return errors.New("PostgreSQL runtime check returned an empty role")
+	}
+	if expected != "" && evidence.User != expected {
+		return errors.New("PostgreSQL runtime identity does not match the expected role")
+	}
+
+	data, err := json.Marshal(evidence)
+	if err != nil {
+		return err
+	}
+	// Replace evidence atomically on retries and keep the file owner-readable only.
+	role, err := os.CreateTemp(filepath.Dir(roleFile), ".runtime-role-*")
+	if err != nil {
+		return fmt.Errorf("create checked PostgreSQL runtime role file: %w", err)
+	}
+	defer os.Remove(role.Name())
+	_, writeErr := role.WriteString(evidence.User)
+	if err := errors.Join(writeErr, role.Close()); err != nil {
+		return fmt.Errorf("write checked PostgreSQL runtime role file: %w", err)
+	}
+	if err := os.Rename(role.Name(), roleFile); err != nil {
+		return fmt.Errorf("publish checked PostgreSQL runtime role file: %w", err)
+	}
+	if err := os.WriteFile(logFile, data, 0600); err != nil {
+		return fmt.Errorf("write PostgreSQL runtime check termination log: %w", err)
+	}
+	return nil
+}
+
+func readRuntimeRole(roleFile string) (string, error) {
+	data, err := os.ReadFile(roleFile)
+	if err != nil {
+		return "", fmt.Errorf("read checked PostgreSQL runtime role: %w", err)
+	}
+	role := string(data)
+	if strings.TrimSpace(role) == "" {
+		return "", errors.New("checked PostgreSQL runtime role is empty")
+	}
+	return role, nil
 }
 
 func checkConnection(ctx context.Context, dsn string, migration bool) (databaseEvidence, error) {

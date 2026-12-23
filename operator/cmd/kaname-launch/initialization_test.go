@@ -6,15 +6,34 @@ package main
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestInitializationChecksRuntimeRoleBeforeOpeningCredentials(t *testing.T) {
-	t.Setenv("KANAME_PG_RUNTIME_ROLE", "")
-	err := initialize(t.Context())
-	if err == nil || err.Error() != "missing PostgreSQL runtime role" {
+	t.Setenv("KANAME_PG_RUNTIME_ROLE", "unchecked-env-role")
+	err := initialize(t.Context(), filepath.Join(t.TempDir(), "runtime-role"))
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "checked PostgreSQL runtime role") {
 		t.Fatalf("expected missing runtime role, got %v", err)
+	}
+}
+
+func TestInitializationWaitsForAuthnBeforeOpeningCredentials(t *testing.T) {
+	directory := t.TempDir()
+	roleFile := filepath.Join(directory, "runtime-role")
+	if err := os.WriteFile(roleFile, []byte("checked-runtime"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KANAME_AUTHN_READY_FILE", filepath.Join(directory, "ready"))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := initialize(ctx, roleFile)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "authentication readiness marker") {
+		t.Fatalf("expected cancellation while waiting for the readiness marker, got %v", err)
 	}
 }
 
