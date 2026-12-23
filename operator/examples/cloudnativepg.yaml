@@ -18,7 +18,7 @@ spec:
       issuer: https://tokens.example.com/iam/token
       service: registry.example.com
     trustedForwarderSANs:
-    - spiffe://example.com/ns/gateway/sa/iam-gateway
+    - spiffe://example.com/ns/gateway/sa/iam-api-gateway
     encryptionKeys:
       source:
         generated: {}

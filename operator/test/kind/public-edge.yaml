@@ -47,7 +47,7 @@ data:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: kaname-ci-edge
+  name: kaname-api-gateway
   namespace: kaname
 automountServiceAccountToken: false
 ---
@@ -74,7 +74,7 @@ spec:
     metadata:
       labels: {app: kaname-ci-edge}
     spec:
-      serviceAccountName: kaname-ci-edge
+      serviceAccountName: kaname-api-gateway
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true

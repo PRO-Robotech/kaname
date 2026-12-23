@@ -155,7 +155,7 @@ installation() {
       spec:{replicas:2, exposure:{type:"ClusterIP"},
         access:{domain:"kaname.example.test",trustDomain:"kaname.example.test",serviceNameForm:"kaname-{service}",
           registryToken:{issuer:"https://kaname.example.test/iam/token",service:"registry.example.test"},
-          trustedForwarderSANs:["spiffe://kaname.example.test/ns/kaname/sa/kaname-ci-edge"],encryptionKeys:{source:$source}},
+          trustedForwarderSANs:["spiffe://kaname.example.test/ns/kaname/sa/kaname-api-gateway"],encryptionKeys:{source:$source}},
         mail:{relay:"kaname-ci-mail.kaname.svc.cluster.local:465",from:"kaname@example.test",tlsMode:"implicit"},
         postgres:($postgres + {database:"kaname",tls:{sslMode:"verify-full"}}),
         tls:{trustBundles:{enabled:true,secretRefs:[{name:"kaname-kind-ca",key:"ca.crt"}],target:{kind:"Secret",key:"ca.crt"}},
@@ -165,15 +165,20 @@ installation() {
 }
 
 assert_provenance() {
-  local installation uid pods pod jobs
+  local installation uid deployment pod_revision pods pod jobs
   installation=$(kn get kanameinstallation/kaname -o json)
   uid=$(jq -er '.metadata.uid' <<< "$installation")
   jq -e '
     .metadata.generation as $generation | .status.observedGeneration == $generation and
     any(.status.conditions[]; .type == "Ready" and .status == "True" and .observedGeneration == $generation)' <<< "$installation" >/dev/null
-  kn get deploy/kaname-api -o json | jq -e --arg uid "$uid" '
-    any(.metadata.ownerReferences[]; .kind == "KanameInstallation" and .uid == $uid and .controller)' >/dev/null
-  pods=$(kn get pod -l "install.kaname.cloud/instance=$uid,install.kaname.cloud/workload=api" -o json)
+  deployment=$(kn get deploy/kaname-api -o json)
+  jq -e --arg uid "$uid" '
+    any(.metadata.ownerReferences[]; .kind == "KanameInstallation" and .uid == $uid and .controller)' <<< "$deployment" >/dev/null
+  pod_revision=$(jq -er '.spec.template.metadata.annotations["install.kaname.cloud/revision"]' <<< "$deployment")
+  pods=$(kn get pod -l "install.kaname.cloud/instance=$uid,install.kaname.cloud/workload=api" -o json |
+    jq -c --arg revision "$pod_revision" '
+      .items |= map(select(.metadata.deletionTimestamp == null and
+        .metadata.annotations["install.kaname.cloud/revision"] == $revision))')
   jq -e --arg image "$product_image" '
     def read_only_mount($name): any(.volumeMounts[]?; .name == $name and .readOnly == true);
     def no_migration_mount: all(.volumeMounts[]?; .name != "migration-database");

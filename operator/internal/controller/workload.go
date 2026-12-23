@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -86,6 +87,7 @@ func (w workloadPlan) config() (*corev1.ConfigMap, error) {
 		tlsMode = "starttls"
 	}
 	forwarders := make([]string, 0, len(access.TrustedForwarderSANs))
+	serviceAccounts := make([]string, 0, len(access.TrustedForwarderSANs))
 	serviceNameForm := access.ServiceNameForm
 	for _, san := range access.TrustedForwarderSANs {
 		_, identity, found := strings.Cut(san, "/ns/")
@@ -94,14 +96,19 @@ func (w workloadPlan) config() (*corev1.ConfigMap, error) {
 			return nil, fmt.Errorf("trusted forwarder must specify a namespace and ServiceAccount SPIFFE identity")
 		}
 		forwarders = append(forwarders, namespace+"/"+serviceAccount+"=edge@internal")
+		serviceAccounts = append(serviceAccounts, serviceAccount)
 		if serviceNameForm == "" {
-			if prefix, _, ok := strings.Cut(serviceAccount, "-"); ok {
-				serviceNameForm = prefix + "-{service}"
+			if prefix, ok := strings.CutSuffix(serviceAccount, "api-gateway"); ok && prefix != "" {
+				serviceNameForm = prefix + "{service}"
 			}
 		}
 	}
-	if prefix, ok := strings.CutSuffix(serviceNameForm, "{service}"); !ok || prefix == "" {
+	prefix, ok := strings.CutSuffix(serviceNameForm, "{service}")
+	if !ok || prefix == "" {
 		return nil, fmt.Errorf("access.serviceNameForm must name an installation service prefix followed by {service}")
+	}
+	if !slices.Contains(serviceAccounts, prefix+"api-gateway") {
+		return nil, fmt.Errorf("access.trustedForwarderSANs must include the login gateway ServiceAccount %s", prefix+"api-gateway")
 	}
 	config := map[string]any{
 		"authority-protocol": map[string]any{"participation": "participant"},

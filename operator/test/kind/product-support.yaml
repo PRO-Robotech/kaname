@@ -19,7 +19,7 @@ metadata:
 spec:
   secretName: kaname-ci-edge-client
   issuerRef: {name: kaname-kind-ca, kind: ClusterIssuer}
-  uris: [spiffe://kaname.example.test/ns/kaname/sa/kaname-ci-edge]
+  uris: [spiffe://kaname.example.test/ns/kaname/sa/kaname-api-gateway]
   usages: [digital signature, client auth]
 ---
 apiVersion: cert-manager.io/v1
