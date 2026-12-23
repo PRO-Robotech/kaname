@@ -538,7 +538,7 @@ func saKeyIssueError(err error, row domain.ServiceAccountOAuthClient) error {
 			return workloadfed.ErrUnknownProvider
 		case "sa_key_provider_ref_account_mismatch":
 			return workloadfed.ErrAccountMismatch
-		case "sa_key_provider_ref_chain_inactive":
+		case "sa_key_provider_ref_chain_inactive", "sa_key_provider_ref_policy_not_ready":
 			return workloadfed.ErrChainInactive
 		case "sa_key_provider_ref_digest_mismatch":
 			return workloadfed.ErrPolicyDigestMismatch
@@ -577,7 +577,7 @@ SELECT current_user=session_user AND EXISTS(
     AND p.proargmodes IS NULL AND p.proallargtypes IS NULL
     AND p.pronargdefaults=0 AND p.provariadic=0 AND p.prosupport=0
     AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp'] AND p.prosqlbody IS NULL AND p.probin IS NULL
-    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='ec339eb44995878baa740284e8a119676cc4c8de6064ead164a28917c0f02d4d'
+    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='12d28e171e7e58be1240517a5f553696131d5d492f549864255e69e016a4e909'
     AND has_function_privilege(p.oid,'EXECUTE')
     AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc a WHERE a.pronamespace=n.oid AND a.proname=p.proname AND a.oid<>p.oid)
     AND NOT EXISTS(SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a

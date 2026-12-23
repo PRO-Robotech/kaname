@@ -43,6 +43,13 @@
       "reason": "код подтверждения адреса — состояние церемонии человека"
     },
     {
+      "name": "external_issuer_command_idempotency_account_fk",
+      "table": "external_issuer_command_idempotency",
+      "references": "accounts",
+      "on_delete": "CASCADE",
+      "reason": "реестр ключей идемпотентности команд внешнего издателя Р4 принадлежит аккаунту и удаляется вместе с ним (kaname#1185, kaname#1256)"
+    },
+    {
       "name": "external_issuers_account_fk",
       "table": "external_issuers",
       "references": "accounts",

@@ -1,7 +1,9 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Приёмка: docs/engineering/acceptance/workload-federation-r4.md
+-- PRO-Robotech/kaname#1185, PRO-Robotech/kaname#1186
 
--- Р4 · Федерация рабочих нагрузок P0 (#1185-core + #1186-core, ADR-0003).
+-- Р4 · Федерация рабочих нагрузок P0 (kaname#1185-core + kaname#1186-core, ADR-0003).
 --
 -- Добавляет нормализованный реестр внешних издателей аккаунта, неизменяемые
 -- версии политик, локальные снимки JWKS, аварийные запреты ключей (отдельно от

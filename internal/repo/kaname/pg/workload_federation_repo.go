@@ -48,6 +48,23 @@ func (r *WorkloadFederationRepo) CreateIssuerWithPolicy(
 	policy workloadfed.IssuerPolicy,
 	actor string,
 ) (workloadfed.ExternalIssuer, workloadfed.IssuerPolicy, error) {
+	var outIssuer workloadfed.ExternalIssuer
+	var outPolicy workloadfed.IssuerPolicy
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		var txErr error
+		outIssuer, outPolicy, txErr = createIssuerWithPolicyTx(ctx, tx, issuer, policy, actor)
+		return txErr
+	})
+	return outIssuer, outPolicy, err
+}
+
+func createIssuerWithPolicyTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	issuer workloadfed.ExternalIssuer,
+	policy workloadfed.IssuerPolicy,
+	actor string,
+) (workloadfed.ExternalIssuer, workloadfed.IssuerPolicy, error) {
 	if issuer.ID == "" || issuer.AccountID == "" || issuer.Issuer == "" || issuer.AssertionAudience == "" ||
 		!issuer.Profile.Valid() || !policy.TrustMode.Valid() || actor == "" {
 		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, workloadfed.ErrInvalidArgument
@@ -106,29 +123,28 @@ func (r *WorkloadFederationRepo) CreateIssuerWithPolicy(
 
 	var outIssuer workloadfed.ExternalIssuer
 	var outPolicy workloadfed.IssuerPolicy
-	err = pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		const insIssuer = `
+	const insIssuer = `
 INSERT INTO kaname.external_issuers (
     id, account_id, name, issuer, profile, assertion_audience, state, not_after, etag
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING id, account_id, name, issuer, profile, assertion_audience, state, not_after,
           etag, object_revision, disabled_at, retired_at, created_at, updated_at`
-		var profStr, stateStr string
-		if err := tx.QueryRow(ctx, insIssuer,
-			issuer.ID, issuer.AccountID, issuer.Name, issuer.Issuer, string(issuer.Profile),
-			issuer.AssertionAudience, string(issuer.State), issuer.NotAfter, issuer.ETag,
-		).Scan(
-			&outIssuer.ID, &outIssuer.AccountID, &outIssuer.Name, &outIssuer.Issuer,
-			&profStr, &outIssuer.AssertionAudience, &stateStr, &outIssuer.NotAfter,
-			&outIssuer.ETag, &outIssuer.ObjectRevision, &outIssuer.DisabledAt,
-			&outIssuer.RetiredAt, &outIssuer.CreatedAt, &outIssuer.UpdatedAt,
-		); err != nil {
-			return wrapPgErr(err, "ExternalIssuer", issuer.ID)
-		}
-		outIssuer.Profile = workloadfed.Profile(profStr)
-		outIssuer.State = workloadfed.IssuerState(stateStr)
+	var profStr, stateStr string
+	if err := tx.QueryRow(ctx, insIssuer,
+		issuer.ID, issuer.AccountID, issuer.Name, issuer.Issuer, string(issuer.Profile),
+		issuer.AssertionAudience, string(issuer.State), issuer.NotAfter, issuer.ETag,
+	).Scan(
+		&outIssuer.ID, &outIssuer.AccountID, &outIssuer.Name, &outIssuer.Issuer,
+		&profStr, &outIssuer.AssertionAudience, &stateStr, &outIssuer.NotAfter,
+		&outIssuer.ETag, &outIssuer.ObjectRevision, &outIssuer.DisabledAt,
+		&outIssuer.RetiredAt, &outIssuer.CreatedAt, &outIssuer.UpdatedAt,
+	); err != nil {
+		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, wrapPgErr(err, "ExternalIssuer", issuer.ID)
+	}
+	outIssuer.Profile = workloadfed.Profile(profStr)
+	outIssuer.State = workloadfed.IssuerState(stateStr)
 
-		const insPolicy = `
+	const insPolicy = `
 INSERT INTO kaname.external_issuer_policies (
     provider_id, version, account_id, digest, trust_mode, source_config,
     allowed_algorithms, max_jwt_lifetime_seconds, max_access_token_ttl_seconds,
@@ -137,38 +153,39 @@ INSERT INTO kaname.external_issuer_policies (
 RETURNING provider_id, version, account_id, digest, trust_mode, allowed_algorithms,
           max_jwt_lifetime_seconds, max_access_token_ttl_seconds, not_after,
           active_generation, created_at`
-		var modeStr string
-		if err := tx.QueryRow(ctx, insPolicy,
-			policy.ProviderID, policy.Version, policy.AccountID, policy.Digest,
-			string(policy.TrustMode), srcJSON, policy.AllowedAlgorithms,
-			policy.MaxJWTLifetimeSeconds, policy.MaxAccessTokenTTLSeconds,
-			rulesJSON, policy.NotAfter,
-		).Scan(
-			&outPolicy.ProviderID, &outPolicy.Version, &outPolicy.AccountID,
-			&outPolicy.Digest, &modeStr, &outPolicy.AllowedAlgorithms,
-			&outPolicy.MaxJWTLifetimeSeconds, &outPolicy.MaxAccessTokenTTLSeconds,
-			&outPolicy.NotAfter, &outPolicy.ActiveGeneration, &outPolicy.CreatedAt,
-		); err != nil {
-			return wrapPgErr(err, "ExternalIssuerPolicy", policy.ProviderID)
-		}
-		outPolicy.TrustMode = workloadfed.TrustMode(modeStr)
-		outPolicy.SourceConfig = policy.SourceConfig
-		outPolicy.ClaimRules = policy.ClaimRules
+	var modeStr string
+	if err := tx.QueryRow(ctx, insPolicy,
+		policy.ProviderID, policy.Version, policy.AccountID, policy.Digest,
+		string(policy.TrustMode), srcJSON, policy.AllowedAlgorithms,
+		policy.MaxJWTLifetimeSeconds, policy.MaxAccessTokenTTLSeconds,
+		rulesJSON, policy.NotAfter,
+	).Scan(
+		&outPolicy.ProviderID, &outPolicy.Version, &outPolicy.AccountID,
+		&outPolicy.Digest, &modeStr, &outPolicy.AllowedAlgorithms,
+		&outPolicy.MaxJWTLifetimeSeconds, &outPolicy.MaxAccessTokenTTLSeconds,
+		&outPolicy.NotAfter, &outPolicy.ActiveGeneration, &outPolicy.CreatedAt,
+	); err != nil {
+		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, wrapPgErr(err, "ExternalIssuerPolicy", policy.ProviderID)
+	}
+	outPolicy.TrustMode = workloadfed.TrustMode(modeStr)
+	outPolicy.SourceConfig = policy.SourceConfig
+	outPolicy.ClaimRules = policy.ClaimRules
 
-		return insertAuditEventTx(ctx, tx, service.AuditEvent{
-			EventType:       "iam.workload_federation.issuer_created",
-			TenantAccountID: outIssuer.AccountID,
-			Payload: map[string]any{
-				"actor":          actor,
-				"provider_id":    outIssuer.ID,
-				"policy_version": outPolicy.Version,
-				"policy_digest":  outPolicy.Digest,
-				"profile":        string(outIssuer.Profile),
-				"trust_mode":     string(outPolicy.TrustMode),
-			},
-		})
-	})
-	return outIssuer, outPolicy, err
+	if err := insertAuditEventTx(ctx, tx, service.AuditEvent{
+		EventType:       "iam.workload_federation.issuer_created",
+		TenantAccountID: outIssuer.AccountID,
+		Payload: map[string]any{
+			"actor":          actor,
+			"provider_id":    outIssuer.ID,
+			"policy_version": outPolicy.Version,
+			"policy_digest":  outPolicy.Digest,
+			"profile":        string(outIssuer.Profile),
+			"trust_mode":     string(outPolicy.TrustMode),
+		},
+	}); err != nil {
+		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, err
+	}
+	return outIssuer, outPolicy, nil
 }
 
 // PreparePolicy adds a new immutable policy version to an existing active/pending issuer
@@ -305,6 +322,21 @@ func (r *WorkloadFederationRepo) PublishKeysetSnapshotIdempotent(
 	ctx context.Context,
 	in PublishKeysetInput,
 ) (workloadfed.KeysetSnapshot, bool, error) {
+	var out workloadfed.KeysetSnapshot
+	var idempotentReplay bool
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		var txErr error
+		out, idempotentReplay, txErr = publishKeysetSnapshotTx(ctx, tx, in)
+		return txErr
+	})
+	return out, idempotentReplay, err
+}
+
+func publishKeysetSnapshotTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	in PublishKeysetInput,
+) (workloadfed.KeysetSnapshot, bool, error) {
 	if in.ProviderID == "" || in.PolicyVersion < 1 || len(in.Keys) == 0 ||
 		len(in.Keys) > workloadfed.MaxKeysPerSnapshot || in.Actor == "" {
 		return workloadfed.KeysetSnapshot{}, false, workloadfed.ErrInvalidArgument
@@ -332,207 +364,199 @@ func (r *WorkloadFederationRepo) PublishKeysetSnapshotIdempotent(
 		return workloadfed.KeysetSnapshot{}, false, err
 	}
 
-	var out workloadfed.KeysetSnapshot
-	var idempotentReplay bool
-	err = pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		// Canonical lock order step 1: external_issuers.
-		var accountID, stateStr string
-		var objRev int64
-		err := tx.QueryRow(ctx, `
+	// Canonical lock order step 1: external_issuers.
+	var accountID, stateStr string
+	var objRev int64
+	err = tx.QueryRow(ctx, `
 SELECT account_id, state, object_revision
   FROM kaname.external_issuers
  WHERE id = $1
    FOR UPDATE`, in.ProviderID).Scan(&accountID, &stateStr, &objRev)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return workloadfed.ErrUnknownProvider
-		}
-		if err != nil {
-			return wrapPgErr(err, "ExternalIssuer", in.ProviderID)
-		}
-		if stateStr == string(workloadfed.IssuerStateDisabled) || stateStr == string(workloadfed.IssuerStateRetired) {
-			return workloadfed.ErrChainInactive
-		}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return workloadfed.KeysetSnapshot{}, false, workloadfed.ErrUnknownProvider
+	}
+	if err != nil {
+		return workloadfed.KeysetSnapshot{}, false, wrapPgErr(err, "ExternalIssuer", in.ProviderID)
+	}
+	if stateStr == string(workloadfed.IssuerStateDisabled) || stateStr == string(workloadfed.IssuerStateRetired) {
+		return workloadfed.KeysetSnapshot{}, false, workloadfed.ErrChainInactive
+	}
 
-		// Canonical lock order step 2: external_issuer_policies.
-		var activeGen int64
-		var trustMode string
-		var allowedAlgs []string
-		err = tx.QueryRow(ctx, `
+	// Canonical lock order step 2: external_issuer_policies.
+	var activeGen int64
+	var trustMode string
+	var allowedAlgs []string
+	err = tx.QueryRow(ctx, `
 SELECT active_generation, trust_mode, allowed_algorithms
   FROM kaname.external_issuer_policies
  WHERE provider_id = $1 AND version = $2
    FOR UPDATE`, in.ProviderID, in.PolicyVersion).Scan(&activeGen, &trustMode, &allowedAlgs)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return workloadfed.ErrUnknownProvider
-		}
-		if err != nil {
-			return wrapPgErr(err, "ExternalIssuerPolicy", in.ProviderID)
-		}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return workloadfed.KeysetSnapshot{}, false, workloadfed.ErrUnknownProvider
+	}
+	if err != nil {
+		return workloadfed.KeysetSnapshot{}, false, wrapPgErr(err, "ExternalIssuerPolicy", in.ProviderID)
+	}
 
-		nextGen := in.ExpectedGeneration + 1
-		if activeGen != in.ExpectedGeneration {
-			// Idempotent replay of the exact already-published generation + checksum.
-			if activeGen == nextGen {
-				var existingChecksum string
-				var confirmedAt, createdAt time.Time
-				var staleAfter *time.Time
-				qerr := tx.QueryRow(ctx, `
+	nextGen := in.ExpectedGeneration + 1
+	if activeGen != in.ExpectedGeneration {
+		// Idempotent replay of the exact already-published generation + checksum.
+		if activeGen == nextGen {
+			var existingChecksum string
+			var confirmedAt, createdAt time.Time
+			var staleAfter *time.Time
+			qerr := tx.QueryRow(ctx, `
 SELECT checksum_sha256, confirmed_at, stale_after, created_at
   FROM kaname.external_issuer_keyset_snapshots
  WHERE provider_id = $1 AND policy_version = $2 AND generation = $3`,
-					in.ProviderID, in.PolicyVersion, nextGen).Scan(&existingChecksum, &confirmedAt, &staleAfter, &createdAt)
-				if qerr == nil && existingChecksum == checksum {
-					idempotentReplay = true
-					out = workloadfed.KeysetSnapshot{
-						ProviderID:     in.ProviderID,
-						PolicyVersion:  in.PolicyVersion,
-						Generation:     nextGen,
-						ChecksumSHA256: existingChecksum,
-						ConfirmedAt:    confirmedAt,
-						StaleAfter:     staleAfter,
-						Keys:           normalized,
-						CreatedAt:      createdAt,
-					}
-					return nil
-				}
+				in.ProviderID, in.PolicyVersion, nextGen).Scan(&existingChecksum, &confirmedAt, &staleAfter, &createdAt)
+			if qerr == nil && existingChecksum == checksum {
+				return workloadfed.KeysetSnapshot{
+					ProviderID:     in.ProviderID,
+					PolicyVersion:  in.PolicyVersion,
+					Generation:     nextGen,
+					ChecksumSHA256: existingChecksum,
+					ConfirmedAt:    confirmedAt,
+					StaleAfter:     staleAfter,
+					Keys:           normalized,
+					CreatedAt:      createdAt,
+				}, true, nil
 			}
-			return workloadfed.ErrGenerationConflict
 		}
+		return workloadfed.KeysetSnapshot{}, false, workloadfed.ErrGenerationConflict
+	}
 
-		// Canonical lock order step 3: external_issuer_keys / key_revocations.
-		allowedSet := make(map[string]bool, len(allowedAlgs))
-		for _, a := range allowedAlgs {
-			allowedSet[a] = true
+	// Canonical lock order step 3: external_issuer_keys / key_revocations.
+	allowedSet := make(map[string]bool, len(allowedAlgs))
+	for _, a := range allowedAlgs {
+		allowedSet[a] = true
+	}
+	for i := range normalized {
+		k := &normalized[i]
+		if !allowedSet[k.Algorithm] {
+			return workloadfed.KeysetSnapshot{}, false, fmt.Errorf("%w: algorithm %q not allowed by policy", workloadfed.ErrInvalidArgument, k.Algorithm)
 		}
-		for i := range normalized {
-			k := &normalized[i]
-			if !allowedSet[k.Algorithm] {
-				return fmt.Errorf("%w: algorithm %q not allowed by policy", workloadfed.ErrInvalidArgument, k.Algorithm)
-			}
-			var revoked bool
-			if err := tx.QueryRow(ctx, `
+		var revoked bool
+		if err := tx.QueryRow(ctx, `
 SELECT EXISTS (
     SELECT 1 FROM kaname.external_issuer_key_revocations
      WHERE provider_id = $1 AND (key_id = $2 OR thumbprint_sha256 = $3)
 )`, in.ProviderID, k.ID, k.ThumbprintSHA256).Scan(&revoked); err != nil {
-				return wrapPgErr(err, "ExternalIssuerKeyRevocation", in.ProviderID)
-			}
-			if revoked {
-				return workloadfed.ErrKeyMaterialRevoked
-			}
+			return workloadfed.KeysetSnapshot{}, false, wrapPgErr(err, "ExternalIssuerKeyRevocation", in.ProviderID)
+		}
+		if revoked {
+			return workloadfed.KeysetSnapshot{}, false, workloadfed.ErrKeyMaterialRevoked
+		}
 
-			var existingID, existingThumb, existingAlg string
-			qerr := tx.QueryRow(ctx, `
+		var existingID, existingThumb, existingAlg string
+		qerr := tx.QueryRow(ctx, `
 SELECT id, thumbprint_sha256, algorithm
   FROM kaname.external_issuer_keys
  WHERE provider_id = $1 AND kid = $2
    FOR UPDATE`, in.ProviderID, k.KID).Scan(&existingID, &existingThumb, &existingAlg)
-			switch {
-			case errors.Is(qerr, pgx.ErrNoRows):
-				if k.ID == "" {
-					k.ID = newWorkloadID("wik_")
-				}
-				if _, err := tx.Exec(ctx, `
+		switch {
+		case errors.Is(qerr, pgx.ErrNoRows):
+			if k.ID == "" {
+				k.ID = newWorkloadID("wik_")
+			}
+			if _, err := tx.Exec(ctx, `
 INSERT INTO kaname.external_issuer_keys (
     id, provider_id, kid, thumbprint_sha256, algorithm, public_key_pem, not_before, not_after
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-					k.ID, in.ProviderID, k.KID, k.ThumbprintSHA256, k.Algorithm,
-					k.PublicKeyPEM, k.NotBefore, k.NotAfter); err != nil {
-					return wrapPgErr(err, "ExternalIssuerKey", k.ID)
-				}
-			case qerr == nil:
-				if existingThumb != k.ThumbprintSHA256 || existingAlg != k.Algorithm {
-					return workloadfed.ErrKeyMaterialConflict
-				}
-				k.ID = existingID
-			default:
-				return wrapPgErr(qerr, "ExternalIssuerKey", k.KID)
+				k.ID, in.ProviderID, k.KID, k.ThumbprintSHA256, k.Algorithm,
+				k.PublicKeyPEM, k.NotBefore, k.NotAfter); err != nil {
+				return workloadfed.KeysetSnapshot{}, false, wrapPgErr(err, "ExternalIssuerKey", k.ID)
 			}
-		}
-
-		var dbNow time.Time
-		if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&dbNow); err != nil {
-			return wrapPgErr(err, "ExternalIssuerKeysetSnapshot", in.ProviderID)
-		}
-		var staleAfter *time.Time
-		if trustMode != string(workloadfed.TrustModePinned) {
-			window := in.FreshnessWindow
-			if window <= 0 {
-				window = workloadfed.DefaultSnapshotFreshness
+		case qerr == nil:
+			if existingThumb != k.ThumbprintSHA256 || existingAlg != k.Algorithm {
+				return workloadfed.KeysetSnapshot{}, false, workloadfed.ErrKeyMaterialConflict
 			}
-			t := dbNow.UTC().Add(window)
-			staleAfter = &t
+			k.ID = existingID
+		default:
+			return workloadfed.KeysetSnapshot{}, false, wrapPgErr(qerr, "ExternalIssuerKey", k.KID)
 		}
+	}
 
-		var createdAt time.Time
-		if err := tx.QueryRow(ctx, `
+	var dbNow time.Time
+	if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&dbNow); err != nil {
+		return workloadfed.KeysetSnapshot{}, false, wrapPgErr(err, "ExternalIssuerKeysetSnapshot", in.ProviderID)
+	}
+	var staleAfter *time.Time
+	if trustMode != string(workloadfed.TrustModePinned) {
+		window := in.FreshnessWindow
+		if window <= 0 {
+			window = workloadfed.DefaultSnapshotFreshness
+		}
+		t := dbNow.UTC().Add(window)
+		staleAfter = &t
+	}
+
+	var createdAt time.Time
+	if err := tx.QueryRow(ctx, `
 INSERT INTO kaname.external_issuer_keyset_snapshots (
     provider_id, policy_version, generation, checksum_sha256, confirmed_at, stale_after
 ) VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING created_at`,
-			in.ProviderID, in.PolicyVersion, nextGen, checksum, dbNow.UTC(), staleAfter,
-		).Scan(&createdAt); err != nil {
-			return wrapPgErr(err, "ExternalIssuerKeysetSnapshot", in.ProviderID)
-		}
+		in.ProviderID, in.PolicyVersion, nextGen, checksum, dbNow.UTC(), staleAfter,
+	).Scan(&createdAt); err != nil {
+		return workloadfed.KeysetSnapshot{}, false, wrapPgErr(err, "ExternalIssuerKeysetSnapshot", in.ProviderID)
+	}
 
-		for _, k := range normalized {
-			if _, err := tx.Exec(ctx, `
+	for _, k := range normalized {
+		if _, err := tx.Exec(ctx, `
 INSERT INTO kaname.external_issuer_keyset_snapshot_keys (
     provider_id, policy_version, generation, key_id
 ) VALUES ($1, $2, $3, $4)`,
-				in.ProviderID, in.PolicyVersion, nextGen, k.ID); err != nil {
-				return wrapPgErr(err, "ExternalIssuerKeysetSnapshotKey", k.ID)
-			}
+			in.ProviderID, in.PolicyVersion, nextGen, k.ID); err != nil {
+			return workloadfed.KeysetSnapshot{}, false, wrapPgErr(err, "ExternalIssuerKeysetSnapshotKey", k.ID)
 		}
+	}
 
-		if _, err := tx.Exec(ctx, `
+	if _, err := tx.Exec(ctx, `
 UPDATE kaname.external_issuer_policies
    SET active_generation = $1
  WHERE provider_id = $2 AND version = $3`, nextGen, in.ProviderID, in.PolicyVersion); err != nil {
-			return wrapPgErr(err, "ExternalIssuerPolicy", in.ProviderID)
-		}
+		return workloadfed.KeysetSnapshot{}, false, wrapPgErr(err, "ExternalIssuerPolicy", in.ProviderID)
+	}
 
-		newRev := objRev + 1
-		if _, err := tx.Exec(ctx, `
+	newRev := objRev + 1
+	if _, err := tx.Exec(ctx, `
 UPDATE kaname.external_issuers
    SET state = CASE WHEN state = 'PENDING_KEYS' THEN 'ACTIVE' ELSE state END,
        object_revision = $1,
        updated_at = now()
  WHERE id = $2`, newRev, in.ProviderID); err != nil {
-			return wrapPgErr(err, "ExternalIssuer", in.ProviderID)
-		}
+		return workloadfed.KeysetSnapshot{}, false, wrapPgErr(err, "ExternalIssuer", in.ProviderID)
+	}
 
-		if err := insertInvalidationEventTx(ctx, tx, workloadfed.InvalidationKeysetPublished, accountID, in.ProviderID, newRev); err != nil {
-			return err
-		}
-		if err := insertAuditEventTx(ctx, tx, service.AuditEvent{
-			EventType:       "iam.workload_federation.keyset_published",
-			TenantAccountID: accountID,
-			Payload: map[string]any{
-				"actor":             in.Actor,
-				"provider_id":       in.ProviderID,
-				"policy_version":    in.PolicyVersion,
-				"keyset_generation": nextGen,
-				"checksum_sha256":   checksum,
-				"key_count":         len(normalized),
-			},
-		}); err != nil {
-			return err
-		}
+	if err := insertInvalidationEventTx(ctx, tx, workloadfed.InvalidationKeysetPublished, accountID, in.ProviderID, newRev); err != nil {
+		return workloadfed.KeysetSnapshot{}, false, err
+	}
+	if err := insertAuditEventTx(ctx, tx, service.AuditEvent{
+		EventType:       "iam.workload_federation.keyset_published",
+		TenantAccountID: accountID,
+		Payload: map[string]any{
+			"actor":             in.Actor,
+			"provider_id":       in.ProviderID,
+			"policy_version":    in.PolicyVersion,
+			"keyset_generation": nextGen,
+			"checksum_sha256":   checksum,
+			"key_count":         len(normalized),
+		},
+	}); err != nil {
+		return workloadfed.KeysetSnapshot{}, false, err
+	}
 
-		out = workloadfed.KeysetSnapshot{
-			ProviderID:     in.ProviderID,
-			PolicyVersion:  in.PolicyVersion,
-			Generation:     nextGen,
-			ChecksumSHA256: checksum,
-			ConfirmedAt:    dbNow.UTC(),
-			StaleAfter:     staleAfter,
-			Keys:           normalized,
-			CreatedAt:      createdAt,
-		}
-		return nil
-	})
-	return out, idempotentReplay, err
+	return workloadfed.KeysetSnapshot{
+		ProviderID:     in.ProviderID,
+		PolicyVersion:  in.PolicyVersion,
+		Generation:     nextGen,
+		ChecksumSHA256: checksum,
+		ConfirmedAt:    dbNow.UTC(),
+		StaleAfter:     staleAfter,
+		Keys:           normalized,
+		CreatedAt:      createdAt,
+	}, false, nil
 }
 
 // IssueProviderRefBindingInput aliases workloadfed.IssueProviderRefBindingInput.
@@ -560,18 +584,23 @@ func (r *WorkloadFederationRepo) IssueProviderRefBinding(
 	err = pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		// Canonical lock order: external_issuers -> external_issuer_policies -> service_accounts -> service_account_oauth_clients -> federated_subject_bindings.
 		var issuerAccount, issuerState, profileStr string
+		var issuerNotAfter *time.Time
 		err := tx.QueryRow(ctx, `
-SELECT account_id, state, profile
+SELECT account_id, state, profile, not_after
   FROM kaname.external_issuers
  WHERE id = $1
-   FOR KEY SHARE`, in.ProviderID).Scan(&issuerAccount, &issuerState, &profileStr)
+   FOR KEY SHARE`, in.ProviderID).Scan(&issuerAccount, &issuerState, &profileStr, &issuerNotAfter)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return workloadfed.ErrUnknownProvider
 		}
 		if err != nil {
 			return wrapPgErr(err, "ExternalIssuer", in.ProviderID)
 		}
-		if issuerState != string(workloadfed.IssuerStateActive) {
+		var dbNow time.Time
+		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&dbNow); err != nil {
+			return wrapPgErr(err, "ExternalIssuer", in.ProviderID)
+		}
+		if issuerState != string(workloadfed.IssuerStateActive) || (issuerNotAfter != nil && !dbNow.Before(*issuerNotAfter)) {
 			return workloadfed.ErrChainInactive
 		}
 		if err := in.Constraints.ValidateForProfile(workloadfed.Profile(profileStr)); err != nil {
@@ -580,11 +609,12 @@ SELECT account_id, state, profile
 
 		var policyDigest string
 		var activeGen int64
+		var policyNotAfter *time.Time
 		err = tx.QueryRow(ctx, `
-SELECT digest, active_generation
+SELECT digest, active_generation, not_after
   FROM kaname.external_issuer_policies
  WHERE provider_id = $1 AND version = $2 AND account_id = $3
-   FOR KEY SHARE`, in.ProviderID, in.PolicyVersion, issuerAccount).Scan(&policyDigest, &activeGen)
+   FOR KEY SHARE`, in.ProviderID, in.PolicyVersion, issuerAccount).Scan(&policyDigest, &activeGen, &policyNotAfter)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return workloadfed.ErrUnknownProvider
 		}
@@ -594,7 +624,23 @@ SELECT digest, active_generation
 		if policyDigest != in.PolicyDigest {
 			return workloadfed.ErrPolicyDigestMismatch
 		}
-		if activeGen < 1 {
+		if activeGen < 1 || (policyNotAfter != nil && !dbNow.Before(*policyNotAfter)) {
+			return workloadfed.ErrChainInactive
+		}
+		var hasSnapshot bool
+		err = tx.QueryRow(ctx, `
+SELECT EXISTS (
+    SELECT 1
+      FROM kaname.external_issuer_keyset_snapshots s
+     WHERE s.provider_id = $1
+       AND s.policy_version = $2
+       AND s.generation = $3
+       AND (s.stale_after IS NULL OR s.stale_after > clock_timestamp())
+)`, in.ProviderID, in.PolicyVersion, activeGen).Scan(&hasSnapshot)
+		if err != nil {
+			return wrapPgErr(err, "ExternalIssuerKeysetSnapshot", in.ProviderID)
+		}
+		if !hasSnapshot {
 			return workloadfed.ErrChainInactive
 		}
 

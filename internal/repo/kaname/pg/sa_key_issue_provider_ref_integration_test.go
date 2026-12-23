@@ -5,10 +5,16 @@ package pg_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
@@ -142,6 +148,48 @@ VALUES ($1, $2, $3, 'FEDERATED', 'PROVIDER_REF', ARRAY['https://api.example.test
 		},
 	}
 
+	// 0. Before the first confirmed keyset snapshot (issuer in PENDING_KEYS,
+	// active_generation = 0), enrolled SAKey.Issue MUST fail with FAILED_PRECONDITION
+	// and write zero rows (FR-IAM-22, kaname#1256 finding 1).
+	pendingOp, err := handler.Issue(declarerCtx(ctx, editor), &iamv1.IssueSAKeyRequest{
+		ServiceAccountId:   string(plain.ID),
+		Name:               "pref-before-keys",
+		TtlSeconds:         300,
+		CredentialKind:     iamv1.CredentialKind_CREDENTIAL_KIND_FEDERATED,
+		Audience:           []string{"https://api.example.test"},
+		FederatedReference: prefRef,
+	})
+	require.NoError(t, err)
+	pendingDone := awaitOperation(t, ctx, ops, pendingOp.GetId())
+	require.NotNil(t, pendingDone.Error)
+	require.Equal(t, int32(codes.FailedPrecondition), pendingDone.Error.Code, pendingDone.Error.Message)
+
+	var preKeyCount int
+	require.NoError(t, r.admin.QueryRow(ctx, `SELECT count(*) FROM kaname.federated_subject_bindings WHERE provider_id=$1`, issuer.ID).Scan(&preKeyCount))
+	require.Zero(t, preKeyCount, "unready policy issuance must write zero bindings")
+
+	// Publish confirmed keyset snapshot gen 1 -> transitions issuer PENDING_KEYS -> ACTIVE.
+	ecKey1, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	pub1DER, err := x509.MarshalPKIXPublicKey(&ecKey1.PublicKey)
+	require.NoError(t, err)
+	pub1PEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pub1DER}))
+	snap1, err := wfRepo.PublishKeysetSnapshot(r.ctx, kanamepg.PublishKeysetInput{
+		ProviderID:         issuer.ID,
+		PolicyVersion:      policy.Version,
+		ExpectedGeneration: 0,
+		Keys: []workloadfed.IssuerKey{{
+			ID:           "wik_enrolled_k1",
+			KID:          "k1",
+			Algorithm:    "ES256",
+			PublicKeyPEM: pub1PEM,
+		}},
+		FreshnessWindow: time.Hour,
+		Actor:           editor,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), snap1.Generation)
+
 	// 1. Unauthorized actor (missing foreign Grant on exposed SA) MUST be denied for PROVIDER_REF.
 	deniedOp, err := handler.Issue(declarerCtx(ctx, editor), &iamv1.IssueSAKeyRequest{
 		ServiceAccountId:   string(exposed.ID),
@@ -156,7 +204,7 @@ VALUES ($1, $2, $3, 'FEDERATED', 'PROVIDER_REF', ARRAY['https://api.example.test
 	require.NotNil(t, deniedDone.Error)
 	require.Equal(t, int32(codes.PermissionDenied), deniedDone.Error.Code, deniedDone.Error.Message)
 
-	// 2. Authorized actor issues PROVIDER_REF through the enrolled writer.
+	// 2. Authorized actor issues PROVIDER_REF through the enrolled writer once ACTIVE + gen >= 1.
 	okOp, err := handler.Issue(declarerCtx(ctx, editor), &iamv1.IssueSAKeyRequest{
 		ServiceAccountId:   string(plain.ID),
 		Name:               "pref-v1",
@@ -184,14 +232,89 @@ VALUES ($1, $2, $3, 'FEDERATED', 'PROVIDER_REF', ARRAY['https://api.example.test
 	require.Equal(t, 1, bindingCount)
 	require.Equal(t, 1, auditCount)
 
-	// 3. Atomic replaces_key_id replacement through the enrolled writer.
+	// 2b. Prepare policy v2 WITHOUT a confirmed snapshot (active_generation = 0):
+	// replaces_key_id targeting unready v2 MUST fail FAILED_PRECONDITION and preserve key1ID intact.
+	var currentETag string
+	require.NoError(t, r.admin.QueryRow(ctx, `SELECT etag FROM kaname.external_issuers WHERE id=$1`, issuer.ID).Scan(&currentETag))
+	_, policyV2, err := wfRepo.PreparePolicyWithETag(r.ctx, workloadfed.IssuerPolicy{
+		ProviderID:               issuer.ID,
+		AccountID:                r.a,
+		TrustMode:                workloadfed.TrustModeManagedPush,
+		SourceConfig:             map[string]any{"controller_subject": "spiffe://k8s-enrolled/controller"},
+		AllowedAlgorithms:        []string{"ES256"},
+		MaxJWTLifetimeSeconds:    1800,
+		MaxAccessTokenTTLSeconds: 300,
+	}, currentETag, nil, editor)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), policyV2.Version)
+	require.Equal(t, int64(0), policyV2.ActiveGeneration)
+
+	prefRefV2 := &iamv1.FederatedReference{
+		ProviderId:    issuer.ID,
+		PolicyVersion: policyV2.Version,
+		PolicyDigest:  policyV2.Digest,
+		Subject:       "system:serviceaccount:prod:worker",
+		Constraints: &iamv1.FederatedReference_Kubernetes{
+			Kubernetes: &iamv1.KubernetesConstraints{
+				Namespace:          "prod",
+				ServiceAccountName: "worker",
+			},
+		},
+	}
+	failRepOp, err := handler.Issue(declarerCtx(ctx, editor), &iamv1.IssueSAKeyRequest{
+		ServiceAccountId:   string(plain.ID),
+		Name:               "pref-v2-unready",
+		TtlSeconds:         300,
+		CredentialKind:     iamv1.CredentialKind_CREDENTIAL_KIND_FEDERATED,
+		Audience:           []string{"https://api.example.test"},
+		FederatedReference: prefRefV2,
+		ReplacesKeyId:      key1ID,
+	})
+	require.NoError(t, err)
+	failRepDone := awaitOperation(t, ctx, ops, failRepOp.GetId())
+	require.NotNil(t, failRepDone.Error)
+	require.Equal(t, int32(codes.FailedPrecondition), failRepDone.Error.Code, failRepDone.Error.Message)
+
+	// Existing v1 binding MUST still be intact and active after failed replacement!
+	var intactPolicyVer int64
+	var intactRevoked int
+	require.NoError(t, r.admin.QueryRow(ctx, `SELECT
+		(SELECT policy_version FROM kaname.federated_subject_bindings WHERE credential_id=$1),
+		(SELECT count(*) FROM kaname.federation_invalidation_events WHERE kind='FEDERATION_BINDING_REVOKED' AND object_id=$1)`,
+		key1ID).Scan(&intactPolicyVer, &intactRevoked))
+	require.Equal(t, int64(1), intactPolicyVer, "failed replace must keep existing binding on v1")
+	require.Zero(t, intactRevoked, "failed replace must not revoke existing binding")
+
+	// Publish confirmed keyset snapshot gen 1 for policy v2 -> replacement MUST now succeed!
+	ecKey2, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	pub2DER, err := x509.MarshalPKIXPublicKey(&ecKey2.PublicKey)
+	require.NoError(t, err)
+	pub2PEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pub2DER}))
+	snap2, err := wfRepo.PublishKeysetSnapshot(r.ctx, kanamepg.PublishKeysetInput{
+		ProviderID:         issuer.ID,
+		PolicyVersion:      policyV2.Version,
+		ExpectedGeneration: 0,
+		Keys: []workloadfed.IssuerKey{{
+			ID:           "wik_enrolled_k2",
+			KID:          "k2",
+			Algorithm:    "ES256",
+			PublicKeyPEM: pub2PEM,
+		}},
+		FreshnessWindow: time.Hour,
+		Actor:           editor,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), snap2.Generation)
+
+	// 3. Atomic replaces_key_id replacement through the enrolled writer onto confirmed v2.
 	repOp, err := handler.Issue(declarerCtx(ctx, editor), &iamv1.IssueSAKeyRequest{
 		ServiceAccountId:   string(plain.ID),
 		Name:               "pref-v2",
 		TtlSeconds:         300,
 		CredentialKind:     iamv1.CredentialKind_CREDENTIAL_KIND_FEDERATED,
 		Audience:           []string{"https://api.example.test"},
-		FederatedReference: prefRef,
+		FederatedReference: prefRefV2,
 		ReplacesKeyId:      key1ID,
 	})
 	require.NoError(t, err)
@@ -204,13 +327,16 @@ VALUES ($1, $2, $3, 'FEDERATED', 'PROVIDER_REF', ARRAY['https://api.example.test
 	require.NotEqual(t, key1ID, key2ID)
 
 	var oldCount, newCount, revokedEvts int
+	var newPolicyVer int64
 	require.NoError(t, r.admin.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM kaname.service_account_oauth_clients WHERE id=$1),
 		(SELECT count(*) FROM kaname.federated_subject_bindings WHERE credential_id=$2),
+		(SELECT policy_version FROM kaname.federated_subject_bindings WHERE credential_id=$2),
 		(SELECT count(*) FROM kaname.federation_invalidation_events WHERE kind='FEDERATION_BINDING_REVOKED' AND object_id=$1)`,
-		key1ID, key2ID).Scan(&oldCount, &newCount, &revokedEvts))
+		key1ID, key2ID).Scan(&oldCount, &newCount, &newPolicyVer, &revokedEvts))
 	require.Equal(t, 0, oldCount, "replaced credential must be deleted atomically")
 	require.Equal(t, 1, newCount, "replacement binding must exist")
+	require.Equal(t, int64(2), newPolicyVer, "replacement binding must target confirmed policy v2")
 	require.Equal(t, 1, revokedEvts, "replacement must emit FEDERATION_BINDING_REVOKED for old key")
 
 	// 4. Verify INLINE key issued via enrolled writer also has explicit non-null trust_format='INLINE'.

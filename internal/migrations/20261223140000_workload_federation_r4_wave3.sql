@@ -1,7 +1,9 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Приёмка: docs/engineering/acceptance/workload-federation-r4.md
+-- PRO-Robotech/kaname#1185, PRO-Robotech/kaname#1186
 
--- Р4 · Волна 3 (#1185, #1186, #1188, #1191, ADR-0005).
+-- Р4 · Волна 3 (kaname#1185, kaname#1186, kaname#1188, kaname#1191, ADR-0005).
 --
 -- 1. Ужесточает `kaname.service_account_oauth_clients.trust_format` до NOT NULL DEFAULT 'INLINE'
 --    (с безопасным заполнением возможных NULL даже при активном триггере `authority_sa_key_insert`).

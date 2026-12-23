@@ -50,7 +50,8 @@ type ridWholeDeliverySnapshot struct {
 }
 
 var ridWholeBookkeeping = map[string]string{
-	"audit_outbox":                "audit delivery/retention is not installation domain state",
+	"audit_outbox":                 "audit delivery/retention is not installation domain state",
+	"audit_outbox_sink_deliveries": "per-sink SIEM audit delivery receipts are not installation domain state",
 	"client_assertion_replay":     "normal assertion replay admission",
 	"access_tokens":               "normal issued access-token bookkeeping",
 	"authorization_codes":         "ordinary O code exchange",
