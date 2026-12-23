@@ -102,6 +102,13 @@ func sharedOperationLogin(t *testing.T, l operationLogins, key string) codeScene
 	const sa = "sva00000000000000017"
 
 	t.Helper()
+	// Both credentials represent one live machine. The reader checks the
+	// current account at presentation, independently of the signed key ID.
+	_, err := l.rig.pool.Exec(t.Context(), `
+		INSERT INTO kaname.service_accounts (id, account_id, name)
+		VALUES ($1, $2, 'shared-operation-login')
+		ON CONFLICT (id) DO NOTHING`, sa, string(l.a))
+	require.NoError(t, err)
 	at, err := l.rig.signer.Sign(t.Context(), tokensigner.Request{Subject: sa, Audience: []string{presentedAudience},
 		TokenType: tokenpolicy.TokenTypeAccess, TTL: assertionTokenTTL, Claims: map[string]any{
 			domain.ClaimPrincipalType: "service_account", domain.ClaimPrincipalID: sa, domain.ClaimSAKeyID: key, "acr": "2",
