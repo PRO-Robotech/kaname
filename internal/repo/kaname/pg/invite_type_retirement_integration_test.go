@@ -11,6 +11,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -83,7 +84,7 @@ func TestInviteRetirementReportUsesCompletePrimarySnapshot(t *testing.T) {
 		require.NoError(t, repo.Create(ctx, op))
 		return op
 	}
-	insert(t, &iamv1.CreateMembershipMetadata{AccountId: "acc_other", UserId: "usr_other"}, false)
+	insert(t, &iamv1.CreateMembershipMetadata{AccountId: ids.NewID(domain.PrefixAccount), UserId: ids.NewID(domain.PrefixUser)}, false)
 	for _, tc := range []struct {
 		name, input string
 		elapsed     time.Duration
@@ -121,12 +122,12 @@ func TestInviteRetirementReportUsesCompletePrimarySnapshot(t *testing.T) {
 		})
 	}
 
-	metadata := &iamv1.InviteUserMetadata{UserId: "usr_original", AccountId: "acc_original"}
+	metadata := &iamv1.InviteUserMetadata{UserId: ids.NewID(domain.PrefixUser), AccountId: ids.NewID(domain.PrefixAccount)}
 	done := insert(t, metadata, false)
 	reply, err := anypb.New(&iamv1.User{Id: metadata.GetUserId()})
 	require.NoError(t, err)
 	require.NoError(t, repo.MarkDone(ctx, done.ID, reply))
-	pending := insert(t, &iamv1.InviteUserMetadata{UserId: "usr_pending", AccountId: "acc_pending"}, true)
+	pending := insert(t, &iamv1.InviteUserMetadata{UserId: ids.NewID(domain.PrefixUser), AccountId: ids.NewID(domain.PrefixAccount)}, true)
 
 	t.Run("remaining rows block regardless of time", func(t *testing.T) {
 		tx, now := snapshot(t, database)
