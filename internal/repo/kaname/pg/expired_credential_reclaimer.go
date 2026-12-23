@@ -51,6 +51,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 // ExpiredCredentialReclaimSpec — границы одного прогона. ДЛИТЕЛЬНОСТИ, а не
@@ -134,8 +135,10 @@ func reclaimTargets() []reclaimTarget {
 			// которой требует участия внешней стороны, исчезает без участия
 			// арендатора. Поэтому событие аудита обязано назвать ЧИСЛО снятых
 			// записей: иначе оно исчезает молча.
-			CascadeCount: `(SELECT count(*) FROM %[1]s.federated_trusted_issuers f
-			                 WHERE f.sa_oauth_client_id = c.id)`,
+			CascadeCount: `((SELECT count(*) FROM %[1]s.federated_trusted_issuers f
+			                  WHERE f.sa_oauth_client_id = c.id) +
+			                (SELECT count(*) FROM %[1]s.federated_subject_bindings fb
+			                  WHERE fb.credential_id = c.id))`,
 			ResourceType: "sa_key",
 		},
 	}
@@ -210,11 +213,24 @@ func (r *ExpiredCredentialReclaimer) sweepOneTable(
 		return len(claimed), nil, nil
 	}
 
+	var providerRefBindings map[string]reclaimedProviderRefBinding
+	if tgt.Table == "service_account_oauth_clients" {
+		providerRefBindings, err = r.loadProviderRefBindings(ctx, tx, claimed)
+		if err != nil {
+			return len(claimed), nil, err
+		}
+	}
+
 	removed, err := r.remove(ctx, tx, tgt, claimed)
 	if err != nil {
 		return len(claimed), nil, err
 	}
 	for _, row := range removed {
+		if b, ok := providerRefBindings[row.ID]; ok {
+			if err := r.fenceReclaimedProviderRef(ctx, tx, b); err != nil {
+				return len(claimed), nil, fmt.Errorf("барьер переназначения %s: %w", row.ID, err)
+			}
+		}
 		ev := service.AuditEvent{
 			EventType: tgt.AuditEvent,
 			Payload: map[string]any{
@@ -324,4 +340,73 @@ func (r *ExpiredCredentialReclaimer) remove(
 		return nil, fmt.Errorf("обход снятого: %w", err)
 	}
 	return out, nil
+}
+
+type reclaimedProviderRefBinding struct {
+	CredentialID   string
+	ProviderID     string
+	AccountID      string
+	SvaID          string
+	Subject        string
+	ObjectRevision int64
+}
+
+func (r *ExpiredCredentialReclaimer) loadProviderRefBindings(
+	ctx context.Context, tx pgx.Tx, claimed []reclaimedRow,
+) (map[string]reclaimedProviderRefBinding, error) {
+	ids := make([]string, 0, len(claimed))
+	for _, c := range claimed {
+		ids = append(ids, c.ID)
+	}
+	q := fmt.Sprintf(`
+SELECT credential_id, provider_id, account_id, sva_id, subject, object_revision
+  FROM %s.federated_subject_bindings
+ WHERE credential_id = ANY($1)
+   FOR UPDATE`, r.schema)
+	rows, err := tx.Query(ctx, q, ids)
+	if err != nil {
+		return nil, fmt.Errorf("чтение привязок PROVIDER_REF: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]reclaimedProviderRefBinding)
+	for rows.Next() {
+		var b reclaimedProviderRefBinding
+		if err := rows.Scan(&b.CredentialID, &b.ProviderID, &b.AccountID, &b.SvaID, &b.Subject, &b.ObjectRevision); err != nil {
+			return nil, fmt.Errorf("скан привязки PROVIDER_REF: %w", err)
+		}
+		out[b.CredentialID] = b
+	}
+	return out, rows.Err()
+}
+
+func (r *ExpiredCredentialReclaimer) fenceReclaimedProviderRef(
+	ctx context.Context, tx pgx.Tx, b reclaimedProviderRefBinding,
+) error {
+	fenceQ := fmt.Sprintf(`
+INSERT INTO %s.federation_subject_fences (
+    provider_id, subject, previous_sva_id, min_iat, retain_until, updated_at
+) VALUES (
+    $1, $2, $3, now(), now() + interval '24 hours', now()
+)
+ON CONFLICT (provider_id, subject) DO UPDATE
+   SET previous_sva_id = EXCLUDED.previous_sva_id,
+       min_iat         = GREATEST(%[1]s.federation_subject_fences.min_iat, EXCLUDED.min_iat),
+       retain_until    = GREATEST(%[1]s.federation_subject_fences.retain_until, EXCLUDED.retain_until),
+       updated_at      = now()`, r.schema)
+	if _, err := tx.Exec(ctx, fenceQ, b.ProviderID, b.Subject, b.SvaID); err != nil {
+		return err
+	}
+	invQ := fmt.Sprintf(`
+INSERT INTO %s.federation_invalidation_events (
+    event_id, kind, account_id, object_id, object_revision
+) VALUES ($1, $2, $3, $4, $5)`, r.schema)
+	_, err := tx.Exec(ctx, invQ,
+		newAuditEventID(),
+		string(workloadfed.InvalidationBindingRevoked),
+		b.AccountID,
+		b.CredentialID,
+		b.ObjectRevision+1,
+	)
+	return err
 }

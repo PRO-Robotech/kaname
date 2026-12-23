@@ -102,6 +102,18 @@ type TokenHookContext struct {
 	CnfJkt string
 	// CnfX5tS256 — mTLS certificate confirmation thumbprint (RFC 8705).
 	CnfX5tS256 string
+	// Federation — optional R4 workload federation origin metadata (nil for non-R4 lanes).
+	Federation *WorkloadFederationClaims
+}
+
+// WorkloadFederationClaims — signed R4 workload federation origin claims
+// stamped into a ServiceAccount access token minted via RFC 8693 token exchange.
+// External groups/scopes are deliberately omitted.
+type WorkloadFederationClaims struct {
+	Mode          string
+	ProviderID    string
+	PolicyVersion int64
+	SourceKeyID   string
 }
 
 // PrincipalKind names WHOSE authority a token carries, as the enricher resolved
@@ -224,8 +236,14 @@ func (s *TokenEnrichmentService) saClaims(soc domain.ServiceAccountOAuthClient, 
 		"kaname_issued_at":         s.now().Unix(),
 	}
 	if sa.ID != "" {
-		claims["kaname_account_id"] = string(sa.AccountID)
+		claims[domain.ClaimAccountID] = string(sa.AccountID)
 		claims["kaname_active_account"] = string(sa.AccountID)
+	}
+	if hookCtx.Federation != nil {
+		claims[domain.ClaimFederationMode] = hookCtx.Federation.Mode
+		claims[domain.ClaimFederationProviderID] = hookCtx.Federation.ProviderID
+		claims[domain.ClaimFederationPolicyVersion] = hookCtx.Federation.PolicyVersion
+		claims[domain.ClaimFederationSourceKeyID] = hookCtx.Federation.SourceKeyID
 	}
 	return claims
 }

@@ -692,9 +692,21 @@ var checkValueLanes = map[string]*checkTableLanes{
 			"service_account_oauth_clients_credential_shape_ck",
 			"service_account_oauth_clients_id_check",
 			"service_account_oauth_clients_key_algorithm_check",
+			"service_account_oauth_clients_trust_format_ck",
 			"service_account_oauth_clients_trusted_subjects_array_ck",
 		},
 	},
+	// Реестр федерации рабочих нагрузок Р4 (ADR-0003/0005): доменные проверки
+	// и канонические поля формирует и валидирует служба до записи в БД.
+	"external_issuers":                 nil,
+	"external_issuer_policies":         nil,
+	"external_issuer_keys":             nil,
+	"external_issuer_keyset_snapshots": nil,
+	"external_issuer_key_revocations":  nil,
+	"federated_subject_bindings":       nil,
+	"federation_subject_fences":        nil,
+	"federation_invalidation_events":   nil,
+	"iori_workload_enrollments":        nil,
 	// Описание и метки прислал вызывающий; форму имени служба судит сама (kacho#718).
 	// Факт создателя (kaname#1003) служба берёт у принципала вызова, а не из запроса.
 	"service_accounts": {

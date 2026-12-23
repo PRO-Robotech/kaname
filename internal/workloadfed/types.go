@@ -1,0 +1,368 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Package workloadfed implements the R4 workload identity federation domain
+// (external account issuers, immutable policies, local JWKS snapshots,
+// PROVIDER_REF bindings, RFC 8693 token exchange verification, and profile
+// claim rules — kaname#1185-core / kaname#1186-core, ADR-0003).
+package workloadfed
+
+import (
+	"errors"
+	"time"
+)
+
+// RFC 8693 protocol constants and R4 policy ceilings (declared in this package
+// to avoid mutating corelib/go.mod during the P0 slice; see ADR-0003).
+const (
+	// #nosec G101 -- standard RFC 8693 grant type URI, not a credential.
+	GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+	// #nosec G101 -- standard RFC 8693 token type URI, not a credential.
+	TokenTypeJWT = "urn:ietf:params:oauth:token-type:jwt"
+	// #nosec G101 -- standard RFC 8693 token type URI, not a credential.
+	TokenTypeAccessToken = "urn:ietf:params:oauth:token-type:access_token"
+
+	// ModeR4ProviderRef is the closed signed claim value marking an R4
+	// PROVIDER_REF exchanged access token in kaname_fed_mode.
+	ModeR4ProviderRef = "r4_provider_ref"
+
+	// MaxWorkloadAccessTokenTTL is the hard ceiling for R4 exchanged access tokens.
+	MaxWorkloadAccessTokenTTL = 5 * time.Minute
+
+	// MaxR4FreshnessWindow is the E03/R4 positive revocation confirmation ceiling
+	// enforced on presentedCredential and /internal/tokens/introspect when R4
+	// workload token exchange is enabled (ADR-0005).
+	MaxR4FreshnessWindow = 2 * time.Second
+
+	// DefaultMaxJWTLifetime is the default upper bound on (exp - iat) of an
+	// external subject_token (covers 1h Kubernetes projected tokens).
+	DefaultMaxJWTLifetime = time.Hour
+
+	// DefaultSnapshotFreshness is the default freshness window for automatic
+	// key sources (MANAGED_PUSH / OIDC_JWKS).
+	DefaultSnapshotFreshness = 30 * time.Minute
+
+	// MaxKeysPerSnapshot caps the number of active public keys in one snapshot.
+	MaxKeysPerSnapshot = 32
+
+	// MaxSubjectTokenBytes caps the serialized length of an inbound subject_token.
+	MaxSubjectTokenBytes = 16 << 10
+
+	// MaxJSONDepth caps nesting depth when parsing untrusted JWT header/payload JSON.
+	MaxJSONDepth = 8
+)
+
+// Profile identifies the workload source claim contract enforced during exchange.
+type Profile string
+
+const (
+	ProfileKubernetes    Profile = "KUBERNETES"
+	ProfileIori          Profile = "IORI"
+	ProfileGitHubActions Profile = "GITHUB_ACTIONS"
+	ProfileGitLabCI      Profile = "GITLAB_CI"
+)
+
+// Valid reports whether p belongs to the closed R4 profile dictionary.
+func (p Profile) Valid() bool {
+	switch p {
+	case ProfileKubernetes, ProfileIori, ProfileGitHubActions, ProfileGitLabCI:
+		return true
+	default:
+		return false
+	}
+}
+
+// TrustMode defines how public keys for a policy version are sourced.
+type TrustMode string
+
+const (
+	TrustModeManagedPush TrustMode = "MANAGED_PUSH"
+	TrustModeOIDCJWKS    TrustMode = "OIDC_JWKS"
+	TrustModePinned      TrustMode = "PINNED"
+)
+
+// Valid reports whether m belongs to the closed trust-mode dictionary.
+func (m TrustMode) Valid() bool {
+	switch m {
+	case TrustModeManagedPush, TrustModeOIDCJWKS, TrustModePinned:
+		return true
+	default:
+		return false
+	}
+}
+
+// IssuerState is the lifecycle state of an account-scoped external issuer.
+type IssuerState string
+
+const (
+	IssuerStatePendingKeys IssuerState = "PENDING_KEYS"
+	IssuerStateActive      IssuerState = "ACTIVE"
+	IssuerStateDisabled    IssuerState = "DISABLED"
+	IssuerStateRetired     IssuerState = "RETIRED"
+)
+
+// InvalidationKind is the closed event kind written to federation_invalidation_events.
+type InvalidationKind string
+
+const (
+	InvalidationBindingRevoked   InvalidationKind = "FEDERATION_BINDING_REVOKED"
+	InvalidationKeyRevoked       InvalidationKind = "FEDERATION_KEY_REVOKED"
+	InvalidationProviderDisabled InvalidationKind = "FEDERATION_PROVIDER_DISABLED"
+	InvalidationSADisabled       InvalidationKind = "FEDERATION_SA_DISABLED"
+	InvalidationKeysetPublished  InvalidationKind = "FEDERATION_KEYSET_PUBLISHED"
+)
+
+// Sentinel errors returned by domain helpers and repositories.
+var (
+	ErrUnknownProvider            = errors.New("workloadfed: unknown external issuer")
+	ErrUnknownKey                 = errors.New("workloadfed: unknown external issuer key")
+	ErrUnknownBinding             = errors.New("workloadfed: unknown subject binding")
+	ErrKeyMaterialRevoked         = errors.New("workloadfed: key material is emergency-revoked")
+	ErrKeyMaterialConflict        = errors.New("workloadfed: kid already registered with different key material or algorithm")
+	ErrGenerationConflict         = errors.New("workloadfed: snapshot expected generation mismatch")
+	ErrPolicyDigestMismatch       = errors.New("workloadfed: policy digest does not match agreed policy version")
+	ErrAccountMismatch            = errors.New("workloadfed: issuer, policy, and service account must belong to the same account")
+	ErrChainInactive              = errors.New("workloadfed: trust chain is no longer active")
+	ErrExchangeExpired            = errors.New("workloadfed: trust chain or subject token deadline elapsed")
+	ErrInvalidProfileClaims       = errors.New("workloadfed: external JWT failed profile claim rules")
+	ErrReassignmentFenced         = errors.New("workloadfed: external JWT issued at or before subject reassignment fence")
+	ErrSnapshotStale              = errors.New("workloadfed: keyset snapshot is stale")
+	ErrAmbiguousTarget            = errors.New("workloadfed: output audience is ambiguous or not permitted")
+	ErrInvalidArgument            = errors.New("workloadfed: invalid argument")
+	ErrBindingAlreadyExists       = errors.New("workloadfed: binding already exists for (provider_id, subject)")
+	ErrReplacementMismatch        = errors.New("workloadfed: replacement target does not match service account, provider, and subject")
+	ErrETagMismatch               = errors.New("workloadfed: expected etag does not match current issuer etag")
+	ErrRetirePrecondition         = errors.New("workloadfed: external issuer must be disabled and have no active bindings before retirement")
+	ErrPublisherForbidden         = errors.New("workloadfed: publisher identity or source_ref is not approved for this policy")
+	ErrEnrollmentInvalid          = errors.New("workloadfed: iori workload enrollment is missing, mismatched, revoked, or expired")
+	ErrEnrollmentRevisionConflict = errors.New("workloadfed: iori workload enrollment revision conflict")
+)
+
+// ExternalIssuer represents one account-scoped external OIDC issuer registration.
+type ExternalIssuer struct {
+	ID                string
+	AccountID         string
+	Name              string
+	Issuer            string
+	Profile           Profile
+	AssertionAudience string
+	State             IssuerState
+	NotAfter          *time.Time
+	ETag              string
+	ObjectRevision    int64
+	DisabledAt        *time.Time
+	RetiredAt         *time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+// IssuerPolicy is an immutable trust policy version under an ExternalIssuer.
+type IssuerPolicy struct {
+	ProviderID               string
+	Version                  int64
+	AccountID                string
+	Digest                   string
+	TrustMode                TrustMode
+	SourceConfig             map[string]any
+	AllowedAlgorithms        []string
+	MaxJWTLifetimeSeconds    int
+	MaxAccessTokenTTLSeconds int
+	ClaimRules               map[string]any
+	NotAfter                 *time.Time
+	ActiveGeneration         int64
+	CreatedAt                time.Time
+}
+
+// IssuerKey is one verified asymmetric public key belonging to an ExternalIssuer.
+type IssuerKey struct {
+	ID               string
+	ProviderID       string
+	KID              string
+	ThumbprintSHA256 string
+	Algorithm        string
+	PublicKeyPEM     string
+	NotBefore        *time.Time
+	NotAfter         *time.Time
+	CreatedAt        time.Time
+}
+
+// KeysetSnapshot captures one published generation of public keys for a policy version.
+type KeysetSnapshot struct {
+	ProviderID     string
+	PolicyVersion  int64
+	Generation     int64
+	ChecksumSHA256 string
+	ConfirmedAt    time.Time
+	StaleAfter     *time.Time
+	Keys           []IssuerKey
+	CreatedAt      time.Time
+}
+
+// KeyRevocation records an emergency key ban covering all generations by key ID and thumbprint.
+type KeyRevocation struct {
+	ID               string
+	ProviderID       string
+	KeyID            string
+	ThumbprintSHA256 string
+	Reason           string
+	RevokedBy        string
+	RevokedAt        time.Time
+	RetainUntil      time.Time
+}
+
+// SubjectBinding maps (provider_id, exact subject) to a FEDERATED PROVIDER_REF SA credential.
+type SubjectBinding struct {
+	CredentialID       string
+	ProviderID         string
+	PolicyVersion      int64
+	PolicyDigest       string
+	AccountID          string
+	SvaID              string
+	Subject            string
+	ProfileConstraints ProfileConstraints
+	NotAfter           *time.Time
+	ObjectRevision     int64
+	CreatedAt          time.Time
+}
+
+// SubjectFence records the reassignment iat barrier after a binding is revoked.
+type SubjectFence struct {
+	ProviderID    string
+	Subject       string
+	PreviousSvaID string
+	MinIAT        time.Time
+	RetainUntil   time.Time
+	UpdatedAt     time.Time
+}
+
+// InvalidationEvent is the versioned invalidation envelope persisted atomically with trust/revocation mutations.
+type InvalidationEvent struct {
+	Seq            int64
+	EventID        string
+	Kind           InvalidationKind
+	AccountID      string
+	ObjectID       string
+	ObjectRevision int64
+	CommittedAt    time.Time
+}
+
+// ChainRef identifies the signed R4 origin embedded in an exchanged access token.
+type ChainRef struct {
+	Mode          string
+	ProviderID    string
+	PolicyVersion int64
+	SourceKeyID   string
+	CredentialID  string
+	SvaID         string
+	AccountID     string
+}
+
+// ExchangeCandidate holds the local provider and public key resolved by (aud, kid).
+type ExchangeCandidate struct {
+	Provider   ExternalIssuer
+	Key        IssuerKey
+	KeyRevoked bool
+}
+
+// IoriEnrollment records a platform-verified Iori workload enrollment binding
+// (cluster_id, account_id, application_id) to its approved provider, policy
+// version, live namespace/serviceaccount UIDs, and confirmation expiry
+// (06-kubernetes-iori.md, ADR-0005).
+type IoriEnrollment struct {
+	ClusterID         string
+	AccountID         string
+	ApplicationID     string
+	ProviderID        string
+	PolicyVersion     int64
+	NamespaceUID      string
+	ServiceAccountUID string
+	ConfirmedUntil    time.Time
+	Revision          int64
+	RevokedAt         *time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+// ExchangeBindingResolution holds all authoritative local state needed to validate
+// an exchange after signature verification.
+type ExchangeBindingResolution struct {
+	Binding           SubjectBinding
+	Policy            IssuerPolicy
+	Snapshot          KeysetSnapshot
+	KeyInSnapshot     bool
+	KeyRevoked        bool
+	CredentialExpires *time.Time
+	DeclaredAudiences []string
+	SAEnabled         bool
+	Fence             *SubjectFence
+	Enrollment        *IoriEnrollment
+	DBNow             time.Time
+}
+
+// ConfirmExchangeRequest carries the verified exchange facts re-checked on primary PG
+// and written atomically to audit_outbox before the minted JWT leaves the service.
+type ConfirmExchangeRequest struct {
+	AccountID           string
+	ProviderID          string
+	PolicyVersion       int64
+	PolicyDigest        string
+	Profile             Profile
+	Iori                *IoriConstraints
+	KeysetGeneration    int64
+	SourceKeyID         string
+	SourceKeyThumbprint string
+	CredentialID        string
+	SvaID               string
+	SubjectHash         string
+	SubjectIAT          time.Time
+	SubjectEXP          time.Time
+	MintedJTI           string
+	RequestedAudience   string
+	IssuedAudience      string
+	ExpiresAt           time.Time
+	ExternalJTI         string
+}
+
+// MaxKeysetPayloadBytes caps inbound JWK Set and MANAGED_PUSH publication payloads.
+const MaxKeysetPayloadBytes = 256 << 10
+
+// KeysetStatus summarizes the active snapshot and trust metadata for a policy
+// version, used by MANAGED_PUSH controllers and OIDC sync observability.
+type KeysetStatus struct {
+	ProviderID       string
+	AccountID        string
+	PolicyVersion    int64
+	Issuer           string
+	IssuerState      IssuerState
+	TrustMode        TrustMode
+	SourceConfig     map[string]any
+	AllowedAlgs      []string
+	ActiveGeneration int64
+	ChecksumSHA256   string
+	ConfirmedAt      *time.Time
+	StaleAfter       *time.Time
+	KeyCount         int
+}
+
+// OIDCPolicyTarget identifies one active OIDC_JWKS policy eligible for background polling.
+type OIDCPolicyTarget struct {
+	ProviderID       string
+	AccountID        string
+	Issuer           string
+	PolicyVersion    int64
+	SourceConfig     map[string]any
+	AllowedAlgs      []string
+	ActiveGeneration int64
+	ChecksumSHA256   string
+	StaleAfter       *time.Time
+}
+
+// ExternalIssuerDetails bundles an ExternalIssuer with its policies and registered keys
+// for Account.Get management responses.
+type ExternalIssuerDetails struct {
+	Issuer         ExternalIssuer
+	Policies       []IssuerPolicy
+	Keys           []IssuerKey
+	RevokedKeyIDs  map[string]bool
+	ActiveBindings int64
+}

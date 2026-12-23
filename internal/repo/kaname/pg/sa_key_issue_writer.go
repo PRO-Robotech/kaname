@@ -19,6 +19,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	"github.com/PRO-Robotech/kaname/internal/grantsource"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -165,6 +166,127 @@ func (p *SAKeyIssueWriter) IssueSAKey(ctx context.Context, actor domain.Subject,
 	return persisted, nil
 }
 
+// ProviderRefBindingSpec carries the validated PROVIDER_REF binding payload
+// committed atomically through the enrolled SAKeyIssueWriter (ADR-0005).
+type ProviderRefBindingSpec struct {
+	ProviderID    string
+	PolicyVersion int64
+	PolicyDigest  string
+	Subject       string
+	Constraints   workloadfed.ProfileConstraints
+	NotAfter      *time.Time
+	ReplacesKeyID domain.SAOAuthClientID
+}
+
+// IssueProviderRefSAKey issues a FEDERATED PROVIDER_REF credential and its
+// federated_subject_bindings row (plus optional atomic replaces_key_id
+// replacement) through the enrolled protected SQL writer under full Grant
+// policy verification.
+func (p *SAKeyIssueWriter) IssueProviderRefSAKey(
+	ctx context.Context,
+	actor domain.Subject,
+	row domain.ServiceAccountOAuthClient,
+	spec ProviderRefBindingSpec,
+) (domain.ServiceAccountOAuthClient, error) {
+	var zero domain.ServiceAccountOAuthClient
+	if p == nil || p.login == nil || p.login.policy == nil || row.ID.Validate() != nil || !nativeQuestionToken(string(row.SvaID)) {
+		return zero, iamerr.ErrUnavailable
+	}
+	if actor != grantpolicy.Actor(ctx) || actor.Validate() != nil || !nativeQuestionToken(string(actor.ID)) ||
+		(actor.Type != domain.SubjectTypeUser && actor.Type != domain.SubjectTypeServiceAccount) {
+		return zero, iamerr.ErrPermissionDenied
+	}
+	policy := p.login.policy
+	pin, pinned := authzsnapshot.FromContext(ctx)
+	if (p.revision > 0) != pinned || (pinned && (pin.Revision != p.revision || pin.Digest != p.digest || pin.CatalogID != policy.bundle.Identity().CatalogID)) {
+		return zero, errors.Join(iamerr.ErrUnavailable, kaname.ErrSourceUnconfirmed)
+	}
+	if spec.ProviderID == "" || spec.PolicyVersion < 1 || spec.PolicyDigest == "" || spec.Subject == "" {
+		return zero, workloadfed.ErrInvalidArgument
+	}
+	// Validate profile constraints against the target issuer's profile before
+	// entering the protected write transaction.
+	if p.login.shared != nil && p.login.shared.master != nil {
+		var profileStr string
+		err := p.login.shared.master.QueryRow(ctx, `
+SELECT profile FROM kaname.external_issuers WHERE id = $1`, spec.ProviderID).Scan(&profileStr)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return zero, workloadfed.ErrUnknownProvider
+		}
+		if err != nil {
+			return zero, wrapPgErr(err, "ExternalIssuer", spec.ProviderID)
+		}
+		if err := spec.Constraints.ValidateForProfile(workloadfed.Profile(profileStr)); err != nil {
+			return zero, err
+		}
+	}
+	image, trust, err := encodeProviderRefSAKeyIssue(row, spec)
+	if err != nil {
+		return zero, err
+	}
+	audit := newAuditEventID()
+	conn, err := policy.repo.master.Acquire(ctx)
+	if err != nil {
+		return zero, err
+	}
+	defer conn.Release()
+	var persisted domain.ServiceAccountOAuthClient
+	err = executePreparedAttempts(ctx, func(attempt context.Context) (*preparedSAKeyIssue, error) {
+		return p.open(attempt, conn, actor, row.SvaID, image, trust, audit)
+	}, func(attempt context.Context, prepared *preparedSAKeyIssue) error {
+		var applyErr error
+		persisted, applyErr = prepared.apply(attempt, policy.bundle)
+		return applyErr
+	})
+	if err != nil {
+		return zero, saKeyIssueError(err, row)
+	}
+	return persisted, nil
+}
+
+func encodeProviderRefSAKeyIssue(row domain.ServiceAccountOAuthClient, spec ProviderRefBindingSpec) ([]byte, []byte, error) {
+	if row.CredentialKind != domain.CredentialKindFederated || len(row.TrustedSubjects) != 0 ||
+		len(row.DeclaredAudiences) == 0 || row.LastUsedAt != nil ||
+		row.PublicKeyPEM != "" || row.KeyAlgorithm != "" || len(row.SecretHash) != 0 {
+		return nil, nil, workloadfed.ErrInvalidArgument
+	}
+	labels, err := marshalLabels(row.Labels)
+	if err != nil {
+		return nil, nil, err
+	}
+	constraintsRaw, err := json.Marshal(spec.Constraints)
+	if err != nil {
+		return nil, nil, err
+	}
+	trustObj := map[string]any{
+		"provider_id":         spec.ProviderID,
+		"policy_version":      spec.PolicyVersion,
+		"policy_digest":       spec.PolicyDigest,
+		"subject":             spec.Subject,
+		"profile_constraints": json.RawMessage(constraintsRaw),
+		"subject_hash":        workloadfed.HashSubject(spec.ProviderID, spec.Subject),
+	}
+	if spec.NotAfter != nil {
+		trustObj["not_after"] = spec.NotAfter.UTC().Format(time.RFC3339Nano)
+	}
+	if spec.ReplacesKeyID != "" {
+		trustObj["replaces_key_id"] = string(spec.ReplacesKeyID)
+	}
+	trustJSON, err := json.Marshal(trustObj)
+	if err != nil {
+		return nil, nil, err
+	}
+	image, err := json.Marshal(map[string]any{
+		"id": row.ID, "sva_id": row.SvaID, "description": row.Description,
+		"created_by_user_id": row.CreatedByUserID, "expires_at": row.ExpiresAt,
+		"public_key_pem": "", "key_algorithm": "",
+		"trusted_subjects": json.RawMessage(`[]`), "name": row.Name, "labels": json.RawMessage(labels),
+		"declared_audiences": declaredAudiencesParam(row.DeclaredAudiences),
+		"credential_kind":    row.CredentialKind, "trust_format": "PROVIDER_REF", "secret_hash": "\\x",
+	})
+	return image, trustJSON, err
+}
+
 func encodeSAKeyIssue(row domain.ServiceAccountOAuthClient) ([]byte, []byte, error) {
 	trust := make([]saKeyIssueTrust, 0, len(row.TrustedSubjects))
 	for _, ts := range row.TrustedSubjects {
@@ -197,7 +319,7 @@ func encodeSAKeyIssue(row domain.ServiceAccountOAuthClient) ([]byte, []byte, err
 		"public_key_pem": row.PublicKeyPEM, "key_algorithm": row.KeyAlgorithm,
 		"trusted_subjects": json.RawMessage(subjects), "name": row.Name, "labels": json.RawMessage(labels),
 		"declared_audiences": declaredAudiencesParam(row.DeclaredAudiences),
-		"credential_kind":    row.CredentialKind, "secret_hash": "\\x" + hex.EncodeToString(row.SecretHash),
+		"credential_kind":    row.CredentialKind, "trust_format": "INLINE", "secret_hash": "\\x" + hex.EncodeToString(row.SecretHash),
 	})
 	return image, trustJSON, err
 }
@@ -405,6 +527,18 @@ func saKeyIssueError(err error, row domain.ServiceAccountOAuthClient) error {
 			return iamerr.Wrapf(iamerr.ErrFailedPrecondition, "ServiceAccount %s is disabled and cannot be issued a key", row.SvaID)
 		case "sa_key_issue_actor":
 			return iamerr.ErrPermissionDenied
+		case "sa_key_provider_ref_unknown_provider":
+			return workloadfed.ErrUnknownProvider
+		case "sa_key_provider_ref_account_mismatch":
+			return workloadfed.ErrAccountMismatch
+		case "sa_key_provider_ref_chain_inactive":
+			return workloadfed.ErrChainInactive
+		case "sa_key_provider_ref_digest_mismatch":
+			return workloadfed.ErrPolicyDigestMismatch
+		case "sa_key_provider_ref_replacement_mismatch":
+			return workloadfed.ErrReplacementMismatch
+		case "federated_subject_bindings_provider_subject_uq":
+			return workloadfed.ErrBindingAlreadyExists
 		}
 		switch pgErr.Code {
 		case "P0002":
@@ -436,7 +570,7 @@ SELECT current_user=session_user AND EXISTS(
     AND p.proargmodes IS NULL AND p.proallargtypes IS NULL
     AND p.pronargdefaults=0 AND p.provariadic=0 AND p.prosupport=0
     AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp'] AND p.prosqlbody IS NULL AND p.probin IS NULL
-    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='37445e01a94602828c2732d9b862810e0fe37eec8d54b1b2e1b7e1a25fa9633d'
+    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='ec339eb44995878baa740284e8a119676cc4c8de6064ead164a28917c0f02d4d'
     AND has_function_privilege(p.oid,'EXECUTE')
     AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc a WHERE a.pronamespace=n.oid AND a.proname=p.proname AND a.oid<>p.oid)
     AND NOT EXISTS(SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
