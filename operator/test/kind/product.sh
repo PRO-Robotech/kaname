@@ -545,6 +545,7 @@ diagnostics() {
 }
 
 source "$fixtures/stand-pki.sh"
+source "$fixtures/binding-clients.sh"
 source "$fixtures/own-identities.sh"
 source "$fixtures/tls-existing.sh"
 source "$fixtures/tls-checks.sh"

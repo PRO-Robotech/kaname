@@ -19,6 +19,9 @@ prepare_own_identities() (
   kn get configmap/kaname-config -o 'jsonpath={.data.config\.yaml}' > "$work/own-config.yaml"
   python3 "$repo/tests/authz-fixtures/passwordless_stand.py" --config-file "$work/own-config.yaml" --output "$plan" \
     --f13-runs "${KANAME_STAND_ACCESS_KEYS_RUNS:-2}"
+  if [[ ${KANAME_BINDING_LOAD:-} = true ]]; then
+    binding_prepare_invitations "$plan" || exit 1
+  fi
 
   local match="locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE pg_database.datname=current_database())
     AND classid=$namespace AND objid=$activation AND objsubid=2 AND mode='ExclusiveLock'"
@@ -42,6 +45,9 @@ SET ROLE kaname_migrator;
 SQL
     printf "%s '%s'\n" '\set fixture' "$(cat "$plan")"
     cat "$repo/tests/fixtures/stand-chart-passwordless.sql"
+    if [[ ${KANAME_BINDING_LOAD:-} = true ]]; then
+      binding_invitation_sql || exit 1
+    fi
   } | kn exec -i "$pgpod" -c postgres -- env PGAPPNAME=kaname-ci-import \
       psql -Xqtw -U postgres -d kaname -v ON_ERROR_STOP=1 > "$work/own-import.log" 2>&1 &
   importer=$!

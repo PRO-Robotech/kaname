@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Checks for the public Kind registration load client and its evidence."""
+
+from copy import deepcopy
+from http.client import HTTPMessage
+from importlib.util import module_from_spec, spec_from_file_location
+import json
+from pathlib import Path
+import ssl
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+
+ROOT = Path(__file__).resolve().parents[3]
+SPEC = spec_from_file_location("binding_registrations", ROOT / "operator/test/kind/binding-registrations.py")
+load = module_from_spec(SPEC)
+sys.modules[SPEC.name] = load
+SPEC.loader.exec_module(load)
+
+PLAN = load.Plan("synthetic-run", 1_800_000_000 * load.SECOND, 900, 2, 12)
+EMAIL = f"binding-reg-{PLAN.run_id}-0@{load.EDGE_NAME}"
+USER = "usr00000000000000001"
+OTHER_USER = "usr00000000000000002"
+
+
+def headers(*cookies, retry_after=None):
+    result = HTTPMessage()
+    for cookie in cookies:
+        result.add_header("Set-Cookie", cookie)
+    if retry_after is not None:
+        result.add_header("Retry-After", retry_after)
+    return result
+
+
+def reply(body, *cookies, status=200):
+    response = Mock(status=status, headers=headers(*cookies))
+    response.read.return_value = json.dumps(body).encode()
+    response.__enter__ = Mock(return_value=response)
+    response.__exit__ = Mock(return_value=False)
+    return response
+
+
+def stub_connection(reply):
+    connection = Mock()
+    connection.sock.getsockname.return_value = ("10.244.0.12", 32123)
+    connection.getresponse.return_value = reply
+    return connection
+
+
+def load_reports():
+    reports = []
+    for index in range(PLAN.worker_count):
+        attempts = []
+        for slot in PLAN.slots(index):
+            scheduled_at = PLAN.slot_at(slot)
+            attempts.append({
+                "slot": slot, "outcome": "registered", "user_id": f"usr{slot:017d}", "invited": slot == 11,
+                "post_started_at_unix_ns": scheduled_at + load.SECOND // 10,
+                "response_received_at_unix_ns": scheduled_at + load.SECOND // 4,
+            })
+        reports.append(dict(load.asdict(PLAN), schema=load.SCHEMA, worker_index=index,
+                            source_ip=f"10.244.0.{10 + index}", clock_drift_ns=0, attempts=attempts))
+    return reports
+
+
+class PublicEdgeTests(unittest.TestCase):
+    def setUp(self):
+        self.edge = load.PublicEdge(f"https://{load.EDGE_NAME}", load.EDGE_DNS, None, timeout=4)
+
+    def test_connection_uses_edge_dns_and_checks_its_certified_name(self):
+        sock, wrapped = Mock(), Mock()
+        with patch.object(load.socket, "create_connection", return_value=sock) as dial:
+            with patch.object(self.edge.context, "wrap_socket", return_value=wrapped) as wrap:
+                connection = load.EdgeConnection(load.EDGE_NAME, 443, load.EDGE_DNS, self.edge.context, 4)
+                connection.connect()
+        dial.assert_called_once_with((load.EDGE_DNS, 443), 4)
+        wrap.assert_called_once_with(sock, server_hostname=load.EDGE_NAME)
+        self.assertTrue(self.edge.context.check_hostname)
+        self.assertEqual(self.edge.context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertIs(connection.sock, wrapped)
+
+    def test_http_round_trip_requires_form_and_session_without_leaking_them(self):
+        get = stub_connection(reply({"csrfToken": "private-csrf"}, "kaname_form=private-form; Secure"))
+        post = stub_connection(reply({"user": {"id": USER, "email": EMAIL},
+                                      "session": {"assuranceLevel": "1", "emailVerified": False}},
+                                     "kaname_session=private-session; Secure", "kaname_form=new-private-form; Secure"))
+        with patch.object(load, "EdgeConnection", side_effect=[get, post]):
+            result = self.edge.register(EMAIL, USER)
+        get.request.assert_called_once_with("GET", load.CSRF, None, {"Accept": "application/json"})
+        method, path, payload, request_headers = post.request.call_args.args
+        self.assertEqual((method, path), ("POST", load.REGISTER))
+        self.assertEqual(request_headers, {"Accept": "application/json", "Content-Type": "application/json",
+                                           "Cookie": "kaname_form=private-form"})
+        payload = json.loads(payload)
+        self.assertEqual(payload["email"], EMAIL)
+        self.assertEqual(payload["csrfToken"], "private-csrf")
+        self.assertGreater(len(payload["password"]), 20)
+        self.assertEqual(self.edge.source_ip, "10.244.0.12")
+        self.assertEqual(result["outcome"], "registered")
+        self.assertTrue(result["invited"])
+        self.assertEqual(result["user_id"], USER)
+        self.assertLessEqual(result["post_started_at_unix_ns"], result["response_received_at_unix_ns"])
+        serialized = json.dumps(result)
+        for credential in ("private-csrf", "private-form", "private-session", payload["password"], EMAIL):
+            self.assertNotIn(credential, serialized)
+
+    def test_rejects_success_with_a_different_invited_id_or_missing_cookie(self):
+        response = json.dumps({"user": {"id": USER, "email": EMAIL},
+                               "session": {"assuranceLevel": "1", "emailVerified": False}}).encode()
+        cookies = headers("kaname_form=new; Secure", "kaname_session=session; Secure")
+        self.assertIsNone(load.registered_user(cookies, response, EMAIL, OTHER_USER, "old"))
+        self.assertIsNone(load.registered_user(headers("kaname_form=new; Secure"), response, EMAIL, None, "old"))
+        self.assertIsNone(load.registered_user(cookies, response, EMAIL, None, "new"))
+        self.assertEqual(load.registered_user(cookies, response, EMAIL, None, "old"), USER)
+
+    def test_does_not_attempt_registration_without_a_secure_form_cookie(self):
+        get = stub_connection(reply({"csrfToken": "private-csrf"}, "kaname_form=private-form"))
+        with patch.object(load, "EdgeConnection", return_value=get) as factory:
+            self.assertEqual(self.edge.register(EMAIL, None), {"outcome": "invalid_csrf"})
+        factory.assert_called_once()
+
+    def test_registration_refusal_discards_the_response_body(self):
+        response = reply({"details": [{"reason": "REGISTRATION_REFUSED"}], "message": "private-data"}, status=400)
+        with patch.object(self.edge, "ask", side_effect=[
+            (200, headers("kaname_form=form; Secure"), b'{"csrfToken":"csrf"}', 1, 2),
+            (response.status, response.headers, response.read(), 3, 4),
+        ]):
+            result = self.edge.register(EMAIL, None)
+        self.assertEqual(result, {"phase": "register", "status": 400, "outcome": "registration_refused"})
+
+
+class WorkerTests(unittest.TestCase):
+    def test_schedule_respects_a_real_source_budget(self):
+        self.assertEqual(PLAN.slot_count, 450)
+        self.assertLessEqual(max(len(PLAN.slots(index)) for index in range(12)), 38)
+        with self.assertRaisesRegex(load.EvidenceError, "more registration sources"):
+            load.Plan(PLAN.run_id, PLAN.start_at_unix_ns, 900, 2, 11)
+        with self.assertRaisesRegex(load.EvidenceError, "at least 900 seconds"):
+            load.Plan(PLAN.run_id, PLAN.start_at_unix_ns, 899, 2, 12)
+
+    def test_retry_after_skips_slots_without_bursting_or_changing_sources(self):
+        edge = Mock(source_ip="10.244.0.12")
+        edge.register.side_effect = [
+            {"outcome": "rate_limited", "retry_after": "50"},
+            {"outcome": "registration_refused"},
+        ]
+        clock = PLAN.start_at_unix_ns
+
+        def wait_until(scheduled_at):
+            nonlocal clock
+            clock = scheduled_at
+            return clock
+
+        with patch.object(load, "wait_for_slot", side_effect=wait_until):
+            with patch.object(load.time, "time_ns", side_effect=lambda: clock):
+                result = load.run_worker(PLAN, 0, edge, {36: USER})
+        self.assertEqual([row["outcome"] for row in result["attempts"]],
+                         ["rate_limited", "retry_after", "retry_after", "registration_refused"])
+        self.assertEqual(edge.register.call_args_list[0].args, (EMAIL, None))
+        self.assertEqual(edge.register.call_args_list[1].args, (f"binding-reg-{PLAN.run_id}-36@{load.EDGE_NAME}", USER))
+        self.assertNotIn("retry_after", result["attempts"][0])
+
+    def test_invite_slots_are_unique_and_belong_to_the_plan(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "invitations.json"
+            path.write_text(json.dumps({"0": USER, "444": OTHER_USER}))
+            self.assertEqual(load.read_invitations(path, PLAN), {0: USER, 444: OTHER_USER})
+            path.write_text(json.dumps({"0": USER, "21": USER}))
+            with self.assertRaisesRegex(load.EvidenceError, "reuses"):
+                load.read_invitations(path, PLAN)
+            path.write_text(json.dumps({"450": USER}))
+            with self.assertRaisesRegex(load.EvidenceError, "invalid registration slot"):
+                load.read_invitations(path, PLAN)
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_complete_mixed_15_minute_schedule(self):
+        report = load.merge_reports(load_reports())
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["fresh_registered"], 449)
+        self.assertEqual(report["invited_registered"], 1)
+        self.assertEqual(report["planned_slots"], 450)
+        self.assertEqual(report["end_at_unix_ns"] - report["start_at_unix_ns"], 900 * load.SECOND)
+        self.assertEqual(report["max_commit_gap_upper_bound_ns"], 2_150_000_000)
+
+    def test_one_failed_slot_with_short_responses_keeps_the_five_second_bound(self):
+        reports = load_reports()
+        reports[7]["attempts"][0] = {"slot": 7, "outcome": "transient_http", "status": 502}
+        report = load.merge_reports(reports)
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["max_commit_gap_upper_bound_ns"], 4_150_000_000)
+        self.assertEqual(report["counts"]["transient_http"], 1)
+
+    def test_exact_five_second_commit_bound_fails_even_when_ack_gap_is_shorter(self):
+        reports = load_reports()
+        reports[1]["attempts"][0] = {"slot": 1, "outcome": "transient_http", "status": 502}
+        reports[2]["attempts"][0]["response_received_at_unix_ns"] = PLAN.start_at_unix_ns + 5_100_000_000
+        report = load.merge_reports(reports)
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["max_commit_gap_upper_bound_ns"], 5 * load.SECOND)
+
+    def test_checks_both_window_boundaries_and_ignores_acknowledgement_after_end(self):
+        reports = load_reports()
+        for slot in (0, 1, 2):
+            reports[slot]["attempts"][0] = {"slot": slot, "outcome": "transport_error"}
+        report = load.merge_reports(reports)
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["max_commit_gap_upper_bound_ns"], 6_250_000_000)
+        reports = load_reports()
+        for slot in (447, 448, 449):
+            reports[slot % 12]["attempts"][-1]["response_received_at_unix_ns"] = PLAN.end_at_unix_ns + load.SECOND
+        report = load.merge_reports(reports)
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["registered_after_window"], 3)
+        self.assertEqual(report["max_commit_gap_upper_bound_ns"], 7_900_000_000)
+
+    def test_fatal_response_fails_even_when_other_workers_cover_the_gap(self):
+        reports = load_reports()
+        reports[11]["attempts"][-1] = {"slot": 443, "outcome": "invalid_registration"}
+        report = load.merge_reports(reports)
+        self.assertLess(report["max_commit_gap_upper_bound_ns"], 5 * load.SECOND)
+        self.assertFalse(report["passed"])
+
+    def test_rejects_shared_sources_incomplete_reports_duplicate_users_and_clock_skew(self):
+        baseline = load_reports()
+        for name, pattern, alter in (
+            ("source", "shared a client IP", lambda reports: reports[1].update(source_ip=reports[0]["source_ip"])),
+            ("missing worker", "worker report is missing", lambda reports: reports.pop()),
+            ("missing slot", "did not complete", lambda reports: reports[0]["attempts"].pop()),
+            ("clock drift", "clock changed", lambda reports: reports[0].update(clock_drift_ns=load.SECOND)),
+            ("duplicate user", "repeated user ID", lambda reports: reports[1]["attempts"][0].update(
+                user_id=reports[0]["attempts"][0]["user_id"])),
+        ):
+            with self.subTest(name=name):
+                reports = deepcopy(baseline)
+                alter(reports)
+                with self.assertRaisesRegex(load.EvidenceError, pattern):
+                    load.merge_reports(reports)
+
+
+if __name__ == "__main__":
+    unittest.main()
