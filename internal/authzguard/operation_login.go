@@ -11,13 +11,12 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/presentedcred"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
 
 // OperationSessions reads the authenticated user/session binding on primary.
 // The result must be recomputed for the next request, including the next page.
-type OperationSessions interface {
-	OperationSession(context.Context, domain.UserID, domain.HumanSessionID, string) (domain.HumanSessionID, domain.OperationScope, bool, error)
-}
+type OperationSessions = kaname.OperationSessions
 
 type OperationLogin struct {
 	Principal    operations.Principal
@@ -55,6 +54,24 @@ func ResolveOperationLogin(ctx context.Context, sessions OperationSessions) (Ope
 		// A forwarder must have supplied the trusted session record itself.
 		return empty, false, nil
 	}
+	return resolveSessionBinding(ctx, sessions, p, sid, credential)
+}
+
+// ResolveForwardedIssuance binds a gateway-verified bearer to its live
+// session for resource reads. Operation history still requires the explicit
+// session record from a forwarder. An unknown issuance grants nothing.
+func ResolveForwardedIssuance(ctx context.Context, sessions OperationSessions) (OperationLogin, bool, error) {
+	p, valid := VerifiedPublicPrincipal(ctx)
+	credential, present := callerorigin.CredentialIDFrom(ctx)
+	if !valid || !present || callerorigin.IsPresentedCredential(ctx) {
+		return OperationLogin{}, false, nil
+	}
+	sid, _ := callerorigin.SessionIDFrom(ctx)
+	return resolveSessionBinding(ctx, sessions, p, sid, credential)
+}
+
+func resolveSessionBinding(ctx context.Context, sessions OperationSessions, p operations.Principal, sid, credential string) (OperationLogin, bool, error) {
+	var empty OperationLogin
 	if p.Type != "user" || sessions == nil {
 		return empty, false, nil
 	}

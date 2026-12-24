@@ -64,7 +64,7 @@ package project
 // token therefore carries its own form marker, and a token minted by the previous
 // build is refused (INVALID_ARGUMENT) rather than continued approximately; an
 // approximate continuation skips rows silently, which is the outcome this whole
-// change exists to remove. See shared.EncodeVisiblePageToken.
+// change exists to remove. See projectReadScope.pageToken.
 //
 // # Unchanged
 //
@@ -83,6 +83,7 @@ import (
 	"context"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/pagetoken"
 	"github.com/PRO-Robotech/corelib/safeconv"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
@@ -133,10 +134,7 @@ func (u *ListProjectsUseCase) Execute(ctx context.Context, f project.ListFilter)
 	// доходит, поэтому проверка, живущая только там, для него не исполняется, и
 	// один и тот же мусорный курсор получал бы разный ответ в зависимости от
 	// того, что вызывающему выдано.
-	if err := shared.ValidateVisiblePagination(f.PageToken, f.PageSize); err != nil {
-		return nil, "", err
-	}
-	after, err := shared.DecodeVisiblePageToken("page_token", f.PageToken)
+	after, err := parseProjectPage(f.PageToken, int64(f.PageSize))
 	if err != nil {
 		return nil, "", err
 	}
@@ -146,8 +144,7 @@ func (u *ListProjectsUseCase) Execute(ctx context.Context, f project.ListFilter)
 		return []domain.Project{}, "", nil
 	}
 	principal := operations.PrincipalFromContext(ctx)
-	subject := principalSubject(principal)
-	if subject == "" {
+	if _, ok := authzguard.SubjectFromPrincipal(principal); !ok {
 		// Тип принципала, который не резолвится в субъект модели, видит пусто.
 		return []domain.Project{}, "", nil
 	}
@@ -160,6 +157,20 @@ func (u *ListProjectsUseCase) Execute(ctx context.Context, f project.ListFilter)
 		return nil, "", err
 	}
 	defer view.Close(ctx)
+	login, ok, err := resolveProjectRead(ctx, view)
+	if err != nil {
+		return nil, "", err
+	}
+	if !ok {
+		return []domain.Project{}, "", nil
+	}
+	if after != nil && login.pageToken(ctx, f, *after) != f.PageToken {
+		return nil, "", invalidProjectPage()
+	}
+	account, selected := login.selection(f.AccountID)
+	if !selected {
+		return []domain.Project{}, "", nil
+	}
 	bound := *u
 	u = &bound
 	u.repo = view.Repo
@@ -167,7 +178,7 @@ func (u *ListProjectsUseCase) Execute(ctx context.Context, f project.ListFilter)
 
 	// ВОПРОС О СУБЪЕКТЕ — один на запрос, вне цикла набора страницы. Его отказ —
 	// отказ запроса, а не «этот вызывающий не администратор».
-	clusterAdmin, err := authzguard.SubjectIsClusterAdminE(ctx, u.relationQueries, subject)
+	clusterAdmin, err := authzguard.SubjectIsClusterAdminE(ctx, u.relationQueries, login.subject)
 	if err != nil {
 		return nil, "", shared.MapRepoErr(iamerr.ErrUnavailable)
 	}
@@ -182,7 +193,7 @@ func (u *ListProjectsUseCase) Execute(ctx context.Context, f project.ListFilter)
 	if err != nil {
 		return nil, "", err
 	}
-	return u.collectVisiblePage(ctx, rd, subject, scope, f, after)
+	return u.collectVisiblePage(ctx, rd, login, account, scope, f, after)
 }
 
 // subjectScope resolves the structural facts of the caller once per request.
@@ -213,8 +224,8 @@ func (u *ListProjectsUseCase) subjectScope(
 // collectVisiblePage fills one page with visible rows, reading candidates until
 // the page is full or the caller's own candidates are exhausted.
 func (u *ListProjectsUseCase) collectVisiblePage(
-	ctx context.Context, rd kanamerepo.Reader, subject string,
-	scope visibility.Scope, f project.ListFilter, after *shared.VisibleCursor,
+	ctx context.Context, rd kanamerepo.Reader, login projectReadScope, account domain.AccountID,
+	scope visibility.Scope, f project.ListFilter, after *pagetoken.Cursor,
 ) ([]domain.Project, string, error) {
 	want := shared.EffectiveListPageSize(f.PageSize)
 	// One row beyond the page: a non-empty token is issued only when a visible row
@@ -246,7 +257,7 @@ func (u *ListProjectsUseCase) collectVisiblePage(
 	scan := shared.ListScan{}
 	for len(visible) < need {
 		rows, _, err := rd.Projects().List(ctx, project.ListFilter{
-			AccountID:  f.AccountID,
+			AccountID:  account,
 			Filter:     f.Filter,
 			PageSize:   chunk,
 			After:      cursor,
@@ -262,7 +273,7 @@ func (u *ListProjectsUseCase) collectVisiblePage(
 		last := rows[len(rows)-1]
 		cursor = &project.Cursor{CreatedAt: last.CreatedAt, ID: string(last.ID)}
 
-		judged, err := u.judge(ctx, subject, scope, rows)
+		judged, err := u.judge(ctx, login.subject, scope, rows)
 		if err != nil {
 			return nil, "", err
 		}
@@ -280,7 +291,7 @@ func (u *ListProjectsUseCase) collectVisiblePage(
 
 	if len(visible) > want {
 		boundary := visible[want-1]
-		return visible[:want], shared.EncodeVisiblePageToken(shared.VisibleCursor{
+		return visible[:want], login.pageToken(ctx, f, pagetoken.Cursor{
 			CreatedAt: boundary.CreatedAt,
 			ID:        string(boundary.ID),
 		}), nil
@@ -319,18 +330,4 @@ func (u *ListProjectsUseCase) judge(
 		}
 	}
 	return out, nil
-}
-
-// principalSubject builds the FGA subject string from the principal type:
-// `user:<id>` for users, `service_account:<id>` for SAs.
-// Any other type yields "" (no resolvable subject → deny).
-func principalSubject(p operations.Principal) string {
-	switch p.Type {
-	case "user":
-		return "user:" + p.ID
-	case "service_account":
-		return "service_account:" + p.ID
-	default:
-		return ""
-	}
 }
