@@ -76,13 +76,15 @@ func (x *GetServiceAccountRequest) GetServiceAccountId() string {
 
 type ListServiceAccountsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// ID of the Account to list service accounts in. Required.
+	// Account selector. An account-bound login defaults to its own account.
+	// Selecting a different account returns an empty page.
 	AccountId string `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	// The maximum number of results per page to return. 0 selects the platform
 	// default (50), the same one every List of the service applies; a value outside
 	// [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Page token.
+	// Continue with the same login, selector and filter. Restart after a
+	// visibility reset.
 	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// Выражение фильтра с одним сравнением по `name` или по обычной метке.
 	//

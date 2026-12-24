@@ -28,7 +28,8 @@ service AccountService {
     option (corelib.authz.v1.required_acr_min) = "1";
   }
 
-  // Retrieves the list of Account resources.
+  // Retrieves the list of Account resources. An account-bound login can
+  // list only its own account with current access.
   rpc List (ListAccountsRequest) returns (ListAccountsResponse) {
     option (google.api.http) = { get: "/iam/v1/accounts" };
     // top-level List has no scope id — the gateway cannot build a
@@ -221,6 +222,7 @@ message ListAccountsRequest {
 
   // Page token. To get the next page of results, set [page_token] to the
   // [ListAccountsResponse.next_page_token] returned by a previous list request.
+  // Keep the login and filter unchanged. Restart after a visibility reset.
   string page_token = 2;
 
   // A filter expression that filters resources listed in the response.

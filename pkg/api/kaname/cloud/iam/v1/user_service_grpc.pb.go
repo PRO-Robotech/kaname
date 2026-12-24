@@ -53,16 +53,17 @@ const (
 //     активирует.
 //   - Create нет: личность заводят приглашение и регистрация без приглашения.
 type UserServiceClient interface {
-	// Returns the specified User resource.
+	// Returns the specified User resource. An account-bound login may read
+	// only its own identity here, with the five fields of GetByMembership.
 	Get(ctx context.Context, in *GetUserRequest, opts ...grpc.CallOption) (*User, error)
 	// Returns the profile of the user linked to the specified membership.
 	// The profile contains id, email, display_name, invite_status and created_at.
 	// Returns NOT_FOUND when access is denied, the membership is missing, or its
 	// account is suspended.
 	GetByMembership(ctx context.Context, in *GetUserByMembershipRequest, opts ...grpc.CallOption) (*User, error)
-	// Lists users. With account_id, each returned user passes the profile read
-	// check on their membership in that account and uses the GetByMembership
-	// projection. An account with no visible profiles returns an empty page.
+	// Lists users. An account selector or an account-bound login requires
+	// profile_reader on each membership and returns the GetByMembership
+	// projection. With no account restriction the global user model applies.
 	List(ctx context.Context, in *ListUsersRequest, opts ...grpc.CallOption) (*ListUsersResponse, error)
 	// ResendInvite — письмо приглашения уходит ЕЩЁ РАЗ тому, кто приглашён и ещё
 	// не выкупил приглашение (приёмка ID-MAIL-1, §10 п. 9, MAIL-38).
@@ -547,16 +548,17 @@ func (c *userServiceClient) ListOperations(ctx context.Context, in *ListUserOper
 //     активирует.
 //   - Create нет: личность заводят приглашение и регистрация без приглашения.
 type UserServiceServer interface {
-	// Returns the specified User resource.
+	// Returns the specified User resource. An account-bound login may read
+	// only its own identity here, with the five fields of GetByMembership.
 	Get(context.Context, *GetUserRequest) (*User, error)
 	// Returns the profile of the user linked to the specified membership.
 	// The profile contains id, email, display_name, invite_status and created_at.
 	// Returns NOT_FOUND when access is denied, the membership is missing, or its
 	// account is suspended.
 	GetByMembership(context.Context, *GetUserByMembershipRequest) (*User, error)
-	// Lists users. With account_id, each returned user passes the profile read
-	// check on their membership in that account and uses the GetByMembership
-	// projection. An account with no visible profiles returns an empty page.
+	// Lists users. An account selector or an account-bound login requires
+	// profile_reader on each membership and returns the GetByMembership
+	// projection. With no account restriction the global user model applies.
 	List(context.Context, *ListUsersRequest) (*ListUsersResponse, error)
 	// ResendInvite — письмо приглашения уходит ЕЩЁ РАЗ тому, кто приглашён и ещё
 	// не выкупил приглашение (приёмка ID-MAIL-1, §10 п. 9, MAIL-38).

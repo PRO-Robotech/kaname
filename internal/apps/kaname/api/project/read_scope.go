@@ -8,7 +8,6 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
-	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
 func resolveProjectRead(ctx context.Context, view shared.ResourceRead) (authzguard.ReadLogin, bool, error) {
@@ -17,12 +16,4 @@ func resolveProjectRead(ctx context.Context, view shared.ResourceRead) (authzgua
 		return authzguard.ReadLogin{}, false, shared.MapRepoErr(err)
 	}
 	return login, ok, nil
-}
-
-// Intersect the selector before SQL ordering, lookahead and refill.
-func projectSelection(s authzguard.ReadLogin, requested domain.AccountID) (domain.AccountID, bool) {
-	if s.Account == "" {
-		return requested, true
-	}
-	return s.Account, requested == "" || requested == s.Account
 }

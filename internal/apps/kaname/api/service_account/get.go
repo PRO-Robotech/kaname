@@ -58,6 +58,13 @@ func (u *GetServiceAccountUseCase) Execute(ctx context.Context, id domain.Servic
 	if err != nil {
 		return domain.ServiceAccount{}, shared.MapRepoErr(err)
 	}
+	login, ok, err := authzguard.ResolveReadLogin(ctx, view.OperationSessions())
+	if err != nil {
+		return domain.ServiceAccount{}, shared.MapRepoErr(err)
+	}
+	if !ok || !login.Allows(sa.AccountID) {
+		return domain.ServiceAccount{}, shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrNotFound, "ServiceAccount %s not found", id))
+	}
 	allowed, azErr := authzguard.AllowsVGet(ctx, view.Relations, "iam_service_account", string(id))
 	if azErr != nil {
 		// The read gate could not be evaluated. Not a denial, and above all not

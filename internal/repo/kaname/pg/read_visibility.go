@@ -13,27 +13,54 @@ import (
 
 const accountPageVisibilitySQL = `SELECT kaname.account_page_visibility($1::text[])`
 
-const projectPageVisibilitySQL = `SELECT kaname.account_page_visibility(ARRAY(
+const resourcePageAccounts = `SELECT kaname.account_page_visibility(ARRAY(
     SELECT unnest($1::text[])
     UNION
-    SELECT p.account_id FROM ONLY kaname.projects p WHERE p.id = ANY($2::text[])
+    SELECT account_id FROM ONLY kaname.`
+const resourcePagePredicate = ` WHERE id = ANY($2::text[])
 ))`
+
+// Identifiers are constants of the repository, never request fields.
+const projectPageVisibilitySQL = resourcePageAccounts + "projects" + resourcePagePredicate
+const groupPageVisibilitySQL = resourcePageAccounts + "groups" + resourcePagePredicate
+const serviceAccountPageVisibilitySQL = resourcePageAccounts + "service_accounts" + resourcePagePredicate
+const accountTargetsVisibilitySQL = `SELECT kaname.account_page_visibility($1::text[] || $2::text[])`
 
 const membershipPageVisibilitySQL = `SELECT kaname.account_page_visibility(ARRAY(
     SELECT m.account_id FROM ONLY kaname.memberships m WHERE m.user_id = $1
 ))`
 
-// ProjectVisibility reads the restoration revisions for one traversal on its
+// ResourceVisibility reads the restoration revisions for one traversal on its
 // page snapshot. Candidate accounts include suspended accounts so a suspension
 // can narrow the current page without changing the continuation.
-func (r *publicReader) ProjectVisibility(ctx context.Context, account domain.AccountID, accounts, projects []string, unrestricted bool) (string, error) {
+func (r *publicReader) ResourceVisibility(ctx context.Context, account domain.AccountID, kind string, accounts, objects []string, unrestricted bool) (string, error) {
 	if account != "" {
 		return pageVisibility(ctx, r.tx, accountPageVisibilitySQL, []string{string(account)})
 	}
 	if unrestricted {
 		return pageVisibility(ctx, r.tx, accountPageVisibilitySQL, nil)
 	}
-	return pageVisibility(ctx, r.tx, projectPageVisibilitySQL, accounts, projects)
+	var query string
+	switch kind {
+	case "iam_user":
+		// Direct identity grants are global. Only the membership
+		// candidates depend on an account's current visibility.
+		return pageVisibility(ctx, r.tx, accountPageVisibilitySQL, nonNilStrings(accounts))
+	case "project":
+		query = projectPageVisibilitySQL
+	case "iam_group":
+		query = groupPageVisibilitySQL
+	case "iam_service_account":
+		query = serviceAccountPageVisibilitySQL
+	case "account":
+		query = accountTargetsVisibilitySQL
+		if len(accounts) == 0 && len(objects) == 0 {
+			accounts = []string{}
+		}
+	default:
+		return "", iamerr.ErrUnavailable
+	}
+	return pageVisibility(ctx, r.tx, query, accounts, objects)
 }
 
 // MembershipVisibility reads the selected account or all of the caller's

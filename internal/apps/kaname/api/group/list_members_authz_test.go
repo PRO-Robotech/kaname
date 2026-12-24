@@ -93,6 +93,7 @@ func TestListMembers_WithoutStandingOnTheGroup_IsRefused(t *testing.T) {
 	assert.Nil(t, resp.GetMembers())
 	assert.Equal(t, codes.NotFound, status.Code(err))
 	assert.Equal(t, "Group "+membersGroupID+" not found", status.Convert(err).Message())
+	assert.Zero(t, repo.seen, "the denied request never reads the roster")
 }
 
 // The paired positive: a caller holding the same relation the front door requires
@@ -142,6 +143,7 @@ func TestListMembers_Anonymous_IsRefusedWithAndWithoutRelationPort(t *testing.T)
 
 			require.Error(t, err, "an unidentified caller was served a group's roster")
 			assert.Equal(t, codes.NotFound, status.Code(err))
+			assert.Zero(t, repo.seen, "an anonymous request never reads the roster")
 		})
 	}
 }
@@ -157,6 +159,7 @@ func TestListMembers_RelationStoreError_IsUnavailable(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 	assert.NotContains(t, status.Convert(err).Message(), "connection refused")
+	assert.Zero(t, repo.seen, "an unanswered relation check never reads the roster")
 }
 
 // The caller's own errors keep their own answer: a malformed page_size stays an

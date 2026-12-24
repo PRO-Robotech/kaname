@@ -10,7 +10,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/clients"
@@ -43,10 +42,6 @@ func (u *GetUserByMembershipUseCase) Execute(ctx context.Context, id domain.Memb
 	if authzguard.IsAnonymous(ctx) {
 		return nil, status.Error(codes.Unauthenticated, "authentication required")
 	}
-	subject := userPrincipalSubject(operations.PrincipalFromContext(ctx))
-	if subject == "" {
-		return nil, shared.MembershipProfileNotFound()
-	}
 	if u.relations == nil {
 		return nil, shared.MapRepoErr(iamerr.ErrUnavailable)
 	}
@@ -55,6 +50,13 @@ func (u *GetUserByMembershipUseCase) Execute(ctx context.Context, id domain.Memb
 		return nil, err
 	}
 	defer view.Close(ctx)
+	login, ok, err := authzguard.ResolveReadLogin(ctx, view.OperationSessions())
+	if err != nil {
+		return nil, shared.MapRepoErr(iamerr.ErrUnavailable)
+	}
+	if !ok {
+		return nil, shared.MembershipProfileNotFound()
+	}
 	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return nil, shared.MapRepoErr(iamerr.ErrUnavailable)
@@ -64,10 +66,20 @@ func (u *GetUserByMembershipUseCase) Execute(ctx context.Context, id domain.Memb
 	if !ok {
 		return nil, shared.MapRepoErr(iamerr.ErrUnavailable)
 	}
+	owner, err := profiles.MembershipProfileAccount(ctx, id)
+	if errors.Is(err, iamerr.ErrNotFound) {
+		return nil, shared.MembershipProfileNotFound()
+	}
+	if err != nil {
+		return nil, shared.MapRepoErr(iamerr.ErrUnavailable)
+	}
+	if !login.Allows(owner) {
+		return nil, shared.MembershipProfileNotFound()
+	}
 
 	// The entry check can precede a revocation. Repeat it against the snapshot
 	// that supplies the profile, even for the subject's own membership.
-	allowed, err := view.Relations.Check(ctx, subject, membershipProfileRelation, membershipProfileType+":"+string(id))
+	allowed, err := view.Relations.Check(ctx, login.Subject, membershipProfileRelation, membershipProfileType+":"+string(id))
 	if err != nil {
 		return nil, shared.MapRepoErr(iamerr.ErrUnavailable)
 	}

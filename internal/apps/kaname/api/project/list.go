@@ -165,7 +165,7 @@ func (u *ListProjectsUseCase) Execute(ctx context.Context, f project.ListFilter)
 	if !ok {
 		return []domain.Project{}, "", nil
 	}
-	account, selected := projectSelection(login, f.AccountID)
+	account, selected := login.Selection(f.AccountID)
 	if !selected {
 		if after != nil {
 			return nil, "", invalidProjectPage()
@@ -195,7 +195,7 @@ func (u *ListProjectsUseCase) Execute(ctx context.Context, f project.ListFilter)
 		return nil, "", err
 	}
 	page := projectPage(login, f)
-	page.Visibility, err = projectVisibility(ctx, view, account, scope)
+	page.Visibility, err = scopedpage.Visibility(ctx, view, account, scope, fgaProjectType)
 	if err != nil {
 		return nil, "", err
 	}

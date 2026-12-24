@@ -594,6 +594,9 @@ func (a checkAdapter) Check(ctx context.Context, subject, relation, object strin
 				}
 				return false, nil
 			}
+			if within, err := a.allowsReadLogin(ctx, reader, subject, object); err != nil || !within {
+				return false, err
+			}
 			return (checkAdapter{inner: reader}).Check(ctx, subject, relation, object)
 		})
 	}
@@ -632,6 +635,9 @@ func (a checkAdapter) checkMembershipProfile(ctx context.Context, subject, relat
 		allowed, err = a.decisions.WithObjectDecision(ctx, object, func(reader RelationChecker, active bool) (bool, error) {
 			if !active {
 				return false, nil
+			}
+			if within, err := a.allowsReadLogin(ctx, reader, subject, object); err != nil || !within {
+				return false, err
 			}
 			return reader.Check(ctx, subject, relation, object)
 		})

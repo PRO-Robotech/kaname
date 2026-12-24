@@ -8,14 +8,18 @@ package group
 import (
 	"context"
 
-	corevalidate "github.com/PRO-Robotech/corelib/validate"
+	"github.com/PRO-Robotech/corelib/safeconv"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	repogroup "github.com/PRO-Robotech/kaname/internal/repo/kaname/group"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/visibility"
 )
+
+const groupMembersPagePrefix = "gm1."
 
 // ListMembersInput — one page of a group's membership.
 type ListMembersInput struct {
@@ -57,20 +61,19 @@ func (u *ListMembersUseCase) WithRelationStore(relations authzguard.RelationChec
 // call the storage happens to check. The adapter keeps its own check as the
 // authoritative backstop.
 //
-// Then the group NAMED IN THE REQUEST is re-asked about, on `v_list` — the same
-// relation the front door requires of this RPC, so a caller admitted there is
-// admitted here. Both sibling reads of this resource already do it (`Get` on
-// `v_get`, `List` through the per-object page filter); this one did not, and it is
-// also the only one of the three whose name the List-surface analyser cannot see.
-// A denial is the resource's own miss, verbatim, so it cannot be told from the
-// group not existing; a model that could not be ASKED is an outage, never a miss.
+// The same snapshot provides the issuing account, the group's owning account,
+// the `v_list` verdict and the roster. A denied read uses the group's ordinary
+// NotFound response. A decision source error produces Unavailable.
 func (u *ListMembersUseCase) Execute(ctx context.Context, in ListMembersInput) (ListMembersOutput, error) {
 	if err := shared.ValidateResourceID(string(in.GroupID), domain.PrefixGroup, "group"); err != nil {
 		return ListMembersOutput{}, err
 	}
-	size, err := corevalidate.PageSize("page_size", in.PageSize)
+	after, err := scopedpage.Parse(groupMembersPagePrefix, in.PageToken, in.PageSize)
 	if err != nil {
 		return ListMembersOutput{}, err
+	}
+	if u.relations == nil {
+		return ListMembersOutput{}, groupRosterNotFound(in.GroupID)
 	}
 	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, nil)
 	if err != nil {
@@ -78,27 +81,58 @@ func (u *ListMembersUseCase) Execute(ctx context.Context, in ListMembersInput) (
 	}
 	defer view.Close(ctx)
 
-	// Authorized BEFORE the storage is read: a refusal that has already fetched
-	// the roster has paid for the answer it claims to withhold.
-	allowed, azErr := authzguard.AllowsVerb(ctx, view.Relations, "v_list", "iam_group", string(in.GroupID))
-	if azErr != nil {
-		return ListMembersOutput{}, shared.MapRepoErr(iamerr.ErrUnavailable)
+	login, ok, err := authzguard.ResolveReadLogin(ctx, view.OperationSessions())
+	if err != nil {
+		return ListMembersOutput{}, shared.MapRepoErr(err)
 	}
-	if !allowed {
-		return ListMembersOutput{}, shared.MapRepoErr(
-			iamerr.Wrapf(iamerr.ErrNotFound, "Group %s not found", in.GroupID))
+	if !ok {
+		return ListMembersOutput{}, groupRosterNotFound(in.GroupID)
 	}
 	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return ListMembersOutput{}, shared.MapRepoErr(err)
 	}
 	defer func() { _ = rd.Rollback(ctx) }()
-	out, next, err := rd.Groups().ListMembers(ctx, in.GroupID, repogroup.MemberPage{
-		PageSize:  size,
-		PageToken: in.PageToken,
+	groups := rd.Groups()
+	g, err := groups.Get(ctx, in.GroupID)
+	if err != nil {
+		return ListMembersOutput{}, shared.MapRepoErr(err)
+	}
+	if !login.Allows(g.AccountID) {
+		return ListMembersOutput{}, groupRosterNotFound(in.GroupID)
+	}
+	allowed, azErr := authzguard.AllowsVerb(ctx, view.Relations, "v_list", fgaGroupType, string(in.GroupID))
+	if azErr != nil {
+		return ListMembersOutput{}, shared.MapRepoErr(iamerr.ErrUnavailable)
+	}
+	if !allowed {
+		return ListMembersOutput{}, groupRosterNotFound(in.GroupID)
+	}
+	stamp, err := scopedpage.Visibility(ctx, view, g.AccountID, visibility.Scope{}, fgaGroupType)
+	if err != nil {
+		return ListMembersOutput{}, err
+	}
+	page := scopedpage.View{
+		Prefix: groupMembersPagePrefix, Login: login, Account: g.AccountID, Filter: string(in.GroupID), Visibility: stamp,
+	}
+	position, err := page.Unwrap(ctx, in.PageToken, after)
+	if err != nil {
+		return ListMembersOutput{}, err
+	}
+	out, next, err := groups.ListMembers(ctx, in.GroupID, repogroup.MemberPage{
+		PageSize:  int64(shared.EffectiveListPageSize(safeconv.ClampNonNegInt32(in.PageSize))),
+		PageToken: position,
 	})
 	if err != nil {
 		return ListMembersOutput{}, shared.MapRepoErr(err)
 	}
+	next, err = page.Wrap(ctx, next)
+	if err != nil {
+		return ListMembersOutput{}, err
+	}
 	return ListMembersOutput{Members: out, NextPageToken: next}, nil
+}
+
+func groupRosterNotFound(id domain.GroupID) error {
+	return shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrNotFound, "Group %s not found", id))
 }

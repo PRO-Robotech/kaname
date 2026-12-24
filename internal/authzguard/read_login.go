@@ -80,3 +80,11 @@ func ResolveReadLogin(ctx context.Context, sessions OperationSessions) (ReadLogi
 func (s ReadLogin) Allows(owner domain.AccountID) bool {
 	return s.Subject != "" && owner != "" && (s.Account == "" || s.Account == owner)
 }
+
+// Selection intersects the selector before SQL ordering, lookahead and refill.
+func (s ReadLogin) Selection(requested domain.AccountID) (domain.AccountID, bool) {
+	if s.Account == "" {
+		return requested, true
+	}
+	return s.Account, requested == "" || requested == s.Account
+}

@@ -57,18 +57,18 @@ func TestPageVisibilityTracksRestorationOnTheAffectedScope(t *testing.T) {
 		require.NoError(t, err)
 		defer snapshot.Rollback(ctx)
 		projects := snapshot.(interface {
-			ProjectVisibility(context.Context, domain.AccountID, []string, []string, bool) (string, error)
+			ResourceVisibility(context.Context, domain.AccountID, string, []string, []string, bool) (string, error)
 		})
 		memberships, err := r.repo.MembershipReader(ctx)
 		require.NoError(t, err)
 		defer memberships.Close(ctx)
 
 		var got stamps
-		got.projectA, err = projects.ProjectVisibility(ctx, "", nil, []string{string(projectA.ID)}, false)
+		got.projectA, err = projects.ResourceVisibility(ctx, "", "project", nil, []string{string(projectA.ID)}, false)
 		require.NoError(t, err)
-		got.cluster, err = projects.ProjectVisibility(ctx, "", nil, nil, true)
+		got.cluster, err = projects.ResourceVisibility(ctx, "", "project", nil, nil, true)
 		require.NoError(t, err)
-		got.selectedB, err = projects.ProjectVisibility(ctx, b, []string{r.a}, []string{string(projectA.ID)}, true)
+		got.selectedB, err = projects.ResourceVisibility(ctx, b, "project", []string{r.a}, []string{string(projectA.ID)}, true)
 		require.NoError(t, err)
 		got.memberA, err = memberships.MembershipVisibility(ctx, a, personB)
 		require.NoError(t, err)

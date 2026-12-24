@@ -50,10 +50,18 @@ func TestGetUserByMembership_HidesDeniedAndMissing(t *testing.T) {
 	// A positive verdict followed by a missing row must have exactly the same
 	// wire status as a denied verdict for that membership ID.
 	fga.set("profile_reader", "user:"+listSelf, "membership:"+listMbr1B)
-	delete(repo.memberships[listAcctB], listUser1)
+	repo.users = repo.users[1:] // Membership still resolves, profile row missing.
 	got, missing := h.GetByMembership(ctx, req)
 	assert.Nil(t, got)
 	assert.Equal(t, status.Convert(denied).Proto(), status.Convert(missing).Proto())
+	assert.Equal(t, 2, repo.pointLookups)
+
+	delete(repo.memberships[listAcctB], listUser1)
+	checks := len(fga.calls)
+	got, noOwner := h.GetByMembership(ctx, req)
+	assert.Nil(t, got)
+	assert.Equal(t, status.Convert(denied).Proto(), status.Convert(noOwner).Proto())
+	assert.Len(t, fga.calls, checks, "membership ownership precedes the relation check")
 	assert.Equal(t, 2, repo.pointLookups)
 }
 

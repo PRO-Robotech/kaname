@@ -80,11 +80,11 @@ func TestProjectPageLoginScope(t *testing.T) {
 	require.True(t, a.Allows(a.Account))
 	require.False(t, a.Allows("account-b"))
 	for _, requested := range []domain.AccountID{"", a.Account} {
-		account, ok := projectSelection(a, requested)
+		account, ok := a.Selection(requested)
 		require.True(t, ok)
 		require.Equal(t, a.Account, account)
 	}
-	_, ok := projectSelection(a, "account-b")
+	_, ok := a.Selection("account-b")
 	require.False(t, ok)
 	global := authzguard.ReadLogin{Subject: a.Subject, Session: "global"}
 	direct := authzguard.ReadLogin{Subject: a.Subject, Standing: "credential-one"}
@@ -94,7 +94,7 @@ func TestProjectPageLoginScope(t *testing.T) {
 	require.NotEqual(t, projectPage(direct, request).Token(ctx, c), projectPage(forwarded, request).Token(ctx, c))
 	require.NotEqual(t, projectPage(global, request).Token(ctx, c), projectPage(forwarded, request).Token(ctx, c))
 	require.True(t, global.Allows("account-b"))
-	account, ok := projectSelection(global, "")
+	account, ok := global.Selection("")
 	require.True(t, ok)
 	require.Empty(t, account)
 }
