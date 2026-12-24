@@ -45,11 +45,18 @@ type Reader interface {
 type Handler struct {
 	iamv1.UnimplementedIdentityQuotaServiceServer
 
-	reader Reader
+	reader   Reader
+	sessions authzguard.OperationSessions
 }
 
 // NewHandler собирает обработчик поверх чтения.
 func NewHandler(reader Reader) *Handler { return &Handler{reader: reader} }
+
+// WithReadSessions binds a human login to the scope recorded at issue.
+func (h *Handler) WithReadSessions(sessions authzguard.OperationSessions) *Handler {
+	h.sessions = sessions
+	return h
+}
 
 // List отдаёт квоты ВЫЗЫВАЮЩЕГО — предел, потребление и источник величины.
 //
@@ -119,6 +126,15 @@ func (h *Handler) identityOfAuthenticatedCaller(ctx context.Context) (string, er
 			"quotas of an identity are readable by a user principal only")
 	}
 
+	// Usage is one total over the person's accounts. A projection for
+	// a single account cannot represent the remaining global allowance.
+	login, ok, err := authzguard.ResolveReadLogin(ctx, h.sessions)
+	if err != nil {
+		return "", shared.MapRepoErr(err)
+	}
+	if !ok || login.Account != "" || login.Subject != "user:"+userID {
+		return "", authzguard.PermissionDenied()
+	}
 	identity, err := h.reader.IdentityOfUser(ctx, domain.UserID(userID))
 	if err != nil {
 		return "", shared.MapRepoErr(err)

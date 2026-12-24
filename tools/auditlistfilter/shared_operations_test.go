@@ -45,7 +45,9 @@ func TestSharedListOperations_NarrowsByCaller(t *testing.T) {
 	}
 	for _, remove := range []string{
 		"operations.ListForCaller", "&& !allAuthors", "r.ResourceOperationsPage",
-		"authzguard.ResolveOperationLogin", "authzguard.AllowsVerb", "r.beginPage",
+		"authzguard.ResolveOperationLogin", "authzguard.AllowsVerb", "reader.beginPage",
+		"r.operationReader", "authority.OperationListRelations(reader)", "r.tx.Query",
+		"r.tx.QueryRow", "kaname.operation_history_visibility", "pageVisibility",
 		"p.login.Principal.ID", "kaname.operation_history_allowed", "a.principal_id=@person",
 		"a.target_generation=nullif(@generation,'')::uuid", "kaname.active_account_ids",
 	} {
@@ -117,18 +119,23 @@ func missingScope(t *testing.T, owner, shared, repo string) string {
 		"ownPage": {"operations.ListForCaller(ctx, u.opsRepo,"},
 		"ResourceOperationsPage": {
 			"mode := ownOperations if allAuthors { mode = historyOperations }",
-			"r.beginPage(ctx, target, mode)",
+			"reader, err := r.operationReader(ctx)",
+			"reader.beginPage(ctx, target, mode)",
+			"checker := authority.OperationListRelations(reader)",
 			`authzguard.AllowsVerb(ctx, checker, "v_list", operationObjects[target.Type], target.ID)`,
 			`if !allowed { return nil, "", authzguard.PermissionDenied() }`,
-			"return r.readOperationPage(ctx, p, size, token)",
+			"return reader.readOperationPage(ctx, p, size, token)",
 		},
 		"beginPage": {
-			"authzguard.ResolveOperationLogin(ctx, r.sessions)",
+			"authzguard.ResolveOperationLogin(ctx, r)",
+			"r.tx.QueryRow(ctx,",
+			"kaname.operation_history_visibility",
+			"pageVisibility(ctx, r.tx, accountPageVisibilitySQL",
 			"operationPage{login: login, target: target, mode: mode}",
 			"if !login.Scope.Allows(domain.AccountID(page.account))",
 		},
 		"readOperationPage": {
-			"r.pool.Query(ctx, operationPageSQL, pgx.NamedArgs{",
+			"r.tx.Query(ctx, operationPageSQL, pgx.NamedArgs{",
 			`"kind": p.login.Principal.Type, "person": p.login.Principal.ID`,
 			`"mode": p.mode, "type": p.target.Type, "target": p.target.ID, "generation": p.generation`,
 		},

@@ -366,7 +366,18 @@ type accessKeyRevokeWriter struct {
 // EndOtherSessions — см. порт; пустой `keep` не равен ни одному
 // идентификатору, исключать ему нечего.
 func (w *accessKeyRevokeWriter) EndOtherSessions(ctx context.Context, userID domain.UserID, keep domain.HumanSessionID, at time.Time, reason string) (int, error) {
-	return w.sessions.EndOtherSessions(ctx, userID, keep, at, reason)
+	ended, err := w.sessions.EndOtherSessions(ctx, userID, keep, at, reason)
+	if err != nil || keep == "" || reason != domain.RevokeReasonAccessKeyRevoked {
+		return ended, err
+	}
+	// The retained session does not record which key proved WebAuthn.
+	// Withdraw its WebAuthn freshness in the same transaction as the revoke.
+	_, err = w.tx.Exec(ctx, `UPDATE ONLY kaname.human_sessions SET webauthn_verified_at = NULL
+ WHERE id = $1 AND user_id = $2 AND ended_at IS NULL AND webauthn_verified_at IS NOT NULL`, string(keep), string(userID))
+	if err != nil {
+		return 0, mapErr(err, "AccessKey.ClearRetainedWebAuthn", string(keep))
+	}
+	return ended, nil
 }
 
 // sessionOfFamilySQL — сессия церемонии семейства $1, если семейство

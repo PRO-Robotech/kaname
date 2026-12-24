@@ -20,6 +20,20 @@ func GrantDeclarations() []grantpolicy.CatalogDeclaration {
 			RequiresCheck: true,
 		},
 		{
+			// A pause affects only the named membership's access paths.
+			FullMethod:          iamv1.MembershipService_Suspend_FullMethodName,
+			Effect:              grantpolicy.ChangesHolders,
+			Direction:           grantpolicy.WithdrawsAccess,
+			WithdrawalAuthority: grantpolicy.TargetMembershipSuspensionWithdrawal,
+		},
+		{
+			// Restoration requires the editor command and the returning effect.
+			FullMethod:    iamv1.MembershipService_Resume_FullMethodName,
+			Effect:        grantpolicy.ChangesHolders,
+			Direction:     grantpolicy.ExpandsOrMixesAccess,
+			RequiresCheck: true,
+		},
+		{
 			// GetMembershipUseCase.Execute (get.go) читает Reader.Get
 			// с аккаунтом и идентификатором членства в условии отбора.
 			FullMethod: iamv1.MembershipService_Get_FullMethodName,

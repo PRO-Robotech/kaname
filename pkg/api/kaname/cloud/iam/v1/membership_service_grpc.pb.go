@@ -24,6 +24,8 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	MembershipService_Create_FullMethodName   = "/kaname.cloud.iam.v1.MembershipService/Create"
+	MembershipService_Suspend_FullMethodName  = "/kaname.cloud.iam.v1.MembershipService/Suspend"
+	MembershipService_Resume_FullMethodName   = "/kaname.cloud.iam.v1.MembershipService/Resume"
 	MembershipService_Get_FullMethodName      = "/kaname.cloud.iam.v1.MembershipService/Get"
 	MembershipService_List_FullMethodName     = "/kaname.cloud.iam.v1.MembershipService/List"
 	MembershipService_ListMine_FullMethodName = "/kaname.cloud.iam.v1.MembershipService/ListMine"
@@ -33,13 +35,15 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// MembershipService — принадлежность человека аккаунту: два чтения на
-// аккаунт-скоупных путях, СВОЙ список и ОДНО создание на плоской коллекции.
+// MembershipService управляет принадлежностью человека аккаунту.
+// Права участника можно приостановить и восстановить в пределах аккаунта.
 //
 // # Поверхность ТРЁХАДРЕСНАЯ, и плоская коллекция несёт ТОЛЬКО создание
 //
 //	POST /iam/v1/memberships                                  — создание
 //	GET  /iam/v1/accounts/{account_id}/memberships[/{id}]     — чтения аккаунта
+//	POST /iam/v1/accounts/{account_id}/memberships/{membership_id}:suspend
+//	POST /iam/v1/accounts/{account_id}/memberships/{membership_id}:resume
 //	GET  /iam/v1/me/memberships                               — свой список (ListMine)
 //
 // Чтения на `/iam/v1/memberships` НЕ заводятся НИКОГДА — «раз уж глагол
@@ -122,6 +126,14 @@ type MembershipServiceClient interface {
 	// то есть глагол выдаёт ровно то, что выдаёт `AccessBindingService.Create`,
 	// и порог ниже её порога был бы обходом step-up через более дешёвую дверь.
 	Create(ctx context.Context, in *CreateMembershipRequest, opts ...grpc.CallOption) (*operation.Operation, error)
+	// Suspend one active membership. The invitation state and independent
+	// permissions in other accounts are preserved. Requires a TOTP step-up
+	// in the current session within the last five minutes.
+	Suspend(ctx context.Context, in *SuspendMembershipRequest, opts ...grpc.CallOption) (*operation.Operation, error)
+	// Resume the suspended revision. The operator must be able to grant
+	// every permission restored by this change. Requires a TOTP step-up
+	// in the current session within the last five minutes.
+	Resume(ctx context.Context, in *ResumeMembershipRequest, opts ...grpc.CallOption) (*operation.Operation, error)
 	// Returns the specified Membership within the named Account.
 	//
 	// The account must also be within the scope of the caller's confirmed login.
@@ -190,6 +202,26 @@ func (c *membershipServiceClient) Create(ctx context.Context, in *CreateMembersh
 	return out, nil
 }
 
+func (c *membershipServiceClient) Suspend(ctx context.Context, in *SuspendMembershipRequest, opts ...grpc.CallOption) (*operation.Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(operation.Operation)
+	err := c.cc.Invoke(ctx, MembershipService_Suspend_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *membershipServiceClient) Resume(ctx context.Context, in *ResumeMembershipRequest, opts ...grpc.CallOption) (*operation.Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(operation.Operation)
+	err := c.cc.Invoke(ctx, MembershipService_Resume_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *membershipServiceClient) Get(ctx context.Context, in *GetMembershipRequest, opts ...grpc.CallOption) (*Membership, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Membership)
@@ -224,13 +256,15 @@ func (c *membershipServiceClient) ListMine(ctx context.Context, in *ListMyMember
 // All implementations must embed UnimplementedMembershipServiceServer
 // for forward compatibility.
 //
-// MembershipService — принадлежность человека аккаунту: два чтения на
-// аккаунт-скоупных путях, СВОЙ список и ОДНО создание на плоской коллекции.
+// MembershipService управляет принадлежностью человека аккаунту.
+// Права участника можно приостановить и восстановить в пределах аккаунта.
 //
 // # Поверхность ТРЁХАДРЕСНАЯ, и плоская коллекция несёт ТОЛЬКО создание
 //
 //	POST /iam/v1/memberships                                  — создание
 //	GET  /iam/v1/accounts/{account_id}/memberships[/{id}]     — чтения аккаунта
+//	POST /iam/v1/accounts/{account_id}/memberships/{membership_id}:suspend
+//	POST /iam/v1/accounts/{account_id}/memberships/{membership_id}:resume
 //	GET  /iam/v1/me/memberships                               — свой список (ListMine)
 //
 // Чтения на `/iam/v1/memberships` НЕ заводятся НИКОГДА — «раз уж глагол
@@ -313,6 +347,14 @@ type MembershipServiceServer interface {
 	// то есть глагол выдаёт ровно то, что выдаёт `AccessBindingService.Create`,
 	// и порог ниже её порога был бы обходом step-up через более дешёвую дверь.
 	Create(context.Context, *CreateMembershipRequest) (*operation.Operation, error)
+	// Suspend one active membership. The invitation state and independent
+	// permissions in other accounts are preserved. Requires a TOTP step-up
+	// in the current session within the last five minutes.
+	Suspend(context.Context, *SuspendMembershipRequest) (*operation.Operation, error)
+	// Resume the suspended revision. The operator must be able to grant
+	// every permission restored by this change. Requires a TOTP step-up
+	// in the current session within the last five minutes.
+	Resume(context.Context, *ResumeMembershipRequest) (*operation.Operation, error)
 	// Returns the specified Membership within the named Account.
 	//
 	// The account must also be within the scope of the caller's confirmed login.
@@ -374,6 +416,12 @@ type UnimplementedMembershipServiceServer struct{}
 func (UnimplementedMembershipServiceServer) Create(context.Context, *CreateMembershipRequest) (*operation.Operation, error) {
 	return nil, status.Error(codes.Unimplemented, "method Create not implemented")
 }
+func (UnimplementedMembershipServiceServer) Suspend(context.Context, *SuspendMembershipRequest) (*operation.Operation, error) {
+	return nil, status.Error(codes.Unimplemented, "method Suspend not implemented")
+}
+func (UnimplementedMembershipServiceServer) Resume(context.Context, *ResumeMembershipRequest) (*operation.Operation, error) {
+	return nil, status.Error(codes.Unimplemented, "method Resume not implemented")
+}
 func (UnimplementedMembershipServiceServer) Get(context.Context, *GetMembershipRequest) (*Membership, error) {
 	return nil, status.Error(codes.Unimplemented, "method Get not implemented")
 }
@@ -418,6 +466,42 @@ func _MembershipService_Create_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(MembershipServiceServer).Create(ctx, req.(*CreateMembershipRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MembershipService_Suspend_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SuspendMembershipRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MembershipServiceServer).Suspend(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MembershipService_Suspend_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MembershipServiceServer).Suspend(ctx, req.(*SuspendMembershipRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MembershipService_Resume_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResumeMembershipRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MembershipServiceServer).Resume(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MembershipService_Resume_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MembershipServiceServer).Resume(ctx, req.(*ResumeMembershipRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -486,6 +570,14 @@ var MembershipService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Create",
 			Handler:    _MembershipService_Create_Handler,
+		},
+		{
+			MethodName: "Suspend",
+			Handler:    _MembershipService_Suspend_Handler,
+		},
+		{
+			MethodName: "Resume",
+			Handler:    _MembershipService_Resume_Handler,
 		},
 		{
 			MethodName: "Get",

@@ -56,6 +56,7 @@ import (
 
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationchange"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -131,6 +132,10 @@ func (u *setEnabledServiceAccountUseCase) Execute(ctx context.Context, id domain
 	if err != nil {
 		return nil, shared.MapRepoErr(err)
 	}
+	accountID := current.AccountID
+	if current.ID != id || accountID == "" {
+		return nil, shared.MapRepoErr(kanamerepo.ErrSourceUnconfirmed)
+	}
 
 	verb, eventType := "Disable", auditEventServiceAccountDisabled
 	if u.enabled {
@@ -140,20 +145,20 @@ func (u *setEnabledServiceAccountUseCase) Execute(ctx context.Context, id domain
 	op, err := operations.NewFromContext(ctx,
 		domain.PrefixOperationIAM,
 		fmt.Sprintf("%s service account %s", verb, id),
-		u.metadata(id, current.AccountID),
+		u.metadata(id, accountID),
 	)
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(ctx, op); err != nil {
+	worker, change, err := operationchange.AdmitResourceChange(ctx, u.opsRepo, op)
+	if err != nil {
 		return nil, err
 	}
 
-	actor := authzguard.PrincipalUserID(ctx)
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		ctx = operations.WithPrincipal(ctx, principal)
-		return u.doSetEnabled(ctx, id, actor, eventType)
+	operations.Run(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+		ctx = operationchange.ResourceWorker(ctx, worker, principal)
+		return u.doSetEnabled(ctx, id, accountID, principal, op.ID, eventType, change)
 	})
 	return &op, nil
 }
@@ -172,22 +177,30 @@ func (u *setEnabledServiceAccountUseCase) metadata(id domain.ServiceAccountID, a
 	}
 }
 
-// doSetEnabled writes the state and records the event in the SAME writer-tx.
+// doSetEnabled writes the state, audit event and public operation result in
+// one transaction. The admission verifies the target and owner before the write.
 //
-// Same transaction on purpose: a state change nobody can account for is worse
-// than no state change, and an audit row for a write that rolled back is a lie
-// in the opposite direction. Either both land or neither does.
-//
-// The audit row is emitted on every accepted call, including one that finds the
+// The audit row is emitted on every successful call, including one that finds the
 // account already in the requested state. Someone with the authority to do this
 // asked for it, and «who tried, and when» is precisely what the trail is for —
 // a repeat that leaves no trace is a repeat nobody can see.
-func (u *setEnabledServiceAccountUseCase) doSetEnabled(ctx context.Context, id domain.ServiceAccountID, actor, eventType string) (*anypb.Any, error) {
-	updated, err := shared.DoWithWriteTx(ctx, u.stateRepo(id),
-		func(ctx context.Context, w Writer) (domain.ServiceAccount, error) {
-			sa, serr := w.ServiceAccountsW().SetEnabled(ctx, id, u.enabled)
-			if serr != nil {
-				return domain.ServiceAccount{}, serr
+func (u *setEnabledServiceAccountUseCase) doSetEnabled(ctx context.Context, id domain.ServiceAccountID, accountID domain.AccountID, actor operations.Principal, operationID, eventType string, change kanamerepo.ResourceChange) (*anypb.Any, error) {
+	return shared.DoWithWriteTx(ctx, u.stateRepo(id),
+		func(ctx context.Context, w Writer) (*anypb.Any, error) {
+			finish, err := change(ctx, w, domain.ResourceRef{Type: "iam.serviceAccount", ID: string(id)}, accountID)
+			if err != nil {
+				return nil, err
+			}
+			sa, err := w.ServiceAccountsW().SetEnabled(ctx, id, u.enabled)
+			if err != nil {
+				return nil, err
+			}
+			if sa.ID != id || sa.AccountID != accountID || sa.Enabled != u.enabled {
+				return nil, kanamerepo.ErrSourceUnconfirmed
+			}
+			reply, err := marshalSA(sa)
+			if err != nil {
+				return nil, err
 			}
 			if aerr := w.EmitAuditEvent(ctx, service.AuditEvent{
 				EventType:       eventType,
@@ -195,7 +208,9 @@ func (u *setEnabledServiceAccountUseCase) doSetEnabled(ctx context.Context, id d
 				Payload: map[string]any{
 					// WHO. The verified caller identity, never a value from the
 					// request body.
-					"actor": actor,
+					"actor":        actor.ID,
+					"actor_type":   actor.Type,
+					"operation_id": operationID,
 					// WHOM. The account acted upon, and the tenancy it belongs to.
 					"resource_type": "service_account",
 					"resource_id":   string(sa.ID),
@@ -206,12 +221,8 @@ func (u *setEnabledServiceAccountUseCase) doSetEnabled(ctx context.Context, id d
 					"enabled": sa.Enabled,
 				},
 			}); aerr != nil {
-				return domain.ServiceAccount{}, aerr
+				return nil, aerr
 			}
-			return sa, nil
+			return reply, finish(ctx, reply)
 		})
-	if err != nil {
-		return nil, err
-	}
-	return marshalSA(updated)
 }

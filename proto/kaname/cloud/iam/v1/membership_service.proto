@@ -13,13 +13,15 @@ import "kaname/cloud/iam/v1/membership.proto";
 
 option go_package = "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1";
 
-// MembershipService — принадлежность человека аккаунту: два чтения на
-// аккаунт-скоупных путях, СВОЙ список и ОДНО создание на плоской коллекции.
+// MembershipService управляет принадлежностью человека аккаунту.
+// Права участника можно приостановить и восстановить в пределах аккаунта.
 //
 // # Поверхность ТРЁХАДРЕСНАЯ, и плоская коллекция несёт ТОЛЬКО создание
 //
 //   POST /iam/v1/memberships                                  — создание
 //   GET  /iam/v1/accounts/{account_id}/memberships[/{id}]     — чтения аккаунта
+//   POST /iam/v1/accounts/{account_id}/memberships/{membership_id}:suspend
+//   POST /iam/v1/accounts/{account_id}/memberships/{membership_id}:resume
 //   GET  /iam/v1/me/memberships                               — свой список (ListMine)
 //
 // Чтения на `/iam/v1/memberships` НЕ заводятся НИКОГДА — «раз уж глагол
@@ -111,6 +113,48 @@ service MembershipService {
       response: "Membership"
     };
     option (corelib.authz.v1.permission)        = "iam.memberships.create";
+    option (corelib.authz.v1.required_relation) = "editor";
+    option (corelib.authz.v1.scope_extractor)   = {
+      object_type:        "account"
+      from_request_field: "account_id"
+    };
+    option (corelib.authz.v1.required_acr_min) = "2";
+  }
+
+  // Suspend one active membership. The invitation state and independent
+  // permissions in other accounts are preserved. Requires a TOTP step-up
+  // in the current session within the last five minutes.
+  rpc Suspend (SuspendMembershipRequest) returns (corelib.operation.Operation) {
+    option (google.api.http) = {
+      post: "/iam/v1/accounts/{account_id}/memberships/{membership_id}:suspend"
+      body: "*"
+    };
+    option (corelib.api.v1.operation) = {
+      metadata: "SuspendMembershipMetadata"
+      response: "google.protobuf.Empty"
+    };
+    option (corelib.authz.v1.permission)        = "iam.memberships.suspend";
+    option (corelib.authz.v1.required_relation) = "member_remover";
+    option (corelib.authz.v1.scope_extractor)   = {
+      object_type:        "account"
+      from_request_field: "account_id"
+    };
+    option (corelib.authz.v1.required_acr_min) = "2";
+  }
+
+  // Resume the suspended revision. The operator must be able to grant
+  // every permission restored by this change. Requires a TOTP step-up
+  // in the current session within the last five minutes.
+  rpc Resume (ResumeMembershipRequest) returns (corelib.operation.Operation) {
+    option (google.api.http) = {
+      post: "/iam/v1/accounts/{account_id}/memberships/{membership_id}:resume"
+      body: "*"
+    };
+    option (corelib.api.v1.operation) = {
+      metadata: "ResumeMembershipMetadata"
+      response: "google.protobuf.Empty"
+    };
+    option (corelib.authz.v1.permission)        = "iam.memberships.resume";
     option (corelib.authz.v1.required_relation) = "editor";
     option (corelib.authz.v1.scope_extractor)   = {
       object_type:        "account"
@@ -225,6 +269,44 @@ message CreateMembershipMetadata {
   // Окончательные идентификаторы человека и членства хранятся в результате
   // операции. Публичный порядок чтения описан у MembershipService.Create.
   string user_id = 2;
+}
+
+message SuspendMembershipRequest {
+  string account_id = 1;
+  string membership_id = 2;
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_ABUSE = 1;
+  }
+  // Required. Only REASON_ABUSE is supported.
+  Reason reason = 3;
+  // Required. Reuse only for the same command by the same operator.
+  // Use 1 to 128 ASCII letters, digits, hyphens or underscores.
+  string idempotency_key = 4;
+}
+
+message ResumeMembershipRequest {
+  string account_id = 1;
+  string membership_id = 2;
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_ABUSE_RESOLVED = 1;
+  }
+  // Required. Only REASON_ABUSE_RESOLVED is supported.
+  Reason reason = 3;
+  // Same requirements and key space as Suspend.
+  string idempotency_key = 4;
+  // Required. Must equal the positive revision of the suspended access.
+  int64 expected_revision = 5;
+}
+
+// Only the account anchor is included in public operation metadata.
+message SuspendMembershipMetadata {
+  string account_id = 1;
+}
+
+message ResumeMembershipMetadata {
+  string account_id = 1;
 }
 
 message GetMembershipRequest {

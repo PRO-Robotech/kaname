@@ -50,6 +50,9 @@ import (
 type PresentationTime struct {
 	At   time.Time
 	TOTP TOTPChange
+	// StepUp records a successful WebAuthn assertion or consumption of a backup code.
+	// An ordinary presentation, including enrollment or rotation, leaves it unset.
+	StepUp assurance.Method
 }
 
 // TOTPChange применяется в одной записи с ротацией носителя.

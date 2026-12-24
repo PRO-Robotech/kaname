@@ -21,6 +21,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/clients"
@@ -68,6 +69,10 @@ func (u *ListByAccountUseCase) Execute(
 	accountID string,
 	f repoab.AccountPageFilter,
 ) ([]domain.AccessBinding, string, error) {
+	after, err := scopedpage.Parse(byAccountPagePrefix, f.PageToken, int64(f.PageSize))
+	if err != nil {
+		return nil, "", err
+	}
 	if err := shared.ValidateAccountID(accountID); err != nil {
 		return nil, "", err
 	}
@@ -80,12 +85,30 @@ func (u *ListByAccountUseCase) Execute(
 	}
 	defer view.Close(ctx)
 
+	login, err := legacyLogin(ctx, view)
+	if err != nil {
+		return nil, "", err
+	}
+	owner, err := legacyBindingScopeOwner(ctx, view.Repo, login, "account", accountID)
+	if err != nil {
+		return nil, "", err
+	}
+	page, inner, err := legacyPage(ctx, view, login, byAccountPagePrefix, owner, []any{accountID, f.SubjectTypeFilter, f.IncludeRevoked}, f.PageToken, after)
+	if err != nil {
+		return nil, "", err
+	}
+	f.PageToken = inner
+
 	isAdmin := requireGrantAuthority(ctx, view.Repo, view.Relations, "account", accountID) == nil
 
 	// E-34: fill subjects[] on the account-audit list too (shared read skeleton).
 	rows, next, err := readBindingsWithSubjects(ctx, view.Repo, func(rd Reader) ([]domain.AccessBinding, string, error) {
 		return rd.AccessBindings().ListByAccount(ctx, domain.AccountID(accountID), f)
 	})
+	if err != nil {
+		return nil, "", err
+	}
+	next, err = page.Wrap(ctx, next)
 	if err != nil {
 		return nil, "", err
 	}

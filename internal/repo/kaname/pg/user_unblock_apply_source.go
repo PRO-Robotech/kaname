@@ -9,6 +9,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/grantcapability"
+	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
 
@@ -25,6 +26,7 @@ type userUnblockApplyReader struct {
 	held        *userUnblockHeldSources
 	plan        *policyPlan
 	definitions map[grantcapability.Coordinate]userUnblockApplyDemand
+	scopes      map[domain.ScopeAnchor]grantpolicy.UserUnblockScope
 }
 
 type userUnblockApplyDemand struct {
@@ -63,18 +65,20 @@ func newUserUnblockApplyReader(w *plannedSemanticWriteTx, held *userUnblockHeldS
 			definitions[c] = userUnblockApplyDemand{source.Binding.ID, source.Role.ID, cap.RuleFP}
 		}
 	}
-	if len(definitions) == 0 {
-		return w, nil
-	}
-	reader := &userUnblockApplyReader{plannedSemanticWriteTx: w, held: held, plan: plan, definitions: definitions}
-	if !reader.canReadAccessLabelSource() {
+	reader := &userUnblockApplyReader{plannedSemanticWriteTx: w, held: held, plan: plan, definitions: definitions,
+		scopes: make(map[domain.ScopeAnchor]grantpolicy.UserUnblockScope)}
+	if !reader.holdsUnblockDecision() {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
 	return reader, nil
 }
 
 func (w *userUnblockApplyReader) canReadAccessLabelSource() bool {
-	if w == nil || w.plannedSemanticWriteTx == nil || w.held == nil || len(w.definitions) == 0 ||
+	return w != nil && len(w.definitions) != 0 && w.holdsUnblockDecision()
+}
+
+func (w *userUnblockApplyReader) holdsUnblockDecision() bool {
+	if w == nil || w.plannedSemanticWriteTx == nil || w.held == nil ||
 		w.plan == nil || w.plan.request.kind != kaname.AuthorityIdentity || w.plan.request.actor != w.actor ||
 		w.plan.native == nil || w.plan.nativeBudget != w.held.budget {
 		return false

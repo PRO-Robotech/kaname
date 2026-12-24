@@ -132,23 +132,26 @@ scope_distinct(s_type, s_id, depth) AS (
 fact_atom(parent_type, relation) AS (
     SELECT * FROM unnest($6::text[], $7::text[])
 ),
-named(subject, pending) AS (
+named(subject, pending, tenant_account, profile_id, profile_relation) AS (
     -- (1) прямой факт — на объекте ЛИБО на предке типа, названного планом. Без
     -- второго администратор облака не назвал бы себя: его строка лежит на
     -- кластере под именем system_admin, а спрашивают про глагол.
-    SELECT f.subject, ` + factFreshSQL + ` IS NOT TRUE
+    SELECT f.subject, ` + factFreshSQL + ` IS NOT TRUE, {{fact_membership_account}},
+           CASE WHEN f.object_type = 'iam_user' THEN f.object_id END, f.relation
       FROM kaname.relation_fact f
       JOIN scope_distinct sc ON sc.s_type = f.object_type AND sc.s_id = f.object_id
       JOIN fact_atom fa
         ON fa.relation = f.relation
        AND ` + profileFactSQL + `
+       AND {{membership_fact}}
        AND CASE WHEN fa.parent_type = ''
                 THEN sc.depth = 0
                 ELSE fa.parent_type = sc.s_type
            END
   UNION
     -- (2) субъект выдачи (в том числе группа: она и есть адресат)
-    SELECT bs.subject_type || ':' || bs.subject_id, false
+    SELECT bs.subject_type || ':' || bs.subject_id, false, {{binding_membership_account}},
+           NULL::text, NULL::text
       FROM kaname.access_bindings b
       JOIN kaname.access_binding_subjects bs ON bs.binding_id = b.id
       JOIN kaname.role_verb rv
@@ -164,6 +167,7 @@ named(subject, pending) AS (
      WHERE b.status = 'ACTIVE'
        AND (b.expires_at IS NULL OR b.expires_at > now())
        AND b.revoked_at IS NULL
+       AND {{membership_grant}}
        -- Ветвь правила роли и цель привязки — ОБЩИМ предикатом всех форм
        -- вопроса (grantArmPredicate, grantarm.go).
        AND ({{arm_predicate}})
@@ -175,6 +179,7 @@ granted(subject, pending) AS (
     -- и группа (адресат, который отзывают), и члены (те, кто правом пользуется).
     SELECT gm.member_type || ':' || gm.member_id, n.pending
       FROM named n{{members_join}}
+   AND {{member_target_allowed}}
 )
 -- Sentinel не зависит от cursor/limit и существует даже при пустой странице.
 SELECT ''::text AS subject, true AS pending
@@ -197,6 +202,17 @@ func subjectsQuerySQL(labelTable string, nesting bool) (string, error) {
 	}
 	sql = strings.Replace(sql, labelsJoinMark,
 		labelsJoinPinned(labelTable, "$9", "$2"), 1)
+	targetAccount := MembershipAccount("$1::text", "$2::text")
+	factAccount := factMembershipAccount(targetAccount)
+	bindingAccount := bindingMembershipAccount(targetAccount, "b")
+	sql = strings.Replace(sql, "{{fact_membership_account}}", factAccount, 1)
+	sql = strings.Replace(sql, "{{binding_membership_account}}", bindingAccount, 1)
+	sql = strings.Replace(sql, "{{membership_fact}}", membershipAllowed("f.subject", factAccount), 1)
+	sql = strings.Replace(sql, "{{membership_grant}}", membershipAllowed("bs.subject_type || ':' || bs.subject_id", bindingAccount), 1)
+	sql = profileMembershipFacts(sql, "f.subject")
+	const groupMember = "gm.member_type || ':' || gm.member_id"
+	sql = strings.Replace(sql, "{{member_target_allowed}}",
+		membershipAllowed(groupMember, "n.tenant_account")+" AND "+groupMemberProfileFactAllowed("n", groupMember), 1)
 	return strings.Replace(sql, membersJoinMark, membersOfNamedGroups("n.subject"), 1), nil
 }
 

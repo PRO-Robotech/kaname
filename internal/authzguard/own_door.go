@@ -298,7 +298,7 @@ func NewOwnDoor(opts OwnDoorOptions) (*OwnDoor, error) {
 	// (`grpcsrv.PublicPlatformMethods`), а звено доступа фундамента читает это
 	// объявление после карты (corelib#90, kaname#609). Запись карты при этом
 	// побеждает. Держит own_door_liveness_test.go.
-	full := withCanonicalRoleAnchor(m)
+	full := withCanonicalBindingScope(withCanonicalRoleAnchor(m))
 	// Извлекатель берётся ИЗ ТОЙ ЖЕ карты, которую спрашивает звено: второй,
 	// написанный рядом, разошёлся бы с первым молча — и разошёлся бы ровно там,
 	// где расхождение невидимо, на пустом поле.
@@ -317,7 +317,14 @@ func NewOwnDoor(opts OwnDoorOptions) (*OwnDoor, error) {
 			DenyRateLimitPerSec: opts.DenyRateLimitPerSec,
 		})
 	}
-	return &OwnDoor{inner: newInner(""), newInner: newInner, bypass: bypass, full: full, liveObjects: opts.ObjectDecisions != nil}, nil
+	projects, _ := opts.ObjectDecisions.(projectGetDecisions)
+	return &OwnDoor{inner: newInner(""), newInner: newInner, bypass: bypass, full: full, liveObjects: opts.ObjectDecisions != nil, projects: projects}, nil
+}
+
+// The provider can hold the initial decision's primary snapshot through the
+// synchronous handler. The handler still makes its own login and grant checks.
+type projectGetDecisions interface {
+	WithProjectGet(context.Context, domain.ProjectID, func(context.Context) (any, error)) (any, error)
 }
 
 // OwnDoor — собственная дверь iam вместе с поправкой на вопросы о правах.
@@ -328,6 +335,7 @@ func NewOwnDoor(opts OwnDoorOptions) (*OwnDoor, error) {
 type OwnDoor struct {
 	inner       *authz.Interceptor
 	liveObjects bool
+	projects    projectGetDecisions
 	newInner    func(string) *authz.Interceptor
 	published   atomic.Pointer[publicationDoor]
 	// bypass — методы, которыми у модели СПРАШИВАЮТ, а не действуют. Значение —
@@ -445,6 +453,9 @@ func (d *OwnDoor) FreshUnary() grpc.UnaryServerInterceptor {
 func (d *OwnDoor) unary(fresh bool) grpc.UnaryServerInterceptor {
 	legacy := d.inner.Unary()
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if err := d.bindingScopeForm(ctx, info.FullMethod, req); err != nil {
+			return nil, err
+		}
 		if d.questionGoesToItsOwnDecider(ctx, info.FullMethod, req) {
 			// Вопрос о правах, у которого нет объекта: решает обработчик —
 			// единственный полный решатель «кто вправе спрашивать», и он судит
@@ -464,6 +475,13 @@ func (d *OwnDoor) unary(fresh bool) grpc.UnaryServerInterceptor {
 		// A positive cached verdict alone cannot prove the account is still active.
 		if fresh || d.liveObjects {
 			door = d.newInner(info.FullMethod).Unary()
+		}
+		if d.projects != nil && info.FullMethod == iamv1.ProjectService_Get_FullMethodName {
+			if get, ok := req.(*iamv1.GetProjectRequest); ok && get.GetProjectId() != "" && callerNamed(ctx) {
+				return d.projects.WithProjectGet(ctx, domain.ProjectID(get.GetProjectId()), func(scoped context.Context) (any, error) {
+					return door(scoped, req, info, handler)
+				})
+			}
 		}
 		return door(ctx, req, info, handler)
 	}

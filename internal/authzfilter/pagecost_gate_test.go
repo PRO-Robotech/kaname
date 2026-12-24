@@ -268,6 +268,8 @@ var relationQuestionEntryPoints = map[string]entryPointShape{
 	// ViewerOnSnapshot(ctx, checker, subject, object) asks about its
 	// fourth argument. A call varying that object must count as a read.
 	"ViewerOnSnapshot": {relationGuardRoot, 2, -1, -1},
+	// InventoryOnSnapshot(ctx, checker, subject, relation, object).
+	"InventoryOnSnapshot": {relationGuardRoot, 2, -1, -1},
 }
 
 // useCaseTreeRoot — the volume THIS gate inspects; relationClientRoot /

@@ -656,6 +656,17 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			return startupFailureAt(err)
 		}
 	}
+	if !cfg.AuthorityProtocol.Participant() {
+		// The ordinary writer uses the same model and catalog verified at
+		// startup. No second catalog read or publication is required here.
+		bundle, err := granteffect.NewBundle(ctx, preparedModel.text, catalogCensus.Halves(), granteffect.ProjectorVersion, preparedModel.report.KeyTerms...)
+		if err != nil {
+			return startupFailureAt(fmt.Errorf("membership command model: %w", err))
+		}
+		opsRepo.WithMembershipAuthority(func(context.Context) (*granteffect.Bundle, *kanamepg.FullWriterContract, error) {
+			return bundle, nil, nil
+		})
+	}
 
 	// ПРИМЕНЕНИЕ РОЛЕЙ ДОСТАВЛЕННОГО — ПОСЛЕ стража паритета каталога
 	// (задача kacho#2010).
@@ -1029,6 +1040,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		if err := svcs.wireAccountSuspension(ctx, kanameRepo, opsRepo, fullStartup, stagedCredentialBundle); err != nil {
 			return startupFailureAt(fmt.Errorf("account suspension authority: %w", err))
 		}
+		svcs.wireMembershipAccess(kanameRepo, opsRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle)
 	}
 	if err := svcs.wireSAKeyIssueAdmission(ctx, kanameRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle); err != nil {
 		return startupFailureAt(fmt.Errorf("SA key issue admission: %w", err))
@@ -1080,6 +1092,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	svcs.accessKeyHandler, err = lane.accessKeyHandler(cfg, opsRepo, metricsReg, logger)
 	if err != nil {
 		return startupFailureAt(err)
+	}
+	if svcs.accessKeyHandler != nil {
+		svcs.accessKeyHandler.WithCredentialInventory(svcs.accountDecisions)
 	}
 	if err := svcs.wireAccessKeyRegistration(ctx, kanameRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle); err != nil {
 		return startupFailureAt(fmt.Errorf("access key registration admission: %w", err))

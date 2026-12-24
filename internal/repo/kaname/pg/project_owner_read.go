@@ -49,7 +49,8 @@ const projectReadOwners = `SELECT p.id, a.owner_user_id
  JOIN kaname.active_account_ids live ON live.account_id=t.account_id
  JOIN ONLY kaname.accounts a ON a.id=t.account_id
  JOIN ONLY kaname.users u ON u.id=a.owner_user_id AND u.invite_status='ACTIVE'
- WHERE t.generation IS NOT NULL AND p.id NOT IN ('','*')`
+ WHERE t.generation IS NOT NULL AND p.id NOT IN ('','*')
+   AND kaname.membership_access_allowed(a.id,a.owner_user_id)`
 
 func (r projectReadForm) Allowed(ctx context.Context, subject, kind, id, relation string, cond map[string]any) (bool, error) {
 	if kind == "project" && relation == "v_get" {

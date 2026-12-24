@@ -25,6 +25,7 @@ func TestAccountStatusRequiresWiredAuthorization(t *testing.T) {
 	for _, tc := range []struct{ name, path, original, change string }{
 		{"другой обработчик", "cmd/kaname/grpc_register.go", "RegisterAccountServiceServer(srv, svcs.accountHandler)", "RegisterAccountServiceServer(srv, other)"},
 		{"контроллер не установлен", "cmd/kaname/serve.go", "svcs.wireAccountSuspension(", "other.wireAccountSuspension("},
+		{"заменён общий источник состояния", "cmd/kaname/serve.go", "svcs.wireMembershipAccess(kanameRepo,", "svcs.wireMembershipAccess(other,"},
 		{"недостижимый вызов", "cmd/kaname/account_suspension_startup.go", install, "if false { " + install + " }"},
 		{"подмена после сборки", "cmd/kaname/serve.go", "registerPublicServices(publicAdmission", "svcs.accountHandler.WithSuspensionControl(other)\nregisterPublicServices(publicAdmission"},
 		{"другой аккаунт", handler, "AccountAccessStatus(ctx, domain.AccountID(req.GetAccountId()))", `AccountAccessStatus(ctx, domain.AccountID("other"))`},

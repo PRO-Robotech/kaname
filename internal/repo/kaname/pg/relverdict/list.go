@@ -125,43 +125,7 @@ const DefaultPageSize = 500
 // соединение по разным написаниям не совпадает НИКОГДА и молча.
 // $12 — предел родителей одного шага; $5 ограничивает только глубину обхода.
 const listSQL = `
-WITH RECURSIVE speaker_pair(s_type, s_id, via) AS (
-    -- СУБЪЕКТ ВЫДАЧИ — ПАРОЙ КОЛОНОК, а не склейкой.
-    --
-    -- Склейка subject_type || ':' || subject_id выводит колонки из-под любого
-    -- индекса: сравнивать приходится вычисленное значение, а вычисленное
-    -- значение отбирает строки только ПОСЛЕ того, как они прочитаны. Пара
-    -- колонок сужает набор ДО чтения. Паритет, а не новое устройство: соседнее
-    -- соединение того же запроса читает членство парой колонок и обслуживается
-    -- индексом (member_type, member_id) с самого начала.
-    --
-    -- Колонка via называет, ОТКУДА взялась пара, и существует ради текстовой
-    -- формы ниже: хвост #member раскрывает ЧЛЕНСТВО, и приписать его группе,
-    -- которая сама является вызывающим, значило бы расширить ответ на факты,
-    -- которых вызывающему не выдавали.
-    SELECT split_part($1::text, ':', 1),
-           substr($1::text, length(split_part($1::text, ':', 1)) + 2),
-           'self'
-  UNION ALL
-    SELECT 'group', gm.group_id, 'member'
-      FROM kaname.group_members gm
-     WHERE gm.member_type = split_part($1::text, ':', 1)
-       AND gm.member_id   = substr($1::text, length(split_part($1::text, ':', 1)) + 2)
-  UNION ALL
-    -- КЛАССЫ ГОВОРЯЩЕГО (Р2) — значением запроса, а не выводом по месту: их
-    -- вычисляет ОДИН производитель (domain.SpeakerClasses) для всех трёх форм
-    -- вопроса, и разойтись форме перечня с формой вопроса негде. Безусловной
-    -- подстановки «любой» здесь больше нет: аноним выданного вошедшим не
-    -- получает (SC-10), группа — ничего (SC-11). Классов у говорящего не больше
-    -- двух, и они приходят двумя скалярами. Строк здесь от этого становится
-    -- больше, и порядок соединения с субъектами выдач держит не оценка числа
-    -- строк, а обращение вбок в ветви выдач (довод — там). Пустое имя класса не
-    -- совпадает ни с одной строкой: у субъекта выдачи пустого идентификатора нет.
-    SELECT 'system_class', $10::text, 'class' WHERE ` + speakerExistsSQL + `
-  UNION ALL
-    SELECT 'system_class', $11::text, 'class' WHERE ` + speakerExistsSQL + `
-),
-speaker(subject) AS (
+WITH RECURSIVE ` + directSpeakerPairsSQL + `speaker(subject) AS (
     -- ТЕКСТОВАЯ форма — для прямых фактов: их субъект хранится строкой, и она
     -- не разбирается на пару нигде в дереве. Обе формы имени группы, и это не
     -- перестраховка: канонический производитель кортежей пишет
@@ -408,6 +372,7 @@ SELECT c.object_id,
           JOIN fact_atom fa
             ON fa.relation = f.relation
            AND ` + profileFactSQL + `
+           AND {{membership_fact}}
            AND CASE WHEN fa.parent_type = ''
                     THEN sc.depth = 0
                     ELSE fa.parent_type = sc.s_type
@@ -426,6 +391,7 @@ SELECT c.object_id,
           JOIN fact_atom fa
             ON fa.relation = f.relation
            AND ` + profileFactSQL + `
+           AND {{membership_fact}}
            AND CASE WHEN fa.parent_type = ''
                     THEN sc.depth = 0
                     ELSE fa.parent_type = sc.s_type
@@ -462,6 +428,7 @@ SELECT c.object_id,
          WHERE b.status = 'ACTIVE'
            AND (b.expires_at IS NULL OR b.expires_at > now())
            AND b.revoked_at IS NULL
+           AND {{membership_grant}}
            -- Ветвь правила роли и цель привязки — ОБЩИМ предикатом всех форм
            -- вопроса (grantArmPredicate, grantarm.go).
            AND ({{arm_predicate}})
@@ -493,6 +460,10 @@ func listQuerySQL(labelTable string, nesting bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	targetAccount := MembershipAccount("$2::text", "c.object_id")
+	sql = strings.Replace(sql, "{{membership_grant}}", grantMembershipAllowed("$1::text", targetAccount), 1)
+	sql = strings.ReplaceAll(sql, "{{membership_fact}}", factMembershipAllowed("$1::text", targetAccount))
+	sql = profileMembershipFacts(sql, "$1::text")
 	return strings.Replace(sql, candidateFromMark,
 		candidateFrom(labelTable, "$9", "$3", "$4"), 1), nil
 }

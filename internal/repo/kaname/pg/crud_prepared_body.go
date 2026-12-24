@@ -45,7 +45,13 @@ func newPreparedCRUDWriter(ctx context.Context, w *semanticAuthorityWriteTx, lif
 		DecisionAt    time.Time `json:"decision_at"`
 	}
 	var raw []byte
-	if err := w.tx.QueryRow(ctx, `SELECT kaname.authority_resource_crud_body_values_v3()`).Scan(&raw); err != nil {
+	var err error
+	if w.commandWindow != nil {
+		raw, err = w.commandWindow.claimCRUDBody(ctx, w.authorityWriteTx, intent)
+	} else {
+		err = w.tx.QueryRow(ctx, `SELECT kaname.authority_resource_crud_body_values_v3()`).Scan(&raw)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(raw, &values); err != nil {
@@ -80,6 +86,13 @@ func (w *preparedCRUDWriter) claim(ctx context.Context, kind string, request any
 func (w *preparedCRUDWriter) Commit(ctx context.Context) error {
 	if w == nil || !w.lifetime.valid(w.authorityWriteTx, w.bundle) {
 		return kaname.ErrSourceUnconfirmed
+	}
+	if p := w.commandWindow; p != nil {
+		if err := p.checkBeforeCommit(ctx, w.authorityWriteTx); err != nil {
+			// Direct users of this port also expect Commit to release the
+			// lease. Only report an abort after a successful rollback.
+			return preparedEntryFailure(err, w.Rollback(ctx))
+		}
 	}
 	w.lifetime.close()
 	// Deferred completion в private manifest проверяет все обязательные эффекты.

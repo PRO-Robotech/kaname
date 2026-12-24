@@ -453,6 +453,9 @@ type PageFilter struct {
 	// AccountTargets on ListBySubject restricts direct account bindings
 	// before pagination. A nil slice keeps all target kinds.
 	AccountTargets []domain.AccountID
+	// OwnerAccountID constrains both account and child-project anchors
+	// before a legacy page cursor can advance.
+	OwnerAccountID domain.AccountID
 }
 
 // ListFilter — params for the unified List (redesign-2026 F11). Every predicate
@@ -554,6 +557,8 @@ type ListByRoleFilter struct {
 	PageSize       int32
 	PageToken      string
 	IncludeRevoked bool
+	// OwnerAccountID is derived from the verified login.
+	OwnerAccountID domain.AccountID
 }
 
 // AccountPageFilter — params for ListByAccount.

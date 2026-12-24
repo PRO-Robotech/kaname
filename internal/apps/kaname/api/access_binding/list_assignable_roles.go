@@ -17,28 +17,30 @@ package access_binding
 //  1. resource_type whitelist (account|project|cluster) → InvalidArgument.
 //  2. resource_id format ↔ type validation → InvalidArgument (FIRST repo-less
 //     statement; cluster singleton guard).
-//  3. anti-anonymous guard → Unauthenticated/PermissionDenied (catalog floor;
-//     the precise grant-authority policy is authoritative in-handler).
-//  4. resource existence resolve + authz via requireGrantAuthority — owner of
-//     the owning Account/Project OR FGA admin on the scope object; a
-//     well-formed-but-missing account/project surfaces NotFound (D-7).
+//  3. validate the page format and require an authenticated principal.
+//  4. confirm the anchor on the read snapshot, then require grant authority.
+//     A missing anchor with a global login surfaces NotFound (D-7).
 //  5. repo read filtered by IsRoleAssignable, keyset (created_at,id) paginated.
 //  6. map each domain.Role → domain.AssignableRole with ScopeGroupOf.
 
 import (
-	"log/slog"
-
 	"context"
+	"errors"
+	"log/slog"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	reporole "github.com/PRO-Robotech/kaname/internal/repo/kaname/role"
 )
+
+const assignablePagePrefix = "abm1."
 
 type ListAssignableRolesUseCase struct {
 	repo      Repo
@@ -66,9 +68,11 @@ func (u *ListAssignableRolesUseCase) Execute(ctx context.Context, resourceType, 
 	if err := validateAssignableResource(resourceType, resourceID); err != nil {
 		return nil, "", err
 	}
+	after, err := scopedpage.Parse(assignablePagePrefix, f.PageToken, int64(f.PageSize))
+	if err != nil {
+		return nil, "", err
+	}
 
-	// 3. Anti-anonymous (catalog is the cluster-floor; this handler is the
-	// authoritative policy — same pattern as ListByScope / Create).
 	if err := authzguard.RequireAuthenticated(ctx); err != nil {
 		return nil, "", err
 	}
@@ -79,11 +83,24 @@ func (u *ListAssignableRolesUseCase) Execute(ctx context.Context, resourceType, 
 	}
 	defer view.Close(ctx)
 
-	// 4. Existence resolve + grant-authority. requireGrantAuthority reads the
-	// owning Account/Project (a well-formed-but-missing one → NotFound via
-	// repo.Get) and checks owner OR FGA admin on the scope object — the SAME
-	// gate as Create on this resource (D-5: who may grant == who may see the
-	// assignable palette).
+	login, err := legacyLogin(ctx, view)
+	if err != nil {
+		return nil, "", err
+	}
+	owner, err := lookupLegacyBindingScopeOwner(ctx, view.Repo, login, domain.ResourceType(resourceType), resourceID)
+	if err != nil {
+		if login.Account != "" && errors.Is(err, iamerr.ErrNotFound) {
+			return nil, "", authzguard.PermissionDenied()
+		}
+		return nil, "", shared.MapRepoErr(err)
+	}
+	page, inner, err := legacyPage(ctx, view, login, assignablePagePrefix, owner, []any{resourceType, resourceID}, f.PageToken, after)
+	if err != nil {
+		return nil, "", err
+	}
+	f.PageToken = inner
+
+	// Use the same grant authority as Create on the confirmed anchor.
 	if err := requireGrantAuthority(ctx, view.Repo, view.Relations, resourceType, resourceID); err != nil {
 		return nil, "", err
 	}
@@ -97,6 +114,10 @@ func (u *ListAssignableRolesUseCase) Execute(ctx context.Context, resourceType, 
 	roles, next, err := rd.Roles().ListAssignable(ctx, resourceType, resourceID, f)
 	if err != nil {
 		return nil, "", shared.MapRepoErr(err)
+	}
+	next, err = page.Wrap(ctx, next)
+	if err != nil {
+		return nil, "", err
 	}
 
 	// 6. Project → AssignableRole with server-computed scope_group (D-4).

@@ -15,22 +15,34 @@ import (
 	"github.com/PRO-Robotech/corelib/safeconv"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
+// CredentialInventory reads the named service account's keys after confirming
+// the caller and its authority over the account on the read snapshot.
+type CredentialInventory interface {
+	ListSAKeys(context.Context, domain.ServiceAccountID, string, int32) ([]domain.ServiceAccountOAuthClient, string, error)
+}
+
 // Handler — gRPC server impl.
 type Handler struct {
 	iamv1.UnimplementedSAKeyServiceServer
-	issue  *IssueSAKeyUseCase
-	revoke *RevokeSAKeyUseCase
-	list   *ListSAKeysUseCase
+	issue     *IssueSAKeyUseCase
+	revoke    *RevokeSAKeyUseCase
+	inventory CredentialInventory
 }
 
 // NewHandler constructs.
-func NewHandler(issue *IssueSAKeyUseCase, revoke *RevokeSAKeyUseCase, list *ListSAKeysUseCase) *Handler {
-	return &Handler{issue: issue, revoke: revoke, list: list}
+func NewHandler(issue *IssueSAKeyUseCase, revoke *RevokeSAKeyUseCase, inventory CredentialInventory) *Handler {
+	return &Handler{issue: issue, revoke: revoke, inventory: inventory}
+}
+
+func (h *Handler) WithCredentialInventory(reader CredentialInventory) *Handler {
+	h.inventory = reader
+	return h
 }
 
 // RequireIssueWriter selects the protected issuance command before serving.
@@ -150,22 +162,22 @@ func (h *Handler) Revoke(ctx context.Context, req *iamv1.RevokeSAKeyRequest) (*o
 
 // List implements SAKeyService.List.
 //
-// Формат страницы судится по СЫРОМУ запросу: сужение int64→int32 ниже насыщающее,
-// и отрицательный page_size превратился бы в 0 («умолчание») до того, как его
-// кто-либо увидит. Здесь это была единственная проверка формата на всём пути —
-// ниже по потоку страницу не судил никто.
+// Validate the wire cursor and page size before asking for the authorized page.
 func (h *Handler) List(ctx context.Context, req *iamv1.ListSAKeysRequest) (*iamv1.ListSAKeysResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "empty request")
 	}
-	if err := shared.ValidateRawPagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(scopedpage.SAKeyPrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
-	rows, nextToken, err := h.list.Execute(ctx, ListInput{
-		ServiceAccountID: domain.ServiceAccountID(req.GetServiceAccountId()),
-		PageSize:         safeconv.ClampNonNegInt32(req.GetPageSize()),
-		PageToken:        req.GetPageToken(),
-	})
+	id := domain.ServiceAccountID(req.GetServiceAccountId())
+	if id == "" {
+		return nil, status.Error(codes.InvalidArgument, "service_account_id required")
+	}
+	if h.inventory == nil {
+		return nil, status.Error(codes.Unavailable, shared.UnavailableMessage)
+	}
+	rows, nextToken, err := h.inventory.ListSAKeys(ctx, id, req.GetPageToken(), safeconv.ClampNonNegInt32(req.GetPageSize()))
 	if err != nil {
 		// Логгера у обработчика нет — умолчание процесса задано композиционным
 		// корнем, и запись доезжает до того же приёмника (задача kacho#2507).

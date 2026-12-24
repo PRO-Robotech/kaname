@@ -497,6 +497,7 @@ type verified struct {
 	acr          string
 	credentialID string
 	login        LoginKind
+	standing     Standing
 }
 
 // verify исполняет все одиннадцать проверок единого перечня.
@@ -588,7 +589,11 @@ func (r *Reader) verify(ctx context.Context, raw string) (verified, error) {
 	// нужна запись сессии вызывающего, находит её через семейство выпуска.
 	// Токен без него законен — тогда носитель остаётся пустым.
 	jti, _ := claims["jti"].(string)
-	return verified{principal: principal, acr: acr, credentialID: jti, login: tokenLoginKind(principal, claims)}, nil
+	v := verified{principal: principal, acr: acr, credentialID: jti, login: tokenLoginKind(principal, claims)}
+	if v.login == StandingLogin {
+		v.standing = tokenStanding(principal, claims, jti, r.now())
+	}
+	return v, nil
 }
 
 // keySnapshot отдаёт снимок публикуемого набора, обновляя его по одному из двух

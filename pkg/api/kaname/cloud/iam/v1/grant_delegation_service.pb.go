@@ -82,7 +82,8 @@ type ListGrantDelegationsRequest struct {
 	// по умолчанию (50); значение вне [0..1000] отклоняется с INVALID_ARGUMENT,
 	// а не ограничивается границей.
 	PageSize int64 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Токен страницы.
+	// Токен продолжения привязан к входу, аккаунту и ревизии выдачи.
+	// Размер страницы при продолжении можно менять.
 	PageToken     string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

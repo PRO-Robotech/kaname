@@ -9,10 +9,9 @@ package pg
 // Read the port's doc first (internal/repo/kaname/visibility). The two decisions
 // worth restating where the SQL lives:
 //
-//   - every judgement is resolved TOWARDS INCLUSION. A REVOKED binding is the
-//     only one dropped; PENDING counts, expired counts, a wildcard scope counts.
-//     The set is a superset of the visible on purpose — the model decides, this
-//     query only selects candidates;
+//   - PENDING, expired and wildcard bindings remain candidates. Explicit
+//     membership restrictions narrow tenant candidates while retaining the
+//     original account set for continuation revisions;
 //   - the type name is read in BOTH dictionaries. `access_bindings.resource_type`
 //     speaks the model's ("project"), while a row that came through the resource
 //     mirror may speak the catalog's ("iam.project"). A join that matched only one
@@ -65,9 +64,11 @@ package pg
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/visibility"
 )
 
@@ -86,46 +87,45 @@ type visibilityReader struct {
 // the page later needs.
 const scopeOfQuery = `
 WITH grp AS (
-    SELECT gm.group_id
+    SELECT gm.group_id, CASE WHEN $1 = 'user' THEN coalesce(kaname.membership_access_allowed(g.account_id,$2),true)
+                            ELSE true END AS effective
       FROM kaname.group_members gm
+      LEFT JOIN ONLY kaname.groups g ON g.id=gm.group_id
      WHERE gm.member_type = $1 AND gm.member_id = $2
 ),
+grant_holder(binding_id, effective) AS (
+    SELECT s.binding_id, true
+      FROM kaname.access_binding_subjects s
+     WHERE s.subject_type=$1 AND s.subject_id=$2
+    UNION ALL
+    SELECT s.binding_id, grp.effective
+      FROM grp
+      JOIN kaname.access_binding_subjects s ON s.subject_type='group' AND s.subject_id=grp.group_id
+),
 bnd AS (
-    SELECT ab.id, ab.resource_type, ab.resource_id
-      FROM kaname.access_bindings ab
+    SELECT ab.id, ab.scope, ab.resource_type, ab.resource_id, holder.effective
+      FROM (SELECT binding_id, bool_or(effective) AS effective FROM grant_holder GROUP BY binding_id) holder
+      JOIN kaname.access_bindings ab ON ab.id=holder.binding_id
      WHERE ab.status <> 'REVOKED'
-       AND EXISTS (
-             SELECT 1
-               FROM kaname.access_binding_subjects s
-              WHERE s.binding_id = ab.id
-                AND ( (s.subject_type = $1 AND s.subject_id = $2)
-                   OR (s.subject_type = 'group'
-                       AND s.subject_id IN (SELECT group_id FROM grp)) )
-       )
 ),
 tgt AS (
-    -- Область выдачи названа ДВУМЯ таблицами, и обе читаются: колонки
-    -- resource_type/resource_id самой выдачи — область, названная поимённо, а
-    -- access_binding_target_members — то, что дал разбор выборки по меткам.
-    -- Взять одну значило бы потерять весь второй вид выдач у того, кто ходит
-    -- только им.
-    SELECT b.resource_type AS otype, b.resource_id AS oid FROM bnd b
-    UNION
-    SELECT m.object_type, m.object_id
+    SELECT b.resource_type AS otype, b.resource_id AS oid, b.scope, b.resource_type, b.resource_id, b.effective FROM bnd b
+    UNION ALL
+    SELECT m.object_type, m.object_id, b.scope, b.resource_type, b.resource_id, b.effective
       FROM kaname.access_binding_target_members m
       JOIN bnd b ON b.id = m.binding_id
 )
-SELECT 'own'::text AS kind, ''::text AS otype, a.id AS oid
+SELECT 'own'::text AS kind, ''::text AS otype, a.id AS oid, coalesce(kaname.membership_access_allowed(a.id,$2),true) AS effective
   FROM kaname.accounts a
  WHERE $1 = 'user' AND a.owner_user_id = $2
 UNION ALL
--- Имя типа приводится к словарю МОДЕЛИ переводом у владельца словаря: точечный
--- ключ каталога резолвится живой строкой, бесточечный — уже модельный и остаётся
--- собой (соединение по нему не совпадает никогда: колонка dotted точку несёт
--- всегда). Непереводимый точечный ключ остаётся собой ОСОЗНАННО — см. шапку файла.
-SELECT 'grant'::text, COALESCE(cr.object_type, t.otype), t.oid
+SELECT 'grant'::text, COALESCE(cr.object_type, t.otype), t.oid,
+       bool_or(t.effective AND CASE WHEN $1 <> 'user' OR t.scope=1 THEN true ELSE
+           coalesce(kaname.membership_access_allowed(coalesce({{target_account}},
+               kaname.authority_policy_object_account(t.resource_type,t.resource_id)), $2),true) END)
   FROM tgt t
-  LEFT JOIN kaname.catalog_resource cr ON cr.dotted = t.otype`
+  LEFT JOIN kaname.catalog_resource cr ON cr.dotted = t.otype
+ GROUP BY COALESCE(cr.object_type, t.otype), t.oid`
 
 func (r *visibilityReader) ScopeOf(ctx context.Context, s visibility.Subject) (visibility.Scope, error) {
 	out := visibility.Scope{GrantedObjects: map[string][]string{}}
@@ -135,48 +135,64 @@ func (r *visibilityReader) ScopeOf(ctx context.Context, s visibility.Subject) (v
 		return out, nil
 	}
 
-	rows, err := r.tx.Query(ctx, scopeOfQuery, s.Type, s.ID)
+	sql := strings.Replace(scopeOfQuery, "{{target_account}}", relverdict.MembershipAccount("COALESCE(cr.object_type, t.otype)", "t.oid"), 1)
+	rows, err := r.tx.Query(ctx, sql, s.Type, s.ID)
 	if err != nil {
 		return visibility.Scope{}, mapErr(err, "", "")
 	}
 	defer rows.Close()
 
-	scoped := map[string]struct{}{}
+	candidates := make(map[string]struct{})
+	original := visibility.Scope{GrantedObjects: map[string][]string{}}
+	originalAccounts := make(map[string]struct{})
+	filtered := false
 	for rows.Next() {
 		var kind, otype, oid string
-		if err := rows.Scan(&kind, &otype, &oid); err != nil {
+		var effective bool
+		if err := rows.Scan(&kind, &otype, &oid, &effective); err != nil {
 			return visibility.Scope{}, mapErr(err, "", "")
 		}
 		if oid == "" {
 			continue
 		}
-		if kind == "own" {
-			out.OwnedAccounts = append(out.OwnedAccounts, oid)
-			scoped[oid] = struct{}{}
-			continue
-		}
-		// Имя уже названо словарём модели: перевод сделан запросом, у владельца
-		// словаря. Второго перевода здесь не заводится — он и был снятым дефектом.
-		switch t := otype; {
-		case t == "" || t == "*" || t == "cluster" || oid == "*":
-			// A cluster-scoped or wildcard grant reaches every row; narrowing by
-			// account or id would then be narrower than the model.
-			out.Unrestricted = true
-		case t == "account":
-			scoped[oid] = struct{}{}
-		default:
-			out.GrantedObjects[t] = append(out.GrantedObjects[t], oid)
+		addVisibilityCandidate(&original, originalAccounts, kind, otype, oid)
+		if effective {
+			addVisibilityCandidate(&out, candidates, kind, otype, oid)
+		} else {
+			filtered = true
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return visibility.Scope{}, mapErr(err, "", "")
 	}
 
-	out.ScopedAccounts = make([]string, 0, len(scoped))
-	for id := range scoped {
+	out.ScopedAccounts = make([]string, 0, len(candidates))
+	for id := range candidates {
 		out.ScopedAccounts = append(out.ScopedAccounts, id)
 	}
+	if filtered {
+		out.RevisionAccounts = make([]string, 0, len(originalAccounts))
+		for id := range originalAccounts {
+			out.RevisionAccounts = append(out.RevisionAccounts, id)
+		}
+		out.RevisionObjects = original.GrantedObjects
+		out.RevisionUnrestricted = original.Unrestricted
+	}
 	return out, nil
+}
+
+func addVisibilityCandidate(scope *visibility.Scope, accounts map[string]struct{}, kind, objectType, id string) {
+	switch {
+	case kind == "own":
+		scope.OwnedAccounts = append(scope.OwnedAccounts, id)
+		accounts[id] = struct{}{}
+	case objectType == "" || objectType == "*" || objectType == "cluster" || id == "*":
+		scope.Unrestricted = true
+	case objectType == "account":
+		accounts[id] = struct{}{}
+	default:
+		scope.GrantedObjects[objectType] = append(scope.GrantedObjects[objectType], id)
+	}
 }
 
 var _ visibility.ReaderIface = (*visibilityReader)(nil)

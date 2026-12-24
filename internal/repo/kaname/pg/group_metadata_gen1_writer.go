@@ -15,6 +15,7 @@ import (
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 type EnrolledGroupMetadataWriter struct {
@@ -52,65 +53,79 @@ func (r *Repository) ValidateGroupGen1MetadataGuard(ctx context.Context) error {
 }
 
 func (e *EnrolledGroupMetadataWriter) UpdateGroupMetadata(ctx context.Context, actor domain.Subject, g domain.Group, mask []string) (domain.Group, []string, error) {
+	updated, changed, _, err := e.updateGroupMetadata(ctx, actor, g, mask, nil, nil)
+	return updated, changed, err
+}
+
+// UpdateGroupMetadataWithChange commits the enrolled Group update and its
+// operation result on the same connection and in the same attempt.
+func (e *EnrolledGroupMetadataWriter) UpdateGroupMetadataWithChange(ctx context.Context, actor domain.Subject, g domain.Group, mask []string, change kaname.ResourceChange, encode func(domain.Group) (*anypb.Any, error)) (domain.Group, []string, *anypb.Any, error) {
+	if encode == nil {
+		return domain.Group{}, nil, nil, kaname.ErrSourceUnconfirmed
+	}
+	return e.updateGroupMetadata(ctx, actor, g, mask, change, encode)
+}
+
+func (e *EnrolledGroupMetadataWriter) updateGroupMetadata(ctx context.Context, actor domain.Subject, g domain.Group, mask []string, change kaname.ResourceChange, encode func(domain.Group) (*anypb.Any, error)) (domain.Group, []string, *anypb.Any, error) {
 	if e == nil || e.seat == nil || actor.Validate() != nil || g.ID == "" ||
 		(!slices.Contains(mask, "labels") && !slices.Contains(mask, "access_labels")) {
-		return domain.Group{}, nil, kaname.ErrInvalidAuthorityFencePlan
+		return domain.Group{}, nil, nil, kaname.ErrInvalidAuthorityFencePlan
 	}
 	request := groupAccessLabelRequest(g, mask)
 	request.enrolledGroup = true
 	patch, err := prepareMetadataMutationPatch(request)
 	if err != nil {
-		return domain.Group{}, nil, err
+		return domain.Group{}, nil, nil, err
 	}
 	attemptCtx := context.WithValue(ctx, preparedReadBudgetKey{}, preparedAdministrativeReadBudget(ctx))
 	var last error
 	for attempt := 0; attempt < authorityEntryAttempts; attempt++ {
 		commitStarted := false
-		updated, changed, err := e.updateOnce(attemptCtx, request, actor, patch, &commitStarted)
+		updated, changed, reply, err := e.updateOnce(attemptCtx, request, actor, patch, change, encode, &commitStarted)
 		if err == nil {
-			return updated, changed, nil
+			return updated, changed, reply, nil
 		}
 		if ctx.Err() != nil {
-			return domain.Group{}, nil, ctx.Err()
+			return domain.Group{}, nil, nil, ctx.Err()
 		}
 		if !preparedRetryable(err, commitStarted) {
-			return domain.Group{}, nil, err
+			return domain.Group{}, nil, nil, err
 		}
 		last = err
 	}
-	return domain.Group{}, nil, fmt.Errorf("group metadata retry exhausted: %w", errors.Join(last, iamerr.ErrAborted))
+	return domain.Group{}, nil, nil, fmt.Errorf("group metadata retry exhausted: %w", errors.Join(last, iamerr.ErrAborted))
 }
 
-func (e *EnrolledGroupMetadataWriter) updateOnce(ctx context.Context, request metadataMutation, actor domain.Subject, patch metadataMutationPatch, commitStarted *bool) (_ domain.Group, _ []string, resultErr error) {
+func (e *EnrolledGroupMetadataWriter) updateOnce(ctx context.Context, request metadataMutation, actor domain.Subject, patch metadataMutationPatch, change kaname.ResourceChange, encode func(domain.Group) (*anypb.Any, error), commitStarted *bool) (_ domain.Group, _ []string, _ *anypb.Any, resultErr error) {
 	policy := e.seat.policy
 	conn, err := policy.repo.master.Acquire(ctx)
 	if err != nil {
-		return domain.Group{}, nil, err
+		return domain.Group{}, nil, nil, err
 	}
 	defer conn.Release()
 	rr, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return domain.Group{}, nil, err
+		return domain.Group{}, nil, nil, err
 	}
 	defer func() { resultErr = preparedEntryFailure(resultErr, policyRollback(ctx, rr)) }()
 	metadata := MetadataMutationWriters{policy: policy}
 	stage, err := metadata.stage(ctx, rr, request, actor, patch)
 	if err != nil {
-		return domain.Group{}, nil, err
+		return domain.Group{}, nil, nil, err
 	}
 	if stage.grant != nil {
 		defer stage.grant.source.lifetime.close()
 	}
 	if err := rr.Commit(ctx); err != nil {
-		return domain.Group{}, nil, err
+		return domain.Group{}, nil, nil, err
 	}
 	population, err := stage.plan.population.json()
 	if err != nil {
-		return domain.Group{}, nil, err
+		return domain.Group{}, nil, nil, err
 	}
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return domain.Group{}, nil, err
+		return domain.Group{}, nil, nil, err
 	}
 	defer func() { resultErr = preparedEntryFailure(resultErr, policyRollback(ctx, tx)) }()
 	protected := slices.Contains(stage.changed, "access_labels")
@@ -121,27 +136,52 @@ func (e *EnrolledGroupMetadataWriter) updateOnce(ctx context.Context, request me
 	}
 	encoded, err := json.Marshal(patch)
 	if err != nil {
-		return domain.Group{}, nil, err
+		return domain.Group{}, nil, nil, err
 	}
 	apply := e.applyOrdinary
 	if protected {
 		apply = e.applyProtected
 	}
-	updated, err := apply(ctx, tx, stage, actor, encoded, population)
+	var finish kaname.FinishResourceChange
+	beforeWrite := func(w *authorityWriteTx, at time.Time) (*domain.Group, error) {
+		if change == nil {
+			return nil, nil
+		}
+		command := &enrolledGroupOperationWriter{authorityWriteTx: w, at: at, protected: protected}
+		var err error
+		finish, err = change(ctx, command, domain.ResourceRef{Type: "iam.group", ID: request.id}, stage.account)
+		if err == nil && finish == nil {
+			return nil, kaname.ErrSourceUnconfirmed
+		}
+		return command.updated, err
+	}
+	updated, err := apply(ctx, tx, stage, actor, encoded, population, beforeWrite)
 	if err != nil {
-		return domain.Group{}, nil, err
+		return domain.Group{}, nil, nil, err
+	}
+	var reply *anypb.Any
+	if encode != nil {
+		reply, err = encode(updated)
+		if err != nil {
+			return domain.Group{}, nil, nil, err
+		}
+	}
+	if finish != nil {
+		if err := finish(ctx, reply); err != nil {
+			return domain.Group{}, nil, nil, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
-		return domain.Group{}, nil, err
+		return domain.Group{}, nil, nil, err
 	}
 	*commitStarted = true
 	if err := tx.Commit(ctx); err != nil {
-		return domain.Group{}, nil, err
+		return domain.Group{}, nil, nil, resourceStandingError(err)
 	}
-	return updated, stage.changed, nil
+	return updated, stage.changed, reply, nil
 }
 
-func (e *EnrolledGroupMetadataWriter) applyOrdinary(ctx context.Context, tx pgx.Tx, stage *metadataStage, actor domain.Subject, encoded, population json.RawMessage) (domain.Group, error) {
+func (e *EnrolledGroupMetadataWriter) applyOrdinary(ctx context.Context, tx pgx.Tx, stage *metadataStage, actor domain.Subject, encoded, population json.RawMessage, beforeWrite func(*authorityWriteTx, time.Time) (*domain.Group, error)) (domain.Group, error) {
 	policy := e.seat.policy
 	request := stage.request
 	var entered time.Time
@@ -162,7 +202,7 @@ func (e *EnrolledGroupMetadataWriter) applyOrdinary(ctx context.Context, tx pgx.
 		return domain.Group{}, groupGen1ExecutionError(err)
 	}
 	w := &authorityWriteTx{population: stage.plan.population, writeTx: &writeTx{readTx: readTx{tx: tx}},
-		fence: authorityFence{mode: kaname.AuthorityFenceGlobal, decisionAt: entered.UTC()}}
+		fence: authorityFence{mode: kaname.AuthorityFenceGlobal, decisionAt: entered.UTC()}, producerBudget: stage.plan.nativeBudget}
 	if err := policy.protectPolicyPlan(ctx, w, stage.plan); err != nil {
 		return domain.Group{}, err
 	}
@@ -195,6 +235,11 @@ func (e *EnrolledGroupMetadataWriter) applyOrdinary(ctx context.Context, tx pgx.
 		if err := stage.grant.authorize(ctx, semantic, actor); err != nil {
 			return domain.Group{}, err
 		}
+	}
+	if applied, err := beforeWrite(w, w.fence.decisionAt); err != nil {
+		return domain.Group{}, err
+	} else if applied != nil {
+		return *applied, nil
 	}
 	row := tx.QueryRow(ctx, `SELECT `+groupCols+` FROM jsonb_populate_record(NULL::kaname.groups,
          kaname.authority_group_gen1_metadata_execute_v1(jsonb_build_object('type',$1::text,'id',$2::text),$3))`,

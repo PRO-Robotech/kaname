@@ -19,12 +19,16 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzmap"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
+var _ shared.AuditOperations = (*OperationRepo)(nil)
 var _ shared.ResourceOperations = (*OperationRepo)(nil)
 
 var operationObjects = func() map[string]string {
@@ -38,6 +42,9 @@ var operationObjects = func() map[string]string {
 }()
 
 type operationPage struct {
+	surface, visibility, observation                 string
+	revision                                         int64
+	digest, catalog                                  string
 	login                                            authzguard.OperationLogin
 	target                                           domain.ResourceRef
 	generation, accountGeneration, projectGeneration string
@@ -52,9 +59,27 @@ const (
 	clusterOperations = "cluster"
 )
 
-func (r *OperationRepo) beginPage(ctx context.Context, target domain.ResourceRef, mode string) (operationPage, error) {
+// A request pin takes precedence. Outside a published installation beginRead
+// accepts only the static startup model and verifies that the primary is current.
+func (r *OperationRepo) operationReader(ctx context.Context) (*publicReader, error) {
+	var plans *authzmodel.Plans
+	if _, pinned := authzsnapshot.FromContext(ctx); !pinned {
+		var err error
+		plans, err = authzmodel.Shared()
+		if err != nil {
+			return nil, unavailableOperationProof()
+		}
+	}
+	reader, err := NewPrimaryAccountDecisions(r.pool, plans).openPublicReader(ctx)
+	if err != nil {
+		return nil, unavailableOperationProof()
+	}
+	return reader, nil
+}
+
+func (r *publicReader) beginPage(ctx context.Context, target domain.ResourceRef, mode string) (operationPage, error) {
 	var empty operationPage
-	login, ok, err := authzguard.ResolveOperationLogin(ctx, r.sessions)
+	login, ok, err := authzguard.ResolveOperationLogin(ctx, r)
 	if err != nil {
 		return empty, unavailableOperationProof()
 	}
@@ -62,18 +87,28 @@ func (r *OperationRepo) beginPage(ctx context.Context, target domain.ResourceRef
 		return empty, authzguard.PermissionDenied()
 	}
 	page := operationPage{login: login, target: target, mode: mode}
+	if model, ok := authzsnapshot.FromContext(ctx); ok {
+		page.revision, page.digest, page.catalog = model.Revision, model.Digest, model.CatalogID
+	}
 	if mode == clusterOperations {
 		if !login.Scope.Global {
 			return empty, authzguard.PermissionDenied()
+		}
+		page.visibility, err = pageVisibility(ctx, r.tx, accountPageVisibilitySQL, nil)
+		if err != nil {
+			return empty, unavailableOperationProof()
 		}
 		return page, nil
 	}
 	if operationObjects[target.Type] == "" || target.ID == "" {
 		return empty, authzguard.PermissionDenied()
 	}
-	err = r.pool.QueryRow(ctx, `SELECT generation::text,coalesce(account_id,''),
+	err = r.tx.QueryRow(ctx, `SELECT generation::text,coalesce(account_id,''),
   coalesce(account_generation::text,''),coalesce(project_generation::text,'')
-  FROM kaname.operation_live_target($1,$2)`, target.Type, target.ID).Scan(&page.generation, &page.account, &page.accountGeneration, &page.projectGeneration)
+  FROM kaname.operation_live_target($1,$2) t
+  WHERE t.account_id IS NULL OR EXISTS (
+    SELECT FROM kaname.active_account_ids enabled WHERE enabled.account_id=t.account_id
+  )`, target.Type, target.ID).Scan(&page.generation, &page.account, &page.accountGeneration, &page.projectGeneration)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return empty, authzguard.PermissionDenied()
 	}
@@ -83,24 +118,49 @@ func (r *OperationRepo) beginPage(ctx context.Context, target domain.ResourceRef
 	if !login.Scope.Allows(domain.AccountID(page.account)) {
 		return empty, authzguard.PermissionDenied()
 	}
+	if page.account != "" {
+		page.visibility, err = pageVisibility(ctx, r.tx, accountPageVisibilitySQL, []string{page.account})
+		if err != nil {
+			return empty, unavailableOperationProof()
+		}
+	}
+	if mode == historyOperations {
+		if login.Principal.Type != "user" {
+			return empty, authzguard.PermissionDenied()
+		}
+		err = r.tx.QueryRow(ctx, `SELECT coalesce(kaname.operation_history_visibility($1,$2,$3),'')`,
+			target.Type, target.ID, login.Principal.ID).Scan(&page.observation)
+		if err != nil {
+			return empty, unavailableOperationProof()
+		}
+		if page.observation == "" {
+			return empty, authzguard.PermissionDenied()
+		}
+	}
 	return page, nil
 }
 
-func (r *OperationRepo) ResourceOperationsPage(ctx context.Context, checker shared.OperationListChecker, target domain.ResourceRef, allAuthors bool, size int64, token string) ([]operations.Operation, string, error) {
+func (r *OperationRepo) ResourceOperationsPage(ctx context.Context, authority shared.OperationListChecker, target domain.ResourceRef, allAuthors bool, size int64, token string) ([]operations.Operation, string, error) {
 	mode := ownOperations
 	if allAuthors {
 		mode = historyOperations
 	}
-	p, err := r.beginPage(ctx, target, mode)
+	reader, err := r.operationReader(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = reader.Rollback(ctx) }()
+	p, err := reader.beginPage(ctx, target, mode)
 	if err != nil {
 		return nil, "", err
 	}
 	if allAuthors {
-		if p.login.Principal.Type != "user" {
-			return nil, "", authzguard.PermissionDenied()
-		}
-		return r.readOperationPage(ctx, p, size, token)
+		return reader.readOperationPage(ctx, p, size, token)
 	}
+	if authority == nil {
+		return nil, "", unavailableOperationProof()
+	}
+	checker := authority.OperationListRelations(reader)
 	if checker == nil {
 		return nil, "", unavailableOperationProof()
 	}
@@ -111,12 +171,38 @@ func (r *OperationRepo) ResourceOperationsPage(ctx context.Context, checker shar
 	if !allowed {
 		return nil, "", authzguard.PermissionDenied()
 	}
-	return r.readOperationPage(ctx, p, size, token)
+	return reader.readOperationPage(ctx, p, size, token)
 }
 
-// List backs only the two administrative use cases, after their separate
-// owner/admin checks. Account-wide authority does not admit a global row.
+// List is the storage adapter for callers that already checked their own
+// authority. Public and internal API cursors are not interchangeable with it.
 func (r *OperationRepo) List(ctx context.Context, f operations.ListFilter) ([]operations.Operation, string, error) {
+	return r.auditPage(ctx, "", f, nil)
+}
+
+func (r *OperationRepo) AuditOperationsPage(ctx context.Context, method string, f operations.ListFilter, authorize shared.AuditAuthority) ([]operations.Operation, string, error) {
+	if authorize == nil {
+		return nil, "", unavailableOperationProof()
+	}
+	switch method {
+	case iamv1.AccountService_ListAllOperations_FullMethodName:
+		if f.AccountID == "" {
+			return nil, "", authzguard.PermissionDenied()
+		}
+	case iamv1.InternalOperationsService_ListIamOperations_FullMethodName:
+	default:
+		return nil, "", authzguard.PermissionDenied()
+	}
+	return r.auditPage(ctx, method, f, authorize)
+}
+
+func (r *OperationRepo) auditPage(ctx context.Context, method string, f operations.ListFilter, authorize shared.AuditAuthority) ([]operations.Operation, string, error) {
+	listError := func(err error) error {
+		if authorize == nil {
+			return err
+		}
+		return shared.MapOperationsListErr(err)
+	}
 	if f.ResourceID != "" {
 		return nil, "", authzguard.PermissionDenied()
 	}
@@ -126,12 +212,26 @@ func (r *OperationRepo) List(ctx context.Context, f operations.ListFilter) ([]op
 		mode = accountOperations
 		target = domain.ResourceRef{Type: "iam.account", ID: f.AccountID}
 	}
-	p, err := r.beginPage(ctx, target, mode)
+	reader, err := r.operationReader(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, "", listError(err)
 	}
-	return r.readOperationPage(ctx, p, f.PageSize, f.PageToken)
+	defer func() { _ = reader.Rollback(ctx) }()
+	p, err := reader.beginPage(ctx, target, mode)
+	if err != nil {
+		return nil, "", listError(err)
+	}
+	p.surface = method
+	if authorize != nil {
+		if err := authorize(ctx, shared.BorrowReader(reader), reader); err != nil {
+			return nil, "", err
+		}
+	}
+	rows, next, err := reader.readOperationPage(ctx, p, f.PageSize, f.PageToken)
+	return rows, next, listError(err)
 }
+
+const operationPagePrefix = "oh2."
 
 // The digest binds a cursor to a view; it is not an authorization token.
 // Every page independently checks current authority and generation. No
@@ -142,10 +242,10 @@ func (p operationPage) token(c pagetoken.Cursor) string {
 	if p.login.Session != "" {
 		identity = string(p.login.Session)
 	}
-	view, _ := json.Marshal([]string{p.mode, p.target.Type, p.target.ID, p.generation, p.accountGeneration, p.projectGeneration,
+	view, _ := json.Marshal([]any{operationPagePrefix, p.surface, p.revision, p.digest, p.catalog, p.account, p.visibility, p.observation, p.mode, p.target.Type, p.target.ID, p.generation, p.accountGeneration, p.projectGeneration,
 		p.login.Principal.Type, p.login.Principal.ID, identity, string(p.login.Scope.AccountID), body})
 	digest := sha256.Sum256(view)
-	return "oh1." + base64.RawURLEncoding.EncodeToString(digest[:]) + "." + body
+	return operationPagePrefix + base64.RawURLEncoding.EncodeToString(digest[:]) + "." + body
 }
 
 func (p operationPage) decode(raw string) (*pagetoken.Cursor, error) {
@@ -158,7 +258,7 @@ func (p operationPage) decode(raw string) (*pagetoken.Cursor, error) {
 	if len(raw) > 1024 {
 		return nil, invalid
 	}
-	rest, ok := strings.CutPrefix(raw, "oh1.")
+	rest, ok := strings.CutPrefix(raw, operationPagePrefix)
 	if !ok {
 		return nil, invalid
 	}
@@ -208,7 +308,7 @@ SELECT x.id,x.issued_at,x.modified_at,x.done,x.error_code,x.metadata_type,x.resp
  ) x ON true
  ORDER BY x.issued_at DESC,x.id DESC`
 
-func (r *OperationRepo) readOperationPage(ctx context.Context, p operationPage, size int64, token string) ([]operations.Operation, string, error) {
+func (r *publicReader) readOperationPage(ctx context.Context, p operationPage, size int64, token string) ([]operations.Operation, string, error) {
 	limit, err := validate.PageSize("page_size", size)
 	if err != nil {
 		return nil, "", err
@@ -221,7 +321,7 @@ func (r *OperationRepo) readOperationPage(ctx context.Context, p operationPage, 
 	if c != nil {
 		after = *c
 	}
-	rows, err := r.pool.Query(ctx, operationPageSQL, pgx.NamedArgs{
+	rows, err := r.tx.Query(ctx, operationPageSQL, pgx.NamedArgs{
 		"session": string(p.login.Session), "global": p.login.Scope.Global,
 		"kind": p.login.Principal.Type, "person": p.login.Principal.ID, "account": p.account,
 		"mode": p.mode, "type": p.target.Type, "target": p.target.ID, "generation": p.generation,

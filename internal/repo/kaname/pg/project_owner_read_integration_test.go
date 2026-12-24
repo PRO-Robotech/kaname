@@ -10,11 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/operations"
 	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
 	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -175,6 +179,93 @@ func TestProjectOwnerReadAgreesAcrossPublicAndGatewayChecks(t *testing.T) {
 		require.Equal(t, codes.PermissionDenied, status.Code(err), "the batch anchor still requires project viewer")
 	})
 
+	t.Run("project-snapshot-lifetime", func(t *testing.T) {
+		type projectSource interface {
+			OpenProjectSnapshot(context.Context, domain.ProjectID) (kaname.ResourceSnapshot, error)
+		}
+		source := views.(projectSource)
+		another := pg.NewPrimaryAccountDecisions(pool, plans).PublicViews(repo).(projectSource)
+		closed := func(c context.Context, view projectSource, id domain.ProjectID) {
+			t.Helper()
+			got, err := view.OpenProjectSnapshot(c, id)
+			require.ErrorIs(t, err, iamerr.ErrUnavailable)
+			require.Nil(t, got)
+		}
+		req := &iamv1.GetProjectRequest{ProjectId: string(ownedFirst.ID)}
+		info := &grpc.UnaryServerInfo{FullMethod: iamv1.ProjectService_Get_FullMethodName}
+		start := pool.Stat().AcquiredConns()
+		var retained context.Context
+		_, err := gate(callerA, req, info, func(c context.Context, _ any) (any, error) {
+			retained = c
+			closed(c, source, ownedSecond.ID)
+			closed(c, source, granted.ID)
+			closed(c, another, ownedFirst.ID)
+			closed(operations.WithPrincipal(c, operations.Principal{}), source, ownedFirst.ID)
+			// A direct login resolves the session from the issuance in SQL.
+			// The separate gateway reference comes from the same fixture.
+			require.NotEmpty(t, logins.second.ctx.SessionID)
+			require.NotEqual(t, logins.first.at.JTI, logins.second.at.JTI)
+			closed(callerorigin.WithSessionID(c, logins.second.ctx.SessionID), source, ownedFirst.ID)
+			closed(callerorigin.WithCredentialID(c, logins.second.at.JTI), source, ownedFirst.ID)
+			got, err := projects.Get(c, req)
+			require.NoError(t, err)
+			require.Equal(t, req.GetProjectId(), got.GetId())
+			closed(c, source, ownedFirst.ID)
+			return got, nil
+		})
+		require.NoError(t, err)
+		require.NotNil(t, retained)
+		closed(retained, source, ownedFirst.ID)
+
+		// Abort before borrowing. The outer door owns cleanup even if its
+		// caller is already cancelled and the handler never opens its view.
+		cancelled, cancel := context.WithCancel(callerA)
+		defer cancel()
+		_, err = gate(cancelled, req, info, func(c context.Context, _ any) (any, error) {
+			retained = context.WithoutCancel(c)
+			cancel()
+			return nil, c.Err()
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		closed(retained, source, ownedFirst.ID)
+
+		// Form rejection can return before the first database call. A
+		// retained context must not start a transaction after cleanup.
+		_, err = primary.WithProjectGet(callerA, ownedFirst.ID, func(c context.Context) (any, error) {
+			retained = c
+			return nil, nil
+		})
+		require.NoError(t, err)
+		_, err = primary.WithObjectDecision(retained, "project:"+string(ownedFirst.ID), func(authzguard.RelationChecker, bool) (bool, error) {
+			t.Fatal("late decision used an expired request")
+			return false, nil
+		})
+		require.ErrorIs(t, err, iamerr.ErrUnavailable)
+		require.Eventually(t, func() bool { return pool.Stat().AcquiredConns() == start }, time.Second, time.Millisecond)
+	})
+
+	t.Run("committed-change-between-admission-and-get", func(t *testing.T) {
+		req := &iamv1.GetProjectRequest{ProjectId: string(ownedFirst.ID)}
+		info := &grpc.UnaryServerInfo{FullMethod: iamv1.ProjectService_Get_FullMethodName}
+		before, err := projects.Get(callerA, req)
+		require.NoError(t, err)
+		const changed = "version committed after admission"
+		require.NotEqual(t, changed, before.GetDescription())
+		same, err := gate(callerA, req, info, func(c context.Context, _ any) (any, error) {
+			tag, err := pool.Exec(ctx, "UPDATE kaname.projects SET description=$2 WHERE id=$1", req.GetProjectId(), changed)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, tag.RowsAffected())
+			return projects.Get(c, req)
+		})
+		require.NoError(t, err)
+		require.True(t, proto.Equal(before, same.(*iamv1.Project)))
+		next, err := gate(callerA, req, info, func(c context.Context, _ any) (any, error) {
+			return projects.Get(c, req)
+		})
+		require.NoError(t, err)
+		require.Equal(t, changed, next.(*iamv1.Project).GetDescription())
+	})
+
 	t.Run("inverse-reads", func(t *testing.T) {
 		// The owner is a distinct holder even before the owner edge is
 		// materialized. A later direct grant must not duplicate the owner.
@@ -184,14 +275,15 @@ func TestProjectOwnerReadAgreesAcrossPublicAndGatewayChecks(t *testing.T) {
 			_, err := pool.Exec(ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject)
  VALUES ('project',$1,'v_get',$2)`, ref.ID, holder)
 			require.NoError(t, err)
-			err = primary.WithSubscriptionDecisions(ctx, []service.ResourceRef{ref}, func(reader service.DecisionReader, _ time.Time, active []bool) error {
-				require.Equal(t, []bool{true}, active)
-				allowed, err := reader.Check(ctx, subject, "v_get", "project:"+ref.ID)
-				require.NoError(t, err)
-				require.Equal(t, holder == subject, allowed, "stream visibility follows the journal relation")
-				return nil
-			})
+			// Live delivery follows the same owner check before and after the
+			// direct grant. Keep positions for foreign projects and duplicates.
+			ids := []string{string(granted.ID), ref.ID, string(private.ID), ref.ID}
+			visibleA, err := primary.SubscriptionLiveProjects(callerA, subject, ids)
 			require.NoError(t, err)
+			require.Equal(t, []bool{false, true, false, true}, visibleA)
+			visibleB, err := primary.SubscriptionLiveProjects(callerB, subject, ids)
+			require.NoError(t, err)
+			require.Equal(t, []bool{true, false, false, false}, visibleB)
 			err = primary.WithAccountDecisions(ctx, []service.ResourceRef{ref}, func(reader service.DecisionReader, _ time.Time, active []bool) error {
 				require.Equal(t, []bool{true}, active)
 				var subjects []string

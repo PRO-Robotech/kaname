@@ -22,6 +22,40 @@ func (r *OperationRepo) RequireOperationAccountGate(ctx context.Context) error {
 	var ready bool
 	err := r.pool.QueryRow(ctx, `SELECT
   has_function_privilege(current_user,'kaname.operation_hold_active_account(text,uuid)','EXECUTE') AND
+  has_function_privilege(current_user,'kaname.operation_hold_login(text,text,text,text,text)','EXECUTE') AND
+  has_function_privilege(current_user,'kaname.operation_session_stamp(text,text,text,text,text)','EXECUTE') AND
+  has_column_privilege(current_user,'kaname.operation_admissions','sa_window','UPDATE') AND
+  has_function_privilege(current_user,'kaname.authority_policy_epoch_read(text[])','EXECUTE') AND
+  has_function_privilege(current_user,
+    'kaname.operation_standing_stamp(text,text,text,text,text,text,text,bytea,jsonb,timestamptz)','EXECUTE') AND
+  EXISTS (SELECT FROM pg_catalog.pg_trigger
+           WHERE tgrelid='kaname.operation_live_instances'::regclass
+             AND tgname='operation_creation_commit' AND tgenabled='A' AND tgtype=5
+             AND tgfoid='kaname.operation_confirm_creation()'::regprocedure) AND
+  EXISTS (SELECT FROM pg_catalog.pg_trigger g
+           JOIN pg_catalog.pg_attribute a ON a.attrelid=g.tgrelid AND NOT a.attisdropped
+           WHERE g.tgrelid='kaname.operation_admissions'::regclass
+             AND g.tgname='operation_sa_hold' AND g.tgenabled='A' AND g.tgtype=23
+             AND g.tgfoid='kaname.operation_sa_hold()'::regprocedure
+             AND a.attname='sa_window' AND cardinality(g.tgattr)=1 AND g.tgattr[0]=a.attnum) AND
+  (SELECT count(*)=9 FROM pg_catalog.pg_trigger g
+     JOIN pg_catalog.pg_attribute a ON a.attrelid=g.tgrelid AND NOT a.attisdropped
+     JOIN (VALUES
+       ('operation_creation_hold','operation_admissions','target_generation','operation_creation_login',false),
+       ('operation_creation_finish','operation_admissions','target_generation','operation_creation_login',true),
+       ('operation_standing_birth','operation_admissions','target_generation','operation_standing_guard',false),
+       ('operation_standing_birth_finish','operation_admissions','target_generation','operation_standing_guard',true),
+       ('operation_standing_change','operations','done','operation_standing_guard',false),
+       ('operation_standing_change_finish','operations','done','operation_standing_guard',true),
+       ('operation_sa_receipt_finish','operation_admissions','sa_window','operation_sa_finish',true),
+       ('operation_member_result_finish','operations','done','operation_sa_finish',true),
+       ('operation_sa_result_finish','operations','done','operation_sa_finish',true)
+     ) AS t(guard,relation,attr,fn,deferred)
+       ON g.tgname=t.guard AND g.tgrelid=('kaname.'||t.relation)::regclass AND a.attname=t.attr
+          AND g.tgfoid=('kaname.'||t.fn||'()')::regprocedure
+    WHERE g.tgdeferrable=t.deferred AND g.tginitdeferred=t.deferred
+      AND g.tgenabled='A' AND g.tgtype=17 AND g.tgqual IS NOT NULL
+      AND cardinality(g.tgattr)=1 AND g.tgattr[0]=a.attnum) AND
   has_table_privilege(current_user,'kaname.active_account_ids','SELECT')`).Scan(&ready)
 	if err != nil || !ready {
 		return unavailableOperationProof()
@@ -44,8 +78,8 @@ func (r *OperationRepo) PublicResultReads(read OperationResultReader) operations
 
 var _ operations.OwnedOperationRepo = (*operationOwnerReads)(nil)
 
-func (r *operationOwnerReads) owner(ctx context.Context, id string, owner operations.Owner) (pgx.NamedArgs, error) {
-	login, ok, err := authzguard.ResolveOperationLogin(ctx, r.sessions)
+func operationOwnerArgs(ctx context.Context, sessions authzguard.OperationSessions, id string, owner operations.Owner) (pgx.NamedArgs, error) {
+	login, ok, err := authzguard.ResolveOperationLogin(ctx, sessions)
 	if err != nil {
 		return nil, unavailableOperationProof()
 	}
@@ -108,11 +142,7 @@ const readOwnerReceiptSQL = `SELECT o.done,o.error_code,
  WHERE ` + operationOwnerAdmission + ` AND (` + operationAccountVisible + ` OR ` + pendingAccountDeletionReceipt + `)`
 
 func (r *operationOwnerReads) GetOwned(ctx context.Context, id string, owner operations.Owner) (*operations.Operation, error) {
-	args, err := r.owner(ctx, id, owner)
-	if err != nil {
-		return nil, err
-	}
-	receipt, err := r.receipt(ctx, id, args)
+	args, receipt, err := r.ownerReceipt(ctx, id, owner)
 	if errors.Is(err, operations.ErrNotFound) && r.suspension != nil && args["kind"] == "user" && args["session"] != "" {
 		return r.suspension.receipt(ctx, id, owner.PrincipalID)
 	}
@@ -122,12 +152,33 @@ func (r *operationOwnerReads) GetOwned(ctx context.Context, id string, owner ope
 	return r.withResult(ctx, args, receipt), nil
 }
 
-func (r *operationOwnerReads) receipt(ctx context.Context, id string, args pgx.NamedArgs) (*operations.Operation, error) {
+// A minimal receipt needs a live login and the original admission, but
+// no current model grant. Release this transaction before asking for the
+// independently authorized live Get, which rechecks the owner afterwards.
+func (r *operationOwnerReads) ownerReceipt(ctx context.Context, id string, owner operations.Owner) (pgx.NamedArgs, *operations.Operation, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return nil, nil, unavailableOperationProof()
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var primary bool
+	if err = tx.QueryRow(ctx, "SELECT NOT pg_is_in_recovery()").Scan(&primary); err != nil || !primary {
+		return nil, nil, unavailableOperationProof()
+	}
+	args, err := operationOwnerArgs(ctx, primaryDecisionReader{tx: tx}, id, owner)
+	if err != nil {
+		return nil, nil, err
+	}
+	receipt, err := operationReceipt(ctx, tx, id, args)
+	return args, receipt, err
+}
+
+func operationReceipt(ctx context.Context, q rowQuerier, id string, args pgx.NamedArgs) (*operations.Operation, error) {
 	op := &operations.Operation{ID: id}
 	var code *int32
 	var unapplied bool
 	args["unapplied"] = iamerr.SerializationConflictTerminalText
-	err := r.pool.QueryRow(ctx, readOwnerReceiptSQL, args).Scan(&op.Done, &code, &unapplied)
+	err := q.QueryRow(ctx, readOwnerReceiptSQL, args).Scan(&op.Done, &code, &unapplied)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, operations.ErrNotFound
 	}
@@ -175,7 +226,7 @@ const cancelOwnerSQL = `UPDATE ONLY kaname.operations AS o
  AND ` + operationOwnerPredicate
 
 func (r *operationOwnerReads) CancelOwned(ctx context.Context, id string, owner operations.Owner) (*operations.Operation, error) {
-	args, err := r.owner(ctx, id, owner)
+	args, err := operationOwnerArgs(ctx, r.sessions, id, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +265,7 @@ func (r *operationOwnerReads) CancelOwned(ctx context.Context, id string, owner 
 	if tag.RowsAffected() == 1 {
 		return &operations.Operation{ID: id, Done: true, Error: &rpcstatus.Status{Code: int32(codes.Canceled)}}, nil
 	}
-	existing, err := r.receipt(ctx, id, args)
+	existing, err := operationReceipt(ctx, r.pool, id, args)
 	if err != nil {
 		return nil, err
 	}

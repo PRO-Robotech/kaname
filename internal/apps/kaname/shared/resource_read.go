@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/PRO-Robotech/kaname/internal/clients"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
@@ -29,15 +30,31 @@ func OpenResourceRead(ctx context.Context, repo kaname.Repository, relations cli
 		return v, nil
 	}
 	rd, err := source.OpenResourceSnapshot(ctx)
+	return v.bind(rd, err)
+}
+
+// OpenProjectRead lets the named point read borrow its admission snapshot.
+// Direct calls without a door still open an independent primary snapshot.
+func OpenProjectRead(ctx context.Context, repo kaname.Repository, relations clients.RelationStore, id domain.ProjectID) (ResourceRead, error) {
+	source, ok := repo.(interface {
+		OpenProjectSnapshot(context.Context, domain.ProjectID) (kaname.ResourceSnapshot, error)
+	})
+	if !ok {
+		return OpenResourceRead(ctx, repo, relations, nil)
+	}
+	return (ResourceRead{Repo: repo, Relations: relations}).bind(source.OpenProjectSnapshot(ctx, id))
+}
+
+func (v ResourceRead) bind(rd kaname.ResourceSnapshot, err error) (ResourceRead, error) {
 	if err != nil {
 		return ResourceRead{}, MapRepoErr(err)
 	}
 	v.snapshot = rd
 	v.Repo = BorrowReader(rd)
-	if relations != nil {
+	if v.Relations != nil {
 		v.Relations = rd
 	}
-	if queries != nil {
+	if v.Queries != nil {
 		v.Queries = rd
 	}
 	return v, nil
@@ -48,6 +65,25 @@ func OpenResourceRead(ctx context.Context, repo kaname.Repository, relations cli
 func (v ResourceRead) OperationSessions() kaname.OperationSessions {
 	sessions, _ := v.snapshot.(kaname.OperationSessions)
 	return sessions
+}
+
+// PageVisibility uses the snapshot even for an owner check without a
+// relation port. A missing stamp on an opened snapshot is a read failure.
+func (v ResourceRead) PageVisibility(ctx context.Context, account domain.AccountID, kind string, accounts, objects []string, unrestricted bool) (string, error) {
+	if v.snapshot == nil {
+		return "", nil
+	}
+	source, ok := v.snapshot.(interface {
+		ResourceVisibility(context.Context, domain.AccountID, string, []string, []string, bool) (string, error)
+	})
+	if !ok {
+		return "", MapRepoErr(iamerr.ErrUnavailable)
+	}
+	stamp, err := source.ResourceVisibility(ctx, account, kind, accounts, objects, unrestricted)
+	if err != nil || stamp == "" {
+		return "", MapRepoErr(iamerr.ErrUnavailable)
+	}
+	return stamp, nil
 }
 
 func (v ResourceRead) Close(ctx context.Context) {

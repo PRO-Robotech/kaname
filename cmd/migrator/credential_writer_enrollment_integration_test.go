@@ -91,6 +91,8 @@ func TestEnrollCredentialWritersThroughMigrator(t *testing.T) {
 	const gen1Unblock = "kaname.authority_user_unblock_gen1_execute_v1(bytea)"
 	const fullUnblock = "kaname.authority_user_unblock_full_execute_v1(bytea)"
 	const fullUnblockReady = "kaname.authority_user_unblock_full_ready_v1(oid,text,text,text,text,bigint,text)"
+	const membershipReady = "kaname.membership_access_ready(oid,text,text,text,text,bigint,text)"
+	const membershipFinish = "kaname.membership_access_finish(timestamptz,text,timestamptz)"
 	pairCount := func() int {
 		t.Helper()
 		var count int
@@ -180,6 +182,28 @@ func TestEnrollCredentialWritersThroughMigrator(t *testing.T) {
 	require.NoError(t, err)
 	prepared := receipt("--gen1", "--image-only")
 	require.Equal(t, "gen1", prepared.Profile)
+	// The Membership command checks the actual pair and primary endpoint
+	// before granting any of its ports.
+	_, err = runEnrollment(membershipAccessEnrollmentAction, ownerDSN, executor, runtimeDSN, "--gen1", "--image-only")
+	require.ErrorContains(t, err, "does not match the primary database and LOGIN")
+	wrongDatabase, err := url.Parse(executorDSN)
+	require.NoError(t, err)
+	wrongDatabase.Path += "_different"
+	_, err = runEnrollment(membershipAccessEnrollmentAction, ownerDSN, executor, wrongDatabase.String(), "--gen1", "--image-only")
+	require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
+	_, err = runEnrollment(membershipAccessEnrollmentAction, runtimeDSN, executor, executorDSN, "--gen1", "--image-only")
+	require.ErrorAs(t, err, &denied)
+	require.Equal(t, "42501", denied.Code)
+	require.False(t, acl(executor, membershipReady))
+	require.Equal(t, enrollmentReceipt{Action: membershipAccessEnrollmentAction, Profile: "gen1", Identity: prepared.Identity},
+		readReceipt(membershipAccessEnrollmentAction, "--gen1", "--image-only", "--expected-catalog", prepared.Identity.CatalogID))
+	for _, signature := range []string{membershipReady, membershipFinish} {
+		require.True(t, acl(executor, signature), signature)
+		require.False(t, acl(runtime, signature), signature)
+		require.False(t, acl(other, signature), signature)
+	}
+	require.False(t, acl(executor, gen1Unblock), "Membership enrollment does not install User.Unblock")
+
 	// Установка Role требует готового BindingMetadata на той же паре LOGIN.
 	{
 		args := []string{"--gen1", "--image-only", "--expected-catalog", prepared.Identity.CatalogID}
@@ -353,6 +377,8 @@ func TestEnrollCredentialWritersThroughMigrator(t *testing.T) {
 		require.Equal(t, want, ready)
 	}
 	checkFullUnblockSeat(static.Identity, 0, "", true)
+	require.Equal(t, enrollmentReceipt{Action: membershipAccessEnrollmentAction, Profile: "full", Identity: static.Identity},
+		readReceipt(membershipAccessEnrollmentAction, "--full", "--image-only", "--expected-catalog", static.Identity.CatalogID))
 
 	lifecycle("bootstrap-publication")
 	_, err = run(ownerDSN, executor, executorDSN, "--full", "--publication", "--expected-revision", "2")
@@ -375,12 +401,17 @@ func TestEnrollCredentialWritersThroughMigrator(t *testing.T) {
 	} {
 		_, err = runEnrollment(userUnblockEnrollmentAction, ownerDSN, executor, executorDSN, flags...)
 		require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
+		_, err = runEnrollment(membershipAccessEnrollmentAction, ownerDSN, executor, executorDSN, flags...)
+		require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
 	}
 	checkFullUnblockSeat(static.Identity, 0, "", false)
 	wantPublished := published
 	wantPublished.Action = userUnblockEnrollmentAction
 	require.Equal(t, wantPublished, readReceipt(userUnblockEnrollmentAction, publicationArgs...))
 	checkFullUnblockSeat(published.Identity, published.Revision, published.Digest, true)
+	wantMembership := published
+	wantMembership.Action = membershipAccessEnrollmentAction
+	require.Equal(t, wantMembership, readReceipt(membershipAccessEnrollmentAction, publicationArgs...))
 
 	// The head remains readable after a manual close. Enrollment requires
 	// the owner to stage and activate that exact published revision again.

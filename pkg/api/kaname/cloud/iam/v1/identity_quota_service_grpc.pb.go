@@ -71,6 +71,9 @@ const (
 type IdentityQuotaServiceClient interface {
 	// List the quotas carried by the calling identity.
 	//
+	// The totals cover the caller's whole identity. A login restricted to a
+	// single account receives PERMISSION_DENIED. Use a global login to read them.
+	//
 	// NO REQUEST FIELDS, AND THAT IS THE POINT. The subject is the authenticated
 	// caller and nobody else: there is no id to supply, so there is no id to
 	// substitute. One identity cannot ask about another's consumption because the
@@ -150,6 +153,9 @@ func (c *identityQuotaServiceClient) List(ctx context.Context, in *ListIdentityQ
 // READ ONLY. A tenant who can raise their own ceiling does not have one.
 type IdentityQuotaServiceServer interface {
 	// List the quotas carried by the calling identity.
+	//
+	// The totals cover the caller's whole identity. A login restricted to a
+	// single account receives PERMISSION_DENIED. Use a global login to read them.
 	//
 	// NO REQUEST FIELDS, AND THAT IS THE POINT. The subject is the authenticated
 	// caller and nobody else: there is no id to supply, so there is no id to

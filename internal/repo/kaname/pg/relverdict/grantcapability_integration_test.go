@@ -188,6 +188,46 @@ func TestGrantCapabilityNativeIndependentSourcesAndDecisionInstant(t *testing.T)
 	})
 }
 
+func TestAdministrativeGrantCapabilityObservesMatchingCarrierExpiry(t *testing.T) {
+	withTx(t, func(ctx context.Context, tx pgx.Tx) {
+		capabilityFixture(t, ctx, tx)
+		capabilityCarrier(t, ctx, tx, "acb-cap-two", "group", "grp-cap")
+		plans, err := authzmodel.New(authzmodel.DSL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decisionAt := capabilityQuestion(t, "project", "prj-1", "").DecisionAt
+		expiresAt := decisionAt.Add(time.Hour + 123456*time.Microsecond)
+		exec(t, ctx, tx, `UPDATE kaname.access_bindings SET expires_at=$1 WHERE id='acb-cap-one'`, decisionAt)
+		asker := relverdict.NewAdministrativeAsker(tx, plans, func() time.Time { return decisionAt },
+			func(context.Context, relverdict.AdministrativeFact, *relverdict.AdministrativeReadBudget) (bool, error) {
+				t.Fatal("capability must use its native grant source")
+				return false, nil
+			})
+		var observed []time.Time
+		asker.ObserveGrantExpiry(func(expiry time.Time) { observed = append(observed, expiry) })
+		check := func(wantAllowed bool, wantExpiry ...time.Time) {
+			t.Helper()
+			for _, role := range []string{"", "rol-cap-target"} {
+				q := capabilityQuestion(t, "project", "prj-1", role)
+				observed = nil
+				allowed, err := asker.Allowed(ctx, q.Subject, q.ObjectType, q.ObjectID, q.Relation, nil)
+				if err != nil || allowed != wantAllowed || len(observed) != len(wantExpiry) {
+					t.Fatalf("capability %s at %s: allowed=%v observed=%v err=%v", q.Relation, decisionAt, allowed, observed, err)
+				}
+				if len(wantExpiry) != 0 && !observed[0].Equal(wantExpiry[0]) {
+					t.Fatalf("capability %s: observed expiry %s, want %s", q.Relation, observed[0], wantExpiry[0])
+				}
+			}
+		}
+		check(true, time.Time{})
+		exec(t, ctx, tx, `UPDATE kaname.access_bindings SET expires_at=$1 WHERE id='acb-cap-two'`, expiresAt)
+		check(true, expiresAt)
+		decisionAt = expiresAt
+		check(false)
+	})
+}
+
 type admittedCapabilitySlot struct{ *authzmodel.Plans }
 
 func (admittedCapabilitySlot) GrantCapabilityPlan(string, string) error { return nil }

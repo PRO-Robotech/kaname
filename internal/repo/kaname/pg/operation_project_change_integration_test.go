@@ -45,15 +45,46 @@ func TestOperationTarget_OrphanMustNotGuessProjectOutcome(t *testing.T) {
 	del := operationFor(t, caller, &iamv1.DeleteProjectMetadata{ProjectId: remove, AccountId: string(l.a)})
 	require.NoError(t, repo.Create(caller, upd))
 	require.NoError(t, repo.Create(caller, del))
-	// Neither worker ran. The first object still exists. An unrelated
-	// deletion removed the second object.
+	storage := pg.New(pool, nil)
+	keepGroup := seedGroup(t, ctx, storage, l.a, "orphan-keep-group")
+	removeGroup := seedGroup(t, ctx, storage, l.a, "orphan-delete-group")
+	keepSA := seedSA(t, ctx, storage, l.a, "orphan-keep-sa")
+	removeSA := seedSA(t, ctx, storage, l.a, "orphan-delete-sa")
+	pending := []operations.Operation{
+		operationFor(t, caller, &iamv1.UpdateGroupMetadata{GroupId: string(keepGroup.ID), AccountId: string(l.a)}),
+		operationFor(t, caller, &iamv1.DeleteGroupMetadata{GroupId: string(removeGroup.ID), AccountId: string(l.a)}),
+		operationFor(t, caller, &iamv1.UpdateServiceAccountMetadata{ServiceAccountId: string(keepSA.ID), AccountId: string(l.a)}),
+		operationFor(t, caller, &iamv1.DeleteServiceAccountMetadata{ServiceAccountId: string(removeSA.ID), AccountId: string(l.a)}),
+	}
+	for _, op := range pending {
+		_, err := repo.AdmitResourceChange(caller, op)
+		require.NoError(t, err)
+	}
+	pending = append(pending, upd, del)
+	// No account-anchored worker ran either. A surviving invitation or
+	// an already absent pair is not proof of this worker's effect.
+	person := l.first.ctx.UserID
+	for _, op := range []operations.Operation{
+		operationFor(t, caller, &iamv1.CreateMembershipMetadata{UserId: person, AccountId: string(l.a)}),
+		operationFor(t, caller, &iamv1.ResendInviteMetadata{UserId: person, AccountId: string(l.a)}),
+		operationFor(t, caller, &iamv1.RemoveUserFromAccountMetadata{UserId: ids.NewID(domain.PrefixUser), AccountId: string(l.a)}),
+	} {
+		require.NoError(t, repo.Create(caller, op))
+		pending = append(pending, op)
+	}
+	// No worker ran. Each update still has its original object. Other
+	// transactions deleted the objects named by the pending deletions.
+	_, err = pool.Exec(ctx, "DELETE FROM kaname.groups WHERE id=$1", string(removeGroup.ID))
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "DELETE FROM kaname.service_accounts WHERE id=$1", string(removeSA.ID))
+	require.NoError(t, err)
 	_, err = pool.Exec(ctx, "DELETE FROM kaname.projects WHERE id=$1", remove)
 	require.NoError(t, err)
 	sweep := operations.NewReconciler(pool, operationresolver.New(pg.New(pool, nil), nil, nil), operations.ReconcilerConfig{Schema: "kaname", OrphanGrace: time.Nanosecond})
 	n, err := sweep.Sweep(ctx)
 	require.NoError(t, err)
-	require.EqualValues(t, 2, n)
-	for _, op := range []operations.Operation{upd, del} {
+	require.EqualValues(t, len(pending), n)
+	for _, op := range pending {
 		t.Run(op.Metadata.TypeUrl, func(t *testing.T) {
 			got, err := repo.Get(ctx, op.ID)
 			require.NoError(t, err)

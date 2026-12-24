@@ -12,6 +12,7 @@ import (
 	"fmt"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationchange"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -62,24 +63,37 @@ func (u *DeleteServiceAccountUseCase) Execute(ctx context.Context, id domain.Ser
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(ctx, op); err != nil {
+	worker, change, err := operationchange.AdmitResourceChange(ctx, u.opsRepo, op)
+	if err != nil {
 		return nil, err
 	}
 	actor := authzguard.PrincipalUserID(ctx)
-	accountID := string(sa.AccountID)
 	crudPrincipal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		ctx = operations.WithPrincipal(ctx, crudPrincipal)
-		return u.doDelete(ctx, id, actor, accountID)
+	operations.Run(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+		ctx = operationchange.ResourceWorker(ctx, worker, crudPrincipal)
+		return u.doDelete(ctx, id, actor, sa.AccountID, change)
 	})
 	return &op, nil
 }
 
-func (u *DeleteServiceAccountUseCase) doDelete(ctx context.Context, id domain.ServiceAccountID, actor, accountID string) (*anypb.Any, error) {
+func (u *DeleteServiceAccountUseCase) doDelete(ctx context.Context, id domain.ServiceAccountID, actor string, accountID domain.AccountID, change kanamerepo.ResourceChange) (*anypb.Any, error) {
+	reply, err := anypb.New(&emptypb.Empty{})
+	if err != nil {
+		return nil, err
+	}
 	if err := shared.DoWithWriteTxVoid(ctx, u.crudRepo(id),
 		func(ctx context.Context, w Writer) error {
+			finish, err := change(ctx, w, domain.ResourceRef{Type: "iam.serviceAccount", ID: string(id)}, accountID)
+			if err != nil {
+				return err
+			}
 			if derr := w.ServiceAccountsW().Delete(ctx, id); derr != nil {
 				return derr
+			}
+			// Прямую связь Create снимаем здесь по подтверждённому владельцу.
+			// Обработчик mirror.delete пересчитывает только факты выдач.
+			if ferr := w.EmitFGARelationDelete(ctx, serviceAccountParent(accountID, id)); ferr != nil {
+				return ferr
 			}
 			// Симметрия созданию (kacho#2055): создание со-коммитит событие
 			// реконсайла, которым материализуется пообъектный кортеж владельца,
@@ -91,18 +105,21 @@ func (u *DeleteServiceAccountUseCase) doDelete(ctx context.Context, id domain.Se
 			if rerr := w.EmitReconcileEvent(ctx, shared.ReconcileEventDelete, "iam.serviceAccount", string(id)); rerr != nil {
 				return rerr
 			}
-			return w.EmitAuditEvent(ctx, service.AuditEvent{
+			if err := w.EmitAuditEvent(ctx, service.AuditEvent{
 				EventType:       auditEventServiceAccountDeleted,
-				TenantAccountID: accountID,
+				TenantAccountID: string(accountID),
 				Payload: map[string]any{
 					"actor":         actor,
 					"resource_type": "service_account",
 					"resource_id":   string(id),
-					"account_id":    accountID,
+					"account_id":    string(accountID),
 				},
-			})
+			}); err != nil {
+				return err
+			}
+			return finish(ctx, reply)
 		}); err != nil {
 		return nil, err
 	}
-	return anypb.New(&emptypb.Empty{})
+	return reply, nil
 }

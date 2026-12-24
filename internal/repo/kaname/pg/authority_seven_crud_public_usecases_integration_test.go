@@ -646,10 +646,7 @@ func sevenCRUDSystemRelation(t *testing.T, r protocolRig, actor, scopeType, scop
 	w, err := lifecycleOwner(r).Writer(r.ctx)
 	require.NoError(t, err)
 	defer w.Rollback(context.WithoutCancel(r.ctx))
-	scope := domain.ScopeAccount
-	if scopeType == "cluster" {
-		scope = domain.ScopeCluster
-	}
+	scope := domain.DeriveFromResourceType(scopeType)
 	b, err := bindingset.Insert(r.ctx, w.AccessBindingsW(), domain.AccessBinding{
 		ID:          domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding)),
 		SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(actor),

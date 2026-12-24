@@ -26,17 +26,30 @@ package subscriptionjournal_test
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/listnarrow"
+	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/subscription"
+	"google.golang.org/grpc/metadata"
+
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
+	"github.com/PRO-Robotech/kaname/internal/assurance"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/callerorigin"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/edgecredential"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
@@ -107,10 +120,15 @@ func TestIntegration_RemovalReachesTheGrantHolderAndNobodyElse(t *testing.T) {
  WHERE resource_kind=$1 AND resource_id=$2 AND event_type=$3 ORDER BY sequence_no DESC LIMIT 1`, kind, id, action).Scan(&row.Position, &row.ProjectID))
 		return row
 	}
+	caller := func(subject string) context.Context {
+		kind, id, ok := strings.Cut(subject, ":")
+		require.True(t, ok)
+		return operations.WithPrincipal(ctx, operations.Principal{Type: kind, ID: id})
+	}
 	visible := func(row subscription.Row, want bool) {
 		t.Helper()
 		for _, s := range []string{holder, stranger} {
-			got, e := decisions.SubscriptionVisible(ctx, s, row)
+			got, e := decisions.SubscriptionVisible(caller(s), s, row)
 			require.NoError(t, e)
 			require.Equal(t, want && s == holder, got, "%s %s %s", s, row.Kind, row.Change)
 		}
@@ -166,13 +184,107 @@ func TestIntegration_RemovalReachesTheGrantHolderAndNobodyElse(t *testing.T) {
 	visible(brief, false)
 	wrong := current
 	wrong.Change = "DELETED"
-	_, err = decisions.SubscriptionVisible(ctx, holder, wrong)
+	_, err = decisions.SubscriptionVisible(caller(holder), holder, wrong)
 	require.ErrorIs(t, err, subscriptionjournal.ErrPositionGone)
 	_, err = db.ExecContext(ctx, "DELETE FROM kaname.resource_journal WHERE sequence_no=$1", first.Position)
 	require.NoError(t, err)
 	var kept bool
 	require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM kaname_history.subscription_origin WHERE sequence_no=$1)`, first.Position).Scan(&kept))
 	require.False(t, kept)
-	_, err = decisions.SubscriptionVisible(ctx, holder, first)
+	_, err = decisions.SubscriptionVisible(caller(holder), holder, first)
 	require.ErrorIs(t, err, subscriptionjournal.ErrPositionGone)
+}
+
+func TestIntegration_SubscriptionOriginRespectsTheIssuedAccount(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx := context.Background()
+	pool, db := freshSchema(t)
+	const person = "usr-journal-owner"
+	const subject = "user:" + person
+	// IssueSession uses the application schema for its unqualified writes.
+	cfg := pool.Config()
+	cfg.ConnConfig.RuntimeParams["search_path"] = "kaname,public"
+	issuer, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(issuer.Close)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO kaname.accounts (id,name,owner_user_id) VALUES
+		  ('acc-journal-a','journal-a','usr-journal-owner'),
+		  ('acc-journal-b','journal-b','usr-journal-owner');
+		INSERT INTO kaname.users (id,external_id,email,account_id,email_verified_at)
+		  VALUES ('usr-journal-owner','journal-owner','journal-owner@kaname.local','acc-journal-a',now());
+		INSERT INTO kaname.user_login_methods (user_id,kind,verifier)
+		  VALUES ('usr-journal-owner','password','fixture-password-row-without-a-known-password');
+		INSERT INTO kaname.groups (id,account_id,name) VALUES
+		  ('grp-journal-a','acc-journal-a','journal-a'),
+		  ('grp-journal-b','acc-journal-b','journal-b');
+		INSERT INTO kaname.relation_fact (object_type,object_id,relation,subject) VALUES
+		  ('iam_group','grp-journal-a','v_get','user:usr-journal-owner'),
+		  ('iam_group','grp-journal-b','v_get','user:usr-journal-owner'),
+		  ('account','acc-journal-a','v_get','user:usr-journal-owner'),
+		  ('account','acc-journal-b','v_get','user:usr-journal-owner');`)
+	require.NoError(t, err)
+	login := func(account domain.AccountID) context.Context {
+		t.Helper()
+		w, err := kanamepg.NewHumanSessionRepo(issuer).Writer(ctx)
+		require.NoError(t, err)
+		defer func() { _ = w.Rollback(ctx) }()
+		session, _, err := humansession.IssueSession(ctx, w, humansession.IssueInput{
+			User: domain.User{ID: person, AccountID: "acc-journal-a"}, OperationAccountID: account,
+			At: time.Now().UTC(), TTL: time.Hour, Presented: []assurance.Presentation{assurance.PasswordPresented()},
+		})
+		require.NoError(t, err)
+		require.NoError(t, w.Commit(ctx))
+		principal := operations.Principal{Type: "user", ID: person}
+		c := operations.WithPrincipal(ctx, principal)
+		c = grpcsrv.WithTrustedPrincipal(c, principal, true)
+		c = callerorigin.WithSessionID(c, string(session.ID))
+		return edgecredential.From(metadata.NewIncomingContext(c, metadata.Pairs(edgecredential.MetaSessionID, string(session.ID))))
+	}
+	a, b, global := login("acc-journal-a"), login("acc-journal-b"), login("")
+	plans, err := authzmodel.Shared()
+	require.NoError(t, err)
+	decisions := kanamepg.NewPrimaryAccountDecisions(pool, plans)
+	check := func(action string) {
+		t.Helper()
+		for i, id := range []string{"grp-journal-a", "grp-journal-b"} {
+			row := subscription.Row{Kind: subscriptionjournal.KindGroup, ID: id, Change: action}
+			require.NoError(t, pool.QueryRow(ctx, `SELECT sequence_no,project_id FROM kaname.resource_journal
+				WHERE resource_kind=$1 AND resource_id=$2 AND event_type=$3`,
+				row.Kind, row.ID, row.Change).Scan(&row.Position, &row.ProjectID))
+			for j, c := range []context.Context{a, b, global} {
+				allowed, err := decisions.SubscriptionVisible(c, subject, row)
+				require.NoError(t, err)
+				require.Equal(t, i == j || j == 2, allowed, "%s of %s through login %d", action, id, j)
+			}
+		}
+	}
+	check("CREATED")
+	var event subscription.Row
+	event.Kind, event.Change, event.ID = subscriptionjournal.KindGroup, "CREATED", "grp-journal-b"
+	require.NoError(t, pool.QueryRow(ctx, `SELECT sequence_no,project_id FROM kaname.resource_journal
+		WHERE resource_kind=$1 AND resource_id=$2 AND event_type=$3`, event.Kind, event.ID, event.Change).Scan(&event.Position, &event.ProjectID))
+	toggle := func(on bool) {
+		t.Helper()
+		tag, e := pool.Exec(ctx, `UPDATE kaname.authority_account_access_state SET suspended=$1, revision=revision+1
+			WHERE account_id='acc-journal-a' AND suspended<>$1`, on)
+		require.NoError(t, e)
+		require.EqualValues(t, 1, tag.RowsAffected())
+	}
+	toggle(true)
+	allowed, err := decisions.SubscriptionVisible(a, subject, event)
+	require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
+	require.False(t, allowed)
+	for _, caller := range []context.Context{b, global} {
+		allowed, err = decisions.SubscriptionVisible(caller, subject, event)
+		require.NoError(t, err)
+		require.True(t, allowed)
+	}
+	toggle(false)
+	check("CREATED")
+	_, err = db.ExecContext(ctx, `DELETE FROM kaname.groups WHERE id IN ('grp-journal-a','grp-journal-b')`)
+	require.NoError(t, err)
+	check("DELETED")
 }

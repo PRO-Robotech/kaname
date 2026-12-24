@@ -299,11 +299,11 @@ const formProbeCatalogPath = "../../internal/apps/kaname/seed/embedded/permissio
 // не константой `catalogderive`: второй вывод не делит кода с первым.
 const formProbeExempt = "<exempt>"
 
-// formProbeClassCensus — перепись класса по видам объекта, §11.2 приёмки:
-// Включает семь ListOperations с проверкой в обработчике (kaname#1248)
-// и чтение профиля по членству (kaname#292). После снятия Invite всего 58 методов.
+// formProbeClassCensus — перепись 60 публичных методов по видам объекта из §11.2.
+// Она включает семь ListOperations с проверкой в обработчике (kaname#1248),
+// чтение профиля по членству (kaname#292) и Suspend/Resume членства (kaname#1197).
 var formProbeClassCensus = map[string]int{
-	"account":             15,
+	"account":             17,
 	"iam_user":            15,
 	"iam_service_account": 9,
 	"iam_group":           7,
@@ -612,6 +612,35 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 	}
 	verbs := formProbeUnion(class, catalogClass)
 
+	for _, command := range []struct {
+		name, method, relation string
+	}{
+		{"MembershipService.Suspend", iamv1.MembershipService_Suspend_FullMethodName, "member_remover"},
+		{"MembershipService.Resume", iamv1.MembershipService_Resume_FullMethodName, "editor"},
+	} {
+		t.Run(command.name, func(t *testing.T) {
+			expected := formProbeVerb{method: command.method, field: "account_id", kind: "account"}
+			if !slices.Contains(class, expected) || !slices.Contains(catalogClass, expected) {
+				t.Fatalf("оба вывода должны отнести %s к account_id объекта account", command.method)
+			}
+			const goodID, badID = "godjee", "Godjee"
+			good, ok := formProbeRequest(command.method, "account_id", goodID)
+			if !ok {
+				t.Fatal("не построен запрос с допустимым ID аккаунта")
+			}
+			if why := formProbeTwinFailure(call(saCtx, command.method, good), command.relation, "account:"+goodID); why != "" {
+				t.Fatalf("правильная форма должна дойти до вопроса о целевом аккаунте: %s", why)
+			}
+			bad, ok := formProbeRequest(command.method, "account_id", badID)
+			if !ok {
+				t.Fatal("не построен запрос с неверной формой ID аккаунта")
+			}
+			if why := formProbeRefusalFailure(call(saCtx, command.method, bad), "account", badID); why != "" {
+				t.Fatalf("неверная форма должна быть отвергнута до двери и обработчика: %s", why)
+			}
+		})
+	}
+
 	var (
 		byKind                                         = map[string]int{}
 		built                                          int
@@ -779,9 +808,9 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 	t.Logf("kaname#1091: методов %d = %d + %d, account %d = %d + %d; цепочка account: к решателю %d, отказов до решателя и обработчика %d, всего входов %d",
 		len(verbs)+len(history), len(verbs), len(history), byKind["account"]+historyAccounts, byKind["account"], historyAccounts,
 		accountAccepted, accountRefused, accountInputs)
-	// У 14 методов аккаунта с проверкой на входе по три допустимых и четыре неверных ID.
-	if accountInputs != 98 || accountAccepted != 42 || accountRefused != 56 {
-		t.Errorf("§11.5: проверено %d/98 входов, к решателю дошли %d/42, отказов до решателя и обработчика %d/56",
+	// У 16 методов аккаунта с проверкой на входе по три допустимых и четыре неверных ID.
+	if accountInputs != 112 || accountAccepted != 48 || accountRefused != 64 {
+		t.Errorf("§11.5: проверено %d/112 входов, к решателю дошли %d/48, отказов до решателя и обработчика %d/64",
 			accountInputs, accountAccepted, accountRefused)
 	}
 

@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationchange"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -49,6 +50,7 @@ var groupImmutableFields = map[string]string{
 // records at the same authorization decision.
 type EnrolledGroupMetadata interface {
 	UpdateGroupMetadata(context.Context, domain.Subject, domain.Group, []string) (domain.Group, []string, error)
+	UpdateGroupMetadataWithChange(context.Context, domain.Subject, domain.Group, []string, kaname.ResourceChange, func(domain.Group) (*anypb.Any, error)) (domain.Group, []string, *anypb.Any, error)
 }
 
 func (h *Handler) WithEnrolledGroupMetadata(writer EnrolledGroupMetadata) *Handler {
@@ -159,7 +161,8 @@ func (u *UpdateGroupUseCase) Execute(ctx context.Context, in UpdateGroupInput) (
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(ctx, op); err != nil {
+	worker, change, err := operationchange.AdmitResourceChange(ctx, u.opsRepo, op)
+	if err != nil {
 		return nil, err
 	}
 	maskCopy := append([]string{}, in.UpdateMask...)
@@ -184,9 +187,9 @@ func (u *UpdateGroupUseCase) Execute(ctx context.Context, in UpdateGroupInput) (
 	})
 	changedCopy := append([]string{}, changed...)
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		ctx = operations.WithPrincipal(ctx, principal)
-		return u.doUpdate(ctx, target, maskCopy, actor, changedCopy)
+	operations.Run(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+		ctx = operationchange.ResourceWorker(ctx, worker, principal)
+		return u.doUpdate(ctx, target, maskCopy, actor, changedCopy, change)
 	})
 	return &op, nil
 }
@@ -222,10 +225,15 @@ func (u *UpdateGroupUseCase) Execute(ctx context.Context, in UpdateGroupInput) (
 // reports that the group row is durable, never that its tuples converged. The
 // co-committed reconcile event and the periodic sweep stay the at-least-once backstop,
 // so this changes WHEN the revoke is observed, not WHETHER it happens.
-func (u *UpdateGroupUseCase) doUpdate(ctx context.Context, g domain.Group, mask []string, actor string, changed []string) (*anypb.Any, error) {
+func (u *UpdateGroupUseCase) doUpdate(ctx context.Context, g domain.Group, mask []string, actor string, changed []string, change kaname.ResourceChange) (*anypb.Any, error) {
 	var updated domain.Group
 	var committedFields []string
+	var reply *anypb.Any
 	body := func(ctx context.Context, w Writer) error {
+		finish, err := holdGroupChange(ctx, w, g, change)
+		if err != nil {
+			return err
+		}
 		effective := changed
 		if u.accessLabelsWriter != nil {
 			effects, ok := w.(kaname.MetadataUpdateEffects)
@@ -235,7 +243,6 @@ func (u *UpdateGroupUseCase) doUpdate(ctx context.Context, g domain.Group, mask 
 			effective = slices.Clone(effects.MetadataChangedFields())
 		}
 		var upd domain.Group
-		var err error
 		rows := w.GroupsW()
 		if locked, ok := rows.(interface {
 			UpdateOrdinaryMetadata(context.Context, domain.Group, []string) (domain.Group, []string, error)
@@ -270,7 +277,14 @@ func (u *UpdateGroupUseCase) doUpdate(ctx context.Context, g domain.Group, mask 
 				}
 			}
 		}
-		updated, committedFields = upd, effective
+		result, err := marshalGroup(upd)
+		if err != nil {
+			return err
+		}
+		if err := finish(ctx, result); err != nil {
+			return err
+		}
+		updated, committedFields, reply = upd, effective, result
 		return nil
 	}
 
@@ -281,7 +295,7 @@ func (u *UpdateGroupUseCase) doUpdate(ctx context.Context, g domain.Group, mask 
 		}, body)
 		err = shared.MapRepoErrAt(ctx, err)
 	} else if u.enrolledMetadata != nil && labelsChanged(mask) {
-		updated, committedFields, err = u.enrolledMetadata.UpdateGroupMetadata(ctx, grantpolicy.Actor(ctx), g, mask)
+		updated, committedFields, reply, err = u.enrolledMetadata.UpdateGroupMetadataWithChange(ctx, grantpolicy.Actor(ctx), g, mask, change, marshalGroup)
 		err = shared.MapRepoErrAt(ctx, err)
 	} else {
 		err = u.lifecycleWriter.run(ctx, u.repo, kaname.GroupUpdate, g, body)
@@ -303,7 +317,14 @@ func (u *UpdateGroupUseCase) doUpdate(ctx context.Context, g domain.Group, mask 
 			}
 		})
 	}
-	return marshalGroup(updated)
+	return reply, nil
+}
+
+func holdGroupChange(ctx context.Context, w Writer, g domain.Group, change kaname.ResourceChange) (kaname.FinishResourceChange, error) {
+	if change == nil {
+		return func(context.Context, *anypb.Any) error { return nil }, nil
+	}
+	return change(ctx, w, domain.ResourceRef{Type: "iam.group", ID: string(g.ID)}, g.AccountID)
 }
 
 // Обе карты меток влияют на состав выдач по селекторам.

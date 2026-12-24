@@ -44,12 +44,13 @@ const (
 // Отказ в праве и несуществующее делегирование отвечают побайтово одинаково:
 // `PERMISSION_DENIED` `permission denied`.
 type GrantDelegationServiceClient interface {
-	// Возвращает заданный ресурс GrantDelegation. Право — право выдавать на
-	// аккаунте делегирования либо вызывающий — его делегат.
+	// Возвращает заданный ресурс GrantDelegation в области подтверждённого входа.
+	// Требуется право выдавать на аккаунте делегирования или право делегата на
+	// собственную запись.
 	Get(ctx context.Context, in *GetGrantDelegationRequest, opts ...grpc.CallOption) (*GrantDelegation, error)
 	// Перечисляет активные и отозванные делегирования выдачи аккаунта в порядке
-	// (created_at, id). Право — право выдавать на аккаунте; форма страницы судится
-	// до права.
+	// (created_at, id). Аккаунт должен входить в область подтверждённого входа.
+	// Требуется право выдавать на аккаунте. Формат страницы проверяется до допуска.
 	List(ctx context.Context, in *ListGrantDelegationsRequest, opts ...grpc.CallOption) (*ListGrantDelegationsResponse, error)
 	// Создаёт делегирование выдачи. Право — право выдавать на аккаунте
 	// (`account_id`): владелец аккаунта, администратор аккаунта либо
@@ -142,12 +143,13 @@ func (c *grantDelegationServiceClient) Revoke(ctx context.Context, in *RevokeGra
 // Отказ в праве и несуществующее делегирование отвечают побайтово одинаково:
 // `PERMISSION_DENIED` `permission denied`.
 type GrantDelegationServiceServer interface {
-	// Возвращает заданный ресурс GrantDelegation. Право — право выдавать на
-	// аккаунте делегирования либо вызывающий — его делегат.
+	// Возвращает заданный ресурс GrantDelegation в области подтверждённого входа.
+	// Требуется право выдавать на аккаунте делегирования или право делегата на
+	// собственную запись.
 	Get(context.Context, *GetGrantDelegationRequest) (*GrantDelegation, error)
 	// Перечисляет активные и отозванные делегирования выдачи аккаунта в порядке
-	// (created_at, id). Право — право выдавать на аккаунте; форма страницы судится
-	// до права.
+	// (created_at, id). Аккаунт должен входить в область подтверждённого входа.
+	// Требуется право выдавать на аккаунте. Формат страницы проверяется до допуска.
 	List(context.Context, *ListGrantDelegationsRequest) (*ListGrantDelegationsResponse, error)
 	// Создаёт делегирование выдачи. Право — право выдавать на аккаунте
 	// (`account_id`): владелец аккаунта, администратор аккаунта либо

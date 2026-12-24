@@ -5,12 +5,8 @@ package toproto
 
 // membership.go — Transfer domain.Membership → *iamv1.Membership.
 //
-// ОДНА проекция на ВСЕ дороги к ответу: одиночное чтение, список, `response`
-// операции создания (kaname#181) и разрешение осиротевшей операции. Расхождение
-// проекций законно только там, где контракт назвал их разными, а он их разными
-// не называет; держится это тем, что перевод объявлен здесь один раз, а
-// потребители зовут реестр. Прежде перевод жил у обработчика чтений — второму
-// потребителю пришлось бы завести второй, и разошлись бы они молча.
+// Чтения и сохранённый результат операции создания используют общий перевод.
+// Текущее состояние доступа выбирают только читающие запросы.
 
 import (
 	"time"
@@ -26,12 +22,17 @@ import (
 type membershipObj struct{}
 
 func (membershipObj) toPb(m domain.Membership) (*iamv1.Membership, error) {
+	var access *iamv1.MembershipAccessStatus
+	if m.State == domain.MembershipStateActive && m.Access != nil {
+		access = &iamv1.MembershipAccessStatus{Suspended: m.Access.Suspended, Revision: m.Access.Revision}
+	}
 	return &iamv1.Membership{
 		Id:          string(m.ID),
 		AccountId:   string(m.AccountID),
 		AccountName: string(m.AccountName),
 		UserId:      string(m.UserID),
 		State:       membershipStateToProto(m.State),
+		Access:      access,
 		InvitedBy:   string(m.InvitedBy),
 		// Усечение до секунд — конвенция ответа: микросекунды хранилища на
 		// провод не текут. Нулевое время — отсутствие отметки, а не эпоха.

@@ -36,6 +36,7 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
 	"github.com/PRO-Robotech/kaname/internal/authzmap"
+	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 )
@@ -65,6 +66,23 @@ func callCatalog(t *testing.T) *iamv1.ListPermissionCatalogResponse {
 		t.Fatal("ListPermissionCatalog returned nil response")
 	}
 	return resp
+}
+
+func TestPublicPermissionCatalogRequiresConfirmedLogin(t *testing.T) {
+	h := NewPublicHandler(NewListPermissionCatalogUseCase(catalogfixture.Source()), nil)
+	req := &iamv1.ListPermissionCatalogRequest{}
+	for _, ctx := range []context.Context{authedCtx(), callerorigin.With(authedCtx(), callerorigin.PresentedCredential)} {
+		resp, err := h.ListPermissionCatalog(ctx, req)
+		if resp != nil || status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("expected a refusal for an unconfirmed user login, got response %v and error %v", resp != nil, err)
+		}
+	}
+	ctx := operations.WithPrincipal(t.Context(), operations.Principal{Type: "service_account", ID: "sva_catalog_reader"})
+	ctx = callerorigin.With(ctx, callerorigin.PresentedCredential)
+	resp, err := h.ListPermissionCatalog(ctx, req)
+	if err != nil || len(resp.GetModules()) == 0 {
+		t.Fatalf("authenticated service account should receive the platform catalog, got %v", err)
+	}
 }
 
 // pairKey is the dotted "module.resource" key, the canonical form shared with

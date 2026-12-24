@@ -27,6 +27,7 @@ import (
 
 const enrollAuthenticationWritersAction = "enroll-credential-writers"
 const userUnblockEnrollmentAction = "enroll-user-unblock"
+const membershipAccessEnrollmentAction = "enroll-membership-access"
 const roleGen1EnrollmentAction = "enroll-role-gen1"
 const projectCreateGen1EnrollmentAction = "enroll-project-create-gen1"
 const serviceAccountWriterEnrollmentAction = "enroll-service-account-writers"
@@ -66,6 +67,15 @@ func newEnrollUserUnblockCmd(opts *rootOptions) *cobra.Command {
 			}
 			return owner.EnrollGen1UserUnblock(ctx, executor, target)
 		},
+	})
+}
+
+func newEnrollMembershipAccessCmd(opts *rootOptions) *cobra.Command {
+	return newWriterEnrollmentCmd(opts, writerEnrollmentCommand{
+		action:  membershipAccessEnrollmentAction,
+		short:   "Установить подписанные Membership.Suspend и Membership.Resume для действующего bundle",
+		long:    "Владелец миграций устанавливает команды Membership для пары LOGIN на ведущей БД и подтверждает допуск через подключение executor.",
+		install: (*kanamepg.Repository).EnrollMembershipAccess,
 	})
 }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/edgecredential"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
 
 // Handler implements iamv1.InternalClusterServiceServer.
@@ -47,9 +48,18 @@ func NewHandler(
 	return &Handler{get: get, grant: grant, revoke: revoke, list: list}
 }
 
+// WithReadSnapshot configures both cluster reads to authorize and read on
+// the same primary snapshot.
+func (h *Handler) WithReadSnapshot(repo kaname.Repository) *Handler {
+	read := clusterAdminRead{repo: repo}
+	h.get = NewGetClusterUseCase(read)
+	h.list = &ListAdminsUseCase{readActive: read.activeAdmins}
+	return h
+}
+
 // Get — returns the singleton cluster row.
 func (h *Handler) Get(ctx context.Context, _ *iamv1.GetClusterRequest) (*iamv1.Cluster, error) {
-	c, err := h.get.Execute(ctx)
+	c, err := h.get.Execute(edgecredential.From(ctx))
 	if err != nil {
 		return nil, shared.MapRepoErr(err)
 	}
@@ -82,7 +92,7 @@ func (h *Handler) RevokeAdmin(ctx context.Context, req *iamv1.RevokeClusterAdmin
 
 // ListAdmins — returns all currently-active cluster admin entries.
 func (h *Handler) ListAdmins(ctx context.Context, _ *iamv1.ListClusterAdminsRequest) (*iamv1.ListClusterAdminsResponse, error) {
-	entries, err := h.list.Execute(ctx)
+	entries, err := h.list.Execute(edgecredential.From(ctx))
 	if err != nil {
 		return nil, shared.MapRepoErr(err)
 	}

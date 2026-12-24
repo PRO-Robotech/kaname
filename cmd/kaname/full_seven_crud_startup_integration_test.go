@@ -12,6 +12,7 @@ import (
 	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/observability/metrics"
@@ -115,8 +116,9 @@ type fullCRUDStartupFixture struct {
 }
 
 type fullCRUDStartupOptions struct {
-	seed   func(context.Context, *pgxpool.Pool, string, string)
-	enroll func(context.Context, pgx.Tx, string, string) error
+	publicOperations bool
+	seed             func(context.Context, *pgxpool.Pool, string, string)
+	enroll           func(context.Context, pgx.Tx, string, string) error
 }
 
 func prepareFullCRUDStartup(t *testing.T, published bool, options fullCRUDStartupOptions) fullCRUDStartupFixture {
@@ -204,7 +206,13 @@ func prepareFullCRUDStartup(t *testing.T, published bool, options fullCRUDStartu
 	require.NoError(t, err)
 	facts, err = catalog.NewFacts(halves)
 	require.NoError(t, err)
-	ops := operations.NewRepo(runtime, "kaname")
+	var ops operations.FullRepo = operations.NewRepo(runtime, "kaname")
+	if options.publicOperations {
+		public, err := kanamepg.NewOperationRepo(runtime, shared.NewTerminalRefusalRepo(ops))
+		require.NoError(t, err)
+		require.NoError(t, public.RequireOperationAccountGate(ctx))
+		ops = public
+	}
 	operations.Start()
 	svcs := buildServices(runtime, nil, ops, profile.primary, profile.primary, catalog.Fixed{F: facts}, nil,
 		catalogRepo, metrics.NewRegistry(), cfg, testModuleRoster(), nil, logger, profile.model.plans)

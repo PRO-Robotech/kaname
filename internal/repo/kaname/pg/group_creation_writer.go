@@ -83,7 +83,7 @@ func (w *enrolledGroupCreation) CreateGroup(ctx context.Context, g domain.Group,
 		var pgerr *pgconn.PgError
 		if errors.As(err, &pgerr) {
 			switch pgerr.ConstraintName {
-			case "group_create_inactive_actor":
+			case "group_create_inactive_actor", "operation_creation_login", "operation_standing_login":
 				return domain.Group{}, iamerr.ErrPermissionDenied
 			case "group_create_apply":
 				return domain.Group{}, iamerr.Wrapf(iamerr.ErrPermissionDenied, "Apply access label authority denied")

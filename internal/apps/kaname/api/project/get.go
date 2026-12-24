@@ -45,7 +45,7 @@ func (u *GetProjectUseCase) Execute(ctx context.Context, id domain.ProjectID) (d
 	if err := shared.ValidateResourceID(string(id), domain.PrefixProject, "project"); err != nil {
 		return domain.Project{}, err
 	}
-	view, err := shared.OpenResourceRead(ctx, u.repo, u.relations, nil)
+	view, err := shared.OpenProjectRead(ctx, u.repo, u.relations, id)
 	if err != nil {
 		return domain.Project{}, err
 	}

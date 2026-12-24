@@ -71,6 +71,7 @@ func hsIssue(t *testing.T, repo *pg.HumanSessionRepo, s domain.HumanSession) dom
 	require.NoError(t, err)
 	w, err := repo.Writer(ctx)
 	require.NoError(t, err)
+	defer func() { _ = w.Rollback(ctx) }()
 	require.NoError(t, w.InsertSession(ctx, s, bearer.Digest()))
 	require.NoError(t, w.RememberFirstAuthentication(ctx, s.UserID, s.AuthenticatedAt))
 	require.NoError(t, w.Commit(ctx))

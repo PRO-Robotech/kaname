@@ -23,6 +23,7 @@ package access_keys
 
 import (
 	"context"
+	"log/slog"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -31,6 +32,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/callerorigin"
@@ -40,18 +42,25 @@ import (
 // CredentialTypePublicKey — единственный тип удостоверения WebAuthn L2 §5.8.2.
 const CredentialTypePublicKey = "public-key"
 
+// CredentialInventory reads the named person's access keys after confirming
+// the caller and its authority to read the person's credentials.
+type CredentialInventory interface {
+	ListAccessKeys(context.Context, domain.UserID, string, int32) ([]domain.AccessKey, string, error)
+}
+
 // Handler — реализация службы.
 type Handler struct {
 	iamv1.UnimplementedAccessKeyServiceServer
 	beginRegistration  *BeginRegistrationUseCase
 	finishRegistration *FinishRegistrationUseCase
-	list               *ListUseCase
+	inventory          CredentialInventory
 	revoke             *RevokeUseCase
 	beginAssertion     *BeginAssertionUseCase
 	finishAssertion    *FinishAssertionUseCase
+	logger             *slog.Logger
 }
 
-// NewHandler собирает шесть сценариев над одними зависимостями; отказ
+// NewHandler собирает сценарии над одними зависимостями. Отказ
 // построения любого — отказ сборки службы.
 func NewHandler(d Deps, ops operations.Repo) (*Handler, error) {
 	beginReg, err := NewBeginRegistrationUseCase(d)
@@ -59,10 +68,6 @@ func NewHandler(d Deps, ops operations.Repo) (*Handler, error) {
 		return nil, err
 	}
 	finishReg, err := NewFinishRegistrationUseCase(d, ops)
-	if err != nil {
-		return nil, err
-	}
-	list, err := NewListUseCase(d)
 	if err != nil {
 		return nil, err
 	}
@@ -78,10 +83,19 @@ func NewHandler(d Deps, ops operations.Repo) (*Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	logger := d.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Handler{
-		beginRegistration: beginReg, finishRegistration: finishReg, list: list, revoke: revoke,
-		beginAssertion: beginAssert, finishAssertion: finishAssert,
+		beginRegistration: beginReg, finishRegistration: finishReg, revoke: revoke,
+		beginAssertion: beginAssert, finishAssertion: finishAssert, logger: logger,
 	}, nil
+}
+
+func (h *Handler) WithCredentialInventory(reader CredentialInventory) *Handler {
+	h.inventory = reader
+	return h
 }
 
 // RequireRegistrationWriter selects the signed finish contract. A nil
@@ -180,17 +194,22 @@ func (h *Handler) List(ctx context.Context, req *iamv1.ListAccessKeysRequest) (*
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "empty request")
 	}
-	if err := shared.ValidateRawPagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(scopedpage.AccessKeyPrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	if _, err := caller(ctx); err != nil {
 		return nil, err
 	}
-	keys, next, err := h.list.Execute(ctx, ListInput{
-		UserID: domain.UserID(req.GetUserId()), PageSize: int32(req.GetPageSize()), PageToken: req.GetPageToken(), // #nosec G115 -- величина уже в [0..1000]
-	})
+	id := domain.UserID(req.GetUserId())
+	if id == "" {
+		return nil, fieldRequired("user_id")
+	}
+	if h.inventory == nil {
+		return nil, status.Error(codes.Unavailable, shared.UnavailableMessage)
+	}
+	keys, next, err := h.inventory.ListAccessKeys(ctx, id, req.GetPageToken(), int32(req.GetPageSize())) // #nosec G115 -- already validated in [0..1000]
 	if err != nil {
-		return nil, err
+		return nil, shared.LogMappedErr(ctx, h.logger, "access_keys.List", err, shared.MapRepoErr(err))
 	}
 	out := &iamv1.ListAccessKeysResponse{AccessKeys: make([]*iamv1.AccessKey, 0, len(keys)), NextPageToken: next}
 	for _, k := range keys {

@@ -84,6 +84,7 @@ package project
 
 import (
 	"context"
+	"strings"
 
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/pagetoken"
@@ -256,6 +257,10 @@ func (u *ListProjectsUseCase) collectVisiblePage(
 		chunk = shared.MaxListPageSize
 	}
 	candidates := scope.Candidates(fgaProjectType)
+	var tenantUser domain.UserID
+	if person, human := strings.CutPrefix(page.Login.Subject, "user:"); human && !scope.Unrestricted {
+		tenantUser = domain.UserID(person)
+	}
 
 	var cursor *project.Cursor
 	if after != nil {
@@ -274,6 +279,7 @@ func (u *ListProjectsUseCase) collectVisiblePage(
 			PageSize:   chunk,
 			After:      cursor,
 			Candidates: candidates,
+			TenantUser: tenantUser,
 		})
 		if err != nil {
 			return nil, "", shared.MapRepoErr(err)

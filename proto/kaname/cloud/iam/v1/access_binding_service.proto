@@ -665,7 +665,8 @@ message ListAccessBindingsByScopeRequest {
   // [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
   int64 page_size = 3;
 
-  // Page token.
+  // Курсор сохраняет вход и каноническую область выдачи. Обе формы
+  // координат одной и той же цели продолжают один обход.
   string page_token = 4;
 
   // Scope-anchor TYPE in the canonical DOTTED form — `iam.cluster` |
@@ -703,7 +704,8 @@ message ListAccessBindingsBySubjectRequest {
   // [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
   int64 page_size = 3;
 
-  // Page token.
+  // Курсор сохраняет вход и пару из типа и идентификатора получателя.
+  // При входе в аккаунт перечисляются только выдачи этого аккаунта и его проектов.
   string page_token = 4;
 }
 
@@ -718,7 +720,8 @@ message ListAccessBindingsByAccountRequest {
   // [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
   int64 page_size = 2;
 
-  // Page token.
+  // Курсор сохраняет вход, аккаунт, фильтр вида получателя и режим
+  // показа отозванных выдач. Продолжение может быть и у короткой страницы.
   string page_token = 3;
 
   // Optional: filter by subject_type ("user" | "service_account" | "group" |
@@ -816,7 +819,10 @@ message ListSubjectPrivilegesRequest {
   // max 1000.
   int64 page_size = 3;
 
-  // Opaque base64 cursor (created_at, id) для следующей страницы.
+  // Для входа администратора в аккаунт отсутствие получателя и отсутствие
+  // его разрешённых выдач в этом аккаунте дают одинаковую пустую страницу.
+  // Курсор действует для того же входа и получателя. Область входа
+  // ограничивает прямые и групповые выдачи до выбора границы страницы.
   string page_token = 4;
 }
 
@@ -930,7 +936,8 @@ message ListAssignableRolesRequest {
   // max 1000.
   int64 page_size = 3;
 
-  // Opaque base64 cursor (created_at, id) для следующей страницы.
+  // Курсор зависит от подтверждённого входа и канонической области
+  // выдачи. Переход на другую область требует нового обхода.
   string page_token = 4;
 
   // Scope-anchor TYPE in the canonical DOTTED form (`iam.cluster` |
@@ -1015,7 +1022,8 @@ message ListAccessBindingsByRoleRequest {
   // max 1000.
   int64 page_size = 2;
 
-  // Opaque base64 cursor (created_at, id) для следующей страницы.
+  // Курсор сохраняет вход, роль и режим показа отозванных выдач.
+  // Область входа ограничивает каждую выдачу до выбора границы страницы.
   string page_token = 3;
 
   // Optional: include revoked bindings (status='REVOKED'). Default false

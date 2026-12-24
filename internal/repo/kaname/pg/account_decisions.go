@@ -138,6 +138,22 @@ func (r primaryDecisionReader) TargetScope(target service.ResourceRef) service.T
 	return r.scopes[target]
 }
 
+func (r primaryDecisionReader) MembershipAccessAllowed(ctx context.Context, pairs []service.MembershipAccessPair) ([]bool, error) {
+	accounts, users := make([]string, len(pairs)), make([]string, len(pairs))
+	for i, pair := range pairs {
+		accounts[i], users[i] = string(pair.AccountID), string(pair.UserID)
+	}
+	var allowed []bool
+	err := r.tx.QueryRow(ctx, `SELECT ARRAY(
+    SELECT kaname.membership_access_allowed(account_id,user_id)
+    FROM unnest($1::text[],$2::text[]) WITH ORDINALITY AS pair(account_id,user_id,ordinal)
+    ORDER BY ordinal)`, accounts, users).Scan(&allowed)
+	if err != nil {
+		return nil, errors.Join(iamerr.ErrUnavailable, err)
+	}
+	return allowed, nil
+}
+
 // beginRead pins the published model, relation checks and resource rows to
 // one snapshot. On success the caller owns the read transaction.
 func (r *PrimaryAccountDecisions) beginRead(ctx context.Context) (primaryDecisionReader, time.Time, error) {
@@ -181,21 +197,11 @@ func (r *PrimaryAccountDecisions) beginPublicRead(ctx context.Context, includePr
 }
 
 func (r *PrimaryAccountDecisions) WithAccountDecisions(ctx context.Context, targets []service.ResourceRef, read func(service.DecisionReader, time.Time, []bool) error) (err error) {
-	return r.withDecisions(ctx, targets, true, read)
-}
-
-// WithSubscriptionDecisions uses the same relation model as the journal's
-// upstream narrower, both at stream admission and during subsequent checks.
-func (r *PrimaryAccountDecisions) WithSubscriptionDecisions(ctx context.Context, targets []service.ResourceRef, read func(service.DecisionReader, time.Time, []bool) error) error {
-	return r.withDecisions(ctx, targets, false, read)
-}
-
-func (r *PrimaryAccountDecisions) withDecisions(ctx context.Context, targets []service.ResourceRef, includeProjectOwner bool, read func(service.DecisionReader, time.Time, []bool) error) (err error) {
 	// An authorization batch can carry one project scope in addition to its 100 questions.
 	if r == nil || r.primary == nil || read == nil || len(targets) == 0 || len(targets) > 101 {
 		return iamerr.ErrUnavailable
 	}
-	reader, at, e := r.beginPublicRead(ctx, includeProjectOwner)
+	reader, at, e := r.beginRead(ctx)
 	if e != nil {
 		return e
 	}
@@ -205,6 +211,11 @@ func (r *PrimaryAccountDecisions) withDecisions(ctx context.Context, targets []s
 			err = errors.Join(iamerr.ErrUnavailable, err, e)
 		}
 	}()
+	return reader.readScopes(ctx, at, targets, read)
+}
+
+func (reader primaryDecisionReader) readScopes(ctx context.Context, at time.Time, targets []service.ResourceRef, read func(service.DecisionReader, time.Time, []bool) error) error {
+	tx := reader.tx
 	kinds, ids := make([]string, len(targets)), make([]string, len(targets))
 	for i, x := range targets {
 		kinds[i], ids[i] = x.Type, x.ID
@@ -233,7 +244,7 @@ func (r *PrimaryAccountDecisions) withDecisions(ctx context.Context, targets []s
 		active[i] = scope.Active
 		reader.scopes[targets[i]] = scope
 	}
-	if err = read(reader, at, active); err != nil {
+	if err := read(reader, at, active); err != nil {
 		return err
 	}
 	return ctx.Err()
@@ -245,6 +256,12 @@ func (r *PrimaryAccountDecisions) WithObjectDecision(ctx context.Context, object
 	kind, id, ok := strings.Cut(object, ":")
 	if !ok || kind == "" || id == "" || read == nil {
 		return false, nil
+	}
+	if project, _ := ctx.Value(projectGetKey{}).(*projectGet); project != nil {
+		if kind != "project" || !project.matches(ctx, r, domain.ProjectID(id)) {
+			return false, iamerr.ErrUnavailable
+		}
+		return project.decide(ctx, read)
 	}
 	var allowed bool
 	err := r.WithAccountDecisions(ctx, []service.ResourceRef{{Type: kind, ID: id}}, func(reader service.DecisionReader, _ time.Time, active []bool) error {

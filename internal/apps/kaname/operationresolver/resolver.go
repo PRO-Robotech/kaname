@@ -103,7 +103,7 @@ func (r *Resolver) Resolve(ctx context.Context, op operations.Operation) (operat
 		return skip(), nil
 	}
 
-	// Creates have a commit witness. Project changes finish in their own
+	// Creates have a commit witness. Atomic commands finish in their own
 	// transaction, so a pending row means they never committed. Re-reading
 	// whatever currently has the proposed ID can give a false success or
 	// put a different generation's data into the orphan's response.
@@ -111,7 +111,10 @@ func (r *Resolver) Resolve(ctx context.Context, op operations.Operation) (operat
 	case *iamv1.CreateAccountMetadata, *iamv1.CreateProjectMetadata,
 		*iamv1.CreateGroupMetadata, *iamv1.CreateServiceAccountMetadata,
 		*iamv1.CreateRoleMetadata, *iamv1.CreateAccessBindingMetadata,
-		*iamv1.UpdateProjectMetadata, *iamv1.DeleteProjectMetadata:
+		*iamv1.UpdateProjectMetadata, *iamv1.DeleteProjectMetadata,
+		*iamv1.UpdateGroupMetadata, *iamv1.DeleteGroupMetadata,
+		*iamv1.CreateMembershipMetadata, *iamv1.ResendInviteMetadata, *iamv1.RemoveUserFromAccountMetadata,
+		*iamv1.UpdateServiceAccountMetadata, *iamv1.DeleteServiceAccountMetadata:
 		if proof, ok := r.repo.(interface {
 			OperationCommitEvidence(context.Context, operations.Operation) (admitted, committed bool, err error)
 		}); ok {
@@ -151,7 +154,8 @@ func (r *Resolver) Resolve(ctx context.Context, op operations.Operation) (operat
 			return interrupted(), nil
 		}
 		return done(response), nil
-	case *iamv1.SuspendAccountMetadata, *iamv1.ResumeAccountMetadata:
+	case *iamv1.SuspendAccountMetadata, *iamv1.ResumeAccountMetadata,
+		*iamv1.SuspendMembershipMetadata, *iamv1.ResumeMembershipMetadata:
 		// The receipt commits in the same transaction as the transition.
 		// A later change of state cannot prove that this command ran.
 		return interrupted(), nil

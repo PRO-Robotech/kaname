@@ -19,8 +19,38 @@ type scopeObject struct {
 	accessLabels domain.Labels
 }
 
+// UserUnblockScope is the minimum input to the Grant calculation for a
+// held scope. Restoring a global identity does not resume a paused account.
+type UserUnblockScope struct {
+	Account                            domain.AccountID
+	Project                            domain.ProjectID
+	AccountLabels, AccountAccessLabels domain.Labels
+	ProjectLabels, ProjectAccessLabels domain.Labels
+}
+
+type userUnblockScopes interface {
+	HeldUserUnblockScope(context.Context, domain.ScopeAnchor) (UserUnblockScope, error)
+}
+
 func scopeObjects(ctx context.Context, w kaname.SemanticAuthorityWriter, scope domain.ScopeAnchor) (map[string]scopeObject, error) {
 	out := map[string]scopeObject{"cluster": {anchor: domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID}}}
+	if held, ok := w.(userUnblockScopes); ok && (scope.Type == "account" || scope.Type == "project") {
+		facts, err := held.HeldUserUnblockScope(ctx, scope)
+		if err != nil {
+			return nil, err
+		}
+		if facts.Account == "" || scope.ID == "" ||
+			(scope.Type == "account" && (facts.Project != "" || string(facts.Account) != scope.ID)) ||
+			(scope.Type == "project" && string(facts.Project) != scope.ID) {
+			return nil, kaname.ErrSourceUnconfirmed
+		}
+		out["account"] = scopeObject{anchor: domain.ScopeAnchor{Type: "account", ID: string(facts.Account)},
+			account: facts.Account, labels: facts.AccountLabels, accessLabels: facts.AccountAccessLabels}
+		if scope.Type == "project" {
+			out["project"] = scopeObject{anchor: scope, account: facts.Account, labels: facts.ProjectLabels, accessLabels: facts.ProjectAccessLabels}
+		}
+		return out, nil
+	}
 	var account domain.AccountID
 	switch scope.Type {
 	case "cluster":

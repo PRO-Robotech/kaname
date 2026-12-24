@@ -131,6 +131,34 @@ func TestMetadataAuthorityBootstrapGrantsFreshLoginAndAdmitsRuntime(t *testing.T
 	require.NoError(t, err)
 	require.True(t, created)
 	assertACL(true)
+	for _, spec := range []struct{ table, name string }{
+		{"operation_admissions", "operation_creation_hold"},
+		{"operation_admissions", "operation_creation_finish"},
+		{"operation_admissions", "operation_standing_birth"},
+		{"operation_admissions", "operation_standing_birth_finish"},
+		{"operations", "operation_standing_change"},
+		{"operations", "operation_standing_change_finish"},
+		{"operation_admissions", "operation_sa_hold"},
+		{"operation_admissions", "operation_sa_receipt_finish"},
+		{"operations", "operation_sa_result_finish"},
+		{"operations", "operation_member_result_finish"},
+	} {
+		alter := "ALTER TABLE " + pgx.Identifier{"kaname", spec.table}.Sanitize()
+		trigger := pgx.Identifier{spec.name}.Sanitize()
+		_, err = r.admin.Exec(r.ctx, alter+" DISABLE TRIGGER "+trigger)
+		require.NoError(t, err)
+		require.Error(t, ops.RequireOperationAccountGate(r.ctx))
+		_, err = r.admin.Exec(r.ctx, alter+" ENABLE ALWAYS TRIGGER "+trigger)
+		require.NoError(t, err)
+		require.NoError(t, ops.RequireOperationAccountGate(r.ctx))
+	}
+	_, err = r.admin.Exec(r.ctx, `REVOKE EXECUTE ON FUNCTION kaname.operation_hold_login(text,text,text,text,text) FROM `+pgx.Identifier{r.role}.Sanitize())
+	require.NoError(t, err)
+	require.Error(t, ops.RequireOperationAccountGate(r.ctx))
+	created, err = owner.BootstrapMetadataAuthority(r.ctx, r.bundle, r.role)
+	require.NoError(t, err)
+	require.False(t, created)
+	assertACL(true)
 	_, err = r.admin.Exec(r.ctx, `REVOKE EXECUTE ON FUNCTION kaname.operation_hold_active_account(text, uuid), kaname.account_access_lock(text,text,text,boolean) FROM `+pgx.Identifier{r.role}.Sanitize())
 	require.NoError(t, err)
 	require.Error(t, ops.RequireOperationAccountGate(r.ctx))

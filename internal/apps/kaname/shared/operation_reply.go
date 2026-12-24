@@ -5,6 +5,7 @@ package shared
 
 import (
 	"context"
+	"sync/atomic"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -13,7 +14,10 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/callerorigin"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -24,6 +28,14 @@ import (
 func OperationReplyUnary(repo operations.Repo) grpc.UnaryServerInterceptor {
 	reader := PublicOperationHandler(repo)
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		var selfSuspend *selfMembershipSuspension
+		if suspend, ok := req.(*iamv1.SuspendMembershipRequest); ok && info.FullMethod == iamv1.MembershipService_Suspend_FullMethodName {
+			if p, verified := callerorigin.BoundPrincipal(ctx); verified && p.Type == "user" {
+				selfSuspend = &selfMembershipSuspension{operator: domain.UserID(p.ID),
+					account: domain.AccountID(suspend.GetAccountId()), membership: domain.MembershipID(suspend.GetMembershipId())}
+				ctx = context.WithValue(ctx, selfMembershipSuspensionKey{}, selfSuspend)
+			}
+		}
 		if del, ok := req.(*iamv1.DeleteUserRequest); ok && info.FullMethod == iamv1.UserService_Delete_FullMethodName {
 			p := operations.PrincipalFromContext(ctx)
 			if p.Type == "user" && p.ID != "" && p.ID == del.GetUserId() {
@@ -48,6 +60,11 @@ func OperationReplyUnary(repo operations.Repo) grpc.UnaryServerInterceptor {
 		}
 		current, err := reader.Get(ctx, &operationpb.GetOperationRequest{OperationId: direct.Id})
 		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				if receipt := selfSuspend.receipt(direct); receipt != nil {
+					return receipt, nil
+				}
+			}
 			return nil, err
 		}
 		// Do not turn a pending acknowledgement into an inline completion
@@ -65,6 +82,44 @@ func OperationReplyUnary(repo operations.Repo) grpc.UnaryServerInterceptor {
 			return current, nil
 		}
 	}
+}
+
+type selfMembershipSuspensionKey struct{}
+
+type selfMembershipSuspension struct {
+	operator   domain.UserID
+	account    domain.AccountID
+	membership domain.MembershipID
+	operation  atomic.Pointer[string]
+}
+
+// ConfirmSelfMembershipSuspension records a committed suspension of the
+// operator's own membership reached through that same account's login. The
+// signed writer supplies the canonical coordinates of the applied command.
+// Confirmation only applies to the matching public Suspend invocation.
+func ConfirmSelfMembershipSuspension(ctx context.Context, operator domain.UserID, account domain.AccountID,
+	membership domain.MembershipID, operationID string,
+) {
+	check, ok := ctx.Value(selfMembershipSuspensionKey{}).(*selfMembershipSuspension)
+	if !ok || check.operator != operator || check.account != account || check.membership != membership ||
+		!ids.IsValid(operationID, domain.PrefixOperationIAM) {
+		return
+	}
+	check.operation.CompareAndSwap(nil, &operationID)
+}
+
+func (s *selfMembershipSuspension) receipt(direct *operationpb.Operation) *operationpb.Operation {
+	if s == nil || !direct.GetDone() || direct.GetError() != nil {
+		return nil
+	}
+	id := s.operation.Load()
+	if id == nil || *id != direct.GetId() || direct.GetResponse().GetTypeUrl() != "type.googleapis.com/google.protobuf.Empty" ||
+		len(direct.GetResponse().GetValue()) != 0 {
+		return nil
+	}
+	// This command retired the login used by the ordinary owner read.
+	// Return the confirmed outcome of this invocation with no stored fields.
+	return AuthorReceipt(&operations.Operation{ID: *id, Done: true})
 }
 
 // Only RunCredentialIssue can put a one-time field on a completed Issue

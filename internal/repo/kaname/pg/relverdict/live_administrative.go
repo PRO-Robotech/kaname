@@ -12,6 +12,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzplan"
 	"github.com/PRO-Robotech/kaname/internal/hierarchy"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // ErrAdministrativeSourceUnconfirmed отличает неизвестное происхождение от
@@ -64,12 +65,13 @@ type AdministrativeVerifier func(context.Context, AdministrativeFact, *Administr
 // read Asker и обратные вопросы не изменяются; наружу передаётся узкий Check.
 type AdministrativeAsker struct {
 	*Asker
-	decision    func() time.Time
-	verifier    AdministrativeVerifier
-	boundary    AdministrativeReadBoundary
-	budget      *AdministrativeReadBudget
-	bound       bool
-	budgetBound bool
+	decision           func() time.Time
+	verifier           AdministrativeVerifier
+	boundary           AdministrativeReadBoundary
+	budget             *AdministrativeReadBudget
+	observeGrantExpiry func(time.Time)
+	bound              bool
+	budgetBound        bool
 }
 
 func NewAdministrativeAsker(tx pgx.Tx, plans PlanSource, decision func() time.Time, verifier AdministrativeVerifier) *AdministrativeAsker {
@@ -81,6 +83,14 @@ func NewAdministrativeAsker(tx pgx.Tx, plans PlanSource, decision func() time.Ti
 // Явный nil даёт отказ, а не новый бюджет для каждого вопроса.
 func (a *AdministrativeAsker) BindReadBudget(budget *AdministrativeReadBudget) {
 	a.budget, a.budgetBound = budget, true
+}
+
+// ObserveGrantExpiry reports the expiry of a grant or capability selected by
+// SQL for a successful verdict. A zero time represents a confirmed NULL expiry.
+// The verifier accounts for the expiry of materialized facts. Nil disables
+// observation.
+func (a *AdministrativeAsker) ObserveGrantExpiry(observe func(time.Time)) {
+	a.observeGrantExpiry = observe
 }
 
 func (a *AdministrativeAsker) Allowed(ctx context.Context, subject, typ, id, relation string, input map[string]any) (bool, error) {
@@ -97,7 +107,7 @@ func (a *AdministrativeAsker) Allowed(ctx context.Context, subject, typ, id, rel
 	// Условия читают тот же post-wait момент; caller context не меняется.
 	cond := administrativeContext(input, at)
 	in := Query{PreparedPlans: a.preparedPlans, DecisionAt: at, Subject: subject, ObjectType: typ, ObjectID: id, Relation: relation, Context: cond}
-	v, g, err := askAdministrativeBound(ctx, a.transaction, in, a.verifier, a.boundary, a.budget, a.bound)
+	v, g, err := askAdministrativeBound(ctx, a.transaction, in, a.verifier, a.boundary, a.budget, a.bound, a.observeGrantExpiry)
 	a.observe(g)
 	return v == Allow, err
 }
@@ -106,14 +116,27 @@ func (a *AdministrativeAsker) Allowed(ctx context.Context, subject, typ, id, rel
 // альтернативный держатель оказался бы неотличим от истёкшего. Keyset включает
 // condition JSON, сортируется COLLATE C и не зависит от порядка выдачи строк.
 func administrativeQuerySQL(labelTable string, nesting bool) (string, error) {
+	return administrativeQuerySQLWithExpiry(labelTable, nesting, false)
+}
+
+func administrativeQuerySQLWithExpiry(labelTable string, nesting, withGrantExpiry bool) (string, error) {
 	sql, err := verdictQuerySQL(labelTable, nesting)
 	if err != nil {
 		return "", err
 	}
+	const grantArmHead = "SELECT ''::text AS cond_name, '{}'::jsonb AS cond_params, rs.arm AS arm"
+	grantProjection := grantArmHead + ", ''::text AS object_type, ''::text AS object_id, ''::text AS relation, ''::text AS subject"
+	factProjection := factFreshnessArmSQL + ", f.object_type, f.object_id, f.relation, f.subject"
+	projection := "SELECT src.cond_name, src.cond_params, src.arm, src.object_type, src.object_id, src.relation, src.subject, src.cond_params::text"
+	if withGrantExpiry {
+		grantProjection += ", b.expires_at AS grant_expires_at"
+		factProjection += ", NULL::timestamptz"
+		projection += ", src.grant_expires_at"
+	}
 	replacements := [][2]string{
-		{"SELECT ''::text AS cond_name, '{}'::jsonb AS cond_params, rs.arm AS arm", "SELECT ''::text AS cond_name, '{}'::jsonb AS cond_params, rs.arm AS arm, ''::text AS object_type, ''::text AS object_id, ''::text AS relation, ''::text AS subject"},
-		{factFreshnessArmSQL + "\n      FROM kaname.relation_fact f", factFreshnessArmSQL + ", f.object_type, f.object_id, f.relation, f.subject\n      FROM kaname.relation_fact f"},
-		{"SELECT src.cond_name, src.cond_params, src.arm FROM (", "SELECT src.cond_name, src.cond_params, src.arm, src.object_type, src.object_id, src.relation, src.subject, src.cond_params::text FROM ("},
+		{grantArmHead, grantProjection},
+		{factFreshnessArmSQL + "\n      FROM kaname.relation_fact f", factProjection + "\n      FROM kaname.relation_fact f"},
+		{"SELECT src.cond_name, src.cond_params, src.arm FROM (", projection + " FROM ("},
 		{") src\nLIMIT $8::int", ") src\nWHERE (src.object_type COLLATE \"C\",src.object_id COLLATE \"C\",src.relation COLLATE \"C\",src.subject COLLATE \"C\",src.cond_name COLLATE \"C\",src.cond_params::text COLLATE \"C\") > ($14::text COLLATE \"C\",$15::text COLLATE \"C\",$16::text COLLATE \"C\",$17::text COLLATE \"C\",$18::text COLLATE \"C\",$19::text COLLATE \"C\")\nORDER BY src.object_type COLLATE \"C\",src.object_id COLLATE \"C\",src.relation COLLATE \"C\",src.subject COLLATE \"C\",src.cond_name COLLATE \"C\",src.cond_params::text COLLATE \"C\"\nLIMIT $8::int"},
 	}
 	for _, r := range replacements {
@@ -124,7 +147,7 @@ func administrativeQuerySQL(labelTable string, nesting bool) (string, error) {
 	}
 	return bindDecisionTime(sql)
 }
-func askAdministrativeBound(ctx context.Context, tx pgx.Tx, in Query, verify AdministrativeVerifier, boundary AdministrativeReadBoundary, budget *AdministrativeReadBudget, bound bool) (Verdict, Grounds, error) {
+func askAdministrativeBound(ctx context.Context, tx pgx.Tx, in Query, verify AdministrativeVerifier, boundary AdministrativeReadBoundary, budget *AdministrativeReadBudget, bound bool, observeGrantExpiry func(time.Time)) (Verdict, Grounds, error) {
 	var g Grounds
 	if err := ctx.Err(); err != nil {
 		return Unknown, g, err
@@ -164,7 +187,7 @@ func askAdministrativeBound(ctx context.Context, tx pgx.Tx, in Query, verify Adm
 		return Unknown, g, err
 	}
 	if isGrantCapabilityType(in.ObjectType) {
-		return askGrantCapability(ctx, tx, in)
+		return askGrantCapability(ctx, tx, in, observeGrantExpiry)
 	}
 	cat, nesting, err := catalogTypeName(ctx, tx, in.ObjectType)
 	if err != nil {
@@ -175,7 +198,7 @@ func askAdministrativeBound(ctx context.Context, tx pgx.Tx, in Query, verify Adm
 		return Unknown, g, err
 	}
 	g.LabelAxisTable = labels
-	sql, err := administrativeQuerySQL(labels, nesting)
+	sql, err := administrativeQuerySQLWithExpiry(labels, nesting, observeGrantExpiry != nil)
 	if err != nil {
 		return Unknown, g, err
 	}
@@ -212,11 +235,17 @@ func askAdministrativeBound(ctx context.Context, tx pgx.Tx, in Query, verify Adm
 		type candidate struct {
 			fact     AdministrativeFact
 			arm, raw string
+			expiry   pgtype.Timestamptz
 		}
 		page := make([]candidate, 0, pageLimit)
+		columns := 8
+		if observeGrantExpiry != nil {
+			columns++
+		}
 		for rows.Next() {
 			var c candidate
-			if e = rows.Scan(&c.fact.ConditionName, &c.fact.ConditionParameters, &c.arm, &c.fact.ObjectType, &c.fact.ObjectID, &c.fact.Relation, &c.fact.Subject, &c.raw); e != nil {
+			dest := [...]any{&c.fact.ConditionName, &c.fact.ConditionParameters, &c.arm, &c.fact.ObjectType, &c.fact.ObjectID, &c.fact.Relation, &c.fact.Subject, &c.raw, &c.expiry}
+			if e = rows.Scan(dest[:columns]...); e != nil {
 				break
 			}
 			page = append(page, c)
@@ -264,6 +293,14 @@ func askAdministrativeBound(ctx context.Context, tx pgx.Tx, in Query, verify Adm
 			if err = ctx.Err(); err != nil {
 				return Unknown, g, err
 			}
+			if observeGrantExpiry != nil && c.fact.ObjectType == "" {
+				if c.arm == "" {
+					return Unknown, g, ErrAdministrativeSourceUnconfirmed
+				}
+				if err := reportGrantExpiry(observeGrantExpiry, c.expiry, in.DecisionAt); err != nil {
+					return Unknown, g, err
+				}
+			}
 			if c.arm == "labels" {
 				g.LabelArm = true
 			}
@@ -283,6 +320,18 @@ func askAdministrativeBound(ctx context.Context, tx pgx.Tx, in Query, verify Adm
 		}
 		cursor = next
 	}
+}
+
+func reportGrantExpiry(observe func(time.Time), expiry pgtype.Timestamptz, decisionAt time.Time) error {
+	if !expiry.Valid {
+		observe(time.Time{})
+		return nil
+	}
+	if expiry.InfinityModifier != pgtype.Finite || expiry.Time.IsZero() || !expiry.Time.After(decisionAt) {
+		return fmt.Errorf("%w: SQL grant expiry is not a finite time after the decision", ErrAdministrativeSourceUnconfirmed)
+	}
+	observe(expiry.Time.UTC())
+	return nil
 }
 
 func administrativeContext(input map[string]any, at time.Time) map[string]any {

@@ -82,6 +82,9 @@ func (p *GroupMembershipParticipant) groupObjectWriter(ctx context.Context, kind
 			budget := &relverdict.AdministrativeReadBudget{}
 			if kind == "create" {
 				err = w.requireActiveEffect(ctx, g.AccountID, budget)
+				if err == nil {
+					err = prepareOperationCreation(ctx, w.tx, budget)
+				}
 			} else {
 				err = w.requireActiveGroup(ctx, g.ID, budget)
 				if kind == "reconcile" {

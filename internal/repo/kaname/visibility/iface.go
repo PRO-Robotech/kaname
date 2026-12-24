@@ -78,6 +78,20 @@ type Scope struct {
 	// spelling of the object type ("project", "iam_group", …). These are the
 	// candidates a subject has without reaching their account at all.
 	GrantedObjects map[string][]string
+
+	// RevisionAccounts and RevisionObjects keep the candidates before a
+	// membership restriction. A cursor can then observe their restoration.
+	RevisionAccounts     []string
+	RevisionObjects      map[string][]string
+	RevisionUnrestricted bool
+}
+
+// RevisionCandidates includes paths whose restoration can change a later page.
+func (s Scope) RevisionCandidates(kind string) (accounts, objects []string) {
+	if s.RevisionObjects != nil {
+		return s.RevisionAccounts, s.RevisionObjects[kind]
+	}
+	return s.ScopedAccounts, s.GrantedObjects[kind]
 }
 
 // PageScope — the narrowing handed to one resource's page read: a row is a

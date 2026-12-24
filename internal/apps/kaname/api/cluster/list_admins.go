@@ -17,15 +17,15 @@ import (
 
 // ListAdminsUseCase — reads all active cluster admin grants.
 type ListAdminsUseCase struct {
-	reader grantReader
+	readActive func(context.Context) ([]domain.ClusterAdminEntry, error)
 }
 
 // NewListAdminsUseCase — constructor.
 func NewListAdminsUseCase(r grantReader) *ListAdminsUseCase {
-	return &ListAdminsUseCase{reader: r}
+	return &ListAdminsUseCase{readActive: r.ListActive}
 }
 
 // Execute — returns the slice of active ClusterAdminEntry rows.
 func (uc *ListAdminsUseCase) Execute(ctx context.Context) ([]domain.ClusterAdminEntry, error) {
-	return uc.reader.ListActive(ctx)
+	return uc.readActive(ctx)
 }

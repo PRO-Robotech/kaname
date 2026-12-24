@@ -68,6 +68,12 @@ func (r *projectReader) List(ctx context.Context, f project.ListFilter) ([]domai
 	args := []any{}
 	argIdx := 1
 
+	if f.TenantUser != "" {
+		conditions = append(conditions, fmt.Sprintf("kaname.membership_access_allowed(account_id, $%d)", argIdx))
+		args = append(args, string(f.TenantUser))
+		argIdx++
+	}
+
 	if f.AccountID != "" {
 		conditions = append(conditions, fmt.Sprintf("account_id = $%d", argIdx))
 		args = append(args, string(f.AccountID))

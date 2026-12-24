@@ -189,6 +189,8 @@ func (p *CRUDWriters) prepareFullProjectCreation(ctx context.Context, tx pgx.Tx,
 	}
 	write.policyGuards = maps.Clone(plan.guards)
 	write.nativeRead = &protectedNativeRead{boundary: plan.native, global: true, budget: budget}
+	// The method and the complete effect use the same held OLD and decision.
+	write.startAuthorityWindow(grants.held.actor)
 	semantic := newSemanticAuthorityWriter(write, life.bundle)
 	issuer := &plannedSemanticWriteTx{semanticAuthorityWriteTx: semantic, actor: grants.held.actor, nativeDeclared: true}
 	if err := projectCreationMethod(ctx, issuer, grants.scopes[0], budget); err != nil {
@@ -196,6 +198,9 @@ func (p *CRUDWriters) prepareFullProjectCreation(ctx context.Context, tx pgx.Tx,
 	}
 	if err := grants.authorize(ctx, issuer, projections); err != nil {
 		return nil, err
+	}
+	if err := write.commandWindow.seal(write, grants.held.actor); err != nil {
+		return nil, projectCreationSourceError(err)
 	}
 	return newPreparedCRUDWriter(ctx, semantic, life, stage.encodedIntent)
 }
@@ -260,6 +265,9 @@ func projectCreationFullProtectedError(err error) error {
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
 		case "42501":
+			if pgErr.ConstraintName == "operation_creation_login" || pgErr.ConstraintName == "operation_standing_login" {
+				return iamerr.ErrPermissionDenied
+			}
 			if pgErr.ConstraintName == "project_create_apply" {
 				return iamerr.Wrapf(iamerr.ErrPermissionDenied, "Apply access label authority denied")
 			}

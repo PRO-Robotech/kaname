@@ -397,7 +397,8 @@ type ListSubjectsRequest struct {
 	// INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,3,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// Для продолжения передайте next_page_token из предыдущего ответа
-	// ListSubjects. Пустое значение запрашивает первую страницу. Некорректный
+	// ListSubjects с тем же входом, объектом, действием и фильтром субъекта.
+	// Пустое значение запрашивает первую страницу. Некорректный
 	// токен даёт INVALID_ARGUMENT (HTTP 400) с нарушением поля page_token.
 	PageToken string `protobuf:"bytes,4,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// Subject-type filter — when set, only return subjects of this type

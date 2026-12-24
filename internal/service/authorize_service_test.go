@@ -300,7 +300,7 @@ func TestAuthorizeBatchChecksCallerAuthorityBeforeVerdicts(t *testing.T) {
 		}
 		return nil
 	})
-	svc := NewAuthorizeService(AuthorizeServiceConfig{AccountDecisions: batchAuthorityDecisions{reader: struct{ DecisionReader }{}}})
+	svc := NewAuthorizeService(AuthorizeServiceConfig{AccountDecisions: batchAuthorityDecisions{reader: batchAnchorReader{}}})
 	results, err := svc.BatchCheck(ctx, checks)
 	if !errors.Is(err, iamerr.ErrPermissionDenied) || results != nil {
 		t.Fatalf("expected the last caller authority check to stop the batch, got %v, %v", results, err)

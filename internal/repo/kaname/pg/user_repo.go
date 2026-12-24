@@ -338,10 +338,11 @@ SELECT s.resource_id
 //	    из набора access_binding_subjects по индексу субъекта и области.
 //	    Выдача в статусе ACTIVE остаётся в этом снимке до перевода в REVOKED.
 //
-// UNION автоматически устраняет дубли.
+// Явная пауза пары аккаунт–пользователь скрывает (1) и (3) до чтения
+// тегов ролей. Владение остаётся отдельным источником. Выдача (3)
+// продолжает действовать и без строки членства.
 //
-// ─────────────────────────────────────────────────────────────────────────────
-// СОСТОЯНИЕ ЛИЧНОСТИ ОТСЕКАЕТ, СОСТОЯНИЕ ЧЛЕНСТВА — НЕТ, И ЭТО НЕ ИЗБЫТОЧНОСТЬ
+// UNION автоматически устраняет дубли.
 //
 // Источник (1) прежде читал `users.account_id … AND invite_status = 'ACTIVE'`,
 // то есть отсекал по состоянию ЛИЧНОСТИ. Зеркало 470001 переводит состояние
@@ -360,9 +361,11 @@ func (r *userReader) ListAccountsForUser(ctx context.Context, userID domain.User
 		  FROM memberships m
 		  JOIN users u ON u.id = m.user_id
 		 WHERE m.user_id = $1 AND m.state = 'ACTIVE' AND u.invite_status = 'ACTIVE'
+		   AND kaname.membership_access_allowed(m.account_id, m.user_id)
 		UNION
 		SELECT id FROM accounts WHERE owner_user_id = $1
-		UNION ` + activeUserAccountBindingsSQL
+		UNION ` + activeUserAccountBindingsSQL + `
+		   AND kaname.membership_access_allowed(s.resource_id, $1)`
 	query := candidates
 	if r.view {
 		query = "SELECT account_id FROM (" + candidates + ") memberships_and_grants JOIN kaname.active_account_ids USING (account_id)"

@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/loginmethod"
@@ -64,6 +65,22 @@ func isLoginMethodsTable(name string) bool { return name == loginMethodsTable }
 
 func isLoginMethodShareLockContext(where string) bool {
 	return strings.Contains(where, "LOCK TABLE ONLY kaname."+loginMethodsTable+" IN SHARE MODE NOWAIT")
+}
+
+// holdActiveLoginTOTP reports enrollment only. A matching row remains
+// locked through the caller's admission or final membership transaction.
+func holdActiveLoginTOTP(ctx context.Context, tx pgx.Tx, user domain.UserID) (bool, error) {
+	var active bool
+	err := tx.QueryRow(ctx, `SELECT true FROM ONLY kaname.`+loginMethodsTable+`
+ WHERE user_id=$1 AND kind='totp' AND state='active' FOR SHARE NOWAIT`, string(user)).Scan(&active)
+	if stderrors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	var conflict *pgconn.PgError
+	if stderrors.As(err, &conflict) && conflict.Code == "55P03" {
+		return false, iamerr.ErrAborted
+	}
+	return active, err
 }
 
 // LoginMethodRepo — хранилище способа входа и подтверждённости адреса.

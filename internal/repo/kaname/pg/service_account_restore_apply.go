@@ -88,7 +88,11 @@ func (w *serviceAccountRestoreApplyReader) CheckAccessLabelSource(ctx context.Co
 	if w == nil {
 		return false, kaname.SourceReadCost{}, kaname.ErrSourceUnconfirmed
 	}
-	return checkHeldRestoreApplySource(ctx, w, w.target, w.query, actor, at, c)
+	ok, cost, err := checkHeldRestoreApplySource(ctx, w, w.target, w.query, actor, at, c)
+	if err == nil && ok && w.query == serviceAccountRestoreApplySQL {
+		w.commandWindow.confirm(c.Binding.ExpiresAt)
+	}
+	return ok, cost, err
 }
 
 func checkHeldRestoreApplySource(ctx context.Context, owner accessLabelBindingSnapshotOwner, target domain.Subject, query string,

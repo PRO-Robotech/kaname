@@ -164,10 +164,20 @@ func forwardedOperationLogin(t *testing.T, base context.Context, admin *pgxpool.
 
 func forwardedOperationLoginACR(t *testing.T, base context.Context, admin *pgxpool.Pool, user, tag, acr string) (context.Context, domain.HumanSession) {
 	t.Helper()
+	return forwardedScopedOperationLogin(t, base, admin, user, tag, acr, domain.OperationScope{Global: true})
+}
+
+func forwardedScopedOperationLogin(t *testing.T, base context.Context, admin *pgxpool.Pool, user, tag, acr string, scope domain.OperationScope) (context.Context, domain.HumanSession) {
+	t.Helper()
 	session := hsSession(domain.UserID(user), ceremonyPad(tag), time.Now().UTC().Add(-time.Minute))
-	session.OperationScope = domain.OperationScope{Global: true}
+	session.OperationScope = scope
+	return forwardCreationSession(t, base, admin, session, acr), session
+}
+
+func forwardCreationSession(t *testing.T, base context.Context, admin *pgxpool.Pool, session domain.HumanSession, acr string) context.Context {
+	t.Helper()
 	hsIssue(t, pg.NewHumanSessionRepo(admin), session)
-	md := metadata.Pairs(principalwire.MetaPrincipalType, "user", principalwire.MetaPrincipalID, user,
+	md := metadata.Pairs(principalwire.MetaPrincipalType, "user", principalwire.MetaPrincipalID, string(session.UserID),
 		edgecredential.MetaSessionID, string(session.ID))
 	if acr != "" {
 		md.Set(principalwire.MetaTokenACR, acr)
@@ -188,7 +198,7 @@ func forwardedOperationLoginACR(t *testing.T, base context.Context, admin *pgxpo
 	_, err := handler(ctx, nil)
 	require.NoError(t, err)
 	require.NotNil(t, verified)
-	return verified, session
+	return verified
 }
 
 func TestOperationTarget_FullAccountCreationCommitsGeneration(t *testing.T) {

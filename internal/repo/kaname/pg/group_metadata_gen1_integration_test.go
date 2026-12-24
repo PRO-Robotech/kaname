@@ -31,7 +31,7 @@ import (
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 )
 
-func enrolledGroupMetadata(t *testing.T, r protocolRig) *kanamepg.EnrolledGroupMetadataWriter {
+func installGroupMetadataSeat(t *testing.T, r protocolRig) *kanamepg.EnrolledBindingMetadataWriter {
 	t.Helper()
 	seat, _, _ := roleActorFiniteLogin(t, r)
 	install, err := r.admin.Begin(r.ctx)
@@ -46,6 +46,12 @@ func enrolledGroupMetadata(t *testing.T, r protocolRig) *kanamepg.EnrolledGroupM
 	require.NoError(t, install.Commit(r.ctx))
 	base, err := kanamepg.NewEnrolledBindingMetadataWriter(r.ctx, r.repo, kanamepg.New(seat, nil), r.bundle)
 	require.NoError(t, err)
+	return base
+}
+
+func enrolledGroupMetadata(t *testing.T, r protocolRig) *kanamepg.EnrolledGroupMetadataWriter {
+	t.Helper()
+	base := installGroupMetadataSeat(t, r)
 	writer, err := kanamepg.NewEnrolledGroupMetadataWriter(r.ctx, base)
 	require.NoError(t, err)
 	return writer
@@ -214,7 +220,13 @@ func TestGroupGen1MetadataDowngradeKeepsRawGuard(t *testing.T) {
 	recipient := seedMemberUser(t, r.ctx, r.admin, r.a, "group-meta-down-recipient")
 	groupLifecycleBinding(t, r, r.a, recipient, "group_meta_down_read", domain.Rule{Module: "iam", Resources: []string{"group"}, Verbs: []string{"get"}, MatchLabels: map[string]string{"share": "yes"}})
 	require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
-	enrolledGroupMetadata(t, r)
+	base := installGroupMetadataSeat(t, r)
+	ready, err := kanamepg.RegistryGroupReadyForTest(r.ctx, base)
+	require.NoError(t, err)
+	require.True(t, ready)
+	current, err := kanamepg.NewEnrolledGroupMetadataWriter(r.ctx, base)
+	require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
+	require.Nil(t, current, "the current writer requires the operation port absent at RegistryTip")
 	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	provider := stagedMigrationProvider(t, db, source)

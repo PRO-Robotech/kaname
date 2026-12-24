@@ -13,6 +13,7 @@ import (
 	"fmt"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationchange"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -61,20 +62,30 @@ func (u *DeleteGroupUseCase) Execute(ctx context.Context, id domain.GroupID) (*o
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(ctx, op); err != nil {
+	worker, change, err := operationchange.AdmitResourceChange(ctx, u.opsRepo, op)
+	if err != nil {
 		return nil, err
 	}
 	actor := authzguard.PrincipalUserID(ctx)
-	accountID := string(g.AccountID)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		return u.doDelete(ctx, id, actor, accountID)
+	principal := operations.PrincipalFromContext(ctx)
+	operations.Run(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+		return u.doDelete(operationchange.ResourceWorker(ctx, worker, principal), id, actor, string(g.AccountID), change)
 	})
 	return &op, nil
 }
 
-func (u *DeleteGroupUseCase) doDelete(ctx context.Context, id domain.GroupID, actor, accountID string) (*anypb.Any, error) {
-	if err := u.lifecycleWriter.run(ctx, u.repo, kaname.GroupDelete, domain.Group{ID: id, AccountID: domain.AccountID(accountID)},
+func (u *DeleteGroupUseCase) doDelete(ctx context.Context, id domain.GroupID, actor, accountID string, change kaname.ResourceChange) (*anypb.Any, error) {
+	reply, err := anypb.New(&emptypb.Empty{})
+	if err != nil {
+		return nil, err
+	}
+	target := domain.Group{ID: id, AccountID: domain.AccountID(accountID)}
+	if err := u.lifecycleWriter.run(ctx, u.repo, kaname.GroupDelete, target,
 		func(ctx context.Context, w Writer) error {
+			finish, err := holdGroupChange(ctx, w, target, change)
+			if err != nil {
+				return err
+			}
 			if derr := w.GroupsW().Delete(ctx, id); derr != nil {
 				return derr
 			}
@@ -88,7 +99,7 @@ func (u *DeleteGroupUseCase) doDelete(ctx context.Context, id domain.GroupID, ac
 			if rerr := w.EmitReconcileEvent(ctx, shared.ReconcileEventDelete, "iam.group", string(id)); rerr != nil {
 				return rerr
 			}
-			return w.EmitAuditEvent(ctx, service.AuditEvent{
+			if err := w.EmitAuditEvent(ctx, service.AuditEvent{
 				EventType:       auditEventGroupDeleted,
 				TenantAccountID: accountID,
 				Payload: map[string]any{
@@ -97,9 +108,12 @@ func (u *DeleteGroupUseCase) doDelete(ctx context.Context, id domain.GroupID, ac
 					"resource_id":   string(id),
 					"account_id":    accountID,
 				},
-			})
+			}); err != nil {
+				return err
+			}
+			return finish(ctx, reply)
 		}); err != nil {
 		return nil, err
 	}
-	return anypb.New(&emptypb.Empty{})
+	return reply, nil
 }

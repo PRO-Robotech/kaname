@@ -307,6 +307,15 @@ func validCatalogWithdrawal(d catalogGrantDeclaration) bool {
 				"acc00000000000000001": &iamv1.RemoveUserFromAccountRequest{UserId: "usr00000000000000002", AccountId: "acc00000000000000001"},
 				"acc00000000000000002": &iamv1.RemoveUserFromAccountRequest{UserId: "usr00000000000000001", AccountId: "acc00000000000000002"},
 			})
+	case grantpolicy.TargetMembershipSuspensionWithdrawal:
+		return d.fullMethod == iamv1.MembershipService_Suspend_FullMethodName &&
+			d.coordinate == (catalogGrantVerb{"iam", "membership", "suspend"}) &&
+			d.effect == grantpolicy.ChangesHolders && d.contract.Annotations.Permission == "iam.memberships.suspend" &&
+			d.contract.Annotations.RequiredRelation == "member_remover" &&
+			validScopedCatalogWithdrawal(d, "member_remover", "account", "account_id", map[string]any{
+				"acc00000000000000001": &iamv1.SuspendMembershipRequest{AccountId: "acc00000000000000001", MembershipId: "mbr-00000000000000002"},
+				"acc00000000000000002": &iamv1.SuspendMembershipRequest{AccountId: "acc00000000000000002", MembershipId: "mbr-00000000000000001"},
+			})
 	case grantpolicy.TargetAccountSuspensionWithdrawal:
 		a := d.contract.Annotations
 		if d.fullMethod != iamv1.AccountService_Suspend_FullMethodName || d.coordinate != (catalogGrantVerb{"iam", "account", "suspend"}) ||
@@ -1301,6 +1310,7 @@ func TestCatalogGrantWithdrawalsJoinProduction(t *testing.T) {
 		{iamv1.InternalInteractiveClientService_Delete_FullMethodName, grantpolicy.ChangesHolders, true, catalogGrantVerb{"iam", "interactiveClient", "internaldelete"}},
 		{iamv1.UserService_Delete_FullMethodName, grantpolicy.ChangesHoldersAndTier, false, catalogGrantVerb{"iam", "user", "delete"}},
 		{iamv1.UserService_RemoveFromAccount_FullMethodName, grantpolicy.ChangesHoldersAndTier, false, catalogGrantVerb{"iam", "user", "removefromaccount"}},
+		{iamv1.MembershipService_Suspend_FullMethodName, grantpolicy.ChangesHolders, false, catalogGrantVerb{"iam", "membership", "suspend"}},
 		{iamv1.UserService_Block_FullMethodName, grantpolicy.ChangesHolders, false, catalogGrantVerb{"iam", "user", "block"}},
 		{iamv1.UserService_ResetAccessKeys_FullMethodName, grantpolicy.ChangesHolders, false, catalogGrantVerb{"iam", "user", "resetaccesskeys"}},
 		{iamv1.AccountService_Delete_FullMethodName, grantpolicy.ChangesHoldersAndTier, false, catalogGrantVerb{"iam", "account", "delete"}},
@@ -1420,6 +1430,8 @@ func TestCatalogGrantWithdrawalsJoinProduction(t *testing.T) {
 				expansionMethods = []string{iamv1.SAKeyService_Issue_FullMethodName}
 			case iamv1.UserService_Delete_FullMethodName, iamv1.UserService_RemoveFromAccount_FullMethodName:
 				expansionMethods = []string{iamv1.MembershipService_Create_FullMethodName}
+			case iamv1.MembershipService_Suspend_FullMethodName:
+				expansionMethods = []string{iamv1.MembershipService_Create_FullMethodName, iamv1.MembershipService_Resume_FullMethodName}
 			case iamv1.UserService_Block_FullMethodName, iamv1.UserService_ResetAccessKeys_FullMethodName:
 				expansionMethods = []string{iamv1.UserService_ResetSecondFactor_FullMethodName, iamv1.UserService_Unblock_FullMethodName}
 			case iamv1.AccountService_Delete_FullMethodName:

@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationchange"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/reconcile_outbox"
@@ -52,7 +53,12 @@ func (r *Repository) Reader(ctx context.Context) (kaname.Reader, error) {
 
 // Writer открывает read-write TX на master.
 func (r *Repository) Writer(ctx context.Context) (kaname.Writer, error) {
-	tx, err := r.master.BeginTx(ctx, pgx.TxOptions{})
+	options := pgx.TxOptions{}
+	marker, _ := ctx.Value(operationCreationKey{}).(operationCreation)
+	if marker.Session != "" || marker.standing != "" || operationchange.IsResourceWorker(ctx) {
+		options.IsoLevel = pgx.ReadCommitted
+	}
+	tx, err := r.master.BeginTx(ctx, options)
 	if err != nil {
 		return nil, mapErr(err, "", "")
 	}

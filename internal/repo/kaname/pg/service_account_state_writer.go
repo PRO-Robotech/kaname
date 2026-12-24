@@ -283,6 +283,9 @@ func (p *ServiceAccountStateWriters) open(ctx context.Context, request serviceAc
 			err = w.requireActiveEffect(ctx, stage.account, stage.plan.nativeBudget)
 		}
 		if err == nil {
+			// Bind the method and all restored grants to the same locked
+			// pre-image. A successful self-disable changes that image.
+			w.startAuthorityWindow(actor)
 			semantic := newSemanticAuthorityWriter(w, p.policy.bundle)
 			var allowed bool
 			allowed, err = semantic.SemanticRelationChecker().Check(ctx, subjectPolicyKey(actor), "v_update", "iam_service_account"+":"+request.id)
@@ -314,6 +317,9 @@ func (p *ServiceAccountStateWriters) open(ctx context.Context, request serviceAc
 				if errors.Is(err, kaname.ErrCapturedProducerInsufficient) {
 					err = iamerr.Wrapf(iamerr.ErrPermissionDenied, "Service account grant restoration denied")
 				}
+			}
+			if err == nil {
+				err = w.commandWindow.seal(w, actor)
 			}
 			if err == nil {
 				err = ctx.Err()

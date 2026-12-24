@@ -45,11 +45,14 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/pagetoken"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
@@ -73,6 +76,69 @@ func spNarrowRepo() *abFakeRepo {
 		spPriv(spBindForeign, "rol_e", "editor", "account", spAccB, domain.ScopeAccount),
 	})
 	return repo
+}
+
+type privilegePageRepo struct {
+	*abFakeRepo
+	list func(repoab.PageFilter) ([]domain.SubjectPrivilege, string, error)
+}
+
+func (r privilegePageRepo) Reader(ctx context.Context) (Reader, error) {
+	rd, err := r.abFakeRepo.Reader(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return privilegePageReader{rd, r.list}, nil
+}
+
+type privilegePageReader struct {
+	Reader
+	list func(repoab.PageFilter) ([]domain.SubjectPrivilege, string, error)
+}
+
+func (r privilegePageReader) AccessBindings() repoab.ReaderIface {
+	return privilegePageBindings{r.Reader.AccessBindings(), r.list}
+}
+
+type privilegePageBindings struct {
+	repoab.ReaderIface
+	list func(repoab.PageFilter) ([]domain.SubjectPrivilege, string, error)
+}
+
+func (r privilegePageBindings) ListSubjectPrivileges(_ context.Context, _ domain.SubjectType, _ domain.SubjectID, f repoab.PageFilter) ([]domain.SubjectPrivilege, string, error) {
+	return r.list(f)
+}
+
+func TestListSubjectPrivilegesContinuationAfterFiltering(t *testing.T) {
+	hidden := spPriv(spBindForeign, "rol_e", "editor", "account", spAccB, domain.ScopeAccount)
+	visible := spPriv(spBindHome, "rol_v---------------", "viewer", "account", spAccA, domain.ScopeAccount)
+	boundary := pagetoken.Cursor{CreatedAt: hidden.CreatedAt, ID: string(hidden.BindingID)}
+	inner := pagetoken.Encode(boundary)
+	repo := privilegePageRepo{abFakeRepo: spRepo(), list: func(f repoab.PageFilter) ([]domain.SubjectPrivilege, string, error) {
+		if f.PageToken == "" {
+			return []domain.SubjectPrivilege{hidden}, inner, nil
+		}
+		require.Equal(t, inner, f.PageToken, "repository receives the original keyset position")
+		return []domain.SubjectPrivilege{visible}, "", nil
+	}}
+	uc := NewListSubjectPrivilegesUseCase(repo).
+		WithRelationStore(&scopedFGA{allow: map[string]bool{"admin|account:" + spAccA: true}}, nil).
+		WithRelationQueries(spVisibleTo(spAdminID, spBindHome))
+	ctx := userCtxAB(spAdminID)
+	subject := domain.SubjectID(spMemberID)
+
+	first, next, err := uc.Execute(ctx, domain.SubjectTypeUser, subject, repoab.PageFilter{PageSize: 1})
+	require.NoError(t, err)
+	require.Empty(t, first)
+	require.NotEmpty(t, next, "an empty filtered page retains the repository continuation")
+	position, err := scopedpage.Parse(privilegesPagePrefix, next, 1)
+	require.NoError(t, err)
+	require.Equal(t, inner, pagetoken.Encode(*position))
+
+	second, next, err := uc.Execute(ctx, domain.SubjectTypeUser, subject, repoab.PageFilter{PageSize: 1, PageToken: next})
+	require.NoError(t, err)
+	require.Equal(t, []domain.SubjectPrivilege{visible}, second)
+	require.Empty(t, next)
 }
 
 // spIDs — идентификаторы выдач ответа, в порядке ответа.

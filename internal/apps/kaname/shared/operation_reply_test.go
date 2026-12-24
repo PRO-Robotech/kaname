@@ -19,7 +19,10 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/callerorigin"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -134,4 +137,90 @@ func TestOperationReply_PendingAndNonOperations(t *testing.T) {
 	})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 	require.Nil(t, out)
+}
+
+func TestOperationReply_ConfirmedSelfMembershipSuspensionReturnsMinimalReceipt(t *testing.T) {
+	const account, membership = "member-account", "mbr-00000000000000001"
+	principal := operations.Principal{Type: "user", ID: "usr_alice"}
+	operationID := ids.NewID(domain.PrefixOperationIAM)
+	request := &iamv1.SuspendMembershipRequest{AccountId: account, MembershipId: membership,
+		Reason: iamv1.SuspendMembershipRequest_REASON_ABUSE, IdempotencyKey: "self-suspend"}
+	confirm := func(ctx context.Context) {
+		ConfirmSelfMembershipSuspension(context.WithoutCancel(ctx), domain.UserID(principal.ID), account, membership, operationID)
+	}
+	for _, tc := range []struct {
+		name       string
+		method     string
+		unverified bool
+		readError  bool
+		confirm    func(context.Context)
+		change     func(*operationpb.Operation)
+		want       codes.Code
+	}{
+		{name: "confirmed", confirm: confirm},
+		{name: "no confirmation", want: codes.NotFound},
+		{name: "unverified", unverified: true, confirm: confirm, want: codes.NotFound},
+		{name: "owner read failed", readError: true, confirm: confirm, want: codes.Internal},
+		{name: "other RPC", method: iamv1.MembershipService_Resume_FullMethodName, confirm: confirm, want: codes.NotFound},
+		{name: "different operator", confirm: func(ctx context.Context) {
+			ConfirmSelfMembershipSuspension(ctx, "usr_other", account, membership, operationID)
+		}, want: codes.NotFound},
+		{name: "different account", confirm: func(ctx context.Context) {
+			ConfirmSelfMembershipSuspension(ctx, domain.UserID(principal.ID), "other-account", membership, operationID)
+		}, want: codes.NotFound},
+		{name: "different membership", confirm: func(ctx context.Context) {
+			ConfirmSelfMembershipSuspension(ctx, domain.UserID(principal.ID), account, "mbr-00000000000000002", operationID)
+		}, want: codes.NotFound},
+		{name: "different operation", confirm: confirm, change: func(out *operationpb.Operation) {
+			out.Id = ids.NewID(domain.PrefixOperationIAM)
+		}, want: codes.NotFound},
+		{name: "pending", confirm: confirm, change: func(out *operationpb.Operation) {
+			out.Done = false
+		}, want: codes.NotFound},
+		{name: "failed", confirm: confirm, change: func(out *operationpb.Operation) {
+			out.Result = &operationpb.Operation_Error{Error: status.New(codes.Aborted, "interrupted").Proto()}
+		}, want: codes.NotFound},
+		{name: "unexpected response", confirm: confirm, change: func(out *operationpb.Operation) {
+			out.GetResponse().Value = []byte{8, 1}
+		}, want: codes.NotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := operations.WithPrincipal(t.Context(), principal)
+			if !tc.unverified {
+				ctx = callerorigin.With(ctx, callerorigin.PresentedCredential)
+			}
+			method := tc.method
+			if method == "" {
+				method = iamv1.MembershipService_Suspend_FullMethodName
+			}
+			var repo operations.Repo = newOwnedOpsRepo(sampleOp())
+			if tc.readError {
+				repo = &replyOwnerReadFailure{ownedOpsRepo: newOwnedOpsRepo(sampleOp())}
+			}
+			link := OperationReplyUnary(repo)
+			got, err := link(ctx, request, &grpc.UnaryServerInfo{FullMethod: method}, func(inner context.Context, _ any) (any, error) {
+				if tc.confirm != nil {
+					tc.confirm(inner)
+				}
+				out := AuthorReceipt(&operations.Operation{ID: operationID, Done: true})
+				out.Metadata = &anypb.Any{TypeUrl: "private"}
+				if tc.change != nil {
+					tc.change(out)
+				}
+				return out, nil
+			})
+			require.Equal(t, tc.want, status.Code(err), "%v", err)
+			if tc.want != codes.OK {
+				require.Nil(t, got)
+				return
+			}
+			require.True(t, proto.Equal(AuthorReceipt(&operations.Operation{ID: operationID, Done: true}), got.(*operationpb.Operation)))
+		})
+	}
+}
+
+type replyOwnerReadFailure struct{ *ownedOpsRepo }
+
+func (*replyOwnerReadFailure) GetOwned(context.Context, string, operations.Owner) (*operations.Operation, error) {
+	return nil, status.Error(codes.Unavailable, "database unavailable")
 }

@@ -5,6 +5,22 @@ package domain
 
 import "time"
 
+// MembershipAccessChange identifies one membership within the named account.
+// The writer resolves the user and incarnation under its own locks.
+type MembershipAccessChange struct {
+	Account          AccountID
+	Membership       MembershipID
+	Reason           AccountAccessReason
+	Key              string
+	ExpectedRevision int64
+}
+
+func (c MembershipAccessChange) Valid() bool {
+	return c.Membership != "" && (AccountAccessChange{
+		Account: c.Account, Reason: c.Reason, Key: c.Key, ExpectedRevision: c.ExpectedRevision,
+	}).Valid()
+}
+
 // MembershipID — идентификатор членства, дефис-форма `mbr-<17>`.
 //
 // Он ВЫЧИСЛЯЕТСЯ из пары «человек × аккаунт» неизменяемой SQL-функцией без
@@ -57,6 +73,9 @@ type Membership struct {
 	AccountName AccountName
 	UserID      UserID
 	State       MembershipState
+	// Access describes only the current membership restriction. Historical
+	// operation results and pending invitations have no admission status.
+	Access *MembershipAccessStatus
 	// InvitedBy — кто пригласил. Это и есть след приглашения, ПЕРЕЖИВАЮЩИЙ вход:
 	// активация трогает состояние и отметку правки и не трогает это поле.
 	// Пусто у членства, заведённого не приглашением.
@@ -65,4 +84,9 @@ type Membership struct {
 	CreatedAt time.Time
 	// UpdatedAt — когда состояние менялось в последний раз.
 	UpdatedAt time.Time
+}
+
+type MembershipAccessStatus struct {
+	Suspended bool
+	Revision  int64
 }

@@ -85,7 +85,7 @@ func fullStartupRuntimePool(t *testing.T, ctx context.Context, owner *pgxpool.Po
 	login, password := fullStartupRestrictedLogin(t, ctx, owner)
 	_, err := owner.Exec(ctx, `SELECT kaname.authority_protocol_grant_runtime($1::regrole)`, login)
 	require.NoError(t, err)
-	_, err = owner.Exec(ctx, `GRANT EXECUTE ON FUNCTION kaname.operation_hold_active_account(text, uuid), kaname.account_access_lock(text,text,text,boolean), kaname.account_access_command(text,text,text,bytea,boolean,bigint,text,bytea,text), kaname.account_access_receipt_target(text,text) TO `+pgx.Identifier{login}.Sanitize())
+	_, err = owner.Exec(ctx, `GRANT EXECUTE ON FUNCTION kaname.operation_hold_active_account(text, uuid), kaname.operation_hold_login(text,text,text,text,text), kaname.account_access_lock(text,text,text,boolean), kaname.account_access_command(text,text,text,bytea,boolean,bigint,text,bytea,text), kaname.account_access_receipt_target(text,text) TO `+pgx.Identifier{login}.Sanitize())
 	require.NoError(t, err)
 	return fullStartupConnect(t, ctx, owner, login, password)
 }

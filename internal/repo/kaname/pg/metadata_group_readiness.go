@@ -21,6 +21,17 @@ WITH root AS (
       AND c.relowner=n.nspowner AND c.relkind='r' AND c.relpersistence='p'
 ), suspension AS (
     SELECT pg_catalog.to_regclass('kaname.authority_account_access_state') IS NOT NULL AS required
+), page_revisions AS (
+    -- Runtime has no USAGE on the private schema. Locate the two
+    -- relations in the catalog without resolving a private regclass.
+    SELECT EXISTS (SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                   WHERE n.nspname='kaname_history' AND c.relname IN ('page_revisions','page_changes'))
+        OR EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+                   WHERE (n.nspname='kaname_history' AND p.proname IN ('page_scopes','queue_page_changes','flush_page_changes'))
+                      OR (n.nspname='kaname' AND p.proname IN ('read_page_visibility','authority_metadata_group_access_label_ready_v5')))
+        OR EXISTS (SELECT FROM pg_catalog.pg_trigger t
+                   WHERE t.tgrelid=pg_catalog.to_regclass('kaname.groups')
+                     AND t.tgname IN ('page_changes_insert','page_changes_update','page_changes_delete','page_changes_truncate')) AS required
 ), guarded AS (
     SELECT EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace
                    WHERE p.proname IN ('authority_metadata_group_access_label_ready_v4',
@@ -36,7 +47,8 @@ WITH root AS (
         OR EXISTS (SELECT FROM pg_catalog.pg_trigger t
                    WHERE t.tgrelid=pg_catalog.to_regclass('kaname.groups')
                      AND t.tgname='group_gen1_metadata_grant')
-        OR pg_catalog.to_regclass('kaname.operation_live_instances') IS NOT NULL AS present
+        OR pg_catalog.to_regclass('kaname.operation_live_instances') IS NOT NULL
+        OR (SELECT required FROM page_revisions) AS present
 ), expected(signature, digest, result, argnames, definer, guarded_probe) AS (
     VALUES
         ('kaname.authority_metadata_group_access_label_ready_v1()',
@@ -59,7 +71,12 @@ WITH root AS (
     SELECT 'kaname.authority_metadata_group_access_label_ready_v4()',
            'cadf9f1bbc86dcdd0ea0f49c703c9dd5e581bd082b34a33302879f2440b09476',
            'pg_catalog.bool', NULL::text[], true, true
-    FROM suspension WHERE required
+    FROM suspension, page_revisions WHERE suspension.required OR page_revisions.required
+    UNION ALL
+    SELECT 'kaname.authority_metadata_group_access_label_ready_v5()',
+           'f7248380bcb44794ec48cf7ece39dbeb502f6b59173e3024c437ba3981397bbd',
+           'pg_catalog.bool', NULL::text[], true, true
+    FROM page_revisions WHERE required
 ), verified AS (
     SELECT p.oid
     FROM expected e JOIN pg_catalog.pg_proc p ON p.oid=pg_catalog.to_regprocedure(e.signature)
@@ -97,7 +114,7 @@ WITH root AS (
 )
 SELECT NOT EXISTS (SELECT FROM root) OR EXISTS (SELECT FROM installed),
        (SELECT count(*) FROM verified)=(SELECT count(*) FROM expected),
-       (SELECT present FROM guarded), (SELECT required FROM suspension)`
+       (SELECT present FROM guarded), (SELECT required FROM suspension), (SELECT required FROM page_revisions)`
 
 // WithInstalledGroupAccessLabels подключает Group-порт к подтверждённому FULL
 // контракту. Старые установки с закрытыми фасадами сохраняют обычные маски.
@@ -111,21 +128,23 @@ func (p *MetadataMutationWriters) WithInstalledGroupAccessLabels(ctx context.Con
 		if err := lockMetadataAuthority(ctx, tx); err != nil {
 			return err
 		}
-		var verified, guarded, suspension bool
-		if err := tx.QueryRow(ctx, groupReadinessCatalogSQL).Scan(&installed, &verified, &guarded, &suspension); err != nil {
+		var verified, guarded, suspension, pageRevisions bool
+		if err := tx.QueryRow(ctx, groupReadinessCatalogSQL).Scan(&installed, &verified, &guarded, &suspension, &pageRevisions); err != nil {
 			return err
 		}
-		if !installed {
+		if !installed && !pageRevisions {
 			return nil
 		}
-		if !verified {
+		if !verified || (pageRevisions && !suspension) {
 			return kaname.ErrSemanticIdentityUnavailable
 		}
 		query := `SELECT kaname.authority_metadata_group_access_label_ready_v1()`
-		if suspension {
-			// The state table requires v4 even if the trigger or probe is absent.
+		switch {
+		case pageRevisions:
+			query = `SELECT kaname.authority_metadata_group_access_label_ready_v5()`
+		case suspension:
 			query = `SELECT kaname.authority_metadata_group_access_label_ready_v4()`
-		} else if guarded {
+		case guarded:
 			query = `SELECT kaname.authority_metadata_group_access_label_ready_v3()`
 		}
 		var ready bool

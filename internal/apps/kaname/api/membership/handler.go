@@ -29,6 +29,7 @@ type Handler struct {
 	list   *ListMembershipsUseCase
 	mine   *ListMyMembershipsUseCase
 	create Creator
+	access AccessControl
 }
 
 // NewHandler провязывает сценарии чтения и порт создания членства.

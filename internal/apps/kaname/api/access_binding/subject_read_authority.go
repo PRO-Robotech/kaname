@@ -134,7 +134,7 @@ type subjectResolution struct {
 	miss      error
 }
 
-// subjectReadAuthority — ЕДИНЫЙ предикат допуска обоих чтений.
+// subjectReadAuthorityInAccount — ЕДИНЫЙ предикат допуска обоих чтений.
 //
 // Порядок шагов держит анти-оракул: существование субъекта резолвится, но
 // вердиктом не становится — оно возвращается ОТДЕЛЬНО, а полоса решается раньше.
@@ -143,12 +143,13 @@ type subjectResolution struct {
 // ответило «нет») · иная ошибка (хранилище не ответило). Последняя отказом в
 // правах не является и обязана доехать до вызывающего: за сужаемым чтением нет
 // пообъектной полосы края, которая сообщила бы о неполадке сама.
-func subjectReadAuthority(
+func subjectReadAuthorityInAccount(
 	ctx context.Context,
 	repo Repo,
 	relations clients.RelationStore,
 	subjectType domain.SubjectType,
 	subjectID domain.SubjectID,
+	account domain.AccountID,
 ) (subjectReadDecision, error) {
 	// 1. Анти-анонимный страж. Запись каталога у обоих чтений —
 	// `scope_filtered`, то есть край пропускает всякого аутентифицированного;
@@ -184,16 +185,21 @@ func subjectReadAuthority(
 		// Неполадка хранилища — не утверждение о субъекте.
 		return subjectReadDecision{}, err
 	}
+	inAccount := account == "" || res.accountID == account
 
 	// 4. Собственное чтение. Для группы «сам субъект» означает «состоит в ней»:
 	// членство и есть то, чем группа наделяет человека, поэтому её выдачи ему
 	// принадлежат так же, как свои.
-	self, err := callerIsSubject(ctx, repo, subjectType, subjectID)
-	if err != nil {
-		return subjectReadDecision{}, err
-	}
-	if self {
-		return subjectReadDecision{lane: subjectReadSelf, resolved: res}, nil
+	// A person's identity spans accounts. A group's membership or a service
+	// account's identity applies here only within its canonical account.
+	if subjectType == domain.SubjectTypeUser || inAccount {
+		self, err := callerIsSubject(ctx, repo, subjectType, subjectID)
+		if err != nil {
+			return subjectReadDecision{}, err
+		}
+		if self {
+			return subjectReadDecision{lane: subjectReadSelf, resolved: res}, nil
+		}
 	}
 
 	// 5. Надзор облака — ОДИН вопрос на запрос, вне какого-либо цикла.
@@ -213,7 +219,7 @@ func subjectReadAuthority(
 	// поэтому единственный авторитет над ним — плоский супер-гейт выше, и он
 	// только что ответил «нет». Все прочие получают ТОТ ЖЕ ответ, что и на
 	// субъекта в чужом аккаунте, — тождество ответов и закрывает оракул.
-	if !res.found {
+	if !res.found || !inAccount {
 		return subjectReadDecision{lane: subjectReadDenied, resolved: res}, authzguard.PermissionDenied()
 	}
 

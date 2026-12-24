@@ -152,6 +152,9 @@ type AuthorizeService struct {
 	decisions AccountDecisions
 	serial    bool
 	relations Authorizer
+	// Set only on the primary decision snapshot, after resolving membership
+	// access for the caller and the queried subject in the target account.
+	hideMembershipDenial func(CheckRequest) bool
 	// clusterAdmin checks the flat cluster:cluster_root#system_admin relation
 	// after an object-level denial or on a structural or unscoped fallback.
 	clusterAdmin authzguard.RelationChecker
@@ -473,7 +476,9 @@ func (s *AuthorizeService) checkInPass(ctx context.Context, req CheckRequest, ca
 		return result, derr
 	}
 	if denied {
-		result.DenyReasons = []string{DenyReasonEmailNotVerified}
+		if !p.hideDetails {
+			result.DenyReasons = []string{DenyReasonEmailNotVerified}
+		}
 		return result, nil
 	}
 	if p.denyReason != "" {
@@ -487,7 +492,9 @@ func (s *AuthorizeService) checkInPass(ctx context.Context, req CheckRequest, ca
 				return result, nil
 			}
 		}
-		result.DenyReasons = pathDenyReasons(p.subject, func() string { return p.denyReason })
+		if !p.hideDetails {
+			result.DenyReasons = pathDenyReasons(p.subject, func() string { return p.denyReason })
+		}
 		return result, nil
 	}
 
@@ -499,7 +506,7 @@ func (s *AuthorizeService) checkInPass(ctx context.Context, req CheckRequest, ca
 		return result, err
 	}
 	result.Allowed = allowed
-	if !allowed && req.Resource.Type != "membership" {
+	if !allowed && req.Resource.Type != "membership" && !p.hideDetails {
 		result.DenyReasons = pathDenyReasons(p.subject, func() string {
 			return denyReasonText(p.subject, p.relation, p.object, p.action,
 				s.readSubjectRelations(ctx, p.subject, p.object))
@@ -516,13 +523,14 @@ func (s *AuthorizeService) checkInPass(ctx context.Context, req CheckRequest, ca
 // местом об одном предмете, и разошлись бы они молча — в сторону, где партия
 // отвечает не то же, что тот же вопрос, заданный по одному.
 type checkPlan struct {
-	subject    string
-	relation   string
-	objectType string
-	objectID   string
-	object     string
-	action     string
-	condCtx    map[string]any
+	subject     string
+	relation    string
+	objectType  string
+	objectID    string
+	object      string
+	action      string
+	condCtx     map[string]any
+	hideDetails bool
 
 	// invalid — вход не назван. Это ОШИБКА пункта, а не отказ: вызывающий обязан
 	// отличать «спросил не то» от «доступа нет».
@@ -542,7 +550,7 @@ type checkPlan struct {
 //
 // Каталог — параметром по той же причине: у партии он ОДИН на весь проход.
 func (s *AuthorizeService) planCheck(ctx context.Context, req CheckRequest, now time.Time, facts *catalog.Facts) checkPlan {
-	p := checkPlan{subject: req.Subject, action: req.Action}
+	p := checkPlan{subject: req.Subject, action: req.Action, hideDetails: s.restrictedMembershipDenial(req)}
 
 	if p.invalid = validateDecisionQuestion(req); p.invalid != nil {
 		return p
@@ -609,6 +617,10 @@ func (s *AuthorizeService) planCheck(ctx context.Context, req CheckRequest, now 
 	// server-derived (forged client values stripped); see buildCondContext.
 	p.condCtx = buildCondContext(ctx, req.Context, now)
 	return p
+}
+
+func (s *AuthorizeService) restrictedMembershipDenial(req CheckRequest) bool {
+	return s.hideMembershipDenial != nil && s.hideMembershipDenial(req)
 }
 
 // verdict — ОКОНЧАТЕЛЬНЫЙ вердикт края.
@@ -832,7 +844,7 @@ func (s *AuthorizeService) CheckRelation(ctx context.Context, req CheckRelationR
 		if !ok {
 			return result, fmt.Errorf("Illegal argument object")
 		}
-		target := CheckRequest{Resource: ResourceRef{Type: typ, ID: id}}
+		target := CheckRequest{Subject: req.Subject, Resource: ResourceRef{Type: typ, ID: id}}
 		result, err = s.checkAccount(ctx, target, false, func(p *AuthorizeService) (*CheckResult, error) {
 			return p.CheckRelation(ctx, req)
 		})
@@ -844,12 +856,15 @@ func (s *AuthorizeService) CheckRelation(ctx context.Context, req CheckRelationR
 		}
 		return result, err
 	}
+	typ, id, _ := splitFGAObject(req.Object)
+	hideDetails := strings.HasPrefix(req.Object, "membership:") ||
+		s.restrictedMembershipDenial(CheckRequest{Subject: req.Subject, Resource: ResourceRef{Type: typ, ID: id}})
 	denied, derr := s.admissionDenied(ctx, req.Subject)
 	if derr != nil {
 		return result, derr
 	}
 	if denied {
-		if !strings.HasPrefix(req.Object, "membership:") {
+		if !hideDetails {
 			result.DenyReasons = []string{DenyReasonEmailNotVerified}
 		}
 		return result, nil
@@ -863,7 +878,7 @@ func (s *AuthorizeService) CheckRelation(ctx context.Context, req CheckRelationR
 		return result, err
 	}
 	result.Allowed = allowed
-	if !allowed && !strings.HasPrefix(req.Object, "membership:") {
+	if !allowed && !hideDetails {
 		// CheckRelation is the gateway/internal path — same rich-deny format as the
 		// public Check (no `action` available here, so the action segment is omitted).
 		result.DenyReasons = pathDenyReasons(req.Subject, func() string {
@@ -988,7 +1003,7 @@ func (s *AuthorizeService) batchCheck(ctx context.Context, reqs []CheckRequest) 
 	// Wait for all workers before touching any result slots.
 	defer func() {
 		for i, r := range out {
-			if r != nil && reqs[i].Resource.Type == "membership" {
+			if r != nil && (reqs[i].Resource.Type == "membership" || s.restrictedMembershipDenial(reqs[i])) {
 				r.DenyReasons = nil
 			}
 		}
@@ -1309,6 +1324,10 @@ func (s *AuthorizeService) resolveRun(ctx context.Context, run *batchRun, caMemo
 			out[i] = &CheckResult{Allowed: true, CheckedAt: now}
 			continue
 		}
+		if plans[i].hideDetails {
+			out[i] = &CheckResult{CheckedAt: now}
+			continue
+		}
 		denied = append(denied, i)
 		deniedIDs = append(deniedIDs, plans[i].objectID)
 	}
@@ -1349,8 +1368,10 @@ type ListSubjectsRequest struct {
 	ResourceID        string
 	Action            string
 	PageSize          int
-	PageToken         string
+	PageToken         string // repository position for callers of the service directly
 	SubjectTypeFilter string
+	Cursor            *ListSubjectsCursor // public continuation, checked on the verdict snapshot
+	ModulePeerID      string              // verified workload identity for a request without a named principal
 }
 
 // ListSubjectsResult — output.
@@ -1364,25 +1385,42 @@ func (s *AuthorizeService) ListSubjects(ctx context.Context, req ListSubjectsReq
 	if req.ResourceType == "membership" || grantcapability.IsInternalObjectType(req.ResourceType) {
 		return nil, fmt.Errorf("Illegal argument resource.type %q", req.ResourceType)
 	}
-	if s.relations == nil {
+	if s.relations == nil && s.decisions == nil {
 		return nil, fmt.Errorf("%w: authz unavailable", iamerr.ErrUnavailable)
 	}
 	if req.PageSize > 1000 {
 		return nil, fmt.Errorf("Illegal argument page_size %d > 1000", req.PageSize)
 	}
 	relation := s.listSubjectsRelation(s.catalogFacts(ctx), req.Action, req.ResourceType)
+	var actionErr error
 	if relation == "" {
-		return nil, fmt.Errorf("Illegal argument action %q", req.Action)
+		actionErr = fmt.Errorf("Illegal argument action %q", req.Action)
+		// In the pinned transport path, the caller's authority used to be
+		// checked before the service validated this action.
+		if s.decisions == nil || enumerationCallerAuthority(ctx) == nil {
+			return nil, actionErr
+		}
 	}
 	if s.decisions != nil {
 		var page *ListSubjectsResult
-		err := s.withAccountDecisions(ctx, []ResourceRef{{Type: req.ResourceType, ID: req.ResourceID}}, func(p *AuthorizeService, _ DecisionReader, active []bool) error {
-			if !active[0] {
-				return iamerr.ErrPermissionDenied
+		target := ResourceRef{Type: req.ResourceType, ID: req.ResourceID}
+		err := s.withAccountDecisions(ctx, []ResourceRef{target}, func(p *AuthorizeService, reader DecisionReader, active []bool) error {
+			login, scope, err := authorizeEnumeration(ctx, reader, target, active[0])
+			if err != nil {
+				return err
 			}
-			var e error
-			page, e = p.ListSubjects(ctx, req)
-			return e
+			if actionErr != nil {
+				return actionErr
+			}
+			traversal := listSubjectsPage{request: req, login: login, scope: scope}
+			if req.Cursor != nil {
+				traversal.visibility, err = enumerationVisibility(ctx, reader, scope, target.Type)
+				if err != nil {
+					return err
+				}
+			}
+			page, err = p.listSubjectsPage(ctx, relation, traversal)
+			return err
 		})
 		if err != nil {
 			return nil, err
@@ -1392,7 +1430,20 @@ func (s *AuthorizeService) ListSubjects(ctx context.Context, req ListSubjectsReq
 		}
 		return page, nil
 	}
-	subs, next, err := s.relations.ListSubjects(ctx, req.ResourceType, req.ResourceID, relation, req.PageSize, req.PageToken)
+	login, err := enumerationLogin(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	return s.listSubjectsPage(ctx, relation, listSubjectsPage{request: req, login: login})
+}
+
+func (s *AuthorizeService) listSubjectsPage(ctx context.Context, relation string, traversal listSubjectsPage) (*ListSubjectsResult, error) {
+	req := traversal.request
+	after, err := traversal.unwrap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	subs, next, err := s.relations.ListSubjects(ctx, req.ResourceType, req.ResourceID, relation, req.PageSize, after)
 	if err != nil {
 		return nil, fmt.Errorf("authz listSubjects: %w", err)
 	}
@@ -1408,7 +1459,11 @@ func (s *AuthorizeService) ListSubjects(ctx context.Context, req ListSubjectsReq
 		}
 		subs = filtered
 	}
-	return &ListSubjectsResult{Subjects: subs, NextPageToken: next}, nil
+	token, err := traversal.wrap(ctx, next)
+	if err != nil {
+		return nil, err
+	}
+	return &ListSubjectsResult{Subjects: subs, NextPageToken: token}, nil
 }
 
 // ExpandRequest — input.
@@ -1439,17 +1494,18 @@ func (s *AuthorizeService) ExpandRelations(ctx context.Context, req ExpandReques
 	if req.ResourceType == "membership" || grantcapability.IsInternalObjectType(req.ResourceType) {
 		return nil, fmt.Errorf("Illegal argument resource.type %q", req.ResourceType)
 	}
-	if s.relations == nil {
+	if s.relations == nil && s.decisions == nil {
 		return nil, fmt.Errorf("%w: authz unavailable", iamerr.ErrUnavailable)
 	}
 	if s.decisions != nil {
 		var page *ExpandResult
-		err := s.withAccountDecisions(ctx, []ResourceRef{{Type: req.ResourceType, ID: req.ResourceID}}, func(p *AuthorizeService, _ DecisionReader, active []bool) error {
-			if !active[0] {
-				return iamerr.ErrPermissionDenied
+		target := ResourceRef{Type: req.ResourceType, ID: req.ResourceID}
+		err := s.withAccountDecisions(ctx, []ResourceRef{target}, func(p *AuthorizeService, reader DecisionReader, active []bool) error {
+			if _, _, err := authorizeEnumeration(ctx, reader, target, active[0]); err != nil {
+				return err
 			}
 			var e error
-			page, e = p.ExpandRelations(ctx, req)
+			page, e = p.expandRelations(ctx, req)
 			return e
 		})
 		if err != nil {
@@ -1460,6 +1516,13 @@ func (s *AuthorizeService) ExpandRelations(ctx context.Context, req ExpandReques
 		}
 		return page, nil
 	}
+	if _, err := enumerationLogin(ctx, nil); err != nil {
+		return nil, err
+	}
+	return s.expandRelations(ctx, req)
+}
+
+func (s *AuthorizeService) expandRelations(ctx context.Context, req ExpandRequest) (*ExpandResult, error) {
 	subjects, err := s.relations.Sources(ctx, req.ResourceType, req.ResourceID, req.Relation)
 	if err != nil {
 		return nil, fmt.Errorf("authz expand: %w", err)

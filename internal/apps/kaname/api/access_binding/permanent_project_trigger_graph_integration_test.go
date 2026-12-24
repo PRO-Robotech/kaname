@@ -105,6 +105,7 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 	if census := ppTriggerGraphCensus(funcs, roots); len(census) != 0 {
 		t.Errorf("непроверенный callback graph:\n%s", strings.Join(census, "\n"))
 	}
+	assertPPMembershipPageAttachments(t, w)
 	var bad int
 	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM pg_constraint WHERE contype='f'
         AND conrelid IN ('kaname.resource_mirror'::regclass,'kaname.resource_parent_edge'::regclass,'kaname.registration_catalog_fence'::regclass)`).Scan(&bad))
@@ -125,8 +126,8 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
         AND c.relkind='r' AND NOT (c.relispartition OR c.relhassubclass OR c.relrowsecurity OR c.relforcerowsecurity)
         AND NOT EXISTS (SELECT FROM pg_rewrite r WHERE r.ev_class=c.oid)`).Scan(&projectionTables))
 	require.Equal(t, 6, projectionTables)
-	// Остаток графа включает 16 AFTER STATEMENT epoch, два metadata, два withdrawal
-	// и четыре Iori registration callback. Для каждого закреплены имя, функция,
+	// Остаток графа включает AFTER STATEMENT epoch и page callbacks, два metadata,
+	// два withdrawal и четыре Iori registration callback. Для каждого закреплены имя, функция,
 	// событие, режим, transition tables, наличие условия и число аргументов.
 	var callbacks []string
 	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT array_agg(
@@ -154,6 +155,10 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 		"resource_mirror|iori_registration_insert|kaname.iori_registration_capture()|5|A|||0|true|false|false",
 		"resource_mirror|iori_registration_no_truncate|kaname.iori_registration_capture()|34|A|||0|false|false|false",
 		"resource_mirror|iori_registration_update|kaname.iori_registration_capture()|17|A|||0|true|false|false",
+		"resource_mirror|page_changes_delete|kaname_history.queue_page_changes()|8|A|old_page_rows||0|false|false|false",
+		"resource_mirror|page_changes_insert|kaname_history.queue_page_changes()|4|A||new_page_rows|0|false|false|false",
+		"resource_mirror|page_changes_truncate|kaname_history.queue_page_changes()|32|A|||0|false|false|false",
+		"resource_mirror|page_changes_update|kaname_history.queue_page_changes()|16|A|old_page_rows|new_page_rows|0|false|false|false",
 		"resource_mirror|policy_epoch_delete|kaname.authority_policy_changed()|8|O|old_policy_rows||0|false|false|false",
 		"resource_mirror|policy_epoch_insert|kaname.authority_policy_changed()|4|O||new_policy_rows|0|false|false|false",
 		"resource_mirror|policy_epoch_truncate|kaname.authority_policy_changed()|32|O|||0|false|false|false",
@@ -164,11 +169,15 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 		"resource_parent_edge|binding_epoch_insert|kaname.authority_binding_epoch_changed()|4|O||new_epoch_rows|0|false|false|false",
 		"resource_parent_edge|binding_epoch_truncate|kaname.authority_binding_epoch_changed()|32|O|||0|false|false|false",
 		"resource_parent_edge|binding_epoch_update|kaname.authority_binding_epoch_changed()|16|O|old_epoch_rows|new_epoch_rows|0|false|false|false",
+		"resource_parent_edge|page_changes_delete|kaname_history.queue_page_changes()|8|A|old_page_rows||0|false|false|false",
+		"resource_parent_edge|page_changes_insert|kaname_history.queue_page_changes()|4|A||new_page_rows|0|false|false|false",
+		"resource_parent_edge|page_changes_truncate|kaname_history.queue_page_changes()|32|A|||0|false|false|false",
+		"resource_parent_edge|page_changes_update|kaname_history.queue_page_changes()|16|A|old_page_rows|new_page_rows|0|false|false|false",
 		"resource_parent_edge|policy_epoch_delete|kaname.authority_policy_changed()|8|O|old_policy_rows||0|false|false|false",
 		"resource_parent_edge|policy_epoch_insert|kaname.authority_policy_changed()|4|O||new_policy_rows|0|false|false|false",
 		"resource_parent_edge|policy_epoch_truncate|kaname.authority_policy_changed()|32|O|||0|false|false|false",
 		"resource_parent_edge|policy_epoch_update|kaname.authority_policy_changed()|16|O|old_policy_rows|new_policy_rows|0|false|false|false",
-	}, callbacks, "ожидаются точные epoch, metadata, withdrawal и Iori registration callbacks")
+	}, callbacks, "ожидаются точные epoch, page, metadata, withdrawal и Iori registration callbacks")
 	// Prove the exact WHEN expression and unrestricted column set of both metadata triggers.
 	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM pg_catalog.pg_trigger t
  WHERE t.tgrelid='kaname.resource_mirror'::regclass AND t.tgattr=''::int2vector AND t.tgconstraint=0
@@ -212,6 +221,110 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
         AND conrelid IN ('kaname.catalog_resource'::regclass,'kaname.registration_catalog_fence'::regclass)
         AND pg_get_constraintdef(oid) LIKE '%kaname.%'`).Scan(&bad))
 	require.Zero(t, bad, "catalog/witness checks cannot hide custom callbacks")
+}
+
+type ppMembershipPageAttachment struct {
+	table, name, function     string
+	event                     int16
+	oldRows, newRows, columns string
+	deferred                  bool
+}
+
+func assertPPMembershipPageAttachments(t *testing.T, w *ppWorld) {
+	t.Helper()
+	// 20261224044000 names 16 graph sources and six separate role projection
+	// tables. Each source sends its own old/new transition rows to the queue.
+	var expected []ppMembershipPageAttachment
+	for _, table := range []string{
+		"accounts", "projects", "roles", "groups", "service_accounts", "memberships", "grant_delegations",
+		"cluster_admin_grants", "group_members", "access_bindings", "access_binding_subjects",
+		"access_binding_target_members", "access_binding_emitted_tuples", "resource_mirror", "resource_parent_edge", "relation_fact",
+		"role_rule_selectors", "role_selector_verbs_pending", "role_verb", "role_rule_ref", "role_create_binding_rule", "role_bind_role_rule",
+	} {
+		for _, change := range []struct {
+			name             string
+			event            int16
+			oldRows, newRows string
+		}{
+			{"page_changes_insert", 4, "", "new_page_rows"},
+			{"page_changes_update", 16, "old_page_rows", "new_page_rows"},
+			{"page_changes_delete", 8, "old_page_rows", ""},
+			{"page_changes_truncate", 32, "", ""},
+		} {
+			expected = append(expected, ppMembershipPageAttachment{
+				table: "kaname." + table, name: change.name, function: "kaname_history.queue_page_changes()",
+				event: change.event, oldRows: change.oldRows, newRows: change.newRows,
+			})
+		}
+	}
+	expected = append(expected,
+		ppMembershipPageAttachment{table: "kaname_history.page_changes", name: "page_changes_flush",
+			function: "kaname_history.flush_page_changes()", event: 5, deferred: true},
+		ppMembershipPageAttachment{table: "kaname.memberships", name: "membership_instance_changed",
+			function: "kaname_history.track_membership()", event: 29, columns: "id,user_id,account_id,state"},
+		ppMembershipPageAttachment{table: "kaname.memberships", name: "membership_instances_truncated",
+			function: "kaname_history.track_membership()", event: 32},
+		ppMembershipPageAttachment{table: "kaname.human_sessions", name: "operation_session_membership",
+			function: "kaname.bind_membership_generation()", event: 23, columns: "operation_membership_generation,operation_scope"},
+	)
+	rows, err := w.pool.Query(w.ctx, `SELECT n.nspname||'.'||c.relname,t.tgname,
+   f.nspname||'.'||p.proname||'('||pg_catalog.pg_get_function_identity_arguments(p.oid)||')',
+   t.tgtype,coalesce(t.tgoldtable::text,''),coalesce(t.tgnewtable::text,''),
+   coalesce(array_to_string(ARRAY(SELECT a.attname::text
+       FROM pg_catalog.unnest(t.tgattr::smallint[]) WITH ORDINALITY AS col(attnum,ord)
+       JOIN pg_catalog.pg_attribute a ON a.attrelid=t.tgrelid AND a.attnum=col.attnum ORDER BY col.ord),','),''),
+   t.tgconstraint<>0,
+   NOT t.tgisinternal AND t.tgenabled='A' AND t.tgparentid=0
+      AND t.tgconstrrelid=0 AND t.tgconstrindid=0 AND t.tgqual IS NULL
+      AND t.tgnargs=0 AND octet_length(t.tgargs)=0
+      AND CASE WHEN t.tgconstraint=0 THEN NOT t.tgdeferrable AND NOT t.tginitdeferred
+          ELSE coalesce(t.tgdeferrable AND t.tginitdeferred AND x.contype='t'
+               AND x.conrelid=t.tgrelid AND x.conname=t.tgname AND x.condeferrable AND x.condeferred,false) END
+ FROM pg_catalog.pg_trigger t
+ JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+ JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+ JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
+ JOIN pg_catalog.pg_namespace f ON f.oid=p.pronamespace
+ LEFT JOIN pg_catalog.pg_constraint x ON x.oid=t.tgconstraint
+ WHERE t.tgfoid IN ('kaname_history.queue_page_changes()'::regprocedure,'kaname_history.flush_page_changes()'::regprocedure,
+                    'kaname_history.track_membership()'::regprocedure,'kaname.bind_membership_generation()'::regprocedure)
+    OR t.tgname IN ('page_changes_insert','page_changes_update','page_changes_delete','page_changes_truncate',
+                    'page_changes_flush','membership_instance_changed','membership_instances_truncated','operation_session_membership')
+    OR (n.nspname='kaname_history' AND c.relname IN ('page_changes','page_revisions',
+        'membership_instances','membership_access','membership_changes'))`)
+	require.NoError(t, err)
+	var installed []ppMembershipPageAttachment
+	for rows.Next() {
+		var a ppMembershipPageAttachment
+		var valid bool
+		require.NoError(t, rows.Scan(&a.table, &a.name, &a.function, &a.event, &a.oldRows, &a.newRows, &a.columns, &a.deferred, &valid))
+		require.True(t, valid, "%s/%s attachment mode", a.table, a.name)
+		installed = append(installed, a)
+	}
+	require.NoError(t, rows.Err())
+	rows.Close()
+	require.ElementsMatch(t, expected, installed, "membership and page revision trigger attachments")
+
+	// Writes from the reviewed bodies land in these tables. Their only
+	// callback is the deferred queue drain covered by the exact inventory.
+	var privateTables int
+	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM pg_catalog.pg_class c
+ WHERE c.relnamespace='kaname_history'::regnamespace
+   AND c.relname IN ('page_changes','page_revisions','membership_instances','membership_access','membership_changes')
+   AND c.relkind='r' AND c.relpersistence='p'
+   AND NOT (c.relhasrules OR c.relrowsecurity OR c.relforcerowsecurity OR c.relispartition)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_rewrite r WHERE r.ev_class=c.oid)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits i WHERE c.oid IN (i.inhparent,i.inhrelid))
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint k WHERE k.contype='f' AND c.oid IN (k.conrelid,k.confrelid))
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_proc p ON p.oid=d.refobjid
+                   WHERE d.refclassid='pg_catalog.pg_proc'::regclass AND p.pronamespace<>'pg_catalog'::regnamespace
+                     AND ((d.classid='pg_catalog.pg_constraint'::regclass AND EXISTS
+                              (SELECT FROM pg_catalog.pg_constraint k WHERE k.oid=d.objid AND k.conrelid=c.oid))
+                       OR (d.classid='pg_catalog.pg_attrdef'::regclass AND EXISTS
+                              (SELECT FROM pg_catalog.pg_attrdef a WHERE a.oid=d.objid AND a.adrelid=c.oid))
+                       OR (d.classid='pg_catalog.pg_class'::regclass AND EXISTS
+                              (SELECT FROM pg_catalog.pg_index i WHERE i.indexrelid=d.objid AND i.indrelid=c.oid))))`).Scan(&privateTables))
+	require.Equal(t, 5, privateTables, "private revision and membership tables have the reviewed callback graph")
 }
 
 type ppTriggerFunction struct{ name, body, language, signature string }

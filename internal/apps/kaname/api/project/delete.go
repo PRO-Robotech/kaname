@@ -29,6 +29,7 @@ import (
 	"fmt"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationchange"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -92,7 +93,7 @@ func (u *DeleteProjectUseCase) Execute(ctx context.Context, id domain.ProjectID)
 	accountID := string(proj.AccountID)
 	crudPrincipal := operations.PrincipalFromContext(ctx)
 	operations.Run(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		ctx = operations.WithPrincipal(ctx, crudPrincipal)
+		ctx = operationchange.ResourceWorker(ctx, worker, crudPrincipal)
 		return u.doDelete(ctx, id, actor, accountID, change)
 	})
 	return &op, nil

@@ -12,15 +12,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/PRO-Robotech/corelib/principalwire"
 	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
-	"github.com/PRO-Robotech/kaname/internal/edgecredential"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -243,10 +240,95 @@ func TestMembershipReadsRespectTheIssuedAccount(t *testing.T) {
 	})
 }
 
-func membershipForwardedSession(ctx context.Context, login codeScene) context.Context {
-	return metadata.NewIncomingContext(ctx, metadata.Pairs(
-		principalwire.MetaPrincipalType, "user",
-		principalwire.MetaPrincipalID, login.ctx.UserID,
-		edgecredential.MetaSessionID, login.ctx.SessionID,
-	))
+// Current projections share the same state and revision even when a
+// member no longer has tenant rights. The invitation lifecycle is separate.
+func TestMembershipReadsExposeOnlyCurrentPairStatus(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	pool := hsPool(t)
+	ctx := context.Background()
+	logins := operationLoginsWithScope(t, pool, true)
+	repo := pg.New(pool, nil)
+	user := domain.UserID(logins.first.ctx.UserID)
+	a, b := logins.b, logins.a
+	global := logins.presented(t, logins.first)
+	oldA := logins.presented(t, logins.second)
+	// ceremonyScene uses tag length in the synthetic session digest.
+	viewer := ceremonyScene(t, ctx, pool, "msv0237").UserID
+	admin := globalOperationLogin(t, ctx, pool, pool, viewer, "msv003")
+	_, err := pool.Exec(ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject)
+   VALUES ('account',$1,'viewer',$2),('account',$1,'viewer',$3)`, a, "user:"+viewer, "user:"+string(user))
+	require.NoError(t, err)
+	plans, err := authzmodel.Shared()
+	require.NoError(t, err)
+	primary := pg.NewPrimaryAccountDecisions(pool, plans)
+	h := membershipapp.NewHandler(membershipapp.NewGetMembershipUseCase(primary),
+		membershipapp.NewListMembershipsUseCase(primary), membershipapp.NewListMyMembershipsUseCase(repo), nil)
+	var mid, generation string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT membership_id,generation::text FROM kaname_history.membership_instances
+   WHERE account_id=$1 AND user_id=$2`, a, user).Scan(&mid, &generation))
+	other := seedMembershipRow(t, ctx, pool, user, b, domain.MembershipStateActive, "", time.Now().UTC())
+	pendingUser := mustSeedUser(t, ctx, pool, "membership-pending-test")
+	pendingID := seedMembershipRow(t, ctx, pool, pendingUser, a, domain.MembershipStatePending, "", time.Now().UTC())
+	req := &iamv1.GetMembershipRequest{AccountId: string(a), MembershipId: mid}
+	read := func(suspended bool, revision int64) {
+		t.Helper()
+		current, err := h.Get(admin, req)
+		require.NoError(t, err)
+		require.Equal(t, iamv1.Membership_ACTIVE, current.GetState())
+		require.NotNil(t, current.GetAccess())
+		require.Equal(t, suspended, current.GetAccess().GetSuspended())
+		require.Equal(t, revision, current.GetAccess().GetRevision())
+		require.Equal(t, 2, current.GetAccess().ProtoReflect().Descriptor().Fields().Len(), "no reason, actor, admission, or operation")
+		rows, err := h.List(admin, &iamv1.ListMembershipsRequest{AccountId: string(a), PageSize: 100})
+		require.NoError(t, err)
+		listed := map[string]*iamv1.Membership{}
+		for _, m := range rows.GetMemberships() {
+			listed[m.GetId()] = m
+		}
+		require.True(t, proto.Equal(current, listed[mid]))
+		require.Equal(t, iamv1.Membership_PENDING, listed[string(pendingID)].GetState())
+		require.Nil(t, listed[string(pendingID)].GetAccess())
+		own, err := h.ListMine(global, &iamv1.ListMyMembershipsRequest{PageSize: 100})
+		require.NoError(t, err)
+		mine := map[string]*iamv1.Membership{}
+		for _, m := range own.GetMemberships() {
+			mine[m.GetId()] = m
+		}
+		require.True(t, proto.Equal(current, mine[mid]))
+		require.NotContains(t, mine, string(pendingID))
+		require.NotNil(t, mine[string(other)].GetAccess())
+		require.False(t, mine[string(other)].GetAccess().GetSuspended())
+		require.Zero(t, mine[string(other)].GetAccess().GetRevision())
+	}
+	change := func(tag string, before int, paused bool) {
+		t.Helper()
+		var id string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT kaname_history.record_membership_access(
+      $1,sha256(convert_to($2,'UTF8')),$2,$3,$4,$5,$6::uuid,$7,$8,
+      CASE WHEN $8 THEN 'ABUSE' ELSE 'ABUSE_RESOLVED' END)`,
+			viewer, tag, mid, a, user, generation, before, paused).Scan(&id))
+		require.Equal(t, tag, id)
+	}
+	read(false, 0)
+	change("pause", 0, true)
+	read(true, 1)
+	stale := func() {
+		t.Helper()
+		rows, err := h.ListMine(oldA, &iamv1.ListMyMembershipsRequest{})
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+		require.Nil(t, rows)
+	}
+	stale()
+	change("resume", 1, false)
+	read(false, 2)
+	stale()
+	change("pause-again", 2, true)
+	_, err = pool.Exec(ctx, "DELETE FROM kaname.memberships WHERE id=$1", mid)
+	require.NoError(t, err)
+	again := seedMembershipRow(t, ctx, pool, user, a, domain.MembershipStateActive, "", time.Now().UTC())
+	require.Equal(t, mid, string(again))
+	read(true, 3)
+	stale()
 }

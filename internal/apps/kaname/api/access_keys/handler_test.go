@@ -21,9 +21,12 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/pagetoken"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_keys"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/webauthnverify/webauthntest"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -32,7 +35,13 @@ func (h *harness) handler() *access_keys.Handler {
 	h.t.Helper()
 	hd, err := access_keys.NewHandler(h.deps, h.ops)
 	require.NoError(h.t, err)
-	return hd
+	return hd.WithCredentialInventory(accessKeyInventoryFunc(h.deps.Store.KeysOf))
+}
+
+type accessKeyInventoryFunc func(context.Context, domain.UserID, string, int32) ([]domain.AccessKey, string, error)
+
+func (f accessKeyInventoryFunc) ListAccessKeys(ctx context.Context, id domain.UserID, token string, size int32) ([]domain.AccessKey, string, error) {
+	return f(ctx, id, token, size)
 }
 
 func asUser(id domain.UserID) context.Context {
@@ -203,6 +212,48 @@ func TestAccessKeyHandler_ListJudgesThePageFormBeforeReading(t *testing.T) {
 	out, err := hd.List(asUser(alice), &iamv1.ListAccessKeysRequest{UserId: string(alice)})
 	require.NoError(t, err)
 	require.Empty(t, out.GetAccessKeys())
+}
+
+func TestAccessKeyHandler_ListRequiresCredentialInventory(t *testing.T) {
+	ctx := asUser(alice)
+	page := scopedpage.View{Prefix: scopedpage.AccessKeyPrefix}
+	const keyID = "ak-00000000000000001"
+	token := page.Token(ctx, pagetoken.Cursor{CreatedAt: time.Unix(1, 0), ID: "ak-00000000000000000"})
+	next := page.Token(ctx, pagetoken.Cursor{CreatedAt: time.Unix(2, 0), ID: keyID})
+	req := &iamv1.ListAccessKeysRequest{UserId: string(alice), PageToken: token, PageSize: 1}
+	h := &access_keys.Handler{}
+	reply, err := h.List(ctx, req)
+	requireCode(t, err, codes.Unavailable)
+	require.Nil(t, reply)
+
+	calls := 0
+	h.WithCredentialInventory(accessKeyInventoryFunc(func(gotCtx context.Context, id domain.UserID, gotToken string, size int32) ([]domain.AccessKey, string, error) {
+		calls++
+		require.Equal(t, ctx, gotCtx)
+		require.Equal(t, alice, id)
+		require.Equal(t, token, gotToken)
+		require.EqualValues(t, 1, size)
+		return []domain.AccessKey{{ID: keyID, UserID: id, Name: "laptop", CreatedAt: time.Unix(2, 0)}}, next, nil
+	}))
+	_, err = h.List(context.Background(), &iamv1.ListAccessKeysRequest{UserId: string(alice), PageToken: "not-a-cursor"})
+	requireCode(t, err, codes.InvalidArgument)
+	_, err = h.List(context.Background(), req)
+	requireCode(t, err, codes.PermissionDenied)
+	require.Zero(t, calls)
+	reply, err = h.List(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 1, calls)
+	require.Len(t, reply.GetAccessKeys(), 1)
+	require.Equal(t, keyID, reply.GetAccessKeys()[0].GetId())
+	require.Equal(t, "laptop", reply.GetAccessKeys()[0].GetName())
+	require.Equal(t, next, reply.GetNextPageToken())
+
+	h.WithCredentialInventory(accessKeyInventoryFunc(func(context.Context, domain.UserID, string, int32) ([]domain.AccessKey, string, error) {
+		return nil, "", iamerr.ErrPermissionDenied
+	}))
+	reply, err = h.List(ctx, req)
+	requireCode(t, err, codes.PermissionDenied)
+	require.Nil(t, reply)
 }
 
 // TestAccessKeyHandler_F7_06_F7_42_AssertionNamesTheCaller — испытание

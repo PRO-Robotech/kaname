@@ -143,7 +143,7 @@ scope_distinct(s_type, s_id, depth) AS (
 fact_atom(parent_type, relation) AS (
     SELECT * FROM unnest($4::text[], $5::text[])
 ),
-ground(kind, subject, detail, scope_type, scope_id) AS (
+ground(kind, subject, detail, scope_type, scope_id, tenant_account, profile_id, profile_relation) AS (
     -- Факт на объекте ЛИБО на предке названного планом типа. Условие записи
     -- называется рядом с отношением: обратный вопрос его не вычисляет (доводов
     -- запроса у него нет), и промолчать о нём значило бы выдать условное
@@ -152,12 +152,14 @@ ground(kind, subject, detail, scope_type, scope_id) AS (
            f.relation || CASE WHEN f.condition_name <> ''
                               THEN ' (условие ' || f.condition_name || ')'
                               ELSE '' END,
-           sc.s_type, sc.s_id
+           sc.s_type, sc.s_id, {{fact_membership_account}},
+           CASE WHEN f.object_type = 'iam_user' THEN f.object_id END, f.relation
       FROM kaname.relation_fact f
       JOIN scope_distinct sc ON sc.s_type = f.object_type AND sc.s_id = f.object_id
       JOIN fact_atom fa
         ON fa.relation = f.relation
        AND ` + profileFactSQL + `
+       AND {{membership_fact}}
        AND CASE WHEN fa.parent_type = ''
                 THEN sc.depth = 0
                 ELSE fa.parent_type = sc.s_type
@@ -166,7 +168,7 @@ ground(kind, subject, detail, scope_type, scope_id) AS (
     SELECT 'binding'::text,
            bs.subject_type || ':' || bs.subject_id,
            b.id || ' (' || rs.arm || ')',
-           b.resource_type, b.resource_id
+           b.resource_type, b.resource_id, {{binding_membership_account}}, NULL::text, NULL::text
       FROM kaname.access_bindings b
       JOIN kaname.access_binding_subjects bs ON bs.binding_id = b.id
       JOIN kaname.role_verb rv
@@ -182,6 +184,7 @@ ground(kind, subject, detail, scope_type, scope_id) AS (
      WHERE b.status = 'ACTIVE'
        AND (b.expires_at IS NULL OR b.expires_at > now())
        AND b.revoked_at IS NULL
+       AND {{membership_grant}}
        -- Ветвь правила роли и цель привязки — ОБЩИМ предикатом всех форм
        -- вопроса (grantArmPredicate, grantarm.go).
        AND ({{arm_predicate}})
@@ -193,6 +196,7 @@ SELECT 'group'::text,
        'через ' || g.subject || ' → ' || g.detail,
        g.scope_type, g.scope_id
   FROM ground g{{members_join}}
+   AND {{member_target_allowed}}
  ORDER BY 1, 2, 3`
 
 // expandQuerySQL — ГОТОВЫЙ запрос разбора для выбранной оси меток.
@@ -209,6 +213,17 @@ func expandQuerySQL(labelTable string, nesting bool) (string, error) {
 	}
 	sql = strings.Replace(sql, labelsJoinMark,
 		labelsJoinPinned(labelTable, "$7", "$2"), 1)
+	targetAccount := MembershipAccount("$1::text", "$2::text")
+	factAccount := factMembershipAccount(targetAccount)
+	bindingAccount := bindingMembershipAccount(targetAccount, "b")
+	sql = strings.Replace(sql, "{{fact_membership_account}}", factAccount, 1)
+	sql = strings.Replace(sql, "{{binding_membership_account}}", bindingAccount, 1)
+	sql = strings.Replace(sql, "{{membership_fact}}", membershipAllowed("f.subject", factAccount), 1)
+	sql = strings.Replace(sql, "{{membership_grant}}", membershipAllowed("bs.subject_type || ':' || bs.subject_id", bindingAccount), 1)
+	sql = profileMembershipFacts(sql, "f.subject")
+	const groupMember = "gm.member_type || ':' || gm.member_id"
+	sql = strings.Replace(sql, "{{member_target_allowed}}",
+		membershipAllowed(groupMember, "g.tenant_account")+" AND "+groupMemberProfileFactAllowed("g", groupMember), 1)
 	return strings.Replace(sql, membersJoinMark, membersOfNamedGroups("g.subject"), 1), nil
 }
 

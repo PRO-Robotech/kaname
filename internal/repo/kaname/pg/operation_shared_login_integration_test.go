@@ -30,7 +30,9 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	"github.com/PRO-Robotech/kaname/internal/refusaldomain"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
@@ -182,41 +184,62 @@ func TestOperationTarget_SharedReferenceRefusals(t *testing.T) {
 	require.Zero(t, count)
 }
 
-// grantInvitation lets this test exercise the real invitation writer for the
-// signed machine and this one account. Other checks remain denied.
-type grantInvitation string
-
-func (a grantInvitation) Check(_ context.Context, subject, relation, object string) (bool, error) {
-	return subject == "service_account:sva00000000000000017" && object == "account:"+string(a) && relation == "editor", nil
-}
-
 func TestOperationTarget_SharedMembershipRefusals(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: PostgreSQL")
 	}
-	ctx, pool := catalogPool(t)
-	l := twoOperationLogins(t, pool)
 	require.NoError(t, refusaldomain.Declare(refusaldomain.ProductSuffix))
-	repo, err := pg.NewOperationRepo(pool, shared.NewTerminalRefusalRepo(operations.NewRepo(pool, "kaname")))
-	require.NoError(t, err)
-	storage := pg.New(pool, nil)
-	l.first = sharedOperationLogin(t, l, "soc00000000000000011")
+	f := newInviteDecisionFixture(t)
+	r := f.r
+	ctx, pool := r.ctx, r.admin
+	grantInviteAccountAdmin(t, f)
+	grantInviteScopeAdmin(t, f, domain.ScopeAnchor{Type: "project", ID: string(f.project)})
+	door := delegationNativeDoor{r: r}
+	for _, relation := range []string{"editor", "member_remover"} {
+		allowed, err := door.Check(ctx, "user:"+f.actor, relation, "account:"+r.a)
+		require.NoError(t, err)
+		require.True(t, allowed, relation)
+	}
+
+	l := twoOperationLogins(t, pool)
+	l.a, l.b = domain.AccountID(r.a), domain.AccountID(r.b)
+	actor := domain.UserID(f.actor)
+	seedMembership(t, ctx, pool, actor, l.b, "ACTIVE")
+	lmTOTP(t, pg.NewLoginMethodRepo(pool), actor, "synthetic-shared-membership-factor", domain.LoginMethodStateActive)
+	scene := l.first.ctx
+	scene.UserID = f.actor
+	l.first = sharedMembershipRefusalLogin(t, r, l, scene, l.a, "omra", 0x4a20)
+	l.second = sharedMembershipRefusalLogin(t, r, l, scene, l.b, "omrb", 0x4a30)
 	writer := l.presented(t, l.first)
-	read := readDeletionRefusal(t, l, repo.PublicReads())
-	pid := ids.NewID(domain.PrefixProject)
-	_, err = pool.Exec(ctx, `INSERT INTO kaname.projects(id,account_id,name) VALUES($1,$2,'test-oh')`, pid, string(l.a))
+
+	repo, err := pg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
 	require.NoError(t, err)
+	repo.WithMembershipAuthority(func(context.Context) (*granteffect.Bundle, *pg.FullWriterContract, error) {
+		return r.bundle, nil, nil
+	})
+	identity, err := pg.NewHumanAdmissionParticipant(ctx, r.repo, r.bundle)
+	require.NoError(t, err)
+	read := readDeletionRefusal(t, l, repo.PublicReads())
 
 	rec, _ := newReconciler(pool)
-	create := user.NewInviteUserUseCase(storage, repo, grantInvitation(l.a)).
+	create := user.NewInviteUserUseCase(r.repo, repo, door).
+		WithInviteDecisions(f.runner).
+		WithInviteTTL(time.Hour).
 		WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 5, Window: time.Hour}, nil).
 		WithObjectReconciler(rec)
-	in := membershipapp.CreateInput{AccountID: l.a, Email: "member@example.org", ProjectID: domain.ProjectID(pid), RoleID: domain.SystemViewerRoleID}
+	in := membershipapp.CreateInput{AccountID: l.a, Email: "member@example.org", ProjectID: f.project, RoleID: f.role}
+	pid := string(f.project)
 	op, err := create.CreateMembership(writer, in)
 	require.NoError(t, err)
-	require.Nil(t, awaitOperation(t, ctx, repo, op.ID).Error)
+	bound := awaitOperation(t, ctx, repo, op.ID)
+	require.Nil(t, bound.Error)
+	var member iamv1.Membership
+	require.NoError(t, bound.Response.UnmarshalTo(&member))
+	require.Equal(t, r.a, member.GetAccountId())
+	require.Equal(t, iamv1.Membership_PENDING, member.GetState())
 	var uid, bid string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT subject_id,id FROM kaname.access_bindings WHERE resource_id=$1 AND role_id=$2`, pid, string(in.RoleID)).Scan(&uid, &bid))
+	require.Equal(t, uid, member.GetUserId())
 	again, err := create.CreateMembership(writer, in)
 	require.NoError(t, err)
 	duplicate := awaitOperation(t, ctx, repo, again.ID)
@@ -225,7 +248,8 @@ func TestOperationTarget_SharedMembershipRefusals(t *testing.T) {
 	getDuplicate := readOperationRefusal(t, l, repo.PublicReads(), codes.AlreadyExists)
 	checkHoldDetail(t, getDuplicate(again.ID), "")
 
-	remove, err := user.NewRemoveFromAccountUseCase(storage, repo).Execute(writer, domain.UserID(uid), l.a)
+	remove, err := user.NewRemoveFromAccountUseCase(r.repo, repo).
+		WithIdentityLifecycleWriter(identity).Execute(writer, domain.UserID(uid), l.a)
 	require.NoError(t, err)
 	blocked := awaitOperation(t, ctx, repo, remove.ID)
 	require.Equal(t, int32(codes.FailedPrecondition), blocked.Error.GetCode(), "%v", blocked.Error)
@@ -238,17 +262,82 @@ func TestOperationTarget_SharedMembershipRefusals(t *testing.T) {
 	require.Equal(t, "1", info.Metadata["blocking_binding_count"])
 	checkHoldDetail(t, read(remove.ID), "")
 
+	conn, front := operationWireReader(t, l, repo.PublicReads(), nil)
+	client := operationpb.NewOperationServiceClient(conn)
+	bearerB := "Bearer " + l.second.at.Token
+	b := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", bearerB))
+	for _, id := range []string{again.ID, remove.ID} {
+		_, err := client.Get(b, &operationpb.GetOperationRequest{OperationId: id})
+		require.Equal(t, codes.NotFound, status.Code(err))
+		reply := httptest.NewRecorder()
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/operations/"+id, nil)
+		request.Header.Set("Authorization", bearerB)
+		front.ServeHTTP(reply, request)
+		require.Equal(t, http.StatusNotFound, reply.Code)
+	}
+
 	unbound, err := create.CreateMembership(writer, membershipapp.CreateInput{AccountID: l.a, Email: "unbound@example.org"})
 	require.NoError(t, err)
 	require.Nil(t, awaitOperation(t, ctx, repo, unbound.ID).Error)
 	var person string
 	require.NoError(t, pool.QueryRow(ctx, "SELECT id FROM kaname.users WHERE email='unbound@example.org'").Scan(&person))
-	e := &removalEnv{pool: pool, repo: storage, ops: repo}
+	e := &removalEnv{pool: pool, repo: lifecycleOwner(r), ops: repo}
 	grant := string(e.grantOn(t, "account", string(l.a), domain.UserID(person)))
-	del, err := user.NewDeleteUserUseCase(storage, repo).Execute(writer, domain.UserID(person))
+
+	// Global identity deletion still uses the shared machine receipt.
+	machine := l
+	machine.first = sharedOperationLogin(t, l, "soc00000000000000011")
+	del, err := user.NewDeleteUserUseCase(r.repo, repo).WithIdentityLifecycleWriter(identity).
+		Execute(machine.presented(t, machine.first), domain.UserID(person))
 	require.NoError(t, err)
 	hold := awaitOperation(t, ctx, repo, del.ID)
 	require.Equal(t, int32(codes.FailedPrecondition), hold.Error.GetCode(), "%v", hold.Error)
 	require.Equal(t, "User "+person+" has active access bindings and cannot be deleted: AccessBinding "+grant+" on account "+string(l.a)+" is revoked by an administrator of that account (active bindings: 1)", hold.Error.Message)
-	checkHoldDetail(t, read(del.ID), "")
+	readMachine := readDeletionRefusal(t, machine, repo.PublicReads())
+	checkHoldDetail(t, readMachine(del.ID), "")
+}
+
+func sharedMembershipRefusalLogin(t *testing.T, r protocolRig, logins operationLogins, scene domain.CeremonyContext, account domain.AccountID, tag string, nonce int) codeScene {
+	t.Helper()
+	return membershipTOTPLogin(t, r, logins, scene, account, tag, nonce, time.Minute, true)
+}
+
+func membershipTOTPLogin(t *testing.T, r protocolRig, logins operationLogins, scene domain.CeremonyContext, account domain.AccountID, tag string, nonce int, age time.Duration, stepUp bool) codeScene {
+	t.Helper()
+	person := domain.UserID(scene.UserID)
+	session := hsSession(person, ceremonyPad(tag), time.Now().UTC().Add(-age))
+	session.OperationScope = domain.OperationScope{AccountID: account}
+	session.AssuranceLevel = "2"
+	session.PresentedMethods = []string{"password", "totp"}
+	sessions := pg.NewHumanSessionRepo(r.admin)
+	hsIssue(t, sessions, session)
+	if stepUp {
+		updated, err := r.admin.Exec(r.ctx, `UPDATE kaname.human_sessions SET second_factor_verified_at=clock_timestamp(),login_totp_verified_at=NULL WHERE id=$1`, session.ID)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, updated.RowsAffected())
+	}
+
+	scene.FamilyID = ids.NewHyphenID("tfm")
+	scene.SessionID = string(session.ID)
+	issued := logins.rig.exchangeIn(t, scene, nonce)
+	token, err := logins.rig.signer.Sign(r.ctx, tokensigner.Request{
+		Subject: scene.UserID, Audience: []string{presentedAudience},
+		TokenType: tokenpolicy.TokenTypeAccess, TTL: assertionTokenTTL,
+		Claims: map[string]any{
+			domain.ClaimPrincipalType: "user", domain.ClaimPrincipalID: scene.UserID, "acr": "2",
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, logins.rig.recorder.RecordAccessToken(r.ctx, token.JTI, scene.FamilyID, token.IssuedAt, token.ExpiresAt))
+	issued.at = token
+	ctx := logins.presented(t, issued)
+	actor, err := authzguard.RequirePublicPrincipalACR(ctx, "2")
+	require.NoError(t, err)
+	require.Equal(t, scene.UserID, actor.ID)
+	login, ok, err := authzguard.ResolveOperationLogin(ctx, pg.NewHumanSessionRepo(r.runtime))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, session.ID, login.Session)
+	require.Equal(t, session.OperationScope, login.Scope)
+	return issued
 }

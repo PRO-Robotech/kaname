@@ -15,22 +15,34 @@ import (
 	"github.com/PRO-Robotech/corelib/safeconv"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
+// CredentialInventory reads the named person's tokens after confirming the
+// caller and its authority to read the person's credentials.
+type CredentialInventory interface {
+	ListUserTokens(context.Context, domain.UserID, string, int32) ([]domain.UserOAuthClient, string, error)
+}
+
 // Handler — gRPC server impl.
 type Handler struct {
 	iamv1.UnimplementedUserTokenServiceServer
-	issue  *IssueUserTokenUseCase
-	revoke *RevokeUserTokenUseCase
-	list   *ListUserTokensUseCase
+	issue     *IssueUserTokenUseCase
+	revoke    *RevokeUserTokenUseCase
+	inventory CredentialInventory
 }
 
 // NewHandler конструирует.
-func NewHandler(issue *IssueUserTokenUseCase, revoke *RevokeUserTokenUseCase, list *ListUserTokensUseCase) *Handler {
-	return &Handler{issue: issue, revoke: revoke, list: list}
+func NewHandler(issue *IssueUserTokenUseCase, revoke *RevokeUserTokenUseCase, inventory CredentialInventory) *Handler {
+	return &Handler{issue: issue, revoke: revoke, inventory: inventory}
+}
+
+func (h *Handler) WithCredentialInventory(reader CredentialInventory) *Handler {
+	h.inventory = reader
+	return h
 }
 
 // WithIssueWriter returns the startup composition for a protected issuance
@@ -40,14 +52,14 @@ func (h *Handler) WithIssueWriter(writer IssueWriter) (*Handler, error) {
 		return nil, status.Error(codes.FailedPrecondition, "user token issue writer is unavailable")
 	}
 	issue := *h.issue
-	return NewHandler(issue.WithIssueWriter(writer), h.revoke, h.list), nil
+	return NewHandler(issue.WithIssueWriter(writer), h.revoke, h.inventory), nil
 }
 
 // RequireIssueWriter closes issuance until the protected command is enrolled.
 func (h *Handler) RequireIssueWriter() *Handler {
 	issue := *h.issue
 	issue.requiresIssueWriter = true
-	return NewHandler(&issue, h.revoke, h.list)
+	return NewHandler(&issue, h.revoke, h.inventory)
 }
 
 // Issue implements UserTokenService.Issue.
@@ -168,22 +180,22 @@ func (h *Handler) Revoke(ctx context.Context, req *iamv1.RevokeUserTokenRequest)
 
 // List implements UserTokenService.List.
 //
-// Формат страницы судится по СЫРОМУ запросу: сужение int64→int32 ниже насыщающее,
-// и отрицательный page_size превратился бы в 0 («умолчание») до того, как его
-// кто-либо увидит. Здесь это была единственная проверка формата на всём пути —
-// ниже по потоку страницу не судил никто.
+// Validate the wire cursor and page size before asking for the authorized page.
 func (h *Handler) List(ctx context.Context, req *iamv1.ListUserTokensRequest) (*iamv1.ListUserTokensResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "empty request")
 	}
-	if err := shared.ValidateRawPagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(scopedpage.UserTokenPrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
-	rows, nextToken, err := h.list.Execute(ctx, ListInput{
-		UserID:    domain.UserID(req.GetUserId()),
-		PageSize:  safeconv.ClampNonNegInt32(req.GetPageSize()),
-		PageToken: req.GetPageToken(),
-	})
+	id := domain.UserID(req.GetUserId())
+	if id == "" {
+		return nil, status.Error(codes.InvalidArgument, "user_id required")
+	}
+	if h.inventory == nil {
+		return nil, status.Error(codes.Unavailable, shared.UnavailableMessage)
+	}
+	rows, nextToken, err := h.inventory.ListUserTokens(ctx, id, req.GetPageToken(), safeconv.ClampNonNegInt32(req.GetPageSize()))
 	if err != nil {
 		// Логгера у обработчика нет — умолчание процесса задано композиционным
 		// корнем, и запись доезжает до того же приёмника (задача kacho#2507).

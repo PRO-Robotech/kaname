@@ -48,6 +48,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // ListAllOperationsUseCase aggregates every IAM operation of one account scope.
@@ -83,7 +84,19 @@ func (u *ListAllOperationsUseCase) Execute(ctx context.Context, accountID string
 	if err := authzguard.RequireAuthenticated(ctx); err != nil {
 		return nil, "", err
 	}
-	if err := u.requireAccountViewAuthority(ctx, accountID); err != nil {
+	if pages, ok := u.opsRepo.(shared.AuditOperations); ok {
+		filter := operations.ListFilter{AccountID: accountID, PageSize: pageSize, PageToken: pageToken}
+		return pages.AuditOperationsPage(ctx, iamv1.AccountService_ListAllOperations_FullMethodName, filter,
+			func(ctx context.Context, repo Repo, relations clients.RelationStore) error {
+				view := *u
+				view.repo = repo
+				if u.relations != nil {
+					view.relations = relations
+				}
+				return view.requireAccountViewAuthority(ctx, accountID, true)
+			})
+	}
+	if err := u.requireAccountViewAuthority(ctx, accountID, false); err != nil {
 		return nil, "", err
 	}
 
@@ -100,13 +113,13 @@ func (u *ListAllOperationsUseCase) Execute(ctx context.Context, accountID string
 	return ops, next, nil
 }
 
-// requireAccountViewAuthority allows the caller iff either:
-//   - caller is the Account owner (bootstrap path), or
-//   - caller holds the FGA `admin` relation on `account:<id>` (delegated).
+// requireAccountViewAuthority admits cluster administrators, account owners,
+// and delegated account administrators. A delegated audit page repeats the
+// public door's v_list check on the page snapshot.
 //
 // Mirrors access_binding.requireAccountAdmin. Missing account → PermissionDenied
 // (existence-leak prevention: a stranger cannot distinguish missing vs forbidden).
-func (u *ListAllOperationsUseCase) requireAccountViewAuthority(ctx context.Context, accountID string) error {
+func (u *ListAllOperationsUseCase) requireAccountViewAuthority(ctx context.Context, accountID string, recheckList bool) error {
 	open := u.repo.Reader
 	if primary, ok := u.repo.(interface {
 		ReaderFromPrimary(context.Context) (Reader, error)
@@ -166,6 +179,9 @@ func (u *ListAllOperationsUseCase) requireAccountViewAuthority(ctx context.Conte
 		if subject, ok := authzguard.PrincipalSubject(ctx); ok {
 			object := fmt.Sprintf("account:%s", strings.ToLower(accountID))
 			allowed, cerr := u.relations.Check(ctx, subject, "admin", object)
+			if cerr == nil && allowed && recheckList {
+				allowed, cerr = u.relations.Check(ctx, subject, "v_list", object)
+			}
 			if cerr != nil {
 				return authzguard.AuthzBackendUnavailable()
 			}

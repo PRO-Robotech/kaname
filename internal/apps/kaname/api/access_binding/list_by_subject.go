@@ -14,6 +14,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -52,26 +53,8 @@ func (u *ListBySubjectUseCase) WithRelationQueries(q clients.RelationQueries) *L
 }
 
 func (u *ListBySubjectUseCase) Execute(ctx context.Context, subjectType domain.SubjectType, subjectID domain.SubjectID, f repoab.PageFilter) ([]domain.AccessBinding, string, error) {
-	// Формат страницы — ПЕРВЫМ стейтментом и в ТОЙ ЖЕ функции, которая ниже
-	// замыкается допуском (kacho#1437). Вопрос «правильно ли составлен запрос» имеет
-	// ОДИН ответ для всех вызывающих, поэтому отвечать на него надо раньше, чем
-	// на вопрос «что этому вызывающему видно»: иначе один и тот же мусорный
-	// курсор получает `InvalidArgument` тому, у кого полоса есть, и
-	// `PermissionDenied` тому, у кого её нет.
-	//
-	// Проверка стоит ЗДЕСЬ, а не только в хендлере, потому что требование
-	// локальное: страж у одного вызывающего не защищает второго вызывающего той
-	// же функции, а «репозиторий провалидирует» верно ровно для того пути,
-	// который до репозитория доходит, — замыкание до него не доходит by
-	// construction. Соседний глагол того же чтения (ListSubjectPrivileges) нёс
-	// эту проверку, а здесь её не было: полосы одного механизма обязаны
-	// сверяться между собой.
-	//
-	// Разбор — ТОТ ЖЕ, что исполняется на пути чтения (`pagetoken` внутри
-	// `shared.ValidatePagination`): второй кодек курсора разошёлся бы с первым
-	// молча и ровно там, где расхождение не видно — на валидном входе оба
-	// отвечают «валидно».
-	if err := shared.ValidatePagination(f.PageToken, f.PageSize); err != nil {
+	after, err := scopedpage.Parse(bySubjectPagePrefix, f.PageToken, int64(f.PageSize))
+	if err != nil {
 		return nil, "", err
 	}
 
@@ -90,14 +73,29 @@ func (u *ListBySubjectUseCase) Execute(ctx context.Context, subjectType domain.S
 	}
 	defer view.Close(ctx)
 
-	dec, err := subjectReadAuthority(ctx, view.Repo, view.Relations, subjectType, subjectID)
+	login, err := legacyLogin(ctx, view)
 	if err != nil {
 		return nil, "", err
 	}
-
+	dec, err := subjectReadAuthorityInAccount(ctx, view.Repo, view.Relations, subjectType, subjectID, login.Account)
+	if err != nil {
+		return nil, "", err
+	}
+	page, inner, err := legacyPage(ctx, view, login, bySubjectPagePrefix, login.Account,
+		[]any{subjectType, subjectID}, f.PageToken, after)
+	if err != nil {
+		return nil, "", err
+	}
+	f.PageToken = inner
+	f.OwnerAccountID = login.Account
 	rows, next, err := readBindingsWithSubjects(ctx, view.Repo, func(rd Reader) ([]domain.AccessBinding, string, error) {
 		return rd.AccessBindings().ListBySubject(ctx, subjectType, subjectID, f)
 	})
+	if err != nil {
+		return nil, "", err
+	}
+	// Preserve the repository's boundary before per-object visibility checks.
+	next, err = page.Wrap(ctx, next)
 	if err != nil {
 		return nil, "", err
 	}
