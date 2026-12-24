@@ -47,7 +47,7 @@ func newPreparedCRUDWriter(ctx context.Context, w *semanticAuthorityWriteTx, lif
 	var raw []byte
 	var err error
 	if w.commandWindow != nil {
-		raw, err = w.commandWindow.claimDeleteBody(ctx, w.authorityWriteTx, intent)
+		raw, err = w.commandWindow.claimCRUDBody(ctx, w.authorityWriteTx, intent)
 	} else {
 		err = w.tx.QueryRow(ctx, `SELECT kaname.authority_resource_crud_body_values_v3()`).Scan(&raw)
 	}

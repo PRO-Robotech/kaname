@@ -76,13 +76,38 @@ func (p *commandAuthorityWindow) belongsTo(w *authorityWriteTx) bool {
 		p.at.Equal(w.fence.decisionAt) && p.witnesses > 0
 }
 
-// claimDeleteBody hands the sealed interval to the one-time owner claim.
+// claimCRUDBody hands the sealed interval to the one-time owner claim.
 // The setting transports it only until the claim. Completion uses the
 // private manifest, and an older database cannot acknowledge this protocol.
-func (p *commandAuthorityWindow) claimDeleteBody(ctx context.Context, w *authorityWriteTx, intent json.RawMessage) ([]byte, error) {
+func (p *commandAuthorityWindow) claimCRUDBody(ctx context.Context, w *authorityWriteTx, intent json.RawMessage) ([]byte, error) {
 	var request crudIntent
-	if !p.belongsTo(w) || json.Unmarshal(intent, &request) != nil || request.Kind != "crud" ||
-		request.Actor != subjectPolicyKey(p.actor) || (request.Command != "project.delete" && request.Command != "service_account.delete") {
+	if !p.belongsTo(w) || json.Unmarshal(intent, &request) != nil || request.Kind != "crud" || request.Actor != subjectPolicyKey(p.actor) {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
+	switch request.Command {
+	case "project.delete", "service_account.delete":
+		// In both cases the input contains only the deleted object's ID.
+	case "project.create":
+		// assert_body has already checked every byte of the request. Bind
+		// the time witness to that attempt without transporting labels or
+		// the project description through the bounded local setting.
+		var target struct {
+			ID        domain.ProjectID
+			AccountID domain.AccountID
+		}
+		if json.Unmarshal(request.Input, &target) != nil || target.ID == "" || target.AccountID == "" {
+			return nil, kaname.ErrSourceUnconfirmed
+		}
+		var err error
+		request.Input, err = json.Marshal(target)
+		if err != nil {
+			return nil, err
+		}
+		intent, err = json.Marshal(request)
+		if err != nil {
+			return nil, err
+		}
+	default:
 		return nil, kaname.ErrSourceUnconfirmed
 	}
 	stamp, err := json.Marshal(struct {
