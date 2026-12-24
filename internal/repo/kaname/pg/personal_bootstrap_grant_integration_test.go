@@ -234,6 +234,7 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 				changedHolder         bool
 				materializePriorOwner bool
 				builtinAdmin          bool
+				rejectedProject       bool
 			}{
 				{name: "own-bootstrap"},
 				{name: "service-issued-invite", serviceInvitation: true},
@@ -243,8 +244,10 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 				{name: "materialized-previous-account-owner", ownerBinding: true, materializePriorOwner: true},
 				{name: "materialized-previous-account-owner-and-builtin-admin", ownerBinding: true, materializePriorOwner: true, builtinAdmin: true},
 				{name: "changed-previous-account-owner-holder", ownerBinding: true, changedHolder: true},
+				{name: "rejected-project", ownerBinding: true, rejectedProject: true},
+				{name: "rejected-project-with-owner-and-admin", ownerBinding: true, materializePriorOwner: true, builtinAdmin: true, rejectedProject: true},
 			} {
-				if scenario.builtinAdmin && phase != "active" {
+				if (scenario.builtinAdmin || scenario.rejectedProject) && phase != "active" {
 					continue
 				}
 				t.Run(scenario.name, func(t *testing.T) {
@@ -382,6 +385,18 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 					participant := personalBootstrapAdmission(t, r, seat)
 					registrationStore := kanamepg.NewRegistrationStore(r.runtime).WithHumanAdmissionParticipant(participant)
 					registrar, hasher, rule := admissionRegistrar(t, r, regStore{inner: registrationStore})
+					var foreignProject domain.AccessBindingID
+					if scenario.rejectedProject {
+						// A completed project sweep can observe a pending invitation
+						// before the recipient confirms the letter or recovers access.
+						foreign, err := registrar.Execute(r.ctx, registration.Input{
+							Email: "foreign-project@example.invalid", Password: "correct-horse-battery-staple-9",
+						})
+						require.NoError(t, err)
+						require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT id FROM kaname.access_bindings
+							WHERE subject_id=$1 AND resource_type='project' AND status='ACTIVE'`, foreign.View.User.ID).Scan(&foreignProject))
+						require.NoError(t, bindingStageEngine(t, r, nil).ConvergeBinding(r.ctx, foreignProject))
+					}
 					sessions := kanamepg.NewHumanSessionRepo(r.runtime)
 					plans, err := authzmodel.New(r.bundle.ModelSource())
 					require.NoError(t, err)
@@ -452,6 +467,9 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 							require.Equal(t, domain.InviteStatusPending, started.View.User.InviteStatus)
 							require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.accounts WHERE owner_user_id=$1`, user.ID))
 
+							if scenario.rejectedProject {
+								requireRejectedInviteMember(t, r, foreignProject, user.ID)
+							}
 							switch lane {
 							case "verification":
 								verifyStore := &personalBootstrapVerificationObserver{admissionVerificationStore: admissionVerificationStore{sessions, registrationStore}}
@@ -522,6 +540,9 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 							require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT id FROM kaname.accounts WHERE owner_user_id=$1`, user.ID).Scan(&account))
 							require.NotEqual(t, string(user.AccountID), account)
 							requirePersonalBootstrapGraph(t, w, string(user.ID), account)
+							if scenario.rejectedProject {
+								requireRejectedInviteMember(t, r, foreignProject, user.ID)
+							}
 							if scenario.materializePriorOwner {
 								require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.memberships
 									WHERE user_id=$1 AND account_id=$2 AND state='ACTIVE'`, user.ID, user.AccountID))
@@ -553,6 +574,14 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func requireRejectedInviteMember(t *testing.T, r protocolRig, binding domain.AccessBindingID, user domain.UserID) {
+	t.Helper()
+	status, found := memberStatusOn(t, r.ctx, r.runtime, binding, "iam.user", string(user))
+	require.True(t, found)
+	require.Equal(t, string(domain.VerificationRejected), status)
+	require.Zero(t, ledgerRowsOn(t, r.ctx, r.runtime, binding, "iam_user:"+string(user)))
 }
 
 func personalBootstrapTestRig(t *testing.T, phase string, carrier bool, prepare func(protocolRig, *kanamepg.Repository)) (sevenCRUDPublicWorld, *kanamepg.Repository, *pgxpool.Pool) {

@@ -78,7 +78,8 @@ func (g *personalBootstrapGrant) checkPendingObject(ctx context.Context) error {
 	}
 	// Each old tuple must have this same user as both its member coordinate
 	// and its model object. Compare the two complete ledger predicates.
-	if len(members) == 0 || len(ledger) == 0 || len(g.owners) != 1 || !g.oldAccountPointer ||
+	hasLedger := len(ledger) > 0
+	if len(members) == 0 || (hasLedger && (len(g.owners) != 1 || !g.oldAccountPointer)) ||
 		!slices.EqualFunc(ledger, holders, func(a, b resourceSourceRow) bool {
 			return a.state == b.state && bytes.Equal(a.value, b.value)
 		}) {
@@ -137,7 +138,6 @@ func (g *personalBootstrapGrant) checkPendingObject(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	owner := g.owners[0].Recipient
 	var pendingOwner registrationCarrierKey
 	pendingAdmins := make(map[registrationCarrierKey]bool)
 	expectedFolded := make(map[domain.MembershipTuple]bool, len(folded))
@@ -149,8 +149,18 @@ func (g *personalBootstrapGrant) checkPendingObject(ctx context.Context) error {
 		if !g.work.Charge(1 + len(binding.Subjects) + len(input.Desired) + len(input.Ledger)) {
 			return kaname.ErrSourceReadLimit
 		}
+		// A project sweep can record a containment rejection between the
+		// invitation and its confirmation. Recompute it against the unchanged
+		// user projection. It must explain neither a tuple nor an old holder.
+		if pendingRejectedProjectMember(input, binding, id) {
+			continue
+		}
+		if !hasLedger {
+			return kaname.ErrSourceUnconfirmed
+		}
 		switch binding.RoleID {
 		case domain.OwnerRoleID:
+			owner := g.owners[0].Recipient
 			if pendingOwner.id != "" || len(binding.Subjects) != 1 || binding.Subjects[0] != owner {
 				return kaname.ErrSourceUnconfirmed
 			}
@@ -172,7 +182,7 @@ func (g *personalBootstrapGrant) checkPendingObject(ctx context.Context) error {
 			return kaname.ErrSourceUnconfirmed
 		}
 	}
-	if pendingOwner.id == "" || !maps.Equal(expectedFolded, folded) {
+	if !maps.Equal(expectedFolded, folded) || (hasLedger && pendingOwner.id == "") {
 		return kaname.ErrSourceUnconfirmed
 	}
 	if len(pendingAdmins) != 0 {
@@ -189,6 +199,29 @@ func (g *personalBootstrapGrant) checkPendingObject(ctx context.Context) error {
 	// the signed decision time.
 	g.pendingOwner, g.pendingAdmins = pendingOwner, pendingAdmins
 	return nil
+}
+
+// pendingRejectedProjectMember recognizes the single wildcard rule of a
+// project administrator. Both the persisted and recomputed decisions must
+// reject this exact user. Keep the row in the snapshot for the held recheck.
+func pendingRejectedProjectMember(input reconcile.CapturedObjectDiff, binding domain.AccessBinding, id string) bool {
+	if binding.RoleID != domain.ClusterAdminRoleID || binding.Scope != domain.ScopeProject ||
+		binding.ResourceType != "project" || binding.ResourceID == "" || binding.Status != domain.AccessBindingStatusActive ||
+		binding.RevokedAt != nil || binding.GrantedRelation != "" || !binding.Target.AllInScope ||
+		len(binding.Target.Resources) != 0 || !bindingProjectionInSubjects(binding) {
+		return false
+	}
+	if !input.Binding.Active || input.Binding.BindingID != binding.ID || input.Binding.RoleID != string(binding.RoleID) ||
+		input.Binding.Scope != scopeAnchorFor(binding) || !slices.Equal(input.Binding.Subjects, binding.Subjects) ||
+		len(input.Ledger) != 0 || len(input.Current) != 1 || len(input.Desired) != 1 {
+		return false
+	}
+	want := input.Desired[0]
+	wildcard := domain.Rule{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}
+	return want.Status == domain.VerificationRejected && len(want.Tuples) == 0 &&
+		want.ObjectType == "iam.user" && want.ObjectID == id && want.RuleFP == wildcard.Fingerprint() &&
+		input.Current[0] == (domain.TargetMember{BindingID: binding.ID, RoleID: binding.RoleID, RuleFP: want.RuleFP,
+			ObjectType: want.ObjectType, ObjectID: id, VerificationStatus: domain.VerificationRejected})
 }
 
 func (g *personalBootstrapGrant) pendingBuiltinAdminBinding(binding domain.AccessBinding) bool {
