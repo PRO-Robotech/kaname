@@ -22,7 +22,9 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
 )
@@ -154,9 +156,17 @@ func TestResetSecondFactorStartupSignedAdmission(t *testing.T) {
 				return st
 			}
 			assertRefusal(caller, codes.Unavailable)
-			otherVerb, err := svcs.userHandler.Get(caller, &iamv1.GetUserRequest{UserId: actor})
+			get := &iamv1.GetUserRequest{UserId: actor}
+			_, err = svcs.userHandler.Get(caller, get)
+			require.Equal(t, codes.NotFound, status.Code(err), "a principal marker alone cannot establish a login")
+			read, headers := startupSelfRead(t, actor)
+			otherVerb, err := read(metadata.NewIncomingContext(ctx, headers), get, &grpc.UnaryServerInfo{
+				FullMethod: iamv1.UserService_Get_FullMethodName,
+			}, func(c context.Context, req any) (any, error) {
+				return svcs.userHandler.Get(pin(c), req.(*iamv1.GetUserRequest))
+			})
 			require.NoError(t, err)
-			require.Equal(t, actor, otherVerb.GetId())
+			require.Equal(t, actor, otherVerb.(*iamv1.User).GetId())
 			_, err = owner.Exec(ctx, install, runtimeName, seatName, true)
 			require.NoError(t, err)
 			if mode == "published-full" {
