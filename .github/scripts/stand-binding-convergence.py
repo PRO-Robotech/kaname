@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Assert the periodic p8 pass covers the settled own entry fixture population."""
+"""Check both background workers throughout own and verify settled entry convergence."""
 
 import argparse
 from dataclasses import dataclass
@@ -23,6 +23,9 @@ POLL_SECONDS = 10
 CENSUS = "перепись сводящего прохода по выдачам"
 CENSUS_FAILED = CENSUS + ": свёл не все — отказавшие повторит следующий такт"
 PASS_FAILED = "сводящий проход по выдачам не исполнен — повторит следующий такт"
+SWEEP_BINDING_FAILED = "reconcile sweep: reconcile binding failed"
+USER_REGISTERED = "iam.user.registered"
+USER_EMAIL_VERIFIED = "iam.user.email_verified"
 
 # Match the population of ListActiveBindingIDsChunk in the production adapter.
 # clock_timestamp() timestamps the snapshot result after reading the population.
@@ -119,17 +122,62 @@ def reconciliation_events(log):
 
 
 def check_history(log, baseline):
-    # The selector sweep runs separately from p8. It can hit the same limit
-    # under load even if a later settled pass completes.
+    # A settled pass cannot establish that either worker succeeded under load.
     startup = False
     for row in reconciliation_events(log):
-        if "SQLSTATE 54000" in str(row.get("err", "")):
+        component, message, error = row["component"], row.get("msg"), str(row.get("err", ""))
+        if "SQLSTATE 54000" in error:
             raise VerificationError("в журнале пересчёта привязок обнаружен SQLSTATE 54000")
-        if (row["component"] == "p8_backfill" and row.get("trigger") == "startup" and
-                row.get("msg") == CENSUS and timestamp(row.get("time")) <= baseline.sampled_at):
-            startup = True
+        if component == "p8_backfill":
+            if message in (CENSUS_FAILED, PASS_FAILED) and "SQLSTATE 40001" in error:
+                raise VerificationError("проход p8_backfill завершился ошибкой SQLSTATE 40001")
+            # The census reports the cause of only the first failed binding.
+            if message in (CENSUS_FAILED, PASS_FAILED):
+                raise VerificationError("в полном журнале API обнаружен неуспешный проход p8_backfill")
+            if (message == CENSUS and row.get("trigger") == "startup" and
+                    timestamp(row.get("time")) <= baseline.sampled_at):
+                startup = True
+        elif message == SWEEP_BINDING_FAILED and "SQLSTATE 40001" in error:
+            raise VerificationError("обход rsab_reconciler завершился ошибкой SQLSTATE 40001")
     if not startup:
         raise VerificationError("в полном журнале API отсутствует успешный начальный проход")
+
+
+def registration_overlap_counts(log):
+    """Count committed registration events within successful periodic passes."""
+    windows = []
+    for row in reconciliation_events(log):
+        if (row["component"] == "p8_backfill" and row.get("trigger") == "periodic" and row.get("msg") == CENSUS and
+                row.get("bindings_failed") == 0 and row.get("bindings_deferred") == 0):
+            try:
+                windows.append((timestamp(row.get("started_at")), timestamp(row.get("time"))))
+            except VerificationError:
+                continue
+
+    observed = {USER_REGISTERED: set(), USER_EMAIL_VERIFIED: set()}
+    for line in log.splitlines():
+        if USER_REGISTERED not in line and USER_EMAIL_VERIFIED not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        audit = row.get("audit") if isinstance(row, dict) else None
+        if not isinstance(audit, dict):
+            continue
+        event_type, event_id = audit.get("event_type"), audit.get("id")
+        if event_type not in (USER_REGISTERED, USER_EMAIL_VERIFIED) or not isinstance(event_id, str) or not event_id:
+            continue
+        try:
+            created = timestamp(audit.get("created_at"))
+            delivered = timestamp(row.get("time"))
+        except VerificationError:
+            continue
+        # The audit item is written in the registration transaction. Its
+        # delivery shows that the transaction committed by this timestamp.
+        if any(started < created <= delivered < ended for started, ended in windows):
+            observed[event_type].add(event_id)
+    return len(observed[USER_REGISTERED]), len(observed[USER_EMAIL_VERIFIED])
 
 
 def find_census(log, baseline):
@@ -169,9 +217,24 @@ def find_census(log, baseline):
     return None
 
 
-def verify(context, api_pod, pg_pod):
+def verify_history(context, api_pod, process, before):
+    history = kubectl(context, "чтение полного журнала API", "logs", api_pod, "-c", "kaname")
+    registrations, confirmations = registration_overlap_counts(history)
+    print(f"Число завершённых во время успешных периодических проходов регистраций — {registrations}, "
+          f"подтверждений адреса — {confirmations}.", flush=True)
+    check_history(history, before)
+    if api_process(context, api_pod) != process:
+        raise VerificationError("процесс Kaname сменился за время сверки")
+    print("Журнал содержит стартовый проход и подтверждает отсутствие отказов p8_backfill, "
+          "ошибок SQLSTATE 54000 и отказов обхода rsab_reconciler с SQLSTATE 40001.")
+
+
+def verify(context, api_pod, pg_pod, history_only=False):
     process = api_process(context, api_pod)
     before = snapshot(context, pg_pod)
+    if history_only:
+        verify_history(context, api_pod, process, before)
+        return
     if before.active < MIN_ACTIVE:
         raise VerificationError(f"после Newman активных выдач {before.active}, требуется не менее {MIN_ACTIVE}")
     print(f"Снимок CNPG после Newman: {before.active} активных выдач на {before.sampled_at.isoformat()}", flush=True)
@@ -188,12 +251,9 @@ def verify(context, api_pod, pg_pod):
             after = snapshot(context, pg_pod)
             if after.sampled_at < ended or (after.active, after.fingerprint) != (before.active, before.fingerprint):
                 raise VerificationError("состав активных выдач или часы CNPG изменились за время сверки")
-            check_history(kubectl(context, "чтение полного журнала API", "logs", api_pod, "-c", "kaname"), before)
-            if api_process(context, api_pod) != process:
-                raise VerificationError("процесс Kaname сменился за время сверки")
+            verify_history(context, api_pod, process, before)
             if time.monotonic() >= deadline:
                 break
-            print("Журнал содержит стартовый проход. За весь прогон обе сверки прошли без SQLSTATE 54000.")
             print(f"Фоновая сверка свела {before.active} из {before.active} активных выдач, "
                   f"отказов и отложенных выдач 0 ({started.isoformat()} — {ended.isoformat()})")
             return
@@ -206,9 +266,10 @@ def main():
     parser.add_argument("--context", required=True)
     parser.add_argument("--api-pod", required=True)
     parser.add_argument("--pg-pod", required=True)
+    parser.add_argument("--history-only", action="store_true")
     args = parser.parse_args()
     try:
-        verify(args.context, args.api_pod, args.pg_pod)
+        verify(args.context, args.api_pod, args.pg_pod, args.history_only)
     except VerificationError as error:
         print(f"Проверка фоновой сверки не прошла. {error}", file=sys.stderr)
         return 1

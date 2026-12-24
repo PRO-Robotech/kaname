@@ -48,6 +48,12 @@ def wiring():
         raise AssertionError("периодический проход проверяется после Newman и до сбора журнала")
     if convergence.get("if") != "matrix.half == 'entry'" or convergence.get("continue-on-error"):
         raise AssertionError("вердикт фоновой сверки обязателен после успешного Newman entry")
+    history = next(step for step in steps if "stand-operator.sh verify-binding-history" in step.get("run", ""))
+    race = next(step for step in steps if "TestBindingStage(ConvergesAfterConcurrentRegistrations" in step.get("run", ""))
+    if not steps.index(race) < steps.index(newman) < steps.index(history) < steps.index(capture):
+        raise AssertionError("в keys сначала проверяется гонка в PostgreSQL, после Newman проверяется история")
+    if any(step.get("if") != "matrix.half == 'keys'" or step.get("continue-on-error") for step in (race, history)):
+        raise AssertionError("в keys обязательны проверка пересечения регистраций и полная история сверок")
     return capture["run"], upload["with"]["path"]
 
 

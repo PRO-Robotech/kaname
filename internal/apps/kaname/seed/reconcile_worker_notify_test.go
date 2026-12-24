@@ -9,14 +9,20 @@ package seed
 // единственный путь к дренажу в окне теста — сигнал от NotifyWatcher.
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/reconcile_outbox"
+	"github.com/stretchr/testify/require"
 )
 
 // fakeNotifyEngine — фиксирует вызовы ReconcileObject и сигналит о первом.
@@ -175,6 +181,35 @@ func TestReconcileWorkerDrainsBeforeNextSweepBinding(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the startup sweep did not reach the second binding")
 	}
+}
+
+func TestReconcileWorkerRetriesOnlyStaleBindingsAtEndOfSweep(t *testing.T) {
+	var log bytes.Buffer
+	var visited []domain.AccessBindingID
+	drains := 0
+	queue := &fakeNotifyQueue{selectors: []domain.AccessBindingID{"recover", "busy", "bad", "suspended", "next"}}
+	engine := &fakeNotifyEngine{onBinding: func(_ context.Context, id domain.AccessBindingID) error {
+		visited = append(visited, id)
+		require.Equal(t, len(visited), drains, "drain before every visit, including retries")
+		switch id {
+		case "recover", "busy":
+			if id == "busy" || len(visited) == 1 {
+				return fmt.Errorf("restage: %w", kaname.ErrBindingStageEpochChanged)
+			}
+		case "bad":
+			return errors.New("unrelated failure")
+		case "suspended":
+			return kaname.ErrAccountReconcileSuspended
+		}
+		return nil
+	}}
+	w := NewReconcileWorker(engine, queue, ReconcileWorkerConfig{Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	w.sweep(t.Context(), func() { drains++ })
+	require.Equal(t, []domain.AccessBindingID{"recover", "busy", "bad", "suspended", "next", "recover", "busy"}, visited)
+	require.Contains(t, log.String(), "binding_id=busy")
+	require.Contains(t, log.String(), "binding_id=bad")
+	require.NotContains(t, log.String(), "binding_id=recover")
+	require.NotContains(t, log.String(), "binding_id=suspended")
 }
 
 func TestReconcileWorkerUsesStartupConvergenceAndKeepsPeriodicSweep(t *testing.T) {

@@ -315,15 +315,28 @@ func (w *ReconcileWorker) sweep(ctx context.Context, drainBetweenBindings func()
 	if err != nil {
 		w.logger.WarnContext(ctx, "reconcile sweep: list selector bindings failed", slog.Any("err", err))
 	}
-	for _, id := range selectorIDs {
-		drainBetweenBindings()
-		if ctx.Err() != nil {
-			return
-		}
-		if err := sweepBinding(ctx, id); err != nil && !errors.Is(err, kaname.ErrAccountReconcileSuspended) {
+	// A burst of registrations may invalidate several snapshots in a row.
+	// Revisit just those bindings once after the rest of the sweep, keeping
+	// the notification drain live even between consecutive retries.
+	var stale []domain.AccessBindingID
+	for pass := 0; pass < 2; pass++ {
+		for _, id := range selectorIDs {
+			drainBetweenBindings()
+			if ctx.Err() != nil {
+				return
+			}
+			err := sweepBinding(ctx, id)
+			if err == nil || errors.Is(err, kaname.ErrAccountReconcileSuspended) {
+				continue
+			}
+			if pass == 0 && errors.Is(err, kaname.ErrBindingStageEpochChanged) {
+				stale = append(stale, id)
+				continue
+			}
 			w.logger.WarnContext(ctx, "reconcile sweep: reconcile binding failed",
 				slog.String("binding_id", string(id)), slog.Any("err", err))
 		}
+		selectorIDs = stale
 	}
 }
 

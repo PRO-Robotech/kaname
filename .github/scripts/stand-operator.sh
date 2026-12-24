@@ -317,7 +317,7 @@ verify_binding_convergence() {
 	select_api_pod
 	select_pg_primary
 	python3 "$SCRIPT_DIR/stand-binding-convergence.py" --context "kind-$CLUSTER" \
-		--api-pod "$API_POD" --pg-pod "$PG_POD"
+		--api-pod "$API_POD" --pg-pod "$PG_POD" "$@"
 }
 
 self_test() (
@@ -369,8 +369,8 @@ down() {
 
 case "${1:-}" in
 	--self-test) self_test; exit ;;
-	assert|seed-login-lane|seed-ceremony|seed-stored-value|seed-key-person|verify-binding-convergence|down) ;;
-	*) printf 'Использование: %s {assert|seed-login-lane|seed-ceremony|seed-stored-value|seed-key-person|verify-binding-convergence|down|--self-test}\n' "$0" >&2; exit 2 ;;
+	assert|seed-login-lane|seed-ceremony|seed-stored-value|seed-key-person|verify-binding-convergence|verify-binding-history|down) ;;
+	*) printf 'Использование: %s {assert|seed-login-lane|seed-ceremony|seed-stored-value|seed-key-person|verify-binding-convergence|verify-binding-history|down|--self-test}\n' "$0" >&2; exit 2 ;;
 esac
 
 WORK="${KANAME_STAND_WORKDIR:-${KANAME_KIND_WORKDIR:-}}"
@@ -394,6 +394,7 @@ mkdir -p -- "$FORWARDS"
 case "$1" in
 	assert) assert_posture ;;
 	verify-binding-convergence) verify_binding_convergence ;;
+	verify-binding-history) verify_binding_convergence --history-only ;;
 	seed-login-lane) seed_login_lane ;;
 	seed-ceremony) seed_ceremony ;;
 	seed-stored-value) seed_stored_value ;;

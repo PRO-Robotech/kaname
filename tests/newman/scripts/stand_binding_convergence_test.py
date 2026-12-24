@@ -26,6 +26,9 @@ PASS_END = "2026-12-24T03:00:03.657663870Z"
 AFTER_TIME = "2026-12-24T03:00:05.000000Z"
 ACTIVE = 138
 BASELINE = gate.Snapshot(gate.timestamp(BASELINE_TIME), ACTIVE, "a" * 64)
+SERIALIZATION_FAILURE = "could not serialize access due to concurrent update (SQLSTATE 40001)"
+RETRY_EXHAUSTED = "binding stage retry exhausted: " + SERIALIZATION_FAILURE
+SWEEP_BINDING_FAILED = "reconcile sweep: reconcile binding failed"
 PROCESS = {"metadata": {"uid": "pod-1"}, "status": {"containerStatuses": [
     {"name": "kaname", "ready": True, "containerID": "containerd://container-1"},
 ]}}
@@ -47,6 +50,13 @@ STARTUP = census(trigger="startup", time="2026-12-24T02:30:03Z", started_at="202
 
 def snapshot_value(at=BASELINE_TIME, active=ACTIVE, fingerprint=BASELINE.fingerprint):
     return json.dumps({"time": at, "active": active, "fingerprint": fingerprint})
+
+
+def audit_event(event_type, event_id, created, delivered):
+    return json.dumps({
+        "time": delivered,
+        "audit": {"event_type": event_type, "id": event_id, "created_at": created},
+    })
 
 
 class CensusTests(unittest.TestCase):
@@ -77,6 +87,58 @@ class CensusTests(unittest.TestCase):
             with self.subTest(component=component), self.assertRaisesRegex(gate.VerificationError, "54000"):
                 gate.check_history("\n".join([STARTUP, warning, census()]), BASELINE)
 
+    def test_history_rejects_pass_failure_before_binding_scan(self):
+        failure = json.dumps(dict(component="p8_backfill", level="ERROR", msg=gate.PASS_FAILED,
+                                  err=SERIALIZATION_FAILURE))
+        with self.assertRaisesRegex(gate.VerificationError, "p8_backfill.+40001"):
+            gate.check_history("\n".join([STARTUP, failure, census()]), BASELINE)
+
+    def test_history_rejects_failed_census_when_first_error_has_no_sqlstate(self):
+        failure = census(
+            msg=gate.CENSUS_FAILED, level="ERROR", started_at="2026-12-24T02:52:00Z", time=PASS_START,
+            bindings_examined=152, bindings_reconciled=150, bindings_failed=2, err="context deadline exceeded",
+        )
+        with self.assertRaisesRegex(gate.VerificationError, "неуспешный проход p8_backfill"):
+            gate.check_history("\n".join([STARTUP, failure, census()]), BASELINE)
+
+    def test_history_accepts_recovered_retries_and_errors_outside_the_failed_sweep(self):
+        records = [
+            ("p8_backfill", "binding stage retry scheduled", SERIALIZATION_FAILURE),
+            ("rsab_reconciler", "reconcile event failed, will retry", RETRY_EXHAUSTED),
+            ("rsab_reconciler", SWEEP_BINDING_FAILED, "binding stage retry exhausted: epoch changed"),
+            ("other_component", gate.CENSUS_FAILED, RETRY_EXHAUSTED),
+            ("other_component", SWEEP_BINDING_FAILED, RETRY_EXHAUSTED),
+            ("other_component", SWEEP_BINDING_FAILED, "statement too complex (SQLSTATE 54000)"),
+        ]
+        diagnostics = [
+            json.dumps(dict(component=component, msg=message, err=error))
+            for component, message, error in records
+        ]
+        bigger = gate.Snapshot(BASELINE.sampled_at, 178, BASELINE.fingerprint)
+        gate.check_history("\n".join([STARTUP, *diagnostics, census(bindings_examined=178, bindings_reconciled=178)]),
+                           bigger)
+
+    def test_registration_overlap_requires_an_audit_delivered_inside_a_successful_periodic_pass(self):
+        created = "2026-12-24T03:00:01Z"
+        delivered = "2026-12-24T03:00:02Z"
+        registration = audit_event(gate.USER_REGISTERED, "registration", created, delivered)
+        log = "\n".join([
+            STARTUP,
+            census(msg=gate.CENSUS_FAILED, started_at="2026-12-24T02:40:00Z", time="2026-12-24T02:41:00Z"),
+            audit_event(gate.USER_REGISTERED, "during-startup", "2026-12-24T02:30:01Z", "2026-12-24T02:30:02Z"),
+            audit_event(gate.USER_REGISTERED, "during-failed-pass", "2026-12-24T02:40:01Z", "2026-12-24T02:40:02Z"),
+            audit_event(gate.USER_REGISTERED, "before-start", "2026-12-24T02:59:59Z", delivered),
+            audit_event(gate.USER_REGISTERED, "after-end", created, AFTER_TIME),
+            audit_event(gate.USER_REGISTERED, "invalid-timestamp", None, delivered),
+            audit_event(gate.USER_REGISTERED, "", created, delivered),
+            audit_event(gate.USER_REGISTERED, "reversed", delivered, created),
+            registration,
+            registration,
+            audit_event(gate.USER_EMAIL_VERIFIED, "confirmation", created, delivered),
+            census(),
+        ])
+        self.assertEqual(gate.registration_overlap_counts(log), (1, 1))
+
     def test_accepts_all_extra_bindings_beyond_the_regression_floor(self):
         bigger = gate.Snapshot(BASELINE.sampled_at, 178, BASELINE.fingerprint)
         self.assertIsNotNone(gate.find_census(census(bindings_examined=178, bindings_reconciled=178), bigger))
@@ -101,11 +163,21 @@ class CensusTests(unittest.TestCase):
 
 
 class StandTests(unittest.TestCase):
-    def run_gate(self, returns):
+    def run_gate(self, returns, history_only=False):
         with patch.object(gate, "kubectl", side_effect=returns) as runner, patch.object(gate.time, "sleep"):
             with contextlib.redirect_stdout(StringIO()) as out:
-                gate.verify("kind-kaname-own-entry", "api-pod", "kaname-pg-1")
+                gate.verify("kind-kaname-own-entry", "api-pod", "kaname-pg-1", history_only)
         return runner.call_args_list, out.getvalue()
+
+    def test_keys_checks_full_history_without_entry_population_or_wait(self):
+        process = json.dumps(PROCESS)
+        steps = [process, snapshot_value(active=77)]
+        calls, out = self.run_gate([*steps, STARTUP, process], history_only=True)
+        self.assertEqual([call.args[2] for call in calls], ["get", "exec", "logs", "get"])
+        self.assertNotIn("Фоновая сверка свела", out)
+        failure = json.dumps(dict(component="rsab_reconciler", msg=SWEEP_BINDING_FAILED, err=SERIALIZATION_FAILURE))
+        with self.assertRaisesRegex(gate.VerificationError, "rsab_reconciler.+40001"):
+            self.run_gate([*steps, STARTUP + "\n" + failure], history_only=True)
 
     def test_rechecks_population_and_process_after_success(self):
         process = json.dumps(PROCESS)
@@ -117,8 +189,30 @@ class StandTests(unittest.TestCase):
         self.assertNotIn("--since-time=" + BASELINE.sampled_at.isoformat(), calls[5].args)
         self.assertEqual(calls[1].kwargs["sql"], gate.SNAPSHOT_SQL)
         self.assertEqual(calls[4].kwargs["sql"], gate.SNAPSHOT_SQL)
+        self.assertIn("регистраций — 0, подтверждений адреса — 0", out)
         self.assertIn("138 из 138", out)
         self.assertNotIn(BASELINE.fingerprint, out)
+
+    def test_later_full_pass_does_not_hide_earlier_serialization_failure(self):
+        periodic = census(bindings_examined=178, bindings_reconciled=178)
+        failed_pass = census(
+            msg=gate.CENSUS_FAILED, level="ERROR", started_at="2026-12-24T02:41:00Z",
+            time="2026-12-24T02:54:00Z", bindings_examined=138, bindings_reconciled=137,
+            bindings_failed=1, failed_bindings=["private-fixture-binding"], err=RETRY_EXHAUSTED,
+        )
+        failed_sweep = json.dumps(dict(
+            component="rsab_reconciler", level="WARN", msg=SWEEP_BINDING_FAILED, err=RETRY_EXHAUSTED,
+            time="2026-12-24T02:47:00Z", binding_id="private-fixture-binding",
+        ))
+        process = json.dumps(PROCESS)
+        for component, failed in (("p8_backfill", failed_pass), ("rsab_reconciler", failed_sweep)):
+            with self.subTest(component=component):
+                with self.assertRaisesRegex(gate.VerificationError, component + ".+40001") as failure:
+                    self.run_gate([
+                        process, snapshot_value(active=178), periodic,
+                        snapshot_value(AFTER_TIME, active=178), "\n".join([STARTUP, failed, periodic]), process,
+                    ])
+                self.assertNotIn("private-fixture-binding", str(failure.exception))
 
     def test_floor_rejects_small_fixture_before_logs(self):
         for count in (0, 14, 137):

@@ -1692,6 +1692,22 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # На короткой половине запускаем управляемое пересечение записи и
+      # пересчёта. Число случайных конфликтов в живом Kind зависит от нагрузки.
+      - name: пересчёт после параллельных регистраций в PostgreSQL
+        if: matrix.half == 'keys'
+        timeout-minutes: 12
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+        run: |
+          bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0
+          log="$RUNNER_TEMP/kaname-binding-registrations.log"
+          go test -count=1 -timeout=5m -v ./internal/repo/kaname/pg \
+            -run '^TestBindingStage(ConvergesAfterConcurrentRegistrations|Retry.*)$' | tee "$log"
+          for pass in converge sweep; do
+            grep -Fq -- "--- PASS: TestBindingStageConvergesAfterConcurrentRegistrations/$pass " "$log"
+          done
+
       # В ручном прогоне Kind задание changes пропущено. Вычисляем тот же ключ
       # локально, чтобы обе половины могли использовать проверенное зеркало.
       - name: вычислить ключ проверяемого APT-кэша
@@ -1984,6 +2000,11 @@ jobs:
         if: matrix.half == 'entry'
         timeout-minutes: 36
         run: .github/scripts/stand-operator.sh verify-binding-convergence
+
+      - name: история обоих фоновых проходов за весь прогон (own keys)
+        if: matrix.half == 'keys'
+        timeout-minutes: 2
+        run: .github/scripts/stand-operator.sh verify-binding-history
 
       # Артефакт публичного репозитория — только после чистки: окружение
       # прогона несёт пароль человека и печенья сессии.

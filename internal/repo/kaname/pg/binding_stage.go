@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/semaphore"
 )
 
 const bindingStagePage = 256
@@ -60,9 +61,10 @@ const (
 // BindingStageParticipant — bounded snapshot/atomic apply для настоящих full
 // binding entrypoints. kaname#1034: не D1/D2/D3 и не неявная активация carrier.
 type BindingStageParticipant struct {
-	owner  *GroupMembershipParticipant
-	engine *reconcile.Reconciler
-	facts  *catalog.Facts
+	owner       *GroupMembershipParticipant
+	engine      *reconcile.Reconciler
+	facts       *catalog.Facts
+	maintenance *semaphore.Weighted
 }
 
 func (p *GroupMembershipParticipant) NewBindingStageParticipant(ctx context.Context, logger *slog.Logger) (*BindingStageParticipant, error) {
@@ -90,7 +92,10 @@ func (p *GroupMembershipParticipant) NewBindingStageParticipant(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
-	return &BindingStageParticipant{owner: p, facts: facts, engine: reconcile.New(nil, logger, catalog.Fixed{F: facts})}, nil
+	return &BindingStageParticipant{
+		owner: p, facts: facts, engine: reconcile.New(nil, logger, catalog.Fixed{F: facts}),
+		maintenance: semaphore.NewWeighted(bindingMaintenanceSlots),
+	}, nil
 }
 
 type bindingStageMode uint8
@@ -100,6 +105,37 @@ const (
 	bindingStageConverge
 	bindingStageSweep
 )
+
+// The two periodic workers normally run concurrently. Only a rejected global
+// snapshot needs a turn without a competing publication from the other worker
+// on this replica. Registrations and other replicas can still commit at any time.
+const bindingMaintenanceSlots = 2
+
+func (mode bindingStageMode) background() bool {
+	return mode == bindingStageSweep || mode == bindingStageConverge
+}
+
+func (mode bindingStageMode) retryingGlobalSnapshot(conflict *bindingSnapshotConflict) bool {
+	return mode.background() && conflict != nil && conflict.accounts == nil
+}
+
+func (mode bindingStageMode) maintenanceWeight(conflict *bindingSnapshotConflict) int64 {
+	if !mode.background() {
+		return 0
+	}
+	if mode.retryingGlobalSnapshot(conflict) {
+		return bindingMaintenanceSlots
+	}
+	return 1
+}
+
+// One extra attempt only for a known stale global snapshot. Longer bursts
+// are handled at the end of each pass so other bindings and notifications
+// still get their turn. Unrelated failures retain the normal writer budget.
+func (mode bindingStageMode) canAttempt(attempt int, conflict *bindingSnapshotConflict) bool {
+	return attempt < authorityEntryAttempts ||
+		(attempt == authorityEntryAttempts && mode.retryingGlobalSnapshot(conflict))
+}
 
 func (p *BindingStageParticipant) ReconcileStagedBinding(ctx context.Context, id domain.AccessBindingID, converge bool, recorder reconcile.SizeRecorder) error {
 	mode := bindingStageReconcile
@@ -119,14 +155,14 @@ func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
 	var last error
-	for attempt := 0; attempt < authorityEntryAttempts; attempt++ {
+	var conflict *bindingSnapshotConflict
+	for attempt := 0; mode.canAttempt(attempt, conflict); attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		// once has released the failed transaction and its spool. A local
 		// retry does not need to coordinate with writers in other accounts.
-		var conflict *bindingSnapshotConflict
-		if errors.As(last, &conflict) {
+		if conflict != nil {
 			if err := shared.WaitSerializationRetry(ctx, last, attempt); err != nil {
 				return err
 			}
@@ -139,6 +175,9 @@ func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id
 		if !errors.Is(last, target_members.ErrMemberClockConflict) && !errors.Is(last, kaname.ErrAuthorityClassificationChanged) && (!errors.As(last, &pgerr) || (pgerr.Code != "40001" && pgerr.Code != "40P01")) {
 			return last
 		}
+		// Never carry an old global conflict over a different failure.
+		conflict = nil
+		errors.As(last, &conflict)
 	}
 	return fmt.Errorf("binding stage retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
 }
@@ -173,6 +212,14 @@ func (s *bindingStage) close() {
 }
 
 func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, conflict *bindingSnapshotConflict) error {
+	// Queue BEFORE acquiring a pool connection. The turn covers one snapshot
+	// and its checked apply, never the wait between attempts or the whole pass.
+	if weight := mode.maintenanceWeight(conflict); weight > 0 {
+		if err := p.maintenance.Acquire(ctx, weight); err != nil {
+			return err
+		}
+		defer p.maintenance.Release(weight)
+	}
 	stage, err := p.stageAttempt(ctx, id, mode == bindingStageConverge, conflict)
 	if err != nil {
 		return err
