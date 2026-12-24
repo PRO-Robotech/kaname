@@ -17,6 +17,29 @@ import (
 	pg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 )
 
+func TestPersonalTokenLoginWithFreshRuntime(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	r, _ := writerProtocolRigBeforePreparation(t)
+	user := bindingPublicOwner(t, r)
+	const client = "uocctnr0000000000006"
+	fixture := assertionFixture{pool: r.admin, user: user}
+	fixture.seedUserClient(t, client, ctNewKey(t).publicPEM, tokenpolicy.AlgES256, nil)
+	jti := "tok" + ceremonyPad("px67")
+	now := time.Now().UTC().Truncate(time.Second)
+	repo := pg.NewPersonalTokenIssuanceRepo(r.runtime)
+	require.NoError(t, repo.RecordPersonalToken(r.ctx, jti, user, client, now, now.Add(time.Hour)))
+	ok, known, err := pg.NewHumanSessionRepo(r.runtime).PersonalTokenLogin(r.ctx, domain.UserID(user), jti)
+	require.NoError(t, err)
+	require.True(t, known)
+	require.True(t, ok)
+	var canSweep bool
+	require.NoError(t, r.runtime.QueryRow(r.ctx,
+		"SELECT has_table_privilege(current_user,'kaname.personal_token_issuances','DELETE')").Scan(&canSweep))
+	require.True(t, canSweep)
+}
+
 func TestPersonalTokenLoginRequiresLiveIssuance(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL")
@@ -41,7 +64,7 @@ func TestPersonalTokenLoginRequiresLiveIssuance(t *testing.T) {
 		require.Equal(t, recorded, known, tag)
 		require.Equal(t, want, current, tag)
 	}
-	other := domain.UserID("usr_bbbbbbbbbbbbbbbbb")
+	other := domain.UserID("usrbbbbbbbbbbbbbbbbb")
 	require.Error(t, repo.RecordPersonalToken(ctx, tok("p1"), string(other), first, issued, expires))
 	login("p1", user, false, false)
 	for tag, id := range map[string]string{"p1": first, "p2": first, "p3": second} {

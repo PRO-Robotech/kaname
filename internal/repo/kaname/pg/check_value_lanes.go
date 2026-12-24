@@ -517,6 +517,8 @@ var checkValueLanes = map[string]*checkTableLanes{
 	"operation_user_reservations": nil,
 	// Проекция посадки, записанная при старте; её величины судит страж старта.
 	"own_ceilings": nil,
+	// Выпуск, владельца, проверенного клиента и оба срока фиксирует служба.
+	"personal_token_issuances": nil,
 	// Учёт числа ресурсов ведут схема и служба.
 	"project_resource_quotas": nil,
 	// Описание и метки прислал вызывающий; форму имени служба судит сама (kacho#718).

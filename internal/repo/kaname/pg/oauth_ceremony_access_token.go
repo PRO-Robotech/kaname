@@ -38,6 +38,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/PRO-Robotech/corelib/db/pgfault"
+	"github.com/PRO-Robotech/corelib/tokenpolicy"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -74,7 +75,13 @@ SELECT $1, $2, $3, $4
 // Вторая колонка — семейство выпуска: его читает снятие ключа доступа, чтобы
 // найти сессию вызывающего (kaname#669, Ф13 Р8), — тем же оператором, а не
 // вторым чтением записи выпуска.
-const familyRevokedOfIssuanceSQL = `SELECT family_live IS NOT TRUE, family_id FROM kaname.access_tokens WHERE jti = $1`
+// Срок и индивидуальный отзыв относятся к конкретному выпуску. Отдельная
+// колонка сохраняет независимый ответ на вопрос о семействе.
+const familyRevokedOfIssuanceSQL = `SELECT family_live IS NOT TRUE, family_id,
+    expires_at > statement_timestamp() - make_interval(secs => $2) AND NOT EXISTS (
+        SELECT FROM ONLY kaname.session_revocations r
+        WHERE r.token_jti=$1 AND r.ttl_expires_at>statement_timestamp())
+ FROM kaname.access_tokens WHERE jti = $1`
 
 // sweepExpiredIssuancesSQL — уборка записей, чей токен уже не примет ни одна
 // поверхность. Партией и по часам БАЗЫ, как у соседних уборщиков.
@@ -313,13 +320,14 @@ func familyRevokedOf(ctx context.Context, q rowQuerier, jti string) (bool, error
 type issuance struct {
 	familyRevoked bool
 	familyID      string
+	current       bool
 }
 
 // issuanceOf — запись выпуска единственным оператором чтения
 // (`familyRevokedOfIssuanceSQL`); found=false — записи нет.
 func issuanceOf(ctx context.Context, q rowQuerier, jti string) (issuance, bool, error) {
 	var iss issuance
-	err := q.QueryRow(ctx, familyRevokedOfIssuanceSQL, jti).Scan(&iss.familyRevoked, &iss.familyID)
+	err := q.QueryRow(ctx, familyRevokedOfIssuanceSQL, jti, tokenpolicy.ClockSkew.Seconds()).Scan(&iss.familyRevoked, &iss.familyID, &iss.current)
 	if stderrors.Is(err, pgx.ErrNoRows) {
 		return issuance{}, false, nil
 	}

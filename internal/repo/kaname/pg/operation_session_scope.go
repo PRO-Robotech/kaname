@@ -32,7 +32,7 @@ func operationSessionQ(ctx context.Context, q rowQuerier, user domain.UserID, se
 	var family string
 	if credential != "" {
 		issued, found, err := issuanceOf(ctx, q, credential)
-		if err != nil || !found || issued.familyRevoked || issued.familyID == "" {
+		if err != nil || !found || !issued.current || issued.familyRevoked || issued.familyID == "" {
 			return "", empty, false, err
 		}
 		family = issued.familyID
