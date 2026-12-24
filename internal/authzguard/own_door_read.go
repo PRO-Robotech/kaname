@@ -12,11 +12,12 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
-// allowsReadLogin applies the point-read boundary before the model or any
-// administrator fallback. The decision reader already holds the live target.
-func (a checkAdapter) allowsReadLogin(ctx context.Context, reader RelationChecker, subject, object string) (bool, error) {
+// allowsReadLogin resolves the login on the decision snapshot so session
+// failures take precedence over target liveness for point reads.
+func (a checkAdapter) allowsReadLogin(ctx context.Context, reader RelationChecker, subject, object string, active bool) (bool, error) {
 	switch a.method {
-	case iamv1.AccountService_Get_FullMethodName,
+	case iamv1.AccessBindingService_Get_FullMethodName,
+		iamv1.AccountService_Get_FullMethodName,
 		iamv1.GroupService_Get_FullMethodName,
 		iamv1.GroupService_ListMembers_FullMethodName,
 		iamv1.ServiceAccountService_Get_FullMethodName,
@@ -30,7 +31,7 @@ func (a checkAdapter) allowsReadLogin(ctx context.Context, reader RelationChecke
 
 	sessions, _ := reader.(OperationSessions)
 	login, valid, err := ResolveReadLogin(ctx, sessions)
-	if err != nil || !valid || login.Subject != subject {
+	if err != nil || !valid || login.Subject != subject || !active {
 		return false, err
 	}
 	if login.Account == "" {

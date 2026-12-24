@@ -584,6 +584,9 @@ func (a checkAdapter) Check(ctx context.Context, subject, relation, object strin
 	}
 	if a.decisions != nil {
 		return a.decisions.WithObjectDecision(ctx, object, func(reader RelationChecker, active bool) (bool, error) {
+			if within, err := a.allowsReadLogin(ctx, reader, subject, object, active); err != nil || !within {
+				return false, err
+			}
 			if !active {
 				id, user := strings.CutPrefix(object, "iam_user:")
 				if user && relation == "identity_suspender" {
@@ -593,9 +596,6 @@ func (a checkAdapter) Check(ctx context.Context, subject, relation, object strin
 					}
 				}
 				return false, nil
-			}
-			if within, err := a.allowsReadLogin(ctx, reader, subject, object); err != nil || !within {
-				return false, err
 			}
 			return (checkAdapter{inner: reader}).Check(ctx, subject, relation, object)
 		})
@@ -633,11 +633,11 @@ func (a checkAdapter) checkMembershipProfile(ctx context.Context, subject, relat
 		allowed, err = a.inner.Check(ctx, subject, relation, object)
 	} else {
 		allowed, err = a.decisions.WithObjectDecision(ctx, object, func(reader RelationChecker, active bool) (bool, error) {
+			if within, err := a.allowsReadLogin(ctx, reader, subject, object, active); err != nil || !within {
+				return false, err
+			}
 			if !active {
 				return false, nil
-			}
-			if within, err := a.allowsReadLogin(ctx, reader, subject, object); err != nil || !within {
-				return false, err
 			}
 			return reader.Check(ctx, subject, relation, object)
 		})

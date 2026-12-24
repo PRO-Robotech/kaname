@@ -17,6 +17,7 @@ import (
 	"github.com/PRO-Robotech/corelib/safeconv"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/dto"
@@ -158,7 +159,7 @@ func (h *Handler) List(ctx context.Context, req *iamv1.ListRolesRequest) (*iamv1
 	//
 	// Оба предмета — величина и форма токена — теперь у одного вызова:
 	// два места об одном вопросе расходятся при первой же правке одного.
-	if err := shared.ValidateRawVisiblePagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(rolePagePrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	filter := reporole.ListFilter{

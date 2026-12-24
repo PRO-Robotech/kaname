@@ -92,12 +92,14 @@ func TestOwnDoorChecksPointReadLoginOnTheDecisionSnapshot(t *testing.T) {
 		group    = "grp00000000000000001"
 		bot      = "sva00000000000000001"
 		member   = "mbr-0123456789abcdef0"
+		binding  = "acb00000000000000001"
 	)
 	for _, rpc := range []struct {
 		method, object, relation string
 		request                  any
 		miss                     string
 	}{
+		{iamv1.AccessBindingService_Get_FullMethodName, "iam_access_binding:" + binding, "v_get", &iamv1.GetAccessBindingRequest{AccessBindingId: binding}, "AccessBinding " + binding + " not found"},
 		{iamv1.AccountService_Get_FullMethodName, "account:" + accountA, "v_get", &iamv1.GetAccountRequest{AccountId: accountA}, "Account " + accountA + " not found"},
 		{iamv1.GroupService_Get_FullMethodName, "iam_group:" + group, "v_get", &iamv1.GetGroupRequest{GroupId: group}, "Group " + group + " not found"},
 		{iamv1.GroupService_ListMembers_FullMethodName, "iam_group:" + group, "v_list", &iamv1.ListGroupMembersRequest{GroupId: group}, "permission denied"},
@@ -123,7 +125,7 @@ func TestOwnDoorChecksPointReadLoginOnTheDecisionSnapshot(t *testing.T) {
 			outside := domain.OperationScope{AccountID: accountB}
 			global := domain.OperationScope{Global: true}
 
-			run := func(t *testing.T, who string, scope domain.OperationScope, active bool, sessionErr error, code codes.Code, wantSteps []string) {
+			run := func(t *testing.T, who string, scope domain.OperationScope, active bool, sessionErr error, code codes.Code, wantSteps []string) error {
 				t.Helper()
 				subject := "user:" + who
 				store := &grantStore{allow: map[string]bool{
@@ -146,6 +148,7 @@ func TestOwnDoorChecksPointReadLoginOnTheDecisionSnapshot(t *testing.T) {
 				if code == denial {
 					require.Equal(t, rpc.miss, status.Convert(err).Message())
 				}
+				return err
 			}
 
 			t.Run("in-scope", func(t *testing.T) {
@@ -158,10 +161,13 @@ func TestOwnDoorChecksPointReadLoginOnTheDecisionSnapshot(t *testing.T) {
 				run(t, other, outside, true, nil, denial, scopeOrder)
 			})
 			t.Run("missing", func(t *testing.T) {
-				run(t, person, scoped, false, nil, denial, nil)
+				run(t, person, scoped, false, nil, denial, []string{"session"})
 			})
 			t.Run("session-unavailable", func(t *testing.T) {
-				run(t, person, scoped, true, errors.New("snapshot unavailable"), codes.Unavailable, []string{"session"})
+				outage := errors.New("snapshot unavailable")
+				existing := run(t, person, scoped, true, outage, codes.Unavailable, []string{"session"})
+				missing := run(t, person, scoped, false, outage, codes.Unavailable, []string{"session"})
+				require.Equal(t, status.Convert(existing).Proto(), status.Convert(missing).Proto())
 			})
 		})
 	}

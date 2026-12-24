@@ -363,6 +363,14 @@ func (r *roleReader) List(ctx context.Context, f role.ListFilter) ([]domain.Role
 		args = append(args, string(f.AccountID))
 		argIdx++
 	}
+	if f.EffectiveAccountID != "" {
+		conditions = append(conditions, fmt.Sprintf(`(is_system
+ OR (project_id IS NULL AND account_id = $%[1]d)
+ OR EXISTS (SELECT 1 FROM ONLY kaname.projects p
+            WHERE p.id = roles.project_id AND p.account_id = $%[1]d))`, argIdx))
+		args = append(args, string(f.EffectiveAccountID))
+		argIdx++
+	}
 	if f.IsSystem != nil {
 		conditions = append(conditions, fmt.Sprintf("is_system = $%d", argIdx))
 		args = append(args, *f.IsSystem)

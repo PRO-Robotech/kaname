@@ -41,11 +41,14 @@ const (
 // Update/Delete на system-role вернет FailedPrecondition.
 type RoleServiceClient interface {
 	// Returns the specified Role resource.
+	// Вход в аккаунт разрешает чтение общего системного каталога и видимых
+	// ролей аккаунта и его проектов. Владельца проекта определяет сервер.
 	Get(ctx context.Context, in *GetRoleRequest, opts ...grpc.CallOption) (*Role, error)
 	// Retrieves the list of Role resources. Поддерживает фильтры:
 	//   - is_system=true  → только system roles;
 	//   - is_system=false → только custom roles;
-	//   - account_id="..." → только custom roles указанного Account.
+	//   - поле account_id сохраняет системный каталог и ограничивает набор
+	//     пользовательских ролей ролями самого аккаунта.
 	List(ctx context.Context, in *ListRolesRequest, opts ...grpc.CallOption) (*ListRolesResponse, error)
 	// Creates a custom role in the specified account.
 	// Имя дублирующее system-role → AlreadyExists.
@@ -148,11 +151,14 @@ func (c *roleServiceClient) ListOperations(ctx context.Context, in *ListRoleOper
 // Update/Delete на system-role вернет FailedPrecondition.
 type RoleServiceServer interface {
 	// Returns the specified Role resource.
+	// Вход в аккаунт разрешает чтение общего системного каталога и видимых
+	// ролей аккаунта и его проектов. Владельца проекта определяет сервер.
 	Get(context.Context, *GetRoleRequest) (*Role, error)
 	// Retrieves the list of Role resources. Поддерживает фильтры:
 	//   - is_system=true  → только system roles;
 	//   - is_system=false → только custom roles;
-	//   - account_id="..." → только custom roles указанного Account.
+	//   - поле account_id сохраняет системный каталог и ограничивает набор
+	//     пользовательских ролей ролями самого аккаунта.
 	List(context.Context, *ListRolesRequest) (*ListRolesResponse, error)
 	// Creates a custom role in the specified account.
 	// Имя дублирующее system-role → AlreadyExists.

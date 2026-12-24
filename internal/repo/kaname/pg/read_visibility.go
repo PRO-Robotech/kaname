@@ -26,6 +26,24 @@ const groupPageVisibilitySQL = resourcePageAccounts + "groups" + resourcePagePre
 const serviceAccountPageVisibilitySQL = resourcePageAccounts + "service_accounts" + resourcePagePredicate
 const accountTargetsVisibilitySQL = `SELECT kaname.account_page_visibility($1::text[] || $2::text[])`
 
+const rolePageVisibilitySQL = `SELECT kaname.account_page_visibility(ARRAY(
+    SELECT unnest($1::text[])
+    UNION
+    SELECT coalesce(p.account_id, r.account_id)
+    FROM ONLY kaname.roles r
+    LEFT JOIN ONLY kaname.projects p ON p.id = r.project_id
+    WHERE r.id = ANY($2::text[]) AND r.cluster_id IS NULL
+))`
+
+const bindingPageVisibilitySQL = `SELECT kaname.account_page_visibility(ARRAY(
+    SELECT unnest($1::text[])
+    UNION
+    SELECT CASE WHEN b.resource_type = 'account' THEN b.resource_id ELSE p.account_id END
+    FROM ONLY kaname.access_bindings b
+    LEFT JOIN ONLY kaname.projects p ON b.resource_type = 'project' AND p.id = b.resource_id
+    WHERE b.id = ANY($2::text[]) AND b.resource_type IN ('account','project')
+))`
+
 const membershipPageVisibilitySQL = `SELECT kaname.account_page_visibility(ARRAY(
     SELECT m.account_id FROM ONLY kaname.memberships m WHERE m.user_id = $1
 ))`
@@ -52,6 +70,10 @@ func (r *publicReader) ResourceVisibility(ctx context.Context, account domain.Ac
 		query = groupPageVisibilitySQL
 	case "iam_service_account":
 		query = serviceAccountPageVisibilitySQL
+	case "iam_role":
+		query = rolePageVisibilitySQL
+	case "iam_access_binding":
+		query = bindingPageVisibilitySQL
 	case "account":
 		query = accountTargetsVisibilitySQL
 		if len(accounts) == 0 && len(objects) == 0 {
