@@ -204,27 +204,22 @@ func (u *CreateServiceAccountUseCase) createWithWriter(ctx context.Context, sa d
 			}); aerr != nil {
 				return domain.ServiceAccount{}, aerr
 			}
-			// FGA service-account→account hierarchy parent-pointer intent co-committed
-			// in the SAME writer-tx (запрет #10). Under the FLAT rights model
-			// (Contract-A) the `<rel> from account` ACCESS cascade on
-			// iam_service_account was removed, so this parent-pointer is the
-			// hierarchy/ownership lineage edge only — it no longer grants access. The
-			// owner's/creator's actual access is materialized per-object by the
-			// reconciler (see the reconcile-event emit below).
-			if ferr := w.EmitFGARelationWrite(ctx, []service.RelationTuple{
-				{User: "account:" + string(inserted.AccountID), Relation: "account", Object: "iam_service_account:" + string(inserted.ID)},
-			}); ferr != nil {
+			// Связь с владельцем выпускается напрямую, вне ведомости выдач.
+			if ferr := w.EmitFGARelationWrite(ctx, serviceAccountParent(inserted.AccountID, inserted.ID)); ferr != nil {
 				return domain.ServiceAccount{}, ferr
 			}
-			// rbac-contract-a-fix (forward-mat, C-01b): co-commit a reconcile event in
-			// the SAME writer-tx (ban #10) so the reconciler materializes the owner
-			// `*.*` per-object admin/v_* tuple on iam_service_account:<id> — the access
-			// the flat model's removed `from account` cascade no longer derives.
+			// Пересчёт пообъектных выдач выполняет обработчик события.
 			if rerr := w.EmitReconcileEvent(ctx, shared.ReconcileEventUpsert, "iam.serviceAccount", string(inserted.ID)); rerr != nil {
 				return domain.ServiceAccount{}, rerr
 			}
 			return inserted, nil
 		})
+}
+
+func serviceAccountParent(account domain.AccountID, id domain.ServiceAccountID) []service.RelationTuple {
+	return []service.RelationTuple{{
+		User: "account:" + string(account), Relation: "account", Object: "iam_service_account:" + string(id),
+	}}
 }
 
 // reconcileObject runs the post-commit synchronous per-object materialization via the

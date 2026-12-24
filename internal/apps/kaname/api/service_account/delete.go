@@ -90,6 +90,11 @@ func (u *DeleteServiceAccountUseCase) doDelete(ctx context.Context, id domain.Se
 			if derr := w.ServiceAccountsW().Delete(ctx, id); derr != nil {
 				return derr
 			}
+			// Прямую связь Create снимаем здесь по подтверждённому владельцу.
+			// Обработчик mirror.delete пересчитывает только факты выдач.
+			if ferr := w.EmitFGARelationDelete(ctx, serviceAccountParent(accountID, id)); ferr != nil {
+				return ferr
+			}
 			// Симметрия созданию (kacho#2055): создание со-коммитит событие
 			// реконсайла, которым материализуется пообъектный кортеж владельца,
 			// — снятие обязано со-коммитить ОТЗЫВ в ту же writer-tx. Каскад

@@ -26,9 +26,20 @@ func TestMembershipCommandBindsGrantWindowToAttempt(t *testing.T) {
 	require.NoError(t, proof.seal(w, actor))
 	require.Nil(t, proof.until, "an explicit unbounded witness")
 	require.ErrorIs(t, proof.seal(w, actor), kaname.ErrSourceUnconfirmed)
+	for _, intent := range []string{
+		`{}`,
+		`{"kind":"crud","command":"project.delete","actor":"user:user-b","input":"project-a"}`,
+		`{"kind":"crud","command":"project.create","actor":"user:user-a","input":"project-a"}`,
+		`{"kind":"other","command":"service_account.delete","actor":"user:user-a","input":"sa-a"}`,
+	} {
+		_, err := proof.claimDeleteBody(t.Context(), w, []byte(intent))
+		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
+	}
 
 	w.startAuthorityWindow(actor)
 	writer := &semanticAuthorityWriteTx{authorityWriteTx: w}
+	_, err := proof.claimDeleteBody(t.Context(), w, []byte(`{"kind":"crud","command":"project.delete","actor":"user:user-a","input":"project-a"}`))
+	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed, "the current attempt owns a different proof")
 	proof = w.commandWindow
 	expiry := at.Add(time.Second)
 	proof.observe(at.Add(time.Minute))

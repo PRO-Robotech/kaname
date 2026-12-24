@@ -45,7 +45,13 @@ func newPreparedCRUDWriter(ctx context.Context, w *semanticAuthorityWriteTx, lif
 		DecisionAt    time.Time `json:"decision_at"`
 	}
 	var raw []byte
-	if err := w.tx.QueryRow(ctx, `SELECT kaname.authority_resource_crud_body_values_v3()`).Scan(&raw); err != nil {
+	var err error
+	if w.commandWindow != nil {
+		raw, err = w.commandWindow.claimDeleteBody(ctx, w.authorityWriteTx, intent)
+	} else {
+		err = w.tx.QueryRow(ctx, `SELECT kaname.authority_resource_crud_body_values_v3()`).Scan(&raw)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(raw, &values); err != nil {

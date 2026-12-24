@@ -39,6 +39,7 @@ type rid05DeleteProof struct {
 	BeforeSHA, AfterSHA        string
 	NewDeleteAuditID           string `json:"newDeleteAuditId"`
 	WholeDoDAccepted           bool   `json:"wholeDoDAccepted"`
+	parentDeleteID             int64
 }
 
 func rid05DeletePayload(row rid09PrimaryRow, expected map[rid03Tuple]bool, start, end time.Time) ([]rid03Tuple, bool) {
@@ -100,8 +101,8 @@ func rid05DeleteAuditDelta(before, after []rid09PrimaryRow, creator, account, ac
 	return rid03S(row, "id"), ok && !at.Before(start) && !at.After(end) && rid03Columns(row, "id event_type tenant_account_id event_payload created_at") && rid03AuditIDPattern.MatchString(rid03S(row, "id")) && rid03S(row, "event_type") == "iam.service_account.deleted" && rid03S(row, "tenant_account_id") == account && rid03SameCell(row, "event_payload", map[string]any{"actor": actor, "resource_type": "service_account", "resource_id": creator, "account_id": account})
 }
 
-// The signed row deletion updates C and its recorded creator. The subsequent
-// object reconciliation uses the BEFORE object and holder scopes for cleanup.
+// The signed deletion updates C, its recorded creator and both policy keys for
+// the structural parent. Reconciliation may also update the old holder scopes.
 func rid05DeleteEpochKeys(before rid03NewmanSnapshot, creator, account string) (policy, scopes, output map[string]bool, valid bool) {
 	policy = map[string]bool{"service_account:" + creator: true}
 	scopes = map[string]bool{account: true}
@@ -125,6 +126,7 @@ func rid05DeleteEpochKeys(before rid03NewmanSnapshot, creator, account string) (
 	if !creatorFound || creator == "" || account == "" {
 		return nil, nil, nil, false
 	}
+	output = map[string]bool{"scope:" + account: true, "scope:account:" + account: true}
 
 	holders := map[string]bool{}
 	for _, row := range before.Raw["access_binding_target_members"] {
@@ -141,13 +143,12 @@ func rid05DeleteEpochKeys(before rid03NewmanSnapshot, creator, account string) (
 		return nil, nil, nil, false
 	}
 	if len(holders) == 0 {
-		return policy, scopes, nil, true
+		policy["scope:"+account] = true
+		policy["scope:account:"+account] = true
+		return policy, scopes, output, true
 	}
 
-	output = map[string]bool{
-		fmt.Sprintf(`object:["iam.serviceAccount", %q]`, creator): true,
-		"scope:account:" + account:                                true,
-	}
+	output[fmt.Sprintf(`object:["iam.serviceAccount", %q]`, creator)] = true
 	projects := map[string]string{}
 	for _, row := range before.Raw["projects"] {
 		id, owner := rid03S(row, "id"), rid03S(row, "account_id")
@@ -216,11 +217,29 @@ func rid05DeleteEpochsValid(a, b rid03NewmanSnapshot, creator, account string, f
 		rid03EpochTransitionValid(bindingBefore, bindingAfter, "scope", scopes)
 }
 
+func rid05StructuralParent(creator, account string) rid03Tuple {
+	return rid03Tuple{"account:" + account, "account", "iam_service_account", creator}
+}
+
 // Только точные координаты BEFORE удаляемого объекта разрешают очистку.
 // Без рекурсивного поиска ID и исключений неизвестных таблиц/столбцов.
 func rid05DeleteRawDelta(a, b rid03NewmanSnapshot, creator, account string, failed bool) (rid05DeleteProof, bool) {
 	proof := rid05DeleteProof{OldCreatorID: creator, Failed: failed, PrimaryLower: a.Whole.PrimaryFinishedAt, PrimaryUpper: b.Whole.PrimaryStartedAt, RemovedRows: map[string]int{}, AddedRows: map[string]int{}, DeleteIntents: []rid03ProducerEvidence{}, DeletedFactClocks: []rid03FactEvidence{}, BeforeSHA: rid03EvidenceHash(a.Raw), AfterSHA: rid03EvidenceHash(b.Raw)}
-	expected := map[rid03Tuple]bool{}
+	parent := rid05StructuralParent(creator, account)
+	parentFacts := 0
+	for _, row := range a.Raw["relation_fact"] {
+		if rid03S(row, "object_type") != "iam_service_account" || rid03S(row, "object_id") != creator || rid03S(row, "relation") != "account" {
+			continue
+		}
+		if rid03S(row, "subject") != parent.Subject || !rid03SameCell(row, "condition_name", "") || !rid03SameCell(row, "condition_params", map[string]any{}) {
+			return proof, false
+		}
+		parentFacts++
+	}
+	if parentFacts != 1 {
+		return proof, false
+	}
+	expected := map[rid03Tuple]bool{parent: true}
 	members := map[rid03Member]bool{}
 	for _, row := range a.Raw["access_binding_target_members"] {
 		if rid03S(row, "object_type") == "iam.serviceAccount" && rid03S(row, "object_id") == creator {
@@ -233,7 +252,11 @@ func rid05DeleteRawDelta(a, b rid03NewmanSnapshot, creator, account string, fail
 			if len(object) != 2 || object[0] != "iam_service_account" || object[1] != creator {
 				return proof, false
 			}
-			expected[rid03Tuple{rid03S(row, "fga_user"), rid03S(row, "relation"), object[0], object[1]}] = true
+			tuple := rid03Tuple{rid03S(row, "fga_user"), rid03S(row, "relation"), object[0], object[1]}
+			if tuple.Relation == "account" {
+				return proof, false
+			}
+			expected[tuple] = true
 		}
 	}
 	expectedRemoval := func(table string, row rid09PrimaryRow) bool {
@@ -256,6 +279,7 @@ func rid05DeleteRawDelta(a, b rid03NewmanSnapshot, creator, account string, fail
 	}
 	actualUnion := map[rid03Tuple]bool{}
 	deletedFacts := []rid09PrimaryRow{}
+	var parentDeleteAt, reconcileSentAt time.Time
 	if len(a.Raw) != len(b.Raw) || !ridOperationEvidenceDelta(a, b, "DeleteServiceAccount", account, creator, failed) ||
 		!rid05DeleteEpochsValid(a, b, creator, account, failed) {
 		return proof, false
@@ -314,6 +338,13 @@ func rid05DeleteRawDelta(a, b rid03NewmanSnapshot, creator, account string, fail
 					entry.ScalarEcho = rid03S(payload, "relation")
 				}
 				for _, tuple := range tuples {
+					if tuple == parent {
+						if !parentDeleteAt.IsZero() || len(tuples) != 1 {
+							return proof, false
+						}
+						parentDeleteAt = at
+						proof.parentDeleteID = id
+					}
 					actualUnion[tuple] = true
 					entry.Tuples = append(entry.Tuples, rid03EvidenceTupleOf(tuple))
 				}
@@ -323,6 +354,7 @@ func rid05DeleteRawDelta(a, b rid03NewmanSnapshot, creator, account string, fail
 				if !rid03Columns(row, "id object_type object_id event_type created_at sent_at last_error attempt_count") || rid03S(row, "object_type") != "iam.serviceAccount" || rid03S(row, "object_id") != creator || rid03S(row, "event_type") != "mirror.delete" || !rid03SameCell(row, "last_error", nil) || !rid03SameCell(row, "attempt_count", 0) || !sentOK || sent.Before(proof.PrimaryLower) || sent.After(proof.PrimaryUpper) {
 					return proof, false
 				}
+				reconcileSentAt = sent
 			case "resource_journal":
 				if !rid03Columns(row, "sequence_no resource_kind resource_id project_id scope event_type payload created_at") || rid03S(row, "resource_kind") != "iam_service_account" || rid03S(row, "resource_id") != creator || rid03S(row, "project_id") != "" || rid03S(row, "event_type") != "DELETED" || !rid03SameCell(row, "scope", []any{map[string]any{"type": "account", "id": account}}) || !rid03SameCell(row, "payload", map[string]any{"id": creator}) {
 					return proof, false
@@ -337,7 +369,8 @@ func rid05DeleteRawDelta(a, b rid03NewmanSnapshot, creator, account string, fail
 		return proof, true
 	}
 	proof.RemovedRows[ridInstances] = 1
-	if proof.RemovedRows["service_accounts"] != 1 || proof.AddedRows["resource_journal"] != 1 || proof.AddedRows["resource_reconcile_outbox"] != 1 || !reflect.DeepEqual(expected, actualUnion) {
+	if proof.RemovedRows["service_accounts"] != 1 || proof.AddedRows["resource_journal"] != 1 || proof.AddedRows["resource_reconcile_outbox"] != 1 ||
+		parentDeleteAt.IsZero() || parentDeleteAt.After(reconcileSentAt) || !reflect.DeepEqual(expected, actualUnion) {
 		return proof, false
 	}
 	for _, fact := range deletedFacts {
@@ -366,6 +399,24 @@ func rid05DeleteRawDelta(a, b rid03NewmanSnapshot, creator, account string, fail
 	proof.ExpectedRemovedTupleUnion = rid03OrderedEvidenceTuples(expected)
 	proof.ActualRemovedTupleUnion = rid03OrderedEvidenceTuples(actualUnion)
 	return proof, true
+}
+
+func rid05RequireParentDeleteCoCommit(t *testing.T, w *ridLifecycleWorld, proof rid05DeleteProof) {
+	t.Helper()
+	creator := w.f.creator
+	var matched int
+	// Both rows are immutable. Reconciliation acknowledges its own queue in a
+	// separate transaction, so the resource journal is the deletion witness.
+	require.NoError(t, w.f.given.pool.QueryRow(w.f.given.ctx, `
+SELECT count(*)
+FROM ONLY kaname.fga_outbox AS f
+JOIN ONLY kaname.resource_journal AS j ON j.xmin=f.xmin
+WHERE f.id=$5 AND f.event_type='fga.tuple.delete'
+  AND f.payload=jsonb_build_object('user','account:'||$2::text,'relation','account','object','iam_service_account:'||$1::text)
+  AND f.created_at BETWEEN $3 AND $4
+  AND j.resource_kind='iam_service_account' AND j.resource_id=$1 AND j.event_type='DELETED'
+  AND j.created_at BETWEEN $3 AND $4`, creator.ID, creator.AccountID, proof.PrimaryLower, proof.PrimaryUpper, proof.parentDeleteID).Scan(&matched))
+	require.Equal(t, 1, matched, "structural parent withdrawal must commit with the deletion journal")
 }
 func rid05DeleteProjectionValid(a, b rid03NewmanSnapshot, creator string, failed bool) bool {
 	if failed {
@@ -493,6 +544,9 @@ func (p *rid05PublicContext) deleteAction(t *testing.T, w *ridLifecycleWorld, sc
 				rid03WriteRawDeltaCensus(t, w.f, e.CaseID, a.Core, b.Core)
 			}
 			require.True(t, ok, "closed BEFORE-derived delete cleanup delta required")
+			if !failed {
+				rid05RequireParentDeleteCoCommit(t, w, proof)
+			}
 			proof.CaseID = e.CaseID
 			proof.OperationID = op.ID
 			proof.NewDeleteAuditID = auditID
@@ -641,6 +695,7 @@ func (p *rid05PublicContext) nativeDeleted(t *testing.T, w *ridLifecycleWorld) {
 		rid03WriteRawDeltaCensus(t, w.f, "rid05-"+p.owner+"-"+rid03Mode(t, w)+"-native-delete", a.Core, b.Core)
 	}
 	require.True(t, ok, "native Delete closed full raw cleanup required")
+	rid05RequireParentDeleteCoCommit(t, w, proof)
 	proof.OperationID = op.ID
 	proof.NewDeleteAuditID = auditID
 	rid08Write(t, w.f.session.Root, "rid05-"+p.owner+"-"+rid03Mode(t, w)+"-native-delete-proof", map[string]any{"integrationOnly": true, "actualNewmanExecuted": false, "proof": proof, "wholeDoDAccepted": false})

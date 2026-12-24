@@ -327,7 +327,10 @@ func rid05UnitDeleteSnapshots(t *testing.T) (rid03NewmanSnapshot, rid03NewmanSna
 	a.Raw["project_resource_quotas"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"carrier_type": "iam.serviceAccount", "carrier_id": "C", "kind": "iam.serviceAccount.credential"})}
 	a.Raw["access_binding_target_members"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"binding_id": "ownerG", "role_id": "owner", "rule_fp": "fp", "object_type": "iam.serviceAccount", "object_id": "C", "verification_status": "ACTIVE", "updated_at": base.Add(-time.Second)})}
 	a.Raw["access_binding_emitted_tuples"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"binding_id": "ownerG", "role_id": "owner", "rule_fp": "fp", "member_object_type": "iam.serviceAccount", "member_object_id": "C", "source": "member", "fga_user": "service_account:I", "relation": "viewer", "object": "iam_service_account:C"})}
-	a.Raw["relation_fact"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"subject": "service_account:I", "relation": "viewer", "object_type": "iam_service_account", "object_id": "C", "source_version": base.Add(-time.Second), "created_at": base.Add(-2 * time.Second)})}
+	a.Raw["relation_fact"] = []rid09PrimaryRow{
+		rid03UnitRow(t, map[string]any{"subject": "service_account:I", "relation": "viewer", "object_type": "iam_service_account", "object_id": "C", "source_version": base.Add(-time.Second), "created_at": base.Add(-2 * time.Second)}),
+		rid03UnitRow(t, map[string]any{"subject": "account:SYS", "relation": "account", "object_type": "iam_service_account", "object_id": "C", "source_version": base.Add(-time.Second), "created_at": base.Add(-2 * time.Second), "condition_name": "", "condition_params": map[string]any{}}),
+	}
 	a.Raw["access_bindings"] = []rid09PrimaryRow{
 		rid03UnitRow(t, map[string]any{"id": "oldG", "created_at": base.Add(-time.Minute), "status": "ACTIVE", "future": "retained"}),
 		rid03UnitRow(t, map[string]any{"id": "ownerG", "role_id": "owner", "scope": 2, "resource_type": "account", "resource_id": "SYS"}),
@@ -337,6 +340,7 @@ func rid05UnitDeleteSnapshots(t *testing.T) (rid03NewmanSnapshot, rid03NewmanSna
 	}
 	a.Raw["authority_policy_epoch"] = []rid09PrimaryRow{
 		epoch("key", "service_account:C", 1), epoch("key", "user:O", 2), epoch("key", "service_account:I", 2), epoch("key", "*", 9),
+		epoch("key", "scope:SYS", 4),
 	}
 	a.Raw["authority_binding_epoch"] = []rid09PrimaryRow{epoch("scope", "SYS", 1), epoch("scope", "", 9)}
 	a.Raw["grant_delegations"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"id": "oldGD", "delegated_by_id": "C", "status": "ACTIVE"})}
@@ -354,17 +358,28 @@ func rid05UnitDeleteSnapshots(t *testing.T) (rid03NewmanSnapshot, rid03NewmanSna
 		a.Raw["authority_policy_epoch"][2], a.Raw["authority_policy_epoch"][3],
 		rid03UnitRow(t, map[string]any{"key": "scope:account:SYS", "generation": "58", "revision": 4}),
 		rid03UnitRow(t, map[string]any{"key": `object:["iam.serviceAccount", "C"]`, "generation": "58", "revision": 4}),
+		epoch("key", "scope:SYS", 6),
 	}
 	b.Raw["authority_binding_epoch"] = []rid09PrimaryRow{epoch("scope", "SYS", 3), a.Raw["authority_binding_epoch"][1]}
 	for _, table := range []string{"project_resource_quotas", "access_binding_target_members", "access_binding_emitted_tuples", "relation_fact"} {
 		b.Raw[table] = []rid09PrimaryRow{}
 	}
-	b.Raw["fga_outbox"] = []rid09PrimaryRow{rid05UnitDeleteRow(t, map[string]any{"user": "service_account:I", "object": "iam_service_account:C", "relation": "viewer"})}
+	b.Raw["fga_outbox"] = []rid09PrimaryRow{
+		rid05UnitParentDeleteRow(t),
+		rid05UnitDeleteRow(t, map[string]any{"user": "service_account:I", "object": "iam_service_account:C", "relation": "viewer"}),
+	}
+	b.Raw["fga_outbox"][1]["id"] = json.RawMessage(`2`)
 	b.Raw["resource_journal"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"sequence_no": int64(1), "resource_kind": "iam_service_account", "resource_id": "C", "project_id": "", "scope": []any{map[string]any{"type": "account", "id": "SYS"}}, "event_type": "DELETED", "payload": map[string]any{"id": "C"}, "created_at": base.Add(time.Second)})}
 	b.Raw["resource_reconcile_outbox"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"id": int64(1), "object_type": "iam.serviceAccount", "object_id": "C", "event_type": "mirror.delete", "created_at": base.Add(time.Second), "sent_at": base.Add(time.Second), "last_error": nil, "attempt_count": 0})}
 	ridUnitOperationEvidence(t, a, b, "DeleteServiceAccount", "SYS", "C", false)
 	return a, b
 }
+
+func rid05UnitParentDeleteRow(t *testing.T) rid09PrimaryRow {
+	t.Helper()
+	return rid05UnitDeleteRow(t, map[string]any{"user": "account:SYS", "object": "iam_service_account:C", "relation": "account"})
+}
+
 func TestRID05DeleteEpochScopeIsClosed(t *testing.T) {
 	a, b := rid05UnitDeleteSnapshots(t)
 	require.True(t, rid05DeleteEpochsValid(a, a, "C", "SYS", true))
@@ -385,6 +400,7 @@ func TestRID05DeleteEpochScopeIsClosed(t *testing.T) {
 		{"unused-account-epoch-initialized", 4, "scope:account:SYS", "58", 0},
 		{"wrong-object", 5, `object:["iam.serviceAccount", "C2"]`, "58", 4},
 		{"split-output-generation", 5, `object:["iam.serviceAccount", "C"]`, "59", 4},
+		{"structural-scope-not-invalidated", 6, "scope:SYS", "57", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			invalid := append([]rid09PrimaryRow(nil), updated...)
@@ -409,17 +425,61 @@ func TestRID05DeleteEpochScopeIsClosed(t *testing.T) {
 	require.True(t, rid05DeleteEpochsValid(a, b, "C", "SYS", false), "the typed account key may have an existing generation")
 }
 
+func TestRID05StructuralParentWithoutGrantLedger(t *testing.T) {
+	a, b := rid05UnitDeleteSnapshots(t)
+	a.Raw["access_binding_target_members"] = []rid09PrimaryRow{}
+	a.Raw["access_binding_emitted_tuples"] = []rid09PrimaryRow{}
+	a.Raw["relation_fact"] = a.Raw["relation_fact"][1:]
+	b.Raw["authority_policy_epoch"] = append(b.Raw["authority_policy_epoch"][:5], b.Raw["authority_policy_epoch"][6])
+	b.Raw["fga_outbox"] = b.Raw["fga_outbox"][:1]
+	proof, ok := rid05DeleteRawDelta(a, b, "C", "SYS", false)
+	require.True(t, ok)
+	want := []rid03EvidenceTuple{rid03EvidenceTupleOf(rid05StructuralParent("C", "SYS"))}
+	require.Equal(t, want, proof.ExpectedRemovedTupleUnion)
+	require.Equal(t, want, proof.ActualRemovedTupleUnion)
+	require.Len(t, proof.DeletedFactClocks, 1)
+
+	policy := b.Raw["authority_policy_epoch"]
+	b.Raw["authority_policy_epoch"] = append(append([]rid09PrimaryRow{}, policy[:4]...), policy[5])
+	_, ok = rid05DeleteRawDelta(a, b, "C", "SYS", false)
+	require.False(t, ok, "the typed owner epoch must move for the structural relation alone")
+}
+
 func TestRID05DeleteCleanupClosedFullRawDelta(t *testing.T) {
-	for _, name := range []string{"exact", "repeated-technical-intent", "missing-tuple", "wrong-binding", "wrong-role", "wrong-rule", "wrong-object-type", "wrong-status", "unknown-table", "unknown-new-column", "extra-oldG-edge", "oldG-changed", "oldGD-C2-retie", "C2-deleted", "C-not-deleted", "missing-journal", "extra-journal", "forged-clock", "false-fact-version"} {
+	for _, name := range []string{"exact", "repeated-technical-intent", "missing-tuple", "missing-parent-intent", "duplicate-parent-intent",
+		"wrong-parent-subject", "wrong-parent-object", "parent-still-present", "parent-absent-before", "conditional-parent", "parent-after-reconcile",
+		"parent-in-grant-ledger", "wrong-binding", "wrong-role", "wrong-rule", "wrong-object-type", "wrong-status", "unknown-table", "unknown-new-column",
+		"extra-oldG-edge", "oldG-changed", "oldGD-C2-retie", "C2-deleted", "C-not-deleted", "missing-journal", "extra-journal", "forged-clock", "false-fact-version"} {
 		t.Run(name, func(t *testing.T) {
 			a, b := rid05UnitDeleteSnapshots(t)
 			switch name {
 			case "repeated-technical-intent":
 				r := rid05UnitDeleteRow(t, map[string]any{"user": "service_account:I", "object": "iam_service_account:C", "relation": "viewer"})
-				r["id"] = json.RawMessage(`2`)
+				r["id"] = json.RawMessage(`3`)
 				b.Raw["fga_outbox"] = append(b.Raw["fga_outbox"], r)
 			case "missing-tuple":
-				b.Raw["fga_outbox"] = nil
+				b.Raw["fga_outbox"] = b.Raw["fga_outbox"][:1]
+			case "missing-parent-intent":
+				b.Raw["fga_outbox"] = b.Raw["fga_outbox"][1:]
+			case "duplicate-parent-intent":
+				r := rid05UnitParentDeleteRow(t)
+				r["id"] = json.RawMessage(`3`)
+				b.Raw["fga_outbox"] = append(b.Raw["fga_outbox"], r)
+			case "wrong-parent-subject":
+				b.Raw["fga_outbox"][0]["payload"] = json.RawMessage(`{"user":"account:OTHER","object":"iam_service_account:C","relation":"account"}`)
+			case "wrong-parent-object":
+				b.Raw["fga_outbox"][0]["payload"] = json.RawMessage(`{"user":"account:SYS","object":"iam_service_account:C2","relation":"account"}`)
+			case "parent-still-present":
+				b.Raw["relation_fact"] = a.Raw["relation_fact"][1:]
+			case "parent-absent-before":
+				a.Raw["relation_fact"] = a.Raw["relation_fact"][:1]
+			case "conditional-parent":
+				a.Raw["relation_fact"][1]["condition_name"] = json.RawMessage(`"different"`)
+			case "parent-after-reconcile":
+				b.Raw["fga_outbox"][0]["created_at"] = json.RawMessage(`"2026-11-03T12:00:01.5Z"`)
+			case "parent-in-grant-ledger":
+				a.Raw["access_binding_emitted_tuples"][0]["fga_user"] = json.RawMessage(`"account:SYS"`)
+				a.Raw["access_binding_emitted_tuples"][0]["relation"] = json.RawMessage(`"account"`)
 			case "wrong-binding", "wrong-role", "wrong-rule", "wrong-object-type", "wrong-status":
 				r := rid03UnitRow(t, map[string]any{})
 				for k, v := range a.Raw["access_binding_target_members"][0] {
@@ -466,6 +526,14 @@ func TestRID05FailedDeleteOnlyOperationOutsideRawDelta(t *testing.T) {
 	ridUnitOperationEvidence(t, a, b, "DeleteServiceAccount", "SYS", "C", true)
 	_, ok := rid05DeleteRawDelta(a, b, "C", "SYS", true)
 	require.True(t, ok)
+	b.Raw["fga_outbox"] = []rid09PrimaryRow{rid05UnitParentDeleteRow(t)}
+	_, ok = rid05DeleteRawDelta(a, b, "C", "SYS", true)
+	require.False(t, ok, "denial cannot emit the structural deletion intent")
+	b.Raw["fga_outbox"] = a.Raw["fga_outbox"]
+	b.Raw["relation_fact"] = b.Raw["relation_fact"][:1]
+	_, ok = rid05DeleteRawDelta(a, b, "C", "SYS", true)
+	require.False(t, ok, "denial must preserve the structural relation")
+	b.Raw["relation_fact"] = a.Raw["relation_fact"]
 	b.Raw["service_accounts"] = b.Raw["service_accounts"][1:]
 	_, ok = rid05DeleteRawDelta(a, b, "C", "SYS", true)
 	require.False(t, ok)

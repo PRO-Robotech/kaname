@@ -5,6 +5,7 @@ package pg
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -70,11 +71,55 @@ func (p *commandAuthorityWindow) seal(w *authorityWriteTx, actor domain.Subject)
 	return nil
 }
 
+func (p *commandAuthorityWindow) belongsTo(w *authorityWriteTx) bool {
+	return p != nil && p.sealed && w != nil && !w.closed && w == p.writer && w.commandWindow == p &&
+		p.at.Equal(w.fence.decisionAt) && p.witnesses > 0
+}
+
+// claimDeleteBody hands the sealed interval to the one-time owner claim.
+// The setting transports it only until the claim. Completion uses the
+// private manifest, and an older database cannot acknowledge this protocol.
+func (p *commandAuthorityWindow) claimDeleteBody(ctx context.Context, w *authorityWriteTx, intent json.RawMessage) ([]byte, error) {
+	var request crudIntent
+	if !p.belongsTo(w) || json.Unmarshal(intent, &request) != nil || request.Kind != "crud" ||
+		request.Actor != subjectPolicyKey(p.actor) || (request.Command != "project.delete" && request.Command != "service_account.delete") {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
+	stamp, err := json.Marshal(struct {
+		Version   int             `json:"version"`
+		Intent    json.RawMessage `json:"intent"`
+		At        time.Time       `json:"at"`
+		Until     *time.Time      `json:"until"`
+		Unbounded bool            `json:"unbounded"`
+	}{1, intent, p.at, p.until, p.until == nil})
+	if err != nil {
+		return nil, err
+	}
+	// Reserve the local setting, claim acknowledgement and deferred clock.
+	if err = chargeNativePolicyBudget(w.producerBudget, 3, 3); err != nil {
+		return nil, err
+	}
+	if _, err = w.tx.Exec(ctx, "SELECT pg_catalog.set_config('kaname.crud_authority_window',$1,true)", string(stamp)); err != nil {
+		return nil, err
+	}
+	var result []byte
+	var confirmed bool
+	err = w.tx.QueryRow(ctx, `WITH claimed AS MATERIALIZED (
+ SELECT kaname.authority_resource_crud_body_values_v3() AS value
+) SELECT value, value->'command_window_v1' IS NOT DISTINCT FROM $1::jsonb FROM claimed`, stamp).Scan(&result, &confirmed)
+	if err != nil {
+		return nil, err
+	}
+	if !confirmed {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
+	return result, nil
+}
+
 // checkBeforeCommit uses the same primary and the same decision as the
 // held writer. A retry must reacquire all sources before any new effects.
 func (p *commandAuthorityWindow) checkBeforeCommit(ctx context.Context, w *authorityWriteTx) error {
-	if p == nil || !p.sealed || w == nil || w.closed || w != p.writer || w.commandWindow != p ||
-		!p.at.Equal(w.fence.decisionAt) || p.witnesses == 0 {
+	if !p.belongsTo(w) {
 		return kaname.ErrSourceUnconfirmed
 	}
 	if err := chargeNativePolicyBudget(w.producerBudget, 1, 1); err != nil {
