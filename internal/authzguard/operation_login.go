@@ -57,16 +57,32 @@ func ResolveOperationLogin(ctx context.Context, sessions OperationSessions) (Ope
 	return resolveSessionBinding(ctx, sessions, p, sid, credential)
 }
 
-// ResolveForwardedIssuance binds a gateway-verified bearer to its live
-// session for resource reads. Operation history still requires the explicit
+// personalTokenReader is a separate, read-only proof. A miss in the
+// session registry never establishes a global login. A known personal
+// issuance that failed its current checks cannot be used as a session.
+type personalTokenReader interface {
+	PersonalTokenLogin(context.Context, domain.UserID, string) (valid, known bool, err error)
+}
+
+// ResolveForwardedIssuance binds a gateway-verified bearer to its recorded
+// issuance for resource reads. Operation history still requires the explicit
 // session record from a forwarder. An unknown issuance grants nothing.
 func ResolveForwardedIssuance(ctx context.Context, sessions OperationSessions) (OperationLogin, bool, error) {
 	p, valid := VerifiedPublicPrincipal(ctx)
 	credential, present := callerorigin.CredentialIDFrom(ctx)
-	if !valid || !present || callerorigin.IsPresentedCredential(ctx) {
+	if !valid || p.Type != "user" || !present || credential == "" || callerorigin.IsPresentedCredential(ctx) {
 		return OperationLogin{}, false, nil
 	}
 	sid, _ := callerorigin.SessionIDFrom(ctx)
+	if reader, ok := sessions.(personalTokenReader); ok && sid == "" {
+		current, known, err := reader.PersonalTokenLogin(ctx, domain.UserID(p.ID), credential)
+		if err != nil || (known && !current) {
+			return OperationLogin{}, false, err
+		}
+		if known && current {
+			return OperationLogin{Principal: p, Scope: domain.OperationScope{Global: true}, CredentialID: credential}, true, nil
+		}
+	}
 	return resolveSessionBinding(ctx, sessions, p, sid, credential)
 }
 

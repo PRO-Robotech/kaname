@@ -69,6 +69,10 @@ type BuildConfig struct {
 	AllowedAudiences []string
 	// DefaultAudience — адресат, когда запрос его не назвал.
 	DefaultAudience string
+	// PersonalTokenAudience and PersonalTokens configure the issuance record
+	// for UserToken JWTs addressed to IAM.
+	PersonalTokenAudience string
+	PersonalTokens        client_token.PersonalTokenRecorder
 	// TokenTTL — обычный срок выпускаемого токена.
 	TokenTTL time.Duration
 	// BodyCeiling — потолок тела запроса.
@@ -77,7 +81,7 @@ type BuildConfig struct {
 	// посадке не собрана (см. `clienttokenhttp.Config.Ceremony`).
 	Ceremony clienttokenhttp.CeremonyLane
 	// PeerTimeout — предел времени КАЖДОГО внешнего вызова этого пути: чтения
-	// реестра, допуска однократности и чтения отсечки отзыва-всех.
+	// реестра, допуска однократности, чтения отсечки и записи выпуска.
 	//
 	// Обязателен, а не «разумное умолчание»: неотвечающий сосед без предела
 	// вешает горутину навсегда, и горутины копятся до исчерпания процесса —
@@ -214,11 +218,17 @@ func Prepare(cfg BuildConfig, clients clientassertion.ClientResolver,
 	if err != nil {
 		return nil, nil, fmt.Errorf("clienttokenwire: revoke-all cutoff reader: %w", err)
 	}
+	personalTokens := cfg.PersonalTokens
+	if personalTokens != nil {
+		personalTokens = deadlinePersonalTokens{inner: personalTokens, timeout: cfg.PeerTimeout}
+	}
 	issue, err := client_token.New(client_token.Config{
-		AllowedAudiences: cfg.AllowedAudiences,
-		DefaultAudience:  cfg.DefaultAudience,
-		TokenTTL:         cfg.TokenTTL,
-		Clock:            cfg.Clock,
+		AllowedAudiences:      cfg.AllowedAudiences,
+		DefaultAudience:       cfg.DefaultAudience,
+		TokenTTL:              cfg.TokenTTL,
+		Clock:                 cfg.Clock,
+		PersonalTokenAudience: cfg.PersonalTokenAudience,
+		PersonalTokens:        personalTokens,
 	},
 		signer, claims, cutoffs)
 	if err != nil {
@@ -228,8 +238,8 @@ func Prepare(cfg BuildConfig, clients clientassertion.ClientResolver,
 	return verifier, issue, nil
 }
 
-// FromPool собирает эндпоинт от пула: реестр, способный к утверждению,
-// хранилище однократности и читатель отсечки отзыва-всех берутся из своей базы.
+// FromPool собирает эндпоинт от пула: реестр, хранилище однократности,
+// читатель отсечки отзыва-всех и запись персонального выпуска берутся из своей базы.
 //
 // Читатель отсечки — адаптер ТОГО ЖЕ типа, что у полос хука
 // (`kanamepg.NewSessionRevocationsAdapter`), но свой экземпляр над тем же пулом:
@@ -247,6 +257,7 @@ func FromPool(
 	if pool == nil {
 		return nil, fmt.Errorf("clienttokenwire: pool is required")
 	}
+	cfg.PersonalTokens = kanamepg.NewPersonalTokenIssuanceRepo(pool)
 	return New(cfg,
 		kanamepg.NewAssertionClientRepo(pool),
 		kanamepg.NewTrustedIssuerRepo(pool),
@@ -256,6 +267,17 @@ func FromPool(
 }
 
 // ── предел времени на каждом внешнем вызове ─────────────────────────────────
+
+type deadlinePersonalTokens struct {
+	inner   client_token.PersonalTokenRecorder
+	timeout time.Duration
+}
+
+func (d deadlinePersonalTokens) RecordPersonalToken(ctx context.Context, jti, userID, clientID string, issuedAt, expiresAt time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	return d.inner.RecordPersonalToken(ctx, jti, userID, clientID, issuedAt, expiresAt)
+}
 
 // deadlineResolver — чтение реестра со СВОИМ пределом времени.
 type deadlineResolver struct {

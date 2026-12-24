@@ -77,7 +77,13 @@ type RevocationLookup interface {
 	PersonMarks(ctx context.Context, ids []string) (map[string]bool, error)
 }
 
-// Config — объявленная настройка выдачи. Каждое поле обязательно.
+// PersonalTokenRecorder binds a signed IAM issuance to the verified owner and
+// client. The forwarded read path can use the binding without the bearer.
+type PersonalTokenRecorder interface {
+	RecordPersonalToken(ctx context.Context, jti, userID, clientID string, issuedAt, expiresAt time.Time) error
+}
+
+// Config — объявленная настройка выдачи.
 type Config struct {
 	// AllowedAudiences — объявленный конфигурацией перечень адресатов
 	// платформы. Пустой означал бы «любой», поэтому он обязателен.
@@ -98,6 +104,10 @@ type Config struct {
 	TokenTTL time.Duration
 	// Clock — источник времени. Вход, а не окружение.
 	Clock func() time.Time
+	// PersonalTokenAudience is the IAM reader's audience. A UserToken JWT for
+	// this audience must have a committed issuance record before it is returned.
+	PersonalTokenAudience string
+	PersonalTokens        PersonalTokenRecorder
 }
 
 // Input — вход выдачи.
@@ -154,6 +164,8 @@ func New(cfg Config, signer Signer, claims ClaimSource, revocations RevocationLo
 		return nil, fmt.Errorf("client_token: signer is required")
 	case claims == nil:
 		return nil, fmt.Errorf("client_token: claim source is required")
+	case cfg.PersonalTokenAudience != "" && cfg.PersonalTokens == nil:
+		return nil, fmt.Errorf("client_token: personal token issuance recorder is required for the IAM audience")
 	case revocations == nil:
 		// Отказ ПОСТРОЕНИЯ, а не выдача без отсечки: «читатель не провязан» и
 		// «отсечек нет» неразличимы на положительном пути и различаются ровно
@@ -219,6 +231,16 @@ func (u *UseCase) Issue(ctx context.Context, in Input) (Output, clientassertion.
 	if err != nil {
 		return Output{}, clientassertion.OutcomeIssuanceFailed, fmt.Errorf("client_token: claims: %w", err)
 	}
+	recordPersonal := in.Client.Kind == domain.AssertionClientUser &&
+		u.cfg.PersonalTokenAudience != "" && allowed(audience, u.cfg.PersonalTokenAudience)
+	if recordPersonal {
+		_, hasMachineKey := claims[domain.ClaimSAKeyID]
+		if principal.Kind != service.PrincipalUser || principal.UserID == "" || principal.UserID != in.Client.OwnerID ||
+			domain.UserOAuthClientID(in.Client.ID).Validate() != nil || claims[domain.ClaimPrincipalType] != string(domain.SubjectTypeUser) ||
+			claims[domain.ClaimPrincipalID] != principal.UserID || claims[domain.ClaimUserOAuthClientID] != in.Client.ID || hasMachineKey {
+			return Output{}, clientassertion.OutcomeIssuanceFailed, fmt.Errorf("client_token: personal token claims do not match the authenticated client and owner")
+		}
+	}
 
 	// (5) Отсечка отзыва-всех владельца — ТЕМ ЖЕ правилом, что на полосе хука
 	// (`revocationpolicy`), по принципалу, который разрешило объявление
@@ -261,6 +283,14 @@ func (u *UseCase) Issue(ctx context.Context, in Input) (Output, clientassertion.
 	})
 	if err != nil {
 		return Output{}, clientassertion.OutcomeIssuanceFailed, fmt.Errorf("client_token: sign: %w", err)
+	}
+	if recordPersonal {
+		if tok.Token == "" || tok.JTI == "" || tok.IssuedAt.IsZero() || !tok.ExpiresAt.After(tok.IssuedAt) {
+			return Output{}, clientassertion.OutcomeIssuanceFailed, fmt.Errorf("client_token: personal token signer returned an incomplete issuance")
+		}
+		if err := u.cfg.PersonalTokens.RecordPersonalToken(ctx, tok.JTI, principal.UserID, in.Client.ID, tok.IssuedAt, tok.ExpiresAt); err != nil {
+			return Output{}, clientassertion.OutcomeIssuanceFailed, fmt.Errorf("client_token: record personal token issuance: %w", err)
+		}
 	}
 
 	return Output{

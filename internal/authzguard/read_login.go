@@ -71,6 +71,18 @@ func ResolveReadLogin(ctx context.Context, sessions OperationSessions) (ReadLogi
 	scope.Session = login.Session
 	scope.Account = login.Scope.AccountID
 	if login.Session == "" {
+		// A direct login already carries a signed claim or a live Basic
+		// verification. For a recorded personal JWT, also honor a cutoff
+		// committed between that verification and this read snapshot.
+		if reader, live := sessions.(personalTokenReader); live && callerorigin.IsPresentedCredential(ctx) {
+			current, known, readErr := reader.PersonalTokenLogin(ctx, domain.UserID(p.ID), login.CredentialID)
+			if readErr != nil {
+				return ReadLogin{}, false, iamerr.ErrUnavailable
+			}
+			if known && !current {
+				return ReadLogin{}, false, nil
+			}
+		}
 		scope.Standing = login.CredentialID
 	}
 	return scope, true, nil

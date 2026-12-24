@@ -50,9 +50,13 @@ func (r *MintedTokenRevocationRepo) ServiceAccountEnabled(ctx context.Context, i
 // означать пусто, и вызывающий, получивший ошибку там, где отзыва просто нет,
 // закрылся бы на каждом запросе.
 func (r *MintedTokenRevocationRepo) RevokedBefore(ctx context.Context, subject string) (time.Time, bool, error) {
+	return mintedCutoffQ(ctx, r.pool, subject)
+}
+
+func mintedCutoffQ(ctx context.Context, reader rowQuerier, subject string) (time.Time, bool, error) {
 	const q = `SELECT revoke_before FROM kaname.minted_token_revocations WHERE subject = $1`
 	var at time.Time
-	err := r.pool.QueryRow(ctx, q, subject).Scan(&at)
+	err := reader.QueryRow(ctx, q, subject).Scan(&at)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
