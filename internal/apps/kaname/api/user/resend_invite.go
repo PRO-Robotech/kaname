@@ -44,6 +44,7 @@ package user
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -55,10 +56,14 @@ import (
 
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationchange"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	person "github.com/PRO-Robotech/kaname/internal/repo/kaname/user"
 )
 
 // ResendInviteUseCase — повторная отправка письма приглашения.
@@ -94,6 +99,9 @@ func (uc *ResendInviteUseCase) Execute(ctx context.Context, userID domain.UserID
 		return nil, err
 	}
 
+	if err := operationchange.RequireMembershipCaller(ctx); err != nil {
+		return nil, err
+	}
 	allowed, err := canInviteUsers(ctx, uc.authz, string(accountID))
 	if err != nil {
 		return nil, fmt.Errorf("authz check: %w", err)
@@ -116,12 +124,17 @@ func (uc *ResendInviteUseCase) Execute(ctx context.Context, userID domain.UserID
 	if err != nil {
 		return nil, err
 	}
-	if err := uc.opsRepo.Create(ctx, op); err != nil {
+	runner, change, err := operationchange.AdmitMembershipChange(ctx, uc.opsRepo, op, "")
+	if errors.Is(err, iamerr.ErrNotFound) {
+		return nil, status.Errorf(codes.NotFound, "User %s not found", userID)
+	}
+	if err != nil {
 		return nil, err
 	}
 
-	operations.Run(ctx, uc.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		return uc.doResend(ctx, row, accountID)
+	principal := operations.PrincipalFromContext(ctx)
+	operations.Run(ctx, runner, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+		return uc.doResendWithChange(operations.WithPrincipal(ctx, principal), row, accountID, change)
 	})
 	return &op, nil
 }
@@ -135,20 +148,25 @@ func (uc *ResendInviteUseCase) resendableInvite(ctx context.Context, userID doma
 	}
 	defer func() { _ = rd.Rollback(ctx) }()
 
+	row, err := uc.readResendableInvite(ctx, rd.Users(), userID, accountID)
+	return row, shared.MapRepoErr(err)
+}
+
+func (uc *ResendInviteUseCase) readResendableInvite(ctx context.Context, users person.ReaderIface, userID domain.UserID, accountID domain.AccountID) (domain.User, error) {
 	// Членство спрашивается ПЕРВЫМ, и по его отсутствию отвечается ровно тем
 	// текстом, что и по отсутствию строки: иначе «строка есть, но не здесь»
 	// стало бы отличимо от «строки нет», а это оракул существования человека в
 	// чужом аккаунте.
-	inAccount, err := rd.Users().MembershipExists(ctx, userID, accountID)
+	inAccount, err := users.MembershipExists(ctx, userID, accountID)
 	if err != nil {
-		return domain.User{}, shared.MapRepoErr(err)
+		return domain.User{}, err
 	}
 	if !inAccount {
 		return domain.User{}, status.Errorf(codes.NotFound, "User %s not found", userID)
 	}
-	row, err := rd.Users().Get(ctx, userID)
+	row, err := users.Get(ctx, userID)
 	if err != nil {
-		return domain.User{}, shared.MapRepoErr(err)
+		return domain.User{}, err
 	}
 	switch row.InviteStatus {
 	case domain.InviteStatusPending:
@@ -169,14 +187,51 @@ func (uc *ResendInviteUseCase) resendableInvite(ctx context.Context, userID doma
 // doResend — асинхронная часть: намерение в очередь ОДНОЙ транзакцией, с
 // ограничением частоты у писателя.
 func (uc *ResendInviteUseCase) doResend(ctx context.Context, row domain.User, accountID domain.AccountID) (*anypb.Any, error) {
-	queued, err := shared.DoWithWriteTx(ctx, uc.repo,
-		func(ctx context.Context, w Writer) (bool, error) {
-			return w.EmitInviteMail(ctx, outboxtypes.InviteMailIntent{
-				UserID:    string(row.ID),
+	return uc.doResendWithChange(ctx, row, accountID, nil)
+}
+
+func (uc *ResendInviteUseCase) doResendWithChange(ctx context.Context, row domain.User, accountID domain.AccountID, change kaname.MembershipChange) (*anypb.Any, error) {
+	type resendResult struct {
+		queued bool
+		reply  *anypb.Any
+	}
+	result, err := shared.DoWithWriteTx(ctx, uc.repo,
+		func(ctx context.Context, w Writer) (resendResult, error) {
+			var finish kaname.FinishResourceChange
+			current := row
+			if change != nil {
+				var err error
+				finish, err = change(ctx, w, row.ID, accountID)
+				if err != nil {
+					return resendResult{}, err
+				}
+				current, err = uc.readResendableInvite(ctx, w.Users(), row.ID, accountID)
+				if err != nil {
+					return resendResult{}, err
+				}
+			}
+
+			queued, err := w.EmitInviteMail(ctx, outboxtypes.InviteMailIntent{
+				UserID:    string(current.ID),
 				AccountID: string(accountID),
-				To:        string(row.Email),
+				To:        string(current.Email),
 				Limit:     uc.mailLimit,
 			})
+			if err != nil {
+				return resendResult{}, err
+			}
+			if finish == nil {
+				return resendResult{queued: queued}, nil
+			}
+
+			reply, err := marshalUser(current)
+			if err != nil {
+				return resendResult{}, err
+			}
+			if err := finish(ctx, reply); err != nil {
+				return resendResult{}, err
+			}
+			return resendResult{queued: queued, reply: reply}, nil
 		})
 	if err != nil {
 		return nil, err
@@ -184,11 +239,14 @@ func (uc *ResendInviteUseCase) doResend(ctx context.Context, row domain.User, ac
 	// Исход считается ПОСЛЕ коммита и НЕ меняет ответа: сверхнормативное письмо
 	// молчит для вызывающего и говорит для оператора.
 	if uc.mailIntents != nil {
-		if queued {
+		if result.queued {
 			uc.mailIntents.IncInviteMailIntent(MailIntentQueued)
 		} else {
 			uc.mailIntents.IncInviteMailIntent(MailIntentRateLimited)
 		}
+	}
+	if change != nil {
+		return result.reply, nil
 	}
 	return marshalUser(row)
 }

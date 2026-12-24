@@ -27,10 +27,11 @@ import (
 // owner, terminal, recovery and retention ports remain on the same pool.
 type OperationRepo struct {
 	operations.FullRepo
-	pool       *pgxpool.Pool
-	sessions   *HumanSessionRepo
-	suspension *AccountSuspensionControl
-	claimer    interface {
+	pool                *pgxpool.Pool
+	sessions            *HumanSessionRepo
+	suspension          *AccountSuspensionControl
+	membershipAuthority MembershipAuthority
+	claimer             interface {
 		ClaimForExecution(context.Context, string) (bool, error)
 	}
 }
@@ -65,6 +66,10 @@ func (r *OperationRepo) CreateWithPrincipal(ctx context.Context, op operations.O
 // A trusted internal task without a public login can still record its work.
 // It cannot mint a readable public receipt just by naming a principal.
 func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p operations.Principal, explicit bool, execution *operationExecutionLogin) error {
+	return r.createBound(ctx, op, p, explicit, execution, nil)
+}
+
+func (r *OperationRepo) createBound(ctx context.Context, op operations.Operation, p operations.Principal, explicit bool, execution *operationExecutionLogin, capture func(context.Context, pgx.Tx) error) error {
 	// Only the dedicated operator path may create a transition. A generic
 	// admission has no session, revision or idempotency proof for the worker.
 	if op.Metadata.MessageIs(&iamv1.SuspendAccountMetadata{}) || op.Metadata.MessageIs(&iamv1.ResumeAccountMetadata{}) ||
@@ -73,7 +78,7 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 	}
 	caller, verified := authzguard.VerifiedPublicPrincipal(ctx)
 	if !verified {
-		if execution != nil || callerorigin.IsPresentedCredential(ctx) {
+		if execution != nil || capture != nil || callerorigin.IsPresentedCredential(ctx) {
 			return authzguard.PermissionDenied()
 		}
 		if explicit {
@@ -144,6 +149,11 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 		return unavailableOperationProof()
 	}
 	args["held"] = held
+	if capture != nil {
+		if err := capture(ctx, tx); err != nil {
+			return err
+		}
+	}
 	tag, err := tx.Exec(ctx, admitOperationSQL, args)
 	if err != nil {
 		return mapErr(err, "Operation.Admit", op.ID)

@@ -14,9 +14,13 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
-type operationRepo interface {
+type claimingRepo interface {
 	operations.Repo
 	ClaimForExecution(context.Context, string) (bool, error)
+}
+
+type operationRepo interface {
+	claimingRepo
 	AdmitResourceChange(context.Context, operations.Operation) (kaname.ResourceChange, error)
 }
 
@@ -24,7 +28,7 @@ type operationRepo interface {
 // still claims the operation and owns every failure path. Only acknowledge
 // the exact success already written by this worker after Commit returned.
 type completionReceipt struct {
-	operationRepo
+	claimingRepo
 	id    string
 	saved *anypb.Any
 }
@@ -54,22 +58,26 @@ func AdmitResourceChange(ctx context.Context, repo operations.Repo, op operation
 	if change == nil {
 		return nil, nil, kaname.ErrSourceUnconfirmed
 	}
-	completion := &completionReceipt{operationRepo: r, id: op.ID}
+	completion := &completionReceipt{claimingRepo: r, id: op.ID}
 	return completion, func(ctx context.Context, w kaname.Writer, target domain.ResourceRef, aid domain.AccountID) (kaname.FinishResourceChange, error) {
 		completion.saved = nil
 		finish, err := change(ctx, w, target, aid)
-		if err != nil {
-			return nil, err
+		return completion.record(finish, err)
+	}, nil
+}
+
+func (c *completionReceipt) record(finish kaname.FinishResourceChange, err error) (kaname.FinishResourceChange, error) {
+	if err != nil {
+		return nil, err
+	}
+	if finish == nil {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
+	return func(work context.Context, reply *anypb.Any) error {
+		if err := finish(work, reply); err != nil {
+			return err
 		}
-		if finish == nil {
-			return nil, kaname.ErrSourceUnconfirmed
-		}
-		return func(work context.Context, reply *anypb.Any) error {
-			if err := finish(work, reply); err != nil {
-				return err
-			}
-			completion.saved = reply
-			return nil
-		}, nil
+		c.saved = reply
+		return nil
 	}, nil
 }

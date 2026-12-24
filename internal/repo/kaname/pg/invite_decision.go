@@ -579,6 +579,11 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 	if err = ctx.Err(); err != nil {
 		return err
 	}
+	if facade.completeChange != nil {
+		if err = facade.completeChange(ctx); err != nil {
+			return err
+		}
+	}
 	stage = "commit-invite"
 	return w.Commit(ctx)
 }
@@ -593,6 +598,7 @@ func normalizeInviteProjectRenewalDenial(err error, renewalDenied bool) error {
 // Embedded порт намеренно узкий: lifecycle owner не становится частью callback.
 type inviteMutationFacade struct {
 	kaname.InviteMutationEffects
+	completeChange     func(context.Context) error
 	bindings           ab.WriterIface
 	intent             kaname.InviteDecisionIntent
 	identity           inviteIdentityPlan

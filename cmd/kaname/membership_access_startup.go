@@ -31,6 +31,23 @@ func (resolve membershipAccessResolver) ChangeMembershipAccess(ctx context.Conte
 func (s *services) wireMembershipAccess(primary *kanamepg.Repository, ops *kanamepg.OperationRepo,
 	profile *fullStartupProfile, role *kanamepg.RolePolicyWriters, pool *pgxpool.Pool, bundle *granteffect.Bundle,
 ) {
+	ops.WithMembershipAuthority(func(ctx context.Context) (*granteffect.Bundle, *kanamepg.FullWriterContract, error) {
+		if profile == nil {
+			return bundle, nil, nil
+		}
+		if profile.publication == nil {
+			return profile.bundle, profile.contract, nil
+		}
+		generations := profile.publication.writers
+		if _, pinned := authzsnapshot.FromContext(ctx); !pinned || generations == nil {
+			return nil, nil, authzsnapshot.ErrUnconfirmed
+		}
+		_, generation, err := generations.resolve(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		return generation.bundle, generation.contract, nil
+	})
 	var executor *kanamepg.Repository
 	if profile == nil && pool != nil {
 		executor = kanamepg.New(pool, nil)

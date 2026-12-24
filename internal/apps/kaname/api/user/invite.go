@@ -40,6 +40,7 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
 	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationchange"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -193,20 +194,14 @@ func (uc *InviteUserUseCase) CreateMembership(ctx context.Context, in membership
 	if err != nil {
 		return nil, err
 	}
-	if err := uc.opsRepo.Create(ctx, op); err != nil {
+	runner, change, err := operationchange.AdmitMembershipChange(ctx, uc.opsRepo, op, in.ProjectID)
+	if err != nil {
 		return nil, err
 	}
 
-	operations.Run(ctx, uc.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		membership, err := uc.run(ctx, adm, in)
-		if err != nil {
-			return nil, err
-		}
-		pb, err := membershipapp.ToProto(membership)
-		if err != nil {
-			return nil, err
-		}
-		return anypb.New(pb)
+	principal := operations.PrincipalFromContext(ctx)
+	operations.Run(ctx, runner, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+		return uc.run(operations.WithPrincipal(ctx, principal), adm, in, change)
 	})
 	return &op, nil
 }
@@ -268,6 +263,9 @@ func (uc *InviteUserUseCase) admit(ctx context.Context, in membershipapp.CreateI
 	principal := operations.PrincipalFromContext(ctx)
 	if principal.ID == "" {
 		return admission{}, status.Error(codes.Unauthenticated, "principal required")
+	}
+	if err := operationchange.RequireMembershipCaller(ctx); err != nil {
+		return admission{}, err
 	}
 	allowed, err := canInviteUsers(ctx, uc.authz, string(in.AccountID))
 	if err != nil {
@@ -429,7 +427,7 @@ func (uc *InviteUserUseCase) assertRoleAssignableOnProject(
 }
 
 // run создаёт членство в транзакции и материализует выдачи после коммита.
-func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in membershipapp.CreateInput) (domain.Membership, error) {
+func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in membershipapp.CreateInput, change kanamerepo.MembershipChange) (*anypb.Any, error) {
 	candidateID, invitedBy := adm.candidateUserID, adm.invitedBy
 	dn := in.DisplayName
 	if dn == "" {
@@ -441,6 +439,7 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in membersh
 		user       domain.User
 		userIsNew  bool
 		membership domain.Membership
+		reply      *anypb.Any
 		createdAB  domain.AccessBinding
 		haveAB     bool
 		// mailAsked/mailQueued — просили ли поставить письмо и поставлено ли
@@ -452,6 +451,19 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in membersh
 		insertPending func(context.Context, domain.User) (domain.User, bool, error),
 	) (inviteTxResult, error) {
 		var out inviteTxResult
+		var finish kanamerepo.FinishResourceChange
+		if change != nil {
+			recipient := candidateID
+			if prepared != nil {
+				recipient = prepared.RecipientID()
+			}
+			var err error
+			finish, err = change(ctx, w, recipient, in.AccountID)
+			if err != nil {
+				return inviteTxResult{}, err
+			}
+		}
+
 		// ОПЕРАТОР ВСТАВКИ — ОДИН НА КАЖДОЙ ВЕТВИ, и строка, которая уже есть
 		// в этом аккаунте, проходит через него так же, как новая и как строка
 		// человека, приглашаемого во второй аккаунт (приёмка A198, Р5). Срок
@@ -668,13 +680,23 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in membersh
 				out.user.ID, in.AccountID, merr)
 		}
 		out.membership = m
+		if finish != nil {
+			reply, err := marshalMembership(m)
+			if err != nil {
+				return inviteTxResult{}, err
+			}
+			if err := finish(ctx, reply); err != nil {
+				return inviteTxResult{}, err
+			}
+			out.reply = reply
+		}
 		return out, nil
 	}
 	var res inviteTxResult
 	var err error
 	if uc.inviteDecisionsConfigured {
 		if err = uc.validateInviteDecisionSelection(); err != nil {
-			return domain.Membership{}, err
+			return nil, err
 		}
 		p := operations.PrincipalFromContext(ctx)
 		intent := InviteDecisionIntent{
@@ -707,7 +729,7 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in membersh
 	if err != nil {
 		// Runner сохраняет ошибки для whole-attempt retry; публичную полосу
 		// переводим только после его завершения, как прежний DoWithWriteTx.
-		return domain.Membership{}, shared.MapRepoErrAt(ctx, err)
+		return nil, shared.MapRepoErrAt(ctx, err)
 	}
 	user := res.user
 	userIsNew := res.userIsNew
@@ -735,7 +757,18 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in membersh
 		uc.reconcileBinding(ctx, createdAB.ID)
 	}
 
-	return res.membership, nil
+	if change != nil {
+		return res.reply, nil
+	}
+	return marshalMembership(res.membership)
+}
+
+func marshalMembership(m domain.Membership) (*anypb.Any, error) {
+	pb, err := membershipapp.ToProto(m)
+	if err != nil {
+		return nil, err
+	}
+	return anypb.New(pb)
 }
 
 // observeMailIntent — исход намерения отправки в счётчик. Ответ глагола от

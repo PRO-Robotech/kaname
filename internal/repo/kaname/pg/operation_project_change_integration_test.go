@@ -61,6 +61,17 @@ func TestOperationTarget_OrphanMustNotGuessProjectOutcome(t *testing.T) {
 		require.NoError(t, err)
 	}
 	pending = append(pending, upd, del)
+	// No account-anchored worker ran either. A surviving invitation or
+	// an already absent pair is not proof of this worker's effect.
+	person := l.first.ctx.UserID
+	for _, op := range []operations.Operation{
+		operationFor(t, caller, &iamv1.CreateMembershipMetadata{UserId: person, AccountId: string(l.a)}),
+		operationFor(t, caller, &iamv1.ResendInviteMetadata{UserId: person, AccountId: string(l.a)}),
+		operationFor(t, caller, &iamv1.RemoveUserFromAccountMetadata{UserId: ids.NewID(domain.PrefixUser), AccountId: string(l.a)}),
+	} {
+		require.NoError(t, repo.Create(caller, op))
+		pending = append(pending, op)
+	}
 	// No worker ran. Each update still has its original object. Other
 	// transactions deleted the objects named by the pending deletions.
 	_, err = pool.Exec(ctx, "DELETE FROM kaname.groups WHERE id=$1", string(removeGroup.ID))

@@ -63,6 +63,7 @@ import (
 
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationchange"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -104,6 +105,9 @@ func (uc *RemoveFromAccountUseCase) Execute(ctx context.Context, userID domain.U
 		return nil, err
 	}
 
+	if err := operationchange.RequireMembershipCaller(ctx); err != nil {
+		return nil, err
+	}
 	op, err := operations.NewFromContext(ctx,
 		domain.PrefixOperationIAM,
 		fmt.Sprintf("Remove user %s from account %s", userID, accountID),
@@ -112,13 +116,15 @@ func (uc *RemoveFromAccountUseCase) Execute(ctx context.Context, userID domain.U
 	if err != nil {
 		return nil, err
 	}
-	if err := uc.opsRepo.Create(ctx, op); err != nil {
+	runner, change, err := operationchange.AdmitMembershipChange(ctx, uc.opsRepo, op, "")
+	if err != nil {
 		return nil, err
 	}
 
 	actor := authzguard.PrincipalUserID(ctx)
-	operations.Run(ctx, uc.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		return uc.doRemove(ctx, userID, accountID, actor)
+	principal := operations.PrincipalFromContext(ctx)
+	operations.Run(ctx, runner, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+		return uc.doRemoveWithChange(operations.WithPrincipal(ctx, principal), userID, accountID, actor, change)
 	})
 	return &op, nil
 }
@@ -138,37 +144,56 @@ func membershipScopeTuple(userID domain.UserID, accountID domain.AccountID) serv
 }
 
 func (uc *RemoveFromAccountUseCase) doRemove(ctx context.Context, userID domain.UserID, accountID domain.AccountID, actor string) (*anypb.Any, error) {
+	return uc.doRemoveWithChange(ctx, userID, accountID, actor, nil)
+}
+
+func (uc *RemoveFromAccountUseCase) doRemoveWithChange(ctx context.Context, userID domain.UserID, accountID domain.AccountID, actor string, change kaname.MembershipChange) (*anypb.Any, error) {
+	reply, err := anypb.New(&emptypb.Empty{})
+	if err != nil {
+		return nil, err
+	}
 	if err := shared.DoWithWriteTxVoid(ctx, uc.identityWriter.repository(uc.repo, kaname.IdentityRemoveFromAccount, userID),
 		func(ctx context.Context, w Writer) error {
-			removed, derr := w.UsersW().RemoveMembership(ctx, userID, accountID)
-			if derr != nil {
-				return derr
+			var finish kaname.FinishResourceChange
+			if change != nil {
+				var err error
+				finish, err = change(ctx, w, userID, accountID)
+				if err != nil {
+					return err
+				}
 			}
-			if !removed {
-				// Членства не было: цель достигнута, и писать в журналы нечего.
-				// Запись «исключил» о действии, которого не было, сделала бы
-				// журнал прав и аудит утверждающими неправду — а отличить эти два
-				// исхода потом было бы нечем.
-				return nil
+
+			removed, err := w.UsersW().RemoveMembership(ctx, userID, accountID)
+			if err != nil {
+				return err
 			}
-			if terr := w.EmitFGARelationDelete(ctx,
-				[]service.RelationTuple{membershipScopeTuple(userID, accountID)}); terr != nil {
-				return terr
+			// Только фактическое исключение создаёт записи о снятии и аудите.
+			if removed {
+				if err := w.EmitFGARelationDelete(ctx,
+					[]service.RelationTuple{membershipScopeTuple(userID, accountID)}); err != nil {
+					return err
+				}
+				if err := w.EmitAuditEvent(ctx, service.AuditEvent{
+					EventType:       auditEventUserRemovedFromAccount,
+					TenantAccountID: string(accountID),
+					Payload: map[string]any{
+						"actor":         actor,
+						"resource_type": "user",
+						"resource_id":   string(userID),
+						"account_id":    string(accountID),
+					},
+				}); err != nil {
+					return err
+				}
 			}
-			return w.EmitAuditEvent(ctx, service.AuditEvent{
-				EventType:       auditEventUserRemovedFromAccount,
-				TenantAccountID: string(accountID),
-				Payload: map[string]any{
-					"actor":         actor,
-					"resource_type": "user",
-					"resource_id":   string(userID),
-					"account_id":    string(accountID),
-				},
-			})
+			if finish != nil {
+				return finish(ctx, reply)
+			}
+			return nil
 		}); err != nil {
 		return nil, uc.nameBlockingGrants(ctx, err, userID, accountID)
 	}
-	return anypb.New(&emptypb.Empty{})
+	return reply, nil
 }
 
 // nameBlockingGrants дополняет отказ «членство несёт права» перечнем выдач,

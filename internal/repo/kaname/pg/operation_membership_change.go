@@ -1,0 +1,216 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg
+
+import (
+	"context"
+	"errors"
+
+	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/granteffect"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/emptypb"
+)
+
+// MembershipAuthority resolves the admitted model before the worker starts.
+// A published process must supply the contract of the original request pin.
+type MembershipAuthority func(context.Context) (*granteffect.Bundle, *FullWriterContract, error)
+
+// WithMembershipAuthority is called during startup before serving requests.
+func (r *OperationRepo) WithMembershipAuthority(resolve MembershipAuthority) {
+	r.membershipAuthority = resolve
+}
+
+type accountMemberOperationKind int
+
+const (
+	inviteMember accountMemberOperationKind = iota + 1
+	resendMember
+	removeMember
+)
+
+type accountMemberOperation struct {
+	id, typ, account, target, project string
+	raw                               []byte
+	kind                              accountMemberOperationKind
+	actor                             operations.Principal
+	login                             operationExecutionLogin
+	bundle                            *granteffect.Bundle
+	contract                          *FullWriterContract
+	initial                           memberWitness
+}
+
+type memberWitness struct {
+	person, pair, project string
+	present               bool
+}
+
+// The membership ID can be reused after removal. Capture both incarnations
+// in the admission transaction. PENDING pairs have an incarnation too.
+func (c *accountMemberOperation) witness(ctx context.Context, tx pgx.Tx) (memberWitness, error) {
+	var result memberWitness
+	if c.kind == inviteMember {
+		if c.project == "" {
+			return result, nil
+		}
+		err := tx.QueryRow(ctx, `SELECT generation::text FROM kaname.operation_live_target('iam.project',$1)
+ WHERE account_id=$2 AND project_id=$1`, c.project, c.account).Scan(&result.project)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return result, iamerr.ErrFailedPrecondition
+		}
+		return result, err
+	}
+	err := tx.QueryRow(ctx, `SELECT
+ COALESCE((SELECT generation::text FROM kaname.operation_live_target('iam.user',$1)),''),
+ kaname.operation_membership_stamp($2,$1),
+ EXISTS (SELECT FROM ONLY kaname.memberships WHERE user_id=$1 AND account_id=$2)`,
+		c.target, c.account).Scan(&result.person, &result.pair, &result.present)
+	if err != nil {
+		return result, err
+	}
+	if result.present && result.person == "" {
+		return result, kaname.ErrSourceUnconfirmed
+	}
+	return result, nil
+}
+
+// AdmitMembershipChange binds the account command to the admitted session
+// and the target identities. No bearer is retained or persisted.
+func (r *OperationRepo) AdmitMembershipChange(ctx context.Context, op operations.Operation, project domain.ProjectID) (kaname.MembershipChange, error) {
+	actor, err := authzguard.RequirePublicPrincipalACR(ctx, "2")
+	if err != nil {
+		return nil, err
+	}
+	if op.Metadata == nil || r.membershipAuthority == nil {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
+	if op.Principal != (operations.Principal{}) && (actor.Type != op.Principal.Type || actor.ID != op.Principal.ID) {
+		return nil, authzguard.PermissionDenied()
+	}
+	c := &accountMemberOperation{id: op.ID, typ: op.Metadata.TypeUrl, raw: append([]byte(nil), op.Metadata.Value...), actor: actor, project: string(project)}
+	msg, err := op.Metadata.UnmarshalNew()
+	if err != nil {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
+	switch v := msg.(type) {
+	case *iamv1.CreateMembershipMetadata:
+		c.kind, c.target, c.account = inviteMember, v.UserId, v.AccountId
+	case *iamv1.ResendInviteMetadata:
+		c.kind, c.target, c.account = resendMember, v.UserId, v.AccountId
+	case *iamv1.RemoveUserFromAccountMetadata:
+		c.kind, c.target, c.account = removeMember, v.UserId, v.AccountId
+	default:
+		return nil, kaname.ErrSourceUnconfirmed
+	}
+	if c.target == "" || c.account == "" || (c.kind != inviteMember && project != "") {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
+	c.bundle, c.contract, err = r.membershipAuthority(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if c.bundle.Validate() != nil {
+		return nil, kaname.ErrSemanticIdentityUnavailable
+	}
+	if c.contract != nil && !(&Repository{master: r.pool, fullContract: c.contract}).fullContractMatches(c.bundle) {
+		return nil, kaname.ErrSemanticIdentityUnavailable
+	}
+	err = r.createBound(ctx, op, actor, false, &c.login, func(ctx context.Context, tx pgx.Tx) error {
+		if actor.Type == "user" && c.login.session == "" {
+			return authzguard.PermissionDenied()
+		}
+		initial, err := c.witness(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if c.kind == resendMember && !initial.present {
+			return iamerr.ErrNotFound
+		}
+		c.initial = initial
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return c.begin, nil
+}
+
+func (c *accountMemberOperation) begin(ctx context.Context, w kaname.InviteMutationEffects, user domain.UserID, owner domain.AccountID) (kaname.FinishResourceChange, error) {
+	actor, ok := operations.PrincipalFromContextOK(ctx)
+	if !ok || actor.ID != c.actor.ID || actor.Type != c.actor.Type || string(owner) != c.account || user == "" ||
+		(c.kind != inviteMember && string(user) != c.target) {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
+	attempt, err := c.attempt(w, string(user))
+	if err != nil {
+		return nil, err
+	}
+	if err = attempt.hold(ctx); err != nil {
+		return nil, err
+	}
+	if err = attempt.authorize(ctx, false); err != nil {
+		return nil, err
+	}
+	if attempt.invite != nil {
+		// The runner can emit a reconcile record after its callback. Write
+		// the result only once every other effect has succeeded.
+		if attempt.invite.completeChange != nil {
+			return nil, kaname.ErrSourceUnconfirmed
+		}
+		var saved *anypb.Any
+		attempt.invite.completeChange = func(ctx context.Context) error { return attempt.finish(ctx, saved) }
+		return func(_ context.Context, reply *anypb.Any) error {
+			if saved != nil || reply == nil {
+				return kaname.ErrSourceUnconfirmed
+			}
+			saved = reply
+			return nil
+		}, nil
+	}
+	return attempt.finish, nil
+}
+
+func (a *memberAttempt) finish(ctx context.Context, reply *anypb.Any) error {
+	if reply == nil {
+		return kaname.ErrSourceUnconfirmed
+	}
+	m, err := reply.UnmarshalNew()
+	if err != nil {
+		return kaname.ErrSourceUnconfirmed
+	}
+	switch v := m.(type) {
+	case *iamv1.Membership:
+		if a.kind != inviteMember || v.AccountId != a.account || v.UserId != a.user || v.Id == "" {
+			return kaname.ErrSourceUnconfirmed
+		}
+	case *iamv1.User:
+		if a.kind != resendMember || v.Id != a.user {
+			return kaname.ErrSourceUnconfirmed
+		}
+	case *emptypb.Empty:
+		if a.kind != removeMember {
+			return kaname.ErrSourceUnconfirmed
+		}
+	default:
+		return kaname.ErrSourceUnconfirmed
+	}
+	if err = a.authorize(ctx, true); err != nil {
+		return err
+	}
+	tag, err := a.w.tx.Exec(ctx, `UPDATE ONLY kaname.operations SET done=true,modified_at=clock_timestamp(),response_type=$2,response_data=$3
+ WHERE id=$1 AND NOT done AND error_code IS NULL AND response_type IS NULL`, a.id, reply.TypeUrl, reply.Value)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return kaname.ErrSourceUnconfirmed
+	}
+	return nil
+}
