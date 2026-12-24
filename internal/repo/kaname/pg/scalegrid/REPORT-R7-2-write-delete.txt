@@ -2,17 +2,17 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЗАПИСЬ и УДАЛЕНИЕ (пр
 =======================================================================
 
 ПРОВЕНАНС
-  снято               2026-12-24 10:23:39 UTC
-  ревизия дерева      26d9d472025a6fb21b615c1d130fb28d9c4df136
+  снято               2026-12-24 15:23:59 UTC
+  ревизия дерева      bb6fb06947344e4908d99c40ffc373e69e16eef9
   состояние дерева    чистое (несохранённых правок нет) — ревизия описывает
                       исполнявшееся дерево целиком
   машина              неизвестна (arm64), ядер 10
   Postgres            16.10
 
 ОТПЕЧАТОК ПРЕДМЕТА ЗАМЕРА (гейт свежести сверяет его с текущим деревом)
-  отпечаток состава     041fe9a1cb967add
-  отпечаток содержимого 562fe906a45226f5
-  файлов под отпечатком 57, таблиц выведено 2 (kaname.ErrInvalidAuthorityFencePlan, kaname.resource_mirror)
+  отпечаток состава     1ed66e2ad21a3d40
+  отпечаток содержимого 1b70b0e5454c45f3
+  файлов под отпечатком 60, таблиц выведено 2 (kaname.ErrInvalidAuthorityFencePlan, kaname.resource_mirror)
   предикат отпечатка    все не-тестовые .go каталога internal/apps/kaname/api/access_binding/reconcile; те .sql каталога internal/migrations, у которых хотя бы один оператор определения имеет СУБЪЕКТОМ таблицу, которую пишет материализатор: оператор РАЗБИРАЕТСЯ (глагол, вид объекта, имена в грамматически определённых позициях), а не ищется подстрокой; границы операторов тоже разбираются — точка с запятой внутри литерала (обычного и с экранированием E'…\'…'), внутри имени в кавычках и внутри тела в долларовых кавычках оператора не кончает; комментарий не исполняется и субъектом не бывает; DDL над временным объектом, над функцией и над последовательностью субъектом ТАБЛИЦЫ не является by construction, а безвредность вида объекта НЕ ОБЪЯВЛЯЕТСЯ, а доказывается парой операторов с положительным контролем; СВЕРХ ОПРЕДЕЛЕНИЯ судятся формы, меняющие план не будучи им, — расширенная статистика, политика построчной безопасности, наследование, ANALYZE/REINDEX/CLUSTER/VACUUM; исполняемый SQL (EXECUTE) разбирается ТЕМ ЖЕ разбором, второго перечня глаголов нет — выписанный оператор судится ТОЧНО по своему субъекту, а подстановка format(%I) делает имя подстановочным и совпадает с любой измеряемой таблицей В ТОМ ПОЛЕ, где стоит; индекс и расширенная статистика, названные по имени, связываются с таблицей по словарю, ВЫВЕДЕННОМУ обходом того же каталога, а неизвестное имя и незнакомый вид объекта судятся ОСТОРОЖНО — «задевает», потому что молчание на них было бы слепотой; ОТБОР ЧИТАЕТ ФАЙЛ ЦЕЛИКОМ, включая раздел ОТКАТА, который в работе не исполняется: миграция попадает под отпечаток и за оператор, стоящий только там; СВЕРХ ТОГО сюда идут триггер на такой таблице и ВХОДЯЩИЙ внешний ключ на неё — оба исполняются на ЗАПИСИ, то есть ровно на том пути, стоимость которого этот отчёт и меряет (у отпечатка ЧТЕНИЯ этих двух форм нет: план чтения они не меняют); имена таблиц ВЫВЕДЕНЫ из его кода по приставке "kaname.", а не выписаны; у .go под отпечаток идёт ЗНАЧАЩЕЕ содержимое — поток лексем БЕЗ комментариев (директивы //go: сохранены), поэтому смена заголовка лицензии или прозы замер НЕ обесценивает; строковая лексема, называющая КООРДИНАТУ собственного дерева (путь импорта своего модуля, координата модуля в дереве платформы либо путь, начинающийся с каталога верхнего уровня ПОСТАВКИ МОДУЛЯ), заменяется постоянной меткой — адрес кода не есть его поведение, поэтому переезд каталога замер тоже НЕ обесценивает, а словарь координат выведен из поставки модуля и потому ОДИН В ОБЕИХ ПОСАДКАХ; .sql берётся ПОБАЙТОВО — в его комментариях живут директивы мигратора (-- +goose), а отделить их текстом нельзя: две дефиса встречаются и внутри литерала; файл опознаётся ТОЖДЕСТВОМ «роль каталога/имя файла», а не путём, и в этом же порядке считается содержимое — поэтому оба плеча неподвижны при переименовании каталога by construction
   ФАЙЛЫ ПОД ОТПЕЧАТКОМ (хэш · тождество · путь на момент замера)
     fd2dcfbb2f582186  материализатор/captured_object_diff.go  internal/apps/kaname/api/access_binding/reconcile/captured_object_diff.go
@@ -69,9 +69,12 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЗАПИСЬ и УДАЛЕНИЕ (пр
     8958d2cd090a0338  миграции/20261221122000_account_scope_requires_active.sql  internal/migrations/20261221122000_account_scope_requires_active.sql
     53e99dc1efec2c4d  миграции/20261224044000_page_permission_revisions.sql  internal/migrations/20261224044000_page_permission_revisions.sql
     53ddd3da32115ab0  миграции/20261224052500_membership_access_reader.sql  internal/migrations/20261224052500_membership_access_reader.sql
-    fe5e78507f92f595  миграции/20261224053000_membership_access_commands.sql  internal/migrations/20261224053000_membership_access_commands.sql
-    ac6120a231264f42  миграции/20261224054000_membership_writer_enrollment.sql  internal/migrations/20261224054000_membership_writer_enrollment.sql
+    60f56733ba21cc31  миграции/20261224053000_membership_access_commands.sql  internal/migrations/20261224053000_membership_access_commands.sql
+    57438e7a0c315ebc  миграции/20261224054000_membership_writer_enrollment.sql  internal/migrations/20261224054000_membership_writer_enrollment.sql
     6ab49d7c4dbf4a1e  миграции/20261224055500_group_operation_execute.sql  internal/migrations/20261224055500_group_operation_execute.sql
+    13a6e601d002bef5  миграции/20261224061500_crud_command_window.sql  internal/migrations/20261224061500_crud_command_window.sql
+    5c4cca0bd66c956b  миграции/20261224062000_project_create_window.sql  internal/migrations/20261224062000_project_create_window.sql
+    0d49eb4a1208c51e  миграции/20261224063100_user_metadata_operation_triggers.sql  internal/migrations/20261224063100_user_metadata_operation_triggers.sql
 
 СЕТКА (константа в коде, ниоткуда не переопределяется)
   полосы: аддитивная (создание выдачи) · полная (правка роли) · удаление истечением срока · веер выдач
@@ -104,24 +107,24 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЗАПИСЬ и УДАЛЕНИЕ (пр
 
 полоса                     членов      исход                                       время   стейтм.     ACTIVE     реестр очер.движ.
 ------------------------------------------------------------------------------------------------------------------------------------
-аддитивная (создание)      100         СОШЁЛСЯ                                     538ms        13        100        400       107
-аддитивная (создание)      1000        СОШЁЛСЯ                                    1.209s        13       1000       4000      1007
-аддитивная (создание)      10000       СОШЁЛСЯ                                    8.769s        15      10000      40000     10007
-аддитивная (создание)      65536       СОШЁЛСЯ                                      6.5s        28      65536       4096      1031
-аддитивная (создание)      655360*     СОШЁЛСЯ                                  1m6.556s       172     655360      40960     10247
-полная (правка роли)       100         СОШЁЛСЯ                                     115ms        16        100        400       107
-полная (правка роли)       1000        СОШЁЛСЯ                                     828ms        16       1000       4000      1007
-полная (правка роли)       10000       СОШЁЛСЯ                                   14.169s        41      10000      40000     10007
-полная (правка роли)       65536       СОШЁЛСЯ                                    6.213s        30      65536       4096      1031
-полная (правка роли)       655360*     СОШЁЛСЯ                                 1m10.279s       199     655360      40960     10247
-удаление истечением срока  100         СОШЁЛСЯ                                     181ms       115          0          0       207
-удаление истечением срока  1000        СОШЁЛСЯ                                     997ms      1015          0          0      2007
-удаление истечением срока  10000       СОШЁЛСЯ                                    9.951s     10015          0          0     20007
-удаление истечением срока  65536       СОШЁЛСЯ                                   44.634s     65551          0          0      2055
-полная, ВЕЕР выдач         1×100       СОШЁЛСЯ                                     118ms        16        100        400       107
-полная, ВЕЕР выдач         9×100       СОШЁЛСЯ                                     853ms       144        100        400       907
-полная, ВЕЕР выдач         227×100     СОШЁЛСЯ                                    21.15s      3632        100        400     22707
-полная, ВЕЕР выдач         512×100*    СОШЁЛСЯ                                   48.153s      8192        100        400     51207
+аддитивная (создание)      100         СОШЁЛСЯ                                     537ms        13        100        400       107
+аддитивная (создание)      1000        СОШЁЛСЯ                                    1.213s        13       1000       4000      1007
+аддитивная (создание)      10000       СОШЁЛСЯ                                    8.241s        15      10000      40000     10007
+аддитивная (создание)      65536       СОШЁЛСЯ                                     6.36s        28      65536       4096      1031
+аддитивная (создание)      655360*     СОШЁЛСЯ                                  1m3.773s       172     655360      40960     10247
+полная (правка роли)       100         СОШЁЛСЯ                                     116ms        16        100        400       107
+полная (правка роли)       1000        СОШЁЛСЯ                                     836ms        16       1000       4000      1007
+полная (правка роли)       10000       СОШЁЛСЯ                                   14.373s        41      10000      40000     10007
+полная (правка роли)       65536       СОШЁЛСЯ                                    5.911s        30      65536       4096      1031
+полная (правка роли)       655360*     СОШЁЛСЯ                                  1m8.028s       199     655360      40960     10247
+удаление истечением срока  100         СОШЁЛСЯ                                     179ms       115          0          0       207
+удаление истечением срока  1000        СОШЁЛСЯ                                    1.026s      1015          0          0      2007
+удаление истечением срока  10000       СОШЁЛСЯ                                    9.197s     10015          0          0     20007
+удаление истечением срока  65536       СОШЁЛСЯ                                    38.46s     65551          0          0      2055
+полная, ВЕЕР выдач         1×100       СОШЁЛСЯ                                     122ms        16        100        400       107
+полная, ВЕЕР выдач         9×100       СОШЁЛСЯ                                     812ms       144        100        400       907
+полная, ВЕЕР выдач         227×100     СОШЁЛСЯ                                   20.296s      3632        100        400     22707
+полная, ВЕЕР выдач         512×100*    СОШЁЛСЯ                                   45.747s      8192        100        400     51207
 
 СТЕЙТМЕНТОВ НА ЧЛЕНА — ЭТО И ЕСТЬ РАЗЛИЧИЕ ПАКЕТНОЙ И ПОШТУЧНОЙ ПОЛОС
   Знаменатель — члены ВСЕГО (веер × членов на выдачу), а не члены одной выдачи:
@@ -129,24 +132,24 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЗАПИСЬ и УДАЛЕНИЕ (пр
   другого предиката.
 полоса                     членов всего     стейтментов         на члена три самых частых
 ------------------------------------------------------------------------------------------------------------------------------------
-аддитивная (создание)      100                       13           0.1300 SELECT kaname.authority_forward_emit_v4($1::jsonb[])×1 · commit×1 · SELECT kaname.authority_reconcile_enter_v3()×1
-аддитивная (создание)      1000                      13           0.0130 INSERT INTO kaname.access_binding_emitted_tuples×1 · SELECT kaname.authority_reconcile_enter_v3()×1 · SELECT binding_id, role_id,×1
-аддитивная (создание)      10000                     15           0.0015 INSERT INTO kaname.access_binding_target_members×3 · SELECT m.object_type, m.object_id,×1 · INSERT INTO kaname.access_binding_emitted_tuples×1
-аддитивная (создание)      65536                     28           0.0004 INSERT INTO kaname.access_binding_target_members×16 · SELECT kaname.authority_forward_emit_v4($1::jsonb[])×1 · INSERT INTO kaname.access_binding_emitted_tuples×1
-аддитивная (создание)      655360                   172           0.0003 INSERT INTO kaname.access_binding_target_members×160 · SELECT kaname.authority_forward_emit_v4($1::jsonb[])×1 · INSERT INTO kaname.access_binding_emitted_tuples×1
-полная (правка роли)       100                       16           0.1600 INSERT INTO kaname.fga_outbox(id,event_type,payload,created_at)×1 · begin×1 · SELECT pg_advisory_xact_lock(hashtext($1))×1
-полная (правка роли)       1000                      16           0.0160 commit×1 · SELECT s.subject_type, s.subject_id×1 · SELECT kind,target FROM×1
-полная (правка роли)       10000                     41           0.0041 SELECT kaname.authority_forward_emit_v4($1::jsonb[])×10 · INSERT INTO kaname.access_binding_target_members×10 · INSERT INTO kaname.access_binding_emitted_tuples×10
-полная (правка роли)       65536                     30           0.0005 INSERT INTO kaname.access_binding_target_members×17 · SELECT kind,target FROM×1 · SELECT m.object_type, m.object_id×1
+аддитивная (создание)      100                       13           0.1300 INSERT INTO kaname.access_binding_emitted_tuples×1 · commit×1 · begin×1
+аддитивная (создание)      1000                      13           0.0130 SELECT kaname.authority_forward_emit_v4($1::jsonb[])×1 · INSERT INTO kaname.access_binding_emitted_tuples×1 · SELECT kaname.authority_reconcile_enter_v3()×1
+аддитивная (создание)      10000                     15           0.0015 INSERT INTO kaname.access_binding_target_members×3 · SELECT id, subject_type,×1 · SELECT s.subject_type, s.subject_id×1
+аддитивная (создание)      65536                     28           0.0004 INSERT INTO kaname.access_binding_target_members×16 · SELECT m.object_type, m.object_id,×1 · SELECT kind,target FROM×1
+аддитивная (создание)      655360                   172           0.0003 INSERT INTO kaname.access_binding_target_members×160 · SELECT kind,target FROM×1 · SELECT m.object_type, m.object_id×1
+полная (правка роли)       100                       16           0.1600 commit×1 · SELECT kaname.authority_reconcile_enter_v3()×1 · SELECT binding_id, role_id,×1
+полная (правка роли)       1000                      16           0.0160 INSERT INTO kaname.access_binding_emitted_tuples×1 · SELECT id, subject_type,×1 · SELECT id, cluster_id,×1
+полная (правка роли)       10000                     41           0.0041 INSERT INTO kaname.access_binding_target_members×10 · SELECT kaname.authority_forward_emit_v4($1::jsonb[])×10 · INSERT INTO kaname.access_binding_emitted_tuples×10
+полная (правка роли)       65536                     30           0.0005 INSERT INTO kaname.access_binding_target_members×17 · SELECT id, cluster_id,×1 · SELECT m.object_type, m.object_id,×1
 полная (правка роли)       655360                   199           0.0003 INSERT INTO kaname.access_binding_target_members×168 · SELECT kaname.authority_forward_emit_v4($1::jsonb[])×10 · INSERT INTO kaname.access_binding_emitted_tuples×10
 удаление истечением срока  100                      115           1.1500 DELETE FROM kaname.access_binding_target_members×100 · SELECT id, subject_type,×2 · SELECT kaname.authority_native_delete_emit_v4($1::jsonb[])×1
-удаление истечением срока  1000                    1015           1.0150 DELETE FROM kaname.access_binding_target_members×1000 · SELECT id, subject_type,×2 · begin×1
-удаление истечением срока  10000                  10015           1.0015 DELETE FROM kaname.access_binding_target_members×10000 · SELECT id, subject_type,×2 · SELECT id, cluster_id,×1
-удаление истечением срока  65536                  65551           1.0002 DELETE FROM kaname.access_binding_target_members×65536 · SELECT id, subject_type,×2 · commit×1
-полная, ВЕЕР выдач         100                       16           0.1600 SELECT m.object_type, m.object_id,×1 · SELECT kaname.authority_forward_prepare_v4($1::jsonb[])×1 · SELECT s.subject_type, s.subject_id×1
-полная, ВЕЕР выдач         900                      144           0.1600 SELECT s.subject_type, s.subject_id×9 · SELECT m.object_type, m.object_id,×9 · SELECT kaname.authority_forward_finish_v4($1::uuid)×9
-полная, ВЕЕР выдач         22700                   3632           0.1600 begin×227 · SELECT kaname.authority_reconcile_enter_v3()×227 · SELECT m.object_type, m.object_id,×227
-полная, ВЕЕР выдач         51200                   8192           0.1600 SELECT id, cluster_id,×512 · SELECT kind,target FROM×512 · INSERT INTO kaname.access_binding_target_members×512
+удаление истечением срока  1000                    1015           1.0150 DELETE FROM kaname.access_binding_target_members×1000 · SELECT id, subject_type,×2 · SELECT kaname.authority_reconcile_enter_v3()×1
+удаление истечением срока  10000                  10015           1.0015 DELETE FROM kaname.access_binding_target_members×10000 · SELECT id, subject_type,×2 · SELECT member_object_type, member_object_id,×1
+удаление истечением срока  65536                  65551           1.0002 DELETE FROM kaname.access_binding_target_members×65536 · SELECT id, subject_type,×2 · SELECT s.subject_type, s.subject_id×1
+полная, ВЕЕР выдач         100                       16           0.1600 SELECT kind,target FROM×1 · SELECT m.object_type, m.object_id×1 · commit×1
+полная, ВЕЕР выдач         900                      144           0.1600 SELECT kaname.authority_reconcile_enter_v3()×9 · INSERT INTO kaname.access_binding_target_members×9 · SELECT kaname.authority_forward_prepare_v4($1::jsonb[])×9
+полная, ВЕЕР выдач         22700                   3632           0.1600 begin×227 · SELECT s.subject_type, s.subject_id×227 · SELECT binding_id, role_id,×227
+полная, ВЕЕР выдач         51200                   8192           0.1600 SELECT s.subject_type, s.subject_id×512 · SELECT pg_advisory_xact_lock(hashtext($1))×512 · SELECT m.object_type, m.object_id×512
 
 РАЗМЕР ТОЧКИ
   Сравнивается общее число членов во всей точке, включая все выдачи веера.
@@ -185,4 +188,4 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЗАПИСЬ и УДАЛЕНИЕ (пр
 
 
 ОБЪЁМ ОСМОТРЕННОГО
-  точек исполнено 18, настенное время 7m30s
+  точек исполнено 18, настенное время 7m5s

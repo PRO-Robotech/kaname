@@ -3,17 +3,17 @@ R7-1 · S2 — ПРИБОР ПОРЯДКОВ: СЕТКА ЧЕТЫРЁХ ОСЕЙ
 =======================================================================================================================================================================================================================================
 
 ПРОВЕНАНС
-  снято               2026-12-24 11:14:25 UTC
-  ревизия дерева      26d9d472025a6fb21b615c1d130fb28d9c4df136
+  снято               2026-12-24 14:26:26 UTC
+  ревизия дерева      bb6fb06947344e4908d99c40ffc373e69e16eef9
   состояние дерева    чистое (несохранённых правок нет) — ревизия описывает
                       исполнявшееся дерево целиком
   машина              неизвестна (arm64), ядер 10
   Postgres            16.10
 
 ОТПЕЧАТОК ПРЕДМЕТА ЗАМЕРА (гейт свежести сверяет его с текущим деревом)
-  отпечаток состава     94d6b233b769ed32
-  отпечаток содержимого f1b9d9f78747eb6e
-  файлов под отпечатком 109, таблиц выведено 27 (kaname.access_binding_emitted_tuples, kaname.access_binding_subjects, kaname.access_bindings, kaname.accounts, kaname.active_account_ids, kaname.authority_access_label_fact_fresh_v1, kaname.authority_policy_object_account, kaname.catalog_resource, kaname.catalog_verb, kaname.cluster_admin_grants, kaname.clusters, kaname.group_members, kaname.groups, kaname.membership_access_allowed, kaname.memberships, kaname.projects, kaname.relation_fact, kaname.resource_mirror, kaname.resource_parent_edge, kaname.resource_scope_edge, kaname.role_bind_role_rule, kaname.role_create_binding_rule, kaname.role_rule_selectors, kaname.role_verb, kaname.roles, kaname.service_accounts, kaname.users)
+  отпечаток состава     b9d939419acb43c4
+  отпечаток содержимого b2e83be26709616d
+  файлов под отпечатком 112, таблиц выведено 27 (kaname.access_binding_emitted_tuples, kaname.access_binding_subjects, kaname.access_bindings, kaname.accounts, kaname.active_account_ids, kaname.authority_access_label_fact_fresh_v1, kaname.authority_policy_object_account, kaname.catalog_resource, kaname.catalog_verb, kaname.cluster_admin_grants, kaname.clusters, kaname.group_members, kaname.groups, kaname.membership_access_allowed, kaname.memberships, kaname.projects, kaname.relation_fact, kaname.resource_mirror, kaname.resource_parent_edge, kaname.resource_scope_edge, kaname.role_bind_role_rule, kaname.role_create_binding_rule, kaname.role_rule_selectors, kaname.role_verb, kaname.roles, kaname.service_accounts, kaname.users)
   предикат отпечатка    все не-тестовые .go каталогов internal/repo/kaname/pg/relverdict и internal/repo/kaname/pg/scalegrid; те .sql каталога internal/migrations, у которых хотя бы один оператор определения имеет СУБЪЕКТОМ таблицу, которую читает запрос вердикта, — то есть таблица стоит на месте того, что оператор ИЗМЕНЯЕТ, а не того, на что он ссылается: оператор РАЗБИРАЕТСЯ (глагол, вид объекта, имена в грамматически определённых позициях), а не ищется подстрокой; границы операторов тоже разбираются — точка с запятой внутри литерала (обычного и с экранированием E'…\'…'), внутри имени в кавычках и внутри тела в долларовых кавычках оператора не кончает; комментарий не исполняется и субъектом не бывает; DDL над временным объектом, над функцией и над последовательностью субъектом ТАБЛИЦЫ не является by construction, а безвредность вида объекта НЕ ОБЪЯВЛЯЕТСЯ, а доказывается парой операторов с положительным контролем; СВЕРХ ОПРЕДЕЛЕНИЯ судятся формы, меняющие план не будучи им, — расширенная статистика, политика построчной безопасности, наследование, ANALYZE/REINDEX/CLUSTER/VACUUM; исполняемый SQL (EXECUTE) разбирается ТЕМ ЖЕ разбором, второго перечня глаголов нет — выписанный оператор судится ТОЧНО по своему субъекту, а подстановка format(%I) делает имя подстановочным и совпадает с любой измеряемой таблицей В ТОМ ПОЛЕ, где стоит; индекс и расширенная статистика, названные по имени, связываются с таблицей по словарю, ВЫВЕДЕННОМУ обходом того же каталога, а неизвестное имя и незнакомый вид объекта судятся ОСТОРОЖНО — «задевает», потому что молчание на них было бы слепотой; ОТБОР ЧИТАЕТ ФАЙЛ ЦЕЛИКОМ, включая раздел ОТКАТА, который в работе не исполняется: миграция попадает под отпечаток и за оператор, стоящий только там; имена таблиц ВЫВЕДЕНЫ из кода вердикта по приставке "kaname.", а не выписаны; БЕЗ файлов, объявленных оснасткой отпечатка (они не касаются базы — проверяется разбором, а не перечнем); у .go под отпечаток идёт ЗНАЧАЩЕЕ содержимое — поток лексем БЕЗ комментариев (директивы //go: сохранены), поэтому смена заголовка лицензии или прозы замер НЕ обесценивает; строковая лексема, называющая КООРДИНАТУ собственного дерева (путь импорта своего модуля, координата модуля в дереве платформы либо путь, начинающийся с каталога верхнего уровня ПОСТАВКИ МОДУЛЯ), заменяется постоянной меткой — адрес кода не есть его поведение, поэтому переезд каталога замер тоже НЕ обесценивает, а словарь координат выведен из поставки модуля и потому ОДИН В ОБЕИХ ПОСАДКАХ; .sql берётся ПОБАЙТОВО — в его комментариях живут директивы мигратора (-- +goose), а отделить их текстом нельзя: две дефиса встречаются и внутри литерала; файл опознаётся ТОЖДЕСТВОМ «роль каталога/имя файла», а не путём, и в этом же порядке считается содержимое — поэтому оба плеча неподвижны при переименовании каталога by construction; семейство полная сетка: дополнительно полный явный readReportFixtureClosure (посев, TX, измерители, renderer, TestMain, версии зависимостей и само определение); отсутствие обязательного файла — отказ
   ФАЙЛЫ ПОД ОТПЕЧАТКОМ (хэш · тождество · путь на момент замера)
     dd766fa00e2bfaa8  вердикт/access_label_freshness.go  internal/repo/kaname/pg/relverdict/access_label_freshness.go
@@ -108,9 +108,12 @@ R7-1 · S2 — ПРИБОР ПОРЯДКОВ: СЕТКА ЧЕТЫРЁХ ОСЕЙ
     518822fa8e85a407  миграции/20261224042000_membership_generations.sql  internal/migrations/20261224042000_membership_generations.sql
     53e99dc1efec2c4d  миграции/20261224044000_page_permission_revisions.sql  internal/migrations/20261224044000_page_permission_revisions.sql
     53ddd3da32115ab0  миграции/20261224052500_membership_access_reader.sql  internal/migrations/20261224052500_membership_access_reader.sql
-    fe5e78507f92f595  миграции/20261224053000_membership_access_commands.sql  internal/migrations/20261224053000_membership_access_commands.sql
-    ac6120a231264f42  миграции/20261224054000_membership_writer_enrollment.sql  internal/migrations/20261224054000_membership_writer_enrollment.sql
+    60f56733ba21cc31  миграции/20261224053000_membership_access_commands.sql  internal/migrations/20261224053000_membership_access_commands.sql
+    57438e7a0c315ebc  миграции/20261224054000_membership_writer_enrollment.sql  internal/migrations/20261224054000_membership_writer_enrollment.sql
     6ab49d7c4dbf4a1e  миграции/20261224055500_group_operation_execute.sql  internal/migrations/20261224055500_group_operation_execute.sql
+    13a6e601d002bef5  миграции/20261224061500_crud_command_window.sql  internal/migrations/20261224061500_crud_command_window.sql
+    5c4cca0bd66c956b  миграции/20261224062000_project_create_window.sql  internal/migrations/20261224062000_project_create_window.sql
+    0d49eb4a1208c51e  миграции/20261224063100_user_metadata_operation_triggers.sql  internal/migrations/20261224063100_user_metadata_operation_triggers.sql
     f9c1fec3e902c8a6  миграции/migrations.go  internal/migrations/migrations.go
     f3613baa25b5395e  посадка-модуля/treeposture.go  internal/treeposture/treeposture.go
     2b29b17cb3fde280  производитель-зеркала/emitter.go  internal/repo/kaname/pg/resource_mirror/emitter.go
@@ -153,11 +156,11 @@ R7-1 · S2 — ПРИБОР ПОРЯДКОВ: СЕТКА ЧЕТЫРЁХ ОСЕЙ
 ОСЬ N
 ------------------------------------------------------------------------------
 значение   способ набора             строк   отброш.  тронуто  сверочная обращ.       p50       p99 S_набл
-100        прямыми выдачами             52       102      154        180      2   1.011ms   4.663ms      7
-1000       прямыми выдачами             52        96      148       1252      2     871µs    1.06ms      7
-10000      прямыми выдачами             52        96      148       1252      2     927µs   1.197ms      7
-100000     прямыми выдачами             52        96      148       1250      2     868µs   1.262ms      7
-1000000    прямыми выдачами             52        96      148       1250      2   1.006ms   1.841ms      7
+100        прямыми выдачами             52       102      154        180      2     967µs   4.197ms      7
+1000       прямыми выдачами             52        96      148       1252      2     901µs   1.118ms      7
+10000      прямыми выдачами             52        96      148       1252      2   1.104ms   1.414ms      7
+100000     прямыми выдачами             52        96      148       1250      2       1ms   1.476ms      7
+1000000    прямыми выдачами             52        96      148       1250      2   1.048ms   2.527ms      7
 
   отношение к нижней точке (несущая): 100→1.00  1000→1.00  10000→1.00  100000→1.00  1000000→1.00
   отношение сверочная/несущая по точкам: 100→3.46  1000→24.08  10000→24.08  100000→24.04  1000000→24.04
@@ -184,17 +187,17 @@ R7-1 · S2 — ПРИБОР ПОРЯДКОВ: СЕТКА ЧЕТЫРЁХ ОСЕЙ
 ОСЬ B
 ------------------------------------------------------------------------------
 значение   способ набора             строк   отброш.  тронуто  сверочная обращ.       p50       p99 S_набл
-100        прямыми выдачами            161      2366     2527       2576      2   1.111ms   4.892ms      7
-1000       прямыми выдачами             52        96      148       1264      2     944µs   1.133ms      7
-1000000    прямыми выдачами             44        88      132        164      2     485µs     882µs      7
+100        прямыми выдачами            161      2366     2527       2576      2     995µs   4.343ms      7
+1000       прямыми выдачами             52        96      148       1264      2     890µs   1.528ms      7
+1000000    прямыми выдачами             44        88      132        156      2     593µs     996µs      7
 
   отношение к нижней точке (несущая): 100→1.00  1000→0.32  1000000→0.27
-  отношение сверочная/несущая по точкам: 100→16.00  1000→24.31  1000000→3.73
+  отношение сверочная/несущая по точкам: 100→16.00  1000→24.31  1000000→3.55
   вердикт в каждой точке: 100→allow  1000→allow  1000000→allow
   план по точкам:
     100        [Index Only Scan→resource_parent_edge Index Only Scan→role_verb Index Scan→authority_account_access_state Index Scan→projects Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→access_binding_emitted_tuples Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→catalog_resource Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
     1000       [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→memberships Index Scan→projects Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→catalog_resource Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
-    1000000    [Index Only Scan→resource_parent_edge Index Only Scan→role_verb Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→memberships Index Scan→projects Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Index Scan→roles Seq Scan→access_binding_emitted_tuples Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→catalog_resource Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→service_accounts]
+    1000000    [Index Only Scan→memberships Index Only Scan→resource_parent_edge Index Only Scan→role_verb Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→memberships Index Scan→projects Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Index Scan→roles Seq Scan→access_binding_emitted_tuples Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→catalog_resource Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→service_accounts]
 
   ПЕРЕПИСЬ ПОСАЖЕННОГО в верхней точке (по каждой таблице порознь, счётом по факту):
     объектов зеркала                       1002
@@ -211,14 +214,14 @@ R7-1 · S2 — ПРИБОР ПОРЯДКОВ: СЕТКА ЧЕТЫРЁХ ОСЕЙ
 ОСЬ R
 ------------------------------------------------------------------------------
 значение   способ набора             строк   отброш.  тронуто  сверочная обращ.       p50       p99 S_набл
-1          прямыми выдачами             52        96      148        170      2     810µs   4.366ms      7
-9          прямыми выдачами             52        96      148       1252      2     881µs   1.348ms      7
-100        прямыми выдачами             44        88      132       1562      2   1.007ms   1.444ms      7
-100        через группы                 44        88      132       1562      2   1.025ms   1.223ms      7
-227        прямыми выдачами             44        88      132       1838      2   1.244ms   1.493ms      7
-227        через группы                 44        88      132       1838      2    1.21ms   1.492ms      7
-1000       прямыми выдачами             44        88      132       4157      2   2.303ms    2.58ms      7
-1000       через группы                 44        88      132       4157      2   2.398ms   2.614ms      7
+1          прямыми выдачами             52        96      148        170      2     900µs   4.679ms      7
+9          прямыми выдачами             52        96      148       1252      2     970µs   1.256ms      7
+100        прямыми выдачами             44        88      132       1562      2   1.227ms   1.424ms      7
+100        через группы                 44        88      132       1562      2   1.161ms    1.51ms      7
+227        прямыми выдачами             44        88      132       1838      2   1.325ms   1.632ms      7
+227        через группы                 44        88      132       1838      2   1.354ms   1.659ms      7
+1000       прямыми выдачами             44        88      132       4157      2   2.503ms    2.66ms      7
+1000       через группы                 44        88      132       4157      2   2.639ms    2.92ms      7
 
   отношение к нижней точке (несущая): 1→1.00  9→1.00  100→0.85  100→0.85  227→0.85  227→0.85  1000→0.85  1000→0.85
   отношение сверочная/несущая по точкам: 1→3.27  9→24.08  100→35.50  100→35.50  227→41.77  227→41.77  1000→94.48  1000→94.48
@@ -248,17 +251,17 @@ R7-1 · S2 — ПРИБОР ПОРЯДКОВ: СЕТКА ЧЕТЫРЁХ ОСЕЙ
 ОСЬ F
 ------------------------------------------------------------------------------
 значение   способ набора             строк   отброш.  тронуто  сверочная обращ.       p50       p99 S_набл
-0          фактом лично                 36        42       78        138      2     829µs   3.646ms      7
-1          фактом лично                 52        96      148       1264      2     791µs   1.681ms      7
-10         фактом лично                 61       240      301        238      2     905µs   1.327ms      7
-10         фактом через группу          61       200      261       1266      2     909µs   1.163ms      7
-10         фактом классом system_class:authenticated       53       151      204       1228      2     872µs   1.099ms      7
-100        фактом лично                 57       304      361        412      2   1.238ms   4.508ms      7
-100        фактом через группу          57       300      357        412      2     865µs   1.282ms      7
-100        фактом классом system_class:authenticated      143       781      924       1427      2     868µs   1.343ms      7
+0          фактом лично                 36        42       78        126      2     972µs   4.495ms      7
+1          фактом лично                 52        96      148       1252      2   1.059ms   1.272ms      7
+10         фактом лично                 61       240      301        214      2     989µs   1.187ms      7
+10         фактом через группу          61       200      261       1266      2   1.062ms   1.305ms      7
+10         фактом классом system_class:authenticated       53       151      204       1228      2   1.022ms   1.245ms      7
+100        фактом лично                 57       304      361        388      2   1.384ms   4.227ms      7
+100        фактом через группу          57       300      357        388      2     996µs   1.445ms      7
+100        фактом классом system_class:authenticated      143       781      924       1415      2   1.127ms   1.413ms      7
 
   отношение к нижней точке (несущая): 0→1.00  1→1.44  10→1.69  10→1.69  10→1.47  100→1.58  100→1.58  100→3.97
-  отношение сверочная/несущая по точкам: 0→3.83  1→24.31  10→3.90  10→20.75  10→23.17  100→7.23  100→7.23  100→9.98
+  отношение сверочная/несущая по точкам: 0→3.50  1→24.08  10→3.51  10→20.75  10→23.17  100→6.81  100→6.81  100→9.90
   вердикт в каждой точке: 0→allow  1→allow  10→allow  10→allow  10→allow  100→allow  100→allow  100→allow
   план по точкам:
     0          [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→authority_account_access_state Index Scan→memberships Index Scan→projects Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_emitted_tuples Seq Scan→accounts Seq Scan→authority_account_access_state Seq Scan→catalog_resource Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
@@ -283,7 +286,7 @@ R7-1 · S2 — ПРИБОР ПОРЯДКОВ: СЕТКА ЧЕТЫРЁХ ОСЕЙ
 
 
 ОБЪЁМ ОСМОТРЕННОГО
-  осей 4, точек сетки 24, вердиктов задано 528, настенное время прогона 1h4m21s
+  осей 4, точек сетки 24, вердиктов задано 528, настенное время прогона 56m47s
 
 ПЕРЕПИСЬ ПРИБОРА В ВЕРХНЕЙ ТОЧКЕ ОСИ N (доля неотнесённого печатается всегда)
 ПРАВИЛО ОТНЕСЕНИЯ (объявлено до прогона; перепись печатает его дословно из кода)
