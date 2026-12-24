@@ -57,7 +57,13 @@ type membershipLatencyNode struct {
 	operations operationpb.OperationServiceClient
 }
 
+type membershipLatencyPools struct {
+	Runtime int32 `json:"runtime_max_conns"`
+	Writer  int32 `json:"writer_max_conns"`
+}
+
 type membershipLatencyWorld struct {
+	pools                                      []membershipLatencyPools
 	owner                                      *pgxpool.Pool
 	nodes                                      [2]membershipLatencyNode
 	targets                                    []membershipLatencyTarget
@@ -143,6 +149,19 @@ func newMembershipLatencyWorld(t *testing.T, ctx context.Context, owner *pgxpool
 		require.NoError(t, privileged.ActivateAuthorityBundle(ctx, bundle))
 	}
 	firstRuntime := fullStartupRuntimePool(t, ctx, owner)
+	// Keep the normal server budget check. Only the two application pools
+	// share this setting. The fixture and observer retain their own pool.
+	if settings.runtimeMaxConns > 0 {
+		cfg := firstRuntime.Config()
+		cfg.MaxConns = int32(settings.runtimeMaxConns)
+		cfg.MinConns = min(cfg.MinConns, cfg.MaxConns)
+		cfg.MinIdleConns = min(cfg.MinIdleConns, cfg.MaxConns)
+		firstRuntime.Close()
+		capped, err := pgxpool.NewWithConfig(ctx, cfg)
+		require.NoError(t, err)
+		t.Cleanup(capped.Close)
+		firstRuntime = capped
+	}
 	if observer.runtimePool != nil {
 		firstRuntime = observer.runtimePool(t, ctx, firstRuntime)
 	}
@@ -276,6 +295,7 @@ func (w *membershipLatencyWorld) start(t *testing.T, ctx context.Context, runtim
 	seat, roles, err := prepareRolePolicyPool(startup, cfg, runtime, profile)
 	require.NoError(t, err)
 	t.Cleanup(seat.Close)
+	w.pools = append(w.pools, membershipLatencyPools{Runtime: runtime.Config().MaxConns, Writer: seat.Config().MaxConns})
 	if install {
 		require.NoError(t, kanamepg.New(w.owner, nil).EnrollMembershipAccess(ctx, kanamepg.New(seat, nil), enrollment))
 	}

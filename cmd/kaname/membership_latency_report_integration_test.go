@@ -33,6 +33,7 @@ const membershipLatencyOptIn = "KANAME_MEMBERSHIP_LATENCY"
 type membershipLatencySettings struct {
 	mode, authority, outputPath                  string
 	samples, parallel, wave, reads, loadSlots    int
+	runtimeMaxConns                              int
 	timeout, poll, maxProbeGap, steady, rpcLimit time.Duration
 }
 
@@ -62,6 +63,7 @@ func membershipLatencyOptions(t *testing.T) membershipLatencySettings {
 	settings.parallel = membershipLatencyInt(t, "PARALLEL", settings.parallel, 1, 32)
 	settings.wave = membershipLatencyInt(t, "WAVE", settings.wave, settings.parallel, 128)
 	settings.reads = membershipLatencyInt(t, "BACKGROUND_RPS", settings.reads, 0, 500)
+	settings.runtimeMaxConns = membershipLatencyInt(t, "RUNTIME_MAX_CONNS", 0, 0, 128)
 	// This budget covers one RPC deadline worth of scheduled calls at the configured rate.
 	loadSlots := max(1, int(time.Duration(settings.reads)*settings.rpcLimit/time.Second))
 	settings.loadSlots = membershipLatencyInt(t, "BACKGROUND_INFLIGHT", loadSlots, 1, 1000)
@@ -141,6 +143,7 @@ type membershipLatencyReport struct {
 	SourceRevision   string                    `json:"source_revision"`
 	SourceModified   string                    `json:"source_modified"`
 	PostgresVersion  string                    `json:"postgres_version"`
+	ReplicaPools     []membershipLatencyPools  `json:"replica_pools"`
 	ModelID          string                    `json:"model_id"`
 	CatalogID        string                    `json:"catalog_id"`
 	Projector        string                    `json:"projector_version"`
@@ -210,6 +213,7 @@ func TestMembershipLatencyPrimaryProjectGet(t *testing.T) {
 	world := newMembershipLatencyWorld(t, ctx, owner, logger, settings)
 	identity := world.enrollment.Bundle.Identity()
 	report.PostgresVersion = world.postgresVersion
+	report.ReplicaPools = world.pools
 	report.ModelID, report.CatalogID, report.Projector = identity.ModelID, identity.CatalogID, identity.ProjectorVersion
 	report.Publication, report.Digest = world.enrollment.Revision, world.enrollment.Digest
 	for start := 0; start < settings.samples && ctx.Err() == nil; start += settings.wave {

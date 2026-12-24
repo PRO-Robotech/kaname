@@ -26,8 +26,9 @@ func TestPublishedFullProjectGetUsesOnePrimaryConfirmation(t *testing.T) {
 	ctx, owner, _, logger := bootRolesOnLiveBase(t)
 	trace := &projectGetSnapshotTrace{}
 	world := newMembershipLatencyWorld(t, ctx, owner, logger,
-		membershipLatencySettings{authority: "published-full", samples: 1},
+		membershipLatencySettings{authority: "published-full", samples: 1, runtimeMaxConns: 3},
 		membershipLatencyStartupObserver{runtimePool: trace.runtimePool, rpc: trace.observeRPC})
+	require.Equal(t, []membershipLatencyPools{{Runtime: 3, Writer: 2}, {Runtime: 3, Writer: 2}}, world.pools)
 	bearer := world.bearer(t, ctx, world.targets[0].user, false)
 
 	for i, node := range world.nodes {
