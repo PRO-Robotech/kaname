@@ -65,7 +65,7 @@ func (u *GetProjectUseCase) Execute(ctx context.Context, id domain.ProjectID) (d
 	if err != nil {
 		return domain.Project{}, err
 	}
-	if !ok || !login.allows(p.AccountID) {
+	if !ok || !login.Allows(p.AccountID) {
 		return domain.Project{}, shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrNotFound, "Project %s not found", id))
 	}
 	allowed, azErr := authzguard.AllowsVGet(ctx, view.Relations, "project", string(id))

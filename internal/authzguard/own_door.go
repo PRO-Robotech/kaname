@@ -569,6 +569,15 @@ func AllowMissingUserReset(ctx context.Context, reader RelationChecker, subject,
 	return probe.UserAbsent(ctx, id)
 }
 
+// ViewerOnSnapshot repeats the public viewer check on a reader that already
+// holds the active target and its owner. The actor is always the caller.
+func ViewerOnSnapshot(ctx context.Context, checker RelationChecker, subject, object string) (bool, error) {
+	if checker == nil || subject == "" || object == "" {
+		return false, nil
+	}
+	return (checkAdapter{inner: checker}).Check(ctx, subject, "viewer", object)
+}
+
 func (a checkAdapter) Check(ctx context.Context, subject, relation, object string) (bool, error) {
 	if relation == "profile_reader" && strings.HasPrefix(object, "membership:") {
 		return a.checkMembershipProfile(ctx, subject, relation, object)

@@ -151,32 +151,29 @@ func (h *Handler) Check(ctx context.Context, req *iamv1.AuthorizeCheckRequest) (
 	if req.GetAction() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Illegal argument action: required")
 	}
-	// Inner defense-in-depth: a tenant principal may only Check about itself, a
-	// resource it administers, or as a cluster-admin (caller_authority.go).
+	var complete func() bool
 	if !anonymousSelf {
-		caller, named := authzguard.PrincipalSubject(ctx)
-		modulePeer := !named && h.readCallerModule(ctx)
-		if err := h.authorizeCaller(ctx, caller, modulePeer, req.GetSubject(), req.GetResource()); err != nil {
+		var err error
+		ctx, complete, err = h.checkGate(ctx, []*iamv1.AuthorizeCheckRequest{req}, "")
+		if err != nil {
 			return nil, err
 		}
 	}
-	decision := service.CheckRequest{
-		Subject: req.GetSubject(),
-		Resource: service.ResourceRef{
-			Type: req.GetResource().GetType(),
-			ID:   req.GetResource().GetId(),
-		},
-		Action:           req.GetAction(),
-		RequiredRelation: req.GetRequiredRelation(),
-		Context:          structToMap(req.GetContext()),
-	}
+	decision := reqToService(req)
+	decision.Context = structToMap(req.GetContext())
 	if anonymousSelf {
 		// Отношения анонимная форма не несёт: его выводит служба глаголом типа
 		// из каталога модуля, как всякому вопросу без отношения (kaname#994).
 		decision.Subject = domain.SpeakerAnonymous
 	}
 	res, err := h.svc.Check(ctx, decision)
+	if err == nil && complete != nil && !complete() {
+		err = iamerr.ErrUnavailable
+	}
 	if err != nil {
+		if stderrors.Is(err, iamerr.ErrPermissionDenied) {
+			return nil, status.Error(codes.PermissionDenied, "permission denied")
+		}
 		// Validation errors → InvalidArgument (verbatim, safe); backend errors →
 		// Unavailable/Internal with a fixed, redacted message (no raw pgx/FGA leak).
 		// Backend-unavailable is classified by the typed iamerr.ErrUnavailable
@@ -238,30 +235,24 @@ func (h *Handler) BatchCheck(ctx context.Context, req *iamv1.BatchAuthorizeCheck
 			return nil, err
 		}
 	}
-	// Inner defense-in-depth: gate every item's subject/resource before fanning
-	// out — a single unauthorized item denies the whole batch (caller_authority.go).
-	for _, c := range req.GetChecks() {
-		caller, named := authzguard.PrincipalSubject(ctx)
-		modulePeer := !named && h.readCallerModule(ctx)
-		if err := h.authorizeCaller(ctx, caller, modulePeer, c.GetSubject(), c.GetResource()); err != nil {
-			return nil, err
-		}
+	ctx, complete, err := h.checkGate(ctx, req.GetChecks(), req.GetScopeId())
+	if err != nil {
+		return nil, err
 	}
 	reqs := make([]service.CheckRequest, 0, len(req.GetChecks()))
 	for _, c := range req.GetChecks() {
-		reqs = append(reqs, service.CheckRequest{
-			Subject: c.GetSubject(),
-			Resource: service.ResourceRef{
-				Type: c.GetResource().GetType(),
-				ID:   c.GetResource().GetId(),
-			},
-			Action:           c.GetAction(),
-			RequiredRelation: c.GetRequiredRelation(),
-			Context:          structToMap(c.GetContext()),
-		})
+		question := reqToService(c)
+		question.Context = structToMap(c.GetContext())
+		reqs = append(reqs, question)
 	}
 	results, err := h.svc.BatchCheck(ctx, reqs)
+	if err == nil && complete != nil && !complete() {
+		err = iamerr.ErrUnavailable
+	}
 	if err != nil {
+		if stderrors.Is(err, iamerr.ErrPermissionDenied) {
+			return nil, status.Error(codes.PermissionDenied, "permission denied")
+		}
 		if strings.HasPrefix(err.Error(), "Illegal argument") {
 			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}

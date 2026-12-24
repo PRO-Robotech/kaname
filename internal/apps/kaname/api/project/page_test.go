@@ -17,6 +17,7 @@ import (
 	"github.com/PRO-Robotech/corelib/pagetoken"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
@@ -26,16 +27,16 @@ import (
 
 func TestProjectPageIsBoundToOneTraversal(t *testing.T) {
 	ctx := ctxAs("reader")
-	view := projectReadScope{subject: "user:reader"}
+	view := authzguard.ReadLogin{Subject: "user:reader"}
 	c := pagetoken.Cursor{CreatedAt: time.Unix(42, 123456789).UTC(), ID: "first"}
 	f := repoproject.ListFilter{AccountID: "account-a", Filter: "name=\"demo\"", PageSize: 1}
-	f.PageToken = view.pageToken(ctx, f, c)
+	f.PageToken = projectPage(view, f).Token(ctx, c)
 	got, err := parseProjectPage(f.PageToken, 2)
 	require.NoError(t, err)
 	require.Equal(t, c, *got)
 	resized := f
 	resized.PageSize = 2
-	require.Equal(t, f.PageToken, view.pageToken(ctx, resized, c))
+	require.Equal(t, f.PageToken, projectPage(view, resized).Token(ctx, c))
 
 	// A continuation that belongs to a different traversal is rejected
 	// before evaluating any grants.
@@ -67,40 +68,40 @@ func TestProjectPageLoginScope(t *testing.T) {
 	ctx := context.Background()
 	c := pagetoken.Cursor{CreatedAt: time.Unix(42, 0), ID: "first"}
 	request := repoproject.ListFilter{PageSize: 1}
-	a := projectReadScope{subject: "user:reader", session: "login-a", account: "account-a"}
-	cursor := a.pageToken(ctx, request, c)
-	for _, change := range []projectReadScope{
-		{subject: a.subject, session: "login-b", account: a.account},
-		{subject: a.subject, session: a.session, account: "account-b"},
-		{subject: a.subject, session: a.session},
+	a := authzguard.ReadLogin{Subject: "user:reader", Session: "login-a", Account: "account-a"}
+	cursor := projectPage(a, request).Token(ctx, c)
+	for _, change := range []authzguard.ReadLogin{
+		{Subject: a.Subject, Session: "login-b", Account: a.Account},
+		{Subject: a.Subject, Session: a.Session, Account: "account-b"},
+		{Subject: a.Subject, Session: a.Session},
 	} {
-		require.NotEqual(t, cursor, change.pageToken(ctx, request, c))
+		require.NotEqual(t, cursor, projectPage(change, request).Token(ctx, c))
 	}
-	require.True(t, a.allows(a.account))
-	require.False(t, a.allows("account-b"))
-	for _, requested := range []domain.AccountID{"", a.account} {
-		account, ok := a.selection(requested)
+	require.True(t, a.Allows(a.Account))
+	require.False(t, a.Allows("account-b"))
+	for _, requested := range []domain.AccountID{"", a.Account} {
+		account, ok := projectSelection(a, requested)
 		require.True(t, ok)
-		require.Equal(t, a.account, account)
+		require.Equal(t, a.Account, account)
 	}
-	_, ok := a.selection("account-b")
+	_, ok := projectSelection(a, "account-b")
 	require.False(t, ok)
-	global := projectReadScope{subject: a.subject, session: "global"}
-	direct := projectReadScope{subject: a.subject, standing: "credential-one"}
-	other := projectReadScope{subject: a.subject, standing: "credential-two"}
-	forwarded := projectReadScope{subject: a.subject, forwardedSubject: true}
-	require.NotEqual(t, direct.pageToken(ctx, request, c), other.pageToken(ctx, request, c))
-	require.NotEqual(t, direct.pageToken(ctx, request, c), forwarded.pageToken(ctx, request, c))
-	require.NotEqual(t, global.pageToken(ctx, request, c), forwarded.pageToken(ctx, request, c))
-	require.True(t, global.allows("account-b"))
-	account, ok := global.selection("")
+	global := authzguard.ReadLogin{Subject: a.Subject, Session: "global"}
+	direct := authzguard.ReadLogin{Subject: a.Subject, Standing: "credential-one"}
+	other := authzguard.ReadLogin{Subject: a.Subject, Standing: "credential-two"}
+	forwarded := authzguard.ReadLogin{Subject: a.Subject, ForwardedSubject: true}
+	require.NotEqual(t, projectPage(direct, request).Token(ctx, c), projectPage(other, request).Token(ctx, c))
+	require.NotEqual(t, projectPage(direct, request).Token(ctx, c), projectPage(forwarded, request).Token(ctx, c))
+	require.NotEqual(t, projectPage(global, request).Token(ctx, c), projectPage(forwarded, request).Token(ctx, c))
+	require.True(t, global.Allows("account-b"))
+	account, ok := projectSelection(global, "")
 	require.True(t, ok)
 	require.Empty(t, account)
 }
 
 func TestProjectPageFormatBeforeRead(t *testing.T) {
 	legacy := shared.EncodeVisiblePageToken(shared.VisibleCursor{CreatedAt: time.Unix(42, 0), ID: "first"})
-	for _, raw := range []string{legacy, "pv1.", "pv1.bad.invalid", strings.Repeat("x", 1025)} {
+	for _, raw := range []string{legacy, "pv1.", "pv1.bad.invalid", "pv2.", "pv2.bad.invalid", strings.Repeat("x", 1025)} {
 		_, err := parseProjectPage(raw, 1)
 		require.Equal(t, codes.InvalidArgument, status.Code(err))
 	}
@@ -122,13 +123,13 @@ func TestProjectPageRequiresSamePublication(t *testing.T) {
 		require.NoError(t, err)
 		return pinned
 	}
-	view := projectReadScope{subject: "user:reader"}
+	view := authzguard.ReadLogin{Subject: "user:reader"}
 	boundary := pagetoken.Cursor{CreatedAt: time.Unix(94, 0).UTC(), ID: "last"}
 	request := repoproject.ListFilter{PageSize: 1}
-	request.PageToken = view.pageToken(pin(original), request, boundary)
+	request.PageToken = projectPage(view, request).Token(pin(original), boundary)
 	reconfirmed := original
 	reconfirmed.ConfirmedAt = original.ConfirmedAt.Add(time.Minute)
-	require.Equal(t, request.PageToken, view.pageToken(pin(reconfirmed), request, boundary))
+	require.Equal(t, request.PageToken, projectPage(view, request).Token(pin(reconfirmed), boundary))
 
 	republished, newCatalog, newModel := original, original, original
 	republished.Revision++

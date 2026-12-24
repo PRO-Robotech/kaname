@@ -5,70 +5,49 @@ package project
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/json"
-	"strings"
 
 	"github.com/PRO-Robotech/corelib/pagetoken"
-	corevalidate "github.com/PRO-Robotech/corelib/validate"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
-	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/project"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/visibility"
 )
 
-// Project cursors describe one traversal. A changed page size can resume at
-// the same boundary. A different subject, login, account or filter starts a
-// new traversal. Authorization is evaluated on a fresh snapshot on every page.
-const projectPagePrefix = "pv1."
+const projectPagePrefix = "pv2."
 
 func invalidProjectPage() error {
 	return shared.InvalidArg("page_token", "Illegal argument page_token")
 }
 
-// Parse the wire format before inspecting caller identity, including on the
-// raw int64 transport path. Never narrow the requested page size first.
 func parseProjectPage(raw string, size int64) (*pagetoken.Cursor, error) {
-	if _, err := corevalidate.PageSize("page_size", size); err != nil {
-		return nil, err
-	}
-	if raw == "" {
-		return nil, nil
-	}
-	rest, ok := strings.CutPrefix(raw, projectPagePrefix)
-	if !ok || len(raw) > 1024 {
-		return nil, invalidProjectPage()
-	}
-	tag, body, ok := strings.Cut(rest, ".")
-	if !ok || len(tag) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
-		return nil, invalidProjectPage()
-	}
-	digest, err := base64.RawURLEncoding.Strict().DecodeString(tag)
-	if err != nil || len(digest) != sha256.Size {
-		return nil, invalidProjectPage()
-	}
-	c, ok := pagetoken.Decode(body)
-	if !ok || c == nil || c.CreatedAt.IsZero() || pagetoken.Encode(*c) != body {
-		return nil, invalidProjectPage()
-	}
-	return c, nil
+	return scopedpage.Parse(projectPagePrefix, raw, size)
 }
 
-// As in operation history, this digest detects a mismatched continuation.
-// It carries no grant. In particular AccountID is a selection parameter.
-// A publication is identified by the same fields as the read snapshot.
-// Refreshing its confirmation time does not change it. Individual grants
-// and account state are evaluated afresh, even on a compatible continuation.
-func (s projectReadScope) pageToken(ctx context.Context, f project.ListFilter, c pagetoken.Cursor) string {
-	body := pagetoken.Encode(c)
-	var revision int64
-	var modelDigest, catalogID string
-	if snap, ok := authzsnapshot.FromContext(ctx); ok {
-		revision, modelDigest, catalogID = snap.Revision, snap.Digest, snap.CatalogID
+func projectPage(login authzguard.ReadLogin, f project.ListFilter) scopedpage.View {
+	return scopedpage.View{Prefix: projectPagePrefix, Login: login, Account: f.AccountID, Filter: f.Filter}
+}
+
+// On the public read path only the current primary snapshot may supply
+// the account restoration stamp. A selector narrows even an administrator.
+func projectVisibility(ctx context.Context, view shared.ResourceRead, account domain.AccountID, scope visibility.Scope) (string, error) {
+	snapshot, pinned := view.Queries.(kanamerepo.ResourceSnapshot)
+	if !pinned {
+		return "", nil
 	}
-	view, _ := json.Marshal([]any{projectPagePrefix, s.subject, s.session, s.account,
-		s.standing, s.forwardedSubject, f.AccountID, f.Filter, revision, modelDigest, catalogID, body})
-	digest := sha256.Sum256(view)
-	return projectPagePrefix + base64.RawURLEncoding.EncodeToString(digest[:]) + "." + body
+	source, ok := snapshot.(interface {
+		ProjectVisibility(context.Context, domain.AccountID, []string, []string, bool) (string, error)
+	})
+	if !ok {
+		return "", shared.MapRepoErr(iamerr.ErrUnavailable)
+	}
+	stamp, err := source.ProjectVisibility(ctx, account, scope.ScopedAccounts, scope.GrantedObjects[fgaProjectType], scope.Unrestricted)
+	if err != nil || stamp == "" {
+		return "", shared.MapRepoErr(iamerr.ErrUnavailable)
+	}
+	return stamp, nil
 }

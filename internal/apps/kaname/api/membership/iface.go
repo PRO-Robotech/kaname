@@ -4,15 +4,11 @@
 // Package membership — MembershipService: чтение принадлежности человека
 // аккаунту на аккаунт-скоупных путях.
 //
-// # ЕДИНСТВЕННЫЙ ГЕЙТ ЭТИХ ЧТЕНИЙ — ПООБЪЕКТНАЯ ПРОВЕРКА КРАЯ
+// # Аккаунтный допуск и область подтверждённого входа
 //
-// Второго замка внутри сервиса здесь НЕТ, и это решение, а не пропуск. У запроса
-// есть один объект, про который можно задать один вопрос, — аккаунт из пути, — и
-// край спрашивает про него модель прав (`viewer` @ `account`) ДО того, как
-// вызов дойдёт сюда. Строки при этом и так отбираются по аккаунту из пути
-// (условие отбора, а не сужение по правам), поэтому проверка в use-case была бы
-// вторым замком к уже закрытой двери — и заодно кодом, который можно забыть в
-// следующей ветке.
+// На аккаунтных путях входная дверь проверяет `viewer` на аккаунте из пути.
+// Сценарий подтверждает область входа и повторяет проверку допуска на снимке,
+// где читаются членства.
 //
 // Прямое следствие, названное вслух: служба НЕ регистрируется на внутреннем
 // слушателе. Регистрация неделима по методам — общий слой переписывает ВСЕ
@@ -23,6 +19,8 @@ package membership
 import (
 	"context"
 
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	repomembership "github.com/PRO-Robotech/kaname/internal/repo/kaname/membership"
 )
 
@@ -33,15 +31,33 @@ type (
 	Session = repomembership.Session
 )
 
-// readerOf открывает чтение и возвращает его вместе с закрывающей функцией.
-//
-// Отдельный помощник, потому что обоим use-case'ам нужен ОДИН порядок:
-// открыть — отложить закрытие — читать. Повторённый в двух местах, он рано или
-// поздно разойдётся, и разойдётся молча.
-func readerOf(ctx context.Context, repo Repo) (repomembership.ReaderIface, func(), error) {
+type membershipRead struct {
+	Session
+	login    authzguard.ReadLogin
+	verified bool
+}
+
+func (r membershipRead) requireViewer(ctx context.Context, account domain.AccountID) error {
+	allowed, err := r.CheckAccountViewer(ctx, r.login.Subject, account)
+	if err != nil {
+		return authzguard.AuthzBackendUnavailable()
+	}
+	if !allowed {
+		return authzguard.PermissionDenied()
+	}
+	return nil
+}
+
+func openMembershipRead(ctx context.Context, repo Repo) (membershipRead, error) {
 	s, err := repo.MembershipReader(ctx)
 	if err != nil {
-		return nil, nil, err
+		return membershipRead{}, err
 	}
-	return s.Memberships(), func() { s.Close(ctx) }, nil
+	sessions, _ := s.(authzguard.OperationSessions)
+	login, verified, err := authzguard.ResolveReadLogin(ctx, sessions)
+	if err != nil {
+		s.Close(ctx)
+		return membershipRead{}, err
+	}
+	return membershipRead{Session: s, login: login, verified: verified}, nil
 }

@@ -552,20 +552,13 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// MembershipService — чтение членства на аккаунт-скоупных путях и создание
 	// на плоской коллекции (kaname#181, IAM-ID-1 §4 S3.2).
 	//
-	// У АККАУНТ-СКОУПНЫХ ЧТЕНИЙ ни клиента модели прав, ни фильтра страницы
-	// здесь НЕТ, и это утверждение, а не пропуск: единственный гейт этих чтений
-	// — пообъектная проверка КРАЯ по аккаунту из пути, а строки отбираются тем
-	// же аккаунтом в условии запроса. Провязать сюда второй замок значило бы
-	// заменить проверку края кодом, который можно забыть в следующей ветке.
-	//
-	// СВОЙ СПИСОК (стадия S2) фильтра тоже не несёт — его сужение и есть
-	// личность вызывающего: человек берётся из принципала и уходит доводом
-	// запроса, других входов у чтения нет (`membershipapp/list_mine.go`).
+	// Get и List повторно проверяют viewer на первичном снимке членств.
+	// ListMine ограничивает строки личностью и областью выданного входа.
 	//
 	// Создание членства работает через транзакцию приглашения.
 	membershipHandler := membershipapp.NewHandler(
-		membershipapp.NewGetMembershipUseCase(membershipRepo),
-		membershipapp.NewListMembershipsUseCase(membershipRepo),
+		membershipapp.NewGetMembershipUseCase(accountDecisions),
+		membershipapp.NewListMembershipsUseCase(accountDecisions),
 		membershipapp.NewListMyMembershipsUseCase(membershipRepo),
 		userInvite,
 	)

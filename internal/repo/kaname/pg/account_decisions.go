@@ -27,38 +27,23 @@ import (
 // Decision scopes are looked up on the same primary snapshot as the verdict.
 // A person's former home is never evidence of their current account. A named
 // cluster role or binding can genuinely have no account. A missing row cannot.
-const decisionScopes = `
- ARRAY(
-   SELECT CASE
+const decisionScopeRows = `
+   SELECT q.ordinal, CASE
      WHEN q.kind='cluster' THEN q.id IN ($3::text,'*')
      WHEN q.kind='iam_fgaproxy' THEN q.id='system'
      WHEN q.id IN ('','*') THEN false
-     WHEN q.kind='membership' THEN EXISTS (
-       SELECT FROM ONLY kaname.memberships m
-       JOIN kaname.active_account_ids a ON a.account_id=m.account_id
-       WHERE m.id=q.id)
-     WHEN q.native IS NOT NULL THEN EXISTS (
-       SELECT FROM kaname.operation_live_target(q.native,q.id) t
-        WHERE t.account_id IS NULL OR EXISTS (
-          SELECT FROM kaname.active_account_ids a WHERE a.account_id=t.account_id))
-     ELSE EXISTS (
-       SELECT FROM kaname.catalog_resource c
-       JOIN kaname.resource_mirror m ON m.object_type=c.dotted AND m.object_id=q.id
-       CROSS JOIN LATERAL (
-         SELECT array_remove(array_agg(DISTINCT e.parent_id) FILTER (WHERE e.parent_type='project'),NULL) projects,
-                array_remove(array_agg(DISTINCT e.parent_id) FILTER (WHERE e.parent_type='account'),NULL) accounts
-         FROM kaname.resource_parent_edge e
-         WHERE e.object_type=c.object_type AND e.object_id=m.object_id
-       ) edges
-       LEFT JOIN kaname.projects p ON p.id=coalesce(nullif(m.parent_project_id,''),edges.projects[1])
-       JOIN kaname.active_account_ids a ON a.account_id=coalesce(p.account_id,nullif(m.parent_account_id,''),edges.accounts[1])
-       WHERE c.object_type=q.kind AND c.live AND c.module<>'iam'
-         AND (coalesce(nullif(m.parent_project_id,''),edges.projects[1]) IS NULL OR p.id IS NOT NULL)
-         AND m.parent_account_id IN ('',a.account_id)
-         AND (edges.accounts IS NULL OR edges.accounts=ARRAY[a.account_id])
-         AND (edges.projects IS NULL OR edges.projects=ARRAY[p.id])
-     )
-   END
+     WHEN q.kind='membership' THEN membership.account_id IS NOT NULL
+     WHEN q.native IS NOT NULL THEN t.generation IS NOT NULL AND (
+       t.account_id IS NULL OR EXISTS (
+         SELECT FROM kaname.active_account_ids a WHERE a.account_id=t.account_id))
+     ELSE external.active
+   END AS active,
+   coalesce(t.account_id,membership.account_id,external.account_id,'') AS account_id,
+   CASE q.kind
+     WHEN 'cluster' THEN q.id IN ($3::text,'*')
+     WHEN 'iam_fgaproxy' THEN q.id='system'
+     ELSE t.generation IS NOT NULL AND t.account_id IS NULL
+   END AS global
    FROM (
      SELECT question.*, CASE kind
        WHEN 'account' THEN 'iam.account'
@@ -73,8 +58,35 @@ const decisionScopes = `
        WHEN 'user' THEN 'iam.user'
      END AS native
      FROM unnest($1::text[],$2::text[]) WITH ORDINALITY AS question(kind,id,ordinal)
-   ) q ORDER BY q.ordinal
- )`
+   ) q
+   LEFT JOIN LATERAL kaname.operation_live_target(q.native,nullif(nullif(q.id,''),'*')) t ON true
+   LEFT JOIN LATERAL (
+       SELECT m.account_id FROM ONLY kaname.memberships m
+       JOIN kaname.active_account_ids a ON a.account_id=m.account_id
+       WHERE q.kind='membership' AND q.id NOT IN ('','*') AND m.id=q.id
+   ) membership ON true
+   CROSS JOIN LATERAL (
+       SELECT count(*)>0 AS active,
+              CASE WHEN count(DISTINCT a.account_id)=1 THEN min(a.account_id) END AS account_id
+       FROM kaname.catalog_resource c
+       JOIN kaname.resource_mirror m ON m.object_type=c.dotted AND m.object_id=q.id
+       CROSS JOIN LATERAL (
+         SELECT array_remove(array_agg(DISTINCT e.parent_id) FILTER (WHERE e.parent_type='project'),NULL) projects,
+                array_remove(array_agg(DISTINCT e.parent_id) FILTER (WHERE e.parent_type='account'),NULL) accounts
+         FROM kaname.resource_parent_edge e
+         WHERE e.object_type=c.object_type AND e.object_id=m.object_id
+       ) edges
+       LEFT JOIN kaname.projects p ON p.id=coalesce(nullif(m.parent_project_id,''),edges.projects[1])
+       JOIN kaname.active_account_ids a ON a.account_id=coalesce(p.account_id,nullif(m.parent_account_id,''),edges.accounts[1])
+       WHERE q.native IS NULL AND q.kind NOT IN ('cluster','iam_fgaproxy','membership') AND q.id NOT IN ('','*')
+         AND c.object_type=q.kind AND c.live AND c.module<>'iam'
+         AND (coalesce(nullif(m.parent_project_id,''),edges.projects[1]) IS NULL OR p.id IS NOT NULL)
+         AND m.parent_account_id IN ('',a.account_id)
+         AND (edges.accounts IS NULL OR edges.accounts=ARRAY[a.account_id])
+         AND (edges.projects IS NULL OR edges.projects=ARRAY[p.id])
+   ) external`
+
+const decisionScopes = `ARRAY(SELECT active FROM (` + decisionScopeRows + `) scopes ORDER BY ordinal)`
 
 // An installed publication requires a matching request pin. The static
 // startup path may only run its compiled model before a publication exists.
@@ -97,7 +109,8 @@ func (r *Repository) WithAccountDecisions(ctx context.Context, targets []service
 
 type primaryDecisionReader struct {
 	*authzcascade.Client
-	tx pgx.Tx
+	tx     pgx.Tx
+	scopes map[service.ResourceRef]service.TargetScope
 }
 
 // Admission and relation queries use the same pgx transaction.
@@ -115,6 +128,14 @@ func (r primaryDecisionReader) UserAbsent(ctx context.Context, id string) (bool,
 
 func (r primaryDecisionReader) LiveSessionOf(ctx context.Context, id domain.HumanSessionID, person domain.UserID, at time.Time) (domain.HumanSession, bool, error) {
 	return liveSessionOf(ctx, r.tx, id, person, at)
+}
+
+func (r primaryDecisionReader) OperationSession(ctx context.Context, user domain.UserID, session domain.HumanSessionID, credential string) (domain.HumanSessionID, domain.OperationScope, bool, error) {
+	return operationSessionQ(ctx, r.tx, user, session, credential)
+}
+
+func (r primaryDecisionReader) TargetScope(target service.ResourceRef) service.TargetScope {
+	return r.scopes[target]
 }
 
 // beginRead pins the published model, relation checks and resource rows to
@@ -152,7 +173,8 @@ func (r *PrimaryAccountDecisions) beginRead(ctx context.Context) (primaryDecisio
 }
 
 func (r *PrimaryAccountDecisions) WithAccountDecisions(ctx context.Context, targets []service.ResourceRef, read func(service.DecisionReader, time.Time, []bool) error) (err error) {
-	if r == nil || r.primary == nil || read == nil || len(targets) == 0 || len(targets) > 100 {
+	// An authorization batch can carry one project scope in addition to its 100 questions.
+	if r == nil || r.primary == nil || read == nil || len(targets) == 0 || len(targets) > 101 {
 		return iamerr.ErrUnavailable
 	}
 	reader, at, e := r.beginRead(ctx)
@@ -169,10 +191,29 @@ func (r *PrimaryAccountDecisions) WithAccountDecisions(ctx context.Context, targ
 	for i, x := range targets {
 		kinds[i], ids[i] = x.Type, x.ID
 	}
-	var active []bool
-	e = tx.QueryRow(ctx, "SELECT "+decisionScopes, kinds, ids, domain.ClusterSingletonID).Scan(&active)
-	if e != nil || len(active) != len(targets) {
+	rows, e := tx.Query(ctx, "SELECT active, account_id, global FROM ("+decisionScopeRows+") scopes ORDER BY ordinal", kinds, ids, domain.ClusterSingletonID)
+	if e != nil {
 		return errors.Join(iamerr.ErrUnavailable, e)
+	}
+	scopes, e := pgx.CollectRows(rows, func(row pgx.CollectableRow) (service.TargetScope, error) {
+		var scope service.TargetScope
+		var global bool
+		err := row.Scan(&scope.Active, &scope.AccountID, &global)
+		if scope.AccountID != "" {
+			scope.Kind = service.TargetScopeAccount
+		} else if global {
+			scope.Kind = service.TargetScopeGlobal
+		}
+		return scope, err
+	})
+	if e != nil || len(scopes) != len(targets) {
+		return errors.Join(iamerr.ErrUnavailable, e)
+	}
+	active := make([]bool, len(scopes))
+	reader.scopes = make(map[service.ResourceRef]service.TargetScope, len(scopes))
+	for i, scope := range scopes {
+		active[i] = scope.Active
+		reader.scopes[targets[i]] = scope
 	}
 	if err = read(reader, at, active); err != nil {
 		return err

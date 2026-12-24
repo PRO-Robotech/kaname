@@ -234,7 +234,8 @@ type ListMembershipsRequest struct {
 	// The maximum number of results per page to return. Default value: 50.
 	// Значение вне [0..1000] ОТВЕРГАЕТСЯ, а не подрезается.
 	PageSize int64 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Page token, opaque. Негодный токен отвергается, а не игнорируется.
+	// Opaque token from this list, bound to the login, account and filter.
+	// Continue with a new first page after the account resumes.
 	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// Ровно один терм из белого списка: `userId="usr…"`.
 	//
@@ -373,7 +374,8 @@ type ListMyMembershipsRequest struct {
 	// The maximum number of results per page to return. Default value: 50.
 	// Значение вне [0..1000] ОТВЕРГАЕТСЯ, а не подрезается.
 	PageSize int64 `protobuf:"varint,1,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Page token, opaque. Негодный токен отвергается, а не игнорируется.
+	// Opaque token from this list, bound to the caller's confirmed login.
+	// Continue with a new first page after an account in this view resumes.
 	PageToken     string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -425,8 +427,8 @@ func (x *ListMyMembershipsRequest) GetPageToken() string {
 
 type ListMyMembershipsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Членства ВЫЗЫВАЮЩЕГО — все аккаунты, где он состоит, включая те, куда его
-	// позвали. Обе проекции заполняют один и тот же набор полей (§3.1):
+	// Членства вызывающего в области его входа. Глобальный вход даёт все членства,
+	// включая заведённые приглашением. Обе проекции заполняют один набор полей:
 	// `invited_by` непуст у членства, заведённого приглашением, и пуст у
 	// остальных — поле различает два случая, а не отдаёт константу.
 	//
@@ -434,7 +436,7 @@ type ListMyMembershipsResponse struct {
 	// значимым НЕ является. Вызывающий обязан сверять состав, а не индексы.
 	Memberships []*Membership `protobuf:"bytes,1,rep,name=memberships,proto3" json:"memberships,omitempty"`
 	// Токен следующей страницы; пусто — страница последняя. Вычисляется ТОЛЬКО
-	// по строкам вызывающего.
+	// по строкам вызывающего в области подтверждённого входа.
 	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

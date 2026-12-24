@@ -64,7 +64,7 @@ package project
 // token therefore carries its own form marker, and a token minted by the previous
 // build is refused (INVALID_ARGUMENT) rather than continued approximately; an
 // approximate continuation skips rows silently, which is the outcome this whole
-// change exists to remove. See projectReadScope.pageToken.
+// change exists to remove. See projectPage.
 //
 // # Unchanged
 //
@@ -86,6 +86,7 @@ import (
 	"github.com/PRO-Robotech/corelib/pagetoken"
 	"github.com/PRO-Robotech/corelib/safeconv"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzfilter"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
@@ -164,11 +165,11 @@ func (u *ListProjectsUseCase) Execute(ctx context.Context, f project.ListFilter)
 	if !ok {
 		return []domain.Project{}, "", nil
 	}
-	if after != nil && login.pageToken(ctx, f, *after) != f.PageToken {
-		return nil, "", invalidProjectPage()
-	}
-	account, selected := login.selection(f.AccountID)
+	account, selected := projectSelection(login, f.AccountID)
 	if !selected {
+		if after != nil {
+			return nil, "", invalidProjectPage()
+		}
 		return []domain.Project{}, "", nil
 	}
 	bound := *u
@@ -178,7 +179,7 @@ func (u *ListProjectsUseCase) Execute(ctx context.Context, f project.ListFilter)
 
 	// ВОПРОС О СУБЪЕКТЕ — один на запрос, вне цикла набора страницы. Его отказ —
 	// отказ запроса, а не «этот вызывающий не администратор».
-	clusterAdmin, err := authzguard.SubjectIsClusterAdminE(ctx, u.relationQueries, login.subject)
+	clusterAdmin, err := authzguard.SubjectIsClusterAdminE(ctx, u.relationQueries, login.Subject)
 	if err != nil {
 		return nil, "", shared.MapRepoErr(iamerr.ErrUnavailable)
 	}
@@ -193,7 +194,15 @@ func (u *ListProjectsUseCase) Execute(ctx context.Context, f project.ListFilter)
 	if err != nil {
 		return nil, "", err
 	}
-	return u.collectVisiblePage(ctx, rd, login, account, scope, f, after)
+	page := projectPage(login, f)
+	page.Visibility, err = projectVisibility(ctx, view, account, scope)
+	if err != nil {
+		return nil, "", err
+	}
+	if _, err = page.Unwrap(ctx, f.PageToken, after); err != nil {
+		return nil, "", err
+	}
+	return u.collectVisiblePage(ctx, rd, page, account, scope, f, after)
 }
 
 // subjectScope resolves the structural facts of the caller once per request.
@@ -224,7 +233,7 @@ func (u *ListProjectsUseCase) subjectScope(
 // collectVisiblePage fills one page with visible rows, reading candidates until
 // the page is full or the caller's own candidates are exhausted.
 func (u *ListProjectsUseCase) collectVisiblePage(
-	ctx context.Context, rd kanamerepo.Reader, login projectReadScope, account domain.AccountID,
+	ctx context.Context, rd kanamerepo.Reader, page scopedpage.View, account domain.AccountID,
 	scope visibility.Scope, f project.ListFilter, after *pagetoken.Cursor,
 ) ([]domain.Project, string, error) {
 	want := shared.EffectiveListPageSize(f.PageSize)
@@ -273,7 +282,7 @@ func (u *ListProjectsUseCase) collectVisiblePage(
 		last := rows[len(rows)-1]
 		cursor = &project.Cursor{CreatedAt: last.CreatedAt, ID: string(last.ID)}
 
-		judged, err := u.judge(ctx, login.subject, scope, rows)
+		judged, err := u.judge(ctx, page.Login.Subject, scope, rows)
 		if err != nil {
 			return nil, "", err
 		}
@@ -291,7 +300,7 @@ func (u *ListProjectsUseCase) collectVisiblePage(
 
 	if len(visible) > want {
 		boundary := visible[want-1]
-		return visible[:want], login.pageToken(ctx, f, pagetoken.Cursor{
+		return visible[:want], page.Token(ctx, pagetoken.Cursor{
 			CreatedAt: boundary.CreatedAt,
 			ID:        string(boundary.ID),
 		}), nil

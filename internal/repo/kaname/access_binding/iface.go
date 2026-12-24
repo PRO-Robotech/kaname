@@ -450,6 +450,9 @@ type SubjectChangeEvent struct {
 type PageFilter struct {
 	PageSize  int32
 	PageToken string
+	// AccountTargets on ListBySubject restricts direct account bindings
+	// before pagination. A nil slice keeps all target kinds.
+	AccountTargets []domain.AccountID
 }
 
 // ListFilter — params for the unified List (redesign-2026 F11). Every predicate

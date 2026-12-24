@@ -4,28 +4,14 @@
 // whoami.go — WhoAmIUseCase: aggregate caller identity + permission
 // snapshot for `AuthorizeService.WhoAmI` (GET /iam/v1/me).
 //
-// Pipeline (per request, no caching — each call hits FGA twice + Postgres
-// once per account row; cheap enough for UI bootstrap):
-//
-//  1. Resolve principal from auth context (operations.PrincipalFromContext).
-//     Anonymous / system-bootstrap → Unauthenticated.
-//  2. (user only) Read user row from Postgres for email + display_name.
-//  3. FGA Check `system_admin@cluster:cluster_root`.
-//  4. FGA Check `viewer@cluster:cluster_root`.
-//  5. Reader.Users().ListAccountsForUser → set of account ids.
-//  6. For each account: Reader.Accounts().Get + AccessBindings().ListBySubject
-//     (отфильтрованные до области аккаунта) и Roles().Get для каждой РАЗНОЙ привязанной роли →
-//     общие метки ролей (метка следует имени роли; см. roleTags).
-//
-// Designed for UI bootstrap and CLI permission previews — the data is
-// coarse (cluster flags + per-account role tags) and intentionally NOT a
-// per-RPC authority. Per-RPC gating remains at the api-gateway authz
-// middleware.
+// The public reader pins the login, identity, cluster checks, membership
+// sources and all pages of role bindings to one primary snapshot.
+// The result is a bootstrap projection, not per-RPC authority.
 package authorize
 
 import (
 	"context"
-	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -38,6 +24,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 )
@@ -92,56 +79,65 @@ func (u *WhoAmIUseCase) Execute(ctx context.Context) (*WhoAmIResult, error) {
 		// through; the handler is the authoritative gate.
 		return nil, status.Error(codes.Unauthenticated, "authentication required")
 	}
+	rd, err := u.repo.Reader(ctx)
+	if err != nil {
+		return nil, shared.MapRepoErr(err)
+	}
+	defer func() { _ = rd.Rollback(ctx) }()
+	sessions, _ := rd.(authzguard.OperationSessions)
+	login, ok, err := authzguard.ResolveReadLogin(ctx, sessions)
+	if err != nil {
+		return nil, shared.MapRepoErr(err)
+	}
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "authentication required")
+	}
 	p := operations.PrincipalFromContext(ctx)
 	now := time.Now().UTC().Truncate(time.Second)
 	res := &WhoAmIResult{
-		Subject:   fmt.Sprintf("%s:%s", p.Type, p.ID),
+		Subject:   login.Subject,
 		CheckedAt: now,
 	}
 
-	// 1) Resolve identity fields at the time of this request.
+	// Complete all required reads before querying optional cluster hints.
+	// A failed SQL statement can abort the rest of the snapshot.
 	switch p.Type {
 	case "user":
 		res.UserID = domain.UserID(p.ID)
-		if err := u.fillUserIdentity(ctx, res); err != nil {
+		if err := fillUserIdentity(ctx, rd, res); err != nil {
 			return nil, err
 		}
-	case "service_account":
-		identity, err := u.serviceIdentity(ctx, domain.ServiceAccountID(p.ID))
+		res.Accounts, err = collectAccounts(ctx, rd, res.UserID, login.Account)
 		if err != nil {
 			return nil, err
 		}
+	case "service_account":
+		// A forwarded display name may predate a suspension.
+		identity, err := rd.ServiceAccounts().LookupIdentity(ctx, domain.ServiceAccountID(p.ID))
+		if err != nil {
+			return nil, shared.MapRepoErr(err)
+		}
 		res.DisplayName = string(identity.Name)
-	default:
-		// system / bootstrap was filtered above; any other type
-		// (group / future) is conservatively treated as identity-only.
-		res.DisplayName = p.DisplayName
 	}
 
-	// 2) Cluster-wide permission flags via two FGA Checks.
-	if u.relations != nil {
-		object := "cluster:" + domain.ClusterSingletonID
-		// Errors here MUST NOT fail the whole WhoAmI — fall back to
-		// false (least privilege) so the UI bootstrap still renders.
-		// A logging side-effect could be added; deferred to ops-time.
-		if allowed, err := u.relations.CheckWithContext(ctx, res.Subject, "system_admin", object, nil); err == nil {
-			res.SystemAdmin = allowed
+	// A scoped login may still read the public cluster catalog. It cannot
+	// advertise a cluster-wide override to the UI.
+	if checker := u.relations; checker != nil {
+		if snap, ok := rd.(kanamerepo.ResourceSnapshot); ok {
+			checker = snap
 		}
-		if allowed, err := u.relations.CheckWithContext(ctx, res.Subject, "viewer", object, nil); err == nil {
+		object := "cluster:" + domain.ClusterSingletonID
+		// Missing hints leave the flags false, preserving the bootstrap contract.
+		if login.Account == "" {
+			if allowed, err := checker.CheckWithContext(ctx, res.Subject, "system_admin", object, nil); err == nil {
+				res.SystemAdmin = allowed
+			}
+		}
+		if allowed, err := checker.CheckWithContext(ctx, res.Subject, "viewer", object, nil); err == nil {
 			res.ClusterViewer = allowed
 		}
 	}
 
-	// 3) Per-account membership snapshot (user principals only — SA can be
-	// added once SA-account membership is modelled; until then SAs see
-	// an empty list and rely on per-RPC authz).
-	if p.Type == "user" {
-		accts, err := u.collectAccounts(ctx, domain.UserID(p.ID))
-		if err != nil {
-			return nil, err
-		}
-		res.Accounts = accts
-	}
 	return res, nil
 }
 
@@ -150,12 +146,7 @@ func (u *WhoAmIUseCase) Execute(ctx context.Context) (*WhoAmIResult, error) {
 // race); WhoAmI must still return the principal identity from the auth
 // context, with empty email/display_name. ErrNotFound is therefore
 // tolerated, never propagated as Internal.
-func (u *WhoAmIUseCase) fillUserIdentity(ctx context.Context, res *WhoAmIResult) error {
-	rd, err := u.repo.Reader(ctx)
-	if err != nil {
-		return shared.MapRepoErr(err)
-	}
-	defer func() { _ = rd.Rollback(ctx) }()
+func fillUserIdentity(ctx context.Context, rd kanamerepo.Reader, res *WhoAmIResult) error {
 	user, err := rd.Users().Get(ctx, res.UserID)
 	if err != nil {
 		// Best-effort: a missing row is acceptable (auth-context
@@ -173,61 +164,61 @@ func (u *WhoAmIUseCase) fillUserIdentity(ctx context.Context, res *WhoAmIResult)
 // collectAccounts enumerates account-memberships for the user and labels
 // each with coarse role tags. Always returns a non-nil slice (possibly
 // length-0).
-func (u *WhoAmIUseCase) collectAccounts(ctx context.Context, userID domain.UserID) ([]WhoAmIAccountMembership, error) {
-	rd, err := u.repo.Reader(ctx)
-	if err != nil {
-		return nil, shared.MapRepoErr(err)
-	}
-	defer func() { _ = rd.Rollback(ctx) }()
-
+func collectAccounts(ctx context.Context, rd kanamerepo.Reader, userID domain.UserID, account domain.AccountID) ([]WhoAmIAccountMembership, error) {
 	accountIDs, err := rd.Users().ListAccountsForUser(ctx, userID)
 	if err != nil {
 		return nil, shared.MapRepoErr(err)
+	}
+	if account != "" {
+		if !slices.Contains(accountIDs, account) {
+			return []WhoAmIAccountMembership{}, nil
+		}
+		accountIDs = []domain.AccountID{account}
 	}
 	if len(accountIDs) == 0 {
 		return []WhoAmIAccountMembership{}, nil
 	}
 
-	// Read the subject's bindings ONCE; bucket by account id. Cheaper
-	// than per-account ListByScope calls when the user has many
-	// accounts (e.g. multi-tenant admin).
-	bindings, _, err := rd.AccessBindings().ListBySubject(
-		ctx,
-		domain.SubjectType("user"),
-		domain.SubjectID(userID),
-		repoab.PageFilter{PageSize: 1000},
-	)
-	if err != nil {
-		return nil, shared.MapRepoErr(err)
+	// Constrain the query before LIMIT. One user can have more than a page
+	// of bindings. Only account targets from this projection need role tags.
+	rolesByAccount := make(map[domain.AccountID]map[string]struct{}, len(accountIDs))
+	grants := make(map[domain.AccountID]map[domain.RoleID]struct{}, len(accountIDs))
+	for _, id := range accountIDs {
+		grants[id] = make(map[domain.RoleID]struct{})
 	}
-	// Тег читается у РОЛИ, поэтому сперва собирается набор РАЗЛИЧНЫХ ролей
-	// привязок уровня аккаунта: каталогу задаётся один вопрос на роль, а не
-	// на привязку, и стоимость снимка остаётся функцией числа аккаунтов
-	// вызывающего, а не числа его выдач.
-	accountBindings := make([]domain.AccessBinding, 0, len(bindings))
-	boundRoles := make(map[domain.RoleID]struct{}, len(bindings))
-	for _, b := range bindings {
-		if b.Status != domain.AccessBindingStatusActive {
-			continue
+	boundRoles := make(map[domain.RoleID]struct{})
+	page := repoab.PageFilter{PageSize: 1000, AccountTargets: accountIDs}
+	for {
+		bindings, next, err := rd.AccessBindings().ListBySubject(ctx, domain.SubjectTypeUser, domain.SubjectID(userID), page)
+		if err != nil {
+			return nil, shared.MapRepoErr(err)
 		}
-		if string(b.ResourceType) != "account" {
-			continue
+		for _, b := range bindings {
+			ids, visible := grants[domain.AccountID(b.ResourceID)]
+			if !visible || b.Status != domain.AccessBindingStatusActive || b.ResourceType != "account" {
+				continue
+			}
+			ids[b.RoleID] = struct{}{}
+			boundRoles[b.RoleID] = struct{}{}
 		}
-		accountBindings = append(accountBindings, b)
-		boundRoles[b.RoleID] = struct{}{}
+		if next == "" {
+			break
+		}
+		if next == page.PageToken || len(bindings) == 0 {
+			return nil, shared.MapRepoErr(iamerr.ErrUnavailable)
+		}
+		page.PageToken = next
 	}
 	tagByRole, err := roleTags(ctx, rd, boundRoles)
 	if err != nil {
 		return nil, err
 	}
-	rolesByAccount := make(map[domain.AccountID]map[string]struct{}, len(accountIDs))
-	for _, b := range accountBindings {
-		bucket, ok := rolesByAccount[domain.AccountID(b.ResourceID)]
-		if !ok {
-			bucket = make(map[string]struct{})
-			rolesByAccount[domain.AccountID(b.ResourceID)] = bucket
+	for id, roles := range grants {
+		tags := make(map[string]struct{}, len(roles))
+		for role := range roles {
+			tags[tagByRole[role]] = struct{}{}
 		}
-		bucket[tagByRole[b.RoleID]] = struct{}{}
+		rolesByAccount[id] = tags
 	}
 
 	out := make([]WhoAmIAccountMembership, 0, len(accountIDs))
@@ -250,9 +241,6 @@ func (u *WhoAmIUseCase) collectAccounts(ctx context.Context, userID domain.UserI
 		// owner-implicit: caller is accounts.owner_user_id → tag "owner"
 		// even when there is no explicit AccessBinding row.
 		if string(acc.OwnerUserID) == string(userID) {
-			if rolesByAccount[aid] == nil {
-				rolesByAccount[aid] = make(map[string]struct{})
-			}
 			rolesByAccount[aid][roleTagOwner] = struct{}{}
 		}
 		if bucket := rolesByAccount[aid]; len(bucket) > 0 {
@@ -270,20 +258,6 @@ func (u *WhoAmIUseCase) collectAccounts(ctx context.Context, userID domain.UserI
 		return string(out[i].AccountID) < string(out[j].AccountID)
 	})
 	return out, nil
-}
-
-// A forwarded principal can carry the display name from before a suspension.
-func (u *WhoAmIUseCase) serviceIdentity(ctx context.Context, id domain.ServiceAccountID) (domain.ServiceAccount, error) {
-	rd, err := u.repo.Reader(ctx)
-	if err != nil {
-		return domain.ServiceAccount{}, shared.MapRepoErr(err)
-	}
-	defer func() { _ = rd.Rollback(ctx) }()
-	identity, err := rd.ServiceAccounts().LookupIdentity(ctx, id)
-	if err != nil {
-		return domain.ServiceAccount{}, shared.MapRepoErr(err)
-	}
-	return identity, nil
 }
 
 // Словарь грубых тегов роли — тот самый, что объявлен полем
