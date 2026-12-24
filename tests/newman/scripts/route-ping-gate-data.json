@@ -24,7 +24,7 @@
     "iam-system-class-subjects": "def08091c7ad3d8c10afc273d58f9d27e262ad7cdb9ba05f46b2338859e0628d",
     "iam-user": "2571681263d55fd651010129128ecc4720903661c27694ee5a3e21513860e311",
     "iam-whoami": "3a6a33046174d9d3e79e11d93ba9be21084eec459f47e65b5f6d55f1f3410b35",
-    "kaname-access-keys": "f94b5990da28fce9320e6e64faf3294ecd4a6bc202c6f936425633501c61a74b",
+    "kaname-access-keys": "0ff2b11587513704a32a5fa235fb1ab3cca4a7a7c661781b0066378b2e593726",
     "kaname-cluster-admins": "bef3297a82b8cd30329532a22d0d3f7274c432ba9fa9e58e62007fd405d69f18",
     "kaname-own-rest-front": "e2957d2b168d022d8e4ee19d6fe8186a6f9c23696b4d2389baf208175f3cc4dd",
     "kaname-recovery-lane": "2287f91f77907b64e5455ab0ff942dfb6bc6954a557f9dd52a36ccae8bda6d92"
@@ -183,7 +183,7 @@
     ["POST", "/iam/v1/users/{user_id}:removeFromAccount", "subjects", "iam-user", 196, 200, ["status 200"]],
     ["POST", "/iam/v1/users/{user_id}:resendInvite", "own", "iam-invite-resend", 4, 200, ["status 200"]],
     ["POST", "/iam/v1/users/{user_id}:resetAccessKeys", "keys", "kaname-access-keys", 1025, 200, ["LMR04-TWIN-HAS-KEY: ответ 200"]],
-    ["POST", "/iam/v1/users/{user_id}:resetSecondFactor", "keys", "kaname-access-keys", 1201, 200, ["F1230-ADMIN-RESETS: ответ 200"]],
+    ["POST", "/iam/v1/users/{user_id}:resetSecondFactor", "keys", "kaname-access-keys", 1205, 200, ["F1230-ADMIN-RESETS: ответ 200"]],
     ["POST", "/iam/v1/users/{user_id}:unblock", "subjects", "kaname-cluster-admins", 67, 200, ["status 200"]],
     ["POST", "/operations/{operation_id}:cancel", "subjects", "iam-authz-grant-check-propagation", 3, 401, ["anonymous Cancel → denied (401 authN / 404 hide-existence / 403)"]]
   ]
