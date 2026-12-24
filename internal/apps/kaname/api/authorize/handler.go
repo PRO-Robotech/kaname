@@ -153,9 +153,11 @@ func (h *Handler) Check(ctx context.Context, req *iamv1.AuthorizeCheckRequest) (
 	}
 	var complete func() bool
 	if !anonymousSelf {
-		var err error
-		ctx, complete, err = h.checkGate(ctx, []*iamv1.AuthorizeCheckRequest{req}, "")
-		if err != nil {
+		caller, named := authzguard.PrincipalSubject(ctx)
+		modulePeer := !named && h.readCallerModule(ctx)
+		if _, pinned := h.authority.(service.AccountDecisions); named && pinned {
+			ctx, complete = withCheckGate(ctx, caller, []*iamv1.AuthorizeCheckRequest{req}, "")
+		} else if err := h.authorizeCaller(ctx, caller, modulePeer, req.GetSubject(), req.GetResource()); err != nil {
 			return nil, err
 		}
 	}
@@ -235,9 +237,24 @@ func (h *Handler) BatchCheck(ctx context.Context, req *iamv1.BatchAuthorizeCheck
 			return nil, err
 		}
 	}
-	ctx, complete, err := h.checkGate(ctx, req.GetChecks(), req.GetScopeId())
-	if err != nil {
-		return nil, err
+	var complete func() bool
+	if len(req.GetChecks()) > 0 || req.GetScopeId() != "" {
+		caller, named := authzguard.PrincipalSubject(ctx)
+		modulePeer := !named && h.readCallerModule(ctx)
+		if _, pinned := h.authority.(service.AccountDecisions); named && pinned {
+			ctx, complete = withCheckGate(ctx, caller, req.GetChecks(), req.GetScopeId())
+		} else if !named {
+			if err := h.authorizeAnonymousPeer(modulePeer); err != nil {
+				return nil, err
+			}
+		} else {
+			// A plain checker has no read snapshot to lend to the service.
+			for _, q := range req.GetChecks() {
+				if err := h.authorizeCaller(ctx, caller, modulePeer, q.GetSubject(), q.GetResource()); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	reqs := make([]service.CheckRequest, 0, len(req.GetChecks()))
 	for _, c := range req.GetChecks() {

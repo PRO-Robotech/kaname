@@ -1,5 +1,7 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Приёмка: docs/engineering/acceptance/account-suspension-across-modules.md
+-- PRO-Robotech/kaname#1061, PRO-Robotech/kaname#1197
 
 -- +goose Up
 SELECT kaname.authority_protocol_drain();
@@ -31,7 +33,7 @@ END
 $acl$;
 -- +goose StatementEnd
 
-INSERT INTO kaname.authority_account_page_visibility DEFAULT VALUES;
+INSERT INTO kaname.authority_account_page_visibility (singleton) VALUES (true);
 
 -- +goose StatementBegin
 CREATE FUNCTION kaname.account_page_visibility_resumed() RETURNS trigger

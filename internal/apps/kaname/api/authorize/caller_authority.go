@@ -152,26 +152,9 @@ func (h *Handler) readCallerModule(ctx context.Context) bool {
 	return recognized
 }
 
-// checkGate moves caller authority onto the same snapshot as the decision.
-// A module with no tenant identity must still pass peer admission before
-// reaching the service. Only a public tenant request can carry a login.
-func (h *Handler) checkGate(ctx context.Context, questions []*iamv1.AuthorizeCheckRequest, anchor string) (context.Context, func() bool, error) {
-	caller, named := authzguard.PrincipalSubject(ctx)
-	if len(questions) == 0 && anchor == "" {
-		return ctx, nil, nil
-	}
-	if !named {
-		return ctx, nil, h.authorizeAnonymousPeer(h.readCallerModule(ctx))
-	}
-	if _, pinned := h.authority.(service.AccountDecisions); !pinned {
-		// A plain checker has no transaction to lend the service.
-		for _, q := range questions {
-			if err := authorizeNamed(ctx, h.authority, caller, q.GetSubject(), q.GetResource()); err != nil {
-				return ctx, nil, err
-			}
-		}
-		return ctx, nil, nil
-	}
+// withCheckGate moves the named caller's authority onto the same snapshot
+// as the decision. Each RPC is responsible for admitting a module peer.
+func withCheckGate(ctx context.Context, caller string, questions []*iamv1.AuthorizeCheckRequest, anchor string) (context.Context, func() bool) {
 	// No result may be disclosed if a decorator drops the callback, changes
 	// the question order or omits part of a mixed batch.
 	remaining := questions
@@ -196,5 +179,5 @@ func (h *Handler) checkGate(ctx context.Context, questions []*iamv1.AuthorizeChe
 		remaining = remaining[1:]
 		return nil
 	}
-	return service.WithCheckCallerAuthority(ctx, domain.ProjectID(anchor), gate), func() bool { return len(remaining) == 0 }, nil
+	return service.WithCheckCallerAuthority(ctx, domain.ProjectID(anchor), gate), func() bool { return len(remaining) == 0 }
 }
