@@ -613,6 +613,10 @@ func NewBackfillRunner(engine BackfillReconcileEngine, store BackfillStore, cfg 
 // Сверка идемпотентна и коммутативна с живой материализацией, поэтому повтор
 // прохода по сошедшейся выдаче ничего не пишет.
 func (r *BackfillRunner) RunOnce(ctx context.Context) (BackfillResult, error) {
+	return r.runOnce(ctx, bindingConvergeStartup)
+}
+
+func (r *BackfillRunner) runOnce(ctx context.Context, trigger string) (BackfillResult, error) {
 	ok, release, err := r.store.TryAcquireSingletonBackfillLock(ctx)
 	if err != nil {
 		return BackfillResult{}, fmt.Errorf("backfill: acquire singleton lock: %w", err)
@@ -623,6 +627,9 @@ func (r *BackfillRunner) RunOnce(ctx context.Context) (BackfillResult, error) {
 	}
 	defer release(ctx)
 
+	// The completion timestamp alone cannot distinguish a pass already in
+	// progress when the last binding was created from a new full pass.
+	startedAt := time.Now().UTC()
 	res := BackfillResult{Executed: true}
 	var failed []bindingFailure
 	walkErr := r.walk(ctx, &res, &failed)
@@ -662,7 +669,7 @@ func (r *BackfillRunner) RunOnce(ctx context.Context) (BackfillResult, error) {
 			len(still), res.BindingsExamined, still[0].id, still[0].err))
 	}
 	perr := errors.Join(errs...)
-	r.logCensus(ctx, res, perr)
+	r.logCensus(ctx, res, perr, trigger, startedAt)
 	return res, perr
 }
 

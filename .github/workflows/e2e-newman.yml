@@ -1670,12 +1670,12 @@ jobs:
           - half: entry
             title: вход, восстановление, церемония, второй фактор, регистрация, подтверждение адреса
             suite-minutes: 40
-            job-minutes: 65
+            job-minutes: 90
           - half: keys
             title: ключи доступа, смена адреса
             suite-minutes: 45
             job-minutes: 70
-    # Помимо самих наборов учитываем установку CRD и ожидание CNPG.
+    # Учитываем установку CRD, ожидание CNPG и полный проход после entry.
     timeout-minutes: ${{ matrix.job-minutes }}
     env:
       KANAME_KIND_PROFILE: own
@@ -1977,6 +1977,13 @@ jobs:
               exit 1 ;;
             *) exit "$rc" ;;
           esac
+
+      # Регистрация и подтверждение адреса в entry оставляют достаточно выдач
+      # для проверки полного прохода. Снимок базы берётся после всех коллекций.
+      - name: периодический проход свёл все выдачи после Newman (own entry)
+        if: matrix.half == 'entry'
+        timeout-minutes: 26
+        run: .github/scripts/stand-operator.sh verify-binding-convergence
 
       # Артефакт публичного репозитория — только после чистки: окружение
       # прогона несёт пароль человека и печенья сессии.

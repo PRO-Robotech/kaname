@@ -92,13 +92,20 @@ func (r *BackfillRunner) observe(outcome string) {
 	}
 }
 
+const (
+	bindingConvergeStartup  = "startup"
+	bindingConvergePeriodic = "periodic"
+)
+
 // logCensus печатает перепись исполненного прохода на любом исходе.
-func (r *BackfillRunner) logCensus(ctx context.Context, res BackfillResult, err error) {
+func (r *BackfillRunner) logCensus(ctx context.Context, res BackfillResult, err error, trigger string, startedAt time.Time) {
 	shown := res.FailedBindings
 	if len(shown) > failedBindingsLogged {
 		shown = shown[:failedBindingsLogged]
 	}
 	attrs := []any{
+		slog.String("trigger", trigger),
+		slog.Time("started_at", startedAt),
 		slog.Int("bindings_examined", res.BindingsExamined),
 		slog.Int("bindings_reconciled", res.BindingsReconciled),
 		slog.Int("bindings_deferred", res.BindingsDeferred),
@@ -131,7 +138,7 @@ func (r *BackfillRunner) convergeOn(ctx context.Context, ticks <-chan time.Time)
 		case <-ctx.Done():
 			return
 		case <-ticks:
-			res, err := r.RunOnce(ctx)
+			res, err := r.runOnce(ctx, bindingConvergePeriodic)
 			if err != nil && !res.Executed && ctx.Err() == nil {
 				r.logger.ErrorContext(ctx, "сводящий проход по выдачам не исполнен — повторит следующий такт",
 					slog.Any("err", err))

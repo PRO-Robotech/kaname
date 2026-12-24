@@ -309,3 +309,36 @@ func BindingCapturedGroupReadLimitForTest(t *testing.T, ctx context.Context, tx 
 	require.Len(t, source.entries, 4096, "4096 completed distinct actual source SQLs; next read refused")
 	require.Empty(t, sequence.coordinates, "partial capture never becomes a completed coordinate")
 }
+
+// CheckPersonalProjectCaptureForTest verifies the real proposal sent to the
+// owner, using the same source kinds as the captured-group adapter.
+func CheckPersonalProjectCaptureForTest(t *testing.T, raw []byte, binding domain.AccessBindingID, foreignProject string, reads int) {
+	t.Helper()
+	var payload struct {
+		Coordinates []bindingSequenceCoordinate
+		Sources     []resourceProposalSource
+	}
+	require.NoError(t, json.Unmarshal(raw, &payload))
+	require.GreaterOrEqual(t, len(payload.Coordinates), 400)
+	require.True(t, slices.ContainsFunc(payload.Coordinates, func(c bindingSequenceCoordinate) bool {
+		return c.Type == "iam.project" && c.ID == foreignProject
+	}), "retain foreign candidates for verification")
+	count := make(map[resourceSourceKind]int)
+	for _, src := range payload.Sources {
+		count[src.Kind]++
+		switch src.Kind {
+		case resourceSourceBindingMembers, resourceSourceBindingLedger:
+			require.Equal(t, "binding", src.Type)
+			require.Equal(t, string(binding), src.ID)
+			if src.Kind == resourceSourceBindingLedger {
+				require.NotEmpty(t, src.States)
+			}
+		case resourceSourceObjectMembers, resourceSourceObjectLedger:
+			require.Equal(t, "iam.group", src.Type)
+		}
+	}
+	require.Equal(t, 1, count[resourceSourceBindingMembers])
+	require.Equal(t, 1, count[resourceSourceBindingLedger])
+	require.Greater(t, reads, len(payload.Sources))
+	t.Logf("coordinates=%d sources=%d reads_before_owner=%d", len(payload.Coordinates), len(payload.Sources), reads)
+}

@@ -40,19 +40,18 @@ func (s *bindingSequenceCapture) captureCarrier(ctx context.Context) error {
 	return out.captureBindings(ctx, s.parents, map[string]bool{string(s.binding): true})
 }
 func (s *bindingSequenceCapture) captureCoordinate(ctx context.Context, typ, id string, input reconcile.CapturedObjectDiff, commands []reconcile.BindingCommand, group *bindingCapturedGroupStore) error {
-	object, present, err := s.parents.captureObjectProjection(ctx, typ, id)
+	_, present, err := s.parents.captureObjectProjection(ctx, typ, id)
 	if err != nil {
 		return err
 	}
-	_ = object
 	if _, err = s.parents.captureObjectAncestors(ctx, typ, id, present); err != nil {
 		return err
 	}
-	for _, kind := range []resourceSourceKind{resourceSourceObjectMembers, resourceSourceObjectLedger} {
-		if _, err = s.parents.source.read(ctx, s.parents.tx, resourceSourceKey{kind: kind, typ: typ, id: id}); err != nil {
-			return err
-		}
-	}
+	// captureCarrier already includes this binding's complete members and
+	// ledger. The SQL owner rereads both sets and partitions them by coordinate.
+	// Only captureGroup consumes object-wide rows across bindings, and it has
+	// already captured them in this snapshot. Fetching them for every other
+	// coordinate would charge two unused SELECTs and two owner rereads each.
 	// Only the closed same-stage adapter can account for the three SELECTs
 	// it actually replaced. The independent SQL verifier still rereads all sources.
 	reads := 4

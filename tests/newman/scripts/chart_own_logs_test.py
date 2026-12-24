@@ -42,6 +42,12 @@ def wiring():
     teardown = next(step for step in steps if "stand-operator.sh down" in step.get("run", ""))
     if not steps.index(capture) < steps.index(upload) < steps.index(teardown):
         raise AssertionError("журнал собирается и публикуется до сноса")
+    newman = next(step for step in steps if "--service kaname-login-lane" in step.get("run", ""))
+    convergence = next(step for step in steps if "stand-operator.sh verify-binding-convergence" in step.get("run", ""))
+    if not steps.index(newman) < steps.index(convergence) < steps.index(capture):
+        raise AssertionError("периодический проход проверяется после Newman и до сбора журнала")
+    if convergence.get("if") != "matrix.half == 'entry'" or convergence.get("continue-on-error"):
+        raise AssertionError("вердикт фоновой сверки обязателен после успешного Newman entry")
     return capture["run"], upload["with"]["path"]
 
 

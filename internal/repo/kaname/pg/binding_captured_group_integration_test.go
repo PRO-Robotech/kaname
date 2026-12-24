@@ -170,7 +170,7 @@ func TestBindingCapturedGroupWholeAttemptBudgetAndActualSQLFamilies(t *testing.T
 			require.Equal(t, 1, trace.prepareCalls)
 			require.Equal(t, inventory+1, observed.Groups, "exact fixture includes its existing group")
 			require.Equal(t, inventory+4, observed.Coordinates)
-			require.Equal(t, 3*observed.Coordinates+6, observed.SourceKeys)
+			require.Equal(t, observed.Coordinates+2*observed.Groups+6, observed.SourceKeys)
 			require.Equal(t, 4096-(observed.SourceKeys+4*observed.Coordinates-3*observed.Groups), trace.beforeRRReads, "canonical source charges plus actual legacy queries")
 			require.Equal(t, trace.beforeRRReads-observed.SourceKeys-3, observed.AfterRRReads, "independent owner source rereads, two candidate types, bundle")
 			require.Positive(t, observed.Descriptors)

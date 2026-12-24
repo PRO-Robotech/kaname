@@ -302,7 +302,7 @@ func TestConvergeSweep_CensusIsLoggedOnFailureToo(t *testing.T) {
 
 	_, _ = r.RunOnce(context.Background())
 	out := buf.String()
-	for _, want := range []string{"bindings_examined=5", "bindings_reconciled=4", "bindings_failed=1", "acb3"} {
+	for _, want := range []string{"trigger=startup", "started_at=", "bindings_examined=5", "bindings_reconciled=4", "bindings_failed=1", "acb3"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("перепись отказавшего прохода не несёт %q; журнал:\n%s", want, out)
 		}
@@ -321,7 +321,9 @@ func TestConvergeLoop_RepeatsThePassWithoutRestart(t *testing.T) {
 		}
 		return nil
 	}}
-	r := NewBackfillRunner(engine, store, BackfillConfig{ChunkSize: 2})
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	r := NewBackfillRunner(engine, store, BackfillConfig{ChunkSize: 2, Logger: logger})
 
 	ticks := make(chan time.Time)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -347,6 +349,12 @@ func TestConvergeLoop_RepeatsThePassWithoutRestart(t *testing.T) {
 	cancel()
 	<-done
 
+	if got := strings.Count(buf.String(), `"trigger":"periodic"`); got != 3 {
+		t.Errorf("ожидались три выполненных периодических прохода, получено %d", got)
+	}
+	if got := strings.Count(buf.String(), `"started_at":`); got != 3 {
+		t.Errorf("ожидалось время начала каждого из трёх проходов, получено %d", got)
+	}
 	if engine.callsOf("acb1") < 2 {
 		t.Errorf("acb1 сведена %d раз: проход после пропущенного такта не повторился", engine.callsOf("acb1"))
 	}

@@ -313,6 +313,13 @@ SQL
 	printf 'Подтверждены посадка own, соединения CNPG и HTTPS-метрики\n'
 }
 
+verify_binding_convergence() {
+	select_api_pod
+	select_pg_primary
+	python3 "$SCRIPT_DIR/stand-binding-convergence.py" --context "kind-$CLUSTER" \
+		--api-pod "$API_POD" --pg-pod "$PG_POD"
+}
+
 self_test() (
 	local posture axis tmp pid i
 	posture='{"auth_mode":"production-strict","db_sslmode":"verify-full","public_mtls":true,"internal_mtls":"true","authz_check":true,"trusted_forwarders":true,"identity_provider":"own"}'
@@ -351,6 +358,7 @@ YAML
 	if forward_alive "$pid" "$tmp/forward.log"; then fail "распознан чужой PID"; fi
 	stop_forward "$tmp/test.pid"
 	[[ ! -e "$tmp/test.pid" ]]
+	python3 -B "$ROOT/tests/newman/scripts/stand_binding_convergence_test.py"
 	printf 'Самопроверка адаптера Kind own прошла\n'
 )
 
@@ -361,8 +369,8 @@ down() {
 
 case "${1:-}" in
 	--self-test) self_test; exit ;;
-	assert|seed-login-lane|seed-ceremony|seed-stored-value|seed-key-person|down) ;;
-	*) printf 'Использование: %s {assert|seed-login-lane|seed-ceremony|seed-stored-value|seed-key-person|down|--self-test}\n' "$0" >&2; exit 2 ;;
+	assert|seed-login-lane|seed-ceremony|seed-stored-value|seed-key-person|verify-binding-convergence|down) ;;
+	*) printf 'Использование: %s {assert|seed-login-lane|seed-ceremony|seed-stored-value|seed-key-person|verify-binding-convergence|down|--self-test}\n' "$0" >&2; exit 2 ;;
 esac
 
 WORK="${KANAME_STAND_WORKDIR:-${KANAME_KIND_WORKDIR:-}}"
@@ -385,6 +393,7 @@ mkdir -p -- "$FORWARDS"
 
 case "$1" in
 	assert) assert_posture ;;
+	verify-binding-convergence) verify_binding_convergence ;;
 	seed-login-lane) seed_login_lane ;;
 	seed-ceremony) seed_ceremony ;;
 	seed-stored-value) seed_stored_value ;;
