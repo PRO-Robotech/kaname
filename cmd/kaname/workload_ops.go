@@ -120,7 +120,7 @@ func buildSIEMHTTPClient(certFile, keyFile, caFile string) (*http.Client, error)
 		tlsCfg.Certificates = []tls.Certificate{cert}
 	}
 	if caFile != "" {
-		pemBytes, err := os.ReadFile(caFile)
+		pemBytes, err := os.ReadFile(caFile) // #nosec G304,G703 -- путь CA-файла задан явной конфигурацией оператора Kaname
 		if err != nil {
 			return nil, fmt.Errorf("read SIEM CA bundle %q: %w", caFile, err)
 		}

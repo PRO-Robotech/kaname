@@ -20,10 +20,7 @@
 
 -- +goose Up
 
-LOCK TABLE kaname.service_accounts, kaname.service_account_oauth_clients IN ACCESS EXCLUSIVE MODE;
-
-ALTER TABLE kaname.service_accounts
-    ADD CONSTRAINT service_accounts_id_account_id_unique UNIQUE (id, account_id);
+LOCK TABLE kaname.service_account_oauth_clients IN ACCESS EXCLUSIVE MODE;
 
 ALTER TABLE kaname.service_account_oauth_clients
     ADD COLUMN trust_format text DEFAULT 'INLINE'::text,
@@ -252,14 +249,40 @@ CREATE TABLE kaname.federated_subject_bindings (
         REFERENCES kaname.external_issuers (id, account_id) ON DELETE RESTRICT,
     CONSTRAINT federated_subject_bindings_policy_fk FOREIGN KEY (provider_id, policy_version, account_id)
         REFERENCES kaname.external_issuer_policies (provider_id, version, account_id) ON DELETE RESTRICT,
-    CONSTRAINT federated_subject_bindings_sa_account_fk FOREIGN KEY (sva_id, account_id)
-        REFERENCES kaname.service_accounts (id, account_id) ON DELETE RESTRICT
+    CONSTRAINT federated_subject_bindings_sa_account_fk FOREIGN KEY (sva_id)
+        REFERENCES kaname.service_accounts (id) ON DELETE RESTRICT
 );
 REVOKE ALL ON kaname.federated_subject_bindings FROM PUBLIC;
 CREATE INDEX federated_subject_bindings_sva_idx
     ON kaname.federated_subject_bindings (sva_id);
 CREATE INDEX federated_subject_bindings_provider_policy_idx
     ON kaname.federated_subject_bindings (provider_id, policy_version);
+
+-- +goose StatementBegin
+CREATE FUNCTION kaname.federated_subject_bindings_sa_account_guard_v1() RETURNS trigger
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fsb_sa_acc$
+DECLARE
+    v_sa_account_id text;
+BEGIN
+    SELECT account_id INTO v_sa_account_id
+      FROM kaname.service_accounts
+     WHERE id = NEW.sva_id;
+    IF v_sa_account_id IS DISTINCT FROM NEW.account_id THEN
+        RAISE EXCEPTION 'kaname.federated_subject_bindings: service account % belongs to account %, not %',
+            NEW.sva_id, v_sa_account_id, NEW.account_id
+            USING ERRCODE = '23503',
+                  CONSTRAINT = 'federated_subject_bindings_sa_account_fk';
+    END IF;
+    RETURN NEW;
+END;
+$fsb_sa_acc$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION kaname.federated_subject_bindings_sa_account_guard_v1() FROM PUBLIC;
+
+CREATE TRIGGER federated_subject_bindings_sa_account_guard
+    BEFORE INSERT OR UPDATE OF sva_id, account_id ON kaname.federated_subject_bindings
+    FOR EACH ROW
+    EXECUTE FUNCTION kaname.federated_subject_bindings_sa_account_guard_v1();
 
 CREATE TABLE kaname.federation_subject_fences (
     provider_id text NOT NULL,
@@ -312,7 +335,7 @@ CREATE INDEX federation_invalidation_events_object_rev_idx
 
 -- +goose Down
 
-LOCK TABLE kaname.service_accounts, kaname.service_account_oauth_clients IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE kaname.service_account_oauth_clients IN ACCESS EXCLUSIVE MODE;
 
 -- +goose StatementBegin
 DO $$
@@ -331,6 +354,7 @@ END $$;
 DROP TABLE kaname.federation_invalidation_events;
 DROP TABLE kaname.federation_subject_fences;
 DROP TABLE kaname.federated_subject_bindings;
+DROP FUNCTION kaname.federated_subject_bindings_sa_account_guard_v1();
 DROP TABLE kaname.external_issuer_key_revocations;
 DROP TABLE kaname.external_issuer_keyset_snapshot_keys;
 DROP TABLE kaname.external_issuer_keyset_snapshots;
@@ -351,6 +375,3 @@ ALTER TABLE kaname.service_account_oauth_clients
             ELSE false
         END
     );
-
-ALTER TABLE kaname.service_accounts
-    DROP CONSTRAINT service_accounts_id_account_id_unique;

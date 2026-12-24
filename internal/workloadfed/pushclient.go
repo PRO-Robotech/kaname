@@ -336,7 +336,7 @@ func (c *ManagedPushClient) publishKeys(
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := c.kanameClient.Do(req)
+	resp, err := c.kanameClient.Do(req) // #nosec G704 -- URL проверен при сборке клиента и исполняется через транспорт без редиректов
 	if err != nil {
 		return ManagedPushResult{}, fmt.Errorf("workloadfed: publish keyset request: %w", err)
 	}
@@ -395,7 +395,7 @@ func fetchBoundedJSON(ctx context.Context, client *http.Client, rawURL string) (
 		return nil, 0, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) // #nosec G704 -- URL проверен при конфигурации источника и исполняется через транспорт без редиректов
 	if err != nil {
 		return nil, 0, err
 	}

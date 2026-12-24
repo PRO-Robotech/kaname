@@ -52,15 +52,15 @@ type ridWholeDeliverySnapshot struct {
 var ridWholeBookkeeping = map[string]string{
 	"audit_outbox":                 "audit delivery/retention is not installation domain state",
 	"audit_outbox_sink_deliveries": "per-sink SIEM audit delivery receipts are not installation domain state",
-	"client_assertion_replay":     "normal assertion replay admission",
-	"access_tokens":               "normal issued access-token bookkeeping",
-	"authorization_codes":         "ordinary O code exchange",
-	"refresh_tokens":              "ordinary O refresh issuance",
-	"token_families":              "ordinary O token-family bookkeeping",
-	"human_sessions":              "normal presented-session activity",
-	"human_first_authentications": "normal authentication bookkeeping",
-	"login_failures":              "normal authentication refusal bookkeeping",
-	"operations":                  "normal Operation ledger; installation Operations checked separately",
+	"client_assertion_replay":      "normal assertion replay admission",
+	"access_tokens":                "normal issued access-token bookkeeping",
+	"authorization_codes":          "ordinary O code exchange",
+	"refresh_tokens":               "ordinary O refresh issuance",
+	"token_families":               "ordinary O token-family bookkeeping",
+	"human_sessions":               "normal presented-session activity",
+	"human_first_authentications":  "normal authentication bookkeeping",
+	"login_failures":               "normal authentication refusal bookkeeping",
+	"operations":                   "normal Operation ledger; installation Operations checked separately",
 }
 
 const ridWholeDeliverySnapshotBudget = 20 * time.Second

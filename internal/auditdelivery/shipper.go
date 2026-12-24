@@ -320,7 +320,7 @@ func (s *Shipper) ShipOnce(ctx context.Context) (int, error) {
 		}
 		s.mu.Lock()
 		maps.Copy(s.deliveredIDs, acked)
-		s.deliveredCount += uint64(len(acked))
+		s.deliveredCount += uint64(len(acked)) // #nosec G115 -- len(acked) > 0 проверено строкой выше
 		s.mu.Unlock()
 	}
 

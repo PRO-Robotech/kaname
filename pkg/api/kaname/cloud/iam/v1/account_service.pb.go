@@ -135,8 +135,8 @@ type GetAccountRequest struct {
 	ExternalIssuersPageToken string `protobuf:"bytes,3,opt,name=external_issuers_page_token,json=externalIssuersPageToken,proto3" json:"external_issuers_page_token,omitempty"`
 	// Optional single provider ID filter for external issuers.
 	ExternalIssuerProviderId string `protobuf:"bytes,4,opt,name=external_issuer_provider_id,json=externalIssuerProviderId,proto3" json:"external_issuer_provider_id,omitempty"`
-	// When true, populates Account.external_issuers with the account's R4
-	// workload federation issuers.
+	// When true, populates the external_issuers field on Account with the
+	// account's R4 workload federation issuers.
 	IncludeExternalIssuers bool `protobuf:"varint,5,opt,name=include_external_issuers,json=includeExternalIssuers,proto3" json:"include_external_issuers,omitempty"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache

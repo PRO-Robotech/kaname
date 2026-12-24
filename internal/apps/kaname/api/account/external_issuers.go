@@ -25,6 +25,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzfilter"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -576,8 +577,9 @@ func (s externalIssuerCursorScope) decode(raw string) (string, error) {
 
 // filterExternalIssuerBindingsBySAKeyListVisibility narrows active_bindings on
 // each issuer strictly to ServiceAccounts where the caller holds SAKey.List
-// visibility (iam_service_account#v_list), failing closed on missing or
-// unavailable relation checks (ADR-0006, FR-IAM-23).
+// visibility (iam_service_account#v_list) using a single bounded batch check
+// (authzfilter.HeldOn), failing closed on missing or unavailable relation
+// checks (ADR-0006, FR-IAM-23).
 func (u *GetAccountUseCase) filterExternalIssuerBindingsBySAKeyListVisibility(
 	ctx context.Context,
 	items []workloadfed.ExternalIssuerDetails,
@@ -585,31 +587,66 @@ func (u *GetAccountUseCase) filterExternalIssuerBindingsBySAKeyListVisibility(
 	if len(items) == 0 {
 		return nil
 	}
+	uniqueSA := make(map[string]struct{})
+	for i := range items {
+		for svaID := range items[i].ActiveBindingsBySA {
+			if svaID != "" {
+				uniqueSA[svaID] = struct{}{}
+			}
+		}
+	}
+	if len(uniqueSA) == 0 {
+		for i := range items {
+			items[i].ActiveBindings = 0
+		}
+		return nil
+	}
 	if u.relations == nil {
 		return authzguard.AuthzBackendUnavailable()
 	}
-	saVisible := make(map[string]bool)
+	subject, ok := authzguard.PrincipalSubject(ctx)
+	if !ok {
+		for i := range items {
+			items[i].ActiveBindings = 0
+		}
+		return nil
+	}
+	admin, adminErr := authzguard.SubjectIsClusterAdminPlainE(ctx, u.relations, subject)
+	if admin {
+		for i := range items {
+			var total int64
+			for _, cnt := range items[i].ActiveBindingsBySA {
+				total += cnt
+			}
+			items[i].ActiveBindings = total
+		}
+		return nil
+	}
+	batchChecker, ok := u.relations.(authzfilter.BatchObjectChecker)
+	if !ok {
+		return authzguard.AuthzBackendUnavailable()
+	}
+	objects := make([]string, 0, len(uniqueSA))
+	for svaID := range uniqueSA {
+		objects = append(objects, "iam_service_account:"+svaID)
+	}
+	sort.Strings(objects)
+	held, err := authzfilter.HeldOn(ctx, batchChecker, subject, "v_list", objects)
+	if err != nil {
+		return authzguard.AuthzBackendUnavailable()
+	}
+	if adminErr != nil {
+		for _, obj := range objects {
+			if !held[obj] {
+				return authzguard.AuthzBackendUnavailable()
+			}
+		}
+	}
 	for i := range items {
 		var visibleCount int64
-		if len(items[i].ActiveBindingsBySA) > 0 {
-			svaIDs := make([]string, 0, len(items[i].ActiveBindingsBySA))
-			for svaID := range items[i].ActiveBindingsBySA {
-				svaIDs = append(svaIDs, svaID)
-			}
-			sort.Strings(svaIDs)
-			for _, svaID := range svaIDs {
-				allowed, cached := saVisible[svaID]
-				if !cached {
-					var err error
-					allowed, err = authzguard.AllowsVerb(ctx, u.relations, "v_list", "iam_service_account", svaID)
-					if err != nil {
-						return authzguard.AuthzBackendUnavailable()
-					}
-					saVisible[svaID] = allowed
-				}
-				if allowed {
-					visibleCount += items[i].ActiveBindingsBySA[svaID]
-				}
+		for svaID, cnt := range items[i].ActiveBindingsBySA {
+			if held["iam_service_account:"+svaID] {
+				visibleCount += cnt
 			}
 		}
 		items[i].ActiveBindings = visibleCount
@@ -650,8 +687,8 @@ func externalIssuersToPb(items []workloadfed.ExternalIssuerDetails, nextToken st
 				Digest:                   p.Digest,
 				TrustMode:                string(p.TrustMode),
 				AllowedAlgorithms:        append([]string(nil), p.AllowedAlgorithms...),
-				MaxJwtLifetimeSeconds:    int32(p.MaxJWTLifetimeSeconds),
-				MaxAccessTokenTtlSeconds: int32(p.MaxAccessTokenTTLSeconds),
+				MaxJwtLifetimeSeconds:    int32(p.MaxJWTLifetimeSeconds),    // #nosec G115 -- срок политики ограничен допустимым диапазоном секунд
+				MaxAccessTokenTtlSeconds: int32(p.MaxAccessTokenTTLSeconds), // #nosec G115 -- срок политики ограничен допустимым диапазоном секунд
 				ActiveGeneration:         p.ActiveGeneration,
 				NotAfter:                 timePtrToProto(p.NotAfter),
 				CreatedAt:                timestamppb.New(p.CreatedAt),

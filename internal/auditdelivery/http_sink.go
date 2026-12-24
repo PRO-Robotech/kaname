@@ -165,7 +165,7 @@ func (s *HTTPSink) DeliverBatch(ctx context.Context, records []Record) (BatchRec
 		req.Header.Set(k, v)
 	}
 
-	resp, err := s.client.Do(req)
+	resp, err := s.client.Do(req) // #nosec G704 -- адрес SIEM-приёмника задан явной операторской конфигурацией с обязательным HTTPS
 	if err != nil {
 		return receipt, fmt.Errorf("auditdelivery: post SIEM batch: %w", err)
 	}
@@ -204,10 +204,8 @@ func (s *HTTPSink) DeliverBatch(ctx context.Context, records []Record) (BatchRec
 		if _, ok := sentIDs[id]; !ok {
 			continue
 		}
-		if _, acked := receipt.Acknowledged[id]; acked {
-			// Conflicting ack + reject for the same event_id fails closed to retry.
-			delete(receipt.Acknowledged, id)
-		}
+		// Conflicting ack + reject for the same event_id fails closed to retry.
+		delete(receipt.Acknowledged, id)
 		receipt.Rejected[id] = strings.TrimSpace(reason)
 	}
 	return receipt, nil

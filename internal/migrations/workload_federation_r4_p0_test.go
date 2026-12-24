@@ -10,7 +10,7 @@ import (
 )
 
 func TestWorkloadFederationR4P0MigrationStructure(t *testing.T) {
-	const filename = "20261222160000_workload_federation_r4_p0.sql"
+	const filename = "20261224140000_workload_federation_r4_p0.sql"
 	raw, err := FS.ReadFile(filename)
 	require.NoError(t, err)
 

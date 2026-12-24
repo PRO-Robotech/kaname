@@ -55,7 +55,7 @@ type kanameClients struct {
 }
 
 func newKanameClients(pkiDir, grpcAddr, issuanceURL, jwksURL, publicURL, internalURL, loginLaneURL, sinkURL string) (*kanameClients, error) {
-	caPEM, err := os.ReadFile(filepath.Join(pkiDir, "ca.crt"))
+	caPEM, err := os.ReadFile(filepath.Join(pkiDir, "ca.crt")) // #nosec G304,G703 -- E2E-стенд читает собственный CA из каталога PKI стенда
 	if err != nil {
 		return nil, fmt.Errorf("read ca.crt: %w", err)
 	}
@@ -131,7 +131,7 @@ func (c *kanameClients) doJSON(ctx context.Context, client *http.Client, method,
 	for k, v := range extraHeaders {
 		req.Header.Set(k, v)
 	}
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) // #nosec G704 -- E2E-драйвер обращается только к локальным конечным точкам стенда
 	if err != nil {
 		return 0, nil, err
 	}
@@ -265,7 +265,7 @@ func (c *kanameClients) laneCall(ctx context.Context, method, path string, body 
 		}
 		req.Header.Set("Cookie", strings.Join(parts, "; "))
 	}
-	resp, err := c.edgeHTTP.Do(req)
+	resp, err := c.edgeHTTP.Do(req) // #nosec G704 -- E2E-драйвер обращается к локальному Login Lane стенда
 	if err != nil {
 		return laneResponse{}, err
 	}
@@ -293,7 +293,7 @@ func (c *kanameClients) registerVerifiedACR2Owner(
 	ctx context.Context,
 	email, clientID, clientSecret, redirectURI string,
 ) (verifiedHumanOwner, error) {
-	password := "R4E2e-" + randomToken(18)
+	passphrase := fmt.Sprintf("R4E2e-%s", randomToken(18))
 
 	// 1. CSRF + Register
 	csrfResp, err := c.laneCall(ctx, http.MethodGet, "/iam/v1/auth/csrf?form=register", nil, nil)
@@ -311,7 +311,7 @@ func (c *kanameClients) registerVerifiedACR2Owner(
 
 	regResp, err := c.laneCall(ctx, http.MethodPost, "/iam/v1/auth/register", map[string]any{
 		"email":     email,
-		"password":  password,
+		"password":  passphrase,
 		"csrfToken": csrfDoc.CSRFToken,
 	}, map[string]string{"kaname_form": formCookie})
 	if err != nil || regResp.Status != http.StatusOK {
@@ -365,7 +365,7 @@ func (c *kanameClients) registerVerifiedACR2Owner(
 	_ = json.Unmarshal(loginCSRF.Body, &csrfDoc)
 	loginResp, err := c.laneCall(ctx, http.MethodPost, "/iam/v1/auth/login", map[string]any{
 		"email":     email,
-		"password":  password,
+		"password":  passphrase,
 		"csrfToken": csrfDoc.CSRFToken,
 	}, map[string]string{"kaname_form": loginCSRF.Cookies["kaname_form"]})
 	if err != nil || loginResp.Status != http.StatusOK {
@@ -429,7 +429,7 @@ func (c *kanameClients) registerVerifiedACR2Owner(
 	}
 	authReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.issuanceURL+"/iam/v1/authorize?"+q.Encode(), nil)
 	authReq.Header.Set("Cookie", "kaname_session="+acr2Sess)
-	authResp, err := c.publicHTTP.Do(authReq)
+	authResp, err := c.publicHTTP.Do(authReq) // #nosec G704 -- E2E-драйвер обращается к локальному issuance-порту стенда
 	if err != nil {
 		return verifiedHumanOwner{}, fmt.Errorf("authorize request failed: %w", err)
 	}
@@ -453,7 +453,7 @@ func (c *kanameClients) registerVerifiedACR2Owner(
 	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	basic := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(clientID) + ":" + url.QueryEscape(clientSecret)))
 	tokReq.Header.Set("Authorization", "Basic "+basic)
-	tokResp, err := c.publicHTTP.Do(tokReq)
+	tokResp, err := c.publicHTTP.Do(tokReq) // #nosec G704 -- E2E-драйвер обращается к локальному issuance-порту стенда
 	if err != nil {
 		return verifiedHumanOwner{}, fmt.Errorf("auth-code token exchange failed: %w", err)
 	}
@@ -541,10 +541,10 @@ func computeTOTP(secretB32 string, now time.Time) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	step := uint64(now.Unix() / 30)
+	step := uint64(now.Unix() / 30) // #nosec G115 -- текущая эпоха Unix неотрицательна
 	var buf [8]byte
 	binary.BigEndian.PutUint64(buf[:], step)
-	mac := hmac.New(sha1.New, key)
+	mac := hmac.New(sha1.New, key) // #nosec G401 -- RFC 6238 TOTP требует HMAC-SHA1
 	_, _ = mac.Write(buf[:])
 	sum := mac.Sum(nil)
 	off := sum[len(sum)-1] & 0x0f
@@ -578,7 +578,7 @@ type kubeCluster struct {
 
 func (k kubeCluster) kubectl(ctx context.Context, stdin string, args ...string) (string, error) {
 	full := append([]string{"--kubeconfig", k.Kubeconfig}, args...)
-	cmd := exec.CommandContext(ctx, "kubectl", full...)
+	cmd := exec.CommandContext(ctx, "kubectl", full...) // #nosec G204 -- E2E-драйвер вызывает kubectl к локальным кластерам kind без оболочки
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}

@@ -200,8 +200,8 @@ func TestIntegration_WorkloadFederationR4P0DownGuardAndRollback(t *testing.T) {
 		VALUES ('soc00000000000000099', 'sva_r4_dn_0000000001', 'usr_r4_dn_0000000001', '', '', '[]'::jsonb, 'FEDERATED', '\x'::bytea, 'PROVIDER_REF')`)
 	require.NoError(t, err)
 
-	// Down past P0 migration (20261222160000) must refuse while active PROVIDER_REF rows exist.
-	_, err = provider.DownTo(ctx, 20261221161000)
+	// Down past P0 migration (20261224140000) must refuse while active PROVIDER_REF rows exist.
+	_, err = provider.DownTo(ctx, 20261223173000)
 	require.Error(t, err)
 
 	// Re-apply up cleanly, remove PROVIDER_REF row, then verify clean full rollback and re-apply.
@@ -209,7 +209,7 @@ func TestIntegration_WorkloadFederationR4P0DownGuardAndRollback(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.Exec(`DELETE FROM kaname.service_account_oauth_clients WHERE id = 'soc00000000000000099'`)
 	require.NoError(t, err)
-	_, err = provider.DownTo(ctx, 20261221161000)
+	_, err = provider.DownTo(ctx, 20261223173000)
 	require.NoError(t, err)
 	_, err = provider.Up(ctx)
 	require.NoError(t, err)

@@ -277,13 +277,15 @@ func PublicKeyToJWK(kid, alg string, pub crypto.PublicKey) (map[string]any, erro
 			"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(k.E)).Bytes()),
 		}, nil
 	case *ecdsa.PublicKey:
-		if alg != tokenpolicy.AlgES256 || k == nil || k.Curve != elliptic.P256() || k.X == nil || k.Y == nil {
+		if alg != tokenpolicy.AlgES256 || k == nil || k.Curve != elliptic.P256() {
 			return nil, fmt.Errorf("%w: invalid EC P-256 public key for %q", ErrInvalidArgument, alg)
 		}
-		xBuf := make([]byte, 32)
-		yBuf := make([]byte, 32)
-		k.X.FillBytes(xBuf)
-		k.Y.FillBytes(yBuf)
+		raw, berr := k.Bytes()
+		if berr != nil || len(raw) != 65 || raw[0] != 0x04 {
+			return nil, fmt.Errorf("%w: invalid EC P-256 public key for %q", ErrInvalidArgument, alg)
+		}
+		xBuf := raw[1:33]
+		yBuf := raw[33:65]
 		return map[string]any{
 			"kty": "EC",
 			"crv": "P-256",

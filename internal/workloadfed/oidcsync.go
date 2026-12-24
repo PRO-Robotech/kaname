@@ -434,7 +434,7 @@ func (s *OIDCSyncer) fetchBounded(ctx context.Context, rawURL, ifNoneMatch strin
 	if ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", ifNoneMatch)
 	}
-	resp, err := s.client.Do(req)
+	resp, err := s.client.Do(req) // #nosec G704 -- URL проверен validateSafeHTTPSURL, транспорт использует SafeDialContext без редиректов
 	if err != nil {
 		return nil, "", 0, err
 	}

@@ -88,14 +88,15 @@ func JWKThumbprintSHA256(pub crypto.PublicKey) (string, error) {
 			N:   base64.RawURLEncoding.EncodeToString(nBytes),
 		})
 	case *ecdsa.PublicKey:
-		if k == nil || k.Curve != elliptic.P256() || k.X == nil || k.Y == nil {
+		if k == nil || k.Curve != elliptic.P256() {
 			return "", fmt.Errorf("%w: unsupported EC public key curve", ErrInvalidArgument)
 		}
-		coordLen := (k.Curve.Params().BitSize + 7) / 8
-		xBuf := make([]byte, coordLen)
-		yBuf := make([]byte, coordLen)
-		k.X.FillBytes(xBuf)
-		k.Y.FillBytes(yBuf)
+		raw, berr := k.Bytes()
+		if berr != nil || len(raw) != 65 || raw[0] != 0x04 {
+			return "", fmt.Errorf("%w: invalid EC P-256 public key", ErrInvalidArgument)
+		}
+		xBuf := raw[1:33]
+		yBuf := raw[33:65]
 		canonical, err = json.Marshal(struct {
 			Crv string `json:"crv"`
 			Kty string `json:"kty"`

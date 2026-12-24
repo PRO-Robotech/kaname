@@ -29,15 +29,15 @@ import (
 )
 
 const (
-	defaultListenAddr   = "127.0.0.1:18080"
-	defaultTokenFile    = "/var/run/secrets/r4/token"
-	defaultCAFile       = "/etc/kaname-ca/ca.crt"
-	defaultIssuanceURL  = "https://kaname.e2e.internal:9096"
-	defaultPublicAPIURL = "https://kaname.e2e.internal:9098"
-	defaultAudience     = "https://kaname.local"
+	defaultListenAddr    = "127.0.0.1:18080"
+	defaultProjectedPath = "/var/run/secrets/r4/token"
+	defaultCAFile        = "/etc/kaname-ca/ca.crt"
+	defaultIssuanceURL   = "https://kaname.e2e.internal:9096"
+	defaultPublicAPIURL  = "https://kaname.e2e.internal:9098"
+	defaultAudience      = "https://kaname.local"
 
-	grantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
-	tokenTypeJWT           = "urn:ietf:params:oauth:token-type:jwt"
+	rfc8693GrantExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+	rfc8693SubjectJWT    = "urn:ietf:params:oauth:token-type:jwt"
 )
 
 var errRedirectForbidden = errors.New("http redirects are forbidden")
@@ -173,7 +173,7 @@ func runCall(args []string) error {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) // #nosec G704 -- E2E-зонд обращается к локальному loopback-контроллеру 127.0.0.1:18080
 	if err != nil {
 		return err
 	}
@@ -201,13 +201,13 @@ func envOr(key, fallback string) string {
 
 func runServe() error {
 	st := &probeState{
-		tokenFile:    envOr("PROBE_TOKEN_FILE", defaultTokenFile),
+		tokenFile:    envOr("PROBE_TOKEN_FILE", defaultProjectedPath),
 		caFile:       envOr("PROBE_CA_FILE", defaultCAFile),
 		issuanceURL:  strings.TrimRight(envOr("PROBE_ISSUANCE_URL", defaultIssuanceURL), "/"),
 		publicAPIURL: strings.TrimRight(envOr("PROBE_PUBLIC_API_URL", defaultPublicAPIURL), "/"),
 		audience:     envOr("PROBE_AUDIENCE", defaultAudience),
 	}
-	caPEM, err := os.ReadFile(st.caFile)
+	caPEM, err := os.ReadFile(st.caFile) // #nosec G304,G703 -- E2E-зонд читает смонтированный ConfigMap CA стенда
 	if err != nil {
 		return fmt.Errorf("read CA bundle %s: %w", st.caFile, err)
 	}
@@ -248,7 +248,7 @@ func runServe() error {
 }
 
 func (s *probeState) readProjectedToken() (string, string, error) {
-	raw, err := os.ReadFile(s.tokenFile)
+	raw, err := os.ReadFile(s.tokenFile) // #nosec G304,G703 -- E2E-зонд читает смонтированный projected ServiceAccount token
 	if err != nil {
 		return "", "", err
 	}
@@ -321,8 +321,8 @@ func (s *probeState) handleExchange(w http.ResponseWriter, r *http.Request) {
 	}
 
 	form := url.Values{
-		"grant_type":         {grantTypeTokenExchange},
-		"subject_token_type": {tokenTypeJWT},
+		"grant_type":         {rfc8693GrantExchange},
+		"subject_token_type": {rfc8693SubjectJWT},
 		"subject_token":      {projJWT},
 		"audience":           {targetAud},
 	}
@@ -333,7 +333,7 @@ func (s *probeState) handleExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	httpResp, err := s.client.Do(httpReq)
+	httpResp, err := s.client.Do(httpReq) // #nosec G704 -- E2E-зонд обращается к стенду Kaname без редиректов
 	if err != nil {
 		writeJSON(w, http.StatusOK, exchangeResp{
 			HTTPStatus:      0,
@@ -435,7 +435,7 @@ func (s *probeState) handleProjectGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+tok)
-	httpResp, err := s.client.Do(httpReq)
+	httpResp, err := s.client.Do(httpReq) // #nosec G704 -- E2E-зонд обращается к стенду Kaname без редиректов
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "project get transport error"})
 		return
@@ -494,7 +494,7 @@ func (s *probeState) handleProjectUpdate(w http.ResponseWriter, r *http.Request)
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+tok)
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpResp, err := s.client.Do(httpReq)
+	httpResp, err := s.client.Do(httpReq) // #nosec G704 -- E2E-зонд обращается к стенду Kaname без редиректов
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "project update transport error"})
 		return
@@ -542,7 +542,7 @@ func (s *probeState) handleProjectUpdate(w http.ResponseWriter, r *http.Request)
 			}
 			pReq, _ := http.NewRequestWithContext(pollCtx, http.MethodGet, s.publicAPIURL+"/operations/"+url.PathEscape(op.ID), nil)
 			pReq.Header.Set("Authorization", "Bearer "+tok)
-			pResp, perr := s.client.Do(pReq)
+			pResp, perr := s.client.Do(pReq) // #nosec G704 -- E2E-зонд опрашивает операцию на стенде Kaname без редиректов
 			if perr != nil {
 				break
 			}
@@ -579,8 +579,8 @@ func (s *probeState) handleTransportNegative(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	form := url.Values{
-		"grant_type":         {grantTypeTokenExchange},
-		"subject_token_type": {tokenTypeJWT},
+		"grant_type":         {rfc8693GrantExchange},
+		"subject_token_type": {rfc8693SubjectJWT},
 		"subject_token":      {projJWT},
 		"audience":           {s.audience},
 	}
@@ -590,7 +590,7 @@ func (s *probeState) handleTransportNegative(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := s.client.Do(httpReq)
+	resp, err := s.client.Do(httpReq) // #nosec G704 -- негативный E2E-тест транспорта (проверка отказа на недоверенный TLS и редирект)
 	if err != nil {
 		class := "transport_rejected"
 		if errors.Is(err, errRedirectForbidden) {

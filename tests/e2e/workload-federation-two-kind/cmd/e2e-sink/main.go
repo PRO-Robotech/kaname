@@ -129,7 +129,7 @@ func runImplicitTLSSMTP(addr string, cert tls.Certificate, store *sinkStore) err
 }
 
 func handleSMTPConn(conn net.Conn, store *sinkStore) {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
 
 	rw := bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn))

@@ -224,8 +224,8 @@ message GetAccountRequest {
   // Optional single provider ID filter for external issuers.
   string external_issuer_provider_id = 4;
 
-  // When true, populates Account.external_issuers with the account's R4
-  // workload federation issuers.
+  // When true, populates the external_issuers field on Account with the
+  // account's R4 workload federation issuers.
   bool include_external_issuers = 5;
 }
 

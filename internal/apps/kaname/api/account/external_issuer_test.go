@@ -12,20 +12,25 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/principalwire"
 	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/edgecredential"
+	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -204,7 +209,42 @@ func userCtxWithACR(userID, acr string) context.Context {
 	ctx := operations.WithPrincipal(context.Background(), p)
 	ctx = grpcsrv.WithTrustedPrincipal(ctx, p, true)
 	ctx = grpcsrv.WithTrustedACR(ctx, acr, true)
-	return ctx
+	return edgecredential.From(metadata.NewIncomingContext(ctx, metadata.MD{}))
+}
+
+func userCtxWithSession(userID, acr, sessionID string) context.Context {
+	p := operations.Principal{Type: "user", ID: userID}
+	ctx := operations.WithPrincipal(context.Background(), p)
+	ctx = grpcsrv.WithTrustedPrincipal(ctx, p, true)
+	ctx = grpcsrv.WithTrustedACR(ctx, acr, true)
+	return edgecredential.From(metadata.NewIncomingContext(ctx, metadata.Pairs(principalwire.MetaTokenJti, "jti-"+sessionID)))
+}
+
+type sessionAwareAcctRepo struct {
+	*authzAcctRepo
+	fga *stubFGA
+}
+
+func (r *sessionAwareAcctRepo) OpenResourceSnapshot(context.Context) (kanamerepo.ResourceSnapshot, error) {
+	return sessionAwareAcctSnapshot{
+		authzAcctReader: &authzAcctReader{parent: r.authzAcctRepo},
+		stubFGA:         r.fga,
+	}, nil
+}
+
+type sessionAwareAcctSnapshot struct {
+	*authzAcctReader
+	*stubFGA
+}
+
+func (sessionAwareAcctSnapshot) OperationSession(_ context.Context, _ domain.UserID, session domain.HumanSessionID, issuance string) (domain.HumanSessionID, domain.OperationScope, bool, error) {
+	if session != "" {
+		return session, domain.OperationScope{Global: true}, true, nil
+	}
+	if strings.HasPrefix(issuance, "jti-") {
+		return domain.HumanSessionID(strings.TrimPrefix(issuance, "jti-")), domain.OperationScope{Global: true}, true, nil
+	}
+	return "", domain.OperationScope{}, false, nil
 }
 
 func TestAccountExternalIssuer_AuthZStepUpETagLifecycleAndDeleteGuard(t *testing.T) {
@@ -532,14 +572,14 @@ func TestAccountGetExternalIssuers_BoundCursorAndSAKeyListVisibility(t *testing.
 		saHidden:  3,
 	}
 
-	getUC := NewGetAccountUseCase(acctRepo).
+	getUC := NewGetAccountUseCase(&sessionAwareAcctRepo{authzAcctRepo: acctRepo, fga: fga}).
 		WithRelationStore(fga).
 		WithWorkloadFederation(wfStore)
 	handler := NewHandler(nil, nil, nil, getUC, nil)
 
-	viewerCtx := callerorigin.WithSessionID(userCtxWithACR(viewerID, "1"), "ses_viewer_1")
-	otherViewerCtx := callerorigin.WithSessionID(userCtxWithACR(otherViewerID, "1"), "ses_other_1")
-	viewerDiffSessionCtx := callerorigin.WithSessionID(userCtxWithACR(viewerID, "1"), "ses_viewer_2")
+	viewerCtx := userCtxWithSession(viewerID, "1", "hss-00000000000000001")
+	otherViewerCtx := userCtxWithSession(otherViewerID, "1", "hss-00000000000000002")
+	viewerDiffSessionCtx := userCtxWithSession(viewerID, "1", "hss-00000000000000003")
 	adminCtx := userCtxWithACR(sysAdminID, "1")
 
 	// 1. Page 1 for viewer: sees only SAKey.List-visible bindings (2, NOT 5) and gets bound cursor.

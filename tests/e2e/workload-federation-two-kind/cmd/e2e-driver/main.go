@@ -431,7 +431,7 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 
 	// Step 5: Prepare namespace, CA ConfigMap, and KSAs in both kind clusters to pin real KSA UIDs.
 	log.Printf("[step 5] Preparing namespace r4, CA ConfigMap, and ServiceAccounts in kind-a and kind-b...")
-	caPEMBytes, err := os.ReadFile(filepath.Join(cfg.pkiDir, "ca.crt"))
+	caPEMBytes, err := os.ReadFile(filepath.Join(cfg.pkiDir, "ca.crt")) // #nosec G304,G703 -- E2E-драйвер читает собственный CA стенда
 	if err != nil {
 		return rep, err
 	}
@@ -1511,10 +1511,10 @@ func hasRevokeAuditEvent(events []struct {
 }
 
 func writeAndScanReports(reportDir string, rep *e2eReport) error {
-	if err := os.MkdirAll(reportDir, 0755); err != nil {
+	if err := os.MkdirAll(reportDir, 0750); err != nil { // #nosec G703 -- каталог отчёта задан оператором E2E-прогона
 		return err
 	}
-	jsonBytes, err := json.MarshalIndent(rep, "", "  ")
+	jsonBytes, err := json.MarshalIndent(rep, "", "  ") // #nosec G117 -- отчёт очищен и проверен на отсутствие секретов (countSecretMatches)
 	if err != nil {
 		return err
 	}
@@ -1523,11 +1523,11 @@ func writeAndScanReports(reportDir string, rep *e2eReport) error {
 		return fmt.Errorf("sanitized proof report failed secret scan (%d matches)", hits)
 	}
 	rep.ReportSecretMatches = 0
-	jsonBytes, _ = json.MarshalIndent(rep, "", "  ")
-	if err := os.WriteFile(filepath.Join(reportDir, "proof.json"), jsonBytes, 0644); err != nil {
+	jsonBytes, _ = json.MarshalIndent(rep, "", "  ")                                              // #nosec G117 -- отчёт очищен и проверен на отсутствие секретов
+	if err := os.WriteFile(filepath.Join(reportDir, "proof.json"), jsonBytes, 0600); err != nil { // #nosec G304,G703 -- запись очищенного отчёта E2E в каталог --report-dir
 		return err
 	}
-	return os.WriteFile(filepath.Join(reportDir, "proof.md"), []byte(md), 0644)
+	return os.WriteFile(filepath.Join(reportDir, "proof.txt"), []byte(md), 0600) // #nosec G304,G703 -- запись очищенного отчёта E2E в каталог --report-dir
 }
 
 func countSecretMatches(b []byte) int {
