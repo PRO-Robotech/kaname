@@ -173,7 +173,7 @@ func TestWorkloadExchange_ClampingOriginClaimsDistinctJTIAndAuditConfirm(t *test
 	})
 	require.NoError(t, err)
 	require.Equal(t, clientassertion.OutcomeAccepted, outcome1)
-	require.Equal(t, workloadfed.TokenTypeAccessToken, out1.IssuedTokenType)
+	require.Equal(t, workloadfed.RFC8693IssuedAccess, out1.IssuedTokenType)
 	require.Equal(t, "Bearer", out1.TokenType)
 	require.Equal(t, 90, out1.ExpiresIn, "exp must be clamped strictly to earliest NotAfter (90s)")
 	require.Equal(t, []string{"https://api.kacho.example"}, signer.lastReq.Audience)

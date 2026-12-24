@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 const (
@@ -829,21 +831,43 @@ func publishManagedJWKS(ctx context.Context, kc *kanameClients, accountID, provi
 	return out.Generation, nil
 }
 
-func buildSAKeyProviderRefBody(issuer issuerCreatedInfo, ns, ksaName, ksaUID string) map[string]any {
-	return map[string]any{
-		"name":           fmt.Sprintf("fed-%s-%s", ns, ksaName),
-		"description":    "R4 two-kind E2E binding",
-		"credentialKind": "CREDENTIAL_KIND_FEDERATED",
-		"audience":       []string{kanameAudience},
-		"federatedReference": map[string]any{
-			"providerId":    issuer.ProviderID,
-			"policyVersion": issuer.PolicyVersion,
-			"policyDigest":  issuer.PolicyDigest,
-			"subject":       fmt.Sprintf("system:serviceaccount:%s:%s", ns, ksaName),
-			"kubernetes": map[string]any{
-				"namespace":          ns,
-				"serviceAccountName": ksaName,
-				"serviceAccountUid":  ksaUID,
+type saKeyK8sConstraintDoc struct {
+	Namespace          string `json:"namespace"`
+	ServiceAccountName string `json:"serviceAccountName"`
+	ServiceAccountUID  string `json:"serviceAccountUid"`
+}
+
+type saKeyFederatedRefDoc struct {
+	ProviderID    string                `json:"providerId"`
+	PolicyVersion int64                 `json:"policyVersion"`
+	PolicyDigest  string                `json:"policyDigest"`
+	Subject       string                `json:"subject"`
+	Kubernetes    saKeyK8sConstraintDoc `json:"kubernetes"`
+}
+
+type saKeyProviderRefBody struct {
+	Name               string               `json:"name"`
+	Description        string               `json:"description"`
+	Kind               string               `json:"credentialKind"`
+	Audience           []string             `json:"audience"`
+	FederatedReference saKeyFederatedRefDoc `json:"federatedReference"`
+}
+
+func buildSAKeyProviderRefBody(issuer issuerCreatedInfo, ns, ksaName, ksaUID string) saKeyProviderRefBody {
+	return saKeyProviderRefBody{
+		Name:        fmt.Sprintf("fed-%s-%s", ns, ksaName),
+		Description: "R4 two-kind E2E binding",
+		Kind:        iamv1.CredentialKind_CREDENTIAL_KIND_FEDERATED.String(),
+		Audience:    []string{kanameAudience},
+		FederatedReference: saKeyFederatedRefDoc{
+			ProviderID:    issuer.ProviderID,
+			PolicyVersion: issuer.PolicyVersion,
+			PolicyDigest:  issuer.PolicyDigest,
+			Subject:       fmt.Sprintf("system:serviceaccount:%s:%s", ns, ksaName),
+			Kubernetes: saKeyK8sConstraintDoc{
+				Namespace:          ns,
+				ServiceAccountName: ksaName,
+				ServiceAccountUID:  ksaUID,
 			},
 		},
 	}

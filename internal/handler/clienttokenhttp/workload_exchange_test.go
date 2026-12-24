@@ -56,10 +56,10 @@ func (s *stubWorkloadLane) Exchange(_ context.Context, in client_token.WorkloadE
 
 func workloadForm(subjectToken string) url.Values {
 	f := url.Values{}
-	f.Set("grant_type", workloadfed.GrantTypeTokenExchange)
-	f.Set("subject_token_type", workloadfed.TokenTypeJWT)
+	f.Set("grant_type", workloadfed.RFC8693GrantExchange)
+	f.Set("subject_token_type", workloadfed.RFC8693SubjectJWT)
 	f.Set("subject_token", subjectToken)
-	f.Set("requested_token_type", workloadfed.TokenTypeAccessToken)
+	f.Set("requested_token_type", workloadfed.RFC8693IssuedAccess)
 	f.Set("audience", "https://api.kacho.example")
 	return f
 }
@@ -96,19 +96,19 @@ func TestWorkloadExchangeHTTP_DisabledToggleReturnsUnsupportedGrantType(t *testi
 	require.NoError(t, err)
 	recDiscOff := httptest.NewRecorder()
 	discOff.ServeHTTP(recDiscOff, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil))
-	require.NotContains(t, recDiscOff.Body.String(), workloadfed.GrantTypeTokenExchange)
+	require.NotContains(t, recDiscOff.Body.String(), workloadfed.RFC8693GrantExchange)
 
 	discOn, err := ceremonyhttp.NewDiscovery(ceremonyhttp.DiscoveryConfig{
 		Issuer:                "https://id.kacho.example",
 		AuthorizationEndpoint: "https://id.kacho.example/oauth/authorize",
 		TokenEndpoint:         "https://id.kacho.example/iam/v1/token",
-		GrantTypes:            []string{"authorization_code", "refresh_token", tokenpolicy.GrantTypeClientCredentials, tokenpolicy.GrantTypeJWTBearer, workloadfed.GrantTypeTokenExchange},
+		GrantTypes:            []string{"authorization_code", "refresh_token", tokenpolicy.GrantTypeClientCredentials, tokenpolicy.GrantTypeJWTBearer, workloadfed.RFC8693GrantExchange},
 		Scopes:                []string{"openid"},
 	})
 	require.NoError(t, err)
 	recDiscOn := httptest.NewRecorder()
 	discOn.ServeHTTP(recDiscOn, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil))
-	require.Contains(t, recDiscOn.Body.String(), workloadfed.GrantTypeTokenExchange)
+	require.Contains(t, recDiscOn.Body.String(), workloadfed.RFC8693GrantExchange)
 }
 
 func TestWorkloadExchangeHTTP_StrictFormContractRejectedBeforeVerification(t *testing.T) {
@@ -127,7 +127,7 @@ func TestWorkloadExchangeHTTP_StrictFormContractRejectedBeforeVerification(t *te
 		{
 			name: "duplicate_grant_type",
 			path: clienttokenhttp.TokenPath,
-			body: workloadForm("a.b.c").Encode() + "&grant_type=" + url.QueryEscape(workloadfed.GrantTypeTokenExchange),
+			body: workloadForm("a.b.c").Encode() + "&grant_type=" + url.QueryEscape(workloadfed.RFC8693GrantExchange),
 		},
 		{
 			name: "duplicate_subject_token",
@@ -178,8 +178,8 @@ func TestWorkloadExchangeHTTP_StrictFormContractRejectedBeforeVerification(t *te
 			name: "wrong_subject_token_type",
 			path: clienttokenhttp.TokenPath,
 			body: url.Values{
-				"grant_type":         {workloadfed.GrantTypeTokenExchange},
-				"subject_token_type": {workloadfed.TokenTypeAccessToken},
+				"grant_type":         {workloadfed.RFC8693GrantExchange},
+				"subject_token_type": {workloadfed.RFC8693IssuedAccess},
 				"subject_token":      {"a.b.c"},
 			}.Encode(),
 		},
@@ -187,18 +187,18 @@ func TestWorkloadExchangeHTTP_StrictFormContractRejectedBeforeVerification(t *te
 			name: "wrong_requested_token_type",
 			path: clienttokenhttp.TokenPath,
 			body: url.Values{
-				"grant_type":           {workloadfed.GrantTypeTokenExchange},
-				"subject_token_type":   {workloadfed.TokenTypeJWT},
+				"grant_type":           {workloadfed.RFC8693GrantExchange},
+				"subject_token_type":   {workloadfed.RFC8693SubjectJWT},
 				"subject_token":        {"a.b.c"},
-				"requested_token_type": {workloadfed.TokenTypeJWT},
+				"requested_token_type": {workloadfed.RFC8693SubjectJWT},
 			}.Encode(),
 		},
 		{
 			name: "empty_subject_token",
 			path: clienttokenhttp.TokenPath,
 			body: url.Values{
-				"grant_type":         {workloadfed.GrantTypeTokenExchange},
-				"subject_token_type": {workloadfed.TokenTypeJWT},
+				"grant_type":         {workloadfed.RFC8693GrantExchange},
+				"subject_token_type": {workloadfed.RFC8693SubjectJWT},
 				"subject_token":      {""},
 			}.Encode(),
 		},
@@ -206,8 +206,8 @@ func TestWorkloadExchangeHTTP_StrictFormContractRejectedBeforeVerification(t *te
 			name: "empty_audience_value",
 			path: clienttokenhttp.TokenPath,
 			body: url.Values{
-				"grant_type":         {workloadfed.GrantTypeTokenExchange},
-				"subject_token_type": {workloadfed.TokenTypeJWT},
+				"grant_type":         {workloadfed.RFC8693GrantExchange},
+				"subject_token_type": {workloadfed.RFC8693SubjectJWT},
 				"subject_token":      {"a.b.c"},
 				"audience":           {""},
 			}.Encode(),
@@ -536,8 +536,8 @@ func TestWorkloadExchangeHTTP_EndToEndRealJWTAndSingleSourceClaims(t *testing.T)
 
 	// Omit audience -> singleton intersection resolves unambiguously to https://api.kacho.example.
 	form := url.Values{
-		"grant_type":         {workloadfed.GrantTypeTokenExchange},
-		"subject_token_type": {workloadfed.TokenTypeJWT},
+		"grant_type":         {workloadfed.RFC8693GrantExchange},
+		"subject_token_type": {workloadfed.RFC8693SubjectJWT},
 		"subject_token":      {rawExtJWT},
 	}
 
@@ -548,7 +548,7 @@ func TestWorkloadExchangeHTTP_EndToEndRealJWTAndSingleSourceClaims(t *testing.T)
 		require.Equal(t, "no-cache", rec.Header().Get("Pragma"))
 		var resp map[string]any
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		require.Equal(t, workloadfed.TokenTypeAccessToken, resp["issued_token_type"])
+		require.Equal(t, workloadfed.RFC8693IssuedAccess, resp["issued_token_type"])
 		require.Equal(t, "Bearer", resp["token_type"])
 		require.EqualValues(t, 120, resp["expires_in"])
 

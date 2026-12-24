@@ -165,7 +165,7 @@ func runCall(args []string) error {
 	if len(args) >= 3 && args[2] != "" {
 		body = strings.NewReader(args[2])
 	}
-	req, err := http.NewRequest(method, "http://"+defaultListenAddr+path, body)
+	req, err := http.NewRequest(method, "http://"+defaultListenAddr+path, body) // #nosec G704 -- E2E-зонд обращается только к локальному loopback-контроллеру 127.0.0.1:18080
 	if err != nil {
 		return err
 	}

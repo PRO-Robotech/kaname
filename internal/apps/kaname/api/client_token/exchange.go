@@ -253,7 +253,7 @@ func (u *WorkloadExchangeUseCase) Exchange(
 
 	return WorkloadExchangeOutput{
 		AccessToken:     tok.Token,
-		IssuedTokenType: workloadfed.TokenTypeAccessToken,
+		IssuedTokenType: workloadfed.RFC8693IssuedAccess,
 		TokenType:       "Bearer",
 		ExpiresIn:       expiresIn,
 	}, clientassertion.OutcomeAccepted, 0, nil

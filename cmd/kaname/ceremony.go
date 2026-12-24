@@ -276,7 +276,7 @@ func buildCeremonySurface(
 		if err := validateWorkloadFederationRuntimeReadiness(cfg, pool != nil, tokenintrospecthttp.DefaultMaxPositiveConfirmationAge); err != nil {
 			return nil, fmt.Errorf("ceremony discovery: %w", err)
 		}
-		grantTypes = append(grantTypes, workloadfed.GrantTypeTokenExchange)
+		grantTypes = append(grantTypes, workloadfed.RFC8693GrantExchange)
 	}
 	discovery, err := ceremonyhttp.NewDiscovery(ceremonyhttp.DiscoveryConfig{
 		Issuer:                signer.Issuer(),

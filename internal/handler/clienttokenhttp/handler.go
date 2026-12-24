@@ -321,7 +321,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// отвергается здесь.
 	grantType := r.PostForm.Get("grant_type")
 	ceremonyGrant := h.cfg.Ceremony != nil && slices.Contains(h.cfg.Ceremony.Grants(), grantType)
-	workloadExchangeGrant := h.cfg.WorkloadExchange != nil && grantType == workloadfed.GrantTypeTokenExchange
+	workloadExchangeGrant := h.cfg.WorkloadExchange != nil && grantType == workloadfed.RFC8693GrantExchange
 	if !ceremonyGrant && !workloadExchangeGrant && grantType != tokenpolicy.GrantTypeClientCredentials &&
 		grantType != tokenpolicy.GrantTypeJWTBearer {
 		h.count(clientassertion.OutcomeUnsupportedGrantType)
@@ -454,7 +454,7 @@ func parseWorkloadExchangeForm(r *http.Request) (client_token.WorkloadExchangeIn
 	}
 
 	subjectTokenTypeVals := r.PostForm["subject_token_type"]
-	if len(subjectTokenTypeVals) != 1 || subjectTokenTypeVals[0] != workloadfed.TokenTypeJWT {
+	if len(subjectTokenTypeVals) != 1 || subjectTokenTypeVals[0] != workloadfed.RFC8693SubjectJWT {
 		return client_token.WorkloadExchangeInput{}, clientassertion.OutcomeMalformedRequest, false
 	}
 	subjectTokenVals := r.PostForm["subject_token"]
@@ -462,7 +462,7 @@ func parseWorkloadExchangeForm(r *http.Request) (client_token.WorkloadExchangeIn
 		return client_token.WorkloadExchangeInput{}, clientassertion.OutcomeMalformedRequest, false
 	}
 	if reqTypeVals, present := r.PostForm["requested_token_type"]; present {
-		if len(reqTypeVals) != 1 || reqTypeVals[0] != workloadfed.TokenTypeAccessToken {
+		if len(reqTypeVals) != 1 || reqTypeVals[0] != workloadfed.RFC8693IssuedAccess {
 			return client_token.WorkloadExchangeInput{}, clientassertion.OutcomeMalformedRequest, false
 		}
 	}

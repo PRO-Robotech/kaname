@@ -17,9 +17,9 @@ import (
 // RFC 8693 protocol constants and R4 policy ceilings (declared in this package
 // to avoid mutating corelib/go.mod during the P0 slice; see ADR-0003).
 const (
-	GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
-	TokenTypeJWT           = "urn:ietf:params:oauth:token-type:jwt"
-	TokenTypeAccessToken   = "urn:ietf:params:oauth:token-type:access_token"
+	RFC8693GrantExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+	RFC8693SubjectJWT    = "urn:ietf:params:oauth:token-type:jwt"
+	RFC8693IssuedAccess  = "urn:ietf:params:oauth:token-type:access_token"
 
 	// ModeR4ProviderRef is the closed signed claim value marking an R4
 	// PROVIDER_REF exchanged access token in kaname_fed_mode.
