@@ -10,11 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/operations"
 	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
 	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -173,6 +177,58 @@ func TestProjectOwnerReadAgreesAcrossPublicAndGatewayChecks(t *testing.T) {
 		require.Equal(t, codes.PermissionDenied, status.Code(err))
 		_, err = authorize.BatchCheck(callerA, &iamv1.BatchAuthorizeCheckRequest{ScopeId: string(ownedFirst.ID)})
 		require.Equal(t, codes.PermissionDenied, status.Code(err), "the batch anchor still requires project viewer")
+	})
+
+	t.Run("project-snapshot-lifetime", func(t *testing.T) {
+		type projectSource interface {
+			OpenProjectSnapshot(context.Context, domain.ProjectID) (kaname.ResourceSnapshot, error)
+		}
+		source := views.(projectSource)
+		another := pg.NewPrimaryAccountDecisions(pool, plans).PublicViews(repo).(projectSource)
+		closed := func(c context.Context, view projectSource, id domain.ProjectID) {
+			t.Helper()
+			got, err := view.OpenProjectSnapshot(c, id)
+			require.ErrorIs(t, err, iamerr.ErrUnavailable)
+			require.Nil(t, got)
+		}
+		req := &iamv1.GetProjectRequest{ProjectId: string(ownedFirst.ID)}
+		info := &grpc.UnaryServerInfo{FullMethod: iamv1.ProjectService_Get_FullMethodName}
+		start := pool.Stat().AcquiredConns()
+		var retained context.Context
+		_, err := gate(callerA, req, info, func(c context.Context, _ any) (any, error) {
+			retained = c
+			closed(c, source, ownedSecond.ID)
+			closed(c, source, granted.ID)
+			closed(c, another, ownedFirst.ID)
+			closed(operations.WithPrincipal(c, operations.Principal{}), source, ownedFirst.ID)
+			// A direct login resolves the session from the issuance in SQL.
+			// The separate gateway reference comes from the same fixture.
+			require.NotEmpty(t, logins.second.ctx.SessionID)
+			require.NotEqual(t, logins.first.at.JTI, logins.second.at.JTI)
+			closed(callerorigin.WithSessionID(c, logins.second.ctx.SessionID), source, ownedFirst.ID)
+			closed(callerorigin.WithCredentialID(c, logins.second.at.JTI), source, ownedFirst.ID)
+			got, err := projects.Get(c, req)
+			require.NoError(t, err)
+			require.Equal(t, req.GetProjectId(), got.GetId())
+			closed(c, source, ownedFirst.ID)
+			return got, nil
+		})
+		require.NoError(t, err)
+		require.NotNil(t, retained)
+		closed(retained, source, ownedFirst.ID)
+
+		// Abort before borrowing. The outer door owns cleanup even if its
+		// caller is already cancelled and the handler never opens its view.
+		cancelled, cancel := context.WithCancel(callerA)
+		defer cancel()
+		_, err = gate(cancelled, req, info, func(c context.Context, _ any) (any, error) {
+			retained = context.WithoutCancel(c)
+			cancel()
+			return nil, c.Err()
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		closed(retained, source, ownedFirst.ID)
+		require.Eventually(t, func() bool { return pool.Stat().AcquiredConns() == start }, time.Second, time.Millisecond)
 	})
 
 	t.Run("inverse-reads", func(t *testing.T) {

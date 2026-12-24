@@ -211,6 +211,11 @@ func (r *PrimaryAccountDecisions) WithAccountDecisions(ctx context.Context, targ
 			err = errors.Join(iamerr.ErrUnavailable, err, e)
 		}
 	}()
+	return reader.readScopes(ctx, at, targets, read)
+}
+
+func (reader primaryDecisionReader) readScopes(ctx context.Context, at time.Time, targets []service.ResourceRef, read func(service.DecisionReader, time.Time, []bool) error) error {
+	tx := reader.tx
 	kinds, ids := make([]string, len(targets)), make([]string, len(targets))
 	for i, x := range targets {
 		kinds[i], ids[i] = x.Type, x.ID
@@ -239,7 +244,7 @@ func (r *PrimaryAccountDecisions) WithAccountDecisions(ctx context.Context, targ
 		active[i] = scope.Active
 		reader.scopes[targets[i]] = scope
 	}
-	if err = read(reader, at, active); err != nil {
+	if err := read(reader, at, active); err != nil {
 		return err
 	}
 	return ctx.Err()
@@ -251,6 +256,12 @@ func (r *PrimaryAccountDecisions) WithObjectDecision(ctx context.Context, object
 	kind, id, ok := strings.Cut(object, ":")
 	if !ok || kind == "" || id == "" || read == nil {
 		return false, nil
+	}
+	if project, _ := ctx.Value(projectGetKey{}).(*projectGet); project != nil {
+		if kind != "project" || !project.matches(ctx, r, domain.ProjectID(id)) {
+			return false, iamerr.ErrUnavailable
+		}
+		return project.decide(ctx, read)
 	}
 	var allowed bool
 	err := r.WithAccountDecisions(ctx, []service.ResourceRef{{Type: kind, ID: id}}, func(reader service.DecisionReader, _ time.Time, active []bool) error {

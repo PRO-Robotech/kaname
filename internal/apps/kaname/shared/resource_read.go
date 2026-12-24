@@ -30,15 +30,31 @@ func OpenResourceRead(ctx context.Context, repo kaname.Repository, relations cli
 		return v, nil
 	}
 	rd, err := source.OpenResourceSnapshot(ctx)
+	return v.bind(rd, err)
+}
+
+// OpenProjectRead lets the named point read borrow its admission snapshot.
+// Direct calls without a door still open an independent primary snapshot.
+func OpenProjectRead(ctx context.Context, repo kaname.Repository, relations clients.RelationStore, id domain.ProjectID) (ResourceRead, error) {
+	source, ok := repo.(interface {
+		OpenProjectSnapshot(context.Context, domain.ProjectID) (kaname.ResourceSnapshot, error)
+	})
+	if !ok {
+		return OpenResourceRead(ctx, repo, relations, nil)
+	}
+	return (ResourceRead{Repo: repo, Relations: relations}).bind(source.OpenProjectSnapshot(ctx, id))
+}
+
+func (v ResourceRead) bind(rd kaname.ResourceSnapshot, err error) (ResourceRead, error) {
 	if err != nil {
 		return ResourceRead{}, MapRepoErr(err)
 	}
 	v.snapshot = rd
 	v.Repo = BorrowReader(rd)
-	if relations != nil {
+	if v.Relations != nil {
 		v.Relations = rd
 	}
-	if queries != nil {
+	if v.Queries != nil {
 		v.Queries = rd
 	}
 	return v, nil

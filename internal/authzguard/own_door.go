@@ -317,7 +317,14 @@ func NewOwnDoor(opts OwnDoorOptions) (*OwnDoor, error) {
 			DenyRateLimitPerSec: opts.DenyRateLimitPerSec,
 		})
 	}
-	return &OwnDoor{inner: newInner(""), newInner: newInner, bypass: bypass, full: full, liveObjects: opts.ObjectDecisions != nil}, nil
+	projects, _ := opts.ObjectDecisions.(projectGetDecisions)
+	return &OwnDoor{inner: newInner(""), newInner: newInner, bypass: bypass, full: full, liveObjects: opts.ObjectDecisions != nil, projects: projects}, nil
+}
+
+// The provider can hold the initial decision's primary snapshot through the
+// synchronous handler. The handler still makes its own login and grant checks.
+type projectGetDecisions interface {
+	WithProjectGet(context.Context, domain.ProjectID, func(context.Context) (any, error)) (any, error)
 }
 
 // OwnDoor — собственная дверь iam вместе с поправкой на вопросы о правах.
@@ -328,6 +335,7 @@ func NewOwnDoor(opts OwnDoorOptions) (*OwnDoor, error) {
 type OwnDoor struct {
 	inner       *authz.Interceptor
 	liveObjects bool
+	projects    projectGetDecisions
 	newInner    func(string) *authz.Interceptor
 	published   atomic.Pointer[publicationDoor]
 	// bypass — методы, которыми у модели СПРАШИВАЮТ, а не действуют. Значение —
@@ -467,6 +475,13 @@ func (d *OwnDoor) unary(fresh bool) grpc.UnaryServerInterceptor {
 		// A positive cached verdict alone cannot prove the account is still active.
 		if fresh || d.liveObjects {
 			door = d.newInner(info.FullMethod).Unary()
+		}
+		if d.projects != nil && info.FullMethod == iamv1.ProjectService_Get_FullMethodName {
+			if get, ok := req.(*iamv1.GetProjectRequest); ok && get.GetProjectId() != "" && callerNamed(ctx) {
+				return d.projects.WithProjectGet(ctx, domain.ProjectID(get.GetProjectId()), func(scoped context.Context) (any, error) {
+					return door(scoped, req, info, handler)
+				})
+			}
 		}
 		return door(ctx, req, info, handler)
 	}

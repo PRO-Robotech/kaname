@@ -69,15 +69,25 @@ type membershipLatencyWorld struct {
 	enrollment                                 kanamepg.WriterEnrollment
 }
 
+type membershipLatencyStartupObserver struct {
+	runtimePool func(*testing.T, context.Context, *pgxpool.Pool) *pgxpool.Pool
+	rpc         grpc.UnaryServerInterceptor
+}
+
 const membershipLatencyRedirect = "https://membership-latency.example.test/callback"
 
 // The measured RPCs go through the public listener, the real handlers and
 // the same writer and primary snapshot providers as service startup. Each
 // listener has its own startup state, caches and two database pools.
 func newMembershipLatencyWorld(t *testing.T, ctx context.Context, owner *pgxpool.Pool, logger *slog.Logger,
-	settings membershipLatencySettings,
+	settings membershipLatencySettings, observers ...membershipLatencyStartupObserver,
 ) *membershipLatencyWorld {
 	t.Helper()
+	var observer membershipLatencyStartupObserver
+	if len(observers) != 0 {
+		require.Len(t, observers, 1)
+		observer = observers[0]
+	}
 	world := &membershipLatencyWorld{owner: owner, logger: logger}
 	var primary bool
 	require.NoError(t, owner.QueryRow(ctx, `SELECT NOT pg_is_in_recovery(),current_setting('server_version')`).
@@ -133,6 +143,9 @@ func newMembershipLatencyWorld(t *testing.T, ctx context.Context, owner *pgxpool
 		require.NoError(t, privileged.ActivateAuthorityBundle(ctx, bundle))
 	}
 	firstRuntime := fullStartupRuntimePool(t, ctx, owner)
+	if observer.runtimePool != nil {
+		firstRuntime = observer.runtimePool(t, ctx, firstRuntime)
+	}
 	secondRuntime, err := pgxpool.NewWithConfig(ctx, firstRuntime.Config())
 	require.NoError(t, err)
 	t.Cleanup(secondRuntime.Close)
@@ -151,7 +164,7 @@ func newMembershipLatencyWorld(t *testing.T, ctx context.Context, owner *pgxpool
 	cfg.AuthorityProtocol = config.AuthorityProtocolConfig{Participation: "participant", FullSemantics: enrollment.Full}
 	cfg.Repository.Postgres.RoleWriter = config.RoleWriterConfig{User: seatName, PasswordFromEnv: passwordEnv, MaxConns: 2}
 	for i, runtime := range []*pgxpool.Pool{firstRuntime, secondRuntime} {
-		world.nodes[i] = world.start(t, ctx, runtime, cfg, model, enrollment, i == 0)
+		world.nodes[i] = world.start(t, ctx, runtime, cfg, model, enrollment, i == 0, observer.rpc)
 	}
 	return world
 }
@@ -255,7 +268,7 @@ func seedMembershipLatencyGrants(ctx context.Context, repo *kanamepg.Repository,
 }
 
 func (w *membershipLatencyWorld) start(t *testing.T, ctx context.Context, runtime *pgxpool.Pool, cfg config.Config,
-	model preparedModel, enrollment kanamepg.WriterEnrollment, install bool,
+	model preparedModel, enrollment kanamepg.WriterEnrollment, install bool, observeRPC grpc.UnaryServerInterceptor,
 ) membershipLatencyNode {
 	t.Helper()
 	startup, profile, err := prepareFullStartup(ctx, cfg, runtime, w.logger)
@@ -318,6 +331,9 @@ func (w *membershipLatencyWorld) start(t *testing.T, ctx context.Context, runtim
 	chain, _, err := publicListenerChain(fwdCfg(acrTestGatewaySAN), w.logger, latency, permissions, reader, policy,
 		authzguard.NewAddressGate(marks), door, pin, ops.PublicReads())
 	require.NoError(t, err)
+	if observeRPC != nil {
+		chain = append([]grpc.UnaryServerInterceptor{observeRPC}, chain...)
+	}
 	server := grpc.NewServer(grpc.ChainUnaryInterceptor(chain...))
 	registerPublicServices(server, svcs, ops.PublicReads())
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
