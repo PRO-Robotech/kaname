@@ -11,13 +11,16 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"github.com/PRO-Robotech/corelib/principalwire"
 	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/edgecredential"
+	"github.com/PRO-Robotech/kaname/internal/presentedcred"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -118,4 +121,14 @@ func TestWhoAmIUsesOneLoginAndRoleProjection(t *testing.T) {
 			check(t, direct(l.first), l.a)
 		}
 	}
+	t.Run("revocation-between-presentation-and-snapshot", func(t *testing.T) {
+		presented := l.presented(t, l.first)
+		_, err := l.rig.ceremony.RevokeFamily(ctx, l.first.ctx.FamilyID, domain.FamilyRevocationReasons()[0])
+		require.NoError(t, err)
+		response, err := handler.WhoAmI(presented, &iamv1.WhoAmIRequest{})
+		require.Nil(t, response)
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+		require.Equal(t, presentedcred.RefusalMessage, status.Convert(err).Message())
+		check(t, direct(l.second), l.b)
+	})
 }

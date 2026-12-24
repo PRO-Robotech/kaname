@@ -23,8 +23,10 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/presentedcred"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 )
@@ -90,6 +92,11 @@ func (u *WhoAmIUseCase) Execute(ctx context.Context) (*WhoAmIResult, error) {
 		return nil, shared.MapRepoErr(err)
 	}
 	if !ok {
+		// Primary can observe revocation before the presentation cache.
+		// Both checks must give the same public refusal.
+		if callerorigin.IsPresentedCredential(ctx) {
+			return nil, status.Error(codes.Unauthenticated, presentedcred.RefusalMessage)
+		}
 		return nil, status.Error(codes.Unauthenticated, "authentication required")
 	}
 	p := operations.PrincipalFromContext(ctx)
