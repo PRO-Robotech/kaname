@@ -81,6 +81,8 @@ type NotifyWatcher interface {
 
 // ReconcileWorkerConfig — tunables.
 type ReconcileWorkerConfig struct {
+	Work           BindingWork
+	BindingTimeout time.Duration
 	// SweepInterval between periodic selector re-reconciles, AND the period of the
 	// independent term-expiry loop (runExpiry) — one knob, two schedules that do not
 	// wait on each other. Defaults to 30s when zero.
@@ -104,6 +106,9 @@ type ReconcileWorkerConfig struct {
 
 // ReconcileWorker — the γ reconciler loop.
 type ReconcileWorker struct {
+	work                       BindingWork
+	distributed                DistributedBindingEngine
+	bindingTimeout             time.Duration
 	engine                     ReconcileEngine
 	queue                      ReconcileQueue
 	notify                     NotifyWatcher
@@ -132,7 +137,10 @@ func NewReconcileWorker(engine ReconcileEngine, queue ReconcileQueue, cfg Reconc
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &ReconcileWorker{
+	if cfg.BindingTimeout <= 0 {
+		cfg.BindingTimeout = DefaultBindingConvergeTimeout
+	}
+	return &ReconcileWorker{work: cfg.Work, bindingTimeout: cfg.BindingTimeout,
 		engine: engine, queue: queue, notify: cfg.Notify,
 		sweepIvl: sweep, drainIvl: drain, batchSize: batch, logger: logger,
 		initialSweepViaConvergence: cfg.InitialSweepViaConvergence,
@@ -149,6 +157,15 @@ func NewReconcileWorker(engine ReconcileEngine, queue ReconcileQueue, cfg Reconc
 // сериализуют блокировки самого пересчёта.
 func (w *ReconcileWorker) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
+	if w.work != nil {
+		engine, ok := w.engine.(DistributedBindingEngine)
+		if !ok {
+			return errors.New("binding queue requires a full convergence engine")
+		}
+		w.distributed = engine
+		wg.Add(1)
+		go func() { defer wg.Done(); w.consumeBindings(ctx) }()
+	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -233,7 +250,10 @@ func (w *ReconcileWorker) reconcileEvent(ctx context.Context, e reconcile_outbox
 		// Create commits this event with the binding, giving the detached forward
 		// pass a durable fallback. ReconcileBinding reads live state and treats
 		// a deleted or revoked binding as a no-op.
-		if err := w.engine.ReconcileBinding(ctx, domain.AccessBindingID(e.ObjectID)); err != nil {
+		id := domain.AccessBindingID(e.ObjectID)
+		if w.work != nil {
+			bindingErr = w.work.RequestBinding(ctx, id, e.ID)
+		} else if err := w.engine.ReconcileBinding(ctx, id); err != nil {
 			bindingErr = fmt.Errorf("reconcile own binding membership: %w", err)
 		}
 	}
@@ -305,6 +325,12 @@ func (w *ReconcileWorker) recordFailure(ctx context.Context, e reconcile_outbox.
 // the last step of this pass, which meant the end of a grant waited on a
 // re-reconcile of every selector binding in the cluster.
 func (w *ReconcileWorker) sweep(ctx context.Context, drainBetweenBindings func()) {
+	if w.work != nil {
+		if err := w.work.ScheduleSelectors(ctx, w.sweepIvl); err != nil {
+			w.logger.WarnContext(ctx, "binding queue schedule failed", slog.Any("err", err))
+		}
+		return
+	}
 	sweepBinding := w.engine.ReconcileBinding
 	if engine, ok := w.engine.(interface {
 		SweepBinding(context.Context, domain.AccessBindingID) error
@@ -320,10 +346,6 @@ func (w *ReconcileWorker) sweep(ctx context.Context, drainBetweenBindings func()
 	// the notification drain live even between consecutive retries.
 	var stale []domain.AccessBindingID
 	for pass := 0; pass < 2; pass++ {
-		if pass == 1 && len(stale) > 0 {
-			// One bounded wait for the entire retry list, outside all stages.
-			waitForBindingRetry(ctx, w.queue, bindingQuietLimit, drainBetweenBindings)
-		}
 		for _, id := range selectorIDs {
 			drainBetweenBindings()
 			if ctx.Err() != nil {

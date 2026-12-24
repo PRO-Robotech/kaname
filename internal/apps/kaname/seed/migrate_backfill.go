@@ -528,6 +528,8 @@ type BackfillStore interface {
 
 // BackfillConfig — runner tunables.
 type BackfillConfig struct {
+	Work     BindingWork
+	Interval time.Duration
 	// ChunkSize bounds the listing batch. Defaults to 500 when ≤0.
 	ChunkSize int
 	// Logger — optional; slog.Default() when nil.
@@ -563,6 +565,8 @@ type BackfillResult struct {
 // BackfillRunner — сводящий проход по всем действующим выдачам под
 // замком-одиночкой.
 type BackfillRunner struct {
+	work           BindingWork
+	interval       time.Duration
 	engine         BackfillReconcileEngine
 	store          BackfillStore
 	chunkSize      int
@@ -585,7 +589,7 @@ func NewBackfillRunner(engine BackfillReconcileEngine, store BackfillStore, cfg 
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &BackfillRunner{
+	return &BackfillRunner{work: cfg.Work, interval: cfg.Interval,
 		engine: engine, store: store, chunkSize: chunk,
 		bindingTimeout: timeout, observer: cfg.Observer, logger: logger,
 	}
@@ -617,6 +621,9 @@ func (r *BackfillRunner) RunOnce(ctx context.Context) (BackfillResult, error) {
 }
 
 func (r *BackfillRunner) runOnce(ctx context.Context, trigger string) (BackfillResult, error) {
+	if r.work != nil {
+		return r.runDistributed(ctx, trigger)
+	}
 	ok, release, err := r.store.TryAcquireSingletonBackfillLock(ctx)
 	if err != nil {
 		return BackfillResult{}, fmt.Errorf("backfill: acquire singleton lock: %w", err)
@@ -638,12 +645,7 @@ func (r *BackfillRunner) runOnce(ctx context.Context, trigger string) (BackfillR
 	// отказ к этому моменту обычно снят, а детерминированный не задерживает
 	// остальные выдачи.
 	var still []bindingFailure
-	waitedForEpoch := false
 	for _, f := range failed {
-		if !waitedForEpoch && errors.Is(f.err, kaname.ErrBindingStageEpochChanged) {
-			waitForBindingRetry(ctx, r.store, r.bindingTimeout, nil)
-			waitedForEpoch = true
-		}
 		if ctx.Err() != nil {
 			still = append(still, f)
 			continue

@@ -1,0 +1,196 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Only a fresh claim token identifies the owner. The pod name is diagnostic.
+type BindingWorkQueue struct {
+	pool   *pgxpool.Pool
+	worker string
+}
+
+func NewBindingWorkQueue(pool *pgxpool.Pool, worker string) *BindingWorkQueue {
+	return &BindingWorkQueue{pool: pool, worker: worker}
+}
+
+var _ seed.BindingWork = (*BindingWorkQueue)(nil)
+
+func (q *BindingWorkQueue) RequestBinding(ctx context.Context, id domain.AccessBindingID, event int64) error {
+	// Event ids are allocated before commit. Even a smaller id may be new.
+	_, err := q.pool.Exec(ctx, `INSERT INTO kaname.binding_reconcile_work AS w (binding_id,last_event)
+      VALUES ($1,$2)
+      ON CONFLICT(binding_id) DO UPDATE SET
+        requested=w.requested+1,last_event=excluded.last_event,
+        queued_at=CASE WHEN w.completed=w.requested THEN statement_timestamp() ELSE w.queued_at END,
+        available_at=least(w.available_at,statement_timestamp())
+      WHERE w.last_event IS DISTINCT FROM excluded.last_event`, string(id), event)
+	return err
+}
+
+func (q *BindingWorkQueue) ScheduleSelectors(ctx context.Context, interval time.Duration) error {
+	// Only the caller advancing the schedule enumerates selectors. A tick
+	// never invalidates a running snapshot. Actual mutations go through the
+	// outbox and advance the requested generation.
+	return pgx.BeginFunc(ctx, q.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE kaname.binding_reconcile_schedule SET started_at=statement_timestamp()
+          WHERE kind='sweep' AND (started_at IS NULL OR started_at <= statement_timestamp()-$1::interval)`, interval-interval/20)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO kaname.binding_reconcile_work AS w(binding_id)
+            SELECT b.id FROM kaname.access_bindings b WHERE b.status='ACTIVE'
+               AND EXISTS(SELECT FROM kaname.role_rule_selectors r WHERE r.role_id=b.role_id)
+            ORDER BY b.id
+            ON CONFLICT(binding_id) DO UPDATE SET requested=w.requested+1,
+                queued_at=statement_timestamp(),available_at=statement_timestamp()
+            WHERE w.completed=w.requested`); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM kaname.binding_reconcile_work w
+            WHERE w.completed=w.requested AND w.queued_at<statement_timestamp()-interval '1 day'
+            AND NOT EXISTS(SELECT FROM kaname.access_bindings b WHERE b.id=w.binding_id AND b.status='ACTIVE')
+            AND NOT EXISTS(SELECT FROM kaname.binding_reconcile_schedule s WHERE s.pass_id=w.pass_id AND s.finished_at IS NULL)`)
+		return err
+	})
+}
+
+func (q *BindingWorkQueue) ClaimBinding(ctx context.Context, lease time.Duration) (seed.BindingClaim, error) {
+	var c seed.BindingClaim
+	err := q.pool.QueryRow(ctx, `WITH candidate AS (
+        SELECT binding_id FROM kaname.binding_reconcile_work
+         WHERE completed<requested AND available_at<=statement_timestamp()
+         AND (lease_until IS NULL OR lease_until<=statement_timestamp())
+         ORDER BY available_at,queued_at,binding_id
+         LIMIT 1 FOR UPDATE SKIP LOCKED)
+        UPDATE kaname.binding_reconcile_work w SET
+           lease_token=gen_random_uuid(),holder=$1,claimed_at=clock_timestamp(),
+           recoveries=w.recoveries+(w.lease_token IS NOT NULL)::int,
+           lease_until=clock_timestamp()+$2::interval
+        FROM candidate WHERE candidate.binding_id=w.binding_id
+        RETURNING w.binding_id,w.requested,w.lease_token::text,
+          CASE WHEN w.pass_result IS NULL THEN coalesce(w.pass_id::text,'') ELSE '' END`,
+		q.worker, lease).Scan(&c.ID, &c.Generation, &c.Token, &c.Pass)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return seed.BindingClaim{}, nil
+	}
+	return c, err
+}
+
+func (q *BindingWorkQueue) RenewBinding(ctx context.Context, c seed.BindingClaim, lease time.Duration) (bool, error) {
+	tag, err := q.pool.Exec(ctx, `UPDATE kaname.binding_reconcile_work
+        SET lease_until=clock_timestamp()+$3::interval
+        WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_until>clock_timestamp()`, string(c.ID), c.Token, lease)
+	return tag.RowsAffected() == 1, err
+}
+
+func (q *BindingWorkQueue) FinishBinding(ctx context.Context, c seed.BindingClaim, outcome string) (bool, error) {
+	if outcome != seed.BindingConvergeOutcomeConverged && outcome != seed.BindingConvergeOutcomeFailed && outcome != seed.BindingConvergeOutcomeDeferred {
+		return false, fmt.Errorf("unknown binding outcome %q", outcome)
+	}
+	// Observe at most the acquired generation. A newer request stays pending.
+	// P8 retries at the tail, then reports a failure. The durable work itself
+	// is retained with bounded backoff until it can be applied.
+	tag, err := q.pool.Exec(ctx, `UPDATE kaname.binding_reconcile_work w SET
+        lease_token=NULL,lease_until=NULL,holder=NULL,
+        completed=CASE WHEN $5 THEN completed ELSE $3 END,
+        successes=successes+$6::boolean::int,last_success_at=CASE WHEN $6 THEN clock_timestamp() ELSE last_success_at END,
+        last_worker=CASE WHEN $6 THEN holder ELSE last_worker END,
+        failures=CASE WHEN $5 THEN failures+1 ELSE 0 END,
+        available_at=CASE WHEN $5 THEN clock_timestamp()+make_interval(secs=>least(30,1<<least(failures,5)))
+                     ELSE clock_timestamp() END,
+        pass_attempts=pass_attempts+(pass_id::text IS NOT DISTINCT FROM $4 AND $4<>'')::int,
+        pass_result=CASE WHEN pass_id::text=$4 AND (NOT $5 OR pass_attempts>0) THEN $7 ELSE pass_result END
+      WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_until>clock_timestamp() AND completed<$3 AND requested>=$3`,
+		string(c.ID), c.Token, c.Generation, c.Pass, outcome == seed.BindingConvergeOutcomeFailed, outcome == seed.BindingConvergeOutcomeConverged, outcome)
+	return tag.RowsAffected() == 1, err
+}
+
+// A single statement fixes a finite inventory even as registrations arrive.
+// Any observer can join after a restart.
+func (q *BindingWorkQueue) StartBindingPass(ctx context.Context, trigger string, interval time.Duration) (p seed.BindingPass, err error) {
+	err = pgx.BeginFunc(ctx, q.pool, func(tx pgx.Tx) error {
+		var active, recent bool
+		if err := tx.QueryRow(ctx, `SELECT coalesce(pass_id::text,''),coalesce(started_at,'epoch'),coalesce(trigger_name,''),size,
+            pass_id IS NOT NULL AND finished_at IS NULL,
+            coalesce(started_at>clock_timestamp()-$1::interval,false)
+            FROM kaname.binding_reconcile_schedule WHERE kind='converge' FOR UPDATE`, interval-interval/20).
+			Scan(&p.ID, &p.Started, &p.Trigger, &p.Size, &active, &recent); err != nil {
+			return err
+		}
+		if active {
+			return nil
+		}
+		if recent && trigger == "periodic" {
+			p = seed.BindingPass{}
+			return nil
+		}
+		if err := tx.QueryRow(ctx, `UPDATE kaname.binding_reconcile_schedule SET pass_id=gen_random_uuid(),
+            started_at=clock_timestamp(),trigger_name=$1,finished_at=NULL
+            WHERE kind='converge' RETURNING pass_id::text,started_at,trigger_name`, trigger).Scan(&p.ID, &p.Started, &p.Trigger); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO kaname.binding_reconcile_work AS w(binding_id,pass_id)
+            SELECT id,$1::uuid FROM kaname.access_bindings WHERE status='ACTIVE' ORDER BY id
+            ON CONFLICT (binding_id) DO UPDATE SET
+                requested=w.requested+1,pass_id=excluded.pass_id,pass_result=NULL,pass_attempts=0,
+                queued_at=CASE WHEN w.completed=w.requested THEN statement_timestamp() ELSE w.queued_at END,
+                available_at=least(statement_timestamp(),w.available_at)`, p.ID)
+		if err != nil {
+			return err
+		}
+		p.Size = int(tag.RowsAffected())
+		_, err = tx.Exec(ctx, `UPDATE kaname.binding_reconcile_schedule SET size=$1 WHERE kind='converge'`, p.Size)
+		return err
+	})
+	return p, err
+}
+
+func (q *BindingWorkQueue) ReadBindingPass(ctx context.Context, p seed.BindingPass) (res seed.BackfillResult, done bool, err error) {
+	// Any observer may finish. Exactly one publishes the census.
+	var current bool
+	var failed []string
+	err = q.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM kaname.binding_reconcile_schedule WHERE kind='converge'
+         AND pass_id=$1::uuid AND finished_at IS NULL),count(*),
+         count(*) FILTER (WHERE pass_result='converged'),count(*) FILTER (WHERE pass_result='deferred'),
+         coalesce(array_agg(binding_id ORDER BY binding_id) FILTER (WHERE pass_result='failed'),ARRAY[]::text[])
+         FROM kaname.binding_reconcile_work WHERE pass_id=$1::uuid`, p.ID).
+		Scan(&current, &res.BindingsExamined, &res.BindingsReconciled, &res.BindingsDeferred, &failed)
+	if err != nil {
+		return seed.BackfillResult{}, false, err
+	}
+	if !current {
+		return seed.BackfillResult{}, true, nil
+	}
+	if res.BindingsExamined != p.Size {
+		return seed.BackfillResult{}, false, fmt.Errorf("binding pass inventory changed: expected %d, found %d", p.Size, res.BindingsExamined)
+	}
+	res.BindingsFailed = len(failed)
+	if res.BindingsReconciled+res.BindingsDeferred+res.BindingsFailed != p.Size {
+		return seed.BackfillResult{}, false, nil
+	}
+	for _, id := range failed {
+		res.FailedBindings = append(res.FailedBindings, domain.AccessBindingID(id))
+	}
+	tag, err := q.pool.Exec(ctx, `UPDATE kaname.binding_reconcile_schedule SET finished_at=clock_timestamp()
+             WHERE kind='converge' AND pass_id=$1::uuid AND finished_at IS NULL`, p.ID)
+	if err != nil {
+		return seed.BackfillResult{}, false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return seed.BackfillResult{}, true, nil
+	}
+	res.Executed = true
+	return res, true, nil
+}

@@ -81,6 +81,8 @@ type checkTableLanes struct {
 // checkValueLanes — перепись проверок схемы. Основание — рядом с каждой
 // таблицей.
 var checkValueLanes = map[string]*checkTableLanes{
+	// Поколение, владелец и срок аренды назначаются обработчиками в PostgreSQL.
+	"binding_reconcile_work": nil,
 	// AddAccessLabelValues принимает ключ и область от владельца. Начальную
 	// редакцию ставит DEFAULT, следующие вычисляет триггер значений.
 	"authority_access_label_definition": {

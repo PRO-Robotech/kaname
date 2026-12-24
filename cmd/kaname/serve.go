@@ -2436,7 +2436,15 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if err := reconcileWindows.validate(authz.RevocationPolicy.MaterializationCeiling); err != nil {
 		return startupFailureAt(err)
 	}
+	convergeWindows := readBindingConvergeWindows()
+	hostname, err := os.Hostname()
+	if err != nil {
+		return startupFailureAt(fmt.Errorf("binding worker identity: %w", err))
+	}
+	bindingWork := kanamepg.NewBindingWorkQueue(pool, hostname)
 	reconcileWorker := seed.NewReconcileWorker(reconcileEngine, reconcileAdapter, seed.ReconcileWorkerConfig{
+		Work:                       bindingWork,
+		BindingTimeout:             convergeWindows.BindingTimeout,
 		SweepInterval:              reconcileWindows.Sweep,
 		DrainInterval:              reconcileWindows.Drain,
 		InitialSweepViaConvergence: signedReconcile,
@@ -2450,8 +2458,8 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 
 	// Досев и сводящий проход на старте (старт не роняют): (1) выдача владельца
 	// аккаунтам, которых миграция не видела (идемпотентный SQL); (2) СВОДЯЩИЙ
-	// проход по всем действующим выдачам под замком-одиночкой процесса — при N
-	// репликах его исполняет одна; (3) отчёт сверки, журналируемый как ворота.
+	// проход по одному снимку действующих выдач с общей очередью всех
+	// реплик; (3) отчёт сверки, журналируемый как ворота.
 	// Обход по таймеру реконсайлера выше держит сведёнными выдачи с селектором и
 	// с двумя и более субъектами; у выдачи одному субъекту лишний кортеж после
 	// смены вычисления снимает только сводящий проход, поэтому он повторяется по
@@ -2461,11 +2469,12 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// (kaname#1006): у каждой выдачи свой срок, исход по выдаче — в счётчик, и
 	// проход повторяется по такту (задача ниже), а не только при старте. Ручки —
 	// `binding_converge_wiring.go`, читаются один раз.
-	convergeWindows := readBindingConvergeWindows()
 	backfillRunner := seed.NewBackfillRunner(
 		reconcileEngine,
 		backfillAdapter,
 		seed.BackfillConfig{
+			Work:           bindingWork,
+			Interval:       convergeWindows.Interval,
 			Logger:         logger.With(slog.String("component", "p8_backfill")),
 			BindingTimeout: convergeWindows.BindingTimeout,
 			Observer:       metricsReg.NewBindingConvergeRecorder(),
