@@ -1,6 +1,9 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 -- PRO-Robotech/kaname#1197
+-- Общие отсечки и сохранение разрешённых операций вне приостановленного
+-- аккаунта определены в docs/engineering/acceptance/account-suspension-across-modules.md
+-- Прежний контракт User.Update проверяет TestUserMetadataSignedProtectedOperationCommit.
 
 -- User metadata shares operations with membership, service account state and
 -- other signed resource commands. Validate the complete UPDATE trigger set,
