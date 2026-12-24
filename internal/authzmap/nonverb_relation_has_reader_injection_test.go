@@ -19,10 +19,10 @@
 // # Законные близнецы — РАЗНЫЕ отношения, а не переименованная копия
 //
 // Близнец, полученный из дефекта заменой имени, доказывает лишь то, что предикат
-// различает две строки. Поэтому близнецов ТРИ, и каждый читается СВОИМ источником:
-// `account#member_remover` — каталогом, `iam_service_account#admin` — выводом самой
-// модели, `compute_instance#ssh` — литералом прод-кода. Все три остаются немы на
-// том же прогоне, где инъекция краснеет.
+// различает две строки. У каждого из трёх источников есть свой пример.
+// `compute_instance#realization_writer` читается каталогом, `iam_service_account#admin`
+// выводится моделью, `compute_instance#ssh` читается в коде. У `account#member_remover`
+// есть два читателя, включая проверку команды Membership.Suspend.
 //
 // # Каждый источник обязан быть НЕСУЩИМ
 //
@@ -51,9 +51,10 @@ var injectedPair = relPair{Type: "iam_service_account", Relation: "token_creator
 // legitimateTwins — отношения, читаемые СВОИМ источником. Ни одно не является
 // переименованием инъекции: у каждого свой тип, своё имя и свой читатель.
 var legitimateTwins = map[relPair]string{
-	{Type: "account", Relation: "member_remover"}:    "каталог (UserService.RemoveFromAccount требует его)",
-	{Type: "iam_service_account", Relation: "admin"}: "вывод модели (`editor: … or admin` того же типа)",
-	{Type: "compute_instance", Relation: "ssh"}:      "литерал прод-кода (приведение глагола запроса к отношению в iam)",
+	{Type: "account", Relation: "member_remover"}:              "каталог и обработчик Membership.Suspend",
+	{Type: "compute_instance", Relation: "realization_writer"}: "каталог (InternalNodeOwnershipService.ClaimInstance)",
+	{Type: "iam_service_account", Relation: "admin"}:           "вывод модели (`editor: … or admin` того же типа)",
+	{Type: "compute_instance", Relation: "ssh"}:                "литерал прод-кода (приведение глагола запроса к отношению в iam)",
 }
 
 // TestNonVerbReaderGate_InjectionCutsBothWays — дефект краснеет, законное молчит.
@@ -126,8 +127,12 @@ func TestNonVerbReaderGate_EverySourceIsLoadBearing(t *testing.T) {
 
 	// Источник «каталог»: без него отношение, которое требует только каталог,
 	// становится мёртвым.
-	catalogTwin := relPair{Type: "account", Relation: "member_remover"}
+	catalogTwin := relPair{Type: "compute_instance", Relation: "realization_writer"}
+	require.True(t, catalog[catalogTwin.Type][catalogTwin.Relation])
+	require.True(t, catalog["account"]["member_remover"])
+	require.True(t, codeLits["member_remover"])
 	blindCatalog, _ := nonVerbDeadRelations(model, emptyCatalog, codeLits)
+	require.NotContains(t, deadPairNames(blindCatalog), "account#member_remover")
 	require.Containsf(t, deadPairNames(blindCatalog), catalogTwin.String(),
 		"источник «каталог» не несущий: он ослеплён, а %q всё равно числится читаемым", catalogTwin)
 

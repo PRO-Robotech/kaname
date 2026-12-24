@@ -68,7 +68,9 @@ WITH root AS (
                WHEN true THEN CASE (SELECT version FROM policy_reservation)
                    WHEN 3 THEN CASE (SELECT installed FROM removal_version)
                        WHEN true THEN CASE WHEN to_regclass('kaname.active_account_ids') IS NOT NULL
-                           THEN '9cf7619b9a5cb2f0d01ae6fb2fcb0f01917a50d113e129a06757c94fbad5f2c0'
+                           THEN CASE WHEN to_regprocedure('kaname.read_page_visibility(text,text[])') IS NOT NULL
+                               THEN 'ba7a7ff8816f23e66a7d3f457f48b6c7a248464bdb8124644b827d045ec57731'
+                               ELSE '9cf7619b9a5cb2f0d01ae6fb2fcb0f01917a50d113e129a06757c94fbad5f2c0' END
                            ELSE '56bc67069d90a16f2fa98b312c36e3c93ac874e76ce810941ac2211e6899ef48' END
                        WHEN false THEN '2232a9561ce0b50424b42f591d0b6674c1cbdbe730a14dde61ec4d77c3725acb' END
                    WHEN 2 THEN '3c51143426d3627eb6ecfa9122d88432dbf904fb557a8493b8b33cad0fa6a9de'
@@ -86,7 +88,9 @@ WITH root AS (
                WHEN true THEN CASE (SELECT version FROM policy_reservation)
                    WHEN 3 THEN CASE (SELECT installed FROM removal_version)
                        WHEN true THEN CASE WHEN to_regclass('kaname.active_account_ids') IS NOT NULL
-                           THEN '93bcbab82535fc2aebdc49c7a5f2e91e3c22a6b5324fe287446c262b1f7c7bad'
+                           THEN CASE WHEN to_regprocedure('kaname.read_page_visibility(text,text[])') IS NOT NULL
+                               THEN 'faa306b02a9435efd31941ce9a38ebe2e662c9b7b7d600b55f576d3e04c5592e'
+                               ELSE '93bcbab82535fc2aebdc49c7a5f2e91e3c22a6b5324fe287446c262b1f7c7bad' END
                            ELSE '1f8da7ec53b1530ebf3d92566db892485cc42dd5d88708a80bb5e58a647e1d8c' END
                        WHEN false THEN '0bfd74c64703dbd515d153e7a57f54c6c42206e016ff4ee8283589177502475c' END
                    WHEN 2 THEN 'dd20c67e13aa76f3dfadc4b1259104c12d871dfda385a9d443d0da33fcffe029'

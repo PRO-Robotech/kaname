@@ -6,7 +6,6 @@
 package pg_test
 
 import (
-	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -407,24 +406,4 @@ func TestAccountSuspensionVisiblePages(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	check(false)
-}
-
-// Requests must never fall back to a verdict outside the page transaction.
-type unusedPageRelations struct{ t *testing.T }
-
-func (s unusedPageRelations) Check(context.Context, string, string, string) (bool, error) {
-	s.t.Fatal("outside point check")
-	return false, nil
-}
-func (s unusedPageRelations) CheckWithContext(context.Context, string, string, string, map[string]any) (bool, error) {
-	s.t.Fatal("outside check")
-	return false, nil
-}
-func (s unusedPageRelations) BatchCheckWithContext(context.Context, string, string, []string, map[string]any) ([]bool, error) {
-	s.t.Fatal("outside batch")
-	return nil, nil
-}
-func (s unusedPageRelations) ListSubjects(context.Context, string, string, string, int, string) ([]string, string, error) {
-	s.t.Fatal("outside subjects")
-	return nil, "", nil
 }

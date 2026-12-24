@@ -515,6 +515,7 @@ const grantArmSQL = `
      WHERE b.status = 'ACTIVE'
        AND (b.expires_at IS NULL OR b.expires_at > now())
        AND b.revoked_at IS NULL
+       AND {{membership_grant}}
        AND ({{arm_predicate}})
 `
 
@@ -554,6 +555,7 @@ const factArmSQL = `
       JOIN fact_atom fa
         ON fa.relation = f.relation
        AND ` + profileFactSQL + `
+       AND {{membership_fact}}
        AND CASE WHEN fa.parent_type = ''
                 THEN sc.depth = 0
                 ELSE fa.parent_type = sc.s_type
@@ -582,7 +584,7 @@ const (
 // а расширение доступа: ветвь, соединённая с областями без сужения по строке,
 // отвечает «да» о каждом объекте страницы, до которого достаёт выдача на любой
 // один из них.
-func armsFor(objectIDExpr, scopeJoinGrant, scopeJoinFact string, nesting bool) (grant, fact string, err error) {
+func armsFor(objectIDExpr, scopeJoinGrant, scopeJoinFact, targetAccount string, nesting bool) (grant, fact string, err error) {
 	grant, err = replaceOnce(grantArmSQL, armPredicateMark,
 		grantArmPredicate("$9::text", "$2::text", objectIDExpr, "m.labels", "m.access_labels", nesting))
 	if err != nil {
@@ -590,16 +592,18 @@ func armsFor(objectIDExpr, scopeJoinGrant, scopeJoinFact string, nesting bool) (
 	}
 	grant = strings.Replace(grant, scopeJoinMark, scopeJoinGrant, 1)
 	fact = strings.Replace(factArmSQL, scopeJoinMark, scopeJoinFact, 1)
+	grant = strings.Replace(grant, "{{membership_grant}}", grantMembershipAllowed("$1::text", targetAccount), 1)
+	fact = strings.Replace(fact, "{{membership_fact}}", factMembershipAllowed("$1::text", targetAccount), 1)
 	return grant, fact, nil
 }
 
 func verdictQuerySQL(labelTable string, nesting bool) (string, error) {
-	grant, fact, err := armsFor("$3::text", scopeJoinGrantOne, scopeJoinFactOne, nesting)
+	grant, fact, err := armsFor("$3::text", scopeJoinGrantOne, scopeJoinFactOne, MembershipAccount("$2::text", "$3::text"), nesting)
 	if err != nil {
 		return "", err
 	}
 	sql := strings.Replace(verdictSQL, "{{grant_arm}}", grant, 1)
-	sql = strings.Replace(sql, "{{fact_arm}}", fact, 1)
+	sql = strings.Replace(sql, "{{fact_arm}}", profileMembershipFacts(fact, "$1::text"), 1)
 	return strings.ReplaceAll(sql, labelsJoinMark,
 		labelsJoinPinned(labelTable, "$9", "$3")), nil
 }
@@ -891,32 +895,7 @@ scope_distinct(object_id, s_type, s_id, depth) AS (
 
 // The speaker set, plan facts and per-object result shape are shared
 // by graph-backed objects and native membership reads.
-const batchSourcesSQL = `speaker_pair(s_type, s_id, via) AS (
-    -- СУБЪЕКТ ВЫДАЧИ — ПАРОЙ КОЛОНОК, а не склейкой: склейка выводит колонки
-    -- из-под индекса и превращает сужение в фильтр (довод — у verdictSQL).
-    SELECT split_part($1::text, ':', 1),
-           substr($1::text, length(split_part($1::text, ':', 1)) + 2),
-           'self'
-  UNION ALL
-    SELECT 'group', gm.group_id, 'member'
-      FROM kaname.group_members gm
-     WHERE gm.member_type = split_part($1::text, ':', 1)
-       AND gm.member_id   = substr($1::text, length(split_part($1::text, ':', 1)) + 2)
-  UNION ALL
-    -- КЛАССЫ ГОВОРЯЩЕГО (Р2) — значением запроса, а не выводом по месту: их
-    -- вычисляет ОДИН производитель (domain.SpeakerClasses) для всех трёх форм
-    -- вопроса, и разойтись форме перечня с формой вопроса негде. Безусловной
-    -- подстановки «любой» здесь больше нет: аноним выданного вошедшим не
-    -- получает (SC-10), группа — ничего (SC-11). Классов у говорящего не больше
-    -- двух, и они приходят двумя скалярами. Строк здесь от этого становится
-    -- больше, и порядок соединения с субъектами выдач держит не оценка числа
-    -- строк, а обращение вбок в ветви выдач (довод — там). Пустое имя класса не
-    -- совпадает ни с одной строкой: у субъекта выдачи пустого идентификатора нет.
-    SELECT 'system_class', $10::text, 'class' WHERE ` + speakerExistsSQL + `
-  UNION ALL
-    SELECT 'system_class', $11::text, 'class' WHERE ` + speakerExistsSQL + `
-),
-speaker(subject) AS (
+const batchSourcesSQL = directSpeakerPairsSQL + `speaker(subject) AS (
     -- ТЕКСТОВАЯ форма — для прямых фактов. Обе формы имени группы: канонический
     -- производитель пишет group:<id>#member, голой формой адресуется сама группа.
     SELECT $1::text
@@ -961,12 +940,12 @@ SELECT o.ord, src.cond_name, src.cond_params, src.arm
 // меток (довод — у verdictQuerySQL: собранный запрос читает не только продукт,
 // но и гейт словарей, и собирать его гейт не вправе).
 func verdictManyQuerySQL(labelTable string, nesting bool) (string, error) {
-	grant, fact, err := armsFor("o.object_id", scopeJoinGrantMany, scopeJoinFactMany, nesting)
+	grant, fact, err := armsFor("o.object_id", scopeJoinGrantMany, scopeJoinFactMany, MembershipAccount("$2::text", "o.object_id"), nesting)
 	if err != nil {
 		return "", err
 	}
 	sql := strings.Replace(verdictManySQL, "{{grant_arm}}", grant, 1)
-	sql = strings.Replace(sql, "{{fact_arm}}", fact, 1)
+	sql = strings.Replace(sql, "{{fact_arm}}", profileMembershipFacts(fact, "$1::text"), 1)
 	// Метки объекта присоединяются К СТРОКЕ партии, а не к параметру запроса:
 	// объект у каждой строки свой. Строитель — тот же самый; расходиться двум
 	// представлениям о том, где лежат метки, негде.

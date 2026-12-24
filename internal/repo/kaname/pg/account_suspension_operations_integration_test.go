@@ -98,10 +98,10 @@ func TestAccountSuspensionEarlierOperations(t *testing.T) {
 	}
 	operator := historyMaintenance(t, pool, a)
 	issueObservation(t, operator, observerProposal(t, operator, "iam.account", a, l.first.ctx.UserID))
-	cluster := func(t *testing.T, want ...string) {
+	cluster := func(t *testing.T, token string, want ...string) {
 		t.Helper()
 		var got []string
-		f := operations.ListFilter{PageSize: 1}
+		f := operations.ListFilter{PageSize: 1, PageToken: token}
 		for {
 			rows, next, err := repo.List(actor, f)
 			require.NoError(t, err)
@@ -117,9 +117,19 @@ func TestAccountSuspensionEarlierOperations(t *testing.T) {
 	}
 	get(t, a0, codes.OK)
 	get(t, b0, codes.OK)
-	cluster(t, a0, a1, b0, b1, global.ID)
+	cluster(t, "", a0, a1, b0, b1, global.ID)
 	own := view(t, a, false, "", codes.OK)
 	all := view(t, a, true, "", codes.OK)
+	peer := view(t, b, false, "", codes.OK)
+	require.NotEmpty(t, peer)
+	clusterHead, clusterToken, err := repo.List(actor, operations.ListFilter{PageSize: 1})
+	require.NoError(t, err)
+	require.Len(t, clusterHead, 1)
+	require.Equal(t, global.ID, clusterHead[0].ID)
+	require.NotEmpty(t, clusterToken)
+	_, accountToken, err := repo.List(actor, operations.ListFilter{AccountID: a, PageSize: 1})
+	require.NoError(t, err)
+	require.NotEmpty(t, accountToken)
 	require.NotEmpty(t, own)
 	require.NotEmpty(t, all)
 	transition(true, 0)
@@ -133,7 +143,10 @@ func TestAccountSuspensionEarlierOperations(t *testing.T) {
 		require.Equal(t, codes.PermissionDenied, status.Code(err))
 		require.Empty(t, rows)
 	})
-	t.Run("cluster-pages", func(t *testing.T) { cluster(t, b0, b1, global.ID) })
+	t.Run("cluster-pages", func(t *testing.T) {
+		cluster(t, "", b0, b1, global.ID)
+		cluster(t, clusterToken, b0, b1)
+	})
 	t.Run("admission", func(t *testing.T) {
 		op := operationFor(t, actor, &iamv1.UpdateAccountMetadata{AccountId: a})
 		require.Equal(t, codes.PermissionDenied, status.Code(repo.Create(actor, op)))
@@ -154,8 +167,23 @@ func TestAccountSuspensionEarlierOperations(t *testing.T) {
 	require.NoError(t, err)
 	transition(false, 1)
 	get(t, a0, codes.OK)
-	view(t, a, false, own, codes.OK)
-	view(t, a, true, all, codes.OK)
+	// E04 requires a fresh traversal after restoration. The original login
+	// and grants still work, and B's unchanged view remains resumable.
+	view(t, a, false, own, codes.InvalidArgument)
+	view(t, a, true, all, codes.InvalidArgument)
+	view(t, b, false, peer, codes.OK)
+	for _, allAuthors := range []bool{false, true} {
+		fresh := view(t, a, allAuthors, "", codes.OK)
+		require.NotEmpty(t, fresh)
+		view(t, a, allAuthors, fresh, codes.OK)
+	}
+	for _, f := range []operations.ListFilter{{PageToken: clusterToken}, {AccountID: a, PageToken: accountToken}} {
+		rows, next, err := repo.List(actor, f)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+		require.Empty(t, rows)
+		require.Empty(t, next)
+	}
+	cluster(t, "", a0, a1, b0, b1, global.ID)
 	_, err = client.Cancel(actor, &operationpb.CancelOperationRequest{OperationId: a1})
 	require.NoError(t, err)
 

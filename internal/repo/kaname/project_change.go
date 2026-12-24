@@ -13,4 +13,9 @@ import (
 // ProjectChange is bound to one admitted operation. Open it for each
 // writer attempt before any effects, then finish it inside that attempt.
 type ProjectChange func(context.Context, Writer, domain.ProjectID, domain.AccountID) (FinishProjectChange, error)
-type FinishProjectChange func(context.Context, *anypb.Any) error
+type FinishProjectChange = FinishResourceChange
+
+// ResourceChange binds a writer attempt to one canonical target and owner.
+// Finish saves the typed result before that same writer commits its effects.
+type ResourceChange func(context.Context, Writer, domain.ResourceRef, domain.AccountID) (FinishResourceChange, error)
+type FinishResourceChange func(context.Context, *anypb.Any) error

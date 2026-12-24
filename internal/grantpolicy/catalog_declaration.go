@@ -86,6 +86,9 @@ const (
 	// TargetAccountSuspensionWithdrawal closes all access for one account
 	// after the cluster gate and the operator check on this account.
 	TargetAccountSuspensionWithdrawal
+	// TargetMembershipSuspensionWithdrawal pauses the access of one
+	// active member under member_remover on the named account.
+	TargetMembershipSuspensionWithdrawal
 )
 
 // CatalogDeclaration формирует владелец операции по тем же проверкам,

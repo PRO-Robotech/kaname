@@ -98,9 +98,8 @@ type services struct {
 	internalUserHandler   *userapp.InternalHandler
 	serviceAccountHandler *serviceaccountapp.Handler
 	groupHandler          *groupapp.Handler
-	// membershipHandler — MembershipService: чтение принадлежности человека
-	// аккаунту. Регистрируется ТОЛЬКО на публичном слушателе — см. довод у
-	// registerPublicServices.
+	// MembershipService читает членство и управляет его доступом.
+	// Служба зарегистрирована на публичном слушателе.
 	membershipHandler    *membershipapp.Handler
 	roleHandler          *roleapp.Handler
 	accessBindingHandler *accessbindingapp.Handler
@@ -420,7 +419,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	accountListAllOps := accountapp.NewListAllOperationsUseCase(kanameRepo, opsRepo).
 		WithRelationStore(relationStore, logger)
 	accountHandler := accountapp.NewHandler(accountCreate, accountUpdate, accountDelete, accountGet, accountList).
-		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.account", relationStore)).
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.account", shared.OperationListOnSnapshot{})).
 		WithListAllOperations(accountListAllOps)
 
 	// ProjectService.
@@ -448,7 +447,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	projectList := projectapp.NewListProjectsUseCase(views).WithRelationStore(relationStore).
 		WithListScanRecorder(listScanRec)
 	projectHandler := projectapp.NewHandler(projectCreate, projectUpdate, projectDelete, projectGet, projectList).
-		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.project", relationStore))
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.project", shared.OperationListOnSnapshot{}))
 
 	// UserService + InternalUserService.
 	userGet := userapp.NewGetUserUseCase(views).WithRelationStore(relationStore)
@@ -490,7 +489,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		userBlock, nil, userRemoveFromAccount).
 		WithGetByMembership(userapp.NewGetUserByMembershipUseCase(views).WithRelationStore(relationStore)).
 		WithResendInvite(userResendInvite).
-		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.user", relationStore))
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.user", shared.OperationListOnSnapshot{}))
 	internalUserHandler := userapp.NewInternalHandler(userGet)
 
 	// ServiceAccountService.
@@ -516,7 +515,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	saDisable := serviceaccountapp.NewDisableServiceAccountUseCase(kanameRepo, opsRepo)
 	saEnable := serviceaccountapp.NewEnableServiceAccountUseCase(kanameRepo, opsRepo)
 	saHandler := serviceaccountapp.NewHandler(saCreate, saUpdate, saDelete, saGet, saList, saDisable, saEnable).
-		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.serviceAccount", relationStore))
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.serviceAccount", shared.OperationListOnSnapshot{}))
 
 	// GroupService.
 	groupCreate := groupapp.NewCreateGroupUseCase(kanameRepo, opsRepo).
@@ -547,7 +546,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	groupListMembers := groupapp.NewListMembersUseCase(views).WithRelationStore(relationStore)
 	groupHandler := groupapp.NewHandler(groupCreate, groupUpdate, groupDelete, groupGet, groupList,
 		groupAdd, groupRemove, groupListMembers).
-		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.group", relationStore))
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.group", shared.OperationListOnSnapshot{}))
 
 	// MembershipService — чтение членства на аккаунт-скоупных путях и создание
 	// на плоской коллекции (kaname#181, IAM-ID-1 §4 S3.2).
@@ -614,7 +613,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		WithListScanRecorder(listScanRec)
 	roleHandler := roleapp.NewHandler(roleCreate, roleUpdate, roleDelete, roleGet, roleList).
 		RequireRoleMutationAuthority().
-		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.role", relationStore))
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.role", shared.OperationListOnSnapshot{}))
 
 	// AccessBindingService. (rsabReconciler создан выше — общий с
 	// распространением членства Role.Update; тот же экземпляр ведёт Create и воркер.)
@@ -730,7 +729,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	abHandler := accessbindingapp.NewHandler(abCreate, abDelete, abGet, abListByScope, abListBySub, abListByAcc,
 		abListSubjPriv).
 		WithUpdate(abUpdate).
-		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.accessBinding", relationStore)).
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.accessBinding", shared.OperationListOnSnapshot{})).
 		WithList(abList).
 		WithListAssignableRoles(abListAssignable).
 		WithListByRole(abListByRole).
@@ -940,10 +939,10 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		WithCutoffReader(kanamepg.NewUserTokenRevocationRepo(pool))
 
 	// ── Провязка SAKey (статические ключи класса A служебных учёток) ─────────
-	saKeysH := buildSAKeysHandler(pool, opsRepo, cfg, logger)
+	saKeysH := buildSAKeysHandler(pool, opsRepo, cfg, logger).WithCredentialInventory(accountDecisions)
 
 	// ── UserToken wiring (персональные access-токены пользователя, наша чеканка) ──
-	userTokensH := buildUserTokensHandler(pool, opsRepo, cfg, sharedClock, logger)
+	userTokensH := buildUserTokensHandler(pool, opsRepo, cfg, sharedClock, logger).WithCredentialInventory(accountDecisions)
 
 	// ── InternalBootstrapTokenService — неинтерактивная чеканка начального токена (#58) ──
 	// Чеканит НАШ подписант: дороги к внешнему поставщику на этом пути нет ни
@@ -984,7 +983,8 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	).WithAdminChecker(relationStore).
 		WithAuditEmitter(clusterAuditEmitter)
 	clusterListUC := clusterapp.NewListAdminsUseCase(clusterGrantReader)
-	internalClusterHandler := clusterapp.NewHandler(clusterGetUC, clusterGrantUC, clusterRevokeUC, clusterListUC)
+	internalClusterHandler := clusterapp.NewHandler(clusterGetUC, clusterGrantUC, clusterRevokeUC, clusterListUC).
+		WithReadSnapshot(views)
 	// Публичный близнец — над ТЕМ ЖЕ обработчиком, а не над второй сборкой
 	// сценариев (Р3): второй экземпляр сценариев был бы второй копией проверок.
 	publicClusterHandler := clusterpublicapp.NewHandler(internalClusterHandler)
@@ -1051,12 +1051,14 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// ограничивал бы невидимо — а самообслуживаемое создание аккаунта есть первое
 	// действие, к которому платформа приглашает, и отказ на нём без объяснения
 	// неотличим от поломки.
-	identityQuotaHandler := identityquotaapp.NewHandler(kanamepg.NewIdentityQuotaRepo(pool))
+	identityQuotaHandler := identityquotaapp.NewHandler(kanamepg.NewIdentityQuotaRepo(pool)).
+		WithReadSessions(kanamepg.NewHumanSessionRepo(pool))
 
 	// ── PermissionCatalogService — публичный каталог модели правил RBAC G ──
-	// Проекция в коде (authzmap + domain): без репозитория, без вызова пира, без состояния.
-	permissionCatalogHandler := permissioncatalogapp.NewHandler(
-		permissioncatalogapp.NewListPermissionCatalogUseCase(catalogSource))
+	// Каталог един для всех аккаунтов. Действительность входа подтверждаем
+	// отдельно от выбора опубликованной модели.
+	permissionCatalogHandler := permissioncatalogapp.NewPublicHandler(
+		permissioncatalogapp.NewListPermissionCatalogUseCase(catalogSource), kanamepg.NewHumanSessionRepo(pool).ActiveReadSessions())
 
 	// ── InternalModuleService — каталог прав ОДНОГО модуля (задача kacho#1034) ──
 	//
@@ -1286,13 +1288,12 @@ func buildSAKeysHandler(pool *pgxpool.Pool, opsRepo operations.Repo, cfg config.
 	revokeUC := sakeysapp.NewRevokeSAKeyUseCase(saClientRepo, kanamepg.NewPoolTxBeginner(pool), opsRepo)
 	revokeUC.WithAuditEmitter(auditEmitter)
 	revokeUC.WithLogger(logger)
-	listKeysUC := sakeysapp.NewListSAKeysUseCase(saClientRepo)
 
 	// Посадка контура печатается ВСЕГДА: оператору, разбирающему выдачу, это
 	// первое, что нужно знать.
 	logger.Info("sa_keys wired", "own_issuance", ownIssuance)
 
-	return sakeysapp.NewHandler(issueUC, revokeUC, listKeysUC)
+	return sakeysapp.NewHandler(issueUC, revokeUC, nil)
 }
 
 // buildUserTokensHandler провязывает обработчик UserTokenService — персональные
@@ -1326,11 +1327,10 @@ func buildUserTokensHandler(pool *pgxpool.Pool, opsRepo operations.Repo, cfg con
 	issueUC.WithLogger(logger)
 	revokeUC := usertokensapp.NewRevokeUserTokenUseCase(userClientRepo, kanamepg.NewPoolTxBeginner(pool), opsRepo)
 	revokeUC.WithAuditEmitter(auditEmitter)
-	listUC := usertokensapp.NewListUserTokensUseCase(userClientRepo)
 
 	logger.Info("user_tokens wired", "provider_client_registration", "none", "own_issuance", ownIssuance)
 
-	return usertokensapp.NewHandler(issueUC, revokeUC, listUC)
+	return usertokensapp.NewHandler(issueUC, revokeUC, nil)
 }
 
 // authzServiceBundle — обработчики, произведённые buildAuthZServices.

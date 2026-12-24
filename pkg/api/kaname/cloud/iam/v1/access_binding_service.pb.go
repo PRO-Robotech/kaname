@@ -703,7 +703,8 @@ type ListAccessBindingsByScopeRequest struct {
 	// default (50), the same one every List of the service applies; a value outside
 	// [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,3,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Page token.
+	// Курсор сохраняет вход и каноническую область выдачи. Обе формы
+	// координат одной и той же цели продолжают один обход.
 	PageToken string `protobuf:"bytes,4,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// Scope-anchor TYPE in the canonical DOTTED form — `iam.cluster` |
 	// `iam.account` | `iam.project` — identical in name, form and meaning to
@@ -811,7 +812,8 @@ type ListAccessBindingsBySubjectRequest struct {
 	// default (50), the same one every List of the service applies; a value outside
 	// [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,3,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Page token.
+	// Курсор сохраняет вход и пару из типа и идентификатора получателя.
+	// При входе в аккаунт перечисляются только выдачи этого аккаунта и его проектов.
 	PageToken     string `protobuf:"bytes,4,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -885,7 +887,8 @@ type ListAccessBindingsByAccountRequest struct {
 	// default (50), the same one every List of the service applies; a value outside
 	// [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Page token.
+	// Курсор сохраняет вход, аккаунт, фильтр вида получателя и режим
+	// показа отозванных выдач. Продолжение может быть и у короткой страницы.
 	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// Optional: filter by subject_type ("user" | "service_account" | "group" |
 	// "system_class"). Empty = no filter.
@@ -1208,7 +1211,10 @@ type ListSubjectPrivilegesRequest struct {
 	// The maximum number of results per page to return. Default value: 50,
 	// max 1000.
 	PageSize int64 `protobuf:"varint,3,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Opaque base64 cursor (created_at, id) для следующей страницы.
+	// Для входа администратора в аккаунт отсутствие получателя и отсутствие
+	// его разрешённых выдач в этом аккаунте дают одинаковую пустую страницу.
+	// Курсор действует для того же входа и получателя. Область входа
+	// ограничивает прямые и групповые выдачи до выбора границы страницы.
 	PageToken     string `protobuf:"bytes,4,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1528,7 +1534,8 @@ type ListAssignableRolesRequest struct {
 	// The maximum number of results per page to return. Default value: 50,
 	// max 1000.
 	PageSize int64 `protobuf:"varint,3,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Opaque base64 cursor (created_at, id) для следующей страницы.
+	// Курсор зависит от подтверждённого входа и канонической области
+	// выдачи. Переход на другую область требует нового обхода.
 	PageToken string `protobuf:"bytes,4,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// Scope-anchor TYPE in the canonical DOTTED form (`iam.cluster` |
 	// `iam.account` | `iam.project`) — same name/form/meaning as
@@ -1784,7 +1791,8 @@ type ListAccessBindingsByRoleRequest struct {
 	// The maximum number of results per page to return. Default value: 50,
 	// max 1000.
 	PageSize int64 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Opaque base64 cursor (created_at, id) для следующей страницы.
+	// Курсор сохраняет вход, роль и режим показа отозванных выдач.
+	// Область входа ограничивает каждую выдачу до выбора границы страницы.
 	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// Optional: include revoked bindings (status='REVOKED'). Default false
 	// (only PENDING/ACTIVE are returned).

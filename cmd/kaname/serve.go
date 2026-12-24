@@ -1029,6 +1029,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		if err := svcs.wireAccountSuspension(ctx, kanameRepo, opsRepo, fullStartup, stagedCredentialBundle); err != nil {
 			return startupFailureAt(fmt.Errorf("account suspension authority: %w", err))
 		}
+		svcs.wireMembershipAccess(kanameRepo, opsRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle)
 	}
 	if err := svcs.wireSAKeyIssueAdmission(ctx, kanameRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle); err != nil {
 		return startupFailureAt(fmt.Errorf("SA key issue admission: %w", err))
@@ -1080,6 +1081,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	svcs.accessKeyHandler, err = lane.accessKeyHandler(cfg, opsRepo, metricsReg, logger)
 	if err != nil {
 		return startupFailureAt(err)
+	}
+	if svcs.accessKeyHandler != nil {
+		svcs.accessKeyHandler.WithCredentialInventory(svcs.accountDecisions)
 	}
 	if err := svcs.wireAccessKeyRegistration(ctx, kanameRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle); err != nil {
 		return startupFailureAt(fmt.Errorf("access key registration admission: %w", err))

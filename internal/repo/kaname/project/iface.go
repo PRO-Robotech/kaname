@@ -54,6 +54,10 @@ type ListFilter struct {
 	// Сужение НЕ решает вопрос о доступе: оно отбирает кандидатов, вердикт по
 	// каждому выносит модель прав (§«Авторизация живёт в МОДЕЛИ»).
 	Candidates *visibility.PageScope
+
+	// TenantUser is set from the confirmed principal only for a tenant
+	// traversal. A platform administrator has a separate admission.
+	TenantUser domain.UserID
 }
 
 // Cursor — граница keyset-обхода `(created_at, id) ASC`.

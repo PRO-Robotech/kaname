@@ -11,13 +11,11 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/principalwire"
 	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
@@ -197,19 +195,4 @@ func TestProjectReadsRespectTheIssuedAccount(t *testing.T) {
 		}
 		require.Empty(t, token)
 	})
-}
-
-func callForwardedProjectRead(t *testing.T, ctx context.Context, method string, req any, handler grpc.UnaryHandler) any {
-	t.Helper()
-	info := &grpc.UnaryServerInfo{FullMethod: method}
-	chain := append(grpcsrv.PrincipalExtractUnary(grpcsrv.NewTrustDomain(""), grpcsrv.NewTrustedForwarders()), edgecredential.Unary())
-	for i := len(chain) - 1; i >= 0; i-- {
-		interceptor, next := chain[i], handler
-		handler = func(c context.Context, req any) (any, error) {
-			return interceptor(c, req, info, next)
-		}
-	}
-	result, err := handler(ctx, req)
-	require.NoErrorf(t, err, "%s with the forwarded session", method)
-	return result
 }

@@ -25,8 +25,9 @@ option go_package = "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;
 // Отказ в праве и несуществующее делегирование отвечают побайтово одинаково:
 // `PERMISSION_DENIED` `permission denied`.
 service GrantDelegationService {
-  // Возвращает заданный ресурс GrantDelegation. Право — право выдавать на
-  // аккаунте делегирования либо вызывающий — его делегат.
+  // Возвращает заданный ресурс GrantDelegation в области подтверждённого входа.
+  // Требуется право выдавать на аккаунте делегирования или право делегата на
+  // собственную запись.
   rpc Get (GetGrantDelegationRequest) returns (GrantDelegation) {
     option (google.api.http) = { get: "/iam/v1/grantDelegations/{grant_delegation_id}" };
     option (corelib.authz.v1.permission)       = "<exempt>";
@@ -35,8 +36,8 @@ service GrantDelegationService {
   }
 
   // Перечисляет активные и отозванные делегирования выдачи аккаунта в порядке
-  // (created_at, id). Право — право выдавать на аккаунте; форма страницы судится
-  // до права.
+  // (created_at, id). Аккаунт должен входить в область подтверждённого входа.
+  // Требуется право выдавать на аккаунте. Формат страницы проверяется до допуска.
   rpc List (ListGrantDelegationsRequest) returns (ListGrantDelegationsResponse) {
     option (google.api.http) = { get: "/iam/v1/grantDelegations" };
     option (corelib.authz.v1.permission)       = "<exempt>";
@@ -106,7 +107,8 @@ message ListGrantDelegationsRequest {
   // а не ограничивается границей.
   int64 page_size = 2;
 
-  // Токен страницы.
+  // Токен продолжения привязан к входу, аккаунту и ревизии выдачи.
+  // Размер страницы при продолжении можно менять.
   string page_token = 3;
 }
 

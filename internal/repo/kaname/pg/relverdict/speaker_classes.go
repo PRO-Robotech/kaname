@@ -90,8 +90,11 @@ const directSpeakerPairsSQL = `speaker_pair(s_type, s_id, via) AS (
   UNION ALL
     SELECT 'group', gm.group_id, 'member'
       FROM kaname.group_members gm
+      JOIN ONLY kaname.groups g_owner ON g_owner.id=gm.group_id
+      JOIN kaname.active_account_ids g_live ON g_live.account_id=g_owner.account_id
      WHERE gm.member_type = split_part($1::text, ':', 1)
        AND gm.member_id   = substr($1::text, length(split_part($1::text, ':', 1)) + 2)
+       AND (gm.member_type <> 'user' OR coalesce(kaname.membership_access_allowed(g_owner.account_id,gm.member_id),true))
   UNION ALL
     -- КЛАССЫ ГОВОРЯЩЕГО (Р2) — значением запроса, а не выводом по месту: их
     -- вычисляет ОДИН производитель (domain.SpeakerClasses) для всех трёх форм

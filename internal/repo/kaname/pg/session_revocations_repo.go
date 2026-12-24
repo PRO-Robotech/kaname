@@ -24,8 +24,13 @@ import (
 // Причина и актор описывают отзыв с последним моментом; равенство допускает
 // уточнение тем же порядком, что и у пользовательской отсечки.
 const revokeWithAdminUpsert = `
+	-- Serialize the first revocation with execution of an admitted command.
+	-- The shared side is held by operation_hold_login through the effect.
+	WITH held AS MATERIALIZED (
+	    SELECT pg_advisory_xact_lock(1262569311,hashtext($1))
+	)
 	INSERT INTO session_revocations (token_jti, revoked_at, reason, user_id, ttl_expires_at, revoked_by_user_id)
-	VALUES ($1, COALESCE($2, now()), $3, $4, $5, NULLIF($6, ''))
+	SELECT $1, COALESCE($2, now()), $3, $4, $5, NULLIF($6, '') FROM held
 	ON CONFLICT (token_jti) DO UPDATE
 	    SET revoked_at = GREATEST(session_revocations.revoked_at, EXCLUDED.revoked_at),
 	        reason = CASE WHEN EXCLUDED.revoked_at >= session_revocations.revoked_at

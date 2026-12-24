@@ -218,7 +218,7 @@ func (r *operationOwnerReads) ConfirmedDeletionRefusal(ctx context.Context, id s
 	if err != nil || principal.Type != "user" || principal.ID != owner.PrincipalID {
 		return nil
 	}
-	args, err := r.owner(ctx, id, owner)
+	args, err := operationOwnerArgs(ctx, r.sessions, id, owner)
 	if err != nil {
 		return nil
 	}

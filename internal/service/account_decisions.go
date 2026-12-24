@@ -28,8 +28,17 @@ type TargetScope struct {
 	Active    bool
 }
 
+// MembershipAccessPair identifies a human in the canonical account of a target.
+type MembershipAccessPair struct {
+	AccountID domain.AccountID
+	UserID    domain.UserID
+}
+
 // DecisionReader binds both the ordinary verdict and its administrator
-// fallback to one primary snapshot, including subject admission.
+// fallback to one primary snapshot, including subject admission. Its relation
+// checks exclude suspended tenant paths and retain independent platform and
+// public paths. MembershipAccessAllowed reports which pairs have no explicit
+// suspension, in input order. Absence of membership does not impose a denial.
 type DecisionReader interface {
 	Authorizer
 	SubjectAdmission
@@ -37,6 +46,7 @@ type DecisionReader interface {
 	authzguard.OperationSessions
 	authzguard.RelationChecker
 	TargetScope(ResourceRef) TargetScope
+	MembershipAccessAllowed(context.Context, []MembershipAccessPair) ([]bool, error)
 }
 
 // AccountDecisions resolves the owner of each target in input order. Unknown
@@ -81,6 +91,64 @@ type accountReadCheck struct {
 	resolved   bool
 	login      authzguard.ReadLogin
 	validLogin bool
+	caller     string
+	stopped    map[MembershipAccessPair]bool
+}
+
+func membershipAccessPair(scope TargetScope, subject string) (MembershipAccessPair, bool) {
+	user, ok := strings.CutPrefix(subject, "user:")
+	if !ok || user == "" || strings.ContainsAny(user, ":#*") || !scope.Active || scope.Kind != TargetScopeAccount || scope.AccountID == "" {
+		return MembershipAccessPair{}, false
+	}
+	return MembershipAccessPair{AccountID: scope.AccountID, UserID: domain.UserID(user)}, true
+}
+
+func (c *accountReadCheck) loadMembershipAccess(ctx context.Context, reqs []CheckRequest, active []bool, anchor ResourceRef) error {
+	seen := make(map[MembershipAccessPair]bool)
+	var pairs []MembershipAccessPair
+	add := func(scope TargetScope, subject string) {
+		if pair, ok := membershipAccessPair(scope, subject); ok && !seen[pair] {
+			seen[pair] = true
+			pairs = append(pairs, pair)
+		}
+	}
+	for i, req := range reqs {
+		if active[i] {
+			scope := c.reader.TargetScope(req.Resource)
+			add(scope, c.caller)
+			add(scope, req.Subject)
+		}
+	}
+	if anchor.ID != "" {
+		add(c.reader.TargetScope(anchor), c.caller)
+	}
+	if len(pairs) == 0 {
+		return nil
+	}
+	allowed, err := c.reader.MembershipAccessAllowed(ctx, pairs)
+	if err != nil {
+		return superGateUnavailable(err)
+	}
+	if len(allowed) != len(pairs) {
+		return iamerr.ErrUnavailable
+	}
+	c.stopped = make(map[MembershipAccessPair]bool)
+	for i, pair := range pairs {
+		if !allowed[i] {
+			c.stopped[pair] = true
+		}
+	}
+	if len(c.stopped) != 0 {
+		c.service.hideMembershipDenial = c.restrictedMembership
+	}
+	return nil
+}
+
+func (c *accountReadCheck) restrictedMembership(req CheckRequest) bool {
+	scope := c.reader.TargetScope(req.Resource)
+	caller, _ := membershipAccessPair(scope, c.caller)
+	subject, _ := membershipAccessPair(scope, req.Subject)
+	return c.stopped[caller] || c.stopped[subject]
 }
 
 func (c *accountReadCheck) resolveLogin(ctx context.Context) error {
@@ -138,8 +206,25 @@ func (c *accountReadCheck) allowsGlobalRead(ctx context.Context, req CheckReques
 
 func (c *accountReadCheck) authorizeQuestion(ctx context.Context, req CheckRequest, active bool) (bool, error) {
 	within, err := c.targetWithinLogin(ctx, req)
-	if err != nil || c.authority == nil {
+	if err != nil {
 		return within, err
+	}
+	if c.authority == nil {
+		if active && within && c.caller != req.Subject && len(c.stopped) != 0 {
+			pair, _ := membershipAccessPair(c.reader.TargetScope(req.Resource), c.caller)
+			if c.stopped[pair] {
+				// A direct service call has no transport gate to ask whether
+				// the caller still has independent authority to ask about others.
+				allowed, err := authzguard.AllowsVerb(ctx, c.reader, "admin", strings.ToLower(req.Resource.Type), req.Resource.ID)
+				if err != nil {
+					return false, superGateUnavailable(err)
+				}
+				if !allowed {
+					return false, iamerr.ErrPermissionDenied
+				}
+			}
+		}
+		return within, nil
 	}
 	var checker authzguard.RelationChecker = c.reader
 	if !active {
@@ -161,6 +246,9 @@ func (c *accountReadCheck) authorizeAnchor(ctx context.Context, caller string, a
 			return iamerr.ErrPermissionDenied
 		}
 	}
+	// On a suspended pair the snapshot viewer check can only succeed on
+	// independent authority. It uses the actual caller, including for public
+	// reads, and can still use the cluster administrator gate.
 	allowed, err := authzguard.ViewerOnSnapshot(ctx, c.reader, caller, "project:"+anchor.ID)
 	if err != nil {
 		return superGateUnavailable(err)
@@ -236,8 +324,15 @@ func (s *AuthorizeService) inactiveDecision(ctx context.Context, req CheckReques
 func (s *AuthorizeService) checkAccount(ctx context.Context, req CheckRequest, public bool, check func(*AuthorizeService) (*CheckResult, error)) (*CheckResult, error) {
 	var result *CheckResult
 	err := s.withAccountDecisions(ctx, []ResourceRef{req.Resource}, func(p *AuthorizeService, reader DecisionReader, active []bool) error {
+		read := accountReadCheck{service: p, reader: reader}
 		if public {
-			read := accountReadCheck{service: p, reader: reader, authority: checkAuthorityFrom(ctx).authorize, user: verifiedUserRead(ctx)}
+			read.authority, read.user = checkAuthorityFrom(ctx).authorize, verifiedUserRead(ctx)
+			read.caller, _ = authzguard.PrincipalSubject(ctx)
+		}
+		if err := read.loadMembershipAccess(ctx, []CheckRequest{req}, active, ResourceRef{}); err != nil {
+			return err
+		}
+		if public {
 			within, err := read.authorizeQuestion(ctx, req, active[0])
 			if err != nil {
 				return err
@@ -276,6 +371,14 @@ func (s *AuthorizeService) batchAccounts(ctx context.Context, reqs []CheckReques
 	results := make([]*CheckResult, len(reqs))
 	err := s.withAccountDecisions(ctx, targets, func(p *AuthorizeService, reader DecisionReader, active []bool) error {
 		read := accountReadCheck{service: p, reader: reader, authority: authority.authorize, user: verifiedUserRead(ctx)}
+		read.caller, _ = authzguard.PrincipalSubject(ctx)
+		var membershipAnchor ResourceRef
+		if anchorCaller != "" {
+			membershipAnchor = anchor
+		}
+		if err := read.loadMembershipAccess(ctx, reqs, active, membershipAnchor); err != nil {
+			return err
+		}
 		if anchorCaller != "" {
 			if err := read.authorizeAnchor(ctx, anchorCaller, anchor); err != nil {
 				return err

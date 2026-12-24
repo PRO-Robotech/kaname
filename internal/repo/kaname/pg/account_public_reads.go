@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -51,9 +52,16 @@ func (r *PrimaryAccountDecisions) OpenActiveExpansion(ctx context.Context, kind,
 	if err != nil {
 		return nil, err
 	}
-	var active bool
-	err = rd.tx.QueryRow(ctx, "SELECT ("+decisionScopes+")[1]", []string{kind}, []string{id}, domain.ClusterSingletonID).Scan(&active)
-	if err != nil || !active {
+	login, verified, err := authzguard.ResolveReadLogin(ctx, rd)
+	var active, global bool
+	var owner domain.AccountID
+	if err == nil && verified {
+		err = rd.tx.QueryRow(ctx, "SELECT active, account_id, global FROM ("+decisionScopeRows+") scopes",
+			[]string{kind}, []string{id}, domain.ClusterSingletonID).Scan(&active, &owner, &global)
+	}
+	// A global resource may still be read by an authorized global principal.
+	// The catalog exceptions for boolean Check do not grant enumeration.
+	if err != nil || !active || !(login.Allows(owner) || global && login.Account == "") {
 		if cleanup := rollbackInstallation(ctx, rd.tx); cleanup != nil || err != nil {
 			return nil, errors.Join(iamerr.ErrUnavailable, err, cleanup)
 		}

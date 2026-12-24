@@ -7,63 +7,82 @@ import (
 	"context"
 	"errors"
 
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 )
 
-const accountPageVisibilitySQL = `SELECT kaname.account_page_visibility($1::text[])`
+const accountPageVisibilitySQL = `SELECT kaname.read_page_visibility($1::text, $2::text[])`
 
-const resourcePageAccounts = `SELECT kaname.account_page_visibility(ARRAY(
-    SELECT unnest($1::text[])
+const resourcePageAccounts = `SELECT kaname.read_page_visibility($1::text, ARRAY(
+    SELECT unnest($2::text[])
     UNION
     SELECT account_id FROM ONLY kaname.`
-const resourcePagePredicate = ` WHERE id = ANY($2::text[])
+const resourcePagePredicate = ` WHERE id = ANY($3::text[])
 ))`
 
 // Identifiers are constants of the repository, never request fields.
 const projectPageVisibilitySQL = resourcePageAccounts + "projects" + resourcePagePredicate
 const groupPageVisibilitySQL = resourcePageAccounts + "groups" + resourcePagePredicate
 const serviceAccountPageVisibilitySQL = resourcePageAccounts + "service_accounts" + resourcePagePredicate
-const accountTargetsVisibilitySQL = `SELECT kaname.account_page_visibility($1::text[] || $2::text[])`
+const accountTargetsVisibilitySQL = `SELECT kaname.read_page_visibility($1::text, $2::text[] || $3::text[])`
 
-const rolePageVisibilitySQL = `SELECT kaname.account_page_visibility(ARRAY(
-    SELECT unnest($1::text[])
+const rolePageVisibilitySQL = `SELECT kaname.read_page_visibility($1::text, ARRAY(
+    SELECT unnest($2::text[])
     UNION
     SELECT coalesce(p.account_id, r.account_id)
     FROM ONLY kaname.roles r
     LEFT JOIN ONLY kaname.projects p ON p.id = r.project_id
-    WHERE r.id = ANY($2::text[]) AND r.cluster_id IS NULL
+    WHERE r.id = ANY($3::text[]) AND r.cluster_id IS NULL
 ))`
 
-const bindingPageVisibilitySQL = `SELECT kaname.account_page_visibility(ARRAY(
-    SELECT unnest($1::text[])
+const bindingPageVisibilitySQL = `SELECT kaname.read_page_visibility($1::text, ARRAY(
+    SELECT unnest($2::text[])
     UNION
     SELECT CASE WHEN b.resource_type = 'account' THEN b.resource_id ELSE p.account_id END
     FROM ONLY kaname.access_bindings b
     LEFT JOIN ONLY kaname.projects p ON b.resource_type = 'project' AND p.id = b.resource_id
-    WHERE b.id = ANY($2::text[]) AND b.resource_type IN ('account','project')
+    WHERE b.id = ANY($3::text[]) AND b.resource_type IN ('account','project')
 ))`
 
-const membershipPageVisibilitySQL = `SELECT kaname.account_page_visibility(ARRAY(
-    SELECT m.account_id FROM ONLY kaname.memberships m WHERE m.user_id = $1
+const membershipPageVisibilitySQL = `SELECT kaname.read_page_visibility($1::text, ARRAY(
+    SELECT m.account_id FROM ONLY kaname.memberships m WHERE m.user_id = $2
 ))`
 
-// ResourceVisibility reads the restoration revisions for one traversal on its
-// page snapshot. Candidate accounts include suspended accounts so a suspension
-// can narrow the current page without changing the continuation.
+// ResourceVisibility reads the permission and restoration revisions on
+// the page snapshot. Keeping suspended candidates in this set lets
+// suspension narrow the page without invalidating the continuation.
 func (r *publicReader) ResourceVisibility(ctx context.Context, account domain.AccountID, kind string, accounts, objects []string, unrestricted bool) (string, error) {
+	return resourceVisibility(ctx, r.tx, account, kind, accounts, objects, unrestricted)
+}
+
+// For ListSubjects the viewer may be entirely independent of a restored
+// recipient. Bind both dependencies to the same decision snapshot.
+func (r primaryDecisionReader) ResourceVisibility(ctx context.Context, account domain.AccountID, _ string, _, _ []string, unrestricted bool) (string, error) {
+	accounts := []string{}
 	if account != "" {
-		return pageVisibility(ctx, r.tx, accountPageVisibilitySQL, []string{string(account)})
+		accounts = []string{string(account)}
+	} else if unrestricted {
+		accounts = nil
+	}
+	const reversePage = `SELECT kaname.read_page_visibility($1::text,$2::text[]) || ':' ||
+		kaname.read_page_visibility('reverse',$2::text[])`
+	return pageVisibility(ctx, r.tx, reversePage, accounts)
+}
+
+func resourceVisibility(ctx context.Context, q rowQuerier, account domain.AccountID, kind string, accounts, objects []string, unrestricted bool) (string, error) {
+	if account != "" {
+		return pageVisibility(ctx, q, accountPageVisibilitySQL, []string{string(account)})
 	}
 	if unrestricted {
-		return pageVisibility(ctx, r.tx, accountPageVisibilitySQL, nil)
+		return pageVisibility(ctx, q, accountPageVisibilitySQL, nil)
 	}
 	var query string
 	switch kind {
 	case "iam_user":
 		// Direct identity grants are global. Only the membership
 		// candidates depend on an account's current visibility.
-		return pageVisibility(ctx, r.tx, accountPageVisibilitySQL, nonNilStrings(accounts))
+		return pageVisibility(ctx, q, accountPageVisibilitySQL, nonNilStrings(accounts))
 	case "project":
 		query = projectPageVisibilitySQL
 	case "iam_group":
@@ -82,7 +101,7 @@ func (r *publicReader) ResourceVisibility(ctx context.Context, account domain.Ac
 	default:
 		return "", iamerr.ErrUnavailable
 	}
-	return pageVisibility(ctx, r.tx, query, accounts, objects)
+	return pageVisibility(ctx, q, query, accounts, objects)
 }
 
 // MembershipVisibility reads the selected account or all of the caller's
@@ -98,8 +117,11 @@ func (s *membershipSession) MembershipVisibility(ctx context.Context, account do
 }
 
 func pageVisibility(ctx context.Context, q rowQuerier, query string, args ...any) (string, error) {
+	// Only the authenticated actor's platform grants can change this
+	// dependency. A target user supplied in a filter is not the actor.
+	subject, _ := authzguard.PrincipalSubject(ctx)
 	var stamp string
-	if err := q.QueryRow(ctx, query, args...).Scan(&stamp); err != nil {
+	if err := q.QueryRow(ctx, query, append([]any{subject}, args...)...).Scan(&stamp); err != nil {
 		return "", errors.Join(iamerr.ErrUnavailable, err)
 	}
 	if stamp == "" {

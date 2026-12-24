@@ -17,9 +17,20 @@ import (
 func (a checkAdapter) allowsReadLogin(ctx context.Context, reader RelationChecker, subject, object string, active bool) (bool, error) {
 	switch a.method {
 	case iamv1.AccessBindingService_Get_FullMethodName,
+		iamv1.AccessBindingService_ListAssignableRoles_FullMethodName,
+		iamv1.AccessBindingService_ListByAccount_FullMethodName,
+		iamv1.AccessBindingService_ListByScope_FullMethodName,
 		iamv1.AccountService_Get_FullMethodName,
+		iamv1.ClusterService_Get_FullMethodName,
+		iamv1.ClusterService_ListAdmins_FullMethodName,
+		iamv1.InternalClusterService_Get_FullMethodName,
+		iamv1.InternalClusterService_ListAdmins_FullMethodName,
 		iamv1.GroupService_Get_FullMethodName,
 		iamv1.GroupService_ListMembers_FullMethodName,
+		iamv1.SAKeyService_List_FullMethodName,
+		iamv1.AccessKeyService_List_FullMethodName,
+		iamv1.UserTokenService_List_FullMethodName,
+		iamv1.PermissionCatalogService_ListPermissionCatalog_FullMethodName,
 		iamv1.ServiceAccountService_Get_FullMethodName,
 		iamv1.ProjectService_Get_FullMethodName,
 		iamv1.UserService_Get_FullMethodName,
@@ -37,6 +48,20 @@ func (a checkAdapter) allowsReadLogin(ctx context.Context, reader RelationChecke
 	if login.Account == "" {
 		return true, nil
 	}
+	switch a.method {
+	case iamv1.PermissionCatalogService_ListPermissionCatalog_FullMethodName:
+		// Shared vocabulary. The normal cluster viewer check still applies.
+		return true, nil
+	case iamv1.AccessKeyService_List_FullMethodName,
+		iamv1.UserTokenService_List_FullMethodName:
+		// A person's inventory is global, including on self reads.
+		return false, nil
+	case iamv1.ClusterService_Get_FullMethodName,
+		iamv1.ClusterService_ListAdmins_FullMethodName,
+		iamv1.InternalClusterService_Get_FullMethodName,
+		iamv1.InternalClusterService_ListAdmins_FullMethodName:
+		return false, nil
+	}
 	if a.method == iamv1.UserService_Get_FullMethodName {
 		// The user identity is global. The scoped read may address self.
 		return object == "iam_user:"+strings.TrimPrefix(login.Subject, "user:"), nil
@@ -48,4 +73,13 @@ func (a checkAdapter) allowsReadLogin(ctx context.Context, reader RelationChecke
 		return false, iamerr.ErrUnavailable
 	}
 	return login.Allows(owner.ObjectAccount(object)), nil
+}
+
+// InventoryOnSnapshot repeats the public grant and administrator checks
+// after the list has established its owner and login on the primary.
+func InventoryOnSnapshot(ctx context.Context, reader RelationChecker, subject, relation, object string) (bool, error) {
+	if reader == nil || subject == "" || object == "" || (relation != "token_reader" && relation != "v_list") {
+		return false, nil
+	}
+	return (checkAdapter{inner: reader}).Check(ctx, subject, relation, object)
 }

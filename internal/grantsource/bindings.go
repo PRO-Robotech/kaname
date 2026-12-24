@@ -70,7 +70,7 @@ func CaptureServiceAccountRestorePopulation(ctx context.Context, r bindingSource
 	if target.Type != domain.SubjectTypeServiceAccount {
 		return RestorePopulation{}, ErrBindingSourceInvalid
 	}
-	return captureRestorePopulation(ctx, r, target, cutoff)
+	return captureRestorePopulation(ctx, r, target, cutoff, restoreBindingReadBudget(r))
 }
 
 // CaptureUserUnblockPopulation collects direct and group carriers using the
@@ -79,11 +79,10 @@ func CaptureUserUnblockPopulation(ctx context.Context, r bindingSourceReader, ta
 	if target.Type != domain.SubjectTypeUser {
 		return RestorePopulation{}, ErrBindingSourceInvalid
 	}
-	return captureRestorePopulation(ctx, r, target, cutoff)
+	return captureRestorePopulation(ctx, r, target, cutoff, restoreBindingReadBudget(r))
 }
 
-func captureRestorePopulation(ctx context.Context, r bindingSourceReader, target domain.Subject, cutoff time.Time) (RestorePopulation, error) {
-	budget := restoreBindingReadBudget(r)
+func captureRestorePopulation(ctx context.Context, r bindingSourceReader, target domain.Subject, cutoff time.Time, budget *sourceBudget) (RestorePopulation, error) {
 	var result RestorePopulation
 	found, err := collectBindingsAt(ctx, r, target, cutoff, budget, &result.Groups)
 	if err != nil {

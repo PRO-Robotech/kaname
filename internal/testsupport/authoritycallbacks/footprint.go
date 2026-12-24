@@ -191,7 +191,7 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"authority_native_delete_batch_read_v4", "authority_native_delete_batch_read_v4()", "79e71a95aac2ded09885f8c65165ad8ac169ef3b7f09bbda82a11ce1baec80f9", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_native_delete_batch_begin_v4", "_authority_native_delete_batch_begin_v4()", "d5f062e5543ded46945e843444184aed9f958ee776d63413095cc98c0ad5bd10", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_native_delete_batch_end_v4", "_authority_native_delete_batch_end_v4()", "3b8173b76b57f85ae4f73287e25b6e143a40c72a13d1423bf6ee218fa04d65fa", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_native_delete_batch_graph_v4", "_authority_native_delete_batch_graph_v4()", "7b70a67aa67a72d2bf2a1136bf0477cda6239ef79b6ace61e4b2e6d8f3f841e6", "plpgsql", "s", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_native_delete_batch_graph_v4", "_authority_native_delete_batch_graph_v4()", "6ba04241af7a5d5c065010c9481db0708930d561b00139b4938a8096f2fd984e", "plpgsql", "s", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_native_write_weights_v4", "_authority_native_write_weights_v4(jsonb)", "907111b7e806c46a660311a6a97fcc2ab2f86ea0430260fb501306f0e2ef522e", "plpgsql", "s", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_native_write_closure_v4", "_authority_native_write_closure_v4()", "a6da6a23e1899bf23d71ba4c5969f66cdfe15a4038fb9a89223df803b74c0e14", "plpgsql", "s", "search_path=pg_catalog,pg_temp", true},
 		{"authority_native_write_arm_v4", "authority_native_write_arm_v4(uuid)", "ec1e1600c2673f4d02947f7dca7b4a719abc794a91d0045bad38fc2c642e5638", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
@@ -234,8 +234,61 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		}
 		assert.Equal(t, f.settings, actualSettings, "search_path callback: "+f.name)
 	}
+	assertMembershipPageCallbacks(t, ctx, q)
 	// Finish the read-only footprint before accepting any registration evidence.
 	if t.Failed() {
 		t.FailNow()
+	}
+}
+
+// Membership generation and page revisions write only their private witness
+// tables. The queue's deferred trigger drains page_changes into page_revisions.
+// The scope resolver calls the already pinned account and group scope helpers.
+func assertMembershipPageCallbacks(t testing.TB, ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) {
+	t.Helper()
+	for _, f := range []struct {
+		signature, digest, language, volatility, result string
+		definer, strict, returnsSet, exported           bool
+	}{
+		{"kaname_history.track_membership()", "138502fa3e119b8a46486740e0ca5a730766e42c066c77dbd6fb91e3b62310a0", "plpgsql", "v", "trigger", true, false, false, false},
+		{"kaname.bind_membership_generation()", "6820adf40b623d6f79b3d368a74c7f69faf2ed591127f6aed00a4e51ac8e8608", "plpgsql", "v", "trigger", true, false, false, false},
+		{"kaname_history.login_basis(text,text)", "7099098d4ad2d9f5f6f4f2ff68bcbf113f1a0df7639efd927cd5a0d84a18f802", "sql", "s", "uuid", false, true, false, false},
+		{"kaname.membership_access_allowed(text,text)", "1377d1aeb370e89d770d63890c70066a10a714ac230a953ebe112fdf1a2d0ea9", "sql", "s", "bool", true, false, false, true},
+		{"kaname.membership_generation_matches(text,text,uuid)", "0eec6d45481717361dd8923af6500efb1df5a7f8f5511598c1dc4bab20505365", "sql", "s", "bool", true, true, false, true},
+		{"kaname.operation_live_session(text,text,text)", "e55619d455838909ad2984b25411d58d275f19188d75f3759fe2b70a0c1681a1", "sql", "s", "record", false, false, true, true},
+		{"kaname_history.binding(text,text,text)", "303d637c8acad651faa96ea6f237c3eda8c3acb3f9a55b937962a89779d0a68e", "sql", "s", "jsonb", false, true, false, false},
+		{"kaname_history.queue_page_changes()", "f6db8927b637a3d6cbc26cda0db813e7e630e68732089f466a9982fd9a0b508c", "plpgsql", "v", "trigger", true, false, false, false},
+		{"kaname_history.page_scopes(text,jsonb,boolean)", "f5c20b26135264a19faa8620f5500ea22c05d8b5f477734944b86282df9bab1a", "plpgsql", "s", "text", false, false, true, false},
+		{"kaname_history.flush_page_changes()", "b4cf8c501e5c3e223c4d2af1191db218628a2d44758fee3ff136d1c1856228fe", "plpgsql", "v", "trigger", true, false, false, false},
+		{"kaname.read_page_visibility(text,text[])", "3b2221a8f2371e8e9a480418a5dadcde089bdbcc446ac09ea55c091f6cc76d18", "plpgsql", "s", "text", true, false, false, true},
+		{"kaname_history.membership_expansion(text,text)", "2306a58bb1bdcaecb83379448781d17972ea7a5b49e57aa61d7192b28224e6f4", "plpgsql", "v", "void", false, true, false, false},
+		{"kaname_history.record_membership_access(text,bytea,text,text,text,text,uuid,bigint,boolean,text)", "389a08e326d3a8abb445d9661b061267f26ee368c39154a213e4831c49677b99", "plpgsql", "v", "text", false, true, false, false},
+	} {
+		var source string
+		var exact bool
+		require.NoError(t, q.QueryRow(ctx, `SELECT p.prosrc,
+    p.prokind='f' AND l.lanname=$2 AND p.provolatile::text=$3
+    AND p.prosecdef=$4 AND p.proisstrict=$5 AND p.proretset=$6
+    AND p.prorettype=pg_catalog.to_regtype('pg_catalog.'||$8) AND p.pronargdefaults=0 AND p.provariadic=0
+    AND p.prosupport=0 AND p.protrftypes IS NULL AND p.probin IS NULL AND p.prosqlbody IS NULL
+    AND p.proparallel='u' AND NOT p.proleakproof
+    AND p.proowner=n.nspowner
+    AND p.proowner=(SELECT relowner FROM pg_catalog.pg_class WHERE oid='kaname.authority_writer_protocol'::regclass)
+    AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+    AND NOT EXISTS (SELECT FROM pg_catalog.pg_proc sibling
+        WHERE sibling.pronamespace=p.pronamespace AND sibling.proname=p.proname AND sibling.oid<>p.oid)
+    AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+        WHERE a.grantee<>p.proowner AND
+              (NOT $7::boolean OR a.grantee<>0 OR a.grantor<>p.proowner OR a.is_grantable OR a.privilege_type<>'EXECUTE'))
+    AND (NOT $7::boolean OR EXISTS (SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+        WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))
+ FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+ JOIN pg_catalog.pg_language l ON l.oid=p.prolang
+ WHERE p.oid=pg_catalog.to_regprocedure($1)`, f.signature, f.language, f.volatility,
+			f.definer, f.strict, f.returnsSet, f.exported, f.result).Scan(&source, &exact), "%s", f.signature)
+		assert.Equal(t, f.digest, fmt.Sprintf("%x", sha256.Sum256([]byte(source))), "тело callback %s", f.signature)
+		assert.True(t, exact, "метаданные callback %s", f.signature)
 	}
 }

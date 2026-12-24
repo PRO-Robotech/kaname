@@ -43,9 +43,9 @@ func (u *GetGrantDelegationUseCase) WithRelationStore(relations clients.Relation
 	return u
 }
 
-// Execute — форма идентификатора первой; несуществующее делегирование и отказ в
-// праве отвечают побайтово одинаково (скрытие существования). Право — делегат
-// либо право выдавать на аккаунте делегирования.
+// Execute читает делегирование в области входа. Для чтения требуется право
+// выдавать на аккаунте делегирования либо право делегата на собственную запись.
+// Отказ и отсутствие делегирования дают один ответ.
 func (u *GetGrantDelegationUseCase) Execute(ctx context.Context, id domain.GrantDelegationID) (domain.GrantDelegation, error) {
 	if err := authzguard.RequireAuthenticated(ctx); err != nil {
 		return domain.GrantDelegation{}, err
@@ -59,9 +59,16 @@ func (u *GetGrantDelegationUseCase) Execute(ctx context.Context, id domain.Grant
 	}
 	defer view.Close(ctx)
 
+	login, err := requireDelegationReadLogin(ctx, view)
+	if err != nil {
+		return domain.GrantDelegation{}, err
+	}
 	d, err := loadDelegation(ctx, view.Repo, id)
 	if err != nil {
 		return domain.GrantDelegation{}, err
+	}
+	if !login.Allows(d.AccountID) {
+		return domain.GrantDelegation{}, authzguard.PermissionDenied()
 	}
 	caller := operations.PrincipalFromContext(ctx)
 	if d.IsDelegate(caller.Type, caller.ID) {
@@ -71,6 +78,17 @@ func (u *GetGrantDelegationUseCase) Execute(ctx context.Context, id domain.Grant
 		return domain.GrantDelegation{}, err
 	}
 	return d, nil
+}
+
+func requireDelegationReadLogin(ctx context.Context, view shared.ResourceRead) (authzguard.ReadLogin, error) {
+	login, ok, err := authzguard.ResolveReadLogin(ctx, view.OperationSessions())
+	if err != nil {
+		return authzguard.ReadLogin{}, shared.MapRepoErr(err)
+	}
+	if !ok {
+		return authzguard.ReadLogin{}, authzguard.PermissionDenied()
+	}
+	return login, nil
 }
 
 // validateDelegationID — форма идентификатора делегирования: `INVALID_ARGUMENT`

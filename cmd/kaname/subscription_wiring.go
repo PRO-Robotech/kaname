@@ -64,7 +64,8 @@ func buildSubscriptionServer(
 	// списков. Своим он потому, что несёт ветвь снятия, которой списку не нужно
 	// и которой он не достигает: список возвращает только живые строки.
 	narrower := listnarrow.New(
-		subscriptionjournal.NewNarrowClient(door, subscriptionjournal.NewPoolRemovalScopes(pool)).WithPublications(publications),
+		subscriptionjournal.NewNarrowClient(door, subscriptionjournal.NewPoolRemovalScopes(pool)).
+			WithPublications(publications).WithLiveProjects(decisions),
 		listnarrow.Config{Relations: subscriptionNarrowRelations()},
 	).WithLogger(logger)
 

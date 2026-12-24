@@ -56,13 +56,16 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
+	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/principalwire"
 
 	accessbindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	groupapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
@@ -76,6 +79,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/edgecredential"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/manifest/roleexport"
@@ -247,7 +251,7 @@ func (w *sacWorld) buildSACHandlers() {
 	issue.WithAuditEmitter(kanamepg.NewAuditOutboxEmitter(w.pool))
 	revoke := sakeysapp.NewRevokeSAKeyUseCase(keyRepo, kanamepg.NewPoolTxBeginner(w.pool), ops)
 	revoke.WithAuditEmitter(kanamepg.NewAuditOutboxEmitter(w.pool))
-	w.keys = sakeysapp.NewHandler(issue, revoke, sakeysapp.NewListSAKeysUseCase(keyRepo))
+	w.keys = sakeysapp.NewHandler(issue, revoke, kanamepg.NewPrimaryAccountDecisions(w.pool, w.plans()))
 
 	w.prjx = projectapp.NewHandler(
 		projectapp.NewCreateProjectUseCase(repo, ops).WithRelationStore(door, nil),
@@ -517,9 +521,21 @@ func (w *sacWorld) keyRevoke(ctx context.Context, sva, key string) sacOp {
 // keyList — действующие ключи учётки через дверь.
 func (w *sacWorld) keyList(ctx context.Context, sva string) ([]string, error) {
 	req := &iamv1.ListSAKeysRequest{ServiceAccountId: sva, PageSize: 1000}
-	out, _, err := w.viaSACDoor(ctx, sacMethodKeyList, req, func(ctx context.Context) (any, error) {
-		return w.keys.List(ctx, req)
+	p := operations.PrincipalFromContext(ctx)
+	incoming := metadata.NewIncomingContext(w.ctx, metadata.Pairs(
+		principalwire.MetaPrincipalType, p.Type, principalwire.MetaPrincipalID, p.ID))
+	info := &grpc.UnaryServerInfo{FullMethod: sacMethodKeyList}
+	call := grpc.UnaryHandler(func(c context.Context, _ any) (any, error) {
+		return w.keys.List(c, req)
 	})
+	chain := append(grpcsrv.PrincipalExtractUnary(grpcsrv.NewTrustDomain(""), grpcsrv.NewTrustedForwarders()), edgecredential.Unary(), w.door)
+	for i := len(chain) - 1; i >= 0; i-- {
+		interceptor, next := chain[i], call
+		call = func(c context.Context, in any) (any, error) {
+			return interceptor(c, in, info, next)
+		}
+	}
+	out, err := call(incoming, req)
 	if err != nil {
 		return nil, err
 	}

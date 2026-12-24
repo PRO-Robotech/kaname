@@ -56,23 +56,24 @@ func (r *OperationRepo) Create(ctx context.Context, op operations.Operation) err
 	if p == (operations.Principal{}) {
 		p = operations.PrincipalFromContext(ctx)
 	}
-	return r.create(ctx, op, p, false)
+	return r.create(ctx, op, p, false, nil)
 }
 func (r *OperationRepo) CreateWithPrincipal(ctx context.Context, op operations.Operation, p operations.Principal) error {
-	return r.create(ctx, op, p, true)
+	return r.create(ctx, op, p, true, nil)
 }
 
 // A trusted internal task without a public login can still record its work.
 // It cannot mint a readable public receipt just by naming a principal.
-func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p operations.Principal, explicit bool) error {
+func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p operations.Principal, explicit bool, execution *operationExecutionLogin) error {
 	// Only the dedicated operator path may create a transition. A generic
 	// admission has no session, revision or idempotency proof for the worker.
-	if op.Metadata.MessageIs(&iamv1.SuspendAccountMetadata{}) || op.Metadata.MessageIs(&iamv1.ResumeAccountMetadata{}) {
+	if op.Metadata.MessageIs(&iamv1.SuspendAccountMetadata{}) || op.Metadata.MessageIs(&iamv1.ResumeAccountMetadata{}) ||
+		op.Metadata.MessageIs(&iamv1.SuspendMembershipMetadata{}) || op.Metadata.MessageIs(&iamv1.ResumeMembershipMetadata{}) {
 		return authzguard.PermissionDenied()
 	}
 	caller, verified := authzguard.VerifiedPublicPrincipal(ctx)
 	if !verified {
-		if callerorigin.IsPresentedCredential(ctx) {
+		if execution != nil || callerorigin.IsPresentedCredential(ctx) {
 			return authzguard.PermissionDenied()
 		}
 		if explicit {
@@ -92,6 +93,9 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 	}
 	if !ok {
 		return authzguard.PermissionDenied()
+	}
+	if execution != nil && login.Session != "" {
+		*execution = operationExecutionLogin{session: string(login.Session), issuance: login.CredentialID}
 	}
 	command, ok := shared.OperationCommandAtAdmission(ctx, op.Metadata)
 	if !ok {
@@ -122,6 +126,7 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 		"object_type": command.Object.Type, "object_id": command.Object.ID,
 		"write_proof": operationCreationDigest(ctx, op.ID), "proposed": proposed, "mirror": command.Mirror, "session": string(login.Session),
 		"global": login.Scope.Global, "account": string(login.Scope.AccountID),
+		"capture": execution != nil && login.Session != "", "issuance": login.CredentialID,
 	}
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -231,7 +236,9 @@ WITH source AS (
      ON t.account_id=m.parent_account_id
   WHERE @mirror AND m.object_type=@source_type AND m.object_id=@source_id
 ), candidate AS (
- SELECT s.* FROM source s
+ SELECT s.*, CASE WHEN @capture THEN
+     kaname.operation_session_stamp(@id,@subject_id,@session,@issuance,s.account_id)
+   END AS execution_login FROM source s
   WHERE (@global OR s.account_id=@account)
     AND ((@session='' AND @global) OR EXISTS (
       SELECT FROM kaname.operation_live_session(@subject_id,@session,NULL) l
@@ -245,6 +252,7 @@ const lockAdmissionScopeSQL = operationSourceSQL + `
 
 const admitOperationSQL = operationSourceSQL + `, allowed AS (
  SELECT s.* FROM candidate s WHERE to_jsonb(s)=@held::jsonb
+     AND (NOT @capture OR s.execution_login IS NOT NULL)
 ), pending AS (
  INSERT INTO kaname.operations
   (id,description,created_at,created_by,modified_at,done,metadata_type,metadata_data,resource_id,account_id,
@@ -256,8 +264,8 @@ const admitOperationSQL = operationSourceSQL + `, allowed AS (
 )
 INSERT INTO kaname.operation_admissions
  (operation_id,issued_at,principal_type,principal_id,metadata_type,target_type,target_id,
-  target_generation,account_id,account_generation,project_id,project_generation,proposed,mirror,write_proof)
+  target_generation,account_id,account_generation,project_id,project_generation,proposed,mirror,write_proof,execution_login)
 SELECT p.id,p.created_at,p.principal_type,p.principal_id,p.metadata_type,@object_type,@object_id,
        CASE WHEN NOT @proposed THEN a.generation END,a.account_id,a.account_generation,
-       a.project_id,a.project_generation,@proposed,@mirror,@write_proof
+       a.project_id,a.project_generation,@proposed,@mirror,@write_proof,a.execution_login
   FROM pending p CROSS JOIN allowed a`

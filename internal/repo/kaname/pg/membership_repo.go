@@ -104,11 +104,39 @@ const membershipCols = `m.id, m.account_id, COALESCE(a.name, ''), m.user_id, m.s
 const membershipFrom = `FROM memberships m JOIN accounts a ON a.id = m.account_id
  JOIN kaname.active_account_ids live_account ON live_account.account_id = m.account_id`
 
+// A historical create result is a snapshot of the invitation. Only live
+// reads attach current suspension information on the same transaction.
+const membershipReadCols = membershipCols + `, access_view.suspended, access_view.revision`
+const membershipReadFrom = membershipFrom + `
+ LEFT JOIN LATERAL kaname.membership_access_status(m.account_id,m.user_id,m.id) access_view ON true`
+
+func membershipDestination(m *domain.Membership) []any {
+	return []any{&m.ID, &m.AccountID, &m.AccountName, &m.UserID, &m.State,
+		&m.InvitedBy, &m.CreatedAt, &m.UpdatedAt}
+}
+
 func scanMembership(row pgx.Row) (domain.Membership, error) {
 	var m domain.Membership
-	err := row.Scan(&m.ID, &m.AccountID, &m.AccountName, &m.UserID, &m.State,
-		&m.InvitedBy, &m.CreatedAt, &m.UpdatedAt)
+	err := row.Scan(membershipDestination(&m)...)
 	return m, err
+}
+
+func scanCurrentMembership(row pgx.Row) (domain.Membership, error) {
+	var m domain.Membership
+	var suspended *bool
+	var revision *int64
+	if err := row.Scan(append(membershipDestination(&m), &suspended, &revision)...); err != nil {
+		return domain.Membership{}, err
+	}
+	if m.State == domain.MembershipStateActive {
+		if suspended == nil || revision == nil || *revision < 0 {
+			return domain.Membership{}, iamerr.ErrUnavailable
+		}
+		m.Access = &domain.MembershipAccessStatus{Suspended: *suspended, Revision: *revision}
+	} else if suspended != nil || revision != nil {
+		return domain.Membership{}, iamerr.ErrUnavailable
+	}
+	return m, nil
 }
 
 func (r *membershipReader) Get(
@@ -121,8 +149,8 @@ func (r *membershipReader) Get(
 		return domain.Membership{}, iamerr.Wrapf(iamerr.ErrInvalidArg, "Illegal argument account_id")
 	}
 	q := fmt.Sprintf(`SELECT %s %s WHERE m.account_id = $1 AND m.id = $2`,
-		membershipCols, membershipFrom)
-	m, err := scanMembership(r.tx.QueryRow(ctx, q, string(accountID), string(id)))
+		membershipReadCols, membershipReadFrom)
+	m, err := scanCurrentMembership(r.tx.QueryRow(ctx, q, string(accountID), string(id)))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			// ОДИН И ТОТ ЖЕ текст для двух положений — «членство чужого аккаунта»
@@ -195,7 +223,7 @@ func (r *membershipReader) List(
 	// равенство по аккаунту, за ним ключи курсора подряд и в согласованном
 	// направлении.
 	q := fmt.Sprintf(`SELECT %s %s WHERE %s ORDER BY m.created_at ASC, m.id ASC LIMIT $%d`,
-		membershipCols, membershipFrom, strings.Join(conditions, " AND "), argIdx)
+		membershipReadCols, membershipReadFrom, strings.Join(conditions, " AND "), argIdx)
 	args = append(args, pageSize+1)
 
 	rows, err := r.tx.Query(ctx, q, args...)
@@ -206,7 +234,7 @@ func (r *membershipReader) List(
 
 	out := []domain.Membership{}
 	for rows.Next() {
-		m, serr := scanMembership(rows)
+		m, serr := scanCurrentMembership(rows)
 		if serr != nil {
 			return nil, "", mapErr(serr, "", "")
 		}
@@ -268,7 +296,7 @@ func (r *membershipReader) ListMine(
 	// `memberships_user_cursor_idx (user_id, created_at, id)`: ведущее
 	// равенство по человеку, за ним ключи курсора подряд.
 	q := fmt.Sprintf(`SELECT %s %s WHERE %s ORDER BY m.created_at ASC, m.id ASC LIMIT $%d`,
-		membershipCols, membershipFrom, strings.Join(conditions, " AND "), argIdx)
+		membershipReadCols, membershipReadFrom, strings.Join(conditions, " AND "), argIdx)
 	args = append(args, pageSize+1)
 
 	rows, err := r.tx.Query(ctx, q, args...)
@@ -279,7 +307,7 @@ func (r *membershipReader) ListMine(
 
 	out := []domain.Membership{}
 	for rows.Next() {
-		m, serr := scanMembership(rows)
+		m, serr := scanCurrentMembership(rows)
 		if serr != nil {
 			return nil, "", mapErr(serr, "", "")
 		}

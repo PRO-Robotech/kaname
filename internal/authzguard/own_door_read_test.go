@@ -100,6 +100,13 @@ func TestOwnDoorChecksPointReadLoginOnTheDecisionSnapshot(t *testing.T) {
 		miss                     string
 	}{
 		{iamv1.AccessBindingService_Get_FullMethodName, "iam_access_binding:" + binding, "v_get", &iamv1.GetAccessBindingRequest{AccessBindingId: binding}, "AccessBinding " + binding + " not found"},
+		{iamv1.AccessBindingService_ListByScope_FullMethodName, "project:" + victimProject, "viewer", &iamv1.ListAccessBindingsByScopeRequest{
+			ScopeType: "iam.project", ScopeId: victimProject, ResourceType: "account", ResourceId: accountB,
+		}, "permission denied"},
+		{iamv1.AccessBindingService_ListAssignableRoles_FullMethodName, "project:" + victimProject, "viewer", &iamv1.ListAssignableRolesRequest{
+			ScopeType: "iam.project", ScopeId: victimProject, ResourceType: "account", ResourceId: accountB,
+		}, "permission denied"},
+		{iamv1.AccessBindingService_ListByAccount_FullMethodName, "account:" + accountA, "v_list", &iamv1.ListAccessBindingsByAccountRequest{AccountId: accountA}, "permission denied"},
 		{iamv1.AccountService_Get_FullMethodName, "account:" + accountA, "v_get", &iamv1.GetAccountRequest{AccountId: accountA}, "Account " + accountA + " not found"},
 		{iamv1.GroupService_Get_FullMethodName, "iam_group:" + group, "v_get", &iamv1.GetGroupRequest{GroupId: group}, "Group " + group + " not found"},
 		{iamv1.GroupService_ListMembers_FullMethodName, "iam_group:" + group, "v_list", &iamv1.ListGroupMembersRequest{GroupId: group}, "permission denied"},

@@ -16,6 +16,7 @@ import (
 
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationchange"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -142,7 +143,8 @@ func (u *UpdateServiceAccountUseCase) Execute(ctx context.Context, in UpdateServ
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(ctx, op); err != nil {
+	worker, change, err := operationchange.AdmitResourceChange(ctx, u.opsRepo, op)
+	if err != nil {
 		return nil, err
 	}
 	maskCopy := append([]string(nil), in.UpdateMask...)
@@ -159,9 +161,9 @@ func (u *UpdateServiceAccountUseCase) Execute(ctx context.Context, in UpdateServ
 	}
 	changedCopy := append([]string{}, changed...)
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	operations.Run(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, principal)
-		return u.doUpdate(ctx, target, maskCopy, actor, changedCopy)
+		return u.doUpdate(ctx, target, maskCopy, actor, changedCopy, change)
 	})
 	return &op, nil
 }
@@ -187,13 +189,25 @@ func (u *UpdateServiceAccountUseCase) Execute(ctx context.Context, in UpdateServ
 // that the service-account row is durable, never that its tuples converged. The
 // co-committed reconcile event above and the periodic sweep stay the at-least-once
 // backstop, so this changes WHEN the revoke is observed, not WHETHER it happens.
-func (u *UpdateServiceAccountUseCase) doUpdate(ctx context.Context, sa domain.ServiceAccount, mask []string, actor string, changed []string) (*anypb.Any, error) {
+func (u *UpdateServiceAccountUseCase) doUpdate(ctx context.Context, sa domain.ServiceAccount, mask []string, actor string, changed []string, change kanamerepo.ResourceChange) (*anypb.Any, error) {
 	type updateResult struct {
 		resource domain.ServiceAccount
 		changed  []string
+		reply    *anypb.Any
 	}
 	updated, err := shared.DoWithWriteTx(ctx, u.metadataRepo(sa, mask),
 		func(ctx context.Context, w Writer) (updateResult, error) {
+			finish, err := change(ctx, w, domain.ResourceRef{Type: "iam.serviceAccount", ID: string(sa.ID)}, sa.AccountID)
+			if err != nil {
+				return updateResult{}, err
+			}
+			result := func(value domain.ServiceAccount, fields []string) (updateResult, error) {
+				reply, err := marshalSA(value)
+				if err != nil {
+					return updateResult{}, err
+				}
+				return updateResult{resource: value, changed: fields, reply: reply}, finish(ctx, reply)
+			}
 			attemptChanged := append([]string(nil), changed...)
 			if u.metadataRequired(mask) {
 				effects, ok := w.(kanamerepo.MetadataUpdateEffects)
@@ -203,7 +217,10 @@ func (u *UpdateServiceAccountUseCase) doUpdate(ctx context.Context, sa domain.Se
 				attemptChanged = append([]string(nil), effects.MetadataChangedFields()...)
 				if mask != nil && len(mask) == 0 {
 					current, err := w.ServiceAccounts().Get(ctx, sa.ID)
-					return updateResult{resource: current}, err
+					if err != nil {
+						return updateResult{}, err
+					}
+					return result(current, nil)
 				}
 			}
 			upd, uerr := w.ServiceAccountsW().Update(ctx, sa, mask)
@@ -211,7 +228,7 @@ func (u *UpdateServiceAccountUseCase) doUpdate(ctx context.Context, sa domain.Se
 				return updateResult{}, uerr
 			}
 			if len(attemptChanged) == 0 {
-				return updateResult{resource: upd, changed: attemptChanged}, nil
+				return result(upd, attemptChanged)
 			}
 			if aerr := w.EmitAuditEvent(ctx, service.AuditEvent{
 				EventType:       auditEventServiceAccountUpdated,
@@ -236,7 +253,7 @@ func (u *UpdateServiceAccountUseCase) doUpdate(ctx context.Context, sa domain.Se
 					return updateResult{}, rerr
 				}
 			}
-			return updateResult{resource: upd, changed: attemptChanged}, nil
+			return result(upd, attemptChanged)
 		})
 	if err != nil {
 		return nil, err
@@ -255,7 +272,7 @@ func (u *UpdateServiceAccountUseCase) doUpdate(ctx context.Context, sa domain.Se
 			}
 		})
 	}
-	return marshalSA(updated.resource)
+	return updated.reply, nil
 }
 
 // Смена любой карты меток может изменить selector membership.

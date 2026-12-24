@@ -177,7 +177,7 @@ func membershipProfileQuery(in QueryMany, parents, relations []string) (string, 
 	if err != nil || table == "" {
 		return "", nil, "", fmt.Errorf("relverdict: membership needs the native user label source")
 	}
-	grant, fact, err := armsFor("o.user_id", scopeJoinMark, membershipScopeJoin, false)
+	grant, fact, err := armsFor("o.user_id", scopeJoinMark, membershipScopeJoin, "o.account_id", false)
 	if err != nil {
 		return "", nil, "", err
 	}

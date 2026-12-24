@@ -28,6 +28,98 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type SuspendMembershipRequest_Reason int32
+
+const (
+	SuspendMembershipRequest_REASON_UNSPECIFIED SuspendMembershipRequest_Reason = 0
+	SuspendMembershipRequest_REASON_ABUSE       SuspendMembershipRequest_Reason = 1
+)
+
+// Enum value maps for SuspendMembershipRequest_Reason.
+var (
+	SuspendMembershipRequest_Reason_name = map[int32]string{
+		0: "REASON_UNSPECIFIED",
+		1: "REASON_ABUSE",
+	}
+	SuspendMembershipRequest_Reason_value = map[string]int32{
+		"REASON_UNSPECIFIED": 0,
+		"REASON_ABUSE":       1,
+	}
+)
+
+func (x SuspendMembershipRequest_Reason) Enum() *SuspendMembershipRequest_Reason {
+	p := new(SuspendMembershipRequest_Reason)
+	*p = x
+	return p
+}
+
+func (x SuspendMembershipRequest_Reason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SuspendMembershipRequest_Reason) Descriptor() protoreflect.EnumDescriptor {
+	return file_kaname_cloud_iam_v1_membership_service_proto_enumTypes[0].Descriptor()
+}
+
+func (SuspendMembershipRequest_Reason) Type() protoreflect.EnumType {
+	return &file_kaname_cloud_iam_v1_membership_service_proto_enumTypes[0]
+}
+
+func (x SuspendMembershipRequest_Reason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SuspendMembershipRequest_Reason.Descriptor instead.
+func (SuspendMembershipRequest_Reason) EnumDescriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{2, 0}
+}
+
+type ResumeMembershipRequest_Reason int32
+
+const (
+	ResumeMembershipRequest_REASON_UNSPECIFIED    ResumeMembershipRequest_Reason = 0
+	ResumeMembershipRequest_REASON_ABUSE_RESOLVED ResumeMembershipRequest_Reason = 1
+)
+
+// Enum value maps for ResumeMembershipRequest_Reason.
+var (
+	ResumeMembershipRequest_Reason_name = map[int32]string{
+		0: "REASON_UNSPECIFIED",
+		1: "REASON_ABUSE_RESOLVED",
+	}
+	ResumeMembershipRequest_Reason_value = map[string]int32{
+		"REASON_UNSPECIFIED":    0,
+		"REASON_ABUSE_RESOLVED": 1,
+	}
+)
+
+func (x ResumeMembershipRequest_Reason) Enum() *ResumeMembershipRequest_Reason {
+	p := new(ResumeMembershipRequest_Reason)
+	*p = x
+	return p
+}
+
+func (x ResumeMembershipRequest_Reason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ResumeMembershipRequest_Reason) Descriptor() protoreflect.EnumDescriptor {
+	return file_kaname_cloud_iam_v1_membership_service_proto_enumTypes[1].Descriptor()
+}
+
+func (ResumeMembershipRequest_Reason) Type() protoreflect.EnumType {
+	return &file_kaname_cloud_iam_v1_membership_service_proto_enumTypes[1]
+}
+
+func (x ResumeMembershipRequest_Reason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ResumeMembershipRequest_Reason.Descriptor instead.
+func (ResumeMembershipRequest_Reason) EnumDescriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{3, 0}
+}
+
 type CreateMembershipRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Аккаунт, в который приглашают. ОБЯЗАТЕЛЕН: пустое значение — синхронный
@@ -172,6 +264,245 @@ func (x *CreateMembershipMetadata) GetUserId() string {
 	return ""
 }
 
+type SuspendMembershipRequest struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	AccountId    string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	MembershipId string                 `protobuf:"bytes,2,opt,name=membership_id,json=membershipId,proto3" json:"membership_id,omitempty"`
+	// Required. Only REASON_ABUSE is supported.
+	Reason SuspendMembershipRequest_Reason `protobuf:"varint,3,opt,name=reason,proto3,enum=kaname.cloud.iam.v1.SuspendMembershipRequest_Reason" json:"reason,omitempty"`
+	// Required. Reuse only for the same command by the same operator.
+	// Use 1 to 128 ASCII letters, digits, hyphens or underscores.
+	IdempotencyKey string `protobuf:"bytes,4,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *SuspendMembershipRequest) Reset() {
+	*x = SuspendMembershipRequest{}
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SuspendMembershipRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SuspendMembershipRequest) ProtoMessage() {}
+
+func (x *SuspendMembershipRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SuspendMembershipRequest.ProtoReflect.Descriptor instead.
+func (*SuspendMembershipRequest) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *SuspendMembershipRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *SuspendMembershipRequest) GetMembershipId() string {
+	if x != nil {
+		return x.MembershipId
+	}
+	return ""
+}
+
+func (x *SuspendMembershipRequest) GetReason() SuspendMembershipRequest_Reason {
+	if x != nil {
+		return x.Reason
+	}
+	return SuspendMembershipRequest_REASON_UNSPECIFIED
+}
+
+func (x *SuspendMembershipRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type ResumeMembershipRequest struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	AccountId    string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	MembershipId string                 `protobuf:"bytes,2,opt,name=membership_id,json=membershipId,proto3" json:"membership_id,omitempty"`
+	// Required. Only REASON_ABUSE_RESOLVED is supported.
+	Reason ResumeMembershipRequest_Reason `protobuf:"varint,3,opt,name=reason,proto3,enum=kaname.cloud.iam.v1.ResumeMembershipRequest_Reason" json:"reason,omitempty"`
+	// Same requirements and key space as Suspend.
+	IdempotencyKey string `protobuf:"bytes,4,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	// Required. Must equal the positive revision of the suspended access.
+	ExpectedRevision int64 `protobuf:"varint,5,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ResumeMembershipRequest) Reset() {
+	*x = ResumeMembershipRequest{}
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResumeMembershipRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResumeMembershipRequest) ProtoMessage() {}
+
+func (x *ResumeMembershipRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResumeMembershipRequest.ProtoReflect.Descriptor instead.
+func (*ResumeMembershipRequest) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *ResumeMembershipRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *ResumeMembershipRequest) GetMembershipId() string {
+	if x != nil {
+		return x.MembershipId
+	}
+	return ""
+}
+
+func (x *ResumeMembershipRequest) GetReason() ResumeMembershipRequest_Reason {
+	if x != nil {
+		return x.Reason
+	}
+	return ResumeMembershipRequest_REASON_UNSPECIFIED
+}
+
+func (x *ResumeMembershipRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+func (x *ResumeMembershipRequest) GetExpectedRevision() int64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
+}
+
+// Only the account anchor is included in public operation metadata.
+type SuspendMembershipMetadata struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SuspendMembershipMetadata) Reset() {
+	*x = SuspendMembershipMetadata{}
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SuspendMembershipMetadata) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SuspendMembershipMetadata) ProtoMessage() {}
+
+func (x *SuspendMembershipMetadata) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SuspendMembershipMetadata.ProtoReflect.Descriptor instead.
+func (*SuspendMembershipMetadata) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *SuspendMembershipMetadata) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+type ResumeMembershipMetadata struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResumeMembershipMetadata) Reset() {
+	*x = ResumeMembershipMetadata{}
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResumeMembershipMetadata) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResumeMembershipMetadata) ProtoMessage() {}
+
+func (x *ResumeMembershipMetadata) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResumeMembershipMetadata.ProtoReflect.Descriptor instead.
+func (*ResumeMembershipMetadata) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ResumeMembershipMetadata) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
 type GetMembershipRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Аккаунт, в котором читается членство. ОБЯЗАТЕЛЕН: он и есть объект, про
@@ -185,7 +516,7 @@ type GetMembershipRequest struct {
 
 func (x *GetMembershipRequest) Reset() {
 	*x = GetMembershipRequest{}
-	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[2]
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -197,7 +528,7 @@ func (x *GetMembershipRequest) String() string {
 func (*GetMembershipRequest) ProtoMessage() {}
 
 func (x *GetMembershipRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[2]
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -210,7 +541,7 @@ func (x *GetMembershipRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMembershipRequest.ProtoReflect.Descriptor instead.
 func (*GetMembershipRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{2}
+	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *GetMembershipRequest) GetAccountId() string {
@@ -253,7 +584,7 @@ type ListMembershipsRequest struct {
 
 func (x *ListMembershipsRequest) Reset() {
 	*x = ListMembershipsRequest{}
-	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[3]
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -265,7 +596,7 @@ func (x *ListMembershipsRequest) String() string {
 func (*ListMembershipsRequest) ProtoMessage() {}
 
 func (x *ListMembershipsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[3]
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -278,7 +609,7 @@ func (x *ListMembershipsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMembershipsRequest.ProtoReflect.Descriptor instead.
 func (*ListMembershipsRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{3}
+	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ListMembershipsRequest) GetAccountId() string {
@@ -327,7 +658,7 @@ type ListMembershipsResponse struct {
 
 func (x *ListMembershipsResponse) Reset() {
 	*x = ListMembershipsResponse{}
-	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[4]
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -339,7 +670,7 @@ func (x *ListMembershipsResponse) String() string {
 func (*ListMembershipsResponse) ProtoMessage() {}
 
 func (x *ListMembershipsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[4]
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -352,7 +683,7 @@ func (x *ListMembershipsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMembershipsResponse.ProtoReflect.Descriptor instead.
 func (*ListMembershipsResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{4}
+	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ListMembershipsResponse) GetMemberships() []*Membership {
@@ -383,7 +714,7 @@ type ListMyMembershipsRequest struct {
 
 func (x *ListMyMembershipsRequest) Reset() {
 	*x = ListMyMembershipsRequest{}
-	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[5]
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -395,7 +726,7 @@ func (x *ListMyMembershipsRequest) String() string {
 func (*ListMyMembershipsRequest) ProtoMessage() {}
 
 func (x *ListMyMembershipsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[5]
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -408,7 +739,7 @@ func (x *ListMyMembershipsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMyMembershipsRequest.ProtoReflect.Descriptor instead.
 func (*ListMyMembershipsRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{5}
+	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ListMyMembershipsRequest) GetPageSize() int64 {
@@ -444,7 +775,7 @@ type ListMyMembershipsResponse struct {
 
 func (x *ListMyMembershipsResponse) Reset() {
 	*x = ListMyMembershipsResponse{}
-	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[6]
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -456,7 +787,7 @@ func (x *ListMyMembershipsResponse) String() string {
 func (*ListMyMembershipsResponse) ProtoMessage() {}
 
 func (x *ListMyMembershipsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[6]
+	mi := &file_kaname_cloud_iam_v1_membership_service_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -469,7 +800,7 @@ func (x *ListMyMembershipsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMyMembershipsResponse.ProtoReflect.Descriptor instead.
 func (*ListMyMembershipsResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{6}
+	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ListMyMembershipsResponse) GetMemberships() []*Membership {
@@ -502,7 +833,32 @@ const file_kaname_cloud_iam_v1_membership_service_proto_rawDesc = "" +
 	"\x18CreateMembershipMetadata\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x17\n" +
-	"\auser_id\x18\x02 \x01(\tR\x06userId\"Z\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\"\x89\x02\n" +
+	"\x18SuspendMembershipRequest\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12#\n" +
+	"\rmembership_id\x18\x02 \x01(\tR\fmembershipId\x12L\n" +
+	"\x06reason\x18\x03 \x01(\x0e24.kaname.cloud.iam.v1.SuspendMembershipRequest.ReasonR\x06reason\x12'\n" +
+	"\x0fidempotency_key\x18\x04 \x01(\tR\x0eidempotencyKey\"2\n" +
+	"\x06Reason\x12\x16\n" +
+	"\x12REASON_UNSPECIFIED\x10\x00\x12\x10\n" +
+	"\fREASON_ABUSE\x10\x01\"\xbd\x02\n" +
+	"\x17ResumeMembershipRequest\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12#\n" +
+	"\rmembership_id\x18\x02 \x01(\tR\fmembershipId\x12K\n" +
+	"\x06reason\x18\x03 \x01(\x0e23.kaname.cloud.iam.v1.ResumeMembershipRequest.ReasonR\x06reason\x12'\n" +
+	"\x0fidempotency_key\x18\x04 \x01(\tR\x0eidempotencyKey\x12+\n" +
+	"\x11expected_revision\x18\x05 \x01(\x03R\x10expectedRevision\";\n" +
+	"\x06Reason\x12\x16\n" +
+	"\x12REASON_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15REASON_ABUSE_RESOLVED\x10\x01\":\n" +
+	"\x19SuspendMembershipMetadata\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\"9\n" +
+	"\x18ResumeMembershipMetadata\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\"Z\n" +
 	"\x14GetMembershipRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12#\n" +
@@ -523,13 +879,21 @@ const file_kaname_cloud_iam_v1_membership_service_proto_rawDesc = "" +
 	"page_token\x18\x02 \x01(\tR\tpageToken\"\x86\x01\n" +
 	"\x19ListMyMembershipsResponse\x12A\n" +
 	"\vmemberships\x18\x01 \x03(\v2\x1f.kaname.cloud.iam.v1.MembershipR\vmemberships\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\xd6\x06\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\x9b\v\n" +
 	"\x11MembershipService\x12\xe1\x01\n" +
 	"\x06Create\x12,.kaname.cloud.iam.v1.CreateMembershipRequest\x1a\x1c.corelib.operation.Operation\"\x8a\x01\x8a\xb5\x18\x16iam.memberships.create\x92\xb5\x18\x06editor\x9a\xb5\x18\x15\n" +
 	"\aaccount\x12\n" +
 	"account_id\xa2\xb5\x18\x012\xb2\xd2*&\n" +
 	"\x18CreateMembershipMetadata\x12\n" +
-	"Membership\x82\xd3\xe4\x93\x02\x18:\x01*\"\x13/iam/v1/memberships\x12\xd4\x01\n" +
+	"Membership\x82\xd3\xe4\x93\x02\x18:\x01*\"\x13/iam/v1/memberships\x12\xa6\x02\n" +
+	"\aSuspend\x12-.kaname.cloud.iam.v1.SuspendMembershipRequest\x1a\x1c.corelib.operation.Operation\"\xcd\x01\x8a\xb5\x18\x17iam.memberships.suspend\x92\xb5\x18\x0emember_remover\x9a\xb5\x18\x15\n" +
+	"\aaccount\x12\n" +
+	"account_id\xa2\xb5\x18\x012\xb2\xd2*2\n" +
+	"\x19SuspendMembershipMetadata\x12\x15google.protobuf.Empty\x82\xd3\xe4\x93\x02F:\x01*\"A/iam/v1/accounts/{account_id}/memberships/{membership_id}:suspend\x12\x99\x02\n" +
+	"\x06Resume\x12,.kaname.cloud.iam.v1.ResumeMembershipRequest\x1a\x1c.corelib.operation.Operation\"\xc2\x01\x8a\xb5\x18\x16iam.memberships.resume\x92\xb5\x18\x06editor\x9a\xb5\x18\x15\n" +
+	"\aaccount\x12\n" +
+	"account_id\xa2\xb5\x18\x012\xb2\xd2*1\n" +
+	"\x18ResumeMembershipMetadata\x12\x15google.protobuf.Empty\x82\xd3\xe4\x93\x02E:\x01*\"@/iam/v1/accounts/{account_id}/memberships/{membership_id}:resume\x12\xd4\x01\n" +
 	"\x03Get\x12).kaname.cloud.iam.v1.GetMembershipRequest\x1a\x1f.kaname.cloud.iam.v1.Membership\"\x80\x01\x8a\xb5\x18\x13iam.memberships.get\x92\xb5\x18\x06viewer\x9a\xb5\x18\x15\n" +
 	"\aaccount\x12\n" +
 	"account_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02;\x129/iam/v1/accounts/{account_id}/memberships/{membership_id}\x12\xd4\x01\n" +
@@ -550,34 +914,47 @@ func file_kaname_cloud_iam_v1_membership_service_proto_rawDescGZIP() []byte {
 	return file_kaname_cloud_iam_v1_membership_service_proto_rawDescData
 }
 
-var file_kaname_cloud_iam_v1_membership_service_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_kaname_cloud_iam_v1_membership_service_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_kaname_cloud_iam_v1_membership_service_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_kaname_cloud_iam_v1_membership_service_proto_goTypes = []any{
-	(*CreateMembershipRequest)(nil),   // 0: kaname.cloud.iam.v1.CreateMembershipRequest
-	(*CreateMembershipMetadata)(nil),  // 1: kaname.cloud.iam.v1.CreateMembershipMetadata
-	(*GetMembershipRequest)(nil),      // 2: kaname.cloud.iam.v1.GetMembershipRequest
-	(*ListMembershipsRequest)(nil),    // 3: kaname.cloud.iam.v1.ListMembershipsRequest
-	(*ListMembershipsResponse)(nil),   // 4: kaname.cloud.iam.v1.ListMembershipsResponse
-	(*ListMyMembershipsRequest)(nil),  // 5: kaname.cloud.iam.v1.ListMyMembershipsRequest
-	(*ListMyMembershipsResponse)(nil), // 6: kaname.cloud.iam.v1.ListMyMembershipsResponse
-	(*Membership)(nil),                // 7: kaname.cloud.iam.v1.Membership
-	(*operation.Operation)(nil),       // 8: corelib.operation.Operation
+	(SuspendMembershipRequest_Reason)(0), // 0: kaname.cloud.iam.v1.SuspendMembershipRequest.Reason
+	(ResumeMembershipRequest_Reason)(0),  // 1: kaname.cloud.iam.v1.ResumeMembershipRequest.Reason
+	(*CreateMembershipRequest)(nil),      // 2: kaname.cloud.iam.v1.CreateMembershipRequest
+	(*CreateMembershipMetadata)(nil),     // 3: kaname.cloud.iam.v1.CreateMembershipMetadata
+	(*SuspendMembershipRequest)(nil),     // 4: kaname.cloud.iam.v1.SuspendMembershipRequest
+	(*ResumeMembershipRequest)(nil),      // 5: kaname.cloud.iam.v1.ResumeMembershipRequest
+	(*SuspendMembershipMetadata)(nil),    // 6: kaname.cloud.iam.v1.SuspendMembershipMetadata
+	(*ResumeMembershipMetadata)(nil),     // 7: kaname.cloud.iam.v1.ResumeMembershipMetadata
+	(*GetMembershipRequest)(nil),         // 8: kaname.cloud.iam.v1.GetMembershipRequest
+	(*ListMembershipsRequest)(nil),       // 9: kaname.cloud.iam.v1.ListMembershipsRequest
+	(*ListMembershipsResponse)(nil),      // 10: kaname.cloud.iam.v1.ListMembershipsResponse
+	(*ListMyMembershipsRequest)(nil),     // 11: kaname.cloud.iam.v1.ListMyMembershipsRequest
+	(*ListMyMembershipsResponse)(nil),    // 12: kaname.cloud.iam.v1.ListMyMembershipsResponse
+	(*Membership)(nil),                   // 13: kaname.cloud.iam.v1.Membership
+	(*operation.Operation)(nil),          // 14: corelib.operation.Operation
 }
 var file_kaname_cloud_iam_v1_membership_service_proto_depIdxs = []int32{
-	7, // 0: kaname.cloud.iam.v1.ListMembershipsResponse.memberships:type_name -> kaname.cloud.iam.v1.Membership
-	7, // 1: kaname.cloud.iam.v1.ListMyMembershipsResponse.memberships:type_name -> kaname.cloud.iam.v1.Membership
-	0, // 2: kaname.cloud.iam.v1.MembershipService.Create:input_type -> kaname.cloud.iam.v1.CreateMembershipRequest
-	2, // 3: kaname.cloud.iam.v1.MembershipService.Get:input_type -> kaname.cloud.iam.v1.GetMembershipRequest
-	3, // 4: kaname.cloud.iam.v1.MembershipService.List:input_type -> kaname.cloud.iam.v1.ListMembershipsRequest
-	5, // 5: kaname.cloud.iam.v1.MembershipService.ListMine:input_type -> kaname.cloud.iam.v1.ListMyMembershipsRequest
-	8, // 6: kaname.cloud.iam.v1.MembershipService.Create:output_type -> corelib.operation.Operation
-	7, // 7: kaname.cloud.iam.v1.MembershipService.Get:output_type -> kaname.cloud.iam.v1.Membership
-	4, // 8: kaname.cloud.iam.v1.MembershipService.List:output_type -> kaname.cloud.iam.v1.ListMembershipsResponse
-	6, // 9: kaname.cloud.iam.v1.MembershipService.ListMine:output_type -> kaname.cloud.iam.v1.ListMyMembershipsResponse
-	6, // [6:10] is the sub-list for method output_type
-	2, // [2:6] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	0,  // 0: kaname.cloud.iam.v1.SuspendMembershipRequest.reason:type_name -> kaname.cloud.iam.v1.SuspendMembershipRequest.Reason
+	1,  // 1: kaname.cloud.iam.v1.ResumeMembershipRequest.reason:type_name -> kaname.cloud.iam.v1.ResumeMembershipRequest.Reason
+	13, // 2: kaname.cloud.iam.v1.ListMembershipsResponse.memberships:type_name -> kaname.cloud.iam.v1.Membership
+	13, // 3: kaname.cloud.iam.v1.ListMyMembershipsResponse.memberships:type_name -> kaname.cloud.iam.v1.Membership
+	2,  // 4: kaname.cloud.iam.v1.MembershipService.Create:input_type -> kaname.cloud.iam.v1.CreateMembershipRequest
+	4,  // 5: kaname.cloud.iam.v1.MembershipService.Suspend:input_type -> kaname.cloud.iam.v1.SuspendMembershipRequest
+	5,  // 6: kaname.cloud.iam.v1.MembershipService.Resume:input_type -> kaname.cloud.iam.v1.ResumeMembershipRequest
+	8,  // 7: kaname.cloud.iam.v1.MembershipService.Get:input_type -> kaname.cloud.iam.v1.GetMembershipRequest
+	9,  // 8: kaname.cloud.iam.v1.MembershipService.List:input_type -> kaname.cloud.iam.v1.ListMembershipsRequest
+	11, // 9: kaname.cloud.iam.v1.MembershipService.ListMine:input_type -> kaname.cloud.iam.v1.ListMyMembershipsRequest
+	14, // 10: kaname.cloud.iam.v1.MembershipService.Create:output_type -> corelib.operation.Operation
+	14, // 11: kaname.cloud.iam.v1.MembershipService.Suspend:output_type -> corelib.operation.Operation
+	14, // 12: kaname.cloud.iam.v1.MembershipService.Resume:output_type -> corelib.operation.Operation
+	13, // 13: kaname.cloud.iam.v1.MembershipService.Get:output_type -> kaname.cloud.iam.v1.Membership
+	10, // 14: kaname.cloud.iam.v1.MembershipService.List:output_type -> kaname.cloud.iam.v1.ListMembershipsResponse
+	12, // 15: kaname.cloud.iam.v1.MembershipService.ListMine:output_type -> kaname.cloud.iam.v1.ListMyMembershipsResponse
+	10, // [10:16] is the sub-list for method output_type
+	4,  // [4:10] is the sub-list for method input_type
+	4,  // [4:4] is the sub-list for extension type_name
+	4,  // [4:4] is the sub-list for extension extendee
+	0,  // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_kaname_cloud_iam_v1_membership_service_proto_init() }
@@ -591,13 +968,14 @@ func file_kaname_cloud_iam_v1_membership_service_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kaname_cloud_iam_v1_membership_service_proto_rawDesc), len(file_kaname_cloud_iam_v1_membership_service_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   7,
+			NumEnums:      2,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_kaname_cloud_iam_v1_membership_service_proto_goTypes,
 		DependencyIndexes: file_kaname_cloud_iam_v1_membership_service_proto_depIdxs,
+		EnumInfos:         file_kaname_cloud_iam_v1_membership_service_proto_enumTypes,
 		MessageInfos:      file_kaname_cloud_iam_v1_membership_service_proto_msgTypes,
 	}.Build()
 	File_kaname_cloud_iam_v1_membership_service_proto = out.File

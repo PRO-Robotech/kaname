@@ -10,12 +10,16 @@ import (
 
 	"github.com/PRO-Robotech/corelib/safeconv"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	gdrepo "github.com/PRO-Robotech/kaname/internal/repo/kaname/grant_delegation"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/visibility"
 )
+
+const delegationPagePrefix = "gd1."
 
 // ListGrantDelegationsUseCase — делегирования аккаунта.
 type ListGrantDelegationsUseCase struct {
@@ -41,12 +45,11 @@ type ListInput struct {
 	PageToken string
 }
 
-// Execute — форма страницы ПЕРВОЙ, в этой же функции и до права
-// (`shared.ValidateRawPagination`, единственный производитель отказов формы
-// страницы, §0.10в приёмки); затем аккаунт, право выдавать на нём и страница
-// курсором `(created_at, id)`.
+// Execute проверяет формат страницы до допуска. Курсор `(created_at, id)`
+// привязан к подтверждённому входу, аккаунту и ревизии выдачи.
 func (u *ListGrantDelegationsUseCase) Execute(ctx context.Context, in ListInput) ([]domain.GrantDelegation, string, error) {
-	if err := shared.ValidateRawPagination(in.PageToken, in.PageSize); err != nil {
+	after, err := scopedpage.Parse(delegationPagePrefix, in.PageToken, in.PageSize)
+	if err != nil {
 		return nil, "", err
 	}
 	if err := authzguard.RequireAuthenticated(ctx); err != nil {
@@ -65,7 +68,23 @@ func (u *ListGrantDelegationsUseCase) Execute(ctx context.Context, in ListInput)
 	}
 	defer view.Close(ctx)
 
+	login, err := requireDelegationReadLogin(ctx, view)
+	if err != nil {
+		return nil, "", err
+	}
+	if !login.Allows(account) {
+		return nil, "", authzguard.PermissionDenied()
+	}
 	if err := requireAccountGrantAuthority(ctx, view.Repo, view.Relations, account); err != nil {
+		return nil, "", err
+	}
+	stamp, err := scopedpage.Visibility(ctx, view, account, visibility.Scope{}, "grant_delegation")
+	if err != nil {
+		return nil, "", err
+	}
+	page := scopedpage.View{Prefix: delegationPagePrefix, Login: login, Account: account, Visibility: stamp}
+	inner, err := page.Unwrap(ctx, in.PageToken, after)
+	if err != nil {
 		return nil, "", err
 	}
 	rd, err := view.Repo.Reader(ctx)
@@ -75,10 +94,14 @@ func (u *ListGrantDelegationsUseCase) Execute(ctx context.Context, in ListInput)
 	defer func() { _ = rd.Rollback(ctx) }()
 	rows, next, err := rd.AccessBindings().GrantDelegations().List(ctx, account, gdrepo.PageFilter{
 		PageSize:  safeconv.ClampNonNegInt32(in.PageSize),
-		PageToken: in.PageToken,
+		PageToken: inner,
 	})
 	if err != nil {
 		return nil, "", shared.MapRepoErr(err)
+	}
+	next, err = page.Wrap(ctx, next)
+	if err != nil {
+		return nil, "", err
 	}
 	return rows, next, nil
 }

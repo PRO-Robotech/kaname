@@ -20,9 +20,23 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-// AdmitProjectChange captures the accepted command for a detached worker.
-// It carries neither the caller's context nor a reusable database handle.
+// AdmitProjectChange keeps the typed project port used by project executors.
 func (r *OperationRepo) AdmitProjectChange(ctx context.Context, op operations.Operation) (kaname.ProjectChange, error) {
+	if op.Metadata == nil || (!op.Metadata.MessageIs(&iamv1.UpdateProjectMetadata{}) && !op.Metadata.MessageIs(&iamv1.DeleteProjectMetadata{})) {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
+	change, err := r.AdmitResourceChange(ctx, op)
+	if err != nil {
+		return nil, err
+	}
+	return func(work context.Context, w kaname.Writer, pid domain.ProjectID, aid domain.AccountID) (kaname.FinishProjectChange, error) {
+		return change(work, w, domain.ResourceRef{Type: "iam.project", ID: string(pid)}, aid)
+	}, nil
+}
+
+// AdmitResourceChange captures the accepted command for a detached worker.
+// It carries neither the caller's context nor a reusable database handle.
+func (r *OperationRepo) AdmitResourceChange(ctx context.Context, op operations.Operation) (kaname.ResourceChange, error) {
 	p, verified := authzguard.VerifiedPublicPrincipal(ctx)
 	if !verified {
 		return nil, authzguard.PermissionDenied()
@@ -34,48 +48,72 @@ func (r *OperationRepo) AdmitProjectChange(ctx context.Context, op operations.Op
 	if err != nil {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
-	var project, account string
+	var target domain.ResourceRef
+	var account string
 	var deleting bool
 	switch v := m.(type) {
 	case *iamv1.UpdateProjectMetadata:
-		project, account = v.ProjectId, v.AccountId
+		target, account = domain.ResourceRef{Type: "iam.project", ID: v.ProjectId}, v.AccountId
 	case *iamv1.DeleteProjectMetadata:
-		project, account, deleting = v.ProjectId, v.AccountId, true
+		target, account, deleting = domain.ResourceRef{Type: "iam.project", ID: v.ProjectId}, v.AccountId, true
+	case *iamv1.UpdateGroupMetadata:
+		target, account = domain.ResourceRef{Type: "iam.group", ID: v.GroupId}, v.AccountId
+	case *iamv1.DeleteGroupMetadata:
+		target, account, deleting = domain.ResourceRef{Type: "iam.group", ID: v.GroupId}, v.AccountId, true
+	case *iamv1.UpdateServiceAccountMetadata:
+		target, account = domain.ResourceRef{Type: "iam.serviceAccount", ID: v.ServiceAccountId}, v.AccountId
+	case *iamv1.DeleteServiceAccountMetadata:
+		target, account, deleting = domain.ResourceRef{Type: "iam.serviceAccount", ID: v.ServiceAccountId}, v.AccountId, true
 	default:
 		return nil, kaname.ErrSourceUnconfirmed
 	}
-	if project == "" || account == "" {
+	if target.ID == "" || account == "" {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
-	if err = r.Create(ctx, op); err != nil {
+	if op.Principal != (operations.Principal{}) && (op.Principal.Type != p.Type || op.Principal.ID != p.ID) {
+		return nil, authzguard.PermissionDenied()
+	}
+	var login operationExecutionLogin
+	if err = r.create(ctx, op, p, false, &login); err != nil {
 		return nil, err
 	}
 	id, kind, raw := op.ID, op.Metadata.TypeUrl, append([]byte(nil), op.Metadata.Value...)
-	return func(work context.Context, w kaname.Writer, pid domain.ProjectID, aid domain.AccountID) (kaname.FinishProjectChange, error) {
+	return func(work context.Context, w kaname.Writer, ref domain.ResourceRef, aid domain.AccountID) (kaname.FinishResourceChange, error) {
 		actor, ok := operations.PrincipalFromContextOK(work)
-		if !ok || actor.ID != p.ID || actor.Type != p.Type || string(pid) != project || string(aid) != account {
+		if !ok || actor.ID != p.ID || actor.Type != p.Type || ref != target || string(aid) != account {
 			return nil, kaname.ErrSourceUnconfirmed
 		}
-		tx, err := projectChangeTx(w)
+		if enrolled, ok := w.(*enrolledGroupOperationWriter); ok {
+			if target.Type != "iam.group" || deleting {
+				return nil, kaname.ErrSourceUnconfirmed
+			}
+			return enrolled.executeChange(work, id, p, login, target.ID, account)
+		}
+		tx, err := resourceChangeTx(work, w, login.session != "")
 		if err != nil {
 			return nil, err
 		}
-		if err = lockProjectChange(work, tx, id, kind, raw, p, project, account); err != nil {
+		err = lockResourceChange(work, tx, id, kind, raw, p, target, account)
+		if err == nil {
+			err = login.hold(work, tx, id, p.ID, account)
+		}
+		if err != nil {
+			// Prepared executors retry the complete attempt. A plain writer
+			// rolls back once and reports a retryable conflict to its caller.
+			if _, plain := w.(*writeTx); plain && errors.Is(err, kaname.ErrAuthorityClassificationChanged) {
+				return nil, iamerr.Wrapf(iamerr.ErrAborted, "Resource decision changed, retry")
+			}
 			return nil, err
 		}
 		return func(c context.Context, reply *anypb.Any) error {
 			if reply == nil {
 				return kaname.ErrSourceUnconfirmed
 			}
-			if deleting {
-				if !reply.MessageIs(&emptypb.Empty{}) || len(reply.Value) != 0 {
-					return kaname.ErrSourceUnconfirmed
-				}
-			} else {
-				var updated iamv1.Project
-				if reply.UnmarshalTo(&updated) != nil || updated.Id != project || updated.AccountId != account {
-					return kaname.ErrSourceUnconfirmed
-				}
+			if !matchesResourceReply(reply, target, account, deleting) {
+				return kaname.ErrSourceUnconfirmed
+			}
+			if err := login.check(c, tx, id, p.ID, account); err != nil {
+				return err
 			}
 			tag, err := tx.Exec(c, `UPDATE ONLY kaname.operations SET done=true,modified_at=clock_timestamp(),response_type=$2,response_data=$3
     WHERE id=$1 AND NOT done AND error_code IS NULL AND response_type IS NULL`, id, reply.TypeUrl, reply.Value)
@@ -90,12 +128,39 @@ func (r *OperationRepo) AdmitProjectChange(ctx context.Context, op operations.Op
 	}, nil
 }
 
-func projectChangeTx(writer kaname.Writer) (pgx.Tx, error) {
+func matchesResourceReply(reply *anypb.Any, target domain.ResourceRef, account string, deleting bool) bool {
+	if deleting {
+		return reply.MessageIs(&emptypb.Empty{}) && len(reply.Value) == 0
+	}
+	switch target.Type {
+	case "iam.project":
+		var updated iamv1.Project
+		return reply.UnmarshalTo(&updated) == nil && updated.Id == target.ID && updated.AccountId == account
+	case "iam.group":
+		var updated iamv1.Group
+		return reply.UnmarshalTo(&updated) == nil && updated.Id == target.ID && updated.AccountId == account
+	case "iam.serviceAccount":
+		var updated iamv1.ServiceAccount
+		return reply.UnmarshalTo(&updated) == nil && updated.Id == target.ID && updated.AccountId == account
+	default:
+		return false
+	}
+}
+
+func resourceChangeTx(ctx context.Context, writer kaname.Writer, session bool) (pgx.Tx, error) {
 	var tx pgx.Tx
 	var budget *relverdict.AdministrativeReadBudget
 	switch w := writer.(type) {
 	case *writeTx:
 		return w.tx, nil
+	case *authorityWriteTx:
+		if w == nil || w.closed || w.writeTx == nil {
+			return nil, kaname.ErrSourceUnconfirmed
+		}
+		tx, budget = w.tx, w.producerBudget
+		if budget == nil {
+			budget = preparedAdministrativeReadBudget(ctx)
+		}
 	case *metadataWriteTx:
 		tx, budget = w.tx, w.producerBudget
 	case *preparedCRUDWriter:
@@ -106,32 +171,50 @@ func projectChangeTx(writer kaname.Writer) (pgx.Tx, error) {
 	if budget == nil {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
-	// Point reads of the pending operation and its admission, the project,
+	// Point reads of the pending operation and its admission, the target,
 	// its parent and both generations, including the final CAS.
-	return tx, chargeNativePolicyBudget(budget, 10, 10)
+	reads := 10
+	if session {
+		// Indexed login, family, owner, cutoff and generations at lock,
+		// recheck and terminal write, including the admission itself.
+		reads += 52
+	}
+	return tx, chargeNativePolicyBudget(budget, reads, reads)
 }
 
 // Serialize with cancellation and orphan recovery. A separate read after
 // acquiring both locks is essential at READ COMMITTED. No stale snapshot
 // can validate a replacement row with the old generation.
-func lockProjectChange(ctx context.Context, tx pgx.Tx, id, kind string, raw []byte, p operations.Principal, project, account string) error {
+func lockResourceChange(ctx context.Context, tx pgx.Tx, id, kind string, raw []byte, p operations.Principal, target domain.ResourceRef, account string) error {
 	var ok bool
 	err := tx.QueryRow(ctx, `SELECT true FROM ONLY kaname.operations o
    WHERE o.id=$1 AND NOT o.done AND o.principal_type=$2 AND o.principal_id=$3
      AND o.metadata_type=$4 AND o.metadata_data=$5 AND o.error_code IS NULL
      AND o.response_type IS NULL FOR UPDATE NOWAIT`, id, p.Type, p.ID, kind, raw).Scan(&ok)
 	if err == nil {
-		err = tx.QueryRow(ctx, `SELECT true FROM ONLY kaname.projects WHERE id=$1 AND account_id=$2 FOR KEY SHARE NOWAIT`, project, account).Scan(&ok)
+		var lock string
+		switch target.Type {
+		case "iam.project":
+			lock = `SELECT true FROM ONLY kaname.projects WHERE id=$1 AND account_id=$2 FOR KEY SHARE NOWAIT`
+		case "iam.group":
+			lock = `SELECT true FROM ONLY kaname.groups WHERE id=$1 AND account_id=$2 FOR KEY SHARE NOWAIT`
+		case "iam.serviceAccount":
+			lock = `SELECT true FROM ONLY kaname.service_accounts WHERE id=$1 AND account_id=$2 FOR KEY SHARE NOWAIT`
+		default:
+			return kaname.ErrSourceUnconfirmed
+		}
+		err = tx.QueryRow(ctx, lock, target.ID, account).Scan(&ok)
 	}
 	if err == nil {
 		err = tx.QueryRow(ctx, `SELECT true FROM ONLY kaname.operation_admissions a
     JOIN ONLY kaname.operations o ON a.operation_id=o.id AND a.issued_at=o.created_at
        AND a.metadata_type=o.metadata_type AND a.principal_type=o.principal_type AND a.principal_id=o.principal_id
-    JOIN kaname.operation_live_target('iam.project',$2) t
-      ON t.generation=a.target_generation AND t.project_id=a.project_id AND t.project_generation=a.project_generation
+    JOIN kaname.operation_live_target($4,$2) t
+      ON t.generation=a.target_generation AND t.project_id IS NOT DISTINCT FROM a.project_id
+     AND t.project_generation IS NOT DISTINCT FROM a.project_generation
      AND t.account_id=a.account_id AND t.account_generation=a.account_generation
-   WHERE a.operation_id=$1 AND a.target_type='iam.project' AND a.target_id=$2 AND a.account_id=$3
-    AND NOT a.proposed AND NOT a.mirror`, id, project, account).Scan(&ok)
+   WHERE a.operation_id=$1 AND a.target_type=$4 AND a.target_id=$2 AND a.account_id=$3
+    AND NOT a.proposed AND NOT a.mirror`, id, target.ID, account, target.Type).Scan(&ok)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return iamerr.ErrFailedPrecondition

@@ -164,8 +164,13 @@ func forwardedOperationLogin(t *testing.T, base context.Context, admin *pgxpool.
 
 func forwardedOperationLoginACR(t *testing.T, base context.Context, admin *pgxpool.Pool, user, tag, acr string) (context.Context, domain.HumanSession) {
 	t.Helper()
+	return forwardedScopedOperationLogin(t, base, admin, user, tag, acr, domain.OperationScope{Global: true})
+}
+
+func forwardedScopedOperationLogin(t *testing.T, base context.Context, admin *pgxpool.Pool, user, tag, acr string, scope domain.OperationScope) (context.Context, domain.HumanSession) {
+	t.Helper()
 	session := hsSession(domain.UserID(user), ceremonyPad(tag), time.Now().UTC().Add(-time.Minute))
-	session.OperationScope = domain.OperationScope{Global: true}
+	session.OperationScope = scope
 	hsIssue(t, pg.NewHumanSessionRepo(admin), session)
 	md := metadata.Pairs(principalwire.MetaPrincipalType, "user", principalwire.MetaPrincipalID, user,
 		edgecredential.MetaSessionID, string(session.ID))

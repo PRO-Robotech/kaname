@@ -119,6 +119,10 @@ func OperationCommandAtAdmission(ctx context.Context, metadata *anypb.Any) (Oper
 		// Invitations can reuse an existing person. Their candidate ID
 		// cannot attach the operation to that person.
 		return point("iam.account", m.AccountId)
+	case *iamv1.SuspendMembershipMetadata:
+		return point("iam.account", m.AccountId)
+	case *iamv1.ResumeMembershipMetadata:
+		return point("iam.account", m.AccountId)
 	case *iamv1.UpdateProjectMetadata:
 		return point("iam.project", m.ProjectId)
 	case *iamv1.DeleteProjectMetadata:

@@ -38,12 +38,9 @@ import (
 // The bare kind is what every downstream (use-case, repo, FGA object) already
 // speaks, so this is a pure transport-edge translation.
 func scopeCoordinate(scopeType, scopeID, legacyType, legacyID string) (string, string, error) {
-	if scopeType == "" {
-		return legacyType, legacyID, nil
+	bare, id, err := domain.NormalizeBindingScopeCoordinate(scopeType, scopeID, legacyType, legacyID)
+	if err != nil {
+		return "", "", status.Error(codes.InvalidArgument, err.Error())
 	}
-	bare, ok := domain.ScopeTypeFromDotted(scopeType)
-	if !ok {
-		return "", "", status.Errorf(codes.InvalidArgument, "Illegal argument scopeType %q", scopeType)
-	}
-	return bare, scopeID, nil
+	return bare, id, nil
 }

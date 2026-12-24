@@ -50,11 +50,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/PRO-Robotech/corelib/pagetoken"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 )
@@ -64,14 +66,12 @@ import (
 // а не от разбора содержимого.
 const pageOrderGarbageToken = "!!! не base64 !!!"
 
-// pageOrderLawfulToken — курсор ТОЙ ЖЕ формы, что производит кодек чтения.
-// Собирается кодеком, а не выписывается литералом: второе написание формы
-// разошлось бы с первым молча и ровно там, где расхождение не видно.
-func pageOrderLawfulToken() string {
-	return pagetoken.Encode(pagetoken.Cursor{
+// pageOrderBoundary is the position encoded by both reads.
+func pageOrderBoundary() pagetoken.Cursor {
+	return pagetoken.Cursor{
 		CreatedAt: time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC),
 		ID:        "acb0000000000home01-",
-	})
+	}
 }
 
 // subjectListVerb — одно из двух чтений выдач названного субъекта.
@@ -79,14 +79,27 @@ func pageOrderLawfulToken() string {
 // Оба принимают `subject_type` + `subject_id` + страницу и оба замыкаются одним
 // предикатом допуска, поэтому требование к порядку у них общее.
 type subjectListVerb struct {
-	name string
-	call func(repo *abFakeRepo, ctx context.Context, f repoab.PageFilter) error
+	name   string
+	prefix string
+	call   func(repo *abFakeRepo, ctx context.Context, f repoab.PageFilter) error
+}
+
+func (v subjectListVerb) pageToken(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	view := shared.ResourceRead{}
+	login, err := legacyLogin(ctx, view)
+	require.NoError(t, err)
+	page, _, err := legacyPage(ctx, view, login, v.prefix, login.Account,
+		[]any{domain.SubjectTypeUser, domain.SubjectID(spMemberID)}, "", nil)
+	require.NoError(t, err)
+	return page.Token(ctx, pageOrderBoundary())
 }
 
 func subjectListVerbs() []subjectListVerb {
 	return []subjectListVerb{
 		{
-			name: "ListBySubject",
+			name:   "ListBySubject",
+			prefix: bySubjectPagePrefix,
 			call: func(repo *abFakeRepo, ctx context.Context, f repoab.PageFilter) error {
 				_, _, err := NewListBySubjectUseCase(repo).
 					WithRelationStore(&denyingFGA{}, nil).
@@ -96,7 +109,8 @@ func subjectListVerbs() []subjectListVerb {
 			},
 		},
 		{
-			name: "ListSubjectPrivileges",
+			name:   "ListSubjectPrivileges",
+			prefix: privilegesPagePrefix,
 			call: func(repo *abFakeRepo, ctx context.Context, f repoab.PageFilter) error {
 				_, _, err := NewListSubjectPrivilegesUseCase(repo).
 					WithRelationStore(&denyingFGA{}, nil).
@@ -183,7 +197,7 @@ func TestSubjectListsJudgePageFormatBeforeTheIdentityShortCircuit(t *testing.T) 
 			t.Run("положительный контроль: законная страница проходит у названного", func(t *testing.T) {
 				for name, f := range map[string]repoab.PageFilter{
 					"первая страница":      {PageSize: 100},
-					"законный курсор":      {PageToken: pageOrderLawfulToken(), PageSize: 100},
+					"законный курсор":      {PageToken: verb.pageToken(t, named()), PageSize: 100},
 					"page_size на границе": {PageSize: 1000},
 				} {
 					if err := verb.call(spRepo(), named(), f); err != nil {
@@ -193,7 +207,8 @@ func TestSubjectListsJudgePageFormatBeforeTheIdentityShortCircuit(t *testing.T) 
 			})
 
 			t.Run("положительный контроль: замыкание по личности СОХРАНЕНО на законном вводе", func(t *testing.T) {
-				err := verb.call(spRepo(), shortCircuited(), repoab.PageFilter{PageToken: pageOrderLawfulToken(), PageSize: 100})
+				ctx := shortCircuited()
+				err := verb.call(spRepo(), ctx, repoab.PageFilter{PageToken: verb.pageToken(t, ctx), PageSize: 100})
 				if status.Code(err) != codes.PermissionDenied {
 					t.Fatalf("порядок проверок не вправе снимать отказ по личности: получено %v "+
 						"вместо PermissionDenied", err)

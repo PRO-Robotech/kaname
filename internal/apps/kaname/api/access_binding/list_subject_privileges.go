@@ -37,18 +37,17 @@ package access_binding
 // нечего, — и эта разница была не решением, а расхождением (kacho#1352).
 //
 // Order of sync steps (api-conventions):
-//  1. subject_type whitelist  → InvalidArgument (user | service_account | group;
-//     group resolution is DIRECT-derived bindings whose
-//     subject_type=group, no via-group/transitive resolution).
-//  2. prefix↔type validation  → InvalidArgument FIRST statement (before repo).
-//  3. page format (page_size + page_token) → InvalidArgument. Стоит ДО любого
+//  1. page format (page_size + page_token) → InvalidArgument. Стоит ДО любого
 //     решения о личности: вопрос «правильно ли составлен запрос» имеет ОДИН
 //     ответ для всех вызывающих, и зависеть от того, что вызывающему выдано, он
 //     не вправе. Хендлер судит СЫРОЙ запрос (до насыщающего сужения int64→int32),
 //     здесь судится уже разобранный фильтр — и судится в ТОЙ ЖЕ функции, которая
 //     ниже замыкается по правам.
+//  2. subject_type whitelist → InvalidArgument (user | service_account | group;
+//     groups can receive direct bindings).
+//  3. prefix↔type validation → InvalidArgument before repository reads.
 //  4-7. допуск — ОДИН предикат, общий с ListBySubject
-//     (`subjectReadAuthority`, subject_read_authority.go). Он несёт: анти-анонимного
+//     (`subjectReadAuthorityInAccount`, subject_read_authority.go). Он несёт: анти-анонимного
 //     стража; требование быть НАЗЫВАЕМЫМ модели прав (безусловно — полоса края у
 //     этого чтения `scope_filtered`, пообъектной проверки за ним нет, откатиться
 //     не на что); резолв субъекта, чей ответ об отсутствии ПРИДЕРЖИВАЕТСЯ до
@@ -123,6 +122,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -158,26 +158,26 @@ func (u *ListSubjectPrivilegesUseCase) WithRelationQueries(q clients.RelationQue
 	return u
 }
 
+const privilegesPagePrefix = "abp1."
+
 func (u *ListSubjectPrivilegesUseCase) Execute(ctx context.Context, subjectType domain.SubjectType, subjectID domain.SubjectID, f repoab.PageFilter) ([]domain.SubjectPrivilege, string, error) {
-	// 1. subject_type whitelist (user | service_account | group; group is
+	after, err := scopedpage.Parse(privilegesPagePrefix, f.PageToken, int64(f.PageSize))
+	if err != nil {
+		return nil, "", err
+	}
+
+	// 2. subject_type whitelist (user | service_account | group; group is
 	// DIRECT-only).
 	expectedPrefix, resName, err := subjectPrefixAndName(subjectType)
 	if err != nil {
 		return nil, "", err
 	}
 
-	// 2. prefix↔type validation — FIRST statement touching the id.
+	// 3. prefix↔type validation — FIRST statement touching the id.
 	// shared.ValidateResourceID checks prefix == expectedPrefix AND exact
 	// length, so a well-formed sva-id passed as subject_type=user is rejected
 	// (prefix mismatch) → InvalidArgument "invalid user id '<X>'".
 	if err := shared.ValidateResourceID(string(subjectID), expectedPrefix, resName); err != nil {
-		return nil, "", err
-	}
-
-	// 3. Формат страницы — ДО решения о личности и в ТОЙ ЖЕ функции, которая
-	// ниже по правам замыкается. Иначе один и тот же негодный курсор получал бы
-	// разный ответ в зависимости от того, что вызывающему выдано.
-	if err := shared.ValidatePagination(f.PageToken, f.PageSize); err != nil {
 		return nil, "", err
 	}
 
@@ -195,16 +195,30 @@ func (u *ListSubjectPrivilegesUseCase) Execute(ctx context.Context, subjectType 
 	}
 	defer view.Close(ctx)
 
-	dec, err := subjectReadAuthority(ctx, view.Repo, view.Relations, subjectType, subjectID)
+	login, err := legacyLogin(ctx, view)
+	if err != nil {
+		return nil, "", err
+	}
+	dec, err := subjectReadAuthorityInAccount(ctx, view.Repo, view.Relations, subjectType, subjectID, login.Account)
 	if err != nil {
 		return nil, "", err
 	}
 
-	// 8. Только теперь, вызывающему, который вправе читать субъекта: субъект,
-	// который не резолвится → его собственный NotFound.
-	if !dec.resolved.found {
+	// A scoped administrator can use an unresolved subject as a selector for
+	// the account's own grants, including a direct grant to a subject whose
+	// home account is suspended.
+	localAudit := login.Account != "" && dec.lane == subjectReadClusterAdmin
+	if !dec.resolved.found && !localAudit {
 		return nil, "", dec.resolved.miss
 	}
+
+	page, inner, err := legacyPage(ctx, view, login, privilegesPagePrefix, login.Account,
+		[]any{subjectType, subjectID}, f.PageToken, after)
+	if err != nil {
+		return nil, "", err
+	}
+	f.PageToken = inner
+	f.OwnerAccountID = login.Account
 
 	// 9. Enriched repo read (JOIN role_name, keyset paginated).
 	rd, err := view.Repo.Reader(ctx)
@@ -215,6 +229,10 @@ func (u *ListSubjectPrivilegesUseCase) Execute(ctx context.Context, subjectType 
 	out, next, err := rd.AccessBindings().ListSubjectPrivileges(ctx, subjectType, subjectID, f)
 	if err != nil {
 		return nil, "", shared.MapRepoErr(err)
+	}
+	next, err = page.Wrap(ctx, next)
+	if err != nil {
+		return nil, "", err
 	}
 	if !dec.lane.narrowsPage() {
 		return out, next, nil

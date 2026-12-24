@@ -319,7 +319,8 @@ message ListSubjectsRequest {
   int64 page_size = 3;
 
   // Для продолжения передайте next_page_token из предыдущего ответа
-  // ListSubjects. Пустое значение запрашивает первую страницу. Некорректный
+  // ListSubjects с тем же входом, объектом, действием и фильтром субъекта.
+  // Пустое значение запрашивает первую страницу. Некорректный
   // токен даёт INVALID_ARGUMENT (HTTP 400) с нарушением поля page_token.
   string page_token = 4;
 

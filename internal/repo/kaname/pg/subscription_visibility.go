@@ -13,15 +13,23 @@ import (
 	"github.com/PRO-Robotech/corelib/subscription"
 
 	"github.com/PRO-Robotech/kaname/internal/authzfilter"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/subscriptionjournal"
 )
+
+// SubscriptionAccountActive covers quiet streams with no project filter.
+func (r primaryDecisionReader) SubscriptionAccountActive(ctx context.Context, account domain.AccountID) (bool, error) {
+	var active bool
+	err := r.tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM kaname.active_account_ids WHERE account_id=$1)`, account).Scan(&active)
+	return active, err
+}
 
 // The event and the model used to authorize it must come from the same
 // primary snapshot. Never substitute the most recent row for the requested
 // position. A later occupant of this ID, project or account is unrelated.
 const subscriptionOriginSQL = `
- SELECT o.generation IS NOT NULL,
+ SELECT o.generation IS NOT NULL, coalesce(o.account_id,''),
  CASE WHEN j.event_type<>'DELETED' THEN
    EXISTS (SELECT FROM kaname.operation_live_target(o.native,o.target) t
       WHERE t.generation=o.generation
@@ -38,13 +46,13 @@ const subscriptionOriginSQL = `
     SELECT DISTINCT x.type||':'||x.id
     FROM jsonb_to_recordset(j.scope) AS x(type text,id text)
     WHERE CASE x.type
-     WHEN 'cluster' THEN x.id=(SELECT id FROM ONLY kaname.clusters) AND j.project_id='' AND j.resource_kind IN ('account','iam_role','iam_access_binding')
-     WHEN 'account' THEN EXISTS (
+     WHEN 'cluster' THEN $6='' AND x.id=(SELECT id FROM ONLY kaname.clusters) AND j.project_id='' AND j.resource_kind IN ('account','iam_role','iam_access_binding')
+     WHEN 'account' THEN ($6='' OR x.id=$6) AND EXISTS (
          SELECT FROM ONLY kaname.operation_live_instances i JOIN kaname.active_account_ids a ON a.account_id=i.object_id
           WHERE i.object_type='iam.account' AND i.object_id=x.id
             AND CASE WHEN j.resource_kind='iam_user' THEN i.generation::text=o.removed_memberships->>x.id
                      ELSE o.account_id=x.id AND o.account_generation=i.generation END)
-     WHEN 'project' THEN x.id=j.project_id AND EXISTS (
+     WHEN 'project' THEN ($6='' OR o.account_id=$6) AND x.id=j.project_id AND EXISTS (
          SELECT FROM kaname.operation_live_target('iam.project',x.id) t JOIN kaname.active_account_ids a ON a.account_id=t.account_id
           WHERE t.generation=o.project_generation AND t.account_id=o.account_id AND t.account_generation=o.account_generation)
      ELSE false END
@@ -54,9 +62,9 @@ const subscriptionOriginSQL = `
  WHERE j.sequence_no=$1 AND j.resource_kind=$2 AND j.resource_id=$3 AND j.project_id=$4 AND j.event_type=$5`
 
 func (r *PrimaryAccountDecisions) SubscriptionVisible(ctx context.Context, subject string, row subscription.Row) (allowed bool, err error) {
-	// Match the journal narrower and the stream's project check, even
-	// when a live project is readable separately through Project.Get.
-	reader, _, err := r.beginPublicRead(ctx, false)
+	// Only the live project is eligible for the owner read. A captured
+	// parent authorizes a deletion through its own journal relations.
+	reader, _, err := r.beginPublicRead(ctx, row.Kind == subscriptionjournal.KindProject && row.Change != "DELETED")
 	if err != nil {
 		return false, err
 	}
@@ -66,14 +74,27 @@ func (r *PrimaryAccountDecisions) SubscriptionVisible(ctx context.Context, subje
 			err = errors.Join(iamerr.ErrUnavailable, e)
 		}
 	}()
+	login, err := subscriptionjournal.ResolveLogin(ctx, subject, reader)
+	if err != nil {
+		return false, err
+	}
 	var proven, valid bool
+	var owner domain.AccountID
 	var anchors []string
-	err = reader.tx.QueryRow(ctx, subscriptionOriginSQL, row.Position, row.Kind, row.ID, row.ProjectID, row.Change).Scan(&proven, &valid, &anchors)
+	err = reader.tx.QueryRow(ctx, subscriptionOriginSQL, row.Position, row.Kind, row.ID, row.ProjectID, row.Change, string(login.Account)).
+		Scan(&proven, &owner, &valid, &anchors)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !proven) {
 		return false, subscriptionjournal.ErrPositionGone
 	}
 	if err != nil || !valid {
 		return false, err
+	}
+	// A removed global identity can only be described through its captured
+	// membership in the login account. The SQL has already narrowed those
+	// exact anchors to that account and checked their generation.
+	userRemoval := row.Change == "DELETED" && row.Kind == subscriptionjournal.KindUser
+	if login.Account != "" && !login.Allows(owner) && !userRemoval {
+		return false, nil
 	}
 	if row.Change != "DELETED" {
 		visible, e := authzfilter.VisibleSet(ctx, reader, subject, row.Kind, []string{row.ID})

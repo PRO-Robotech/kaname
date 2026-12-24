@@ -85,6 +85,9 @@ var dictionaryOfColumn = map[string]dictionary{
 	"resource_scope_edge.object_type": dictModel,
 	"resource_scope_edge.parent_type": dictModel,
 
+	// The catalog relates the model type and its dotted name in two columns.
+	"catalog_resource.object_type":     dictModel,
+	"catalog_resource.dotted":          dictCatalog,
 	"resource_mirror.object_type":      dictCatalog,
 	"role_verb.object_type":            dictCatalog,
 	"role_rule_selectors.object_types": dictCatalog,
@@ -151,14 +154,14 @@ func axesUnderGate() []struct {
 }
 
 var (
-	// Алиас таблицы: `FROM|JOIN kaname.<таблица> <алиас>`.
-	reAlias = regexp.MustCompile(`(?:FROM|JOIN)\s+kaname\.(\w+)\s+(\w+)`)
+	// Алиас таблицы с необязательным ONLY.
+	reAlias = regexp.MustCompile(`(?:FROM|JOIN)\s+(?:ONLY\s+)?kaname\.(\w+)\s+(\w+)`)
 	// Сравнение `<алиас>.<колонка> = <правая часть>`.
 	reCompare = regexp.MustCompile(`(\w+)\.(\w+)\s*=\s*([\w.$]+)`)
 	// Проверка членства `<правая часть> = ANY (<алиас>.<колонка>)`.
 	reAnyOf = regexp.MustCompile(`([\w.$]+)(?:::text)?\s*=\s*ANY\s*\(\s*(\w+)\.(\w+)\s*\)`)
 	// Имя колонки, несущей ТИП. Идентификаторы и метки сюда не подпадают.
-	reTypeColumn = regexp.MustCompile(`^(object_type|object_types|parent_type|resource_type)$`)
+	reTypeColumn = regexp.MustCompile(`^(object_type|object_types|parent_type|resource_type|dotted)$`)
 )
 
 // stripSQLComments вырезает `--`-комментарии. Без этого гейт читал бы имена
@@ -306,6 +309,9 @@ func TestTypeDictionaryGateScopedAliases(t *testing.T) {
 ), fallback AS (
  SELECT m.account_id FROM kaname.memberships m WHERE m.user_id = $1
 ) SELECT * FROM candidates`
+	const catalogJoin = `SELECT m.object_id FROM ONLY kaname.resource_mirror m
+  JOIN kaname.catalog_resource c ON m.object_type = c.dotted
+ WHERE c.object_type = $2`
 	for _, tc := range []struct {
 		name        string
 		sql         string
@@ -327,6 +333,9 @@ func TestTypeDictionaryGateScopedAliases(t *testing.T) {
 			"m.object_type = $9", "m.object_type = $2", 1), 1, "", "resource_mirror.object_type"},
 		{"ANY внутри скобок сохраняет область", `SELECT 1 FROM kaname.role_rule_selectors m
  WHERE ($9::text = ANY (m.object_types))`, 1, "", ""},
+		{"каталог связывает словари через отдельные колонки", catalogJoin, 2, "", ""},
+		{"ONLY не скрывает ошибку словаря в соединении", strings.Replace(catalogJoin,
+			"m.object_type = c.dotted", "m.object_type = c.object_type", 1), 2, "", "resource_mirror.object_type"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, unknown, mismatch := typeDictionaryFindings(tc.sql, paramDictionary{model: "$2", catalog: "$9"})

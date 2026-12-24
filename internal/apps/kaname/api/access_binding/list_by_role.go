@@ -20,6 +20,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/clients"
@@ -46,6 +47,10 @@ func (u *ListByRoleUseCase) WithRelationStore(relations clients.RelationStore, l
 }
 
 func (u *ListByRoleUseCase) Execute(ctx context.Context, roleID string, f repoab.ListByRoleFilter) ([]domain.AccessBinding, string, error) {
+	after, err := scopedpage.Parse(byRolePagePrefix, f.PageToken, int64(f.PageSize))
+	if err != nil {
+		return nil, "", err
+	}
 	if err := shared.ValidateResourceID(roleID, domain.PrefixRole, "role"); err != nil {
 		return nil, "", err
 	}
@@ -61,6 +66,17 @@ func (u *ListByRoleUseCase) Execute(ctx context.Context, roleID string, f repoab
 		return nil, "", err
 	}
 	defer view.Close(ctx)
+	login, err := legacyLogin(ctx, view)
+	if err != nil {
+		return nil, "", err
+	}
+	page, inner, err := legacyPage(ctx, view, login, byRolePagePrefix, login.Account,
+		[]any{roleID, f.IncludeRevoked}, f.PageToken, after)
+	if err != nil {
+		return nil, "", err
+	}
+	f.PageToken = inner
+	f.OwnerAccountID = login.Account
 
 	out, next, err := readBindingsWithSubjects(ctx, view.Repo, func(rd Reader) ([]domain.AccessBinding, string, error) {
 		return rd.AccessBindings().ListByRole(ctx, domain.RoleID(roleID), f)
@@ -93,7 +109,11 @@ func (u *ListByRoleUseCase) Execute(ctx context.Context, roleID string, f repoab
 	// docs/engineering/architecture/page-cost-belongs-to-the-request.md
 	// (паритет с пообъектно-фильтрованными списочными RPC подфазы D — полосы
 	// меняются вместе либо не меняются).
-	return filtered, next, nil
+	token, err := page.Wrap(ctx, next)
+	if err != nil {
+		return nil, "", err
+	}
+	return filtered, token, nil
 }
 
 // ─── СТОИМОСТЬ СТРАНИЦЫ ПРИНАДЛЕЖИТ ЗАПРОСУ ─────────────────────────────────

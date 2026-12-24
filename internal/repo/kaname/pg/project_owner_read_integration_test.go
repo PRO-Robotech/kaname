@@ -184,14 +184,15 @@ func TestProjectOwnerReadAgreesAcrossPublicAndGatewayChecks(t *testing.T) {
 			_, err := pool.Exec(ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject)
  VALUES ('project',$1,'v_get',$2)`, ref.ID, holder)
 			require.NoError(t, err)
-			err = primary.WithSubscriptionDecisions(ctx, []service.ResourceRef{ref}, func(reader service.DecisionReader, _ time.Time, active []bool) error {
-				require.Equal(t, []bool{true}, active)
-				allowed, err := reader.Check(ctx, subject, "v_get", "project:"+ref.ID)
-				require.NoError(t, err)
-				require.Equal(t, holder == subject, allowed, "stream visibility follows the journal relation")
-				return nil
-			})
+			// Live delivery follows the same owner check before and after the
+			// direct grant. Keep positions for foreign projects and duplicates.
+			ids := []string{string(granted.ID), ref.ID, string(private.ID), ref.ID}
+			visibleA, err := primary.SubscriptionLiveProjects(callerA, subject, ids)
 			require.NoError(t, err)
+			require.Equal(t, []bool{false, true, false, true}, visibleA)
+			visibleB, err := primary.SubscriptionLiveProjects(callerB, subject, ids)
+			require.NoError(t, err)
+			require.Equal(t, []bool{true, false, false, false}, visibleB)
 			err = primary.WithAccountDecisions(ctx, []service.ResourceRef{ref}, func(reader service.DecisionReader, _ time.Time, active []bool) error {
 				require.Equal(t, []bool{true}, active)
 				var subjects []string

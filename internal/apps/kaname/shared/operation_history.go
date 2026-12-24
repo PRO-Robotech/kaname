@@ -53,6 +53,8 @@ var operationKinds = map[string]operationKind{
 	"DeleteInteractiveClientMetadata": {action: "Delete", response: "InteractiveClient", service: "InternalInteractiveClientService"},
 	"ApplyModuleMetadata":             {action: "Apply", response: "ApplyModuleResponse", service: "InternalModuleService"},
 	"CreateMembershipMetadata":        {action: "Create", response: "Membership", service: "MembershipService"},
+	"SuspendMembershipMetadata":       {action: "Suspend", response: "google.protobuf.Empty", service: "MembershipService"},
+	"ResumeMembershipMetadata":        {action: "Resume", response: "google.protobuf.Empty", service: "MembershipService"},
 	"CreateProjectMetadata":           {action: "Create", response: "Project", service: "ProjectService"},
 	"UpdateProjectMetadata":           {action: "Update", response: "Project", service: "ProjectService"},
 	"DeleteProjectMetadata":           {action: "Delete", response: "google.protobuf.Empty", service: "ProjectService"},

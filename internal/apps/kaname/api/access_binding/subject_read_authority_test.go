@@ -38,6 +38,7 @@ package access_binding
 import (
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -94,6 +95,49 @@ func srBindingIDs(rows []domain.AccessBinding) []string {
 		out = append(out, string(b.ID))
 	}
 	return out
+}
+
+func TestSubjectReadAuthorityUsesTheIssuedAccount(t *testing.T) {
+	tests := []struct {
+		name        string
+		caller      string
+		account     domain.AccountID
+		subjectType domain.SubjectType
+		subjectID   domain.SubjectID
+		relations   clients.RelationStore
+		want        subjectReadLane
+	}{
+		{"person self with another home", spOtherID, spAccA, domain.SubjectTypeUser, spOtherID,
+			&denyingFGA{}, subjectReadSelf},
+		{"group member in issued account", spMemberID, spAccB, domain.SubjectTypeGroup, spGroupBID,
+			&denyingFGA{}, subjectReadSelf},
+		{"group member in another account", spMemberID, spAccA, domain.SubjectTypeGroup, spGroupBID,
+			&denyingFGA{}, subjectReadDenied},
+		{"group member with a global login", spMemberID, "", domain.SubjectTypeGroup, spGroupBID,
+			&denyingFGA{}, subjectReadSelf},
+		{"home administrator in issued account", spAdminID, spAccA, domain.SubjectTypeUser, spMemberID,
+			&scopedFGA{allow: map[string]bool{"admin|account:" + spAccA: true}}, subjectReadAccountAdmin},
+		{"home administrator in another account", spAdminID, spAccB, domain.SubjectTypeUser, spMemberID,
+			&scopedFGA{allow: map[string]bool{"admin|account:" + spAccA: true}}, subjectReadDenied},
+		{"cluster administrator with a subject from another account", spOtherID, spAccA, domain.SubjectTypeGroup, spGroupBID,
+			onlyClusterAdmin(), subjectReadClusterAdmin},
+		{"system class without a home", spOtherID, spAccA, domain.SubjectTypeSystemClass, domain.ClassAuthenticated,
+			&denyingFGA{}, subjectReadSystemClass},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := srRepo()
+			repo.AddGroupMember(spGroupBID, "user", spMemberID)
+			decision, err := subjectReadAuthorityInAccount(userCtxAB(tt.caller), repo, tt.relations,
+				tt.subjectType, tt.subjectID, tt.account)
+			if tt.want == subjectReadDenied {
+				require.Equal(t, codes.PermissionDenied, status.Code(err))
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tt.want, decision.lane)
+		})
+	}
 }
 
 // ── НЕСУЩАЯ ПРОБА kacho#1352: один допуск, два глагола ───────────────────────────

@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func (e *EnrolledGroupMetadataWriter) applyProtected(ctx context.Context, tx pgx.Tx, stage *metadataStage, actor domain.Subject, patch, population json.RawMessage) (domain.Group, error) {
+func (e *EnrolledGroupMetadataWriter) applyProtected(ctx context.Context, tx pgx.Tx, stage *metadataStage, actor domain.Subject, patch, population json.RawMessage, beforeWrite func(*authorityWriteTx, time.Time) (*domain.Group, error)) (domain.Group, error) {
 	if stage.grant == nil {
 		return domain.Group{}, kaname.ErrSourceUnconfirmed
 	}
@@ -41,7 +41,7 @@ func (e *EnrolledGroupMetadataWriter) applyProtected(ctx context.Context, tx pgx
 		return domain.Group{}, err
 	}
 	w := &authorityWriteTx{population: stage.plan.population, writeTx: &writeTx{readTx: readTx{tx: tx}},
-		fence: authorityFence{mode: kaname.AuthorityFenceGlobal, decisionAt: receipt.Entered.UTC()}}
+		fence: authorityFence{mode: kaname.AuthorityFenceGlobal, decisionAt: receipt.Entered.UTC()}, producerBudget: stage.plan.nativeBudget}
 	if err := policy.protectPolicyPlanAt(ctx, w, stage.plan, policyPlanBeforeMetadataFreeze); err != nil {
 		return domain.Group{}, err
 	}
@@ -55,6 +55,11 @@ func (e *EnrolledGroupMetadataWriter) applyProtected(ctx context.Context, tx pgx
 	}
 	if err := stage.approveProtectedApply(ctx, semantic, &work); err != nil {
 		return domain.Group{}, groupGen1ExecutionError(err)
+	}
+	if applied, err := beforeWrite(w, semantic.fence.decisionAt); err != nil {
+		return domain.Group{}, err
+	} else if applied != nil {
+		return *applied, nil
 	}
 	row := tx.QueryRow(ctx, `SELECT `+groupCols+` FROM jsonb_populate_record(NULL::kaname.groups,
 		kaname.authority_group_gen1_protected_write_v1($1,$2))`, stage.request.id, semantic.fence.decisionAt)

@@ -3,13 +3,12 @@
 
 package permission_catalog
 
-// handler.go — thin gRPC transport for PermissionCatalogService.
-// Registered on the PUBLIC listener (grantable-token metadata,
-// not infra-sensitive). parse → use-case → format. No business logic.
-
 import (
 	"context"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -17,22 +16,42 @@ import (
 type Handler struct {
 	iamv1.UnimplementedPermissionCatalogServiceServer
 
-	list *ListPermissionCatalogUseCase
+	list        *ListPermissionCatalogUseCase
+	sessions    authzguard.OperationSessions
+	publicLogin bool
 }
 
-// NewHandler — builder.
+// NewHandler projects the catalog for a caller established by its invoker.
+// A caller with session references still needs a confirmed login.
 func NewHandler(list *ListPermissionCatalogUseCase) *Handler {
 	return &Handler{list: list}
 }
 
-// ListPermissionCatalog — sync read of the grantable role-rule taxonomy.
-// AuthZ: authenticated-floor enforced in the use-case (anonymous → fail-closed,
-// G-02); the catalog is platform-wide metadata (not per-tenant scoped, G-D3).
+// NewPublicHandler requires a verified caller and confirms session-backed
+// logins on the primary. The public listener enforces cluster.viewer.
+func NewPublicHandler(list *ListPermissionCatalogUseCase, sessions authzguard.OperationSessions) *Handler {
+	return &Handler{list: list, sessions: sessions, publicLogin: true}
+}
+
+// ListPermissionCatalog returns the grantable taxonomy for the pinned publication.
+// The same platform catalog serves each valid login scope.
 func (h *Handler) ListPermissionCatalog(ctx context.Context, _ *iamv1.ListPermissionCatalogRequest) (*iamv1.ListPermissionCatalogResponse, error) {
+	_, hasSession := callerorigin.SessionIDFrom(ctx)
+	_, hasIssuance := callerorigin.CredentialIDFrom(ctx)
+	if h.publicLogin || hasSession || hasIssuance {
+		if _, verified := authzguard.VerifiedPublicPrincipal(ctx); !verified {
+			return nil, authzguard.PermissionDenied()
+		}
+		_, valid, err := authzguard.ResolveReadLogin(ctx, h.sessions)
+		if err != nil {
+			return nil, shared.MapRepoErr(err)
+		}
+		if !valid {
+			return nil, authzguard.PermissionDenied()
+		}
+	}
 	cat, err := h.list.Execute(ctx)
 	if err != nil {
-		// Execute returns a gRPC status (RequireAuthenticated → PermissionDenied);
-		// pass it through unwrapped so the code/text reach the client verbatim.
 		return nil, err
 	}
 	return catalogToProto(cat), nil

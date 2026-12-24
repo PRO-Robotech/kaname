@@ -8,12 +8,15 @@ package access_binding
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 )
 
@@ -53,6 +56,10 @@ func (u *ListByScopeUseCase) WithRelationQueries(q clients.RelationQueries) *Lis
 // store, which denied a legitimate grantee outright — internal/authzfilter).
 // Anonymous → rejected. FGA error → UNAVAILABLE.
 func (u *ListByScopeUseCase) Execute(ctx context.Context, resourceType domain.ResourceType, resourceID string, f repoab.PageFilter) ([]domain.AccessBinding, string, error) {
+	after, err := scopedpage.Parse(byScopePagePrefix, f.PageToken, int64(f.PageSize))
+	if err != nil {
+		return nil, "", err
+	}
 	// Reject anonymous callers — listing bindings on a scope leaks structure.
 	if err := authzguard.RequireAuthenticated(ctx); err != nil {
 		return nil, "", err
@@ -64,11 +71,30 @@ func (u *ListByScopeUseCase) Execute(ctx context.Context, resourceType domain.Re
 	}
 	defer view.Close(ctx)
 
+	login, err := legacyLogin(ctx, view)
+	if err != nil {
+		return nil, "", err
+	}
+	owner, err := legacyBindingScopeOwner(ctx, view.Repo, login, resourceType, resourceID)
+	if err != nil {
+		return nil, "", err
+	}
+	page, inner, err := legacyPage(ctx, view, login, byScopePagePrefix, owner, []any{resourceType, resourceID}, f.PageToken, after)
+	if err != nil {
+		return nil, "", err
+	}
+	f.PageToken = inner
+	f.OwnerAccountID = login.Account
+
 	hasAuthority := requireGrantAuthority(ctx, view.Repo, view.Relations, string(resourceType), resourceID) == nil
 
 	rows, next, err := readBindingsWithSubjects(ctx, view.Repo, func(rd Reader) ([]domain.AccessBinding, string, error) {
 		return rd.AccessBindings().ListByScope(ctx, resourceType, resourceID, f)
 	})
+	if err != nil {
+		return nil, "", err
+	}
+	next, err = page.Wrap(ctx, next)
 	if err != nil {
 		return nil, "", err
 	}
@@ -102,6 +128,49 @@ func (u *ListByScopeUseCase) Execute(ctx context.Context, resourceType domain.Re
 		return nil, "", authzguard.PermissionDenied()
 	}
 	return out, next, nil
+}
+
+// legacyBindingScopeOwner checks the anchor on the snapshot used to read its bindings.
+func legacyBindingScopeOwner(ctx context.Context, repo Repo, login authzguard.ReadLogin, resourceType domain.ResourceType, resourceID string) (domain.AccountID, error) {
+	owner, err := lookupLegacyBindingScopeOwner(ctx, repo, login, resourceType, resourceID)
+	if errors.Is(err, iamerr.ErrNotFound) {
+		return "", authzguard.PermissionDenied()
+	}
+	return owner, err
+}
+
+// lookupLegacyBindingScopeOwner leaves absence for the calling RPC to map.
+func lookupLegacyBindingScopeOwner(ctx context.Context, repo Repo, login authzguard.ReadLogin, resourceType domain.ResourceType, resourceID string) (domain.AccountID, error) {
+	if resourceType == "cluster" && resourceID == domain.ClusterSingletonID && login.Account == "" {
+		return "", nil
+	}
+	if resourceType != "account" && resourceType != "project" {
+		return "", authzguard.PermissionDenied()
+	}
+	rd, err := repo.Reader(ctx)
+	if err != nil {
+		return "", shared.MapRepoErr(err)
+	}
+	defer func() { _ = rd.Rollback(ctx) }()
+
+	var owner domain.AccountID
+	if resourceType == "account" {
+		account, lookupErr := rd.Accounts().Get(ctx, domain.AccountID(resourceID))
+		owner, err = account.ID, lookupErr
+	} else {
+		project, lookupErr := rd.Projects().Get(ctx, domain.ProjectID(resourceID))
+		owner, err = project.AccountID, lookupErr
+	}
+	if errors.Is(err, iamerr.ErrNotFound) {
+		return "", err
+	}
+	if err != nil {
+		return "", shared.MapRepoErr(err)
+	}
+	if !login.Allows(owner) {
+		return "", authzguard.PermissionDenied()
+	}
+	return owner, nil
 }
 
 // filterVisibleBindings keeps only the bindings whose id is in the visible set.

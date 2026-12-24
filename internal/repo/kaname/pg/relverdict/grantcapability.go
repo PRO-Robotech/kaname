@@ -35,6 +35,7 @@ capability_source AS (
         OR (sp.via='member' AND sp.s_type='group'))
    AND ` + speakerExistsSQL + `
    AND b.resource_type=$2::text AND b.resource_id=$3::text
+   AND {{membership_grant}}
    AND b.status='ACTIVE' AND b.revoked_at IS NULL
    AND b.grant_capability_version=1
    AND (b.expires_at IS NULL OR b.expires_at > $5::timestamptz)
@@ -79,6 +80,7 @@ func askGrantCapability(ctx context.Context, tx pgx.Tx, in Query) (Verdict, Grou
 		return Unknown, g, fmt.Errorf("relverdict: unsupported grant capability source")
 	}
 	sql := strings.Replace(grantCapabilitySQL, "{{meta_join}}", join, 1)
+	sql = strings.Replace(sql, "{{membership_grant}}", grantMembershipAllowed("$1::text", MembershipAccount("$2::text", "$3::text")), 1)
 	speakers := strings.NewReplacer("$10", "$6", "$11", "$7").Replace(directSpeakerPairsSQL)
 	sql = strings.Replace(sql, "{{speaker_pairs}}", speakers, 1)
 	var allowed bool

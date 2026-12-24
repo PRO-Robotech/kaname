@@ -21,6 +21,14 @@ import (
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 )
 
+// Inventory continuations never cross methods, including two lists for
+// the same user. The prefix also selects the wire format before admission.
+const (
+	SAKeyPrefix     = "sk1."
+	UserTokenPrefix = "ut1."
+	AccessKeyPrefix = "ak1."
+)
+
 // View includes the selector as requested, even when the login already
 // restricts the result to that account. Page size can change between calls.
 type View struct {

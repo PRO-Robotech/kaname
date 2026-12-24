@@ -341,7 +341,7 @@ func (h *Handler) ListByScope(ctx context.Context, req *iamv1.ListAccessBindings
 	}
 	// Формат страницы — по СЫРОМУ запросу, ДО use-case'а: он замыкается по правам
 	// раньше, чем читает страницу, а сужение int64→int32 ниже насыщающее.
-	if err := shared.ValidateRawPagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(byScopePagePrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	rows, next, err := h.listByScope.Execute(ctx,
@@ -357,7 +357,7 @@ func (h *Handler) ListByScope(ctx context.Context, req *iamv1.ListAccessBindings
 func (h *Handler) ListBySubject(ctx context.Context, req *iamv1.ListAccessBindingsBySubjectRequest) (*iamv1.ListAccessBindingsResponse, error) {
 	// Формат страницы — по СЫРОМУ запросу, ДО use-case'а: он замыкается по правам
 	// (self-only) раньше, чем читает страницу, а сужение int64→int32 ниже насыщающее.
-	if err := shared.ValidateRawPagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(bySubjectPagePrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	rows, next, err := h.listBySubject.Execute(ctx,
@@ -373,7 +373,7 @@ func (h *Handler) ListBySubject(ctx context.Context, req *iamv1.ListAccessBindin
 func (h *Handler) ListByAccount(ctx context.Context, req *iamv1.ListAccessBindingsByAccountRequest) (*iamv1.ListAccessBindingsResponse, error) {
 	// Формат страницы — по СЫРОМУ запросу, ДО use-case'а: он замыкается по правам
 	// раньше, чем читает страницу, а сужение int64→int32 ниже насыщающее.
-	if err := shared.ValidateRawPagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(byAccountPagePrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	rows, next, err := h.listByAccount.Execute(ctx,
@@ -398,7 +398,7 @@ func (h *Handler) ListByRole(ctx context.Context, req *iamv1.ListAccessBindingsB
 	// Формат страницы — по СЫРОМУ запросу, ДО use-case'а: он замыкается по правам
 	// (grant-authority scope-filter) раньше, чем читает страницу, а сужение
 	// int64→int32 ниже насыщающее.
-	if err := shared.ValidateRawPagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(byRolePagePrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	rows, next, err := h.listByRole.Execute(ctx,
@@ -440,7 +440,7 @@ func (h *Handler) ListSubjectPrivileges(ctx context.Context, req *iamv1.ListSubj
 	// Формат страницы — по СЫРОМУ запросу, ДО use-case'а: он замыкается по правам
 	// (self OR account-admin) раньше, чем читает страницу, а сужение int64→int32
 	// ниже насыщающее.
-	if err := shared.ValidateRawPagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(privilegesPagePrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	rows, next, err := h.listSubjectPrivileges.Execute(ctx,
@@ -473,7 +473,7 @@ func (h *Handler) ListAssignableRoles(ctx context.Context, req *iamv1.ListAssign
 	// Формат страницы — по СЫРОМУ запросу, ДО use-case'а: он замыкается по правам
 	// (grant-authority) раньше, чем читает страницу, а сужение int64→int32 ниже
 	// насыщающее.
-	if err := shared.ValidateRawPagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(assignablePagePrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	roles, next, err := h.listAssignableRoles.Execute(ctx,

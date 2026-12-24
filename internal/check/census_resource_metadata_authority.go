@@ -4,6 +4,7 @@
 package check
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -11,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -66,7 +68,7 @@ func censusAuthoritySources(source fs.FS, app string, pgFiles ...string) (map[st
 }
 
 func metadataAuthorizationProof(source fs.FS) (read, update string, err error) {
-	files, err := censusAuthoritySources(source, metadataApp, "resource_metadata.go", "metadata_mutation_operation.go",
+	files, err := censusAuthoritySources(source, metadataApp, "resource_metadata.go", "account_decisions.go", "metadata_mutation_operation.go",
 		"metadata_mutation_external.go", "metadata_mutation_writer.go",
 		"resource_metadata_bindings.go", "metadata_mutation_mirror_measurement.go", "prepared_write.go", "writer_protocol.go")
 	if err != nil || files == nil {
@@ -212,7 +214,39 @@ func metadataInstaller(files map[string]*ast.File, install *ast.FuncDecl) bool {
 		"s.resourceMetadata = handler", "return nil")
 }
 
+// Решение Get опирается на общий SQL для Check и BatchCheck. При смене
+// его текста нужно сверить вычисление владельца (включая рёбра проекта)
+// и активность цели до выпуска нового свидетельства.
+func metadataOwnerQuery(file *ast.File) bool {
+	const reviewed = "078730a6559502247bdfdd98b71e371ab2b8acb917f6d8d1aece550c30f83c3a"
+	if file == nil {
+		return false
+	}
+	for _, decl := range file.Decls {
+		d, ok := decl.(*ast.GenDecl)
+		if !ok || d.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range d.Specs {
+			v, ok := spec.(*ast.ValueSpec)
+			if !ok || len(v.Names) != 1 || v.Names[0].Name != "decisionScopeRows" || len(v.Values) != 1 {
+				continue
+			}
+			lit, ok := v.Values[0].(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return false
+			}
+			query, err := strconv.Unquote(lit.Value)
+			return err == nil && fmt.Sprintf("%x", sha256.Sum256([]byte(query))) == reviewed
+		}
+	}
+	return false
+}
+
 func metadataReadQuestion(files map[string]*ast.File) bool {
+	if !metadataOwnerQuery(files[metadataPG+"account_decisions.go"]) {
+		return false
+	}
 	handler := files[metadataApp+"handler.go"]
 	repo := files[metadataPG+"resource_metadata.go"]
 	read := routeMethod(repo, "ResourceMetadataRepo", "ReadAuthorizedMirrorMetadata")
@@ -226,6 +260,7 @@ func metadataReadQuestion(files map[string]*ast.File) bool {
 			`return &iamv1.ResourceMetadata{ResourceType: metadata.ResourceType, ResourceId: metadata.ResourceID, Labels: metadata.Labels, AccessLabels: metadata.AccessLabels}, nil`) ||
 		!metadataWholeBody(routeFunction(repo, "NewResourceMetadataRepo"), "return &ResourceMetadataRepo{primary: primary, plans: plans}") ||
 		!childAuthorityImports(repo, map[string]string{
+			"authzguard": "internal/authzguard", "domain": "internal/domain",
 			"authzcascade": "internal/authzcascade", "relverdict": metadataPG + "relverdict",
 			"personmarks": metadataPG + "personmarks", "service": "internal/service",
 			"resource_mirror": metadataPG + "resource_mirror",
@@ -233,7 +268,7 @@ func metadataReadQuestion(files map[string]*ast.File) bool {
 		}) || !metadataPGXImport(repo) {
 		return false
 	}
-	query, publicationQuery := false, false
+	query, publicationQuery, scopeQuery := false, false, false
 	for _, decl := range repo.Decls {
 		if childAuthoritySame(decl, `const externalMetadataGet = `+"\x60"+`
  SELECT r.object_type, statement_timestamp()
@@ -242,6 +277,15 @@ func metadataReadQuestion(files map[string]*ast.File) bool {
   WHERE r.dotted = $1 AND r.live AND r.module <> 'iam'
     AND v.live AND v.per_object AND v.verb = 'get'`+"\x60") {
 			query = true
+		}
+		if childAuthoritySame(decl, `const externalMetadataScope = `+"\x60"+`
+	SELECT scopes.active, scopes.account_id, m.object_id IS NOT NULL,
+	       coalesce(m.parent_project_id, '') = '' OR EXISTS (
+	           SELECT FROM kaname.projects p WHERE p.id = m.parent_project_id AND p.account_id = m.parent_account_id
+	       )
+	FROM (`+"\x60 + decisionScopeRows + \x60"+`) scopes
+	LEFT JOIN kaname.resource_mirror m ON m.object_type = $4 AND m.object_id = $5`+"\x60") {
+			scopeQuery = true
 		}
 		if childAuthoritySame(decl, `const externalMetadataPublication = `+"\x60"+`
 	SELECT EXISTS (
@@ -260,7 +304,7 @@ func metadataReadQuestion(files map[string]*ast.File) bool {
 			publicationQuery = true
 		}
 	}
-	if !query || !publicationQuery || !childAuthoritySingleResult(read, "out", nil) {
+	if !query || !publicationQuery || !scopeQuery || !childAuthoritySingleResult(read, "out", nil) {
 		return false
 	}
 	bindings := routeLocalBindings(read)
@@ -284,6 +328,18 @@ func metadataReadQuestion(files map[string]*ast.File) bool {
 		"if errors.Is(err, pgx.ErrNoRows) || grantcapability.IsInternalObjectType(modelType) { return out, iamerr.ErrPermissionDenied }",
 		`if err != nil { return out, fmt.Errorf("%w: прочитать тип и действие метаданных: %w", iamerr.ErrUnavailable, err) }`,
 		`const relation = "v_get"`, "if !plans.Declares(modelType, relation) { return out, iamerr.ErrUnavailable }",
+		"login, loginOK, err := authzguard.ResolveReadLogin(ctx, primaryDecisionReader{tx: tx})",
+		`if err != nil { return out, fmt.Errorf("%w: подтвердить область входа метаданных: %w", iamerr.ErrUnavailable, err) }`,
+		"if !loginOK || login.Subject != subject { return out, iamerr.ErrPermissionDenied }",
+		"var active, mirrorFound, coordinatesMatch bool", "var owner domain.AccountID",
+		`err = tx.QueryRow(ctx, externalMetadataScope, []string{modelType}, []string{objectID},
+			domain.ClusterSingletonID, dottedType, objectID).Scan(&active, &owner, &mirrorFound, &coordinatesMatch)`,
+		`if err != nil { return out, fmt.Errorf("%w: проверить владельца метаданных: %w", iamerr.ErrUnavailable, err) }`,
+		`if !mirrorFound || !coordinatesMatch {
+			if login.Account != "" { return out, iamerr.ErrPermissionDenied }
+		} else if !active || !login.Allows(owner) {
+			return out, iamerr.ErrPermissionDenied
+		}`,
 		"verdict := authzcascade.WrapAdmitted(relverdict.NewTransactionAsker(tx, plans, decisionAt), personmarks.NewTransaction(tx))",
 		`checker := service.NewAuthorizeService(service.AuthorizeServiceConfig{
  Relations: verdict, ClusterAdminChecker: verdict, Now: func() time.Time { return decisionAt },
@@ -291,11 +347,16 @@ func metadataReadQuestion(files map[string]*ast.File) bool {
 		`result, err := checker.CheckRelation(ctx, service.CheckRelationRequest{Subject: subject, Relation: relation, Object: modelType + ":" + objectID})`,
 		`if err != nil { return out, fmt.Errorf("%w: проверить чтение метаданных: %w", iamerr.ErrUnavailable, err) }`,
 		"if !result.Allowed { return out, iamerr.ErrPermissionDenied }",
+		"if !mirrorFound { return out, iamerr.ErrNotFound }",
+		"if !coordinatesMatch { return out, iamerr.ErrUnavailable }",
 		"row, found, err := resource_mirror.GetByObject(ctx, tx, dottedType, objectID)")
 	return begin >= 0 && pin > begin && question > pin &&
 		bindings["plans"] == 2 && bindings["snapshot"] == 1 && bindings["externalMetadataPublication"] == 0 &&
 		bindings["ctx"] == 1 && bindings["subject"] == 1 && bindings["tx"] == 1 &&
 		bindings["dottedType"] == 1 && bindings["objectID"] == 1 && bindings["externalMetadataGet"] == 0 &&
+		bindings["externalMetadataScope"] == 0 && bindings["primaryDecisionReader"] == 0 &&
+		bindings["login"] == 1 && bindings["owner"] == 1 && bindings["mirrorFound"] == 1 &&
+		bindings["coordinatesMatch"] == 1 && bindings["active"] == 1 &&
 		bindings["row"] == 1 && bindings["out"] == 1 &&
 		childAuthoritySame(read.Body.List[len(read.Body.List)-1], `return domain.ResourceMetadata{
  ResourceType: row.ObjectType, ResourceID: row.ObjectID, Labels: row.Labels, AccessLabels: row.AccessLabels,

@@ -27,13 +27,19 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 type operationListCheck struct {
 	deny, down atomic.Bool
+}
+
+func (c *operationListCheck) OperationListRelations(kaname.ResourceSnapshot) clients.RelationStore {
+	return c
 }
 
 func (c *operationListCheck) Check(_ context.Context, _, relation, _ string) (bool, error) {
@@ -156,6 +162,72 @@ func TestOperationTarget_ListBeforePagingAndScopeOnEveryRequest(t *testing.T) {
 	require.Len(t, last.Operations, 1)
 	require.Equal(t, first.ID, last.Operations[0].Id)
 	require.Empty(t, last.NextPageToken)
+	t.Run("primary permission and forwarded session", func(t *testing.T) {
+		owned := shared.NewResourceOperationsUseCase(repo, "iam.project", shared.OperationListOnSnapshot{})
+		handler := project.NewHandler(nil, nil, nil, get, nil).WithListOperations(owned)
+		input := &iamv1.ListProjectOperationsRequest{ProjectId: p, PageSize: 2}
+		denied := func(c context.Context) {
+			t.Helper()
+			result, err := handler.ListOperations(c, input)
+			require.Equal(t, codes.PermissionDenied, status.Code(err))
+			require.Nil(t, result)
+		}
+		denied(a)
+		subject := "user:" + l.first.ctx.UserID
+		_, err := pool.Exec(ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject)
+			VALUES ('project',$1,'v_list',$2)`, p, subject)
+		require.NoError(t, err)
+		direct, err := handler.ListOperations(a, input)
+		require.NoError(t, err)
+		// The rows have not changed. The new v_list grant has advanced
+		// the owner's revision since the original wire traversal.
+		wire(l.first, p, token, codes.InvalidArgument)
+		renewed := wire(l.first, p, "", codes.OK)
+		require.NotEmpty(t, renewed.NextPageToken)
+		require.NotEqual(t, token, renewed.NextPageToken)
+		require.True(t, proto.Equal(renewed, direct))
+		expected := proto.Clone(page).(*iamv1.ListProjectOperationsResponse)
+		expected.NextPageToken = renewed.NextPageToken
+		require.True(t, proto.Equal(expected, direct))
+		denied(b)
+
+		forwarded := membershipForwardedSession(ctx, l.first)
+		proxyPage := func() *iamv1.ListProjectOperationsResponse {
+			t.Helper()
+			result := callForwardedProjectRead(t, forwarded, iamv1.ProjectService_ListOperations_FullMethodName, input,
+				func(c context.Context, v any) (any, error) {
+					return handler.ListOperations(c, v.(*iamv1.ListProjectOperationsRequest))
+				})
+			return result.(*iamv1.ListProjectOperationsResponse)
+		}
+		via := proxyPage()
+		require.True(t, proto.Equal(direct, via))
+		input.PageToken = direct.NextPageToken
+		require.True(t, proto.Equal(last, proxyPage()))
+		input.PageToken = via.NextPageToken
+		final, err := handler.ListOperations(a, input)
+		require.NoError(t, err)
+		require.True(t, proto.Equal(last, final))
+
+		access := shared.PublicOperationHandler(repo.PublicReads())
+		req := &operationpb.GetOperationRequest{OperationId: first.ID}
+		receipt, err := access.Get(a, req)
+		require.NoError(t, err)
+		same := callForwardedProjectRead(t, forwarded, operationpb.OperationService_Get_FullMethodName, req,
+			func(c context.Context, v any) (any, error) {
+				return access.Get(c, v.(*operationpb.GetOperationRequest))
+			})
+		require.True(t, proto.Equal(receipt, same.(*operationpb.Operation)))
+		other, err := access.Get(b, req)
+		require.Equal(t, codes.NotFound, status.Code(err))
+		require.Nil(t, other)
+		tag, err := pool.Exec(ctx, `DELETE FROM kaname.relation_fact WHERE object_type='project'
+			AND object_id=$1 AND relation='v_list' AND subject=$2`, p, subject)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+		denied(a)
+		wire(l.first, p, direct.NextPageToken, codes.InvalidArgument)
+	})
 	for _, op := range append(page.Operations, last.Operations...) {
 		require.True(t, op.Done)
 		require.Equal(t, "Update", op.Description)
@@ -239,6 +311,12 @@ func TestOperationTarget_ListBeforePagingAndScopeOnEveryRequest(t *testing.T) {
  WHERE event_payload->>'grant_id'=$1 AND event_payload->>'actor'= $2 AND tenant_account_id=$3`, grant, operator.Config().ConnConfig.User, string(l.a)).Scan(&audits))
 	require.Equal(t, 2, audits)
 	issueObservation(t, operator, proposal)
+	history(observer, p, observed.NextPageToken, codes.InvalidArgument)
+	reissued := history(observer, p, "", codes.OK)
+	require.Equal(t, observed.Operations, reissued.Operations)
+	require.NotEmpty(t, reissued.NextPageToken)
+	require.NotEqual(t, observed.NextPageToken, reissued.NextPageToken)
+	history(observer, p, reissued.NextPageToken, codes.OK)
 	checker.deny.Store(false)
 	// Account authority is granted by the account use case. Its storage
 	// still filters by proven account, ignoring the historical index.

@@ -147,9 +147,14 @@ func (h *Handler) authorizeAnonymousPeer(modulePeer bool) error {
 }
 
 // readCallerModule проверяет модуль по тому же перечню, что и слушатель.
-func (h *Handler) readCallerModule(ctx context.Context) bool {
-	_, recognized := h.modules.FromContext(ctx)
-	return recognized
+// An empty result means no recognized module. Bind any page continuation
+// to the same module identity that passed this admission.
+func (h *Handler) readCallerModule(ctx context.Context) string {
+	peer, recognized := h.modules.FromContext(ctx)
+	if !recognized {
+		return ""
+	}
+	return peer.Namespace + "/" + peer.Account
 }
 
 // withCheckGate moves the named caller's authority onto the same snapshot
@@ -180,4 +185,23 @@ func withCheckGate(ctx context.Context, caller string, questions []*iamv1.Author
 		return nil
 	}
 	return service.WithCheckCallerAuthority(ctx, domain.ProjectID(anchor), gate), func() bool { return len(remaining) == 0 }
+}
+
+func withEnumerationGate(ctx context.Context, caller string, resource *iamv1.ResourceRef) (context.Context, func() bool) {
+	target := service.ResourceRef{Type: resource.GetType(), ID: resource.GetId()}
+	complete := false
+	gate := func(ctx context.Context, checker authzguard.RelationChecker, question service.ResourceRef) error {
+		if complete || checker == nil || question != target {
+			return iamerr.ErrUnavailable
+		}
+		if err := authorizeNamed(ctx, checker, caller, "", resource); err != nil {
+			if status.Code(err) == codes.PermissionDenied {
+				return iamerr.ErrPermissionDenied
+			}
+			return iamerr.ErrUnavailable
+		}
+		complete = true
+		return nil
+	}
+	return service.WithEnumerationCallerAuthority(ctx, gate), func() bool { return complete }
 }

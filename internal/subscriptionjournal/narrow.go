@@ -42,6 +42,7 @@ package subscriptionjournal
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/PRO-Robotech/corelib/listnarrow"
 
@@ -73,6 +74,12 @@ type Door interface {
 		objects []string, condCtx map[string]any) (allowed []bool, err error)
 }
 
+// LiveProjects checks project:v_get for the current subscriber. Verdicts are
+// positional, since one project can occur at several journal positions.
+type LiveProjects interface {
+	SubscriptionLiveProjects(ctx context.Context, subject string, ids []string) ([]bool, error)
+}
+
 // RemovalScopes — журнал в той части, которая нужна сужателю: какие из названных
 // предметов СНЯТЫ и какие области у них захвачены.
 //
@@ -93,11 +100,18 @@ type NarrowClient struct {
 	door         Door
 	removals     RemovalScopes
 	publications *authzsnapshot.Store
+	liveProjects LiveProjects
 }
 
 func (c *NarrowClient) WithPublications(store *authzsnapshot.Store) *NarrowClient {
 	next := *c
 	next.publications = store
+	return &next
+}
+
+func (c *NarrowClient) WithLiveProjects(reader LiveProjects) *NarrowClient {
+	next := *c
+	next.liveProjects = reader
 	return &next
 }
 
@@ -166,24 +180,40 @@ func (c *NarrowClient) askAboutSubjects(
 		groups[k] = append(groups[k], i)
 	}
 
-	for k, idx := range groups {
-		objects := make([]string, len(idx))
-		for j, i := range idx {
-			objects[j] = checks[i].ResourceType + ":" + checks[i].ResourceID
+	for k, indexes := range groups {
+		// ProjectGate asks this same project:v_get question through the
+		// narrower. Captured scopes use their separate door below.
+		live := c.liveProjects != nil && k.resourceType == KindProject && k.relation == "v_get"
+		batchSize := len(indexes)
+		if live {
+			batchSize = authzfilter.MaxBatchChecksPerRequest
 		}
-		allowed, err := c.door.BatchCheckWithContext(ctx, k.subject, k.relation, objects, nil)
-		if err != nil {
-			return err
-		}
-		if len(allowed) != len(objects) {
-			// Короткий ответ неотличим от страницы отказов, и страница молчаливых
-			// отказов — ровно тот дефект, который сужение обязано не вносить.
-			return fmt.Errorf("subscriptionjournal: дверь ответила %d вердиктами "+
-				"на %d вопросов — смещение индексов выдало бы вердикт одного "+
-				"объекта за другой", len(allowed), len(objects))
-		}
-		for j, i := range idx {
-			out[i] = allowed[j]
+		for batch := range slices.Chunk(indexes, batchSize) {
+			objects := make([]string, len(batch))
+			for j, i := range batch {
+				objects[j] = checks[i].ResourceID
+			}
+			var allowed []bool
+			var err error
+			if live {
+				allowed, err = c.liveProjects.SubscriptionLiveProjects(ctx, k.subject, objects)
+			} else {
+				for j, id := range objects {
+					objects[j] = k.resourceType + ":" + id
+				}
+				allowed, err = c.door.BatchCheckWithContext(ctx, k.subject, k.relation, objects, nil)
+			}
+			if err != nil {
+				return err
+			}
+			if len(allowed) != len(objects) {
+				return fmt.Errorf("subscriptionjournal: дверь ответила %d вердиктами "+
+					"на %d вопросов — смещение индексов выдало бы вердикт одного "+
+					"объекта за другой", len(allowed), len(objects))
+			}
+			for j, i := range batch {
+				out[i] = allowed[j]
+			}
 		}
 	}
 	return nil

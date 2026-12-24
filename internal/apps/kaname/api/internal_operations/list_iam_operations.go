@@ -20,7 +20,10 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // ListIamOperationsUseCase lists every IAM operation of the cluster, optionally
@@ -62,6 +65,17 @@ func (u *ListIamOperationsUseCase) WithAdminChecker(checker authzguard.RelationC
 // cluster administrator reads during an incident, so mislabelling an outage as
 // a bad cursor sends the one person who can fix it to the wrong place.
 func (u *ListIamOperationsUseCase) Execute(ctx context.Context, accountID string, pageSize int64, pageToken string) ([]operations.Operation, string, error) {
+	if pages, ok := u.opsRepo.(shared.AuditOperations); ok {
+		filter := operations.ListFilter{AccountID: accountID, PageSize: pageSize, PageToken: pageToken}
+		return pages.AuditOperationsPage(ctx, iamv1.InternalOperationsService_ListIamOperations_FullMethodName, filter,
+			func(ctx context.Context, _ kaname.Repository, relations clients.RelationStore) error {
+				view := *u
+				if u.checker != nil {
+					view.checker = relations
+				}
+				return view.requireClusterSystemAdmin(ctx)
+			})
+	}
 	if err := u.requireClusterSystemAdmin(ctx); err != nil {
 		return nil, "", err
 	}

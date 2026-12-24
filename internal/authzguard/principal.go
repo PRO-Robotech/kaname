@@ -120,18 +120,11 @@ func PrincipalSubject(ctx context.Context) (string, bool) {
 // VerifiedPublicPrincipal принимает вызывающего с публичного слушателя,
 // чью личность проверил читатель удостоверения либо доверенный пересыльщик.
 func VerifiedPublicPrincipal(ctx context.Context) (operations.Principal, bool) {
-	caller, present := operations.PrincipalFromContextOK(ctx)
+	caller, present := callerorigin.BoundPrincipal(ctx)
 	if _, valid := SubjectFromPrincipal(caller); !present || !valid {
 		return operations.Principal{}, false
 	}
-	if callerorigin.IsPresentedCredential(ctx) {
-		return caller, true
-	}
-	forwarded, trusted := grpcsrv.TrustedPrincipalFromContext(ctx)
-	if !trusted || caller.Type != forwarded.Type || caller.ID != forwarded.ID {
-		return operations.Principal{}, false
-	}
-	return forwarded, true
+	return caller, true
 }
 
 // RequirePublicPrincipalACR берёт уровень из того же источника, что и

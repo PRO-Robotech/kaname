@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/PRO-Robotech/kaname/internal/clients"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
@@ -48,6 +49,25 @@ func OpenResourceRead(ctx context.Context, repo kaname.Repository, relations cli
 func (v ResourceRead) OperationSessions() kaname.OperationSessions {
 	sessions, _ := v.snapshot.(kaname.OperationSessions)
 	return sessions
+}
+
+// PageVisibility uses the snapshot even for an owner check without a
+// relation port. A missing stamp on an opened snapshot is a read failure.
+func (v ResourceRead) PageVisibility(ctx context.Context, account domain.AccountID, kind string, accounts, objects []string, unrestricted bool) (string, error) {
+	if v.snapshot == nil {
+		return "", nil
+	}
+	source, ok := v.snapshot.(interface {
+		ResourceVisibility(context.Context, domain.AccountID, string, []string, []string, bool) (string, error)
+	})
+	if !ok {
+		return "", MapRepoErr(iamerr.ErrUnavailable)
+	}
+	stamp, err := source.ResourceVisibility(ctx, account, kind, accounts, objects, unrestricted)
+	if err != nil || stamp == "" {
+		return "", MapRepoErr(iamerr.ErrUnavailable)
+	}
+	return stamp, nil
 }
 
 func (v ResourceRead) Close(ctx context.Context) {

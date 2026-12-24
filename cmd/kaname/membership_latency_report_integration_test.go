@@ -1,0 +1,556 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"sort"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
+	"github.com/PRO-Robotech/corelib/ids"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
+)
+
+const membershipLatencyOptIn = "KANAME_MEMBERSHIP_LATENCY"
+
+type membershipLatencySettings struct {
+	mode, authority, outputPath                  string
+	samples, parallel, wave, reads, loadSlots    int
+	timeout, poll, maxProbeGap, steady, rpcLimit time.Duration
+}
+
+func membershipLatencyOptions(t *testing.T) membershipLatencySettings {
+	t.Helper()
+	settings := membershipLatencySettings{
+		mode: os.Getenv(membershipLatencyOptIn), authority: os.Getenv("KANAME_MEMBERSHIP_LATENCY_AUTHORITY"),
+		outputPath: os.Getenv("KANAME_MEMBERSHIP_LATENCY_OUTPUT"),
+		timeout:    20 * time.Minute, poll: 100 * time.Millisecond, maxProbeGap: time.Second,
+		steady: 5 * time.Second, rpcLimit: 2 * time.Second,
+	}
+	switch settings.mode {
+	case "pilot":
+		settings.samples, settings.parallel, settings.wave = 8, 2, 8
+	case "normal":
+		settings.samples, settings.parallel, settings.wave, settings.reads = 1000, 12, 48, 25
+	case "peak":
+		settings.samples, settings.parallel, settings.wave, settings.reads = 1000, 20, 48, 100
+	default:
+		t.Fatalf("%s must be pilot, normal or peak", membershipLatencyOptIn)
+	}
+	if settings.authority == "" {
+		settings.authority = "published-full"
+	}
+	require.Contains(t, []string{"gen1", "published-full"}, settings.authority)
+	settings.samples = membershipLatencyInt(t, "SAMPLES", settings.samples, 1, 2000)
+	settings.parallel = membershipLatencyInt(t, "PARALLEL", settings.parallel, 1, 32)
+	settings.wave = membershipLatencyInt(t, "WAVE", settings.wave, settings.parallel, 128)
+	settings.reads = membershipLatencyInt(t, "BACKGROUND_RPS", settings.reads, 0, 500)
+	// This budget covers one RPC deadline worth of scheduled calls at the configured rate.
+	loadSlots := max(1, int(time.Duration(settings.reads)*settings.rpcLimit/time.Second))
+	settings.loadSlots = membershipLatencyInt(t, "BACKGROUND_INFLIGHT", loadSlots, 1, 1000)
+	minutes := membershipLatencyInt(t, "TIMEOUT_MINUTES", int(settings.timeout/time.Minute), 1, 60)
+	settings.timeout = time.Duration(minutes) * time.Minute
+	if settings.mode == "pilot" {
+		require.LessOrEqual(t, settings.samples, 100, "pilot sample limit")
+	} else {
+		require.GreaterOrEqual(t, settings.samples, 1000, "at least 1000 independent revocations per load")
+		require.Positive(t, settings.reads, "declare background traffic for a measured load")
+	}
+	return settings
+}
+
+func membershipLatencyInt(t *testing.T, option string, fallback, low, high int) int {
+	t.Helper()
+	name := membershipLatencyOptIn + "_" + option
+	if raw := os.Getenv(name); raw != "" {
+		value, err := strconv.Atoi(raw)
+		require.NoError(t, err, "%s must be an integer", name)
+		require.GreaterOrEqual(t, value, low, name)
+		require.LessOrEqual(t, value, high, name)
+		return value
+	}
+	return fallback
+}
+
+type membershipLatencyReplica struct {
+	BaselineAReplyNS int64 `json:"baseline_a_reply_ns,omitempty"`
+	LastSuccessNS    int64 `json:"last_success_ns"`
+	FirstDenialNS    int64 `json:"first_sustained_denial_ns"`
+	LastDenialNS     int64 `json:"last_consecutive_denial_ns"`
+	MaxProbeGapNS    int64 `json:"max_a_probe_gap_ns"`
+	ProbeGaps        int   `json:"a_probe_gaps_over_limit"`
+	AProbes          int   `json:"a_probe_responses"`
+	OtherA           int   `json:"unexpected_a_responses"`
+	PositiveB        int   `json:"positive_b_responses"`
+	OtherB           int   `json:"unexpected_b_responses"`
+	previousAReplyNS int64
+}
+
+type membershipLatencySample struct {
+	Index         int                         `json:"index"`
+	Operation     string                      `json:"operation_id,omitempty"`
+	CommitLowerNS int64                       `json:"commit_lower_ns"`
+	CommitUpperNS int64                       `json:"commit_upper_ns"`
+	WorstUpperNS  int64                       `json:"worst_replica_upper_bound_ns"`
+	Failure       string                      `json:"failure,omitempty"`
+	Replicas      [2]membershipLatencyReplica `json:"replicas"`
+}
+
+type membershipLatencySummary struct {
+	Count  int     `json:"count"`
+	P50    float64 `json:"p50_ms"`
+	P95    float64 `json:"p95_ms"`
+	P99    float64 `json:"p99_ms"`
+	Max    float64 `json:"max_ms"`
+	Over5S int     `json:"over_5s"`
+}
+
+type membershipLatencyReport struct {
+	Mode             string                    `json:"mode"`
+	Authority        string                    `json:"authority"`
+	SourceRevision   string                    `json:"source_revision"`
+	SourceModified   string                    `json:"source_modified"`
+	PostgresVersion  string                    `json:"postgres_version"`
+	ModelID          string                    `json:"model_id"`
+	CatalogID        string                    `json:"catalog_id"`
+	Projector        string                    `json:"projector_version"`
+	Publication      int64                     `json:"publication_revision"`
+	Digest           string                    `json:"publication_digest,omitempty"`
+	Route            string                    `json:"route"`
+	Topology         string                    `json:"topology"`
+	StartedAt        time.Time                 `json:"started_at"`
+	RequestedSamples int                       `json:"requested_samples"`
+	Concurrent       int                       `json:"concurrent_samples"`
+	WaveSize         int                       `json:"wave_size"`
+	BackgroundRPS    int                       `json:"background_rps"`
+	BackgroundSlots  int                       `json:"background_inflight"`
+	PollMS           int64                     `json:"poll_ms"`
+	MaxProbeGapMS    int64                     `json:"max_a_probe_gap_ms"`
+	SustainedMS      int64                     `json:"sustained_ms"`
+	TimeoutMS        int64                     `json:"timeout_ms"`
+	AuditMatched     int                       `json:"matching_operation_admission_transition_invalidation_audit"`
+	Recorded         int                       `json:"recorded"`
+	FailureFraction  float64                   `json:"failure_fraction_of_requested"`
+	Completed        bool                      `json:"completed"`
+	BackgroundMet    bool                      `json:"background_profile_met"`
+	Traffic          membershipLatencyLoad     `json:"background_traffic"`
+	LoadWindows      []membershipLatencyWindow `json:"background_windows,omitempty"`
+	Summary          membershipLatencySummary  `json:"latency_upper_bound"`
+	Samples          []membershipLatencySample `json:"samples"`
+}
+
+func TestMembershipLatencyPrimaryProjectGet(t *testing.T) {
+	if testing.Short() || os.Getenv(membershipLatencyOptIn) == "" {
+		t.Skipf("manual PostgreSQL measurement. Set %s=pilot, normal or peak", membershipLatencyOptIn)
+	}
+	settings := membershipLatencyOptions(t)
+	dir, err := os.MkdirTemp(settings.outputPath, "kaname-membership-latency-")
+	require.NoError(t, err)
+	t.Logf("measurement artifacts %s", dir)
+	report := membershipLatencyReport{
+		Mode: settings.mode, Authority: settings.authority, StartedAt: time.Now().UTC(),
+		Route:            "public gRPC Membership.Suspend -> Project.Get on PostgreSQL primary",
+		Topology:         "two loopback gRPC listeners with independent startup, pools and caches, synthetic issuer and database",
+		RequestedSamples: settings.samples, Concurrent: settings.parallel, WaveSize: settings.wave, BackgroundRPS: settings.reads,
+		BackgroundSlots: settings.loadSlots, PollMS: settings.poll.Milliseconds(), MaxProbeGapMS: settings.maxProbeGap.Milliseconds(),
+		SustainedMS: settings.steady.Milliseconds(), TimeoutMS: settings.timeout.Milliseconds(),
+	}
+	if build, ok := debug.ReadBuildInfo(); ok {
+		for _, field := range build.Settings {
+			switch field.Key {
+			case "vcs.revision":
+				report.SourceRevision = field.Value
+			case "vcs.modified":
+				report.SourceModified = field.Value
+			}
+		}
+	}
+	checkpoint := func() {
+		t.Helper()
+		report.summarize()
+		if err := writeMembershipLatencyReport(dir, report); err != nil {
+			t.Errorf("write measurement report: %v", err)
+		}
+	}
+	t.Cleanup(checkpoint)
+	checkpoint()
+	ctx, cancel := context.WithTimeout(t.Context(), settings.timeout)
+	defer cancel()
+	_, owner, _, logger := bootRolesOnLiveBase(t)
+	world := newMembershipLatencyWorld(t, ctx, owner, logger, settings)
+	identity := world.enrollment.Bundle.Identity()
+	report.PostgresVersion = world.postgresVersion
+	report.ModelID, report.CatalogID, report.Projector = identity.ModelID, identity.CatalogID, identity.ProjectorVersion
+	report.Publication, report.Digest = world.enrollment.Revision, world.enrollment.Digest
+	for start := 0; start < settings.samples && ctx.Err() == nil; start += settings.wave {
+		end := min(start+settings.wave, settings.samples)
+		bearers := make([]string, end-start)
+		for i := range bearers {
+			bearers[i] = world.bearer(t, ctx, world.targets[start+i].user, false)
+		}
+		background := world.bearer(t, ctx, world.targets[settings.samples].user, false)
+		operator := world.bearer(t, ctx, world.actor, true)
+		// Finish this wave comfortably before the 300-second administrative factor boundary.
+		wave, stopWave := context.WithTimeout(ctx, 3*time.Minute)
+		traffic := world.startMembershipLatencyTraffic(wave, background, settings)
+		ready := traffic.waitReady(wave, settings.rpcLimit)
+		measuringAt := time.Now()
+		var results []membershipLatencySample
+		if ready {
+			results = world.measureMembershipLatencyWave(wave, start, bearers, operator, settings)
+		}
+		measurementEnd := time.Now()
+		load := traffic.finish(measurementEnd, measuringAt, start, ready)
+		stopWave()
+		report.Samples = append(report.Samples, results...)
+		if settings.reads > 0 {
+			report.LoadWindows = append(report.LoadWindows, load)
+			checkpoint()
+			require.True(t, load.balanced(), "background scheduler metrics do not balance")
+			require.True(t, ready, "background B never became ready on both replicas")
+		}
+		operations := make([]string, 0, len(results))
+		for _, result := range results {
+			if result.Operation != "" {
+				operations = append(operations, result.Operation)
+			}
+		}
+		auditCtx, stopAudit := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		matched, err := world.membershipLatencyEvidence(auditCtx, operations)
+		stopAudit()
+		require.NoError(t, err)
+		report.AuditMatched += matched
+		checkpoint()
+		t.Logf("recorded %d/%d, with %d matching committed journal and audit records", len(report.Samples), settings.samples, report.AuditMatched)
+	}
+	report.Completed = ctx.Err() == nil && len(report.Samples) == settings.samples
+	checkpoint()
+	require.True(t, report.Completed, "measurement did not reach its declared sample budget")
+	require.Equal(t, settings.samples, report.Summary.Count, "some revocations or controls could not be confirmed")
+	require.Equal(t, settings.samples, report.AuditMatched, "every sample needs one operation-bound audit and invalidation")
+	if settings.mode != "pilot" {
+		require.Positive(t, report.Traffic.Sent, "background driver ran during the measurement")
+		require.Zero(t, report.Traffic.Dropped, "background driver fell short of the declared offered load")
+		require.Zero(t, report.Traffic.Failed, "background B reads failed")
+		require.True(t, report.BackgroundMet, "background profile was not observed on both replicas for every wave")
+		require.LessOrEqual(t, report.Summary.P99, float64(5000), "E03.3 upper bound for this route and load")
+	}
+}
+
+func (w *membershipLatencyWorld) measureMembershipLatencyWave(ctx context.Context, start int, bearers []string,
+	operator string, settings membershipLatencySettings,
+) []membershipLatencySample {
+	results := make([]membershipLatencySample, len(bearers))
+	var done sync.WaitGroup
+	slots := make(chan struct{}, settings.parallel)
+	for offset, bearer := range bearers {
+		select {
+		case slots <- struct{}{}:
+			done.Add(1)
+			go func(offset int, bearer string) {
+				defer done.Done()
+				defer func() { <-slots }()
+				index := start + offset
+				results[offset] = w.measureMembershipLatency(ctx, index, bearer, operator, settings)
+			}(offset, bearer)
+		case <-ctx.Done():
+			results[offset] = membershipLatencySample{Index: start + offset, Failure: "wave deadline before dispatch"}
+		}
+	}
+	done.Wait()
+	return results
+}
+
+type membershipLatencyMutation struct {
+	id, failure string
+	received    time.Time
+}
+
+func (w *membershipLatencyWorld) measureMembershipLatency(ctx context.Context, index int, bearer, operator string,
+	settings membershipLatencySettings,
+) membershipLatencySample {
+	sample := membershipLatencySample{Index: index, CommitUpperNS: -1, WorstUpperNS: -1}
+	var baselineA [2]time.Time
+	for i := range sample.Replicas {
+		sample.Replicas[i] = membershipLatencyReplica{LastSuccessNS: -1, FirstDenialNS: -1, LastDenialNS: -1}
+	}
+	for i, replica := range w.nodes {
+		if read := getMembershipLatencyProject(ctx, replica, bearer, w.projectA, settings.rpcLimit); read != codes.OK {
+			sample.Failure = fmt.Sprintf("replica %d baseline A: %s", i, read)
+			return sample
+		}
+		baselineA[i] = time.Now()
+		if read := getMembershipLatencyProject(ctx, replica, bearer, w.projectB, settings.rpcLimit); read != codes.OK {
+			sample.Failure = fmt.Sprintf("replica %d baseline B: %s", i, read)
+			return sample
+		}
+	}
+	target := w.targets[index]
+	measurement, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	result := make(chan membershipLatencyMutation, 1)
+	started := time.Now()
+	for i, observed := range baselineA {
+		sample.Replicas[i].BaselineAReplyNS = observed.Sub(started).Nanoseconds()
+	}
+	go func() {
+		result <- w.suspendMembershipForLatency(measurement, index, target, operator, settings)
+	}()
+	defer func() {
+		cancel()
+		if result != nil {
+			<-result
+		}
+	}()
+	var finished membershipLatencyMutation
+	var witnessed string
+	observe := func() bool {
+		queried := time.Now()
+		read, stopRead := context.WithTimeout(measurement, settings.rpcLimit)
+		err := w.owner.QueryRow(read, `SELECT operation_id FROM ONLY kaname_history.membership_access_events
+ WHERE account_id=$1 AND user_id=$2 AND revision=1 AND suspended`, w.account, target.user).Scan(&witnessed)
+		stopRead()
+		switch {
+		case err == nil:
+			sample.boundCommit(time.Since(started).Nanoseconds())
+		case errors.Is(err, pgx.ErrNoRows):
+			lower := queried.Sub(started).Nanoseconds()
+			if sample.CommitUpperNS >= 0 && lower > sample.CommitUpperNS {
+				sample.Failure = "terminal reply preceded an authoritative snapshot without its event"
+				return false
+			}
+			sample.CommitLowerNS = lower
+		default:
+			sample.Failure = "authoritative event lookup failed"
+			return false
+		}
+		return true
+	}
+	ticker := time.NewTicker(settings.poll)
+	defer ticker.Stop()
+	for measurement.Err() == nil {
+		select {
+		case finished = <-result:
+			result = nil
+			sample.Operation = finished.id
+			if finished.failure != "" {
+				sample.Failure = finished.failure
+				return sample
+			}
+			sample.boundCommit(finished.received.Sub(started).Nanoseconds())
+		default:
+		}
+		if witnessed == "" && !observe() {
+			return sample
+		}
+		if finished.id != "" && witnessed != "" && finished.id != witnessed {
+			sample.Failure = "terminal receipt and durable event name different operations"
+			return sample
+		}
+		w.probeMembershipLatency(measurement, started, bearer, settings, &sample)
+		if finished.id != "" && witnessed != "" && sample.sustainedFor(settings.steady) {
+			sample.WorstUpperNS = max(sample.Replicas[0].FirstDenialNS, sample.Replicas[1].FirstDenialNS) - sample.CommitLowerNS
+			if sample.WorstUpperNS < 0 {
+				sample.Failure = "denial preceded the last snapshot without a committed event"
+			}
+			return sample
+		}
+		select {
+		case <-measurement.Done():
+		case <-ticker.C:
+		}
+	}
+	sample.Failure = "measurement deadline before a committed effect and sustained denial on both replicas"
+	return sample
+}
+
+func (w *membershipLatencyWorld) suspendMembershipForLatency(ctx context.Context, index int, target membershipLatencyTarget,
+	operator string, settings membershipLatencySettings,
+) membershipLatencyMutation {
+	node := w.nodes[index%len(w.nodes)]
+	call := membershipProfileBearer(ctx, operator)
+	op, err := node.membership.Suspend(call, &iamv1.SuspendMembershipRequest{
+		AccountId: w.account, MembershipId: target.membership, Reason: iamv1.SuspendMembershipRequest_REASON_ABUSE,
+		IdempotencyKey: ids.NewID("lat"),
+	})
+	if err != nil || op.GetId() == "" {
+		return membershipLatencyMutation{failure: "suspend acknowledgement: " + status.Code(err).String()}
+	}
+	id := op.GetId()
+	for !op.GetDone() {
+		select {
+		case <-ctx.Done():
+			return membershipLatencyMutation{failure: "poll deadline"}
+		case <-time.After(settings.poll):
+		}
+		op, err = node.operations.Get(call, &operationpb.GetOperationRequest{OperationId: id})
+		if err != nil || op.GetId() != id {
+			return membershipLatencyMutation{failure: "operation polling: " + status.Code(err).String()}
+		}
+	}
+	if e := op.GetError(); e != nil {
+		return membershipLatencyMutation{failure: "terminal operation: " + codes.Code(e.GetCode()).String()}
+	}
+	if !op.GetResponse().MessageIs(&emptypb.Empty{}) {
+		return membershipLatencyMutation{failure: "unexpected operation result type"}
+	}
+	return membershipLatencyMutation{id: id, received: time.Now()}
+}
+
+func getMembershipLatencyProject(ctx context.Context, node membershipLatencyNode, bearer, project string, limit time.Duration) codes.Code {
+	call, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	out, err := node.projects.Get(membershipProfileBearer(call, bearer), &iamv1.GetProjectRequest{ProjectId: project})
+	if err == nil && out.GetId() != project {
+		return codes.DataLoss
+	}
+	return status.Code(err)
+}
+
+func (w *membershipLatencyWorld) probeMembershipLatency(ctx context.Context, started time.Time, bearer string,
+	settings membershipLatencySettings, sample *membershipLatencySample,
+) {
+	var done sync.WaitGroup
+	for i, node := range w.nodes {
+		done.Add(1)
+		go func(replica *membershipLatencyReplica, node membershipLatencyNode) {
+			defer done.Done()
+			statusA := getMembershipLatencyProject(ctx, node, bearer, w.projectA, settings.rpcLimit)
+			replica.recordAProbe(statusA, time.Since(started).Nanoseconds(), settings.maxProbeGap.Nanoseconds())
+			if getMembershipLatencyProject(ctx, node, bearer, w.projectB, settings.rpcLimit) == codes.OK {
+				replica.PositiveB++
+			} else {
+				replica.OtherB++
+			}
+		}(&sample.Replicas[i], node)
+	}
+	done.Wait()
+}
+
+func (r *membershipLatencyReplica) recordAProbe(code codes.Code, finished, maxGap int64) {
+	gap := finished - r.previousAReplyNS
+	r.MaxProbeGapNS = max(r.MaxProbeGapNS, gap)
+	if gap > maxGap {
+		r.ProbeGaps++
+		r.FirstDenialNS, r.LastDenialNS = -1, -1
+	}
+	r.previousAReplyNS = finished
+	r.AProbes++
+	switch code {
+	case codes.OK:
+		r.LastSuccessNS = finished
+		r.FirstDenialNS, r.LastDenialNS = -1, -1
+	case codes.NotFound:
+		if r.FirstDenialNS < 0 {
+			r.FirstDenialNS = finished
+		}
+		r.LastDenialNS = finished
+	default:
+		r.OtherA++
+		r.FirstDenialNS, r.LastDenialNS = -1, -1
+	}
+}
+
+func (s *membershipLatencySample) boundCommit(upper int64) {
+	if s.CommitUpperNS < 0 || upper < s.CommitUpperNS {
+		s.CommitUpperNS = upper
+	}
+}
+
+func (s *membershipLatencySample) sustainedFor(window time.Duration) bool {
+	for _, replica := range s.Replicas {
+		if replica.FirstDenialNS < 0 || replica.LastDenialNS-max(replica.FirstDenialNS, s.CommitUpperNS) < window.Nanoseconds() {
+			return false
+		}
+	}
+	return true
+}
+
+func (w *membershipLatencyWorld) membershipLatencyEvidence(ctx context.Context, ids []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	const query = `WITH candidate AS MATERIALIZED (
+ SELECT c.* FROM ONLY kaname_history.membership_changes c WHERE c.operation_id=ANY($1) AND c.account_id=$2
+), audit AS (
+ SELECT a.event_payload->>'operation_id' op, count(*) n
+ FROM ONLY kaname.audit_outbox a JOIN candidate c ON a.event_payload->>'operation_id'=c.operation_id
+ WHERE a.tenant_account_id=$2 AND a.event_type='iam.membership.suspended'
+    AND a.event_payload->>'membership_id'=c.membership_id AND a.event_payload->>'revision'=c.revision::text
+    AND a.event_payload->>'operator_id'=c.operator_id AND a.event_payload->>'result'='applied'
+ GROUP BY a.event_payload->>'operation_id'
+)
+SELECT count(*) FROM candidate c
+ JOIN ONLY kaname_history.membership_access_events e USING(operation_id,account_id,user_id,incarnation,revision,suspended)
+ JOIN ONLY kaname_history.membership_commands m USING(operation_id,account_id,user_id,incarnation)
+ JOIN ONLY kaname.operations o ON o.id=c.operation_id AND o.done AND o.error_code IS NULL
+   AND o.metadata_type='type.googleapis.com/kaname.cloud.iam.v1.SuspendMembershipMetadata'
+   AND o.response_type='type.googleapis.com/google.protobuf.Empty' AND o.response_data=''::bytea
+ JOIN ONLY kaname.operation_admissions a ON a.operation_id=c.operation_id AND a.account_id=c.account_id
+   AND a.account_generation=e.account_generation AND a.execution_login=m.execution_login AND a.metadata_type=o.metadata_type
+ JOIN audit ON audit.op=c.operation_id AND audit.n=1
+ WHERE c.suspended AND c.before_revision=0 AND c.revision=1 AND e.changed_at=c.confirmed_at
+   AND m.suspend AND m.membership_id=c.membership_id AND m.before_revision=c.before_revision`
+	var matched int
+	err := w.owner.QueryRow(ctx, query, ids, w.account).Scan(&matched)
+	return matched, err
+}
+
+func (r *membershipLatencyReport) summarize() {
+	r.Recorded = len(r.Samples)
+	r.Traffic = membershipLatencyLoad{}
+	r.BackgroundMet = r.BackgroundRPS > 0 && r.Completed && len(r.LoadWindows) > 0
+	for _, window := range r.LoadWindows {
+		r.Traffic.add(window.membershipLatencyLoad)
+		r.BackgroundMet = r.BackgroundMet && window.profileMet()
+	}
+	latencies := make([]int64, 0, r.Recorded)
+	r.Summary = membershipLatencySummary{}
+	for _, sample := range r.Samples {
+		if sample.Failure != "" || sample.WorstUpperNS < 0 || sample.Replicas[0].OtherA+sample.Replicas[1].OtherA+
+			sample.Replicas[0].OtherB+sample.Replicas[1].OtherB != 0 {
+			continue
+		}
+		latencies = append(latencies, sample.WorstUpperNS)
+		if sample.WorstUpperNS > (5 * time.Second).Nanoseconds() {
+			r.Summary.Over5S++
+		}
+	}
+	r.FailureFraction = float64(r.RequestedSamples-len(latencies)) / float64(r.RequestedSamples)
+	r.Summary.Count = len(latencies)
+	if len(latencies) == 0 {
+		return
+	}
+	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
+	ms := func(n int) float64 { return float64(latencies[n-1]) / float64(time.Millisecond) }
+	percentile := func(p int) float64 { return ms((len(latencies)*p + 99) / 100) }
+	r.Summary.P50, r.Summary.P95, r.Summary.P99, r.Summary.Max = percentile(50), percentile(95), percentile(99), ms(len(latencies))
+}
+
+func writeMembershipLatencyReport(dir string, report membershipLatencyReport) error {
+	data, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return err
+	}
+	partial := filepath.Join(dir, "report.json.partial")
+	if err := os.WriteFile(partial, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(partial, filepath.Join(dir, "report.json"))
+}

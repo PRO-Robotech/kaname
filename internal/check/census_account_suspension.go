@@ -54,6 +54,7 @@ func accountStatusRoute(files map[string]*ast.File) bool {
   if err := svcs.wireAccountSuspension(ctx,kanameRepo,opsRepo,fullStartup,stagedCredentialBundle); err != nil {
    return startupFailureAt(fmt.Errorf("account suspension authority: %w",err))
   }
+  svcs.wireMembershipAccess(kanameRepo,opsRepo,fullStartup,roleWriters,rolePool,stagedCredentialBundle)
  }`)
 	if install < 0 || install >= childAuthorityStatementIndex(run, "registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, publicOperations)") {
 		return false

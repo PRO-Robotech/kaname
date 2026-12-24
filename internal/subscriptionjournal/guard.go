@@ -18,13 +18,17 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/authzfilter"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
+	"github.com/PRO-Robotech/kaname/internal/callerorigin"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/edgecredential"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
 
 // The journal reader uses a dedicated connection. Its cursor and cached
 // visibility are not authority for delivery on a long-running stream.
 type DeliveryDecisions interface {
-	WithSubscriptionDecisions(context.Context, []service.ResourceRef, func(service.DecisionReader, time.Time, []bool) error) error
+	service.AccountDecisions
 	SubscriptionVisible(context.Context, string, subscription.Row) (bool, error)
 }
 
@@ -65,14 +69,31 @@ func (g *DeliveryGuard) check(ctx context.Context, subject, project string, row 
 	}
 	var allowed bool
 	if row != nil {
+		if project != "" && row.ProjectID != project {
+			return false, nil
+		}
 		allowed, err = g.decisions.SubscriptionVisible(ctx, subject, *row)
 	} else {
 		target := service.ResourceRef{Type: KindProject, ID: project}
-		err = g.decisions.WithSubscriptionDecisions(ctx, []service.ResourceRef{target}, func(reader service.DecisionReader, _ time.Time, active []bool) error {
+		if project == "" {
+			// A subscription without a project still needs a primary
+			// snapshot to verify its login before opening the journal.
+			target = service.ResourceRef{Type: "cluster", ID: domain.ClusterSingletonID}
+		}
+		err = g.decisions.WithAccountDecisions(ctx, []service.ResourceRef{target}, func(reader service.DecisionReader, _ time.Time, active []bool) error {
 			if len(active) != 1 {
 				return unavailable()
 			}
-			if !active[0] {
+			login, e := ResolveLogin(ctx, subject, reader)
+			if e != nil {
+				return e
+			}
+			if project == "" {
+				allowed = true
+				return nil
+			}
+			scope := reader.TargetScope(target)
+			if !active[0] || !scope.Active || scope.Kind != service.TargetScopeAccount || !login.Allows(scope.AccountID) {
 				return nil
 			}
 			visible, e := authzfilter.VisibleSet(ctx, reader, subject, KindProject, []string{project})
@@ -83,10 +104,16 @@ func (g *DeliveryGuard) check(ctx context.Context, subject, project string, row 
 	if errors.Is(err, ErrPositionGone) {
 		return false, status.Error(codes.OutOfRange, "subscription position unavailable, re-list resources and subscribe again")
 	}
+	if errors.Is(err, iamerr.ErrPermissionDenied) {
+		return false, status.Error(codes.PermissionDenied, "subscription requires an authenticated caller")
+	}
 	if err != nil || ctx.Err() != nil || (g.publications != nil && g.publications.ConfirmPin(ctx) != nil) {
 		return false, unavailable()
 	}
 	if row == nil && !allowed {
+		if project == "" {
+			return false, unavailable()
+		}
 		return false, status.Errorf(codes.NotFound, g.missing, project)
 	}
 	return allowed, nil
@@ -104,28 +131,28 @@ type deliveryStream struct {
 func (s *deliveryStream) Context() context.Context { return s.ctx }
 
 func (g *DeliveryGuard) Subscribe(req *subscriptionv1.SubscriptionRequest, stream subscriptionv1.InternalSubscriptionService_SubscribeServer) error {
-	subject, err := listnarrow.SubjectFromContext(stream.Context())
+	ctx := edgecredential.From(stream.Context())
+	subject, err := listnarrow.SubjectFromContext(ctx)
 	if err != nil {
 		return status.Error(codes.PermissionDenied, "subscription requires an authenticated caller")
 	}
 	if g.decisions == nil {
 		return unavailable()
 	}
-	if project := req.GetProjectId(); project != "" {
-		// Keep the owner's validation order and reject a hidden project
-		// before resolving its cursor (including an out-of-range one).
-		if _, err := Journal().Accept(req); err != nil {
-			return err
-		}
-		if _, err := subscription.AcceptStart(req); err != nil {
-			return err
-		}
-		if _, err := g.check(stream.Context(), subject, project, nil); err != nil {
-			return err
-		}
+	// Keep the owner's validation order and reject a hidden project
+	// before resolving its journal checkpoint, even if it is out of range.
+	if _, err := Journal().Accept(req); err != nil {
+		return err
 	}
-	ctx, cancel := context.WithCancelCause(stream.Context())
-	s := &deliveryStream{InternalSubscriptionService_SubscribeServer: stream, ctx: ctx, cancel: cancel, guard: g, subject: subject, project: req.GetProjectId()}
+	if _, err := subscription.AcceptStart(req); err != nil {
+		return err
+	}
+	project := req.GetProjectId()
+	if _, err := g.check(ctx, subject, project, nil); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	s := &deliveryStream{InternalSubscriptionService_SubscribeServer: stream, ctx: ctx, cancel: cancel, guard: g, subject: subject, project: project}
 	defer func() {
 		cancel(nil)
 		if s.done != nil {
@@ -136,12 +163,19 @@ func (g *DeliveryGuard) Subscribe(req *subscriptionv1.SubscriptionRequest, strea
 	if cause := context.Cause(ctx); cause != nil && stream.Context().Err() == nil {
 		return cause
 	}
+	// The narrower reports a failed batch to the journal as Unavailable.
+	// A logout can reach that batch before the watcher or the final Send.
+	// Only a fresh primary decision can classify it as a terminal denial.
+	if status.Code(err) == codes.Unavailable && ctx.Err() == nil {
+		if _, current := g.check(ctx, subject, project, nil); status.Code(current) == codes.PermissionDenied {
+			return current
+		}
+	}
 	return err
 }
 
-// Corelib rechecks project visibility when draining rows. A project
-// can be suspended while the journal is quiet. Start this timer only
-// once the subscription has a stream slot and has opened.
+// The session or the project can stop being admissible even when the
+// journal is quiet. Start polling only after the stream has a slot.
 func (s *deliveryStream) watch() {
 	defer close(s.done)
 	ticker := time.NewTicker(projectPoll)
@@ -164,10 +198,10 @@ func (s *deliveryStream) Send(m *subscriptionv1.SubscriptionMessage) error {
 		return err
 	}
 	if m.GetOpened() != nil {
-		if s.project != "" {
-			if _, err := s.guard.check(s.ctx, s.subject, s.project, nil); err != nil {
-				return err
-			}
+		if _, err := s.guard.check(s.ctx, s.subject, s.project, nil); err != nil {
+			return err
+		}
+		if _, session := callerorigin.SessionIDFrom(s.ctx); s.project != "" || session {
 			s.done = make(chan struct{})
 			go s.watch()
 		}

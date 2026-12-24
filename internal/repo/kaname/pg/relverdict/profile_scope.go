@@ -3,6 +3,8 @@
 
 package relverdict
 
+import "strings"
+
 // The person is global. Remove only suspended account parents from
 // effective decisions, before the fanout cap. Keep the physical edges
 // intact for ownership, capture and reconciliation.
@@ -25,11 +27,25 @@ const profileFactSQL = `CASE WHEN f.object_type = 'iam_user' THEN (
                 SELECT FROM kaname.projects p JOIN kaname.active_account_ids a ON a.account_id = p.account_id
                 WHERE p.id = holder.resource_id)
             ELSE false END
+        AND {{profile_membership}}
     ) IS TRUE
     FROM (SELECT 'iam_user:' || f.object_id AS object, f.relation, f.subject AS fga_user) wanted
     JOIN kaname.access_binding_emitted_tuples e USING (object, relation, fga_user)
     LEFT JOIN kaname.access_bindings holder ON holder.id = e.binding_id
 ) ELSE true END`
+
+func profileMembershipFacts(sql, subject string) string {
+	return strings.ReplaceAll(sql, "{{profile_membership}}", membershipAllowed(subject, bindingMembershipAccount("NULL::text", "holder")))
+}
+
+// A group may hold an emitted profile fact through several accounts. Check
+// the same holders again for the concrete user included in the projection.
+func groupMemberProfileFactAllowed(ground, subject string) string {
+	return "CASE WHEN " + ground + ".profile_id IS NULL THEN true ELSE (SELECT " +
+		profileMembershipFacts(profileFactSQL, subject) +
+		" FROM (SELECT 'iam_user' AS object_type, " + ground + ".profile_id AS object_id, " +
+		ground + ".profile_relation AS relation, " + ground + ".subject AS subject) f) END"
+}
 
 // Bind the ordinary grant and any emitters of a profile fact to the
 // very same post-lock decision time.

@@ -640,22 +640,33 @@ func (r *abReader) ListSubjectPrivileges(ctx context.Context, subjectType domain
 	// Группы НЕ вкладываются (group_members_type_check допускает только user /
 	// service_account), поэтому шаг ровно ОДИН и рекурсии нет: когда ЗАПРОШЕННЫЙ
 	// субъект сам группа, набор несущих групп пуст и действует только ПРЯМАЯ ветвь.
-	carrierGroups := `ARRAY(SELECT gm.group_id FROM group_members gm
-		                         WHERE gm.member_type = $1 AND gm.member_id = $2` + r.view.and(activeGroup) + ")"
+	carrierWhere := "gm.member_type = $1 AND gm.member_id = $2" + r.view.and(activeGroup)
+	roleJoin := "ab.role_id = r.id"
+	conditions := []string{"ab.status <> 'REVOKED'"}
+	args := []any{string(subjectType), string(subjectID)}
+	argIdx := 3
+	if f.OwnerAccountID != "" {
+		conditions = append(conditions, accountScopePredicate(argIdx))
+		// The same eligible groups select rows and supply via_group_id.
+		carrierWhere += fmt.Sprintf(` AND gm.group_id IN (
+			SELECT id FROM ONLY kaname.groups WHERE account_id = $%d)`, argIdx)
+		roleJoin += fmt.Sprintf(` AND (r.is_system
+			OR (r.project_id IS NULL AND r.account_id = $%[1]d)
+			OR r.project_id IN (SELECT id FROM ONLY kaname.projects WHERE account_id = $%[1]d))`, argIdx)
+		args = append(args, string(f.OwnerAccountID))
+		argIdx++
+	}
+	carrierGroups := "ARRAY(SELECT gm.group_id FROM group_members gm WHERE " + carrierWhere + ")"
 	direct := bindingNamesSubject("ab", 1, 2)
-	conditions := []string{
-		`(   ` + direct + `
-		  OR (ab.subject_type = 'group' AND ab.subject_id = ANY (` + carrierGroups + `))
+	conditions = append(conditions,
+		`(   `+direct+`
+		  OR (ab.subject_type = 'group' AND ab.subject_id = ANY (`+carrierGroups+`))
 		  OR ab.id = ANY (ARRAY(SELECT s.binding_id FROM access_binding_subjects s
 		                         WHERE s.subject_type = 'group'
-		                           AND s.subject_id = ANY (` + carrierGroups + `))) )`,
-		"ab.status <> 'REVOKED'",
-	}
+		                           AND s.subject_id = ANY (`+carrierGroups+`))) )`)
 	if r.view {
 		conditions = append(conditions, "ab.id IN (SELECT id FROM kaname.access_bindings WHERE "+activeBinding+")")
 	}
-	args := []any{string(subjectType), string(subjectID)}
-	argIdx := 3
 
 	if f.PageToken != "" {
 		ts, id, err := decodePageToken(f.PageToken)
@@ -705,10 +716,10 @@ func (r *abReader) ListSubjectPrivileges(ctx context.Context, subjectType domain
 		                     LIMIT 1),
 		                   '') END AS via_group_id
 		  FROM access_bindings ab
-		  LEFT JOIN roles r ON ab.role_id = r.id
+		  LEFT JOIN roles r ON %[5]s
 		 WHERE %[3]s
 		 ORDER BY ab.created_at ASC, ab.id ASC
-		 LIMIT $%[4]d`, direct, carrierGroups, strings.Join(conditions, " AND "), argIdx)
+		 LIMIT $%[4]d`, direct, carrierGroups, strings.Join(conditions, " AND "), argIdx, roleJoin)
 	args = append(args, pageSize+1)
 
 	rows, err := r.tx.Query(ctx, q, args...)
@@ -823,6 +834,10 @@ func (r *abReader) listWhere(ctx context.Context, f access_binding.PageFilter, c
 	}
 	conditions = r.view.where(activeBinding, append([]string(nil), conditions...)...)
 	args := append([]any(nil), condArgs...)
+	if f.OwnerAccountID != "" {
+		conditions = append(conditions, accountScopePredicate(len(args)+1))
+		args = append(args, string(f.OwnerAccountID))
+	}
 	argIdx := len(args) + 1
 	if f.PageToken != "" {
 		ts, id, err := decodePageToken(f.PageToken)
@@ -1785,6 +1800,11 @@ func (r *abReader) ListByRole(ctx context.Context, roleID domain.RoleID, f acces
 	conditions := r.view.where(activeBinding, "role_id = $1")
 	args := []any{string(roleID)}
 	argIdx := 2
+	if f.OwnerAccountID != "" {
+		conditions = append(conditions, accountScopePredicate(argIdx))
+		args = append(args, string(f.OwnerAccountID))
+		argIdx++
+	}
 	if !f.IncludeRevoked {
 		conditions = append(conditions, "status <> 'REVOKED'")
 	}

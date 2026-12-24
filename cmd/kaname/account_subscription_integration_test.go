@@ -90,13 +90,18 @@ func suspensionSubscriptions(t *testing.T, runtime *pgxpool.Pool, svcs *services
 		t.Helper()
 		retryCtx, stop := context.WithTimeout(ctx, 10*time.Second)
 		defer stop()
-		retry, position := open(retryCtx, &subscriptionv1.SubscriptionRequest{Kinds: both.Kinds, Ids: both.Ids, Start: &subscriptionv1.SubscriptionRequest_Position{Position: cursor}})
-		require.Equal(t, cursor, position)
-		switch want {
-		case codes.Unavailable:
+		resume := &subscriptionv1.SubscriptionRequest{Kinds: both.Kinds, Ids: both.Ids, Start: &subscriptionv1.SubscriptionRequest_Position{Position: cursor}}
+		if want == codes.Unavailable {
+			retry, e := client.Subscribe(retryCtx, resume)
+			require.NoError(t, e)
 			msg, e := retry.Recv()
 			require.Nil(t, msg)
 			require.Equal(t, codes.Unavailable, status.Code(e), "%v", e)
+			return
+		}
+		retry, position := open(retryCtx, resume)
+		require.Equal(t, cursor, position)
+		switch want {
 		case codes.NotFound:
 			expect(retry, b)
 			if !idleChecked {

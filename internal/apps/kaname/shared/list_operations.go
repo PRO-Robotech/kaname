@@ -12,7 +12,9 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -30,9 +32,16 @@ func OperationListTargets() map[string]string {
 	}
 }
 
-// ListOperationsUseCase lists the operations recorded for a single resource id.
+// OperationListChecker binds the authority to the current page. A plain
+// pool-backed checker cannot satisfy this interface.
 type OperationListChecker interface {
-	Check(context.Context, string, string, string) (bool, error)
+	OperationListRelations(kaname.ResourceSnapshot) clients.RelationStore
+}
+
+type OperationListOnSnapshot struct{}
+
+func (OperationListOnSnapshot) OperationListRelations(snapshot kaname.ResourceSnapshot) clients.RelationStore {
+	return snapshot
 }
 
 // ResourceOperations reads a server-selected type. It may never turn the

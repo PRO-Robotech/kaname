@@ -5,12 +5,12 @@ package authorize
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
@@ -22,8 +22,31 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/PRO-Robotech/corelib/pagetoken"
+	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
+
+const listSubjectsPageTokenPrefix = "ks2."
+
+// Only the wire shape is relevant when the authority gate refuses the request.
+func encodeListSubjectsPageToken(after string) string {
+	if after == "" {
+		return ""
+	}
+	return listSubjectsPageTokenPrefix + strings.Repeat("A", 43) + "." + base64.RawURLEncoding.EncodeToString([]byte(after))
+}
+
+func decodeListSubjectsPageToken(raw string) (string, bool) {
+	if _, err := service.ParseListSubjectsPageToken(raw); err != nil {
+		return "", false
+	}
+	if raw == "" {
+		return "", true
+	}
+	body := raw[strings.LastIndexByte(raw, '.')+1:]
+	data, err := base64.RawURLEncoding.DecodeString(body)
+	return string(data), err == nil
+}
 
 func requireListSubjectsPageTokenViolation(t *testing.T, st *status.Status) {
 	t.Helper()
@@ -45,14 +68,13 @@ func TestListSubjectsRejectsInvalidPageTokensBeforeAuthority(t *testing.T) {
 		{"старый ключ", "user:alice"},
 		{"без префикса", body},
 		{"другой вид курсора", "kv1." + body},
-		{"другая версия", "ks2." + body},
+		{"прежняя версия", "ks1." + body},
+		{"другая версия", "ks3." + body},
 		{"без тела", listSubjectsPageTokenPrefix},
 		{"не base64", listSubjectsPageTokenPrefix + "!"},
 		{"лишний перенос строки", listSubjectsPageTokenPrefix + body[:4] + "\n" + body[4:]},
-		{"ненулевая метка времени", listSubjectsPageTokenPrefix + pagetoken.Encode(pagetoken.Cursor{
-			CreatedAt: time.Unix(1, 0), ID: "user:alice",
-		})},
-		{"пустой ключ", listSubjectsPageTokenPrefix + pagetoken.Encode(pagetoken.Cursor{})},
+		{"прежнее тело", listSubjectsPageTokenPrefix + body},
+		{"пустой ключ", listSubjectsPageTokenPrefix + strings.Repeat("A", 43) + "."},
 		{"недопустимый UTF-8", encodeListSubjectsPageToken(string([]byte{0xff}))},
 		{"нулевой байт", encodeListSubjectsPageToken("user:alice\x00")},
 	}
@@ -129,6 +151,11 @@ func TestListSubjectsPageTokenContinuesAfterFilteredEmptyPage(t *testing.T) {
 	require.True(t, strings.HasPrefix(first.GetNextPageToken(), listSubjectsPageTokenPrefix))
 
 	req.PageToken = first.GetNextPageToken()
+	req.SubjectTypeFilter = "group"
+	_, err = handler.ListSubjects(ctx, req)
+	requireListSubjectsPageTokenViolation(t, status.Convert(err))
+	require.Equal(t, []string{""}, source.cursors, "a changed filter must stop before reading the continuation")
+	req.SubjectTypeFilter = "user"
 	second, err := handler.ListSubjects(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, []string{"user:alice"}, second.GetSubjects())
@@ -150,13 +177,16 @@ func FuzzListSubjectsPageToken(f *testing.F) {
 	f.Add(encodeListSubjectsPageToken("user:участник|alias"))
 
 	f.Fuzz(func(t *testing.T, input string) {
-		if utf8.ValidString(input) && !strings.ContainsRune(input, 0) {
+		if len(input) <= 700 && utf8.ValidString(input) && !strings.ContainsRune(input, 0) {
 			after, ok := decodeListSubjectsPageToken(encodeListSubjectsPageToken(input))
 			require.True(t, ok)
 			require.Equal(t, input, after)
 		}
 		if after, ok := decodeListSubjectsPageToken(input); ok {
-			require.Equal(t, input, encodeListSubjectsPageToken(after))
+			if input != "" {
+				require.NotEmpty(t, after)
+				require.Equal(t, input[strings.LastIndexByte(input, '.')+1:], base64.RawURLEncoding.EncodeToString([]byte(after)))
+			}
 		}
 	})
 }

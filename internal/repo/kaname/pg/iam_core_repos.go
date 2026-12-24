@@ -48,8 +48,18 @@ type ClusterRepo struct {
 func NewClusterRepo(pool *pgxpool.Pool) *ClusterRepo { return &ClusterRepo{pool: pool} }
 
 func (r *ClusterRepo) Get(ctx context.Context, id domain.ClusterID) (domain.Cluster, error) {
-	const q = `SELECT id, name, description, created_at FROM clusters WHERE id = $1`
-	row := r.pool.QueryRow(ctx, q, string(id))
+	return readCluster(ctx, r.pool, id)
+}
+
+// GetCluster reads the singleton on the same snapshot as the global
+// login and the cluster administrator decision.
+func (r *publicReader) GetCluster(ctx context.Context) (domain.Cluster, error) {
+	return readCluster(ctx, r.tx, domain.ClusterID(domain.ClusterSingletonID))
+}
+
+func readCluster(ctx context.Context, reader rowQuerier, id domain.ClusterID) (domain.Cluster, error) {
+	const q = `SELECT id, name, description, created_at FROM kaname.clusters WHERE id = $1`
+	row := reader.QueryRow(ctx, q, string(id))
 	out, err := scanCluster(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Cluster{}, iamerr.Wrapf(iamerr.ErrNotFound, "Cluster %s not found", id)

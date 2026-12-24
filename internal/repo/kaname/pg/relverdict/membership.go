@@ -96,7 +96,10 @@ const membersOfNamedGroupsSQL = `
           WHERE substr(group_write.body,
                        length(split_part(group_write.body, '#', 1)) + 1) IN ('', '#member')
        ) group_ref
-  JOIN kaname.group_members gm ON gm.group_id = group_ref.group_id`
+  JOIN kaname.group_members gm ON gm.group_id = group_ref.group_id
+  JOIN ONLY kaname.groups g_owner ON g_owner.id=gm.group_id
+  JOIN kaname.active_account_ids g_live ON g_live.account_id=g_owner.account_id
+ WHERE (gm.member_type <> 'user' OR coalesce(kaname.membership_access_allowed(g_owner.account_id,gm.member_id),true))`
 
 // membersOfNamedGroups — готовый фрагмент для конкретной колонки-субъекта.
 func membersOfNamedGroups(subjectCol string) string {

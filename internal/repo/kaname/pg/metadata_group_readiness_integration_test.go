@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
@@ -39,6 +40,7 @@ func verifyCurrentGroupMetadataRoutines(t *testing.T) {
 		"kaname.authority_metadata_group_access_label_ready_v2()",
 		"kaname.authority_metadata_group_access_label_ready_v3()",
 		"kaname.authority_metadata_group_access_label_ready_v4()",
+		"kaname.authority_metadata_group_access_label_ready_v5()",
 		"kaname._authority_metadata_group_exports_v1(oid,boolean)",
 	} {
 		t.Run(signature, func(t *testing.T) {
@@ -147,6 +149,13 @@ func TestFullGroupReadinessVerifiesGen1Guard(t *testing.T) {
 	const installFence = "CREATE OR REPLACE TRIGGER account_scope_requires_active AFTER INSERT OR UPDATE OR DELETE ON kaname.groups FOR EACH ROW EXECUTE FUNCTION " + fence
 	var originalFence string
 	require.NoError(t, r.admin.QueryRow(r.ctx, "SELECT pg_get_functiondef($1::regprocedure)", fence).Scan(&originalFence))
+	const pageUpdate = `CREATE TRIGGER page_changes_update AFTER UPDATE ON kaname.groups
+		REFERENCING OLD TABLE AS old_page_rows NEW TABLE AS new_page_rows
+		FOR EACH STATEMENT EXECUTE FUNCTION kaname_history.queue_page_changes()`
+	const enablePageUpdate = "ALTER TABLE kaname.groups ENABLE ALWAYS TRIGGER page_changes_update"
+	const dropPageUpdate = "DROP TRIGGER page_changes_update ON kaname.groups"
+	const hidePageProbe = "ALTER FUNCTION kaname.authority_metadata_group_access_label_ready_v5() RENAME TO authority_metadata_group_access_label_ready_v5_test"
+	const restorePageProbe = "ALTER FUNCTION kaname.authority_metadata_group_access_label_ready_v5_test() RENAME TO authority_metadata_group_access_label_ready_v5"
 	const guard = "kaname._authority_group_gen1_label_guard_v1()"
 	var original string
 	require.NoError(t, r.admin.QueryRow(r.ctx, "SELECT pg_get_functiondef($1::regprocedure)", guard).Scan(&original))
@@ -178,6 +187,14 @@ func TestFullGroupReadinessVerifiesGen1Guard(t *testing.T) {
 			EXECUTE FUNCTION pg_catalog.suppress_redundant_updates_trigger()`, trigger},
 		{"body", `CREATE OR REPLACE FUNCTION ` + guard + ` RETURNS trigger LANGUAGE plpgsql VOLATILE
 			SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ BEGIN RETURN NULL; END; $$`, original},
+		{"page revisions trigger missing", dropPageUpdate, pageUpdate + "; " + enablePageUpdate},
+		{"page revisions trigger disabled", "ALTER TABLE kaname.groups DISABLE TRIGGER page_changes_update", enablePageUpdate},
+		{"page revisions flush disabled", "ALTER TABLE kaname_history.page_changes DISABLE TRIGGER page_changes_flush",
+			"ALTER TABLE kaname_history.page_changes ENABLE ALWAYS TRIGGER page_changes_flush"},
+		{"page revisions queue ACL", "GRANT EXECUTE ON FUNCTION kaname_history.queue_page_changes() TO PUBLIC",
+			"REVOKE EXECUTE ON FUNCTION kaname_history.queue_page_changes() FROM PUBLIC"},
+		{"page revisions probe and update trigger missing", dropPageUpdate + "; " + hidePageProbe,
+			restorePageProbe + "; " + pageUpdate + "; " + enablePageUpdate},
 		{"unknown update trigger", `CREATE TRIGGER unexpected_group_update BEFORE UPDATE ON kaname.groups
 			FOR EACH ROW EXECUTE FUNCTION pg_catalog.suppress_redundant_updates_trigger()`,
 			"DROP TRIGGER unexpected_group_update ON kaname.groups"},
@@ -206,8 +223,21 @@ func TestFullGroupReadinessVerifiesGen1Guard(t *testing.T) {
 		})
 		var enabled bool
 		require.NoError(t, r.runtime.QueryRow(r.ctx,
-			"SELECT kaname.authority_metadata_group_access_label_ready_v4()").Scan(&enabled))
+			"SELECT kaname.authority_metadata_group_access_label_ready_v5()").Scan(&enabled))
 		require.False(t, enabled)
+	})
+	ready(t)
+
+	t.Run("preceding schema", func(t *testing.T) {
+		db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		provider := stagedMigrationProvider(t, db, migrations.FS)
+		version, err := provider.GetDBVersion(r.ctx)
+		require.NoError(t, err)
+		restoreStagedMigrationAtCleanup(t, provider, version)
+		_, err = provider.DownTo(r.ctx, 20261224042000)
+		require.NoError(t, err)
+		ready(t)
 	})
 	ready(t)
 }

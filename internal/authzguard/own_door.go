@@ -298,7 +298,7 @@ func NewOwnDoor(opts OwnDoorOptions) (*OwnDoor, error) {
 	// (`grpcsrv.PublicPlatformMethods`), а звено доступа фундамента читает это
 	// объявление после карты (corelib#90, kaname#609). Запись карты при этом
 	// побеждает. Держит own_door_liveness_test.go.
-	full := withCanonicalRoleAnchor(m)
+	full := withCanonicalBindingScope(withCanonicalRoleAnchor(m))
 	// Извлекатель берётся ИЗ ТОЙ ЖЕ карты, которую спрашивает звено: второй,
 	// написанный рядом, разошёлся бы с первым молча — и разошёлся бы ровно там,
 	// где расхождение невидимо, на пустом поле.
@@ -445,6 +445,9 @@ func (d *OwnDoor) FreshUnary() grpc.UnaryServerInterceptor {
 func (d *OwnDoor) unary(fresh bool) grpc.UnaryServerInterceptor {
 	legacy := d.inner.Unary()
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if err := d.bindingScopeForm(ctx, info.FullMethod, req); err != nil {
+			return nil, err
+		}
 		if d.questionGoesToItsOwnDecider(ctx, info.FullMethod, req) {
 			// Вопрос о правах, у которого нет объекта: решает обработчик —
 			// единственный полный решатель «кто вправе спрашивать», и он судит

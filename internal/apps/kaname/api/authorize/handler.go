@@ -138,7 +138,7 @@ func (h *Handler) WithInsecureAnonymousPeer(insecure bool) *Handler {
 
 // Check — see iamv1.AuthorizeServiceServer.
 func (h *Handler) Check(ctx context.Context, req *iamv1.AuthorizeCheckRequest) (*iamv1.AuthorizeCheckResponse, error) {
-	anonymousSelf := authzguard.AnonymousSelfCheckCandidate(ctx, req) && !h.readCallerModule(ctx)
+	anonymousSelf := authzguard.AnonymousSelfCheckCandidate(ctx, req) && h.readCallerModule(ctx) == ""
 	if req.GetSubject() == "" && !anonymousSelf {
 		return nil, status.Error(codes.InvalidArgument, "Illegal argument subject: required")
 	}
@@ -154,7 +154,7 @@ func (h *Handler) Check(ctx context.Context, req *iamv1.AuthorizeCheckRequest) (
 	var complete func() bool
 	if !anonymousSelf {
 		caller, named := authzguard.PrincipalSubject(ctx)
-		modulePeer := !named && h.readCallerModule(ctx)
+		modulePeer := !named && h.readCallerModule(ctx) != ""
 		if _, pinned := h.authority.(service.AccountDecisions); named && pinned {
 			ctx, complete = withCheckGate(ctx, caller, []*iamv1.AuthorizeCheckRequest{req}, "")
 		} else if err := h.authorizeCaller(ctx, caller, modulePeer, req.GetSubject(), req.GetResource()); err != nil {
@@ -240,7 +240,7 @@ func (h *Handler) BatchCheck(ctx context.Context, req *iamv1.BatchAuthorizeCheck
 	var complete func() bool
 	if len(req.GetChecks()) > 0 || req.GetScopeId() != "" {
 		caller, named := authzguard.PrincipalSubject(ctx)
-		modulePeer := !named && h.readCallerModule(ctx)
+		modulePeer := !named && h.readCallerModule(ctx) != ""
 		if _, pinned := h.authority.(service.AccountDecisions); named && pinned {
 			ctx, complete = withCheckGate(ctx, caller, req.GetChecks(), req.GetScopeId())
 		} else if !named {
@@ -320,16 +320,23 @@ func (h *Handler) ListSubjects(ctx context.Context, req *iamv1.ListSubjectsReque
 	if err != nil {
 		return nil, err
 	}
-	pageCursor, ok := decodeListSubjectsPageToken(req.GetPageToken())
-	if !ok {
+	cursor, err := service.ParseListSubjectsPageToken(req.GetPageToken())
+	if err != nil {
 		return nil, shared.InvalidArg("page_token", "Illegal argument page_token")
 	}
 	// Inner defense-in-depth: ListSubjects enumerates WHO can act on a resource,
 	// so a tenant caller must administer that resource or be a cluster-admin
 	// (caller_authority.go) — otherwise it leaks the resource's authz graph.
 	caller, named := authzguard.PrincipalSubject(ctx)
-	modulePeer := !named && h.readCallerModule(ctx)
-	if err := h.authorizeCaller(ctx, caller, modulePeer, "", req.GetResource()); err != nil {
+	var peerID string
+	if !named {
+		peerID = h.readCallerModule(ctx)
+	}
+	modulePeer := peerID != ""
+	var complete func() bool
+	if _, pinned := h.authority.(service.AccountDecisions); named && pinned {
+		ctx, complete = withEnumerationGate(ctx, caller, req.GetResource())
+	} else if err := h.authorizeCaller(ctx, caller, modulePeer, "", req.GetResource()); err != nil {
 		return nil, err
 	}
 	res, err := h.svc.ListSubjects(ctx, service.ListSubjectsRequest{
@@ -337,10 +344,17 @@ func (h *Handler) ListSubjects(ctx context.Context, req *iamv1.ListSubjectsReque
 		ResourceID:        req.GetResource().GetId(),
 		Action:            req.GetAction(),
 		PageSize:          int(pageSize),
-		PageToken:         pageCursor,
 		SubjectTypeFilter: req.GetSubjectTypeFilter(),
+		Cursor:            cursor,
+		ModulePeerID:      peerID,
 	})
+	if err == nil && complete != nil && !complete() {
+		err = iamerr.ErrUnavailable
+	}
 	if err != nil {
+		if stderrors.Is(err, service.ErrListSubjectsPageToken) {
+			return nil, shared.InvalidArg("page_token", "Illegal argument page_token")
+		}
 		if strings.HasPrefix(err.Error(), "Illegal argument") {
 			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
@@ -352,7 +366,7 @@ func (h *Handler) ListSubjects(ctx context.Context, req *iamv1.ListSubjectsReque
 	}
 	return &iamv1.ListSubjectsResponse{
 		Subjects:      res.Subjects,
-		NextPageToken: encodeListSubjectsPageToken(res.NextPageToken),
+		NextPageToken: res.NextPageToken,
 	}, nil
 }
 
@@ -393,8 +407,11 @@ func (h *Handler) ExpandRelations(ctx context.Context, req *iamv1.ExpandRelation
 	// a resource, so a tenant caller must administer that resource or be a
 	// cluster-admin (caller_authority.go).
 	caller, named := authzguard.PrincipalSubject(ctx)
-	modulePeer := !named && h.readCallerModule(ctx)
-	if err := h.authorizeCaller(ctx, caller, modulePeer, "", req.GetResource()); err != nil {
+	modulePeer := !named && h.readCallerModule(ctx) != ""
+	var complete func() bool
+	if _, pinned := h.authority.(service.AccountDecisions); named && pinned {
+		ctx, complete = withEnumerationGate(ctx, caller, req.GetResource())
+	} else if err := h.authorizeCaller(ctx, caller, modulePeer, "", req.GetResource()); err != nil {
 		return nil, err
 	}
 	res, err := h.svc.ExpandRelations(ctx, service.ExpandRequest{
@@ -402,6 +419,9 @@ func (h *Handler) ExpandRelations(ctx context.Context, req *iamv1.ExpandRelation
 		ResourceID:   req.GetResource().GetId(),
 		Relation:     req.GetRelation(),
 	})
+	if err == nil && complete != nil && !complete() {
+		err = iamerr.ErrUnavailable
+	}
 	if err != nil {
 		if strings.HasPrefix(err.Error(), "Illegal argument") {
 			return nil, status.Error(codes.InvalidArgument, err.Error())

@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PRO-Robotech/corelib/operations"
+
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
@@ -77,13 +79,13 @@ func TestResourceMetadataUsesObjectGetAndOneSnapshot(t *testing.T) {
 		{granted, "iam.project", tenant.projectID},
 		{granted, "unknown.resource", objectID},
 	} {
-		metadata, err := repo.ReadAuthorizedMirrorMetadata(ctx, c.subject, c.typ, c.id)
+		metadata, err := repo.ReadAuthorizedMirrorMetadata(resourceMetadataMachineCaller(ctx, c.subject), c.subject, c.typ, c.id)
 		require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
 		require.Equal(t, domain.ResourceMetadata{}, metadata)
 	}
 	require.False(t, writerCommitted, "отказ не читает содержимое зеркала")
 
-	metadata, err := repo.ReadAuthorizedMirrorMetadata(ctx, granted, resourceType, objectID)
+	metadata, err := repo.ReadAuthorizedMirrorMetadata(resourceMetadataMachineCaller(ctx, granted), granted, resourceType, objectID)
 	require.NoError(t, err)
 	require.True(t, writerCommitted)
 	require.NoError(t, writeErr)
@@ -91,15 +93,15 @@ func TestResourceMetadataUsesObjectGetAndOneSnapshot(t *testing.T) {
 		ResourceType: resourceType, ResourceID: objectID,
 		Labels: map[string]string{"team": "display"},
 	}, metadata)
-	metadata, err = repo.ReadAuthorizedMirrorMetadata(ctx, granted, resourceType, objectID)
+	metadata, err = repo.ReadAuthorizedMirrorMetadata(resourceMetadataMachineCaller(ctx, granted), granted, resourceType, objectID)
 	require.NoError(t, err)
 	require.Equal(t, "new", metadata.Labels["team"])
 	require.Empty(t, metadata.AccessLabels)
-	metadata, err = repo.ReadAuthorizedMirrorMetadata(ctx, granted, resourceType, emptyID)
+	metadata, err = repo.ReadAuthorizedMirrorMetadata(resourceMetadataMachineCaller(ctx, granted), granted, resourceType, emptyID)
 	require.NoError(t, err)
 	require.Empty(t, metadata.Labels)
 	require.Empty(t, metadata.AccessLabels)
-	metadata, err = repo.ReadAuthorizedMirrorMetadata(ctx, granted, resourceType, missingID)
+	metadata, err = repo.ReadAuthorizedMirrorMetadata(resourceMetadataMachineCaller(ctx, granted), granted, resourceType, missingID)
 	require.ErrorIs(t, err, iamerr.ErrNotFound)
 	require.Equal(t, domain.ResourceMetadata{}, metadata)
 }
@@ -150,11 +152,11 @@ func TestResourceMetadataUsesActivePublicationPlans(t *testing.T) {
 	require.NoError(t, err)
 
 	repo := kanamepg.NewResourceMetadataRepo(rig.runtime, startup.Plans)
-	got, err := repo.ReadAuthorizedMirrorMetadata(oldPin, granted, knownType, knownID)
+	got, err := repo.ReadAuthorizedMirrorMetadata(resourceMetadataMachineCaller(oldPin, granted), granted, knownType, knownID)
 	require.NoError(t, err)
 	require.Equal(t, "known", got.Labels["team"])
 
-	got, err = repo.ReadAuthorizedMirrorMetadata(oldPin, granted, resourceType, objectID)
+	got, err = repo.ReadAuthorizedMirrorMetadata(resourceMetadataMachineCaller(oldPin, granted), granted, resourceType, objectID)
 	require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
 	require.Equal(t, domain.ResourceMetadata{}, got)
 
@@ -189,24 +191,30 @@ resources:
 	currentPin, err := authzsnapshot.WithContext(ctx, &current)
 	require.NoError(t, err)
 
-	got, err = repo.ReadAuthorizedMirrorMetadata(currentPin, granted, resourceType, objectID)
+	got, err = repo.ReadAuthorizedMirrorMetadata(resourceMetadataMachineCaller(currentPin, granted), granted, resourceType, objectID)
 	require.NoError(t, err)
 	require.Equal(t, domain.ResourceMetadata{
 		ResourceType: resourceType, ResourceID: objectID,
 		Labels: map[string]string{"team": "display"}, AccessLabels: map[string]string{"team": "readers"},
 	}, got)
 
-	got, err = repo.ReadAuthorizedMirrorMetadata(currentPin, bare, resourceType, objectID)
+	got, err = repo.ReadAuthorizedMirrorMetadata(resourceMetadataMachineCaller(currentPin, bare), bare, resourceType, objectID)
 	require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
 	require.Equal(t, domain.ResourceMetadata{}, got)
 
-	got, err = repo.ReadAuthorizedMirrorMetadata(currentPin, granted, knownType, knownID)
+	got, err = repo.ReadAuthorizedMirrorMetadata(resourceMetadataMachineCaller(currentPin, granted), granted, knownType, knownID)
 	require.NoError(t, err)
 	require.Equal(t, "known", got.Labels["team"])
 
-	got, err = repo.ReadAuthorizedMirrorMetadata(oldPin, granted, knownType, knownID)
+	got, err = repo.ReadAuthorizedMirrorMetadata(resourceMetadataMachineCaller(oldPin, granted), granted, knownType, knownID)
 	require.ErrorIs(t, err, iamerr.ErrUnavailable)
 	require.Equal(t, domain.ResourceMetadata{}, got)
+}
+
+func resourceMetadataMachineCaller(ctx context.Context, subject string) context.Context {
+	return operations.WithPrincipal(ctx, operations.Principal{
+		Type: "service_account", ID: strings.TrimPrefix(subject, "service_account:"),
+	})
 }
 
 type resourceMetadataQueryTracer func(context.Context, string)

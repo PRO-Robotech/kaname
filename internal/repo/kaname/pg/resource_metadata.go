@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -32,6 +33,15 @@ const externalMetadataGet = `
 	  JOIN kaname.catalog_verb v ON (v.module, v.resource) = (r.module, r.resource)
 	 WHERE r.dotted = $1 AND r.live AND r.module <> 'iam'
 	   AND v.live AND v.per_object AND v.verb = 'get'`
+
+// Only coordinates are read here. Labels are read after the object verdict.
+const externalMetadataScope = `
+	SELECT scopes.active, scopes.account_id, m.object_id IS NOT NULL,
+	       coalesce(m.parent_project_id, '') = '' OR EXISTS (
+	           SELECT FROM kaname.projects p WHERE p.id = m.parent_project_id AND p.account_id = m.parent_account_id
+	       )
+	FROM (` + decisionScopeRows + `) scopes
+	LEFT JOIN kaname.resource_mirror m ON m.object_type = $4 AND m.object_id = $5`
 
 // Сверяем только идентичность уже подтверждённой модели. Совпадение головы
 // и активной редакции связывает планы запроса с каталогом в снимке чтения.
@@ -114,6 +124,32 @@ func (r *ResourceMetadataRepo) ReadAuthorizedMirrorMetadata(
 	if !plans.Declares(modelType, relation) {
 		return out, iamerr.ErrUnavailable
 	}
+	login, loginOK, err := authzguard.ResolveReadLogin(ctx, primaryDecisionReader{tx: tx})
+	if err != nil {
+		return out, fmt.Errorf("%w: подтвердить область входа метаданных: %w", iamerr.ErrUnavailable, err)
+	}
+	if !loginOK || login.Subject != subject {
+		return out, iamerr.ErrPermissionDenied
+	}
+	var active, mirrorFound, coordinatesMatch bool
+	var owner domain.AccountID
+	err = tx.QueryRow(ctx, externalMetadataScope,
+		[]string{modelType}, []string{objectID}, domain.ClusterSingletonID, dottedType, objectID).
+		Scan(&active, &owner, &mirrorFound, &coordinatesMatch)
+	if err != nil {
+		return out, fmt.Errorf("%w: проверить владельца метаданных: %w", iamerr.ErrUnavailable, err)
+	}
+	// No projection can be released without a consistent owner. For
+	// global requests the existing v_get decision only determines
+	// whether to report an absent mirror or a coordinate error.
+	if !mirrorFound || !coordinatesMatch {
+		if login.Account != "" {
+			return out, iamerr.ErrPermissionDenied
+		}
+	} else if !active || !login.Allows(owner) {
+		return out, iamerr.ErrPermissionDenied
+	}
+
 	verdict := authzcascade.WrapAdmitted(relverdict.NewTransactionAsker(tx, plans, decisionAt), personmarks.NewTransaction(tx))
 	checker := service.NewAuthorizeService(service.AuthorizeServiceConfig{
 		Relations:           verdict,
@@ -130,31 +166,19 @@ func (r *ResourceMetadataRepo) ReadAuthorizedMirrorMetadata(
 		return out, iamerr.ErrPermissionDenied
 	}
 
+	if !mirrorFound {
+		return out, iamerr.ErrNotFound
+	}
+	if !coordinatesMatch {
+		return out, iamerr.ErrUnavailable
+	}
+
 	row, found, err := resource_mirror.GetByObject(ctx, tx, dottedType, objectID)
 	if err != nil {
 		return out, fmt.Errorf("%w: прочитать зеркало ресурса: %w", iamerr.ErrUnavailable, err)
 	}
 	if !found {
 		return out, iamerr.ErrNotFound
-	}
-	if row.ParentProjectID != "" {
-		var scopeMatches bool
-		err = tx.QueryRow(ctx, `SELECT EXISTS (
-			SELECT FROM kaname.projects WHERE id = $1 AND account_id = $2
-		)`, row.ParentProjectID, row.ParentAccountID).Scan(&scopeMatches)
-		if err != nil {
-			return out, fmt.Errorf("%w: проверить область метаданных: %w", iamerr.ErrUnavailable, err)
-		}
-		if !scopeMatches {
-			return out, iamerr.ErrUnavailable
-		}
-	}
-	var active bool
-	if err = tx.QueryRow(ctx, "SELECT ("+decisionScopes+")[1]", []string{modelType}, []string{objectID}, domain.ClusterSingletonID).Scan(&active); err != nil {
-		return out, fmt.Errorf("%w: account state: %w", iamerr.ErrUnavailable, err)
-	}
-	if !active {
-		return out, iamerr.ErrPermissionDenied
 	}
 	return domain.ResourceMetadata{
 		ResourceType: row.ObjectType, ResourceID: row.ObjectID,

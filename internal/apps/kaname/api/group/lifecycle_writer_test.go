@@ -59,9 +59,9 @@ func TestGroupLifecycleWorkersUseSelectedWriter(t *testing.T) {
 			case kaname.GroupCreate:
 				_, err = NewCreateGroupUseCase(legacy, nil).WithLifecycleWriter(f).doCreate(context.Background(), g, "actor")
 			case kaname.GroupUpdate:
-				_, err = NewUpdateGroupUseCase(legacy, nil).WithLifecycleWriter(f).doUpdate(context.Background(), g, []string{"name"}, "actor", []string{"name"})
+				_, err = NewUpdateGroupUseCase(legacy, nil).WithLifecycleWriter(f).doUpdate(context.Background(), g, []string{"name"}, "actor", []string{"name"}, nil)
 			case kaname.GroupDelete:
-				_, err = NewDeleteGroupUseCase(legacy, nil).WithLifecycleWriter(f).doDelete(context.Background(), g.ID, "actor", string(g.AccountID))
+				_, err = NewDeleteGroupUseCase(legacy, nil).WithLifecycleWriter(f).doDelete(context.Background(), g.ID, "actor", string(g.AccountID), nil)
 			}
 			require.NoError(t, err)
 			require.Equal(t, 1, selected.commits)

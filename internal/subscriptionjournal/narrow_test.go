@@ -70,6 +70,49 @@ func checkOf(subject, objectType, id string) listnarrow.Check {
 	}
 }
 
+type liveProjectsFunc func(context.Context, string, []string) ([]bool, error)
+
+func (f liveProjectsFunc) SubscriptionLiveProjects(ctx context.Context, subject string, ids []string) ([]bool, error) {
+	return f(ctx, subject, ids)
+}
+
+func TestNarrowClientUsesLiveProjectPortOnlyForProjectReads(t *testing.T) {
+	const subject = "user:reader"
+	door := &doorStub{allow: map[string]bool{
+		"user:reader|v_get|project:captured-parent": true,
+		"user:reader|v_get|project:denied":          true,
+		"user:reader|v_update|project:edit":         true,
+	}}
+	removals := &removalsStub{byKind: map[string]map[string][]Scope{
+		"iam_group": {"removed": {{Type: KindProject, ID: "captured-parent"}}},
+	}}
+	calls := 0
+	live := liveProjectsFunc(func(_ context.Context, caller string, ids []string) ([]bool, error) {
+		calls++
+		require.Equal(t, subject, caller)
+		require.Equal(t, []string{"visible", "denied", "visible"}, ids)
+		return []bool{true, false, true}, nil
+	})
+	update := checkOf(subject, KindProject, "edit")
+	update.RequiredRelation = "v_update"
+	checks := []listnarrow.Check{
+		checkOf(subject, KindProject, "visible"),
+		checkOf(subject, "iam_group", "removed"),
+		checkOf(subject, KindProject, "denied"),
+		update,
+		checkOf(subject, KindProject, "visible"),
+	}
+	got, err := NewNarrowClient(door, removals).WithLiveProjects(live).BatchCheck(t.Context(), checks)
+	require.NoError(t, err)
+	require.Equal(t, []bool{true, true, false, true, true}, got)
+	require.Equal(t, 1, calls)
+	require.ElementsMatch(t, []string{
+		"user:reader|v_get|iam_group:removed",
+		"user:reader|v_update|project:edit",
+		"user:reader|v_get|project:captured-parent",
+	}, door.asked)
+}
+
 // TestRemovedSubjectIsJudgedByItsCapturedScope — GWT-6а.
 func TestRemovedSubjectIsJudgedByItsCapturedScope(t *testing.T) {
 	door := &doorStub{allow: map[string]bool{
