@@ -34,10 +34,10 @@ func membershipCommandFixtureWithSetup(t *testing.T, full bool, setup func(proto
 	protocolRig, *pg.MembershipAccessControl, context.Context, domain.MembershipAccessChange,
 ) {
 	t.Helper()
-	return membershipCommandFixtureWithTrace(t, full, setup, nil)
+	return membershipCommandFixtureWithTrace(t, full, setup, nil, 0)
 }
 
-func membershipCommandFixtureWithTrace(t *testing.T, full bool, setup func(protocolRig, operationLogins, domain.UserID), trace pgx.QueryTracer) (
+func membershipCommandFixtureWithTrace(t *testing.T, full bool, setup func(protocolRig, operationLogins, domain.UserID), trace pgx.QueryTracer, grantLifetime time.Duration) (
 	protocolRig, *pg.MembershipAccessControl, context.Context, domain.MembershipAccessChange,
 ) {
 	t.Helper()
@@ -54,7 +54,7 @@ func membershipCommandFixtureWithTrace(t *testing.T, full bool, setup func(proto
 	} else {
 		setup(r, logins, target)
 	}
-	grantMembershipFixturePlatform(t, r, operator)
+	grantMembershipFixturePlatform(t, r, operator, grantLifetime)
 
 	pool, seatName, _ := roleActorFiniteLogin(t, r)
 	if trace != nil {
@@ -105,15 +105,16 @@ func membershipCommandFixtureWithTrace(t *testing.T, full bool, setup func(proto
 	}
 }
 
-func grantMembershipFixturePlatform(t *testing.T, r protocolRig, operator domain.UserID) {
+func grantMembershipFixturePlatform(t *testing.T, r protocolRig, operator domain.UserID, lifetime time.Duration) {
 	t.Helper()
 	_, err := r.admin.Exec(r.ctx, `WITH grant_row AS (
- INSERT INTO kaname.cluster_admin_grants(id,cluster_id,subject_type,subject_id,granted_by)
- VALUES($1,$2,'user',$3,(SELECT owner_user_id FROM ONLY kaname.accounts WHERE id=$4))
+ INSERT INTO kaname.cluster_admin_grants(id,cluster_id,subject_type,subject_id,granted_by,granted_until)
+ VALUES($1,$2,'user',$3,(SELECT owner_user_id FROM ONLY kaname.accounts WHERE id=$4),
+        CASE WHEN $5::double precision>0 THEN clock_timestamp()+make_interval(secs=>$5) END)
  RETURNING cluster_id,subject_id
  ) INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject)
  SELECT 'cluster',cluster_id,'system_admin','user:'||subject_id FROM grant_row`,
-		domain.NewKac127ID(domain.PrefixClusterAdminGrant), domain.ClusterSingletonID, operator, r.a)
+		domain.NewKac127ID(domain.PrefixClusterAdminGrant), domain.ClusterSingletonID, operator, r.a, lifetime.Seconds())
 	require.NoError(t, err)
 }
 

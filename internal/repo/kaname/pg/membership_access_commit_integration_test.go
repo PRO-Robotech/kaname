@@ -84,13 +84,17 @@ func TestMembershipAccessExpiresInsideCommit(t *testing.T) {
 			release := sync.OnceFunc(func() { close(trace.release) })
 			defer release()
 			var independent context.Context
+			var authorityLifetime time.Duration
+			if tc.resume {
+				authorityLifetime = 15 * time.Second
+			}
 			r, control, login, change := membershipCommandFixtureWithTrace(t, tc.resume, func(r protocolRig, logins operationLogins, target domain.UserID) {
 				sevenCRUDSystemRelation(t, r, string(target), "account", r.a, "viewer")
 				scene := ceremonyScene(t, r.ctx, r.admin, "mcm01")
 				var operator domain.UserID
 				independent, operator = membershipCommandLogin(t, r, logins, scene, "mcm02", 0x4841)
-				grantMembershipFixturePlatform(t, r, operator)
-			}, trace)
+				grantMembershipFixturePlatform(t, r, operator, 0)
+			}, trace, authorityLifetime)
 			if tc.resume {
 				pin, ok := authzsnapshot.FromContext(login)
 				require.True(t, ok)
@@ -110,10 +114,9 @@ func TestMembershipAccessExpiresInsideCommit(t *testing.T) {
 			membershipCommandCounts(t, r, applied+1, applied)
 			var deadline time.Time
 			if tc.resume {
-				require.NoError(t, r.admin.QueryRow(r.ctx, `UPDATE ONLY kaname.cluster_admin_grants g
- SET granted_until=clock_timestamp()+interval '10 seconds' FROM ONLY kaname.human_sessions s
- WHERE s.id=$1 AND g.subject_type='user' AND g.subject_id=s.user_id AND g.cluster_id=$2
- RETURNING g.granted_until`, cmd.Session(), domain.ClusterSingletonID).Scan(&deadline))
+				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT g.granted_until FROM ONLY kaname.cluster_admin_grants g
+ JOIN ONLY kaname.human_sessions s ON g.subject_type='user' AND g.subject_id=s.user_id
+ WHERE s.id=$1 AND g.cluster_id=$2`, cmd.Session(), domain.ClusterSingletonID).Scan(&deadline))
 			} else {
 				jti, ok := callerorigin.CredentialIDFrom(login)
 				require.True(t, ok)
