@@ -55,7 +55,7 @@ func (p *membershipAccessProfile) execute(ctx context.Context, cmd *membershipCo
 	err = executePreparedAttempts(ctx, func(attempt context.Context) (*membershipDecision, error) {
 		return p.openMembership(attempt, conn, cmd, audit != nil)
 	}, func(attempt context.Context, d *membershipDecision) error {
-		at, err := d.plan.require(attempt, d.authorityWriteTx, work)
+		at, err := d.plan.require(attempt, d.authorityWriteTx, work, audit != nil)
 		if err != nil {
 			return err
 		}
@@ -152,11 +152,20 @@ func (d *membershipDecision) finish(ctx context.Context, cmd *membershipCommand,
 	if d.closed || d.fence.decisionAt.IsZero() || !at.Equal(d.fence.decisionAt) || (d.plan.replay && audit != nil) {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
+	var authorityUntil *time.Time
+	if audit != nil {
+		window := d.commandWindow
+		actor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(cmd.login.actor)}
+		if !window.belongsTo(d.authorityWriteTx) || window.actor != actor || !window.at.Equal(at) {
+			return nil, kaname.ErrSourceUnconfirmed
+		}
+		authorityUntil = window.until
+	}
 	var outcome string
 	var id *string
 	var done bool
 	var failure *int32
-	err := d.tx.QueryRow(ctx, `SELECT outcome,receipt,finished,failure FROM kaname.membership_access_finish($1,$2)`, at, audit).
+	err := d.tx.QueryRow(ctx, `SELECT outcome,receipt,finished,failure FROM kaname.membership_access_finish($1,$2,$3)`, at, audit, authorityUntil).
 		Scan(&outcome, &id, &done, &failure)
 	if err != nil {
 		return nil, err

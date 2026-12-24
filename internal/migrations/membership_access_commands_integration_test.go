@@ -29,6 +29,16 @@ func TestMembershipAccessCommandsInstallAndRollback(t *testing.T) {
 		require.Equal(t, installed, commands)
 		require.Equal(t, installed, events)
 		require.True(t, primitive)
+		var deferred int
+		require.NoError(t, db.QueryRow(`SELECT count(*) FROM pg_trigger
+ WHERE tgfoid=to_regprocedure('kaname_history.membership_access_finish_guard()')
+   AND tgname IN ('membership_access_event_finish','membership_access_receipt_finish')
+   AND tgdeferrable AND tginitdeferred AND NOT tgisinternal AND tgenabled='A'`).Scan(&deferred))
+		if installed {
+			require.Equal(t, 2, deferred)
+		} else {
+			require.Zero(t, deferred)
+		}
 		for _, fn := range []string{
 			"kaname_history.membership_writer_ready()",
 			"kaname_history.require_membership_reader(boolean)",
@@ -37,7 +47,8 @@ func TestMembershipAccessCommandsInstallAndRollback(t *testing.T) {
 			"kaname.membership_access_fact_scopes(text[],text[])",
 			"kaname.membership_access_known(text,bytea)",
 			"kaname.membership_access_prepare(oid,text,text,text,text,bigint,text,jsonb,jsonb,bytea,text,text)",
-			"kaname.membership_access_finish(timestamptz,text)",
+			"kaname.membership_access_finish(timestamptz,text,timestamptz)",
+			"kaname_history.membership_access_finish_guard()",
 			"kaname.membership_access_ready(oid,text,text,text,text,bigint,text)",
 			"kaname.membership_access_install(regrole,regrole,text,text,text,bigint,text)",
 		} {

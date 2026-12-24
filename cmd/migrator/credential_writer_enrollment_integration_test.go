@@ -92,7 +92,7 @@ func TestEnrollCredentialWritersThroughMigrator(t *testing.T) {
 	const fullUnblock = "kaname.authority_user_unblock_full_execute_v1(bytea)"
 	const fullUnblockReady = "kaname.authority_user_unblock_full_ready_v1(oid,text,text,text,text,bigint,text)"
 	const membershipReady = "kaname.membership_access_ready(oid,text,text,text,text,bigint,text)"
-	const membershipFinish = "kaname.membership_access_finish(timestamptz,text)"
+	const membershipFinish = "kaname.membership_access_finish(timestamptz,text,timestamptz)"
 	pairCount := func() int {
 		t.Helper()
 		var count int

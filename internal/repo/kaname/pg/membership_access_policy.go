@@ -117,7 +117,7 @@ func membershipAccessCommandQuestions(actor domain.Subject, change domain.Member
 // The signed entry holds the login and command records before calling require.
 // Policy protection samples the final clock after its own waits. Pair, login,
 // verdict and any expansion proof then use the same primary transaction.
-func (p *membershipAccessPolicyPlan) require(ctx context.Context, w *authorityWriteTx, work *granteffect.ProofBudget) (time.Time, error) {
+func (p *membershipAccessPolicyPlan) require(ctx context.Context, w *authorityWriteTx, work *granteffect.ProofBudget, apply bool) (time.Time, error) {
 	var zero time.Time
 	if err := ctx.Err(); err != nil {
 		return zero, err
@@ -129,7 +129,7 @@ func (p *membershipAccessPolicyPlan) require(ctx context.Context, w *authorityWr
 		return zero, kaname.ErrSourceUnconfirmed
 	}
 	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(p.login.actor)}
-	if p.policy.request.actor != actor || p.login.account != p.change.Account || !p.login.valid() ||
+	if apply && p.replay || p.policy.request.actor != actor || p.login.account != p.change.Account || !p.login.valid() ||
 		!p.target.valid(p.change, p.login.actor) {
 		return zero, kaname.ErrSourceUnconfirmed
 	}
@@ -160,6 +160,9 @@ func (p *membershipAccessPolicyPlan) require(ctx context.Context, w *authorityWr
 	if !live {
 		return zero, iamerr.ErrPermissionDenied
 	}
+	if apply {
+		w.startAuthorityWindow(actor)
+	}
 	planned := &plannedSemanticWriteTx{
 		semanticAuthorityWriteTx: newSemanticAuthorityWriter(w, p.writers.bundle),
 		actor:                    actor,
@@ -171,6 +174,11 @@ func (p *membershipAccessPolicyPlan) require(ctx context.Context, w *authorityWr
 		}
 		if !p.replay && !current.matchesTransition(p.change) {
 			return zero, iamerr.ErrFailedPrecondition
+		}
+		if apply {
+			if err := w.commandWindow.seal(w, actor); err != nil {
+				return zero, err
+			}
 		}
 		return at, ctx.Err()
 	}
@@ -187,6 +195,11 @@ func (p *membershipAccessPolicyPlan) require(ctx context.Context, w *authorityWr
 	}
 	if err := decision.requireGrant(ctx, at); err != nil {
 		return zero, err
+	}
+	if apply {
+		if err := w.commandWindow.seal(w, actor); err != nil {
+			return zero, err
+		}
 	}
 	return at, ctx.Err()
 }

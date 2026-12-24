@@ -15,7 +15,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
         to_regprocedure('kaname.membership_access_session_current(text,text,text,text,text,timestamptz)'),
         to_regprocedure('kaname.membership_access_known(text,bytea)'),
         to_regprocedure('kaname.membership_access_prepare(oid,text,text,text,text,bigint,text,jsonb,jsonb,bytea,text,text)'),
-        to_regprocedure('kaname.membership_access_finish(timestamptz,text)'),
+        to_regprocedure('kaname.membership_access_finish(timestamptz,text,timestamptz)'),
         to_regprocedure('kaname.membership_access_ready(oid,text,text,text,text,bigint,text)')
     ];
 $$;
@@ -25,6 +25,17 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
     SELECT NOT pg_is_in_recovery()
        AND NOT has_schema_privilege(p_seat,'kaname_history','USAGE')
        AND NOT has_schema_privilege(p_runtime,'kaname_history','USAGE')
+       AND EXISTS (SELECT FROM pg_proc f WHERE f.oid='kaname_history.membership_access_finish_guard()'::regprocedure
+          AND f.proowner=current_user::regrole AND f.prosecdef
+          AND f.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+          AND NOT EXISTS (SELECT FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a WHERE a.grantee<>f.proowner))
+       AND NOT EXISTS (SELECT FROM (VALUES
+           ('kaname_history.membership_access_events'::regclass,'membership_access_event_finish',5),
+           ('kaname.operations'::regclass,'membership_access_receipt_finish',17)
+       ) e(rel,trigger_name,trigger_type) WHERE NOT EXISTS (SELECT FROM pg_trigger t
+          WHERE t.tgrelid=e.rel AND t.tgname=e.trigger_name AND t.tgtype=e.trigger_type
+            AND t.tgfoid='kaname_history.membership_access_finish_guard()'::regprocedure
+            AND t.tgdeferrable AND t.tginitdeferred AND NOT t.tgisinternal AND t.tgenabled='A'))
        AND NOT EXISTS (SELECT FROM (VALUES
            ('kaname.operations'::regclass),('kaname.operation_admissions'::regclass)
        ) e(rel) WHERE has_table_privilege(p_seat,e.rel,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')

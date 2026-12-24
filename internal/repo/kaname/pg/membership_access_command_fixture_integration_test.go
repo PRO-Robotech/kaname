@@ -19,6 +19,9 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/tokensigner"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,6 +31,13 @@ func membershipCommandFixture(t *testing.T, full bool) (protocolRig, *pg.Members
 }
 
 func membershipCommandFixtureWithSetup(t *testing.T, full bool, setup func(protocolRig, operationLogins, domain.UserID)) (
+	protocolRig, *pg.MembershipAccessControl, context.Context, domain.MembershipAccessChange,
+) {
+	t.Helper()
+	return membershipCommandFixtureWithTrace(t, full, setup, nil)
+}
+
+func membershipCommandFixtureWithTrace(t *testing.T, full bool, setup func(protocolRig, operationLogins, domain.UserID), trace pgx.QueryTracer) (
 	protocolRig, *pg.MembershipAccessControl, context.Context, domain.MembershipAccessChange,
 ) {
 	t.Helper()
@@ -44,16 +54,17 @@ func membershipCommandFixtureWithSetup(t *testing.T, full bool, setup func(proto
 	} else {
 		setup(r, logins, target)
 	}
-	_, err := r.admin.Exec(r.ctx, `WITH grant_row AS (
- INSERT INTO kaname.cluster_admin_grants(id,cluster_id,subject_type,subject_id,granted_by)
- VALUES($1,$2,'user',$3,(SELECT owner_user_id FROM ONLY kaname.accounts WHERE id=$4))
- RETURNING cluster_id,subject_id
- ) INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject)
- SELECT 'cluster',cluster_id,'system_admin','user:'||subject_id FROM grant_row`,
-		domain.NewKac127ID(domain.PrefixClusterAdminGrant), domain.ClusterSingletonID, operator, r.a)
-	require.NoError(t, err)
+	grantMembershipFixturePlatform(t, r, operator)
 
 	pool, seatName, _ := roleActorFiniteLogin(t, r)
+	if trace != nil {
+		cfg := pool.Config()
+		cfg.ConnConfig.Tracer = multitracer.New(cfg.ConnConfig.Tracer, trace)
+		traced, err := pgxpool.NewWithConfig(r.ctx, cfg)
+		require.NoError(t, err)
+		t.Cleanup(traced.Close)
+		pool = traced
+	}
 	baseSeat := pg.New(pool, nil)
 	seat := baseSeat
 	enrollment := pg.WriterEnrollment{Bundle: r.bundle, RuntimeRole: r.role, ExecutorRole: seatName, Full: full}
@@ -92,6 +103,18 @@ func membershipCommandFixtureWithSetup(t *testing.T, full bool, setup func(proto
 	return r, control, ctx, domain.MembershipAccessChange{
 		Account: domain.AccountID(r.a), Membership: membership, Reason: domain.SuspendForAbuse, Key: ids.NewID("req"),
 	}
+}
+
+func grantMembershipFixturePlatform(t *testing.T, r protocolRig, operator domain.UserID) {
+	t.Helper()
+	_, err := r.admin.Exec(r.ctx, `WITH grant_row AS (
+ INSERT INTO kaname.cluster_admin_grants(id,cluster_id,subject_type,subject_id,granted_by)
+ VALUES($1,$2,'user',$3,(SELECT owner_user_id FROM ONLY kaname.accounts WHERE id=$4))
+ RETURNING cluster_id,subject_id
+ ) INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject)
+ SELECT 'cluster',cluster_id,'system_admin','user:'||subject_id FROM grant_row`,
+		domain.NewKac127ID(domain.PrefixClusterAdminGrant), domain.ClusterSingletonID, operator, r.a)
+	require.NoError(t, err)
 }
 
 func membershipCommandLogin(t *testing.T, r protocolRig, logins operationLogins, scene domain.CeremonyContext, tag string, nonce int) (context.Context, domain.UserID) {

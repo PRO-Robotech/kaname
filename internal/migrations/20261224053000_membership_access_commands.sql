@@ -37,6 +37,10 @@ CREATE TABLE kaname_history.membership_access_events (
     revision bigint NOT NULL,
     suspended boolean NOT NULL,
     changed_at timestamptz NOT NULL,
+    execution_xid xid8 NOT NULL,
+    decision_at timestamptz NOT NULL CHECK (isfinite(decision_at)),
+    login_until timestamptz NOT NULL CHECK (isfinite(login_until) AND login_until>decision_at),
+    authority_until timestamptz CHECK (isfinite(authority_until) AND authority_until>decision_at),
     UNIQUE (account_id,user_id,revision)
 );
 -- +goose StatementBegin
@@ -102,6 +106,61 @@ CREATE TRIGGER membership_receipt_retire BEFORE DELETE ON kaname.operations FOR 
                                             'type.googleapis.com/kaname.cloud.iam.v1.ResumeMembershipMetadata'))
     EXECUTE FUNCTION kaname_history.membership_receipt_retire();
 ALTER TABLE kaname.operations ENABLE ALWAYS TRIGGER membership_receipt_retire;
+
+-- The effect and its successful receipt must share the transaction that
+-- held the original authorization. A self-suspension removes its own
+-- membership authority, so COMMIT validates the protected OLD interval.
+-- +goose StatementBegin
+CREATE FUNCTION kaname_history.membership_access_finish_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+    op_id text;
+    decision kaname_history.membership_access_events%ROWTYPE;
+    checked_at timestamptz;
+BEGIN
+    IF TG_RELID='kaname_history.membership_access_events'::regclass THEN
+        op_id:=NEW.operation_id;
+    ELSIF TG_RELID='kaname.operations'::regclass THEN
+        op_id:=NEW.id;
+    ELSE
+        RAISE EXCEPTION 'Invalid membership completion guard' USING ERRCODE='42501';
+    END IF;
+    SELECT e.* INTO decision FROM ONLY kaname_history.membership_access_events e
+      JOIN ONLY kaname_history.membership_commands c ON c.operation_id=e.operation_id
+      JOIN ONLY kaname.operations o ON o.id=c.operation_id
+      JOIN ONLY kaname.operation_admissions a ON a.operation_id=c.operation_id
+     WHERE e.operation_id=op_id AND e.execution_xid=pg_current_xact_id()
+       AND c.admitted_xid<>e.execution_xid AND NOT c.receipt_expired
+       AND (e.account_id,e.account_generation,e.user_id,e.incarnation,e.revision,e.suspended)
+           =(c.account_id,c.account_generation,c.user_id,c.incarnation,c.before_revision+1,c.suspend)
+       AND kaname_history.membership_receipt_matches(c,o,a)
+       AND o.done AND o.error_code IS NULL AND o.modified_at=e.changed_at
+       AND o.response_type='type.googleapis.com/google.protobuf.Empty' AND o.response_data=''::bytea;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Incomplete membership operation' USING ERRCODE='42501',CONSTRAINT='membership_access_receipt';
+    END IF;
+    checked_at:=clock_timestamp();
+    IF checked_at>=decision.login_until THEN
+        RAISE EXCEPTION 'Expired membership login' USING ERRCODE='42501',CONSTRAINT='membership_access_login';
+    END IF;
+    IF checked_at<decision.decision_at OR checked_at>=decision.authority_until THEN
+        RAISE EXCEPTION 'Expired membership authority' USING ERRCODE='40001',CONSTRAINT='membership_access_window';
+    END IF;
+    RETURN NULL;
+END $$;
+-- +goose StatementEnd
+
+CREATE CONSTRAINT TRIGGER membership_access_event_finish AFTER INSERT ON kaname_history.membership_access_events
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kaname_history.membership_access_finish_guard();
+ALTER TABLE kaname_history.membership_access_events ENABLE ALWAYS TRIGGER membership_access_event_finish;
+
+CREATE CONSTRAINT TRIGGER membership_access_receipt_finish AFTER UPDATE OF done ON kaname.operations
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN (NOT OLD.done AND NEW.done AND NEW.error_code IS NULL AND OLD.metadata_type IN (
+        'type.googleapis.com/kaname.cloud.iam.v1.SuspendMembershipMetadata',
+        'type.googleapis.com/kaname.cloud.iam.v1.ResumeMembershipMetadata'))
+    EXECUTE FUNCTION kaname_history.membership_access_finish_guard();
+ALTER TABLE kaname.operations ENABLE ALWAYS TRIGGER membership_access_receipt_finish;
 
 -- Only a discovery hint. The final result is selected after authorizing
 -- the current caller under the primary's signed global decision.
@@ -258,7 +317,7 @@ END $$;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
-CREATE FUNCTION kaname.membership_access_finish(at_time timestamptz,audit_id text)
+CREATE FUNCTION kaname.membership_access_finish(at_time timestamptz,audit_id text,authority_deadline timestamptz)
 RETURNS TABLE(outcome text,receipt text,finished boolean,failure integer)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
@@ -275,6 +334,7 @@ DECLARE
     changed timestamptz;
     reason_code text;
     wall_clock timestamptz;
+    login_deadline timestamptz;
 BEGIN
     IF pg_trigger_depth()<>0 OR current_setting('transaction_isolation')<>'read committed'
       OR current_setting('session_replication_role')<>'origin' OR pg_is_in_recovery()
@@ -302,7 +362,9 @@ BEGIN
     SELECT * INTO request FROM jsonb_to_record(frame.arguments) AS r(
         actor text,account text,membership text,person text,generation uuid,revision bigint,account_revision bigint,
         suspended boolean,pause boolean,expected bigint,scope_mode text,operation text,step text);
-    IF (request.step='apply') IS DISTINCT FROM (audit_id IS NOT NULL) THEN
+    IF (request.step='apply') IS DISTINCT FROM (audit_id IS NOT NULL)
+       OR (authority_deadline IS NOT NULL AND (request.step<>'apply'
+           OR NOT isfinite(authority_deadline) OR authority_deadline<=at_time)) THEN
         RAISE EXCEPTION 'Wrong membership stage' USING ERRCODE='42501';
     END IF;
     kind:='type.googleapis.com/kaname.cloud.iam.v1.' ||
@@ -410,6 +472,17 @@ BEGIN
         RETURN QUERY SELECT 'stale'::text,NULL::text,false,NULL::integer;
         RETURN;
     END IF;
+    -- The login, factor, issuance and policy barriers are still held. Fix
+    -- the deadline on OLD so a change to the recipient cannot alter proof.
+    SELECT least(s.expires_at,t.expires_at,s.second_factor_verified_at+interval '300 seconds') INTO login_deadline
+      FROM ONLY kaname.human_sessions s JOIN ONLY kaname.access_tokens t ON t.jti=frame.issuance_ref
+     WHERE s.user_id=request.actor AND s.id=frame.session_ref AND s.second_factor_verified_at IS NOT NULL;
+    IF login_deadline IS NULL OR NOT isfinite(login_deadline) OR wall_clock>=login_deadline THEN
+        RAISE EXCEPTION 'Expired membership login' USING ERRCODE='42501',CONSTRAINT='membership_access_login';
+    END IF;
+    IF wall_clock<at_time OR wall_clock>=authority_deadline THEN
+        RAISE EXCEPTION 'Expired membership authority' USING ERRCODE='40001',CONSTRAINT='membership_access_window';
+    END IF;
     IF kaname_history.record_membership_access(request.actor,frame.request_key,request.operation,request.membership,
         request.account,request.person,request.generation,request.revision,request.pause,reason_code)
         IS DISTINCT FROM request.operation THEN
@@ -418,9 +491,10 @@ BEGIN
     SELECT confirmed_at INTO STRICT changed FROM ONLY kaname_history.membership_changes e
         WHERE e.operation_id=request.operation AND e.revision=request.revision+1;
     INSERT INTO kaname_history.membership_access_events
-        (operation_id,account_id,account_generation,user_id,incarnation,revision,suspended,changed_at)
+        (operation_id,account_id,account_generation,user_id,incarnation,revision,suspended,changed_at,
+         execution_xid,decision_at,login_until,authority_until)
     VALUES(request.operation,request.account,frame.account_generation,request.person,request.generation,
-           request.revision+1,request.pause,changed);
+           request.revision+1,request.pause,changed,pg_current_xact_id(),at_time,login_deadline,authority_deadline);
     INSERT INTO kaname.audit_outbox(id,event_type,tenant_account_id,event_payload)
     VALUES (audit_id,CASE WHEN request.pause THEN 'iam.membership.suspended' ELSE 'iam.membership.resumed' END,
         request.account,jsonb_build_object('account_id',request.account,'operation_id',request.operation,
@@ -444,8 +518,9 @@ BEGIN
     FOREACH fn IN ARRAY ARRAY[
         'kaname.membership_access_known(text,bytea)'::regprocedure,
         'kaname.membership_access_prepare(oid,text,text,text,text,bigint,text,jsonb,jsonb,bytea,text,text)'::regprocedure,
-        'kaname.membership_access_finish(timestamptz,text)'::regprocedure,
+        'kaname.membership_access_finish(timestamptz,text,timestamptz)'::regprocedure,
         'kaname_history.membership_receipt_matches(kaname_history.membership_commands,kaname.operations,kaname.operation_admissions)'::regprocedure,
+        'kaname_history.membership_access_finish_guard()'::regprocedure,
         'kaname_history.membership_receipt_retire()'::regprocedure]
     LOOP
         EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC',fn);
@@ -461,10 +536,13 @@ END $acl$;
 
 -- +goose Down
 SELECT kaname.authority_protocol_drain();
-DROP FUNCTION kaname.membership_access_finish(timestamptz,text);
+DROP FUNCTION kaname.membership_access_finish(timestamptz,text,timestamptz);
 DROP FUNCTION kaname.membership_access_prepare(oid,text,text,text,text,bigint,text,jsonb,jsonb,bytea,text,text);
 DROP FUNCTION kaname.membership_access_known(text,bytea);
 DROP TRIGGER membership_receipt_retire ON kaname.operations;
+DROP TRIGGER membership_access_receipt_finish ON kaname.operations;
+DROP TRIGGER membership_access_event_finish ON kaname_history.membership_access_events;
+DROP FUNCTION kaname_history.membership_access_finish_guard();
 DROP FUNCTION kaname_history.membership_receipt_retire();
 DROP FUNCTION kaname_history.membership_receipt_matches(kaname_history.membership_commands,kaname.operations,kaname.operation_admissions);
 DROP TABLE kaname_history.membership_access_events,kaname_history.membership_commands;
