@@ -24,6 +24,7 @@ type memberAttempt struct {
 	invite            *inviteMutationFacade
 	proof             *commandAuthorityWindow
 	issuanceExpiresAt *time.Time
+	loginTOTPActive   bool
 }
 
 // Reuse the writer's actual barrier. A plain writer has the exclusive
@@ -94,8 +95,7 @@ func (a *memberAttempt) hold(ctx context.Context) error {
 		err = a.login.hold(ctx, tx, a.id, a.actor.ID, a.account)
 	}
 	if err == nil && a.actor.Type == "user" {
-		_, err = tx.Exec(ctx, `SELECT FROM ONLY kaname.user_login_methods
- WHERE user_id=$1 AND kind='totp' AND state='active' FOR SHARE NOWAIT`, a.actor.ID)
+		a.loginTOTPActive, err = holdActiveLoginTOTP(ctx, tx, domain.UserID(a.actor.ID))
 	}
 	if err == nil && a.actor.Type == "service_account" {
 		err = tx.QueryRow(ctx, `SELECT true FROM ONLY kaname.service_accounts WHERE id=$1 AND enabled FOR SHARE NOWAIT`, a.actor.ID).Scan(&ok)
@@ -239,8 +239,7 @@ const memberLoginSQL = `WITH moment AS MATERIALIZED (SELECT clock_timestamp() AS
           AND s.presented_methods @> ARRAY['password','totp']
           AND s.login_totp_verified_at = s.authenticated_at
           AND s.login_totp_verified_at BETWEEN ts-interval '300 seconds' AND ts
-          AND EXISTS (SELECT FROM ONLY kaname.user_login_methods m
-                      WHERE m.user_id=s.user_id AND m.kind='totp' AND m.state='active'))
+          AND $5::boolean)
       OR kaname.account_access_factor_current($1,$2,ts))
  AND ($3::timestamptz IS NULL OR $3>ts)))) AS fresh
  FROM moment) `
@@ -248,7 +247,7 @@ const memberLoginSQL = `WITH moment AS MATERIALIZED (SELECT clock_timestamp() AS
 func (a *memberAttempt) freshLogin(ctx context.Context) error {
 	var fresh bool
 	err := a.w.tx.QueryRow(ctx, memberLoginSQL+`SELECT fresh FROM eligible`,
-		a.actor.ID, a.login.session, a.issuanceExpiresAt, a.actor.Type).Scan(&fresh)
+		a.actor.ID, a.login.session, a.issuanceExpiresAt, a.actor.Type, a.loginTOTPActive).Scan(&fresh)
 	if err != nil {
 		return err
 	}

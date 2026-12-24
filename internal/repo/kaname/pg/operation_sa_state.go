@@ -50,9 +50,13 @@ func (s *serviceAccountStateCommand) admit(ctx context.Context, r *OperationRepo
 			}
 		case "user":
 			if login.session != "" && login.standing == "" {
+				active, err := holdActiveLoginTOTP(ctx, tx, domain.UserID(actor.ID))
+				if err != nil {
+					return err
+				}
 				var fresh bool
-				err := tx.QueryRow(ctx, memberLoginSQL+"SELECT fresh FROM eligible",
-					actor.ID, login.session, nil, actor.Type).Scan(&fresh)
+				err = tx.QueryRow(ctx, memberLoginSQL+"SELECT fresh FROM eligible",
+					actor.ID, login.session, nil, actor.Type, active).Scan(&fresh)
 				if err != nil {
 					return err
 				}

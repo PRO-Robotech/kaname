@@ -230,25 +230,25 @@ func (a *memberAttempt) finish(ctx context.Context, reply *anypb.Any) error {
 	// during the write, roll the entire attempt back and re-evaluate it.
 	var fresh, targetLive, stored bool
 	err = a.w.tx.QueryRow(ctx, memberLoginSQL+`, decision AS MATERIALIZED (
- SELECT ts, fresh, (NOT $10::boolean OR EXISTS (
+ SELECT ts, fresh, (NOT $11::boolean OR EXISTS (
   SELECT FROM ONLY kaname.users u
-  JOIN ONLY kaname.memberships m ON m.user_id=u.id AND m.account_id=$12
-  WHERE u.id=$11 AND u.invite_status='PENDING' AND m.state='PENDING'
+  JOIN ONLY kaname.memberships m ON m.user_id=u.id AND m.account_id=$13
+  WHERE u.id=$12 AND u.invite_status='PENDING' AND m.state='PENDING'
     AND (u.invite_expires_at IS NULL OR u.invite_expires_at>eligible.ts)
  )) AS target_live FROM eligible
  ), stored AS (
- UPDATE ONLY kaname.operations SET done=true,modified_at=decision.ts,response_type=$6,response_data=$7
+ UPDATE ONLY kaname.operations SET done=true,modified_at=decision.ts,response_type=$7,response_data=$8
  FROM decision
- WHERE id=$5 AND NOT done AND error_code IS NULL AND response_type IS NULL
+ WHERE id=$6 AND NOT done AND error_code IS NULL AND response_type IS NULL
    AND decision.fresh AND decision.target_live
-   AND EXISTS (SELECT FROM ONLY kaname.operation_admissions a WHERE a.operation_id=$5
+   AND EXISTS (SELECT FROM ONLY kaname.operation_admissions a WHERE a.operation_id=$6
        AND (a.sa_window->>'xid')::xid8=pg_current_xact_id()
        AND decision.ts >= (a.sa_window->>'at')::timestamptz
        AND decision.ts < (a.sa_window->>'until')::timestamptz)
-   AND decision.ts >= $8::timestamptz AND ($9::timestamptz IS NULL OR decision.ts < $9)
+   AND decision.ts >= $9::timestamptz AND ($10::timestamptz IS NULL OR decision.ts < $10)
  RETURNING id)
  SELECT fresh, target_live, EXISTS(SELECT FROM stored) FROM decision`,
-		a.actor.ID, a.login.session, a.issuanceExpiresAt, a.actor.Type,
+		a.actor.ID, a.login.session, a.issuanceExpiresAt, a.actor.Type, a.loginTOTPActive,
 		a.id, reply.TypeUrl, reply.Value, p.at, p.until,
 		a.kind == resendMember, a.user, a.account).Scan(&fresh, &targetLive, &stored)
 	if err != nil {

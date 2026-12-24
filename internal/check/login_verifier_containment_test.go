@@ -61,6 +61,7 @@ func loginVerifierSpec() check.LoginVerifierSpec {
 		},
 		OpaqueConsumers: map[string]check.LoginVerifierConsumer{
 			"isLoginMethodShareLockContext → strings.Contains": absorbing("имя таблицы сверяется с контекстом ошибки блокировки внутри адаптера, наружу возвращается только булево"),
+			"holdActiveLoginTOTP → tx.QueryRow":                absorbing("оператор удерживает строку активного TOTP пользователя до завершения команды. Выбирает только константу true, отсутствие строки даёт false. Материал способа входа не читается"),
 
 			// Вставка строки способа — ОДИН оператор на два пути (Ф4 `kacho#1270`):
 			// глагол `Create` исполняет его пулом, регистрация — транзакцией
