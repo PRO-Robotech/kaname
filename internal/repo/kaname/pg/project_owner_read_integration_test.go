@@ -238,4 +238,32 @@ func TestProjectOwnerReadAgreesAcrossPublicAndGatewayChecks(t *testing.T) {
 		_, err = authorize.BatchCheck(callerB, anchor)
 		require.Equal(t, codes.PermissionDenied, status.Code(err))
 	})
+
+	t.Run("pending-additional-grant", func(t *testing.T) {
+		// The same pending projection affects the owner's additional grant
+		// in A and the sole grant in B. Only A has independent evidence.
+		for _, p := range []domain.Project{ownedFirst, granted} {
+			_, err := pool.Exec(ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject)
+ VALUES ('project',$1,'v_get',$2) ON CONFLICT DO NOTHING`, string(p.ID), subject)
+			require.NoError(t, err)
+			_, err = pool.Exec(ctx, `WITH dirty AS (
+ INSERT INTO kaname.authority_access_label_dirty_root(root_type,root_id,generation,new_labels)
+ VALUES ('iam.project',$1,gen_random_uuid(),'{}') RETURNING root_type,root_id,generation)
+ INSERT INTO kaname.authority_access_label_dirty_fact(root_type,root_id,generation,object_type,object_id,relation,subject)
+ SELECT root_type,root_id,generation,'project',root_id,'v_get',$2 FROM dirty`, string(p.ID), subject)
+			require.NoError(t, err)
+		}
+		_, err := projects.Get(callerB, &iamv1.GetProjectRequest{ProjectId: string(granted.ID)})
+		require.Equal(t, codes.Unavailable, status.Code(err))
+		_, err = projects.List(callerB, &iamv1.ListProjectsRequest{})
+		require.Equal(t, codes.Unavailable, status.Code(err))
+		got, err := projects.Get(callerA, &iamv1.GetProjectRequest{ProjectId: string(ownedFirst.ID)})
+		require.NoError(t, err)
+		require.Equal(t, string(ownedFirst.ID), got.GetId())
+		page, err := projects.List(callerA, &iamv1.ListProjectsRequest{})
+		require.NoError(t, err)
+		require.Len(t, page.GetProjects(), 2)
+		require.True(t, proto.Equal(got, page.GetProjects()[0]))
+		checkDecisions(t, questions(ownedFirst, true, false)[:1])
+	})
 }

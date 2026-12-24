@@ -52,34 +52,58 @@ const projectReadOwners = `SELECT p.id, a.owner_user_id
  WHERE t.generation IS NOT NULL AND p.id NOT IN ('','*')`
 
 func (r projectReadForm) Allowed(ctx context.Context, subject, kind, id, relation string, cond map[string]any) (bool, error) {
-	ok, err := r.VerdictForm.Allowed(ctx, subject, kind, id, relation, cond)
-	if err != nil || ok || kind != "project" || relation != "v_get" {
-		return ok, err
+	if kind == "project" && relation == "v_get" {
+		owned, err := r.owned(ctx, subject, []string{id})
+		if err != nil {
+			return false, err
+		}
+		if owned[id] {
+			return true, nil
+		}
 	}
-	owned, err := r.owned(ctx, subject, []string{id})
-	return owned[id], err
+	return r.VerdictForm.Allowed(ctx, subject, kind, id, relation, cond)
 }
 
 func (r projectReadForm) AllowedMany(ctx context.Context, subject, kind string, ids []string, relation string, cond map[string]any) ([]bool, error) {
-	out, err := r.VerdictForm.AllowedMany(ctx, subject, kind, ids, relation, cond)
-	if err != nil || kind != "project" || relation != "v_get" {
-		return out, err
+	if kind != "project" || relation != "v_get" {
+		return r.VerdictForm.AllowedMany(ctx, subject, kind, ids, relation, cond)
 	}
-	if len(out) != len(ids) {
-		return nil, iamerr.ErrUnavailable
-	}
-	var missing []string
-	for i, ok := range out {
-		if !ok {
-			missing = append(missing, ids[i])
-		}
-	}
-	owned, err := r.owned(ctx, subject, missing)
+	// A pending label projection for a separate grant must not suppress
+	// independent ownership. Only ask about the remaining positions.
+	owned, err := r.owned(ctx, subject, ids)
 	if err != nil {
 		return nil, err
 	}
+	if len(owned) == 0 {
+		out, err := r.VerdictForm.AllowedMany(ctx, subject, kind, ids, relation, cond)
+		if err == nil && len(out) != len(ids) {
+			return nil, iamerr.ErrUnavailable
+		}
+		return out, err
+	}
+	out := make([]bool, len(ids))
+	var pending []string
+	var positions []int
 	for i, id := range ids {
-		out[i] = out[i] || owned[id]
+		if owned[id] {
+			out[i] = true
+		} else {
+			pending = append(pending, id)
+			positions = append(positions, i)
+		}
+	}
+	if len(pending) == 0 {
+		return out, nil
+	}
+	rest, err := r.VerdictForm.AllowedMany(ctx, subject, kind, pending, relation, cond)
+	if err != nil {
+		return nil, err
+	}
+	if len(rest) != len(positions) {
+		return nil, iamerr.ErrUnavailable
+	}
+	for i, pos := range positions {
+		out[pos] = rest[i]
 	}
 	return out, nil
 }
