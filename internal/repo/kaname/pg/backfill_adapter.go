@@ -42,6 +42,19 @@ func NewBackfillAdapter(pool *pgxpool.Pool) *BackfillAdapter {
 	return &BackfillAdapter{pool: pool, logger: slog.Default()}
 }
 
+// Registration writes affect the root. The empty account list reads only
+// its generation and revision, without walking the epoch of every account.
+// Each probe releases its pool slot before the workers wait.
+func bindingRootEpoch(ctx context.Context, pool *pgxpool.Pool) (string, error) {
+	var epoch string
+	err := pool.QueryRow(ctx, `SELECT kaname.authority_binding_epoch_read(ARRAY[]::text[])::text`).Scan(&epoch)
+	return epoch, err
+}
+
+func (a *BackfillAdapter) BindingRootEpoch(ctx context.Context) (string, error) {
+	return bindingRootEpoch(ctx, a.pool)
+}
+
 var (
 	_ seed.BackfillStore = (*BackfillAdapter)(nil)
 	_ seed.VerifyStore   = (*BackfillAdapter)(nil)

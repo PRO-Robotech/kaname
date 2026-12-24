@@ -48,6 +48,60 @@ import (
 // повторяется следующим тактом, а не держит замок-одиночку бессрочно.
 const DefaultBindingConvergeTimeout = 5 * time.Minute
 
+// A registration burst can outlast a short sweep. Sample just the root
+// revision before revisiting stale bindings. This is a scheduling hint only.
+// A missing probe, probe error or timeout always falls back to the real
+// checked retry. No sample can establish convergence or authorize a write.
+type bindingEpochReader interface {
+	BindingRootEpoch(context.Context) (string, error)
+}
+
+const (
+	bindingQuietWindow = 5 * time.Second
+	bindingQuietLimit  = 3 * time.Minute
+)
+
+func waitForBindingRetry(ctx context.Context, source any, limit time.Duration, drain func()) {
+	reader, ok := source.(bindingEpochReader)
+	if !ok || limit < bindingQuietWindow || ctx.Err() != nil {
+		return
+	}
+	wait, cancel := context.WithTimeout(ctx, min(limit, bindingQuietLimit))
+	defer cancel()
+	sample := func() (string, error) {
+		probe, stop := context.WithTimeout(wait, time.Second)
+		defer stop()
+		return reader.BindingRootEpoch(probe)
+	}
+	previous, err := sample()
+	if err != nil {
+		return
+	}
+	tick := time.NewTimer(bindingQuietWindow)
+	defer tick.Stop()
+	var notifications <-chan time.Time
+	if drain != nil {
+		poll := time.NewTicker(time.Second)
+		defer poll.Stop()
+		notifications = poll.C
+	}
+	for {
+		select {
+		case <-wait.Done():
+			return
+		case <-notifications:
+			drain()
+		case <-tick.C:
+			current, err := sample()
+			if err != nil || current == previous {
+				return
+			}
+			previous = current
+			tick.Reset(bindingQuietWindow)
+		}
+	}
+}
+
 // failedBindingsLogged — сколько id отказавших выдач печатает перепись; полный
 // перечень несёт BackfillResult.FailedBindings.
 const failedBindingsLogged = 20

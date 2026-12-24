@@ -320,6 +320,10 @@ func (w *ReconcileWorker) sweep(ctx context.Context, drainBetweenBindings func()
 	// the notification drain live even between consecutive retries.
 	var stale []domain.AccessBindingID
 	for pass := 0; pass < 2; pass++ {
+		if pass == 1 && len(stale) > 0 {
+			// One bounded wait for the entire retry list, outside all stages.
+			waitForBindingRetry(ctx, w.queue, bindingQuietLimit, drainBetweenBindings)
+		}
 		for _, id := range selectorIDs {
 			drainBetweenBindings()
 			if ctx.Err() != nil {

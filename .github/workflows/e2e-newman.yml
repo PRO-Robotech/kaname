@@ -1702,6 +1702,7 @@ jobs:
         run: |
           bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0
           log="$RUNNER_TEMP/kaname-binding-registrations.log"
+          go test -count=1 -timeout=1m -v ./internal/apps/kaname/seed -run '^TestBindingRetry'
           go test -count=1 -timeout=5m -v ./internal/repo/kaname/pg \
             -run '^TestBindingStage(ConvergesAfterConcurrentRegistrations|Retry.*)$' | tee "$log"
           for pass in converge sweep; do

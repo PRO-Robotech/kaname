@@ -638,7 +638,12 @@ func (r *BackfillRunner) runOnce(ctx context.Context, trigger string) (BackfillR
 	// отказ к этому моменту обычно снят, а детерминированный не задерживает
 	// остальные выдачи.
 	var still []bindingFailure
+	waitedForEpoch := false
 	for _, f := range failed {
+		if !waitedForEpoch && errors.Is(f.err, kaname.ErrBindingStageEpochChanged) {
+			waitForBindingRetry(ctx, r.store, r.bindingTimeout, nil)
+			waitedForEpoch = true
+		}
 		if ctx.Err() != nil {
 			still = append(still, f)
 			continue

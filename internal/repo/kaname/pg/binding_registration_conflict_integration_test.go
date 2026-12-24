@@ -13,6 +13,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/registration"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -111,13 +112,21 @@ func TestBindingStageConvergesAfterConcurrentRegistrations(t *testing.T) {
 					id, project, domain.ClusterAdminRoleID).Scan(&total, &rejected))
 				return total, rejected
 			}
+			_, queue := newReconciler(r.runtime)
+			backfill := kanamepg.NewBackfillAdapter(r.runtime)
 			var lastProject string
 			for attempt := 1; attempt <= ordinaryAttempts; attempt++ {
 				select {
 				case resume := <-trace.beforeEntry:
-					before := stageEpochSource(t, r)
+					before, err := queue.BindingRootEpoch(r.ctx)
+					require.NoError(t, err)
 					_, lastProject = register(attempt)
-					require.NotEqual(t, before, stageEpochSource(t, r), "registration commit must advance the global binding epoch")
+					after, err := backfill.BindingRootEpoch(r.ctx)
+					require.NoError(t, err)
+					require.NotEqual(t, before, after, "registration commit must advance the root revision")
+					current, err := queue.BindingRootEpoch(r.ctx)
+					require.NoError(t, err)
+					require.Equal(t, after, current, "both workers must see the same committed revision")
 					total, _ := members(lastProject)
 					require.Zero(t, total, "registration itself must not materialize the other binding")
 					close(resume)

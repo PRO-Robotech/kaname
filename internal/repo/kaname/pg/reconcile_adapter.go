@@ -2051,6 +2051,10 @@ func (a *ReconcileAdapter) RecordReconcileEventFailure(ctx context.Context, id i
 	return reconcile_outbox.RecordFailure(ctx, a.pool, id, cause)
 }
 
+func (a *ReconcileAdapter) BindingRootEpoch(ctx context.Context) (string, error) {
+	return bindingRootEpoch(ctx, a.pool)
+}
+
 // ListSelectorBindingIDs returns the ids of all bindings whose ROLE carries an
 // ARM_LABELS selector (the periodic sweep target). RBAC rules-model 2026:
 // the legacy per-binding access_binding_selector arm is gone
