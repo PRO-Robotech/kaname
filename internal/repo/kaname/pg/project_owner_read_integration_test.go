@@ -1,0 +1,241 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//go:build integration
+
+package pg_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
+	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/service"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+)
+
+func TestProjectOwnerReadAgreesAcrossPublicAndGatewayChecks(t *testing.T) {
+	ctx := t.Context()
+	pool := hsPool(t)
+	logins := twoOperationLogins(t, pool)
+	person := domain.UserID(logins.first.ctx.UserID)
+	subject := "user:" + string(person)
+	callerA, callerB := logins.presented(t, logins.first), logins.presented(t, logins.second)
+	repo := pg.New(pool, nil)
+	ownedFirst := seedProject(t, ctx, repo, logins.a, "owner-read-first")
+	granted := seedProject(t, ctx, repo, logins.b, "owner-read-foreign-grant")
+	ownedSecond := seedProject(t, ctx, repo, logins.a, "owner-read-second")
+	private := seedProject(t, ctx, repo, logins.b, "owner-read-foreign-private")
+	insertAB(t, ctx, repo, domain.AccessBinding{SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(person),
+		RoleID: domain.SystemViewerRoleID, ResourceType: "project", ResourceID: string(granted.ID)})
+	_, err := pool.Exec(ctx, `INSERT INTO kaname.relation_fact(object_type, object_id, relation, subject)
+ VALUES ('project',$1,'v_get',$2)`, string(granted.ID), subject)
+	require.NoError(t, err)
+
+	plans, err := authzmodel.Shared()
+	require.NoError(t, err)
+	primary := pg.NewPrimaryAccountDecisions(pool, plans)
+	views := primary.PublicViews(repo)
+	projects := projectapp.NewHandler(nil, nil, nil,
+		projectapp.NewGetProjectUseCase(views).WithRelationStore(unusedPageRelations{t}),
+		projectapp.NewListProjectsUseCase(views).WithRelationStore(unusedPageRelations{t}))
+	door, err := authzguard.NewOwnDoor(authzguard.OwnDoorOptions{SelfCheck: primary, ObjectDecisions: primary})
+	require.NoError(t, err)
+	gate := door.Unary()
+	svc := service.NewAuthorizeService(service.AuthorizeServiceConfig{AccountDecisions: primary})
+	authorize := authorizeapp.NewHandler(svc, nil).WithCallerAuthority(primary)
+
+	type target struct {
+		project domain.Project
+		canRead bool
+	}
+	targets := []target{{ownedFirst, true}, {granted, true}, {ownedSecond, true}, {private, false}}
+	callers := []struct {
+		name    string
+		ctx     context.Context
+		account domain.AccountID
+	}{
+		{"account-a", callerA, logins.a},
+		{"account-b", callerB, logins.b},
+	}
+	type question struct {
+		request *iamv1.AuthorizeCheckRequest
+		owner   domain.AccountID
+		allowed bool
+	}
+	questions := func(project domain.Project, read, structural bool) []question {
+		var out []question
+		for _, verb := range []struct {
+			action, relation string
+			allowed          bool
+		}{
+			{"iam.projects.get", "v_get", read},
+			{"iam.projects.update", "v_update", structural},
+			{"iam.projects.get", "viewer", structural},
+		} {
+			out = append(out, question{
+				request: &iamv1.AuthorizeCheckRequest{
+					Subject: subject, Resource: &iamv1.ResourceRef{Type: "project", Id: string(project.ID)},
+					Action: verb.action, RequiredRelation: verb.relation,
+				},
+				owner: project.AccountID, allowed: verb.allowed,
+			})
+		}
+		return out
+	}
+	checkDecisions := func(t *testing.T, tests []question) {
+		t.Helper()
+		var requests []*iamv1.AuthorizeCheckRequest
+		for _, q := range tests {
+			r := q.request
+			requests = append(requests, r)
+			// The internal gateway question carries a subject and an object.
+			// The end user's login scope is checked on the public listener.
+			got, err := svc.CheckRelation(ctx, service.CheckRelationRequest{
+				Subject: r.GetSubject(), Relation: r.GetRequiredRelation(), Object: "project:" + r.GetResource().GetId(),
+			})
+			require.NoError(t, err)
+			require.Equal(t, q.allowed, got.Allowed, "CheckRelation %s %s", r.GetRequiredRelation(), r.GetResource().GetId())
+		}
+		for _, caller := range callers {
+			t.Run(caller.name, func(t *testing.T) {
+				batch, err := authorize.BatchCheck(caller.ctx, &iamv1.BatchAuthorizeCheckRequest{Checks: requests})
+				require.NoError(t, err)
+				require.Len(t, batch.GetResponses(), len(tests))
+				for i, q := range tests {
+					want := q.allowed && q.owner == caller.account
+					got, err := authorize.Check(caller.ctx, q.request)
+					require.NoError(t, err)
+					require.Equal(t, want, got.GetAllowed(), "Check %s %s", q.request.GetRequiredRelation(), q.request.GetResource().GetId())
+					require.Equal(t, want, batch.GetResponses()[i].GetAllowed(), "BatchCheck %s %s", q.request.GetRequiredRelation(), q.request.GetResource().GetId())
+				}
+			})
+		}
+	}
+
+	t.Run("canonical-owner-and-direct-grant", func(t *testing.T) {
+		var tests []question
+		for _, target := range targets {
+			tests = append(tests, questions(target.project, target.canRead, false)...)
+		}
+		checkDecisions(t, tests)
+		for _, caller := range callers {
+			t.Run(caller.name+"-resources", func(t *testing.T) {
+				var expected []*iamv1.Project
+				for _, target := range targets {
+					req := &iamv1.GetProjectRequest{ProjectId: string(target.project.ID)}
+					get, getErr := projects.Get(caller.ctx, req)
+					guarded, gateErr := gate(caller.ctx, req, &grpc.UnaryServerInfo{FullMethod: iamv1.ProjectService_Get_FullMethodName},
+						func(c context.Context, req any) (any, error) { return projects.Get(c, req.(*iamv1.GetProjectRequest)) })
+					if !target.canRead || target.project.AccountID != caller.account {
+						require.Equal(t, codes.NotFound, status.Code(getErr), "%s", target.project.Name)
+						require.Equal(t, codes.NotFound, status.Code(gateErr), "%s", target.project.Name)
+						continue
+					}
+					require.NoError(t, getErr)
+					require.NoError(t, gateErr)
+					require.Equal(t, req.GetProjectId(), get.GetId())
+					require.True(t, proto.Equal(get, guarded.(*iamv1.Project)))
+					expected = append(expected, get)
+				}
+				var token string
+				for i, want := range expected {
+					page, err := projects.List(caller.ctx, &iamv1.ListProjectsRequest{PageSize: 1, PageToken: token})
+					require.NoError(t, err)
+					require.Len(t, page.GetProjects(), 1)
+					require.True(t, proto.Equal(want, page.GetProjects()[0]), "page %d: want %s", i+1, want.GetId())
+					token = page.GetNextPageToken()
+					if i < len(expected)-1 {
+						require.NotEmpty(t, token)
+					}
+				}
+				require.Empty(t, token)
+			})
+		}
+
+		update := &iamv1.UpdateProjectRequest{ProjectId: string(ownedFirst.ID)}
+		_, err := gate(callerA, update, &grpc.UnaryServerInfo{FullMethod: iamv1.ProjectService_Update_FullMethodName},
+			func(context.Context, any) (any, error) {
+				t.Fatal("read-only ownership passed the update door")
+				return nil, nil
+			})
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+		_, err = authorize.BatchCheck(callerA, &iamv1.BatchAuthorizeCheckRequest{ScopeId: string(ownedFirst.ID)})
+		require.Equal(t, codes.PermissionDenied, status.Code(err), "the batch anchor still requires project viewer")
+	})
+
+	t.Run("inverse-reads", func(t *testing.T) {
+		// The owner is a distinct holder even before the owner edge is
+		// materialized. A later direct grant must not duplicate the owner.
+		another := "user:" + ceremonyScene(t, ctx, pool, "zz321").UserID
+		ref := service.ResourceRef{Type: "project", ID: string(ownedFirst.ID)}
+		for _, holder := range []string{another, subject} {
+			_, err := pool.Exec(ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject)
+ VALUES ('project',$1,'v_get',$2)`, ref.ID, holder)
+			require.NoError(t, err)
+			err = primary.WithSubscriptionDecisions(ctx, []service.ResourceRef{ref}, func(reader service.DecisionReader, _ time.Time, active []bool) error {
+				require.Equal(t, []bool{true}, active)
+				allowed, err := reader.Check(ctx, subject, "v_get", "project:"+ref.ID)
+				require.NoError(t, err)
+				require.Equal(t, holder == subject, allowed, "stream visibility follows the journal relation")
+				return nil
+			})
+			require.NoError(t, err)
+			err = primary.WithAccountDecisions(ctx, []service.ResourceRef{ref}, func(reader service.DecisionReader, _ time.Time, active []bool) error {
+				require.Equal(t, []bool{true}, active)
+				var subjects []string
+				var next string
+				for n := 0; n < 4; n++ {
+					page, cursor, err := reader.ListSubjects(ctx, ref.Type, ref.ID, "v_get", 1, next)
+					require.NoError(t, err)
+					require.LessOrEqual(t, len(page), 1)
+					subjects = append(subjects, page...)
+					next = cursor
+					if next == "" {
+						break
+					}
+				}
+				require.Empty(t, next)
+				require.ElementsMatch(t, []string{subject, another}, subjects)
+				sources, err := reader.Sources(ctx, ref.Type, ref.ID, "v_get")
+				require.NoError(t, err)
+				require.ElementsMatch(t, subjects, sources)
+				return nil
+			})
+			require.NoError(t, err)
+		}
+	})
+
+	t.Run("independent-structural-path", func(t *testing.T) {
+		// Add the model's structural owner and parent facts after proving the
+		// access supplied by the physical owner column alone.
+		account := domain.Account{ID: logins.a, OwnerUserID: person}
+		facts := append(account.StructuralFacts(), ownedSecond.StructuralFacts()...)
+		tuples := make([]service.RelationTuple, 0, len(facts))
+		for _, fact := range facts {
+			tuples = append(tuples, service.RelationTuple{User: fact.User, Relation: fact.Relation, Object: fact.Object})
+		}
+		w, err := repo.Writer(ctx)
+		require.NoError(t, err)
+		defer func() { _ = w.Rollback(ctx) }()
+		require.NoError(t, w.EmitFGARelationWrite(ctx, tuples))
+		require.NoError(t, w.Commit(ctx))
+		checkDecisions(t, questions(ownedSecond, true, true))
+		anchor := &iamv1.BatchAuthorizeCheckRequest{ScopeId: string(ownedSecond.ID)}
+		_, err = authorize.BatchCheck(callerA, anchor)
+		require.NoError(t, err)
+		_, err = authorize.BatchCheck(callerB, anchor)
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+	})
+}

@@ -31,7 +31,7 @@ package project
 //     candidates are not exhausted, more candidates are read. Bounded by the page
 //     asked for and by the caller's own candidates; never by the population.
 //
-// # The ownership floor asks no verdict, and that is not an oversight
+// # The ownership floor is independent of relation materialization
 //
 // Ownership is a column of iam's own table, not a tuple. An account owner sees
 // the contents of his account on a stand whose materialization has never run —
@@ -39,6 +39,9 @@ package project
 // owner most needs his own listing. Reading the model text and concluding this
 // code path is redundant has already misled one round of review; the probe that
 // settles it seeds NO tuple at all (645-05).
+// Public snapshots include owned accounts in the candidates and apply
+// the same admitted owner check as Get in the batch read. Readers that
+// supply a preconfirmed ownership floor can still carry it in Owns.
 //
 // # What the loop must not do, and why it is written this way
 //

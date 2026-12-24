@@ -141,6 +141,10 @@ func (r primaryDecisionReader) TargetScope(target service.ResourceRef) service.T
 // beginRead pins the published model, relation checks and resource rows to
 // one snapshot. On success the caller owns the read transaction.
 func (r *PrimaryAccountDecisions) beginRead(ctx context.Context) (primaryDecisionReader, time.Time, error) {
+	return r.beginPublicRead(ctx, true)
+}
+
+func (r *PrimaryAccountDecisions) beginPublicRead(ctx context.Context, includeProjectOwner bool) (primaryDecisionReader, time.Time, error) {
 	if r == nil || r.primary == nil {
 		return primaryDecisionReader{}, time.Time{}, iamerr.ErrUnavailable
 	}
@@ -168,16 +172,30 @@ func (r *PrimaryAccountDecisions) beginRead(ctx context.Context) (primaryDecisio
 	if e != nil || !valid {
 		return primaryDecisionReader{}, time.Time{}, errors.Join(iamerr.ErrUnavailable, e, rollbackInstallation(ctx, tx))
 	}
-	reader := primaryDecisionReader{Client: authzcascade.WrapAdmitted(relverdict.NewTransactionAsker(tx, plans, at), personmarks.NewTransaction(tx)), tx: tx}
+	var reads authzcascade.VerdictForm = relverdict.NewTransactionAsker(tx, plans, at)
+	if includeProjectOwner {
+		reads = projectReadForm{VerdictForm: reads, tx: tx}
+	}
+	reader := primaryDecisionReader{Client: authzcascade.WrapAdmitted(reads, personmarks.NewTransaction(tx)), tx: tx}
 	return reader, at, nil
 }
 
 func (r *PrimaryAccountDecisions) WithAccountDecisions(ctx context.Context, targets []service.ResourceRef, read func(service.DecisionReader, time.Time, []bool) error) (err error) {
+	return r.withDecisions(ctx, targets, true, read)
+}
+
+// WithSubscriptionDecisions uses the same relation model as the journal's
+// upstream narrower, both at stream admission and during subsequent checks.
+func (r *PrimaryAccountDecisions) WithSubscriptionDecisions(ctx context.Context, targets []service.ResourceRef, read func(service.DecisionReader, time.Time, []bool) error) error {
+	return r.withDecisions(ctx, targets, false, read)
+}
+
+func (r *PrimaryAccountDecisions) withDecisions(ctx context.Context, targets []service.ResourceRef, includeProjectOwner bool, read func(service.DecisionReader, time.Time, []bool) error) (err error) {
 	// An authorization batch can carry one project scope in addition to its 100 questions.
 	if r == nil || r.primary == nil || read == nil || len(targets) == 0 || len(targets) > 101 {
 		return iamerr.ErrUnavailable
 	}
-	reader, at, e := r.beginRead(ctx)
+	reader, at, e := r.beginPublicRead(ctx, includeProjectOwner)
 	if e != nil {
 		return e
 	}
