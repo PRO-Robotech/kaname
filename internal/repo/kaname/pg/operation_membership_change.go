@@ -222,21 +222,33 @@ func (a *memberAttempt) finish(ctx context.Context, reply *anypb.Any) error {
 	}
 	// No post-image can enlarge the proof. If an authority source expired
 	// during the write, roll the entire attempt back and re-evaluate it.
-	var fresh, stored bool
-	err = a.w.tx.QueryRow(ctx, memberLoginSQL+`, stored AS (
- UPDATE ONLY kaname.operations SET done=true,modified_at=eligible.ts,response_type=$6,response_data=$7
- FROM eligible
- WHERE id=$5 AND NOT done AND error_code IS NULL AND response_type IS NULL AND eligible.fresh
-   AND eligible.ts >= $8::timestamptz AND ($9::timestamptz IS NULL OR eligible.ts < $9)
+	var fresh, targetLive, stored bool
+	err = a.w.tx.QueryRow(ctx, memberLoginSQL+`, decision AS MATERIALIZED (
+ SELECT ts, fresh, (NOT $10::boolean OR EXISTS (
+  SELECT FROM ONLY kaname.users u
+  JOIN ONLY kaname.memberships m ON m.user_id=u.id AND m.account_id=$12
+  WHERE u.id=$11 AND u.invite_status='PENDING' AND m.state='PENDING'
+    AND (u.invite_expires_at IS NULL OR u.invite_expires_at>eligible.ts)
+ )) AS target_live FROM eligible
+ ), stored AS (
+ UPDATE ONLY kaname.operations SET done=true,modified_at=decision.ts,response_type=$6,response_data=$7
+ FROM decision
+ WHERE id=$5 AND NOT done AND error_code IS NULL AND response_type IS NULL
+   AND decision.fresh AND decision.target_live
+   AND decision.ts >= $8::timestamptz AND ($9::timestamptz IS NULL OR decision.ts < $9)
  RETURNING id)
- SELECT fresh, EXISTS(SELECT FROM stored) FROM eligible`,
+ SELECT fresh, target_live, EXISTS(SELECT FROM stored) FROM decision`,
 		a.actor.ID, a.login.session, a.login.issuance, a.actor.Type,
-		a.id, reply.TypeUrl, reply.Value, p.at, p.until).Scan(&fresh, &stored)
+		a.id, reply.TypeUrl, reply.Value, p.at, p.until,
+		a.kind == resendMember, a.user, a.account).Scan(&fresh, &targetLive, &stored)
 	if err != nil {
 		return err
 	}
 	if !fresh {
 		return authzguard.PermissionDenied()
+	}
+	if !targetLive {
+		return iamerr.ErrFailedPrecondition
 	}
 	if !stored {
 		return iamerr.ErrAborted

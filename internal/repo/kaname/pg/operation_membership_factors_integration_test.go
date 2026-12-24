@@ -28,6 +28,55 @@ import (
 	"google.golang.org/grpc/codes"
 )
 
+func TestMembershipUsesFreshLoginTOTPSeparatelyFromAccountSuspension(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	f := newInviteDecisionFixture(t)
+	r := f.r
+	ctx := r.ctx
+	grantInviteAccountAdmin(t, f)
+	account := domain.AccountID(r.a)
+	logins := twoOperationLogins(t, r.admin)
+	scene := logins.first.ctx
+	scene.UserID = f.actor
+	lmTOTP(t, pg.NewLoginMethodRepo(r.admin), domain.UserID(f.actor), "synthetic-initial-factor", domain.LoginMethodStateActive)
+	ops, err := pg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+	require.NoError(t, err)
+	ops.WithMembershipAuthority(func(context.Context) (*granteffect.Bundle, *pg.FullWriterContract, error) {
+		return r.bundle, nil, nil
+	})
+	const email domain.Email = "initial-factor@example.test"
+	seedPendingInviteMembership(t, r, email)
+	var recipient domain.UserID
+	require.NoError(t, r.admin.QueryRow(ctx, "SELECT id FROM ONLY kaname.users WHERE email=$1", email).Scan(&recipient))
+	limit := outboxtypes.InviteMailRateLimit{MaxPerWindow: 2, Window: time.Hour}
+	resend := user.NewResendInviteUseCase(r.repo, ops, delegationNativeDoor{r: r}, limit, nil)
+	for i, age := range []time.Duration{6 * time.Minute, time.Minute} {
+		tag := []string{"tstexp", "tstfresh"}[i]
+		login := membershipTOTPLogin(t, r, logins, scene, account, tag, 0x6a10+i*0x10, age, false)
+		var distinct bool
+		require.NoError(t, r.admin.QueryRow(ctx, `SELECT login_totp_verified_at=authenticated_at
+ AND second_factor_verified_at IS NULL
+ AND NOT kaname.account_access_factor_current(user_id,id,clock_timestamp())
+ FROM ONLY kaname.human_sessions WHERE id=$1`, login.ctx.SessionID).Scan(&distinct))
+		require.True(t, distinct)
+		before := inviteArtifacts(t, r, email)
+		op, err := resend.Execute(logins.presented(t, login), recipient, account)
+		require.NoError(t, err)
+		done := awaitOperation(t, ctx, ops, op.ID)
+		if age > 5*time.Minute {
+			require.EqualValues(t, codes.PermissionDenied, done.Error.GetCode(), "%v", done.Error)
+			require.Nil(t, done.Response)
+			require.Equal(t, before, inviteArtifacts(t, r, email))
+			continue
+		}
+		require.Nil(t, done.Error, "%v", done.Error)
+		require.NotNil(t, done.Response)
+		require.NotEqual(t, before, inviteArtifacts(t, r, email))
+	}
+}
+
 func TestMembershipResendRequiresFreshWebAuthnOrPasswordWithLookup(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL")
@@ -55,12 +104,15 @@ func TestMembershipResendRequiresFreshWebAuthnOrPasswordWithLookup(t *testing.T)
 			var recipient domain.UserID
 			require.NoError(t, r.admin.QueryRow(ctx, "SELECT id FROM ONLY kaname.users WHERE email=$1", email).Scan(&recipient))
 
-			open := func(age time.Duration, proof assurance.Method, tag string, nonce int) (domain.HumanSessionID, context.Context) {
+			open := func(age time.Duration, proof assurance.Method, tag string, nonce int, keyLogin bool) (domain.HumanSessionID, context.Context) {
 				t.Helper()
 				now := time.Now().UTC()
 				session := hsSession(actor, ceremonyPad(tag), now.Add(-age))
 				session.OperationScope = domain.OperationScope{AccountID: account}
-				if method == assurance.MethodWebAuthn {
+				if keyLogin {
+					session.PresentedMethods = []string{assurance.MethodWebAuthn.String()}
+					session.AssuranceLevel = "2"
+				} else if method == assurance.MethodWebAuthn {
 					// WebAuthn can authorize on its own. Start without a password.
 					session.PresentedMethods = []string{assurance.MethodRecoveryCode.String()}
 				}
@@ -121,12 +173,12 @@ FROM ONLY kaname.human_sessions WHERE id=$1 AND second_factor_verified_at IS NUL
 
 			tag := []string{"memfreshkey", "memfreshpwd"}[i]
 			nonce := 0x5e10 + i*0x100
-			old, caller := open(30*time.Minute, method, tag+"prev", nonce)
+			old, caller := open(30*time.Minute, method, tag+"prev", nonce, false)
 			webauthn, lookup := readProofs(old)
 			require.Equal(t, method == assurance.MethodWebAuthn, webauthn.Valid)
 			require.Equal(t, method == assurance.MethodLookupSecret, lookup.Valid)
 
-			young, otherCaller := open(time.Minute, assurance.Method{}, tag+"new", nonce+0x10)
+			young, otherCaller := open(time.Minute, assurance.Method{}, tag+"new", nonce+0x10, false)
 			webauthn, lookup = readProofs(young)
 			require.False(t, webauthn.Valid)
 			require.False(t, lookup.Valid)
@@ -193,6 +245,34 @@ WHERE id=$1 RETURNING coalesce(webauthn_verified_at,lookup_secret_verified_at)`,
 			}
 			goOn()
 			requireRefusal(expired, after)
+
+			if method == assurance.MethodLookupSecret {
+				// An old key login does not itself meet the freshness window.
+				// The password may follow the code, but cannot refresh its time.
+				sid, keyCaller := open(30*time.Minute, method, tag+"seq", nonce+0x20, true)
+				keyAt, codeAt := readProofs(sid)
+				require.True(t, codeAt.Valid && keyAt.Valid && keyAt.Time.Before(codeAt.Time))
+				incomplete, release := begin(keyCaller)
+				release()
+				requireRefusal(incomplete, after)
+				w, err := sessions.PersonWriter(ctx, actor)
+				require.NoError(t, err)
+				defer func() { _ = w.Rollback(ctx) }()
+				bearer, err := domain.NewSessionBearer()
+				require.NoError(t, err)
+				_, err = w.PresentInSession(ctx, sid, []string{"webauthn", "lookup_secret", "password"}, "2",
+					bearer.Digest(), humansession.PresentationTime{At: time.Now().UTC()})
+				require.NoError(t, err)
+				require.NoError(t, w.Commit(ctx))
+				keyAfter, codeAfter := readProofs(sid)
+				require.Equal(t, keyAt, keyAfter)
+				require.Equal(t, codeAt, codeAfter)
+				complete, release := begin(keyCaller)
+				release()
+				done = awaitOperation(t, ctx, ops, complete)
+				require.Nil(t, done.Error, "%v", done.Error)
+				require.NotNil(t, done.Response)
+			}
 		})
 	}
 }

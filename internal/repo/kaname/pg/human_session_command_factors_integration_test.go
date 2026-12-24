@@ -107,13 +107,13 @@ func TestHumanSessionRecordsFreshCommandFactorsThroughStepUp(t *testing.T) {
 	bearerA, bearerB := hsIssue(t, sessions, sessionA), hsIssue(t, sessions, sessionB)
 
 	type times struct {
-		totp, webauthn, lookup pgtype.Timestamptz
+		totp, webauthn, lookup, loginTOTP pgtype.Timestamptz
 	}
 	read := func(id domain.HumanSessionID) times {
 		t.Helper()
 		var result times
-		require.NoError(t, pool.QueryRow(ctx, `SELECT second_factor_verified_at,webauthn_verified_at,lookup_secret_verified_at
-FROM kaname.human_sessions WHERE id=$1`, string(id)).Scan(&result.totp, &result.webauthn, &result.lookup))
+		require.NoError(t, pool.QueryRow(ctx, `SELECT second_factor_verified_at,webauthn_verified_at,lookup_secret_verified_at,login_totp_verified_at
+FROM kaname.human_sessions WHERE id=$1`, string(id)).Scan(&result.totp, &result.webauthn, &result.lookup, &result.loginTOTP))
 		return result
 	}
 	require.Equal(t, times{}, read(sessionA.ID))
@@ -131,12 +131,18 @@ FROM kaname.human_sessions WHERE id=$1`, string(id)).Scan(&result.totp, &result.
 	withLookupOnly, err := lookup(bearerB, codes[0])
 	require.NoError(t, err)
 	require.NotNil(t, withLookupOnly.BackupCodeSet, "the code was consumed")
-	require.Equal(t, initialB, read(sessionB.ID), "password from A does not qualify lookup in B")
-	_, err = stepUp.Execute(ctx, humansession.StepUpInput{
+	require.NotContains(t, withLookupOnly.View.Session.PresentedMethods, "password")
+	afterLookupB := read(sessionB.ID)
+	require.True(t, afterLookupB.lookup.Valid, "record the time of the successful lookup before a password is presented")
+	require.Equal(t, initialB.webauthn, afterLookupB.webauthn)
+	require.False(t, afterLookupB.totp.Valid)
+	require.False(t, afterLookupB.loginTOTP.Valid)
+	withPassword, err := stepUp.Execute(ctx, humansession.StepUpInput{
 		Bearer: withLookupOnly.Bearer, Method: assurance.MethodPassword, Password: password, Source: "203.0.113.7",
 	})
 	require.NoError(t, err)
-	require.Equal(t, initialB, read(sessionB.ID), "password presented later does not refresh the earlier lookup")
+	require.Contains(t, withPassword.View.Session.PresentedMethods, "password")
+	require.Equal(t, afterLookupB, read(sessionB.ID), "password presented later does not refresh the earlier lookup")
 
 	withLookup, err := lookup(bearerA, codes[1])
 	require.NoError(t, err)
@@ -176,7 +182,7 @@ FROM kaname.human_sessions WHERE id=$1`, string(id)).Scan(&result.totp, &result.
 	require.True(t, afterKey.webauthn.Valid)
 	require.Equal(t, afterLookup.lookup, afterKey.lookup)
 	require.False(t, afterKey.totp.Valid)
-	require.Equal(t, initialB, read(sessionB.ID))
+	require.Equal(t, afterLookupB, read(sessionB.ID))
 
 	rotated, err := domain.NewSessionBearer()
 	require.NoError(t, err)
@@ -186,4 +192,94 @@ FROM kaname.human_sessions WHERE id=$1`, string(id)).Scan(&result.totp, &result.
 	require.NoError(t, rotate.RotateBearer(ctx, sessionA.ID, rotated.Digest(), time.Now().UTC()))
 	require.NoError(t, rotate.Commit(ctx))
 	require.Equal(t, afterKey, read(sessionA.ID), "rotating the bearer does not refresh the proof")
+
+	t.Run("remove_second_factor_clears_lookup_and_totp", func(t *testing.T) {
+		// Record a prior TOTP confirmation through the session writer. The
+		// removal below consumes its own unused backup code.
+		writer, err := sessions.PersonWriter(ctx, user)
+		require.NoError(t, err)
+		defer func() { _ = writer.Rollback(ctx) }()
+		_, err = writer.PresentInSession(ctx, sessionA.ID, []string{"totp"}, "3", rotated.Digest(),
+			humansession.PresentationTime{At: time.Now().UTC(), TOTP: humansession.ConfirmTOTPStepUp})
+		require.NoError(t, err)
+		require.NoError(t, writer.Commit(ctx))
+		beforeRemove := read(sessionA.ID)
+		require.True(t, beforeRemove.totp.Valid)
+		require.True(t, beforeRemove.lookup.Valid)
+
+		remove, err := humansession.NewRemoveSecondFactorUseCase(deps)
+		require.NoError(t, err)
+		out, err := remove.Execute(ctx, humansession.RemoveSecondFactorInput{
+			Bearer: rotated, Source: "203.0.113.7",
+			Factor: humansession.SecondFactorPresentation{Method: assurance.MethodLookupSecret, Code: codes[2]},
+		})
+		require.NoError(t, err)
+		require.Equal(t, sessionA.ID, out.View.Session.ID)
+		require.Equal(t, "3", out.View.Session.AssuranceLevel)
+		require.Equal(t, times{webauthn: beforeRemove.webauthn}, read(sessionA.ID))
+	})
+}
+
+func TestAccessKeyRevokeWriterClearsRetainedWebAuthnCommandProof(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx := t.Context()
+	pool := hsPool(t)
+	people := lmPeople(t, pool, "keyproof", 2)
+	user := people[0]
+	sessions := pg.NewHumanSessionRepo(pool)
+	keys := pg.NewAccessKeyRepo(pool)
+	akCeiling(t, pool, 10)
+	key := akInsert(t, keys, akKey(user, "revoked-session-key"))
+	akInsert(t, keys, akKey(user, "remaining-session-key"))
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	open := func(person domain.UserID, tag string) domain.HumanSessionID {
+		t.Helper()
+		session := hsSession(person, tag, at)
+		session.AssuranceLevel = "3"
+		session.PresentedMethods = []string{"password", "webauthn", "lookup_secret", "totp"}
+		hsIssue(t, sessions, session)
+		return session.ID
+	}
+	keep, other, stranger := open(user, "keykeep"), open(user, "keyother"), open(people[1], "keystranger")
+	type state struct {
+		webauthn, lookup, loginTOTP pgtype.Timestamptz
+		level                       string
+		ended                       bool
+	}
+	read := func(id domain.HumanSessionID) state {
+		t.Helper()
+		var result state
+		require.NoError(t, pool.QueryRow(ctx, `SELECT webauthn_verified_at,lookup_secret_verified_at,login_totp_verified_at,
+ assurance_level,ended_at IS NOT NULL FROM ONLY kaname.human_sessions WHERE id=$1`, id).
+			Scan(&result.webauthn, &result.lookup, &result.loginTOTP, &result.level, &result.ended))
+		return result
+	}
+	retained, ended, unrelated := read(keep), read(other), read(stranger)
+	require.True(t, retained.webauthn.Valid)
+	require.True(t, retained.lookup.Valid)
+	require.True(t, retained.loginTOTP.Valid)
+	require.False(t, retained.ended)
+
+	writer, err := keys.RevokeWriter(ctx, user)
+	require.NoError(t, err)
+	defer func() { _ = writer.Rollback(ctx) }()
+	locked, err := writer.LockKeysOf(ctx, user)
+	require.NoError(t, err)
+	require.Len(t, locked, 2)
+	_, found, err := writer.DeleteOwnedByID(ctx, user, key.ID)
+	require.NoError(t, err)
+	require.True(t, found)
+	count, err := writer.EndOtherSessions(ctx, user, keep, time.Now().UTC(), domain.RevokeReasonAccessKeyRevoked)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.NoError(t, writer.Commit(ctx))
+
+	retained.webauthn = pgtype.Timestamptz{}
+	ended.ended = true
+	require.Equal(t, retained, read(keep))
+	require.Equal(t, ended, read(other))
+	require.Equal(t, unrelated, read(stranger))
+	require.Equal(t, 1, akCount(t, pool, user))
 }

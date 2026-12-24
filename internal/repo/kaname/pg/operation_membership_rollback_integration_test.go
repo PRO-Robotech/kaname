@@ -124,6 +124,46 @@ func TestMembershipResendTerminalFailureRollsBackMailAndQuota(t *testing.T) {
  DROP FUNCTION kaname.test_resend_terminal_failure();
  DROP SEQUENCE kaname.test_resend_terminal_failure_reached`)
 	require.NoError(t, err)
+
+	// Force the invitation to expire after queuing the mail but before
+	// recording a successful operation. The actor remains authorized.
+	_, err = r.admin.Exec(ctx, `CREATE SEQUENCE kaname.test_resend_expiry_reached;
+ CREATE FUNCTION kaname.test_resend_wait_for_expiry() RETURNS trigger
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ DECLARE deadline timestamptz;
+ BEGIN
+  SELECT invite_expires_at INTO STRICT deadline FROM ONLY kaname.users WHERE id=NEW.resource_id;
+  IF deadline > clock_timestamp() AND deadline < clock_timestamp()+interval '10 seconds' THEN
+   PERFORM nextval('kaname.test_resend_expiry_reached'::regclass);
+   PERFORM pg_sleep(greatest(0,extract(epoch FROM (deadline-clock_timestamp())))::double precision);
+  END IF;
+  RETURN NEW;
+ END; $$;
+ CREATE TRIGGER test_resend_expiry AFTER INSERT ON kaname.invite_mail_outbox
+ FOR EACH ROW WHEN (NEW.event_type='mail.invite.send' AND NEW.payload->>'to'='resend-atomic@example.org')
+ EXECUTE FUNCTION kaname.test_resend_wait_for_expiry()`)
+	require.NoError(t, err)
+	var originalDeadline time.Time
+	require.NoError(t, r.admin.QueryRow(ctx, `SELECT invite_expires_at FROM ONLY kaname.users WHERE id=$1`, person).Scan(&originalDeadline))
+	_, err = r.admin.Exec(ctx, `UPDATE ONLY kaname.users SET invite_expires_at=clock_timestamp()+interval '4 seconds' WHERE id=$1`, person)
+	require.NoError(t, err)
+	atDeadline := readEffects()
+	expiring, err := resend.Execute(caller, person, account)
+	require.NoError(t, err)
+	expired := awaitOperation(t, ctx, ops, expiring.ID)
+	require.NoError(t, r.admin.QueryRow(ctx, `SELECT is_called AND last_value=1
+ FROM kaname.test_resend_expiry_reached`).Scan(&reached))
+	require.True(t, reached, "the mail must have been queued before the deadline")
+	require.EqualValues(t, codes.FailedPrecondition, expired.Error.GetCode(), "%v", expired.Error)
+	require.Nil(t, expired.Response)
+	require.Equal(t, atDeadline, readEffects())
+	_, err = r.admin.Exec(ctx, `DROP TRIGGER test_resend_expiry ON kaname.invite_mail_outbox;
+ DROP FUNCTION kaname.test_resend_wait_for_expiry();
+ DROP SEQUENCE kaname.test_resend_expiry_reached`)
+	require.NoError(t, err)
+	_, err = r.admin.Exec(ctx, `UPDATE ONLY kaname.users SET invite_expires_at=$2 WHERE id=$1`, person, originalDeadline)
+	require.NoError(t, err)
+	before = readEffects()
 	retry, err := resend.Execute(caller, person, account)
 	require.NoError(t, err)
 	require.NotEqual(t, first.ID, retry.ID)

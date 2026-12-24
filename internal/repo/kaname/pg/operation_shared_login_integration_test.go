@@ -299,16 +299,23 @@ func TestOperationTarget_SharedMembershipRefusals(t *testing.T) {
 
 func sharedMembershipRefusalLogin(t *testing.T, r protocolRig, logins operationLogins, scene domain.CeremonyContext, account domain.AccountID, tag string, nonce int) codeScene {
 	t.Helper()
+	return membershipTOTPLogin(t, r, logins, scene, account, tag, nonce, time.Minute, true)
+}
+
+func membershipTOTPLogin(t *testing.T, r protocolRig, logins operationLogins, scene domain.CeremonyContext, account domain.AccountID, tag string, nonce int, age time.Duration, stepUp bool) codeScene {
+	t.Helper()
 	person := domain.UserID(scene.UserID)
-	session := hsSession(person, ceremonyPad(tag), time.Now().UTC().Add(-time.Minute))
+	session := hsSession(person, ceremonyPad(tag), time.Now().UTC().Add(-age))
 	session.OperationScope = domain.OperationScope{AccountID: account}
 	session.AssuranceLevel = "2"
 	session.PresentedMethods = []string{"password", "totp"}
 	sessions := pg.NewHumanSessionRepo(r.admin)
 	hsIssue(t, sessions, session)
-	updated, err := r.admin.Exec(r.ctx, `UPDATE kaname.human_sessions SET second_factor_verified_at=clock_timestamp() WHERE id=$1`, session.ID)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, updated.RowsAffected())
+	if stepUp {
+		updated, err := r.admin.Exec(r.ctx, `UPDATE kaname.human_sessions SET second_factor_verified_at=clock_timestamp(),login_totp_verified_at=NULL WHERE id=$1`, session.ID)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, updated.RowsAffected())
+	}
 
 	scene.FamilyID = ids.NewHyphenID("tfm")
 	scene.SessionID = string(session.ID)

@@ -800,10 +800,11 @@ func (w *humanSessionWriter) InsertSession(ctx context.Context, s domain.HumanSe
   INSERT INTO human_sessions
 		    (id, user_id, bearer_digest, authenticated_at, last_presented_at, expires_at,
 		     assurance_level, presented_methods, user_agent, operation_scope, operation_account_id,
-		     webauthn_verified_at, lookup_secret_verified_at)
+		     webauthn_verified_at, lookup_secret_verified_at, login_totp_verified_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
 		        CASE WHEN $7 IN ('2','3') AND 'webauthn' = ANY($8::text[]) THEN $4::timestamptz END,
-		        CASE WHEN $7 IN ('2','3') AND $8::text[] @> ARRAY['password','lookup_secret'] THEN $4::timestamptz END)`,
+		        CASE WHEN $7 IN ('2','3') AND $8::text[] @> ARRAY['password','lookup_secret'] THEN $4::timestamptz END,
+		        CASE WHEN $7 IN ('2','3') AND $8::text[] @> ARRAY['password','totp'] THEN $4::timestamptz END)`,
 		string(s.ID), string(s.UserID), string(digest), s.AuthenticatedAt, s.LastPresentedAt, s.ExpiresAt,
 		s.AssuranceLevel, s.PresentedMethods, client, scope, account)
 	if err != nil {
@@ -1249,9 +1250,13 @@ func (w *humanSessionWriter) PresentInSession(ctx context.Context, id domain.Hum
 		           ELSE webauthn_verified_at
 		       END,
 		       lookup_secret_verified_at = CASE
-		           WHEN $9 AND 'lookup_secret' = ANY($2::text[])
-		                   AND 'password' = ANY(presented_methods) THEN clock_timestamp()
+		           WHEN $7 THEN NULL
+		           WHEN $9 AND 'lookup_secret' = ANY($2::text[]) THEN clock_timestamp()
 		           ELSE lookup_secret_verified_at
+		       END,
+		       login_totp_verified_at = CASE
+		           WHEN $6 OR $7 THEN NULL
+		           ELSE login_totp_verified_at
 		       END
 		 WHERE id = $1 AND ended_at IS NULL
 		RETURNING presented_methods, assurance_level`,

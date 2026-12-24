@@ -168,19 +168,6 @@ func (a *memberAttempt) authorize(ctx context.Context, final bool) error {
 		}
 		a.proof = a.w.commandWindow
 	}
-	if final && a.kind == resendMember {
-		var live bool
-		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM ONLY kaname.users u
- JOIN ONLY kaname.memberships m ON m.user_id=u.id AND m.account_id=$2
- WHERE u.id=$1 AND u.invite_status='PENDING' AND m.state='PENDING'
- AND (u.invite_expires_at IS NULL OR u.invite_expires_at>clock_timestamp()))`, a.user, a.account).Scan(&live)
-		if err != nil {
-			return err
-		}
-		if !live {
-			return iamerr.ErrFailedPrecondition
-		}
-	}
 	if final || a.actor.Type == "service_account" {
 		return nil
 	}
@@ -206,6 +193,12 @@ const memberLoginSQL = `WITH moment AS MATERIALIZED (SELECT clock_timestamp() AS
       OR (s.presented_methods @> ARRAY['password','lookup_secret']
           AND s.lookup_secret_verified_at >= s.authenticated_at
           AND s.lookup_secret_verified_at BETWEEN ts-interval '300 seconds' AND ts)
+      OR (s.second_factor_verified_at IS NULL
+          AND s.presented_methods @> ARRAY['password','totp']
+          AND s.login_totp_verified_at = s.authenticated_at
+          AND s.login_totp_verified_at BETWEEN ts-interval '300 seconds' AND ts
+          AND EXISTS (SELECT FROM ONLY kaname.user_login_methods m
+                      WHERE m.user_id=s.user_id AND m.kind='totp' AND m.state='active'))
       OR kaname.account_access_factor_current($1,$2,ts))
  AND ($3='' OR EXISTS (SELECT FROM ONLY kaname.access_tokens t
       JOIN ONLY kaname.token_families f ON f.id=t.family_id AND f.user_id=s.user_id AND f.session_id=s.id
