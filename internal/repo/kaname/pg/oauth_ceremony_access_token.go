@@ -76,11 +76,12 @@ SELECT $1, $2, $3, $4
 // найти сессию вызывающего (kaname#669, Ф13 Р8), — тем же оператором, а не
 // вторым чтением записи выпуска.
 // Срок и индивидуальный отзыв относятся к конкретному выпуску. Отдельная
-// колонка сохраняет независимый ответ на вопрос о семействе.
+// колонка сохраняет независимый ответ на вопрос о семействе. Точный срок
+// нужен командам, которые держат выпуск и сравнивают его с моментом записи.
 const familyRevokedOfIssuanceSQL = `SELECT family_live IS NOT TRUE, family_id,
     expires_at > statement_timestamp() - make_interval(secs => $2) AND NOT EXISTS (
         SELECT FROM ONLY kaname.session_revocations r
-        WHERE r.token_jti=$1 AND r.ttl_expires_at>statement_timestamp())
+        WHERE r.token_jti=$1 AND r.ttl_expires_at>statement_timestamp()), expires_at
  FROM kaname.access_tokens WHERE jti = $1`
 
 // sweepExpiredIssuancesSQL — уборка записей, чей токен уже не примет ни одна
@@ -321,13 +322,15 @@ type issuance struct {
 	familyRevoked bool
 	familyID      string
 	current       bool
+	expiresAt     time.Time
 }
 
 // issuanceOf — запись выпуска единственным оператором чтения
 // (`familyRevokedOfIssuanceSQL`); found=false — записи нет.
 func issuanceOf(ctx context.Context, q rowQuerier, jti string) (issuance, bool, error) {
 	var iss issuance
-	err := q.QueryRow(ctx, familyRevokedOfIssuanceSQL, jti, tokenpolicy.ClockSkew.Seconds()).Scan(&iss.familyRevoked, &iss.familyID, &iss.current)
+	err := q.QueryRow(ctx, familyRevokedOfIssuanceSQL, jti, tokenpolicy.ClockSkew.Seconds()).
+		Scan(&iss.familyRevoked, &iss.familyID, &iss.current, &iss.expiresAt)
 	if stderrors.Is(err, pgx.ErrNoRows) {
 		return issuance{}, false, nil
 	}

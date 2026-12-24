@@ -19,10 +19,11 @@ import (
 
 type memberAttempt struct {
 	*accountMemberOperation
-	user   string
-	w      *authorityWriteTx
-	invite *inviteMutationFacade
-	proof  *commandAuthorityWindow
+	user              string
+	w                 *authorityWriteTx
+	invite            *inviteMutationFacade
+	proof             *commandAuthorityWindow
+	issuanceExpiresAt *time.Time
 }
 
 // Reuse the writer's actual barrier. A plain writer has the exclusive
@@ -124,6 +125,18 @@ func (a *memberAttempt) hold(ctx context.Context) error {
 	if now != a.initial {
 		return iamerr.ErrFailedPrecondition
 	}
+	if a.login.issuance != "" {
+		// The login hold verified the SID/family binding and locks the
+		// session, issuance, family and revocation coordinates until commit.
+		issued, found, err := issuanceOf(ctx, tx, a.login.issuance)
+		if err != nil {
+			return err
+		}
+		if !found || !issued.current || issued.familyRevoked {
+			return authzguard.PermissionDenied()
+		}
+		a.issuanceExpiresAt = &issued.expiresAt
+	}
 	return nil
 }
 
@@ -200,15 +213,13 @@ const memberLoginSQL = `WITH moment AS MATERIALIZED (SELECT clock_timestamp() AS
           AND EXISTS (SELECT FROM ONLY kaname.user_login_methods m
                       WHERE m.user_id=s.user_id AND m.kind='totp' AND m.state='active'))
       OR kaname.account_access_factor_current($1,$2,ts))
- AND ($3='' OR EXISTS (SELECT FROM ONLY kaname.access_tokens t
-      JOIN ONLY kaname.token_families f ON f.id=t.family_id AND f.user_id=s.user_id AND f.session_id=s.id
-      WHERE t.jti=$3 AND t.family_live AND t.expires_at>ts))))) AS fresh
+ AND ($3::timestamptz IS NULL OR $3>ts)))) AS fresh
  FROM moment) `
 
 func (a *memberAttempt) freshLogin(ctx context.Context) error {
 	var fresh bool
 	err := a.w.tx.QueryRow(ctx, memberLoginSQL+`SELECT fresh FROM eligible`,
-		a.actor.ID, a.login.session, a.login.issuance, a.actor.Type).Scan(&fresh)
+		a.actor.ID, a.login.session, a.issuanceExpiresAt, a.actor.Type).Scan(&fresh)
 	if err != nil {
 		return err
 	}

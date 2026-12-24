@@ -238,7 +238,7 @@ func (a *memberAttempt) finish(ctx context.Context, reply *anypb.Any) error {
    AND decision.ts >= $8::timestamptz AND ($9::timestamptz IS NULL OR decision.ts < $9)
  RETURNING id)
  SELECT fresh, target_live, EXISTS(SELECT FROM stored) FROM decision`,
-		a.actor.ID, a.login.session, a.login.issuance, a.actor.Type,
+		a.actor.ID, a.login.session, a.issuanceExpiresAt, a.actor.Type,
 		a.id, reply.TypeUrl, reply.Value, p.at, p.until,
 		a.kind == resendMember, a.user, a.account).Scan(&fresh, &targetLive, &stored)
 	if err != nil {
