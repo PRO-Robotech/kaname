@@ -81,6 +81,13 @@ func (w *preparedCRUDWriter) Commit(ctx context.Context) error {
 	if w == nil || !w.lifetime.valid(w.authorityWriteTx, w.bundle) {
 		return kaname.ErrSourceUnconfirmed
 	}
+	if p := w.commandWindow; p != nil {
+		if err := p.checkBeforeCommit(ctx, w.authorityWriteTx); err != nil {
+			// Direct users of this port also expect Commit to release the
+			// lease. Only report an abort after a successful rollback.
+			return preparedEntryFailure(err, w.Rollback(ctx))
+		}
+	}
 	w.lifetime.close()
 	// Deferred completion в private manifest проверяет все обязательные эффекты.
 	return w.semanticAuthorityWriteTx.Commit(ctx)

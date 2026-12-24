@@ -4,9 +4,11 @@
 package pg
 
 import (
+	"context"
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
 
@@ -65,5 +67,25 @@ func (p *commandAuthorityWindow) seal(w *authorityWriteTx, actor domain.Subject)
 		return kaname.ErrSourceUnconfirmed
 	}
 	p.sealed = true
+	return nil
+}
+
+// checkBeforeCommit uses the same primary and the same decision as the
+// held writer. A retry must reacquire all sources before any new effects.
+func (p *commandAuthorityWindow) checkBeforeCommit(ctx context.Context, w *authorityWriteTx) error {
+	if p == nil || !p.sealed || w == nil || w.closed || w != p.writer || w.commandWindow != p ||
+		!p.at.Equal(w.fence.decisionAt) || p.witnesses == 0 {
+		return kaname.ErrSourceUnconfirmed
+	}
+	if err := chargeNativePolicyBudget(w.producerBudget, 1, 1); err != nil {
+		return err
+	}
+	var now time.Time
+	if err := w.tx.QueryRow(ctx, "SELECT pg_catalog.clock_timestamp()").Scan(&now); err != nil {
+		return err
+	}
+	if now.Before(p.at) || p.until != nil && !now.Before(*p.until) {
+		return iamerr.ErrAborted
+	}
 	return nil
 }

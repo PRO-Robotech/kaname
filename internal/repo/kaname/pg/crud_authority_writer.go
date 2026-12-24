@@ -382,6 +382,12 @@ func (stage *crudStage) authorize(ctx context.Context, writer *authorityWriteTx,
 	if stage.native != nil {
 		writer.nativeRead = &protectedNativeRead{boundary: stage.native, global: stage.capture.Plan.Mode == kaname.AuthorityFenceGlobal, budget: budget}
 	}
+	// Preserve the positive v_delete sources from OLD. Once the object is
+	// gone, the post-image cannot supply the evidence for its own deletion.
+	trackDelete := stage.intent.Command == "project.delete" || stage.intent.Command == "service_account.delete"
+	if trackDelete {
+		writer.startAuthorityWindow(actor)
+	}
 	semantic := newSemanticAuthorityWriter(writer, bundle)
 	// Самообслуживание Account.Create не выдумывает native permission, но
 	// всё равно повторяет канонический допуск typed actor после final wait.
@@ -416,6 +422,9 @@ func (stage *crudStage) authorize(ctx context.Context, writer *authorityWriteTx,
 		if errors.Is(err, kaname.ErrCapturedProducerInsufficient) {
 			err = iamerr.Wrapf(iamerr.ErrPermissionDenied, "Grant authority denied")
 		}
+	}
+	if err == nil && trackDelete {
+		err = writer.commandWindow.seal(writer, actor)
 	}
 	return semantic, err
 }
