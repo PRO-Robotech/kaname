@@ -98,6 +98,8 @@ var checkValueLanes = map[string]*checkTableLanes{
 	// Ревизии, время и хеш ключа повтора записывает механизм приостановки.
 	"authority_account_access_state":    nil,
 	"authority_account_access_commands": nil,
+	// Единственную строку создаёт миграция, ревизию повышает триггер восстановления.
+	"authority_account_page_visibility": nil,
 	// Служба установки связывает LOGIN ролей исполнения и пишет их профили.
 	"authority_account_create_executor": nil,
 	"authority_group_create_executor":   nil,
