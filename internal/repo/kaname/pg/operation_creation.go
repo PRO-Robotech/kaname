@@ -25,6 +25,8 @@ type operationCreation struct {
 	PrincipalType string `json:"principal_type"`
 	PrincipalID   string `json:"principal_id"`
 	Proof         string `json:"proof"`
+	Session       string `json:"session,omitempty"`
+	Issuance      string `json:"issuance,omitempty"`
 }
 
 func (r *OperationRepo) AdmitResourceCreation(ctx context.Context, op operations.Operation) (func(context.Context) context.Context, error) {
@@ -38,6 +40,22 @@ func (r *OperationRepo) AdmitResourceCreation(ctx context.Context, op operations
 	}
 	marker := operationCreation{Op: op.ID, Type: command.Object.Type, PrincipalType: principal.Type, PrincipalID: principal.ID, Proof: rand.Text()}
 	attach := func(c context.Context) context.Context { return context.WithValue(c, operationCreationKey{}, marker) }
+	switch marker.Type {
+	case "iam.project", "iam.group", "iam.serviceAccount":
+		// Store the digest with the provisional receipt. Only the detached
+		// worker gets the verified references. An ACR1 standing credential
+		// has no human session and retains its separate authority.
+		p := op.Principal
+		if p == (operations.Principal{}) {
+			p = operations.PrincipalFromContext(ctx)
+		}
+		var login operationExecutionLogin
+		if err := r.create(attach(ctx), op, p, false, &login); err != nil {
+			return nil, err
+		}
+		marker.Session, marker.Issuance = login.session, login.issuance
+		return attach, nil
+	}
 	if err := r.Create(attach(ctx), op); err != nil {
 		return nil, err
 	}
@@ -68,7 +86,13 @@ func prepareOperationCreation(ctx context.Context, tx pgx.Tx, budget *relverdict
 	if budget != nil {
 		// Charge the indexed admission and operation, target and both parent
 		// rows and generations, the transaction-local setting and confirmation.
-		if err := chargeNativePolicyBudget(budget, 10, 10); err != nil {
+		cost := 10
+		if m.Session != "" {
+			// Reserve the point locks and the two checks of the session,
+			// issuance, owner and membership generations before entering SQL.
+			cost += 96
+		}
+		if err := chargeNativePolicyBudget(budget, cost, cost); err != nil {
 			return err
 		}
 	}

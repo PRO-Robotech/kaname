@@ -52,7 +52,11 @@ func (r *Repository) Reader(ctx context.Context) (kaname.Reader, error) {
 
 // Writer открывает read-write TX на master.
 func (r *Repository) Writer(ctx context.Context) (kaname.Writer, error) {
-	tx, err := r.master.BeginTx(ctx, pgx.TxOptions{})
+	options := pgx.TxOptions{}
+	if marker, ok := ctx.Value(operationCreationKey{}).(operationCreation); ok && marker.Session != "" {
+		options.IsoLevel = pgx.ReadCommitted
+	}
+	tx, err := r.master.BeginTx(ctx, options)
 	if err != nil {
 		return nil, mapErr(err, "", "")
 	}

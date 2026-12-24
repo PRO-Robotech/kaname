@@ -131,6 +131,15 @@ func TestMetadataAuthorityBootstrapGrantsFreshLoginAndAdmitsRuntime(t *testing.T
 	require.NoError(t, err)
 	require.True(t, created)
 	assertACL(true)
+	for _, name := range []string{"operation_creation_hold", "operation_creation_finish"} {
+		trigger := pgx.Identifier{name}.Sanitize()
+		_, err = r.admin.Exec(r.ctx, "ALTER TABLE kaname.operation_admissions DISABLE TRIGGER "+trigger)
+		require.NoError(t, err)
+		require.Error(t, ops.RequireOperationAccountGate(r.ctx))
+		_, err = r.admin.Exec(r.ctx, "ALTER TABLE kaname.operation_admissions ENABLE ALWAYS TRIGGER "+trigger)
+		require.NoError(t, err)
+		require.NoError(t, ops.RequireOperationAccountGate(r.ctx))
+	}
 	_, err = r.admin.Exec(r.ctx, `REVOKE EXECUTE ON FUNCTION kaname.operation_hold_login(text,text,text,text,text) FROM `+pgx.Identifier{r.role}.Sanitize())
 	require.NoError(t, err)
 	require.Error(t, ops.RequireOperationAccountGate(r.ctx))

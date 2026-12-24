@@ -260,6 +260,9 @@ func projectCreationFullProtectedError(err error) error {
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
 		case "42501":
+			if pgErr.ConstraintName == "operation_creation_login" {
+				return iamerr.ErrPermissionDenied
+			}
 			if pgErr.ConstraintName == "project_create_apply" {
 				return iamerr.Wrapf(iamerr.ErrPermissionDenied, "Apply access label authority denied")
 			}
