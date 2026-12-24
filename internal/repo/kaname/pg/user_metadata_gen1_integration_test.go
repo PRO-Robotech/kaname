@@ -113,7 +113,7 @@ func TestUserMetadataGen1SignedOperations(t *testing.T) {
 			t.Run("public admission", func(t *testing.T) {
 				checkSignedLabelAdmission(t, r, actor, user, writer.CreateUserAccessLabelsOperation)
 			})
-			handler := userapp.NewHandler(nil, nil, userapp.NewUpdateUserUseCase(r.repo, w.ops), nil, nil, nil, nil, nil).
+			handler := userapp.NewHandler(nil, nil, userapp.NewUpdateUserUseCase(r.repo, w.ops), nil, nil, nil, nil).
 				WithUserAccessLabelsWriter(writer)
 			caller := func(id string) context.Context {
 				return callerorigin.WithAssurance(callerorigin.With(declarerCtx(r.ctx, id), callerorigin.PresentedCredential), "1")

@@ -64,7 +64,7 @@ func relationString(value string) bool {
 }
 func InternalGrantReference(reference string) bool {
 	typ, _, _ := strings.Cut(reference, ":")
-	return grantcapability.IsInternalObjectType(typ)
+	return typ == "membership" || grantcapability.IsInternalObjectType(typ)
 }
 func RelationName(name string) bool {
 	if name == "" || name[0] < 'a' || name[0] > 'z' {

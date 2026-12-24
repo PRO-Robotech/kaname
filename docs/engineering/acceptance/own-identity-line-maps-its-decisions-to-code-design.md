@@ -19,6 +19,10 @@
 > **Ревизия измерений:** голова ветки эпика `kaname@68d24ae66fe4530dcccebf36f82ad70f1c976eae`
 > (`origin/296`). Координата `путь:строка` — на этой ревизии; сдвинется голова — перемерь.
 > **История редакций (только дописывается):** редакция 1 (эта) — первое отображение.
+> Редакция 2 от 24 декабря 2026 года. Правка ПОСЛЕ объявления состояния DRAFT
+> по `kaname#293`. В строке A198-2 обновлено имя теста A198-05. Он проверяет
+> продление приглашения через создание членства с сохранением ID.
+> Изменение ссылки не переносит на эту редакцию оценку прежнего документа.
 
 ---
 
@@ -137,7 +141,7 @@
 | пункт | класс | решение | механизм | проба |
 |---|---|---|---|---|
 | A198-1 | U | Р1, Р2 — истёкшая строка остаётся | истечение вычисляется, строка не удаляется — `internal/repo/kaname/pg/user_repo.go:716` | `TestA198_01_ExpiredInviteAddressIsTheOneRefusalAndNothingChanges`, `TestA198_03_RemovingTheRowReleasesTheRegistration` |
-| A198-2 | UN | Р3, Р5 — продление одним правилом | одно выражение срока на всех ветвях — `user_repo.go:629`…`:631` | `TestA198_05_TheSecondVerbExtendsTheDeadlineTheSameWay`, `TestA198_06_ReInvitingNeverShortensTheDeadline`, `TestA198_07_ReInvitingARedeemedRowChangesNothing` |
+| A198-2 | UN | Р3, Р5 — продление одним правилом | одно выражение срока на всех ветвях — `user_repo.go:629`…`:631` | `TestA198_05_CreateMembershipExtendsTheDeadlineAndKeepsTheMembershipID`, `TestA198_06_ReInvitingNeverShortensTheDeadline`, `TestA198_07_ReInvitingARedeemedRowChangesNothing` |
 
 ## §13 `first-password-from-a-live-session.md` — `72825c63`
 

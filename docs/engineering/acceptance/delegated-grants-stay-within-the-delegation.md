@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Приёмка: делегированные выдачи не выходят за делегирование
 
-- **Статус:** DRAFT, редакция 3. Вердикта на эту редакцию нет, санкции на код нет (ban #1).
+- **Статус:** DRAFT, редакция 4. Вердикта на эту редакцию нет, санкции на код нет (ban #1).
   Вердикт выносит `acceptance-reviewer`
 - **Статическая форма:** DRAFT. Слово вписано автором и вердиктом не является. Действующее
   одобрение выводится из записи ревью по отпечатку редакции и из внешнего события, на которое
@@ -19,8 +19,17 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   - 2026-10-25 · круг 2 · APPROVED (блокирующих 0) ·
     `43622b181b782b8ee969d77de33412a9adc12dfbe17f39a25de5f652c3df37c1` ·
     `docs/specs/reviews/delegated-grants-stay-within-the-delegation/43622b181b782b8ee969d77de33412a9adc12dfbe17f39a25de5f652c3df37c1.yaml`
-- **Дата:** 2026-10-25 · **редакция:** 3. Что изменено против редакции 1 — §10, против
-  редакции 2 — §11
+  - 2026-10-25 · круг 3 · APPROVED ·
+    `7512fd96c7aeb85f352fd55954cfb881fa7c8610169574adb2291155bb690fe6` ·
+    `docs/specs/reviews/delegated-grants-stay-within-the-delegation/7512fd96c7aeb85f352fd55954cfb881fa7c8610169574adb2291155bb690fe6.yaml`
+- **Дата:** 2026-12-23 · **редакция:** 4. Изменения первых трёх редакций описаны в §10 и §11.
+- **Правка после вердикта круга 3** в рамках #293. В таблице ошибок и GD-06 уточнены
+  условия выбора делегата. Для публичного `Create` строки g и h требуют одинакового
+  отказа. Между аккаунтами нужен доступ к чтению выбранного делегата. У внутреннего
+  `ExecuteInstallation` остаётся собственное условие. Результат круга 3 относится
+  к прежнему тексту. Проверки этой правки описаны в тестах
+  `TestGrantDelegation_CreateHidesAnUnreadableForeignDelegate` и
+  `TestGrantDelegationParticipantAcceptsReadableForeignDelegate`.
 - **Задача:** `PRO-Robotech/kaname#986`. Связь: `#1003` (служебная учётка модуля без прав на
   проект, группу и роль), `#982` (родителя объекта выводит kaname), `#983` (привязка объекта к
   проекту переживает снятие регистрации), `#984` (перечень методов на личность модуля), `#987`
@@ -453,9 +462,9 @@ git grep -h -o -E 'InvalidArg\(\s*"[^"]+"' -- internal ':!*_test.go' | grep -c -
 | `INVALID_ARGUMENT` | `subject_types: required` · `subject_types: SUBJECT_TYPE_UNSPECIFIED is not a subject type` · `subject_types: type <t> is listed twice` | `subject_types` | `Create` |
 | `INVALID_ARGUMENT` | `invalid grant delegation id '<x>'` | — | `Get`, `Revoke` |
 | `INVALID_ARGUMENT` | `invalid argument` (размер страницы) · `Illegal argument page_token` | `page_size` · `page_token` | `List`, §0.10в |
-| `PERMISSION_DENIED` | `permission denied` | — | все отказы в праве, в том числе несуществующее делегирование (скрытие существования, как у выдачи §0.1) |
+| `PERMISSION_DENIED` | `permission denied` | — | все отказы в праве, в том числе несуществующее делегирование и скрытая или отсутствующая учётка делегата в публичном `Create` |
 | `FAILED_PRECONDITION` | `Role <id> not found` | — | `Create`, после права |
-| `FAILED_PRECONDITION` | `ServiceAccount <id> not found` | — | `Create`, после права |
+| `FAILED_PRECONDITION` | `ServiceAccount <id> not found` | — | внутренний `ExecuteInstallation`, после права |
 | `FAILED_PRECONDITION` | `role <id> is not declared by a module manifest` | — | `Create` |
 | `FAILED_PRECONDITION` | `role_ids and target_types must belong to one module; found <m1>, <m2>` | — | `Create` |
 | `FAILED_PRECONDITION` | `module iam cannot be delegated` | — | `Create` |
@@ -694,10 +703,14 @@ git grep -h -o -E 'InvalidArg\(\s*"[^"]+"' -- internal ':!*_test.go' | grep -c -
 | d | `targetTypes` + `vpc.addressPool` | `FAILED_PRECONDITION` `role_ids and target_types must belong to one module; found registry, vpc` |
 | e | `roleIds` + `rol00000000000000099` (нет такой) | `FAILED_PRECONDITION` `Role rol00000000000000099 not found` |
 | f | `roleIds` + `<rol-reg-get>` (своя роль acc-A) | `FAILED_PRECONDITION` `role <rol-reg-get> is not declared by a module manifest` |
-| g | `delegate.id: sva00000000000000099` (нет такой) | `FAILED_PRECONDITION` `ServiceAccount sva00000000000000099 not found` |
+| g | `delegate.id: sva00000000000000099` (нет такой) | `PERMISSION_DENIED` `permission denied` |
+| h | существующий `delegate.id` другого аккаунта без права чтения для usr-A | тот же статус, текст и детали, что в g |
 **When** `Create`
 **Then** как в таблице, синхронно; операции нет; делегирований в acc-A — 0
 **And** GD-01 — близнец каждой строки (отличие — одна роль, один тип или делегат).
+Публичный `Create` допускает делегата своего аккаунта или делегата другого аккаунта, доступного
+вызывающему через штатное право чтения сервисного аккаунта. Для внутреннего `ExecuteInstallation`
+действуют установочные полномочия и отдельный `FAILED_PRECONDITION` для отсутствующей учётки.
 
 #### GD-07 · одно действующее делегирование на пару «аккаунт, делегат»
 

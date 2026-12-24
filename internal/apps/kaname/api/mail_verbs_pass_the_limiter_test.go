@@ -67,8 +67,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/testsupport/platformtree"
 
-	// Регистрирует дескрипторы контрактов службы в protoregistry.
-	_ "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 const (
@@ -481,6 +480,46 @@ func newMailVerb(fqn, useCase string, sites []mailSite) *mailVerb {
 	return v
 }
 
+// assertedProviders связывает порты с реализациями из объявлений вида
+// `var _ port.Interface = (*UseCase)(nil)`.
+func assertedProviders(pkgs []parsedPackage) map[[2]string][][2]string {
+	providers := map[[2]string][][2]string{}
+	for _, p := range pkgs {
+		for _, f := range p.files {
+			imports := map[string]string{}
+			for _, spec := range f.Imports {
+				path, _ := strconv.Unquote(spec.Path.Value)
+				name := filepath.Base(path)
+				alias := name
+				if spec.Name != nil {
+					alias = spec.Name.Name
+				}
+				imports[alias] = name
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				spec, ok := n.(*ast.ValueSpec)
+				if !ok || len(spec.Names) != 1 || spec.Names[0].Name != "_" || len(spec.Values) != 1 {
+					return true
+				}
+				port, ok := spec.Type.(*ast.SelectorExpr)
+				conversion, isConversion := spec.Values[0].(*ast.CallExpr)
+				if !ok || !isConversion {
+					return false
+				}
+				qualifier, ok := port.X.(*ast.Ident)
+				target, parenthesized := conversion.Fun.(*ast.ParenExpr)
+				if !ok || !parenthesized {
+					return false
+				}
+				key := [2]string{imports[qualifier.Name], port.Sel.Name}
+				providers[key] = append(providers[key], [2]string{filepath.Base(p.dir), typeIdent(target.X)})
+				return false
+			})
+		}
+	}
+	return providers
+}
+
 // deriveMailVerbs — перечень глаголов КОНТРАКТОВ, отправляющих письмо. Второе
 // число — глаголов контракта осмотрено (знаменатель обхода).
 func deriveMailVerbs(t *testing.T, root string, ports map[string]mailPort) ([]mailVerb, int) {
@@ -488,9 +527,11 @@ func deriveMailVerbs(t *testing.T, root string, ports map[string]mailPort) ([]ma
 	services := contractServices(t)
 	pkgs := parseAPITree(t, root)
 	ix := indexAPI(pkgs)
+	providers := assertedProviders(pkgs)
 	var verbs []mailVerb
 	examined := 0
 	for _, p := range pkgs {
+		pkgBase := filepath.Base(p.dir)
 		for _, h := range handlerTypes(p) {
 			methods, known := services[h.service]
 			if !known {
@@ -510,8 +551,13 @@ func deriveMailVerbs(t *testing.T, root string, ports map[string]mailPort) ([]ma
 					if !ok {
 						continue
 					}
+					key := [2]string{pkgBase, ucType}
+					sites := mailSitesOf(ix, pkgBase, ucType, ports)
+					for _, provider := range providers[key] {
+						sites = append(sites, mailSitesOf(ix, provider[0], provider[1], ports)...)
+					}
 					fqn := mailContractPkg + "." + h.service + "/" + fd.Name.Name
-					if v := newMailVerb(fqn, ucType, mailSitesOf(ix, filepath.Base(p.dir), ucType, ports)); v != nil {
+					if v := newMailVerb(fqn, ucType, sites); v != nil {
 						verbs = append(verbs, *v)
 					}
 				}
@@ -990,6 +1036,18 @@ func TestEveryMailSendingVerbPassesTheRateLimiter(t *testing.T) {
 		t.Fatalf("глаголов, отправляющих письмо, не найдено в форме: контрактов %d, полосы входа %d — либо их нет "+
 			"(тогда предмет гейта исчез), либо распознаватель ослеп; «все проходят» на пустом перечне не вердикт",
 			len(contract), len(lane))
+	}
+	for _, required := range []string{
+		iamv1.MembershipService_Create_FullMethodName,
+		iamv1.UserService_ResendInvite_FullMethodName,
+	} {
+		found := false
+		for _, verb := range contract {
+			found = found || verb.fqn == strings.TrimPrefix(required, "/")
+		}
+		if !found {
+			t.Errorf("выведенный перечень глаголов, отправляющих письмо, не содержит %s", required)
+		}
 	}
 	for _, v := range append(append([]mailVerb{}, contract...), lane...) {
 		for _, f := range verbFindings(v) {

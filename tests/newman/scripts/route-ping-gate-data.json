@@ -1,6 +1,6 @@
 {
   "collections": {
-    "authz-deny": "55a204d74044c5450e0cd127fda0e839e60bd5c6499958b0d0a4e744a1aa81da",
+    "authz-deny": "0113b3bb0b063ecdafe3dd109b3d91b2ace5748277be42e68d804eaadac8238d",
     "basic-access-token": "2dd9b196a74f04718bf2173a5bec3e6c667a03ca8bfbca28026f0b26653a6cbb",
     "docker-lane-credential-kind": "13d6fa289c5ecff987a09e1c89707ffaab12c2e31592082858b6c650a3731cd0",
     "iam-access-binding-account-scope": "28f1d22a7a4230f6c7086f84c0d234ab111e6dfb967dd24c66103fbc26c7452d",
@@ -10,10 +10,10 @@
     "iam-authz-grant-check-propagation": "6e305b820bbb688fea6942e0eb486366c3532cb2b4ebb92e82b410a49dd5bf5d",
     "iam-grant-delegation": "a5b683b6025fe089c47d6bac5914c5a8e55bed328a08cfa89b273fecc9a508a5",
     "iam-group": "66431d73e6201aa9ae6fc52515105837347c45a14ec8eb46a05fcc882f9152ad",
-    "iam-invite-resend": "7e04608a449ea442390ed0958bacdaa6eb36eba1b4cc3f800b315cc704cd60d8",
-    "iam-membership-create": "57ded8ec518598d2b346edfe3ae70da062c48f29165de69bc3b4cbe375bc894a",
+    "iam-invite-resend": "3baaf9940d8ec3987635b150788f5bb67a558ed804f760cb319f2e472813cc89",
+    "iam-membership-create": "37159016866c1c402661c817f6118ad23294d4b5647b4ff2d76bb091581cfdfd",
     "iam-membership-mine": "cf2e0dc05341aa8f122630605f3b4d9fc3697c26239248c4f5d825fc9b2128d6",
-    "iam-membership-read": "ce5a27f7bae634e469316b69a1e52d1df8317f989d9cecae5099072cbeecc332",
+    "iam-membership-read": "1756587865b115d97acad0807179ef2d354274284ff8eaa81795331ee886a996",
     "iam-permission-catalog": "32596050cbfbdba995bd0f93cb80c391ce460cc1227b57e55a943bab005e2bf4",
     "iam-project": "3e5c620cbdae465f51d0697d78ac5adc3292069af61d5ceb0ef70c145fa20789",
     "iam-rbac-subjects": "39d053693e25ad95c172aa7182b3c168e8513d1816c3d6639f915eb8987cc826",
@@ -22,19 +22,19 @@
     "iam-service-account": "db11d163b071cb4c6c71bb03053cc08aae62ca1f3d32a9efdad7544ca1c793a6",
     "iam-subject-privileges-read": "8e3e207cb7791efd879dd5a7c0f374dfd5fa6f8032947d2e529de1ac9d4e576d",
     "iam-system-class-subjects": "def08091c7ad3d8c10afc273d58f9d27e262ad7cdb9ba05f46b2338859e0628d",
-    "iam-user": "b185d13e290d0bba7297d823543aece82f7e2e6870760e1c82dfe878baf7b686",
+    "iam-user": "2571681263d55fd651010129128ecc4720903661c27694ee5a3e21513860e311",
     "iam-whoami": "3a6a33046174d9d3e79e11d93ba9be21084eec459f47e65b5f6d55f1f3410b35",
-    "kaname-access-keys": "69a044b5cc6131e3f59d82da8305e603155ee8066e247ad77fed6f58ae0ff8d7",
-    "kaname-cluster-admins": "157c248a5cea811f4f9fcc6621063d43591bc16282bdf714df6b00aaf7173bd6",
+    "kaname-access-keys": "f94b5990da28fce9320e6e64faf3294ecd4a6bc202c6f936425633501c61a74b",
+    "kaname-cluster-admins": "bef3297a82b8cd30329532a22d0d3f7274c432ba9fa9e58e62007fd405d69f18",
     "kaname-own-rest-front": "e2957d2b168d022d8e4ee19d6fe8186a6f9c23696b4d2389baf208175f3cc4dd",
-    "kaname-recovery-lane": "6bd8ab1244dcdebda2719fe76bb9c0a4c8f8514f9ff9aed7577d5f80a6ae5486"
+    "kaname-recovery-lane": "2287f91f77907b64e5455ab0ff942dfb6bc6954a557f9dd52a36ccae8bda6d92"
   },
   "corelib": {
     "checksum": "h1:ZXSxF1AtgitB5BmKZpVou1r6XxgEUCQfTCn0WJjw6pw=",
     "module": "github.com/PRO-Robotech/corelib@v1.17.0"
   },
   "gatewaySources": {
-    "cmd/kaname/serve.go": "1d93c0db914fa77319ecb0ffe8f61a98b10ff6a854fcd9b2f0d8fa9700a2e8c4",
+    "cmd/kaname/serve.go": "2b9e9bb077adc3adb14d39d0c7f0f18af6888d9a0af20eb82707b432937a007c",
     "go.mod": "1196ad17a07c3f7fc61bd29a4fdb97490edaeaf31eb2131a9fe879e01812b57c",
     "go.sum": "19ab1732c89b37ad7832559c3fe0cacdf4d184bfb64476665b3502756f021aaf",
     "internal/restfront/front.go": "706b03d27cba1f791cfb6526089911341e5d01fc02642b5a96b3957cf91289cc",
@@ -65,7 +65,7 @@
     "pkg/api/kaname/cloud/iam/v1/sa_key_service.pb.gw.go": "ca90ec25038552e6860267e5d44eed2cc9aeae805ae76147aa35cd698999ac35",
     "pkg/api/kaname/cloud/iam/v1/service_account_service.pb.gw.go": "4647c674103693e01019726bb3cd906d72ec58f43bc513414c778073cfad454d",
     "pkg/api/kaname/cloud/iam/v1/session_revocations_service.pb.gw.go": "6bbf97adef5602e3625d6a31e419d34e8052c5ffd3db7d592e02ff3cb1132a61",
-    "pkg/api/kaname/cloud/iam/v1/user_service.pb.gw.go": "aa6cb21318802405b3fdd070a28e39a0496759dad064c01f995ffc3cc91e96b1",
+    "pkg/api/kaname/cloud/iam/v1/user_service.pb.gw.go": "441ed4644977b9f41f31ebe427734374692fcdf15b9efea1e488c157dacf33dd",
     "pkg/api/kaname/cloud/iam/v1/user_token_service.pb.gw.go": "527a639eb7642b5c918cd9baf39444089ffd501b8b05094b90a0e968a54cdcf4"
   },
   "publishedFull": [
@@ -124,6 +124,7 @@
     ["GET", "/iam/v1/groups/{group_id}:listMembers", "own", "iam-group", 37, 200, ["status 200"]],
     ["GET", "/iam/v1/me", "identity", "iam-whoami", 0, 200, ["status 200"]],
     ["GET", "/iam/v1/me/memberships", "identity", "iam-membership-mine", 24, 200, ["status 200"]],
+    ["GET", "/iam/v1/memberships/{membership_id}/user", "identity", "iam-membership-read", 7, 200, ["status 200", "профиль принадлежит приглашённому в прочитанном членстве", "профиль скрывает пригласившего, внешний ID и метки"]],
     ["GET", "/iam/v1/permissionCatalog", "own", "iam-permission-catalog", 0, 200, ["status 200"]],
     ["GET", "/iam/v1/projects", "identity", "authz-deny", 53, 200, ["[AUTHZ-PRJ-LS-A-NOB] EMPTY: status 200"]],
     ["GET", "/iam/v1/projects/{project_id}", "identity", "authz-deny", 57, 200, ["[AUTHZ-PRJ-GT-A1-PA1] ALLOW: HTTP 200 (чтение разрешено)"]],
@@ -168,7 +169,7 @@
     ["POST", "/iam/v1/groups", "identity", "authz-deny", 109, 200, ["[AUTHZ-GRP-CR-A-AAA] ALLOW: HTTP 200 (мутация принята)"]],
     ["POST", "/iam/v1/groups/{group_id}:addMember", "own", "iam-group", 33, 200, ["status 200"]],
     ["POST", "/iam/v1/groups/{group_id}:removeMember", "own", "iam-group", 41, 200, ["status 200"]],
-    ["POST", "/iam/v1/memberships", "own", "iam-membership-create", 17, 200, ["status 200"]],
+    ["POST", "/iam/v1/memberships", "own", "iam-membership-create", 11, 200, ["status 200"]],
     ["POST", "/iam/v1/projects", "identity", "authz-deny", 64, 200, ["[AUTHZ-PRJ-CR-A-AAA] ALLOW: HTTP 200 (мутация принята)"]],
     ["POST", "/iam/v1/roles", "identity", "authz-deny", 299, 200, ["[AUTHZ-ESC-CUSTOM-ROLE-AAA] ALLOW: HTTP 200 (мутация принята)"]],
     ["POST", "/iam/v1/serviceAccounts", "identity", "authz-deny", 145, 200, ["[AUTHZ-SA-CR-A-AAA] ALLOW: HTTP 200 (мутация принята)"]],
@@ -184,7 +185,6 @@
     ["POST", "/iam/v1/users/{user_id}:resetAccessKeys", "keys", "kaname-access-keys", 1025, 200, ["LMR04-TWIN-HAS-KEY: ответ 200"]],
     ["POST", "/iam/v1/users/{user_id}:resetSecondFactor", "keys", "kaname-access-keys", 1201, 200, ["F1230-ADMIN-RESETS: ответ 200"]],
     ["POST", "/iam/v1/users/{user_id}:unblock", "subjects", "kaname-cluster-admins", 67, 200, ["status 200"]],
-    ["POST", "/iam/v1/users:invite", "identity", "authz-deny", 240, 200, ["[AUTHZ-INV-A-AAA] ALLOW: HTTP 200 (мутация принята)"]],
     ["POST", "/operations/{operation_id}:cancel", "subjects", "iam-authz-grant-check-propagation", 3, 401, ["anonymous Cancel → denied (401 authN / 404 hide-existence / 403)"]]
   ]
 }

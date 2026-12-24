@@ -12,13 +12,16 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/tokenrevocation"
 )
 
 type stubReader struct {
-	before map[string]time.Time
-	err    error
-	asked  []string
+	before       map[string]time.Time
+	err          error
+	asked        []string
+	enabledOwner string
+	ownerErr     error
 
 	// families — ответ хранилища о семействе выпуска по его идентификатору:
 	// true — семейство отозвано либо снято. Нет ключа — выпуск семейству не
@@ -26,6 +29,41 @@ type stubReader struct {
 	families    map[string]bool
 	familyErr   error
 	familyAsked []string
+}
+
+func (s *stubReader) ServiceAccountEnabled(_ context.Context, id string) (bool, error) {
+	return id == s.enabledOwner, s.ownerErr
+}
+
+func TestServiceAccountRequiresActiveOwnerAndCurrentIssuance(t *testing.T) {
+	const owner = "sva00000000000000001"
+	issued := time.Date(2026, 9, 6, 12, 0, 0, 0, time.UTC)
+	c := jwt.MapClaims{
+		"sub": owner, "iat": float64(issued.Unix()),
+		domain.ClaimPrincipalType: "service_account", domain.ClaimPrincipalID: owner,
+	}
+	r := &stubReader{enabledOwner: owner}
+	check := func(want bool) {
+		t.Helper()
+		if got, err := tokenrevocation.Revoked(t.Context(), r, c); err != nil || got != want {
+			t.Fatalf("revoked = %v, err = %v, want %v", got, err, want)
+		}
+	}
+	check(false)
+	r.enabledOwner = ""
+	check(true)
+	r.enabledOwner = owner
+	r.before = map[string]time.Time{owner: issued}
+	check(true)
+	c["iat"] = float64(issued.Add(time.Second).Unix())
+	check(false)
+	r.ownerErr = errors.New("state unavailable")
+	if _, err := tokenrevocation.Revoked(t.Context(), r, c); !errors.Is(err, r.ownerErr) {
+		t.Fatalf("state read failure must reach the caller, got %v", err)
+	}
+	r.ownerErr = nil
+	c[domain.ClaimPrincipalID] = "sva00000000000000002"
+	check(true)
 }
 
 // PersonMarks — строк людей в мире дублёра нет: предмет этих проб — отзыв, а

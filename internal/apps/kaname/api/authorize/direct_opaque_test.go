@@ -55,6 +55,10 @@ func (directJWTAuthority) RevokedBefore(context.Context, string) (time.Time, boo
 	return time.Time{}, false, errors.New("opaque reached JWT revocation authority")
 }
 
+func (directJWTAuthority) ServiceAccountEnabled(context.Context, string) (bool, error) {
+	return true, nil
+}
+
 func (directJWTAuthority) FamilyRevoked(context.Context, string) (bool, error) {
 	return false, errors.New("opaque reached JWT family authority")
 }

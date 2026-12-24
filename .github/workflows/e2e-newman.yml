@@ -866,17 +866,19 @@ jobs:
       # вердикте об отзыве, а окна обоих кешей НЕ скользящие — предъявление
       # внутри окна его не продлевает. Поэтому `stand-own.sh failclosed-prepare`
       # выдерживает тишину длиной в больший из сроков (значения — из посадки
-      # стенда, а не литералом), предъявляет оба удостоверения — промах обоих
-      # кешей и контроль 200 при живой базе, — и сворачивает базу; затем
-      # коллекция, затем `failclosed-judge` судит её код по окну. Окно истекло
-      # до вызовов либо красное получено за окном — УСЛОВИЕ НЕ СОЗДАНО (75), а не
-      # вердикт о дереве. Предъявитель уходит клиенту через стандартный ввод, а не
-      # доводом командной строки.
+      # стенда, а не литералом). При живой базе контроль 200 проходят и машины,
+      # и владелец личного аккаунта. После остановки машинный запрос получает 401
+      # на проверке отзыва. У человека свежий кеш позволяет проверить 503 при
+      # чтении и на списках. Обе проверки должны уложиться в окно свежих ключей.
       - name: волна свёртки базы — отказ без вердикта, а не пустая страница (числовой вердикт)
         id: failclosed-wave
         if: ${{ !cancelled() && steps.seed-own.outcome == 'success' && steps.preserve-own-front.outcome == 'success' }}
         timeout-minutes: 10
         run: |
+          python3 tests/authz-fixtures/seed_ceremony.py --failclosed \
+            --lane-url https://localhost:9100 --issuance-url https://localhost:9096 \
+            --own-url https://localhost:9098 --grpc-addr localhost:9091 \
+            --pki .stand/pki --mailbox-url http://127.0.0.1:18025
           rc=0
           .github/scripts/stand-own.sh failclosed-prepare tests/newman/environments/local.postman_environment.json || rc=$?
           case "$rc" in

@@ -53,7 +53,7 @@ must reference an EXISTING user/service_account/group in the iam DB — migratio
 subject_id) within-service reference at the DB level (phantom-grant / delete-race,
 hard-rule #10), so a made-up `usr-*`/`grp-*` string is rejected 23503 →
 FAILED_PRECONDITION at Create. The create/projection cases therefore mint a fresh
-REAL user per run via `mint_user()` (the PUBLIC UserService.Invite flow — a PENDING
+REAL user per run via `mint_user()` (the public MembershipService.Create flow — a PENDING
 user row that satisfies the existence trigger; there is no other user-mint path
 a tenant admin can drive over REST) and, for the multi-subject case, create a fresh REAL group; the
 ExpandAccess case likewise uses

@@ -48,7 +48,7 @@ func (h *avLane) inviter(t *testing.T) (avSession, domain.AccountID, domain.Proj
 	return s, domain.AccountID(acc), domain.ProjectID(prj)
 }
 
-// invite — приглашение адреса V тем же, что пишет `UserService.Invite`
+// invite — приглашение адреса V тем же, что пишет `MembershipService.Create`
 // (`project_id` и `role_id`): строка PENDING со сроком, членство PENDING,
 // выдача роли на проект с составом субъектов и указателем предка.
 func (h *avLane) invite(t *testing.T, inv avSession, acc domain.AccountID, prj domain.ProjectID, email string, ttl time.Duration) avInvite {

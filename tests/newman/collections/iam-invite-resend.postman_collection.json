@@ -24,7 +24,7 @@
   ],
   "item": [
     {
-      "name": "IAM-USR-RESEND-OK — Пригласить свежий адрес → ResendInvite → Operation done, ответ — строка (MAIL-38)",
+      "name": "IAM-USR-RESEND-OK — Пригласить свежий адрес → ResendInvite → публичная квитанция без ошибки (MAIL-38)",
       "description": "class:CRUD | priority:P0",
       "item": [
         {
@@ -38,14 +38,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/users:invite",
+              "raw": "{{baseUrl}}/iam/v1/memberships",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "users:invite"
+                "memberships"
               ]
             },
             "body": {
@@ -78,7 +78,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users:invite');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/memberships');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -221,7 +221,7 @@
                   "pm.environment.unset('_pollStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                  "pm.test('operation carries the response row', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
+                  "pm.test('operation carries the success receipt', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
                   "pm.test('Get confirms the same operation without any private fields', () => {",
                   "  const receipt = pm.response.json();",
                   "  pm.expect(pm.response.code).to.eql(200);",
@@ -700,7 +700,7 @@
                   "pm.environment.unset('_pollStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                  "pm.test('operation carries the response row', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
+                  "pm.test('operation carries the success receipt', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
                   "pm.test('Get confirms the same operation without any private fields', () => {",
                   "  const receipt = pm.response.json();",
                   "  pm.expect(pm.response.code).to.eql(200);",
@@ -733,14 +733,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/users:invite",
+              "raw": "{{baseUrl}}/iam/v1/memberships",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "users:invite"
+                "memberships"
               ]
             },
             "body": {
@@ -773,7 +773,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users:invite');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/memberships');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -916,7 +916,7 @@
                   "pm.environment.unset('_pollStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                  "pm.test('operation carries the response row', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
+                  "pm.test('operation carries the success receipt', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
                   "pm.test('Get confirms the same operation without any private fields', () => {",
                   "  const receipt = pm.response.json();",
                   "  pm.expect(pm.response.code).to.eql(200);",
@@ -1177,14 +1177,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/users:invite",
+              "raw": "{{baseUrl}}/iam/v1/memberships",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "users:invite"
+                "memberships"
               ]
             },
             "body": {
@@ -1217,7 +1217,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users:invite');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/memberships');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -1360,7 +1360,7 @@
                   "pm.environment.unset('_pollStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                  "pm.test('operation carries the response row', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
+                  "pm.test('operation carries the success receipt', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
                   "pm.test('Get confirms the same operation without any private fields', () => {",
                   "  const receipt = pm.response.json();",
                   "  pm.expect(pm.response.code).to.eql(200);",
@@ -1850,7 +1850,7 @@
                   "pm.environment.unset('_pollStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                  "pm.test('operation carries the response row', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
+                  "pm.test('operation carries the success receipt', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
                   "pm.test('Get confirms the same operation without any private fields', () => {",
                   "  const receipt = pm.response.json();",
                   "  pm.expect(pm.response.code).to.eql(200);",
@@ -2095,7 +2095,7 @@
                   "pm.environment.unset('_pollStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                  "pm.test('operation carries the response row', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
+                  "pm.test('operation carries the success receipt', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
                   "pm.test('Get confirms the same operation without any private fields', () => {",
                   "  const receipt = pm.response.json();",
                   "  pm.expect(pm.response.code).to.eql(200);",
@@ -2340,7 +2340,7 @@
                   "pm.environment.unset('_pollStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                  "pm.test('operation carries the response row', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
+                  "pm.test('operation carries the success receipt', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
                   "pm.test('Get confirms the same operation without any private fields', () => {",
                   "  const receipt = pm.response.json();",
                   "  pm.expect(pm.response.code).to.eql(200);",
@@ -2585,7 +2585,7 @@
                   "pm.environment.unset('_pollStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                  "pm.test('operation carries the response row', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
+                  "pm.test('operation carries the success receipt', () => pm.expect(Boolean(j.response), JSON.stringify(j)).to.eql(true));",
                   "pm.test('Get confirms the same operation without any private fields', () => {",
                   "  const receipt = pm.response.json();",
                   "  pm.expect(pm.response.code).to.eql(200);",

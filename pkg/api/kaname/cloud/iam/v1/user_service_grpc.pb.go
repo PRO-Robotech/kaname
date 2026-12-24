@@ -24,8 +24,8 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	UserService_Get_FullMethodName               = "/kaname.cloud.iam.v1.UserService/Get"
+	UserService_GetByMembership_FullMethodName   = "/kaname.cloud.iam.v1.UserService/GetByMembership"
 	UserService_List_FullMethodName              = "/kaname.cloud.iam.v1.UserService/List"
-	UserService_Invite_FullMethodName            = "/kaname.cloud.iam.v1.UserService/Invite"
 	UserService_ResendInvite_FullMethodName      = "/kaname.cloud.iam.v1.UserService/ResendInvite"
 	UserService_Update_FullMethodName            = "/kaname.cloud.iam.v1.UserService/Update"
 	UserService_Delete_FullMethodName            = "/kaname.cloud.iam.v1.UserService/Delete"
@@ -45,7 +45,7 @@ const (
 //
 // Модель User — глобальная личность платформы: одна строка на человека, а
 // принадлежность аккаунтам выражают строки членства (`membership.proto`).
-//   - Invite — распорядитель аккаунта приглашает адрес: заводится строка личности
+//   - Через MembershipService.Create распорядитель аккаунта приглашает человека по почте. Создаётся строка личности
 //     в состоянии PENDING (если её ещё нет) и членство в аккаунте.
 //   - Активация — подтверждение адреса приглашённым на полосе входа службы, пока
 //     приглашение живо (kaname#456): PENDING → ACTIVE. Регистрация тем же адресом
@@ -55,34 +55,20 @@ const (
 type UserServiceClient interface {
 	// Returns the specified User resource.
 	Get(ctx context.Context, in *GetUserRequest, opts ...grpc.CallOption) (*User, error)
-	// Retrieves the list of User resources scoped by Account.
+	// Returns the profile of the user linked to the specified membership.
+	// The profile contains id, email, display_name, invite_status and created_at.
+	// Returns NOT_FOUND when access is denied, the membership is missing, or its
+	// account is suspended.
+	GetByMembership(ctx context.Context, in *GetUserByMembershipRequest, opts ...grpc.CallOption) (*User, error)
+	// Lists users. With account_id, each returned user passes the profile read
+	// check on their membership in that account and uses the GetByMembership
+	// projection. An account with no visible profiles returns an empty page.
 	List(ctx context.Context, in *ListUsersRequest, opts ...grpc.CallOption) (*ListUsersResponse, error)
-	// Invite a user by email. Если user уже invited в этот Account
-	// (idempotent re-invite) — Operation возвращается, AB опционально создается.
-	// Permission: requires `admin` OR `editor` relation на account_id.
-	//
-	// Письмо приглашения — то же правило, что у `MembershipService.Create` (один
-	// поток): уходит, пока приглашение не активировано (`invite_status =
-	// PENDING`), на первом и на повторном приглашении той же пары, в пределах
-	// ограничения частоты на адрес.
-	//
-	// СВЕРХ НОРМЫ ИСХОД НЕОТЛИЧИМ — ЭТО РЕШЕНИЕ, А НЕ УПУЩЕНИЕ (Р22, Р9, MAIL-25).
-	// Писем на один адрес за окно уходит не больше объявленного
-	// (`invite.mailRateLimit`), сверхнормативное не отправляется, а ответ вызова
-	// тот же, что в норме. Норма считается на АДРЕС, а не на пригласившего:
-	// различимый исход сказал бы вызывающему, что этот адрес недавно получал
-	// письма по чужим приглашениям, — отказ по частоте не вправе становиться
-	// оракулом. Сверхнормативное видит оператор: счётчик
-	// `kaname_invite_mail_intents_total{outcome="rate_limited"}`. То же правило —
-	// у `ResendInvite`.
-	Invite(ctx context.Context, in *InviteUserRequest, opts ...grpc.CallOption) (*operation.Operation, error)
 	// ResendInvite — письмо приглашения уходит ЕЩЁ РАЗ тому, кто приглашён и ещё
 	// не выкупил приглашение (приёмка ID-MAIL-1, §10 п. 9, MAIL-38).
 	//
-	// Что приходит взамен снятого поля ссылки (InviteUserMetadata): ссылки
-	// администратор не получает ни в каком ответе, а получает способ повторить
-	// письмо, если оно не дошло. Предъявителя письмо не несёт — доступ даёт
-	// владение почтовым ящиком, и повтор письма ничего не выдаёт заново.
+	// Администратор может повторить отправку письма. Служба не возвращает
+	// ссылку для входа. Для активации приглашённый подтверждает адрес.
 	//
 	// Исходы: строки приглашения в этом аккаунте нет — NOT_FOUND тем же текстом,
 	// что и у человека, которого нет нигде (hide-existence: чужой аккаунт
@@ -96,7 +82,7 @@ type UserServiceClient interface {
 	// а ответ при этом НЕОТЛИЧИМ от ответа в пределах нормы — отказ по частоте
 	// не вправе становиться оракулом (Р9, MAIL-25).
 	//
-	// Permission: то же отношение, что у Invite — `editor` на account_id; тот же
+	// Permission: то же отношение, что у MembershipService.Create — `editor` на account_id; тот же
 	// пол step-up (acr=2): это та же поверхность допуска в аккаунт, и более
 	// дешёвая дверь к письму от имени платформы заводиться не должна.
 	ResendInvite(ctx context.Context, in *ResendInviteRequest, opts ...grpc.CallOption) (*operation.Operation, error)
@@ -173,7 +159,7 @@ type UserServiceClient interface {
 	// Removes the specified person from the specified Account: the MEMBERSHIP
 	// goes, the identity stays.
 	//
-	// THE COUNTERPART OF Invite, and the second row of the scope table the owner's
+	// THE COUNTERPART OF MembershipService.Create, and the second row of the scope table the owner's
 	// directive (2026-08-23) drew: the person's own fields are his, the block of an
 	// IDENTITY is the cloud's, and who takes part in MY Account is the Account's.
 	// Until this RPC existed the third row had no action at all — `memberships`
@@ -208,12 +194,12 @@ type UserServiceClient interface {
 	// would leave the identity attached to a tenant that no longer wants it.
 	//
 	// WHO may call it is `member_remover` on `account` — by definition the same
-	// circle that may `Invite` into it. Whoever may bring a person in must be able
+	// circle that may create memberships. Whoever may bring a person in must be able
 	// to take him out; an Account that can only accumulate people is the state this
 	// RPC exists to leave. The two are separate relation NAMES so that narrowing
 	// one without the other is a red gate rather than a silent drift.
 	//
-	// Step-up (acr=2) — same floor as its two neighbours on this surface: Invite,
+	// Step-up (acr=2) — same floor as its two neighbours on this surface: MembershipService.Create,
 	// which admits a person, and AccessBindingService/Revoke, which withdraws a
 	// right. Changing who takes part in an Account is a membership-posture change,
 	// not routine lifecycle.
@@ -300,7 +286,7 @@ type UserServiceClient interface {
 	// keep an invited person from ever taking part in this Account, withdraw the
 	// membership his invitation created. That IS the revocation of an unaccepted
 	// invitation, and the path to it is RemoveFromAccount above — the counterpart
-	// of Invite and the Account's own right (`member_remover`). Invite writes the
+	// of MembershipService.Create and the Account's own right (`member_remover`). Create writes the
 	// `memberships` row in PENDING state, removal drops it, and a later address
 	// confirmation does not bring it back: the mirror trigger updates an existing
 	// membership and never inserts one on an edit of the identity row (migration
@@ -435,20 +421,20 @@ func (c *userServiceClient) Get(ctx context.Context, in *GetUserRequest, opts ..
 	return out, nil
 }
 
-func (c *userServiceClient) List(ctx context.Context, in *ListUsersRequest, opts ...grpc.CallOption) (*ListUsersResponse, error) {
+func (c *userServiceClient) GetByMembership(ctx context.Context, in *GetUserByMembershipRequest, opts ...grpc.CallOption) (*User, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ListUsersResponse)
-	err := c.cc.Invoke(ctx, UserService_List_FullMethodName, in, out, cOpts...)
+	out := new(User)
+	err := c.cc.Invoke(ctx, UserService_GetByMembership_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *userServiceClient) Invite(ctx context.Context, in *InviteUserRequest, opts ...grpc.CallOption) (*operation.Operation, error) {
+func (c *userServiceClient) List(ctx context.Context, in *ListUsersRequest, opts ...grpc.CallOption) (*ListUsersResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(operation.Operation)
-	err := c.cc.Invoke(ctx, UserService_Invite_FullMethodName, in, out, cOpts...)
+	out := new(ListUsersResponse)
+	err := c.cc.Invoke(ctx, UserService_List_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +539,7 @@ func (c *userServiceClient) ListOperations(ctx context.Context, in *ListUserOper
 //
 // Модель User — глобальная личность платформы: одна строка на человека, а
 // принадлежность аккаунтам выражают строки членства (`membership.proto`).
-//   - Invite — распорядитель аккаунта приглашает адрес: заводится строка личности
+//   - Через MembershipService.Create распорядитель аккаунта приглашает человека по почте. Создаётся строка личности
 //     в состоянии PENDING (если её ещё нет) и членство в аккаунте.
 //   - Активация — подтверждение адреса приглашённым на полосе входа службы, пока
 //     приглашение живо (kaname#456): PENDING → ACTIVE. Регистрация тем же адресом
@@ -563,34 +549,20 @@ func (c *userServiceClient) ListOperations(ctx context.Context, in *ListUserOper
 type UserServiceServer interface {
 	// Returns the specified User resource.
 	Get(context.Context, *GetUserRequest) (*User, error)
-	// Retrieves the list of User resources scoped by Account.
+	// Returns the profile of the user linked to the specified membership.
+	// The profile contains id, email, display_name, invite_status and created_at.
+	// Returns NOT_FOUND when access is denied, the membership is missing, or its
+	// account is suspended.
+	GetByMembership(context.Context, *GetUserByMembershipRequest) (*User, error)
+	// Lists users. With account_id, each returned user passes the profile read
+	// check on their membership in that account and uses the GetByMembership
+	// projection. An account with no visible profiles returns an empty page.
 	List(context.Context, *ListUsersRequest) (*ListUsersResponse, error)
-	// Invite a user by email. Если user уже invited в этот Account
-	// (idempotent re-invite) — Operation возвращается, AB опционально создается.
-	// Permission: requires `admin` OR `editor` relation на account_id.
-	//
-	// Письмо приглашения — то же правило, что у `MembershipService.Create` (один
-	// поток): уходит, пока приглашение не активировано (`invite_status =
-	// PENDING`), на первом и на повторном приглашении той же пары, в пределах
-	// ограничения частоты на адрес.
-	//
-	// СВЕРХ НОРМЫ ИСХОД НЕОТЛИЧИМ — ЭТО РЕШЕНИЕ, А НЕ УПУЩЕНИЕ (Р22, Р9, MAIL-25).
-	// Писем на один адрес за окно уходит не больше объявленного
-	// (`invite.mailRateLimit`), сверхнормативное не отправляется, а ответ вызова
-	// тот же, что в норме. Норма считается на АДРЕС, а не на пригласившего:
-	// различимый исход сказал бы вызывающему, что этот адрес недавно получал
-	// письма по чужим приглашениям, — отказ по частоте не вправе становиться
-	// оракулом. Сверхнормативное видит оператор: счётчик
-	// `kaname_invite_mail_intents_total{outcome="rate_limited"}`. То же правило —
-	// у `ResendInvite`.
-	Invite(context.Context, *InviteUserRequest) (*operation.Operation, error)
 	// ResendInvite — письмо приглашения уходит ЕЩЁ РАЗ тому, кто приглашён и ещё
 	// не выкупил приглашение (приёмка ID-MAIL-1, §10 п. 9, MAIL-38).
 	//
-	// Что приходит взамен снятого поля ссылки (InviteUserMetadata): ссылки
-	// администратор не получает ни в каком ответе, а получает способ повторить
-	// письмо, если оно не дошло. Предъявителя письмо не несёт — доступ даёт
-	// владение почтовым ящиком, и повтор письма ничего не выдаёт заново.
+	// Администратор может повторить отправку письма. Служба не возвращает
+	// ссылку для входа. Для активации приглашённый подтверждает адрес.
 	//
 	// Исходы: строки приглашения в этом аккаунте нет — NOT_FOUND тем же текстом,
 	// что и у человека, которого нет нигде (hide-existence: чужой аккаунт
@@ -604,7 +576,7 @@ type UserServiceServer interface {
 	// а ответ при этом НЕОТЛИЧИМ от ответа в пределах нормы — отказ по частоте
 	// не вправе становиться оракулом (Р9, MAIL-25).
 	//
-	// Permission: то же отношение, что у Invite — `editor` на account_id; тот же
+	// Permission: то же отношение, что у MembershipService.Create — `editor` на account_id; тот же
 	// пол step-up (acr=2): это та же поверхность допуска в аккаунт, и более
 	// дешёвая дверь к письму от имени платформы заводиться не должна.
 	ResendInvite(context.Context, *ResendInviteRequest) (*operation.Operation, error)
@@ -681,7 +653,7 @@ type UserServiceServer interface {
 	// Removes the specified person from the specified Account: the MEMBERSHIP
 	// goes, the identity stays.
 	//
-	// THE COUNTERPART OF Invite, and the second row of the scope table the owner's
+	// THE COUNTERPART OF MembershipService.Create, and the second row of the scope table the owner's
 	// directive (2026-08-23) drew: the person's own fields are his, the block of an
 	// IDENTITY is the cloud's, and who takes part in MY Account is the Account's.
 	// Until this RPC existed the third row had no action at all — `memberships`
@@ -716,12 +688,12 @@ type UserServiceServer interface {
 	// would leave the identity attached to a tenant that no longer wants it.
 	//
 	// WHO may call it is `member_remover` on `account` — by definition the same
-	// circle that may `Invite` into it. Whoever may bring a person in must be able
+	// circle that may create memberships. Whoever may bring a person in must be able
 	// to take him out; an Account that can only accumulate people is the state this
 	// RPC exists to leave. The two are separate relation NAMES so that narrowing
 	// one without the other is a red gate rather than a silent drift.
 	//
-	// Step-up (acr=2) — same floor as its two neighbours on this surface: Invite,
+	// Step-up (acr=2) — same floor as its two neighbours on this surface: MembershipService.Create,
 	// which admits a person, and AccessBindingService/Revoke, which withdraws a
 	// right. Changing who takes part in an Account is a membership-posture change,
 	// not routine lifecycle.
@@ -808,7 +780,7 @@ type UserServiceServer interface {
 	// keep an invited person from ever taking part in this Account, withdraw the
 	// membership his invitation created. That IS the revocation of an unaccepted
 	// invitation, and the path to it is RemoveFromAccount above — the counterpart
-	// of Invite and the Account's own right (`member_remover`). Invite writes the
+	// of MembershipService.Create and the Account's own right (`member_remover`). Create writes the
 	// `memberships` row in PENDING state, removal drops it, and a later address
 	// confirmation does not bring it back: the mirror trigger updates an existing
 	// membership and never inserts one on an edit of the identity row (migration
@@ -936,11 +908,11 @@ type UnimplementedUserServiceServer struct{}
 func (UnimplementedUserServiceServer) Get(context.Context, *GetUserRequest) (*User, error) {
 	return nil, status.Error(codes.Unimplemented, "method Get not implemented")
 }
+func (UnimplementedUserServiceServer) GetByMembership(context.Context, *GetUserByMembershipRequest) (*User, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetByMembership not implemented")
+}
 func (UnimplementedUserServiceServer) List(context.Context, *ListUsersRequest) (*ListUsersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method List not implemented")
-}
-func (UnimplementedUserServiceServer) Invite(context.Context, *InviteUserRequest) (*operation.Operation, error) {
-	return nil, status.Error(codes.Unimplemented, "method Invite not implemented")
 }
 func (UnimplementedUserServiceServer) ResendInvite(context.Context, *ResendInviteRequest) (*operation.Operation, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResendInvite not implemented")
@@ -1008,6 +980,24 @@ func _UserService_Get_Handler(srv interface{}, ctx context.Context, dec func(int
 	return interceptor(ctx, in, info, handler)
 }
 
+func _UserService_GetByMembership_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetUserByMembershipRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(UserServiceServer).GetByMembership(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: UserService_GetByMembership_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(UserServiceServer).GetByMembership(ctx, req.(*GetUserByMembershipRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _UserService_List_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListUsersRequest)
 	if err := dec(in); err != nil {
@@ -1022,24 +1012,6 @@ func _UserService_List_Handler(srv interface{}, ctx context.Context, dec func(in
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(UserServiceServer).List(ctx, req.(*ListUsersRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _UserService_Invite_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(InviteUserRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(UserServiceServer).Invite(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: UserService_Invite_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(UserServiceServer).Invite(ctx, req.(*InviteUserRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1218,12 +1190,12 @@ var UserService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _UserService_Get_Handler,
 		},
 		{
-			MethodName: "List",
-			Handler:    _UserService_List_Handler,
+			MethodName: "GetByMembership",
+			Handler:    _UserService_GetByMembership_Handler,
 		},
 		{
-			MethodName: "Invite",
-			Handler:    _UserService_Invite_Handler,
+			MethodName: "List",
+			Handler:    _UserService_List_Handler,
 		},
 		{
 			MethodName: "ResendInvite",

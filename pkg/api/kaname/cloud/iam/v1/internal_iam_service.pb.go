@@ -2326,13 +2326,13 @@ const file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDesc = "" +
 	"+CHECK_REGISTRATION_OUTCOME_NEVER_REGISTERED\x10\x02\x122\n" +
 	".CHECK_REGISTRATION_OUTCOME_MISSING_OR_MISMATCH\x10\x03\x12*\n" +
 	"&CHECK_REGISTRATION_OUTCOME_UNAVAILABLE\x10\x04\x120\n" +
-	",CHECK_REGISTRATION_OUTCOME_PERMISSION_DENIED\x10\x052\xca\x0f\n" +
+	",CHECK_REGISTRATION_OUTCOME_PERMISSION_DENIED\x10\x052\xcf\x0f\n" +
 	"\x12InternalIAMService\x12\xb6\x01\n" +
 	"\rLookupSubject\x12).kaname.cloud.iam.v1.LookupSubjectRequest\x1a*.kaname.cloud.iam.v1.LookupSubjectResponse\"N\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\x82\xd3\xe4\x93\x02':\x01*\"\"/iam/v1/internal/iam:lookupSubject\x12\x96\x01\n" +
 	"\x05Check\x12!.kaname.cloud.iam.v1.CheckRequest\x1a\".kaname.cloud.iam.v1.CheckResponse\"F\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\x82\xd3\xe4\x93\x02\x1f:\x01*\"\x1a/iam/v1/internal/iam:check\x12\xa7\x01\n" +
 	"\x17ListModuleRegistrations\x123.kaname.cloud.iam.v1.ListModuleRegistrationsRequest\x1a4.kaname.cloud.iam.v1.ListModuleRegistrationsResponse\"!\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\x12\x95\x01\n" +
-	"\x11CheckRegistration\x12-.kaname.cloud.iam.v1.CheckRegistrationRequest\x1a..kaname.cloud.iam.v1.CheckRegistrationResponse\"!\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\x12\xa3\x01\n" +
-	"\vForceLogout\x12'.kaname.cloud.iam.v1.ForceLogoutRequest\x1a\x1c.corelib.operation.Operation\"M\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\xb2\xd2*(\n" +
+	"\x11CheckRegistration\x12-.kaname.cloud.iam.v1.CheckRegistrationRequest\x1a..kaname.cloud.iam.v1.CheckRegistrationResponse\"!\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\x12\xa8\x01\n" +
+	"\vForceLogout\x12'.kaname.cloud.iam.v1.ForceLogoutRequest\x1a\x1c.corelib.operation.Operation\"R\x8a\xb5\x18\b<exempt>\xa2\xb5\x18\x012\xba\xb5\x18\x11INTERNAL_LISTENER\xb2\xd2*(\n" +
 	"\x13ForceLogoutMetadata\x12\x11ForceLogoutResult\x12\x98\x01\n" +
 	"\x12PollSubjectChanges\x12..kaname.cloud.iam.v1.PollSubjectChangesRequest\x1a/.kaname.cloud.iam.v1.PollSubjectChangesResponse\"!\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\x12\x92\x01\n" +
 	"\x10RegisterResource\x12,.kaname.cloud.iam.v1.RegisterResourceRequest\x1a-.kaname.cloud.iam.v1.RegisterResourceResponse\"!\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\x12\x92\x01\n" +

@@ -356,8 +356,8 @@ invite:
 # одна (`invite_mail_outbox`), дренаж один, узел, отправитель и удостоверение
 # одни. Виды письма:
 #
-#   `mail.invite.send`        приглашение — UserService.Invite,
-#                             MembershipService.Create, UserService.ResendInvite;
+#   `mail.invite.send`        приглашение — MembershipService.Create,
+#                             UserService.ResendInvite;
 #   `mail.recovery.send`      код восстановления доступа — полоса входа;
 #   `mail.verification.send`  код подтверждения адреса — регистрация и запрос
 #                             письма на полосе входа;
@@ -525,7 +525,7 @@ authn:
   # значение — отказ старта с именем ручки. Объявляет их профиль:
   #   login:
   #     sessionTtl: 24h               # абсолютный срок нашей сессии
-  #     cookieDomain: none            # `none` — печенье только на хост (kacho#1222)
+  #     cookieDomain: none            # прежний Domain допустим только для удаления старых печений
   #     addressAttempts: 5            # неверных предъявлений на адрес почты…
   #     addressWindow: 15m            # …за окно
   #     sourceAttempts: 50            # …и на источник запроса за окно

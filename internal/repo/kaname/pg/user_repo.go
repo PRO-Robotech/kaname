@@ -59,6 +59,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/listfilter"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/user"
 )
 
@@ -400,6 +401,17 @@ func (r *userReader) membershipInAny(argIdx int) string {
 		argIdx)
 }
 
+func parseUserListFilter(expr string, profileOnly bool) (*listfilter.Expression, error) {
+	if !profileOnly {
+		return parseListFilter(expr, "email", "external_id", "invite_status", "search")
+	}
+	ast, err := user.ParseProfileFilter(expr)
+	if err != nil || ast == nil {
+		return nil, err
+	}
+	return &listfilter.Expression{FilterAST: ast}, nil
+}
+
 func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User, string, error) {
 	pageSize, err := effectivePageSize(f.PageSize) // kacho-iam#184: сверх предела — отказ, молчаливого усечения нет
 	if err != nil {
@@ -434,6 +446,7 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 		argIdx++
 	}
 
+	profileOnly := bool(r.view) && f.AccountID != ""
 	if f.Filter != "" {
 		// Перечень разрешённых полей закрыт; выражение вне его отвергается по имени,
 		// а не отбрасывается (kacho#445). Ресурс ветвится по разобранному полю, а не
@@ -443,7 +456,7 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 		// держит это соответствие в одном месте. Поле, добавленное в перечень без
 		// ветви здесь, разобралось бы и не совпало ни с чем, поэтому ветвь по
 		// умолчанию отказывает, а не расширяет страницу молча.
-		ast, ferr := parseListFilter(f.Filter, "email", "external_id", "invite_status", "search")
+		ast, ferr := parseUserListFilter(f.Filter, profileOnly)
 		if ferr != nil {
 			return nil, "", ferr
 		}
@@ -549,8 +562,12 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 	if len(conditions) > 0 {
 		where = "WHERE " + strings.Join(conditions, " AND ")
 	}
+	cols, scan := userCols, scanUser
+	if profileOnly {
+		cols, scan = userProfileColumns, scanUserProfile
+	}
 	q := fmt.Sprintf(`SELECT %s FROM users %s ORDER BY created_at ASC, id ASC LIMIT $%d`,
-		userCols, where, argIdx)
+		cols, where, argIdx)
 	args = append(args, pageSize+1)
 
 	rows, err := r.tx.Query(ctx, q, args...)
@@ -561,7 +578,7 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 
 	var out []domain.User
 	for rows.Next() {
-		u, err := scanUser(rows)
+		u, err := scan(rows)
 		if err != nil {
 			return nil, "", mapErr(err, "", "")
 		}

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
 
@@ -130,6 +131,9 @@ func (r *TrustedIssuerRepo) InsertTrustedIssuers(
 ) error {
 	if len(subjects) == 0 {
 		return errors.New("trusted issuers: an empty list means 'trust nobody' and is never written as one")
+	}
+	if domain.ValidateTrustedSubjectCount(len(subjects)) != nil {
+		return iamerr.ErrInvalidArg
 	}
 	tx := txAsPgx(txh)
 	const q = `

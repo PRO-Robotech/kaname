@@ -47,7 +47,7 @@ func TestHandlerServesBlockAndUnblock(t *testing.T) {
 	// Nil use-cases on purpose: the anti-anonymous floor answers before any of
 	// them is dereferenced, so the probe needs no fixture to be decisive.
 	var srv iamv1.UserServiceServer = NewHandler(
-		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil,
 		NewBlockUserUseCase(nil, nil),
 		NewUnblockUserUseCase(nil, nil),
 		NewRemoveFromAccountUseCase(nil, nil),
@@ -117,7 +117,7 @@ func requireUserHandlerAnswered(t *testing.T, err error, method string) {
 // разыменования зависимостей, поэтому фикстуры не нужны.
 func TestHandlerServesResetSecondFactor(t *testing.T) {
 	var srv iamv1.UserServiceServer = NewHandler(
-		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil,
 		NewBlockUserUseCase(nil, nil),
 		NewUnblockUserUseCase(nil, nil),
 		NewRemoveFromAccountUseCase(nil, nil),

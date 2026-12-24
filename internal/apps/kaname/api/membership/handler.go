@@ -30,8 +30,7 @@ type Handler struct {
 	create Creator
 }
 
-// NewHandler — все чтения и создание. Создание приходит ПОРТОМ: поток
-// приглашения живёт у ресурса человека до стадии S4 (см. create.go).
+// NewHandler провязывает сценарии чтения и порт создания членства.
 func NewHandler(g *GetMembershipUseCase, l *ListMembershipsUseCase, m *ListMyMembershipsUseCase, c Creator) *Handler {
 	return &Handler{get: g, list: l, mine: m, create: c}
 }

@@ -81,7 +81,7 @@ func (a *Asker) DirectRelations(
 	if a == nil || (a.pool == nil && a.transaction == nil) {
 		return nil, fmt.Errorf("relverdict: источник не собран")
 	}
-	if subject == "" || objectType == "" || objectID == "" {
+	if subject == "" || objectType == "" || objectType == "membership" || objectID == "" {
 		return nil, nil
 	}
 	if limit <= 0 {
@@ -144,7 +144,7 @@ func (a *Asker) DirectRelationsMany(
 	if a == nil || (a.pool == nil && a.transaction == nil) {
 		return nil, fmt.Errorf("relverdict: источник не собран")
 	}
-	if subject == "" || objectType == "" || len(objectIDs) == 0 {
+	if subject == "" || objectType == "" || objectType == "membership" || len(objectIDs) == 0 {
 		return nil, nil
 	}
 	if limit <= 0 {

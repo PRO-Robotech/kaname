@@ -4235,7 +4235,7 @@ _LA, _LA1 = "akLa", "akLa1"
 _SUPERVISOR_KEYS = ("cloudSupervisorEmail", "cloudSupervisorPassword", "cloudSupervisorTotpSecret")
 _SUPERVISOR_WHY = ("администратор облака стенда — надзор облака посева церемонии (`stand-chart.sh "
                    "seed-ceremony`): его адрес, пароль и секрет фактора; без них сбрасывать нечем")
-_INVITE = "/iam/v1/users:invite"
+_INVITE = "/iam/v1/memberships"
 _BINDINGS = "/iam/v1/accessBindings"
 _ME = "/iam/v1/me"
 _ROLE_ADMIN = "rol21232f297a57a5a74"

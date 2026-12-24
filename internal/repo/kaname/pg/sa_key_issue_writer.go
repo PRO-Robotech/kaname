@@ -166,6 +166,9 @@ func (p *SAKeyIssueWriter) IssueSAKey(ctx context.Context, actor domain.Subject,
 }
 
 func encodeSAKeyIssue(row domain.ServiceAccountOAuthClient) ([]byte, []byte, error) {
+	if domain.ValidateTrustedSubjectCount(len(row.TrustedSubjects)) != nil {
+		return nil, nil, iamerr.ErrInvalidArg
+	}
 	trust := make([]saKeyIssueTrust, 0, len(row.TrustedSubjects))
 	for _, ts := range row.TrustedSubjects {
 		subject, ok := ts.LiteralSubject()

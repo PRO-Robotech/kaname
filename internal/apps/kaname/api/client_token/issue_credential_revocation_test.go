@@ -74,6 +74,8 @@ func (c credCutoffs) RevokedBefore(_ context.Context, key string) (time.Time, bo
 	return t, ok, nil
 }
 
+func (credCutoffs) ServiceAccountEnabled(context.Context, string) (bool, error) { return true, nil }
+
 func (credCutoffs) FamilyRevoked(context.Context, string) (bool, error) { return false, nil }
 
 func (credCutoffs) PersonMarks(context.Context, []string) (map[string]bool, error) {

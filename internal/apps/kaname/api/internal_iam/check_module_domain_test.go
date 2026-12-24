@@ -50,6 +50,7 @@ func TestInternalCheck_DataPlaneAsksOnlyAboutItsOwnDomain(t *testing.T) {
 		object  string
 		refused bool
 	}{
+		"профиль участника аккаунта":             {object: "membership:mbr-00000000000000000", refused: true},
 		"объект чужого домена (vpc)":             {object: "vpc_network:enp_x", refused: true},
 		"объект чужого домена (compute)":         {object: "compute_instance:ins_x", refused: true},
 		"объект платформы (проект)":              {object: "project:prj_x", refused: true},

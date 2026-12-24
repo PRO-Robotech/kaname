@@ -27,7 +27,7 @@ package main
 // от субъекта `service_account:<sva-…>`, отчеканенного удостоверением (условие
 // ревью K7-N2). Близнец, не дошедший до двери, — «запрос не построен»: вердикта
 // у глагола НЕТ, и это отдельная категория, а не находка. Только после близнеца
-// гоняются три входа неверной формы. Обратный порядок дал бы сломанной фикстуре
+// проверяются входы неверной формы. Обратный порядок дал бы сломанной фикстуре
 // (субъект не назвался, порог доверия остановил запрос раньше формы) выдать
 // себя за отсутствующую ступень формы.
 //
@@ -44,8 +44,8 @@ package main
 // # Перечень выводится ДВАЖДЫ, и выводы сверяются
 //
 // Один вывод у пробы и у ступени слеп к сужению: глагол, выпавший из функции
-// класса, выпал бы из обоих разом, и проба зеленела бы на 57 глаголах так же,
-// как на 58. Поэтому второй вывод — встроенный каталог прав службы
+// класса, выпал бы из обоих разом, и проба зеленела бы на неполном наборе.
+// Поэтому второй вывод — встроенный каталог прав службы
 // (`internal/apps/kaname/seed/embedded/permission_catalog.json`, предикат «по
 // предмету» §11.2 приёмки), прочитанный своим разбором, без `catalogderive` и
 // без функции класса. Проба обходит ОБЪЕДИНЕНИЕ двух выводов: выпавший из
@@ -148,6 +148,7 @@ var formProbeKinds = map[string]struct{ prefix, name string }{
 	"iam_group":           {domain.PrefixGroup, "group"},
 	"iam_role":            {domain.PrefixRole, "role"},
 	"iam_access_binding":  {domain.PrefixAccessBinding, "access binding"},
+	"membership":          {"mbr-", "membership"},
 }
 
 // formProbeWellFormed — правильная форма вида: приставка и 17 знаков до длины
@@ -299,17 +300,17 @@ const formProbeCatalogPath = "../../internal/apps/kaname/seed/embedded/permissio
 const formProbeExempt = "<exempt>"
 
 // formProbeClassCensus — перепись класса по видам объекта, §11.2 приёмки:
-// Включает семь ListOperations с отдельной проверкой в обработчике (kaname#1248).
-// 16 · 15 · 9 · 7 · 5 · 3 · 3, сумма 58. Число ТОЧНОЕ, а не потолок: новый
-// глагол класса меняет эту таблицу вместе с приёмкой, а выпавший краснит пробу.
+// Включает семь ListOperations с проверкой в обработчике (kaname#1248)
+// и чтение профиля по членству (kaname#292). После снятия Invite всего 58 методов.
 var formProbeClassCensus = map[string]int{
-	"account":             16,
+	"account":             15,
 	"iam_user":            15,
 	"iam_service_account": 9,
 	"iam_group":           7,
 	"project":             5,
 	"iam_role":            3,
 	"iam_access_binding":  3,
+	"membership":          1,
 }
 
 // formProbeCatalogRow — строка каталога прав, разобранная своим типом.
@@ -636,6 +637,9 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 		// ПОЛОЖИТЕЛЬНЫЙ БЛИЗНЕЦ — первым: фикстура проверяется до вопроса о
 		// ступени формы.
 		good := formProbeWellFormed(kind.prefix)
+		if v.kind == "membership" {
+			good = "mbr-ghjkmnpqrstvwxyz0"
+		}
 		req, ok := formProbeRequest(v.method, v.field, good)
 		if !ok {
 			unbuildable = append(unbuildable, v.method+": поле "+v.field+" не строится")
@@ -659,6 +663,13 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 			other = domain.PrefixAccount
 		}
 		inputs := []string{formProbeNoPrefix, kind.prefix + "123", formProbeWellFormed(other)}
+		if v.kind == "membership" {
+			inputs = append(inputs,
+				"", "mbr0123456789abcdef0", "mbr-0123456789abcdefi",
+				"mbr-0123456789abcdefl", "mbr-0123456789abcdefo",
+				"mbr-0123456789abcdefu", "mbr-0123456789abcdefA",
+			)
+		}
 		if v.kind == "account" {
 			for _, tc := range accountIDReferenceCases {
 				areq, ok := formProbeRequest(v.method, v.field, tc.id)
@@ -717,7 +728,7 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 	// (б) безымянный вызывающий (KE-3): в непроизводственной посадке политика
 	// его пропускает, и ступень формы ему не отвечает.
 	anonCall := formProbeCaller(t, testPublicChainInputs{reader: reader, catalog: catalog, prodMode: false})
-	// (в) пустое поле (KE-9): отсутствие — не неверная форма.
+	// (в) пустое поле (KE-9). Для профиля по членству оно проверено выше.
 	for _, v := range verbs {
 		kind, known := formProbeKinds[v.kind]
 		if !known {
@@ -725,10 +736,16 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 		}
 		malformed := formProbeMalformed(v.kind)
 		if req, ok := formProbeRequest(v.method, v.field, malformed); ok {
-			if o := anonCall(context.Background(), v.method, req); o.code() == codes.InvalidArgument &&
-				o.message() == "invalid "+kind.name+" id '"+malformed+"'" {
+			o := anonCall(context.Background(), v.method, req)
+			if v.kind == "membership" && (o.code() != codes.Unauthenticated || len(o.asked) != 0 || o.reached) {
+				controls = append(controls, v.method+" (безымянный): ожидался отказ до формы и решателя: "+o.String())
+			}
+			if o.code() == codes.InvalidArgument && o.message() == "invalid "+kind.name+" id '"+malformed+"'" {
 				controls = append(controls, v.method+" (безымянный): ступень формы ответила анониму: "+o.String())
 			}
+		}
+		if v.kind == "membership" {
+			continue
 		}
 		if req, ok := formProbeRequest(v.method, v.field, ""); ok {
 			if o := call(saCtx, v.method, req); o.code() == codes.InvalidArgument &&
@@ -762,8 +779,9 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 	t.Logf("kaname#1091: методов %d = %d + %d, account %d = %d + %d; цепочка account: к решателю %d, отказов до решателя и обработчика %d, всего входов %d",
 		len(verbs)+len(history), len(verbs), len(history), byKind["account"]+historyAccounts, byKind["account"], historyAccounts,
 		accountAccepted, accountRefused, accountInputs)
-	if accountInputs != 105 || accountAccepted != 45 || accountRefused != 60 {
-		t.Errorf("§11.5: проверено %d/105 входов, к решателю дошли %d/45, отказов до решателя и обработчика %d/60",
+	// У 14 методов аккаунта с проверкой на входе по три допустимых и четыре неверных ID.
+	if accountInputs != 98 || accountAccepted != 42 || accountRefused != 56 {
+		t.Errorf("§11.5: проверено %d/98 входов, к решателю дошли %d/42, отказов до решателя и обработчика %d/56",
 			accountInputs, accountAccepted, accountRefused)
 	}
 

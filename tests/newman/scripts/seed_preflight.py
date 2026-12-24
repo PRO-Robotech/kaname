@@ -22,8 +22,9 @@
 
     0  — посев годен ЛИБО его в окружении нет вовсе (тогда проверять нечего, и
          это сказано словами: «нет» и «не смотрели» ведут в разные места);
-   75  — УСЛОВИЕ НЕ СОЗДАНО: предъявитель отвергнут фронтом либо фронт не
-         отвечает. Вердикта о дереве нет НИ ОДНОГО, и гнать коллекции незачем;
+   75  — УСЛОВИЕ НЕ СОЗДАНО: предъявитель отвергнут фронтом, фронт не отвечает
+         либо для отдельного запуска `authz-failclosed` не подготовлен посев.
+         Вердикта о дереве нет НИ ОДНОГО, и гнать коллекции незачем;
     2  — сам предполёт не смог исполниться (нет файла окружения, он не
          разбирается). Это не вердикт ни о посеве, ни о дереве.
 
@@ -62,6 +63,10 @@ OWN_FRONT_KEY = "ownRestBaseUrl"
 # Предъявитель, которым спрашивается годность. Бутстрап выбран потому, что его
 # куёт посев ПЕРВЫМ и от него зависят остальные: истёк он — истекли все.
 PROBE_CREDENTIAL_KEY = "jwtBootstrap"
+# При свёрнутой базе проверка отзыва служебной учётки требует живого источника.
+# Отдельная волна заранее прогревает кеш предъявителя подтверждённого человека.
+FAILCLOSED_STEM = "authz-failclosed"
+FAILCLOSED_CREDENTIAL_KEY = "jwtHumanCeremony"
 # Путь, которым спрашивается годность: чтение, ничего не создающее. Мутация
 # здесь оставила бы след от предполёта в данных прогона.
 PROBE_PATH = "/iam/v1/accounts?pageSize=1"
@@ -71,9 +76,13 @@ PROBE_PATH = "/iam/v1/accounts?pageSize=1"
 REFUSAL_TEXT = "credential is not accepted"
 
 
-def load_env(path: pathlib.Path) -> dict[str, str]:
+def load_env(path: pathlib.Path, *, active_only: bool = False) -> dict[str, str]:
     doc = json.loads(path.read_text(encoding="utf-8"))
-    return {v["key"]: str(v.get("value", "")) for v in doc.get("values", [])}
+    values = doc.get("values", [])
+    if active_only:
+        return {v["key"]: v["value"].strip() for v in values
+                if v.get("enabled", True) and isinstance(v.get("value"), str)}
+    return {v["key"]: str(v.get("value", "")) for v in values}
 
 
 def ask_front(base: str, token: str, ca: str | None, cert: str | None,
@@ -111,15 +120,22 @@ def preflight(env_path: pathlib.Path, stems: list[str], ca: str | None,
               cert: str | None, key: str | None,
               ask=ask_front) -> tuple[int, list[str]]:
     say: list[str] = []
+    failclosed = stems == [FAILCLOSED_STEM]
+    credential_key = FAILCLOSED_CREDENTIAL_KEY if failclosed else PROBE_CREDENTIAL_KEY
     try:
-        env = load_env(env_path)
+        env = load_env(env_path, active_only=failclosed)
     except (OSError, ValueError) as e:
+        if failclosed:
+            return RC_UNMET, [f"УСЛОВИЕ НЕ СОЗДАНО: {FAILCLOSED_STEM} требует окружение посева {env_path}: {e}"]
         return RC_BROKEN, [f"ПРЕДПОЛЁТ НЕ ИСПОЛНЕН: окружение {env_path} не прочитано: {e}"]
 
     base = env.get(OWN_FRONT_KEY, "")
-    token = env.get(PROBE_CREDENTIAL_KEY, "")
+    token = env.get(credential_key, "")
     run_id = env.get("runId", "")
     if not base or not token:
+        if failclosed:
+            missing = [k for k in (OWN_FRONT_KEY, credential_key) if not env.get(k)]
+            return RC_UNMET, [f"УСЛОВИЕ НЕ СОЗДАНО: {FAILCLOSED_STEM} требует {', '.join(missing)}"]
         say.append(
             f"предполёт: посева автономного стенда в окружении НЕТ "
             f"({OWN_FRONT_KEY}={'есть' if base else 'нет'}, "
@@ -133,6 +149,9 @@ def preflight(env_path: pathlib.Path, stems: list[str], ca: str | None,
             f"УСЛОВИЕ НЕ СОЗДАНО: собственный фронт {base} не ответил ({body}). "
             f"Вердикта о дереве нет ни одного: коллекции не гонялись")
         return RC_UNMET, say
+    if code == 401 and failclosed:
+        return RC_UNMET, [f"УСЛОВИЕ НЕ СОЗДАНО: {FAILCLOSED_CREDENTIAL_KEY} отвергнут фронтом (HTTP 401). "
+                          f"Повторите подготовку волны {FAILCLOSED_STEM}"]
     if code == 401 and REFUSAL_TEXT in body:
         say.append(
             f"УСЛОВИЕ НЕ СОЗДАНО: предъявитель посева ОТВЕРГНУТ фронтом "
@@ -209,10 +228,12 @@ def self_test() -> int:
     refused = (401, '{"code":16,"message":"credential is not accepted"}')
     silent = (0, "Connection refused")
 
-    def world(tmp: pathlib.Path, name: str, values: dict[str, str]) -> pathlib.Path:
+    def world(tmp: pathlib.Path, name: str, values: dict[str, str],
+              disabled: str | None = None) -> pathlib.Path:
         p = tmp / f"{name}.json"
         p.write_text(json.dumps(
-            {"values": [{"key": k, "value": v} for k, v in values.items()]}),
+            {"values": [{"key": k, "value": v, "enabled": k != disabled}
+                        for k, v in values.items()]}),
             encoding="utf-8")
         return p
 
@@ -291,6 +312,58 @@ def self_test() -> int:
         _c("нечитаемое окружение — код 2, а НЕ 0 и не 75", rc4 == RC_BROKEN, f"код {rc4}")
         _c("и сказано, что предполёт НЕ ИСПОЛНЕН",
            any("НЕ ИСПОЛНЕН" in s for s in say4), f"{say4}")
+
+        human = "test-human-level-one"
+        both = {**seeded, FAILCLOSED_CREDENTIAL_KEY: human}
+        failclosed_stems = [FAILCLOSED_STEM]
+        attempts: list[str] = []
+
+        def ask_seed(_base, token, *_tls):
+            attempts.append(token)
+            if token == human:
+                return 503, '{"code":14,"message":"request not performed; try again later"}'
+            return accepted
+
+        p = world(tmp, "folded", both)
+        rc, say = preflight(p, failclosed_stems, None, None, None, ask=ask_seed)
+        _c("одна authz-failclosed спрашивает кешированным предъявителем человека",
+           attempts == [human] and rc == RC_OK and any("код 503" in s for s in say), f"{rc} {say}")
+
+        attempts.clear()
+        human_only = world(tmp, "human-only", {OWN_FRONT_KEY: both[OWN_FRONT_KEY],
+                                                FAILCLOSED_CREDENTIAL_KEY: human})
+        rc, _ = preflight(human_only, failclosed_stems, None, None, None, ask=ask_seed)
+        _c("для authz-failclosed достаточно человеческого предъявителя",
+           attempts == [human] and rc == RC_OK, f"код {rc}")
+
+        for stems in ([], ["iam-role"], [FAILCLOSED_STEM, "iam-role"]):
+            attempts.clear()
+            rc, _ = preflight(p, stems, None, None, None, ask=ask_seed)
+            _c(f"режим {stems} использует бутстрап, даже если человек посеян",
+               attempts == [seeded[PROBE_CREDENTIAL_KEY]] and rc == RC_OK, f"код {rc}")
+
+        def refuse_human(_base, token, *_tls):
+            attempts.append(token)
+            return refused if token == human else accepted
+
+        attempts.clear()
+        rc, say = preflight(p, failclosed_stems, None, None, None, ask=refuse_human)
+        _c("HTTP 401 человека останавливает прогон без перехода на бутстрап",
+           attempts == [human] and rc == RC_UNMET and any("HTTP 401" in s for s in say), f"{rc} {say}")
+
+        def cannot_ask(*_args):
+            raise AssertionError("вход для предполёта authz-failclosed отсутствует")
+
+        for label, path, missing in (
+            ("нет предъявителя человека", world(tmp, "no-human", seeded), FAILCLOSED_CREDENTIAL_KEY),
+            ("предъявитель отключён", world(tmp, "disabled-human", both, disabled=FAILCLOSED_CREDENTIAL_KEY),
+             FAILCLOSED_CREDENTIAL_KEY),
+            ("нет адреса фронта", world(tmp, "no-front", {FAILCLOSED_CREDENTIAL_KEY: human}), OWN_FRONT_KEY),
+            ("нет файла окружения", tmp / "no-failclosed-env.json", "окружение посева"),
+        ):
+            rc, say = preflight(path, failclosed_stems, None, None, None, ask=cannot_ask)
+            _c(f"authz-failclosed: {label} — условие не создано",
+               rc == RC_UNMET and any(missing in s for s in say), f"{rc} {say}")
 
     print()
     if _F:

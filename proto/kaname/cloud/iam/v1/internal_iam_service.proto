@@ -133,10 +133,11 @@ service InternalIAMService {
       metadata: "ForceLogoutMetadata"
       response: "ForceLogoutResult"
     };
-    // Cluster-internal listener-protected; admin authz gate enforced at
-    // the api-gateway internal mux layer (system_admin role required).
+    // The verified gateway forwards the human administrator's level 2 session.
+    // The internal listener enforces this level before any session changes.
     option (corelib.authz.v1.permission) = "<exempt>";
     option (corelib.authz.v1.exempt_reason) = "INTERNAL_LISTENER";
+    option (corelib.authz.v1.required_acr_min) = "2";
   }
 
   // PollSubjectChanges drains subject_change_outbox by ascending id cursor,

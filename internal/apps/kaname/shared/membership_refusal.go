@@ -18,6 +18,11 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/refusaldomain"
 )
 
+// MembershipProfileNotFound matches the own door's hidden membership denial.
+func MembershipProfileNotFound() error {
+	return status.Error(codes.NotFound, "not found")
+}
+
 // Отказ «членство несёт права» на пути наружу (задача продукта kacho#1686).
 //
 // # Почему эта полоса разбирается отдельно от прочих предусловий

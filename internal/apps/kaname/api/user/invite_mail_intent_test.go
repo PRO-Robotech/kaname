@@ -22,6 +22,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -41,7 +42,7 @@ func Test_Invite_CoCommitsTheMailIntent(t *testing.T) {
 
 	ctx := operations.WithPrincipal(context.Background(),
 		operations.Principal{Type: "user", ID: "usr0000000000000invm"})
-	op, err := uc.Execute(ctx, InviteUserInput{
+	op, err := uc.CreateMembership(ctx, membershipapp.CreateInput{
 		AccountID: domain.AccountID(invPrincAccount),
 		Email:     domain.Email(invPrincEmail),
 	})
@@ -96,7 +97,7 @@ func Test_Invite_ReinviteOfAPendingRowSendsAgainWithinTheCap(t *testing.T) {
 		operations.Principal{Type: "user", ID: "usr0000000000000invm"})
 	var ops3 []*operations.Operation
 	for i := 0; i < 3; i++ {
-		op, err := uc.Execute(ctx, InviteUserInput{
+		op, err := uc.CreateMembership(ctx, membershipapp.CreateInput{
 			AccountID: domain.AccountID(invPrincAccount),
 			Email:     domain.Email(invPrincEmail),
 		})
@@ -154,7 +155,7 @@ func Test_Invite_NoMailForAnAlreadyActiveMember(t *testing.T) {
 
 	ctx := operations.WithPrincipal(context.Background(),
 		operations.Principal{Type: "user", ID: "usr0000000000000invm"})
-	op, err := uc.Execute(ctx, InviteUserInput{
+	op, err := uc.CreateMembership(ctx, membershipapp.CreateInput{
 		AccountID: domain.AccountID(invPrincAccount),
 		Email:     domain.Email(invPrincEmail),
 	})
@@ -180,7 +181,7 @@ func Test_Invite_WithoutAWiredLimitRefusesToSend(t *testing.T) {
 	uc := NewInviteUserUseCase(repo, ops, invPrincAllowAll{})
 	ctx := operations.WithPrincipal(context.Background(),
 		operations.Principal{Type: "user", ID: "usr0000000000000invm"})
-	op, err := uc.Execute(ctx, InviteUserInput{
+	op, err := uc.CreateMembership(ctx, membershipapp.CreateInput{
 		AccountID: domain.AccountID(invPrincAccount),
 		Email:     domain.Email(invPrincEmail),
 	})

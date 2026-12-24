@@ -30,52 +30,46 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-// Обработчик службы контракта UserService с двумя глаголами: один зовёт
-// use-case, ставящий письмо, другой — use-case без письма.
-const syntheticHandler = `package user
+// Обработчик MembershipService с двумя глаголами: Create использует порт
+// постановки письма из соседнего пакета, Get читает членство.
+const syntheticHandler = `package membership
+
+type Creator interface {
+	CreateMembership(context.Context) (*operationpb.Operation, error)
+}
+
+type GetUseCase struct{}
 
 type Handler struct {
-	iamv1.UnimplementedUserServiceServer
-	invite *InviteUseCase
+	iamv1.UnimplementedMembershipServiceServer
+	create Creator
 	get    *GetUseCase
 }
 
-func (h *Handler) Invite(ctx context.Context, req *iamv1.InviteUserRequest) (*operationpb.Operation, error) {
-	return h.invite.Execute(ctx)
+func (h *Handler) Create(ctx context.Context, req *iamv1.CreateMembershipRequest) (*operationpb.Operation, error) {
+	return h.create.CreateMembership(ctx)
 }
 
-func (h *Handler) Get(ctx context.Context, req *iamv1.GetUserRequest) (*iamv1.User, error) {
+func (h *Handler) Get(ctx context.Context, req *iamv1.GetMembershipRequest) (*iamv1.Membership, error) {
 	return h.get.Execute(ctx)
 }
+
+func (uc *GetUseCase) Execute(ctx context.Context) (*iamv1.Membership, error) { return nil, nil }
 `
 
 const syntheticUseCaseWithLimit = `package user
 
-type InviteUseCase struct{ repo Repo; mailLimit outboxtypes.InviteMailRateLimit }
-type GetUseCase struct{}
+import membershipapp "example.test/api/membership"
 
-func (uc *InviteUseCase) Execute(ctx context.Context) (*operationpb.Operation, error) {
+type InviteUseCase struct{ repo Repo; mailLimit outboxtypes.InviteMailRateLimit }
+var _ membershipapp.Creator = (*InviteUseCase)(nil)
+
+func (uc *InviteUseCase) CreateMembership(ctx context.Context) (*operationpb.Operation, error) {
 	// EmitInviteMail упоминается и здесь, в комментарии — гейт его не считает.
 	w, _ := uc.repo.Writer(ctx)
 	_, err := w.EmitInviteMail(ctx, outboxtypes.InviteMailIntent{To: "a@b", Limit: uc.mailLimit})
 	return nil, err
 }
-
-func (uc *GetUseCase) Execute(ctx context.Context) (*iamv1.User, error) { return nil, nil }
-`
-
-const syntheticUseCaseNoLimit = `package user
-
-type InviteUseCase struct{ repo Repo }
-type GetUseCase struct{}
-
-func (uc *InviteUseCase) Execute(ctx context.Context) (*operationpb.Operation, error) {
-	w, _ := uc.repo.Writer(ctx)
-	_, err := w.EmitInviteMail(ctx, outboxtypes.InviteMailIntent{To: "a@b"})
-	return nil, err
-}
-
-func (uc *GetUseCase) Execute(ctx context.Context) (*iamv1.User, error) { return nil, nil }
 `
 
 const syntheticWriterLegal = `package pg
@@ -112,15 +106,15 @@ var invitePorts = map[string]mailPort{"EmitInviteMail": {charged: true}}
 func TestMailVerbGate_DerivesTheVerbsFromTheContract(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{
-		"api/user/handler.go": syntheticHandler,
-		"api/user/invite.go":  syntheticUseCaseWithLimit,
+		"api/membership/handler.go": syntheticHandler,
+		"api/user/invite.go":        syntheticUseCaseWithLimit,
 	})
 	verbs, examined := deriveMailVerbs(t, filepath.Join(root, "api"), invitePorts)
 	if examined != 2 {
-		t.Fatalf("осмотрено %d методов-глаголов, ожидалось 2 (Invite и Get)", examined)
+		t.Fatalf("осмотрено %d методов-глаголов, ожидалось 2 (Create и Get)", examined)
 	}
-	if len(verbs) != 1 || !strings.HasSuffix(verbs[0].fqn, "UserService/Invite") {
-		t.Fatalf("выведен перечень %+v, ожидался ровно Invite", verbs)
+	if len(verbs) != 1 || !strings.HasSuffix(verbs[0].fqn, "MembershipService/Create") {
+		t.Fatalf("выведен перечень %+v, ожидался ровно MembershipService.Create", verbs)
 	}
 	if verbs[0].intentsNoLimit != 0 || verbs[0].intentsTotalLit != 1 {
 		t.Fatalf("законный use-case дал находку: %+v", verbs[0])
@@ -130,8 +124,8 @@ func TestMailVerbGate_DerivesTheVerbsFromTheContract(t *testing.T) {
 func TestMailVerbGate_RedOnAnIntentWithoutTheLimit(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{
-		"api/user/handler.go": syntheticHandler,
-		"api/user/invite.go":  syntheticUseCaseNoLimit,
+		"api/membership/handler.go": syntheticHandler,
+		"api/user/invite.go":        strings.Replace(syntheticUseCaseWithLimit, ", Limit: uc.mailLimit", "", 1),
 	})
 	verbs, _ := deriveMailVerbs(t, filepath.Join(root, "api"), invitePorts)
 	if len(verbs) != 1 || verbs[0].intentsNoLimit != 1 {

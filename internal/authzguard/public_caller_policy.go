@@ -327,6 +327,13 @@ func (p *PublicCallerPolicy) allow(ctx context.Context, fullMethod string) error
 		p.modules.DeclaredRegistryCheck(grpcsrv.CertIdentityDomainFromContext(ctx), san) {
 		return status.Error(codes.PermissionDenied, "permission denied")
 	}
+	if fullMethod == iamv1.UserService_GetByMembership_FullMethodName && !namedPrincipal(ctx) {
+		// The gateway carries its verified identity separately. Let the
+		// normal gateway policy check the module and the catalog ACR floor.
+		if forwarded, trusted := grpcsrv.TrustedPrincipalFromContext(ctx); !trusted || forwarded.IsAnonymous() {
+			return status.Error(codes.Unauthenticated, UnnamedCallerMessage)
+		}
+	}
 	// Публикация модели принадлежит человеку с собственным удостоверением.
 	// Проверка обязательна и для доверенного пересыльщика, и вне боевого режима.
 	if _, publication := catalogPublicationACR(fullMethod); publication {

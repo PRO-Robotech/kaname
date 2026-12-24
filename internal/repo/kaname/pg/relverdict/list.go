@@ -517,6 +517,9 @@ func listQuerySQL(labelTable string, nesting bool) (string, error) {
 // одном снимке значило бы обещать больше, чем обещает курсор между страницами, —
 // то есть обещать разное на соседних границах одного и того же обхода.
 func List(ctx context.Context, q pgx.Tx, in ListQuery) (ids []string, nextAfterID string, err error) {
+	if in.ObjectType == "membership" {
+		return nil, "", errMembershipEnumeration
+	}
 	if in.Subject == "" || in.ObjectType == "" || in.Relation == "" {
 		return nil, "", fmt.Errorf("relverdict: неполный вопрос перечисления %+v — пустая "+
 			"часть делает ответ бессмысленным, а пустой список за него неотличим от "+

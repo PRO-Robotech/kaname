@@ -429,7 +429,11 @@ func (s *AuthorizeService) Check(ctx context.Context, req CheckRequest) (*CheckR
 		}
 		return s.checkAccount(ctx, req, func(p *AuthorizeService) (*CheckResult, error) { return p.Check(ctx, req) })
 	}
-	return s.check(ctx, req, nil)
+	result, err := s.check(ctx, req, nil)
+	if req.Resource.Type == "membership" && result != nil {
+		result.DenyReasons = nil
+	}
+	return result, err
 }
 
 // check is the Check implementation parameterized by an optional cluster-admin
@@ -487,7 +491,7 @@ func (s *AuthorizeService) checkInPass(ctx context.Context, req CheckRequest, ca
 		return result, err
 	}
 	result.Allowed = allowed
-	if !allowed {
+	if !allowed && req.Resource.Type != "membership" {
 		result.DenyReasons = pathDenyReasons(p.subject, func() string {
 			return denyReasonText(p.subject, p.relation, p.object, p.action,
 				s.readSubjectRelations(ctx, p.subject, p.object))
@@ -541,7 +545,16 @@ func (s *AuthorizeService) planCheck(ctx context.Context, req CheckRequest, now 
 	// ярусом: ярус `viewer` объединяет `get` и `list`, и выданный `get` отвечал
 	// «да» на вопрос о `list` (kaname#995). Глагола в каталоге нет — отказ.
 	relation := strings.TrimSpace(req.RequiredRelation)
-	if relation == "" {
+	if req.Resource.Type == "membership" {
+		// This is a fixed read projection, not a catalog resource with
+		// independently grantable verbs. Unknown actions, aliases and
+		// wildcards have no administrator fallback on this coordinate.
+		if req.Action != "iam.users.getByMembership" || (relation != "" && relation != "profile_reader") || req.Resource.ID == "*" {
+			p.denyReason = "unsupported membership profile question"
+			return p
+		}
+		relation = "profile_reader"
+	} else if relation == "" {
 		relation = s.moduleVerbRelation(facts, req.Action, req.Resource.Type)
 	}
 	if relation == "" {
@@ -617,6 +630,11 @@ func (s *AuthorizeService) verdict(
 	if allowed {
 		return true, nil
 	}
+	// The profile plan already includes the cluster's administrator.
+	// A second question about the cluster would lose row existence.
+	if strings.HasPrefix(object, "membership:") {
+		return false, nil
+	}
 	admin, aerr := s.isClusterAdmin(ctx, caMemo, subject)
 	if aerr != nil {
 		return false, superGateUnavailable(aerr)
@@ -655,6 +673,9 @@ func (s *AuthorizeService) formatDenyReason(ctx context.Context, subject, relati
 // нет»: записи о выдаче неподтверждённому, существующие у него, спросившему о
 // нём наружу не называются.
 func (s *AuthorizeService) NeutralDenyReasons(ctx context.Context, req CheckRequest) []string {
+	if req.Resource.Type == "membership" {
+		return nil
+	}
 	p := s.planCheck(ctx, req, s.now().UTC(), s.catalogFacts(ctx))
 	if p.invalid != nil {
 		return []string{p.invalid.Error()}
@@ -791,6 +812,9 @@ func (s *AuthorizeService) CheckRelation(ctx context.Context, req CheckRelationR
 	}
 	// Публичная и межсервисная PDP-двери не являются координатором выдачи.
 	// Внутреннее решение идёт прямо через writer TransactionRelationChecker.
+	if strings.HasPrefix(req.Object, "membership:") && req.Relation != "profile_reader" {
+		return result, fmt.Errorf("Illegal argument membership relation %q", req.Relation)
+	}
 	if objectType, _, ok := splitFGAObject(req.Object); ok && grantcapability.IsInternalObjectType(objectType) {
 		return result, fmt.Errorf("Illegal argument object type %q", objectType)
 	}
@@ -817,7 +841,9 @@ func (s *AuthorizeService) CheckRelation(ctx context.Context, req CheckRelationR
 		return result, derr
 	}
 	if denied {
-		result.DenyReasons = []string{DenyReasonEmailNotVerified}
+		if !strings.HasPrefix(req.Object, "membership:") {
+			result.DenyReasons = []string{DenyReasonEmailNotVerified}
+		}
 		return result, nil
 	}
 
@@ -829,7 +855,7 @@ func (s *AuthorizeService) CheckRelation(ctx context.Context, req CheckRelationR
 		return result, err
 	}
 	result.Allowed = allowed
-	if !allowed {
+	if !allowed && !strings.HasPrefix(req.Object, "membership:") {
 		// CheckRelation is the gateway/internal path — same rich-deny format as the
 		// public Check (no `action` available here, so the action segment is omitted).
 		result.DenyReasons = pathDenyReasons(req.Subject, func() string {
@@ -861,6 +887,9 @@ func (s *AuthorizeService) verdictForRelation(
 	}
 	if allowed {
 		return true, nil
+	}
+	if strings.HasPrefix(req.Object, "membership:") {
+		return false, nil
 	}
 	admin, aerr := authzguard.SubjectIsClusterAdminPlainE(ctx, s.clusterAdmin, req.Subject)
 	if aerr != nil {
@@ -934,6 +963,16 @@ func (s *AuthorizeService) BatchCheck(ctx context.Context, reqs []CheckRequest) 
 		return s.batchAccounts(ctx, reqs)
 	}
 	out := make([]*CheckResult, len(reqs))
+	// An inactive target has no denial details. Every path to a profile
+	// denial (including admission and unsupported actions) must agree.
+	// Wait for all workers before touching any result slots.
+	defer func() {
+		for i, r := range out {
+			if r != nil && reqs[i].Resource.Type == "membership" {
+				r.DenyReasons = nil
+			}
+		}
+	}()
 	if len(reqs) == 0 {
 		return out, nil
 	}
@@ -1238,6 +1277,10 @@ func (s *AuthorizeService) resolveRun(ctx context.Context, run *batchRun, caMemo
 		}
 		// Надзор администратора облака — авторитет на всём, и спрашивается ТОЛЬКО
 		// на отказе: общий разрешающий случай лишнего вопроса не делает.
+		if run.objectType == "membership" {
+			out[i] = &CheckResult{CheckedAt: now}
+			continue
+		}
 		admin, aerr := s.isClusterAdmin(ctx, caMemo, run.subject)
 		if aerr != nil {
 			return superGateUnavailable(aerr)
@@ -1298,7 +1341,7 @@ type ListSubjectsResult struct {
 
 // ListSubjects — subjects holding the named action on this resource.
 func (s *AuthorizeService) ListSubjects(ctx context.Context, req ListSubjectsRequest) (_ *ListSubjectsResult, err error) {
-	if grantcapability.IsInternalObjectType(req.ResourceType) {
+	if req.ResourceType == "membership" || grantcapability.IsInternalObjectType(req.ResourceType) {
 		return nil, fmt.Errorf("Illegal argument resource.type %q", req.ResourceType)
 	}
 	if s.relations == nil {
@@ -1373,7 +1416,7 @@ type ExpandResult struct {
 // (решение S6): поле, которое не заполняется никогда, обещает возможность,
 // которой нет.
 func (s *AuthorizeService) ExpandRelations(ctx context.Context, req ExpandRequest) (*ExpandResult, error) {
-	if grantcapability.IsInternalObjectType(req.ResourceType) {
+	if req.ResourceType == "membership" || grantcapability.IsInternalObjectType(req.ResourceType) {
 		return nil, fmt.Errorf("Illegal argument resource.type %q", req.ResourceType)
 	}
 	if s.relations == nil {

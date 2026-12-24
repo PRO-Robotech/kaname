@@ -222,3 +222,10 @@ func TestSAOAuthClient_Validate_FederatedVsPrivateKey(t *testing.T) {
 		t.Fatalf("private_key_jwt must pass, got %v", err)
 	}
 }
+
+func TestSAOAuthClientRejectsLongTrustListBeforeIndividualEntries(t *testing.T) {
+	c := ServiceAccountOAuthClient{TrustedSubjects: make([]TrustedSubject, MaxTrustedSubjectsPerKey+1)}
+	if err := c.Validate(); err == nil || err.Error() != "trusted_subjects: at most 32 entries allowed" {
+		t.Fatalf("want the collection limit before per-subject validation, got %v", err)
+	}
+}

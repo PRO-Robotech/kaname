@@ -170,7 +170,7 @@ INTERACTIVE-ONLY»).
 
 | посылка | исход | чем проверено |
 |---|---|---|
-| `ServiceAccountService.Create` требует того же `editor` на аккаунте, что `Create` проекта, группы и роли (`:67`, `:66`, `:66`, `:83`) | **подтверждена** и шире: тот же `editor` гейтит ещё `MembershipService.Create`, `UserService.Invite`, `ResendInvite`, а через `member_remover` — `RemoveFromAccount` | §0.1, два предиката |
+| `ServiceAccountService.Create` требует того же `editor` на аккаунте, что `Create` проекта, группы и роли (`:67`, `:66`, `:66`, `:83`) | **подтверждена** и шире: тот же `editor` гейтит ещё `MembershipService.Create`, `ResendInvite`, а через `member_remover` — `RemoveFromAccount` | §0.1, два предиката |
 | без нового права учётке модуля нельзя дать создание SA, не дав проекты, группы и роли | **подтверждена** | §0.1 (ярус неделим), §0.2 (`iam.service_account.admin` создания не даёт) |
 | приёмка `#986` одобрена | **подтверждена**: редакция 3, запись `docs/specs/reviews/delegated-grants-stay-within-the-delegation/7512fd96…0fe6.yaml` — `verdict: APPROVED`, круг 3, событие опубликовано (`issued: true`) | `sha256sum` редакции соседа и чтение записи ревью на ветке `986` @`4d0a479a3` |
 

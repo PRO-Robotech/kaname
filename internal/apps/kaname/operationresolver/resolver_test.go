@@ -91,6 +91,20 @@ func TestResolve_NilMetadata(t *testing.T) {
 	require.Equal(t, operations.OutcomeSkip, res.Outcome)
 }
 
+func TestResolve_SkipsArchivedInvite(t *testing.T) {
+	metadata := &anypb.Any{
+		TypeUrl: "type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata",
+		Value:   []byte("\x0a\x05usr_a\x12\x05acc_b"),
+	}
+	repo := &primaryRouteProbe{cause: context.DeadlineExceeded}
+	result, err := New(repo, nil, nil).Resolve(t.Context(), operations.Operation{ID: "iop00000000000000001", Metadata: metadata})
+	require.NoError(t, err)
+	require.Equal(t, operations.OutcomeSkip, result.Outcome)
+	require.Nil(t, result.Response)
+	require.Zero(t, repo.primary)
+	require.Zero(t, repo.ordinary)
+}
+
 func TestAccountSuspensionRecoveryNeverInfersSuccessFromCurrentState(t *testing.T) {
 	for _, m := range []proto.Message{
 		&iamv1.SuspendAccountMetadata{AccountId: "acc00000000000000001"},

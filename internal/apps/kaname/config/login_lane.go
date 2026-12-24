@@ -10,7 +10,7 @@ package config
 //
 // # Ни одна величина не подставляется молча (Ф1 §7 инв. 4)
 //
-// Срок сессии, домен печенья, четыре величины частоты, длина пароля, состояние
+// Срок сессии, режим удаления доменных печений, четыре величины частоты, длина пароля, состояние
 // и адрес проверки утечек, ручка «что писать», ёмкость и резерв, срок кода
 // восстановления — всё объявляет профиль; незаданное — отказ старта с именем
 // ручки. Дословный перенос Ф1 §4.1 (24 ч, 8 знаков, 5 минут) живёт в ПРОФИЛЯХ
@@ -20,11 +20,11 @@ package config
 // Требования предъявляются ПОСАДКЕ `own` строками таблицы полос: под
 // `external` вход человека проверяет поставщик, и полосы у нас нет.
 //
-// # Домен печенья: имя ИЛИ слово «нет», пропуск — отказ
+// # Прежний домен печенья
 //
-// На адресной посадке ключ `Domain` не печатается вовсе (`kacho#1222`); это
-// объявляется словом `none`, а не пропуском, — иначе забытая строка профиля
-// молча давала бы host-only печенье на посадке с именем.
+// Новые печенья всегда привязаны к хосту. Объявление `cookie-domain`
+// обязательно: `none` для новой посадки, прежнее доменное имя для удаления
+// доменных записей у браузеров при обновлении.
 
 import (
 	"fmt"
@@ -134,12 +134,11 @@ func loginLaneMissing(key, why string) error {
 const (
 	BreachCheckEnabled  = "enabled"
 	BreachCheckDisabled = "disabled"
-	// CookieDomainNone — слово, которым адресная посадка объявляет, что ключа
-	// `Domain` у печенья нет.
+	// CookieDomainNone — установка не удаляет прежние доменные печенья.
 	CookieDomainNone = "none"
 )
 
-// ValidateSessionAndCookie — срок и домен печенья (Ф3-06, Ф3-07).
+// ValidateSessionAndCookie — срок сессии и прежний домен печенья для перехода.
 func (l LoginLaneConfig) ValidateSessionAndCookie() error {
 	var errs error
 	if l.SessionTTL <= 0 {
@@ -149,25 +148,24 @@ func (l LoginLaneConfig) ValidateSessionAndCookie() error {
 	switch strings.TrimSpace(l.CookieDomain) {
 	case "":
 		errs = multierr.Append(errs, loginLaneMissing(loginLaneKeyPrefix+"cookie-domain",
-			"домен печенья — имя origin консоли либо слово «"+CookieDomainNone+"» на адресной посадке; "+
-				"пропуск и «нет» обязаны различаться"))
+			"задайте «"+CookieDomainNone+"» либо прежнее доменное имя для удаления старых печений"))
 	case CookieDomainNone:
 	default:
-		if strings.ContainsAny(l.CookieDomain, " /:") {
-			errs = multierr.Append(errs, fmt.Errorf("%s = %q (%s): не доменное имя",
+		if !validDNSName(l.ResolvedLegacyCookieDomain()) {
+			errs = multierr.Append(errs, fmt.Errorf("%s = %q (%s): ожидается «none» либо прежнее доменное имя без схемы, порта или пути",
 				loginLaneKeyPrefix+"cookie-domain", l.CookieDomain, loginLaneEnv(loginLaneKeyPrefix+"cookie-domain")))
 		}
 	}
 	return errs
 }
 
-// ResolvedCookieDomain — значение для `Set-Cookie`: пусто на адресной посадке.
-func (l LoginLaneConfig) ResolvedCookieDomain() string {
-	d := strings.TrimSpace(l.CookieDomain)
-	if d == CookieDomainNone {
+// ResolvedLegacyCookieDomain — прежний Domain, используемый только для удаления.
+func (l LoginLaneConfig) ResolvedLegacyCookieDomain() string {
+	domain := strings.TrimSpace(l.CookieDomain)
+	if domain == CookieDomainNone {
 		return ""
 	}
-	return d
+	return strings.ToLower(strings.TrimPrefix(domain, "."))
 }
 
 // ValidateRateLimits — четыре величины частоты (Ф3-28).

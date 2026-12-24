@@ -401,7 +401,7 @@ type account
     # аккаунт, поэтому и объект решения — аккаунт.
     #
     # ПОЧЕМУ КРУГ РАВЕН КРУГУ ПРИГЛАШЕНИЯ. Приглашение и исключение — одна пара:
-    # тот, кто вправе ввести человека в аккаунт (`UserService.Invite` гейтится
+    # тот, кто вправе ввести человека в аккаунт (`MembershipService.Create` гейтится
     # `editor`), обязан быть вправе его оттуда вывести. Иначе аккаунт копит людей,
     # которых не может убрать, — и это ровно то состояние, из которого #1127
     # выводит. Поэтому тело отношения есть `editor` дословно.
@@ -463,6 +463,17 @@ type project
 # / Condition are project-scoped (their `parent` cascades from the Project
 # the binding is attached to).
 # ---------------------------------------------------------------------------
+
+# Member profile read (kaname#292). Only the live membership row supplies
+# account and subject. profile_grantee projects a current iam.user get
+# binding onto that person within this account or the installation. None
+# of these three inputs is writable as a tuple or a role on membership.
+type membership
+  relations
+    define account: [account]
+    define subject: [user]
+    define profile_grantee: [user, service_account, group#member]
+    define profile_reader: subject or profile_grantee or admin from account
 
 type iam_user
   relations

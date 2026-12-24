@@ -33,6 +33,10 @@ const decisionScopes = `
      WHEN q.kind='cluster' THEN q.id IN ($3::text,'*')
      WHEN q.kind='iam_fgaproxy' THEN q.id='system'
      WHEN q.id IN ('','*') THEN false
+     WHEN q.kind='membership' THEN EXISTS (
+       SELECT FROM ONLY kaname.memberships m
+       JOIN kaname.active_account_ids a ON a.account_id=m.account_id
+       WHERE m.id=q.id)
      WHEN q.native IS NOT NULL THEN EXISTS (
        SELECT FROM kaname.operation_live_target(q.native,q.id) t
         WHERE t.account_id IS NULL OR EXISTS (

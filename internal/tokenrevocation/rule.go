@@ -42,6 +42,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/PRO-Robotech/kaname/internal/admission"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
 // Reader — хранилище отсечек.
@@ -55,6 +56,9 @@ import (
 // ответ о семействе был бы непровязанным отзывом, неотличимым от «не отозван».
 type Reader interface {
 	RevokedBefore(ctx context.Context, subject string) (time.Time, bool, error)
+	// Удалённая или отключённая учётка возвращает false. Ошибка чтения
+	// оставляет решение неизвестным.
+	ServiceAccountEnabled(ctx context.Context, id string) (bool, error)
 	FamilyReader
 	// PersonMarks — второй вопрос правила (kaname#456, Р5а): токен, чей
 	// субъект — человек с неподтверждённым адресом, недействителен. Вопрос
@@ -186,12 +190,29 @@ func Revoked(ctx context.Context, r Reader, claims jwt.MapClaims) (bool, error) 
 	if err != nil || familyRevoked {
 		return familyRevoked, err
 	}
+	sub, _ := claims["sub"].(string)
+	kind, hasKind := claims[domain.ClaimPrincipalType]
+	// У токена реестра без полей принципала есть ключ служебной учётки.
+	// Анонимный выпуск этого поля не несёт.
+	key, _ := claims[domain.ClaimSAKeyID].(string)
+	if kind == string(domain.SubjectTypeServiceAccount) || (!hasKind && key != "") {
+		// Отсечка выше сохраняет отзыв после повторного включения. Текущее
+		// состояние отдельно закрывает выдачу, совпавшую с отключением.
+		id, hasID := claims[domain.ClaimPrincipalID]
+		if sub == "" || ((hasKind || hasID) && id != sub) {
+			return true, nil
+		}
+		enabled, err := r.ServiceAccountEnabled(ctx, sub)
+		if err != nil {
+			return false, err
+		}
+		return !enabled, nil
+	}
 	// Субъект — человек с неподтверждённым ТЕКУЩИМ адресом: токен
 	// недействителен на предъявлении, пока адрес не подтверждён, и снова
 	// действителен после — до своего срока и своих отсечек (Р5а). Отсечкой это
 	// не записывается: отсечка не покрыла бы выданного до посадки и была бы
 	// вторым выражением одного факта.
-	sub, _ := claims["sub"].(string)
 	admitted, err := admission.ID(ctx, r, sub)
 	if err != nil {
 		return false, err

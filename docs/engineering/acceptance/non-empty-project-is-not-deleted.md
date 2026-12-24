@@ -3113,13 +3113,14 @@ git grep -n -E '(startBackstop|startRedriveBackstop)\(' origin/main 'services/*/
 
 | Вид области | Методов |
 |---|---:|
-| `account` | 16 |
+| `account` | 15 |
 | `iam_user` | 15 |
 | `iam_service_account` | 9 |
 | `iam_group` | 7 |
 | `project` | 5 |
 | `iam_role` | 3 |
 | `iam_access_binding` | 3 |
+| `membership` | 1 |
 | **Всего** | **58** |
 
 ### 11.3. Форма и текст ответа

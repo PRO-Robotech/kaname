@@ -11,7 +11,7 @@ package pg_test
 // # Как строится «Когда»
 //
 // Настоящие глаголы (`UserService.Delete`, `AccountService.Delete`,
-// `UserService.Invite`, `AccountService.Create`) над настоящей базой. Отказ
+// `MembershipService.Create`, `AccountService.Create`) над настоящей базой. Отказ
 // токена на предъявлении судится ПРАВИЛОМ ОТЗЫВА пути запроса
 // (`tokenrevocation.Revoked`) против настоящего авторитета отсечек
 // (`MintedTokenRevocationRepo`) — тем вопросом, который читатель
@@ -42,6 +42,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 
 	accountapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	userapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -549,7 +550,7 @@ func TestKN664_41_PersonRemovalRacesAnInvitation(t *testing.T) {
 			invOp, invErr = userapp.NewInviteUserUseCase(e.repo, e.ops, raceInviteAuthz{}).
 				WithInviteTTL(24*time.Hour).
 				WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 10, Window: time.Hour}, nil).
-				Execute(principalCtx(owner), userapp.InviteUserInput{AccountID: accB.ID, Email: email})
+				CreateMembership(principalCtx(owner), membershipapp.CreateInput{AccountID: accB.ID, Email: email})
 		}()
 		wg.Wait()
 		require.NoError(t, delErr)

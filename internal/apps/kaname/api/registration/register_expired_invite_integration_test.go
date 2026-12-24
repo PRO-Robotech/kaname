@@ -7,8 +7,7 @@
 // A198; задача PRO-Robotech/kaname#198).
 //
 // Сценарии A198-01…07: регистрация адресом истёкшего приглашения — единый
-// отказ, и ничего не меняется; повторное приглашение (обоими глаголами потока,
-// `UserService.Invite` и `MembershipService.Create`) продлевает срок одним
+// отказ, и ничего не меняется; повторное приглашение (`MembershipService.Create`) продлевает срок
 // правилом оператора вставки и освобождает регистрацию, но срок не укорачивает и
 // выкупленной строки не трогает; снятие строки распорядителем освобождает
 // регистрацию; распорядитель узнаёт об истечении от `ResendInvite`. Каждая проба
@@ -261,7 +260,7 @@ func TestA198_04_TheInviterLearnsOfTheExpiry(t *testing.T) {
 // сценариях A198-02, -05, -06, -07 (§3 приёмки: 24 ч).
 const a198InviteTTL = 24 * time.Hour
 
-// invite — настоящий use-case обоих глаголов потока приглашения над настоящей
+// invite — настоящий use-case создания членства над настоящей
 // базой: срок посадки 24 ч, окно писем не мешает сценарию.
 func (s *a198Scene) invite() *user.InviteUserUseCase {
 	return user.NewInviteUserUseCase(s.repo, s.ops, a198AllowAll{}).
@@ -287,18 +286,18 @@ func (s *a198Scene) rowsOf(t *testing.T, email string) int {
 	return n
 }
 
-// reinvite — `UserService.Invite` распорядителя этим адресом в свой аккаунт;
+// reinvite — `MembershipService.Create` распорядителя этим адресом в свой аккаунт;
 // возвращает ответ операции и момент вызова (срок считается не раньше его).
-func (s *a198Scene) reinvite(t *testing.T, email string) (*iamv1.User, time.Time) {
+func (s *a198Scene) reinvite(t *testing.T, email string) (*iamv1.Membership, time.Time) {
 	t.Helper()
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	op, err := s.invite().Execute(s.pctx, user.InviteUserInput{AccountID: s.inviter.AccountID, Email: domain.Email(email)})
+	op, err := s.invite().CreateMembership(s.pctx, membership.CreateInput{AccountID: s.inviter.AccountID, Email: domain.Email(email)})
 	require.NoError(t, err, "приглашение принято")
 	done := s.await(t, op)
-	require.Nil(t, done.Error, "Invite — Operation.done без ошибки: %v", done.Error)
-	var u iamv1.User
-	require.NoError(t, done.Response.UnmarshalTo(&u), "ответ операции — User")
-	return &u, at
+	require.Nil(t, done.Error, "Create — Operation.done без ошибки: %v", done.Error)
+	var m iamv1.Membership
+	require.NoError(t, done.Response.UnmarshalTo(&m), "ответ операции — Membership")
+	return &m, at
 }
 
 // TestA198_02_ReInvitingIntoTheSameAccountReleasesTheRegistration — A198-02;
@@ -314,7 +313,7 @@ func TestA198_02_ReInvitingIntoTheSameAccountReleasesTheRegistration(t *testing.
 	invitedBefore := s.obs.count(registration.OutcomeIssuedInvited)
 
 	got, at := s.reinvite(t, addr)
-	require.Equal(t, string(row.ID), got.GetId(), "A198-02: ответ операции — User прежней строки")
+	require.Equal(t, string(row.ID), got.GetUserId(), "A198-02: ответ называет прежнюю строку человека")
 
 	after := s.inviteRow(t, row.ID)
 	require.Equal(t, "PENDING", after.status, "A198-02: строка по-прежнему PENDING")
@@ -338,9 +337,9 @@ func TestA198_02_ReInvitingIntoTheSameAccountReleasesTheRegistration(t *testing.
 	require.True(t, twinBefore.deadline.Equal(s.inviteRow(t, twinRow.ID).deadline), "A198-02 близнец: срок прежний")
 }
 
-// TestA198_05_TheSecondVerbExtendsTheDeadlineTheSameWay — A198-05; близнец —
+// TestA198_05_CreateMembershipExtendsTheDeadlineAndKeepsTheMembershipID — A198-05; близнец —
 // A198-01 (без MembershipService.Create регистрация — единый отказ).
-func TestA198_05_TheSecondVerbExtendsTheDeadlineTheSameWay(t *testing.T) {
+func TestA198_05_CreateMembershipExtendsTheDeadlineAndKeepsTheMembershipID(t *testing.T) {
 	s := newA198Scene(t)
 	uc := s.useCase(t, s.store)
 
@@ -350,13 +349,7 @@ func TestA198_05_TheSecondVerbExtendsTheDeadlineTheSameWay(t *testing.T) {
 	require.NoError(t, s.pool.QueryRow(s.ctx, `SELECT id FROM kaname.memberships WHERE user_id = $1 AND account_id = $2 AND state = 'PENDING'`,
 		string(row.ID), string(s.inviter.AccountID)).Scan(&membershipID), "ПРЕДПОСЫЛКА: членство PENDING")
 
-	at := time.Now().UTC().Truncate(time.Microsecond)
-	op, err := s.invite().CreateMembership(s.pctx, membership.CreateInput{AccountID: s.inviter.AccountID, Email: domain.Email(addr)})
-	require.NoError(t, err, "A198-05: создание членства принято")
-	done := s.await(t, op)
-	require.Nil(t, done.Error, "A198-05: Operation.done без ошибки: %v", done.Error)
-	var m iamv1.Membership
-	require.NoError(t, done.Response.UnmarshalTo(&m), "A198-05: ответ — Membership")
+	m, at := s.reinvite(t, addr)
 	require.Equal(t, membershipID, m.GetId(), "A198-05: id прежнего членства")
 	require.Equal(t, string(row.ID), m.GetUserId(), "A198-05: userId прежней строки")
 
@@ -430,8 +423,8 @@ func TestA198_07_ReInvitingARedeemedRowChangesNothing(t *testing.T) {
 	lettersBefore := s.letters(t, row.ID)
 
 	got, _ := s.reinvite(t, addr)
-	require.Equal(t, string(row.ID), got.GetId(), "A198-07: ответ — User прежней строки")
-	require.Equal(t, iamv1.User_ACTIVE, got.GetInviteStatus(), "A198-07: inviteStatus = ACTIVE")
+	require.Equal(t, string(row.ID), got.GetUserId(), "A198-07: ответ называет прежнюю строку человека")
+	require.Equal(t, iamv1.Membership_ACTIVE, got.GetState(), "A198-07: state = ACTIVE")
 	after := s.inviteRow(t, row.ID)
 	require.True(t, before.deadline.Equal(after.deadline), "A198-07: срок не изменился: было %s, стало %s", before.deadline, after.deadline)
 	require.Equal(t, "ACTIVE", after.member, "A198-07: членство осталось ACTIVE")

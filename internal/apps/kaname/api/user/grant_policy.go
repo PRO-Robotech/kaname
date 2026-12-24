@@ -15,20 +15,13 @@ import (
 func GrantDeclarations() []grantpolicy.CatalogDeclaration {
 	return []grantpolicy.CatalogDeclaration{
 		{FullMethod: iamv1.UserService_Get_FullMethodName, Effect: grantpolicy.UnchangedAccess},
+		{FullMethod: iamv1.UserService_GetByMembership_FullMethodName, Effect: grantpolicy.UnchangedAccess},
 		{FullMethod: iamv1.UserService_List_FullMethodName, Effect: grantpolicy.UnchangedAccess},
 		{FullMethod: iamv1.UserService_ListOperations_FullMethodName, Effect: grantpolicy.UnchangedAccess},
 		{
 			// InternalHandler.Get вызывает тот же GetUserUseCase.Execute (get.go).
 			FullMethod: iamv1.InternalUserService_Get_FullMethodName,
 			Effect:     grantpolicy.UnchangedAccess,
-		},
-		{
-			// Подписанный писатель проверяет Grant на новое членство и выдачу
-			// на проект. Продление проверяет право на аккаунт и источники доступа.
-			FullMethod:    iamv1.UserService_Invite_FullMethodName,
-			Effect:        grantpolicy.ChangesHoldersAndTier,
-			Direction:     grantpolicy.ExpandsOrMixesAccess,
-			RequiresCheck: true,
 		},
 		{
 			// Подписанный писатель проверяет Grant на фактическую прибавку

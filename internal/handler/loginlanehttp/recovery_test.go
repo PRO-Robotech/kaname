@@ -111,7 +111,7 @@ func TestLane_F5_03_CompleteIssuesTheSessionCookieLikeALogin(t *testing.T) {
 	view := sessionView()
 	view.Session.PresentedMethods = []string{"recovery_code"}
 	stub := &stubLane{completeOut: humansession.CompleteRecoveryOutput{View: view, Bearer: bearer}}
-	l := newLane(t, stub, "console.example.invalid")
+	l := newLane(t, stub, "")
 	c := l.client(t, gatewaySAN)
 	tok, ctxCk := l.csrf(t, c, "recovery-complete", nil)
 
@@ -136,7 +136,7 @@ func TestLane_F5_03_CompleteIssuesTheSessionCookieLikeALogin(t *testing.T) {
 	require.Equal(t, 86400, sc.MaxAge)
 	require.True(t, sc.HttpOnly)
 	require.True(t, sc.Secure)
-	require.Equal(t, "console.example.invalid", sc.Domain)
+	require.Empty(t, sc.Domain)
 	fc := cookieNamed(r.cookies, "kaname_form")
 	require.NotNil(t, fc, "контекст формы сменён выдачей сессии (Р12)")
 	require.NotEqual(t, ctxCk.Value, fc.Value)

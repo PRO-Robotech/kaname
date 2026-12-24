@@ -202,6 +202,9 @@ func subjectsQuerySQL(labelTable string, nesting bool) (string, error) {
 
 // Subjects отдаёт страницу субъектов, имеющих отношение на объекте.
 func Subjects(ctx context.Context, q pgx.Tx, in SubjectsQuery) (subjects []string, nextAfter string, err error) {
+	if in.ObjectType == "membership" {
+		return nil, "", errMembershipEnumeration
+	}
 	if in.ObjectType == "" || in.ObjectID == "" || in.Relation == "" {
 		return nil, "", fmt.Errorf("relverdict: неполный вопрос о субъектах %+v — пустой "+
 			"список за него неотличим от честного «никто не имеет»", in)

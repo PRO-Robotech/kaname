@@ -462,9 +462,9 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		WithObjectReconciler(rsabReconciler, logger)
 	userDelete := userapp.NewDeleteUserUseCase(kanameRepo, opsRepo)
 	userInvite := userapp.NewInviteUserUseCase(kanameRepo, opsRepo, relationStore).
-		// Both public entry points require the selected profile's signed runner.
+		// Membership creation requires the selected profile's signed runner.
 		WithInviteDecisions(nil).
-		WithRelationStore(relationStore, logger).
+		WithLogger(logger).
 		WithObjectReconciler(rsabReconciler).
 		// Срок строки приглашения (приёмка ID-MAIL-1, §10 п. 22). Величина
 		// читается ЗДЕСЬ и передаётся use-case'у: настройки читает
@@ -482,12 +482,13 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	userRemoveFromAccount := userapp.NewRemoveFromAccountUseCase(kanameRepo, opsRepo)
 	// Повторная отправка письма приглашения — то, что приходит взамен снятого
 	// поля ссылки (ID-MAIL-1, §10 п. 9). Право приглашать спрашивается у того
-	// же клиента, что у Invite; ограничение частоты и счётчик — те же.
+	// же клиента, что у MembershipService.Create, ограничение частоты и счётчик — те же.
 	userResendInvite := userapp.NewResendInviteUseCase(views, opsRepo, accountDecisions,
 		inviteMailRateLimit(cfg), metricsReg.InviteMailIntentRecorder())
 	// Unblock доступен после подключения подписанной команды выбранного профиля.
-	userHandler := userapp.NewHandler(userGet, userList, userUpdate, userDelete, userInvite,
+	userHandler := userapp.NewHandler(userGet, userList, userUpdate, userDelete,
 		userBlock, nil, userRemoveFromAccount).
+		WithGetByMembership(userapp.NewGetUserByMembershipUseCase(views).WithRelationStore(relationStore)).
 		WithResendInvite(userResendInvite).
 		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.user", relationStore))
 	internalUserHandler := userapp.NewInternalHandler(userGet)
@@ -561,11 +562,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// личность вызывающего: человек берётся из принципала и уходит доводом
 	// запроса, других входов у чтения нет (`membershipapp/list_mine.go`).
 	//
-	// СОЗДАНИЕ — тот же поток, что `UserService.Invite`, и провязывается ТЕМ ЖЕ
-	// экземпляром use-case'а (`userInvite`): реконсайлер, срок приглашения и
-	// клиент модели прав у обоих глаголов одни. Второй экземпляр разошёлся бы с
-	// первым в провязке молча — и разошёлся бы на самом чувствительном: на том,
-	// что материализуется после коммита.
+	// Создание членства работает через транзакцию приглашения.
 	membershipHandler := membershipapp.NewHandler(
 		membershipapp.NewGetMembershipUseCase(membershipRepo),
 		membershipapp.NewListMembershipsUseCase(membershipRepo),

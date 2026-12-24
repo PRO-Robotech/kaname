@@ -76,7 +76,7 @@ func TestIdentityLifecycleHandlerRoutesAllFourWorkers(t *testing.T) {
 			repo := &identitySelectionRepo{Repo: newUpdUserRepo()}
 			ops := newUpdOpsRepo()
 			factory := &identitySelectionFactory{err: errors.New("selected participant failure")}
-			h := NewHandler(nil, nil, NewUpdateUserUseCase(repo, ops), NewDeleteUserUseCase(repo, ops), nil, NewBlockUserUseCase(repo, ops), NewUnblockUserUseCase(repo, ops), nil).WithIdentityLifecycleWriter(factory)
+			h := NewHandler(nil, nil, NewUpdateUserUseCase(repo, ops), NewDeleteUserUseCase(repo, ops), NewBlockUserUseCase(repo, ops), NewUnblockUserUseCase(repo, ops), nil).WithIdentityLifecycleWriter(factory)
 			ctx := ownerCtx()
 			var op *operationpb.Operation
 			var err error

@@ -3109,6 +3109,7 @@
       "object_type": "",
       "from_request_field": ""
     },
+    "required_acr_min": "2",
     "exempt_reason": "INTERNAL_LISTENER"
   },
   {
@@ -3669,14 +3670,15 @@
     "required_acr_min": "1"
   },
   {
-    "fqn": "kaname.cloud.iam.v1.UserService/Invite",
-    "permission": "iam.users.invite",
-    "required_relation": "editor",
+    "fqn": "kaname.cloud.iam.v1.UserService/GetByMembership",
+    "permission": "iam.users.getByMembership",
+    "required_relation": "profile_reader",
     "scope_extractor": {
-      "object_type": "account",
-      "from_request_field": "account_id"
+      "object_type": "membership",
+      "from_request_field": "membership_id"
     },
-    "required_acr_min": "2"
+    "required_acr_min": "1",
+    "hide_existence": true
   },
   {
     "fqn": "kaname.cloud.iam.v1.UserService/List",

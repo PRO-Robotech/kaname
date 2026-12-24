@@ -145,6 +145,8 @@ func (m *memFamilies) RevokedBefore(context.Context, string) (time.Time, bool, e
 	return time.Time{}, false, nil
 }
 
+func (*memFamilies) ServiceAccountEnabled(context.Context, string) (bool, error) { return true, nil }
+
 // FamilyRevoked — ответ записи выпуска о семействе: записи нет — выпуск
 // семейству не принадлежит; есть — отозвано ли её семейство.
 func (m *memFamilies) FamilyRevoked(_ context.Context, jti string) (bool, error) {

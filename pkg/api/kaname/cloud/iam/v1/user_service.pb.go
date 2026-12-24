@@ -74,6 +74,52 @@ func (x *GetUserRequest) GetUserId() string {
 	return ""
 }
 
+type GetUserByMembershipRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// ID returned by MembershipService, in mbr- form with a 17-character
+	// lowercase Crockford base32 suffix.
+	MembershipId  string `protobuf:"bytes,1,opt,name=membership_id,json=membershipId,proto3" json:"membership_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetUserByMembershipRequest) Reset() {
+	*x = GetUserByMembershipRequest{}
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetUserByMembershipRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetUserByMembershipRequest) ProtoMessage() {}
+
+func (x *GetUserByMembershipRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetUserByMembershipRequest.ProtoReflect.Descriptor instead.
+func (*GetUserByMembershipRequest) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *GetUserByMembershipRequest) GetMembershipId() string {
+	if x != nil {
+		return x.MembershipId
+	}
+	return ""
+}
+
 type ListUsersRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Account-scope filter. Required для регулярного user (default-deny
@@ -88,9 +134,9 @@ type ListUsersRequest struct {
 	// A filter expression. Exactly one term, in the form `field="value"`.
 	//
 	//	email="a@b.io"          exact match, case-insensitive
-	//	external_id="..."       exact match
+	//	external_id="..."       exact match, available without account_id
 	//	invite_status="ACTIVE"  exact match
-	//	search="min.ops"        case-insensitive SUBSTRING over email AND id
+	//	search="min.ops"        case-insensitive substring in email or id
 	//
 	// `search` is the term a console types into: a User has no `name`, and the
 	// exact-match terms above only answer someone who already knows the whole
@@ -98,6 +144,8 @@ type ListUsersRequest struct {
 	//
 	// Обычные метки сравниваются на точное равенство. Пример `labels.env = "prod"`.
 	// Ключ должен существовать в карте `labels`, в том числе при поиске пустого значения.
+	// Requests with account_id support email, invite_status and search.
+	// An external_id or labels filter with account_id returns INVALID_ARGUMENT.
 	Filter        string `protobuf:"bytes,3,opt,name=filter,proto3" json:"filter,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -105,7 +153,7 @@ type ListUsersRequest struct {
 
 func (x *ListUsersRequest) Reset() {
 	*x = ListUsersRequest{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[1]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -117,7 +165,7 @@ func (x *ListUsersRequest) String() string {
 func (*ListUsersRequest) ProtoMessage() {}
 
 func (x *ListUsersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[1]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -130,7 +178,7 @@ func (x *ListUsersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUsersRequest.ProtoReflect.Descriptor instead.
 func (*ListUsersRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{1}
+	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *ListUsersRequest) GetAccountId() string {
@@ -173,7 +221,7 @@ type ListUsersResponse struct {
 
 func (x *ListUsersResponse) Reset() {
 	*x = ListUsersResponse{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[2]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -185,7 +233,7 @@ func (x *ListUsersResponse) String() string {
 func (*ListUsersResponse) ProtoMessage() {}
 
 func (x *ListUsersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[2]
+	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -198,7 +246,7 @@ func (x *ListUsersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUsersResponse.ProtoReflect.Descriptor instead.
 func (*ListUsersResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{2}
+	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ListUsersResponse) GetUsers() []*User {
@@ -211,91 +259,6 @@ func (x *ListUsersResponse) GetUsers() []*User {
 func (x *ListUsersResponse) GetNextPageToken() string {
 	if x != nil {
 		return x.NextPageToken
-	}
-	return ""
-}
-
-// Invite a user by email.
-type InviteUserRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Account where the user is invited. Required.
-	AccountId string `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	// Email of the invitee. Required, case-insensitive lookup.
-	Email string `protobuf:"bytes,2,opt,name=email,proto3" json:"email,omitempty"`
-	// Display name to seed the User-row (optional; empty — the local part of the
-	// address). Activation by address confirmation keeps it.
-	DisplayName string `protobuf:"bytes,3,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
-	// Optional: project_id + role_id pair to create AccessBinding atomically.
-	// Если оба не заполнены — только invite-row создается (admin позже выдает роли
-	// через AccessBindingService.Create).
-	ProjectId string `protobuf:"bytes,4,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
-	// ID of the Role granted to the invited user on acceptance. Empty grants nothing.
-	RoleId        string `protobuf:"bytes,5,opt,name=role_id,json=roleId,proto3" json:"role_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *InviteUserRequest) Reset() {
-	*x = InviteUserRequest{}
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *InviteUserRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*InviteUserRequest) ProtoMessage() {}
-
-func (x *InviteUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_service_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use InviteUserRequest.ProtoReflect.Descriptor instead.
-func (*InviteUserRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *InviteUserRequest) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
-	}
-	return ""
-}
-
-func (x *InviteUserRequest) GetEmail() string {
-	if x != nil {
-		return x.Email
-	}
-	return ""
-}
-
-func (x *InviteUserRequest) GetDisplayName() string {
-	if x != nil {
-		return x.DisplayName
-	}
-	return ""
-}
-
-func (x *InviteUserRequest) GetProjectId() string {
-	if x != nil {
-		return x.ProjectId
-	}
-	return ""
-}
-
-func (x *InviteUserRequest) GetRoleId() string {
-	if x != nil {
-		return x.RoleId
 	}
 	return ""
 }
@@ -865,7 +828,9 @@ const file_kaname_cloud_iam_v1_user_service_proto_rawDesc = "" +
 	"\n" +
 	"&kaname/cloud/iam/v1/user_service.proto\x12\x13kaname.cloud.iam.v1\x1a\x1cgoogle/api/annotations.proto\x1a google/protobuf/field_mask.proto\x1a\x1ecorelib/api/v1/operation.proto\x1a\x1ekaname/cloud/iam/v1/user.proto\x1a!corelib/operation/operation.proto\x1a$corelib/authz/v1/authz_options.proto\")\n" +
 	"\x0eGetUserRequest\x12\x17\n" +
-	"\auser_id\x18\x01 \x01(\tR\x06userId\"\x85\x01\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\"A\n" +
+	"\x1aGetUserByMembershipRequest\x12#\n" +
+	"\rmembership_id\x18\x01 \x01(\tR\fmembershipId\"\x85\x01\n" +
 	"\x10ListUsersRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x04 \x01(\tR\taccountId\x12\x1b\n" +
@@ -875,15 +840,7 @@ const file_kaname_cloud_iam_v1_user_service_proto_rawDesc = "" +
 	"\x06filter\x18\x03 \x01(\tR\x06filter\"l\n" +
 	"\x11ListUsersResponse\x12/\n" +
 	"\x05users\x18\x01 \x03(\v2\x19.kaname.cloud.iam.v1.UserR\x05users\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xa3\x01\n" +
-	"\x11InviteUserRequest\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\x12\x14\n" +
-	"\x05email\x18\x02 \x01(\tR\x05email\x12!\n" +
-	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\x12\x1d\n" +
-	"\n" +
-	"project_id\x18\x04 \x01(\tR\tprojectId\x12\x17\n" +
-	"\arole_id\x18\x05 \x01(\tR\x06roleId\"M\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"M\n" +
 	"\x13ResendInviteRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1d\n" +
 	"\n" +
@@ -925,15 +882,14 @@ const file_kaname_cloud_iam_v1_user_service_proto_rawDesc = "" +
 	"\n" +
 	"operations\x18\x01 \x03(\v2\x1c.corelib.operation.OperationR\n" +
 	"operations\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\xf5\x14\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\x93\x15\n" +
 	"\vUserService\x12\x9c\x01\n" +
 	"\x03Get\x12#.kaname.cloud.iam.v1.GetUserRequest\x1a\x19.kaname.cloud.iam.v1.User\"U\x8a\xb5\x18\riam.users.get\x92\xb5\x18\x05v_get\x9a\xb5\x18\x13\n" +
-	"\biam_user\x12\auser_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02\x19\x12\x17/iam/v1/users/{user_id}\x12\x82\x01\n" +
-	"\x04List\x12%.kaname.cloud.iam.v1.ListUsersRequest\x1a&.kaname.cloud.iam.v1.ListUsersResponse\"+\x8a\xb5\x18\x0eiam.users.list\xb0\xb5\x18\x01\x82\xd3\xe4\x93\x02\x0f\x12\r/iam/v1/users\x12\xc9\x01\n" +
-	"\x06Invite\x12&.kaname.cloud.iam.v1.InviteUserRequest\x1a\x1c.corelib.operation.Operation\"y\x8a\xb5\x18\x10iam.users.invite\x92\xb5\x18\x06editor\x9a\xb5\x18\x15\n" +
-	"\aaccount\x12\n" +
-	"account_id\xa2\xb5\x18\x012\xb2\xd2*\x1a\n" +
-	"\x12InviteUserMetadata\x12\x04User\x82\xd3\xe4\x93\x02\x19:\x01*\"\x14/iam/v1/users:invite\x12\xea\x01\n" +
+	"\biam_user\x12\auser_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02\x19\x12\x17/iam/v1/users/{user_id}\x12\xe7\x01\n" +
+	"\x0fGetByMembership\x12/.kaname.cloud.iam.v1.GetUserByMembershipRequest\x1a\x19.kaname.cloud.iam.v1.User\"\x87\x01\x8a\xb5\x18\x19iam.users.getByMembership\x92\xb5\x18\x0eprofile_reader\x9a\xb5\x18\x1b\n" +
+	"\n" +
+	"membership\x12\rmembership_id\xa2\xb5\x18\x011\xa8\xb5\x18\x01\x82\xd3\xe4\x93\x02*\x12(/iam/v1/memberships/{membership_id}/user\x12\x82\x01\n" +
+	"\x04List\x12%.kaname.cloud.iam.v1.ListUsersRequest\x1a&.kaname.cloud.iam.v1.ListUsersResponse\"+\x8a\xb5\x18\x0eiam.users.list\xb0\xb5\x18\x01\x82\xd3\xe4\x93\x02\x0f\x12\r/iam/v1/users\x12\xea\x01\n" +
 	"\fResendInvite\x12(.kaname.cloud.iam.v1.ResendInviteRequest\x1a\x1c.corelib.operation.Operation\"\x91\x01\x8a\xb5\x18\x16iam.users.resendInvite\x92\xb5\x18\x06editor\x9a\xb5\x18\x15\n" +
 	"\aaccount\x12\n" +
 	"account_id\xa2\xb5\x18\x012\xb2\xd2*\x1c\n" +
@@ -977,9 +933,9 @@ func file_kaname_cloud_iam_v1_user_service_proto_rawDescGZIP() []byte {
 var file_kaname_cloud_iam_v1_user_service_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_kaname_cloud_iam_v1_user_service_proto_goTypes = []any{
 	(*GetUserRequest)(nil),               // 0: kaname.cloud.iam.v1.GetUserRequest
-	(*ListUsersRequest)(nil),             // 1: kaname.cloud.iam.v1.ListUsersRequest
-	(*ListUsersResponse)(nil),            // 2: kaname.cloud.iam.v1.ListUsersResponse
-	(*InviteUserRequest)(nil),            // 3: kaname.cloud.iam.v1.InviteUserRequest
+	(*GetUserByMembershipRequest)(nil),   // 1: kaname.cloud.iam.v1.GetUserByMembershipRequest
+	(*ListUsersRequest)(nil),             // 2: kaname.cloud.iam.v1.ListUsersRequest
+	(*ListUsersResponse)(nil),            // 3: kaname.cloud.iam.v1.ListUsersResponse
 	(*ResendInviteRequest)(nil),          // 4: kaname.cloud.iam.v1.ResendInviteRequest
 	(*UpdateUserRequest)(nil),            // 5: kaname.cloud.iam.v1.UpdateUserRequest
 	(*DeleteUserRequest)(nil),            // 6: kaname.cloud.iam.v1.DeleteUserRequest
@@ -1003,8 +959,8 @@ var file_kaname_cloud_iam_v1_user_service_proto_depIdxs = []int32{
 	15, // 3: kaname.cloud.iam.v1.UpdateUserRequest.access_labels:type_name -> kaname.cloud.iam.v1.UpdateUserRequest.AccessLabelsEntry
 	18, // 4: kaname.cloud.iam.v1.ListUserOperationsResponse.operations:type_name -> corelib.operation.Operation
 	0,  // 5: kaname.cloud.iam.v1.UserService.Get:input_type -> kaname.cloud.iam.v1.GetUserRequest
-	1,  // 6: kaname.cloud.iam.v1.UserService.List:input_type -> kaname.cloud.iam.v1.ListUsersRequest
-	3,  // 7: kaname.cloud.iam.v1.UserService.Invite:input_type -> kaname.cloud.iam.v1.InviteUserRequest
+	1,  // 6: kaname.cloud.iam.v1.UserService.GetByMembership:input_type -> kaname.cloud.iam.v1.GetUserByMembershipRequest
+	2,  // 7: kaname.cloud.iam.v1.UserService.List:input_type -> kaname.cloud.iam.v1.ListUsersRequest
 	4,  // 8: kaname.cloud.iam.v1.UserService.ResendInvite:input_type -> kaname.cloud.iam.v1.ResendInviteRequest
 	5,  // 9: kaname.cloud.iam.v1.UserService.Update:input_type -> kaname.cloud.iam.v1.UpdateUserRequest
 	6,  // 10: kaname.cloud.iam.v1.UserService.Delete:input_type -> kaname.cloud.iam.v1.DeleteUserRequest
@@ -1015,8 +971,8 @@ var file_kaname_cloud_iam_v1_user_service_proto_depIdxs = []int32{
 	11, // 15: kaname.cloud.iam.v1.UserService.ResetAccessKeys:input_type -> kaname.cloud.iam.v1.ResetAccessKeysRequest
 	12, // 16: kaname.cloud.iam.v1.UserService.ListOperations:input_type -> kaname.cloud.iam.v1.ListUserOperationsRequest
 	16, // 17: kaname.cloud.iam.v1.UserService.Get:output_type -> kaname.cloud.iam.v1.User
-	2,  // 18: kaname.cloud.iam.v1.UserService.List:output_type -> kaname.cloud.iam.v1.ListUsersResponse
-	18, // 19: kaname.cloud.iam.v1.UserService.Invite:output_type -> corelib.operation.Operation
+	16, // 18: kaname.cloud.iam.v1.UserService.GetByMembership:output_type -> kaname.cloud.iam.v1.User
+	3,  // 19: kaname.cloud.iam.v1.UserService.List:output_type -> kaname.cloud.iam.v1.ListUsersResponse
 	18, // 20: kaname.cloud.iam.v1.UserService.ResendInvite:output_type -> corelib.operation.Operation
 	18, // 21: kaname.cloud.iam.v1.UserService.Update:output_type -> corelib.operation.Operation
 	18, // 22: kaname.cloud.iam.v1.UserService.Delete:output_type -> corelib.operation.Operation

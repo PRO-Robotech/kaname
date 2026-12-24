@@ -94,6 +94,9 @@ func exchangedClientKinds() []string {
 // the opaque service.Tx (sa_keys use-case port) and recovers the concrete
 // pgx.Tx via txAsPgx so pgx stays confined to repo/kaname/pg.
 func (r *SAOAuthClientRepo) Insert(ctx context.Context, txh service.Tx, c domain.ServiceAccountOAuthClient) (domain.ServiceAccountOAuthClient, error) {
+	if domain.ValidateTrustedSubjectCount(len(c.TrustedSubjects)) != nil {
+		return domain.ServiceAccountOAuthClient{}, iamerr.ErrInvalidArg
+	}
 	tx := txAsPgx(txh)
 	found, err := holdSAKeyOwner(ctx, tx, c.SvaID)
 	if err != nil {

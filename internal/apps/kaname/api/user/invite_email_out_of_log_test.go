@@ -12,7 +12,7 @@ package user
 // внешнему удостоверению, kaname#929) объявляла заголовком и текстом падения,
 // что почта не попадает в журнал «ни на одном из путей», а телом исполняла ОДИН
 // — активацию. Это заявление было шире сделанного: путь приглашения
-// (`InviteUserUseCase.Execute`) ею не осмотрен вовсе, и почта писалась именно
+// (`InviteUserUseCase.CreateMembership`) ею не осмотрен вовсе, и почта писалась именно
 // там. Пути ведут разные use-case'ы с разными дублёрами, и
 // свести их в одну пробу значило бы либо подменить предмет, либо завести
 // фикстуру, снисходительную к обоим.
@@ -45,6 +45,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
@@ -195,12 +196,11 @@ func inviteWithCanonicalRow(t *testing.T) (logText string, perAccountRowID strin
 	// Логгер провязывается ПОЛЕМ, а не через WithRelationStore: тот же вызов
 	// заменил бы и страж прав на nil, и приглашение упало бы на вопросе о
 	// правах, не дойдя до записи, чей текст судит проба.
-	uc := NewInviteUserUseCase(repo, newFakeUsrOps(), invPrincAllowAll{})
-	uc.logger = logger
+	uc := NewInviteUserUseCase(repo, newFakeUsrOps(), invPrincAllowAll{}).WithLogger(logger)
 
 	ctx := operations.WithPrincipal(context.Background(),
 		operations.Principal{Type: "user", ID: "usr0000000000000invl"})
-	op, err := uc.Execute(ctx, InviteUserInput{
+	op, err := uc.CreateMembership(ctx, membershipapp.CreateInput{
 		AccountID: domain.AccountID(invPrincAccount),
 		Email:     domain.Email(inviteLogEmail),
 		ProjectID: domain.ProjectID(inviteLogProject),

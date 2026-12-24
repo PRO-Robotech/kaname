@@ -134,7 +134,7 @@ git grep -n 'inviteDeadline()' -- internal/apps/kaname/api/user/invite.go
 ```
 
 Воспроизведено исполнением на `8b0379e2a` разовой пробой (в дерево не внесена): посев истёкшей
-строки в аккаунте распорядителя → `UserService.Invite` тем же адресом в тот же аккаунт →
+строки в аккаунте распорядителя → `MembershipService.Create` тем же адресом в тот же аккаунт →
 `Operation.done` без ошибки → срок строки побайтово прежний → регистрация тем же адресом —
 `registration refused`. Тот же исход раньше получила полоса волны 5 (комментарий в
 `kaname#198`, 2026-10-06).
@@ -185,8 +185,7 @@ git grep -n 'inviteDeadline()' -- internal/apps/kaname/api/user/invite.go
 
 Приглашение адреса, у которого есть строка `PENDING`, назначает ей срок
 `max(прежний срок, момент выдачи + срок посадки)` — **независимо** от того, состоит ли человек
-уже в приглашающем аккаунте. Правило одно на оба глагола потока (`UserService.Invite` и
-`MembershipService.Create`: одна транзакция, `invite.go`) и совпадает с действующим правилом
+уже в приглашающем аккаунте. В `MembershipService.Create` это правило совпадает с правилом
 вставки: срок не укорачивается, у строки `ACTIVE` и `BLOCKED` срок не пишется вовсе.
 
 Следствия, названные явно:
@@ -237,13 +236,13 @@ use-case'а — вход `MembershipService.Create`. Права на глаго�
 
 **Given** истёкшее приглашение на `exp-b@example.invalid` в аккаунте распорядителя (как A198-01);
 человек уже состоит в этом аккаунте членством `PENDING`
-**And** тот же распорядитель вызывает `UserService.Invite` с `accountId` своего аккаунта и
+**And** тот же распорядитель вызывает `MembershipService.Create` с `accountId` своего аккаунта и
 `email = exp-b@example.invalid`
 
 **When** операция завершилась (`Operation.done`), затем регистрация нашей полосой адресом
 `exp-b@example.invalid`
 
-**Then** `Operation.done` без ошибки; ответ операции — `User` с `id` прежней строки
+**Then** `Operation.done` без ошибки; в хранилище результат `Membership` с `userId` прежней строки
 **And** срок строки — не раньше момента вызова плюс срок посадки (24 ч), строка по-прежнему
 `PENDING`, вторая строка человека не заведена
 **And** намерение письма приглашения на эту строку стоит в очереди (на одно больше, чем до
@@ -285,7 +284,7 @@ again to issue a new one`; письма в очередь не поставле�
 **Положительный близнец (меняется один факт — срок через сутки):** ответ — `Operation`; по
 `done` без ошибки намерение письма приглашения стоит в очереди.
 
-### Сценарий A198-05: второй глагол потока продлевает срок так же
+### Сценарий A198-05: создание членства продлевает срок с сохранением ID
 
 **ID:** A198-05
 
@@ -295,7 +294,7 @@ again to issue a new one`; письма в очередь не поставле�
 **When** распорядитель вызывает `MembershipService.Create` с `accountId` своего аккаунта и
 `email = exp-e@example.invalid`; затем регистрация нашей полосой этим адресом
 
-**Then** `Operation.done` без ошибки; ответ — `Membership` с `id` прежнего членства, `userId`
+**Then** `Operation.done` без ошибки; в хранилище результат `Membership` с `id` прежнего членства, `userId`
 прежней строки
 **And** срок строки — не раньше момента вызова плюс срок посадки
 **And** регистрация ложится на ту же строку приглашения (`Invited = true`)
@@ -309,7 +308,7 @@ again to issue a new one`; письма в очередь не поставле�
 **Given** живое приглашение на `exp-f@example.invalid` в аккаунте распорядителя со сроком через
 30 суток (дальше, чем срок посадки 24 ч)
 
-**When** тот же распорядитель вызывает `UserService.Invite` этим адресом в тот же аккаунт
+**When** тот же распорядитель вызывает `MembershipService.Create` этим адресом в тот же аккаунт
 
 **Then** `Operation.done` без ошибки
 **And** срок строки побайтово прежний (через 30 суток), а не «сейчас + 24 ч»
@@ -324,9 +323,9 @@ again to issue a new one`; письма в очередь не поставле�
 **Given** человек `exp-g@example.invalid` выкупил приглашение в аккаунт распорядителя:
 `invite_status = ACTIVE`, членство `ACTIVE`
 
-**When** тот же распорядитель вызывает `UserService.Invite` этим адресом в тот же аккаунт
+**When** тот же распорядитель вызывает `MembershipService.Create` этим адресом в тот же аккаунт
 
-**Then** `Operation.done` без ошибки; ответ — `User` с `id` прежней строки, `inviteStatus = ACTIVE`
+**Then** `Operation.done` без ошибки; в хранилище результат `Membership` с `userId` прежней строки, `state = ACTIVE`
 **And** срок строки не изменился, членство осталось `ACTIVE`
 **And** намерения письма приглашения не прибавилось (MAIL-36: выкупленному письмо не уходит)
 
@@ -348,7 +347,7 @@ again to issue a new one`; письма в очередь не поставле�
 | A198-02 | продление срока на ветви «строка уже в этом аккаунте», письмо, регистрация на строку | **правка прод-кода — заказана:** `run` (`internal/apps/kaname/api/user/invite.go`) проводит существующую строку через оператор вставки приглашения (`InsertPending`, `internal/repo/kaname/pg/user_repo.go`); регистрация — `RegisterMirrorTx` — есть; проба — заказана | §1.5: сегодня срок не меняется, регистрация — отказ (разовая проба @8b0379e2a) |
 | A198-03 | снятие строки и новая регистрация; отказ снятия при привязке | `Delete` (`internal/repo/kaname/pg/user_repo.go`) + `BootstrapPersonalResourcesTx` — есть; проба `TestA198_03_…` — есть | §10: PASS @8b0379e2a |
 | A198-04 | отказ `ResendInvite` на истёкшей строке | `internal/apps/kaname/api/user/resend_invite.go` — есть; проба `TestA198_04_…` — есть | §10: PASS @8b0379e2a |
-| A198-05 | продление срока через `MembershipService.Create` | та же правка `run` (общая транзакция обоих глаголов, `CreateMembership` в `invite.go`) — **заказана**; проба — заказана | вход `CreateMembership` зовёт тот же `run`: `git grep -n 'uc.run(ctx, adm' -- internal/apps/kaname/api/user/invite.go` → 2 |
+| A198-05 | продление срока через `MembershipService.Create` | `CreateMembership` в `invite.go` | `TestA198_05_CreateMembershipExtendsTheDeadlineAndKeepsTheMembershipID` |
 | A198-06 | срок не укорачивается на ветви того же аккаунта | правило `GREATEST` оператора вставки — есть; достигается правкой `run` — **заказана**; проба — заказана | `TestInviteDeadline_ReInvitingNeverShortensALongerDeadline` PASS @8b0379e2a (уровень хранилища) |
 | A198-07 | выкупленная строка не меняется, письма нет | `CASE` оператора вставки (срок `ACTIVE`/`BLOCKED` не пишется) + условие письма `InviteStatus == PENDING` в `run` — есть; проба — заказана | прочитано в `user_repo.go` (`InsertPending`) и `invite.go` (`run`, ветвь письма) |
 | §4 | отсутствие уборки | предикат §1.2 | → пусто @8b0379e2a |
@@ -370,7 +369,7 @@ A198-02, -05, -06, -07 в харнессе §3.
 ## §7 Объём и границы
 
 **В объёме:** исход регистрации адресом истёкшего приглашения, оба пути распорядителя (включая
-продление срока повторным приглашением в тот же аккаунт обоими глаголами потока), сигнал
+продление срока повторным приглашением в тот же аккаунт через создание членства), сигнал
 распорядителю.
 
 **Вне объёма:**
@@ -400,7 +399,7 @@ A198-02, -05, -06, -07 в харнессе §3.
 5. Шапка `register_expired_invite_integration_test.go` больше не утверждает, что A198-02 на
    дереве не выполняется; комментарий у быстрой ветви `run` (если ветвь остаётся в иной форме)
    не утверждает, что существующая строка проходит мимо срока.
-6. Страница `docs/content/api/user.mdx` (раздел `Invite`/`ResendInvite`) и
+6. Страница `docs/content/api/user.mdx` (разделы приглашения и `ResendInvite`) и
    `docs/content/api/membership.mdx` (таблица «что заводится») называют: повторное приглашение
    строки `PENDING` продлевает срок, не укорачивая; `ResendInvite` срока не двигает. Сборка
    сайта документации — 0 битых ссылок.
@@ -424,5 +423,5 @@ go test -count=1 ./internal/repo/kaname/pg/ ./internal/apps/kaname/api/registrat
 # Разрыв §1.5 — статически:
 git grep -n 'existing, exErr :=\|if exErr == nil' -- internal/apps/kaname/api/user/invite.go   # → 2
 git grep -n 'inviteDeadline()' -- internal/apps/kaname/api/user/invite.go                     # → 2: определение и вызов внутри ветви вставки
-git grep -n 'uc.run(ctx, adm' -- internal/apps/kaname/api/user/invite.go                       # → 2 (оба глагола)
+git grep -n 'uc.run(ctx, adm' -- internal/apps/kaname/api/user/invite.go                       # → 1 (создание членства)
 ```
