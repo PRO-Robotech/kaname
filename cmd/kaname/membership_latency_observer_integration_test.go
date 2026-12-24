@@ -147,6 +147,21 @@ func TestMembershipLatencyObserversAdvanceAndDrainIndependently(t *testing.T) {
 	}, got)
 }
 
+func TestMembershipLatencyGapKeepsTimingOfSameRequest(t *testing.T) {
+	var r membershipLatencyReplica
+	require.False(t, r.countAProbe(100, 90, 100))
+	require.True(t, r.countAProbe(220, 30, 100))
+	require.False(t, r.countAProbe(285, 60, 100))
+	require.True(t, r.countAProbe(395, 108, 100))
+	require.Equal(t, 2, r.ProbeGaps)
+	require.EqualValues(t, 120, r.MaxProbeGapNS)
+	require.EqualValues(t, 108, r.MaxARPCTimeNS)
+	require.Equal(t, []membershipLatencyProbeGap{
+		{ReplyNS: 220, IdleNS: 90, RPCNS: 30},
+		{ReplyNS: 395, IdleNS: 2, RPCNS: 108},
+	}, r.GapDetails)
+}
+
 func TestMembershipLatencyNeedsCommonDenialWindowAndPositiveB(t *testing.T) {
 	second := time.Second.Nanoseconds()
 	receipt := second

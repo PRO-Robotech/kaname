@@ -91,24 +91,33 @@ func membershipLatencyInt(t *testing.T, option string, fallback, low, high int) 
 	return fallback
 }
 
+// The maximum RPC duration and the largest gap may come from different
+// requests. Keep both parts of each missed observation interval together.
+type membershipLatencyProbeGap struct {
+	ReplyNS int64 `json:"reply_ns"`
+	IdleNS  int64 `json:"idle_ns"`
+	RPCNS   int64 `json:"rpc_ns"`
+}
+
 type membershipLatencyReplica struct {
-	BaselineAReplyNS      int64          `json:"baseline_a_reply_ns,omitempty"`
-	LastSuccessNS         int64          `json:"last_success_ns"`
-	FirstObservedDenialNS *int64         `json:"first_observed_denial_ns,omitempty"`
-	FirstDenialNS         int64          `json:"first_sustained_denial_ns"`
-	FirstDenialStartedNS  int64          `json:"first_sustained_denial_started_ns"`
-	LastDenialNS          int64          `json:"last_consecutive_denial_ns"`
-	LastBSuccessStartedNS int64          `json:"last_b_success_started_ns"`
-	MaxProbeGapNS         int64          `json:"max_a_probe_gap_ns"`
-	ProbeGaps             int            `json:"a_probe_gaps_over_limit"`
-	MaxARPCTimeNS         int64          `json:"max_a_rpc_ns"`
-	MaxBRPCTimeNS         int64          `json:"max_b_rpc_ns"`
-	AProbes               int            `json:"a_probe_responses"`
-	OtherA                int            `json:"unexpected_a_responses"`
-	AErrors               map[string]int `json:"a_error_codes,omitempty"`
-	PositiveB             int            `json:"positive_b_responses"`
-	OtherB                int            `json:"unexpected_b_responses"`
-	BErrors               map[string]int `json:"b_error_codes,omitempty"`
+	BaselineAReplyNS      int64                       `json:"baseline_a_reply_ns,omitempty"`
+	LastSuccessNS         int64                       `json:"last_success_ns"`
+	FirstObservedDenialNS *int64                      `json:"first_observed_denial_ns,omitempty"`
+	FirstDenialNS         int64                       `json:"first_sustained_denial_ns"`
+	FirstDenialStartedNS  int64                       `json:"first_sustained_denial_started_ns"`
+	LastDenialNS          int64                       `json:"last_consecutive_denial_ns"`
+	LastBSuccessStartedNS int64                       `json:"last_b_success_started_ns"`
+	MaxProbeGapNS         int64                       `json:"max_a_probe_gap_ns"`
+	ProbeGaps             int                         `json:"a_probe_gaps_over_limit"`
+	GapDetails            []membershipLatencyProbeGap `json:"a_probe_gap_details,omitempty"`
+	MaxARPCTimeNS         int64                       `json:"max_a_rpc_ns"`
+	MaxBRPCTimeNS         int64                       `json:"max_b_rpc_ns"`
+	AProbes               int                         `json:"a_probe_responses"`
+	OtherA                int                         `json:"unexpected_a_responses"`
+	AErrors               map[string]int              `json:"a_error_codes,omitempty"`
+	PositiveB             int                         `json:"positive_b_responses"`
+	OtherB                int                         `json:"unexpected_b_responses"`
+	BErrors               map[string]int              `json:"b_error_codes,omitempty"`
 	previousAReplyNS      int64
 }
 
@@ -557,6 +566,9 @@ func (r *membershipLatencyReplica) countAProbe(finished, rpcDuration, maxGap int
 	r.AProbes++
 	if gap > maxGap {
 		r.ProbeGaps++
+		r.GapDetails = append(r.GapDetails, membershipLatencyProbeGap{
+			ReplyNS: finished, IdleNS: gap - rpcDuration, RPCNS: rpcDuration,
+		})
 		return true
 	}
 	return false
