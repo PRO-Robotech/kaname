@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -271,6 +273,89 @@ func (d closedAccountDecisions) WithAccountDecisions(_ context.Context, _ []Reso
 		return d.err
 	}
 	return read(struct{ DecisionReader }{}, time.Unix(100, 0), []bool{false})
+}
+
+type batchAuthorityDecisions struct{ reader DecisionReader }
+
+func (d batchAuthorityDecisions) WithAccountDecisions(_ context.Context, targets []ResourceRef, read func(DecisionReader, time.Time, []bool) error) error {
+	active := make([]bool, len(targets))
+	for i := range active {
+		active[i] = true
+	}
+	// This reader can lend its snapshot to the gate. A verdict must wait
+	// until every authorized question has passed the gate.
+	return read(d.reader, time.Unix(100, 0), active)
+}
+
+func TestAuthorizeBatchChecksCallerAuthorityBeforeVerdicts(t *testing.T) {
+	checks := []CheckRequest{
+		{Subject: "user:usr_a", Resource: ResourceRef{Type: "project", ID: "prj_a"}, Action: "iam.projects.get", RequiredRelation: "v_get"},
+		{Subject: "user:usr_a", Resource: ResourceRef{Type: "account", ID: "acc_b"}, Action: "iam.accounts.get", RequiredRelation: "v_get"},
+	}
+	var seen []ResourceRef
+	ctx := WithCheckCallerAuthority(t.Context(), "", func(_ context.Context, _ authzguard.RelationChecker, req CheckRequest, _ bool) error {
+		seen = append(seen, req.Resource)
+		if req.Resource == checks[1].Resource {
+			return iamerr.ErrPermissionDenied
+		}
+		return nil
+	})
+	svc := NewAuthorizeService(AuthorizeServiceConfig{AccountDecisions: batchAuthorityDecisions{reader: struct{ DecisionReader }{}}})
+	results, err := svc.BatchCheck(ctx, checks)
+	if !errors.Is(err, iamerr.ErrPermissionDenied) || results != nil {
+		t.Fatalf("expected the last caller authority check to stop the batch, got %v, %v", results, err)
+	}
+	if len(seen) != 2 || seen[0] != checks[0].Resource || seen[1] != checks[1].Resource {
+		t.Fatalf("caller authority checks in input order: got %v", seen)
+	}
+}
+
+type batchAnchorReader struct {
+	DecisionReader
+	check func(subject, relation, object string) (bool, error)
+}
+
+func (r batchAnchorReader) TargetScope(target ResourceRef) TargetScope {
+	if target.Type == "project" && target.ID == "prj_anchor" {
+		return TargetScope{Kind: TargetScopeAccount, AccountID: "acc_anchor", Active: true}
+	}
+	return TargetScope{}
+}
+
+func (r batchAnchorReader) Check(_ context.Context, subject, relation, object string) (bool, error) {
+	return r.check(subject, relation, object)
+}
+
+func TestAuthorizeBatchChecksEmptyProjectAnchorForNamedCaller(t *testing.T) {
+	caller := operations.WithPrincipal(t.Context(), operations.Principal{Type: "service_account", ID: "sva_actor"})
+	ctx := WithCheckCallerAuthority(caller, "prj_anchor", nil)
+	for _, tc := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{name: "viewer"},
+		{name: "unavailable", err: errors.New("relation reader failed"), want: iamerr.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			reader := batchAnchorReader{check: func(subject, relation, object string) (bool, error) {
+				calls++
+				if subject != "service_account:sva_actor" || relation != "viewer" || object != "project:prj_anchor" {
+					t.Fatalf("unexpected anchor question %q %q %q", subject, relation, object)
+				}
+				return tc.err == nil, tc.err
+			}}
+			svc := NewAuthorizeService(AuthorizeServiceConfig{AccountDecisions: batchAuthorityDecisions{reader: reader}})
+			out, err := svc.BatchCheck(ctx, nil)
+			if !errors.Is(err, tc.want) || len(out) != 0 || calls != 1 {
+				t.Fatalf("got %v, %v, and %d anchor questions", out, err, calls)
+			}
+			if _, err := svc.BatchCheck(WithCheckCallerAuthority(t.Context(), "prj_anchor", nil), nil); err != nil || calls != 1 {
+				t.Fatalf("unnamed empty batch got %v and %d total anchor questions", err, calls)
+			}
+		})
+	}
 }
 
 func TestAuthorize_CheckRelation_ScopeGrantDenyReason(t *testing.T) {

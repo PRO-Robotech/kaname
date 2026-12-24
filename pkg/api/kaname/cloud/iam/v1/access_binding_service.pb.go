@@ -557,8 +557,8 @@ type ListAccessBindingsRequest struct {
 	// default (50), the same one every List of the service applies; a value outside
 	// [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,1,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Page token. A malformed token → INVALID_ARGUMENT (validated before the
-	// listauthz row-filter).
+	// Продолжение того же обхода с прежними входом, областью и параметрами
+	// выборки. Несовместимый курсор даёт INVALID_ARGUMENT.
 	PageToken string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// Optional whitelist filter expression (redesign-2026 F11). Exactly one
 	// predicate of the form `<key>="<value>"`, key ∈ {subject, role, scope, scopeId}
@@ -616,6 +616,8 @@ type ListAccessBindingsRequest struct {
 	// A malformed id, or a well-formed id carrying another resource's prefix, is
 	// rejected synchronously with INVALID_ARGUMENT — by the same producer, with
 	// the same message, that `ListByAccount` uses on its own `account_id`.
+	// При входе в аккаунт пропуск поля сохраняет область этого аккаунта,
+	// а выбор другого аккаунта даёт пустую страницу.
 	AccountId     string `protobuf:"bytes,5,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -981,8 +983,9 @@ type ListAccessBindingsResponse struct {
 	//     `incomplete_membership_group_ids` — молча усечённый состав читался бы
 	//     как «в группе больше никого»;
 	//   - кластерные администраторы — ВСЕ действующие, и только тому, кто сам
-	//     кластерный администратор. Верхний ярус супер-доступа обязан быть виден
-	//     целиком тому, кто им распоряжается, и не обязан — арендатору.
+	//     кластерный администратор и использует глобальный вход.
+	//     При входе в аккаунт состав и признаки усечения групп также
+	//     ограничены этим аккаунтом.
 	//
 	// КАКИЕ ЧТЕНИЯ ЭТО ПОЛЕ ЗАПОЛНЯЮТ: только `List`. Устаревшее семейство
 	// (`ListByScope`/`ListBySubject`/`ListByRole`/`ListByAccount`) делит с ним

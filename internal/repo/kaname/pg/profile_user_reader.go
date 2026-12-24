@@ -24,6 +24,22 @@ func scanUserProfile(row scanner) (domain.User, error) {
 	return profile, err
 }
 
+func (r *userReader) MembershipProfileAccount(ctx context.Context, id domain.MembershipID) (domain.AccountID, error) {
+	const q = `SELECT m.account_id
+	  FROM kaname.memberships m
+	  JOIN kaname.active_account_ids a ON a.account_id = m.account_id
+	 WHERE m.id = $1`
+	var owner domain.AccountID
+	err := r.tx.QueryRow(ctx, q, id).Scan(&owner)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", iamerr.ErrNotFound
+	}
+	if err != nil {
+		return "", mapErr(err, "", "")
+	}
+	return owner, nil
+}
+
 func (r *userReader) ProfileByMembershipID(ctx context.Context, id domain.MembershipID) (domain.User, error) {
 	const q = `SELECT ` + userProfileColumns + `
 	  FROM kaname.memberships m

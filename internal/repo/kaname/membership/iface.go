@@ -38,6 +38,13 @@ type Repo interface {
 // Session — открытое чтение членств.
 type Session interface {
 	Memberships() ReaderIface
+	// CheckAccountViewer verifies the live account and the caller's right
+	// to read its members on this session. ListMine never uses this gate.
+	CheckAccountViewer(context.Context, string, domain.AccountID) (bool, error)
+	// MembershipVisibility returns the continuation revision from this session.
+	// A named account selects its revision. An empty account selects the
+	// membership visibility of the named user across accounts.
+	MembershipVisibility(ctx context.Context, account domain.AccountID, user domain.UserID) (string, error)
 	// Close возвращает соединение в пул. Отдельного Commit нет: чтение ничего не
 	// меняет, и предлагать вызывающему выбор между двумя завершениями значило бы
 	// заводить решение, которого у него нет.
@@ -84,9 +91,12 @@ type ReaderIface interface {
 	ListMine(ctx context.Context, userID domain.UserID, page MinePage) ([]domain.Membership, string, error)
 }
 
-// MinePage — вход своего списка. Полей, называющих субъекта или аккаунт, здесь
-// нет намеренно (IAM-ID-2-09): человек приходит отдельным параметром чтения.
+// MinePage — внутренний вход своего списка. Субъект приходит отдельным
+// параметром чтения, аккаунт устанавливается из подтверждённого входа.
 type MinePage struct {
+	// AccountID ограничивает чтение одним аккаунтом. Пустое значение разрешает
+	// чтение всех членств пользователя.
+	AccountID domain.AccountID
 	// PageSize — уже проверенный размер страницы; 0 означает умолчание.
 	PageSize int32
 	// PageToken — непрозрачный курсор.

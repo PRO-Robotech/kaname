@@ -7,12 +7,15 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/principalwire"
 	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
+	"github.com/PRO-Robotech/kaname/internal/assurance"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
-	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
@@ -20,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	grpcmetadata "google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -42,7 +46,7 @@ func TestPublishedFullStartupProjectCreateConsumesAccountAccessLabelApply(t *tes
 		require.NoError(t, w.EmitFGARelationWrite(ctx, tuples))
 		require.NoError(t, w.Commit(ctx))
 	}})
-	ctx := callerorigin.WithAssurance(callerorigin.With(startup.actorContext(), callerorigin.PresentedCredential), "1")
+	ctx := startup.ctx
 	publication, err := startup.owner.LoadPublicationAuthorityBundle(ctx)
 	require.NoError(t, err)
 	const protectedValue = "internal"
@@ -72,11 +76,38 @@ func TestPublishedFullStartupProjectCreateConsumesAccountAccessLabelApply(t *tes
 	door, err := authzguard.NewOwnDoor(authzguard.OwnDoorOptions{SelfCheck: startup.services.ownGates})
 	require.NoError(t, err)
 	gate := door.Unary()
+	// Issue an actual login for the owner and use the listener's identity
+	// chain for both RPCs. The same account binding must survive the write.
+	sessions := kanamepg.NewHumanSessionRepo(startup.runtime)
+	w, err := sessions.Writer(ctx)
+	require.NoError(t, err)
+	defer func() { _ = w.Rollback(context.WithoutCancel(ctx)) }()
+	issuedSession, bearer, err := humansession.IssueSession(ctx, w, humansession.IssueInput{
+		User:               domain.User{ID: domain.UserID(startup.actor), AccountID: domain.AccountID(accountID)},
+		OperationAccountID: domain.AccountID(accountID),
+		Presented:          []assurance.Presentation{assurance.PasswordPresented()},
+		At:                 time.Now().UTC(), TTL: time.Hour,
+	})
+	require.NoError(t, err)
+	require.NoError(t, w.Commit(ctx))
+	resolver, err := humansession.NewResolveUseCase(sessions, humansession.NopObserver{}, time.Now)
+	require.NoError(t, err)
+	resolved, err := humansession.NewHandler(resolver).Resolve(ctx, &iamv1.ResolveHumanSessionRequest{Bearer: bearer.CookieValue()})
+	require.NoError(t, err)
+	require.True(t, resolved.GetFound())
+	session := resolved.GetSession()
+	require.Equal(t, startup.actor, session.GetUserId())
+	require.Equal(t, string(issuedSession.ID), session.GetSessionId())
+	require.Equal(t, "1", session.GetAssuranceLevel())
+	fromGateway := grpcmetadata.NewIncomingContext(ctx, grpcmetadata.Pairs(
+		principalwire.MetaPrincipalType, "user", principalwire.MetaPrincipalID, session.GetUserId(),
+		principalwire.MetaTokenSessionID, session.GetSessionId(), principalwire.MetaTokenACR, session.GetAssuranceLevel(),
+	))
+	chain := append(publicIdentityUnary(fwdCfg(fwdGatewaySAN), nil), pin, gate)
+	invoke := chainUnaryServer(chain...)
 	call := func(method string, req any, handler grpc.UnaryHandler) (any, error) {
 		info := &grpc.UnaryServerInfo{FullMethod: method}
-		return pin(ctx, req, info, func(pinned context.Context, req any) (any, error) {
-			return gate(pinned, req, info, handler)
-		})
+		return invoke(fromGateway, req, info, handler)
 	}
 
 	req := &iamv1.CreateProjectRequest{

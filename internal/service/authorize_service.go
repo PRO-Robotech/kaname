@@ -423,13 +423,21 @@ func validateDecisionQuestion(req CheckRequest) error {
 
 // Check — single-tuple authorization check (with Conditions + OPA overlay).
 func (s *AuthorizeService) Check(ctx context.Context, req CheckRequest) (*CheckResult, error) {
+	var result *CheckResult
+	var err error
 	if s.decisions != nil {
 		if err := validateDecisionQuestion(req); err != nil {
 			return &CheckResult{CheckedAt: s.now().UTC().Truncate(time.Second)}, err
 		}
-		return s.checkAccount(ctx, req, func(p *AuthorizeService) (*CheckResult, error) { return p.Check(ctx, req) })
+		result, err = s.checkAccount(ctx, req, true, func(p *AuthorizeService) (*CheckResult, error) {
+			return p.check(ctx, req, nil)
+		})
+	} else {
+		if checkAuthorityFrom(ctx).authorize != nil {
+			return nil, iamerr.ErrUnavailable
+		}
+		result, err = s.check(ctx, req, nil)
 	}
-	result, err := s.check(ctx, req, nil)
 	if req.Resource.Type == "membership" && result != nil {
 		result.DenyReasons = nil
 	}
@@ -825,7 +833,7 @@ func (s *AuthorizeService) CheckRelation(ctx context.Context, req CheckRelationR
 			return result, fmt.Errorf("Illegal argument object")
 		}
 		target := CheckRequest{Resource: ResourceRef{Type: typ, ID: id}}
-		result, err = s.checkAccount(ctx, target, func(p *AuthorizeService) (*CheckResult, error) {
+		result, err = s.checkAccount(ctx, target, false, func(p *AuthorizeService) (*CheckResult, error) {
 			return p.CheckRelation(ctx, req)
 		})
 		// scope_grant is retired. Its denial reason comes entirely from the request.
@@ -959,9 +967,21 @@ func (s *AuthorizeService) BatchCheck(ctx context.Context, reqs []CheckRequest) 
 	if len(reqs) > 100 {
 		return nil, fmt.Errorf("Illegal argument checks: batch size %d > 100", len(reqs))
 	}
-	if s.decisions != nil && len(reqs) > 0 {
-		return s.batchAccounts(ctx, reqs)
+	authority := checkAuthorityFrom(ctx)
+	var anchorCaller string
+	if authority.projectScope != "" {
+		anchorCaller, _ = authzguard.PrincipalSubject(ctx)
 	}
+	if s.decisions != nil && (len(reqs) > 0 || anchorCaller != "") {
+		return s.batchAccounts(ctx, reqs, authority, anchorCaller)
+	}
+	if s.decisions == nil && (authority.authorize != nil || anchorCaller != "") {
+		return nil, iamerr.ErrUnavailable
+	}
+	return s.batchCheck(ctx, reqs)
+}
+
+func (s *AuthorizeService) batchCheck(ctx context.Context, reqs []CheckRequest) ([]*CheckResult, error) {
 	out := make([]*CheckResult, len(reqs))
 	// An inactive target has no denial details. Every path to a profile
 	// denial (including admission and unsupported actions) must agree.
@@ -1356,7 +1376,7 @@ func (s *AuthorizeService) ListSubjects(ctx context.Context, req ListSubjectsReq
 	}
 	if s.decisions != nil {
 		var page *ListSubjectsResult
-		err := s.withAccountDecisions(ctx, []ResourceRef{{Type: req.ResourceType, ID: req.ResourceID}}, func(p *AuthorizeService, active []bool) error {
+		err := s.withAccountDecisions(ctx, []ResourceRef{{Type: req.ResourceType, ID: req.ResourceID}}, func(p *AuthorizeService, _ DecisionReader, active []bool) error {
 			if !active[0] {
 				return iamerr.ErrPermissionDenied
 			}
@@ -1424,7 +1444,7 @@ func (s *AuthorizeService) ExpandRelations(ctx context.Context, req ExpandReques
 	}
 	if s.decisions != nil {
 		var page *ExpandResult
-		err := s.withAccountDecisions(ctx, []ResourceRef{{Type: req.ResourceType, ID: req.ResourceID}}, func(p *AuthorizeService, active []bool) error {
+		err := s.withAccountDecisions(ctx, []ResourceRef{{Type: req.ResourceType, ID: req.ResourceID}}, func(p *AuthorizeService, _ DecisionReader, active []bool) error {
 			if !active[0] {
 				return iamerr.ErrPermissionDenied
 			}

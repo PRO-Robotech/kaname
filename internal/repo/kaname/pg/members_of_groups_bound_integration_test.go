@@ -39,6 +39,7 @@ import (
 	coredb "github.com/PRO-Robotech/corelib/db"
 	"github.com/PRO-Robotech/corelib/pgtest"
 
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
@@ -120,6 +121,42 @@ func TestIntegration_R914_MembersOfGroupsIsBoundedAndNamesTheTruncation(t *testi
 	}
 	seedMembers(smallGroup, "usr-bnd-a-", smallSize)
 	seedMembers(hugeGroup, "usr-bnd-b-", membersBoundLimit+50)
+
+	t.Run("сначала область затем предел", func(t *testing.T) {
+		const lastGroup = "grp-bound-z-late9140"
+		ownerB := mustSeedUser(t, ctx, pool, "members-other-914")
+		b := seedAccount(t, ctx, repoForSeed, "members-other-914", ownerB).ID
+		_, err := pool.Exec(ctx, `INSERT INTO kaname.groups (id, account_id, name) VALUES ($1, $2, 'late-914')`, lastGroup, b)
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, `INSERT INTO kaname.group_members(group_id, member_type, member_id) VALUES ($1, 'user', $2)`, lastGroup, ownerB)
+		require.NoError(t, err)
+		plans, err := authzmodel.Shared()
+		require.NoError(t, err)
+		view, err := kanamepg.NewPrimaryAccountDecisions(pool, plans).PublicViews(repoForSeed).Reader(ctx)
+		require.NoError(t, err)
+		defer func() { _ = view.Rollback(ctx) }()
+		reader := view.(interface {
+			BindingGroupMembers(context.Context, []domain.GroupID, domain.AccountID) ([]domain.GroupMember, []domain.GroupID, error)
+		})
+		groups := []domain.GroupID{lastGroup, smallGroup, hugeGroup}
+		members, incomplete, err := reader.BindingGroupMembers(ctx, groups, domain.AccountID(accountID))
+		require.NoError(t, err)
+		require.Len(t, members, membersBoundLimit)
+		require.Equal(t, []domain.GroupID{hugeGroup}, incomplete)
+		for _, member := range members {
+			require.NotEqual(t, domain.GroupID(lastGroup), member.GroupID)
+		}
+		members, incomplete, err = reader.BindingGroupMembers(ctx, groups, b)
+		require.NoError(t, err)
+		require.Empty(t, incomplete)
+		require.Len(t, members, 1)
+		require.Equal(t, domain.GroupID(lastGroup), members[0].GroupID)
+		require.Equal(t, string(ownerB), string(members[0].MemberID))
+		members, incomplete, err = reader.BindingGroupMembers(ctx, groups, "")
+		require.NoError(t, err)
+		require.Len(t, members, membersBoundLimit)
+		require.Equal(t, []domain.GroupID{hugeGroup, lastGroup}, incomplete)
+	})
 
 	rd, err := repoForSeed.Reader(ctx)
 	require.NoError(t, err)

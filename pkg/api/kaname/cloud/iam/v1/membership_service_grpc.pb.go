@@ -62,13 +62,10 @@ const (
 // нет. Чтение «все мои членства» существует отдельно — `ListMine` ниже, —
 // гейтится личностью и параметра человека не имеет вовсе.
 //
-// # Полоса разграничения — ПООБЪЕКТНЫЙ ГЕЙТ КРАЯ, а не сужение на данных
+// # Допуск на аккаунте из пути
 //
-// У запроса есть ОДИН объект, про который можно задать ОДИН вопрос — аккаунт из
-// пути, — поэтому применим пообъектный гейт края. Полоса `scope_filtered` здесь
-// НЕ объявляется: она означала бы снятие пообъектной проверки края и замену её
-// кодом, который можно забыть в следующей ветке, — второй замок к уже закрытой
-// двери, ведь строки и так отбираются по аккаунту из пути.
+// На аккаунтных путях сохраняется пообъектная проверка `viewer` на аккаунте.
+// При чтении служба также применяет подтверждённую область входа.
 //
 // Наблюдаемое следствие, названное, а не умолчанное: у вызывающего БЕЗ права на
 // аккаунт край отвечает РАНЬШЕ сервиса, поэтому негодная пагинация даёт отказ
@@ -127,16 +124,22 @@ type MembershipServiceClient interface {
 	Create(ctx context.Context, in *CreateMembershipRequest, opts ...grpc.CallOption) (*operation.Operation, error)
 	// Returns the specified Membership within the named Account.
 	//
+	// The account must also be within the scope of the caller's confirmed login.
+	// A membership outside that scope returns the same NOT_FOUND as a missing one.
+	//
 	// Well-formed идентификатор членства ЧУЖОГО аккаунта неотличим от
 	// несуществующего: оба — `NOT_FOUND` с одним и тем же текстом контракт-тона.
 	// Различимый ответ выдал бы ровно то, что сокрытие и должно было закрыть —
 	// тем более что идентификатор членства вычислим офлайн из пары
 	// «человек × аккаунт», то есть перебирать для оракула ничего не надо.
 	Get(ctx context.Context, in *GetMembershipRequest, opts ...grpc.CallOption) (*Membership, error)
-	// Retrieves the list of Memberships within the named Account.
+	// Retrieves the list of Memberships within the named Account and the scope
+	// of the caller's confirmed login. If the named account falls outside that
+	// scope, a request admitted by the account-level check returns an empty list.
 	List(ctx context.Context, in *ListMembershipsRequest, opts ...grpc.CallOption) (*ListMembershipsResponse, error)
-	// Lists the caller's OWN memberships: every account he belongs to, including
-	// the ones he was invited into (IAM-ID-2, стадия S2; сценарии IAM-ID-2-07…11).
+	// Lists the caller's own memberships within the scope of the confirmed login.
+	// A global login lists every account the caller belongs to, including those
+	// the caller was invited into (IAM-ID-2, стадия S2; сценарии IAM-ID-2-07…11).
 	//
 	// # Субъект — САМ вызывающий, и другого входа у чтения нет
 	//
@@ -149,8 +152,8 @@ type MembershipServiceClient interface {
 	//
 	// # Полоса — `scope_filtered`, а НЕ `<exempt>`, и причина не стилистическая
 	//
-	// Сужение здесь и есть личность: строки отбираются по принципалу ниже по
-	// стеку, то есть решение о доступе СУЩЕСТВУЕТ и принимается сужением.
+	// Строки отбираются по принципалу и области подтверждённого входа ниже по
+	// стеку.
 	// Освобождение объявляло бы обратное — что решения нет вовсе. Полоса
 	// сужения идёт ПОСЛЕ извлечения принципала и оставляет его обязательным
 	// порядком фаз: вызов без личности — `UNAUTHENTICATED`, а не пустая
@@ -250,13 +253,10 @@ func (c *membershipServiceClient) ListMine(ctx context.Context, in *ListMyMember
 // нет. Чтение «все мои членства» существует отдельно — `ListMine` ниже, —
 // гейтится личностью и параметра человека не имеет вовсе.
 //
-// # Полоса разграничения — ПООБЪЕКТНЫЙ ГЕЙТ КРАЯ, а не сужение на данных
+// # Допуск на аккаунте из пути
 //
-// У запроса есть ОДИН объект, про который можно задать ОДИН вопрос — аккаунт из
-// пути, — поэтому применим пообъектный гейт края. Полоса `scope_filtered` здесь
-// НЕ объявляется: она означала бы снятие пообъектной проверки края и замену её
-// кодом, который можно забыть в следующей ветке, — второй замок к уже закрытой
-// двери, ведь строки и так отбираются по аккаунту из пути.
+// На аккаунтных путях сохраняется пообъектная проверка `viewer` на аккаунте.
+// При чтении служба также применяет подтверждённую область входа.
 //
 // Наблюдаемое следствие, названное, а не умолчанное: у вызывающего БЕЗ права на
 // аккаунт край отвечает РАНЬШЕ сервиса, поэтому негодная пагинация даёт отказ
@@ -315,16 +315,22 @@ type MembershipServiceServer interface {
 	Create(context.Context, *CreateMembershipRequest) (*operation.Operation, error)
 	// Returns the specified Membership within the named Account.
 	//
+	// The account must also be within the scope of the caller's confirmed login.
+	// A membership outside that scope returns the same NOT_FOUND as a missing one.
+	//
 	// Well-formed идентификатор членства ЧУЖОГО аккаунта неотличим от
 	// несуществующего: оба — `NOT_FOUND` с одним и тем же текстом контракт-тона.
 	// Различимый ответ выдал бы ровно то, что сокрытие и должно было закрыть —
 	// тем более что идентификатор членства вычислим офлайн из пары
 	// «человек × аккаунт», то есть перебирать для оракула ничего не надо.
 	Get(context.Context, *GetMembershipRequest) (*Membership, error)
-	// Retrieves the list of Memberships within the named Account.
+	// Retrieves the list of Memberships within the named Account and the scope
+	// of the caller's confirmed login. If the named account falls outside that
+	// scope, a request admitted by the account-level check returns an empty list.
 	List(context.Context, *ListMembershipsRequest) (*ListMembershipsResponse, error)
-	// Lists the caller's OWN memberships: every account he belongs to, including
-	// the ones he was invited into (IAM-ID-2, стадия S2; сценарии IAM-ID-2-07…11).
+	// Lists the caller's own memberships within the scope of the confirmed login.
+	// A global login lists every account the caller belongs to, including those
+	// the caller was invited into (IAM-ID-2, стадия S2; сценарии IAM-ID-2-07…11).
 	//
 	// # Субъект — САМ вызывающий, и другого входа у чтения нет
 	//
@@ -337,8 +343,8 @@ type MembershipServiceServer interface {
 	//
 	// # Полоса — `scope_filtered`, а НЕ `<exempt>`, и причина не стилистическая
 	//
-	// Сужение здесь и есть личность: строки отбираются по принципалу ниже по
-	// стеку, то есть решение о доступе СУЩЕСТВУЕТ и принимается сужением.
+	// Строки отбираются по принципалу и области подтверждённого входа ниже по
+	// стеку.
 	// Освобождение объявляло бы обратное — что решения нет вовсе. Полоса
 	// сужения идёт ПОСЛЕ извлечения принципала и оставляет его обязательным
 	// порядком фаз: вызов без личности — `UNAUTHENTICATED`, а не пустая

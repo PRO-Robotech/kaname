@@ -8,12 +8,15 @@ package membership
 import (
 	"context"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	repomembership "github.com/PRO-Robotech/kaname/internal/repo/kaname/membership"
 )
 
 type ListMembershipsUseCase struct{ repo Repo }
+
+const membershipPagePrefix = "ml1."
 
 func NewListMembershipsUseCase(r Repo) *ListMembershipsUseCase {
 	return &ListMembershipsUseCase{repo: r}
@@ -33,16 +36,13 @@ func NewListMembershipsUseCase(r Repo) *ListMembershipsUseCase {
 // не заводится — он разошёлся бы с первым молча, потому что на валидном входе
 // оба отвечают «валидно».
 //
-// # ПОЛОС СУЖЕНИЯ НА ДАННЫХ ЗДЕСЬ НЕТ, И ЭТО УТВЕРЖДЕНИЕ, А НЕ УМОЛЧАНИЕ
-//
-// Страница не фильтруется пообъектно правами вызывающего, потому что фильтровать
-// нечего: строки уже отобраны по аккаунту из пути, а право на этот аккаунт край
-// проверил ДО вызова. Замыкания по личности здесь нет ни одного — значит и
-// порядка «формат раньше замыкания» нарушить нечем.
+// Входная дверь проверяет право на аккаунт из пути. Подтверждённая область
+// входа ограничивает чтение этого аккаунта и продолжение страницы.
 func (u *ListMembershipsUseCase) Execute(
 	ctx context.Context, f repomembership.ListFilter,
 ) ([]domain.Membership, string, error) {
-	if err := shared.ValidatePagination(f.PageToken, f.PageSize); err != nil {
+	after, err := scopedpage.Parse(membershipPagePrefix, f.PageToken, int64(f.PageSize))
+	if err != nil {
 		return nil, "", err
 	}
 	if err := shared.ValidateAccountID(string(f.AccountID)); err != nil {
@@ -54,15 +54,34 @@ func (u *ListMembershipsUseCase) Execute(
 		return nil, "", shared.MapRepoErr(err)
 	}
 
-	rd, closeFn, err := readerOf(ctx, u.repo)
+	rd, err := openMembershipRead(ctx, u.repo)
 	if err != nil {
 		return nil, "", shared.MapRepoErr(err)
 	}
-	defer closeFn()
-
-	rows, next, err := rd.List(ctx, f)
+	defer rd.Close(ctx)
+	if !rd.verified || !rd.login.Allows(f.AccountID) {
+		return []domain.Membership{}, "", nil
+	}
+	if err := rd.requireViewer(ctx, f.AccountID); err != nil {
+		return nil, "", err
+	}
+	visibility, err := rd.MembershipVisibility(ctx, f.AccountID, "")
 	if err != nil {
 		return nil, "", shared.MapRepoErr(err)
+	}
+	view := scopedpage.View{Prefix: membershipPagePrefix, Login: rd.login, Account: f.AccountID, Filter: f.Filter, Visibility: visibility}
+	f.PageToken, err = view.Unwrap(ctx, f.PageToken, after)
+	if err != nil {
+		return nil, "", err
+	}
+
+	rows, next, err := rd.Memberships().List(ctx, f)
+	if err != nil {
+		return nil, "", shared.MapRepoErr(err)
+	}
+	next, err = view.Wrap(ctx, next)
+	if err != nil {
+		return nil, "", err
 	}
 	return rows, next, nil
 }

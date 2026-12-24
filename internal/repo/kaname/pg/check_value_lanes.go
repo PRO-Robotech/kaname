@@ -98,6 +98,8 @@ var checkValueLanes = map[string]*checkTableLanes{
 	// Ревизии, время и хеш ключа повтора записывает механизм приостановки.
 	"authority_account_access_state":    nil,
 	"authority_account_access_commands": nil,
+	// Единственную строку создаёт миграция, ревизию повышает триггер восстановления.
+	"authority_account_page_visibility": nil,
 	// Служба установки связывает LOGIN ролей исполнения и пишет их профили.
 	"authority_account_create_executor": nil,
 	"authority_group_create_executor":   nil,
@@ -515,6 +517,8 @@ var checkValueLanes = map[string]*checkTableLanes{
 	"operation_user_reservations": nil,
 	// Проекция посадки, записанная при старте; её величины судит страж старта.
 	"own_ceilings": nil,
+	// Выпуск, владельца, проверенного клиента и оба срока фиксирует служба.
+	"personal_token_issuances": nil,
 	// Учёт числа ресурсов ведут схема и служба.
 	"project_resource_quotas": nil,
 	// Описание и метки прислал вызывающий; форму имени служба судит сама (kacho#718).

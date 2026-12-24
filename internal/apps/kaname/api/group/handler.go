@@ -14,6 +14,7 @@ import (
 	"github.com/PRO-Robotech/corelib/safeconv"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -134,7 +135,7 @@ func (h *Handler) Get(ctx context.Context, req *iamv1.GetGroupRequest) (*iamv1.G
 func (h *Handler) List(ctx context.Context, req *iamv1.ListGroupsRequest) (*iamv1.ListGroupsResponse, error) {
 	// Форма токена этого списка — граница ВИДИМОЙ последовательности (kacho#645), а не
 	// сырой страницы, поэтому и на границе транспорта судится она.
-	if err := shared.ValidateRawVisiblePagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(groupPagePrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	filter := repogroup.ListFilter{

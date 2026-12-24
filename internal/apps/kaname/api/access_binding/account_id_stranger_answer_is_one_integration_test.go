@@ -333,9 +333,12 @@ func (w *aid36World) buildHandlers(rel *authzcascade.Client) {
 		groupapp.NewListMembersUseCase(repo).WithRelationStore(rel)).
 		WithListOperations(shared.NewListOperationsUseCase(ops))
 
+	membershipPlans, err := authzmodel.Shared()
+	require.NoError(w.t, err)
+	membershipReads := kanamepg.NewPrimaryAccountDecisions(pool, membershipPlans)
 	w.mbr = membershipapp.NewHandler(
-		membershipapp.NewGetMembershipUseCase(repo),
-		membershipapp.NewListMembershipsUseCase(repo),
+		membershipapp.NewGetMembershipUseCase(membershipReads),
+		membershipapp.NewListMembershipsUseCase(membershipReads),
 		membershipapp.NewListMyMembershipsUseCase(repo),
 		invite)
 

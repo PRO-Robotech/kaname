@@ -20,6 +20,7 @@ import (
 	"github.com/PRO-Robotech/corelib/safeconv"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/account"
@@ -140,11 +141,7 @@ func (h *Handler) Get(ctx context.Context, req *iamv1.GetAccountRequest) (*iamv1
 // ниже насыщающее, и отрицательный page_size превратился бы в 0 («умолчание») до
 // того, как его кто-либо увидит.
 func (h *Handler) List(ctx context.Context, req *iamv1.ListAccountsRequest) (*iamv1.ListAccountsResponse, error) {
-	// Форма токена этого списка — граница ВИДИМОЙ последовательности (kacho#645), а не
-	// сырой страницы, поэтому и на границе транспорта судится она. Общая
-	// ValidateRawPagination приняла бы токен прежней формы, и обход, начатый до
-	// выкатки, продолжился бы приблизительно — молча пропуская строки.
-	if err := shared.ValidateRawVisiblePagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(accountPagePrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	filter := account.ListFilter{

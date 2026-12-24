@@ -122,19 +122,20 @@ func (x *GetUserByMembershipRequest) GetMembershipId() string {
 
 type ListUsersRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Account-scope filter. Required для регулярного user (default-deny
-	// фильтрует Users по Account). system-admin может оставить пустым (видит всех).
+	// An account-bound login defaults to its own account. Selecting another
+	// account returns an empty page. Global logins may omit the selector.
 	AccountId string `protobuf:"bytes,4,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	// The maximum number of results per page to return. 0 selects the platform
 	// default (50), the same one every List of the service applies; a value outside
 	// [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,1,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Page token.
+	// Continue with the same login, selector and filter. If visibility has
+	// been restored and the token is rejected, restart from the first page.
 	PageToken string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// A filter expression. Exactly one term, in the form `field="value"`.
 	//
 	//	email="a@b.io"          exact match, case-insensitive
-	//	external_id="..."       exact match, available without account_id
+	//	external_id="..."       exact match, global list only
 	//	invite_status="ACTIVE"  exact match
 	//	search="min.ops"        case-insensitive substring in email or id
 	//
@@ -144,8 +145,8 @@ type ListUsersRequest struct {
 	//
 	// Обычные метки сравниваются на точное равенство. Пример `labels.env = "prod"`.
 	// Ключ должен существовать в карте `labels`, в том числе при поиске пустого значения.
-	// Requests with account_id support email, invite_status and search.
-	// An external_id or labels filter with account_id returns INVALID_ARGUMENT.
+	// Membership profiles support email, invite_status and search. Filtering
+	// by external_id or labels returns INVALID_ARGUMENT on that projection.
 	Filter        string `protobuf:"bytes,3,opt,name=filter,proto3" json:"filter,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

@@ -52,7 +52,7 @@ func TestCreateAndUserUnblockRequireAuthorityAtPublicStartup(t *testing.T) {
 	repo := roleAdmissionRepository{Repository: primary, read: readRole}
 	svcs := buildServices(pool, nil, ops, repo, primary, catalogfixture.Source(), nil, kanamepg.NewCatalogRepo(pool),
 		metrics.NewRegistry(), cfg, moduleidentity.Roster{}, nil, quietLogger())
-	conn := signedUserUnblockPublicConnection(t, svcs, ops, ids.NewID(domain.PrefixUser), nil)
+	conn, _ := signedUserUnblockPublicConnection(t, svcs, ops, ids.NewID(domain.PrefixUser), nil)
 	caller := metadata.AppendToOutgoingContext(ctx, "test-verified-unblock-assurance", "2")
 
 	account, err := iamv1.NewAccountServiceClient(conn).Create(caller, &iamv1.CreateAccountRequest{Name: "unsigned-account"})
