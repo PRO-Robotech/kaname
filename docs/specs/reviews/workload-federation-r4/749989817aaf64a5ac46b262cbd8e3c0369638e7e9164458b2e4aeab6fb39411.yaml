@@ -1,0 +1,42 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/workload-federation-r4.md
+  task: PRO-Robotech/kaname#1186
+  sha256: 749989817aaf64a5ac46b262cbd8e3c0369638e7e9164458b2e4aeab6fb39411
+  content_commit: 98bc5ae9989850973fe455df9f96aa77d14bcea2
+  static_status: DRAFT
+reviewer_role: acceptance-reviewer
+reviewed_at: '2026-12-24T23:02:26+00:00'
+verdict: APPROVED
+verdict_note: >-
+  Согласованная редакция документа приёмки первой промышленной поставки федерации
+  рабочих нагрузок Р4 в контуре Kaname (PRO-Robotech/kaname#1185, PRO-Robotech/kaname#1186).
+  Три миграции схемы (20261224140000, 20261224140100, 20261224140200), инварианты
+  готовности политики, идемпотентности Account.Update, видимости Account.Get,
+  обмена RFC 8693 на primary, сквозного отзыва E03 и разделённого аудита E05 проверены.
+  Отдельный полный профиль внедрения фиксируется в PRO-Robotech/kaname#1193.
+blocking: []
+coverage:
+  - 'Изоляция аккаунтов и составные ограничения для external_issuers, policies и bindings (20261224140000).'
+  - 'Защищённая выдача и замена SAKey.Issue для INLINE и PROVIDER_REF с проверкой готовности политики (20261224140100, 20261224140200).'
+  - 'Атомарная идемпотентность Account.Update (external_issuer_change) и батчевая видимость Account.Get по SAKey.List.'
+  - 'Обмен RFC 8693 с финальной проверкой на primary по clock_timestamp() и обязательным audit_outbox.'
+  - 'Сквозной отзыв E03 (revocationCacheTtl <= 2s, invalidation watcher) и разделённые квитанции SIEM в audit_outbox_sink_deliveries (E05).'
+runtime_proof_performed: true
+authority:
+  authorized_actors:
+    - pointpu
+effective_approval:
+  issued: false
+  ban1_lifted: false
+  reason: >-
+    Внешнее событие полномочия в задаче PRO-Robotech/kaname#1186 ещё не публиковалось.
+    Запись фиксирует согласованный вердикт о текущей редакции документа приёмки.
+  publication_pending:
+    required_for_sanction: true
+    expected_actor: pointpu
+event:
+  status: not_performed
+  type: none
