@@ -3,8 +3,8 @@
 
 package user
 
-// create_membership_test.go — `MembershipService.Create` как ВТОРОЙ ВХОД потока
-// приглашения (kaname#181, IAM-ID-1 §4 S3.2).
+// create_membership_test.go — форма операции и поток приглашения через
+// `MembershipService.Create`.
 //
 // Что здесь утверждается и почему ДУБЛЁРОМ. Форма операции — какое сообщение
 // лежит в `metadata`, какое в `response` — решается ДО хранилища и не зависит от
@@ -83,16 +83,16 @@ func TestInvite_KAN181_CreateMembershipMintsCreateMembershipMetadata(t *testing.
 
 	md := &iamv1.CreateMembershipMetadata{}
 	require.NoError(t, op.Metadata.UnmarshalTo(md),
-		"metadata операции создания членства — CreateMembershipMetadata, а не InviteUserMetadata")
+		"metadata операции создания членства — CreateMembershipMetadata")
 	assert.Equal(t, cmAccount, md.GetAccountId())
 	assert.Regexp(t, `^usr[0-9a-z]{17}$`, md.GetUserId(),
 		"кандидат идентификатора человека чеканится до исполнения")
 
 	done := awaitUsrOp(t, ops, op.ID)
-	require.Nil(t, done.Error, "приглашение по новому глаголу обязано пройти: %v", done.Error)
+	require.Nil(t, done.Error, "создание членства обязано пройти: %v", done.Error)
 	m := &iamv1.Membership{}
 	require.NoError(t, done.Response.UnmarshalTo(m),
-		"response операции создания членства — Membership, а не User")
+		"response операции создания членства — Membership")
 	assert.Equal(t, cmAccount, m.GetAccountId())
 	assert.Equal(t, md.GetUserId(), m.GetUserId(),
 		"у НЕИЗВЕСТНОЙ почты строку заводит эта операция — идентификатор совпадает с кандидатом")
@@ -124,40 +124,25 @@ func TestInvite_KAN181_MembershipIsReadInsideTheWriterTransaction(t *testing.T) 
 			"стояло бы ПОСЛЕ commit")
 }
 
-// TestInvite_KAN181_BothVerbsReachTheSameWriter — два глагола, ОДИН поток:
-// прежний `Invite` и новый `Create` доходят до одного и того же писателя
-// (`InsertPending`) с одним и тем же входом. Не два места об одном предмете.
-func TestInvite_KAN181_BothVerbsReachTheSameWriter(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		call func(uc *InviteUserUseCase) (*operations.Operation, error)
-	}{
-		{"UserService.Invite", func(uc *InviteUserUseCase) (*operations.Operation, error) {
-			return uc.Execute(cmCtx(), InviteUserInput{
-				AccountID: domain.AccountID(cmAccount), Email: domain.Email(cmEmail)})
-		}},
-		{"MembershipService.Create", func(uc *InviteUserUseCase) (*operations.Operation, error) {
-			return uc.CreateMembership(cmCtx(), membershipapp.CreateInput{
-				AccountID: domain.AccountID(cmAccount), Email: domain.Email(cmEmail)})
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := &invPrincRepo{}
-			ops := newFakeUsrOps()
-			uc := NewInviteUserUseCase(repo, ops, invPrincAllowAll{}).WithInviteMailRateLimit(cmMailLimit, nil)
-			op, err := tc.call(uc)
-			require.NoError(t, err)
-			done := awaitUsrOp(t, ops, op.ID)
-			require.Nil(t, done.Error)
+// TestInvite_KAN181_CreateMembershipReachesTheWriter соединяет обработчик
+// с писателем и проверяет след, который остаётся после успешного приглашения.
+func TestInvite_KAN181_CreateMembershipReachesTheWriter(t *testing.T) {
+	repo := &invPrincRepo{}
+	ops := newFakeUsrOps()
+	uc := NewInviteUserUseCase(repo, ops, invPrincAllowAll{}).WithInviteMailRateLimit(cmMailLimit, nil)
+	handler := membershipapp.NewHandler(nil, nil, nil, uc)
 
-			repo.mu.Lock()
-			defer repo.mu.Unlock()
-			assert.True(t, repo.inserted, "оба глагола доходят до InsertPending")
-			assert.Equal(t, cmInviter, string(repo.gotInvitedBy), "оба ставят след приглашения")
-			assert.Len(t, repo.mailIntents, 1, "оба со-коммитят ровно одно письмо приглашения")
-			assert.NotEmpty(t, repo.emitted, "оба со-коммитят указатель на предка строкой журнала")
-		})
-	}
+	op, err := handler.Create(cmCtx(), &iamv1.CreateMembershipRequest{AccountId: cmAccount, Email: cmEmail})
+	require.NoError(t, err)
+	done := awaitUsrOp(t, ops, op.GetId())
+	require.Nil(t, done.Error)
+
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	assert.True(t, repo.inserted, "создание членства доходит до InsertPending")
+	assert.Equal(t, cmInviter, string(repo.gotInvitedBy), "писатель ставит след приглашения")
+	assert.Len(t, repo.mailIntents, 1, "со-коммитится одно письмо приглашения")
+	assert.NotEmpty(t, repo.emitted, "указатель на предка со-коммитится строкой журнала")
 }
 
 // TestInvite_KAN181_CreateMembershipRefusesBadAccountSynchronously — отказ

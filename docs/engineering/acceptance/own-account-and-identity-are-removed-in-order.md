@@ -796,7 +796,7 @@ accounts and cannot be deleted»;
 **ID:** KN664-41 — снятие себя и приглашение в аккаунт одновременно
 
 **Given** как KN664-30; `U` не состоит в `B`; администратор аккаунта `B` приглашает адрес `U`
-**без роли** (`POST /iam/v1/users:invite`, `accountId = B`, `email` = адрес `U`, `projectId` и `roleId`
+**без роли** (`POST /iam/v1/memberships`, `accountId = B`, `email` = адрес `U`, `projectId` и `roleId`
 пусты — выдача не заводится)
 **When** приглашение и `UserService.Delete(U)` идут параллельно, сто повторов
 **Then** снятие в каждом повторе завершилось успешно, а приглашение — ровно одним из трёх исходов:

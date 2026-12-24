@@ -7,7 +7,14 @@ import (
 	"context"
 
 	"github.com/PRO-Robotech/kaname/internal/clients"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 )
+
+// OperationSessions resolves an authenticated user's login and account
+// binding. A page reader must use the binding from its own snapshot.
+type OperationSessions interface {
+	OperationSession(context.Context, domain.UserID, domain.HumanSessionID, string) (domain.HumanSessionID, domain.OperationScope, bool, error)
+}
 
 // ResourceSnapshot judges permissions using exactly the state used to read
 // the resource page, including its cursor and any secondary lookups.

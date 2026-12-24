@@ -61,7 +61,6 @@ func TestOperationCommand_UsesAuthoritativeCoordinate(t *testing.T) {
 		supplied, object, parent domain.ResourceRef
 	}{
 		{&iamv1.UpdateUserMetadata{UserId: "u", AccountId: "historical"}, empty, user, empty},
-		{&iamv1.InviteUserMetadata{UserId: "provisional", AccountId: "a"}, empty, account, empty},
 		{&iamv1.CreateMembershipMetadata{UserId: "provisional", AccountId: "a"}, empty, account, empty},
 		{&iamv1.CreateProjectMetadata{ProjectId: "p", AccountId: "a"}, empty, project, account},
 		{&iamv1.CreateAccountMetadata{AccountId: "a"}, empty, account, cluster},

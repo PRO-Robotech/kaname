@@ -79,10 +79,13 @@ package role
 import (
 	"context"
 	"sort"
+	"strconv"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/pagetoken"
 	"github.com/PRO-Robotech/corelib/safeconv"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzfilter"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
@@ -142,10 +145,7 @@ func (u *ListRolesUseCase) Execute(ctx context.Context, f reporole.ListFilter) (
 	// — хендлер): хендлер проверяет только СЫРОЙ page_size, потому что сужение
 	// int64→int32 насыщающее. Токен судится здесь, и это по-прежнему первый
 	// стейтмент — порядок «формат до замыкания» держится у всех семи.
-	if err := shared.ValidateVisiblePagination(f.PageToken, f.PageSize); err != nil {
-		return nil, "", err
-	}
-	after, err := shared.DecodeVisiblePageToken("page_token", f.PageToken)
+	after, err := scopedpage.Parse(rolePagePrefix, f.PageToken, int64(f.PageSize))
 	if err != nil {
 		return nil, "", err
 	}
@@ -155,6 +155,9 @@ func (u *ListRolesUseCase) Execute(ctx context.Context, f reporole.ListFilter) (
 		return []domain.Role{}, "", nil
 	}
 	principal := operations.PrincipalFromContext(ctx)
+	if _, ok := authzguard.SubjectFromPrincipal(principal); !ok {
+		return []domain.Role{}, "", nil
+	}
 
 	// Unwired FGA port → fail closed BEFORE touching the database: no visibility
 	// is resolvable at all, so the page could only be served unfiltered (a catalog
@@ -162,13 +165,18 @@ func (u *ListRolesUseCase) Execute(ctx context.Context, f reporole.ListFilter) (
 	if u.relationQueries == nil {
 		return nil, "", shared.MapRepoErr(iamerr.ErrUnavailable)
 	}
-	subject := principalSubject(principal)
-
 	view, err := shared.OpenResourceRead(ctx, u.repo, nil, u.relationQueries)
 	if err != nil {
 		return nil, "", err
 	}
 	defer view.Close(ctx)
+	login, ok, err := authzguard.ResolveReadLogin(ctx, view.OperationSessions())
+	if err != nil {
+		return nil, "", shared.MapRepoErr(err)
+	}
+	if !ok {
+		return []domain.Role{}, "", nil
+	}
 	bound := *u
 	u = &bound
 	u.repo = view.Repo
@@ -176,10 +184,7 @@ func (u *ListRolesUseCase) Execute(ctx context.Context, f reporole.ListFilter) (
 
 	// ВОПРОС О СУБЪЕКТЕ — один на запрос, вне цикла набора страницы. Его отказ —
 	// отказ запроса, а не «этот вызывающий не администратор».
-	//
-	// Нерезолвимый субъект вопроса не задаёт и ошибкой не является: такому
-	// вызывающему причитается пол каталога и ничего сверх него.
-	clusterAdmin, err := authzguard.SubjectIsClusterAdminE(ctx, u.relationQueries, subject)
+	clusterAdmin, err := authzguard.SubjectIsClusterAdminE(ctx, u.relationQueries, login.Subject)
 	if err != nil {
 		return nil, "", shared.MapRepoErr(iamerr.ErrUnavailable)
 	}
@@ -194,8 +199,28 @@ func (u *ListRolesUseCase) Execute(ctx context.Context, f reporole.ListFilter) (
 	if err != nil {
 		return nil, "", err
 	}
-	return u.collectVisiblePage(ctx, rd, principal, scope, f, after)
+	account := login.Account
+	if account == "" {
+		account = f.AccountID
+	}
+	stamp, err := scopedpage.Visibility(ctx, view, account, scope, fgaRoleObjectType)
+	if err != nil {
+		return nil, "", err
+	}
+	filter := strconv.Quote(f.Filter)
+	if f.IsSystem != nil {
+		filter += strconv.FormatBool(*f.IsSystem)
+	}
+	page := scopedpage.View{
+		Prefix: rolePagePrefix, Login: login, Account: f.AccountID, Filter: filter, Visibility: stamp,
+	}
+	if _, err := page.Unwrap(ctx, f.PageToken, after); err != nil {
+		return nil, "", err
+	}
+	return u.collectVisiblePage(ctx, rd, page, scope, f, after)
 }
+
+const rolePagePrefix = "rv2."
 
 // subjectScope resolves the structural facts of the caller once per request.
 //
@@ -229,8 +254,8 @@ func (u *ListRolesUseCase) subjectScope(
 // predicate), so a caller with no grants at all still selects the whole system
 // catalog rather than whatever fraction of it fell inside a raw window.
 func (u *ListRolesUseCase) collectVisiblePage(
-	ctx context.Context, rd kanamerepo.Reader, principal operations.Principal,
-	scope visibility.Scope, f reporole.ListFilter, after *shared.VisibleCursor,
+	ctx context.Context, rd kanamerepo.Reader, view scopedpage.View,
+	scope visibility.Scope, f reporole.ListFilter, after *pagetoken.Cursor,
 ) ([]domain.Role, string, error) {
 	want := shared.EffectiveListPageSize(f.PageSize)
 	// One row beyond the page: a non-empty token is issued only when a visible row
@@ -258,12 +283,13 @@ func (u *ListRolesUseCase) collectVisiblePage(
 	scan := shared.ListScan{}
 	for len(visible) < need {
 		rows, _, err := rd.Roles().List(ctx, reporole.ListFilter{
-			AccountID:  f.AccountID,
-			IsSystem:   f.IsSystem,
-			Filter:     f.Filter,
-			PageSize:   chunk,
-			After:      cursor,
-			Candidates: candidates,
+			AccountID:          f.AccountID,
+			EffectiveAccountID: view.Login.Account,
+			IsSystem:           f.IsSystem,
+			Filter:             f.Filter,
+			PageSize:           chunk,
+			After:              cursor,
+			Candidates:         candidates,
 		})
 		if err != nil {
 			return nil, "", shared.MapRepoErr(err)
@@ -275,7 +301,7 @@ func (u *ListRolesUseCase) collectVisiblePage(
 		last := rows[len(rows)-1]
 		cursor = &reporole.Cursor{CreatedAt: last.CreatedAt, ID: string(last.ID)}
 
-		judged, err := u.judge(ctx, principal, rows)
+		judged, err := u.judge(ctx, view.Login.Subject, rows)
 		if err != nil {
 			return nil, "", err
 		}
@@ -296,7 +322,7 @@ func (u *ListRolesUseCase) collectVisiblePage(
 	if len(visible) > want {
 		boundary := visible[want-1]
 		page = visible[:want]
-		next = shared.EncodeVisiblePageToken(shared.VisibleCursor{
+		next = view.Token(ctx, pagetoken.Cursor{
 			CreatedAt: boundary.CreatedAt,
 			ID:        string(boundary.ID),
 		})
@@ -332,13 +358,13 @@ func (u *ListRolesUseCase) collectVisiblePage(
 // Fail-closed: a verdict that could not be obtained aborts the request
 // (UNAVAILABLE).
 func (u *ListRolesUseCase) judge(
-	ctx context.Context, principal operations.Principal, rows []domain.Role,
+	ctx context.Context, subject string, rows []domain.Role,
 ) ([]domain.Role, error) {
 	ask := customRoleIDs(rows)
 	granted := map[string]bool{}
 	if len(ask) > 0 {
 		var err error
-		granted, err = resolveVisibleRoleIDs(ctx, u.relationQueries, principal, ask)
+		granted, err = resolveVisibleRoleIDs(ctx, u.relationQueries, subject, ask)
 		if err != nil {
 			return nil, err
 		}
@@ -401,20 +427,15 @@ func sortCatalogFirst(roles []domain.Role) {
 // the role and Get answered NOT_FOUND, permanently. The engine is gone; the shape
 // is what mattered and it stays (internal/authzfilter package doc).
 //
-// Fail-closed: a nil FGA port or an FGA error on ANY object → Unavailable; an
-// unresolvable subject → empty set (system roles still served).
+// Fail-closed: a nil FGA port or an FGA error on ANY object → Unavailable.
 //
 // Shared by ListRolesUseCase (filter the custom roles on a page) AND
 // GetRoleUseCase (enforce a single custom role) so the two read surfaces draw
 // from the IDENTICAL FGA question — Get can never serve a custom role absent
 // from List (no existence leak).
-func resolveVisibleRoleIDs(ctx context.Context, relationQueries clients.RelationQueries, principal operations.Principal, ids []string) (map[string]bool, error) {
+func resolveVisibleRoleIDs(ctx context.Context, relationQueries clients.RelationQueries, subject string, ids []string) (map[string]bool, error) {
 	if relationQueries == nil {
 		return nil, shared.MapRepoErr(iamerr.ErrUnavailable)
-	}
-	subject := principalSubject(principal)
-	if subject == "" {
-		return map[string]bool{}, nil // unknown principal → only system catalog floor
 	}
 	visible, err := authzfilter.VisibleSet(ctx, relationQueries, subject, fgaRoleObjectType, ids)
 	if err != nil {
@@ -427,8 +448,7 @@ func resolveVisibleRoleIDs(ctx context.Context, relationQueries clients.Relation
 const fgaRoleObjectType = "iam_role"
 
 // principalSubject builds the FGA subject string from the principal type:
-// `user:<id>` for users, `service_account:<id>` for SAs. Any other type → ""
-// (no resolvable subject → only the system catalog floor).
+// `user:<id>` for users, `service_account:<id>` for SAs. Any other type → "".
 func principalSubject(p operations.Principal) string {
 	switch p.Type {
 	case "user":

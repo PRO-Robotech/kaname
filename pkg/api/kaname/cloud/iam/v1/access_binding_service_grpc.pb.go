@@ -50,6 +50,8 @@ const (
 // единственный источник истины для grant-привязок.
 type AccessBindingServiceClient interface {
 	// Returns the specified AccessBinding resource.
+	// При входе в аккаунт доступны только разрешённые привязки самого
+	// аккаунта и его проектов. Это правило действует и после отзыва.
 	Get(ctx context.Context, in *GetAccessBindingRequest, opts ...grpc.CallOption) (*AccessBinding, error)
 	// Creates an access binding.
 	// Strict INSERT — дубль активного гранта (subject, role_id, scope_type,
@@ -84,7 +86,7 @@ type AccessBindingServiceClient interface {
 	// question this read exists for be asked in ONE call — "what does THIS subject
 	// hold in THIS account":
 	//
-	//     GET /iam/v1/accessBindings?filter=subject%3D%22usr…%22&accountId=acc…
+	//	GET /iam/v1/accessBindings?filter=subject%3D%22usr…%22&accountId=acc…
 	List(ctx context.Context, in *ListAccessBindingsRequest, opts ...grpc.CallOption) (*ListAccessBindingsResponse, error)
 	// DEPRECATED — use `List` with `filter=scope="iam.<tier>"` +
 	// `filter=scopeId="<id>"`. Retained for back-compat.
@@ -449,6 +451,8 @@ func (c *accessBindingServiceClient) Revoke(ctx context.Context, in *RevokeAcces
 // единственный источник истины для grant-привязок.
 type AccessBindingServiceServer interface {
 	// Returns the specified AccessBinding resource.
+	// При входе в аккаунт доступны только разрешённые привязки самого
+	// аккаунта и его проектов. Это правило действует и после отзыва.
 	Get(context.Context, *GetAccessBindingRequest) (*AccessBinding, error)
 	// Creates an access binding.
 	// Strict INSERT — дубль активного гранта (subject, role_id, scope_type,
@@ -483,7 +487,7 @@ type AccessBindingServiceServer interface {
 	// question this read exists for be asked in ONE call — "what does THIS subject
 	// hold in THIS account":
 	//
-	//     GET /iam/v1/accessBindings?filter=subject%3D%22usr…%22&accountId=acc…
+	//	GET /iam/v1/accessBindings?filter=subject%3D%22usr…%22&accountId=acc…
 	List(context.Context, *ListAccessBindingsRequest) (*ListAccessBindingsResponse, error)
 	// DEPRECATED — use `List` with `filter=scope="iam.<tier>"` +
 	// `filter=scopeId="<id>"`. Retained for back-compat.

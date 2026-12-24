@@ -152,6 +152,18 @@ func publicChainWithReader(r *presentedcred.Reader) grpc.UnaryServerInterceptor 
 	return chainUnaryServer(publicIdentityUnary(fwdCfg(fwdGatewaySAN, fwdVPCSAN), r)...)
 }
 
+// Keep the self-read control independent of the administrative mutation
+// harness. Only the listener can establish the login kind used by User.Get.
+func startupSelfRead(t *testing.T, actor string) (grpc.UnaryServerInterceptor, metadata.MD) {
+	t.Helper()
+	reader, mint := chainMint(t)
+	raw := mint(jwt.MapClaims{
+		"sub": actor, "acr": "1",
+		domain.ClaimPrincipalID: actor, domain.ClaimUserOAuthClientID: "startup-self-read",
+	})
+	return publicChainWithReader(reader), metadata.Pairs(presentedcred.MetadataKey, "Bearer "+raw)
+}
+
 func internalChainNoReader() grpc.UnaryServerInterceptor {
 	return chainUnaryServer(identityUnary(fwdCfg(fwdGatewaySAN, fwdVPCSAN))...)
 }

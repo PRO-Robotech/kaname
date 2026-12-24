@@ -4714,14 +4714,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/users:invite",
+              "raw": "{{baseUrl}}/iam/v1/memberships",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "users:invite"
+                "memberships"
               ]
             },
             "body": {
@@ -4754,7 +4754,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users:invite');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/memberships');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы — поверхность публичного близнеца ClusterService', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",

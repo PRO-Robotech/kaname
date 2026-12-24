@@ -84,6 +84,7 @@ type InternalSessionRevocationsServiceClient interface {
 	//   - `revoke_all_user_tokens` — one USER-LEVEL cutoff row, not a row per
 	//     token. Nothing is enumerated: the refresh-hook compares the token's
 	//     session auth_time against the cutoff.
+	//
 	// Either shape commits its `audit_outbox` row in the SAME transaction.
 	//
 	// No notification follows. The channel this comment used to name was retired
@@ -277,6 +278,7 @@ type InternalSessionRevocationsServiceServer interface {
 	//   - `revoke_all_user_tokens` — one USER-LEVEL cutoff row, not a row per
 	//     token. Nothing is enumerated: the refresh-hook compares the token's
 	//     session auth_time against the cutoff.
+	//
 	// Either shape commits its `audit_outbox` row in the SAME transaction.
 	//
 	// No notification follows. The channel this comment used to name was retired

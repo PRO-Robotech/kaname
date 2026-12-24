@@ -455,7 +455,7 @@ func TestUpdateUser_T33UPD01_FullPatchEmptyMask(t *testing.T) {
 func TestUpdateUserHandler_FlatLabels(t *testing.T) {
 	repo := newUpdUserRepo()
 	uc := NewUpdateUserUseCase(repo, newUpdOpsRepo())
-	h := NewHandler(nil, nil, uc, nil, nil, nil, nil, nil)
+	h := NewHandler(nil, nil, uc, nil, nil, nil, nil)
 
 	op, err := h.Update(ownerCtx(), &iamv1.UpdateUserRequest{
 		UserId:     updUserID,

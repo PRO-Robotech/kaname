@@ -47,6 +47,15 @@ func NewClusterAdminGrantReader(pool *pgxpool.Pool) *ClusterAdminGrantReader {
 // string), which never matches users.id ⇒ u_by JOIN returns NULL ⇒
 // CASE ... ELSE u_by.email END is COALESCE'd to ”.
 func (r *ClusterAdminGrantReader) ListActive(ctx context.Context) ([]domain.ClusterAdminEntry, error) {
+	return readActiveClusterAdmins(ctx, r.pool)
+}
+
+// ListActive reads the privileged roster on the binding page's snapshot.
+func (r *publicReader) ListActive(ctx context.Context) ([]domain.ClusterAdminEntry, error) {
+	return readActiveClusterAdmins(ctx, r.tx)
+}
+
+func readActiveClusterAdmins(ctx context.Context, db rowsQuerier) ([]domain.ClusterAdminEntry, error) {
 	const q = `
 		SELECT g.id,
 		       g.subject_type,
@@ -63,7 +72,7 @@ func (r *ClusterAdminGrantReader) ListActive(ctx context.Context) ([]domain.Clus
 		  LEFT JOIN kaname.users u_by   ON u_by.id   = g.granted_by
 		 WHERE g.granted_until IS NULL
 		 ORDER BY g.granted_at ASC, g.id ASC`
-	rows, err := r.pool.Query(ctx, q)
+	rows, err := db.Query(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("cluster_admin_grants list: %w", err)
 	}

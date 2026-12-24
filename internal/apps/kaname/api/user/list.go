@@ -4,15 +4,17 @@
 package user
 
 // List scans candidates in keyset order until it has a visible page and a
-// visible lookahead row. The explicit account path judges memberships. The
+// visible lookahead row. An explicit or issued account selects memberships. The
 // unscoped path judges global identities and preserves its self floor.
 
 import (
 	"context"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/pagetoken"
 	"github.com/PRO-Robotech/corelib/safeconv"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzfilter"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
@@ -51,6 +53,7 @@ func (uc *ListUsersUseCase) WithRelationStore(relations clients.RelationQueries)
 
 // fgaUserType is the model object type for global identities.
 const fgaUserType = "iam_user"
+const userPagePrefix = "uv2."
 
 func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]domain.User, string, error) {
 	// C7 — формат ПЕРВЫМ стейтментом, до решения о том, кто спрашивает. Ниже
@@ -58,10 +61,7 @@ func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]d
 	// доходит, поэтому проверка, живущая только там, для него не исполняется, и
 	// один и тот же мусорный курсор получал бы разный ответ в зависимости от
 	// того, что вызывающему выдано.
-	if err := shared.ValidateVisiblePagination(f.PageToken, f.PageSize); err != nil {
-		return nil, "", err
-	}
-	after, err := shared.DecodeVisiblePageToken("page_token", f.PageToken)
+	after, err := scopedpage.Parse(userPagePrefix, f.PageToken, int64(f.PageSize))
 	if err != nil {
 		return nil, "", err
 	}
@@ -78,8 +78,7 @@ func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]d
 	}
 	principal := operations.PrincipalFromContext(ctx)
 
-	subject := userPrincipalSubject(principal)
-	if subject == "" {
+	if _, ok := authzguard.SubjectFromPrincipal(principal); !ok {
 		// Тип принципала, который не резолвится в субъект модели, видит пусто.
 		return []domain.User{}, "", nil
 	}
@@ -92,6 +91,27 @@ func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]d
 		return nil, "", err
 	}
 	defer view.Close(ctx)
+	login, ok, err := authzguard.ResolveReadLogin(ctx, view.OperationSessions())
+	if err != nil {
+		return nil, "", shared.MapRepoErr(err)
+	}
+	if !ok {
+		return []domain.User{}, "", nil
+	}
+	page := scopedpage.View{Prefix: userPagePrefix, Login: login, Account: f.AccountID, Filter: f.Filter}
+	account, selected := login.Selection(f.AccountID)
+	if !selected {
+		if after != nil {
+			return nil, "", shared.InvalidArg("page_token", "Illegal argument page_token")
+		}
+		return []domain.User{}, "", nil
+	}
+	if f.AccountID == "" && account != "" {
+		if _, err := user.ParseProfileFilter(f.Filter); err != nil {
+			return nil, "", shared.MapRepoErr(err)
+		}
+	}
+	f.AccountID = account
 	bound := *uc
 	uc = &bound
 	uc.repo = view.Repo
@@ -99,7 +119,7 @@ func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]d
 
 	var clusterAdmin bool
 	if f.AccountID == "" {
-		clusterAdmin, err = authzguard.SubjectIsClusterAdminE(ctx, uc.relationQueries, subject)
+		clusterAdmin, err = authzguard.SubjectIsClusterAdminE(ctx, uc.relationQueries, login.Subject)
 		if err != nil {
 			return nil, "", shared.MapRepoErr(iamerr.ErrUnavailable)
 		}
@@ -111,15 +131,23 @@ func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]d
 	}
 	defer func() { _ = rd.Rollback(ctx) }()
 
-	if f.AccountID != "" {
-		// The account membership restricts candidates, including the caller and
-		// installation administrators. The membership relation decides every row.
-		return uc.collectVisiblePage(ctx, rd.Users(), subject, "", nil, f, after)
+	var scope visibility.Scope
+	if account == "" {
+		scope, err = uc.subjectScope(ctx, rd, principal, clusterAdmin)
+		if err != nil {
+			return nil, "", err
+		}
 	}
-
-	scope, err := uc.subjectScope(ctx, rd, principal, clusterAdmin)
+	page.Visibility, err = scopedpage.Visibility(ctx, view, account, scope, fgaUserType)
 	if err != nil {
 		return nil, "", err
+	}
+	if _, err = page.Unwrap(ctx, f.PageToken, after); err != nil {
+		return nil, "", err
+	}
+	if account != "" {
+		// The membership relation decides every profile, including self.
+		return uc.collectVisiblePage(ctx, rd.Users(), page, "", nil, f, after)
 	}
 	// Self-floor: юзер всегда видит собственную запись, независимо от
 	// FGA-материализации (паритет с GetUser.IsSelf). Защищает от отсутствующего/
@@ -139,7 +167,7 @@ func (uc *ListUsersUseCase) Execute(ctx context.Context, f user.ListFilter) ([]d
 		objects = append(objects, candidates.ObjectIDs...)
 		candidates.ObjectIDs = append(objects, self)
 	}
-	return uc.collectVisiblePage(ctx, rd.Users(), subject, self, candidates, f, after)
+	return uc.collectVisiblePage(ctx, rd.Users(), page, self, candidates, f, after)
 }
 
 // subjectScope resolves the structural facts of the caller once per request.
@@ -169,8 +197,8 @@ func (uc *ListUsersUseCase) subjectScope(
 
 // collectVisiblePage fills a page in the repository's keyset order.
 func (uc *ListUsersUseCase) collectVisiblePage(
-	ctx context.Context, users user.ReaderIface, subject, self string,
-	candidates *visibility.PageScope, f user.ListFilter, after *shared.VisibleCursor,
+	ctx context.Context, users user.ReaderIface, page scopedpage.View, self string,
+	candidates *visibility.PageScope, f user.ListFilter, after *pagetoken.Cursor,
 ) ([]domain.User, string, error) {
 	var profiles user.ProfileReader
 	if f.AccountID != "" {
@@ -224,9 +252,9 @@ func (uc *ListUsersUseCase) collectVisiblePage(
 
 		var judged []domain.User
 		if profiles != nil {
-			judged, err = uc.judgeMembershipProfiles(ctx, profiles, subject, f.AccountID, rows)
+			judged, err = uc.judgeMembershipProfiles(ctx, profiles, page.Login.Subject, f.AccountID, rows)
 		} else {
-			judged, err = uc.judge(ctx, subject, self, rows)
+			judged, err = uc.judge(ctx, page.Login.Subject, self, rows)
 		}
 		if err != nil {
 			return nil, "", err
@@ -244,7 +272,7 @@ func (uc *ListUsersUseCase) collectVisiblePage(
 
 	if len(visible) > want {
 		boundary := visible[want-1]
-		return visible[:want], shared.EncodeVisiblePageToken(shared.VisibleCursor{
+		return visible[:want], page.Token(ctx, pagetoken.Cursor{
 			CreatedAt: boundary.CreatedAt,
 			ID:        string(boundary.ID),
 		}), nil
@@ -317,16 +345,4 @@ func (uc *ListUsersUseCase) visibleSet(ctx context.Context, subject, objectType 
 		return nil, shared.MapRepoErr(iamerr.ErrUnavailable)
 	}
 	return visible, nil
-}
-
-// userPrincipalSubject builds the FGA subject string: `user:<id>` / `service_account:<id>`.
-func userPrincipalSubject(p operations.Principal) string {
-	switch p.Type {
-	case "user":
-		return "user:" + p.ID
-	case "service_account":
-		return "service_account:" + p.ID
-	default:
-		return ""
-	}
 }

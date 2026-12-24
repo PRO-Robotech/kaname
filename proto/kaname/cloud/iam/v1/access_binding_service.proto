@@ -22,6 +22,8 @@ option go_package = "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;
 // единственный источник истины для grant-привязок.
 service AccessBindingService {
   // Returns the specified AccessBinding resource.
+  // При входе в аккаунт доступны только разрешённые привязки самого
+  // аккаунта и его проектов. Это правило действует и после отзыва.
   rpc Get (GetAccessBindingRequest) returns (AccessBinding) {
     option (google.api.http) = { get: "/iam/v1/accessBindings/{access_binding_id}" };
     option (corelib.authz.v1.permission)        = "iam.access_bindings.get";
@@ -579,8 +581,8 @@ message ListAccessBindingsRequest {
   // [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
   int64 page_size = 1;
 
-  // Page token. A malformed token → INVALID_ARGUMENT (validated before the
-  // listauthz row-filter).
+  // Продолжение того же обхода с прежними входом, областью и параметрами
+  // выборки. Несовместимый курсор даёт INVALID_ARGUMENT.
   string page_token = 2;
 
   // Optional whitelist filter expression (redesign-2026 F11). Exactly one
@@ -641,6 +643,8 @@ message ListAccessBindingsRequest {
   // A malformed id, or a well-formed id carrying another resource's prefix, is
   // rejected synchronously with INVALID_ARGUMENT — by the same producer, with
   // the same message, that `ListByAccount` uses on its own `account_id`.
+  // При входе в аккаунт пропуск поля сохраняет область этого аккаунта,
+  // а выбор другого аккаунта даёт пустую страницу.
   string account_id = 5;
 }
 
@@ -748,8 +752,9 @@ message ListAccessBindingsResponse {
   //     `incomplete_membership_group_ids` — молча усечённый состав читался бы
   //     как «в группе больше никого»;
   //   * кластерные администраторы — ВСЕ действующие, и только тому, кто сам
-  //     кластерный администратор. Верхний ярус супер-доступа обязан быть виден
-  //     целиком тому, кто им распоряжается, и не обязан — арендатору.
+  //     кластерный администратор и использует глобальный вход.
+  //     При входе в аккаунт состав и признаки усечения групп также
+  //     ограничены этим аккаунтом.
   //
   // КАКИЕ ЧТЕНИЯ ЭТО ПОЛЕ ЗАПОЛНЯЮТ: только `List`. Устаревшее семейство
   // (`ListByScope`/`ListBySubject`/`ListByRole`/`ListByAccount`) делит с ним

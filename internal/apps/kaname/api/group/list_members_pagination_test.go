@@ -27,8 +27,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/PRO-Robotech/corelib/pagetoken"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
@@ -42,6 +44,7 @@ import (
 )
 
 const pageGroupID = "grp0000000000000page"
+const pageGroupOwner = "acc0000000000000page"
 
 // memberPageRepo — records the page the use-case asked for and answers with a
 // fixed page plus a continuation token.
@@ -71,8 +74,8 @@ func (r *memberPageReader) Rollback(context.Context) error               { retur
 
 type memberPageRdr struct{ parent *memberPageRepo }
 
-func (r *memberPageRdr) Get(context.Context, domain.GroupID) (domain.Group, error) {
-	return domain.Group{}, nil
+func (r *memberPageRdr) Get(_ context.Context, id domain.GroupID) (domain.Group, error) {
+	return domain.Group{ID: id, AccountID: pageGroupOwner}, nil
 }
 func (r *memberPageRdr) List(context.Context, repogroup.ListFilter) ([]domain.Group, string, error) {
 	return nil, "", nil
@@ -100,34 +103,52 @@ const pagingCaller = "usr0000000000000pagr"
 // asPagingCaller is the context those cases use.
 func asPagingCaller() context.Context { return asRosterUser(pagingCaller) }
 
-// The continuation token the storage produced must reach the caller. Without it the
-// published page_token is unusable: a client cannot ask for the next page of a
-// listing that never says there is one.
+// The response cursor carries the repository position and the scoped page view.
 func TestListMembers_EmitsTheContinuationToken(t *testing.T) {
+	position := pagetoken.Cursor{CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), ID: "usr0000000000000one1"}
+	inner := pagetoken.Encode(position)
 	repo := &memberPageRepo{
 		members: []domain.GroupMember{{
 			GroupID: pageGroupID, MemberType: "user",
-			MemberID: "usr0000000000000one1", AddedAt: time.Now().UTC(),
+			MemberID: domain.SubjectID(position.ID), AddedAt: position.CreatedAt,
 		}},
-		next: "opaque-continuation",
+		next: inner,
 	}
 	resp, err := membersHandler(repo).ListMembers(asPagingCaller(),
 		&iamv1.ListGroupMembersRequest{GroupId: pageGroupID, PageSize: 25})
 	require.NoError(t, err)
-	assert.Equal(t, "opaque-continuation", resp.GetNextPageToken(),
-		"the response must carry the continuation token it declares")
+	outer, err := scopedpage.Parse(groupMembersPagePrefix, resp.GetNextPageToken(), 25)
+	require.NoError(t, err)
+	require.NotNil(t, outer)
+	assert.Equal(t, inner, pagetoken.Encode(*outer), "the response carries the repository position")
 	assert.Len(t, resp.GetMembers(), 1)
 	assert.EqualValues(t, 25, repo.seen.PageSize, "the requested page size must reach the storage")
 }
 
-// The token the caller sends must reach the storage. Accepting it and starting from
-// the beginning would repeat the first page for ever.
+// The repository resumes at the position embedded in the client's token.
 func TestListMembers_PassesTheCallersTokenThrough(t *testing.T) {
-	repo := &memberPageRepo{}
-	_, err := membersHandler(repo).ListMembers(asPagingCaller(),
-		&iamv1.ListGroupMembersRequest{GroupId: pageGroupID, PageToken: "caller-cursor"})
+	position := pagetoken.Cursor{CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), ID: "usr0000000000000one1"}
+	inner := pagetoken.Encode(position)
+	repo := &memberPageRepo{next: inner, members: []domain.GroupMember{{
+		GroupID: pageGroupID, MemberType: "user", MemberID: domain.SubjectID(position.ID), AddedAt: position.CreatedAt,
+	}}}
+	h := membersHandler(repo)
+	first, err := h.ListMembers(asPagingCaller(), &iamv1.ListGroupMembersRequest{GroupId: pageGroupID, PageSize: 1})
 	require.NoError(t, err)
-	assert.Equal(t, "caller-cursor", repo.seen.PageToken, "the caller's cursor must reach the storage")
+	outer, err := scopedpage.Parse(groupMembersPagePrefix, first.GetNextPageToken(), 2)
+	require.NoError(t, err)
+	require.NotNil(t, outer)
+
+	repo.next = ""
+	repo.members = nil
+	last, err := h.ListMembers(asPagingCaller(), &iamv1.ListGroupMembersRequest{
+		GroupId: pageGroupID, PageSize: 2, PageToken: first.GetNextPageToken(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, inner, repo.seen.PageToken, "the caller's position must reach the storage")
+	assert.Equal(t, pagetoken.Encode(*outer), repo.seen.PageToken, "the repository receives the decoded position")
+	assert.EqualValues(t, 2, repo.seen.PageSize)
+	assert.Empty(t, last.GetNextPageToken())
 }
 
 // Out of range is REFUSED, not clamped — the platform convention for page_size, and

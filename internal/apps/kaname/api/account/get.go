@@ -107,6 +107,14 @@ func (u *GetAccountUseCase) Execute(ctx context.Context, id domain.AccountID) (d
 	}
 	defer view.Close(ctx)
 
+	login, ok, err := authzguard.ResolveReadLogin(ctx, view.OperationSessions())
+	if err != nil {
+		return domain.Account{}, shared.MapRepoErr(err)
+	}
+	if !ok || !login.Allows(id) {
+		return domain.Account{}, shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrNotFound, "Account %s not found", id))
+	}
+
 	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return domain.Account{}, shared.MapRepoErr(err)

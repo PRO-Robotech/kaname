@@ -1024,7 +1024,10 @@ def process(src: pathlib.Path, dst: pathlib.Path, c: Census) -> list[str]:
     if src.suffix == ".json":
         doc = _load_json(src.read_text(encoding="utf-8"), CUT_EVERY_COPY)
         clean = redact_document(doc, c)
-        written = _dump(clean, indent=1)
+        # У длинных наборов отступы вложенных ответов могут занять больше
+        # места, чем сами данные, и вывести отчёт за предел чтения маршрутов.
+        # Оставляем все члены, их порядок и проверку записанного текста.
+        written = _dump(clean)
         dst.write_text(written, encoding="utf-8")
         found: list[str] = []
         residue(_load_json(written, CHECK_EVERY_COPY), src.name, found)

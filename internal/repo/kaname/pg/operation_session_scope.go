@@ -16,20 +16,29 @@ import (
 // caller supplies only verified identifiers, never a requested tenant. If a
 // credential and session were both presented they must lead to the same row.
 func (r *HumanSessionRepo) OperationSession(ctx context.Context, user domain.UserID, session domain.HumanSessionID, credential string) (domain.HumanSessionID, domain.OperationScope, bool, error) {
+	return operationSessionQ(ctx, r.pool, user, session, credential)
+}
+
+// OperationSession reads the binding on the same snapshot as the public rows.
+func (r *publicReader) OperationSession(ctx context.Context, user domain.UserID, session domain.HumanSessionID, credential string) (domain.HumanSessionID, domain.OperationScope, bool, error) {
+	return operationSessionQ(ctx, r.tx, user, session, credential)
+}
+
+func operationSessionQ(ctx context.Context, q rowQuerier, user domain.UserID, session domain.HumanSessionID, credential string) (domain.HumanSessionID, domain.OperationScope, bool, error) {
 	var empty domain.OperationScope
 	if user == "" || (session == "" && credential == "") {
 		return "", empty, false, nil
 	}
 	var family string
 	if credential != "" {
-		issued, found, err := issuanceOf(ctx, r.pool, credential)
-		if err != nil || !found || issued.familyRevoked || issued.familyID == "" {
+		issued, found, err := issuanceOf(ctx, q, credential)
+		if err != nil || !found || !issued.current || issued.familyRevoked || issued.familyID == "" {
 			return "", empty, false, err
 		}
 		family = issued.familyID
 	}
 	var id, kind, account string
-	err := r.pool.QueryRow(ctx, `SELECT session_id,scope_mode,coalesce(account_id,'')
+	err := q.QueryRow(ctx, `SELECT session_id,scope_mode,coalesce(account_id,'')
  FROM kaname.operation_live_session($1,nullif($2,''),nullif($3,''))`, string(user), string(session), family).Scan(&id, &kind, &account)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", empty, false, nil

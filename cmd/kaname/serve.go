@@ -993,7 +993,6 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		svcs.internalClusterHandler.WithAdminTxBeginner(clusterAdminParticipant)
 		svcs.userHandler.WithIdentityLifecycleWriter(admissionParticipant).WithUserAccessLabelsWriter(stagedUserMetadata)
 		svcs.wireGen1UserUnblock(kanameRepo, opsRepo, rolePool, stagedCredentialBundle)
-		// UserService.Invite и MembershipService.Create уже делят этот UC.
 		// TTL, ограничение писем и post-commit callbacks заданы при его сборке.
 		svcs.userInvite.WithInviteDecisions(inviteDecisions)
 		svcs.groupHandler.WithMembershipWriter(membershipParticipant).WithLifecycleWriter(membershipParticipant).WithGroupCreationWriter(stagedGroupCreation)

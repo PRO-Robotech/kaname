@@ -52,7 +52,7 @@ func (u *GetAccessBindingUseCase) Execute(ctx context.Context, id domain.AccessB
 	if err := shared.ValidateResourceID(string(id), domain.PrefixAccessBinding, "access binding"); err != nil {
 		return domain.AccessBinding{}, err
 	}
-	// Anti-anonymous guard (catalog entry is <exempt>).
+	// Direct use-case callers also require an authenticated principal.
 	if err := authzguard.RequireAuthenticated(ctx); err != nil {
 		return domain.AccessBinding{}, err
 	}
@@ -61,6 +61,14 @@ func (u *GetAccessBindingUseCase) Execute(ctx context.Context, id domain.AccessB
 		return domain.AccessBinding{}, err
 	}
 	defer view.Close(ctx)
+
+	login, verified, err := authzguard.ResolveReadLogin(ctx, view.OperationSessions())
+	if err != nil {
+		return domain.AccessBinding{}, shared.MapRepoErr(err)
+	}
+	if !verified {
+		return domain.AccessBinding{}, authzguard.PermissionDenied()
+	}
 
 	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
@@ -88,6 +96,9 @@ func (u *GetAccessBindingUseCase) Execute(ctx context.Context, id domain.AccessB
 		// провалившимся. Паритет с правкой и удалением, где та же развилка стоит с
 		// раунда r5; асимметрия трёх глаголов снята задачей kacho#2577.
 		return domain.AccessBinding{}, shared.MapRepoErr(err)
+	}
+	if err := requireBindingReadScope(ctx, rd, login, got); err != nil {
+		return domain.AccessBinding{}, err
 	}
 	// RBAC rules-model 2026: AccessBinding no longer carries
 	// a resource-scoped target dimension (the "what object" decision lives on
@@ -149,4 +160,27 @@ func (u *GetAccessBindingUseCase) Execute(ctx context.Context, id domain.AccessB
 		return got, nil
 	}
 	return domain.AccessBinding{}, authzguard.PermissionDenied()
+}
+
+// The binding's grant anchor determines its account. Its role and recipients
+// have independent scopes. Project ownership is read on the binding snapshot.
+func requireBindingReadScope(ctx context.Context, rd Reader, login authzguard.ReadLogin, binding domain.AccessBinding) error {
+	if login.Account == "" {
+		return nil
+	}
+	switch {
+	case binding.Scope == domain.ScopeAccount && binding.ResourceType == "account":
+		if login.Allows(domain.AccountID(binding.ResourceID)) {
+			return nil
+		}
+	case binding.Scope == domain.ScopeProject && binding.ResourceType == "project" && binding.ResourceID != "":
+		project, err := rd.Projects().Get(ctx, domain.ProjectID(binding.ResourceID))
+		if err != nil && !stderrors.Is(err, iamerr.ErrNotFound) {
+			return shared.MapRepoErr(err)
+		}
+		if err == nil && login.Allows(project.AccountID) {
+			return nil
+		}
+	}
+	return authzguard.PermissionDenied()
 }

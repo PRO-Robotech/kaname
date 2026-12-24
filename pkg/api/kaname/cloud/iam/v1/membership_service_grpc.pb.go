@@ -62,13 +62,10 @@ const (
 // нет. Чтение «все мои членства» существует отдельно — `ListMine` ниже, —
 // гейтится личностью и параметра человека не имеет вовсе.
 //
-// # Полоса разграничения — ПООБЪЕКТНЫЙ ГЕЙТ КРАЯ, а не сужение на данных
+// # Допуск на аккаунте из пути
 //
-// У запроса есть ОДИН объект, про который можно задать ОДИН вопрос — аккаунт из
-// пути, — поэтому применим пообъектный гейт края. Полоса `scope_filtered` здесь
-// НЕ объявляется: она означала бы снятие пообъектной проверки края и замену её
-// кодом, который можно забыть в следующей ветке, — второй замок к уже закрытой
-// двери, ведь строки и так отбираются по аккаунту из пути.
+// На аккаунтных путях сохраняется пообъектная проверка `viewer` на аккаунте.
+// При чтении служба также применяет подтверждённую область входа.
 //
 // Наблюдаемое следствие, названное, а не умолчанное: у вызывающего БЕЗ права на
 // аккаунт край отвечает РАНЬШЕ сервиса, поэтому негодная пагинация даёт отказ
@@ -88,14 +85,8 @@ const (
 type MembershipServiceClient interface {
 	// Creates a Membership: invites a person (by email) into the named Account.
 	//
-	// # Это ПЕРЕЕЗД глагола приглашения на ресурс членства (IAM-ID-1 §4, S3.2)
-	//
-	// Поток тот же, что у `UserService.Invite`, и до стадии S4 оба глагола живут
-	// рядом. Два вызова на одну пару «человек × аккаунт» — любым из глаголов, в
-	// любом порядке — дают ОДНО членство: пара уникальна полностью
-	// (`UNIQUE(user_id, account_id)`), идентификатор членства вычисляется из неё
-	// неизменяемой функцией и потому ПЕРЕИСПОЛЬЗУЕТСЯ. Повтор идемпотентен и
-	// отвечает той же строкой.
+	// Для пары «человек × аккаунт» существует одно членство. Повторный вызов
+	// возвращает ту же строку с тем же ID, вычисленным из пары.
 	//
 	// # Что заводится, сказано по ветвям, потому что обе обманчивы
 	//
@@ -107,13 +98,11 @@ type MembershipServiceClient interface {
 	//     адреса приглашённым на полосе входа, активирующее приглашение, переводит
 	//     в `ACTIVE` ВСЕ приглашённые членства разом (kaname#456).
 	//
-	// ПИСЬМО — одно правило на оба глагола (поток `user.InviteUserUseCase`,
-	// ID-MAIL-1 MAIL-36): оно ставится в очередь той же транзакцией, пока
-	// приглашение НЕ АКТИВИРОВАНО (`invite_status = PENDING`), — и на первом
-	// вызове, и на повторном для той же пары, в пределах ограничения частоты на
-	// адрес (`invite.mail-rate-limit`). Активной и заблокированной личности
-	// письмо не уходит. Здесь стояло «ровно одно на пару — на заведении строки»:
-	// утверждение пережило появление ограничителя частоты (kaname#207).
+	// Приглашение в состоянии PENDING ставит письмо в очередь в той же
+	// транзакции. Это относится и к повторному вызову для той же пары.
+	// Ограничение invite.mail-rate-limit действует на адрес. При превышении
+	// лимита операция завершается как обычно, а письмо не отправляется.
+	// Активным и заблокированным пользователям письмо не отправляется.
 	//
 	// # Сохранённый результат — `Membership`, метаданные — `CreateMembershipMetadata`
 	//
@@ -123,7 +112,7 @@ type MembershipServiceClient interface {
 	// из найденной строки. Поиск userId по почте через UserService.List
 	// требует права на чтение профиля в этом аккаунте.
 	//
-	// # Разграничение — то же, что у приглашения, и переехало вместе с полем
+	// # Права для создания членства
 	//
 	// `account_id` — объект, про который гейт задаёт вопрос: без него вызов
 	// unscoped и fail-closed (IAM-ID-1 §1.5 п. 2). Все три опции ниже — не
@@ -135,16 +124,22 @@ type MembershipServiceClient interface {
 	Create(ctx context.Context, in *CreateMembershipRequest, opts ...grpc.CallOption) (*operation.Operation, error)
 	// Returns the specified Membership within the named Account.
 	//
+	// The account must also be within the scope of the caller's confirmed login.
+	// A membership outside that scope returns the same NOT_FOUND as a missing one.
+	//
 	// Well-formed идентификатор членства ЧУЖОГО аккаунта неотличим от
 	// несуществующего: оба — `NOT_FOUND` с одним и тем же текстом контракт-тона.
 	// Различимый ответ выдал бы ровно то, что сокрытие и должно было закрыть —
 	// тем более что идентификатор членства вычислим офлайн из пары
 	// «человек × аккаунт», то есть перебирать для оракула ничего не надо.
 	Get(ctx context.Context, in *GetMembershipRequest, opts ...grpc.CallOption) (*Membership, error)
-	// Retrieves the list of Memberships within the named Account.
+	// Retrieves the list of Memberships within the named Account and the scope
+	// of the caller's confirmed login. If the named account falls outside that
+	// scope, a request admitted by the account-level check returns an empty list.
 	List(ctx context.Context, in *ListMembershipsRequest, opts ...grpc.CallOption) (*ListMembershipsResponse, error)
-	// Lists the caller's OWN memberships: every account he belongs to, including
-	// the ones he was invited into (IAM-ID-2, стадия S2; сценарии IAM-ID-2-07…11).
+	// Lists the caller's own memberships within the scope of the confirmed login.
+	// A global login lists every account the caller belongs to, including those
+	// the caller was invited into (IAM-ID-2, стадия S2; сценарии IAM-ID-2-07…11).
 	//
 	// # Субъект — САМ вызывающий, и другого входа у чтения нет
 	//
@@ -157,8 +152,8 @@ type MembershipServiceClient interface {
 	//
 	// # Полоса — `scope_filtered`, а НЕ `<exempt>`, и причина не стилистическая
 	//
-	// Сужение здесь и есть личность: строки отбираются по принципалу ниже по
-	// стеку, то есть решение о доступе СУЩЕСТВУЕТ и принимается сужением.
+	// Строки отбираются по принципалу и области подтверждённого входа ниже по
+	// стеку.
 	// Освобождение объявляло бы обратное — что решения нет вовсе. Полоса
 	// сужения идёт ПОСЛЕ извлечения принципала и оставляет его обязательным
 	// порядком фаз: вызов без личности — `UNAUTHENTICATED`, а не пустая
@@ -258,13 +253,10 @@ func (c *membershipServiceClient) ListMine(ctx context.Context, in *ListMyMember
 // нет. Чтение «все мои членства» существует отдельно — `ListMine` ниже, —
 // гейтится личностью и параметра человека не имеет вовсе.
 //
-// # Полоса разграничения — ПООБЪЕКТНЫЙ ГЕЙТ КРАЯ, а не сужение на данных
+// # Допуск на аккаунте из пути
 //
-// У запроса есть ОДИН объект, про который можно задать ОДИН вопрос — аккаунт из
-// пути, — поэтому применим пообъектный гейт края. Полоса `scope_filtered` здесь
-// НЕ объявляется: она означала бы снятие пообъектной проверки края и замену её
-// кодом, который можно забыть в следующей ветке, — второй замок к уже закрытой
-// двери, ведь строки и так отбираются по аккаунту из пути.
+// На аккаунтных путях сохраняется пообъектная проверка `viewer` на аккаунте.
+// При чтении служба также применяет подтверждённую область входа.
 //
 // Наблюдаемое следствие, названное, а не умолчанное: у вызывающего БЕЗ права на
 // аккаунт край отвечает РАНЬШЕ сервиса, поэтому негодная пагинация даёт отказ
@@ -284,14 +276,8 @@ func (c *membershipServiceClient) ListMine(ctx context.Context, in *ListMyMember
 type MembershipServiceServer interface {
 	// Creates a Membership: invites a person (by email) into the named Account.
 	//
-	// # Это ПЕРЕЕЗД глагола приглашения на ресурс членства (IAM-ID-1 §4, S3.2)
-	//
-	// Поток тот же, что у `UserService.Invite`, и до стадии S4 оба глагола живут
-	// рядом. Два вызова на одну пару «человек × аккаунт» — любым из глаголов, в
-	// любом порядке — дают ОДНО членство: пара уникальна полностью
-	// (`UNIQUE(user_id, account_id)`), идентификатор членства вычисляется из неё
-	// неизменяемой функцией и потому ПЕРЕИСПОЛЬЗУЕТСЯ. Повтор идемпотентен и
-	// отвечает той же строкой.
+	// Для пары «человек × аккаунт» существует одно членство. Повторный вызов
+	// возвращает ту же строку с тем же ID, вычисленным из пары.
 	//
 	// # Что заводится, сказано по ветвям, потому что обе обманчивы
 	//
@@ -303,13 +289,11 @@ type MembershipServiceServer interface {
 	//     адреса приглашённым на полосе входа, активирующее приглашение, переводит
 	//     в `ACTIVE` ВСЕ приглашённые членства разом (kaname#456).
 	//
-	// ПИСЬМО — одно правило на оба глагола (поток `user.InviteUserUseCase`,
-	// ID-MAIL-1 MAIL-36): оно ставится в очередь той же транзакцией, пока
-	// приглашение НЕ АКТИВИРОВАНО (`invite_status = PENDING`), — и на первом
-	// вызове, и на повторном для той же пары, в пределах ограничения частоты на
-	// адрес (`invite.mail-rate-limit`). Активной и заблокированной личности
-	// письмо не уходит. Здесь стояло «ровно одно на пару — на заведении строки»:
-	// утверждение пережило появление ограничителя частоты (kaname#207).
+	// Приглашение в состоянии PENDING ставит письмо в очередь в той же
+	// транзакции. Это относится и к повторному вызову для той же пары.
+	// Ограничение invite.mail-rate-limit действует на адрес. При превышении
+	// лимита операция завершается как обычно, а письмо не отправляется.
+	// Активным и заблокированным пользователям письмо не отправляется.
 	//
 	// # Сохранённый результат — `Membership`, метаданные — `CreateMembershipMetadata`
 	//
@@ -319,7 +303,7 @@ type MembershipServiceServer interface {
 	// из найденной строки. Поиск userId по почте через UserService.List
 	// требует права на чтение профиля в этом аккаунте.
 	//
-	// # Разграничение — то же, что у приглашения, и переехало вместе с полем
+	// # Права для создания членства
 	//
 	// `account_id` — объект, про который гейт задаёт вопрос: без него вызов
 	// unscoped и fail-closed (IAM-ID-1 §1.5 п. 2). Все три опции ниже — не
@@ -331,16 +315,22 @@ type MembershipServiceServer interface {
 	Create(context.Context, *CreateMembershipRequest) (*operation.Operation, error)
 	// Returns the specified Membership within the named Account.
 	//
+	// The account must also be within the scope of the caller's confirmed login.
+	// A membership outside that scope returns the same NOT_FOUND as a missing one.
+	//
 	// Well-formed идентификатор членства ЧУЖОГО аккаунта неотличим от
 	// несуществующего: оба — `NOT_FOUND` с одним и тем же текстом контракт-тона.
 	// Различимый ответ выдал бы ровно то, что сокрытие и должно было закрыть —
 	// тем более что идентификатор членства вычислим офлайн из пары
 	// «человек × аккаунт», то есть перебирать для оракула ничего не надо.
 	Get(context.Context, *GetMembershipRequest) (*Membership, error)
-	// Retrieves the list of Memberships within the named Account.
+	// Retrieves the list of Memberships within the named Account and the scope
+	// of the caller's confirmed login. If the named account falls outside that
+	// scope, a request admitted by the account-level check returns an empty list.
 	List(context.Context, *ListMembershipsRequest) (*ListMembershipsResponse, error)
-	// Lists the caller's OWN memberships: every account he belongs to, including
-	// the ones he was invited into (IAM-ID-2, стадия S2; сценарии IAM-ID-2-07…11).
+	// Lists the caller's own memberships within the scope of the confirmed login.
+	// A global login lists every account the caller belongs to, including those
+	// the caller was invited into (IAM-ID-2, стадия S2; сценарии IAM-ID-2-07…11).
 	//
 	// # Субъект — САМ вызывающий, и другого входа у чтения нет
 	//
@@ -353,8 +343,8 @@ type MembershipServiceServer interface {
 	//
 	// # Полоса — `scope_filtered`, а НЕ `<exempt>`, и причина не стилистическая
 	//
-	// Сужение здесь и есть личность: строки отбираются по принципалу ниже по
-	// стеку, то есть решение о доступе СУЩЕСТВУЕТ и принимается сужением.
+	// Строки отбираются по принципалу и области подтверждённого входа ниже по
+	// стеку.
 	// Освобождение объявляло бы обратное — что решения нет вовсе. Полоса
 	// сужения идёт ПОСЛЕ извлечения принципала и оставляет его обязательным
 	// порядком фаз: вызов без личности — `UNAUTHENTICATED`, а не пустая

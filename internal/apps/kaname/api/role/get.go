@@ -35,10 +35,10 @@ package role
 
 import (
 	"context"
-
-	"github.com/PRO-Robotech/corelib/operations"
+	"errors"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -82,6 +82,14 @@ func (u *GetRoleUseCase) Execute(ctx context.Context, id domain.RoleID) (domain.
 	}
 	defer view.Close(ctx)
 
+	login, ok, err := authzguard.ResolveReadLogin(ctx, view.OperationSessions())
+	if err != nil {
+		return domain.Role{}, shared.MapRepoErr(err)
+	}
+	if !ok {
+		return domain.Role{}, roleNotFound(id)
+	}
+
 	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return domain.Role{}, shared.MapRepoErr(err)
@@ -109,11 +117,24 @@ func (u *GetRoleUseCase) Execute(ctx context.Context, id domain.RoleID) (domain.
 	// по-прежнему пол каталога и модель о ней не спрашивается.
 	authorized := out.IsSystem
 	if !authorized {
+		owner := out.AccountID
+		if out.ProjectID != "" {
+			project, err := rd.Projects().Get(ctx, out.ProjectID)
+			if errors.Is(err, iamerr.ErrNotFound) {
+				return domain.Role{}, roleNotFound(id)
+			}
+			if err != nil {
+				return domain.Role{}, shared.MapRepoErr(err)
+			}
+			owner = project.AccountID
+		}
+		if !login.Allows(owner) {
+			return domain.Role{}, roleNotFound(id)
+		}
 		// CUSTOM role → per-object enforce via the SAME FGA grant-set as List.
 		// id ∉ set → NOT_FOUND (no existence leak); FGA error/nil port →
 		// Unavailable (fail-closed).
-		principal := operations.PrincipalFromContext(ctx)
-		visible, verr := resolveVisibleRoleIDs(ctx, view.Queries, principal, []string{string(id)})
+		visible, verr := resolveVisibleRoleIDs(ctx, view.Queries, login.Subject, []string{string(id)})
 		if verr != nil {
 			return domain.Role{}, verr // already a fail-closed Unavailable status
 		}
@@ -122,7 +143,7 @@ func (u *GetRoleUseCase) Execute(ctx context.Context, id domain.RoleID) (domain.
 	if !authorized {
 		// Ungranted custom role: same NOT_FOUND text as a non-existent role — the
 		// caller cannot distinguish "exists but not yours" from "does not exist".
-		return domain.Role{}, shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrNotFound, "Role %s not found", id))
+		return domain.Role{}, roleNotFound(id)
 	}
 
 	// Целость считается ПОСЛЕ решения о доступе и на отказном пути не считается
@@ -133,4 +154,8 @@ func (u *GetRoleUseCase) Execute(ctx context.Context, id domain.RoleID) (domain.
 		return domain.Role{}, ierr
 	}
 	return page[0], nil
+}
+
+func roleNotFound(id domain.RoleID) error {
+	return shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrNotFound, "Role %s not found", id))
 }

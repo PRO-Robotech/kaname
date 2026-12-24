@@ -26,6 +26,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -96,8 +97,12 @@ func TestOperationTarget_ListBeforePagingAndScopeOnEveryRequest(t *testing.T) {
 	require.NoError(t, inner.Create(a, old))
 	checker := &operationListCheck{}
 	list := shared.NewResourceOperationsUseCase(repo, "iam.project", checker)
+	plans, err := authzmodel.Shared()
+	require.NoError(t, err)
+	views := pg.NewPrimaryAccountDecisions(pool, plans).PublicViews(pg.New(pool, nil))
+	get := project.NewGetProjectUseCase(views).WithRelationStore(checker)
 	conn, front := operationWire(t, l, repo, func(s *grpc.Server) {
-		iamv1.RegisterProjectServiceServer(s, project.NewHandler(nil, nil, nil, project.NewGetProjectUseCase(pg.New(pool, nil)), nil).WithListOperations(list))
+		iamv1.RegisterProjectServiceServer(s, project.NewHandler(nil, nil, nil, get, nil).WithListOperations(list))
 	})
 	client := iamv1.NewProjectServiceClient(conn)
 	wire := func(scene codeScene, id, token string, want codes.Code, history ...bool) *iamv1.ListProjectOperationsResponse {

@@ -862,13 +862,13 @@ func (u *RevokeSAKeyUseCase) Execute(ctx context.Context, in RevokeInput) (*oper
 // `sa_oauth_client_removal_cuts_minted_tokens` writes a revocation addressed by
 // the id of our row. The claim set of our token carries that id
 // (`kaname_sa_key_id`), it is in the closed list of cut-off keys of the
-// revocation rule, and both accepting surfaces ask the rule ON THE REQUEST PATH
-// — the revocation authority on the internal listener and the reader of the
-// presented credential on the public one. So the residual window is the cache
-// lifetime of a positive verdict at the reader — a value the OPERATOR declares
-// and sees — not the lifetime of the credential itself.
+// revocation rule. The internal revocation authority and the public credential
+// reader ask that rule on the request path for service account keys. A cached
+// positive verdict can survive for the lifetime configured by the operator.
+// A third caller, the personal token reader, rechecks the same rule on the
+// primary snapshot for user credentials. It does not accept service account keys.
 //
-// ПОВЕРХНОСТЕЙ, ЧИТАЮЩИХ ОТСЕЧКУ: 2
+// ПОВЕРХНОСТЕЙ, ЧИТАЮЩИХ ОТСЕЧКУ: 3
 //
 // The number above is checked against the tree by `revoke_window_doc_test.go`,
 // which counts the call sites itself.

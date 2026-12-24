@@ -335,11 +335,13 @@ func (*LookupSubjectResponse_ServiceAccount) isLookupSubjectResponse_Subject() {
 type CheckRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// FGA-style subject string. Допустимые форматы:
-	//   "user:<usr…>"
-	//   "service_account:<sva…>"
-	//   "group:<grp…>#member"
-	//   "system_class:anonymous" — вызывающий без личности (край спрашивает им на
-	//     методе, допускающем анонима).
+	//
+	//	"user:<usr…>"
+	//	"service_account:<sva…>"
+	//	"group:<grp…>#member"
+	//	"system_class:anonymous" — вызывающий без личности (край спрашивает им на
+	//	  методе, допускающем анонима).
+	//
 	// "system_class:authenticated" и подстановка "user:*" говорящими не бывают →
 	// INVALID_ARGUMENT.
 	SubjectId string `protobuf:"bytes,1,opt,name=subject_id,json=subjectId,proto3" json:"subject_id,omitempty"`
@@ -347,9 +349,10 @@ type CheckRequest struct {
 	// Допустимые значения зависят от authorization-model.
 	Relation string `protobuf:"bytes,2,opt,name=relation,proto3" json:"relation,omitempty"`
 	// FGA-object string. Формат "<type>:<id>", например:
-	//   "project:<prj…>"
-	//   "vpc_network:<net…>"
-	//   "account:<acc…>"
+	//
+	//	"project:<prj…>"
+	//	"vpc_network:<net…>"
+	//	"account:<acc…>"
 	Object string `protobuf:"bytes,3,opt,name=object,proto3" json:"object,omitempty"`
 	// Trace-id для correlation в логах (optional).
 	TraceId string `protobuf:"bytes,4,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"`
@@ -964,9 +967,10 @@ func (x *CheckRegistrationResponse) GetSnapshot() *RegistrationSnapshot {
 type RegisterResourceRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// FGA-subject string. Формат "<type>:<id>", напр.:
-	//   "user:<usr…>"
-	//   "service_account:<sva…>"
-	//   "<owner-type>:<id>"
+	//
+	//	"user:<usr…>"
+	//	"service_account:<sva…>"
+	//	"<owner-type>:<id>"
 	SubjectId string `protobuf:"bytes,1,opt,name=subject_id,json=subjectId,proto3" json:"subject_id,omitempty"`
 	// FGA-relation для owner-tuple (как правило "admin" / "parent").
 	Relation string `protobuf:"bytes,2,opt,name=relation,proto3" json:"relation,omitempty"`
@@ -1008,7 +1012,8 @@ type RegisterResourceRequest struct {
 	// Цепь родительства регистрируемого объекта, от БЛИЖАЙШЕГО предка к дальнему.
 	//
 	// Каждый элемент — объект в форме `"<type>:<id>"`, той же, что `object` выше:
-	//   ["registry_registry:reg…", "project:prj…", "account:acc…"]
+	//
+	//	["registry_registry:reg…", "project:prj…", "account:acc…"]
 	//
 	// Поля области называют проект и аккаунт; цепь также может назвать контейнер.
 	// Kaname выводит иерархию H по родителю: [project, account] либо

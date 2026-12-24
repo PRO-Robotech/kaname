@@ -36,12 +36,12 @@ type IssueSAKeyRequest struct {
 	// Description of the SAKey.
 	Description string `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
 	// Optional ISO duration in seconds. Смысл ЗНАЧЕНИЯ 0 ЗАВИСИТ ОТ ВИДА:
-	//   * KEYPAIR / FEDERATED — 0 означает «срок не назван», и применяется
+	//   - KEYPAIR / FEDERATED — 0 означает «срок не назван», и применяется
 	//     умолчание УСТАНОВКИ (`authn.sakey-default-ttl`, умолчание процесса —
 	//     90 суток). Ключ без срока выдаётся лишь установкой, обнулившей это
 	//     умолчание. Названный срок сверх потолка установки
 	//     (`authn.sakey-max-ttl`, умолчание процесса — 365 суток) ОТВЕРГАЕТСЯ;
-	//   * SECRET — 0 означает «срок не назван», применяется умолчание политики;
+	//   - SECRET — 0 означает «срок не назван», применяется умолчание политики;
 	//     БЕССРОЧНОГО СЕКРЕТА НЕ БЫВАЕТ НИ В КАКОМ НАПИСАНИИ, и срок сверх
 	//     потолка политики ОТВЕРГАЕТСЯ, а не урезается молча.
 	TtlSeconds int64 `protobuf:"varint,3,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`
@@ -99,9 +99,10 @@ type IssueSAKeyRequest struct {
 	// объявленный (из числа допущенных посадкой) становится адресатом обмена,
 	// не назвавшего адресата явно.
 	// Examples:
-	//   audience: ["sts.example.com"]
-	//   audience: ["//iam.example.com/projects/123/locations/global/workloadIdentityPools/kacho/providers/main"]
-	//   audience: ["api://acme-prod"]          // external federated credential
+	//
+	//	audience: ["sts.example.com"]
+	//	audience: ["//iam.example.com/projects/123/locations/global/workloadIdentityPools/kacho/providers/main"]
+	//	audience: ["api://acme-prod"]          // external federated credential
 	Audience []string `protobuf:"bytes,6,rep,name=audience,proto3" json:"audience,omitempty"`
 	// Tenant-facing имя токена (человекочитаемая метка ключа). Задаётся один раз при
 	// выпуске, immutable (у токена нет Update RPC). Пусто допустимо.
@@ -243,18 +244,20 @@ type TrustedSubject struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// External OIDC issuer URL (matches the `iss` claim of the assertion).
 	// Examples:
-	//   https://token.actions.githubusercontent.com   (GitHub Actions)
-	//   https://gitlab.com                            (GitLab CI)
-	//   https://kubernetes.default.svc.cluster.local  (in-cluster k8s SAs)
-	//   https://idp.example.com/<tenant>/v2.0          (external OIDC IdP)
+	//
+	//	https://token.actions.githubusercontent.com   (GitHub Actions)
+	//	https://gitlab.com                            (GitLab CI)
+	//	https://kubernetes.default.svc.cluster.local  (in-cluster k8s SAs)
+	//	https://idp.example.com/<tenant>/v2.0          (external OIDC IdP)
 	Issuer string `protobuf:"bytes,1,opt,name=issuer,proto3" json:"issuer,omitempty"`
 	// Exact subject the external `sub` claim must equal, written as `^<subject>$`.
 	// The value is a literal, not a pattern: the enclosed subject carries none of
 	// the characters . \ * + ? ( ) [ ] { } | ^ $ and is compared with `sub` byte
 	// for byte. Any other form is refused with INVALID_ARGUMENT at issuance.
 	// Examples:
-	//   ^repo:acme/infra:ref:refs/heads/main$
-	//   ^system:serviceaccount:kacho-prod:ci-runner$
+	//
+	//	^repo:acme/infra:ref:refs/heads/main$
+	//	^system:serviceaccount:kacho-prod:ci-runner$
 	SubjectPattern string `protobuf:"bytes,2,opt,name=subject_pattern,json=subjectPattern,proto3" json:"subject_pattern,omitempty"`
 	// Открытый ключ ИЗДАТЕЛЯ в форме SPKI PEM — тот, которым подписано внешнее
 	// утверждение (задача kacho#1124).

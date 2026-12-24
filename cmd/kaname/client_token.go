@@ -153,6 +153,7 @@ func clientTokenBuildConfig(cfg config.Config, issuer string, logger *slog.Logge
 		Clock:                    time.Now,
 		AllowedAudiences:         cfg.AuthN.ClientToken.AudienceList(),
 		DefaultAudience:          cfg.AuthN.ClientToken.DefaultAudience,
+		PersonalTokenAudience:    cfg.AuthN.PresentedCredential.Audience,
 		TokenTTL:                 cfg.AuthN.ClientToken.TokenTTL,
 		BodyCeiling:              cfg.AuthN.ClientToken.BodyCeiling,
 		PeerTimeout:              credentialLanePeerTimeout,

@@ -8,11 +8,11 @@ Covered RPCs:
 
 Что здесь проверяется по существу
 ---------------------------------
-  * ИСХОД, а не вызов: членство, заведённое новым глаголом, ВИДИМО списком
-    названного аккаунта, и повтор той же пары ПРЕЖНИМ глаголом (`UserService.Invite`,
-    живёт рядом до стадии S4) строку не удваивает — идентификатор членства ТОТ ЖЕ;
+  * Список названного аккаунта показывает созданное членство. При повторном
+    `MembershipService.Create` с тем же аккаунтом и адресом список по-прежнему
+    содержит ровно одну строку с тем же идентификатором членства;
   * операция возвращает квитанцию. Состояние, аккаунт, человек и время берутся из разрешённого списка членств.
-  * разграничение переехало вместе с полем: чужой аккаунт — отказ ПРАВ, authz-first
+  * чужой аккаунт — отказ ПРАВ, authz-first
     (дверь службы отвечает раньше use-case'а), и он неотличим от отказа по
     несуществующему аккаунту; пустой аккаунт — тоже отказ прав, потому что вызов
     без объекта fail-closed by construction (обе двери: край и собственная дверь
@@ -180,13 +180,12 @@ def _round_trip(request, op_var, repeat_name, *, first=False, second_account=Fal
 
 
 # ---------------------------------------------------------------------------
-# IAM-ID1-MBR-CREATE-OK — новый глагол заводит членство, видимое списком аккаунта;
-# повтор прежним глаголом той же пары строку не удваивает (IAM-ID-1-05,
-# предикат снятия kaname#181 п. 3).
+# IAM-ID1-MBR-CREATE-OK — список аккаунта видит членство после Create и
+# возвращает тот же идентификатор после повтора (IAM-ID-1-05).
 # ---------------------------------------------------------------------------
 CASES.append(Case(
     id="IAM-ID1-MBR-CREATE-OK",
-    title="POST /iam/v1/memberships заводит членство (PENDING), List аккаунта его видит; повтор через users:invite не удваивает",
+    title="MembershipService.Create заводит PENDING-членство; повтор сохраняет единственную строку с тем же ID",
     classes=["CRUD", "HAPPY", "IDEM"],
     priority="P0",
     steps=[
@@ -209,39 +208,8 @@ CASES.append(Case(
                 "});",
             ],
         ),
-        # Прежний глагол на ту же пару — до стадии S4 он живёт рядом.
         *_round_trip(
-            Step(
-                name="repeat-via-users-invite",
-                method="POST",
-                path="/iam/v1/users:invite",
-                body={"accountId": "{{accountAId}}", "email": MBR_EMAIL},
-                auth="jwtAccountAdminA",
-                test_script=[
-                    *assert_status(200),
-                    *assert_operation_envelope(),
-                    *save_from_response("j.id", "mbrInviteOp"),
-                ],
-            ),
-            "mbrInviteOp", "invite-returned-the-same-person",
-        ),
-        Step(
-            name="list-still-one-row",
-            method="GET",
-            path='/iam/v1/accounts/{{accountAId}}/memberships?filter=userId%3D%22{{mbrCreatedUserId}}%22',
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                "pm.test('два глагола на одну пару — ОДНО членство, идентификатор переиспользован', () => {",
-                "  const j = pm.response.json();",
-                "  pm.expect(j.memberships, JSON.stringify(j)).to.be.an('array').with.lengthOf(1);",
-                "  pm.expect(j.memberships[0].id, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedId'));",
-                "});",
-            ],
-        ),
-        # Повтор НОВЫМ глаголом — зеркало предыдущего порядка (IAM-ID-1-05).
-        *_round_trip(
-            _create_step("repeat-via-memberships", "jwtAccountAdminA", "accountAId", MBR_EMAIL, "mbrRepeatOp"),
+            _create_step("repeat-create-membership", "jwtAccountAdminA", "accountAId", MBR_EMAIL, "mbrRepeatOp"),
             "mbrRepeatOp", "repeat-answers-the-same-membership",
         ),
     ],
@@ -255,7 +223,7 @@ CASES.append(Case(
 # ---------------------------------------------------------------------------
 CASES.append(Case(
     id="IAM-ID1-MBR-CREATE-SECOND-ACCOUNT",
-    title="Та же почта в аккаунт B новым глаголом → та же строка человека, второе членство в B; в A членство цело",
+    title="Та же почта в аккаунт B → тот же человек, отдельное членство в B и прежнее членство в A",
     classes=["CRUD", "HAPPY"],
     priority="P0",
     steps=[
@@ -282,9 +250,9 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-ID1-MBR-CREATE-NEG-AUTHZ — разграничение переехало вместе с полем: чужой
-# аккаунт, несуществующий аккаунт и ПУСТОЙ аккаунт отвечают отказом ПРАВ, authz-first;
-# чужой и несуществующий — неотличимо. Положительный контроль — свой аккаунт.
+# IAM-ID1-MBR-CREATE-NEG-AUTHZ — у редактора аккаунта A запрос с чужим или
+# несуществующим аккаунтом получает одинаковый отказ прав. Пустая область тоже
+# получает отказ прав. Положительный контроль — создание в аккаунте A.
 # ---------------------------------------------------------------------------
 CASES.append(Case(
     id="IAM-ID1-MBR-CREATE-NEG-AUTHZ",

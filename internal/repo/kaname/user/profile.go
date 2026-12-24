@@ -14,6 +14,7 @@ import (
 // ProfileReader resolves a profile and list candidates through real membership
 // rows in active accounts. Its results are used within the caller's read snapshot.
 type ProfileReader interface {
+	MembershipProfileAccount(context.Context, domain.MembershipID) (domain.AccountID, error)
 	ProfileByMembershipID(context.Context, domain.MembershipID) (domain.User, error)
 	MembershipProfileIDs(context.Context, domain.AccountID, []domain.UserID) (map[domain.UserID]domain.MembershipID, error)
 }

@@ -61,6 +61,13 @@ func (u *GetProjectUseCase) Execute(ctx context.Context, id domain.ProjectID) (d
 	if err != nil {
 		return domain.Project{}, shared.MapRepoErr(err)
 	}
+	login, ok, err := resolveProjectRead(ctx, view)
+	if err != nil {
+		return domain.Project{}, err
+	}
+	if !ok || !login.Allows(p.AccountID) {
+		return domain.Project{}, shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrNotFound, "Project %s not found", id))
+	}
 	allowed, azErr := authzguard.AllowsVGet(ctx, view.Relations, "project", string(id))
 	if azErr != nil {
 		// The read gate could not be evaluated. Not a denial, and above all not

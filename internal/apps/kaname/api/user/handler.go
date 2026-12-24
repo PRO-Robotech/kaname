@@ -1,8 +1,8 @@
 // Copyright (c) PRO-Robotech
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package user — UserService (public CRUD + Invite) + InternalUserService
-// (Get).
+// Package user implements UserService, InternalUserService, and the invitation
+// flow for MembershipService.Create.
 package user
 
 import (
@@ -15,13 +15,14 @@ import (
 	"github.com/PRO-Robotech/corelib/safeconv"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	repouser "github.com/PRO-Robotech/kaname/internal/repo/kaname/user"
 )
 
-// Handler — публичный UserService (Get/List/Invite/Update/Delete).
+// Handler — публичный UserService.
 type Handler struct {
 	iamv1.UnimplementedUserServiceServer
 
@@ -30,7 +31,6 @@ type Handler struct {
 	list            *ListUsersUseCase
 	update          *UpdateUserUseCase
 	delete          *DeleteUserUseCase
-	invite          *InviteUserUseCase
 	block           *BlockUserUseCase
 	unblock         *UnblockUserUseCase
 	signedUnblock   *signedUserUnblockUseCase
@@ -42,9 +42,9 @@ type Handler struct {
 }
 
 func NewHandler(g *GetUserUseCase, l *ListUsersUseCase, u *UpdateUserUseCase, d *DeleteUserUseCase,
-	i *InviteUserUseCase, block *BlockUserUseCase, unblock *UnblockUserUseCase,
+	block *BlockUserUseCase, unblock *UnblockUserUseCase,
 	remove *RemoveFromAccountUseCase) *Handler {
-	return &Handler{get: g, list: l, update: u, delete: d, invite: i,
+	return &Handler{get: g, list: l, update: u, delete: d,
 		block: block, unblock: unblock, remove: remove}
 }
 
@@ -134,7 +134,7 @@ func (h *Handler) GetByMembership(ctx context.Context, req *iamv1.GetUserByMembe
 func (h *Handler) List(ctx context.Context, req *iamv1.ListUsersRequest) (*iamv1.ListUsersResponse, error) {
 	// Форма токена этого списка — граница ВИДИМОЙ последовательности (kacho#645), а не
 	// сырой страницы, поэтому и на границе транспорта судится она.
-	if err := shared.ValidateRawVisiblePagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(userPagePrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	filter := repouser.ListFilter{
@@ -252,8 +252,7 @@ func (h *Handler) ResetAccessKeys(ctx context.Context, req *iamv1.ResetAccessKey
 	return shared.OperationToProto(op), nil
 }
 
-// RemoveFromAccount — человек перестаёт состоять в названном аккаунте. Пара к
-// Invite: тот вводит человека в аккаунт, этот выводит. Строку личности не
+// RemoveFromAccount — человек перестаёт состоять в названном аккаунте. Строку личности не
 // трогает — её снятие спрашивает `identity_remover` (kacho#1131), а это отношение
 // аккаунта `member_remover` (kacho#1127).
 func (h *Handler) RemoveFromAccount(ctx context.Context, req *iamv1.RemoveUserFromAccountRequest) (*operationpb.Operation, error) {
@@ -266,7 +265,7 @@ func (h *Handler) RemoveFromAccount(ctx context.Context, req *iamv1.RemoveUserFr
 }
 
 // ResendInvite — письмо приглашения уходит ещё раз тому, кто его не выкупил.
-// Пара к Invite по праву и по полу step-up; ограничение частоты — на пути
+// Пара к MembershipService.Create по праву и по полу step-up; ограничение частоты — на пути
 // use-case по построению (ID-MAIL-1, Р22).
 func (h *Handler) ResendInvite(ctx context.Context, req *iamv1.ResendInviteRequest) (*operationpb.Operation, error) {
 	if h.resend == nil {
@@ -279,28 +278,6 @@ func (h *Handler) ResendInvite(ctx context.Context, req *iamv1.ResendInviteReque
 	}
 	return shared.OperationToProto(op), nil
 }
-
-// Invite — invite-or-bind use-case. Возвращает Operation (LRO).
-func (h *Handler) Invite(ctx context.Context, req *iamv1.InviteUserRequest) (*operationpb.Operation, error) {
-	in := InviteUserInput{
-		AccountID:   domain.AccountID(req.GetAccountId()),
-		Email:       domain.Email(req.GetEmail()),
-		DisplayName: domain.DisplayName(req.GetDisplayName()),
-		ProjectID:   domain.ProjectID(req.GetProjectId()),
-		RoleID:      domain.RoleID(req.GetRoleId()),
-	}
-	op, err := h.invite.Execute(ctx, in)
-	if err != nil {
-		return nil, err
-	}
-	return shared.OperationToProto(op), nil
-}
-
-// NOTE: `UserService.Create` is deprecated. Текущий iam/v1 proto НЕ содержит
-// `Create` RPC (его никогда не было; `Invite` создан с нуля), поэтому
-// отдельный deprecated-handler не нужен. Если в будущем какой-то клиент
-// ожидает `Create` — добавь RPC в proto с `option deprecated = true` и
-// handler вернет FailedPrecondition с подсказкой использовать `Invite`.
 
 // InternalHandler — InternalUserService (Get).
 type InternalHandler struct {

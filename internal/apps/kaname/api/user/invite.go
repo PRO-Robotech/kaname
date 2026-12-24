@@ -3,19 +3,7 @@
 
 package user
 
-// invite.go — UserService.Invite use-case — И второй вход того же потока,
-// `MembershipService.Create` (kaname#181, IAM-ID-1 §4 S3.2).
-//
-// # ДВА ГЛАГОЛА, ОДИН ПОТОК — и это решение, а не удобство
-//
-// Создание членства есть переезд глагола приглашения на ресурс членства:
-// меняется КОНТРАКТ (адрес, имя, форма операции), а не то, что происходит с
-// данными. Поэтому оба глагола входят в ОДНУ синхронную приёмку (`admit`) и ОДНУ
-// транзакцию (`run`), и различаются ровно тем, чем различаются их контракты:
-// сообщением в `metadata` и сообщением в `response`. Второй поток дал бы два
-// места об одном предмете, и они разошлись бы на первой же правке семантики
-// приглашения. До стадии S4 (снятие `UserService.Invite`) оба входа живут
-// рядом; после неё остаётся вход членства.
+// invite.go — поток приглашения для MembershipService.Create.
 //
 // Flow:
 //  1. sync: validate AccountID + email; permission-check через
@@ -27,7 +15,7 @@ package user
 //     для строки, которая уже есть (в этом аккаунте либо в другом): оператор
 //     вставки — единственный арбитр строки, членства и срока приглашения
 //     (+ optionally INSERT AccessBinding).
-//  4. response = User; metadata = {user_id, account_id}.
+//  4. response = Membership; metadata = {account_id, user_id}.
 //
 // The external identity provider's admin magic-link step was removed together
 // with its client. Invite creates a PENDING user row + optional AccessBinding;
@@ -54,22 +42,12 @@ import (
 	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
-	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
-
-// InviteUserInput — параметры use-case'а (resolved из gRPC request).
-type InviteUserInput struct {
-	AccountID   domain.AccountID
-	Email       domain.Email
-	DisplayName domain.DisplayName // optional; если "" — defaults к email
-	ProjectID   domain.ProjectID   // optional; если set → role_id обязателен
-	RoleID      domain.RoleID      // required IFF ProjectID set
-}
 
 // ObjectReconciler — narrow port: SYNCHRONOUSLY
 // materialize the per-object access of every binding whose selector matches the
@@ -81,7 +59,7 @@ type InviteUserInput struct {
 // otherwise lose. Implemented by reconcile.Reconciler. nil-safe (the co-committed
 // reconcile event + periodic sweep are the at-least-once backstop).
 type ObjectReconciler interface {
-	// ReconcileObjectForward is the ADDITIVE forward fast-path for the invite-flow's
+	// ReconcileObjectForwardNoStale is the additive fast path for the invite-flow's
 	// freshly-created iam-native objects (iam.user + the project-scoped iam.accessBinding):
 	// it materializes ONLY that new object's per-object owner/admin tuples across the
 	// matching bindings while holding NO advisory lock at all (neither EXCLUSIVE nor SHARE,
@@ -90,16 +68,6 @@ type ObjectReconciler interface {
 	// invite burst. It transparently delegates to the FULL ReconcileObject if the object
 	// already has members (delete-stale guard).
 	ReconcileObjectForwardNoStale(ctx context.Context, objectType, objectID string) error
-	// ReconcileObjectForward — СТОРОЖЕВОЙ вход того же прохода: он сперва читает,
-	// есть ли у объекта члены, и при непустом наборе уходит на полный проход ради
-	// снятия устаревших. Пути СОЗДАНИЯ он не нужен (доказательство — выше), но
-	// остаётся в порту: его зовёт правка того же пакета, где прежние факты есть
-	// и снятие устаревших — как раз предмет.
-	ReconcileObjectForward(ctx context.Context, objectType, objectID string) error
-	// ReconcileObject is the FULL EXCLUSIVE object-fan-out (async at-least-once backstop —
-	// delete-stale / audit / sweep), driven by the reconcile worker off the co-committed
-	// reconcile-outbox event, not the invite hot-path.
-	ReconcileObject(ctx context.Context, objectType, objectID string) error
 	// ReconcileBinding materializes the invite-flow AccessBinding's OWN grant
 	// membership through the unified reconciler — the per-object verb-bearing v_*
 	// (+ back-compat tier) tuples derived from the granted role's verbs. Under
@@ -115,16 +83,9 @@ type ObjectReconciler interface {
 
 // InviteUserUseCase — invite-or-bind use-case.
 type InviteUserUseCase struct {
-	repo    Repo
-	opsRepo operations.Repo
-	authz   AuthzChecker
-	// relations — клиент движка прав. Кортежи им БОЛЬШЕ НЕ ПИШУТСЯ: указатели
-	// на предков со-коммичены строкой журнала в самой транзакции приглашения
-	// (см. doInvite), а членство выдачи материализует реконсайлер. Поле
-	// остаётся ради второй своей роли — проверки права приглашать: тот же
-	// клиент удовлетворяет узкому AuthzChecker, и WithRelationStore
-	// перенаправляет на него `uc.authz`.
-	relations  clients.RelationStore
+	repo       Repo
+	opsRepo    operations.Repo
+	authz      AuthzChecker
 	reconciler ObjectReconciler // optional, nil-safe
 	logger     *slog.Logger
 	// inviteTTL — срок, под которым выдаётся приглашение (приёмка ID-MAIL-1,
@@ -144,8 +105,9 @@ type InviteUserUseCase struct {
 	mailIntents               InviteMailIntentObserver
 	inviteDecisions           InviteDecisionRunner
 	inviteDecisionsConfigured bool
-	legacyRPCDisabled         bool
 }
+
+var _ membershipapp.Creator = (*InviteUserUseCase)(nil)
 
 // InviteMailIntentObserver — узкий порт наблюдаемости намерения отправки.
 // Реализует metrics.InviteMailIntentRecorder.
@@ -184,12 +146,6 @@ func (uc *InviteUserUseCase) WithInviteTTL(ttl time.Duration) *InviteUserUseCase
 	return uc
 }
 
-// WithLegacyRPCDisabled controls admission of new UserService.Invite operations.
-func (uc *InviteUserUseCase) WithLegacyRPCDisabled(disabled bool) *InviteUserUseCase {
-	uc.legacyRPCDisabled = disabled
-	return uc
-}
-
 // WithInviteMailRateLimit задаёт ограничение частоты писем на адрес и
 // наблюдателя исходов намерения. Величину читает КОМПОЗИЦИОННЫЙ КОРЕНЬ из
 // настройки (`invite.mail-rate-limit`); use-case её не читает и не судит —
@@ -208,54 +164,10 @@ func (uc *InviteUserUseCase) WithObjectReconciler(r ObjectReconciler) *InviteUse
 	return uc
 }
 
-// WithRelationStore wires the invite-flow AccessBinding FGA tuple writer.
-//
-// It also re-points the `CanInviteUsers` permission checker at the real FGA
-// client: NewInviteUserUseCase is constructed with the no-op authzStub, so
-// without this the invite permission gate always denies even for an account
-// admin ("Permission denied to invite users" for the account owner).
-// RelationStore satisfies the narrow AuthzChecker interface (both expose
-// Check), so the same client backs the permission gate and the tuple writer.
-func (uc *InviteUserUseCase) WithRelationStore(relations clients.RelationStore, logger *slog.Logger) *InviteUserUseCase {
-	uc.relations = relations
-	uc.authz = relations
+// WithLogger sets the logger for canonical identity selection and post-commit reconciliation.
+func (uc *InviteUserUseCase) WithLogger(logger *slog.Logger) *InviteUserUseCase {
 	uc.logger = logger
 	return uc
-}
-
-// Execute — вход `UserService.Invite`: metadata `InviteUserMetadata`, response
-// `User`. Приёмка и транзакция общие со вторым входом — см. шапку файла.
-func (uc *InviteUserUseCase) Execute(ctx context.Context, in InviteUserInput) (*operations.Operation, error) {
-	adm, err := uc.admit(ctx, in)
-	if err != nil {
-		return nil, err
-	}
-	if uc.legacyRPCDisabled {
-		return nil, status.Error(codes.FailedPrecondition, "UserService.Invite is disabled. Use MembershipService.Create.")
-	}
-	op, err := operations.NewFromContext(ctx,
-		domain.PrefixOperationIAM,
-		fmt.Sprintf("Invite user %s to account %s", in.Email, in.AccountID),
-		&iamv1.InviteUserMetadata{
-			UserId:    string(adm.candidateUserID),
-			AccountId: string(in.AccountID),
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
-	if err := uc.opsRepo.Create(ctx, op); err != nil {
-		return nil, err
-	}
-
-	operations.Run(ctx, uc.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		out, err := uc.run(ctx, adm, in)
-		if err != nil {
-			return nil, err
-		}
-		return marshalUser(out.user)
-	})
-	return &op, nil
 }
 
 // CreateMembership — вход `MembershipService.Create`: metadata
@@ -266,14 +178,7 @@ func (uc *InviteUserUseCase) Execute(ctx context.Context, in InviteUserInput) (*
 // открывает сессию на пуле чтения, и на реплике только что записанной строки
 // могло бы ещё не быть.
 func (uc *InviteUserUseCase) CreateMembership(ctx context.Context, in membershipapp.CreateInput) (*operations.Operation, error) {
-	inv := InviteUserInput{
-		AccountID:   in.AccountID,
-		Email:       in.Email,
-		DisplayName: in.DisplayName,
-		ProjectID:   in.ProjectID,
-		RoleID:      in.RoleID,
-	}
-	adm, err := uc.admit(ctx, inv)
+	adm, err := uc.admit(ctx, in)
 	if err != nil {
 		return nil, err
 	}
@@ -293,11 +198,11 @@ func (uc *InviteUserUseCase) CreateMembership(ctx context.Context, in membership
 	}
 
 	operations.Run(ctx, uc.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		out, err := uc.run(ctx, adm, inv)
+		membership, err := uc.run(ctx, adm, in)
 		if err != nil {
 			return nil, err
 		}
-		pb, err := membershipapp.ToProto(out.membership)
+		pb, err := membershipapp.ToProto(membership)
 		if err != nil {
 			return nil, err
 		}
@@ -320,7 +225,7 @@ type admission struct {
 	grantedBy domain.UserID
 }
 
-// admit — СИНХРОННАЯ приёмка, общая для обоих глаголов. Всё до чеканки
+// admit — СИНХРОННАЯ приёмка. Всё до чеканки
 // операции: форма входа, право приглашать, согласие проекта с аккаунтом и
 // назначаемость роли. Отказ здесь — отказ вызова, операции не существует.
 //
@@ -330,7 +235,7 @@ type admission struct {
 //   - ProjectID+RoleID consistency.
 //   - Permission check (CanInviteUsers cascade). 401/PERMISSION_DENIED — НЕ
 //     создаем Operation.
-func (uc *InviteUserUseCase) admit(ctx context.Context, in InviteUserInput) (admission, error) {
+func (uc *InviteUserUseCase) admit(ctx context.Context, in membershipapp.CreateInput) (admission, error) {
 	if err := uc.validateInviteDecisionSelection(); err != nil {
 		return admission{}, shared.MapRepoErr(err)
 	}
@@ -523,17 +428,8 @@ func (uc *InviteUserUseCase) assertRoleAssignableOnProject(
 		"role %s is not assignable on project:%s", roleID, projectID)
 }
 
-// inviteOutcome — что транзакция приглашения оставила после себя: строка
-// человека и её членство в названном аккаунте, прочитанное ТОЙ ЖЕ транзакцией.
-// Каждый вход потока проецирует из этого своё `response`.
-type inviteOutcome struct {
-	user       domain.User
-	membership domain.Membership
-}
-
-// run — асинхронная часть, общая для обоих глаголов: транзакция приглашения
-// плюс синхронная материализация после коммита.
-func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in InviteUserInput) (inviteOutcome, error) {
+// run создаёт членство в транзакции и материализует выдачи после коммита.
+func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in membershipapp.CreateInput) (domain.Membership, error) {
 	candidateID, invitedBy := adm.candidateUserID, adm.invitedBy
 	dn := in.DisplayName
 	if dn == "" {
@@ -778,7 +674,7 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in InviteUs
 	var err error
 	if uc.inviteDecisionsConfigured {
 		if err = uc.validateInviteDecisionSelection(); err != nil {
-			return inviteOutcome{}, err
+			return domain.Membership{}, err
 		}
 		p := operations.PrincipalFromContext(ctx)
 		intent := InviteDecisionIntent{
@@ -811,7 +707,7 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in InviteUs
 	if err != nil {
 		// Runner сохраняет ошибки для whole-attempt retry; публичную полосу
 		// переводим только после его завершения, как прежний DoWithWriteTx.
-		return inviteOutcome{}, shared.MapRepoErrAt(ctx, err)
+		return domain.Membership{}, shared.MapRepoErrAt(ctx, err)
 	}
 	user := res.user
 	userIsNew := res.userIsNew
@@ -839,7 +735,7 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in InviteUs
 		uc.reconcileBinding(ctx, createdAB.ID)
 	}
 
-	return inviteOutcome{user: user, membership: res.membership}, nil
+	return res.membership, nil
 }
 
 // observeMailIntent — исход намерения отправки в счётчик. Ответ глагола от

@@ -24,14 +24,6 @@ func GrantDeclarations() []grantpolicy.CatalogDeclaration {
 			Effect:     grantpolicy.UnchangedAccess,
 		},
 		{
-			// Подписанный писатель проверяет Grant на новое членство и выдачу
-			// на проект. Продление проверяет право на аккаунт и источники доступа.
-			FullMethod:    iamv1.UserService_Invite_FullMethodName,
-			Effect:        grantpolicy.ChangesHoldersAndTier,
-			Direction:     grantpolicy.ExpandsOrMixesAccess,
-			RequiresCheck: true,
-		},
-		{
 			// Подписанный писатель проверяет Grant на фактическую прибавку
 			// доступа по селекторам и отдельный Apply для защищённых меток.
 			FullMethod:    iamv1.UserService_Update_FullMethodName,

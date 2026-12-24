@@ -14,6 +14,7 @@ import (
 	"github.com/PRO-Robotech/corelib/safeconv"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/dto"
@@ -30,8 +31,7 @@ type Handler struct {
 	create Creator
 }
 
-// NewHandler — все чтения и создание. Создание приходит ПОРТОМ: поток
-// приглашения живёт у ресурса человека до стадии S4 (см. create.go).
+// NewHandler провязывает сценарии чтения и порт создания членства.
 func NewHandler(g *GetMembershipUseCase, l *ListMembershipsUseCase, m *ListMyMembershipsUseCase, c Creator) *Handler {
 	return &Handler{get: g, list: l, mine: m, create: c}
 }
@@ -68,7 +68,7 @@ func (h *Handler) List(ctx context.Context, req *iamv1.ListMembershipsRequest) (
 	// Формат СЫРОГО запроса судится здесь, ДО насыщающего сужения размера
 	// страницы: насыщение — не проверка, и отрицательное значение стало бы нулём,
 	// то есть «умолчанием», ещё до того, как его кто-нибудь рассмотрел.
-	if err := shared.ValidateRawPagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(membershipPagePrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	rows, next, err := h.list.Execute(ctx, repomembership.ListFilter{
@@ -94,7 +94,7 @@ func (h *Handler) List(ctx context.Context, req *iamv1.ListMembershipsRequest) (
 // ListMine — GET /iam/v1/me/memberships. Разобрать → use-case → сформатировать;
 // личность вызывающего use-case берёт из контекста сам — запрос её не несёт.
 func (h *Handler) ListMine(ctx context.Context, req *iamv1.ListMyMembershipsRequest) (*iamv1.ListMyMembershipsResponse, error) {
-	if err := shared.ValidateRawPagination(req.GetPageToken(), req.GetPageSize()); err != nil {
+	if _, err := scopedpage.Parse(ownMembershipPagePrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	rows, next, err := h.mine.Execute(ctx, repomembership.MinePage{

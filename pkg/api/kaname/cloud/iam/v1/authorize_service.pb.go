@@ -109,12 +109,14 @@ type AuthorizeCheckRequest struct {
 	Action string `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
 	// Optional opaque condition-evaluation context.
 	// Reserved keys:
-	//   acr_value           string  ("1" / "2" / "3")
-	//   amr_claims          list<string>  (["webauthn", "pwd"])
-	//   mfa_at              timestamp seconds
-	//   current_time        timestamp seconds (server overwrites with now())
-	//   client_ip           string  (IPv4/IPv6 literal)
-	//   device_attestation  string
+	//
+	//	acr_value           string  ("1" / "2" / "3")
+	//	amr_claims          list<string>  (["webauthn", "pwd"])
+	//	mfa_at              timestamp seconds
+	//	current_time        timestamp seconds (server overwrites with now())
+	//	client_ip           string  (IPv4/IPv6 literal)
+	//	device_attestation  string
+	//
 	// Unknown keys are passed through to FGA Conditions and ignored if no
 	// condition consumes them.
 	Context *structpb.Struct `protobuf:"bytes,4,opt,name=context,proto3" json:"context,omitempty"`
@@ -211,9 +213,10 @@ type AuthorizeCheckResponse struct {
 	Allowed bool `protobuf:"varint,1,opt,name=allowed,proto3" json:"allowed,omitempty"`
 	// Short ordered list of reasons for a deny. Empty on allow.
 	// Examples:
-	//   ["mfa_fresh: acr=2 (need 3)"]
-	//   ["non_expired: now() >= expires_at(2026-05-01T00:00:00Z)"]
-	//   ["no path"]
+	//
+	//	["mfa_fresh: acr=2 (need 3)"]
+	//	["non_expired: now() >= expires_at(2026-05-01T00:00:00Z)"]
+	//	["no path"]
 	DenyReasons []string `protobuf:"bytes,2,rep,name=deny_reasons,json=denyReasons,proto3" json:"deny_reasons,omitempty"`
 	// Timestamp at which the decision was made (truncated to seconds).
 	CheckedAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=checked_at,json=checkedAt,proto3" json:"checked_at,omitempty"`
@@ -760,7 +763,8 @@ type WhoAmIResponse struct {
 	// Human-readable display name. Falls back to local-part of email when
 	// the user row has no explicit display name.
 	DisplayName string `protobuf:"bytes,4,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
-	// True when the caller holds `system_admin` on the singleton cluster
+	// False for an account-bound login. Otherwise true when the caller
+	// holds `system_admin` on the singleton cluster
 	// object (`cluster:cluster_root`). Bypasses every per-resource
 	// authz check at the api-gateway middleware (internal
 	// admin RPCs gate on this).
@@ -773,6 +777,8 @@ type WhoAmIResponse struct {
 	ClusterViewer bool `protobuf:"varint,6,opt,name=cluster_viewer,json=clusterViewer,proto3" json:"cluster_viewer,omitempty"`
 	// The caller's accounts — the tenant switcher of the console reads THIS
 	// field, so its definition is a client-facing contract, not a note.
+	// For an account-bound login, only its own account is eligible.
+	// A global login keeps the full set of eligible accounts.
 	//
 	// An account is listed when AT LEAST ONE of three holds, and each is an
 	// independent source rather than a consequence of another:
@@ -927,7 +933,7 @@ type AccountMembership struct {
 	// Coarse role classification derived from ACTIVE AccessBindings on the
 	// account. Values: `owner` (caller is `accounts.owner_user_id`),
 	// `admin` / `editor` / `viewer` (last segment of the role id / role name
-	// — same mapping as `UserService.Invite::resolveRoleRelation`).
+	// — same mapping as `MembershipService.Create::resolveRoleRelation`).
 	// Unrecognised roles fall back to `viewer`. Empty list is valid when
 	// the caller has implicit visibility (e.g. owner without explicit
 	// AccessBinding row) — UI should treat empty == `viewer`.

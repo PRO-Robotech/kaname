@@ -468,10 +468,9 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		WithObjectReconciler(rsabReconciler, logger)
 	userDelete := userapp.NewDeleteUserUseCase(kanameRepo, opsRepo)
 	userInvite := userapp.NewInviteUserUseCase(kanameRepo, opsRepo, relationStore).
-		// Both public entry points require the selected profile's signed runner.
+		// Membership creation requires the selected profile's signed runner.
 		WithInviteDecisions(nil).
-		WithLegacyRPCDisabled(cfg.Invite.DisableLegacyRPC).
-		WithRelationStore(relationStore, logger).
+		WithLogger(logger).
 		WithObjectReconciler(rsabReconciler).
 		// Срок строки приглашения (приёмка ID-MAIL-1, §10 п. 22). Величина
 		// читается ЗДЕСЬ и передаётся use-case'у: настройки читает
@@ -489,11 +488,11 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	userRemoveFromAccount := userapp.NewRemoveFromAccountUseCase(kanameRepo, opsRepo)
 	// Повторная отправка письма приглашения — то, что приходит взамен снятого
 	// поля ссылки (ID-MAIL-1, §10 п. 9). Право приглашать спрашивается у того
-	// же клиента, что у Invite; ограничение частоты и счётчик — те же.
+	// же клиента, что у MembershipService.Create, ограничение частоты и счётчик — те же.
 	userResendInvite := userapp.NewResendInviteUseCase(views, opsRepo, accountDecisions,
 		inviteMailRateLimit(cfg), metricsReg.InviteMailIntentRecorder())
 	// Unblock доступен после подключения подписанной команды выбранного профиля.
-	userHandler := userapp.NewHandler(userGet, userList, userUpdate, userDelete, userInvite,
+	userHandler := userapp.NewHandler(userGet, userList, userUpdate, userDelete,
 		userBlock, nil, userRemoveFromAccount).
 		WithGetByMembership(userapp.NewGetUserByMembershipUseCase(views).WithRelationStore(relationStore)).
 		WithResendInvite(userResendInvite).
@@ -559,24 +558,13 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// MembershipService — чтение членства на аккаунт-скоупных путях и создание
 	// на плоской коллекции (kaname#181, IAM-ID-1 §4 S3.2).
 	//
-	// У АККАУНТ-СКОУПНЫХ ЧТЕНИЙ ни клиента модели прав, ни фильтра страницы
-	// здесь НЕТ, и это утверждение, а не пропуск: единственный гейт этих чтений
-	// — пообъектная проверка КРАЯ по аккаунту из пути, а строки отбираются тем
-	// же аккаунтом в условии запроса. Провязать сюда второй замок значило бы
-	// заменить проверку края кодом, который можно забыть в следующей ветке.
+	// Get и List повторно проверяют viewer на первичном снимке членств.
+	// ListMine ограничивает строки личностью и областью выданного входа.
 	//
-	// СВОЙ СПИСОК (стадия S2) фильтра тоже не несёт — его сужение и есть
-	// личность вызывающего: человек берётся из принципала и уходит доводом
-	// запроса, других входов у чтения нет (`membershipapp/list_mine.go`).
-	//
-	// СОЗДАНИЕ — тот же поток, что `UserService.Invite`, и провязывается ТЕМ ЖЕ
-	// экземпляром use-case'а (`userInvite`): реконсайлер, срок приглашения и
-	// клиент модели прав у обоих глаголов одни. Второй экземпляр разошёлся бы с
-	// первым в провязке молча — и разошёлся бы на самом чувствительном: на том,
-	// что материализуется после коммита.
+	// Создание членства работает через транзакцию приглашения.
 	membershipHandler := membershipapp.NewHandler(
-		membershipapp.NewGetMembershipUseCase(membershipRepo),
-		membershipapp.NewListMembershipsUseCase(membershipRepo),
+		membershipapp.NewGetMembershipUseCase(accountDecisions),
+		membershipapp.NewListMembershipsUseCase(accountDecisions),
 		membershipapp.NewListMyMembershipsUseCase(membershipRepo),
 		userInvite,
 	)

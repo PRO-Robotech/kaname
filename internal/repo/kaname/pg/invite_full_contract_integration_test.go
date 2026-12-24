@@ -19,8 +19,8 @@ import (
 )
 
 // Настоящий public UC получает те же full repository и context, что startup.
-// Успех конструктора не заменяет исполнения InviteUser и CreateMembership.
-func inviteFullContractFixture(t *testing.T, membership, optional bool, beforeActivation ...func(inviteDecisionFixture)) (inviteDecisionFixture, string, domain.Email, string) {
+// Успех конструктора не заменяет исполнения MembershipService.Create.
+func inviteFullContractFixture(t *testing.T, existingUser, optional bool, beforeActivation ...func(inviteDecisionFixture)) (inviteDecisionFixture, string, domain.Email, string) {
 	t.Helper()
 	f := newInviteDecisionFixture(t)
 	editorOnly, _ := seedInviteEditor(t, f.r, "full-invite-editor-only", "full_invite_editor_only")
@@ -30,7 +30,7 @@ func inviteFullContractFixture(t *testing.T, membership, optional bool, beforeAc
 	}
 	email := domain.Email("full-invite-" + ids.NewID("tst") + "@example.invalid")
 	var foreign string
-	if membership {
+	if existingUser {
 		foreign = seedMemberUser(t, f.r.ctx, f.r.admin, f.r.b, "full-invite-foreign")
 		require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT email FROM kaname.users WHERE id=$1`, foreign).Scan(&email))
 	}
@@ -38,7 +38,7 @@ func inviteFullContractFixture(t *testing.T, membership, optional bool, beforeAc
 	if optional {
 		capability = inviteCoverageHolder(t, f)
 		// Coverage — часть Given до полного cutover. Прежнему promoter нужен
-		// активный контракт первого поколения; Invite здесь ещё не исполняется.
+		// активный контракт первого поколения; членство здесь ещё не создаётся.
 		require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))
 		invitePromoteCoverage(t, f, capability)
 		var carriers int
@@ -78,17 +78,17 @@ func inviteFullContractFixture(t *testing.T, membership, optional bool, beforeAc
 }
 
 func TestInviteDecisionFullContractPublicDoors(t *testing.T) {
-	for _, membership := range []bool{false, true} {
+	for _, existingUser := range []bool{false, true} {
 		for _, optional := range []bool{false, true} {
-			t.Run(fmt.Sprintf("membership_%v_optional_%v", membership, optional), func(t *testing.T) {
-				f, editor, email, foreign := inviteFullContractFixture(t, membership, optional)
+			t.Run(fmt.Sprintf("existing_user_%v_optional_%v", existingUser, optional), func(t *testing.T) {
+				f, editor, email, foreign := inviteFullContractFixture(t, existingUser, optional)
 				editorOnly := f
 				editorOnly.actor = editor
-				requireInviteGrantDenied(t, editorOnly, email, membership, optional)
+				requireInviteGrantDenied(t, editorOnly, email, optional)
 				setSuspensionFixture(t, f.r, f.r.a, true, 0)
-				requireInviteGrantDenied(t, f, email, membership, optional)
+				requireInviteGrantDenied(t, f, email, optional)
 				setSuspensionFixture(t, f.r, f.r.a, false, 1)
-				requireInviteGranted(t, f, email, foreign, membership, optional)
+				requireInviteGranted(t, f, email, foreign, optional)
 				authorityWaitReleased(t, f.r.runtime)
 			})
 		}
@@ -106,8 +106,8 @@ func TestInviteDecisionFullDuplicateProjectGrantCannotRenewPendingInvite(t *test
 	otherEmail := domain.Email("full-invite-other-" + ids.NewID("tst") + "@example.invalid")
 	otherGrant := f
 	otherGrant.role = otherRole
-	requireInviteGranted(t, f, email, "", false, true)
-	requireInviteGranted(t, otherGrant, otherEmail, "", false, true)
+	requireInviteGranted(t, f, email, "", true)
+	requireInviteGranted(t, otherGrant, otherEmail, "", true)
 
 	var recipient string
 	require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT id FROM kaname.users
@@ -115,19 +115,19 @@ func TestInviteDecisionFullDuplicateProjectGrantCannotRenewPendingInvite(t *test
 	before := inviteAllArtifacts(t, f.r)
 	f.uc.WithInviteTTL(2 * time.Hour)
 
-	op := f.execute(t, email, false, true)
+	op := f.execute(t, email, true)
 	done := awaitDelegatedOperation(t, f.r.ctx, f.ops, op.ID)
 	require.NotNil(t, done.Error)
 	require.EqualValues(t, codes.AlreadyExists, done.Error.Code, done.Error.Message)
 	require.Equal(t, fmt.Sprintf("these permissions are already granted to %s on project:%s", recipient, f.project), done.Error.Message)
 	require.Equal(t, before, inviteAllArtifacts(t, f.r), "reporting a duplicate must not renew or write anything")
 
-	requireInviteGrantDenied(t, f, otherEmail, false, true)
+	requireInviteGrantDenied(t, f, otherEmail, true)
 	unauthorized := f
 	unauthorized.actor = editor
-	deniedOp := unauthorized.execute(t, email, false, true)
+	deniedOp := unauthorized.execute(t, email, true)
 	denied := awaitDelegatedOperation(t, f.r.ctx, f.ops, deniedOp.ID)
-	deniedOp = unauthorized.execute(t, otherEmail, false, true)
+	deniedOp = unauthorized.execute(t, otherEmail, true)
 	deniedWithoutDuplicate := awaitDelegatedOperation(t, f.r.ctx, f.ops, deniedOp.ID)
 	require.NotNil(t, denied.Error)
 	require.EqualValues(t, codes.PermissionDenied, denied.Error.Code)

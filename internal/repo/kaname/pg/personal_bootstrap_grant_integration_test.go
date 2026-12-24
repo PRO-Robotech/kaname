@@ -14,6 +14,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/registration"
 	userapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
@@ -350,7 +351,7 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 							WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 5, Window: time.Hour}, nil)
 						for _, lane := range []string{"verification", "recovery"} {
 							email := domain.Email("bootstrap-admin-" + lane + "@example.invalid")
-							op, err := invite.Execute(actor, userapp.InviteUserInput{AccountID: domain.AccountID(priorAccount), Email: email})
+							op, err := invite.CreateMembership(actor, membershipapp.CreateInput{AccountID: domain.AccountID(priorAccount), Email: email})
 							require.NoError(t, err)
 							require.Nil(t, awaitDelegatedOperation(t, r.ctx, ops, op.ID).Error)
 							user := domain.User{AccountID: domain.AccountID(priorAccount), Email: email}
@@ -365,7 +366,7 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 						ctx := serviceInviteActorContext(r.ctx, serviceActor)
 						for _, lane := range []string{"verification", "recovery"} {
 							email := domain.Email("bootstrap-service-" + lane + "@example.invalid")
-							op, err := uc.Execute(ctx, userapp.InviteUserInput{AccountID: domain.AccountID(r.a), Email: email})
+							op, err := uc.CreateMembership(ctx, membershipapp.CreateInput{AccountID: domain.AccountID(r.a), Email: email})
 							require.NoError(t, err)
 							require.NotNil(t, op)
 							done := awaitDelegatedOperation(t, r.ctx, ops, op.ID)

@@ -32,13 +32,13 @@ package access_binding_test
 //
 // # Строки — по переписи, а не по выбору
 //
-// Таблица пробы — 34 пути §1.11. Перепись дерева выводит пути тремя предикатами
+// Таблица пробы — 33 пути §1.11. Перепись дерева выводит пути тремя предикатами
 // §1.11 по `proto/kaname/cloud/iam/v1/*.proto` (по имени поля, по типу поля —
 // замыкание до `ResourceRef`, — по полям объекта модели) и записями каталога
 // прав с областью `account` из поля `account_id`. Вне этой таблицы
 // остаются шесть внутренних методов и три публичных без поддержки
 // координаты iam.account. Для последних отдельная проверка в pg.
-// Пропуск любого из вызовов 34 методов считается отказом.
+// Пропуск любого из вызовов 33 методов считается отказом.
 //
 // # Порядок пробы несущий
 //
@@ -123,7 +123,7 @@ const (
 	// aid36Mask — метка, которой заменяется присланный идентификатор.
 	aid36Mask = "<ID>"
 	// aid36RowsInAcceptance — строк переписи §1.11 под Р15.
-	aid36RowsInAcceptance = 34
+	aid36RowsInAcceptance = 33
 )
 
 // aid36Excluded — закрытый перечень исключений §1.11 с доводом: внутренний
@@ -298,7 +298,7 @@ func (w *aid36World) buildHandlers(rel *authzcascade.Client) {
 
 	limit := outboxtypes.InviteMailRateLimit{MaxPerWindow: 10, Window: time.Hour}
 	invite := userapp.NewInviteUserUseCase(repo, ops, rel).
-		WithRelationStore(rel, logger).
+		WithLogger(logger).
 		WithObjectReconciler(rec).
 		WithInviteMailRateLimit(limit, nil)
 	w.usr = userapp.NewHandler(
@@ -306,7 +306,6 @@ func (w *aid36World) buildHandlers(rel *authzcascade.Client) {
 		userapp.NewListUsersUseCase(repo).WithRelationStore(rel),
 		userapp.NewUpdateUserUseCase(repo, ops).WithObjectReconciler(rec, logger),
 		userapp.NewDeleteUserUseCase(repo, ops),
-		invite,
 		userapp.NewBlockUserUseCase(repo, ops),
 		userapp.NewUnblockUserUseCase(repo, ops),
 		userapp.NewRemoveFromAccountUseCase(repo, ops)).
@@ -334,9 +333,12 @@ func (w *aid36World) buildHandlers(rel *authzcascade.Client) {
 		groupapp.NewListMembersUseCase(repo).WithRelationStore(rel)).
 		WithListOperations(shared.NewListOperationsUseCase(ops))
 
+	membershipPlans, err := authzmodel.Shared()
+	require.NoError(w.t, err)
+	membershipReads := kanamepg.NewPrimaryAccountDecisions(pool, membershipPlans)
 	w.mbr = membershipapp.NewHandler(
-		membershipapp.NewGetMembershipUseCase(repo),
-		membershipapp.NewListMembershipsUseCase(repo),
+		membershipapp.NewGetMembershipUseCase(membershipReads),
+		membershipapp.NewListMembershipsUseCase(membershipReads),
 		membershipapp.NewListMyMembershipsUseCase(repo),
 		invite)
 
@@ -459,12 +461,12 @@ type aid36Row struct {
 
 func m(svc, rpc string) string { return "/" + aid36Pkg + "." + svc + "/" + rpc }
 
-// aid36Rows — 34 пути §1.11 под Р15.
+// aid36Rows — пути §1.11 под Р15.
 func aid36Rows() []aid36Row {
 	labels := map[string]string{"k": "v"}
 	delegateID := ids.NewID(domain.PrefixServiceAccount)
 	return []aid36Row{
-		// дверь службы по объекту account:<id> — 16
+		// дверь службы по объекту account:<id> — 15
 		{m("AccountService", "Get"), aid36ClassDoor, func(w *aid36World, ctx context.Context, id string) (proto.Message, error) {
 			req := &iamv1.GetAccountRequest{AccountId: id}
 			return w.via(ctx, m("AccountService", "Get"), req, func(c context.Context) (proto.Message, error) { return w.acc.Get(c, req) })
@@ -517,10 +519,6 @@ func aid36Rows() []aid36Row {
 		{m("ServiceAccountService", "Create"), aid36ClassDoor, func(w *aid36World, ctx context.Context, id string) (proto.Message, error) {
 			req := &iamv1.CreateServiceAccountRequest{AccountId: id, Name: w.name("sa")}
 			return w.via(ctx, m("ServiceAccountService", "Create"), req, func(c context.Context) (proto.Message, error) { return w.sa.Create(c, req) })
-		}, false},
-		{m("UserService", "Invite"), aid36ClassDoor, func(w *aid36World, ctx context.Context, id string) (proto.Message, error) {
-			req := &iamv1.InviteUserRequest{AccountId: id, Email: w.name("inv") + "@example.invalid"}
-			return w.via(ctx, m("UserService", "Invite"), req, func(c context.Context) (proto.Message, error) { return w.usr.Invite(c, req) })
 		}, false},
 		{m("UserService", "RemoveFromAccount"), aid36ClassDoor, func(w *aid36World, ctx context.Context, id string) (proto.Message, error) {
 			req := &iamv1.RemoveUserFromAccountRequest{UserId: string(w.member), AccountId: id}
@@ -735,7 +733,7 @@ func TestAccountID36_EveryPathAnswersAStrangerOnce(t *testing.T) {
 	w := newAID36World(t)
 	asH, asO, asA := asPrincipal(w.h), asPrincipal(w.o), asPrincipal(w.a)
 	rows := aid36Rows()
-	require.Len(t, rows, aid36RowsInAcceptance, "таблица пробы — не 34 строки переписи §1.11")
+	require.Len(t, rows, aid36RowsInAcceptance, "таблица пробы должна совпасть с переписью §1.11")
 
 	// Контроль различимости на форме генератора — предпосылка: сравнение способно
 	// увидеть разницу (A видит Fg и не видит Xa).

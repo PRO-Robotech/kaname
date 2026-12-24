@@ -63,9 +63,9 @@ type ProjectServiceClient interface {
 	// or a project-scoped custom Role. The refusal arrives in
 	// Operation.result.error, never synchronously:
 	//
-	//   code    FAILED_PRECONDITION
-	//   message "Project <id> is not empty (compute.instance: 1, iam.role: 2, vpc.network: 3)"
-	//   details ErrorInfo{reason: "REFERENCE_IN_USE"}
+	//	code    FAILED_PRECONDITION
+	//	message "Project <id> is not empty (compute.instance: 1, iam.role: 2, vpc.network: 3)"
+	//	details ErrorInfo{reason: "REFERENCE_IN_USE"}
 	//
 	// The list names KINDS AND COUNTS — the dotted catalog names of the
 	// registered objects, ordered by name — and never the ids of the children.
@@ -201,9 +201,9 @@ type ProjectServiceServer interface {
 	// or a project-scoped custom Role. The refusal arrives in
 	// Operation.result.error, never synchronously:
 	//
-	//   code    FAILED_PRECONDITION
-	//   message "Project <id> is not empty (compute.instance: 1, iam.role: 2, vpc.network: 3)"
-	//   details ErrorInfo{reason: "REFERENCE_IN_USE"}
+	//	code    FAILED_PRECONDITION
+	//	message "Project <id> is not empty (compute.instance: 1, iam.role: 2, vpc.network: 3)"
+	//	details ErrorInfo{reason: "REFERENCE_IN_USE"}
 	//
 	// The list names KINDS AND COUNTS — the dotted catalog names of the
 	// registered objects, ordered by name — and never the ids of the children.

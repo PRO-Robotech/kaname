@@ -97,24 +97,29 @@ type User struct {
 	// не меняется.
 	// Пусто у PENDING.
 	ExternalId string `protobuf:"bytes,2,opt,name=external_id,json=externalId,proto3" json:"external_id,omitempty"`
-	// Email (case-insensitive lookup). При Invite адрес указывает пригласивший;
+	// Email (case-insensitive lookup). При создании членства адрес указывает пригласивший;
 	// регистрация адресом живого приглашения ложится на строку этого
 	// приглашения, а не заводит вторую.
 	Email string `protobuf:"bytes,3,opt,name=email,proto3" json:"email,omitempty"`
-	// Читаемое человеком отображаемое имя. Задаёт пригласивший при Invite; не задано —
+	// Читаемое человеком отображаемое имя. Задаёт пригласивший при создании членства; не задано —
 	// берётся локальная часть адреса (до `@`).
 	DisplayName string `protobuf:"bytes,4,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
 	// Creation timestamp.
 	CreatedAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	// invite-status.
 	// PENDING — приглашение не активировано: адрес приглашённого не подтверждён
-	//   (kaname#456). Приглашённый, зарегистрировавшийся адресом приглашения,
-	//   входит в положение подтверждения; приглашение активирует подтверждение
-	//   адреса, пока приглашение живо.
+	//
+	//	(kaname#456). Приглашённый, зарегистрировавшийся адресом приглашения,
+	//	входит в положение подтверждения; приглашение активирует подтверждение
+	//	адреса, пока приглашение живо.
+	//
 	// ACTIVE  — личность заведена, external_id заполнен: регистрацией без
-	//   приглашения либо подтверждением адреса живого приглашения.
+	//
+	//	приглашения либо подтверждением адреса живого приглашения.
+	//
 	// BLOCKED — вход на платформу запрещён (`UserService.Block`; снимается
-	//   `UserService.Unblock`).
+	//
+	//	`UserService.Unblock`).
 	//
 	// Состояние принадлежит ЛИЧНОСТИ, и действует оно ВЕЗДЕ, где человек состоит.
 	//
@@ -686,60 +691,8 @@ func (x *RemoveUserFromAccountMetadata) GetAccountId() string {
 	return ""
 }
 
-type InviteUserMetadata struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	UserId        string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
-	AccountId     string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *InviteUserMetadata) Reset() {
-	*x = InviteUserMetadata{}
-	mi := &file_kaname_cloud_iam_v1_user_proto_msgTypes[8]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *InviteUserMetadata) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*InviteUserMetadata) ProtoMessage() {}
-
-func (x *InviteUserMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_proto_msgTypes[8]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use InviteUserMetadata.ProtoReflect.Descriptor instead.
-func (*InviteUserMetadata) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_proto_rawDescGZIP(), []int{8}
-}
-
-func (x *InviteUserMetadata) GetUserId() string {
-	if x != nil {
-		return x.UserId
-	}
-	return ""
-}
-
-func (x *InviteUserMetadata) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
-	}
-	return ""
-}
-
 // ResendInviteMetadata — метаданные операции повторной отправки письма
-// приглашения. Форма та же, что у InviteUserMetadata: человек и аккаунт;
+// приглашения. Поля обозначают человека и аккаунт.
 // `user_id` первым — извлекатель resource_id фундамента берёт первое поле с
 // суффиксом `_id`.
 type ResendInviteMetadata struct {
@@ -752,7 +705,7 @@ type ResendInviteMetadata struct {
 
 func (x *ResendInviteMetadata) Reset() {
 	*x = ResendInviteMetadata{}
-	mi := &file_kaname_cloud_iam_v1_user_proto_msgTypes[9]
+	mi := &file_kaname_cloud_iam_v1_user_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -764,7 +717,7 @@ func (x *ResendInviteMetadata) String() string {
 func (*ResendInviteMetadata) ProtoMessage() {}
 
 func (x *ResendInviteMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_user_proto_msgTypes[9]
+	mi := &file_kaname_cloud_iam_v1_user_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -777,7 +730,7 @@ func (x *ResendInviteMetadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResendInviteMetadata.ProtoReflect.Descriptor instead.
 func (*ResendInviteMetadata) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_user_proto_rawDescGZIP(), []int{9}
+	return file_kaname_cloud_iam_v1_user_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ResendInviteMetadata) GetUserId() string {
@@ -854,11 +807,7 @@ const file_kaname_cloud_iam_v1_user_proto_rawDesc = "" +
 	"\x1dRemoveUserFromAccountMetadata\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\x02 \x01(\tR\taccountId\"b\n" +
-	"\x12InviteUserMetadata\x12\x17\n" +
-	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x02 \x01(\tR\taccountIdJ\x04\b\x03\x10\x04R\x0emagic_link_url\"N\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\"N\n" +
 	"\x14ResendInviteMetadata\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1d\n" +
 	"\n" +
@@ -877,7 +826,7 @@ func file_kaname_cloud_iam_v1_user_proto_rawDescGZIP() []byte {
 }
 
 var file_kaname_cloud_iam_v1_user_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_kaname_cloud_iam_v1_user_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_kaname_cloud_iam_v1_user_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_kaname_cloud_iam_v1_user_proto_goTypes = []any{
 	(User_InviteStatus)(0),                // 0: kaname.cloud.iam.v1.User.InviteStatus
 	(*User)(nil),                          // 1: kaname.cloud.iam.v1.User
@@ -888,17 +837,16 @@ var file_kaname_cloud_iam_v1_user_proto_goTypes = []any{
 	(*ResetSecondFactorMetadata)(nil),     // 6: kaname.cloud.iam.v1.ResetSecondFactorMetadata
 	(*ResetAccessKeysMetadata)(nil),       // 7: kaname.cloud.iam.v1.ResetAccessKeysMetadata
 	(*RemoveUserFromAccountMetadata)(nil), // 8: kaname.cloud.iam.v1.RemoveUserFromAccountMetadata
-	(*InviteUserMetadata)(nil),            // 9: kaname.cloud.iam.v1.InviteUserMetadata
-	(*ResendInviteMetadata)(nil),          // 10: kaname.cloud.iam.v1.ResendInviteMetadata
-	nil,                                   // 11: kaname.cloud.iam.v1.User.LabelsEntry
-	nil,                                   // 12: kaname.cloud.iam.v1.User.AccessLabelsEntry
-	(*timestamppb.Timestamp)(nil),         // 13: google.protobuf.Timestamp
+	(*ResendInviteMetadata)(nil),          // 9: kaname.cloud.iam.v1.ResendInviteMetadata
+	nil,                                   // 10: kaname.cloud.iam.v1.User.LabelsEntry
+	nil,                                   // 11: kaname.cloud.iam.v1.User.AccessLabelsEntry
+	(*timestamppb.Timestamp)(nil),         // 12: google.protobuf.Timestamp
 }
 var file_kaname_cloud_iam_v1_user_proto_depIdxs = []int32{
-	13, // 0: kaname.cloud.iam.v1.User.created_at:type_name -> google.protobuf.Timestamp
+	12, // 0: kaname.cloud.iam.v1.User.created_at:type_name -> google.protobuf.Timestamp
 	0,  // 1: kaname.cloud.iam.v1.User.invite_status:type_name -> kaname.cloud.iam.v1.User.InviteStatus
-	11, // 2: kaname.cloud.iam.v1.User.labels:type_name -> kaname.cloud.iam.v1.User.LabelsEntry
-	12, // 3: kaname.cloud.iam.v1.User.access_labels:type_name -> kaname.cloud.iam.v1.User.AccessLabelsEntry
+	10, // 2: kaname.cloud.iam.v1.User.labels:type_name -> kaname.cloud.iam.v1.User.LabelsEntry
+	11, // 3: kaname.cloud.iam.v1.User.access_labels:type_name -> kaname.cloud.iam.v1.User.AccessLabelsEntry
 	4,  // [4:4] is the sub-list for method output_type
 	4,  // [4:4] is the sub-list for method input_type
 	4,  // [4:4] is the sub-list for extension type_name
@@ -917,7 +865,7 @@ func file_kaname_cloud_iam_v1_user_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kaname_cloud_iam_v1_user_proto_rawDesc), len(file_kaname_cloud_iam_v1_user_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   12,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

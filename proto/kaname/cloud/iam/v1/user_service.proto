@@ -18,7 +18,7 @@ option go_package = "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;
 //
 // Модель User — глобальная личность платформы: одна строка на человека, а
 // принадлежность аккаунтам выражают строки членства (`membership.proto`).
-// - Invite — распорядитель аккаунта приглашает адрес: заводится строка личности
+// - Через MembershipService.Create распорядитель аккаунта приглашает человека по почте. Создаётся строка личности
 //   в состоянии PENDING (если её ещё нет) и членство в аккаунте.
 // - Активация — подтверждение адреса приглашённым на полосе входа службы, пока
 //   приглашение живо (kaname#456): PENDING → ACTIVE. Регистрация тем же адресом
@@ -26,7 +26,8 @@ option go_package = "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;
 //   активирует.
 // - Create нет: личность заводят приглашение и регистрация без приглашения.
 service UserService {
-  // Returns the specified User resource.
+  // Returns the specified User resource. An account-bound login may read
+  // only its own identity here, with the five fields of GetByMembership.
   rpc Get (GetUserRequest) returns (User) {
     option (google.api.http) = { get: "/iam/v1/users/{user_id}" };
     option (corelib.authz.v1.permission)        = "iam.users.get";
@@ -54,9 +55,9 @@ service UserService {
     option (corelib.authz.v1.hide_existence) = true;
   }
 
-  // Lists users. With account_id, each returned user passes the profile read
-  // check on their membership in that account and uses the GetByMembership
-  // projection. An account with no visible profiles returns an empty page.
+  // Lists users. An account selector or an account-bound login requires
+  // profile_reader on each membership and returns the GetByMembership
+  // projection. With no account restriction the global user model applies.
   rpc List (ListUsersRequest) returns (ListUsersResponse) {
     option (google.api.http) = { get: "/iam/v1/users" };
     // Сужение происходит НА ДАННЫХ, и это объявлено машинно, а не прозой:
@@ -73,57 +74,11 @@ service UserService {
     option (corelib.authz.v1.scope_filtered) = true;
   }
 
-  // Invite a user by email. Если user уже invited в этот Account
-  // (idempotent re-invite) — Operation возвращается, AB опционально создается.
-  // Permission: requires `admin` OR `editor` relation на account_id.
-  //
-  // Письмо приглашения — то же правило, что у `MembershipService.Create` (один
-  // поток): уходит, пока приглашение не активировано (`invite_status =
-  // PENDING`), на первом и на повторном приглашении той же пары, в пределах
-  // ограничения частоты на адрес.
-  //
-  // СВЕРХ НОРМЫ ИСХОД НЕОТЛИЧИМ — ЭТО РЕШЕНИЕ, А НЕ УПУЩЕНИЕ (Р22, Р9, MAIL-25).
-  // Писем на один адрес за окно уходит не больше объявленного
-  // (`invite.mailRateLimit`), сверхнормативное не отправляется, а ответ вызова
-  // тот же, что в норме. Норма считается на АДРЕС, а не на пригласившего:
-  // различимый исход сказал бы вызывающему, что этот адрес недавно получал
-  // письма по чужим приглашениям, — отказ по частоте не вправе становиться
-  // оракулом. Сверхнормативное видит оператор: счётчик
-  // `kaname_invite_mail_intents_total{outcome="rate_limited"}`. То же правило —
-  // у `ResendInvite`.
-  rpc Invite (InviteUserRequest) returns (corelib.operation.Operation) {
-    option (google.api.http) = {
-      post: "/iam/v1/users:invite"
-      body: "*"
-    };
-    option (corelib.api.v1.operation) = {
-      metadata: "InviteUserMetadata"
-      response: "User"
-    };
-    // CanInviteUsers == `editor` on the target Account.
-    option (corelib.authz.v1.permission)        = "iam.users.invite";
-    option (corelib.authz.v1.required_relation) = "editor";
-    option (corelib.authz.v1.scope_extractor)   = {
-      object_type:        "account"
-      from_request_field: "account_id"
-    };
-    // Step-up (acr=2) — Invite is a PRIVILEGE-GRANT surface, not routine
-    // lifecycle: `project_id` + `role_id` make it create an AccessBinding
-    // ATOMICALLY with the invite row (see the Invite use-case), i.e. it hands
-    // out exactly what AccessBindingService/Create hands out. Leaving it at the
-    // AAL1 floor while Create demands acr=2 would be a step-up BYPASS — the same
-    // grant issued through the cheaper door. Step-up stays sensitive-only (the
-    // routine User lifecycle Get/Update/Delete keeps "1").
-    option (corelib.authz.v1.required_acr_min) = "2";
-  }
-
   // ResendInvite — письмо приглашения уходит ЕЩЁ РАЗ тому, кто приглашён и ещё
   // не выкупил приглашение (приёмка ID-MAIL-1, §10 п. 9, MAIL-38).
   //
-  // Что приходит взамен снятого поля ссылки (InviteUserMetadata): ссылки
-  // администратор не получает ни в каком ответе, а получает способ повторить
-  // письмо, если оно не дошло. Предъявителя письмо не несёт — доступ даёт
-  // владение почтовым ящиком, и повтор письма ничего не выдаёт заново.
+  // Администратор может повторить отправку письма. Служба не возвращает
+  // ссылку для входа. Для активации приглашённый подтверждает адрес.
   //
   // Исходы: строки приглашения в этом аккаунте нет — NOT_FOUND тем же текстом,
   // что и у человека, которого нет нигде (hide-existence: чужой аккаунт
@@ -137,7 +92,7 @@ service UserService {
   // а ответ при этом НЕОТЛИЧИМ от ответа в пределах нормы — отказ по частоте
   // не вправе становиться оракулом (Р9, MAIL-25).
   //
-  // Permission: то же отношение, что у Invite — `editor` на account_id; тот же
+  // Permission: то же отношение, что у MembershipService.Create — `editor` на account_id; тот же
   // пол step-up (acr=2): это та же поверхность допуска в аккаунт, и более
   // дешёвая дверь к письму от имени платформы заводиться не должна.
   rpc ResendInvite (ResendInviteRequest) returns (corelib.operation.Operation) {
@@ -259,7 +214,7 @@ service UserService {
   // Removes the specified person from the specified Account: the MEMBERSHIP
   // goes, the identity stays.
   //
-  // THE COUNTERPART OF Invite, and the second row of the scope table the owner's
+  // THE COUNTERPART OF MembershipService.Create, and the second row of the scope table the owner's
   // directive (2026-08-23) drew: the person's own fields are his, the block of an
   // IDENTITY is the cloud's, and who takes part in MY Account is the Account's.
   // Until this RPC existed the third row had no action at all — `memberships`
@@ -294,12 +249,12 @@ service UserService {
   // would leave the identity attached to a tenant that no longer wants it.
   //
   // WHO may call it is `member_remover` on `account` — by definition the same
-  // circle that may `Invite` into it. Whoever may bring a person in must be able
+  // circle that may create memberships. Whoever may bring a person in must be able
   // to take him out; an Account that can only accumulate people is the state this
   // RPC exists to leave. The two are separate relation NAMES so that narrowing
   // one without the other is a red gate rather than a silent drift.
   //
-  // Step-up (acr=2) — same floor as its two neighbours on this surface: Invite,
+  // Step-up (acr=2) — same floor as its two neighbours on this surface: MembershipService.Create,
   // which admits a person, and AccessBindingService/Revoke, which withdraws a
   // right. Changing who takes part in an Account is a membership-posture change,
   // not routine lifecycle.
@@ -403,7 +358,7 @@ service UserService {
   // keep an invited person from ever taking part in this Account, withdraw the
   // membership his invitation created. That IS the revocation of an unaccepted
   // invitation, and the path to it is RemoveFromAccount above — the counterpart
-  // of Invite and the Account's own right (`member_remover`). Invite writes the
+  // of MembershipService.Create and the Account's own right (`member_remover`). Create writes the
   // `memberships` row in PENDING state, removal drops it, and a later address
   // confirmation does not bring it back: the mirror trigger updates an existing
   // membership and never inserts one on an edit of the identity row (migration
@@ -593,8 +548,8 @@ message GetUserByMembershipRequest {
 }
 
 message ListUsersRequest {
-  // Account-scope filter. Required для регулярного user (default-deny
-  // фильтрует Users по Account). system-admin может оставить пустым (видит всех).
+  // An account-bound login defaults to its own account. Selecting another
+  // account returns an empty page. Global logins may omit the selector.
   string account_id = 4;
 
   // The maximum number of results per page to return. 0 selects the platform
@@ -602,13 +557,14 @@ message ListUsersRequest {
   // [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
   int64 page_size = 1;
 
-  // Page token.
+  // Continue with the same login, selector and filter. If visibility has
+  // been restored and the token is rejected, restart from the first page.
   string page_token = 2;
 
   // A filter expression. Exactly one term, in the form `field="value"`.
   //
   //   email="a@b.io"          exact match, case-insensitive
-  //   external_id="..."       exact match, available without account_id
+  //   external_id="..."       exact match, global list only
   //   invite_status="ACTIVE"  exact match
   //   search="min.ops"        case-insensitive substring in email or id
   //
@@ -618,8 +574,8 @@ message ListUsersRequest {
   //
   // Обычные метки сравниваются на точное равенство. Пример `labels.env = "prod"`.
   // Ключ должен существовать в карте `labels`, в том числе при поиске пустого значения.
-  // Requests with account_id support email, invite_status and search.
-  // An external_id or labels filter with account_id returns INVALID_ARGUMENT.
+  // Membership profiles support email, invite_status and search. Filtering
+  // by external_id or labels returns INVALID_ARGUMENT on that projection.
   string filter = 3;
 }
 
@@ -629,26 +585,6 @@ message ListUsersResponse {
 
   // This token allows you to get the next page of results for list requests.
   string next_page_token = 2;
-}
-
-// Invite a user by email.
-message InviteUserRequest {
-  // Account where the user is invited. Required.
-  string account_id = 1;
-
-  // Email of the invitee. Required, case-insensitive lookup.
-  string email = 2;
-
-  // Display name to seed the User-row (optional; empty — the local part of the
-  // address). Activation by address confirmation keeps it.
-  string display_name = 3;
-
-  // Optional: project_id + role_id pair to create AccessBinding atomically.
-  // Если оба не заполнены — только invite-row создается (admin позже выдает роли
-  // через AccessBindingService.Create).
-  string project_id = 4;
-  // ID of the Role granted to the invited user on acceptance. Empty grants nothing.
-  string role_id = 5;
 }
 
 // ResendInviteRequest — повторная отправка письма приглашения.

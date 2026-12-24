@@ -918,7 +918,7 @@ def test_fresh_invite_probes_use_only_the_committed_user_and_keep_denials_single
     for case in module.CASES:
         items = _items(case)
         for i, item in enumerate(items.values()):
-            if not gen._url_raw(item).endswith("/iam/v1/users:invite"):
+            if not gen._url_raw(item).endswith("/iam/v1/memberships"):
                 continue
             name = item["name"].split(" :: ")[-1]
             if name not in ("invite-blockprobe", "invite-unblockprobe", "invite-crossprobe",

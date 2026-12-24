@@ -432,6 +432,12 @@ type CatalogRetiredEntry struct {
 // эта запись.
 var catalogRetiredEntries = []CatalogRetiredEntry{
 	{
+		EdgeFQN: "kaname.cloud.iam.v1.UserService/Invite",
+		Why:     "Kaname принимает приглашения через MembershipService/Create. Каталог шлюза пока содержит прежний метод UserService/Invite.",
+		Removal: "После обновления версии Kaname и генерации каталога шлюза в нём отсутствует UserService/Invite.",
+		Refs:    "PRO-Robotech/kaname#293",
+	},
+	{
 		EdgeFQN: "kaname.cloud.iam.v1.InternalUserService/UpsertFromIdentity",
 		Why: "глагол заведения личности по внешнему удостоверению снят с контракта службы вместе с " +
 			"записью каталога по приёмке AWI-09 (kaname#929): его обратный вызов из края снят " +

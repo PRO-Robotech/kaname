@@ -12,7 +12,7 @@ import (
 
 // InviteStatus — invite-flow state for a User row.
 //
-// PENDING — created via `UserService.Invite`, external_id="" until first
+// PENDING — created via `MembershipService.Create`, external_id="" until first
 // login; the invitee has not yet registered and verified the address.
 // ACTIVE — либо саморегистрация на нашей полосе входа без ожидающего
 // приглашения, либо строка PENDING, активированная подтверждением приглашённого адреса.

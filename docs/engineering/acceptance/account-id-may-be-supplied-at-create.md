@@ -457,6 +457,10 @@ git grep -h -o -E "invalid account id '[^']*'" -- '*_test.go' 'tests/newman/case
 модели прав; по написанию — записи каталога прав. Единица — путь (RPC), а не поле: путь с
 двумя полями-носителями — одна строка.
 
+В #293 из действующей таблицы исключён прежний метод приглашения.
+Создание членства уже входит в неё. Ниже команды с ревизией `092bee4fb322`
+показывают исходный замер. Текущий состав проверяет AID-36 на дереве службы.
+
 ```sh
 # ДОМ: PRO-Robotech/kaname @ 092bee4fb322, корень клона
 P='proto/kaname/cloud/iam/v1/*.proto'
@@ -491,7 +495,7 @@ jq -r '.[].fqn' "$C" | grep -c '^corelib\.subscription\.InternalSubscriptionServ
 
 | кто решает | пути | число | ответ постороннему на «нет такого» и «чужое» сегодня |
 |---|---|---|---|
-| собственная дверь службы по объекту `account:<id>` (каталог: область `account`, поле `account_id`) | `AccountService` Get, Update, Delete, ListOperations, ListAllOperations; `AccessBindingService/ListByAccount`; `GroupService/Create`; `MembershipService` Create, Get, List; `ProjectService/Create`; `RoleService/Create`; `ServiceAccountService/Create`; `UserService` Invite, RemoveFromAccount, ResendInvite | 16 | одинаков по построению: вопрос двери задаётся до чтения, у объекта, которого нет, кортежей нет |
+| собственная дверь службы по объекту `account:<id>` (каталог: область `account`, поле `account_id`) | `AccountService` Get, Update, Delete, ListOperations, ListAllOperations; `AccessBindingService/ListByAccount`; `GroupService/Create`; `MembershipService` Create, Get, List; `ProjectService/Create`; `RoleService/Create`; `ServiceAccountService/Create`; `UserService` RemoveFromAccount, ResendInvite | 15 | одинаков по построению: вопрос двери задаётся до чтения, у объекта, которого нет, кортежей нет |
 | дверь по объекту из `resource_type` и `resource_id` | `AccessBindingService` ListByScope, ListAssignableRoles (область `account`) | 2 | одинаков по построению — тот же довод |
 | обработчик (`HANDLER_DECIDES`) | `GrantDelegationService` Create, List | 2 | одинаков: промах сводится к отказу права (`grant_delegation/authority.go`, `accountOwner`) |
 | обработчик (`HANDLER_DECIDES`) | `AccessBindingService/Create`, области `account` и `project` | 1 | **различается** — прочитано в обработчике создания привязки |
@@ -501,10 +505,10 @@ jq -r '.[].fqn' "$C" | grep -c '^corelib\.subscription\.InternalSubscriptionServ
 | только модель прав: объект аккаунта в `ResourceRef` (каталог: `scope_filtered` без области; у BatchCheck дверь — `viewer` проекта из `scope_id`) | `AuthorizeService` Check, BatchCheck (каждый элемент `checks`), ListSubjects, ExpandRelations | 4 | одинаков по построению: страж вызывающего (`authorize/caller_authority.go`, `authorizeCaller`) спрашивает модель о самом вызывающем и хранилища службы не читает; у постороннего отношений нет ни с существующим чужим объектом, ни с объектом, которого нет: отношения типа `account` модель выводит только из владельца, прямых кортежей и `system_admin` кластера (`internal/authzmodel/fga_model.fga`, тип `account`), и класс всех аутентифицированных ни в одно из них не входит. Вопрос о себе отвечает `allowed = false`, вопрос о другом и разворот — `PERMISSION_DENIED` `permission denied` |
 | ворота права выдачи под сокрытием существования: объект аккаунта в паре `object_type`/`object_id` (каталог: `scope_filtered` без области) | `AccessBindingService/ExpandAccess` | 1 | одинаков: промах ворот `requireGrantAuthority` сводится к отказу права (`hideObjectExistence`, `access_binding/expand_access.go:204-205`, `:272`). Ворота — те же, что S1 правит ради `AccessBindingService/Create`, поэтому путь задет изменением и держится AID-36 |
 
-Сумма по предмету. Строки Р15: 25 путей с полем `account_id` + 3 пути с полиморфной областью
+Сумма по предмету. Строки Р15: 24 пути с полем `account_id` + 3 пути с полиморфной областью
 (`CreateAccessBindingRequest.scope_id`, `ListAccessBindingsByScopeRequest`,
 `ListAssignableRolesRequest`) + `CreateAccountRequest.id` + 4 пути `AuthorizeService` по типу
-поля + `ExpandAccess` по полям объекта = 34 = 16 + 2 + 2 + 1 + 6 + 1 + 1 + 4 + 1. Пятая находка
+поля + `ExpandAccess` по полям объекта = 33 = 15 + 2 + 2 + 1 + 6 + 1 + 1 + 4 + 1. Пятая находка
 предиката (2), `CreateAccessBindingRequest` через `target.resources`, нового пути не даёт: путь уже
 строка по `scope_id`, а элементы цели читаются после ворот права выдачи (`create.go:323`) и
 постороннему недоступны. `BatchAuthorizeCheckRequest.scope_id` предиката (1) — область проекта,
@@ -532,7 +536,7 @@ jq -r '.[].fqn' "$C" | grep -c '^corelib\.subscription\.InternalSubscriptionServ
 (§4.2, Р13). `InternalOperationsService/ListIamOperations` в строках остаётся: у него дверь о
 человеке (`system_admin` кластера). Подписка к тому же сужает выдачу построчно
 (`scope_filtered`), и идентификатор, которого нет, открывает её без событий (AID-31) —
-исключение держится доводом слушателя, а не этим совпадением. Итого 34 пути Р15, три публичных метода без поддержки типа и шесть внутренних.
+исключение держится доводом слушателя, а не этим совпадением. Итого 33 пути Р15, три публичных метода без поддержки типа и шесть внутренних.
 У `ListModuleRegistrations` входная область — проект. Внутренний курсор привязан
 к аккаунту проекта. Повторный допуск и текущая связь проекта с аккаунтом проверяются
 при каждой странице в приёмке списка регистраций (#1060).
@@ -954,7 +958,7 @@ account's own id`, CHECK `accounts_name_is_not_a_foreign_id`. Оно остаё�
   не владеет аккаунтом и не имеет на нём ни одного отношения. На «аккаунта нет» и «аккаунт
   чужой» он получает **один ответ**: одну пару (gRPC-код, сообщение) после замены присланного
   идентификатора меткой и одинаковые `details`; где ответ — не отказ, тело ответа побайтово
-  равно после той же замены. Так на каждом из 34 путей переписи §1.11, и для заданной формы, и
+  равно после той же замены. Так на каждом из 33 путей переписи §1.11, и для заданной формы, и
   для формы генератора. Шесть внутренних путей, исключённых §1.11 с доводом, — вне Р15:
   постороннего человека на них нет.
 - Какой это ответ, решает класс пути, и ответы прежние:
@@ -1765,7 +1769,7 @@ aid40-i4 already exists`; одно различие — идентификато
 H — посторонний в смысле Р15, владелец своего аккаунта Ah с проектом Ph; A — администратор
 облака. Не выданы ни разу: `aid36-absent` и Xa (форма генератора). В F есть проект Pf; Pa —
 идентификатор проекта, которого нет
-**When** H вызывает каждый путь переписи §1.11 (34 строки) — на каждой форме дважды: с
+**When** H вызывает каждый путь переписи §1.11 (33 строки) — на каждой форме дважды: с
 идентификатором существующего чужого аккаунта (F, Fg) и с идентификатором, которого нет
 (`aid36-absent`, Xa). Прочие поля запроса минимально законны и одинаковы в обоих вызовах.
 `AccessBindingService/Create` исполняется ещё и с областью `project` на Pf и Pa. Объект
@@ -1790,9 +1794,9 @@ H (`subject` — H), `BatchCheck.scope_id` — Ph
 идентификаторов `UNAVAILABLE` `authz backend unavailable`, а не отказ права
 **And** строки — по переписи §1.11, а не по выбору: проба выводит их всеми предикатами §1.11 —
 по имени поля, по типу поля и по полям объекта модели — на голове ветки, и число её строк
-равно 34. Путь, который предикат нашёл, а в строках пробы и в перечне исключений §1.11
+равно 33. Путь, который предикат нашёл, а в строках пробы и в перечне исключений §1.11
 (шесть внутренних методов и три публичных без поддержки типа) его нет, — находка
-с именем пути. Проверяются все 68 пар и три дополнительных публичных метода по §1.11
+с именем пути. Проверяются все 66 пар и три дополнительных публичных метода по §1.11
 **And** близнец каждой строки — тот же вызов на F под O: ответ — не отказ права и не
 отсутствие аккаунта (на `AuthorizeService/Check` о самом O — `allowed = true`; на
 `ListSubjects`, `ExpandRelations` и `ExpandAccess` — успешный ответ, в котором есть O); одно
@@ -2102,7 +2106,7 @@ awk '/^## §6 /,/^## §7 /' "$D" | grep -oE '^\| \*\*AID-[0-9K]+' | sort -u | wc
 | дублёры портов (AID-02, AID-06, AID-11, AID-29) | дублёр хранилища прав со счётом вопросов и ответом по сценарию; для AID-29 — дублёры портов каждого use-case | пакеты use-case §1.3 |
 | сервер подписки в процессе (AID-31) | сервер фундамента с журналом службы и базой testcontainers; журнал пишется триггером на вставку аккаунта | `internal/subscriptionjournal/journal.go:144`; образец журнала — `internal/migrations/resource_journal_integration_test.go:58` |
 | сервер службы в процессе с дверью, люди O, H, A и аккаунты F, Fg, Ah, проекты Pf, Ph (AID-36) | база testcontainers со всеми миграциями; дверь — тем же конструктором, что у корня службы (`authzguard.NewOwnDoor`), над `relverdict` и отметками людей; обработчик `AuthorizeService` — `authorize.NewHandler` над службой решений с тем же хранилищем отношений; люди, Fg, Ah, Pf и Ph — фикстурами пакета (`mustSeedUser`, `seedAccountByOwner`, `seedProjectInAccount`), F — той же вставкой с идентификатором `aid36-foreign`, которую схема допускает (CHECK формы на `accounts` нет, §1.4); администратор облака A — `seedClusterAdmin` и кортеж `system_admin` кластера, как в мире С (`:169-173`); кортежи модели F, Fg, Ah и Ph — владельцы O и H и указатель `cluster` — тем же посевом кортежей (`gdSeedTuple`, `grant_delegation_world_integration_test.go:278`), иначе близнец под O и дверь `BatchCheck` под H судили бы недосев, а не продукт; разворот чужого объекта — образцом `TestExpandAccess_ForeignObjectIsDeniedAndLeaksNothing_OnTheForm` (`access_binding/expand_access_form_integration_test.go:172`, `formDoor`, `seedExpandFixture`); неполадка хранилища отношений — дублёр, отвечающий ошибкой связи | мир С — `internal/apps/kaname/api/access_binding/service_account_creator_world_integration_test.go` (`newSACWorld`, `:152`; дверь `:159`); фикстуры — `access_binding/testhelpers_assignable_test.go:80`, `:113`; конструктор `authorize.NewHandler` — `internal/apps/kaname/api/authorize/handler.go:115` |
-| перепись путей для AID-36 | строки таблицы пробы выводятся всеми предикатами §1.11 на голове ветки — по имени поля, по типу поля (замыкание до `ResourceRef` через вложенные сообщения и повторяемые элементы), по полям объекта модели — и записями каталога прав, а не выписываются; исключения — закрытый перечень §1.11 (4 внутренних пути) с доводом; путь, найденный предикатом и не стоящий ни строкой, ни исключением, роняет пробу с его именем; число строк — 34 | `proto/kaname/cloud/iam/v1/*.proto`, `internal/apps/kaname/seed/embedded/permission_catalog.json` |
+| перепись путей для AID-36 | строки таблицы пробы выводятся всеми предикатами §1.11 на голове ветки — по имени поля, по типу поля (замыкание до `ResourceRef` через вложенные сообщения и повторяемые элементы), по полям объекта модели — и записями каталога прав, а не выписываются; исключения — закрытый перечень §1.11 (4 внутренних пути) с доводом; путь, найденный предикатом и не стоящий ни строкой, ни исключением, роняет пробу с его именем; число строк — 33 | `proto/kaname/cloud/iam/v1/*.proto`, `internal/apps/kaname/seed/embedded/permission_catalog.json` |
 | две среды процесса (AID-39) | подпроцесс пробы с ручками окружения, заданными до старта, и без них; контроль — вердикт маршрутизатора фундамента в той же среде | ручки — corelib `validate/validate.go:324-388` |
 | столкновение в одной транзакции записи (AID-41) | транзакция записи хранилища аккаунтов на базе testcontainers; занятое имя — живой аккаунт фикстуры пакета | `internal/repo/kaname/pg` (образец — `account_integration_test.go`, `mustSeedUser` `:67`) |
 | стенд платформы (AID-K1, AID-K2) | посев платформы | `PRO-Robotech/kacho:tests/authz-fixtures/prodseed_matrix.py` |

@@ -20,6 +20,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/presentedcred"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
@@ -138,7 +139,7 @@ func testSignedUserUnblockStartup(t *testing.T, phase string, ownedHome bool) {
 		require.NoError(t, err)
 		block = userapp.NewBlockUserUseCase(primary, repo).WithIdentityLifecycleWriter(admission)
 	}
-	svcs := &services{userHandler: userapp.NewHandler(userapp.NewGetUserUseCase(primary), nil, nil, nil, nil, block,
+	svcs := &services{userHandler: userapp.NewHandler(userapp.NewGetUserUseCase(primary), nil, nil, nil, block,
 		userapp.NewUnblockUserUseCase(primary, ops), nil)}
 	var publicationPin grpc.UnaryServerInterceptor
 	if full {
@@ -153,7 +154,7 @@ func testSignedUserUnblockStartup(t *testing.T, phase string, ownedHome bool) {
 		require.NoError(t, err)
 		svcs.wireGen1UserUnblock(primary, ops, seat, staged)
 	}
-	conn := signedUserUnblockPublicConnection(t, svcs, repo, actor, publicationPin)
+	conn, headers := signedUserUnblockPublicConnection(t, svcs, repo, actor, publicationPin)
 	client := iamv1.NewUserServiceClient(conn)
 	operationClient := operationpb.NewOperationServiceClient(conn)
 	caller := metadata.AppendToOutgoingContext(ctx, "test-verified-unblock-assurance", "2")
@@ -173,7 +174,10 @@ func testSignedUserUnblockStartup(t *testing.T, phase string, ownedHome bool) {
 	require.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
 	require.Nil(t, refused)
 	require.Equal(t, before, counts())
-	stillServing, err := client.Get(caller, &iamv1.GetUserRequest{UserId: actor})
+	get := &iamv1.GetUserRequest{UserId: actor}
+	_, err = client.Get(caller, get)
+	require.Equal(t, codes.NotFound, status.Code(err), "a principal marker alone cannot establish a login")
+	stillServing, err := client.Get(metadata.NewOutgoingContext(ctx, headers), get)
 	require.NoError(t, err)
 	require.Equal(t, actor, stillServing.GetId())
 
@@ -385,21 +389,29 @@ func seedGen1UnblockUsers(t *testing.T, ctx context.Context, owner *pgxpool.Pool
 
 func signedUserUnblockPublicConnection(t *testing.T, svcs *services, ops operations.Repo, actor string,
 	publicationPin grpc.UnaryServerInterceptor,
-) *grpc.ClientConn {
+) (*grpc.ClientConn, metadata.MD) {
 	t.Helper()
+	identity, headers := startupSelfRead(t, actor)
 	credential := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
 		md, _ := metadata.FromIncomingContext(ctx)
+		if len(md.Get(presentedcred.MetadataKey)) != 0 {
+			return identity(ctx, req, info, next)
+		}
 		if assurance := md.Get("test-verified-unblock-assurance"); len(assurance) == 1 {
 			ctx = operations.WithPrincipal(ctx, operations.Principal{Type: "user", ID: actor})
 			ctx = callerorigin.WithAssurance(callerorigin.With(ctx, callerorigin.PresentedCredential), assurance[0])
 		}
+		return next(ctx, req)
+	}
+	pin := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		md, _ := metadata.FromIncomingContext(ctx)
 		if publicationPin != nil && len(md.Get("test-unblock-without-publication-pin")) == 0 {
 			return publicationPin(ctx, req, info, next)
 		}
 		return next(ctx, req)
 	}
 	listener := bufconn.Listen(1 << 20)
-	server := grpc.NewServer(grpc.ChainUnaryInterceptor(credential))
+	server := grpc.NewServer(grpc.ChainUnaryInterceptor(credential, pin))
 	registerPublicServices(server, svcs, ops)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
@@ -407,5 +419,5 @@ func signedUserUnblockPublicConnection(t *testing.T, svcs *services, ops operati
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
-	return conn
+	return conn, headers
 }

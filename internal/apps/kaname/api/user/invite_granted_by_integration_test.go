@@ -34,6 +34,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/pgtest"
 
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 )
@@ -70,7 +71,7 @@ func TestInviteIntegration_ProjectGrantCarriesTheGranter(t *testing.T) {
 			uc := NewInviteUserUseCase(repo, ops, invPrincAllowAll{}).WithInviteMailRateLimit(cmMailLimit, nil)
 			pctx := operations.WithPrincipal(ctx, tc.principal)
 
-			op, err := uc.Execute(pctx, InviteUserInput{
+			op, err := uc.CreateMembership(pctx, membershipapp.CreateInput{
 				AccountID: accID,
 				Email:     domain.Email(email),
 				ProjectID: domain.ProjectID(projID),

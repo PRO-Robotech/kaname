@@ -32,11 +32,13 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/PRO-Robotech/corelib/db/pgfault"
+	"github.com/PRO-Robotech/corelib/tokenpolicy"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -73,7 +75,13 @@ SELECT $1, $2, $3, $4
 // Вторая колонка — семейство выпуска: его читает снятие ключа доступа, чтобы
 // найти сессию вызывающего (kaname#669, Ф13 Р8), — тем же оператором, а не
 // вторым чтением записи выпуска.
-const familyRevokedOfIssuanceSQL = `SELECT family_live IS NOT TRUE, family_id FROM kaname.access_tokens WHERE jti = $1`
+// Срок и индивидуальный отзыв относятся к конкретному выпуску. Отдельная
+// колонка сохраняет независимый ответ на вопрос о семействе.
+const familyRevokedOfIssuanceSQL = `SELECT family_live IS NOT TRUE, family_id,
+    expires_at > statement_timestamp() - make_interval(secs => $2) AND NOT EXISTS (
+        SELECT FROM ONLY kaname.session_revocations r
+        WHERE r.token_jti=$1 AND r.ttl_expires_at>statement_timestamp())
+ FROM kaname.access_tokens WHERE jti = $1`
 
 // sweepExpiredIssuancesSQL — уборка записей, чей токен уже не примет ни одна
 // поверхность. Партией и по часам БАЗЫ, как у соседних уборщиков.
@@ -82,10 +90,23 @@ DELETE FROM kaname.access_tokens
  WHERE ctid IN (
      SELECT ctid FROM kaname.access_tokens
       WHERE expires_at < now() - make_interval(secs => $1)
-      ORDER BY expires_at
+      ORDER BY expires_at, jti
       LIMIT $2
       FOR UPDATE SKIP LOCKED
  )`
+
+const sweepExpiredPersonalIssuancesSQL = `
+DELETE FROM kaname.personal_token_issuances
+ WHERE jti IN (
+     SELECT jti FROM kaname.personal_token_issuances
+      WHERE expires_at < now() - make_interval(secs => $1)
+      ORDER BY expires_at, jti
+      LIMIT $2
+      FOR UPDATE SKIP LOCKED
+ )`
+
+// A one-row budget has no half for a second queue. Alternate its first turn.
+var accessTokenSweepTurn atomic.Uint64
 
 // issuanceTable — таблица записей выпуска так, как её называет сервер в
 // отказе.
@@ -232,7 +253,7 @@ func issuanceRefusal(ctx context.Context, err error, jti, familyID string) error
 // исхода не меняет. Величину слагаемых задаёт реестр уборки
 // (`apps/kaname/retention`), не этот файл.
 //
-// Уровень — названный (`execWriter`), как у каждого писателя порта: строку,
+// Уровень — названный (`beginWriter`), как у каждого писателя порта: строку,
 // которую держит другой (каскад отзыва семейства), уборка пропускает и снимет
 // следующим проходом, а правку строки, зафиксированную после её снимка, при
 // названном уровне перечитывает, а не отказывает сериализацией.
@@ -240,12 +261,47 @@ func (r *OAuthCeremonyRepo) SweepExpiredAccessTokens(ctx context.Context, grace 
 	if batch <= 0 {
 		return 0, false, fmt.Errorf("Illegal argument access_token sweep batch: must be positive")
 	}
-	tag, err := r.execWriter(ctx, sweepExpiredIssuancesSQL, grace.Seconds(), batch)
+	tx, err := r.beginWriter(ctx)
 	if err != nil {
 		return 0, false, wrapPgErr(err, "AccessToken", "")
 	}
-	n := tag.RowsAffected()
-	return n, n == int64(batch), nil
+	defer func() { _ = tx.Rollback(ctx) }()
+	remove := func(sql string, limit int64) (int64, error) {
+		if limit == 0 {
+			return 0, nil
+		}
+		tag, err := tx.Exec(ctx, sql, grace.Seconds(), limit)
+		return tag.RowsAffected(), wrapPgErr(err, "AccessToken.Sweep", "")
+	}
+
+	first, second := sweepExpiredIssuancesSQL, sweepExpiredPersonalIssuancesSQL
+	if batch == 1 && accessTokenSweepTurn.Add(1)%2 == 0 {
+		first, second = second, first
+	}
+	// Give both queues a share and let either use the other's unused quota.
+	// The expiry threshold uses the same transaction time for all deletions.
+	budget := int64(batch)
+	firstQuota := budget - budget/2
+	firstRemoved, err := remove(first, firstQuota)
+	if err != nil {
+		return 0, false, err
+	}
+	secondRemoved, err := remove(second, budget-firstRemoved)
+	if err != nil {
+		return 0, false, err
+	}
+	n := firstRemoved + secondRemoved
+	if firstRemoved == firstQuota && n < budget {
+		extra, err := remove(first, budget-n)
+		if err != nil {
+			return 0, false, err
+		}
+		n += extra
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, false, wrapPgErr(err, "AccessToken", "")
+	}
+	return n, n == budget, nil
 }
 
 // familyRevokedOf — ответ записи выпуска: отозвано ли семейство выпуска с этим
@@ -264,13 +320,14 @@ func familyRevokedOf(ctx context.Context, q rowQuerier, jti string) (bool, error
 type issuance struct {
 	familyRevoked bool
 	familyID      string
+	current       bool
 }
 
 // issuanceOf — запись выпуска единственным оператором чтения
 // (`familyRevokedOfIssuanceSQL`); found=false — записи нет.
 func issuanceOf(ctx context.Context, q rowQuerier, jti string) (issuance, bool, error) {
 	var iss issuance
-	err := q.QueryRow(ctx, familyRevokedOfIssuanceSQL, jti).Scan(&iss.familyRevoked, &iss.familyID)
+	err := q.QueryRow(ctx, familyRevokedOfIssuanceSQL, jti, tokenpolicy.ClockSkew.Seconds()).Scan(&iss.familyRevoked, &iss.familyID, &iss.current)
 	if stderrors.Is(err, pgx.ErrNoRows) {
 		return issuance{}, false, nil
 	}

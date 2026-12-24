@@ -3,8 +3,8 @@
 
 """Case-set для UserService.
 
-Covered RPCs:  Get, List, Invite, Delete + глаголы-действия :block / :unblock /
-  :removeFromAccount (public UserService).
+Covered RPCs: UserService.Get, List, Delete, Block, Unblock, RemoveFromAccount
+  and MembershipService.Create for invitations.
 Not covered here: InternalUserService.Get — an internal-port-only RPC; its route
   census on the platform's listeners is held by
   PRO-Robotech/kacho:gateway/tests/newman/cases/iam-internal-only-check.py.
@@ -31,7 +31,7 @@ CRUD fixture dependency:
   и сверяется гейтом `scripts/case_header_principal_claim_test.py`.
 
   Users are seeded by the stand seed (authz-fixtures) through the sign-in lane.
-  The public Invite flow is tested here as the only public "write" path for users.
+  The cases create invited users through the public MembershipService.Create flow.
 
   crud-fixture extension:
     For IAM-USR-INV-CRUD-OK we Invite a NEW email (invitee-{{runId}}@kacho.local)
@@ -67,14 +67,14 @@ Authz semantics:
   - UserService.List is a scope-filter RPC: returns 200 with only the users of
     accounts where the principal is a member. Non-members get 200 + empty list,
     NOT 403. Anonymous → 401 (IAM anti-anonymous interceptor).
-  - UserService.Invite is gated (CanInviteUsers = editor on account).
+  - MembershipService.Create requires editor on the target account.
   - UserService.Delete is per-resource-gated (owner can delete their own users).
 
 Test-first note (strict TDD):
   These cases are written RED-first. They will fail until the corresponding
-  UserService RPCs are correctly implemented. Do not weaken assertions.
+  RPCs are correctly implemented. Do not weaken assertions.
 
-verifies: UserService.List scope-filter and UserService.Invite acceptance
+verifies: UserService.List scope-filter and MembershipService.Create acceptance
 scenarios from iam-user.py spec.
 """
 
@@ -139,7 +139,7 @@ def _invite_probe(var: str, email_tag: str, with_grant: bool = True, email: str 
     }
     if with_grant:
         # `role_id` обязателен ТОГДА И ТОЛЬКО ТОГДА, когда назван `project_id`
-        # (см. InviteUserInput): половина пары — синхронный INVALID_ARGUMENT.
+        # (см. CreateMembershipRequest): половина пары — синхронный INVALID_ARGUMENT.
         body["projectId"] = "{{projectA1Id}}"
         body["roleId"] = ROLE_VIEW
     name = f"invite-{email_tag}"
@@ -151,7 +151,7 @@ def _invite_probe(var: str, email_tag: str, with_grant: bool = True, email: str 
     if retry_unapplied:
         initial.append("if (pm.response.code !== 200) return;")
     initial.extend([*assert_iam_operation_envelope(), *save_from_response("j.id", op_var)])
-    request = Step(name=name, method="POST", path="/iam/v1/users:invite", body=body,
+    request = Step(name=name, method="POST", path="/iam/v1/memberships", body=body,
                    auth="jwtAccountAdminAStepUp", test_script=initial)
     if not retry_unapplied:
         return confirmed_invitation(
@@ -376,7 +376,7 @@ CASES.append(Case(
         Step(
             name="invite-inv-to-b",
             method="POST",
-            path="/iam/v1/users:invite",
+            path="/iam/v1/memberships",
             body={"accountId": "{{accountBId}}", "email": "auth-test-invitee@example.com"},
             auth="jwtAccountAdminB",
             test_script=[
@@ -539,8 +539,8 @@ CASES.append(Case(
 
 # ---------------------------------------------------------------------------
 # IAM-USR-INV-CRUD-OK — Invite new user to accountAId → Operation done
-# Invite is the public flow: POST /iam/v1/users:invite.
-# Creates a new User record (or returns existing) and creates an AccessBinding.
+# MembershipService.Create resolves the person by email and creates the membership
+# and project AccessBinding atomically.
 # ---------------------------------------------------------------------------
 
 CASES.append(Case(
@@ -553,12 +553,9 @@ CASES.append(Case(
             Step(
                 name="invite",
                 method="POST",
-                path="/iam/v1/users:invite",
+                path="/iam/v1/memberships",
                 body={
-                    # project_id is required when role_id is set
-                    # (server enforces project_id/role_id pair per proto
-                    # user_service.proto:117-133 + invite.go:118-123). Mirrors the
-                    # workspace fixture invite_body which always sends all 4 fields.
+                    # CreateMembershipRequest requires project_id and role_id together.
                     "accountId": "{{accountAId}}",
                     "projectId": "{{projectA1Id}}",
                     "email": "invitee-{{runId}}@kacho.local",
@@ -645,8 +642,8 @@ CASES.append(Case(
         Step(
             name="invite-bad-email",
             method="POST",
-            path="/iam/v1/users:invite",
-            body={"accountId": "{{accountAId}}", "email": "not-a-valid-email", "roleId": ROLE_VIEW},
+            path="/iam/v1/memberships",
+            body={"accountId": "{{accountAId}}", "email": "not-a-valid-email"},
             auth="jwtAccountAdminA",
             test_script=[
                 *assert_status(400),
@@ -720,7 +717,7 @@ CASES.append(Case(
         Step(
             name="invite-bad-role",
             method="POST",
-            path="/iam/v1/users:invite",
+            path="/iam/v1/memberships",
             body={"accountId": "{{accountAId}}", "projectId": "{{projectA1Id}}",
                   "email": "badrole-{{runId}}@kacho.local", "roleId": "rol00000000000notfnd"},
             auth="jwtAccountAdminA",
@@ -792,7 +789,7 @@ CASES.append(Case(
             Step(
                 name="invite-first",
                 method="POST",
-                path="/iam/v1/users:invite",
+                path="/iam/v1/memberships",
                 body={"accountId": "{{accountBId}}", "email": "reinv-{{runId}}@kacho.local"},
                 auth="jwtAccountAdminB",
                 test_script=[
@@ -816,7 +813,7 @@ CASES.append(Case(
             Step(
                 name="reinvite-same-email",
                 method="POST",
-                path="/iam/v1/users:invite",
+                path="/iam/v1/memberships",
                 body={"accountId": "{{accountBId}}", "email": "reinv-{{runId}}@kacho.local"},
                 auth="jwtAccountAdminB",
                 test_script=[
@@ -839,7 +836,7 @@ CASES.append(Case(
         Step(
             name="invite-with-grant",
             method="POST",
-            path="/iam/v1/users:invite",
+            path="/iam/v1/memberships",
             body={"accountId": "{{accountBId}}", "projectId": "{{projectB1Id}}",
                   "email": "reinv-{{runId}}@kacho.local", "roleId": ROLE_VIEW},
             auth="jwtAccountAdminB",
@@ -854,7 +851,7 @@ CASES.append(Case(
         Step(
             name="reinvite-duplicate-grant",
             method="POST",
-            path="/iam/v1/users:invite",
+            path="/iam/v1/memberships",
             body={"accountId": "{{accountBId}}", "projectId": "{{projectB1Id}}",
                   "email": "reinv-{{runId}}@kacho.local", "roleId": ROLE_VIEW},
             auth="jwtAccountAdminB",
@@ -884,8 +881,8 @@ CASES.append(Case(
         Step(
             name="invite-anon",
             method="POST",
-            path="/iam/v1/users:invite",
-            body={"accountId": "{{accountAId}}", "email": "anon@kacho.local", "roleId": ROLE_VIEW},
+            path="/iam/v1/memberships",
+            body={"accountId": "{{accountAId}}", "email": "anon@kacho.local"},
             auth="anonymous",
             test_script=[
                 "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
@@ -899,7 +896,7 @@ CASES.append(Case(
 
 # ---------------------------------------------------------------------------
 # IAM-USR-INV-AUTHZ-NONADMIN-DENY — Invite as jwtNoBindings (no editor on accountA) → 403
-# CanInviteUsers = Check editor on account. NOB has no binding on accountA → denied.
+# MembershipService.Create checks editor on accountA. NOB has no binding there.
 # ---------------------------------------------------------------------------
 
 CASES.append(Case(
@@ -911,8 +908,8 @@ CASES.append(Case(
         Step(
             name="invite-nonadmin",
             method="POST",
-            path="/iam/v1/users:invite",
-            body={"accountId": "{{accountAId}}", "email": "nonadmin-inv@kacho.local", "roleId": ROLE_VIEW},
+            path="/iam/v1/memberships",
+            body={"accountId": "{{accountAId}}", "email": "nonadmin-inv@kacho.local"},
             auth="jwtNoBindings",
             test_script=[
                 "pm.test('NONADMIN: status 403', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(403));",
@@ -1103,7 +1100,7 @@ CASES.append(Case(
             Step(
                 name="seed-deletable-user",
                 method="POST",
-                path="/iam/v1/users:invite",
+                path="/iam/v1/memberships",
                 # No roleId ⇒ no AccessBinding ⇒ nothing for the RESTRICT guard to hold.
                 body={"accountId": "{{accountAId}}", "email": "dele-{{runId}}@kacho.local"},
                 auth="jwtAccountAdminA",
@@ -1174,7 +1171,7 @@ CASES.append(Case(
             Step(
                 name="seed-bound-user",
                 method="POST",
-                path="/iam/v1/users:invite",
+                path="/iam/v1/memberships",
                 # No roleId ⇒ no binding yet and no own account; the binding is granted below.
                 body={"accountId": "{{accountAId}}", "email": "dlbound-{{runId}}@kacho.local"},
                 auth="jwtAccountAdminA",
@@ -2843,7 +2840,7 @@ CASES.append(Case(
             Step(
                 name="dual-invite-account-a",
                 method="POST",
-                path="/iam/v1/users:invite",
+                path="/iam/v1/memberships",
                 body={"accountId": "{{accountAId}}", "email": _DUAL_EMAIL},
                 auth="jwtAccountAdminA",
                 test_script=[
@@ -2867,7 +2864,7 @@ CASES.append(Case(
             Step(
                 name="dual-invite-account-b",
                 method="POST",
-                path="/iam/v1/users:invite",
+                path="/iam/v1/memberships",
                 body={"accountId": "{{accountBId}}", "email": _DUAL_EMAIL},
                 auth="jwtAccountAdminB",
                 test_script=[
