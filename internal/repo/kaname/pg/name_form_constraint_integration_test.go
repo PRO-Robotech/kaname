@@ -144,6 +144,16 @@ func TestIntegration_IAM_NameFormConstraintIsEnforced(t *testing.T) {
 						}
 				},
 			},
+			{
+				Name: "external_issuers",
+				Row: func(name string, seq int) (string, []any) {
+					id := fmt.Sprintf("wip_nf%014d", seq)
+					return `INSERT INTO kaname.external_issuers
+					            (id, account_id, name, issuer, profile, assertion_audience, etag)
+					        VALUES ($1, $2, $3, 'https://issuer.example.test', 'KUBERNETES', $4, 'v1')`,
+						[]any{id, acc, name, fmt.Sprintf("https://kaname.internal/r4/%s/%s", acc, id)}
+				},
+			},
 		},
 		// Таблицы схемы со столбцом имени, которым форма НЕ ставится осознанно.
 		Excluded: map[string]string{

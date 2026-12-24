@@ -2150,10 +2150,13 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			admission.report(admissionCtx, logger)
 			return nil
 		},
-		// Р4 invalidation watcher: сбрасывает кэш положительных вердиктов
+		// Р4 invalidation watcher: активен только при включённой полосе RFC 8693
+		// workload token-exchange; сбрасывает кэш положительных вердиктов
 		// presentedcred при любом событии отзыва федерации или разрыве последовательности.
+		// При выключенной полосе наблюдатель не стартует, чтобы не сбрасывать кэш
+		// человеческих токенов при временной недоступности БД (authz-failclosed).
 		func() error {
-			if presentedReader == nil {
+			if presentedReader == nil || !cfg.AuthN.ClientToken.WorkloadFederationExchangeEnabled {
 				return nil
 			}
 			watcher := workloadfed.NewInvalidationWatcher(workloadfed.InvalidationWatcherConfig{

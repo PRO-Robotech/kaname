@@ -34,14 +34,14 @@
     "module": "github.com/PRO-Robotech/corelib@v1.17.0"
   },
   "gatewaySources": {
-    "cmd/kaname/serve.go": "2b9e9bb077adc3adb14d39d0c7f0f18af6888d9a0af20eb82707b432937a007c",
+    "cmd/kaname/serve.go": "64418c9145269326068e870a7cec6669aee66f1072a275b52a6b0b5f4928bef3",
     "go.mod": "1196ad17a07c3f7fc61bd29a4fdb97490edaeaf31eb2131a9fe879e01812b57c",
     "go.sum": "19ab1732c89b37ad7832559c3fe0cacdf4d184bfb64476665b3502756f021aaf",
     "internal/restfront/front.go": "706b03d27cba1f791cfb6526089911341e5d01fc02642b5a96b3957cf91289cc",
     "internal/restfront/registration.go": "f8821e0c5ca7575736d8cae231c971d7b5d3f7223bc2393c42f146cf43a0bf7a",
     "pkg/api/kaname/cloud/iam/v1/access_binding_service.pb.gw.go": "62929f5f0cb137a25a747180f204d15d98f5acba84aa17747773752a690c021d",
     "pkg/api/kaname/cloud/iam/v1/access_key_service.pb.gw.go": "9e7e2493549ceae42b6ac2432dfedbd844e11fdf1396e8bcb7cf6d6dfb8eedbe",
-    "pkg/api/kaname/cloud/iam/v1/account_service.pb.gw.go": "7464b49e3d45154e0692049df21a9aa33cad315ba754f1c28a12329980198d3a",
+    "pkg/api/kaname/cloud/iam/v1/account_service.pb.gw.go": "22d3c083b3bb987a46ad4d09724ab2fa05f66c8c60e09f4a336e615cccf9913c",
     "pkg/api/kaname/cloud/iam/v1/authorize_service.pb.gw.go": "28ef5d3489dafa27c3b7818cefc6ead98f0799b41f2cd36cba618d110b5802f2",
     "pkg/api/kaname/cloud/iam/v1/catalog_publication_service.pb.gw.go": "0bca719f37352eb98270654bd33ed8e78d0b841519542d9dccef6dae237be21a",
     "pkg/api/kaname/cloud/iam/v1/child_registration_service.pb.gw.go": "6086e0f75f6d2ca234925cb8c34404da29430100380ffd4bfcbc0f01ed2f7ac9",

@@ -15,13 +15,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
-	"github.com/PRO-Robotech/kaname/internal/callerorigin"
+	"github.com/PRO-Robotech/kaname/internal/edgecredential"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -33,15 +34,20 @@ func (m staticRelationChecker) Check(_ context.Context, subject, relation, objec
 	return m[subject+"#"+relation+"@"+object], nil
 }
 
-func wave4UserCtx(userID, acr, sessionID string) context.Context {
+func (m staticRelationChecker) BatchCheckWithContext(_ context.Context, subject, relation string, objects []string, _ map[string]any) ([]bool, error) {
+	out := make([]bool, len(objects))
+	for i, obj := range objects {
+		out[i] = m[subject+"#"+relation+"@"+obj]
+	}
+	return out, nil
+}
+
+func wave4UserCtx(userID, acr string) context.Context {
 	p := operations.Principal{Type: "user", ID: userID}
 	ctx := operations.WithPrincipal(context.Background(), p)
 	ctx = grpcsrv.WithTrustedPrincipal(ctx, p, true)
 	ctx = grpcsrv.WithTrustedACR(ctx, acr, true)
-	if sessionID != "" {
-		ctx = callerorigin.WithSessionID(ctx, sessionID)
-	}
-	return ctx
+	return edgecredential.From(metadata.NewIncomingContext(ctx, metadata.MD{}))
 }
 
 // TestIntegration_Wave4AccountUpdateIdempotencyAndGetVisibility verifies on real
@@ -97,7 +103,7 @@ func TestIntegration_Wave4AccountUpdateIdempotencyAndGetVisibility(t *testing.T)
 	require.NoError(t, err)
 	pubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER}))
 
-	ownerCtx := wave4UserCtx(string(ownerID), "2", "ses_w4_owner")
+	ownerCtx := wave4UserCtx(string(ownerID), "2")
 
 	// 1. Create issuer with idempotency_key -> succeeds atomically.
 	createReq := &iamv1.UpdateAccountRequest{
@@ -267,7 +273,7 @@ func TestIntegration_Wave4AccountUpdateIdempotencyAndGetVisibility(t *testing.T)
 	require.NoError(t, err)
 
 	// Viewer has v_list ONLY on sa1 -> sees count 1 on providerID; owner has v_list on both -> sees 2.
-	viewerCtx := wave4UserCtx(string(viewerID), "1", "ses_w4_viewer")
+	viewerCtx := wave4UserCtx(string(viewerID), "1")
 	vGet, err := handler.Get(viewerCtx, &iamv1.GetAccountRequest{
 		AccountId:                string(acc.ID),
 		IncludeExternalIssuers:   true,
