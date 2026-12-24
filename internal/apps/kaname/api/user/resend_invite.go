@@ -134,7 +134,7 @@ func (uc *ResendInviteUseCase) Execute(ctx context.Context, userID domain.UserID
 
 	principal := operations.PrincipalFromContext(ctx)
 	operations.Run(ctx, runner, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		return uc.doResendWithChange(operations.WithPrincipal(ctx, principal), row, accountID, change)
+		return uc.doResend(operations.WithPrincipal(ctx, principal), row, accountID, change)
 	})
 	return &op, nil
 }
@@ -186,11 +186,7 @@ func (uc *ResendInviteUseCase) readResendableInvite(ctx context.Context, users p
 
 // doResend — асинхронная часть: намерение в очередь ОДНОЙ транзакцией, с
 // ограничением частоты у писателя.
-func (uc *ResendInviteUseCase) doResend(ctx context.Context, row domain.User, accountID domain.AccountID) (*anypb.Any, error) {
-	return uc.doResendWithChange(ctx, row, accountID, nil)
-}
-
-func (uc *ResendInviteUseCase) doResendWithChange(ctx context.Context, row domain.User, accountID domain.AccountID, change kaname.MembershipChange) (*anypb.Any, error) {
+func (uc *ResendInviteUseCase) doResend(ctx context.Context, row domain.User, accountID domain.AccountID, change *operationchange.MemberAction) (*anypb.Any, error) {
 	type resendResult struct {
 		queued bool
 		reply  *anypb.Any
@@ -201,7 +197,7 @@ func (uc *ResendInviteUseCase) doResendWithChange(ctx context.Context, row domai
 			current := row
 			if change != nil {
 				var err error
-				finish, err = change(ctx, w, row.ID, accountID)
+				finish, err = change.Begin(ctx, w, row.ID, accountID)
 				if err != nil {
 					return resendResult{}, err
 				}

@@ -423,6 +423,26 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 			return kaname.ErrAuthorityClassificationChanged
 		}
 	}
+	// Acquire every operation and login lock before reading the decision
+	// clock. The mutation port is exposed only after all grant checks.
+	facade := &inviteMutationFacade{InviteMutationEffects: w, intent: in, identity: identity}
+	if in.Operation != nil {
+		stage = "hold-invite-operation"
+		command, ok := in.Operation.(*accountMemberOperation)
+		if !ok || command == nil {
+			return kaname.ErrSourceUnconfirmed
+		}
+		// Share the authority plan's budget even before protectPolicyPlan
+		// attaches the protected native read boundary to this writer.
+		w.producerBudget = plan.nativeBudget
+		facade.held, err = command.attempt(facade, string(identity.recipient))
+		if err != nil {
+			return err
+		}
+		if err = facade.held.hold(ctx); err != nil {
+			return err
+		}
+	}
 	var hierarchyProjections, bindingProjections map[domain.RoleID]bool
 	stage = "hold-policy"
 	if err = p.policy.protectPolicyPlan(ctx, w, plan); err != nil {
@@ -454,6 +474,9 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 		}
 	}
 	stage = "authorize-invite"
+	if facade.held != nil {
+		w.startAuthorityWindow(in.Actor)
+	}
 	// The target, not a returning person's home, owns this invitation.
 	if err = w.requireActiveEffect(ctx, in.AccountID, plan.nativeBudget); err != nil {
 		return err
@@ -540,6 +563,12 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 		return iamerr.Wrapf(iamerr.ErrAlreadyExists, "%s", duplicateBindingGrantText(string(current.recipient), scope))
 	}
 	stage = "apply-invite"
+	if facade.held != nil {
+		if err = w.commandWindow.seal(w, in.Actor); err != nil {
+			return err
+		}
+		facade.held.proof = w.commandWindow
+	}
 	if origin != nil {
 		if err = chargeNativePolicyBudget(plan.nativeBudget, inviteServiceOriginWriteProbes, inviteServiceOriginWriteProbes); err != nil {
 			return err
@@ -549,15 +578,10 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 		}
 	}
 	prepared := &preparedInvite{recipient: identity.recipient, binding: binding, at: w.fence.decisionAt}
-	facade := &inviteMutationFacade{
-		InviteMutationEffects: w,
-		bindings:              &inviteBindingWriter{WriterIface: semantic.AccessBindingsW(), prepared: prepared},
-		intent:                in,
-		identity:              identity,
-		expiresAt:             issuedExpiry,
-		insertPending:         w.UsersW().InsertPending,
-		serviceOrigin:         origin,
-	}
+	facade.bindings = &inviteBindingWriter{WriterIface: semantic.AccessBindingsW(), prepared: prepared}
+	facade.expiresAt = issuedExpiry
+	facade.insertPending = w.UsersW().InsertPending
+	facade.serviceOrigin = origin
 	if err = body(ctx, facade, prepared); err != nil {
 		return err
 	}
@@ -579,6 +603,9 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 	if err = ctx.Err(); err != nil {
 		return err
 	}
+	if facade.held != nil && facade.completeChange == nil {
+		return kaname.ErrSourceUnconfirmed
+	}
 	if facade.completeChange != nil {
 		if err = facade.completeChange(ctx); err != nil {
 			return err
@@ -598,6 +625,7 @@ func normalizeInviteProjectRenewalDenial(err error, renewalDenied bool) error {
 // Embedded порт намеренно узкий: lifecycle owner не становится частью callback.
 type inviteMutationFacade struct {
 	kaname.InviteMutationEffects
+	held               *memberAttempt
 	completeChange     func(context.Context) error
 	bindings           ab.WriterIface
 	intent             kaname.InviteDecisionIntent

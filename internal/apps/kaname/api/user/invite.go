@@ -427,7 +427,7 @@ func (uc *InviteUserUseCase) assertRoleAssignableOnProject(
 }
 
 // run создаёт членство в транзакции и материализует выдачи после коммита.
-func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in membershipapp.CreateInput, change kanamerepo.MembershipChange) (*anypb.Any, error) {
+func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in membershipapp.CreateInput, change *operationchange.MemberAction) (*anypb.Any, error) {
 	candidateID, invitedBy := adm.candidateUserID, adm.invitedBy
 	dn := in.DisplayName
 	if dn == "" {
@@ -458,7 +458,7 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in membersh
 				recipient = prepared.RecipientID()
 			}
 			var err error
-			finish, err = change(ctx, w, recipient, in.AccountID)
+			finish, err = change.Begin(ctx, w, recipient, in.AccountID)
 			if err != nil {
 				return inviteTxResult{}, err
 			}
@@ -700,6 +700,7 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in membersh
 		}
 		p := operations.PrincipalFromContext(ctx)
 		intent := InviteDecisionIntent{
+			Operation:                         change.Admission(),
 			Actor:                             domain.Subject{Type: domain.SubjectType(p.Type), ID: domain.SubjectID(p.ID)},
 			CandidateUserID:                   candidateID,
 			AccountID:                         in.AccountID,

@@ -640,7 +640,7 @@ func Ask(ctx context.Context, q pgx.Tx, in Query) (Verdict, Grounds, error) {
 		return Unknown, g, err
 	}
 	if isGrantCapabilityType(in.ObjectType) {
-		return askGrantCapability(ctx, q, in)
+		return askGrantCapability(ctx, q, in, nil)
 	}
 	// Имя каталога читается ПЕРЕД выбором оси: ось выбирается по нему же
 	// (kacho#2036), и второго чтения каталога ради неё не заводится.

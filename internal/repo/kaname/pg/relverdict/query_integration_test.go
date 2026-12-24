@@ -20,6 +20,7 @@ package relverdict_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/iampgtest"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/kaname/internal/authzmap"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 )
 
@@ -246,6 +248,56 @@ func TestAsk_BindingOnAncestorAllows(t *testing.T) {
 		if outside != relverdict.Deny {
 			t.Errorf("выдача на один проект достала объект другого: %v", outside)
 		}
+	})
+}
+
+func TestAdministrativeNativeGrantObservesExpiryOnlyForSQLCarrier(t *testing.T) {
+	withTx(t, func(ctx context.Context, tx pgx.Tx) {
+		seedTenant(t, ctx, tx)
+		seedRole(t, ctx, tx, "rol-view", "vpc_network", "get", "anchor", "{}")
+		exec(t, ctx, tx, `INSERT INTO kaname.resource_parent_edge(object_type, object_id, parent_type, parent_id, depth)
+ VALUES ('vpc_network', 'net-1', 'project', 'prj-1', 1)`)
+		exec(t, ctx, tx, `INSERT INTO kaname.access_bindings(id, subject_type, subject_id, role_id, resource_type, resource_id, status)
+ VALUES ('acb-1', 'user', 'usr-1', 'rol-view', 'project', 'prj-1', 'ACTIVE')`)
+		exec(t, ctx, tx, `INSERT INTO kaname.access_binding_subjects(binding_id, subject_type, subject_id) VALUES ('acb-1', 'user', 'usr-1')`)
+		plans, err := authzmodel.New(authzmodel.DSL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decisionAt := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+		expiresAt := decisionAt.Add(time.Hour + 123456*time.Microsecond)
+		allowGrant := true
+		asker := relverdict.NewAdministrativeAsker(tx, plans, func() time.Time { return decisionAt },
+			func(_ context.Context, fact relverdict.AdministrativeFact, _ *relverdict.AdministrativeReadBudget) (bool, error) {
+				if fact.ObjectType == "" {
+					return allowGrant, nil
+				}
+				return fact.ObjectType == "vpc_network" && fact.ObjectID == "net-1" && fact.Relation == "v_get", nil
+			})
+		var observed []time.Time
+		asker.ObserveGrantExpiry(func(expiry time.Time) { observed = append(observed, expiry) })
+		check := func(wantAllowed bool, wantExpiry ...time.Time) {
+			t.Helper()
+			observed = nil
+			allowed, err := asker.Allowed(ctx, "user:usr-1", "vpc_network", "net-1", "v_get", nil)
+			if err != nil || allowed != wantAllowed || len(observed) != len(wantExpiry) {
+				t.Fatalf("at %s: allowed=%v observed=%v err=%v", decisionAt, allowed, observed, err)
+			}
+			if len(wantExpiry) != 0 && !observed[0].Equal(wantExpiry[0]) {
+				t.Fatalf("observed expiry %s, want %s", observed[0], wantExpiry[0])
+			}
+		}
+		check(true, time.Time{})
+		exec(t, ctx, tx, `UPDATE kaname.access_bindings SET expires_at=$1 WHERE id='acb-1'`, expiresAt)
+		check(true, expiresAt)
+		allowGrant = false
+		check(false)
+		allowGrant = true
+		decisionAt = expiresAt
+		check(false)
+		exec(t, ctx, tx, `INSERT INTO kaname.relation_fact(object_type, object_id, relation, subject)
+ VALUES ('vpc_network', 'net-1', 'v_get', 'user:usr-1')`)
+		check(true)
 	})
 }
 

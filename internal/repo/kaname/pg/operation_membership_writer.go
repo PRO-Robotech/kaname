@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
@@ -21,6 +22,7 @@ type memberAttempt struct {
 	user   string
 	w      *authorityWriteTx
 	invite *inviteMutationFacade
+	proof  *commandAuthorityWindow
 }
 
 // Reuse the writer's actual barrier. A plain writer has the exclusive
@@ -147,6 +149,8 @@ func (a *memberAttempt) authorize(ctx context.Context, final bool) error {
 	// original actor before any new membership exists. Self-removal similarly
 	// has to use its pre-image because the action removes the actor's pair.
 	if a.kind != inviteMember && !selfChange {
+		actor := domain.Subject{Type: domain.SubjectType(a.actor.Type), ID: domain.SubjectID(a.actor.ID)}
+		a.w.startAuthorityWindow(actor)
 		relation := "editor"
 		if a.kind == removeMember {
 			relation = "member_remover"
@@ -159,6 +163,10 @@ func (a *memberAttempt) authorize(ctx context.Context, final bool) error {
 		if !allowed {
 			return authzguard.PermissionDenied()
 		}
+		if err = a.w.commandWindow.seal(a.w, actor); err != nil {
+			return err
+		}
+		a.proof = a.w.commandWindow
 	}
 	if final && a.kind == resendMember {
 		var live bool
@@ -173,29 +181,41 @@ func (a *memberAttempt) authorize(ctx context.Context, final bool) error {
 			return iamerr.ErrFailedPrecondition
 		}
 	}
-	if a.actor.Type == "service_account" {
+	if final || a.actor.Type == "service_account" {
 		return nil
 	}
 	return a.freshLogin(ctx)
 }
 
 // The original login and its revocation coordinates are locked. Check time
-// again after any wait for mail quota. A newly authenticated ACR2/3 session
-// or a recorded fresh TOTP step-up supplies the bounded proof. A bearer
-// rotation or profile edit must not reset that clock.
-func (a *memberAttempt) freshLogin(ctx context.Context) error {
-	var fresh bool
-	err := a.w.tx.QueryRow(ctx, `WITH moment AS MATERIALIZED (SELECT clock_timestamp() AS ts)
- SELECT EXISTS (SELECT FROM ONLY kaname.human_sessions s CROSS JOIN moment
+// again after any wait for mail quota. An initial high-assurance login or
+// a specific successful step-up supplies the bounded proof. A bearer
+// rotation or profile edit must not reset any of these clocks.
+const memberLoginSQL = `WITH moment AS MATERIALIZED (SELECT clock_timestamp() AS ts),
+ eligible AS MATERIALIZED (
+ SELECT ts, ($4::text='service_account' OR ($4::text='user' AND EXISTS (
+ SELECT FROM ONLY kaname.human_sessions s
  JOIN ONLY kaname.users u ON u.id=$1 AND u.invite_status='ACTIVE' AND u.email_verified_at IS NOT NULL
  WHERE s.id=$2 AND s.user_id=$1 AND s.ended_at IS NULL AND s.expires_at>ts
  AND s.assurance_level IN ('2','3')
- AND ((s.authenticated_at BETWEEN ts-interval '300 seconds' AND ts
-       AND ('webauthn'=ANY(s.presented_methods) OR s.presented_methods @> ARRAY['password','lookup_secret']))
+ AND NOT EXISTS (SELECT FROM ONLY kaname.user_token_revocations r
+                 WHERE r.user_id=s.user_id AND r.revoke_before>=s.authenticated_at)
+ AND (('webauthn'=ANY(s.presented_methods)
+       AND s.webauthn_verified_at >= s.authenticated_at
+       AND s.webauthn_verified_at BETWEEN ts-interval '300 seconds' AND ts)
+      OR (s.presented_methods @> ARRAY['password','lookup_secret']
+          AND s.lookup_secret_verified_at >= s.authenticated_at
+          AND s.lookup_secret_verified_at BETWEEN ts-interval '300 seconds' AND ts)
       OR kaname.account_access_factor_current($1,$2,ts))
  AND ($3='' OR EXISTS (SELECT FROM ONLY kaname.access_tokens t
       JOIN ONLY kaname.token_families f ON f.id=t.family_id AND f.user_id=s.user_id AND f.session_id=s.id
-      WHERE t.jti=$3 AND t.family_live AND t.expires_at>ts)))`, a.actor.ID, a.login.session, a.login.issuance).Scan(&fresh)
+      WHERE t.jti=$3 AND t.family_live AND t.expires_at>ts))))) AS fresh
+ FROM moment) `
+
+func (a *memberAttempt) freshLogin(ctx context.Context) error {
+	var fresh bool
+	err := a.w.tx.QueryRow(ctx, memberLoginSQL+`SELECT fresh FROM eligible`,
+		a.actor.ID, a.login.session, a.login.issuance, a.actor.Type).Scan(&fresh)
 	if err != nil {
 		return err
 	}

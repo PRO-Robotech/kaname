@@ -11,4 +11,6 @@ import (
 
 // MembershipChange opens a single attempt after the writer has selected
 // the recipient. The original account, command and login are bound at admission.
-type MembershipChange func(context.Context, InviteMutationEffects, domain.UserID, domain.AccountID) (FinishResourceChange, error)
+type MembershipChange interface {
+	Begin(context.Context, InviteMutationEffects, domain.UserID, domain.AccountID) (FinishResourceChange, error)
+}

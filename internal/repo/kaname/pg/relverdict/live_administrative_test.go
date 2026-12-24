@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func TestAdministrativeQueryRetainsNativeArmsAndPagesExactFacts(t *testing.T) {
@@ -33,6 +35,28 @@ func TestAdministrativeQueryRetainsNativeArmsAndPagesExactFacts(t *testing.T) {
 			if !strings.Contains(public, "b.expires_at > now()") || strings.Contains(public, "$19") {
 				t.Fatal("public read template changed")
 			}
+			withExpiry, err := administrativeQuerySQLWithExpiry(axis, nested, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plain := strings.NewReplacer(", b.expires_at AS grant_expires_at", "", ", src.grant_expires_at", "", "f.subject, NULL::timestamptz\n      FROM kaname.relation_fact f", "f.subject\n      FROM kaname.relation_fact f").Replace(withExpiry)
+			if plain == withExpiry || plain != sql || strings.Count(withExpiry, "grant_expires_at") != 2 {
+				t.Fatal("grant expiry must only change the result projection")
+			}
+		}
+	}
+}
+
+func TestReportGrantExpiryOnlyReportsValidExpiry(t *testing.T) {
+	decisionAt := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, expiry := range []pgtype.Timestamptz{
+		{Time: decisionAt, Valid: true},
+		{Time: decisionAt.Add(-time.Microsecond), Valid: true},
+		{InfinityModifier: pgtype.Infinity, Valid: true},
+	} {
+		err := reportGrantExpiry(func(time.Time) { t.Error("reported an invalid grant expiry") }, expiry, decisionAt)
+		if !errors.Is(err, ErrAdministrativeSourceUnconfirmed) {
+			t.Fatalf("expected unconfirmed source, got %v", err)
 		}
 	}
 }

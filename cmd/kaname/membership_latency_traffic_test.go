@@ -14,16 +14,17 @@ import (
 )
 
 type membershipLatencyLoadCounts struct {
-	Offered          int64 `json:"offered"`
-	Sent             int64 `json:"sent"`
-	Succeeded        int64 `json:"succeeded"`
-	Dropped          int64 `json:"dropped"`
-	SchedulerDropped int64 `json:"scheduler_dropped"`
-	CapacityDropped  int64 `json:"capacity_dropped"`
-	Failed           int64 `json:"failed"`
-	MaxDispatchLagNS int64 `json:"max_dispatch_lag_ns"`
-	TotalRPCNS       int64 `json:"total_rpc_ns"`
-	MaxRPCNS         int64 `json:"max_rpc_ns"`
+	Offered          int64          `json:"offered"`
+	Sent             int64          `json:"sent"`
+	Succeeded        int64          `json:"succeeded"`
+	Dropped          int64          `json:"dropped"`
+	SchedulerDropped int64          `json:"scheduler_dropped"`
+	CapacityDropped  int64          `json:"capacity_dropped"`
+	Failed           int64          `json:"failed"`
+	ErrorCodes       map[string]int `json:"error_codes,omitempty"`
+	MaxDispatchLagNS int64          `json:"max_dispatch_lag_ns"`
+	TotalRPCNS       int64          `json:"total_rpc_ns"`
+	MaxRPCNS         int64          `json:"max_rpc_ns"`
 }
 
 func (c *membershipLatencyLoadCounts) add(other membershipLatencyLoadCounts) {
@@ -34,6 +35,12 @@ func (c *membershipLatencyLoadCounts) add(other membershipLatencyLoadCounts) {
 	c.SchedulerDropped += other.SchedulerDropped
 	c.CapacityDropped += other.CapacityDropped
 	c.Failed += other.Failed
+	if len(other.ErrorCodes) > 0 && c.ErrorCodes == nil {
+		c.ErrorCodes = make(map[string]int, len(other.ErrorCodes))
+	}
+	for code, count := range other.ErrorCodes {
+		c.ErrorCodes[code] += count
+	}
 	c.MaxDispatchLagNS = max(c.MaxDispatchLagNS, other.MaxDispatchLagNS)
 	c.TotalRPCNS += other.TotalRPCNS
 	c.MaxRPCNS = max(c.MaxRPCNS, other.MaxRPCNS)
@@ -73,8 +80,12 @@ func (w membershipLatencyWindow) balanced() bool {
 	for i, c := range w.Replicas {
 		// The first tick goes to replica zero, even when it is dropped.
 		expected := (scheduled + int64(1-i)) / 2
+		var failed int64
+		for _, count := range c.ErrorCodes {
+			failed += int64(count)
+		}
 		if c.Offered != expected || c.Offered != c.Sent+c.Dropped || c.Dropped != c.SchedulerDropped+c.CapacityDropped ||
-			c.Sent != c.Succeeded+c.Failed {
+			c.Sent != c.Succeeded+c.Failed || c.Failed != failed {
 			return false
 		}
 	}
@@ -264,6 +275,7 @@ func (t *membershipLatencyTraffic) dispatch(ctx context.Context, node membership
 	counts.MaxRPCNS = max(counts.MaxRPCNS, rpcNS)
 	if code != codes.OK {
 		counts.Failed++
+		recordMembershipProbeError(&counts.ErrorCodes, code)
 		return
 	}
 	counts.Succeeded++
@@ -289,10 +301,12 @@ func TestMembershipLatencyAccountsForUnsentTail(t *testing.T) {
 func TestMembershipLatencyGapRestartsDenialWindow(t *testing.T) {
 	replica := membershipLatencyReplica{FirstDenialNS: -1, LastDenialNS: -1}
 	limit := time.Second.Nanoseconds()
-	replica.recordAProbe(codes.NotFound, (100 * time.Millisecond).Nanoseconds(), limit)
-	replica.recordAProbe(codes.NotFound, (200 * time.Millisecond).Nanoseconds(), limit)
-	replica.recordAProbe(codes.NotFound, (1400 * time.Millisecond).Nanoseconds(), limit)
+	replica.recordAProbe(codes.NotFound, (100 * time.Millisecond).Nanoseconds(), 0, limit)
+	replica.recordAProbe(codes.NotFound, (200 * time.Millisecond).Nanoseconds(), 0, limit)
+	replica.recordAProbe(codes.NotFound, (1400 * time.Millisecond).Nanoseconds(), 0, limit)
 	require.Equal(t, 1, replica.ProbeGaps)
 	require.Equal(t, (1200 * time.Millisecond).Nanoseconds(), replica.MaxProbeGapNS)
 	require.Equal(t, (1400 * time.Millisecond).Nanoseconds(), replica.FirstDenialNS)
+	require.NotNil(t, replica.FirstObservedDenialNS)
+	require.Equal(t, (100 * time.Millisecond).Nanoseconds(), *replica.FirstObservedDenialNS)
 }

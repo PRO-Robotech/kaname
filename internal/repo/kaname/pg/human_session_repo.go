@@ -33,6 +33,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
+	"github.com/PRO-Robotech/kaname/internal/assurance"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
@@ -798,8 +799,11 @@ func (w *humanSessionWriter) InsertSession(ctx context.Context, s domain.HumanSe
 	_, err := w.tx.Exec(ctx, `
   INSERT INTO human_sessions
 		    (id, user_id, bearer_digest, authenticated_at, last_presented_at, expires_at,
-		     assurance_level, presented_methods, user_agent, operation_scope, operation_account_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		     assurance_level, presented_methods, user_agent, operation_scope, operation_account_id,
+		     webauthn_verified_at, lookup_secret_verified_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+		        CASE WHEN $7 IN ('2','3') AND 'webauthn' = ANY($8::text[]) THEN $4::timestamptz END,
+		        CASE WHEN $7 IN ('2','3') AND $8::text[] @> ARRAY['password','lookup_secret'] THEN $4::timestamptz END)`,
 		string(s.ID), string(s.UserID), string(digest), s.AuthenticatedAt, s.LastPresentedAt, s.ExpiresAt,
 		s.AssuranceLevel, s.PresentedMethods, client, scope, account)
 	if err != nil {
@@ -1239,11 +1243,21 @@ func (w *humanSessionWriter) PresentInSession(ctx context.Context, id domain.Hum
 		           WHEN $6 THEN clock_timestamp()
 		           WHEN $7 THEN NULL
 		           ELSE second_factor_verified_at
+		       END,
+		       webauthn_verified_at = CASE
+		           WHEN $8 AND 'webauthn' = ANY($2::text[]) THEN clock_timestamp()
+		           ELSE webauthn_verified_at
+		       END,
+		       lookup_secret_verified_at = CASE
+		           WHEN $9 AND 'lookup_secret' = ANY($2::text[])
+		                   AND 'password' = ANY(presented_methods) THEN clock_timestamp()
+		           ELSE lookup_secret_verified_at
 		       END
 		 WHERE id = $1 AND ended_at IS NULL
 		RETURNING presented_methods, assurance_level`,
 		string(id), methods, candidate, string(digest), presentedAt.At,
-		presentedAt.TOTP == humansession.ConfirmTOTPStepUp, presentedAt.TOTP == humansession.ForgetTOTPTime).Scan(&rec.Methods, &rec.Level)
+		presentedAt.TOTP == humansession.ConfirmTOTPStepUp, presentedAt.TOTP == humansession.ForgetTOTPTime,
+		presentedAt.StepUp == assurance.MethodWebAuthn, presentedAt.StepUp == assurance.MethodLookupSecret).Scan(&rec.Methods, &rec.Level)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return humansession.PresentedRecord{}, iamerr.Wrapf(iamerr.ErrNotFound, "HumanSession %s not found", id)
 	}

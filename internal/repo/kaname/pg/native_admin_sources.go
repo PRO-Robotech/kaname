@@ -62,7 +62,14 @@ func (c *liveAdministrativeChecker) Check(ctx context.Context, subject, relation
 			return false, nil
 		}
 	}
+	var before int
+	if p := c.w.commandWindow; p != nil {
+		before = p.witnesses
+	}
 	allowed, err := c.inner.Check(ctx, subject, relation, object)
+	if p := c.w.commandWindow; p != nil && err == nil && allowed && p.witnesses == before {
+		return false, kaname.ErrSourceUnconfirmed
+	}
 	if errors.Is(err, relverdict.ErrAdministrativeSourceUnconfirmed) {
 		return false, kaname.ErrSourceUnconfirmed
 	}
@@ -92,6 +99,9 @@ func newAdministrativeSourceChecker(
 	form := relverdict.NewAdministrativeAsker(w.tx, bundle, func() time.Time { return w.fence.decisionAt }, func(ctx context.Context, f relverdict.AdministrativeFact, budget *relverdict.AdministrativeReadBudget) (bool, error) {
 		return verify(sources, ctx, f, budget)
 	})
+	if w.commandWindow != nil {
+		form.ObserveGrantExpiry(w.commandWindow.observe)
+	}
 	if w.nativeRead != nil {
 		form.BindReadBoundary(w.nativeRead, w.nativeRead.budget)
 	} else if w.producerBudget != nil {
@@ -165,7 +175,8 @@ func (s *nativeAdministrativeSources) verify(ctx context.Context, f relverdict.A
 	}
 	// Проверяется исходный leaf, а не только отношение вопроса: прямой v_*
 	// и editor/viewer могли пережить срок своей выдачи в материализации.
-	if !mutationSourceRelation(f.Relation) && !s.catalogRelations[[2]string{f.ObjectType, f.Relation}] {
+	trackedRemoval := s.w != nil && s.w.commandWindow != nil && f.ObjectType == "account" && f.Relation == "member_remover"
+	if !trackedRemoval && !mutationSourceRelation(f.Relation) && !s.catalogRelations[[2]string{f.ObjectType, f.Relation}] {
 		if administrativeRelation(f.QuestionRelation) {
 			return false, relverdict.ErrAdministrativeSourceUnconfirmed
 		}
@@ -243,6 +254,9 @@ func (s *nativeAdministrativeSources) verify(ctx context.Context, f relverdict.A
 			}
 			var live bool
 			err = s.transaction().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM kaname.accounts a JOIN kaname.users u ON u.id=a.owner_user_id WHERE a.id=$1 AND $2='user' AND a.owner_user_id=$3)`, f.ObjectID, typ, id).Scan(&live)
+			if err == nil && live && s.w != nil {
+				s.w.commandWindow.confirm(nil)
+			}
 			if err != nil || live {
 				return live, err
 			}
@@ -253,15 +267,24 @@ func (s *nativeAdministrativeSources) verify(ctx context.Context, f relverdict.A
 		if err = budget.Charge(1, 1); err != nil {
 			return false, err
 		}
-		var live bool
-		err = s.transaction().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM kaname.cluster_admin_grants WHERE cluster_id=$1 AND subject_type=$2 AND subject_id=$3 AND (granted_until IS NULL OR granted_until>$4))`, f.ObjectID, typ, id, s.decisionAt()).Scan(&live)
-		if err != nil || live {
-			return live, err
+		var until *time.Time
+		err = s.transaction().QueryRow(ctx, `SELECT granted_until FROM kaname.cluster_admin_grants WHERE cluster_id=$1 AND subject_type=$2 AND subject_id=$3 AND (granted_until IS NULL OR granted_until>$4) ORDER BY granted_until DESC NULLS FIRST LIMIT 1`, f.ObjectID, typ, id, s.decisionAt()).Scan(&until)
+		if err == nil {
+			if s.w != nil {
+				s.w.commandWindow.confirm(until)
+			}
+			return true, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
 		}
 		known = true
 	}
 	if (f.Relation == "owner" && f.ObjectType != "account") || publication {
 		live, found, e := s.producerFact(ctx, f, budget)
+		if e == nil && live && s.w != nil {
+			s.w.commandWindow.confirm(nil)
+		}
 		known = known || found
 		if errors.Is(e, relverdict.ErrAdministrativeSourceUnconfirmed) {
 			unconfirmed = true
@@ -326,7 +349,7 @@ func (s *nativeAdministrativeSources) verify(ctx context.Context, f relverdict.A
 	return false, nil
 }
 
-func (s *nativeAdministrativeSources) bindingProduces(ctx context.Context, id domain.AccessBindingID, f relverdict.AdministrativeFact, budget *relverdict.AdministrativeReadBudget) (bool, error) {
+func (s *nativeAdministrativeSources) bindingProduces(ctx context.Context, id domain.AccessBindingID, f relverdict.AdministrativeFact, budget *relverdict.AdministrativeReadBudget) (produces bool, failure error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -346,6 +369,13 @@ func (s *nativeAdministrativeSources) bindingProduces(ctx context.Context, id do
 	}
 	if b.Status != domain.AccessBindingStatusActive || b.RevokedAt != nil || (b.ExpiresAt != nil && !b.ExpiresAt.After(s.decisionAt())) {
 		return false, nil
+	}
+	if s.w != nil && s.w.commandWindow != nil {
+		defer func() {
+			if produces && failure == nil {
+				s.w.commandWindow.confirm(b.ExpiresAt)
+			}
+		}()
 	}
 	if err = budget.Charge(0, 1); err != nil {
 		return false, err

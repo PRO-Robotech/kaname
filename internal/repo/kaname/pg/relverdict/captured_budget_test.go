@@ -17,13 +17,13 @@ func TestCapturedBudgetUnboundNativeNeverResetsAllowance(t *testing.T) {
 	// SQL невозможен (nil TX); следующий вопрос должен исчерпать тот же бюджет,
 	// независимо от отсутствия scope boundary.
 	in := Query{Subject: "user:actor", ObjectType: "captured_unknown_type", ObjectID: "a", Relation: "admin", DecisionAt: time.Now()}
-	_, _, err := askAdministrativeBound(context.Background(), nil, in, nil, nil, budget, false)
+	_, _, err := askAdministrativeBound(context.Background(), nil, in, nil, nil, budget, false, nil)
 	require.NoError(t, err)
 	require.Equal(t, 100000, budget.rows)
 	require.Equal(t, 4096, budget.reads)
 	for _, id := range []string{"a", "b"} {
 		in.ObjectID = id
-		_, _, err = askAdministrativeBound(context.Background(), nil, in, nil, nil, budget, false)
+		_, _, err = askAdministrativeBound(context.Background(), nil, in, nil, nil, budget, false, nil)
 		require.ErrorIs(t, err, ErrAdministrativeSourceLimit)
 	}
 }
@@ -43,7 +43,7 @@ func TestCapturedBudgetBindingDoesNotInventScopeBoundary(t *testing.T) {
 func TestHistoricalUnboundNativeRetainsIndependentBudget(t *testing.T) {
 	in := Query{Subject: "user:actor", ObjectType: "captured_unknown_type", ObjectID: "a", Relation: "admin", DecisionAt: time.Now()}
 	for i := 0; i < 2; i++ {
-		verdict, _, err := askAdministrativeBound(context.Background(), nil, in, nil, nil, nil, false)
+		verdict, _, err := askAdministrativeBound(context.Background(), nil, in, nil, nil, nil, false, nil)
 		require.NoError(t, err)
 		require.Equal(t, Deny, verdict)
 	}

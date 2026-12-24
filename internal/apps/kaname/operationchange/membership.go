@@ -34,7 +34,7 @@ func RequireMembershipCaller(ctx context.Context) error {
 
 // AdmitMembershipChange preserves direct internal callers. Public RPCs and
 // presented credentials always require a verified actor and atomic completion.
-func AdmitMembershipChange(ctx context.Context, repo operations.Repo, op operations.Operation, project domain.ProjectID) (operations.Repo, kaname.MembershipChange, error) {
+func AdmitMembershipChange(ctx context.Context, repo operations.Repo, op operations.Operation, project domain.ProjectID) (operations.Repo, *MemberAction, error) {
 	if _, verified := authzguard.VerifiedPublicPrincipal(ctx); !verified {
 		if _, rpc := grpc.Method(ctx); rpc || callerorigin.IsPresentedCredential(ctx) {
 			return nil, nil, authzguard.PermissionDenied()
@@ -53,8 +53,23 @@ func AdmitMembershipChange(ctx context.Context, repo operations.Repo, op operati
 		return nil, nil, kaname.ErrSourceUnconfirmed
 	}
 	completion := &completionReceipt{claimingRepo: r, id: op.ID}
-	return completion, func(ctx context.Context, w kaname.InviteMutationEffects, user domain.UserID, account domain.AccountID) (kaname.FinishResourceChange, error) {
-		completion.saved = nil
-		return completion.record(change(ctx, w, user, account))
-	}, nil
+	return completion, &MemberAction{admission: change, completion: completion}, nil
+}
+
+// MemberAction associates a claimed operation with its transactional result.
+type MemberAction struct {
+	admission  kaname.MembershipChange
+	completion *completionReceipt
+}
+
+func (a *MemberAction) Admission() kaname.MembershipChange {
+	if a == nil {
+		return nil
+	}
+	return a.admission
+}
+
+func (a *MemberAction) Begin(ctx context.Context, w kaname.InviteMutationEffects, user domain.UserID, account domain.AccountID) (kaname.FinishResourceChange, error) {
+	a.completion.saved = nil
+	return a.completion.record(a.admission.Begin(ctx, w, user, account))
 }

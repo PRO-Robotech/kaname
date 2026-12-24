@@ -29,6 +29,9 @@ func newInviteAccountChecker(w *authorityWriteTx, bundle *granteffect.Bundle, ac
 	}
 	sources := &inviteAccountSources{nativeAdministrativeSources: nativeAdministrativeSources{w: w, bundle: bundle}, actor: actor}
 	form := relverdict.NewAdministrativeAsker(w.tx, bundle, func() time.Time { return w.fence.decisionAt }, sources.verify)
+	if w.commandWindow != nil {
+		form.ObserveGrantExpiry(w.commandWindow.observe)
+	}
 	form.BindReadBoundary(w.nativeRead, w.nativeRead.budget)
 	return &liveAdministrativeChecker{w: w, inner: authzcascade.WrapAdmitted(form, personmarks.NewTransaction(w.tx))}
 }

@@ -147,7 +147,7 @@ func (uc *RemoveFromAccountUseCase) doRemove(ctx context.Context, userID domain.
 	return uc.doRemoveWithChange(ctx, userID, accountID, actor, nil)
 }
 
-func (uc *RemoveFromAccountUseCase) doRemoveWithChange(ctx context.Context, userID domain.UserID, accountID domain.AccountID, actor string, change kaname.MembershipChange) (*anypb.Any, error) {
+func (uc *RemoveFromAccountUseCase) doRemoveWithChange(ctx context.Context, userID domain.UserID, accountID domain.AccountID, actor string, change *operationchange.MemberAction) (*anypb.Any, error) {
 	reply, err := anypb.New(&emptypb.Empty{})
 	if err != nil {
 		return nil, err
@@ -157,7 +157,7 @@ func (uc *RemoveFromAccountUseCase) doRemoveWithChange(ctx context.Context, user
 			var finish kaname.FinishResourceChange
 			if change != nil {
 				var err error
-				finish, err = change(ctx, w, userID, accountID)
+				finish, err = change.Begin(ctx, w, userID, accountID)
 				if err != nil {
 					return err
 				}

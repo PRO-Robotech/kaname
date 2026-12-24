@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -89,27 +90,40 @@ func membershipLatencyInt(t *testing.T, option string, fallback, low, high int) 
 }
 
 type membershipLatencyReplica struct {
-	BaselineAReplyNS int64 `json:"baseline_a_reply_ns,omitempty"`
-	LastSuccessNS    int64 `json:"last_success_ns"`
-	FirstDenialNS    int64 `json:"first_sustained_denial_ns"`
-	LastDenialNS     int64 `json:"last_consecutive_denial_ns"`
-	MaxProbeGapNS    int64 `json:"max_a_probe_gap_ns"`
-	ProbeGaps        int   `json:"a_probe_gaps_over_limit"`
-	AProbes          int   `json:"a_probe_responses"`
-	OtherA           int   `json:"unexpected_a_responses"`
-	PositiveB        int   `json:"positive_b_responses"`
-	OtherB           int   `json:"unexpected_b_responses"`
-	previousAReplyNS int64
+	BaselineAReplyNS      int64          `json:"baseline_a_reply_ns,omitempty"`
+	LastSuccessNS         int64          `json:"last_success_ns"`
+	FirstObservedDenialNS *int64         `json:"first_observed_denial_ns,omitempty"`
+	FirstDenialNS         int64          `json:"first_sustained_denial_ns"`
+	FirstDenialStartedNS  int64          `json:"first_sustained_denial_started_ns"`
+	LastDenialNS          int64          `json:"last_consecutive_denial_ns"`
+	LastBSuccessStartedNS int64          `json:"last_b_success_started_ns"`
+	MaxProbeGapNS         int64          `json:"max_a_probe_gap_ns"`
+	ProbeGaps             int            `json:"a_probe_gaps_over_limit"`
+	MaxARPCTimeNS         int64          `json:"max_a_rpc_ns"`
+	MaxBRPCTimeNS         int64          `json:"max_b_rpc_ns"`
+	AProbes               int            `json:"a_probe_responses"`
+	OtherA                int            `json:"unexpected_a_responses"`
+	AErrors               map[string]int `json:"a_error_codes,omitempty"`
+	PositiveB             int            `json:"positive_b_responses"`
+	OtherB                int            `json:"unexpected_b_responses"`
+	BErrors               map[string]int `json:"b_error_codes,omitempty"`
+	previousAReplyNS      int64
 }
 
 type membershipLatencySample struct {
-	Index         int                         `json:"index"`
-	Operation     string                      `json:"operation_id,omitempty"`
-	CommitLowerNS int64                       `json:"commit_lower_ns"`
-	CommitUpperNS int64                       `json:"commit_upper_ns"`
-	WorstUpperNS  int64                       `json:"worst_replica_upper_bound_ns"`
-	Failure       string                      `json:"failure,omitempty"`
-	Replicas      [2]membershipLatencyReplica `json:"replicas"`
+	Index           int                         `json:"index"`
+	Operation       string                      `json:"operation_id,omitempty"`
+	Witness         string                      `json:"witnessed_operation_id,omitempty"`
+	CommitLowerNS   int64                       `json:"commit_lower_ns"`
+	CommitUpperNS   int64                       `json:"commit_upper_ns"`
+	CommitEventNS   *int64                      `json:"commit_event_reply_ns,omitempty"`
+	CommitReceiptNS *int64                      `json:"commit_terminal_reply_ns,omitempty"`
+	MaxCommitReadNS int64                       `json:"max_commit_read_ns"`
+	CommitReads     int                         `json:"commit_event_probes"`
+	WorstUpperNS    int64                       `json:"worst_replica_upper_bound_ns"`
+	Failure         string                      `json:"failure,omitempty"`
+	OtherFailures   []string                    `json:"additional_failures,omitempty"`
+	Replicas        [2]membershipLatencyReplica `json:"replicas"`
 }
 
 type membershipLatencySummary struct {
@@ -227,8 +241,11 @@ func TestMembershipLatencyPrimaryProjectGet(t *testing.T) {
 		}
 		operations := make([]string, 0, len(results))
 		for _, result := range results {
-			if result.Operation != "" {
+			switch {
+			case result.Operation != "":
 				operations = append(operations, result.Operation)
+			case result.Witness != "":
+				operations = append(operations, result.Witness)
 			}
 		}
 		auditCtx, stopAudit := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -278,8 +295,8 @@ func (w *membershipLatencyWorld) measureMembershipLatencyWave(ctx context.Contex
 }
 
 type membershipLatencyMutation struct {
-	id, failure string
-	received    time.Time
+	id, failure    string
+	sent, received time.Time
 }
 
 func (w *membershipLatencyWorld) measureMembershipLatency(ctx context.Context, index int, bearer, operator string,
@@ -288,7 +305,9 @@ func (w *membershipLatencyWorld) measureMembershipLatency(ctx context.Context, i
 	sample := membershipLatencySample{Index: index, CommitUpperNS: -1, WorstUpperNS: -1}
 	var baselineA [2]time.Time
 	for i := range sample.Replicas {
-		sample.Replicas[i] = membershipLatencyReplica{LastSuccessNS: -1, FirstDenialNS: -1, LastDenialNS: -1}
+		sample.Replicas[i] = membershipLatencyReplica{
+			LastSuccessNS: -1, FirstDenialNS: -1, FirstDenialStartedNS: -1, LastDenialNS: -1, LastBSuccessStartedNS: -1,
+		}
 	}
 	for i, replica := range w.nodes {
 		if read := getMembershipLatencyProject(ctx, replica, bearer, w.projectA, settings.rpcLimit); read != codes.OK {
@@ -301,83 +320,178 @@ func (w *membershipLatencyWorld) measureMembershipLatency(ctx context.Context, i
 			return sample
 		}
 	}
+
 	target := w.targets[index]
 	measurement, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	result := make(chan membershipLatencyMutation, 1)
 	started := time.Now()
 	for i, observed := range baselineA {
-		sample.Replicas[i].BaselineAReplyNS = observed.Sub(started).Nanoseconds()
+		baseline := observed.Sub(started).Nanoseconds()
+		sample.Replicas[i].BaselineAReplyNS = baseline
+		sample.Replicas[i].LastSuccessNS = baseline
 	}
-	go func() {
-		result <- w.suspendMembershipForLatency(measurement, index, target, operator, settings)
-	}()
-	defer func() {
-		cancel()
-		if result != nil {
-			<-result
-		}
-	}()
-	var finished membershipLatencyMutation
-	var witnessed string
-	observe := func() bool {
-		queried := time.Now()
-		read, stopRead := context.WithTimeout(measurement, settings.rpcLimit)
-		err := w.owner.QueryRow(read, `SELECT operation_id FROM ONLY kaname_history.membership_access_events
- WHERE account_id=$1 AND user_id=$2 AND revision=1 AND suspended`, w.account, target.user).Scan(&witnessed)
-		stopRead()
-		switch {
-		case err == nil:
-			sample.boundCommit(time.Since(started).Nanoseconds())
-		case errors.Is(err, pgx.ErrNoRows):
-			lower := queried.Sub(started).Nanoseconds()
-			if sample.CommitUpperNS >= 0 && lower > sample.CommitUpperNS {
-				sample.Failure = "terminal reply preceded an authoritative snapshot without its event"
-				return false
-			}
-			sample.CommitLowerNS = lower
-		default:
-			sample.Failure = "authoritative event lookup failed"
-			return false
-		}
-		return true
-	}
-	ticker := time.NewTicker(settings.poll)
-	defer ticker.Stop()
-	for measurement.Err() == nil {
+	stop, observations := w.observeMembershipLatency(measurement, target, bearer, settings)
+	result := make(chan membershipLatencyMutation, 1)
+	go func(reply chan<- membershipLatencyMutation) {
+		reply <- w.suspendMembershipForLatency(measurement, index, target, operator, settings)
+	}(result)
+
+	for sample.Failure == "" && !sample.sustainedFor(settings.steady) {
 		select {
-		case finished = <-result:
+		case mutation := <-result:
 			result = nil
-			sample.Operation = finished.id
-			if finished.failure != "" {
-				sample.Failure = finished.failure
-				return sample
+			sample.recordMutation(started, mutation)
+		case observation, open := <-observations:
+			if open {
+				sample.recordObservation(started, observation, settings.maxProbeGap)
+			} else {
+				sample.fail("observers stopped before a committed effect and sustained denial")
 			}
-			sample.boundCommit(finished.received.Sub(started).Nanoseconds())
-		default:
-		}
-		if witnessed == "" && !observe() {
-			return sample
-		}
-		if finished.id != "" && witnessed != "" && finished.id != witnessed {
-			sample.Failure = "terminal receipt and durable event name different operations"
-			return sample
-		}
-		w.probeMembershipLatency(measurement, started, bearer, settings, &sample)
-		if finished.id != "" && witnessed != "" && sample.sustainedFor(settings.steady) {
-			sample.WorstUpperNS = max(sample.Replicas[0].FirstDenialNS, sample.Replicas[1].FirstDenialNS) - sample.CommitLowerNS
-			if sample.WorstUpperNS < 0 {
-				sample.Failure = "denial preceded the last snapshot without a committed event"
-			}
-			return sample
-		}
-		select {
 		case <-measurement.Done():
-		case <-ticker.C:
+			sample.fail("measurement deadline before a committed effect and sustained denial")
 		}
 	}
-	sample.Failure = "measurement deadline before a committed effect and sustained denial on both replicas"
+	stop()
+	if sample.Failure != "" {
+		cancel()
+	}
+	confirmed := sample.Failure == ""
+	// Drain in-flight outcomes on their original deadlines. A late NotFound
+	// adds to the diagnostics without replacing a window already confirmed.
+	for observation := range observations {
+		if confirmed && observation.kind == membershipLatencyObserveA {
+			switch observation.code {
+			case codes.NotFound:
+				sample.Replicas[observation.replica].countAProbe(observation.finished.Sub(started).Nanoseconds(),
+					observation.finished.Sub(observation.started).Nanoseconds(), settings.maxProbeGap.Nanoseconds())
+				continue
+			case codes.OK:
+				sample.fail("in-flight probe allowed A after sustained denial")
+			}
+		}
+		sample.recordObservation(started, observation, settings.maxProbeGap)
+	}
+	if result != nil {
+		sample.recordMutation(started, <-result)
+	}
+	if sample.Failure != "" {
+		return sample
+	}
+	for _, replica := range sample.Replicas {
+		if replica.FirstDenialNS < sample.CommitLowerNS {
+			sample.fail("denial preceded the last snapshot without a committed event")
+			return sample
+		}
+	}
+	sample.WorstUpperNS = max(sample.Replicas[0].FirstDenialNS, sample.Replicas[1].FirstDenialNS) - sample.CommitLowerNS
 	return sample
+}
+
+func (w *membershipLatencyWorld) observeMembershipLatency(ctx context.Context, target membershipLatencyTarget, bearer string,
+	settings membershipLatencySettings,
+) (func(), <-chan membershipLatencyObservation) {
+	observers := make([]membershipLatencyObserver, 0, 1+2*len(w.nodes))
+	observers = append(observers, membershipLatencyObserver{read: func(ctx context.Context) membershipLatencyObservation {
+		read, cancel := context.WithTimeout(ctx, settings.rpcLimit)
+		defer cancel()
+		var operation string
+		err := w.owner.QueryRow(read, `SELECT operation_id FROM ONLY kaname_history.membership_access_events
+ WHERE account_id=$1 AND user_id=$2 AND revision=1 AND suspended`, w.account, target.user).Scan(&operation)
+		return membershipLatencyObservation{
+			kind: membershipLatencyObserveCommit, operation: operation, err: err, terminal: !errors.Is(err, pgx.ErrNoRows),
+		}
+	}})
+	for i, node := range w.nodes {
+		observers = append(observers, membershipLatencyObserver{read: func(ctx context.Context) membershipLatencyObservation {
+			return membershipLatencyObservation{kind: membershipLatencyObserveA, replica: i,
+				code: getMembershipLatencyProject(ctx, node, bearer, w.projectA, settings.rpcLimit)}
+		}}, membershipLatencyObserver{delay: settings.poll / 2, read: func(ctx context.Context) membershipLatencyObservation {
+			return membershipLatencyObservation{kind: membershipLatencyObserveB, replica: i,
+				code: getMembershipLatencyProject(ctx, node, bearer, w.projectB, settings.rpcLimit)}
+		}})
+	}
+	return runMembershipLatencyObservers(ctx, settings.poll, observers...)
+}
+
+func (s *membershipLatencySample) fail(reason string) {
+	if s.Failure == "" {
+		s.Failure = reason
+	} else if s.Failure != reason && !slices.Contains(s.OtherFailures, reason) {
+		s.OtherFailures = append(s.OtherFailures, reason)
+	}
+}
+
+func (s *membershipLatencySample) recordMutation(origin time.Time, result membershipLatencyMutation) {
+	s.Operation = result.id
+	if !result.sent.IsZero() {
+		s.CommitLowerNS = max(s.CommitLowerNS, result.sent.Sub(origin).Nanoseconds())
+	}
+	if result.failure != "" {
+		s.fail(result.failure)
+	} else {
+		received := result.received.Sub(origin).Nanoseconds()
+		s.CommitReceiptNS = &received
+		s.boundCommit(received)
+	}
+	s.verifyCommit()
+}
+
+func (s *membershipLatencySample) recordObservation(origin time.Time, observation membershipLatencyObservation, maxGap time.Duration) {
+	started := observation.started.Sub(origin).Nanoseconds()
+	finished := observation.finished.Sub(origin).Nanoseconds()
+	rpcDuration := finished - started
+	switch observation.kind {
+	case membershipLatencyObserveA:
+		replica := &s.Replicas[observation.replica]
+		replica.recordAProbe(observation.code, finished, rpcDuration, maxGap.Nanoseconds())
+		if replica.FirstDenialNS == finished && observation.code == codes.NotFound {
+			replica.FirstDenialStartedNS = started
+		} else if replica.FirstDenialNS < 0 {
+			replica.FirstDenialStartedNS = -1
+		}
+	case membershipLatencyObserveB:
+		replica := &s.Replicas[observation.replica]
+		replica.MaxBRPCTimeNS = max(replica.MaxBRPCTimeNS, rpcDuration)
+		if observation.code == codes.OK {
+			replica.PositiveB++
+			replica.LastBSuccessStartedNS = started
+		} else {
+			replica.OtherB++
+			recordMembershipProbeError(&replica.BErrors, observation.code)
+		}
+	case membershipLatencyObserveCommit:
+		s.CommitReads++
+		s.MaxCommitReadNS = max(s.MaxCommitReadNS, rpcDuration)
+		switch {
+		case observation.err == nil && observation.operation == "":
+			s.fail("authoritative event lookup omitted the operation id")
+		case observation.err == nil:
+			s.Witness = observation.operation
+			s.CommitEventNS = &finished
+			s.boundCommit(finished)
+		case errors.Is(observation.err, pgx.ErrNoRows):
+			s.CommitLowerNS = max(s.CommitLowerNS, started)
+		default:
+			s.fail("authoritative event lookup failed")
+		}
+		s.verifyCommit()
+	}
+}
+
+func recordMembershipProbeError(counts *map[string]int, code codes.Code) {
+	if *counts == nil {
+		*counts = make(map[string]int)
+	}
+	(*counts)[code.String()]++
+}
+
+func (s *membershipLatencySample) verifyCommit() {
+	if s.CommitUpperNS >= 0 && s.CommitLowerNS > s.CommitUpperNS {
+		s.fail("terminal reply preceded an authoritative snapshot without its event")
+	}
+	if s.Operation != "" && s.Witness != "" && s.Operation != s.Witness {
+		s.fail("terminal receipt and durable event name different operations")
+	}
 }
 
 func (w *membershipLatencyWorld) suspendMembershipForLatency(ctx context.Context, index int, target membershipLatencyTarget,
@@ -385,32 +499,40 @@ func (w *membershipLatencyWorld) suspendMembershipForLatency(ctx context.Context
 ) membershipLatencyMutation {
 	node := w.nodes[index%len(w.nodes)]
 	call := membershipProfileBearer(ctx, operator)
+	result := membershipLatencyMutation{sent: time.Now()}
 	op, err := node.membership.Suspend(call, &iamv1.SuspendMembershipRequest{
 		AccountId: w.account, MembershipId: target.membership, Reason: iamv1.SuspendMembershipRequest_REASON_ABUSE,
 		IdempotencyKey: ids.NewID("lat"),
 	})
 	if err != nil || op.GetId() == "" {
-		return membershipLatencyMutation{failure: "suspend acknowledgement: " + status.Code(err).String()}
+		result.failure = "suspend acknowledgement: " + status.Code(err).String()
+		return result
 	}
 	id := op.GetId()
+	result.id = id
 	for !op.GetDone() {
 		select {
 		case <-ctx.Done():
-			return membershipLatencyMutation{failure: "poll deadline"}
+			result.failure = "poll deadline"
+			return result
 		case <-time.After(settings.poll):
 		}
 		op, err = node.operations.Get(call, &operationpb.GetOperationRequest{OperationId: id})
 		if err != nil || op.GetId() != id {
-			return membershipLatencyMutation{failure: "operation polling: " + status.Code(err).String()}
+			result.failure = "operation polling: " + status.Code(err).String()
+			return result
 		}
 	}
 	if e := op.GetError(); e != nil {
-		return membershipLatencyMutation{failure: "terminal operation: " + codes.Code(e.GetCode()).String()}
+		result.failure = "terminal operation: " + codes.Code(e.GetCode()).String()
+		return result
 	}
 	if !op.GetResponse().MessageIs(&emptypb.Empty{}) {
-		return membershipLatencyMutation{failure: "unexpected operation result type"}
+		result.failure = "unexpected operation result type"
+		return result
 	}
-	return membershipLatencyMutation{id: id, received: time.Now()}
+	result.received = time.Now()
+	return result
 }
 
 func getMembershipLatencyProject(ctx context.Context, node membershipLatencyNode, bearer, project string, limit time.Duration) codes.Code {
@@ -423,46 +545,38 @@ func getMembershipLatencyProject(ctx context.Context, node membershipLatencyNode
 	return status.Code(err)
 }
 
-func (w *membershipLatencyWorld) probeMembershipLatency(ctx context.Context, started time.Time, bearer string,
-	settings membershipLatencySettings, sample *membershipLatencySample,
-) {
-	var done sync.WaitGroup
-	for i, node := range w.nodes {
-		done.Add(1)
-		go func(replica *membershipLatencyReplica, node membershipLatencyNode) {
-			defer done.Done()
-			statusA := getMembershipLatencyProject(ctx, node, bearer, w.projectA, settings.rpcLimit)
-			replica.recordAProbe(statusA, time.Since(started).Nanoseconds(), settings.maxProbeGap.Nanoseconds())
-			if getMembershipLatencyProject(ctx, node, bearer, w.projectB, settings.rpcLimit) == codes.OK {
-				replica.PositiveB++
-			} else {
-				replica.OtherB++
-			}
-		}(&sample.Replicas[i], node)
-	}
-	done.Wait()
-}
-
-func (r *membershipLatencyReplica) recordAProbe(code codes.Code, finished, maxGap int64) {
+func (r *membershipLatencyReplica) countAProbe(finished, rpcDuration, maxGap int64) bool {
 	gap := finished - r.previousAReplyNS
 	r.MaxProbeGapNS = max(r.MaxProbeGapNS, gap)
-	if gap > maxGap {
-		r.ProbeGaps++
-		r.FirstDenialNS, r.LastDenialNS = -1, -1
-	}
+	r.MaxARPCTimeNS = max(r.MaxARPCTimeNS, rpcDuration)
 	r.previousAReplyNS = finished
 	r.AProbes++
+	if gap > maxGap {
+		r.ProbeGaps++
+		return true
+	}
+	return false
+}
+
+func (r *membershipLatencyReplica) recordAProbe(code codes.Code, finished, rpcDuration, maxGap int64) {
+	if r.countAProbe(finished, rpcDuration, maxGap) {
+		r.FirstDenialNS, r.LastDenialNS = -1, -1
+	}
 	switch code {
 	case codes.OK:
 		r.LastSuccessNS = finished
 		r.FirstDenialNS, r.LastDenialNS = -1, -1
 	case codes.NotFound:
+		if r.FirstObservedDenialNS == nil {
+			r.FirstObservedDenialNS = &finished
+		}
 		if r.FirstDenialNS < 0 {
 			r.FirstDenialNS = finished
 		}
 		r.LastDenialNS = finished
 	default:
 		r.OtherA++
+		recordMembershipProbeError(&r.AErrors, code)
 		r.FirstDenialNS, r.LastDenialNS = -1, -1
 	}
 }
@@ -474,8 +588,21 @@ func (s *membershipLatencySample) boundCommit(upper int64) {
 }
 
 func (s *membershipLatencySample) sustainedFor(window time.Duration) bool {
+	if s.CommitReceiptNS == nil || s.Witness == "" {
+		return false
+	}
+	start := s.CommitUpperNS
 	for _, replica := range s.Replicas {
-		if replica.FirstDenialNS < 0 || replica.LastDenialNS-max(replica.FirstDenialNS, s.CommitUpperNS) < window.Nanoseconds() {
+		if replica.FirstDenialNS < 0 {
+			return false
+		}
+		start = max(start, replica.FirstDenialNS)
+	}
+	end := start + window.Nanoseconds()
+	for _, replica := range s.Replicas {
+		// Independent observers must cover the same continuous denial window.
+		// B uses the same bearer and must still allow a request after that window.
+		if replica.LastDenialNS < end || replica.LastBSuccessStartedNS < end {
 			return false
 		}
 	}

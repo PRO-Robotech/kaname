@@ -14,6 +14,9 @@ import (
 
 // Intent не несёт разрешения, режима протокола или готового proof.
 type InviteDecisionIntent struct {
+	// Operation identifies the admission whose locks must precede the
+	// decision clock. It supplies neither an actor nor a permission.
+	Operation       MembershipChange
 	Actor           domain.Subject
 	CandidateUserID domain.UserID
 	AccountID       domain.AccountID

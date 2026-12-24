@@ -59,19 +59,19 @@ func TestBoundAdministrativeRejectsBeforeSQLAndNeverResetsBudget(t *testing.T) {
 	in := Query{Subject: "user:actor", ObjectType: "account", ObjectID: "a", Relation: "admin", DecisionAt: time.Now()}
 	boundary := &deniedNativeBoundary{}
 	// nil TX: любой случайный SQL dispatch превратил бы эту проверку в panic.
-	_, _, err := askAdministrativeBound(context.Background(), nil, in, nil, boundary, &AdministrativeReadBudget{}, true)
+	_, _, err := askAdministrativeBound(context.Background(), nil, in, nil, boundary, &AdministrativeReadBudget{}, true, nil)
 	if !errors.Is(err, ErrAdministrativeSourceUnconfirmed) || boundary.calls != 1 {
 		t.Fatalf("missing question fell through: %v", err)
 	}
 	for _, bound := range []AdministrativeReadBoundary{nil, boundary} {
-		_, _, err = askAdministrativeBound(context.Background(), nil, in, nil, bound, nil, true)
+		_, _, err = askAdministrativeBound(context.Background(), nil, in, nil, bound, nil, true, nil)
 		if !errors.Is(err, ErrAdministrativeSourceUnconfirmed) {
 			t.Fatal("missing protected state accepted")
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _, err = askAdministrativeBound(ctx, nil, in, nil, boundary, &AdministrativeReadBudget{}, true)
+	_, _, err = askAdministrativeBound(ctx, nil, in, nil, boundary, &AdministrativeReadBudget{}, true, nil)
 	if !errors.Is(err, context.Canceled) || boundary.calls != 1 {
 		t.Fatal("cancel ignored")
 	}
@@ -89,7 +89,8 @@ func TestBoundAdministrativeBudgetFailsBeforeQueryOnEveryRoot(t *testing.T) {
 	}
 	for _, id := range []string{"a", "b"} {
 		in := Query{Subject: "user:actor", ObjectType: "account", ObjectID: id, Relation: "admin", DecisionAt: time.Now()}
-		_, _, err := askAdministrativeBound(context.Background(), nil, in, nil, permittedNativeBoundary{}, budget, true)
+		_, _, err := askAdministrativeBound(context.Background(), nil, in, nil, permittedNativeBoundary{}, budget, true,
+			func(time.Time) { t.Error("reported an expiry despite an exhausted budget") })
 		if !errors.Is(err, ErrAdministrativeSourceLimit) {
 			t.Fatalf("root %s reset budget or ran query: %v", id, err)
 		}

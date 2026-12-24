@@ -113,6 +113,26 @@ func CollectWitnessedLowerBound(ctx context.Context, w kaname.SemanticAuthorityW
 	if err != nil {
 		return WitnessedLowerBound{}, err
 	}
+	// Bound the entire census, including the sources of admin primitives.
+	if collector, ok := w.(interface {
+		ObserveGrantSources(domain.Subject, time.Time, *time.Time) error
+	}); ok {
+		var until *time.Time
+		include := func(t *time.Time) {
+			if t != nil && (until == nil || t.Before(*until)) {
+				until = t
+			}
+		}
+		for _, v := range c.Bindings {
+			include(v.Source.Binding.ExpiresAt)
+		}
+		for _, v := range c.Structural.Direct {
+			include(v.ExpiresAt)
+		}
+		if err = collector.ObserveGrantSources(actor, c.DecisionAt, until); err != nil {
+			return WitnessedLowerBound{}, err
+		}
+	}
 	return proof, nil
 }
 func (p WitnessedLowerBound) valid(w kaname.SemanticAuthorityWriter) bool {

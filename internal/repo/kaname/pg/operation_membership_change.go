@@ -139,23 +139,34 @@ func (r *OperationRepo) AdmitMembershipChange(ctx context.Context, op operations
 	if err != nil {
 		return nil, err
 	}
-	return c.begin, nil
+	return c, nil
 }
 
-func (c *accountMemberOperation) begin(ctx context.Context, w kaname.InviteMutationEffects, user domain.UserID, owner domain.AccountID) (kaname.FinishResourceChange, error) {
+func (c *accountMemberOperation) Begin(ctx context.Context, w kaname.InviteMutationEffects, user domain.UserID, owner domain.AccountID) (kaname.FinishResourceChange, error) {
 	actor, ok := operations.PrincipalFromContextOK(ctx)
 	if !ok || actor.ID != c.actor.ID || actor.Type != c.actor.Type || string(owner) != c.account || user == "" ||
 		(c.kind != inviteMember && string(user) != c.target) {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
-	attempt, err := c.attempt(w, string(user))
-	if err != nil {
-		return nil, err
+	var attempt *memberAttempt
+	if c.kind == inviteMember {
+		facade, ok := w.(*inviteMutationFacade)
+		if !ok || facade.held == nil || facade.held.accountMemberOperation != c ||
+			facade.held.invite != facade || facade.held.user != string(user) {
+			return nil, kaname.ErrSourceUnconfirmed
+		}
+		attempt = facade.held
+	} else {
+		var err error
+		attempt, err = c.attempt(w, string(user))
+		if err != nil {
+			return nil, err
+		}
+		if err = attempt.hold(ctx); err != nil {
+			return nil, err
+		}
 	}
-	if err = attempt.hold(ctx); err != nil {
-		return nil, err
-	}
-	if err = attempt.authorize(ctx, false); err != nil {
+	if err := attempt.authorize(ctx, false); err != nil {
 		return nil, err
 	}
 	if attempt.invite != nil {
@@ -204,13 +215,31 @@ func (a *memberAttempt) finish(ctx context.Context, reply *anypb.Any) error {
 	if err = a.authorize(ctx, true); err != nil {
 		return err
 	}
-	tag, err := a.w.tx.Exec(ctx, `UPDATE ONLY kaname.operations SET done=true,modified_at=clock_timestamp(),response_type=$2,response_data=$3
- WHERE id=$1 AND NOT done AND error_code IS NULL AND response_type IS NULL`, a.id, reply.TypeUrl, reply.Value)
+	p := a.proof
+	if p == nil || !p.sealed || p.writer.commandWindow != p || p.writer.writeTx != a.w.writeTx || p.writer.closed ||
+		string(p.actor.Type) != a.actor.Type || string(p.actor.ID) != a.actor.ID {
+		return kaname.ErrSourceUnconfirmed
+	}
+	// No post-image can enlarge the proof. If an authority source expired
+	// during the write, roll the entire attempt back and re-evaluate it.
+	var fresh, stored bool
+	err = a.w.tx.QueryRow(ctx, memberLoginSQL+`, stored AS (
+ UPDATE ONLY kaname.operations SET done=true,modified_at=eligible.ts,response_type=$6,response_data=$7
+ FROM eligible
+ WHERE id=$5 AND NOT done AND error_code IS NULL AND response_type IS NULL AND eligible.fresh
+   AND eligible.ts >= $8::timestamptz AND ($9::timestamptz IS NULL OR eligible.ts < $9)
+ RETURNING id)
+ SELECT fresh, EXISTS(SELECT FROM stored) FROM eligible`,
+		a.actor.ID, a.login.session, a.login.issuance, a.actor.Type,
+		a.id, reply.TypeUrl, reply.Value, p.at, p.until).Scan(&fresh, &stored)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() != 1 {
-		return kaname.ErrSourceUnconfirmed
+	if !fresh {
+		return authzguard.PermissionDenied()
+	}
+	if !stored {
+		return iamerr.ErrAborted
 	}
 	return nil
 }

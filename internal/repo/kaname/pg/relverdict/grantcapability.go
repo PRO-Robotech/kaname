@@ -5,13 +5,16 @@ package relverdict
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/grantcapability"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func isGrantCapabilityType(typ string) bool {
@@ -43,7 +46,7 @@ capability_source AS (
 )
 SELECT EXISTS(SELECT 1 FROM capability_source)`
 
-func askGrantCapability(ctx context.Context, tx pgx.Tx, in Query) (Verdict, Grounds, error) {
+func askGrantCapability(ctx context.Context, tx pgx.Tx, in Query, observeGrantExpiry func(time.Time)) (Verdict, Grounds, error) {
 	g := Grounds{}
 	plans := in.PreparedPlans
 	if old, ok := plans.(*authzmodel.Plans); ok && old == nil {
@@ -83,9 +86,13 @@ func askGrantCapability(ctx context.Context, tx pgx.Tx, in Query) (Verdict, Grou
 	sql = strings.Replace(sql, "{{membership_grant}}", grantMembershipAllowed("$1::text", MembershipAccount("$2::text", "$3::text")), 1)
 	speakers := strings.NewReplacer("$10", "$6", "$11", "$7").Replace(directSpeakerPairsSQL)
 	sql = strings.Replace(sql, "{{speaker_pairs}}", speakers, 1)
+	args := []any{in.Subject, coordinate.Anchor.Type, coordinate.Anchor.ID, string(coordinate.RoleID), in.DecisionAt,
+		classSlot(in.Subject, 0), classSlot(in.Subject, 1)}
+	if observeGrantExpiry != nil {
+		return askGrantCapabilityWithExpiry(ctx, tx, sql, args, in.DecisionAt, observeGrantExpiry)
+	}
 	var allowed bool
-	err = tx.QueryRow(ctx, sql, in.Subject, coordinate.Anchor.Type, coordinate.Anchor.ID, string(coordinate.RoleID), in.DecisionAt,
-		classSlot(in.Subject, 0), classSlot(in.Subject, 1)).Scan(&allowed)
+	err = tx.QueryRow(ctx, sql, args...).Scan(&allowed)
 	if err != nil {
 		return Unknown, g, fmt.Errorf("relverdict: grant capability source: %w", err)
 	}
@@ -94,4 +101,31 @@ func askGrantCapability(ctx context.Context, tx pgx.Tx, in Query) (Verdict, Grou
 		return Allow, g, nil
 	}
 	return Deny, g, nil
+}
+
+func askGrantCapabilityWithExpiry(ctx context.Context, tx pgx.Tx, sql string, args []any, decisionAt time.Time, observeGrantExpiry func(time.Time)) (Verdict, Grounds, error) {
+	sql, err := replaceOnce(sql, " SELECT b.id\n", " SELECT b.expires_at\n")
+	if err != nil {
+		return Unknown, Grounds{}, err
+	}
+	// An absent carrier yields no row. A present carrier may have NULL expiry.
+	sql, err = replaceOnce(sql, "SELECT EXISTS(SELECT 1 FROM capability_source)", "SELECT expires_at FROM capability_source LIMIT 1")
+	if err != nil {
+		return Unknown, Grounds{}, err
+	}
+	var expiry pgtype.Timestamptz
+	err = tx.QueryRow(ctx, sql, args...).Scan(&expiry)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Deny, Grounds{SetExhausted: true}, nil
+	}
+	if err != nil {
+		return Unknown, Grounds{}, fmt.Errorf("relverdict: grant capability source: %w", err)
+	}
+	if err = ctx.Err(); err != nil {
+		return Unknown, Grounds{}, err
+	}
+	if err = reportGrantExpiry(observeGrantExpiry, expiry, decisionAt); err != nil {
+		return Unknown, Grounds{}, err
+	}
+	return Allow, Grounds{}, nil
 }

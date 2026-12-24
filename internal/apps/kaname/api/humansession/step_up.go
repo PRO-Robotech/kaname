@@ -202,6 +202,8 @@ func (uc *StepUpUseCase) Execute(ctx context.Context, in StepUpInput) (_ StepUpO
 	seen := PresentationTime{At: now}
 	if in.Method == assurance.MethodTOTP {
 		seen.TOTP = ConfirmTOTPStepUp
+	} else if st.consumed {
+		seen.StepUp = assurance.MethodLookupSecret
 	}
 	rec, err := presentInSession(ctx, w, resolved.Session, act, bearer.Digest(), seen)
 	if err != nil {
@@ -328,7 +330,8 @@ func (uc *StepUpUseCase) presentKey(ctx context.Context, a AssertionPresentation
 		_ = w.Rollback(ctx)
 		return StepUpOutput{}, uc.refuseKey(ctx, AccessKeyLoginCounter, j)
 	}
-	rec, err := presentInSession(ctx, w, j.session, assurance.KeyAssertion(res.Flags.UserVerified, res.Flags.BackupEligible), bearer.Digest(), PresentationTime{At: j.at})
+	act := assurance.KeyAssertion(res.Flags.UserVerified, res.Flags.BackupEligible)
+	rec, err := presentInSession(ctx, w, j.session, act, bearer.Digest(), PresentationTime{At: j.at, StepUp: act.Method()})
 	if err != nil {
 		return StepUpOutput{}, ErrStoreUnavailable
 	}
