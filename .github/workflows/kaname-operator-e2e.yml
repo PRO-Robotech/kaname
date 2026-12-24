@@ -30,7 +30,7 @@ jobs:
     if: ${{ !cancelled() && (inputs.images_ready || needs.build.result == 'success') }}
     name: Kaname on Kind (${{ matrix.profile }})
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 80
     strategy:
       fail-fast: false

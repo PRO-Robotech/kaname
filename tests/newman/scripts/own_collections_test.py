@@ -31,6 +31,18 @@ def own_job():
     return workflow["jobs"]["chart-own"]
 
 
+def test_every_kind_job_compares_image_ids_with_the_same_docker_store(own_job):
+    # Docker can report a config digest on one runner and a manifest list on another.
+    workflows = ROOT / ".github/workflows"
+    builder = yaml.safe_load((workflows / "kaname-operator-images.yml").read_text())["jobs"]["build"]
+    matrix = yaml.safe_load((workflows / "kaname-operator-e2e.yml").read_text())["jobs"]["kubernetes"]
+    assert builder["runs-on"] == matrix["runs-on"] == own_job["runs-on"]
+    for lane in (matrix, own_job):
+        imports = [step for step in lane["steps"] if step.get("run") == "operator/test/kind/load-images.sh"]
+        assert len(imports) == 1
+        assert not imports[0].get("if") and not imports[0].get("continue-on-error")
+
+
 @pytest.fixture
 def own_runner(own_job, tmp_path):
     job = own_job
@@ -115,3 +127,32 @@ def test_own_rejects_unknown_half_without_running_newman(own_runner, tmp_path):
     assert result.returncode != 0
     assert "УСЛОВИЕ НЕ СОЗДАНО" in result.stdout + result.stderr
     assert not trace.exists()
+
+
+def test_own_public_report_keeps_the_full_response_without_per_byte_indent(own_job, tmp_path):
+    steps = [step["run"] for step in own_job["steps"] if "tests/newman/out-public" in step.get("run", "")]
+    assert len(steps) == 1
+    scripts = tmp_path / ".github/scripts"
+    scripts.mkdir(parents=True)
+    cleaner = scripts / "redact-newman-report.py"
+    cleaner.symlink_to(ROOT / ".github/scripts/redact-newman-report.py")
+    raw = tmp_path / "tests/newman/out"
+    raw.mkdir(parents=True)
+    report = raw / "kaname-recovery-lane.json"
+    body = list(b"mail" * 1024)
+    response = {"stream": {"type": "Buffer", "data": body}, "code": 200}
+    report.write_text(json.dumps({"run": {"executions": [{"response": response}]},
+                                  "password": "must-be-removed"}))
+    report.with_suffix(".rc").write_text("0\n")
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", steps[0]],
+        cwd=tmp_path, capture_output=True, text=True, timeout=20,
+        env=dict(os.environ, RUNNER_TEMP=str(tmp_path)),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    public = raw.parent / "out-public" / report.name
+    text = public.read_text()
+    assert "must-be-removed" not in text
+    assert "\n" not in text.rstrip()
+    assert json.loads(text)["run"]["executions"] == [{"response": response}]
+    assert public.with_suffix(".rc").read_text().strip() == "0"

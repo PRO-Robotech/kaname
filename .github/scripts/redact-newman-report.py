@@ -1014,7 +1014,7 @@ def residue(node: object, path: str, found: list[str],
 # ── ФАЙЛЫ ────────────────────────────────────────────────────────────────────
 
 
-def process(src: pathlib.Path, dst: pathlib.Path, c: Census) -> list[str]:
+def process(src: pathlib.Path, dst: pathlib.Path, c: Census, *, compact: bool = False) -> list[str]:
     """Вычистить один файл. Возвращает остаток (пути), найденный В ВЫХОДЕ.
 
     Выход JSON судится по ЗАПИСАННОМУ тексту, разобранному заново, а не по
@@ -1024,7 +1024,7 @@ def process(src: pathlib.Path, dst: pathlib.Path, c: Census) -> list[str]:
     if src.suffix == ".json":
         doc = _load_json(src.read_text(encoding="utf-8"), CUT_EVERY_COPY)
         clean = redact_document(doc, c)
-        written = _dump(clean, indent=1)
+        written = _dump(clean, indent=None if compact else 1)
         dst.write_text(written, encoding="utf-8")
         found: list[str] = []
         residue(_load_json(written, CHECK_EVERY_COPY), src.name, found)
@@ -1049,7 +1049,7 @@ def process(src: pathlib.Path, dst: pathlib.Path, c: Census) -> list[str]:
     return found
 
 
-def run(src_dir: pathlib.Path, dst_dir: pathlib.Path) -> int:
+def run(src_dir: pathlib.Path, dst_dir: pathlib.Path, *, compact: bool = False) -> int:
     if not src_dir.is_dir():
         print(f"ОТКАЗ: {src_dir} не каталог — чистить нечего, и это НЕ «чисто»",
               file=sys.stderr)
@@ -1061,7 +1061,7 @@ def run(src_dir: pathlib.Path, dst_dir: pathlib.Path) -> int:
     c = Census()
     leftovers: list[str] = []
     for f in files:
-        leftovers += process(f, dst_dir / f.name, c)
+        leftovers += process(f, dst_dir / f.name, c, compact=compact)
 
     print("===== чистка отчёта прогона перед публикацией =====")
     print(f"файлов прочитано:        {c.files}")
@@ -2753,11 +2753,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--in", dest="src", default="tests/newman/out")
     ap.add_argument("--out", dest="dst", default="tests/newman/out-public")
+    ap.add_argument("--compact", action="store_true", help="Записать JSON без отступов перед проверкой выхода")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
         return self_test()
-    return run(pathlib.Path(args.src), pathlib.Path(args.dst))
+    return run(pathlib.Path(args.src), pathlib.Path(args.dst), compact=args.compact)
 
 
 if __name__ == "__main__":

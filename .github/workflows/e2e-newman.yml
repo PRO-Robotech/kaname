@@ -1692,15 +1692,22 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # Координаты стенда — ВНЕ рабочего дерева и одни на все шаги: каталог
-      # стенда несёт ключи листов, и в дереве им не место.
+      # В ручном прогоне Kind задание changes пропущено. Вычисляем тот же ключ
+      # локально, чтобы обе половины могли использовать проверенное зеркало.
+      - name: вычислить ключ проверяемого APT-кэша
+        id: runner-apt-cache-key
+        if: inputs.operator_only
+        run: |
+          . .github/scripts/stand-runner-bootstrap.sh
+          digest="$(runner_apt_cache_key)"
+          [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]]
+          printf 'key=kaname-apt-v2-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5
         continue-on-error: true
         id: provider-apt-cache
-        if: needs.changes.outputs.runner_apt_cache_key != ''
         with:
           path: ${{ runner.temp }}/kaname-runner/apt-cache
-          key: ${{ needs.changes.outputs.runner_apt_cache_key }}
+          key: ${{ needs.changes.outputs.runner_apt_cache_key || steps.runner-apt-cache-key.outputs.key }}
       - name: единый provider инструментов (native/hosted)
         id: runner-provider
         run: |
@@ -1730,6 +1737,8 @@ jobs:
           (work / "runtime-tools-public.json").write_text(text + "\n")
           print("RUNNER_PROVIDER_RECEIPT " + text)
           PY_RECEIPT
+      # Координаты стенда — ВНЕ рабочего дерева и одни на все шаги: каталог
+      # стенда несёт ключи листов, и в дереве им не место.
       - name: координаты стенда
         run: |
           work=$(mktemp -d "$RUNNER_TEMP/kaname-own.XXXXXXXX")
@@ -1983,7 +1992,9 @@ jobs:
             exit 0
           fi
           rc=0
-          python3 .github/scripts/redact-newman-report.py --in tests/newman/out --out tests/newman/out-public || rc=$?
+          # В отчёте восстановления тела писем представлены массивами байтов.
+          # Без отступа на каждый байт полный отчёт помещается в лимит route-pings.
+          python3 .github/scripts/redact-newman-report.py --in tests/newman/out --out tests/newman/out-public --compact || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "::error title=Артефакт НЕ выложен::чистка отчёта не сошлась (код $rc) — выкладывать отчёт с удостоверениями в ПУБЛИЧНЫЙ репозиторий нельзя"
             rm -rf tests/newman/out-public
