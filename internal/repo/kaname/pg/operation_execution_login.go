@@ -19,6 +19,8 @@ import (
 type operationExecutionLogin struct {
 	session  string
 	issuance string
+	resource bool
+	standing string
 }
 
 func (l operationExecutionLogin) hold(ctx context.Context, tx pgx.Tx, op, person, account string) error {

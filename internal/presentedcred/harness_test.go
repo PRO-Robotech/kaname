@@ -152,6 +152,11 @@ func goodMint(k keyMaterial, now time.Time) mint {
 
 func (m mint) sign(t *testing.T) string {
 	t.Helper()
+	return m.signWithClaims(t, nil)
+}
+
+func (m mint) signWithClaims(t *testing.T, edit func(jwt.MapClaims)) string {
+	t.Helper()
 	claims := jwt.MapClaims{}
 	for k, v := range m.claims {
 		claims[k] = v
@@ -163,6 +168,9 @@ func (m mint) sign(t *testing.T) string {
 	claims["nbf"] = m.notBefore.Unix()
 	claims["exp"] = m.expiry.Unix()
 	claims["jti"] = "tok-" + m.subject
+	if edit != nil {
+		edit(claims)
+	}
 
 	method := signingMethod(t, m.signer.alg)
 	tok := jwt.NewWithClaims(method, claims)

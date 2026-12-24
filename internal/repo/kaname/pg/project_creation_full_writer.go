@@ -260,7 +260,7 @@ func projectCreationFullProtectedError(err error) error {
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
 		case "42501":
-			if pgErr.ConstraintName == "operation_creation_login" {
+			if pgErr.ConstraintName == "operation_creation_login" || pgErr.ConstraintName == "operation_standing_login" {
 				return iamerr.ErrPermissionDenied
 			}
 			if pgErr.ConstraintName == "project_create_apply" {

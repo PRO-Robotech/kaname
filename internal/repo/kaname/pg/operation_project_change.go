@@ -73,7 +73,7 @@ func (r *OperationRepo) AdmitResourceChange(ctx context.Context, op operations.O
 	if op.Principal != (operations.Principal{}) && (op.Principal.Type != p.Type || op.Principal.ID != p.ID) {
 		return nil, authzguard.PermissionDenied()
 	}
-	var login operationExecutionLogin
+	login := operationExecutionLogin{resource: true}
 	if err = r.create(ctx, op, p, false, &login); err != nil {
 		return nil, err
 	}
@@ -89,11 +89,14 @@ func (r *OperationRepo) AdmitResourceChange(ctx context.Context, op operations.O
 			}
 			return enrolled.executeChange(work, id, p, login, target.ID, account)
 		}
-		tx, err := resourceChangeTx(work, w, login.session != "")
+		tx, err := resourceChangeTx(work, w, login.session != "" || login.standing != "")
 		if err != nil {
 			return nil, err
 		}
 		err = lockResourceChange(work, tx, id, kind, raw, p, target, account)
+		if err == nil {
+			err = setOperationStanding(work, tx, login.standing)
+		}
 		if err == nil {
 			err = login.hold(work, tx, id, p.ID, account)
 		}
@@ -118,7 +121,10 @@ func (r *OperationRepo) AdmitResourceChange(ctx context.Context, op operations.O
 			tag, err := tx.Exec(c, `UPDATE ONLY kaname.operations SET done=true,modified_at=clock_timestamp(),response_type=$2,response_data=$3
     WHERE id=$1 AND NOT done AND error_code IS NULL AND response_type IS NULL`, id, reply.TypeUrl, reply.Value)
 			if err != nil {
-				return err
+				if _, plain := w.(*writeTx); plain && rawSerializationFailure(err) {
+					return iamerr.ErrAborted
+				}
+				return resourceStandingError(err)
 			}
 			if tag.RowsAffected() != 1 {
 				return kaname.ErrSourceUnconfirmed

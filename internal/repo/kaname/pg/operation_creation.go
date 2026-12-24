@@ -27,6 +27,7 @@ type operationCreation struct {
 	Proof         string `json:"proof"`
 	Session       string `json:"session,omitempty"`
 	Issuance      string `json:"issuance,omitempty"`
+	standing      string
 }
 
 func (r *OperationRepo) AdmitResourceCreation(ctx context.Context, op operations.Operation) (func(context.Context) context.Context, error) {
@@ -49,11 +50,12 @@ func (r *OperationRepo) AdmitResourceCreation(ctx context.Context, op operations
 		if p == (operations.Principal{}) {
 			p = operations.PrincipalFromContext(ctx)
 		}
-		var login operationExecutionLogin
+		login := operationExecutionLogin{resource: true}
 		if err := r.create(attach(ctx), op, p, false, &login); err != nil {
 			return nil, err
 		}
 		marker.Session, marker.Issuance = login.session, login.issuance
+		marker.standing = login.standing
 		return attach, nil
 	}
 	if err := r.Create(attach(ctx), op); err != nil {
@@ -87,7 +89,7 @@ func prepareOperationCreation(ctx context.Context, tx pgx.Tx, budget *relverdict
 		// Charge the indexed admission and operation, target and both parent
 		// rows and generations, the transaction-local setting and confirmation.
 		cost := 10
-		if m.Session != "" {
+		if m.Session != "" || m.standing != "" {
 			// Reserve the point locks and the two checks of the session,
 			// issuance, owner and membership generations before entering SQL.
 			cost += 96
@@ -95,6 +97,9 @@ func prepareOperationCreation(ctx context.Context, tx pgx.Tx, budget *relverdict
 		if err := chargeNativePolicyBudget(budget, cost, cost); err != nil {
 			return err
 		}
+	}
+	if err := setOperationStanding(ctx, tx, m.standing); err != nil {
+		return err
 	}
 	data, err := json.Marshal(m)
 	if err != nil {

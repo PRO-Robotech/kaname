@@ -16,6 +16,7 @@ type loginEvidenceKey struct{}
 type loginEvidence struct {
 	principalType, principalID, credentialID string
 	kind                                     LoginKind
+	standing                                 Standing
 }
 
 // LoginKind distinguishes verified service credentials from human OAuth
@@ -54,16 +55,25 @@ func tokenLoginKind(p operations.Principal, claims map[string]any) LoginKind {
 
 func withLoginEvidence(ctx context.Context, v verified) context.Context {
 	return context.WithValue(ctx, loginEvidenceKey{}, loginEvidence{
-		principalType: v.principal.Type, principalID: v.principal.ID, credentialID: v.credentialID, kind: v.login,
+		principalType: v.principal.Type, principalID: v.principal.ID, credentialID: v.credentialID,
+		kind: v.login, standing: v.standing,
 	})
+}
+
+func verifiedLoginEvidence(ctx context.Context, p operations.Principal) (loginEvidence, bool) {
+	evidence, ok := ctx.Value(loginEvidenceKey{}).(loginEvidence)
+	id, present := callerorigin.CredentialIDFrom(ctx)
+	if !ok || !present || id == "" || id != evidence.credentialID || !callerorigin.IsPresentedCredential(ctx) || p.Type != evidence.principalType || p.ID != evidence.principalID {
+		return loginEvidence{}, false
+	}
+	return evidence, true
 }
 
 // VerifiedLoginKind uses only the result of the same successful verification.
 // Neither a principal alone nor a client-supplied header establishes a mode.
 func VerifiedLoginKind(ctx context.Context, p operations.Principal) LoginKind {
-	evidence, ok := ctx.Value(loginEvidenceKey{}).(loginEvidence)
-	id, present := callerorigin.CredentialIDFrom(ctx)
-	if !ok || !present || id == "" || id != evidence.credentialID || !callerorigin.IsPresentedCredential(ctx) || p.Type != evidence.principalType || p.ID != evidence.principalID {
+	evidence, ok := verifiedLoginEvidence(ctx, p)
+	if !ok {
 		return UnconfirmedLogin
 	}
 	return evidence.kind

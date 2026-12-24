@@ -188,7 +188,7 @@ func (u *UpdateGroupUseCase) Execute(ctx context.Context, in UpdateGroupInput) (
 	changedCopy := append([]string{}, changed...)
 	principal := operations.PrincipalFromContext(ctx)
 	operations.Run(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		ctx = operations.WithPrincipal(ctx, principal)
+		ctx = operationchange.ResourceWorker(ctx, worker, principal)
 		return u.doUpdate(ctx, target, maskCopy, actor, changedCopy, change)
 	})
 	return &op, nil

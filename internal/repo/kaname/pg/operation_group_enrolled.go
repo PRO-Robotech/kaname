@@ -44,8 +44,11 @@ func (w *enrolledGroupOperationWriter) executeChange(ctx context.Context, id str
 	if w.updated != nil || w.at.IsZero() || w.authorityWriteTx == nil {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
-	tx, err := resourceChangeTx(ctx, w.authorityWriteTx, login.session != "")
+	tx, err := resourceChangeTx(ctx, w.authorityWriteTx, login.session != "" || login.standing != "")
 	if err != nil {
+		return nil, err
+	}
+	if err := setOperationStanding(ctx, tx, login.standing); err != nil {
 		return nil, err
 	}
 	const apply = `SELECT ` + groupCols + `, decode(r.receipt->>'response','base64')
@@ -59,7 +62,7 @@ func (w *enrolledGroupOperationWriter) executeChange(ctx context.Context, id str
 			switch {
 			case pgErr.Code == "55P03":
 				return nil, errors.Join(kaname.ErrAuthorityClassificationChanged, err)
-			case pgErr.Code == "42501" && pgErr.ConstraintName == "group_operation_login":
+			case pgErr.Code == "42501" && (pgErr.ConstraintName == "group_operation_login" || pgErr.ConstraintName == "operation_standing_login"):
 				return nil, authzguard.PermissionDenied()
 			case pgErr.Code == "42501" && pgErr.ConstraintName == "group_operation_conflict":
 				return nil, iamerr.ErrFailedPrecondition

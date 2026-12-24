@@ -17,6 +17,7 @@ import (
 
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationchange"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/clients"
@@ -187,7 +188,7 @@ func (u *UpdateProjectUseCase) Execute(ctx context.Context, in UpdateProjectInpu
 	changedCopy := append([]string{}, changed...)
 	principal := operations.PrincipalFromContext(ctx)
 	operations.Run(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		ctx = operations.WithPrincipal(ctx, principal)
+		ctx = operationchange.ResourceWorker(ctx, worker, principal)
 		return u.doUpdate(ctx, target, maskCopy, actor, changedCopy, change)
 	})
 	return &op, nil

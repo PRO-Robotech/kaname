@@ -24,6 +24,25 @@ type operationRepo interface {
 	AdmitResourceChange(context.Context, operations.Operation) (kaname.ResourceChange, error)
 }
 
+type resourceWorkerKey struct{}
+
+// ResourceWorker restores the principal before opening a detached writer.
+// Only a public admission has a transactional completion receipt. This
+// marker selects the snapshot mode and carries no login data or rights.
+func ResourceWorker(ctx context.Context, worker operations.Repo, actor operations.Principal) context.Context {
+	ctx = operations.WithPrincipal(ctx, actor)
+	if _, admitted := worker.(*completionReceipt); admitted {
+		return context.WithValue(ctx, resourceWorkerKey{}, true)
+	}
+	return ctx
+}
+
+// IsResourceWorker reports if the writer needs a fresh snapshot after locking
+// the target and before committing the operation result.
+func IsResourceWorker(ctx context.Context) bool {
+	return ctx.Value(resourceWorkerKey{}) == true
+}
+
 // The writer commits the typed result in the same transaction. The worker
 // still claims the operation and owns every failure path. Only acknowledge
 // the exact success already written by this worker after Commit returned.

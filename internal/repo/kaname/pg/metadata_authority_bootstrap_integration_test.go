@@ -131,12 +131,20 @@ func TestMetadataAuthorityBootstrapGrantsFreshLoginAndAdmitsRuntime(t *testing.T
 	require.NoError(t, err)
 	require.True(t, created)
 	assertACL(true)
-	for _, name := range []string{"operation_creation_hold", "operation_creation_finish"} {
-		trigger := pgx.Identifier{name}.Sanitize()
-		_, err = r.admin.Exec(r.ctx, "ALTER TABLE kaname.operation_admissions DISABLE TRIGGER "+trigger)
+	for _, spec := range []struct{ table, name string }{
+		{"operation_admissions", "operation_creation_hold"},
+		{"operation_admissions", "operation_creation_finish"},
+		{"operation_admissions", "operation_standing_birth"},
+		{"operation_admissions", "operation_standing_birth_finish"},
+		{"operations", "operation_standing_change"},
+		{"operations", "operation_standing_change_finish"},
+	} {
+		alter := "ALTER TABLE " + pgx.Identifier{"kaname", spec.table}.Sanitize()
+		trigger := pgx.Identifier{spec.name}.Sanitize()
+		_, err = r.admin.Exec(r.ctx, alter+" DISABLE TRIGGER "+trigger)
 		require.NoError(t, err)
 		require.Error(t, ops.RequireOperationAccountGate(r.ctx))
-		_, err = r.admin.Exec(r.ctx, "ALTER TABLE kaname.operation_admissions ENABLE ALWAYS TRIGGER "+trigger)
+		_, err = r.admin.Exec(r.ctx, alter+" ENABLE ALWAYS TRIGGER "+trigger)
 		require.NoError(t, err)
 		require.NoError(t, ops.RequireOperationAccountGate(r.ctx))
 	}

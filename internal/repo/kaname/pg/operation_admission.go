@@ -99,8 +99,17 @@ func (r *OperationRepo) createBound(ctx context.Context, op operations.Operation
 	if !ok {
 		return authzguard.PermissionDenied()
 	}
-	if execution != nil && login.Session != "" {
-		*execution = operationExecutionLogin{session: string(login.Session), issuance: login.CredentialID}
+	var standing string
+	if execution != nil {
+		if login.Session != "" {
+			execution.session, execution.issuance = string(login.Session), login.CredentialID
+		} else if execution.resource {
+			standing, err = captureResourceStanding(ctx, p)
+			if err != nil {
+				return err
+			}
+			execution.standing = standing
+		}
 	}
 	command, ok := shared.OperationCommandAtAdmission(ctx, op.Metadata)
 	if !ok {
@@ -132,6 +141,7 @@ func (r *OperationRepo) createBound(ctx context.Context, op operations.Operation
 		"write_proof": operationCreationDigest(ctx, op.ID), "proposed": proposed, "mirror": command.Mirror, "session": string(login.Session),
 		"global": login.Scope.Global, "account": string(login.Scope.AccountID),
 		"capture": execution != nil && login.Session != "", "issuance": login.CredentialID,
+		"standing": standing,
 	}
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -248,7 +258,10 @@ WITH source AS (
 ), candidate AS (
  SELECT s.*, CASE WHEN @capture THEN
      kaname.operation_session_stamp(@id,@subject_id,@session,@issuance,s.account_id)
-   END AS execution_login FROM source s
+   END AS execution_login, CASE WHEN @standing::text<>'' THEN
+     kaname.operation_standing_stamp(@id,@subject_type,@subject_id,s.account_id,@object_type,@object_id,
+                                    @metadata_type,@metadata_data,nullif(@standing::text,'')::jsonb,statement_timestamp())
+   END AS execution_standing FROM source s
   WHERE (@global OR s.account_id=@account)
     AND ((@session='' AND @global) OR EXISTS (
       SELECT FROM kaname.operation_live_session(@subject_id,@session,NULL) l
@@ -263,6 +276,7 @@ const lockAdmissionScopeSQL = operationSourceSQL + `
 const admitOperationSQL = operationSourceSQL + `, allowed AS (
  SELECT s.* FROM candidate s WHERE to_jsonb(s)=@held::jsonb
      AND (NOT @capture OR s.execution_login IS NOT NULL)
+     AND (@standing::text='' OR s.execution_standing IS NOT NULL)
 ), pending AS (
  INSERT INTO kaname.operations
   (id,description,created_at,created_by,modified_at,done,metadata_type,metadata_data,resource_id,account_id,
@@ -274,8 +288,8 @@ const admitOperationSQL = operationSourceSQL + `, allowed AS (
 )
 INSERT INTO kaname.operation_admissions
  (operation_id,issued_at,principal_type,principal_id,metadata_type,target_type,target_id,
-  target_generation,account_id,account_generation,project_id,project_generation,proposed,mirror,write_proof,execution_login)
+  target_generation,account_id,account_generation,project_id,project_generation,proposed,mirror,write_proof,execution_login,execution_standing)
 SELECT p.id,p.created_at,p.principal_type,p.principal_id,p.metadata_type,@object_type,@object_id,
        CASE WHEN NOT @proposed THEN a.generation END,a.account_id,a.account_generation,
-       a.project_id,a.project_generation,@proposed,@mirror,@write_proof,a.execution_login
+       a.project_id,a.project_generation,@proposed,@mirror,@write_proof,a.execution_login,a.execution_standing
   FROM pending p CROSS JOIN allowed a`

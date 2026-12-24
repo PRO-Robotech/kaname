@@ -69,7 +69,7 @@ func (u *DeleteGroupUseCase) Execute(ctx context.Context, id domain.GroupID) (*o
 	actor := authzguard.PrincipalUserID(ctx)
 	principal := operations.PrincipalFromContext(ctx)
 	operations.Run(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		return u.doDelete(operations.WithPrincipal(ctx, principal), id, actor, string(g.AccountID), change)
+		return u.doDelete(operationchange.ResourceWorker(ctx, worker, principal), id, actor, string(g.AccountID), change)
 	})
 	return &op, nil
 }

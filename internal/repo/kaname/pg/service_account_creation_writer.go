@@ -350,7 +350,7 @@ func serviceAccountCreationError(err error, target domain.ServiceAccount) error 
 		case "23503":
 			return mapErr(err, "", string(target.AccountID))
 		case "42501":
-			if refusal.ConstraintName == "operation_creation_login" {
+			if refusal.ConstraintName == "operation_creation_login" || refusal.ConstraintName == "operation_standing_login" {
 				return iamerr.ErrPermissionDenied
 			}
 			if refusal.ConstraintName == "service_account_create_apply" {

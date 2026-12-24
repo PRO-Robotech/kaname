@@ -176,7 +176,7 @@ func (e *EnrolledGroupMetadataWriter) updateOnce(ctx context.Context, request me
 	}
 	*commitStarted = true
 	if err := tx.Commit(ctx); err != nil {
-		return domain.Group{}, nil, nil, err
+		return domain.Group{}, nil, nil, resourceStandingError(err)
 	}
 	return updated, stage.changed, reply, nil
 }

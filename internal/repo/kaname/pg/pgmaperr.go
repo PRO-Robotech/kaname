@@ -76,7 +76,7 @@ func wrapPgErr(err error, kindHint, idHint string) error {
 		}
 		return err
 	}
-	if pgErr.Code == "42501" && (pgErr.ConstraintName == "account_scope_suspended" || pgErr.ConstraintName == "operation_creation_login") {
+	if pgErr.Code == "42501" && (pgErr.ConstraintName == "account_scope_suspended" || pgErr.ConstraintName == "operation_creation_login" || pgErr.ConstraintName == "operation_standing_login") {
 		return iamerr.ErrPermissionDenied
 	}
 	if pgErr.Code == "55000" && pgErr.ConstraintName == "account_scope_unconfirmed" {

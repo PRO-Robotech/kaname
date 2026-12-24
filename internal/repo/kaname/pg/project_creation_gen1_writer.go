@@ -245,7 +245,7 @@ func projectCreationGen1Error(err error, target domain.Project) error {
 		case "23503":
 			return mapErr(err, "", string(target.AccountID))
 		case "42501", "54000", "P1036":
-			if db.Code == "42501" && db.ConstraintName == "operation_creation_login" {
+			if db.Code == "42501" && (db.ConstraintName == "operation_creation_login" || db.ConstraintName == "operation_standing_login") {
 				return iamerr.ErrPermissionDenied
 			}
 			if db.Code == "42501" && db.ConstraintName == "project_create_apply" {
