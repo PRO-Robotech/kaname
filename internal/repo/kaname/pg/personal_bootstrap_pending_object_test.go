@@ -12,10 +12,21 @@ import (
 )
 
 func TestPendingRejectedProjectMember(t *testing.T) {
-	const id = "usr-invitee"
+	const (
+		id           = "usr00000000000000001"
+		granteeID    = "usr00000000000000002"
+		otherUser    = "usr00000000000000003"
+		accountID    = "acc00000000000000001"
+		projectID    = "prj00000000000000001"
+		otherProject = "prj00000000000000002"
+		bindingID    = "acb00000000000000001"
+		otherBinding = "acb00000000000000002"
+		customRole   = "rol00000000000000001"
+		otherRole    = "rol00000000000000002"
+	)
 	ruleFP := (domain.Rule{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}).Fingerprint()
 	otherFP := (domain.Rule{Module: "iam", Resources: []string{"user"}, Verbs: []string{"get"}}).Fingerprint()
-	tuple := domain.MembershipTuple{User: "user:usr-grantee", Relation: "v_get", Object: "iam_user:" + id}
+	tuple := domain.MembershipTuple{User: "user:" + granteeID, Relation: "v_get", Object: "iam_user:" + id}
 
 	tests := []struct {
 		name   string
@@ -32,19 +43,19 @@ func TestPendingRejectedProjectMember(t *testing.T) {
 		}},
 		{name: "account binding", change: func(input *reconcile.CapturedObjectDiff, binding *domain.AccessBinding) {
 			binding.Scope = domain.ScopeAccount
-			binding.ResourceType, binding.ResourceID = "account", "acc-scope"
-			input.Binding.Scope = domain.ScopeAnchor{Type: "account", ID: "acc-scope"}
+			binding.ResourceType, binding.ResourceID = "account", accountID
+			input.Binding.Scope = domain.ScopeAnchor{Type: "account", ID: accountID}
 		}},
 		{name: "project binding has an account anchor", change: func(input *reconcile.CapturedObjectDiff, binding *domain.AccessBinding) {
-			binding.ResourceType, binding.ResourceID = "account", "acc-scope"
-			input.Binding.Scope = domain.ScopeAnchor{Type: "account", ID: "acc-scope"}
+			binding.ResourceType, binding.ResourceID = "account", accountID
+			input.Binding.Scope = domain.ScopeAnchor{Type: "account", ID: accountID}
 		}},
 		{name: "project anchor ID is empty", change: func(input *reconcile.CapturedObjectDiff, binding *domain.AccessBinding) {
 			binding.ResourceID = ""
 			input.Binding.Scope.ID = ""
 		}},
 		{name: "binding role is not built in", change: func(input *reconcile.CapturedObjectDiff, binding *domain.AccessBinding) {
-			binding.RoleID = "rol-custom"
+			binding.RoleID = customRole
 			input.Binding.RoleID = string(binding.RoleID)
 			input.Current[0].RoleID = binding.RoleID
 		}},
@@ -60,22 +71,22 @@ func TestPendingRejectedProjectMember(t *testing.T) {
 			input.Binding.Target = binding.Target
 		}},
 		{name: "subject projection lies outside recipients", change: func(_ *reconcile.CapturedObjectDiff, binding *domain.AccessBinding) {
-			binding.SubjectID = "usr-other"
+			binding.SubjectID = otherUser
 		}},
 		{name: "captured binding inactive", change: func(input *reconcile.CapturedObjectDiff, _ *domain.AccessBinding) {
 			input.Binding.Active = false
 		}},
 		{name: "captured binding ID differs", change: func(input *reconcile.CapturedObjectDiff, _ *domain.AccessBinding) {
-			input.Binding.BindingID = "acb-other"
+			input.Binding.BindingID = otherBinding
 		}},
 		{name: "captured role differs", change: func(input *reconcile.CapturedObjectDiff, _ *domain.AccessBinding) {
-			input.Binding.RoleID = "rol-other"
+			input.Binding.RoleID = otherRole
 		}},
 		{name: "captured scope type differs", change: func(input *reconcile.CapturedObjectDiff, _ *domain.AccessBinding) {
 			input.Binding.Scope.Type = "account"
 		}},
 		{name: "captured scope ID differs", change: func(input *reconcile.CapturedObjectDiff, _ *domain.AccessBinding) {
-			input.Binding.Scope.ID = "prj-other"
+			input.Binding.Scope.ID = otherProject
 		}},
 		{name: "captured recipients differ", change: func(input *reconcile.CapturedObjectDiff, _ *domain.AccessBinding) {
 			input.Binding.Subjects = nil
@@ -91,10 +102,10 @@ func TestPendingRejectedProjectMember(t *testing.T) {
 			input.Desired = append(input.Desired, input.Desired[0])
 		}},
 		{name: "current member belongs to another binding", change: func(input *reconcile.CapturedObjectDiff, _ *domain.AccessBinding) {
-			input.Current[0].BindingID = "acb-other"
+			input.Current[0].BindingID = otherBinding
 		}},
 		{name: "current member belongs to another role", change: func(input *reconcile.CapturedObjectDiff, _ *domain.AccessBinding) {
-			input.Current[0].RoleID = "rol-other"
+			input.Current[0].RoleID = otherRole
 		}},
 		{name: "current member uses a different rule", change: func(input *reconcile.CapturedObjectDiff, _ *domain.AccessBinding) {
 			input.Current[0].RuleFP = otherFP
@@ -104,14 +115,14 @@ func TestPendingRejectedProjectMember(t *testing.T) {
 			input.Desired[0].RuleFP = otherFP
 		}},
 		{name: "current member has another coordinate", change: func(input *reconcile.CapturedObjectDiff, _ *domain.AccessBinding) {
-			input.Current[0].ObjectID = "usr-other"
+			input.Current[0].ObjectID = otherUser
 		}},
 		{name: "recomputed member has another coordinate", change: func(input *reconcile.CapturedObjectDiff, _ *domain.AccessBinding) {
 			input.Desired[0].ObjectType = "iam.serviceAccount"
 		}},
 		{name: "both members refer to another user", change: func(input *reconcile.CapturedObjectDiff, _ *domain.AccessBinding) {
-			input.Current[0].ObjectID = "usr-other"
-			input.Desired[0].ObjectID = "usr-other"
+			input.Current[0].ObjectID = otherUser
+			input.Desired[0].ObjectID = otherUser
 		}},
 		{name: "current member active", change: func(input *reconcile.CapturedObjectDiff, _ *domain.AccessBinding) {
 			input.Current[0].VerificationStatus = domain.VerificationActive
@@ -131,16 +142,16 @@ func TestPendingRejectedProjectMember(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			grantee := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-grantee"}
+			grantee := domain.Subject{Type: domain.SubjectTypeUser, ID: granteeID}
 			binding := domain.AccessBinding{
-				ID:           "acb-admin",
+				ID:           bindingID,
 				RoleID:       domain.ClusterAdminRoleID,
 				SubjectType:  grantee.Type,
 				SubjectID:    grantee.ID,
 				Subjects:     []domain.Subject{grantee},
 				Scope:        domain.ScopeProject,
 				ResourceType: "project",
-				ResourceID:   "prj-scope",
+				ResourceID:   projectID,
 				Status:       domain.AccessBindingStatusActive,
 				Target:       domain.AccessTarget{AllInScope: true},
 			}
@@ -149,7 +160,7 @@ func TestPendingRejectedProjectMember(t *testing.T) {
 					Active:    true,
 					BindingID: binding.ID,
 					RoleID:    string(binding.RoleID),
-					Scope:     domain.ScopeAnchor{Type: "project", ID: "prj-scope"},
+					Scope:     domain.ScopeAnchor{Type: "project", ID: projectID},
 					Subjects:  []domain.Subject{grantee},
 					Target:    binding.Target,
 				},
