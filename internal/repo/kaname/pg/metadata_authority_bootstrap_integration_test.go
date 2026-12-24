@@ -138,6 +138,10 @@ func TestMetadataAuthorityBootstrapGrantsFreshLoginAndAdmitsRuntime(t *testing.T
 		{"operation_admissions", "operation_standing_birth_finish"},
 		{"operations", "operation_standing_change"},
 		{"operations", "operation_standing_change_finish"},
+		{"operation_admissions", "operation_sa_hold"},
+		{"operation_admissions", "operation_sa_receipt_finish"},
+		{"operations", "operation_sa_result_finish"},
+		{"operations", "operation_member_result_finish"},
 	} {
 		alter := "ALTER TABLE " + pgx.Identifier{"kaname", spec.table}.Sanitize()
 		trigger := pgx.Identifier{spec.name}.Sanitize()

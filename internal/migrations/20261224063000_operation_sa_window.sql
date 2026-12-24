@@ -6,7 +6,8 @@
 -- +goose Up
 ALTER TABLE kaname.operation_admissions ADD COLUMN sa_window jsonb;
 
--- A state command can revoke the very authority used to execute it.
+-- A state command or membership removal can revoke the very authority
+-- used to execute it. Both use the same receipt and login checks.
 -- Confirm and hold the original identity on OLD, then carry only the
 -- effective interval and the transaction identity to the deferred checks.
 -- +goose StatementBegin
@@ -24,6 +25,7 @@ DECLARE
     client text;
     actor text;
     checked_at timestamptz;
+    target_kind text;
 BEGIN
     IF TG_OP='INSERT' THEN
         IF NEW.sa_window IS NOT NULL THEN
@@ -31,11 +33,18 @@ BEGIN
         END IF;
         RETURN NEW;
     END IF;
+    target_kind:=CASE OLD.metadata_type
+        WHEN 'type.googleapis.com/kaname.cloud.iam.v1.EnableServiceAccountMetadata' THEN 'iam.serviceAccount'
+        WHEN 'type.googleapis.com/kaname.cloud.iam.v1.DisableServiceAccountMetadata' THEN 'iam.serviceAccount'
+        WHEN 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' THEN 'iam.account'
+        WHEN 'type.googleapis.com/kaname.cloud.iam.v1.ResendInviteMetadata' THEN 'iam.account'
+        WHEN 'type.googleapis.com/kaname.cloud.iam.v1.RemoveUserFromAccountMetadata' THEN 'iam.account'
+    END;
     IF OLD.sa_window IS NOT NULL OR NEW.sa_window IS NULL
        OR (to_jsonb(OLD)-'sa_window') IS DISTINCT FROM (to_jsonb(NEW)-'sa_window')
-       OR OLD.metadata_type NOT IN ('type.googleapis.com/kaname.cloud.iam.v1.EnableServiceAccountMetadata',
-                                   'type.googleapis.com/kaname.cloud.iam.v1.DisableServiceAccountMetadata')
-       OR OLD.target_type<>'iam.serviceAccount' OR OLD.proposed OR OLD.mirror
+       OR target_kind IS NULL OR OLD.target_type IS DISTINCT FROM target_kind OR OLD.proposed OR OLD.mirror
+       OR (target_kind='iam.account' AND (OLD.target_id IS DISTINCT FROM OLD.account_id
+           OR OLD.project_id IS NOT NULL OR OLD.project_generation IS NOT NULL))
        OR OLD.target_generation IS NULL OR OLD.account_generation IS NULL
        OR pg_is_in_recovery() OR current_setting('transaction_isolation')<>'read committed' THEN
         RAISE EXCEPTION 'Invalid state decision' USING ERRCODE='42501',CONSTRAINT='operation_sa_login';
@@ -49,7 +58,7 @@ BEGIN
     IF NOT FOUND OR decision IS NULL OR NOT isfinite(decision)
        OR (expires IS NOT NULL AND (NOT isfinite(expires) OR expires<=decision))
        OR (NEW.sa_window->>'unbounded')::boolean IS DISTINCT FROM (expires IS NULL)
-       OR NOT EXISTS (SELECT FROM kaname.operation_live_target('iam.serviceAccount',OLD.target_id) t
+       OR NOT EXISTS (SELECT FROM kaname.operation_live_target(target_kind,OLD.target_id) t
           WHERE (t.generation,t.account_id,t.account_generation)=
                 (OLD.target_generation,OLD.account_id,OLD.account_generation)) THEN
         RAISE EXCEPTION 'Changed state command' USING ERRCODE='42501',CONSTRAINT='operation_sa_login';
@@ -156,6 +165,7 @@ DECLARE
     receipt kaname.operation_admissions%ROWTYPE;
     command kaname.operations%ROWTYPE;
     checked_at timestamptz;
+    expected_type text;
 BEGIN
     IF TG_RELID='kaname.operation_admissions'::regclass THEN
         receipt:=NEW;
@@ -168,16 +178,24 @@ BEGIN
     ELSE
         RAISE EXCEPTION 'Invalid state trigger' USING ERRCODE='42501',CONSTRAINT='operation_sa_login';
     END IF;
+    expected_type:=CASE receipt.metadata_type
+        WHEN 'type.googleapis.com/kaname.cloud.iam.v1.EnableServiceAccountMetadata' THEN 'type.googleapis.com/kaname.cloud.iam.v1.ServiceAccount'
+        WHEN 'type.googleapis.com/kaname.cloud.iam.v1.DisableServiceAccountMetadata' THEN 'type.googleapis.com/kaname.cloud.iam.v1.ServiceAccount'
+        WHEN 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' THEN 'type.googleapis.com/kaname.cloud.iam.v1.Membership'
+        WHEN 'type.googleapis.com/kaname.cloud.iam.v1.ResendInviteMetadata' THEN 'type.googleapis.com/kaname.cloud.iam.v1.User'
+        WHEN 'type.googleapis.com/kaname.cloud.iam.v1.RemoveUserFromAccountMetadata' THEN 'type.googleapis.com/google.protobuf.Empty'
+    END;
     IF (receipt.sa_window->>'xid')::xid8 IS DISTINCT FROM pg_current_xact_id()
        OR (command.created_at,command.principal_type,command.principal_id,command.metadata_type)
           IS DISTINCT FROM (receipt.issued_at,receipt.principal_type,receipt.principal_id,receipt.metadata_type)
        OR command.done IS NOT TRUE OR command.error_code IS NOT NULL
-       OR command.response_type IS DISTINCT FROM 'type.googleapis.com/kaname.cloud.iam.v1.ServiceAccount'
-       OR coalesce(octet_length(command.response_data),0)=0
-       OR NOT EXISTS (SELECT FROM ONLY kaname.service_accounts s
+       OR expected_type IS NULL OR command.response_type IS DISTINCT FROM expected_type
+       OR (expected_type='type.googleapis.com/google.protobuf.Empty') IS DISTINCT FROM
+          (coalesce(octet_length(command.response_data),0)=0)
+       OR (receipt.target_type='iam.serviceAccount' AND NOT EXISTS (SELECT FROM ONLY kaname.service_accounts s
              WHERE s.id=receipt.target_id AND s.account_id=receipt.account_id
                AND s.enabled=(receipt.metadata_type='type.googleapis.com/kaname.cloud.iam.v1.EnableServiceAccountMetadata')
-               AND s.xmin=pg_current_xact_id()::xid) THEN
+               AND s.xmin=pg_current_xact_id()::xid)) THEN
         RAISE EXCEPTION 'Incomplete state operation' USING ERRCODE='42501',CONSTRAINT='operation_sa_login';
     END IF;
     checked_at:=clock_timestamp();
@@ -202,7 +220,16 @@ CREATE CONSTRAINT TRIGGER operation_sa_result_finish AFTER UPDATE OF done ON kan
     EXECUTE FUNCTION kaname.operation_sa_finish();
 ALTER TABLE kaname.operations ENABLE ALWAYS TRIGGER operation_sa_result_finish;
 
+CREATE CONSTRAINT TRIGGER operation_member_result_finish AFTER UPDATE OF done ON kaname.operations
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NOT OLD.done AND NEW.done AND NEW.error_code IS NULL
+      AND OLD.metadata_type IN ('type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata',
+          'type.googleapis.com/kaname.cloud.iam.v1.ResendInviteMetadata',
+          'type.googleapis.com/kaname.cloud.iam.v1.RemoveUserFromAccountMetadata'))
+    EXECUTE FUNCTION kaname.operation_sa_finish();
+ALTER TABLE kaname.operations ENABLE ALWAYS TRIGGER operation_member_result_finish;
+
 -- +goose Down
+DROP TRIGGER operation_member_result_finish ON kaname.operations;
 DROP TRIGGER operation_sa_result_finish ON kaname.operations;
 DROP TRIGGER operation_sa_receipt_finish ON kaname.operation_admissions;
 DROP TRIGGER operation_sa_hold ON kaname.operation_admissions;

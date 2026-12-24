@@ -122,8 +122,11 @@ func (r *OperationRepo) AdmitMembershipChange(ctx context.Context, op operations
 	if c.contract != nil && !(&Repository{master: r.pool, fullContract: c.contract}).fullContractMatches(c.bundle) {
 		return nil, kaname.ErrSemanticIdentityUnavailable
 	}
+	c.login.resource = actor.Type == "service_account"
 	err = r.createBound(ctx, op, actor, false, &c.login, func(ctx context.Context, tx pgx.Tx) error {
-		if actor.Type == "user" && c.login.session == "" {
+		human := actor.Type == "user" && c.login.session != "" && c.login.standing == ""
+		machine := actor.Type == "service_account" && c.login.session == "" && c.login.standing != ""
+		if !human && !machine {
 			return authzguard.PermissionDenied()
 		}
 		initial, err := c.witness(ctx, tx)
@@ -167,6 +170,9 @@ func (c *accountMemberOperation) Begin(ctx context.Context, w kaname.InviteMutat
 		}
 	}
 	if err := attempt.authorize(ctx, false); err != nil {
+		return nil, err
+	}
+	if err := attempt.holdWindow(ctx); err != nil {
 		return nil, err
 	}
 	if attempt.invite != nil {
@@ -235,6 +241,10 @@ func (a *memberAttempt) finish(ctx context.Context, reply *anypb.Any) error {
  FROM decision
  WHERE id=$5 AND NOT done AND error_code IS NULL AND response_type IS NULL
    AND decision.fresh AND decision.target_live
+   AND EXISTS (SELECT FROM ONLY kaname.operation_admissions a WHERE a.operation_id=$5
+       AND (a.sa_window->>'xid')::xid8=pg_current_xact_id()
+       AND decision.ts >= (a.sa_window->>'at')::timestamptz
+       AND decision.ts < (a.sa_window->>'until')::timestamptz)
    AND decision.ts >= $8::timestamptz AND ($9::timestamptz IS NULL OR decision.ts < $9)
  RETURNING id)
  SELECT fresh, target_live, EXISTS(SELECT FROM stored) FROM decision`,

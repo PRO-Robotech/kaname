@@ -6,6 +6,7 @@ package pg
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
@@ -88,36 +89,7 @@ func (s *serviceAccountStateCommand) hold(ctx context.Context, writer kaname.Wri
 	default:
 		return kaname.ErrSourceUnconfirmed
 	}
-	window := w.commandWindow
-	if !window.belongsTo(w) || window.actor != subject {
-		return kaname.ErrSourceUnconfirmed
-	}
-	// The receipt and final operation, source of assurance, account,
-	// credential and cutoff locks, generations and the two clock checks.
-	if err := chargeNativePolicyBudget(w.producerBudget, 40, 40); err != nil {
-		return err
-	}
-	// The trigger confirms the held session or standing identity on OLD.
-	// Store only the interval on the receipt. No session reference survives
-	// the transaction. Self-disable invalidates the caller's own credential.
-	if _, err := w.tx.Exec(ctx, `SELECT set_config('kaname.operation_sa_login',
- jsonb_build_array($1::text,$2::text)::text,true)`, login.session, login.issuance); err != nil {
-		return err
-	}
-	var held bool
-	err := w.tx.QueryRow(ctx, `UPDATE ONLY kaname.operation_admissions
- SET sa_window=jsonb_build_object('at',$2::timestamptz,'until',$3::timestamptz,'unbounded',$3::timestamptz IS NULL)
- WHERE operation_id=$1 AND sa_window IS NULL AND target_id=$4 AND account_id=$5
- RETURNING (sa_window->>'xid')::xid8=pg_current_xact_id()`, id, window.at, window.until, saID, account).Scan(&held)
-	var failure *pgconn.PgError
-	switch {
-	case errors.Is(err, pgx.ErrNoRows), err == nil && !held:
-		return kaname.ErrSourceUnconfirmed
-	case errors.As(err, &failure) && failure.Code == "55P03":
-		return errors.Join(kaname.ErrAuthorityClassificationChanged, err)
-	case errors.As(err, &failure) && failure.Code == "42501" && failure.ConstraintName == "operation_sa_login":
-		return authzguard.PermissionDenied()
-	}
+	err := holdAccountCommandWindow(ctx, w, id, subject, login, saID, account, nil)
 	if err != nil || !s.enabled {
 		return err
 	}
@@ -175,4 +147,46 @@ func (s *serviceAccountStateCommand) withdrawal(ctx context.Context, w *authorit
 		return authzguard.PermissionDenied()
 	}
 	return w.commandWindow.seal(w, actor)
+}
+
+// A successful membership or service account command must carry its own
+// pre-effect proof through COMMIT. A pending invitation can expire earlier
+// than the actor's permission. Never let it extend the permission interval.
+func holdAccountCommandWindow(ctx context.Context, w *authorityWriteTx, id string, subject domain.Subject,
+	login operationExecutionLogin, target, account string, limit *time.Time) error {
+	window := w.commandWindow
+	if !window.belongsTo(w) || window.actor != subject {
+		return kaname.ErrSourceUnconfirmed
+	}
+	// The receipt and final operation, source of assurance, account,
+	// credential and cutoff locks, generations and the two clock checks.
+	if err := chargeNativePolicyBudget(w.producerBudget, 40, 40); err != nil {
+		return err
+	}
+	// The trigger confirms the held session or standing identity on OLD.
+	// Store only the interval on the receipt. No session reference survives
+	// the transaction. Self-disable invalidates the caller's own credential.
+	if _, err := w.tx.Exec(ctx, `SELECT set_config('kaname.operation_sa_login',
+ jsonb_build_array($1::text,$2::text)::text,true)`, login.session, login.issuance); err != nil {
+		return err
+	}
+	until := window.until
+	if limit != nil && (until == nil || limit.Before(*until)) {
+		until = limit
+	}
+	var held bool
+	err := w.tx.QueryRow(ctx, `UPDATE ONLY kaname.operation_admissions
+ SET sa_window=jsonb_build_object('at',$2::timestamptz,'until',$3::timestamptz,'unbounded',$3::timestamptz IS NULL)
+ WHERE operation_id=$1 AND sa_window IS NULL AND target_id=$4 AND account_id=$5
+ RETURNING (sa_window->>'xid')::xid8=pg_current_xact_id()`, id, window.at, until, target, account).Scan(&held)
+	var failure *pgconn.PgError
+	switch {
+	case errors.Is(err, pgx.ErrNoRows), err == nil && !held:
+		return kaname.ErrSourceUnconfirmed
+	case errors.As(err, &failure) && failure.Code == "55P03":
+		return errors.Join(kaname.ErrAuthorityClassificationChanged, err)
+	case errors.As(err, &failure) && failure.Code == "42501" && failure.ConstraintName == "operation_sa_login":
+		return authzguard.PermissionDenied()
+	}
+	return err
 }

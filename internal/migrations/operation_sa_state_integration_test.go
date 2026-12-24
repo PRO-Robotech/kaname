@@ -38,7 +38,7 @@ func TestOperationServiceAccountStateRollback(t *testing.T) {
 		require.Equal(t, wantWindow, hasWindow)
 		if wantWindow {
 			require.Equal(t, 1, holds)
-			require.Equal(t, 2, finishes)
+			require.Equal(t, 3, finishes)
 		} else {
 			require.Zero(t, holds)
 			require.Zero(t, finishes)

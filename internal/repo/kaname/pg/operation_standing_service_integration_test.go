@@ -57,55 +57,13 @@ func TestOperationTarget_StandingServiceJWTProjectRevocation(t *testing.T) {
 	require.NoError(t, err)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	issuerKeys := newIssuanceRig(t, r.runtime).keys
-	signer, err := tokensigner.New(tokensigner.Config{
-		Issuer: ctIssuer, Clock: pg.NewSharedClock(r.runtime), MaxTokenTTL: tokenpolicy.MaxTokenTTL,
-	}, issuerKeys)
-	require.NoError(t, err)
 	saClients := pg.NewSAOAuthClientRepo(r.runtime)
-	claims := service.NewTokenEnrichmentService(service.TokenEnrichmentConfig{Domain: "kacho.local"}).
-		WithSAPort(&ctSAAdapter{saClients: saClients}).
-		WithOwnClientPort(&ctOwnAdapter{saClients: saClients})
-	endpoint, err := clienttokenwire.FromPool(r.runtime, clienttokenwire.BuildConfig{
-		Logger: logger, ExpectedAudience: ctIssuer,
-		AssertionLifetimeCeiling: tokenpolicy.MaxAssertionLifetime,
-		FederatedLifetimeCeiling: tokenpolicy.MaxFederatedAssertionLifetime,
-		Clock:                    time.Now,
-		ClockSkew:                tokenpolicy.ClockSkew,
-		AllowedAudiences:         []string{presentedAudience},
-		DefaultAudience:          presentedAudience,
-		TokenTTL:                 assertionTokenTTL,
-		BodyCeiling:              64 << 10,
-		PeerTimeout:              3 * time.Second,
-		ExchangesPerClientPerSec: 8,
-		InFlightCeiling:          8,
-		FailedProofsPerSource:    failurewindow.MaxStoredFailures,
-		FailedProofWindow:        time.Minute,
-		Source:                   func(*http.Request) string { return "standing-service-jwt-test" },
-	}, signer, claims)
-	require.NoError(t, err)
-	fixture := assertionFixture{pool: r.admin, user: owner, sva: machine}
-	issue := func() (string, string) {
-		t.Helper()
-		id := ids.NewID(domain.PrefixSAOAuthClient)
-		key := ctNewKey(t)
-		fixture.seedSAClient(t, id, key.publicPEM, tokenpolicy.AlgES256)
-		code, body := ctPost(t, endpoint, ctAssertion(t, key, id, "proof-"+id, time.Now().UTC()))
-		require.Equal(t, http.StatusOK, code)
-		bearer, _ := body["access_token"].(string)
-		require.True(t, bearer != "", "the SA assertion must produce a bearer")
-		return bearer, id
-	}
-	bearer, clientID := issue()
-	siblingBearer, siblingID := issue()
+	revocations := pg.NewMintedTokenRevocationRepo(r.runtime)
+	reader, issue := newStandingServiceTestIssuer(t, r, owner, machine, logger)
+	bearer, clientID := issue(t)
+	siblingBearer, siblingID := issue(t)
 	require.NotEqual(t, clientID, siblingID)
 
-	revocations := pg.NewMintedTokenRevocationRepo(r.runtime)
-	reader, err := presentedcred.New(presentedcred.Config{
-		Issuer: ctIssuer, Audience: presentedAudience, AllowedAlgorithms: []string{tokenpolicy.AlgES256},
-		Keys: issuerKeys, Revocations: revocations, RevocationCacheTTL: time.Minute, Logger: logger,
-	})
-	require.NoError(t, err)
 	plans, err := authzmodel.Shared()
 	require.NoError(t, err)
 	gates := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, plans), personmarks.New(r.runtime))
@@ -242,4 +200,54 @@ func TestOperationTarget_StandingServiceJWTProjectRevocation(t *testing.T) {
 	require.NotEmpty(t, allowed)
 	require.NotEqual(t, pendingLogin.Issuance, independent.Issuance)
 	require.NotEqual(t, projectID, success(allowed, "jwt-deferred"))
+}
+
+func newStandingServiceTestIssuer(t *testing.T, r protocolRig, owner, machine string, logger *slog.Logger) (*presentedcred.Reader, func(*testing.T) (string, string)) {
+	t.Helper()
+	issuerKeys := newIssuanceRig(t, r.runtime).keys
+	signer, err := tokensigner.New(tokensigner.Config{
+		Issuer: ctIssuer, Clock: pg.NewSharedClock(r.runtime), MaxTokenTTL: tokenpolicy.MaxTokenTTL,
+	}, issuerKeys)
+	require.NoError(t, err)
+	saClients := pg.NewSAOAuthClientRepo(r.runtime)
+	claims := service.NewTokenEnrichmentService(service.TokenEnrichmentConfig{Domain: "kacho.local"}).
+		WithSAPort(&ctSAAdapter{saClients: saClients}).
+		WithOwnClientPort(&ctOwnAdapter{saClients: saClients})
+	endpoint, err := clienttokenwire.FromPool(r.runtime, clienttokenwire.BuildConfig{
+		Logger: logger, ExpectedAudience: ctIssuer,
+		AssertionLifetimeCeiling: tokenpolicy.MaxAssertionLifetime,
+		FederatedLifetimeCeiling: tokenpolicy.MaxFederatedAssertionLifetime,
+		Clock:                    time.Now,
+		ClockSkew:                tokenpolicy.ClockSkew,
+		AllowedAudiences:         []string{presentedAudience},
+		DefaultAudience:          presentedAudience,
+		TokenTTL:                 assertionTokenTTL,
+		BodyCeiling:              64 << 10,
+		PeerTimeout:              3 * time.Second,
+		ExchangesPerClientPerSec: 8,
+		InFlightCeiling:          8,
+		FailedProofsPerSource:    failurewindow.MaxStoredFailures,
+		FailedProofWindow:        time.Minute,
+		Source:                   func(*http.Request) string { return "standing-service-jwt-test" },
+	}, signer, claims)
+	require.NoError(t, err)
+	fixture := assertionFixture{pool: r.admin, user: owner, sva: machine}
+	issue := func(t *testing.T) (string, string) {
+		t.Helper()
+		id := ids.NewID(domain.PrefixSAOAuthClient)
+		key := ctNewKey(t)
+		fixture.seedSAClient(t, id, key.publicPEM, tokenpolicy.AlgES256)
+		code, body := ctPost(t, endpoint, ctAssertion(t, key, id, "proof-"+id, time.Now().UTC()))
+		require.Equal(t, http.StatusOK, code)
+		bearer, _ := body["access_token"].(string)
+		require.True(t, bearer != "", "the SA assertion must produce a bearer")
+		return bearer, id
+	}
+	revocations := pg.NewMintedTokenRevocationRepo(r.runtime)
+	reader, err := presentedcred.New(presentedcred.Config{
+		Issuer: ctIssuer, Audience: presentedAudience, AllowedAlgorithms: []string{tokenpolicy.AlgES256},
+		Keys: issuerKeys, Revocations: revocations, RevocationCacheTTL: time.Minute, Logger: logger,
+	})
+	require.NoError(t, err)
+	return reader, issue
 }

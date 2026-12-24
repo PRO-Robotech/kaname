@@ -15,6 +15,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -66,12 +67,14 @@ func TestMembershipSelfRemovalUsesHeldIssuanceDeadline(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, tc := range []struct {
-		name     string
-		tag      string
-		nonce    int
-		expiring bool
+		name        string
+		tag         string
+		nonce       int
+		expiring    bool
+		afterFinish bool
 	}{
 		{name: "expiry_between_remove_and_finish", tag: "mrexp", nonce: 0x6a80, expiring: true},
+		{name: "expiry_between_finish_and_commit", tag: "mrexc", nonce: 0x6a88, expiring: true, afterFinish: true},
 		{name: "live_self_removal", tag: "mrlive", nonce: 0x6a90},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,6 +101,9 @@ func TestMembershipSelfRemovalUsesHeldIssuanceDeadline(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, removed)
 			if tc.expiring {
+				if tc.afterFinish {
+					require.NoError(t, finish(work, reply))
+				}
 				clockCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 				defer cancel()
 				var live bool
@@ -106,8 +112,15 @@ func TestMembershipSelfRemovalUsesHeldIssuanceDeadline(t *testing.T) {
 				_, err = r.admin.Exec(clockCtx, `SELECT pg_sleep(greatest(0,extract(epoch FROM
  ($1::timestamptz-clock_timestamp())))::double precision)`, deadline)
 				require.NoError(t, err)
-				require.Equal(t, codes.PermissionDenied, status.Code(finish(work, reply)))
-				require.NoError(t, w.Rollback(work))
+				if tc.afterFinish {
+					var failure *pgconn.PgError
+					require.ErrorAs(t, w.Commit(work), &failure)
+					require.Equal(t, "40001", failure.Code)
+					require.Equal(t, "operation_sa_window", failure.ConstraintName)
+				} else {
+					require.Equal(t, codes.PermissionDenied, status.Code(finish(work, reply)))
+					require.NoError(t, w.Rollback(work))
+				}
 			} else {
 				require.NoError(t, finish(work, reply))
 				require.NoError(t, w.Commit(work))
@@ -119,6 +132,10 @@ func TestMembershipSelfRemovalUsesHeldIssuanceDeadline(t *testing.T) {
  EXISTS(SELECT FROM ONLY kaname.memberships WHERE user_id=$1 AND account_id=$3)`, actor, account, r.b).Scan(&inA, &inB))
 			require.Equal(t, tc.expiring, inA)
 			require.True(t, inB)
+			var stamped bool
+			require.NoError(t, r.admin.QueryRow(ctx, `SELECT sa_window IS NOT NULL
+ FROM ONLY kaname.operation_admissions WHERE operation_id=$1`, op.ID).Scan(&stamped))
+			require.Equal(t, !tc.expiring, stamped)
 			receipt, err := ops.Get(ctx, op.ID)
 			require.NoError(t, err)
 			require.Equal(t, !tc.expiring, receipt.Done)

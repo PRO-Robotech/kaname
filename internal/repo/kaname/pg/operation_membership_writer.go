@@ -140,6 +140,35 @@ func (a *memberAttempt) hold(ctx context.Context) error {
 	return nil
 }
 
+// Capture the original authority before any effect. A later successful
+// recheck cannot extend this interval, including on self-removal.
+func (a *memberAttempt) holdWindow(ctx context.Context) error {
+	p := a.proof
+	if p == nil || p.writer == nil || !p.belongsTo(p.writer) || p.writer.writeTx != a.w.writeTx {
+		return kaname.ErrSourceUnconfirmed
+	}
+	var limit *time.Time
+	if a.kind == resendMember {
+		// The user and membership have been locked by hold. Keep the
+		// original invitation deadline even if processing is delayed.
+		err := a.w.tx.QueryRow(ctx, `SELECT u.invite_expires_at
+ FROM ONLY kaname.users u JOIN ONLY kaname.memberships m ON m.user_id=u.id
+ WHERE u.id=$1 AND m.account_id=$2 AND u.invite_status='PENDING' AND m.state='PENDING'`,
+			a.user, a.account).Scan(&limit)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && limit != nil && !limit.After(p.at) {
+			return iamerr.ErrFailedPrecondition
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := setOperationStanding(ctx, a.w.tx, a.login.standing); err != nil {
+		return err
+	}
+	actor := domain.Subject{Type: domain.SubjectType(a.actor.Type), ID: domain.SubjectID(a.actor.ID)}
+	return holdAccountCommandWindow(ctx, p.writer, a.id, actor, a.login, a.account, a.account, limit)
+}
+
 func (a *memberAttempt) authorize(ctx context.Context, final bool) error {
 	tx := a.w.tx
 	if a.contract != nil {
