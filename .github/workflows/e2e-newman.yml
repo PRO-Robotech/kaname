@@ -1670,7 +1670,7 @@ jobs:
           - half: entry
             title: вход, восстановление, церемония, второй фактор, регистрация, подтверждение адреса
             suite-minutes: 40
-            job-minutes: 90
+            job-minutes: 100
           - half: keys
             title: ключи доступа, смена адреса
             suite-minutes: 45
@@ -1982,7 +1982,7 @@ jobs:
       # для проверки полного прохода. Снимок базы берётся после всех коллекций.
       - name: периодический проход свёл все выдачи после Newman (own entry)
         if: matrix.half == 'entry'
-        timeout-minutes: 26
+        timeout-minutes: 36
         run: .github/scripts/stand-operator.sh verify-binding-convergence
 
       # Артефакт публичного репозитория — только после чистки: окружение

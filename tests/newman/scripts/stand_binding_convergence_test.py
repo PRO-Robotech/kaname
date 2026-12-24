@@ -41,6 +41,10 @@ def census(**overrides):
     return json.dumps(row)
 
 
+STARTUP = census(trigger="startup", time="2026-12-24T02:30:03Z", started_at="2026-12-24T02:30:00Z",
+                 bindings_examined=14, bindings_reconciled=14)
+
+
 def snapshot_value(at=BASELINE_TIME, active=ACTIVE, fingerprint=BASELINE.fingerprint):
     return json.dumps({"time": at, "active": active, "fingerprint": fingerprint})
 
@@ -63,6 +67,21 @@ class CensusTests(unittest.TestCase):
         ):
             with self.subTest(log=log):
                 self.assertIsNone(gate.find_census(log, BASELINE))
+
+    def test_history_requires_startup_and_rejects_earlier_resource_errors(self):
+        gate.check_history(STARTUP + "\n" + census(), BASELINE)
+        with self.assertRaisesRegex(gate.VerificationError, "начальный проход"):
+            gate.check_history(census(), BASELINE)
+        for component in ("p8_backfill", "rsab_reconciler"):
+            warning = json.dumps({"component": component, "err": "binding source reads exceeded (SQLSTATE 54000)"})
+            with self.subTest(component=component), self.assertRaisesRegex(gate.VerificationError, "54000"):
+                gate.check_history("\n".join([STARTUP, warning, census()]), BASELINE)
+
+    def test_accepts_all_extra_bindings_beyond_the_regression_floor(self):
+        bigger = gate.Snapshot(BASELINE.sampled_at, 178, BASELINE.fingerprint)
+        self.assertIsNotNone(gate.find_census(census(bindings_examined=178, bindings_reconciled=178), bigger))
+        with self.assertRaises(gate.VerificationError):
+            gate.find_census(census(), bigger)
 
     def test_rejects_incomplete_or_invalid_evidence(self):
         for overrides in (
@@ -91,10 +110,11 @@ class StandTests(unittest.TestCase):
     def test_rechecks_population_and_process_after_success(self):
         process = json.dumps(PROCESS)
         calls, out = self.run_gate([
-            process, snapshot_value(), census(trigger="startup"), census(), snapshot_value(AFTER_TIME), process,
+            process, snapshot_value(), census(trigger="startup"), census(), snapshot_value(AFTER_TIME), STARTUP + "\n" + census(), process,
         ])
-        self.assertEqual([call.args[2] for call in calls], ["get", "exec", "logs", "logs", "exec", "get"])
+        self.assertEqual([call.args[2] for call in calls], ["get", "exec", "logs", "logs", "exec", "logs", "get"])
         self.assertIn("--since-time=" + BASELINE.sampled_at.isoformat(), calls[2].args)
+        self.assertNotIn("--since-time=" + BASELINE.sampled_at.isoformat(), calls[5].args)
         self.assertEqual(calls[1].kwargs["sql"], gate.SNAPSHOT_SQL)
         self.assertEqual(calls[4].kwargs["sql"], gate.SNAPSHOT_SQL)
         self.assertIn("138 из 138", out)
@@ -114,7 +134,7 @@ class StandTests(unittest.TestCase):
         process = json.dumps(PROCESS)
         with self.assertRaisesRegex(gate.VerificationError, "процесс Kaname сменился"):
             self.run_gate([
-                process, snapshot_value(), census(), snapshot_value(AFTER_TIME), process.replace("container-1", "container-2"),
+                process, snapshot_value(), census(), snapshot_value(AFTER_TIME), STARTUP, process.replace("container-1", "container-2"),
             ])
 
     def test_empty_log_does_not_succeed_by_timeout(self):

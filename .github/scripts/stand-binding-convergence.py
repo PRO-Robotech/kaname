@@ -16,9 +16,9 @@ import time
 # Preserve at least the workload that exposed the regression. The expected
 # result is always the exact live count, including any new fixtures.
 MIN_ACTIVE = 138
-# Allow one five-minute tick and two full passes on a loaded runner. A pass
-# already in flight when Newman finishes cannot prove convergence.
-WAIT_SECONDS = 25 * 60
+# A pass over 178 bindings took 13m17s on the hosted runner. Allow two
+# 15-minute passes and a five-minute tick since one can already be in flight.
+WAIT_SECONDS = 35 * 60
 POLL_SECONDS = 10
 CENSUS = "перепись сводящего прохода по выдачам"
 CENSUS_FAILED = CENSUS + ": свёл не все — отказавшие повторит следующий такт"
@@ -106,13 +106,35 @@ def api_process(context, api_pod):
     return uid, containers[0]["containerID"]
 
 
-def find_census(log, baseline):
+def reconciliation_events(log):
     for line in log.splitlines():
+        if "p8_backfill" not in line and "rsab_reconciler" not in line:
+            continue
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if not isinstance(row, dict) or row.get("component") != "p8_backfill":
+        if isinstance(row, dict) and row.get("component") in ("p8_backfill", "rsab_reconciler"):
+            yield row
+
+
+def check_history(log, baseline):
+    # The selector sweep runs separately from p8. It can hit the same limit
+    # under load even if a later settled pass completes.
+    startup = False
+    for row in reconciliation_events(log):
+        if "SQLSTATE 54000" in str(row.get("err", "")):
+            raise VerificationError("в журнале пересчёта привязок обнаружен SQLSTATE 54000")
+        if (row["component"] == "p8_backfill" and row.get("trigger") == "startup" and
+                row.get("msg") == CENSUS and timestamp(row.get("time")) <= baseline.sampled_at):
+            startup = True
+    if not startup:
+        raise VerificationError("в полном журнале API отсутствует успешный начальный проход")
+
+
+def find_census(log, baseline):
+    for row in reconciliation_events(log):
+        if row["component"] != "p8_backfill":
             continue
         message = row.get("msg")
         if message not in (CENSUS, CENSUS_FAILED, PASS_FAILED):
@@ -166,10 +188,12 @@ def verify(context, api_pod, pg_pod):
             after = snapshot(context, pg_pod)
             if after.sampled_at < ended or (after.active, after.fingerprint) != (before.active, before.fingerprint):
                 raise VerificationError("состав активных выдач или часы CNPG изменились за время сверки")
+            check_history(kubectl(context, "чтение полного журнала API", "logs", api_pod, "-c", "kaname"), before)
             if api_process(context, api_pod) != process:
                 raise VerificationError("процесс Kaname сменился за время сверки")
             if time.monotonic() >= deadline:
                 break
+            print("Журнал содержит стартовый проход. За весь прогон обе сверки прошли без SQLSTATE 54000.")
             print(f"Фоновая сверка свела {before.active} из {before.active} активных выдач, "
                   f"отказов и отложенных выдач 0 ({started.isoformat()} — {ended.isoformat()})")
             return

@@ -56,7 +56,19 @@ create_cluster() {
   (set -o noclobber; printf '%s\n' "$cluster" > "$claim") || die "Cluster claim already exists: $claim"
   log "Creating $cluster with $workers workers ($kind_node)"
   {
-    printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n'
+    printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\n'
+    # kubectl logs returns the current file only. Retain the startup census
+    # and the audit from all own collections until the final verification.
+    if [[ ${KANAME_KIND_PROFILE:-} = own ]]; then
+      cat <<'YAML'
+kubeadmConfigPatches:
+- |
+  apiVersion: kubelet.config.k8s.io/v1beta1
+  kind: KubeletConfiguration
+  containerLogMaxSize: 64Mi
+YAML
+    fi
+    printf 'nodes:\n- role: control-plane\n'
     for ((node = 0; node < workers; node++)); do
       printf -- '- role: worker\n'
     done
