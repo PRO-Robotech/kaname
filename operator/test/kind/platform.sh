@@ -5,13 +5,14 @@
 set -euo pipefail
 umask 077
 
-readonly fixtures="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+fixtures="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly fixtures
 readonly kind_node='kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0'
 readonly cert_manager=v1.22.0 trust_manager=v0.25.0 cnpg=1.31.0 openbao=0.7.1
 readonly cert_csi=v0.16.0 store_csi=v1.6.0
 
 usage() {
-  printf 'Usage:\n  %s create CLUSTER /absolute/kubeconfig [standard|ha]\n  %s install CLUSTER /absolute/kubeconfig ([with-csi] [without-cnpg] | with-cert-csi | cnpg-only)\n  %s delete CLUSTER /absolute/kubeconfig\n' "$0" "$0" "$0" >&2
+  printf 'Usage:\n  %s create CLUSTER /absolute/kubeconfig [standard|ha]\n  %s install CLUSTER /absolute/kubeconfig ([with-csi] [without-cnpg] | with-cert-csi | cnpg-only | cnpg-pki)\n  %s delete CLUSTER /absolute/kubeconfig\n' "$0" "$0" "$0" >&2
   exit 2
 }
 
@@ -231,7 +232,7 @@ install_csi() {
 case "$action" in
   create) create_cluster "$@" ;;
   install)
-    csi_mode=none with_cnpg=true cnpg_only=false
+    csi_mode=none with_cnpg=true cnpg_only=false cnpg_pki=false
     for option in "$@"; do
       case "$option" in
         with-csi|with-cert-csi)
@@ -240,10 +241,11 @@ case "$action" in
           ;;
         without-cnpg) with_cnpg=false ;;
         cnpg-only) cnpg_only=true ;;
+        cnpg-pki) cnpg_pki=true ;;
         *) usage ;;
       esac
     done
-    if "$cnpg_only" || [[ $csi_mode = with-cert-csi ]]; then
+    if "$cnpg_only" || "$cnpg_pki" || [[ $csi_mode = with-cert-csi ]]; then
       [[ $# -eq 1 ]] || usage
     fi
     check_context
@@ -257,14 +259,14 @@ case "$action" in
     log "Installing dependencies: cert-manager $cert_manager, trust-manager $trust_manager"
     install_cert_manager
     install_trust_manager
-    if [[ $csi_mode != with-cert-csi ]]; then
+    if ! "$cnpg_pki" && [[ $csi_mode != with-cert-csi ]]; then
       install_trust_fixtures
     fi
     if "$with_cnpg"; then
       log "Installing CloudNativePG $cnpg"
       install_cnpg
     fi
-    if [[ $csi_mode != with-cert-csi ]]; then
+    if ! "$cnpg_pki" && [[ $csi_mode != with-cert-csi ]]; then
       log "Installing OpenBao Operator $openbao"
       install_openbao
     fi

@@ -66,7 +66,7 @@ on:
   workflow_dispatch:
     inputs:
       operator_only:
-        description: Проверить сборку Kaname и установку через оператор на Kind
+        description: Все тесты Kind через оператор (четыре профиля и обе половины own)
         type: boolean
         default: false
       srci04_initializer:
@@ -1646,49 +1646,22 @@ jobs:
             *) echo "::error title=Формы фасада не различают дефект::код $rc"; exit "$rc" ;;
           esac
 
-  # ── ЧАРТ ПОДНИМАЕТСЯ В БОЕВОЙ ПОСАДКЕ, И НА НЁМ ИДЁТ ПОЛОСА ВХОДА ПАРОЛЕМ ─────
+  # Одна сборка на ревизию для обеих половин own и четырёх профилей оператора.
+  operator-images:
+    needs: changes
+    if: ${{ !cancelled() && (inputs.operator_only || (needs.changes.result == 'success' && (needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'operator-images')))) }}
+    uses: ./.github/workflows/kaname-operator-images.yml
+
+  # Сохраняем идентификатор chart-own для карты путей и сводных вердиктов.
+  # Установка во всех ячейках идёт через KanameInstallation. Прогоны own
+  # используют одну реплику API с полным набором данных для восьми коллекций.
   #
-  # `security.md` §«Production-mode», п. 3: `values.prod` ОБЯЗАН подниматься, а
-  # не только рендериться. Держателем у этой половины было задание монорепо; оно
-  # снято вместе с выносом службы, и полтора месяца рендер держал страж, а подъём
-  # — НИКТО. Регресс, ломающий установку при исправном рендере, доезжал бы до
-  # арендатора незамеченным, потому что «helm template» его не производит.
-  #
-  # СТЕНД ЧАРТА ОДИН, потому что посадка у службы одна (kaname#363). Он ставит
-  # поставляемый профиль как есть с накладками координат и оператора `own`
-  # (`stand-chart.sh`, раздел «ПОСАДКА `own`») и создаёт условия наборов полосы
-  # входа кодом дерева, а не руками. Прежде рядом стояло задание `chart` — тот же
-  # подъём без этих условий по ручке стенда; ручка снята вместе с ключом посадки,
-  # и второй подъём того же чарта нового вердикта не давал бы.
-  #
-  # Слушатель формы человека допускает РОВНО край — по SAN клиентского листа.
-  # Задание `stand` поднимает ПРОЦЕСС без края по своему предмету и этой двери не
-  # открывает: наборы полосы формы (`kaname-login-lane`, `kaname-recovery-lane`)
-  # там уходят в «условие не создано» каждым шагом. Здесь стенд создаёт их
-  # условия сам: клиентский лист с именем края и человека со способом входа
-  # паролем. Условие — отдельным шагом со своим исходом: несозданное условие не
-  # подаётся ни вердиктом о продукте, ни зелёным.
-  #
-  # Сверх полосы входа стенд создаёт условие СВОЕЙ ЦЕРЕМОНИИ (kaname#398):
-  # предъявитель человека выковывается входом → кодом → обменом, а
-  # конфиденциальные клиенты церемонии заводятся глаголом `Create` (kaname#405).
-  # Им гоняется набор `kaname-authorization-code` (LINE-A-1, kaname#423).
-  #
-  # ДВЕ ПОЛОВИНЫ, У КАЖДОЙ СВОЙ СТЕНД (kaname#941). Восемь наборов одним вызовом
-  # шли 3802–3905 с при пределе шага 3900 с и дважды подряд были им сняты
-  # (прогоны 39683935347, 39706916751): около 2520 с из них — ожидание сроков по
-  # часам (окна профиля по 15 мин, срок испытания 5 мин, KN747-15), и на одном
-  # стенде эти ожидания шли одно за другим. Подъём kind и образ — 125–141 с, он
-  # повторяется в каждой половине. Половина «вход» — шесть наборов человека
-  # посева в прежнем порядке; половина «ключи» — наборы, которые людей заводят
-  # сами (ключи доступа, смена адреса). Посевы идут в обеих: условия у половин
-  # одни и те же. Ни одна половина не снимает другую (`fail-fast: false`): исход
-  # каждой читается целиком. Широкая форма (3–4 шарда, план шардов в
-  # прогонщике) — kaname#848.
+  # В каждой половине есть свой клиент шлюза, SMTP и исходные данные
+  # для восстановления и WebAuthn. Порядок наборов внутри половин сохранён.
   chart-own:
-    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'chart-own') }}
-    needs: [changes]
-    name: стенд посадки own (kind) — ${{ matrix.title }}
+    if: ${{ !cancelled() && needs.operator-images.result == 'success' && (inputs.operator_only || (needs.changes.result == 'success' && (needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'chart-own')))) }}
+    needs: [changes, operator-images]
+    name: KanameInstallation own (Kind) — ${{ matrix.title }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -1697,22 +1670,23 @@ jobs:
           - half: entry
             title: вход, восстановление, церемония, второй фактор, регистрация, подтверждение адреса
             suite-minutes: 40
-            job-minutes: 55
+            job-minutes: 65
           - half: keys
             title: ключи доступа, смена адреса
             suite-minutes: 45
-            job-minutes: 60
-    # Предел задания — предел шага наборов плюс 15 мин: до наборов уходит около
-    # 4 мин (инструменты, самопробы, подъём, посевы), после — около 2 мин.
+            job-minutes: 70
+    # Помимо самих наборов учитываем установку CRD и ожидание CNPG.
     timeout-minutes: ${{ matrix.job-minutes }}
-    # Вид PrometheusRule на голом kind не заводится ничем, поэтому правила
-    # тревоги выключены ручкой: их предмет — объект мониторинга, а не подъём.
     env:
-      KANAME_STAND_ALERT_RULES: "off"
-      KANAME_STAND_CLUSTER: kaname-chart-own-ci
-      KANAME_STAND_IMAGE: kaname:stand-own-ci
+      KANAME_KIND_PROFILE: own
+      KANAME_KIND_CLUSTER: kaname-own-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
+      KANAME_PRODUCT_IMAGE: kaname:${{ github.sha }}
+      KANAME_OPERATOR_IMAGE: kaname-installation-operator:${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
         with:
           go-version-file: go.mod
@@ -1723,6 +1697,7 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5
         continue-on-error: true
         id: provider-apt-cache
+        if: needs.changes.outputs.runner_apt_cache_key != ''
         with:
           path: ${{ runner.temp }}/kaname-runner/apt-cache
           key: ${{ needs.changes.outputs.runner_apt_cache_key }}
@@ -1739,7 +1714,7 @@ jobs:
           fi
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5
         continue-on-error: true
-        if: steps.runner-provider.outcome == 'success' && steps.provider-apt-cache.outputs.cache-hit != 'true'
+        if: steps.runner-provider.outcome == 'success' && steps.provider-apt-cache.outcome == 'success' && steps.provider-apt-cache.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/kaname-runner/apt-cache
           key: ${{ steps.provider-apt-cache.outputs.cache-primary-key }}
@@ -1757,8 +1732,16 @@ jobs:
           PY_RECEIPT
       - name: координаты стенда
         run: |
-          echo "KANAME_STAND_WORKDIR=$RUNNER_TEMP/kaname-stand-own" >> "$GITHUB_ENV"
-          echo "KUBECONFIG=$RUNNER_TEMP/kaname-stand-own.kubeconfig" >> "$GITHUB_ENV"
+          work=$(mktemp -d "$RUNNER_TEMP/kaname-own.XXXXXXXX")
+          printf 'KANAME_KIND_WORKDIR=%s\nKANAME_STAND_WORKDIR=%s\nKUBECONFIG=%s/kubeconfig\n' "$work" "$work" "$work" >> "$GITHUB_ENV"
+          echo "KANAME_STAND_CLUSTER=$KANAME_KIND_CLUSTER" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: kaname-operator-images-${{ github.sha }}
+          path: ${{ runner.temp }}/kaname-images/
+      - name: Verify and import the checked-out images
+        run: operator/test/kind/load-images.sh
 
       # Инструменты — предпосылка, и их отсутствие — третий исход. Версии те же,
       # что у соседних заданий: одно средство в двух версиях разошлось бы молча.
@@ -1785,7 +1768,7 @@ jobs:
       # и каждое — своим шагом: код возврата каждой самопроверки читается отдельно.
       - name: различение исходов подъёма способно упасть (самопроба инъекцией)
         timeout-minutes: 5
-        run: .github/scripts/stand-chart.sh --self-test
+        run: .github/scripts/stand-operator.sh --self-test
 
       - name: посев человека способен упасть (самопроба инъекцией)
         timeout-minutes: 5
@@ -1809,18 +1792,18 @@ jobs:
         timeout-minutes: 5
         run: python3 .github/scripts/redact-newman-report.py --self-test
 
-      - name: подъём стенда посадки own (values.prod.yaml + накладка own, kind)
+      - name: установка KanameInstallation и CNPG для own (Kind)
         timeout-minutes: 25
         run: |
           rc=0
-          .github/scripts/stand-chart.sh up || rc=$?
+          operator/test/kind/product.sh install || rc=$?
           case "$rc" in
-            0) echo "чарт поставлен в посадке own, выкат дошёл до готовности" ;;
+            0) echo "оператор довёл KanameInstallation до готовности" ;;
             75)
               echo "::error title=УСЛОВИЕ НЕ СОЗДАНО::стенд не поднялся по причине, не относящейся к дереву (кластер, база, образ). Прогон недействителен, это НЕ дефект кода."
               exit 1 ;;
             *)
-              echo "::error title=Чарт не поднялся в посадке own::установка либо готовность выката отказали — это вердикт о дереве"
+              echo "::error title=KanameInstallation не достигла готовности::установка либо готовность выката отказали — это вердикт о дереве"
               exit "$rc" ;;
           esac
 
@@ -1830,7 +1813,7 @@ jobs:
         timeout-minutes: 5
         run: |
           rc=0
-          .github/scripts/stand-chart.sh assert || rc=$?
+          .github/scripts/stand-operator.sh assert || rc=$?
           case "$rc" in
             0) echo "ревизия и посадка сошлись" ;;
             75)
@@ -1848,7 +1831,7 @@ jobs:
         timeout-minutes: 5
         run: |
           rc=0
-          .github/scripts/stand-chart.sh seed-login-lane || rc=$?
+          .github/scripts/stand-operator.sh seed-login-lane || rc=$?
           case "$rc" in
             0) echo "условие создано: loginLaneBaseUrl, loginLaneEmail, loginLanePassword записаны" ;;
             75)
@@ -1870,7 +1853,7 @@ jobs:
         timeout-minutes: 5
         run: |
           rc=0
-          .github/scripts/stand-chart.sh seed-ceremony || rc=$?
+          .github/scripts/stand-operator.sh seed-ceremony || rc=$?
           case "$rc" in
             0) echo "условие создано: клиенты заведены глаголом, предъявитель человека выкован церемонией и принят фронтом" ;;
             75)
@@ -1892,7 +1875,7 @@ jobs:
         timeout-minutes: 15
         run: |
           rc=0
-          .github/scripts/stand-chart.sh seed-stored-value || rc=$?
+          .github/scripts/stand-operator.sh seed-stored-value || rc=$?
           case "$rc" in
             0) echo "условие создано: storedValueAEmail, storedValueAPassword, storedValueBEmail, storedValueBPassword записаны" ;;
             75)
@@ -2022,7 +2005,7 @@ jobs:
           path: tests/newman/out-public
           if-no-files-found: error
 
-      # Метка из deploy/templates/deployment.yaml. Полный журнал нужен и при
+      # Метка API из контроллера KanameInstallation. Полный журнал нужен и при
       # раннем отказе: последние 200 строк после обеих коллекций теряли причину.
       # Читается JSON-журнал serve контейнера kaname, без текстового init migrate.
       - name: журнал посадки own — сбор и очистка
@@ -2037,12 +2020,12 @@ jobs:
           rm -rf "$public"
           mkdir -p "$public"
           capture_rc=0
-          kubectl --context "kind-$KANAME_STAND_CLUSTER" -n kaname --request-timeout=30s \
-            get pods -l app=kaname -o name > "$private/pods.txt" 2> "$private/discovery.log" || capture_rc=$?
+          kubectl --context "kind-$KANAME_KIND_CLUSTER" -n kaname --request-timeout=30s \
+            get pods -l install.kaname.cloud/workload=api -o name > "$private/pods.txt" 2> "$private/discovery.log" || capture_rc=$?
           if [ "$capture_rc" -eq 0 ] && [ -s "$private/pods.txt" ]; then
             while IFS= read -r pod; do
               file="$private/${pod#pod/}.log"
-              kubectl --context "kind-$KANAME_STAND_CLUSTER" -n kaname --request-timeout=30s \
+              kubectl --context "kind-$KANAME_KIND_CLUSTER" -n kaname --request-timeout=30s \
                 logs "$pod" -c kaname --timestamps --tail=-1 > "$file" 2> "$file.stderr.log" || capture_rc=$?
               if [ ! -s "$file" ]; then capture_rc=1; fi
             done < "$private/pods.txt"
@@ -2087,9 +2070,16 @@ jobs:
           path: tests/newman/own-log-public
           if-no-files-found: error
 
+      - name: Диагностика KanameInstallation
+        if: failure() && env.KUBECONFIG != ''
+        run: operator/test/kind/product.sh diagnostics
       - name: снос стенда
         if: always()
-        run: .github/scripts/stand-chart.sh down || true
+        run: |
+          .github/scripts/stand-operator.sh down || true
+          if [[ -n ${KUBECONFIG:-} ]]; then
+            operator/test/kind/platform.sh delete "$KANAME_KIND_CLUSTER" "$KUBECONFIG"
+          fi
 
   srci04-initializer:
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.srci04_initializer || inputs.srci04_signed_public) }}
@@ -2711,9 +2701,11 @@ jobs:
 
   operator-kind:
     name: Kaname через нативный оператор на Kind
-    needs: changes
-    if: ${{ !cancelled() && (inputs.operator_only || (needs.changes.result == 'success' && (needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'operator-kind')))) }}
+    needs: [changes, operator-images]
+    if: ${{ !cancelled() && needs.operator-images.result == 'success' && (inputs.operator_only || (needs.changes.result == 'success' && (needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'operator-kind')))) }}
     uses: ./.github/workflows/kaname-operator-e2e.yml
+    with:
+      images_ready: true
 
   # ── ВЕРДИКТ СТВОЛА ──────────────────────────────────────────────────────────
   #
@@ -3025,6 +3017,7 @@ jobs:
       - stand-ceremony
       - edgeselftests
       - chart-own
+      - operator-images
       - operator-kind
       - srci04-initializer
       - rid01
@@ -3132,6 +3125,7 @@ jobs:
             "${{ needs.rid12-shards.result == 'skipped' && 'rid12-shards-not-run' || needs.rid12-shards.result }}" \
             "${{ needs.rid12.result == 'skipped' && 'rid12-not-run' || needs.rid12.result }}" \
             "${{ needs.chart-own.result }}" \
+            "${{ needs.operator-images.result }}" \
             "${{ needs.operator-kind.result }}" \
             "${{ needs.srci04-initializer.result }}" || rc=$?
           case "$rc" in
@@ -3148,7 +3142,7 @@ jobs:
   prverdict:
     name: сводный вердикт запроса (e2e-newman)
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    needs: [changes, chart-own, operator-kind, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09-shards, rid09, rid10, rid11-shards, rid11, rid12-shards, rid12, published-full-positive, route-pings, stand, stand-ceremony-shards, stand-ceremony, suite]
+    needs: [changes, chart-own, operator-images, operator-kind, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09-shards, rid09, rid10, rid11-shards, rid11, rid12-shards, rid12, published-full-positive, route-pings, stand, stand-ceremony-shards, stand-ceremony, suite]
     runs-on: ubuntu-24.04
     # Полный поставщик сохранён: до 420 с на индекс снимка и конечный общий бюджет остальных стадий.
     timeout-minutes: 15

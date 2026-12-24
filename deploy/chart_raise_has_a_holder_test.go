@@ -3,223 +3,261 @@
 
 package deploy_test
 
-// chart_raise_has_a_holder_test.go — ПОДЪЁМ ЧАРТА ДЕРЖИТ ЗАДАНИЕ КОНВЕЙЕРА, а
-// не память о том, что однажды его поднимали руками.
-//
-// ─────────────────────────────────────────────────────────────────────────────
-// ПРЕДМЕТ
-//
-// `security.md` §«Production-mode», п. 3 требует ПАРУ: `values.prod` обязан
-// реально подниматься, а не только рендериться. Рендер держит страж
-// (`deploy/render-guard.sh`), подъём — не держал НИКТО: задание монорепо снято
-// вместе с выносом службы, а рецепт продолжал называть его существующим.
-//
-// Класс, ради которого гейт заведён, назван в корпусе прямо: чарт, который
-// рендерится и НЕ ПОДНИМАЕТСЯ, — отдельный дефект, и рендер-зелёный его не
-// видит by construction.
-//
-// ─────────────────────────────────────────────────────────────────────────────
-// РАЗБОР СУДИТ ИСПОЛНЯЕМУЮ ЧАСТЬ, А НЕ ТЕКСТ
-//
-// Имя скрипта стоит в этом дереве и в ПРОЗЕ — в шапке самого скрипта, в
-// комментариях процессов, в этом файле. Предикат по подстроке краснел бы на
-// собственном объяснении и зеленел бы на задании, которое скрипт лишь упоминает.
-// Поэтому процессы читаются РАЗОБРАННЫМ YAML, а внутри тела `run:` строка
-// считается вызовом, только если она не комментарий.
-//
-// ─────────────────────────────────────────────────────────────────────────────
-// ЧЕГО ГЕЙТ НЕ УТВЕРЖДАЕТ
-//
-// Он не утверждает, что подъём ПРОШЁЛ: это свойство прогона, а не дерева.
-// Он утверждает, что у подъёма есть ПРОИЗВОДИТЕЛЬ и что его исход читается
-// тремя категориями, — то есть что «условие не создано» не будет подано
-// вердиктом о дереве.
-
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 )
 
-// chartStandScript — координата подъёмщика, от корня дерева.
-const chartStandScript = ".github/scripts/stand-chart.sh"
+const (
+	ownWorkflow       = "e2e-newman.yml"
+	operatorWorkflow  = "kaname-operator-e2e.yml"
+	kindProductScript = "operator/test/kind/product.sh"
+	operatorStand     = ".github/scripts/stand-operator.sh"
+)
 
-// workflowsDirRel — где лежат процессы конвейера.
-const workflowsDirRel = ".github/workflows"
-
-// raiseCensus — объём осмотренного. Печатается ВСЕГДА: «находок ноль» обязано
-// быть отличимо от «прочитано ноль».
 type raiseCensus struct {
-	Files    int
-	Jobs     int
-	Steps    int
-	UpCalls  int
-	Asserts  int
-	Teardown int
-	// Unmet — шагов подъёма, чей разбор исхода отличает «условие не создано».
-	Unmet int
+	Files int
+	Jobs  int
+	Steps int
 }
 
-// auditChartRaise — предикат. Возвращает находки и перепись; пустые находки при
-// непустой переписи означают «держатель есть».
-func auditChartRaise(workflows map[string]string) ([]string, raiseCensus, error) {
-	var c raiseCensus
-	var found []string
+type pipelineStep struct {
+	Run             string `yaml:"run"`
+	If              string `yaml:"if"`
+	ContinueOnError any    `yaml:"continue-on-error"`
+}
 
+type pipelineJob struct {
+	Uses     string            `yaml:"uses"`
+	Env      map[string]string `yaml:"env"`
+	Steps    []pipelineStep    `yaml:"steps"`
+	Strategy struct {
+		FailFast *bool `yaml:"fail-fast"`
+		Matrix   struct {
+			Profile []string         `yaml:"profile"`
+			Exclude []map[string]any `yaml:"exclude"`
+			Include []map[string]any `yaml:"include"`
+		} `yaml:"matrix"`
+	} `yaml:"strategy"`
+}
+
+var (
+	standChartCall = commandPattern(".github/scripts/stand-chart.sh")
+	helmDeployCall = regexp.MustCompile(`^(?:command[[:space:]]+)?helm[[:space:]]+(install|upgrade|rollback|uninstall)([[:space:]]|$)`)
+	dbCheckJob     = regexp.MustCompile(`\bjobs?(\.batch)?([[:space:]]+|/)([[:alnum:]-]+-)?db-check\b`)
+	unmetOutcome   = regexp.MustCompile(`^75\)([[:space:]]|$)`)
+)
+
+func commandLines(run string) []string {
+	var lines []string
+	for _, line := range strings.Split(run, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func commandPattern(command string) *regexp.Regexp {
+	return regexp.MustCompile(`^(?:(?:bash|sh) +)?(?:\./)?` + regexp.QuoteMeta(command) + `([[:space:]]|$)`)
+}
+
+func commandStepIndex(steps []pipelineStep, command string) int {
+	pattern := commandPattern(strings.TrimPrefix(command, "./"))
+	for i, step := range steps {
+		for _, line := range commandLines(step.Run) {
+			if pattern.MatchString(line) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func requiredPipelineSteps(steps []pipelineStep, required []string) ([]string, int) {
+	var findings []string
+	previous := -1
+	for _, command := range required {
+		index := commandStepIndex(steps, command)
+		if index <= previous {
+			findings = append(findings, command+": ожидается обязательный шаг после предыдущей команды")
+			continue
+		}
+		previous = index
+		step := steps[index]
+		if step.If != "" || (step.ContinueOnError != nil && step.ContinueOnError != false) {
+			findings = append(findings, command+": шаг обязан выполняться в каждой ячейке и передавать отказ")
+		}
+	}
+	return findings, previous
+}
+
+func operatorOwnSteps(steps []pipelineStep) []string {
+	required := []string{
+		operatorStand + " --self-test",
+		"python3 tests/authz-fixtures/seed_login_lane.py --self-test",
+		"python3 .github/scripts/stand-mailbox.py --self-test",
+		"python3 tests/authz-fixtures/seed_ceremony.py --self-test",
+		"python3 tests/authz-fixtures/seed_stored_value.py --self-test",
+		"python3 .github/scripts/redact-newman-report.py --self-test",
+		kindProductScript + " install",
+		operatorStand + " assert",
+		operatorStand + " seed-login-lane",
+		operatorStand + " seed-ceremony",
+		operatorStand + " seed-stored-value",
+		"./scripts/run.sh",
+	}
+	findings, previous := requiredPipelineSteps(steps, required)
+	install := commandStepIndex(steps, kindProductScript+" install")
+	if install >= 0 && !slices.ContainsFunc(commandLines(steps[install].Run), unmetOutcome.MatchString) {
+		findings = append(findings, kindProductScript+" install: не различает «условие не создано» (код 75)")
+	}
+	down := commandPattern(operatorStand + " down")
+	deleteCluster := commandPattern("operator/test/kind/platform.sh delete")
+	destroy := commandPattern(kindProductScript + " destroy")
+	downFound, clusterCleanupFound := false, false
+	for i, step := range steps {
+		if i <= previous || (step.If != "always()" && step.If != "${{ always() }}") {
+			continue
+		}
+		for _, line := range commandLines(step.Run) {
+			downFound = downFound || down.MatchString(line)
+			clusterCleanupFound = clusterCleanupFound || deleteCluster.MatchString(line) || destroy.MatchString(line)
+		}
+	}
+	if !downFound {
+		findings = append(findings, operatorStand+" down: ожидается безусловный снос после прогона")
+	}
+	if !clusterCleanupFound {
+		findings = append(findings, "ожидается удаление Kind после прогона")
+	}
+	return findings
+}
+
+func operatorProfileSteps(job pipelineJob) []string {
+	findings, _ := requiredPipelineSteps(job.Steps, []string{kindProductScript + " install", kindProductScript + " test"})
+	matrix := job.Strategy.Matrix
+	profiles := slices.Clone(matrix.Profile)
+	slices.Sort(profiles)
+	if !slices.Equal(profiles, []string{"cnpg", "cnpg-ha", "external", "external-csi"}) ||
+		len(matrix.Include) > 0 || len(matrix.Exclude) > 0 {
+		findings = append(findings, "матрица должна содержать cnpg, cnpg-ha, external и external-csi")
+	}
+	if job.Env["KANAME_KIND_PROFILE"] != "${{ matrix.profile }}" {
+		findings = append(findings, "KANAME_KIND_PROFILE должен получать профиль из матрицы")
+	}
+	if job.Strategy.FailFast == nil || *job.Strategy.FailFast {
+		findings = append(findings, "отказ одного профиля не должен отменять другие профили")
+	}
+	return findings
+}
+
+// Требования относятся к исполняемым шагам YAML; отдельная полоса рендера Helm
+// и публикация OCI-чарта остаются доступны.
+func auditOperatorRaise(workflows map[string]string) ([]string, raiseCensus, error) {
+	var census raiseCensus
+	var findings []string
+	var ownFound, profilesFound, operatorCallerFound bool
 	for name, body := range workflows {
-		c.Files++
+		census.Files++
 		var doc struct {
-			Jobs map[string]struct {
-				Steps []struct {
-					Name string `yaml:"name"`
-					Run  string `yaml:"run"`
-				} `yaml:"steps"`
-			} `yaml:"jobs"`
+			Jobs map[string]pipelineJob `yaml:"jobs"`
 		}
 		if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
-			return nil, c, err
+			return nil, census, fmt.Errorf("%s: %w", name, err)
 		}
-		for job, j := range doc.Jobs {
-			c.Jobs++
-			for _, st := range j.Steps {
-				c.Steps++
-				for _, verb := range callVerbs(st.Run) {
-					switch verb {
-					case "up":
-						c.UpCalls++
-						if !distinguishesUnmet(st.Run) {
-							found = append(found, name+": задание "+job+", шаг «"+st.Name+
-								"» зовёт подъём и НЕ отличает «условие не создано» (код 75) от находки: "+
-								"неподнявшийся кластер был бы подан вердиктом о дереве")
-						} else {
-							c.Unmet++
-						}
-					case "assert":
-						c.Asserts++
-					case "down":
-						c.Teardown++
+		for job, spec := range doc.Jobs {
+			census.Jobs++
+			census.Steps += len(spec.Steps)
+			at := name + "/" + job + ": "
+			isOwn := name == ownWorkflow && job == "chart-own"
+			isKindProduct := isOwn || spec.Env["KANAME_KIND_PROFILE"] != "" || spec.Env["KANAME_KIND_CLUSTER"] != ""
+			if name == ownWorkflow && job == "operator-kind" {
+				operatorCallerFound = spec.Uses == "./.github/workflows/"+operatorWorkflow
+			}
+			if name == operatorWorkflow && job == "kubernetes" {
+				profilesFound = true
+				for _, finding := range operatorProfileSteps(spec) {
+					findings = append(findings, at+finding)
+				}
+			}
+			if isOwn {
+				ownFound = true
+				for _, finding := range operatorOwnSteps(spec.Steps) {
+					findings = append(findings, at+finding)
+				}
+			}
+			for _, step := range spec.Steps {
+				for _, line := range commandLines(step.Run) {
+					switch {
+					case standChartCall.MatchString(line):
+						findings = append(findings, at+"вызов stand-chart.sh")
+					case isKindProduct && helmDeployCall.MatchString(line):
+						findings = append(findings, at+"установка или снятие релиза через Helm")
+					case dbCheckJob.MatchString(line):
+						findings = append(findings, at+"проверка базы как отдельный Job")
 					}
 				}
 			}
 		}
 	}
-	return found, c, nil
-}
-
-// callVerbs — команды подъёмщика, ВЫЗВАННЫЕ телом шага.
-//
-// Строка-комментарий вызовом не является: иначе гейт зеленел бы на задании,
-// которое скрипт лишь упоминает, — и краснел бы на объяснении самого себя.
-func callVerbs(run string) []string {
-	var out []string
-	for _, line := range strings.Split(run, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		idx := strings.Index(line, chartStandScript)
-		if idx < 0 {
-			continue
-		}
-		rest := strings.Fields(line[idx+len(chartStandScript):])
-		if len(rest) == 0 {
-			continue
-		}
-		out = append(out, strings.Trim(rest[0], "\"'"))
+	if !ownFound {
+		findings = append(findings, ownWorkflow+": отсутствует задание chart-own")
 	}
-	return out
-}
-
-// distinguishesUnmet — отличает ли разбор исхода третью категорию.
-//
-// Признак — ветвь по коду 75 в разборе шага. Его отсутствие означает, что
-// неподнявшийся кластер доедет красным как находка о дереве.
-func distinguishesUnmet(run string) bool {
-	for _, line := range strings.Split(run, "\n") {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "#") {
-			continue
-		}
-		if strings.HasPrefix(t, "75)") || strings.Contains(t, " 75)") {
-			return true
-		}
+	if !profilesFound {
+		findings = append(findings, operatorWorkflow+": отсутствует задание kubernetes")
 	}
-	return false
+	if !operatorCallerFound {
+		findings = append(findings, ownWorkflow+": отсутствует вызов "+operatorWorkflow+" из operator-kind")
+	}
+	return findings, census, nil
 }
 
-// readWorkflows — процессы дерева. Пустая карта — отказ у вызывающего.
 func readWorkflows(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("проверка НЕ ИСПОЛНЯЛАСЬ: каталог процессов %s не прочитан: %v", dir, err)
+		t.Fatal(err)
 	}
 	out := map[string]string{}
 	for _, e := range entries {
 		if e.IsDir() || (!strings.HasSuffix(e.Name(), ".yml") && !strings.HasSuffix(e.Name(), ".yaml")) {
 			continue
 		}
-		raw, rerr := os.ReadFile(filepath.Join(dir, e.Name())) // #nosec G304 -- путь собран из корня собственного дерева
-		if rerr != nil {
-			t.Fatalf("проверка НЕ ИСПОЛНЯЛАСЬ: %s не прочитан: %v", e.Name(), rerr)
+		raw, err := os.ReadFile(filepath.Join(dir, e.Name())) // #nosec G304 -- путь внутри дерева
+		if err != nil {
+			t.Fatal(err)
 		}
 		out[e.Name()] = string(raw)
 	}
 	return out
 }
 
-// TestChartRaiseIsHeldByAPipelineJob — гейт по дереву.
-func TestChartRaiseIsHeldByAPipelineJob(t *testing.T) {
-	root := serviceRootFrom(mustWDForChart(t))
-	if root == "" {
-		t.Fatalf("проверка НЕ ИСПОЛНЯЛАСЬ: корень дерева не установлен")
+func TestOperatorRaiseIsHeldByAPipelineJob(t *testing.T) {
+	root := serviceRoot(t)
+	for _, script := range []string{kindProductScript, operatorStand} {
+		if _, err := os.Stat(filepath.Join(root, script)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(chartStandScript))); err != nil {
-		t.Fatalf("подъёмщика %s в дереве нет (%v): держателю нечем поднимать, и гейт "+
-			"судил бы отсутствие своего же предмета", chartStandScript, err)
-	}
-
-	workflows := readWorkflows(t, filepath.Join(root, filepath.FromSlash(workflowsDirRel)))
-	found, census, err := auditChartRaise(workflows)
+	workflows := readWorkflows(t, filepath.Join(root, ".github", "workflows"))
+	found, census, err := auditOperatorRaise(workflows)
 	if err != nil {
-		t.Fatalf("проверка НЕ ИСПОЛНЯЛАСЬ: процесс не разобран: %v", err)
+		t.Fatal(err)
 	}
-
-	t.Logf("перепись: процессов прочитано %d · заданий %d · шагов %d · вызовов подъёма %d "+
-		"(из них отличают «условие не создано» %d) · сверок посадки %d · сносов %d",
-		census.Files, census.Jobs, census.Steps, census.UpCalls, census.Unmet,
-		census.Asserts, census.Teardown)
-
-	if census.Files == 0 || census.Steps == 0 {
-		t.Fatalf("обход пуст: процессов %d, шагов %d — вердикта о держателе нет",
-			census.Files, census.Steps)
-	}
-	if census.UpCalls == 0 {
-		t.Fatalf("подъём чарта не зовёт НИ ОДНО задание конвейера: `values.prod` обязан " +
-			"реально подниматься (security.md §«Production-mode», п. 3), а рендер-зелёный " +
-			"чарта, который не поднимается, не видит by construction")
-	}
-	if census.Asserts == 0 {
-		t.Fatalf("подъём зовут, а посадку не сверяет никто: «под Ready» доказательством " +
-			"посадки НЕ является — процесс мог подняться в другой")
-	}
-	if census.Teardown == 0 {
-		t.Fatalf("снос стенда не зовёт ни одно задание: обрыв по пределу времени оставил бы " +
-			"кластер поднятым")
+	t.Logf("проверено процессов %d · заданий %d · шагов %d", census.Files, census.Jobs, census.Steps)
+	if census.Steps == 0 {
+		t.Fatal("обход шагов конвейера пуст")
 	}
 	if len(found) > 0 {
-		t.Fatalf("исход подъёма разобран неверно:\n  %s", strings.Join(found, "\n  "))
+		t.Fatalf("нарушения сборки стенда kind:\n  %s", strings.Join(found, "\n  "))
 	}
-}
-
-func mustWDForChart(t *testing.T) string {
-	t.Helper()
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("проверка НЕ ИСПОЛНЯЛАСЬ: рабочий каталог не установлен: %v", err)
-	}
-	return wd
 }

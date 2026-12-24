@@ -10,7 +10,14 @@ fixtures=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$fixtures/../../.." && pwd)
 readonly fixtures repo
 readonly work=${KANAME_KIND_WORKDIR:?} cluster=${KANAME_KIND_CLUSTER:?} config=${KUBECONFIG:?}
-readonly profile=${KANAME_KIND_PROFILE:?} revision=${GITHUB_SHA:?}
+readonly scenario=${KANAME_KIND_PROFILE:?} revision=${GITHUB_SHA:?}
+# The full own collections use managed CNPG and cert-manager, with a
+# pre-existing set of identities and one API replica for process-local limits.
+if [[ $scenario = own ]]; then
+  readonly profile=cnpg api_replicas=1
+else
+  readonly profile=$scenario api_replicas=2
+fi
 readonly product_image=${KANAME_PRODUCT_IMAGE:?} operator_image=${KANAME_OPERATOR_IMAGE:?}
 readonly pg_host=postgres.kaname-external-db.svc.cluster.local
 declare -a forwards=()
@@ -40,7 +47,7 @@ assert_kind_context() {
 }
 
 stamp() {
-  printf '%s [%s %s] %s\n' "$(date -u '+%FT%TZ')" "$profile" "$revision" "$*"
+  printf '%s [%s %s] %s\n' "$(date -u '+%FT%TZ')" "$scenario" "$revision" "$*"
 }
 
 install_operator() {
@@ -181,16 +188,30 @@ installation() {
       if $instances == 3 then .cloudNativePG.cluster.postgresql.synchronous =
         {method:"any",number:1,dataDurability:"required"} else . end')
   fi
-  jq -n -L "$fixtures" --arg profile "$profile" --argjson source "$key_source" --argjson postgres "$postgres" '
+  local pin=
+  if [[ $scenario = own ]]; then
+    pin=$(cat "$work/bootstrap-public.sha256")
+    [[ $pin =~ ^[0-9a-f]{64}$ ]] || return 2
+    key_source='{"secret":{"name":"kaname-ci-authn"}}'
+  fi
+  jq -n -L "$fixtures" --arg pin "$pin" --argjson replicas "$api_replicas" --arg profile "$profile" --argjson source "$key_source" --argjson postgres "$postgres" '
     include "tls-profile";
     {apiVersion:"install.kaname.cloud/v1alpha1",kind:"KanameInstallation",metadata:{name:"kaname",namespace:"kaname"},
-      spec:{replicas:2, exposure:{type:"ClusterIP"},
+      spec:{replicas:$replicas, exposure:{type:"ClusterIP"},
         access:{domain:"kaname.example.test",trustDomain:"kaname.example.test",serviceNameForm:"kaname-{service}",
           registryToken:{issuer:"https://kaname.example.test/iam/token",service:"registry.example.test"},
           trustedForwarderSANs:["spiffe://kaname.example.test/ns/kaname/sa/kaname-api-gateway"],encryptionKeys:{source:$source}},
         mail:{relay:"kaname-ci-mail.kaname.svc.cluster.local:465",from:"kaname@example.test",tlsMode:"implicit"},
         postgres:($postgres + {database:"kaname",tls:{sslMode:"verify-full"}}),
-        tls:installation_tls($profile)}}'
+        tls:installation_tls($profile)}} |
+    if $pin != "" then
+      .spec.access.clientTokenBodyCeiling = 16384 |
+      .spec.access.bootstrapMint = {
+        signingKeySecretRef:{name:"kaname-ci-bootstrap",key:"private-key-pem"},
+        publicKeySHA256:$pin,allowedClientSANs:["spiffe://kaname.example.test/ns/kaname/sa/kaname-ci-bootstrap"]} |
+      .spec.tls.certificates |= (reduce ["internal-grpc","public-rest","registry-token","metrics"][] as $role
+        (.; .[$role].dnsNames = ["localhost"]))
+    else . end'
 }
 
 api_pods_for_current_revision() {
@@ -207,7 +228,7 @@ api_pods_for_current_revision() {
 
 assert_api_pods() {
   local image=$1 replicas=$2 pods=$3 pod
-  jq -e --arg image "$image" --argjson replicas "$replicas" --arg profile "$profile" '
+  jq -e --arg image "$image" --argjson replicas "$replicas" --arg profile "$scenario" '
     def read_only_mount($name): any(.volumeMounts[]?; .name == $name and .readOnly == true);
     def no_migration_mount: all(.volumeMounts[]?; .name != "migration-database");
     def completed_init($name; $image_id): any(.status.initContainerStatuses[]?;
@@ -220,7 +241,7 @@ assert_api_pods() {
       ($image_id | type == "string" and length > 0) and
       .spec.serviceAccountName == "kaname-api" and .spec.automountServiceAccountToken == false and
       any(.spec.volumes[]?; .name == "db-check" and .emptyDir.medium == "Memory") and
-      (if $profile == "external-csi" then all(.spec.volumes[]?; .name != "authn-ready") else has_authn_marker end) and
+      (if $profile == "external-csi" or $profile == "own" then all(.spec.volumes[]?; .name != "authn-ready") else has_authn_marker end) and
       ([.spec.initContainers[]?.name] == ["install-launcher", "db-check", "initialize-db"]) and
       all(.spec.initContainers[]; .restartPolicy == null) and
       (.spec.initContainers[0] | no_migration_mount) and
@@ -234,7 +255,7 @@ assert_api_pods() {
         any(.volumeMounts[]?; .name == "db-check" and .mountPath == "/run/kaname/db-check" and .readOnly == true) and
         read_only_mount("migration-database") and read_only_mount("role-writer") and
         all(.volumeMounts[]; .name != "database" and .name != "authn") and
-        (if $profile == "external-csi" then all(.volumeMounts[]; .name != "authn-ready")
+        (if $profile == "external-csi" or $profile == "own" then all(.volumeMounts[]; .name != "authn-ready")
          else read_only_mount("authn-ready") end)) and
       completed_init("db-check"; $image_id) and completed_init("initialize-db"; $image_id) and
       all(.spec.containers[]; no_migration_mount) and
@@ -264,7 +285,7 @@ assert_provenance() {
     all(("DatabaseReady", "MigrationsReady", "Ready"); . as $condition |
       $installation.status.conditions | any(.[]; .type == $condition and .status == "True" and .observedGeneration == $generation))' <<< "$installation" >/dev/null
   pods=$(api_pods_for_current_revision "$uid")
-  assert_api_pods "$product_image" 2 "$pods"
+  assert_api_pods "$product_image" "$api_replicas" "$pods"
   assert_no_installation_jobs "$uid"
   if [[ $profile = cnpg* ]]; then
     local replicas=1
@@ -295,40 +316,54 @@ assert_provenance() {
   fi
   jq -c '{generation:.metadata.generation,readyReplicas:.status.readyReplicas,image:.status.image,
     phases:[.status.conditions[] | {type,reason,status,lastTransitionTime}]}' <<< "$installation"
-  stamp 'Verified database init container order, completion, and image provenance in both pods, with no installation Jobs'
+  stamp 'Verified database init container order, completion, and image provenance in all current Pods, with no installation Jobs'
 }
 
 install() {
   local topology=standard
   local -a deps=()
-  case "$profile" in
+  case "$scenario" in
+    own) deps=(cnpg-pki) ;;
     cnpg) deps=(with-cert-csi) ;;
     cnpg-ha) topology=ha; deps=(cnpg-only) ;;
     external) deps=(without-cnpg) ;;
     external-csi) deps=(without-cnpg with-csi) ;;
   esac
-  "$fixtures/platform.sh" create "$cluster" "$config" "$topology"
+  "$fixtures/platform.sh" create "$cluster" "$config" "$topology" || return 75
   stamp 'Starting prerequisite installation'
-  "$fixtures/platform.sh" install "$cluster" "$config" "${deps[@]}"
+  "$fixtures/platform.sh" install "$cluster" "$config" "${deps[@]}" || return 75
   deploy
+}
+
+installation_failure() {
+  local rc=$1
+  if [[ $rc != 0 && $rc != 75 && -f $config ]] &&
+     kn --request-timeout=10s get pods -o json | jq -e '
+       any(.items[] | (.status.initContainerStatuses[]?, .status.containerStatuses[]?);
+           .state.waiting.reason == "ImagePullBackOff" or .state.waiting.reason == "ErrImagePull")' >/dev/null; then
+    echo 'Kind could not fetch a required container image' >&2
+    exit 75
+  fi
+  exit "$rc"
 }
 
 deploy() {
   assert_kind_context
-  kind load docker-image --name "$cluster" "$product_image" "$operator_image"
+  kind load docker-image --name "$cluster" "$product_image" "$operator_image" || return 75
   k apply -f "$repo/operator/config/namespace.yaml"
   install_support
   if [[ $profile = external* ]]; then install_external_postgres; fi
   stamp 'Applying native operator manifests'
   install_operator
-  case "$profile" in
+  case "$scenario" in
     cnpg) pg_pause_controller ;;
     external) pg_verify_preflight ;;
     external-csi) pg_lock_start ;;
   esac
   stamp 'Applying KanameInstallation'
   installation | kn apply --server-side -f -
-  case "$profile" in
+  case "$scenario" in
+    own) prepare_own_identities ;;
     cnpg) pg_resume_controller ;;
     external-csi)
       pg_expect_missing_mount kaname kaname-runtime
@@ -510,6 +545,7 @@ diagnostics() {
 }
 
 source "$fixtures/stand-pki.sh"
+source "$fixtures/own-identities.sh"
 source "$fixtures/tls-existing.sh"
 source "$fixtures/tls-checks.sh"
 source "$fixtures/pg-checks.sh"
@@ -522,8 +558,16 @@ source "$fixtures/pg-restore.sh"
 source "$fixtures/pg-rebind.sh"
 
 case "${1:-}" in
-  install) install ;;
+  install)
+    # Preserve the runner's third outcome for unavailable infrastructure.
+    # A rejected CR, failed migration or application assertion is a product error.
+    trap 'installation_failure "$?"' EXIT
+    install
+    trap - EXIT
+    ;;
   deploy) deploy ;;
+  assert) assert_kind_context; assert_provenance ;;
+  bundle) assert_kind_context; public_bundle ;;
   test)
     product_tests
     if [[ $profile = external ]]; then
@@ -542,5 +586,5 @@ case "${1:-}" in
   tls) verify_tls_lifecycle ;;
   diagnostics) diagnostics ;;
   manifest) installation ;;
-  *) echo "Usage: $0 install|deploy|test|lifecycle|tls|diagnostics|manifest" >&2; exit 2 ;;
+  *) echo "Usage: $0 install|deploy|assert|bundle|test|lifecycle|tls|diagnostics|manifest" >&2; exit 2 ;;
 esac

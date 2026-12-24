@@ -189,6 +189,12 @@ func TestServiceProcessNeverReadsTheClusterAPI(t *testing.T) {
 	_, err = os.Stat(filepath.Join(root, "go.mod"))
 	require.NoErrorf(t, err, "корень модуля %s без go.mod — обход шёл бы не по дереву службы", root)
 
+	operatorModule := filepath.Join(root, "operator")
+	_, operatorModuleErr := os.Stat(filepath.Join(operatorModule, "go.mod"))
+	if operatorModuleErr != nil && !os.IsNotExist(operatorModuleErr) {
+		t.Fatal(operatorModuleErr)
+	}
+
 	const tokenDir = "/var/run/secrets/kubernetes.io/serviceaccount"
 	clusterClient := []string{"k8s.io/client-go", "sigs.k8s.io/controller-runtime"}
 	var files, findings int
@@ -198,6 +204,10 @@ func TestServiceProcessNeverReadsTheClusterAPI(t *testing.T) {
 			return werr
 		}
 		if d.IsDir() {
+			// Контроллер собирается отдельным модулем и использует собственную учётку Kubernetes.
+			if p == operatorModule && operatorModuleErr == nil {
+				return filepath.SkipDir
+			}
 			switch d.Name() {
 			case ".git", "vendor", "node_modules", "testdata", ".stand":
 				return filepath.SkipDir

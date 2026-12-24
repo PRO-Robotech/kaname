@@ -18,13 +18,13 @@ import (
 )
 
 const (
-	migratorPath            = "/usr/local/bin/kaname-migrator"
-	authorityExecutorDSNEnv = "KANAME_AUTHORITY_EXECUTOR_DSN"
-	bootstrapVerifierSHAEnv = "KANAME_BOOTSTRAP_PEM_SHA256"
+	migratorPath                  = "/usr/local/bin/kaname-migrator"
+	authorityExecutorDSNEnv       = "KANAME_AUTHORITY_EXECUTOR_DSN"
+	bootstrapVerifierSHAEnv       = "KANAME_BOOTSTRAP_PEM_SHA256"
+	authorityHandoffKey     int32 = 0x41555448 // AUTH
 )
 
-// prepareAuthority follows the product Gen1 installation sequence in
-// .github/scripts/stand-chart.sh using existing distinct PostgreSQL logins.
+// prepareAuthority enrolls the three distinct PostgreSQL logins for Gen1.
 func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, executorRole string) error {
 	if ownerDSN == "" || executorDSN == "" || ownerDSN == executorDSN ||
 		strings.TrimSpace(runtimeRole) == "" || strings.TrimSpace(executorRole) == "" || runtimeRole == executorRole {
@@ -43,6 +43,17 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 		return errors.New("migration owner could not open PostgreSQL for authority setup")
 	}
 	defer owner.Close(ctx)
+
+	// An importer can reserve this database-scoped lock before the first Pod
+	// starts, then load legacy identities once the schema exists. Wait before
+	// reading any authority state. The session holding the outer INIT lock
+	// still serializes all Pods and monitors cancellation during this handoff.
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	if _, err := owner.Exec(waitCtx, `SELECT pg_catalog.pg_advisory_xact_lock($1, $2)`,
+		initializationLockNamespace, authorityHandoffKey); err != nil {
+		return authorityDatabaseError("wait for the pre-activation import", err)
+	}
 
 	var directOwner bool
 	if err := owner.QueryRow(ctx, `SELECT current_user=session_user AND current_setting('role')='none'

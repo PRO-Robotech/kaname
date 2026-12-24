@@ -40,17 +40,30 @@ type ExposureSpec struct {
 }
 
 type AccessSpec struct {
-	Domain               string             `json:"domain"`
-	TrustDomain          string             `json:"trustDomain"`
-	RegistryToken        RegistryTokenSpec  `json:"registryToken"`
-	TrustedForwarderSANs []string           `json:"trustedForwarderSANs"`
-	ServiceNameForm      string             `json:"serviceNameForm,omitempty"`
-	EncryptionKeys       EncryptionKeysSpec `json:"encryptionKeys,omitzero"`
+	Domain                 string             `json:"domain"`
+	TrustDomain            string             `json:"trustDomain"`
+	RegistryToken          RegistryTokenSpec  `json:"registryToken"`
+	TrustedForwarderSANs   []string           `json:"trustedForwarderSANs"`
+	ServiceNameForm        string             `json:"serviceNameForm,omitempty"`
+	ClientTokenBodyCeiling int64              `json:"clientTokenBodyCeiling,omitempty"`
+	BootstrapMint          *BootstrapMintSpec `json:"bootstrapMint,omitempty"`
+	EncryptionKeys         EncryptionKeysSpec `json:"encryptionKeys,omitzero"`
 }
 
 type RegistryTokenSpec struct {
 	Issuer  string `json:"issuer"`
 	Service string `json:"service"`
+}
+
+type BootstrapMintSpec struct {
+	SigningKeySecretRef BootstrapSigningKeyRef `json:"signingKeySecretRef"`
+	PublicKeySHA256     string                 `json:"publicKeySHA256"`
+	AllowedClientSANs   []string               `json:"allowedClientSANs"`
+}
+
+type BootstrapSigningKeyRef struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
 }
 
 type EncryptionKeysSpec struct {
@@ -244,6 +257,10 @@ func (i *KanameInstallation) DeepCopyObject() runtime.Object {
 	copy.Spec.ImagePullSecrets = slices.Clone(i.Spec.ImagePullSecrets)
 	copy.Spec.Exposure.Annotations = maps.Clone(i.Spec.Exposure.Annotations)
 	copy.Spec.Access.TrustedForwarderSANs = slices.Clone(i.Spec.Access.TrustedForwarderSANs)
+	copy.Spec.Access.BootstrapMint = cloneRef(i.Spec.Access.BootstrapMint)
+	if copy.Spec.Access.BootstrapMint != nil {
+		copy.Spec.Access.BootstrapMint.AllowedClientSANs = slices.Clone(i.Spec.Access.BootstrapMint.AllowedClientSANs)
+	}
 	copy.Spec.Access.EncryptionKeys.Source.Generated = cloneRef(i.Spec.Access.EncryptionKeys.Source.Generated)
 	copy.Spec.Access.EncryptionKeys.Source.Secret = cloneRef(i.Spec.Access.EncryptionKeys.Source.Secret)
 	copy.Spec.Access.EncryptionKeys.Source.SecretsStoreCSI = cloneRef(i.Spec.Access.EncryptionKeys.Source.SecretsStoreCSI)

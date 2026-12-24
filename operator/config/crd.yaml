@@ -110,7 +110,7 @@ spec:
                           type: string
                           minLength: 1
                           maxLength: 253
-                    trustedForwarderSANs:
+                    trustedForwarderSANs: &clientSANs
                       type: array
                       minItems: 1
                       x-kubernetes-list-type: set
@@ -122,6 +122,33 @@ spec:
                       type: string
                       maxLength: 128
                       pattern: '^[a-z][a-z0-9-]*\{service\}$'
+                    clientTokenBodyCeiling:
+                      description: Maximum request body size in bytes on the client token endpoint.
+                      type: integer
+                      format: int64
+                      minimum: 1
+                      default: 65536
+                    bootstrapMint:
+                      description: Enable the internal bootstrap credential mint for the explicitly allowed client certificates.
+                      type: object
+                      required: [signingKeySecretRef, publicKeySHA256, allowedClientSANs]
+                      properties:
+                        signingKeySecretRef:
+                          description: Secret in the installation namespace containing the PKCS#8 P-256 private key.
+                          type: object
+                          required: [name, key]
+                          properties:
+                            name: *objectName
+                            key:
+                              type: string
+                              minLength: 1
+                              maxLength: 253
+                              pattern: '^[-._a-zA-Z0-9]+$'
+                        publicKeySHA256:
+                          description: Lowercase SHA-256 of the matching public key in SPKI PEM form, including the trailing newline. The enrolled database pin persists when bootstrapMint is disabled and cannot be replaced by updating this field.
+                          type: string
+                          pattern: '^[0-9a-f]{64}$'
+                        allowedClientSANs: *clientSANs
                     encryptionKeys:
                       type: object
                       properties:

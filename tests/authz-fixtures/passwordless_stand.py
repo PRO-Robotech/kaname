@@ -3,7 +3,7 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""План тестовых личностей, который применяет только init Job kind-стенда."""
+"""План тестовых личностей для изолированной БД Kind до активации Gen1."""
 
 from __future__ import annotations
 
@@ -38,7 +38,8 @@ def person(prefix: str, verified: bool, bootstrap_key: bytes | None = None) -> d
     return row
 
 
-def prepare(path: pathlib.Path, f13_runs: int, bootstrap_key: bytes) -> None:
+def prepare(path: pathlib.Path, f13_runs: int, bootstrap_key: bytes,
+            config_file: pathlib.Path | None = None) -> None:
     from seed_key_person import profile_ceiling
 
     if f13_runs < 1:
@@ -48,8 +49,20 @@ def prepare(path: pathlib.Path, f13_runs: int, bootstrap_key: bytes) -> None:
     # прогонщик берёт отдельную личность, включая первый запуск на стенде.
     rows += [person("f13Person", False, bootstrap_key) for _ in range(1 + f13_runs)]
     rows += [person(prefix, verified) for prefix, verified in WAYLESS_PREFIXES]
-    ceilings = {"iam.account": profile_ceiling(name="accountsPerIdentity"),
-                "iam.user.accessKey": profile_ceiling()}
+    if config_file is None:
+        ceilings = {"iam.account": profile_ceiling(name="accountsPerIdentity"),
+                    "iam.user.accessKey": profile_ceiling()}
+    else:
+        import yaml
+
+        try:
+            limits = yaml.safe_load(config_file.read_text(encoding="utf-8"))["own-ceilings"]
+            ceilings = {"iam.account": limits["accounts-per-identity"],
+                        "iam.user.accessKey": limits["access-keys-per-user"]}
+        except (KeyError, TypeError, yaml.YAMLError) as e:
+            raise Unmet("не удалось прочитать own-ceilings из конфигурации оператора") from e
+        if not all(type(n) is int and n > 0 for n in ceilings.values()):
+            raise Unmet("оператор должен объявить положительные целые потолки own-ceilings")
     with path.open("x", encoding="utf-8") as output:
         json.dump({"people": rows, "ceilings": ceilings}, output, separators=(",", ":"))
 
@@ -81,12 +94,13 @@ def claim(path: pathlib.Path, prefix: str) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--output", type=pathlib.Path, required=True)
+    ap.add_argument("--config-file", type=pathlib.Path, help="config.yaml из установки Kaname")
     ap.add_argument("--f13-runs", type=int, required=True)
     args = ap.parse_args()
     from seed_key_person import authenticator_keys, cose_key
 
     try:
-        prepare(args.output, args.f13_runs, cose_key(authenticator_keys()[BOOTSTRAP_KEY_SLOT]))
+        prepare(args.output, args.f13_runs, cose_key(authenticator_keys()[BOOTSTRAP_KEY_SLOT]), args.config_file)
     except (OSError, Unmet) as e:
         ap.exit(75, f"УСЛОВИЕ НЕ СОЗДАНО: план личностей kind-стенда — {e}\n")
     return 0

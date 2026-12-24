@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Сбор журнала own: настоящий шаг YAML, метки чарта и синтетический kubectl."""
+"""Сбор журнала own: настоящий шаг YAML, метки оператора и синтетический kubectl."""
 import json
 import os
 from pathlib import Path
@@ -39,28 +39,22 @@ def wiring():
         raise AssertionError("пустой или общий для двух половин артефакт недопустим")
     if not upload.get("uses", "").startswith("actions/upload-artifact@"):
         raise AssertionError("шаг обязан публиковать артефакт")
-    if not steps.index(capture) < steps.index(upload) < next(i for i, step in enumerate(steps) if "stand-chart.sh down" in step.get("run", "")):
+    teardown = next(step for step in steps if "stand-operator.sh down" in step.get("run", ""))
+    if not steps.index(capture) < steps.index(upload) < steps.index(teardown):
         raise AssertionError("журнал собирается и публикуется до сноса")
-    # Разбирается именно карта меток шаблона pod; весь Go-template Helm не
-    # исполняется. Значение name берётся из действительного values.yaml.
-    chart = (ROOT / "deploy/templates/deployment.yaml").read_text()
-    block = re.search(r"(?ms)^  template:\n    metadata:\n      labels:\n(.*?)^      annotations:", chart)
-    if block is None:
-        raise AssertionError("карта меток pod не найдена")
-    name = yaml.safe_load((ROOT / "deploy/values.yaml").read_text())["name"]
-    labels = yaml.safe_load(block[1].replace("{{ .Values.name }}", str(name)))
-    return capture["run"], upload["with"]["path"], labels
+    return capture["run"], upload["with"]["path"]
 
 
-def server_container():
-    chart = (ROOT / "deploy/templates/deployment.yaml").read_text()
-    block = re.search(r'(?m)^      containers:\n        - name: (.+)\n(?:.*\n){2}          command: (.+)$', chart)
-    if block is None:
-        raise AssertionError("контейнер сервера не найден в действительном chart")
-    if yaml.safe_load(block[2]) != ["/usr/local/bin/kaname", "serve"]:
-        raise AssertionError("диагностика обязана адресовать серверный процесс serve")
-    name = yaml.safe_load((ROOT / "deploy/values.yaml").read_text())["name"]
-    return block[1].replace("{{ .Values.name }}", str(name))
+def api_pod():
+    workload = (ROOT / "operator/internal/controller/workload.go").read_text()
+    label = re.search(r'^\s*workloadLabel\s*=\s*"([^"]+)"$', workload, re.MULTILINE)
+    value = re.search(r'workloadLabel:\s*"([^"]+)"', workload)
+    server = re.search(
+        r'workloadContainer\("([^"]+)", "database", "serve", "/usr/local/bin/kaname", "serve"\)', workload,
+    )
+    if label is None or value is None or server is None:
+        raise AssertionError("метка и контейнер serve не найдены в шаблоне оператора")
+    return {label[1]: value[1]}, server[1]
 
 
 FAKE_KUBECTL = r'''#!/usr/bin/env python3
@@ -69,6 +63,12 @@ args = sys.argv[1:]
 with open(os.environ["TRACE"], "a") as out:
     out.write(json.dumps(args) + "\n")
 mode = os.environ["MODE"]
+if "--context" not in args or args[args.index("--context") + 1] != "kind-" + os.environ["KANAME_KIND_CLUSTER"]:
+    sys.exit(14)
+if "-n" not in args or args[args.index("-n") + 1] != "kaname":
+    sys.exit(15)
+if "--kubeconfig" in args and args[args.index("--kubeconfig") + 1] != os.environ["KUBECONFIG"]:
+    sys.exit(16)
 if "get" in args:
     selector = args[args.index("-l") + 1]
     key, value = selector.split("=", 1)
@@ -124,7 +124,8 @@ if mode == "unstructured-stderr":
 
 
 class ChartOwnLogs(unittest.TestCase):
-    def run_capture(self, body, public_path, labels, mode="ok"):
+    def run_capture(self, body, public_path, mode="ok"):
+        labels, container = api_pod()
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
             scripts = base / ".github/scripts"
@@ -142,8 +143,9 @@ class ChartOwnLogs(unittest.TestCase):
             private = base / "runner"
             private.mkdir()
             env = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"],
-                       RUNNER_TEMP=str(private), KANAME_STAND_CLUSTER="fixture", MODE=mode,
-                       LABELS=json.dumps(labels), SERVER_CONTAINER=server_container(), TRACE=str(base / "trace"))
+                       RUNNER_TEMP=str(private), KANAME_KIND_CLUSTER="kaname-fixture",
+                       KUBECONFIG=str(private / "kubeconfig"), MODE=mode,
+                       LABELS=json.dumps(labels), SERVER_CONTAINER=container, TRACE=str(base / "trace"))
             result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body],
                                     cwd=base, env=env, capture_output=True, text=True, timeout=30)
             public = base / public_path
@@ -159,9 +161,9 @@ class ChartOwnLogs(unittest.TestCase):
                 self.assertIn(SECRET, raw, "первичный raw должен сохраниться приватно без изменения")
             return result, files, calls
 
-    def test_actual_chart_and_workflow_preserve_early_cause_and_clean_secrets(self):
-        body, path, labels = wiring()
-        result, files, calls = self.run_capture(body, path, labels)
+    def test_actual_operator_and_workflow_preserve_early_cause_and_clean_secrets(self):
+        body, path = wiring()
+        result, files, calls = self.run_capture(body, path)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(files["capture.rc"], "0\n")
         self.assertEqual(files["redaction.rc"], "0\n")
@@ -169,29 +171,30 @@ class ChartOwnLogs(unittest.TestCase):
         census = json.loads(files["admission.json"])
         self.assertTrue(census["complete"])
         self.assertEqual(census["records"], 504)
+        _, container = api_pod()
         for pod in ("kaname-one", "kaname-two"):
             self.assertIn("первичная причина", files[pod + ".json"])
             self.assertIn("поздняя запись 249", files[pod + ".json"])
             document = json.loads(files[pod + ".json"])
             self.assertEqual(document["pod"], "pod/" + pod)
-            self.assertEqual(document["container"], server_container())
+            self.assertEqual(document["container"], container)
             self.assertEqual(document["container_log"][0]["kubectl_timestamp"], "2026-11-13T08:35:19Z")
             self.assertEqual(document["container_log"][0]["payload"]["why"], "первичная причина")
         log_calls = [args for args in calls if "logs" in args]
         self.assertEqual(len(log_calls), 2)
         for args in log_calls:
             self.assertIn("--tail=-1", args)
-            self.assertEqual(args[args.index("-c") + 1], server_container())
+            self.assertEqual(args[args.index("-c") + 1], container)
             self.assertNotIn("--all-containers", args)
             self.assertIn("--timestamps", args)
         self.assertNotIn("первичная причина", result.stdout + result.stderr,
                          "сырой журнал нельзя печатать в консоль перед очисткой")
 
     def test_capture_failures_are_numeric_and_do_not_expose_partial_raw(self):
-        body, path, labels = wiring()
+        body, path = wiring()
         for mode in ("absent", "discovery-failed", "logs-failed", "empty-log", "redaction-failed"):
             with self.subTest(mode=mode):
-                result, files, calls = self.run_capture(body, path, labels, mode)
+                result, files, calls = self.run_capture(body, path, mode)
                 self.assertNotEqual(result.returncode, 0)
                 if mode == "redaction-failed":
                     self.assertEqual(files["redaction.rc"], "2\n")
@@ -202,8 +205,8 @@ class ChartOwnLogs(unittest.TestCase):
                     self.assertFalse(any("logs" in args for args in calls))
 
     def test_structured_types_and_named_stderr_are_cleaned_recursively(self):
-        body, path, labels = wiring()
-        result, files, _ = self.run_capture(body, path, labels, "typed-json")
+        body, path = wiring()
+        result, files, _ = self.run_capture(body, path, "typed-json")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         document = json.loads(files["kaname-one.json"])
         last = document["container_log"][-1]["payload"]
@@ -212,24 +215,24 @@ class ChartOwnLogs(unittest.TestCase):
         self.assertTrue(last["ok"])
         self.assertIsNone(last["absent"])
         self.assertNotIn("432198765", files["kaname-one.json"])
-        result, files, _ = self.run_capture(body, path, labels, "logs-failed")
+        result, files, _ = self.run_capture(body, path, "logs-failed")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(files["admission.rc"], "0\n")
         self.assertEqual(files["redaction.rc"], "0\n")
         self.assertEqual(set(files), {"capture-failed.txt", "capture.rc", "admission.rc", "admission.json", "redaction.rc"})
-        result, files, _ = self.run_capture(body, path, labels, "logs-warning")
+        result, files, _ = self.run_capture(body, path, "logs-warning")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(len(json.loads(files["kaname-one.json"])["kubectl_stderr"]), 1)
-        result, files, _ = self.run_capture(body, path, labels, "discovery-warning")
+        result, files, _ = self.run_capture(body, path, "discovery-warning")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(len(json.loads(files["discovery.json"])["stderr"]), 1)
 
     def test_unknown_or_invalid_data_blocks_entire_payload(self):
-        body, path, labels = wiring()
+        body, path = wiring()
         for mode in ("original-plaintext", "invalid-json", "second-invalid", "duplicate-json", "scalar-json", "array-json",
                      "nonfinite-json", "overflow-json", "unstructured-stderr"):
             with self.subTest(mode=mode):
-                result, files, _ = self.run_capture(body, path, labels, mode)
+                result, files, _ = self.run_capture(body, path, mode)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(files["admission.rc"], "2\n")
                 self.assertEqual(files["redaction.rc"], "125\n")
@@ -239,13 +242,16 @@ class ChartOwnLogs(unittest.TestCase):
                 self.assertGreater(census["rejected"], 0)
 
     def test_original_wrong_selector_and_truncated_tail_have_observable_failure(self):
-        body, path, labels = wiring()
-        self.assertIn("app=kaname", body)
-        result, files, _ = self.run_capture(body.replace("app=kaname", "app.kubernetes.io/name=kaname"), path, labels)
+        body, path = wiring()
+        labels, _ = api_pod()
+        label, value = next(iter(labels.items()))
+        selector = f"{label}={value}"
+        self.assertIn(selector, body)
+        result, files, _ = self.run_capture(body.replace(selector, "app=kaname"), path)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotEqual(files["capture.rc"], "0\n")
         self.assertIn("--tail=-1", body)
-        result, files, _ = self.run_capture(body.replace("--tail=-1", "--tail=200"), path, labels)
+        result, files, _ = self.run_capture(body.replace("--tail=-1", "--tail=200"), path)
         self.assertEqual(result.returncode, 0)
         self.assertNotIn("первичная причина", files["kaname-one.json"],
                          "контрольная мутация должна терять раннюю запись, которую требует положительная проба")

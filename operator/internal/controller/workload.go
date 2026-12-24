@@ -22,21 +22,24 @@ import (
 )
 
 const (
-	serviceUID         = 65532
-	configPath         = "/etc/kaname/config.yaml"
-	bundlePath         = "/run/kaname/trust/ca.crt"
-	postgresMount      = "/run/kaname/postgres"
-	roleWriterMount    = "/run/kaname/role-writer"
-	wrappingKeysMount  = "/run/kaname/authn"
-	launcherPath       = "/run/kaname/tools/kaname-launch"
-	tlsDirectory       = "/run/kaname/tls"
-	databaseCheckName  = "db-check"
-	databaseCheckPath  = "/run/kaname/db-check"
-	databaseInitName   = "initialize-db"
-	authReadyPath      = "/run/kaname/authn-ready"
-	migrationVolume    = "migration-database"
-	workloadLabel      = "install.kaname.cloud/workload"
-	revisionAnnotation = "install.kaname.cloud/revision"
+	serviceUID                    = 65532
+	configPath                    = "/etc/kaname/config.yaml"
+	bundlePath                    = "/run/kaname/trust/ca.crt"
+	postgresMount                 = "/run/kaname/postgres"
+	roleWriterMount               = "/run/kaname/role-writer"
+	wrappingKeysMount             = "/run/kaname/authn"
+	launcherPath                  = "/run/kaname/tools/kaname-launch"
+	tlsDirectory                  = "/run/kaname/tls"
+	databaseCheckName             = "db-check"
+	databaseCheckPath             = "/run/kaname/db-check"
+	databaseInitName              = "initialize-db"
+	authReadyPath                 = "/run/kaname/authn-ready"
+	migrationVolume               = "migration-database"
+	workloadLabel                 = "install.kaname.cloud/workload"
+	revisionAnnotation            = "install.kaname.cloud/revision"
+	bootstrapSigningKeyEnv        = "KANAME_BOOTSTRAP_SA_PRIVATE_KEY_PEM"
+	bootstrapVerifierSHAEnv       = "KANAME_BOOTSTRAP_PEM_SHA256"
+	defaultClientTokenBodyCeiling = 65536
 )
 
 type listener struct {
@@ -112,6 +115,44 @@ func (w workloadPlan) config() (*corev1.ConfigMap, error) {
 	if !slices.Contains(serviceAccounts, prefix+"api-gateway") {
 		return nil, fmt.Errorf("access.trustedForwarderSANs must include the login gateway ServiceAccount %s", prefix+"api-gateway")
 	}
+	bodyCeiling := access.ClientTokenBodyCeiling
+	if bodyCeiling == 0 {
+		bodyCeiling = defaultClientTokenBodyCeiling
+	}
+	authn := map[string]any{
+		"mode": "production-strict", "domain": access.Domain, "trust-domain": access.TrustDomain, "service-name-form": serviceNameForm,
+		"trusted-forwarder-sans": access.TrustedForwarderSANs,
+		"module-identities":      forwarders, "client-issuers": []string{"internal=" + bundlePath},
+		"login": map[string]any{
+			"session-ttl": "24h", "cookie-domain": "none", "address-attempts": 5,
+			"address-window": "15m", "source-attempts": 50, "source-window": "15m",
+			"password-min-length": 8, "breach-check": "disabled", "hasher-format": "argon2id",
+			"hasher-memory": 65536, "hasher-iterations": 3, "hasher-parallelism": 4,
+			"verifier-capacity": 8, "memory-reserve-bytes": 268435456,
+			"recovery-code-ttl": "5m", "verification-code-ttl": "30m", "verification-code-attempts": 5,
+			"verification-resend-interval": "60s", "verification-resend-limit": 5, "verification-resend-window": "24h",
+		},
+		"registration":           map[string]any{"admissions-per-window": 3, "admission-window": "1h"},
+		"ceremony":               map[string]any{"code-ttl": "60s", "refresh-ttl": "168h"},
+		"self-service-freshness": "15m",
+		"access-keys":            map[string]any{"rp-id": access.Domain, "origins": []string{issuer}, "algorithms": []int{-7, -8, -257}},
+		"token-signing": map[string]any{
+			"enabled": true, "issuer": issuer, "algorithm": "ES256", "allowed-algorithms": "ES256",
+			"key-set-path": "/.well-known/kaname/jwks.json", "key-lifetime": "2160h",
+		},
+		"presented-credential": map[string]any{"enabled": true, "audience": issuer, "revocation-cache-ttl": "30s"},
+		"client-token": map[string]any{
+			"enabled": true, "allowed-audiences": access.RegistryToken.Service + "," + issuer, "default-audience": issuer,
+			"token-ttl": "15m", "body-ceiling": bodyCeiling, "in-flight-ceiling": 32, "exchanges-per-client-per-sec": 5,
+			"failed-proofs-per-source": 50, "failed-proof-window": "15m", "authorize-per-source-per-sec": 10,
+			"authorize-in-flight-ceiling": 32,
+		},
+	}
+	if mint := access.BootstrapMint; mint != nil {
+		authn["bootstrap-mint"] = map[string]any{
+			"signing-key-env": bootstrapSigningKeyEnv, "allowed-client-sans": mint.AllowedClientSANs,
+		}
+	}
 	config := map[string]any{
 		"authority-protocol": map[string]any{"participation": "participant"},
 		"logger":             map[string]any{"level": "INFO"},
@@ -139,35 +180,10 @@ func (w workloadPlan) config() (*corev1.ConfigMap, error) {
 		"invite-mail": map[string]any{
 			"relay": mail.Relay, "from": mail.From, "tls-mode": tlsMode, "login-url": loginURL, "ca-bundle-file": bundlePath,
 		},
-		"authn": map[string]any{
-			"mode": "production-strict", "domain": access.Domain, "trust-domain": access.TrustDomain, "service-name-form": serviceNameForm,
-			"trusted-forwarder-sans": access.TrustedForwarderSANs,
-			"module-identities":      forwarders, "client-issuers": []string{"internal=" + bundlePath},
-			"login": map[string]any{
-				"session-ttl": "24h", "cookie-domain": "none", "address-attempts": 5,
-				"address-window": "15m", "source-attempts": 50, "source-window": "15m",
-				"password-min-length": 8, "breach-check": "disabled", "hasher-format": "argon2id",
-				"hasher-memory": 65536, "hasher-iterations": 3, "hasher-parallelism": 4,
-				"verifier-capacity": 8, "memory-reserve-bytes": 268435456,
-				"recovery-code-ttl": "5m", "verification-code-ttl": "30m", "verification-code-attempts": 5,
-				"verification-resend-interval": "60s", "verification-resend-limit": 5, "verification-resend-window": "24h",
-			},
-			"registration":           map[string]any{"admissions-per-window": 3, "admission-window": "1h"},
-			"ceremony":               map[string]any{"code-ttl": "60s", "refresh-ttl": "168h"},
-			"self-service-freshness": "15m",
-			"access-keys":            map[string]any{"rp-id": access.Domain, "origins": []string{issuer}, "algorithms": []int{-7, -8, -257}},
-			"token-signing": map[string]any{
-				"enabled": true, "issuer": issuer, "algorithm": "ES256", "allowed-algorithms": "ES256",
-				"key-set-path": "/.well-known/kaname/jwks.json", "key-lifetime": "2160h",
-			},
-			"presented-credential": map[string]any{"enabled": true, "audience": issuer, "revocation-cache-ttl": "30s"},
-			"client-token": map[string]any{
-				"enabled": true, "allowed-audiences": access.RegistryToken.Service + "," + issuer, "default-audience": issuer,
-				"token-ttl": "15m", "body-ceiling": 65536, "in-flight-ceiling": 32, "exchanges-per-client-per-sec": 5,
-				"failed-proofs-per-source": 50, "failed-proof-window": "15m", "authorize-per-source-per-sec": 10,
-				"authorize-in-flight-ceiling": 32,
-			},
+		"invite": map[string]any{
+			"mail-rate-limit": map[string]any{"max-per-window": 3, "window": "1h"},
 		},
+		"authn": authn,
 	}
 	data, err := yaml.Marshal(config)
 	if err != nil {
@@ -285,6 +301,18 @@ func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
 		initialize.Env = append(initialize.Env, corev1.EnvVar{Name: "KANAME_AUTHN_READY_FILE", Value: path.Join(authReadyPath, "ready")})
 		container.Env = append(container.Env, corev1.EnvVar{Name: "KANAME_WAIT_FOR_AUTHN", Value: "true"})
 	}
+	if mint := w.i.Spec.Access.BootstrapMint; mint != nil {
+		// The migration owner enrolls the public verifier. Only the serving
+		// process needs the Secret with its corresponding private key.
+		initialize.Env = append(initialize.Env, corev1.EnvVar{Name: bootstrapVerifierSHAEnv, Value: mint.PublicKeySHA256})
+		container.Env = append(container.Env, corev1.EnvVar{
+			Name: bootstrapSigningKeyEnv,
+			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: mint.SigningKeySecretRef.Name},
+				Key:                  mint.SigningKeySecretRef.Key,
+			}},
+		})
+	}
 	pod.InitContainers = append(pod.InitContainers, check, initialize)
 	pod.Volumes = append(pod.Volumes,
 		credentialsVolume(migrationVolume, w.database.Migrator.Source, []corev1.KeyToPath{
@@ -362,6 +390,13 @@ func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
 		}
 	}
 	revision := shortHash(pod, config.Data, w.tls.Revision, w.i.Spec.RestartToken)
+	annotations := map[string]string{
+		revisionAnnotation:     revision,
+		"prometheus.io/scrape": "true",
+		"prometheus.io/port":   strconv.Itoa(int(metricsListener.port)),
+		"prometheus.io/path":   "/metrics",
+		"prometheus.io/scheme": "https",
+	}
 	return &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
 		ObjectMeta: metav1.ObjectMeta{Name: w.apiName(), Namespace: w.i.Namespace},
@@ -370,7 +405,7 @@ func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
 			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{
 				MaxSurge: ptr.To(intstr.FromInt(1)), MaxUnavailable: ptr.To(intstr.FromInt(0)),
 			}},
-			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: w.labels(), Annotations: map[string]string{revisionAnnotation: revision}}, Spec: pod},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: w.labels(), Annotations: annotations}, Spec: pod},
 		},
 	}
 }

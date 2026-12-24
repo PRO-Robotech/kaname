@@ -1,0 +1,47 @@
+name: Kaname Kind images
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  KANAME_PRODUCT_IMAGE: kaname:${{ github.sha }}
+  KANAME_OPERATOR_IMAGE: kaname-installation-operator:${{ github.sha }}
+
+jobs:
+  build:
+    name: Build service and operator images
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
+        with:
+          go-version-file: operator/go.mod
+          cache-dependency-path: operator/go.sum
+      - name: Test the operator and launcher
+        run: go -C operator test -mod=readonly ./...
+      - name: Build, stamp, and export images
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker build --platform linux/amd64 -f Dockerfile --tag "$KANAME_PRODUCT_IMAGE" \
+            --build-arg "OCI_IMAGE_REVISION=$GITHUB_SHA" --build-arg "OCI_IMAGE_VERSION=ci-$GITHUB_SHA" .
+          docker build --platform linux/amd64 --tag "$KANAME_OPERATOR_IMAGE" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" operator
+          mkdir -p "$RUNNER_TEMP/kaname-images"
+          docker image save "$KANAME_PRODUCT_IMAGE" "$KANAME_OPERATOR_IMAGE" |
+            gzip -1 > "$RUNNER_TEMP/kaname-images/images.tar.gz"
+          docker image inspect --format '{{.Id}}' "$KANAME_PRODUCT_IMAGE" "$KANAME_OPERATOR_IMAGE" \
+            > "$RUNNER_TEMP/kaname-images/image-ids.txt"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: kaname-operator-images-${{ github.sha }}
+          path: ${{ runner.temp }}/kaname-images/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error

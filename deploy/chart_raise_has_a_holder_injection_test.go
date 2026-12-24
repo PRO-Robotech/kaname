@@ -3,121 +3,144 @@
 
 package deploy_test
 
-// chart_raise_has_a_holder_injection_test.go — ОПЫТ: способен ли гейт держателя
-// подъёма упасть и способен ли он смолчать.
-//
-// Каждая пара отличается РОВНО ОДНИМ фактом против своего законного близнеца.
-// Вход синтетический и подаётся тем же предикатом, который исполняется на
-// дереве: своя копия предиката доказывала бы свойство копии.
-
 import (
 	"strings"
 	"testing"
 )
 
-// wf — процесс из одного задания с одним шагом названного тела.
-func wf(run string) map[string]string {
-	return map[string]string{"синтетика.yml": "" +
-		"on:\n  push:\n    branches: [main]\njobs:\n  chart:\n    steps:\n" +
-		"      - name: шаг\n        run: |\n" + indent(run)}
-}
+const operatorOwnWorkflow = `jobs:
+  operator-kind:
+    uses: ./.github/workflows/kaname-operator-e2e.yml
+  chart-own:
+    steps:
+      - run: .github/scripts/stand-operator.sh --self-test
+      - run: python3 tests/authz-fixtures/seed_login_lane.py --self-test
+      - run: python3 .github/scripts/stand-mailbox.py --self-test
+      - run: python3 tests/authz-fixtures/seed_ceremony.py --self-test
+      - run: python3 tests/authz-fixtures/seed_stored_value.py --self-test
+      - run: python3 .github/scripts/redact-newman-report.py --self-test
+      - run: |
+          rc=0
+          operator/test/kind/product.sh install || rc=$?
+          case "$rc" in
+            0) echo ok ;;
+            75) echo "::error::УСЛОВИЕ НЕ СОЗДАНО"; exit 1 ;;
+            *) exit "$rc" ;;
+          esac
+      - run: .github/scripts/stand-operator.sh assert
+      - run: .github/scripts/stand-operator.sh seed-login-lane
+      - run: .github/scripts/stand-operator.sh seed-ceremony
+      - run: .github/scripts/stand-operator.sh seed-stored-value
+      - run: |
+          # helm install kaname deploy/
+          # .github/scripts/stand-chart.sh up
+          cd tests/newman
+          ./scripts/run.sh --service kaname-login-lane
+      - if: always()
+        run: |
+          .github/scripts/stand-operator.sh down
+          operator/test/kind/platform.sh delete "$KANAME_KIND_CLUSTER" "$KUBECONFIG"`
 
-func indent(s string) string {
-	var b strings.Builder
-	for _, l := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
-		b.WriteString("          " + l + "\n")
+const kindProfilesWorkflow = `jobs:
+  kubernetes:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [cnpg, cnpg-ha, external, external-csi]
+    env:
+      KANAME_KIND_PROFILE: ${{ matrix.profile }}
+    steps:
+      - run: operator/test/kind/product.sh install
+      - run: operator/test/kind/product.sh test`
+
+func TestOperatorRaiseGateAcceptsTheRequiredSteps(t *testing.T) {
+	workflows := map[string]string{
+		ownWorkflow:      operatorOwnWorkflow,
+		operatorWorkflow: kindProfilesWorkflow,
+		"chart.yml":      "jobs:\n  render:\n    steps:\n      - run: helm template kaname deploy/\n",
 	}
-	return b.String()
-}
-
-// legalBody — тело шага, каким его несёт дерево: подъём, сверка, снос и разбор
-// исхода с третьей категорией.
-const legalBody = `rc=0
-.github/scripts/stand-chart.sh up || rc=$?
-case "$rc" in
-  0) echo ok ;;
-  75) echo "::error::УСЛОВИЕ НЕ СОЗДАНО"; exit 1 ;;
-  *) exit "$rc" ;;
-esac
-.github/scripts/stand-chart.sh assert
-.github/scripts/stand-chart.sh down || true`
-
-// TestChartRaiseGate_SilentOnTheLegalBody — ПОЛОЖИТЕЛЬНЫЙ КОНТРОЛЬ.
-//
-// Без него всякое отрицание ниже зеленело бы и на предикате, который находит
-// нарушение всегда.
-func TestChartRaiseGate_SilentOnTheLegalBody(t *testing.T) {
-	found, census, err := auditChartRaise(wf(legalBody))
+	found, census, err := auditOperatorRaise(workflows)
 	if err != nil {
-		t.Fatalf("разбор синтетики отказал: %v", err)
+		t.Fatal(err)
 	}
-	if len(found) != 0 {
-		t.Fatalf("законное тело объявлено находкой: %v", found)
-	}
-	if census.UpCalls != 1 || census.Asserts != 1 || census.Teardown != 1 || census.Unmet != 1 {
-		t.Fatalf("перепись законного тела: %+v — предикат считает не то", census)
+	if len(found) != 0 || census.Files != 3 || census.Jobs != 4 || census.Steps != 16 {
+		t.Fatalf("законные шаги: %+v, находки %v", census, found)
 	}
 }
 
-// TestChartRaiseGate_MentionInProseIsNotACall — РАСПОЗНАВАТЕЛЬ ЗНАЕТ, ЧТО
-// КОММЕНТАРИЙ НЕ ВЫЗОВ.
-//
-// Отличие от близнеца ровно одно: те же строки закомментированы. Без этой
-// стороны гейт зеленел бы на задании, которое подъёмщик лишь упоминает, — то
-// есть ровно там, где держателя нет.
-func TestChartRaiseGate_MentionInProseIsNotACall(t *testing.T) {
-	var prose strings.Builder
-	for _, l := range strings.Split(legalBody, "\n") {
-		prose.WriteString("# " + l + "\n")
-	}
-	_, census, err := auditChartRaise(wf(prose.String()))
-	if err != nil {
-		t.Fatalf("разбор синтетики отказал: %v", err)
-	}
-	if census.UpCalls != 0 || census.Asserts != 0 || census.Teardown != 0 {
-		t.Fatalf("упоминание в прозе зачтено за вызов: %+v", census)
-	}
-}
-
-// TestChartRaiseGate_RaiseWithoutTheThirdOutcomeIsAFinding — ИНЪЕКЦИЯ.
-//
-// Отличие от законного тела ровно одно: ветвь по коду 75 снята. Тогда
-// неподнявшийся кластер доедет красным как находка о дереве — то есть «условие
-// не создано» будет подано вердиктом о продукте.
-func TestChartRaiseGate_RaiseWithoutTheThirdOutcomeIsAFinding(t *testing.T) {
-	body := strings.ReplaceAll(legalBody, `  75) echo "::error::УСЛОВИЕ НЕ СОЗДАНО"; exit 1 ;;`+"\n", "")
-	if body == legalBody {
-		t.Fatal("ПРЕДПОСЫЛКА ОПЫТА: портить было нечего — законное тело не несло ветви 75")
-	}
-	found, census, err := auditChartRaise(wf(body))
-	if err != nil {
-		t.Fatalf("разбор синтетики отказал: %v", err)
-	}
-	if census.UpCalls != 1 {
-		t.Fatalf("подъём не распознан: %+v — красное пришло бы по обеднённому миру", census)
-	}
-	if len(found) == 0 {
-		t.Fatal("подъём без третьей категории прошёл молча: гейт потерял способность падать")
-	}
-	if !strings.Contains(strings.Join(found, "\n"), "условие не создано") {
-		t.Fatalf("находка есть, но не та: %v", found)
+func TestOperatorRaiseGateRejectsBypassedSteps(t *testing.T) {
+	for _, defect := range []struct {
+		name    string
+		before  string
+		after   string
+		finding string
+	}{
+		{"self-test", "stand-operator.sh --self-test", "stand-operator.sh ignored", "--self-test"},
+		{"missing install", "operator/test/kind/product.sh install", "# operator/test/kind/product.sh install", "product.sh install"},
+		{"third outcome", "75)", "# 75)", "условие не создано"},
+		{"missing assertion", "stand-operator.sh assert", "stand-operator.sh diagnostics", "stand-operator.sh assert"},
+		{"skipped seed", "      - run: .github/scripts/stand-operator.sh seed-ceremony",
+			"      - if: false\n        run: .github/scripts/stand-operator.sh seed-ceremony", "в каждой ячейке"},
+		{"ignored Newman result", "      - run: |\n          # helm",
+			"      - continue-on-error: true\n        run: |\n          # helm", "передавать отказ"},
+		{"cleanup on success only", "if: always()", "if: success()", "безусловный снос"},
+		{"missing deletion", "platform.sh delete", "platform.sh diagnose", "удаление Kind"},
+		{"Helm deploy", "# helm install kaname deploy/", "helm install kaname deploy/", "через Helm"},
+		{"legacy stand", "# .github/scripts/stand-chart.sh up", ".github/scripts/stand-chart.sh up", "вызов stand-chart.sh"},
+		{"database Job", "# helm install kaname deploy/", "kubectl wait job/kaname-db-check", "отдельный Job"},
+	} {
+		t.Run(defect.name, func(t *testing.T) {
+			body := strings.Replace(operatorOwnWorkflow, defect.before, defect.after, 1)
+			if body == operatorOwnWorkflow {
+				t.Fatal("подмена не изменила шаг")
+			}
+			found, _, err := auditOperatorRaise(map[string]string{ownWorkflow: body, operatorWorkflow: kindProfilesWorkflow})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(strings.Join(found, "\n"), defect.finding) {
+				t.Fatalf("не найдено %q: %v", defect.finding, found)
+			}
+		})
 	}
 }
 
-// TestChartRaiseGate_EmptyWalkIsNotSilence — пустой обход виден ЧИСЛАМИ.
-//
-// «Находок ноль» на пустом входе обязано быть отличимо от «находок ноль» на
-// прочитанном дереве — это и есть та половина, которой гейт без переписи не
-// имеет.
-func TestChartRaiseGate_EmptyWalkIsNotSilence(t *testing.T) {
-	found, census, err := auditChartRaise(map[string]string{})
+func TestOperatorRaiseGateRejectsPartialKindMatrix(t *testing.T) {
+	for _, defect := range []struct {
+		name    string
+		before  string
+		after   string
+		finding string
+	}{
+		{"removed profile", ", external-csi", "", "матрица должна содержать"},
+		{"excluded profile", "    env:", "        exclude: [{profile: external-csi}]\n    env:", "матрица должна содержать"},
+		{"same profile for every cell", "${{ matrix.profile }}", "cnpg", "должен получать профиль"},
+		{"skip product tests", "      - run: operator/test/kind/product.sh test",
+			"      - if: matrix.profile == 'cnpg'\n        run: operator/test/kind/product.sh test", "в каждой ячейке"},
+		{"cancel remaining cells", "fail-fast: false", "fail-fast: true", "не должен отменять"},
+	} {
+		t.Run(defect.name, func(t *testing.T) {
+			body := strings.Replace(kindProfilesWorkflow, defect.before, defect.after, 1)
+			if body == kindProfilesWorkflow {
+				t.Fatal("подмена не изменила шаг")
+			}
+			found, _, err := auditOperatorRaise(map[string]string{ownWorkflow: operatorOwnWorkflow, operatorWorkflow: body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(strings.Join(found, "\n"), defect.finding) {
+				t.Fatalf("не найдено %q: %v", defect.finding, found)
+			}
+		})
+	}
+}
+
+func TestOperatorRaiseGateRejectsEmptyWalk(t *testing.T) {
+	found, census, err := auditOperatorRaise(nil)
 	if err != nil {
-		t.Fatalf("разбор пустого входа отказал: %v", err)
+		t.Fatal(err)
 	}
-	if len(found) != 0 {
-		t.Fatalf("пустой обход дал находки: %v", found)
-	}
-	if census.Files != 0 || census.Steps != 0 || census.UpCalls != 0 {
-		t.Fatalf("перепись пустого обхода непуста: %+v", census)
+	if census != (raiseCensus{}) || len(found) != 3 || !strings.Contains(strings.Join(found, "\n"), "отсутствует задание chart-own") {
+		t.Fatalf("пустой обход: %+v, находки %v", census, found)
 	}
 }

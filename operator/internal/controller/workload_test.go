@@ -6,6 +6,7 @@ package controller
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/yaml"
 )
 
 func TestPodChecksRuntimeBeforeMigrationWithSeparateCredentials(t *testing.T) {
@@ -79,6 +81,130 @@ func TestPodChecksRuntimeBeforeMigrationWithSeparateCredentials(t *testing.T) {
 	w.database.Runtime = databaseSecret("replaced")
 	if deployment.Spec.Template.Annotations[revisionAnnotation] == w.deployment(&corev1.ConfigMap{}).Spec.Template.Annotations[revisionAnnotation] {
 		t.Fatal("new runtime credentials must invalidate previous check results")
+	}
+}
+
+func TestOwnSurfaceSettings(t *testing.T) {
+	w := newOwnWorkload()
+	config, err := w.config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"    body-ceiling: 65536\n",
+		"    default-audience: https://kaname.example.test\n",
+		"    rp-id: kaname.example.test\n",
+		"  mail-rate-limit:\n    max-per-window: 3\n    window: 1h\n",
+	} {
+		if !strings.Contains(config.Data["config.yaml"], want) {
+			t.Errorf("default configuration is missing %q", want)
+		}
+	}
+	w.i.Spec.Access.ClientTokenBodyCeiling = 16384
+	config, err = w.config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(config.Data["config.yaml"], "    body-ceiling: 16384\n") {
+		t.Fatal("configured client token body ceiling was not rendered")
+	}
+	template := w.deployment(config).Spec.Template
+	if template.Annotations["prometheus.io/scheme"] != "https" ||
+		template.Annotations["prometheus.io/port"] != "9095" ||
+		template.Annotations["prometheus.io/path"] != "/metrics" ||
+		template.Annotations["prometheus.io/scrape"] != "true" {
+		t.Fatalf("unexpected metrics annotations: %v", template.Annotations)
+	}
+	if strings.Contains(config.Data["config.yaml"], "bootstrap-mint:") {
+		t.Fatal("the default configuration must leave the bootstrap mint disabled")
+	}
+	for _, container := range append(slices.Clone(template.Spec.InitContainers), template.Spec.Containers...) {
+		for _, env := range container.Env {
+			if env.Name == bootstrapSigningKeyEnv || env.Name == bootstrapVerifierSHAEnv {
+				t.Fatalf("unexpected bootstrap environment variable %s in %s", env.Name, container.Name)
+			}
+		}
+	}
+}
+
+func TestBootstrapMintScopesCallerAndSeparatesKeyFromDatabaseEnrollment(t *testing.T) {
+	w := newOwnWorkload()
+	w.i.Spec.Access.BootstrapMint = &BootstrapMintSpec{
+		SigningKeySecretRef: BootstrapSigningKeyRef{Name: "bootstrap-key", Key: "private-key-pem"},
+		PublicKeySHA256:     strings.Repeat("d", 64),
+		AllowedClientSANs:   []string{"spiffe://kaname.example.test/ns/kaname/sa/bootstrap-caller"},
+	}
+	mint := w.i.Spec.Access.BootstrapMint
+	config, err := w.config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Authn struct {
+			TrustedForwarderSANs []string `json:"trusted-forwarder-sans"`
+			BootstrapMint        struct {
+				SigningKeyEnv     string   `json:"signing-key-env"`
+				AllowedClientSANs []string `json:"allowed-client-sans"`
+			} `json:"bootstrap-mint"`
+		} `json:"authn"`
+	}
+	if err := yaml.Unmarshal([]byte(config.Data["config.yaml"]), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(settings.Authn.TrustedForwarderSANs, w.i.Spec.Access.TrustedForwarderSANs) ||
+		!slices.Equal(settings.Authn.BootstrapMint.AllowedClientSANs, mint.AllowedClientSANs) ||
+		settings.Authn.BootstrapMint.SigningKeyEnv != bootstrapSigningKeyEnv {
+		t.Fatalf("unexpected bootstrap caller configuration: %+v", settings.Authn)
+	}
+	pod := w.deployment(config).Spec.Template.Spec
+	var verifierContainers, keyContainers []string
+	for _, container := range append(slices.Clone(pod.InitContainers), pod.Containers...) {
+		for _, env := range container.Env {
+			switch env.Name {
+			case bootstrapVerifierSHAEnv:
+				verifierContainers = append(verifierContainers, container.Name)
+				if env.Value != mint.PublicKeySHA256 || env.ValueFrom != nil {
+					t.Fatal("database initialization must receive the public verifier digest")
+				}
+			case bootstrapSigningKeyEnv:
+				keyContainers = append(keyContainers, container.Name)
+				if env.Value != "" || env.ValueFrom == nil {
+					t.Fatal("the bootstrap private key must come from a Secret reference")
+				}
+				key := env.ValueFrom.SecretKeyRef
+				if key == nil || key.Name != mint.SigningKeySecretRef.Name ||
+					key.Key != mint.SigningKeySecretRef.Key || ptr.Deref(key.Optional, false) {
+					t.Fatal("the serving container must require the declared bootstrap Secret key")
+				}
+			}
+		}
+	}
+	if !slices.Equal(verifierContainers, []string{databaseInitName}) || !slices.Equal(keyContainers, []string{"kaname"}) {
+		t.Fatalf("unexpected bootstrap credential placement: verifier in %v, key in %v", verifierContainers, keyContainers)
+	}
+	copy := w.i.DeepCopyObject().(*KanameInstallation)
+	copy.Spec.Access.BootstrapMint.AllowedClientSANs[0] = "changed"
+	if w.i.Spec.Access.BootstrapMint.AllowedClientSANs[0] == "changed" {
+		t.Fatal("copying the installation must copy the SAN allowlist")
+	}
+}
+
+func newOwnWorkload() workloadPlan {
+	i := newDatabaseTestInstallation()
+	i.Spec.Access = AccessSpec{
+		Domain: "kaname.example.test", TrustDomain: "kaname.example.test",
+		RegistryToken: RegistryTokenSpec{
+			Issuer: "https://kaname.example.test/iam/token", Service: "registry.example.test",
+		},
+		TrustedForwarderSANs: []string{"spiffe://kaname.example.test/ns/kaname/sa/kaname-api-gateway"},
+	}
+	return workloadPlan{
+		i: i, image: "kaname:release", operatorImage: "operator:release",
+		database: databasePlan{
+			Runtime: databaseSecret("runtime"), Migrator: databaseSecret("migrator"),
+			RoleWriter: databaseSecret("writer"),
+		},
+		authn: secretVolume("authn", "keys", nil),
 	}
 }
 

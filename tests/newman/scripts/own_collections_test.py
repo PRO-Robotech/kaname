@@ -1,0 +1,117 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""В каждой половине own запускается один полный прогон своего списка коллекций."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[3]
+COLLECTIONS = {
+    "entry": (
+        "kaname-login-lane",
+        "kaname-recovery-lane",
+        "kaname-authorization-code",
+        "kaname-second-factor",
+        "kaname-registration",
+        "kaname-address-verification",
+    ),
+    "keys": ("kaname-access-keys", "kaname-email-change"),
+}
+
+
+@pytest.fixture(scope="module")
+def own_job():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/e2e-newman.yml").read_text())
+    return workflow["jobs"]["chart-own"]
+
+
+@pytest.fixture
+def own_runner(own_job, tmp_path):
+    job = own_job
+    assert job["env"]["KANAME_KIND_PROFILE"] == "own"
+    assert job["env"]["KANAME_KIND_CLUSTER"]
+    assert job["strategy"]["fail-fast"] is False
+    halves = [row["half"] for row in job["strategy"]["matrix"]["include"]]
+    assert sorted(halves) == sorted(COLLECTIONS)
+    steps = [step for step in job["steps"] if step.get("env", {}).get("OWN_HALF") == "${{ matrix.half }}"]
+    assert len(steps) == 1
+    step = steps[0]
+    assert not step.get("if") and not step.get("continue-on-error")
+
+    runner = tmp_path / "tests/newman/scripts/run.sh"
+    runner.parent.mkdir(parents=True)
+    runner.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "with open(os.environ['RUNNER_TRACE'], 'a') as trace:\n"
+        "    print(json.dumps(sys.argv[1:]), file=trace)\n"
+        "sys.exit(int(os.environ['NEWMAN_RC']))\n"
+    )
+    runner.chmod(0o700)
+    trace = tmp_path / "trace"
+    work = tmp_path / "work"
+    return step["run"], trace, work
+
+
+def test_own_shares_a_private_workdir_and_kubeconfig(own_job, tmp_path):
+    coordinates = [
+        step["run"] for step in own_job["steps"]
+        if all(name in step.get("run", "") for name in ("KANAME_STAND_WORKDIR=", "KUBECONFIG=", "GITHUB_ENV"))
+    ]
+    assert len(coordinates) == 1
+    github_env = tmp_path / "env"
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", coordinates[0]],
+        cwd=tmp_path, capture_output=True, text=True, timeout=20,
+        env=dict(os.environ, RUNNER_TEMP=str(tmp_path), GITHUB_ENV=str(github_env),
+                 KANAME_KIND_CLUSTER="kaname-own-probe"),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    exported = dict(line.split("=", 1) for line in github_env.read_text().splitlines())
+    work = Path(exported["KANAME_STAND_WORKDIR"])
+    assert work.is_dir() and work.parent == tmp_path
+    assert work == Path(exported["KANAME_KIND_WORKDIR"])
+    assert work == Path(exported["KUBECONFIG"]).parent
+    assert work.stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize("half", COLLECTIONS)
+@pytest.mark.parametrize("runner_rc, step_rc", [(0, 0), (3, 3), (75, 1)])
+def test_own_runs_full_collections_in_order(own_runner, tmp_path, half, runner_rc, step_rc):
+    body, trace, work = own_runner
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body],
+        cwd=tmp_path, capture_output=True, text=True, timeout=20,
+        env=dict(os.environ, OWN_HALF=half, OWN_TITLE=half, KANAME_STAND_WORKDIR=str(work),
+                 RUNNER_TRACE=str(trace), NEWMAN_RC=str(runner_rc)),
+    )
+    assert result.returncode == step_rc, result.stdout + result.stderr
+    if runner_rc == 75:
+        assert "УСЛОВИЕ НЕ СОЗДАНО" in result.stdout + result.stderr
+    expect = [part for collection in COLLECTIONS[half] for part in ("--service", collection)]
+    expect += [
+        "--ssl-client-cert", str(work / "edge/edge.crt"),
+        "--ssl-client-key", str(work / "edge/edge.key"),
+        "--ssl-extra-ca-certs", str(work / "edge/ca.crt"),
+    ]
+    calls = [json.loads(line) for line in trace.read_text().splitlines()]
+    assert calls == [expect]
+
+
+def test_own_rejects_unknown_half_without_running_newman(own_runner, tmp_path):
+    body, trace, work = own_runner
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body],
+        cwd=tmp_path, capture_output=True, text=True, timeout=20,
+        env=dict(os.environ, OWN_HALF="unexpected", OWN_TITLE="unexpected", KANAME_STAND_WORKDIR=str(work),
+                 RUNNER_TRACE=str(trace), NEWMAN_RC="0"),
+    )
+    assert result.returncode != 0
+    assert "УСЛОВИЕ НЕ СОЗДАНО" in result.stdout + result.stderr
+    assert not trace.exists()

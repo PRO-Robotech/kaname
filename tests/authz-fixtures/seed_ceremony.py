@@ -14,7 +14,7 @@
 
 ГДЕ ОН ИСПОЛНЯЕТСЯ — ТРИ РЕЖИМА.
 
-  * Стенд чарта посадки `own` (`.github/scripts/stand-chart.sh`, задание
+  * Стенд оператора `own` (`.github/scripts/stand-operator.sh`, задание
     `chart-own`): зовёт его подкоманда
     `seed-ceremony` того же скрипта ПОСЛЕ `seed-login-lane`. Подкоманда выносит из
     Secret стенда листы, человека и поднимает переадресации поверхностей; адреса,
@@ -105,6 +105,7 @@ import json
 import os
 import pathlib
 import secrets
+import re
 import shutil
 import socket
 import ssl
@@ -340,7 +341,7 @@ class Surfaces:
     """
 
     def __init__(self, pki: pathlib.Path, grpc_addr: str, issuance: str, own: str,
-                 proto_root: pathlib.Path, present_service_leaf: bool = False):
+                 proto_root: pathlib.Path, present_service_leaf: bool = False, verify_grpc: bool = False):
         for f in ("ca.crt", "srv.crt", "srv.key", "edge.crt", "edge.key"):
             if not (pki / f).is_file():
                 raise Unmet(f"нет {pki / f} — стенд не выносил листы")
@@ -350,6 +351,7 @@ class Surfaces:
         if not (proto_root / CREATE_PROTO).is_file():
             raise Unmet(f"{proto_root} не несёт {CREATE_PROTO}")
         self.pki, self.grpc, self.proto = pki, grpc_addr, proto_root
+        self.verify_grpc = verify_grpc
         self.issuance, self.own = issuance.rstrip("/"), own.rstrip("/")
         self.ctx = ssl.create_default_context(cafile=str(pki / "ca.crt"))
         # ЛИСТ СЛУЖБЫ НА HTTP-ДВЕРЯХ — ПО ПОСАДКЕ, А НЕ ВСЕГДА. Автономный стенд
@@ -363,20 +365,25 @@ class Surfaces:
 
     def _grpcurl(self, leaf: str, proto: str, method: str, body: dict,
                  headers: tuple[str, ...] = ()) -> tuple[int, str]:
-        args = ["grpcurl", "-insecure", "-max-time", "20",
+        trust = ["-cacert", str(self.pki / "ca.crt")] if self.verify_grpc else ["-insecure"]
+        args = ["grpcurl", *trust, "-max-time", "20",
                 "-cert", str(self.pki / f"{leaf}.crt"), "-key", str(self.pki / f"{leaf}.key"),
                 "-import-path", str(self.proto), "-proto", proto]
         for h in headers:
             args += ["-H", h]
-        args += ["-d", json.dumps(body), self.grpc, method]
+        args += ["-d", "@", self.grpc, method]
         try:
-            proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
+            proc = subprocess.run(args, input=json.dumps(body), capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired:
             raise Unmet(f"{self.grpc} не ответил за 60 с ({method})") from None
         out = (proc.stdout or "") + (proc.stderr or "")
         if proc.returncode != 0 and ("connection refused" in out or "context deadline" in out
                                      or "no such host" in out):
-            raise Unmet(f"{self.grpc} недостижим: {out.strip()[:200]}")
+            raise Unmet(f"{self.grpc} недостижим ({method})")
+        if self.verify_grpc and proc.returncode:
+            # Не печатаем ответ с содержимым запроса или удостоверениями в CI.
+            status = re.search(r"^\s*Code: ([A-Za-z]+)\s*$", proc.stderr, re.M)
+            return proc.returncode, status[1] if status else "соединение или вызов отклонены"
         return proc.returncode, proc.stdout if proc.returncode == 0 else out
 
     def mint(self) -> dict:
@@ -1176,7 +1183,7 @@ def run(args: argparse.Namespace) -> int:
     pki = pathlib.Path(args.pki)
     env_file = pathlib.Path(args.env_file)
     stand = Surfaces(pki, args.grpc_addr, args.issuance_url, args.own_url, ROOT / "proto",
-                     present_service_leaf=args.wave or args.failclosed)
+                     present_service_leaf=args.wave or args.failclosed, verify_grpc=getattr(args, "verify_grpc", False))
     # Полоса — тем же клиентом, что у посева полосы входа, и с ТЕМ ЖЕ адресом
     # источника: оба — посевы, а не наборы, и окно частоты наборов они не трогают.
     lane = LaneHttp(args.lane_url, pki)
@@ -1668,6 +1675,26 @@ def self_test_failclosed() -> None:
 
 def self_test() -> int:
     import tempfile
+    from unittest.mock import patch
+
+    surface = object.__new__(Surfaces)
+    surface.verify_grpc = True
+    surface.pki = pathlib.Path("/pki")
+    surface.proto = pathlib.Path("/proto")
+    surface.grpc = "localhost:1234"
+    for client_leaf in ("srv", "edge"):
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "{}", "")) as call:
+            assert surface._grpcurl(client_leaf, "stub.proto", "iam.Stub", {"fixture": True}) == (0, "{}")
+        command = call.call_args.args[0]
+        assert command[command.index("-cacert") + 1] == "/pki/ca.crt"
+        assert command[command.index("-cert") + 1] == f"/pki/{client_leaf}.crt"
+        assert command[command.index("-key") + 1] == f"/pki/{client_leaf}.key"
+        assert command[-4:] == ["-d", "@", "localhost:1234", "iam.Stub"]
+        assert "-insecure" not in command and "fixture" not in repr(command)
+        assert json.loads(call.call_args.kwargs["input"]) == {"fixture": True}
+    error = subprocess.CompletedProcess([], 1, "private data", "ERROR:\n  Code: PermissionDenied\n  Message: private data")
+    with patch("subprocess.run", return_value=error):
+        assert surface._grpcurl("edge", "stub.proto", "iam.Stub", {}) == (1, "PermissionDenied")
 
     print("=== посев церемонии: различение исходов ===")
     E, P = "h@stand.invalid", "correct-horse"
@@ -1902,6 +1929,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="адрес поверхности выдачи (:9096): авторизация и токен-эндпоинт")
     ap.add_argument("--own-url", default=env("KANAME_CEREMONY_OWN_URL", ""),
                     help="адрес собственного публичного фронта (:9098)")
+    ap.add_argument("--verify-grpc", action="store_true", help="проверять CA и имя сервера внутреннего gRPC")
     ap.add_argument("--grpc-addr", default=env("KANAME_CEREMONY_GRPC_ADDR", ""),
                     help="host:port внутреннего gRPC (:9091)")
     ap.add_argument("--pki", default=env("KANAME_CEREMONY_PKI", ""),

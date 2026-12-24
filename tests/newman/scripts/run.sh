@@ -271,32 +271,30 @@ _was_run() {
 # прежней строке получал единый отказ входа ключом: 48 упавших в Ф13-19, -22,
 # -23, -25, причина — состояние стенда, а не дерево.
 #
-# Стенд чарта (`.github/scripts/stand-chart.sh`, его каталог — KANAME_STAND_WORKDIR,
-# тот же, откуда прогонщику подаётся лист края) сеет личность заново подкомандой
-# `seed-key-person` из плана init Job. KANAME_STAND_ACCESS_KEYS_RUNS задаёт число
-# запланированных прогонов до нового стенда. Отказ посева —
-# коллекция НЕ гоняется, её `.rc` — `unmet`, отчёта нет, вердикт красный по
-# отсутствию отчёта: на израсходованной строке она дала бы 48 ложных отказов.
-# Стенда чарта нет (окружение собрано иначе) — посева нет, и это сказано словами.
+# Перед набором официальный Kind-профиль own берёт свежую личность из плана
+# тестовой базы. Локальный стенд чарта сохраняет свой путь повторного посева.
 _one_shot_reseed() {
-  local res="$1" cmd
-  case "$res" in
-    kaname-access-keys) cmd="seed-key-person" ;;
-    *) return 0 ;;
-  esac
-  local chart="$_CEREMONY_ROOT/.github/scripts/stand-chart.sh"
-  if [[ -z "${KANAME_STAND_WORKDIR:-}" || ! -s "${KANAME_STAND_WORKDIR}/edge/edge.crt" || ! -x "$chart" ]]; then
-    echo "[one-shot] ${res}: стенда чарта нет (KANAME_STAND_WORKDIR не назван либо листа края в нём нет) —" >&2
-    echo "[one-shot]   личность без пароля НЕ пересеяна; второй прогон на этом посеве покраснеет в Ф13" >&2
-    return 0
+  local res="$1" adapter rc=0
+  [[ "$res" == kaname-access-keys ]] || return 0
+  if [[ "${KANAME_KIND_PROFILE:-}" == own ]]; then
+    adapter="$_CEREMONY_ROOT/.github/scripts/stand-operator.sh"
+    if [[ ! -x "$adapter" ]]; then
+      echo "[one-shot] ${res}: адаптер стенда оператора недоступен" >&2
+      return 1
+    fi
+  else
+    adapter="$_CEREMONY_ROOT/.github/scripts/stand-chart.sh"
+    if [[ -z "${KANAME_STAND_WORKDIR:-}" || ! -s "${KANAME_STAND_WORKDIR}/edge/edge.crt" || ! -x "$adapter" ]]; then
+      echo "[one-shot] ${res}: нет листа края локального стенда для перепосева личности" >&2
+      return 0
+    fi
   fi
-  local rc=0
-  "$chart" "$cmd" || rc=$?
+  "$adapter" seed-key-person || rc=$?
   if [[ "$rc" -ne 0 ]]; then
-    echo "[one-shot] ${res}: посев «${cmd}» отказал (код ${rc}) — коллекция НЕ гоняется: вердикта о наборе нет" >&2
+    echo "[one-shot] ${res}: посев seed-key-person отказал (код ${rc}) — коллекция не гоняется" >&2
     return 1
   fi
-  echo "[one-shot] ${res}: одноразовое «Дано» посеяно заново (stand-chart.sh ${cmd})"
+  echo "[one-shot] ${res}: одноразовое «Дано» посеяно заново (${adapter##*/} seed-key-person)"
   return 0
 }
 

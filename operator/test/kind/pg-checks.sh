@@ -92,8 +92,8 @@ pg_verify_database() {
 # the singleton lock reports its census. Never print raw application logs.
 pg_binding_census() {
   local uid=$1 pods pod
-  pods=$(api_pods_for_current_revision "$uid" | jq -er '
-    .items | select(length == 2 and all(.[];
+  pods=$(api_pods_for_current_revision "$uid" | jq -er --argjson replicas "$api_replicas" '
+    .items | select(length == $replicas and all(.[];
       any(.status.containerStatuses[]?; .name=="kaname" and .ready))) | .[].metadata.name') || return
   for pod in $pods; do
     kn --request-timeout=15s logs "$pod" -c kaname --tail=-1 |

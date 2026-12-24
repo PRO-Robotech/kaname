@@ -1,6 +1,6 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
--- Только init Job одноразовой базы kind. Здесь кладётся «Дано» AWI-12 в форме
+-- Только для одноразовой базы Kind до активации. Здесь кладётся «Дано» AWI-12 в форме
 -- после C6. Продолжение после активации идёт штатными глаголами службы.
 BEGIN;
 LOCK TABLE kaname.authority_writer_protocol, kaname.authority_semantic_identity IN SHARE MODE;
