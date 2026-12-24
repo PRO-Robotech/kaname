@@ -57,6 +57,39 @@ WITH root AS (
     END
     FROM root r JOIN pg_catalog.pg_proc p ON p.pronamespace=r.namespace
     WHERE p.proname='authority_policy_reserved_enter_v1'
+),
+-- The resource command migrations update both User pins through the full
+-- storage contract. Select the matching pair for the installed contract.
+full_storage_pins(exports,installer) AS (
+    SELECT v.exports,v.installer
+    FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace AND p.proowner=r.relowner
+    JOIN pg_catalog.pg_proc g ON g.pronamespace=r.namespace AND g.proowner=r.relowner
+      AND g.oid=pg_catalog.to_regprocedure('kaname._authority_metadata_user_operation_triggers_v1()')
+    JOIN (VALUES
+        (-- 20261224044000
+         '722b21ff65866ccec8fd6fcada568f14621763b930db0b6322112d6023b59979',
+         '752d4d82c85f72b40d1df0cfb71c5e7a400ff549610d757e59c6f64accb24dbe',
+         'ba7a7ff8816f23e66a7d3f457f48b6c7a248464bdb8124644b827d045ec57731',
+         'faa306b02a9435efd31941ce9a38ebe2e662c9b7b7d600b55f576d3e04c5592e'),
+        (-- 20261224061500
+         'c031597277c3d0aa78d67aaa684389c45b601a596ec3fdbc5a71b33e1f651c52',
+         '752d4d82c85f72b40d1df0cfb71c5e7a400ff549610d757e59c6f64accb24dbe',
+         '331ce0b702c910b65dc87f4233624b1b3e21bf488441c0ea3baf3562853be7c5',
+         '60a5fe4a6cd91778990b4300618080ce0eb0acf85841a22167d41452f6746f82'),
+        (-- 20261224062000
+         'da962375bb9fdf850e8f6048e49139d3052373100a3ed72ff1397438c77cf592',
+         '752d4d82c85f72b40d1df0cfb71c5e7a400ff549610d757e59c6f64accb24dbe',
+         '4e511827e4cfa10eba08dd5f7d24b828ddd029ecab2a724c035331f49ff90255',
+         'ad3154ba235e74517062ad5de0cfc39c30c30a62804b12e1ae35abfbbf6ad077'),
+        (-- 20261224063100
+         'da962375bb9fdf850e8f6048e49139d3052373100a3ed72ff1397438c77cf592',
+         'e354b2f65a2be794d3c9222156a2626d532f03b64bf0b47ed3bff96bc827e4f8',
+         '10e7ae1da6007239d5b65fcb2c0e607b70e1ffb0d13d1ad3ed570db262e416b1',
+         '6e30c368be214a02e35102edd6328428eb305f4ac9dc7b2fbc13977f2cf3a3dd')
+    ) v(storage,manifest,exports,installer)
+      ON v.storage=pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')
+      AND v.manifest=pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(g.prosrc,'UTF8')),'hex')
+    WHERE p.oid=pg_catalog.to_regprocedure('kaname._authority_full_contract_storage_v3()')
 ), expected(signature,digest,result,argnames,definer,volatility) AS (
     VALUES
         ('kaname.authority_metadata_user_access_label_ready_v1()',
@@ -69,7 +102,7 @@ WITH root AS (
                    WHEN 3 THEN CASE (SELECT installed FROM removal_version)
                        WHEN true THEN CASE WHEN to_regclass('kaname.active_account_ids') IS NOT NULL
                            THEN CASE WHEN to_regprocedure('kaname.read_page_visibility(text,text[])') IS NOT NULL
-                               THEN 'ba7a7ff8816f23e66a7d3f457f48b6c7a248464bdb8124644b827d045ec57731'
+                               THEN (SELECT exports FROM full_storage_pins)
                                ELSE '9cf7619b9a5cb2f0d01ae6fb2fcb0f01917a50d113e129a06757c94fbad5f2c0' END
                            ELSE '56bc67069d90a16f2fa98b312c36e3c93ac874e76ce810941ac2211e6899ef48' END
                        WHEN false THEN '2232a9561ce0b50424b42f591d0b6674c1cbdbe730a14dde61ec4d77c3725acb' END
@@ -89,7 +122,7 @@ WITH root AS (
                    WHEN 3 THEN CASE (SELECT installed FROM removal_version)
                        WHEN true THEN CASE WHEN to_regclass('kaname.active_account_ids') IS NOT NULL
                            THEN CASE WHEN to_regprocedure('kaname.read_page_visibility(text,text[])') IS NOT NULL
-                               THEN 'faa306b02a9435efd31941ce9a38ebe2e662c9b7b7d600b55f576d3e04c5592e'
+                               THEN (SELECT installer FROM full_storage_pins)
                                ELSE '93bcbab82535fc2aebdc49c7a5f2e91e3c22a6b5324fe287446c262b1f7c7bad' END
                            ELSE '1f8da7ec53b1530ebf3d92566db892485cc42dd5d88708a80bb5e58a647e1d8c' END
                        WHEN false THEN '0bfd74c64703dbd515d153e7a57f54c6c42206e016ff4ee8283589177502475c' END
