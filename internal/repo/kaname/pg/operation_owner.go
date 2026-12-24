@@ -24,13 +24,21 @@ func (r *OperationRepo) RequireOperationAccountGate(ctx context.Context) error {
   has_function_privilege(current_user,'kaname.operation_hold_active_account(text,uuid)','EXECUTE') AND
   has_function_privilege(current_user,'kaname.operation_hold_login(text,text,text,text,text)','EXECUTE') AND
   has_function_privilege(current_user,'kaname.operation_session_stamp(text,text,text,text,text)','EXECUTE') AND
+  has_column_privilege(current_user,'kaname.operation_admissions','sa_window','UPDATE') AND
+  has_function_privilege(current_user,'kaname.authority_policy_epoch_read(text[])','EXECUTE') AND
   has_function_privilege(current_user,
     'kaname.operation_standing_stamp(text,text,text,text,text,text,text,bytea,jsonb,timestamptz)','EXECUTE') AND
   EXISTS (SELECT FROM pg_catalog.pg_trigger
            WHERE tgrelid='kaname.operation_live_instances'::regclass
              AND tgname='operation_creation_commit' AND tgenabled='A' AND tgtype=5
              AND tgfoid='kaname.operation_confirm_creation()'::regprocedure) AND
-  (SELECT count(*)=6 FROM pg_catalog.pg_trigger g
+  EXISTS (SELECT FROM pg_catalog.pg_trigger g
+           JOIN pg_catalog.pg_attribute a ON a.attrelid=g.tgrelid AND NOT a.attisdropped
+           WHERE g.tgrelid='kaname.operation_admissions'::regclass
+             AND g.tgname='operation_sa_hold' AND g.tgenabled='A' AND g.tgtype=23
+             AND g.tgfoid='kaname.operation_sa_hold()'::regprocedure
+             AND a.attname='sa_window' AND cardinality(g.tgattr)=1 AND g.tgattr[0]=a.attnum) AND
+  (SELECT count(*)=8 FROM pg_catalog.pg_trigger g
      JOIN pg_catalog.pg_attribute a ON a.attrelid=g.tgrelid AND NOT a.attisdropped
      JOIN (VALUES
        ('operation_creation_hold','operation_admissions','target_generation','operation_creation_login',false),
@@ -38,7 +46,9 @@ func (r *OperationRepo) RequireOperationAccountGate(ctx context.Context) error {
        ('operation_standing_birth','operation_admissions','target_generation','operation_standing_guard',false),
        ('operation_standing_birth_finish','operation_admissions','target_generation','operation_standing_guard',true),
        ('operation_standing_change','operations','done','operation_standing_guard',false),
-       ('operation_standing_change_finish','operations','done','operation_standing_guard',true)
+       ('operation_standing_change_finish','operations','done','operation_standing_guard',true),
+       ('operation_sa_receipt_finish','operation_admissions','sa_window','operation_sa_finish',true),
+       ('operation_sa_result_finish','operations','done','operation_sa_finish',true)
      ) AS t(guard,relation,attr,fn,deferred)
        ON g.tgname=t.guard AND g.tgrelid=('kaname.'||t.relation)::regclass AND a.attname=t.attr
           AND g.tgfoid=('kaname.'||t.fn||'()')::regprocedure

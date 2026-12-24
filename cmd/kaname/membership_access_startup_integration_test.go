@@ -333,6 +333,13 @@ func membershipStartupBearer(t *testing.T, ctx context.Context, owner *pgxpool.P
 	t.Helper()
 	_, err := owner.Exec(ctx, `INSERT INTO kaname.user_login_methods(user_id,kind,verifier,state) VALUES($1,'totp','material','active')`, person)
 	require.NoError(t, err)
+	return membershipStartupLoginWithFactor(t, ctx, owner, mint, person, account, clientID, redirect)
+}
+
+func membershipStartupLoginWithFactor(t *testing.T, ctx context.Context, owner *pgxpool.Pool, mint func(jwt.MapClaims) string,
+	person, account, clientID, redirect string,
+) string {
+	t.Helper()
 	w, err := kanamepg.NewHumanSessionRepo(owner).Writer(ctx)
 	require.NoError(t, err)
 	defer func() { _ = w.Rollback(ctx) }()

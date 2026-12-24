@@ -51,6 +51,7 @@ func (r *OperationRepo) AdmitResourceChange(ctx context.Context, op operations.O
 	var target domain.ResourceRef
 	var account string
 	var deleting bool
+	var state *serviceAccountStateCommand
 	switch v := m.(type) {
 	case *iamv1.UpdateProjectMetadata:
 		target, account = domain.ResourceRef{Type: "iam.project", ID: v.ProjectId}, v.AccountId
@@ -64,6 +65,12 @@ func (r *OperationRepo) AdmitResourceChange(ctx context.Context, op operations.O
 		target, account = domain.ResourceRef{Type: "iam.serviceAccount", ID: v.ServiceAccountId}, v.AccountId
 	case *iamv1.DeleteServiceAccountMetadata:
 		target, account, deleting = domain.ResourceRef{Type: "iam.serviceAccount", ID: v.ServiceAccountId}, v.AccountId, true
+	case *iamv1.DisableServiceAccountMetadata:
+		target, account = domain.ResourceRef{Type: "iam.serviceAccount", ID: v.ServiceAccountId}, v.AccountId
+		state = &serviceAccountStateCommand{}
+	case *iamv1.EnableServiceAccountMetadata:
+		target, account = domain.ResourceRef{Type: "iam.serviceAccount", ID: v.ServiceAccountId}, v.AccountId
+		state = &serviceAccountStateCommand{enabled: true}
 	default:
 		return nil, kaname.ErrSourceUnconfirmed
 	}
@@ -74,7 +81,12 @@ func (r *OperationRepo) AdmitResourceChange(ctx context.Context, op operations.O
 		return nil, authzguard.PermissionDenied()
 	}
 	login := operationExecutionLogin{resource: true}
-	if err = r.create(ctx, op, p, false, &login); err != nil {
+	if state != nil {
+		err = state.admit(ctx, r, op, p, &login)
+	} else {
+		err = r.create(ctx, op, p, false, &login)
+	}
+	if err != nil {
 		return nil, err
 	}
 	id, kind, raw := op.ID, op.Metadata.TypeUrl, append([]byte(nil), op.Metadata.Value...)
@@ -89,6 +101,9 @@ func (r *OperationRepo) AdmitResourceChange(ctx context.Context, op operations.O
 			}
 			return enrolled.executeChange(work, id, p, login, target.ID, account)
 		}
+		if _, signedState := w.(*serviceAccountStateWriteTx); signedState && state == nil {
+			return nil, kaname.ErrSourceUnconfirmed
+		}
 		tx, err := resourceChangeTx(work, w, login.session != "" || login.standing != "")
 		if err != nil {
 			return nil, err
@@ -97,8 +112,15 @@ func (r *OperationRepo) AdmitResourceChange(ctx context.Context, op operations.O
 		if err == nil {
 			err = setOperationStanding(work, tx, login.standing)
 		}
-		if err == nil {
+		if err == nil && state == nil {
 			err = login.hold(work, tx, id, p.ID, account)
+		}
+		if err == nil && state != nil {
+			// Reject an obsolete caller before exposing a stale target
+			// revision. The state receipt itself acquires the login locks.
+			if err = login.check(work, tx, id, p.ID, account); err == nil {
+				err = state.hold(work, w, id, p, login, target.ID, account)
+			}
 		}
 		if err != nil {
 			// Prepared executors retry the complete attempt. A plain writer
@@ -114,6 +136,12 @@ func (r *OperationRepo) AdmitResourceChange(ctx context.Context, op operations.O
 			}
 			if !matchesResourceReply(reply, target, account, deleting) {
 				return kaname.ErrSourceUnconfirmed
+			}
+			if state != nil {
+				var sa iamv1.ServiceAccount
+				if reply.UnmarshalTo(&sa) != nil || sa.Enabled != state.enabled {
+					return kaname.ErrSourceUnconfirmed
+				}
 			}
 			if err := login.check(c, tx, id, p.ID, account); err != nil {
 				return err
@@ -168,6 +196,11 @@ func resourceChangeTx(ctx context.Context, writer kaname.Writer, session bool) (
 			budget = preparedAdministrativeReadBudget(ctx)
 		}
 	case *metadataWriteTx:
+		tx, budget = w.tx, w.producerBudget
+	case *serviceAccountStateWriteTx:
+		if w == nil || w.closed || w.used {
+			return nil, kaname.ErrSourceUnconfirmed
+		}
 		tx, budget = w.tx, w.producerBudget
 	case *preparedCRUDWriter:
 		tx, budget = w.tx, w.producerBudget

@@ -141,7 +141,7 @@ func (r *OperationRepo) createBound(ctx context.Context, op operations.Operation
 		"write_proof": operationCreationDigest(ctx, op.ID), "proposed": proposed, "mirror": command.Mirror, "session": string(login.Session),
 		"global": login.Scope.Global, "account": string(login.Scope.AccountID),
 		"capture": execution != nil && login.Session != "", "issuance": login.CredentialID,
-		"standing": standing,
+		"standing": standing, "capture_sa_epoch": op.Metadata.MessageIs(&iamv1.EnableServiceAccountMetadata{}),
 	}
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -274,9 +274,13 @@ const lockAdmissionScopeSQL = operationSourceSQL + `
  WHERE s.account_id IS NULL OR kaname.operation_hold_active_account(s.account_id,s.account_generation)`
 
 const admitOperationSQL = operationSourceSQL + `, allowed AS (
- SELECT s.* FROM candidate s WHERE to_jsonb(s)=@held::jsonb
+ SELECT s.*, CASE WHEN @capture_sa_epoch THEN
+      kaname.authority_policy_epoch_read(ARRAY['*','service_account:'||@object_id]) -> ('service_account:'||@object_id)
+    END AS expected_sa_epoch
+   FROM candidate s WHERE to_jsonb(s)=@held::jsonb
      AND (NOT @capture OR s.execution_login IS NOT NULL)
      AND (@standing::text='' OR s.execution_standing IS NOT NULL)
+     AND (NOT @capture_sa_epoch OR s.account_id=@account_index)
 ), pending AS (
  INSERT INTO kaname.operations
   (id,description,created_at,created_by,modified_at,done,metadata_type,metadata_data,resource_id,account_id,
@@ -288,8 +292,8 @@ const admitOperationSQL = operationSourceSQL + `, allowed AS (
 )
 INSERT INTO kaname.operation_admissions
  (operation_id,issued_at,principal_type,principal_id,metadata_type,target_type,target_id,
-  target_generation,account_id,account_generation,project_id,project_generation,proposed,mirror,write_proof,execution_login,execution_standing)
+  target_generation,account_id,account_generation,project_id,project_generation,proposed,mirror,write_proof,execution_login,execution_standing,expected_sa_epoch)
 SELECT p.id,p.created_at,p.principal_type,p.principal_id,p.metadata_type,@object_type,@object_id,
        CASE WHEN NOT @proposed THEN a.generation END,a.account_id,a.account_generation,
-       a.project_id,a.project_generation,@proposed,@mirror,@write_proof,a.execution_login,a.execution_standing
+       a.project_id,a.project_generation,@proposed,@mirror,@write_proof,a.execution_login,a.execution_standing,a.expected_sa_epoch
   FROM pending p CROSS JOIN allowed a`
