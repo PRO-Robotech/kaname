@@ -228,7 +228,42 @@ func TestProjectOwnerReadAgreesAcrossPublicAndGatewayChecks(t *testing.T) {
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		closed(retained, source, ownedFirst.ID)
+
+		// Form rejection can return before the first database call. A
+		// retained context must not start a transaction after cleanup.
+		_, err = primary.WithProjectGet(callerA, ownedFirst.ID, func(c context.Context) (any, error) {
+			retained = c
+			return nil, nil
+		})
+		require.NoError(t, err)
+		_, err = primary.WithObjectDecision(retained, "project:"+string(ownedFirst.ID), func(authzguard.RelationChecker, bool) (bool, error) {
+			t.Fatal("late decision used an expired request")
+			return false, nil
+		})
+		require.ErrorIs(t, err, iamerr.ErrUnavailable)
 		require.Eventually(t, func() bool { return pool.Stat().AcquiredConns() == start }, time.Second, time.Millisecond)
+	})
+
+	t.Run("committed-change-between-admission-and-get", func(t *testing.T) {
+		req := &iamv1.GetProjectRequest{ProjectId: string(ownedFirst.ID)}
+		info := &grpc.UnaryServerInfo{FullMethod: iamv1.ProjectService_Get_FullMethodName}
+		before, err := projects.Get(callerA, req)
+		require.NoError(t, err)
+		const changed = "version committed after admission"
+		require.NotEqual(t, changed, before.GetDescription())
+		same, err := gate(callerA, req, info, func(c context.Context, _ any) (any, error) {
+			tag, err := pool.Exec(ctx, "UPDATE kaname.projects SET description=$2 WHERE id=$1", req.GetProjectId(), changed)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, tag.RowsAffected())
+			return projects.Get(c, req)
+		})
+		require.NoError(t, err)
+		require.True(t, proto.Equal(before, same.(*iamv1.Project)))
+		next, err := gate(callerA, req, info, func(c context.Context, _ any) (any, error) {
+			return projects.Get(c, req)
+		})
+		require.NoError(t, err)
+		require.Equal(t, changed, next.(*iamv1.Project).GetDescription())
 	})
 
 	t.Run("inverse-reads", func(t *testing.T) {
