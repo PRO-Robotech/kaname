@@ -57,15 +57,18 @@ func parseProjectPage(raw string, size int64) (*pagetoken.Cursor, error) {
 
 // As in operation history, this digest detects a mismatched continuation.
 // It carries no grant. In particular AccountID is a selection parameter.
-// A model publication does not describe the lifetime of individual grants.
+// A publication is identified by the same fields as the read snapshot.
+// Refreshing its confirmation time does not change it. Individual grants
+// and account state are evaluated afresh, even on a compatible continuation.
 func (s projectReadScope) pageToken(ctx context.Context, f project.ListFilter, c pagetoken.Cursor) string {
 	body := pagetoken.Encode(c)
-	var publication string
+	var revision int64
+	var modelDigest, catalogID string
 	if snap, ok := authzsnapshot.FromContext(ctx); ok {
-		publication = snap.Digest
+		revision, modelDigest, catalogID = snap.Revision, snap.Digest, snap.CatalogID
 	}
 	view, _ := json.Marshal([]any{projectPagePrefix, s.subject, s.session, s.account,
-		s.standing, s.forwardedSubject, f.AccountID, f.Filter, publication, body})
+		s.standing, s.forwardedSubject, f.AccountID, f.Filter, revision, modelDigest, catalogID, body})
 	digest := sha256.Sum256(view)
 	return projectPagePrefix + base64.RawURLEncoding.EncodeToString(digest[:]) + "." + body
 }

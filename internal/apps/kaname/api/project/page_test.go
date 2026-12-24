@@ -17,6 +17,9 @@ import (
 	"github.com/PRO-Robotech/corelib/pagetoken"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
+	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	repoproject "github.com/PRO-Robotech/kaname/internal/repo/kaname/project"
 )
@@ -103,4 +106,39 @@ func TestProjectPageFormatBeforeRead(t *testing.T) {
 	}
 	_, err := parseProjectPage("", 1<<32+1)
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+func TestProjectPageRequiresSamePublication(t *testing.T) {
+	ctx := ctxAs("reader")
+	plans, err := authzmodel.Shared()
+	require.NoError(t, err)
+	original := authzsnapshot.Snapshot{
+		Revision: 5, Digest: "current", CatalogID: "published", ConfirmedAt: time.Unix(100, 0),
+		Plans: plans, Facts: &catalog.Facts{},
+	}
+	pin := func(snapshot authzsnapshot.Snapshot) context.Context {
+		t.Helper()
+		pinned, err := authzsnapshot.WithContext(ctx, &snapshot)
+		require.NoError(t, err)
+		return pinned
+	}
+	view := projectReadScope{subject: "user:reader"}
+	boundary := pagetoken.Cursor{CreatedAt: time.Unix(94, 0).UTC(), ID: "last"}
+	request := repoproject.ListFilter{PageSize: 1}
+	request.PageToken = view.pageToken(pin(original), request, boundary)
+	reconfirmed := original
+	reconfirmed.ConfirmedAt = original.ConfirmedAt.Add(time.Minute)
+	require.Equal(t, request.PageToken, view.pageToken(pin(reconfirmed), request, boundary))
+
+	republished, newCatalog, newModel := original, original, original
+	republished.Revision++
+	newCatalog.CatalogID = "changed"
+	newModel.Digest = "changed"
+	uc := NewListProjectsUseCase(newListFakeRepo()).WithRelationStore(&relationQueriesStub{})
+	for _, other := range []context.Context{pin(republished), pin(newCatalog), pin(newModel), ctx} {
+		rows, next, err := uc.Execute(other, request)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+		require.Empty(t, rows)
+		require.Empty(t, next)
+	}
 }
