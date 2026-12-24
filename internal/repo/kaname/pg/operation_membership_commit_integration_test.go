@@ -27,6 +27,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestOperationTarget_PublicMembershipInvitationRechecksDeadlineAtCommit(t *testing.T) {
@@ -167,7 +169,14 @@ func testPublicMembershipInvitationCommitDeadline(t *testing.T, resend bool) {
 	public, err = publicOps.Get(caller, &operationpb.GetOperationRequest{OperationId: control.GetId()})
 	require.NoError(t, err)
 	require.True(t, public.GetDone())
-	require.True(t, proto.Equal(done.Response, public.GetResponse()))
+	// PublicReads has no independent resource Get. It must acknowledge
+	// success without exposing the worker's typed invitation or user.
+	require.Nil(t, public.GetError())
+	require.Nil(t, public.GetMetadata())
+	empty, err := anypb.New(&emptypb.Empty{})
+	require.NoError(t, err)
+	require.True(t, proto.Equal(empty, public.GetResponse()), "expected the minimal public receipt")
+	require.NotNil(t, done.Response)
 	if resend {
 		var invited iamv1.User
 		require.NoError(t, done.Response.UnmarshalTo(&invited))
