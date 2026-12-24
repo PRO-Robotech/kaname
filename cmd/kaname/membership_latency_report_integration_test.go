@@ -45,13 +45,16 @@ func membershipLatencyOptions(t *testing.T) membershipLatencySettings {
 		timeout:    20 * time.Minute, poll: 100 * time.Millisecond, maxProbeGap: time.Second,
 		steady: 5 * time.Second, rpcLimit: 2 * time.Second,
 	}
+	minParallel, minReads := 1, 0
 	switch settings.mode {
 	case "pilot":
 		settings.samples, settings.parallel, settings.wave = 8, 2, 8
 	case "normal":
-		settings.samples, settings.parallel, settings.wave, settings.reads = 1000, 12, 48, 25
+		minParallel, minReads = 8, 25
+		settings.samples, settings.parallel, settings.wave, settings.reads = 1000, 12, 48, minReads
 	case "peak":
-		settings.samples, settings.parallel, settings.wave, settings.reads = 1000, 20, 48, 100
+		minParallel, minReads = 20, 100
+		settings.samples, settings.parallel, settings.wave, settings.reads = 1000, minParallel, 48, minReads
 	default:
 		t.Fatalf("%s must be pilot, normal or peak", membershipLatencyOptIn)
 	}
@@ -60,9 +63,9 @@ func membershipLatencyOptions(t *testing.T) membershipLatencySettings {
 	}
 	require.Contains(t, []string{"gen1", "published-full"}, settings.authority)
 	settings.samples = membershipLatencyInt(t, "SAMPLES", settings.samples, 1, 2000)
-	settings.parallel = membershipLatencyInt(t, "PARALLEL", settings.parallel, 1, 32)
+	settings.parallel = membershipLatencyInt(t, "PARALLEL", settings.parallel, minParallel, 32)
 	settings.wave = membershipLatencyInt(t, "WAVE", settings.wave, settings.parallel, 128)
-	settings.reads = membershipLatencyInt(t, "BACKGROUND_RPS", settings.reads, 0, 500)
+	settings.reads = membershipLatencyInt(t, "BACKGROUND_RPS", settings.reads, minReads, 500)
 	settings.runtimeMaxConns = membershipLatencyInt(t, "RUNTIME_MAX_CONNS", 0, 0, 128)
 	// This budget covers one RPC deadline worth of scheduled calls at the configured rate.
 	loadSlots := max(1, int(time.Duration(settings.reads)*settings.rpcLimit/time.Second))
@@ -73,7 +76,6 @@ func membershipLatencyOptions(t *testing.T) membershipLatencySettings {
 		require.LessOrEqual(t, settings.samples, 100, "pilot sample limit")
 	} else {
 		require.GreaterOrEqual(t, settings.samples, 1000, "at least 1000 independent revocations per load")
-		require.Positive(t, settings.reads, "declare background traffic for a measured load")
 	}
 	return settings
 }

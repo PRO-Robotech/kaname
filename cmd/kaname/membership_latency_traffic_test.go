@@ -14,17 +14,20 @@ import (
 )
 
 type membershipLatencyLoadCounts struct {
-	Offered          int64          `json:"offered"`
-	Sent             int64          `json:"sent"`
-	Succeeded        int64          `json:"succeeded"`
-	Dropped          int64          `json:"dropped"`
-	SchedulerDropped int64          `json:"scheduler_dropped"`
-	CapacityDropped  int64          `json:"capacity_dropped"`
-	Failed           int64          `json:"failed"`
-	ErrorCodes       map[string]int `json:"error_codes,omitempty"`
-	MaxDispatchLagNS int64          `json:"max_dispatch_lag_ns"`
-	TotalRPCNS       int64          `json:"total_rpc_ns"`
-	MaxRPCNS         int64          `json:"max_rpc_ns"`
+	Offered                int64          `json:"offered"`
+	Sent                   int64          `json:"sent"`
+	Succeeded              int64          `json:"succeeded"`
+	Dropped                int64          `json:"dropped"`
+	SchedulerDropped       int64          `json:"scheduler_dropped"`
+	MissedSlotDropped      int64          `json:"missed_slot_dropped"`
+	DispatchDelayedDropped int64          `json:"dispatch_delayed_dropped"`
+	StoppedDropped         int64          `json:"stopped_dropped"`
+	CapacityDropped        int64          `json:"capacity_dropped"`
+	Failed                 int64          `json:"failed"`
+	ErrorCodes             map[string]int `json:"error_codes,omitempty"`
+	MaxDispatchLagNS       int64          `json:"max_dispatch_lag_ns"`
+	TotalRPCNS             int64          `json:"total_rpc_ns"`
+	MaxRPCNS               int64          `json:"max_rpc_ns"`
 }
 
 func (c *membershipLatencyLoadCounts) add(other membershipLatencyLoadCounts) {
@@ -33,6 +36,9 @@ func (c *membershipLatencyLoadCounts) add(other membershipLatencyLoadCounts) {
 	c.Succeeded += other.Succeeded
 	c.Dropped += other.Dropped
 	c.SchedulerDropped += other.SchedulerDropped
+	c.MissedSlotDropped += other.MissedSlotDropped
+	c.DispatchDelayedDropped += other.DispatchDelayedDropped
+	c.StoppedDropped += other.StoppedDropped
 	c.CapacityDropped += other.CapacityDropped
 	c.Failed += other.Failed
 	if len(other.ErrorCodes) > 0 && c.ErrorCodes == nil {
@@ -85,7 +91,7 @@ func (w membershipLatencyWindow) balanced() bool {
 			failed += int64(count)
 		}
 		if c.Offered != expected || c.Offered != c.Sent+c.Dropped || c.Dropped != c.SchedulerDropped+c.CapacityDropped ||
-			c.Sent != c.Succeeded+c.Failed || c.Failed != failed {
+			c.SchedulerDropped != c.MissedSlotDropped+c.DispatchDelayedDropped+c.StoppedDropped || c.Sent != c.Succeeded+c.Failed || c.Failed != failed {
 			return false
 		}
 	}
@@ -99,17 +105,20 @@ func (w membershipLatencyWindow) profileMet() bool {
 }
 
 type membershipLatencyTraffic struct {
-	started  time.Time
-	period   time.Duration
-	ready    chan struct{}
-	stop     chan struct{}
-	done     chan struct{}
-	slots    chan struct{}
-	deadline time.Time
+	started         time.Time
+	period          time.Duration
+	ready           chan struct{}
+	stop            chan struct{}
+	dispatchDecided chan struct{}
+	done            chan struct{}
+	slots           chan struct{}
+	deadline        time.Time
 
-	mu    sync.Mutex
-	ended time.Time
-	load  membershipLatencyLoad
+	mu            sync.Mutex
+	stopRequested time.Time
+	ended         time.Time
+	classified    int64
+	load          membershipLatencyLoad
 }
 
 func (w *membershipLatencyWorld) startMembershipLatencyTraffic(ctx context.Context, bearer string,
@@ -121,7 +130,8 @@ func (w *membershipLatencyWorld) startMembershipLatencyTraffic(ctx context.Conte
 	deadline, _ := ctx.Deadline()
 	traffic := &membershipLatencyTraffic{
 		started: time.Now(), period: time.Second / time.Duration(settings.reads), deadline: deadline,
-		ready: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{}), slots: make(chan struct{}, settings.loadSlots),
+		ready: make(chan struct{}), stop: make(chan struct{}), dispatchDecided: make(chan struct{}, 1),
+		done: make(chan struct{}), slots: make(chan struct{}, settings.loadSlots),
 	}
 	go traffic.run(ctx, w.nodes, bearer, w.projectB, settings.rpcLimit)
 	return traffic
@@ -154,7 +164,7 @@ func (t *membershipLatencyTraffic) finish(foregroundEnd, foregroundStart time.Ti
 		return membershipLatencyWindow{}
 	}
 	t.mu.Lock()
-	t.endLocked(time.Now())
+	t.stopRequested = time.Now()
 	t.mu.Unlock()
 	close(t.stop)
 	<-t.done
@@ -179,94 +189,160 @@ func (t *membershipLatencyTraffic) endLocked(at time.Time) {
 	t.ended = at
 }
 
+// A slot starts on the wave's original time grid and ends at the next tick.
+func (t *membershipLatencyTraffic) tickTime(tick int64) time.Time {
+	return t.started.Add(time.Duration(tick) * t.period)
+}
+
+func (t *membershipLatencyTraffic) due(at time.Time) int64 {
+	return int64(max(time.Duration(0), at.Sub(t.started)) / t.period)
+}
+
+func (t *membershipLatencyTraffic) schedulingTicks(at time.Time) (due, last int64, stopping bool) {
+	due = t.due(at)
+	if t.stopRequested.IsZero() {
+		return due, due, false
+	}
+	return due, min(due, t.due(t.stopRequested)), true
+}
+
+func (t *membershipLatencyTraffic) deadlineReached(at time.Time) bool {
+	return !t.deadline.IsZero() && !at.Before(t.deadline)
+}
+
 func (t *membershipLatencyTraffic) run(ctx context.Context, nodes [2]membershipLatencyNode, bearer, project string, limit time.Duration) {
 	defer close(t.done)
-	ticker := time.NewTicker(t.period)
-	defer ticker.Stop()
+	timer := time.NewTimer(time.Until(t.tickTime(1)))
+	defer timer.Stop()
 	var workers sync.WaitGroup
 	var assigned int64
-schedule:
+	stop := t.stop
+
 	for {
 		select {
 		case <-ctx.Done():
-			break schedule
-		case <-t.stop:
-			break schedule
-		case <-ticker.C:
-			t.mu.Lock()
-			now := time.Now()
-			if !t.ended.IsZero() || ctx.Err() != nil || (!t.deadline.IsZero() && !now.Before(t.deadline)) {
-				t.mu.Unlock()
-				break schedule
+		case <-stop:
+			stop = nil
+		case <-timer.C:
+		case <-t.dispatchDecided:
+		}
+
+		t.mu.Lock()
+		now := time.Now()
+		if ctx.Err() != nil || t.deadlineReached(now) {
+			t.endLocked(now)
+			t.mu.Unlock()
+			break
+		}
+
+		due, last, stopping := t.schedulingTicks(now)
+		if last > assigned {
+			// A stalled scheduler counts expired slots but dispatches only the current one.
+			expired := last
+			if last == due {
+				expired--
 			}
-			due := int64(now.Sub(t.started) / t.period)
-			if due > assigned {
-				// Missed schedule slots are observed losses. Never send a catch-up burst.
-				t.missTicks(assigned+1, due-1)
-				assigned = due
-				i := (due - 1) % int64(len(nodes))
+			t.dropTicks(assigned+1, expired, false)
+			assigned = last
+			if last == due {
+				i := (last - 1) % int64(len(nodes))
 				counts := &t.load.Replicas[i]
 				counts.Offered++
 				select {
 				case t.slots <- struct{}{}:
-					workers.Add(1)
-					go func(node membershipLatencyNode, index int64, scheduled time.Time) {
-						defer workers.Done()
+					workers.Go(func() {
 						defer func() { <-t.slots }()
-						t.dispatch(ctx, node, index, scheduled, bearer, project, limit)
-					}(nodes[i], i, t.started.Add(time.Duration(due)*t.period))
+						t.dispatch(ctx, nodes[i], last, bearer, project, limit)
+					})
 				default:
 					counts.Dropped++
 					counts.CapacityDropped++
+					t.classified = last
 				}
 			}
-			t.mu.Unlock()
 		}
+
+		// In an ordinary stop the slot in progress may start until its original
+		// deadline. Any slot crossing while we stop remains part of offered load.
+		if stopping && (t.classified >= last || due > last) {
+			t.endLocked(now)
+			t.mu.Unlock()
+			break
+		}
+		next := t.tickTime(assigned + 1)
+		t.mu.Unlock()
+		timer.Reset(time.Until(next))
 	}
 
-	t.mu.Lock()
-	t.endLocked(time.Now())
 	active := max(time.Duration(0), t.ended.Sub(t.started))
-	t.missTicks(assigned+1, int64(active/t.period))
+	t.mu.Lock()
+	t.dropTicks(assigned+1, t.due(t.ended), true)
 	t.load.ActiveNS = active.Nanoseconds()
 	t.mu.Unlock()
 	workers.Wait()
 
-	// All RPC results are available after the assigned workers drain.
 	t.load.DrainNS = time.Since(t.ended).Nanoseconds()
 	for _, replica := range t.load.Replicas {
 		t.load.membershipLatencyLoadCounts.add(replica)
 	}
 }
 
-// missTicks records the inclusive range of scheduled calls lost to the driver.
+// dropTicks records an inclusive range that was never assigned to a worker.
 // It is always called with mu held.
-func (t *membershipLatencyTraffic) missTicks(first, last int64) {
+func (t *membershipLatencyTraffic) dropTicks(first, last int64, stopping bool) {
 	for tick := first; tick <= last; tick++ {
 		counts := &t.load.Replicas[(tick-1)%int64(len(t.load.Replicas))]
 		counts.Offered++
 		counts.Dropped++
 		counts.SchedulerDropped++
+		if stopping {
+			counts.StoppedDropped++
+		} else {
+			counts.MissedSlotDropped++
+		}
 	}
 }
 
-func (t *membershipLatencyTraffic) dispatch(ctx context.Context, node membershipLatencyNode, index int64,
-	scheduled time.Time, bearer, project string, limit time.Duration,
+// recordDispatch runs with mu held. Waking a stopping scheduler releases it
+// as soon as the last slot is classified, without waiting for the RPC.
+func (t *membershipLatencyTraffic) recordDispatch(tick int64, started time.Time, canceled bool) bool {
+	t.classified = max(t.classified, tick)
+	if !t.stopRequested.IsZero() {
+		select {
+		case t.dispatchDecided <- struct{}{}:
+		default:
+		}
+	}
+	counts := &t.load.Replicas[(tick-1)%int64(len(t.load.Replicas))]
+	lag := started.Sub(t.tickTime(tick))
+	if canceled || t.deadlineReached(started) {
+		counts.StoppedDropped++
+	} else if lag >= t.period {
+		counts.DispatchDelayedDropped++
+	} else if !t.ended.IsZero() {
+		counts.StoppedDropped++
+	} else {
+		counts.Sent++
+		counts.MaxDispatchLagNS = max(counts.MaxDispatchLagNS, lag.Nanoseconds())
+		return true
+	}
+	counts.Dropped++
+	counts.SchedulerDropped++
+	return false
+}
+
+func (t *membershipLatencyTraffic) dispatch(ctx context.Context, node membershipLatencyNode, tick int64,
+	bearer, project string, limit time.Duration,
 ) {
 	t.mu.Lock()
 	started := time.Now()
-	counts := &t.load.Replicas[index]
-	lag := started.Sub(scheduled)
-	if !t.ended.IsZero() || ctx.Err() != nil || (!t.deadline.IsZero() && !started.Before(t.deadline)) || lag >= t.period {
-		counts.Dropped++
-		counts.SchedulerDropped++
-		t.mu.Unlock()
+	sent := t.recordDispatch(tick, started, ctx.Err() != nil)
+	t.mu.Unlock()
+	if !sent {
 		return
 	}
-	counts.Sent++
-	counts.MaxDispatchLagNS = max(counts.MaxDispatchLagNS, lag.Nanoseconds())
-	t.mu.Unlock()
-
+	index := (tick - 1) % int64(len(t.load.Replicas))
+	counts := &t.load.Replicas[index]
 	code := getMembershipLatencyProject(ctx, node, bearer, project, limit)
 	rpcNS := time.Since(started).Nanoseconds()
 	t.mu.Lock()
@@ -284,16 +360,63 @@ func (t *membershipLatencyTraffic) dispatch(ctx context.Context, node membership
 	}
 }
 
+func TestMembershipLatencyAbsoluteSchedulingTicks(t *testing.T) {
+	traffic := &membershipLatencyTraffic{started: time.Unix(1, 0), period: 10 * time.Millisecond}
+	require.Equal(t, traffic.started.Add(10*time.Millisecond), traffic.tickTime(1))
+	due, last, stopping := traffic.schedulingTicks(traffic.started.Add(34 * time.Millisecond))
+	require.EqualValues(t, 3, due)
+	require.EqualValues(t, 3, last)
+	require.False(t, stopping)
+	traffic.dropTicks(1, due-1, false)
+	require.EqualValues(t, 1, traffic.load.Replicas[0].MissedSlotDropped)
+	require.EqualValues(t, 1, traffic.load.Replicas[1].MissedSlotDropped)
+}
+
+func TestMembershipLatencyOrdinaryStopKeepsDueSlotUntilItsBoundary(t *testing.T) {
+	started := time.Unix(1, 0)
+	traffic := &membershipLatencyTraffic{
+		started: started, period: 10 * time.Millisecond, dispatchDecided: make(chan struct{}, 1),
+		stopRequested: started.Add(21 * time.Millisecond),
+	}
+	due, last, stopping := traffic.schedulingTicks(started.Add(29 * time.Millisecond))
+	require.True(t, stopping)
+	require.EqualValues(t, 2, due)
+	require.EqualValues(t, 2, last)
+	require.True(t, traffic.recordDispatch(last, started.Add(29*time.Millisecond), false))
+	require.EqualValues(t, 1, traffic.load.Replicas[1].Sent)
+	require.EqualValues(t, 9*time.Millisecond, traffic.load.Replicas[1].MaxDispatchLagNS)
+	require.Len(t, traffic.dispatchDecided, 1)
+
+	due, last, stopping = traffic.schedulingTicks(started.Add(31 * time.Millisecond))
+	require.True(t, stopping)
+	require.EqualValues(t, 3, due)
+	require.EqualValues(t, 2, last)
+	traffic.dropTicks(last+1, due, true)
+	require.EqualValues(t, 1, traffic.load.Replicas[0].Offered)
+	require.EqualValues(t, 1, traffic.load.Replicas[0].StoppedDropped)
+}
+
+func TestMembershipLatencyClassifiesLateAndCanceledDispatch(t *testing.T) {
+	started := time.Unix(1, 0)
+	traffic := &membershipLatencyTraffic{started: started, period: 10 * time.Millisecond}
+	require.False(t, traffic.recordDispatch(1, started.Add(20*time.Millisecond), false))
+	require.False(t, traffic.recordDispatch(2, started.Add(21*time.Millisecond), true))
+	require.EqualValues(t, 1, traffic.load.Replicas[0].DispatchDelayedDropped)
+	require.EqualValues(t, 1, traffic.load.Replicas[1].StoppedDropped)
+	require.EqualValues(t, 1, traffic.load.Replicas[0].SchedulerDropped)
+	require.EqualValues(t, 1, traffic.load.Replicas[1].SchedulerDropped)
+}
+
 func TestMembershipLatencyAccountsForUnsentTail(t *testing.T) {
 	traffic := &membershipLatencyTraffic{}
 	traffic.load.Replicas[0] = membershipLatencyLoadCounts{Offered: 1, Sent: 1, Succeeded: 1}
 	traffic.load.Replicas[1] = membershipLatencyLoadCounts{Offered: 1, Sent: 1, Succeeded: 1}
-	traffic.missTicks(3, 5)
+	traffic.dropTicks(3, 5, true)
 	traffic.load.ActiveNS = (205 * time.Millisecond).Nanoseconds()
 	window := membershipLatencyWindow{membershipLatencyLoad: traffic.load, PeriodNS: (40 * time.Millisecond).Nanoseconds()}
 	require.True(t, window.balanced())
-	require.EqualValues(t, 2, window.Replicas[0].SchedulerDropped)
-	require.EqualValues(t, 1, window.Replicas[1].SchedulerDropped)
+	require.EqualValues(t, 2, window.Replicas[0].StoppedDropped)
+	require.EqualValues(t, 1, window.Replicas[1].StoppedDropped)
 	window.ActiveNS = (240 * time.Millisecond).Nanoseconds()
 	require.False(t, window.balanced(), "a missing tick at shutdown must invalidate the window")
 }
