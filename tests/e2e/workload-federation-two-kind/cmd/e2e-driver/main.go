@@ -23,15 +23,20 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/PRO-Robotech/kaname/internal/auditdelivery"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 const (
-	e2eNamespace             = "r4"
-	projectedTokenExpSeconds = 600 // Kubernetes minimum projected token TTL (rotates ~80% = ~480s).
-	kanameAudience           = "https://kaname.local"
-	publisherSPIFFE          = "spiffe://kaname.local/ns/kaname/sa/kaname"
-	interactiveRedirectURI   = "https://api.kacho.local/auth/callback"
+	e2eNamespace               = "r4"
+	projectedTokenExpSeconds   = 600 // Kubernetes minimum projected token TTL (rotates ~80% = ~480s).
+	kanameAudience             = "https://kaname.local"
+	publisherSPIFFE            = "spiffe://kaname.local/ns/kaname/sa/kaname"
+	interactiveRedirectURI     = "https://api.kacho.local/auth/callback"
+	roleFlipConvergenceTimeout = 15 * time.Second
+	roleFlipPollInterval       = 150 * time.Millisecond
 )
 
 var (
@@ -118,6 +123,17 @@ type rotationSample struct {
 	ProjectGetOK bool   `json:"project_get_ok"`
 }
 
+type roleFlipObservation struct {
+	Attempt        int    `json:"attempt"`
+	ElapsedMs      int64  `json:"elapsed_ms"`
+	CheckAllowed   bool   `json:"check_allowed"`
+	UpdateCalled   bool   `json:"update_called"`
+	HTTPStatus     int    `json:"http_status"`
+	OperationDone  bool   `json:"operation_done"`
+	OperationError int    `json:"operation_error_code"`
+	ActiveJTI      string `json:"active_jti"`
+}
+
 type e2eReport struct {
 	StartedAt           string   `json:"started_at"`
 	CompletedAt         string   `json:"completed_at"`
@@ -159,13 +175,25 @@ type e2eReport struct {
 	ProjectMatrix []matrixRow `json:"project_matrix"`
 
 	LiveRoleFlip struct {
-		SameActiveJTI      string `json:"same_active_jti"`
-		BeforeGrantStatus  int    `json:"before_grant_status"`
-		AfterGrantStatus   int    `json:"after_grant_status"`
-		AfterGrantDescRead string `json:"after_grant_desc_readback"`
-		AfterDeleteStatus  int    `json:"after_delete_status"`
-		ReadStillAllowed   bool   `json:"read_still_allowed"`
-		KindBUnaffected    bool   `json:"kind_b_unaffected"`
+		SameActiveJTI            string                `json:"same_active_jti"`
+		ConvergenceTimeoutMs     int64                 `json:"convergence_timeout_ms"`
+		BeforeGrantCheckAllowed  bool                  `json:"before_grant_check_allowed"`
+		BeforeGrantStatus        int                   `json:"before_grant_status"`
+		BeforeGrantDescUnchanged bool                  `json:"before_grant_desc_unchanged"`
+		GrantConvergenceMs       int64                 `json:"grant_convergence_ms"`
+		GrantAttempts            int                   `json:"grant_attempts"`
+		GrantObservations        []roleFlipObservation `json:"grant_observations"`
+		AfterGrantCheckAllowed   bool                  `json:"after_grant_check_allowed"`
+		AfterGrantStatus         int                   `json:"after_grant_status"`
+		AfterGrantDescRead       string                `json:"after_grant_desc_readback"`
+		RevokeConvergenceMs      int64                 `json:"revoke_convergence_ms"`
+		RevokeAttempts           int                   `json:"revoke_attempts"`
+		RevokeObservations       []roleFlipObservation `json:"revoke_observations"`
+		AfterDeleteCheckAllowed  bool                  `json:"after_delete_check_allowed"`
+		AfterDeleteStatus        int                   `json:"after_delete_status"`
+		AfterDeleteDescUnchanged bool                  `json:"after_delete_desc_unchanged"`
+		ReadStillAllowed         bool                  `json:"read_still_allowed"`
+		KindBUnaffected          bool                  `json:"kind_b_unaffected"`
 	} `json:"live_role_flip"`
 
 	NegativeChecks struct {
@@ -198,12 +226,17 @@ type e2eReport struct {
 	} `json:"targeted_revocation"`
 
 	SIEMDelivery struct {
-		UniqueEventsDelivered int      `json:"unique_events_delivered"`
-		Injected503Count      int      `json:"injected_503_count"`
-		RawSecretMatches      int      `json:"raw_secret_matches"`
-		ObservedEventTypes    []string `json:"observed_event_types"`
-		AccountAEventCount    int      `json:"account_a_event_count"`
-		AccountBEventCount    int      `json:"account_b_event_count"`
+		UniqueEventsDelivered  int      `json:"unique_events_delivered"`
+		Injected503Count       int      `json:"injected_503_count"`
+		RawSecretMatches       int      `json:"raw_secret_matches"`
+		ObservedEventTypes     []string `json:"observed_event_types"`
+		AccountAEventCount     int      `json:"account_a_event_count"`
+		AccountBEventCount     int      `json:"account_b_event_count"`
+		PGOutboxTotal          int      `json:"pg_outbox_total"`
+		PGSIEMSent             int      `json:"pg_siem_sent"`
+		PGSIEMPending          int      `json:"pg_siem_pending"`
+		PGInvalidReceiptErrors int      `json:"pg_invalid_receipt_errors"`
+		PGVerifiedEventIDs     int      `json:"pg_verified_event_ids"`
 	} `json:"siem_delivery"`
 
 	ReportSecretMatches int    `json:"report_secret_matches"`
@@ -219,6 +252,7 @@ func main() {
 	internalURL := flag.String("internal-url", "https://localhost:19099", "Kaname internal REST URL")
 	loginLaneURL := flag.String("login-lane-url", "https://localhost:19100", "Kaname Login Lane URL")
 	sinkURL := flag.String("sink-url", "http://127.0.0.1:18080", "e2e-sink control URL")
+	pgDSN := flag.String("pg-dsn", "", "PostgreSQL DSN for authoritative SIEM outbox verification (defaults to KANAME_E2E_PG_DSN)")
 	kubeA := flag.String("kubeconfig-a", "", "kubeconfig for kind-a")
 	kubeB := flag.String("kubeconfig-b", "", "kubeconfig for kind-b")
 	gitSHA := flag.String("git-sha", "", "git HEAD SHA")
@@ -230,8 +264,12 @@ func main() {
 	rotationTimeout := flag.Duration("rotation-timeout", 25*time.Minute, "max wait for kubelet projected token rotations")
 	flag.Parse()
 
-	if *pkiDir == "" || *kubeA == "" || *kubeB == "" || *reportDir == "" {
-		log.Fatal("required flags: --pki-dir, --kubeconfig-a, --kubeconfig-b, --report-dir")
+	resolvedPGDSN := strings.TrimSpace(*pgDSN)
+	if resolvedPGDSN == "" {
+		resolvedPGDSN = strings.TrimSpace(os.Getenv("KANAME_E2E_PG_DSN"))
+	}
+	if *pkiDir == "" || *kubeA == "" || *kubeB == "" || *reportDir == "" || resolvedPGDSN == "" {
+		log.Fatal("required flags: --pki-dir, --kubeconfig-a, --kubeconfig-b, --report-dir, and --pg-dsn (or KANAME_E2E_PG_DSN)")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), *rotationTimeout+10*time.Minute)
@@ -246,6 +284,7 @@ func main() {
 		internalURL:     *internalURL,
 		loginLaneURL:    *loginLaneURL,
 		sinkURL:         *sinkURL,
+		pgDSN:           resolvedPGDSN,
 		kubeA:           kubeCluster{Name: "kind-a", Kubeconfig: *kubeA},
 		kubeB:           kubeCluster{Name: "kind-b", Kubeconfig: *kubeB},
 		gitSHA:          *gitSHA,
@@ -259,16 +298,17 @@ func main() {
 	if err != nil {
 		log.Fatalf("E2E FAILED: %v", err)
 	}
-	log.Printf("E2E PASSED: verdict=%s duration=%ds commit_to_deny=%dms siem_events=%d",
-		report.Verdict, report.DurationSeconds, report.TargetedRevocation.CommitToDenyMs, report.SIEMDelivery.UniqueEventsDelivered)
+	log.Printf("E2E PASSED: verdict=%s duration=%ds commit_to_deny=%dms siem_events=%d pg_sent=%d pg_pending=%d",
+		report.Verdict, report.DurationSeconds, report.TargetedRevocation.CommitToDenyMs,
+		report.SIEMDelivery.UniqueEventsDelivered, report.SIEMDelivery.PGSIEMSent, report.SIEMDelivery.PGSIEMPending)
 }
 
 type e2eConfig struct {
-	pkiDir, grpcAddr, issuanceURL, jwksURL, publicURL, internalURL, loginLaneURL, sinkURL string
-	kubeA, kubeB                                                                          kubeCluster
-	gitSHA, kanameSHA, migratorSHA, kindVersion, reportDir                                string
-	rotations                                                                             int
-	rotationTimeout                                                                       time.Duration
+	pkiDir, grpcAddr, issuanceURL, jwksURL, publicURL, internalURL, loginLaneURL, sinkURL, pgDSN string
+	kubeA, kubeB                                                                                 kubeCluster
+	gitSHA, kanameSHA, migratorSHA, kindVersion, reportDir                                       string
+	rotations                                                                                    int
+	rotationTimeout                                                                              time.Duration
 }
 
 func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
@@ -553,65 +593,130 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	rep.ProjectMatrix = matrix
 	log.Printf("  ok: all 4 ProjectService matrix rows & 8 InternalIAMService.Check verdicts matched")
 
-	// Step 10: Live permission flip on the EXACT SAME active token (no re-exchange!).
-	log.Printf("[step 10] Executing live permission flip (DENY -> ALLOW -> DENY) on exact same active token %s...", exchAv1.JTI)
+	// Step 10: Live permission flip on the EXACT SAME active token (no re-exchange!),
+	// measuring bounded convergence for both InternalIAMService.Check and direct ProjectService.Update.
+	log.Printf("[step 10] Executing live permission flip (DENY -> ALLOW -> DENY) on exact same active token %s (timeout=%s)...",
+		exchAv1.JTI, roleFlipConvergenceTimeout)
 	rep.LiveRoleFlip.SameActiveJTI = exchAv1.JTI
+	rep.LiveRoleFlip.ConvergenceTimeoutMs = roleFlipConvergenceTimeout.Milliseconds()
+
+	var readBefore probeProjectGetResp
+	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-get", map[string]any{"project_id": prjA}, &readBefore); err != nil {
+		return rep, err
+	}
+	if readBefore.HTTPStatus != http.StatusOK || readBefore.ActiveJTI != exchAv1.JTI {
+		return rep, fmt.Errorf("role flip initial read failed: %+v", readBefore)
+	}
+	chkBefore, err := kc.internalCheck(ctx, "service_account:"+saA, "v_update", "project:"+prjA)
+	if err != nil {
+		return rep, fmt.Errorf("role flip Check before grant: %w", err)
+	}
+	rep.LiveRoleFlip.BeforeGrantCheckAllowed = chkBefore
 	var updBefore probeProjectUpdateResp
 	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-update",
 		map[string]any{"project_id": prjA, "description": "must-fail-before-grant"}, &updBefore); err != nil {
 		return rep, err
 	}
 	rep.LiveRoleFlip.BeforeGrantStatus = updBefore.HTTPStatus
-	if updBefore.HTTPStatus != http.StatusForbidden || updBefore.ActiveJTI != exchAv1.JTI {
-		return rep, fmt.Errorf("role flip before grant: status=%d jti=%s (want 403 / %s)", updBefore.HTTPStatus, updBefore.ActiveJTI, exchAv1.JTI)
+	if chkBefore || updBefore.HTTPStatus != http.StatusForbidden || updBefore.ActiveJTI != exchAv1.JTI {
+		return rep, fmt.Errorf("role flip before grant: check=%v status=%d jti=%s (want false / 403 / %s)",
+			chkBefore, updBefore.HTTPStatus, updBefore.ActiveJTI, exchAv1.JTI)
 	}
+	var readAfterRefusalBefore probeProjectGetResp
+	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-get", map[string]any{"project_id": prjA}, &readAfterRefusalBefore); err != nil {
+		return rep, err
+	}
+	rep.LiveRoleFlip.BeforeGrantDescUnchanged = (readAfterRefusalBefore.HTTPStatus == http.StatusOK && readAfterRefusalBefore.Description == readBefore.Description)
+	if !rep.LiveRoleFlip.BeforeGrantDescUnchanged {
+		return rep, fmt.Errorf("role flip before-grant refusal mutated project description: got %q want %q",
+			readAfterRefusalBefore.Description, readBefore.Description)
+	}
+
 	tempBindingID, err := createAccessBinding(ctx, kc, ownerA.ACR2Token, saA, roleAUpdater, "iam.project", prjA)
 	if err != nil {
 		return rep, fmt.Errorf("grant temporary updater role: %w", err)
 	}
-	var updAfter probeProjectUpdateResp
-	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-update",
-		map[string]any{"project_id": prjA, "description": "flipped-live-with-same-token"}, &updAfter); err != nil {
-		return rep, err
+	grantRes, err := waitForRoleFlipConvergence(
+		ctx,
+		roleFlipConvergenceTimeout,
+		roleFlipPollInterval,
+		true,
+		exchAv1.JTI,
+		func(callCtx context.Context) (bool, error) {
+			return kc.internalCheck(callCtx, "service_account:"+saA, "v_update", "project:"+prjA)
+		},
+		func(callCtx context.Context) (probeProjectUpdateResp, error) {
+			var resp probeProjectUpdateResp
+			err := cfg.kubeA.probeCall(callCtx, e2eNamespace, "probe", http.MethodPost, "/project-update",
+				map[string]any{"project_id": prjA, "description": "flipped-live-with-same-token"}, &resp)
+			return resp, err
+		},
+	)
+	if err != nil {
+		rep.LiveRoleFlip.GrantObservations = grantRes.Observations
+		return rep, fmt.Errorf("role flip after grant did not converge: %w", err)
 	}
-	rep.LiveRoleFlip.AfterGrantStatus = updAfter.HTTPStatus
-	if updAfter.HTTPStatus != http.StatusOK || !updAfter.OperationDone || updAfter.OperationError != 0 || updAfter.ActiveJTI != exchAv1.JTI {
-		return rep, fmt.Errorf("role flip after grant failed: %+v", updAfter)
-	}
+	rep.LiveRoleFlip.GrantConvergenceMs = grantRes.ElapsedMs
+	rep.LiveRoleFlip.GrantAttempts = grantRes.Attempts
+	rep.LiveRoleFlip.GrantObservations = grantRes.Observations
+	rep.LiveRoleFlip.AfterGrantCheckAllowed = grantRes.CheckAllowed
+	rep.LiveRoleFlip.AfterGrantStatus = grantRes.UpdateResp.HTTPStatus
+
 	var readAfter probeProjectGetResp
 	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-get", map[string]any{"project_id": prjA}, &readAfter); err != nil {
 		return rep, err
 	}
 	rep.LiveRoleFlip.AfterGrantDescRead = readAfter.Description
-	if readAfter.HTTPStatus != http.StatusOK || readAfter.Description != "flipped-live-with-same-token" {
+	if readAfter.HTTPStatus != http.StatusOK || readAfter.ActiveJTI != exchAv1.JTI || readAfter.Description != "flipped-live-with-same-token" {
 		return rep, fmt.Errorf("role flip readback mismatch: %+v", readAfter)
 	}
+
 	if err := deleteAccessBinding(ctx, kc, ownerA.ACR2Token, tempBindingID); err != nil {
 		return rep, fmt.Errorf("delete temporary updater role: %w", err)
 	}
-	var updRevoked probeProjectUpdateResp
-	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-update",
-		map[string]any{"project_id": prjA, "description": "must-fail-after-delete"}, &updRevoked); err != nil {
-		return rep, err
+	revokeRes, err := waitForRoleFlipConvergence(
+		ctx,
+		roleFlipConvergenceTimeout,
+		roleFlipPollInterval,
+		false,
+		exchAv1.JTI,
+		func(callCtx context.Context) (bool, error) {
+			return kc.internalCheck(callCtx, "service_account:"+saA, "v_update", "project:"+prjA)
+		},
+		func(callCtx context.Context) (probeProjectUpdateResp, error) {
+			var resp probeProjectUpdateResp
+			err := cfg.kubeA.probeCall(callCtx, e2eNamespace, "probe", http.MethodPost, "/project-update",
+				map[string]any{"project_id": prjA, "description": "must-fail-after-delete"}, &resp)
+			return resp, err
+		},
+	)
+	if err != nil {
+		rep.LiveRoleFlip.RevokeObservations = revokeRes.Observations
+		return rep, fmt.Errorf("role flip after delete did not converge: %w", err)
 	}
-	rep.LiveRoleFlip.AfterDeleteStatus = updRevoked.HTTPStatus
-	if updRevoked.HTTPStatus != http.StatusForbidden || updRevoked.ActiveJTI != exchAv1.JTI {
-		return rep, fmt.Errorf("role flip after delete: status=%d jti=%s (want 403 / %s)", updRevoked.HTTPStatus, updRevoked.ActiveJTI, exchAv1.JTI)
-	}
+	rep.LiveRoleFlip.RevokeConvergenceMs = revokeRes.ElapsedMs
+	rep.LiveRoleFlip.RevokeAttempts = revokeRes.Attempts
+	rep.LiveRoleFlip.RevokeObservations = revokeRes.Observations
+	rep.LiveRoleFlip.AfterDeleteCheckAllowed = revokeRes.CheckAllowed
+	rep.LiveRoleFlip.AfterDeleteStatus = revokeRes.UpdateResp.HTTPStatus
+
 	var readStillOK probeProjectGetResp
 	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-get", map[string]any{"project_id": prjA}, &readStillOK); err != nil {
 		return rep, err
 	}
 	rep.LiveRoleFlip.ReadStillAllowed = (readStillOK.HTTPStatus == http.StatusOK && readStillOK.ActiveJTI == exchAv1.JTI)
+	rep.LiveRoleFlip.AfterDeleteDescUnchanged = (readStillOK.Description == "flipped-live-with-same-token")
 	var kindBStillOK probeProjectGetResp
 	if err := cfg.kubeB.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-get", map[string]any{"project_id": prjB}, &kindBStillOK); err != nil {
 		return rep, err
 	}
 	rep.LiveRoleFlip.KindBUnaffected = (kindBStillOK.HTTPStatus == http.StatusOK)
-	if !rep.LiveRoleFlip.ReadStillAllowed || !rep.LiveRoleFlip.KindBUnaffected {
-		return rep, errors.New("role flip post-delete positive controls failed")
+	if !rep.LiveRoleFlip.ReadStillAllowed || !rep.LiveRoleFlip.AfterDeleteDescUnchanged || !rep.LiveRoleFlip.KindBUnaffected {
+		return rep, fmt.Errorf("role flip post-delete controls failed: readStillAllowed=%v desc=%q kindB=%v",
+			rep.LiveRoleFlip.ReadStillAllowed, readStillOK.Description, rep.LiveRoleFlip.KindBUnaffected)
 	}
-	log.Printf("  ok: live role flip 403 -> 200 (readback verified) -> 403 on identical active JTI %s", exchAv1.JTI)
+	log.Printf("  ok: live role flip 403 -> 200 (converged in %dms, %d attempt(s), readback verified) -> 403 (converged in %dms, %d attempt(s)) on identical active JTI %s",
+		grantRes.ElapsedMs, grantRes.Attempts, revokeRes.ElapsedMs, revokeRes.Attempts, exchAv1.JTI)
 
 	// Step 11: Negative, isolation, transport, replay-retry, recreated-KSA, and Pod-restart checks!
 	log.Printf("[step 11] Running cross-cluster, unbound KSA, TLS/redirect, replay-retry, recreated-KSA, and Pod-restart checks...")
@@ -710,9 +815,9 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	rep.TargetedRevocation.KindBProbeAllowed = true
 	log.Printf("  ok: targeted revoke denied active token in %dms (HTTP %d); sibling kind-a/control & kind-b/probe unaffected", latencyMs, deniedStatus)
 
-	// Step 14: Verify live E05 SIEM delivery (including 503 retry recovery) and zero secrets!
-	log.Printf("[step 14] Verifying live E05 SIEM delivery, retry recovery, tenant separation, and zero secrets...")
-	if err := verifySIEMDelivery(ctx, kc, ownerA.AccountID, ownerB.AccountID, &rep); err != nil {
+	// Step 14: Verify live E05 SIEM delivery (including 503 retry recovery, authoritative PG outbox confirmation, and zero secrets)!
+	log.Printf("[step 14] Verifying live E05 SIEM delivery, PostgreSQL persisted receipts, retry recovery, tenant separation, and zero secrets...")
+	if err := verifySIEMDelivery(ctx, kc, cfg.pgDSN, ownerA.AccountID, ownerB.AccountID, &rep); err != nil {
 		return rep, err
 	}
 
@@ -1287,6 +1392,116 @@ func runProjectMatrix(ctx context.Context, kc *kanameClients, kubeA, kubeB kubeC
 	return rows, nil
 }
 
+type roleFlipConvergenceResult struct {
+	ElapsedMs    int64
+	Attempts     int
+	CheckAllowed bool
+	UpdateResp   probeProjectUpdateResp
+	Observations []roleFlipObservation
+}
+
+func waitForRoleFlipConvergence(
+	ctx context.Context,
+	timeout time.Duration,
+	pollInterval time.Duration,
+	wantAllowed bool,
+	expectedJTI string,
+	checkFn func(context.Context) (bool, error),
+	updateFn func(context.Context) (probeProjectUpdateResp, error),
+) (roleFlipConvergenceResult, error) {
+	if timeout <= 0 {
+		timeout = roleFlipConvergenceTimeout
+	}
+	if pollInterval <= 0 {
+		pollInterval = roleFlipPollInterval
+	}
+	started := time.Now()
+	deadline := started.Add(timeout)
+
+	var (
+		attempts     int
+		lastCheck    bool
+		lastResp     probeProjectUpdateResp
+		hadUpdate    bool
+		observations []roleFlipObservation
+	)
+	for {
+		attempts++
+		chkAllowed, err := checkFn(ctx)
+		if err != nil {
+			return roleFlipConvergenceResult{Attempts: attempts, Observations: observations}, fmt.Errorf("InternalIAMService.Check attempt %d: %w", attempts, err)
+		}
+		lastCheck = chkAllowed
+		obs := roleFlipObservation{
+			Attempt:      attempts,
+			ElapsedMs:    max(time.Since(started).Milliseconds(), int64(0)),
+			CheckAllowed: chkAllowed,
+		}
+
+		// On revoke (wantAllowed=false), only probe ProjectService.Update once Check
+		// already reports false so a transient positive window cannot mutate state.
+		if wantAllowed || !chkAllowed {
+			updResp, err := updateFn(ctx)
+			if err != nil {
+				observations = append(observations, obs)
+				return roleFlipConvergenceResult{Attempts: attempts, Observations: observations}, fmt.Errorf("ProjectService.Update attempt %d: %w", attempts, err)
+			}
+			hadUpdate = true
+			lastResp = updResp
+			obs.UpdateCalled = true
+			obs.HTTPStatus = updResp.HTTPStatus
+			obs.OperationDone = updResp.OperationDone
+			obs.OperationError = updResp.OperationError
+			obs.ActiveJTI = updResp.ActiveJTI
+			obs.ElapsedMs = max(time.Since(started).Milliseconds(), int64(0))
+			observations = append(observations, obs)
+
+			if updResp.ActiveJTI != expectedJTI {
+				return roleFlipConvergenceResult{Attempts: attempts, Observations: observations}, fmt.Errorf("role flip active JTI changed unexpectedly on attempt %d: got %q want %q",
+					attempts, updResp.ActiveJTI, expectedJTI)
+			}
+
+			if wantAllowed && chkAllowed && updResp.HTTPStatus == http.StatusOK && updResp.OperationDone && updResp.OperationError == 0 {
+				return roleFlipConvergenceResult{
+					ElapsedMs:    obs.ElapsedMs,
+					Attempts:     attempts,
+					CheckAllowed: chkAllowed,
+					UpdateResp:   updResp,
+					Observations: observations,
+				}, nil
+			}
+			if !wantAllowed && !chkAllowed && updResp.HTTPStatus == http.StatusForbidden {
+				return roleFlipConvergenceResult{
+					ElapsedMs:    obs.ElapsedMs,
+					Attempts:     attempts,
+					CheckAllowed: chkAllowed,
+					UpdateResp:   updResp,
+					Observations: observations,
+				}, nil
+			}
+		} else {
+			observations = append(observations, obs)
+		}
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return roleFlipConvergenceResult{Attempts: attempts, Observations: observations}, fmt.Errorf(
+				"timed out after %s (%d attempts) waiting for wantAllowed=%v on jti=%s: last Check=%v, updateCalled=%v, lastUpdate={status=%d done=%v opErr=%d msg=%q}",
+				timeout, attempts, wantAllowed, expectedJTI, lastCheck, hadUpdate,
+				lastResp.HTTPStatus, lastResp.OperationDone, lastResp.OperationError, lastResp.ErrorMsg,
+			)
+		}
+		waitFor := min(pollInterval, remaining)
+		timer := time.NewTimer(waitFor)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return roleFlipConvergenceResult{Attempts: attempts, Observations: observations}, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 func httpStatusLabel(code int) string {
 	if code == http.StatusOK {
 		return "ALLOW"
@@ -1461,8 +1676,122 @@ func waitClusterRotations(ctx context.Context, k kubeCluster, saID, providerID, 
 	return out, nil
 }
 
-func verifySIEMDelivery(ctx context.Context, kc *kanameClients, accountA, accountB string, rep *e2eReport) error {
-	deadline := time.Now().Add(30 * time.Second)
+type pgSIEMRow struct {
+	EventID   string
+	Status    string
+	HasSentAt bool
+	LastError string
+}
+
+type pgSIEMSummary struct {
+	OutboxTotal          int
+	Sent                 int
+	Pending              int
+	InvalidReceiptErrors int
+	NonEmptyErrors       int
+	VerifiedExpectedIDs  int
+}
+
+func evaluateSIEMOutboxSnapshot(expectedIDs []string, rows []pgSIEMRow) (pgSIEMSummary, error) {
+	var sum pgSIEMSummary
+	sum.OutboxTotal = len(rows)
+	sentSet := make(map[string]struct{}, len(rows))
+	for _, r := range rows {
+		if strings.Contains(r.LastError, "invalid_receipt_timestamp") {
+			sum.InvalidReceiptErrors++
+		}
+		if strings.TrimSpace(r.LastError) != "" {
+			sum.NonEmptyErrors++
+		}
+		if r.Status == "sent" && r.HasSentAt && strings.TrimSpace(r.LastError) == "" {
+			sum.Sent++
+			sentSet[r.EventID] = struct{}{}
+		} else {
+			sum.Pending++
+		}
+	}
+
+	if len(expectedIDs) == 0 {
+		return sum, errors.New("no expected SIEM event_ids received by sink")
+	}
+	if sum.OutboxTotal == 0 {
+		return sum, errors.New("PostgreSQL kaname.audit_outbox is empty")
+	}
+
+	seenExpected := make(map[string]struct{}, len(expectedIDs))
+	var missing []string
+	for _, id := range expectedIDs {
+		if _, dup := seenExpected[id]; dup {
+			continue
+		}
+		seenExpected[id] = struct{}{}
+		if _, ok := sentSet[id]; ok {
+			sum.VerifiedExpectedIDs++
+		} else {
+			missing = append(missing, id)
+		}
+	}
+
+	if sum.InvalidReceiptErrors > 0 {
+		return sum, fmt.Errorf("PostgreSQL SIEM delivery recorded %d invalid_receipt_timestamp error(s) (sent=%d pending=%d total=%d)",
+			sum.InvalidReceiptErrors, sum.Sent, sum.Pending, sum.OutboxTotal)
+	}
+	if sum.NonEmptyErrors > 0 {
+		return sum, fmt.Errorf("PostgreSQL SIEM delivery has %d row(s) with non-empty last_error (sent=%d pending=%d total=%d)",
+			sum.NonEmptyErrors, sum.Sent, sum.Pending, sum.OutboxTotal)
+	}
+	if sum.Pending > 0 || sum.Sent != sum.OutboxTotal {
+		return sum, fmt.Errorf("PostgreSQL SIEM delivery queue not drained: total=%d sent=%d pending=%d",
+			sum.OutboxTotal, sum.Sent, sum.Pending)
+	}
+	if len(missing) > 0 {
+		return sum, fmt.Errorf("PostgreSQL SIEM delivery missing persisted sent receipt for %d expected event_id(s), first=%s",
+			len(missing), missing[0])
+	}
+	if sum.VerifiedExpectedIDs != sum.OutboxTotal {
+		return sum, fmt.Errorf("PostgreSQL outbox count (%d) does not match verified sink unique event_ids (%d)",
+			sum.OutboxTotal, sum.VerifiedExpectedIDs)
+	}
+	return sum, nil
+}
+
+func queryPGSIEMOutbox(ctx context.Context, pool *pgxpool.Pool, sinkName string) ([]pgSIEMRow, error) {
+	rows, err := pool.Query(ctx, `
+SELECT o.id,
+       COALESCE(d.status, 'missing') AS status,
+       d.sent_at IS NOT NULL AS has_sent_at,
+       COALESCE(d.last_error, '') AS last_error
+  FROM kaname.audit_outbox o
+  LEFT JOIN kaname.audit_outbox_sink_deliveries d
+    ON d.event_id = o.id AND d.sink_name = $1
+ ORDER BY o.created_at ASC, o.id ASC`, sinkName)
+	if err != nil {
+		return nil, fmt.Errorf("query PostgreSQL audit_outbox_sink_deliveries: %w", err)
+	}
+	defer rows.Close()
+
+	var out []pgSIEMRow
+	for rows.Next() {
+		var r pgSIEMRow
+		if err := rows.Scan(&r.EventID, &r.Status, &r.HasSentAt, &r.LastError); err != nil {
+			return nil, fmt.Errorf("scan audit_outbox_sink_deliveries row: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate audit_outbox_sink_deliveries rows: %w", err)
+	}
+	return out, nil
+}
+
+func verifySIEMDelivery(ctx context.Context, kc *kanameClients, pgDSN, accountA, accountB string, rep *e2eReport) error {
+	pool, err := pgxpool.New(ctx, pgDSN)
+	if err != nil {
+		return fmt.Errorf("connect PostgreSQL for SIEM outbox verification: %w", err)
+	}
+	defer pool.Close()
+
+	deadline := time.Now().Add(45 * time.Second)
 	var stats struct {
 		UniqueEvents     int `json:"unique_events"`
 		BatchesOK        int `json:"batches_ok"`
@@ -1474,10 +1803,24 @@ func verifySIEMDelivery(ctx context.Context, kc *kanameClients, accountA, accoun
 			TenantAccountID string `json:"tenant_account_id"`
 		} `json:"events"`
 	}
+	var pgSummary pgSIEMSummary
+	var lastPGErr error
 	for time.Now().Before(deadline) {
 		code, _, err := kc.doJSON(ctx, kc.sinkHTTP, http.MethodGet, kc.sinkURL+"/siem/stats", "", nil, nil, &stats)
 		if err == nil && code == http.StatusOK && stats.Failed503Count >= 1 && hasRevokeAuditEvent(stats.Events) {
-			break
+			pgRows, qErr := queryPGSIEMOutbox(ctx, pool, auditdelivery.DefaultSIEMSinkName)
+			if qErr != nil {
+				lastPGErr = qErr
+			} else {
+				expectedIDs := make([]string, 0, len(stats.Events))
+				for _, ev := range stats.Events {
+					expectedIDs = append(expectedIDs, ev.EventID)
+				}
+				pgSummary, lastPGErr = evaluateSIEMOutboxSnapshot(expectedIDs, pgRows)
+				if lastPGErr == nil {
+					break
+				}
+			}
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
@@ -1486,6 +1829,12 @@ func verifySIEMDelivery(ctx context.Context, kc *kanameClients, accountA, accoun
 	}
 	if stats.Failed503Count < 1 {
 		return errors.New("injected SIEM 503 transient failure was not exercised by Kaname shipper")
+	}
+	if lastPGErr != nil {
+		return fmt.Errorf("authoritative PostgreSQL SIEM receipt verification failed: %w", lastPGErr)
+	}
+	if pgSummary.OutboxTotal == 0 {
+		return errors.New("authoritative PostgreSQL SIEM receipt verification did not converge before deadline")
 	}
 	typeSet := make(map[string]struct{})
 	var countA, countB int
@@ -1509,12 +1858,18 @@ func verifySIEMDelivery(ctx context.Context, kc *kanameClients, accountA, accoun
 	rep.SIEMDelivery.ObservedEventTypes = types
 	rep.SIEMDelivery.AccountAEventCount = countA
 	rep.SIEMDelivery.AccountBEventCount = countB
+	rep.SIEMDelivery.PGOutboxTotal = pgSummary.OutboxTotal
+	rep.SIEMDelivery.PGSIEMSent = pgSummary.Sent
+	rep.SIEMDelivery.PGSIEMPending = pgSummary.Pending
+	rep.SIEMDelivery.PGInvalidReceiptErrors = pgSummary.InvalidReceiptErrors
+	rep.SIEMDelivery.PGVerifiedEventIDs = pgSummary.VerifiedExpectedIDs
 
 	if countA == 0 || countB == 0 || !hasRevokeAuditEvent(stats.Events) {
 		return fmt.Errorf("SIEM audit chain incomplete: total=%d A=%d B=%d types=%v", stats.UniqueEvents, countA, countB, types)
 	}
-	log.Printf("  ok: SIEM delivered %d unique events (A=%d B=%d, recovered from %d injected 503s, 0 secret hits)",
-		stats.UniqueEvents, countA, countB, stats.Failed503Count)
+	log.Printf("  ok: SIEM delivered %d unique events (A=%d B=%d, recovered from %d injected 503s, PG outbox=%d sent=%d pending=%d invalid_rcpt=%d, 0 secret hits)",
+		stats.UniqueEvents, countA, countB, stats.Failed503Count,
+		pgSummary.OutboxTotal, pgSummary.Sent, pgSummary.Pending, pgSummary.InvalidReceiptErrors)
 	return nil
 }
 
@@ -1581,9 +1936,13 @@ func renderMarkdownReport(r *e2eReport) string {
 	}
 
 	fmt.Fprintf(&b, "\n## Live Permission Flip (Same Active Token)\n\n")
-	fmt.Fprintf(&b, "- Active JTI: `%s`\n", r.LiveRoleFlip.SameActiveJTI)
-	fmt.Fprintf(&b, "- `Project.Update` sequence: `%d` (before grant) -> `%d` (after grant, readback=`%s`) -> `%d` (after delete)\n",
-		r.LiveRoleFlip.BeforeGrantStatus, r.LiveRoleFlip.AfterGrantStatus, r.LiveRoleFlip.AfterGrantDescRead, r.LiveRoleFlip.AfterDeleteStatus)
+	fmt.Fprintf(&b, "- Active JTI: `%s` (convergence deadline: `%dms`)\n", r.LiveRoleFlip.SameActiveJTI, r.LiveRoleFlip.ConvergenceTimeoutMs)
+	fmt.Fprintf(&b, "- Before grant: `Check=%v`, `Project.Update=%d`, unchanged readback=`%v`\n",
+		r.LiveRoleFlip.BeforeGrantCheckAllowed, r.LiveRoleFlip.BeforeGrantStatus, r.LiveRoleFlip.BeforeGrantDescUnchanged)
+	fmt.Fprintf(&b, "- After grant: `Check=%v`, `Project.Update=%d`, converged in **`%dms`** (`%d` attempt(s), observations=`%d`), readback=`%s`\n",
+		r.LiveRoleFlip.AfterGrantCheckAllowed, r.LiveRoleFlip.AfterGrantStatus, r.LiveRoleFlip.GrantConvergenceMs, r.LiveRoleFlip.GrantAttempts, len(r.LiveRoleFlip.GrantObservations), r.LiveRoleFlip.AfterGrantDescRead)
+	fmt.Fprintf(&b, "- After delete: `Check=%v`, `Project.Update=%d`, converged in **`%dms`** (`%d` attempt(s), observations=`%d`), unchanged readback=`%v`\n",
+		r.LiveRoleFlip.AfterDeleteCheckAllowed, r.LiveRoleFlip.AfterDeleteStatus, r.LiveRoleFlip.RevokeConvergenceMs, r.LiveRoleFlip.RevokeAttempts, len(r.LiveRoleFlip.RevokeObservations), r.LiveRoleFlip.AfterDeleteDescUnchanged)
 	fmt.Fprintf(&b, "- Read still allowed: `%v`; `kind-b` unaffected: `%v`\n\n", r.LiveRoleFlip.ReadStillAllowed, r.LiveRoleFlip.KindBUnaffected)
 
 	fmt.Fprintf(&b, "## Real Kubelet Projected Token Rotations\n\n")
@@ -1608,6 +1967,9 @@ func renderMarkdownReport(r *e2eReport) string {
 	fmt.Fprintf(&b, "## Decoupled E05 SIEM Delivery & Secret Hygiene\n\n")
 	fmt.Fprintf(&b, "- Delivered unique events: `%d` (Account A=`%d`, Account B=`%d`, injected 503 retries=`%d`)\n",
 		r.SIEMDelivery.UniqueEventsDelivered, r.SIEMDelivery.AccountAEventCount, r.SIEMDelivery.AccountBEventCount, r.SIEMDelivery.Injected503Count)
+	fmt.Fprintf(&b, "- Authoritative PostgreSQL `audit_outbox_sink_deliveries` (`siem`): total=`%d`, sent=`%d`, pending=`%d`, invalid_receipt_errors=`%d`, verified_event_ids=`%d`\n",
+		r.SIEMDelivery.PGOutboxTotal, r.SIEMDelivery.PGSIEMSent, r.SIEMDelivery.PGSIEMPending,
+		r.SIEMDelivery.PGInvalidReceiptErrors, r.SIEMDelivery.PGVerifiedEventIDs)
 	fmt.Fprintf(&b, "- Secret matches in SIEM payloads: `%d`; in reports: `%d`\n",
 		r.SIEMDelivery.RawSecretMatches, r.ReportSecretMatches)
 	return b.String()

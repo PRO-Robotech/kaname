@@ -25,7 +25,10 @@ connected to **one production-posture `kaname` binary** backed by PostgreSQL 16.
    static Kaname secrets or kubeconfigs).
 5. **Live permission flip on the exact same active token:** adding and removing
    an `AccessBinding` changes `ProjectService.Update` (`DENY -> ALLOW -> DENY`)
-   on an already-issued Kaname access token without re-federating.
+   on an already-issued Kaname access token (`jti`) without re-federating,
+   measuring bounded convergence latency until both `InternalIAMService.Check`
+   and direct `ProjectService.Update` agree and verifying unchanged readbacks on
+   every refusal.
 6. **Negative & isolation checks:** cross-cluster audience refusal, unbound KSA
    refusal, recreated KSA (`service_account_uid` mismatch) refusal, untrusted
    TLS refusal, cross-origin HTTP redirect refusal (zero JWT sent), and
@@ -39,10 +42,14 @@ connected to **one production-posture `kaname` binary** backed by PostgreSQL 16.
    token before `exp`, confirms exchange refusal, and verifies both the sibling
    binding on the same SA (`kind-a/r4/control`) and `kind-b/r4/probe` remain
    functional.
-9. **Decoupled E05 SIEM delivery & secret hygiene:** verifies live HTTPS SIEM
-   delivery (including transient HTTP 503 retry recovery) and scans all logs,
-   SIEM payloads, and reports to confirm zero raw JWTs, access tokens, private
-   keys, or `Authorization` headers.
+9. **Decoupled E05 SIEM delivery, PostgreSQL receipt proof & secret hygiene:**
+   verifies live HTTPS SIEM delivery with `RFC3339Nano` receipts (including
+   transient HTTP 503 retry recovery), directly queries PostgreSQL
+   `kaname.audit_outbox` + `kaname.audit_outbox_sink_deliveries` (`sink_name =
+   'siem'`) to assert 100% persisted `sent` receipts for every expected
+   `event_id` with `pending = 0` and `invalid_receipt_timestamp = 0`, and scans
+   all logs, SIEM payloads, and reports to confirm zero raw JWTs, access tokens,
+   private keys, or `Authorization` headers.
 
 ## Prerequisites
 

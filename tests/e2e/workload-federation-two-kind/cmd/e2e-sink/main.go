@@ -71,6 +71,8 @@ type sinkStore struct {
 	siemRawSecretHit int
 	siemFailNext     int
 	siemFailed503    int
+	siemCorruptNext  int
+	siemCorrupted    int
 	siemBatchesOK    int
 	siemSeq          int64
 
@@ -258,7 +260,7 @@ func extractVerificationCode(data string) string {
 	return ""
 }
 
-func runSIEMHTTPS(addr string, cert tls.Certificate, store *sinkStore) error {
+func newSIEMHandler(store *sinkStore) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/siem/batches", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -287,13 +289,24 @@ func runSIEMHTTPS(addr string, cert tls.Certificate, store *sinkStore) error {
 			_, _ = w.Write([]byte(`{"error":"injected_transient_outage"}`))
 			return
 		}
+		corruptReceipt := false
+		if store.siemCorruptNext > 0 {
+			store.siemCorruptNext--
+			store.siemCorrupted++
+			corruptReceipt = true
+		}
 		if jwtLikeRE.Match(raw) || privateKeyRE.Match(raw) || bearerTokenRE.Match(raw) {
 			store.siemRawSecretHit++
 		}
+		ackTimestamp := time.Now().UTC().Format(time.RFC3339Nano)
 		acked := make(map[string]string, len(batch.Events))
 		for _, ev := range batch.Events {
 			store.siemSeq++
-			acked[ev.EventID] = fmt.Sprintf("rcpt-%d", store.siemSeq)
+			if corruptReceipt {
+				acked[ev.EventID] = fmt.Sprintf("rcpt-%d", store.siemSeq)
+			} else {
+				acked[ev.EventID] = ackTimestamp
+			}
 			if _, exists := store.siemByID[ev.EventID]; !exists {
 				store.siemByID[ev.EventID] = siemEventSummary{
 					EventID:         ev.EventID,
@@ -314,10 +327,13 @@ func runSIEMHTTPS(addr string, cert tls.Certificate, store *sinkStore) error {
 			"rejected":     map[string]string{},
 		})
 	})
+	return mux
+}
 
+func runSIEMHTTPS(addr string, cert tls.Certificate, store *sinkStore) error {
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           newSIEMHandler(store),
 		ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
 	}
@@ -359,7 +375,7 @@ func runUntrustedHTTPS(addr string, rogueCert tls.Certificate) error {
 	return srv.ListenAndServeTLS("", "")
 }
 
-func runControlHTTP(addr string, store *sinkStore) error {
+func newControlHandler(store *sinkStore) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -404,6 +420,23 @@ func runControlHTTP(addr string, store *sinkStore) error {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"armed_failures": n})
 	})
+	mux.HandleFunc("/siem/corrupt-receipt-next", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		n := 1
+		if raw := strings.TrimSpace(r.URL.Query().Get("n")); raw != "" {
+			if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+				n = parsed
+			}
+		}
+		store.mu.Lock()
+		store.siemCorruptNext += n
+		store.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"armed_corrupt_receipts": n})
+	})
 	mux.HandleFunc("/siem/stats", func(w http.ResponseWriter, _ *http.Request) {
 		store.mu.Lock()
 		events := make([]siemEventSummary, 0, len(store.siemOrder))
@@ -411,11 +444,12 @@ func runControlHTTP(addr string, store *sinkStore) error {
 			events = append(events, store.siemByID[id])
 		}
 		resp := map[string]any{
-			"unique_events":      len(events),
-			"batches_ok":         store.siemBatchesOK,
-			"failed_503_count":   store.siemFailed503,
-			"raw_secret_matches": store.siemRawSecretHit,
-			"events":             events,
+			"unique_events":           len(events),
+			"batches_ok":              store.siemBatchesOK,
+			"failed_503_count":        store.siemFailed503,
+			"corrupted_receipt_count": store.siemCorrupted,
+			"raw_secret_matches":      store.siemRawSecretHit,
+			"events":                  events,
 		}
 		store.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -428,9 +462,13 @@ func runControlHTTP(addr string, store *sinkStore) error {
 			"captured_hits": store.redirectCapturedHits.Load(),
 		})
 	})
+	return mux
+}
+
+func runControlHTTP(addr string, store *sinkStore) error {
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           newControlHandler(store),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return srv.ListenAndServe()

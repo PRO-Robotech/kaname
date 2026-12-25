@@ -451,6 +451,9 @@ PORT_9097="$(port_of 9097)"
 PORT_9098="$(port_of 9098)"
 PORT_9099="$(port_of 9099)"
 PORT_9100="$(port_of 9100)"
+PG_PORT="$(docker port "$PG_CONTAINER" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
+[ -n "$PG_PORT" ] || die "failed to resolve mapped port for PostgreSQL"
+PG_HOST_DSN="postgresql://kaname:stand@127.0.0.1:$PG_PORT/kaname?sslmode=verify-full&sslrootcert=$PKI/ca.crt"
 
 say "Waiting for kaname listeners and JWKS readiness (9097->$PORT_9097, 9098->$PORT_9098)..."
 for i in $(seq 1 60); do
@@ -478,11 +481,12 @@ if [ "$MODE" = "up" ]; then
   say "  Kaname REST:       https://localhost:$PORT_9098"
   say "  Kaname Issuance:   https://localhost:$PORT_9096"
   say "  e2e-sink control:  http://127.0.0.1:$SINK_PORT"
+  say "  PostgreSQL TLS:    127.0.0.1:$PG_PORT (ca=$PKI/ca.crt)"
   exit 0
 fi
 
 say "Running e2e-driver (rotations=$ROTATIONS, rotation-timeout=$ROTATION_TIMEOUT)..."
-"$BIN/e2e-driver" \
+KANAME_E2E_PG_DSN="$PG_HOST_DSN" "$BIN/e2e-driver" \
   --pki-dir "$PKI" \
   --grpc-addr "localhost:$PORT_9091" \
   --issuance-url "https://localhost:$PORT_9096" \
