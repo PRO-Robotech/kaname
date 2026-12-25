@@ -214,7 +214,13 @@ func (w workloadPlan) pod() corev1.PodSpec {
 		// Service discovery uses DNS. Kubernetes' generated KANAME_*_PORT
 		// variables would otherwise be read as Kaname configuration.
 		EnableServiceLinks: ptr.To(false),
-		ImagePullSecrets:   w.i.Spec.ImagePullSecrets,
+		// Four dots identify a full service name in cluster.local. Try that
+		// name before inherited search domains, while keeping the namespace
+		// search path for shorter names such as the CNPG writer service.
+		DNSConfig: &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{
+			{Name: "ndots", Value: ptr.To("4")},
+		}},
+		ImagePullSecrets: w.i.Spec.ImagePullSecrets,
 		SecurityContext: &corev1.PodSecurityContext{
 			RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(serviceUID)), RunAsGroup: ptr.To(int64(serviceUID)), FSGroup: ptr.To(int64(serviceUID)),
 			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},

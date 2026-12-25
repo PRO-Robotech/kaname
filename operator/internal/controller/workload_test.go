@@ -43,6 +43,11 @@ func TestPodChecksRuntimeBeforeMigrationWithSeparateCredentials(t *testing.T) {
 	if pod.EnableServiceLinks == nil || *pod.EnableServiceLinks {
 		t.Fatal("Kubernetes Service variables must not override Kaname configuration")
 	}
+	if pod.DNSConfig == nil || !slices.ContainsFunc(pod.DNSConfig.Options, func(o corev1.PodDNSConfigOption) bool {
+		return o.Name == "ndots" && ptr.Deref(o.Value, "") == "4"
+	}) {
+		t.Fatal("resolve fully qualified cluster services before inherited search domains")
+	}
 	check, migrator := pod.InitContainers[1], pod.InitContainers[2]
 	if !slices.Equal(check.Command, []string{launcherPath, "check-runtime"}) || !slices.Equal(migrator.Command, []string{launcherPath, "initialize"}) ||
 		check.Image != w.image || migrator.Image != w.image || !slices.ContainsFunc(check.Env, func(e corev1.EnvVar) bool {

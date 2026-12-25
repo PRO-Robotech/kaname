@@ -76,6 +76,11 @@ spec:
     spec:
       serviceAccountName: kaname-api-gateway
       automountServiceAccountToken: false
+      # Both upstreams use full service names. Resolve them before any search
+      # domain inherited from the machine running Kind.
+      dnsConfig:
+        options:
+          - {name: ndots, value: "4"}
       securityContext:
         runAsNonRoot: true
         runAsUser: 101
