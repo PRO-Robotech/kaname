@@ -32,7 +32,25 @@ type BindingClaim struct {
 	Generation int64
 	Token      string
 	Pass       string
+	// Applied is filled only when the previous owner committed this exact
+	// generation but lost its connection or stopped before acknowledging it.
+	Applied string
 }
+
+type bindingClaimKey struct{}
+
+// WithBindingClaim carries the receipt to both the staged and the legacy
+// transaction. Foreground commands have no queue claim.
+func WithBindingClaim(ctx context.Context, c BindingClaim) context.Context {
+	return context.WithValue(ctx, bindingClaimKey{}, c)
+}
+
+func BindingClaimFromContext(ctx context.Context) (BindingClaim, bool) {
+	c, ok := ctx.Value(bindingClaimKey{}).(BindingClaim)
+	return c, ok
+}
+
+var ErrBindingClaimLost = errors.New("binding work is no longer owned by this attempt")
 
 type BindingPass struct {
 	ID      string
@@ -69,7 +87,11 @@ func (w *ReconcileWorker) consumeBindings(ctx context.Context) {
 }
 
 func (w *ReconcileWorker) applyClaim(ctx context.Context, claim BindingClaim) {
-	attempt, cancel := context.WithTimeout(ctx, w.bindingTimeout)
+	if claim.Applied != "" {
+		w.acknowledgeClaim(ctx, claim, claim.Applied, nil, 0)
+		return
+	}
+	attempt, cancel := context.WithTimeout(WithBindingClaim(ctx, claim), w.bindingTimeout)
 	defer cancel()
 	stopped := make(chan struct{})
 	go func() {
@@ -100,7 +122,7 @@ func (w *ReconcileWorker) applyClaim(ctx context.Context, claim BindingClaim) {
 	}
 	cancel()
 	<-stopped
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || errors.Is(err, ErrBindingClaimLost) {
 		// A terminating pod must not mark a cancelled call as processed.
 		// A different worker can claim it after lease expiry.
 		return
@@ -111,6 +133,10 @@ func (w *ReconcileWorker) applyClaim(ctx context.Context, claim BindingClaim) {
 	} else if err != nil {
 		outcome = BindingConvergeOutcomeFailed
 	}
+	w.acknowledgeClaim(ctx, claim, outcome, err, time.Since(started))
+}
+
+func (w *ReconcileWorker) acknowledgeClaim(ctx context.Context, claim BindingClaim, outcome string, err error, elapsed time.Duration) {
 	ack, stop := context.WithTimeout(ctx, bindingLease/3)
 	defer stop()
 	owned, finishErr := w.work.FinishBinding(ack, claim, outcome)
@@ -121,7 +147,7 @@ func (w *ReconcileWorker) applyClaim(ctx context.Context, claim BindingClaim) {
 	if outcome == BindingConvergeOutcomeFailed {
 		w.logger.WarnContext(ctx, "reconcile sweep: reconcile binding failed", slog.String("binding_id", string(claim.ID)), slog.Any("err", err))
 	} else {
-		w.logger.DebugContext(ctx, "binding claim finished", slog.Duration("duration", time.Since(started)), slog.String("outcome", outcome))
+		w.logger.DebugContext(ctx, "binding claim finished", slog.Duration("duration", elapsed), slog.String("outcome", outcome), slog.Bool("recovered", claim.Applied != ""))
 	}
 }
 

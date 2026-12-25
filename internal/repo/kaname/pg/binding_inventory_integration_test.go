@@ -11,14 +11,17 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/registration"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 )
 
 func TestBindingInventoryProjectWithPendingUsers(t *testing.T) {
 	const pendingCount, foreignProjects = 420, 60
+	const lastInvited = "usr00000000000000419"
 	var foreignProject string
 	world, seat, _ := personalBootstrapTestRig(t, "active", false, func(r protocolRig, _ *kanamepg.Repository) {
 		for i := range foreignProjects {
@@ -37,8 +40,16 @@ FROM invited`, account, inviter, i*70, (i+1)*70-1)
 				require.NoError(t, err)
 			}
 		}
+		_, err := r.admin.Exec(r.ctx, `WITH invitation AS (
+    INSERT INTO kaname.memberships(id,user_id,account_id,state,invited_by)
+    SELECT kaname.membership_mirror_id($1,a.id),$1,a.id,'PENDING',a.owner_user_id
+    FROM kaname.accounts a WHERE a.id=$2 RETURNING user_id,account_id
+)
+INSERT INTO kaname.fga_outbox(event_type,payload)
+SELECT 'fga.tuple.write',jsonb_build_object('user','account:'||account_id,'relation','account','object','iam_user:'||user_id)
+FROM invitation`, lastInvited, r.b)
+		require.NoError(t, err)
 	})
-	const lastInvited = "usr00000000000000419"
 	base := context.WithoutCancel(world.r.ctx)
 	r := bindingFunctionalRequestRig(t, world.r, base)
 	var pending int
@@ -96,8 +107,8 @@ FROM invited`, account, inviter, i*70, (i+1)*70-1)
 ]) signature`).Scan(&directAccess))
 	require.False(t, directAccess)
 
-	// An omitted row in a populated membership set must remain distinguishable
-	// from an empty set. Run both proposals through the owner inside RR.
+	// Verify both memberships in the complete set, then remove one from the
+	// proposal and require the independent owner reads to detect the change.
 	var input struct {
 		Binding     domain.AccessBindingID `json:"binding"`
 		Converge    bool                   `json:"converge"`
@@ -135,8 +146,8 @@ FROM invited`, account, inviter, i*70, (i+1)*70-1)
 	for i := range input.Sources {
 		source := &input.Sources[i]
 		if source.Kind == 31 && source.Type == "iam.user" && source.ID == lastInvited {
-			require.NotEmpty(t, source.States)
-			source.States = []string{}
+			require.Len(t, source.States, 2)
+			source.States = source.States[:1]
 			found = true
 			break
 		}
@@ -148,4 +159,31 @@ FROM invited`, account, inviter, i*70, (i+1)*70-1)
 	require.ErrorAs(t, err, &pgErr)
 	require.Equal(t, "42501", pgErr.Code)
 	require.Contains(t, pgErr.Message, "source witness differs from canonical rows")
+}
+
+func TestBindingInventoryMigrationRoundTrip(t *testing.T) {
+	const version = 20261226010000
+	stage := migrationStage{source: migrations.FS, version: version}
+	ctx, admin, _ := authorityTestDB(t, stage)
+	db := stdlib.OpenDB(*admin.Config().ConnConfig)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	provider := stagedMigrationProvider(t, db, migrations.FS)
+
+	down, err := provider.Down(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, version, down.Source.Version)
+	var remaining int
+	const helpers = `SELECT count(*) FROM unnest(ARRAY[
+    'kaname._authority_binding_stage_inventory_v1(jsonb,oid,integer,integer)',
+    'kaname._authority_binding_stage_coordinate_certificate_v1(jsonb,jsonb,text,jsonb,jsonb)',
+    'kaname._authority_binding_stage_special_member_v1(jsonb,jsonb,text,jsonb,jsonb,jsonb)'
+]) signature WHERE to_regprocedure(signature) IS NOT NULL`
+	require.NoError(t, admin.QueryRow(ctx, helpers).Scan(&remaining))
+	require.Zero(t, remaining)
+
+	up, err := provider.UpByOne(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, version, up.Source.Version)
+	require.NoError(t, admin.QueryRow(ctx, helpers).Scan(&remaining))
+	require.Equal(t, 3, remaining)
 }

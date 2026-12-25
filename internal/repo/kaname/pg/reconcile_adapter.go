@@ -90,6 +90,9 @@ func (a *ReconcileAdapter) WithTx(ctx context.Context, fn func(ctx context.Conte
 	if err := fn(ctx, store); err != nil {
 		return err
 	}
+	if err := recordBindingApplication(ctx, tx, store.lockedBinding, store.deferred); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("reconcile: commit: %w", err)
 	}
@@ -108,8 +111,17 @@ type liveMemberStore struct{ *reconcileStore }
 // Только WithTx добавляет совместимость с прежним источником фактов и outbox.
 type legacyForwardStore struct {
 	liveMemberStore
-	coverage *catalog.Facts
-	deferred bool
+	coverage      *catalog.Facts
+	deferred      bool
+	lockedBinding domain.AccessBindingID
+}
+
+func (s *legacyForwardStore) AcquireBindingLock(ctx context.Context, id domain.AccessBindingID) error {
+	if err := s.liveMemberStore.AcquireBindingLock(ctx, id); err != nil {
+		return err
+	}
+	s.lockedBinding = id
+	return nil
 }
 
 // Query the same primary as the diff, under the compatibility barrier.

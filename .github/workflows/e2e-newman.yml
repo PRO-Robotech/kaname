@@ -1718,12 +1718,17 @@ jobs:
           KANAME_REQUIRE_INTEGRATION: '1'
         run: |
           python3 -B -m unittest discover -s tests/newman/scripts -p 'binding_*_test.py'
-          cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive TestBindingInventoryProjectWithPendingUsers)
+          cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive
+                 TestBindingClaimFencesApplication TestBindingClaimMigrationRoundTrip
+                 TestBindingInventoryProjectWithPendingUsers TestBindingInventoryMigrationRoundTrip)
           pattern=$(IFS='|'; echo "${cases[*]}")
           log="$RUNNER_TEMP/kaname-active-active-pg.log"
           go test -count=1 -timeout=14m -v ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"
           for name in "${cases[@]}"; do
             grep -Fq -- "--- PASS: $name (" "$log"
+          done
+          for mode in staged legacy; do
+            grep -Fq -- "--- PASS: TestBindingClaimFencesApplication/$mode (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 

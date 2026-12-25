@@ -391,6 +391,9 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if err = ctx.Err(); err != nil {
 		return err
 	}
+	if err = recordBindingApplication(ctx, w.tx, id, len(deferred) > 0); err != nil {
+		return err
+	}
 	if err = w.Commit(ctx); err != nil {
 		return err
 	}

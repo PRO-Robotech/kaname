@@ -75,13 +75,14 @@ func (q *BindingWorkQueue) ClaimBinding(ctx context.Context, lease time.Duration
          ORDER BY available_at,queued_at,binding_id
          LIMIT 1 FOR UPDATE SKIP LOCKED)
         UPDATE kaname.binding_reconcile_work w SET
-           lease_token=gen_random_uuid(),holder=$1,claimed_at=clock_timestamp(),
+           lease_token=gen_random_uuid(),lease_generation=w.requested,holder=$1,claimed_at=clock_timestamp(),
            recoveries=w.recoveries+(w.lease_token IS NOT NULL)::int,
            lease_until=clock_timestamp()+$2::interval
         FROM candidate WHERE candidate.binding_id=w.binding_id
         RETURNING w.binding_id,w.requested,w.lease_token::text,
-          CASE WHEN w.pass_result IS NULL THEN coalesce(w.pass_id::text,'') ELSE '' END`,
-		q.worker, lease).Scan(&c.ID, &c.Generation, &c.Token, &c.Pass)
+          CASE WHEN w.pass_result IS NULL THEN coalesce(w.pass_id::text,'') ELSE '' END,
+          CASE WHEN w.applied_generation=w.requested THEN w.applied_result ELSE '' END`,
+		q.worker, lease).Scan(&c.ID, &c.Generation, &c.Token, &c.Pass, &c.Applied)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return seed.BindingClaim{}, nil
 	}
@@ -91,8 +92,49 @@ func (q *BindingWorkQueue) ClaimBinding(ctx context.Context, lease time.Duration
 func (q *BindingWorkQueue) RenewBinding(ctx context.Context, c seed.BindingClaim, lease time.Duration) (bool, error) {
 	tag, err := q.pool.Exec(ctx, `UPDATE kaname.binding_reconcile_work
         SET lease_until=clock_timestamp()+$3::interval
-        WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_until>clock_timestamp()`, string(c.ID), c.Token, lease)
+        WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_until>clock_timestamp()
+          AND lease_generation=$4`, string(c.ID), c.Token, lease, c.Generation)
 	return tag.RowsAffected() == 1, err
+}
+
+// The queue row is always the last lock. Claim, renew, scheduling and ACK
+// never wait for an IAM writer. After a concurrent renewal the clock must
+// be read again, so check expiry in a second statement under the row lock.
+// A blocked scheduler cannot pin an IAM transaction for an entire lease.
+func recordBindingApplication(ctx context.Context, tx pgx.Tx, id domain.AccessBindingID, deferred bool) error {
+	c, ok := seed.BindingClaimFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	if c.ID != id || id == "" || c.Token == "" || c.Generation <= 0 {
+		return seed.ErrBindingClaimLost
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	row, err := tx.Exec(ctx, `SELECT 1 FROM kaname.binding_reconcile_work
+	    WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_generation=$3
+	      AND completed<$3 AND requested>=$3 FOR UPDATE`, string(id), c.Token, c.Generation)
+	if err != nil {
+		return fmt.Errorf("binding: lock application receipt: %w", err)
+	}
+	if row.RowsAffected() != 1 {
+		return seed.ErrBindingClaimLost
+	}
+	outcome := seed.BindingConvergeOutcomeConverged
+	if deferred {
+		outcome = seed.BindingConvergeOutcomeDeferred
+	}
+	row, err = tx.Exec(ctx, `UPDATE kaname.binding_reconcile_work
+	    SET applied_generation=lease_generation,applied_result=$2
+	    WHERE binding_id=$1 AND lease_until>clock_timestamp()
+	      AND applied_generation IS DISTINCT FROM lease_generation`, string(id), outcome)
+	if err != nil {
+		return fmt.Errorf("binding: stage application receipt: %w", err)
+	}
+	if row.RowsAffected() != 1 {
+		return seed.ErrBindingClaimLost
+	}
+	return nil
 }
 
 func (q *BindingWorkQueue) FinishBinding(ctx context.Context, c seed.BindingClaim, outcome string) (bool, error) {
@@ -102,18 +144,26 @@ func (q *BindingWorkQueue) FinishBinding(ctx context.Context, c seed.BindingClai
 	// Observe at most the acquired generation. A newer request stays pending.
 	// P8 retries at the tail, then reports a failure. The durable work itself
 	// is retained with bounded backoff until it can be applied.
-	tag, err := q.pool.Exec(ctx, `UPDATE kaname.binding_reconcile_work w SET
-        lease_token=NULL,lease_until=NULL,holder=NULL,
-        completed=CASE WHEN $5 THEN completed ELSE $3 END,
-        successes=successes+$6::boolean::int,last_success_at=CASE WHEN $6 THEN clock_timestamp() ELSE last_success_at END,
-        last_worker=CASE WHEN $6 THEN holder ELSE last_worker END,
-        failures=CASE WHEN $5 THEN failures+1 ELSE 0 END,
-        available_at=CASE WHEN $5 THEN clock_timestamp()+make_interval(secs=>least(30,1<<least(failures,5)))
+	// Resolve an ambiguous COMMIT before treating a lost response as a failure.
+	// Lock first so the result cannot race a still-committing application.
+	tag, err := q.pool.Exec(ctx, `WITH receipt AS MATERIALIZED (
+        SELECT CASE WHEN applied_generation=$3 THEN applied_result ELSE $5::text END AS outcome
+        FROM kaname.binding_reconcile_work
+        WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_generation=$3 FOR UPDATE)
+      UPDATE kaname.binding_reconcile_work w SET
+        lease_token=NULL,lease_until=NULL,lease_generation=NULL,holder=NULL,
+        completed=CASE WHEN outcome='failed' THEN completed ELSE $3 END,
+        successes=successes+(outcome='converged')::int,
+        last_success_at=CASE WHEN outcome='converged' THEN clock_timestamp() ELSE last_success_at END,
+        last_worker=CASE WHEN outcome='converged' THEN holder ELSE last_worker END,
+        failures=CASE WHEN outcome='failed' THEN failures+1 ELSE 0 END,
+        available_at=CASE WHEN outcome='failed' THEN clock_timestamp()+make_interval(secs=>least(30,1<<least(failures,5)))
                      ELSE clock_timestamp() END,
         pass_attempts=pass_attempts+(pass_id::text IS NOT DISTINCT FROM $4 AND $4<>'')::int,
-        pass_result=CASE WHEN pass_id::text=$4 AND (NOT $5 OR pass_attempts>0) THEN $7 ELSE pass_result END
-      WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_until>clock_timestamp() AND completed<$3 AND requested>=$3`,
-		string(c.ID), c.Token, c.Generation, c.Pass, outcome == seed.BindingConvergeOutcomeFailed, outcome == seed.BindingConvergeOutcomeConverged, outcome)
+        pass_result=CASE WHEN pass_id::text=$4 AND (outcome<>'failed' OR pass_attempts>0) THEN outcome ELSE pass_result END
+      FROM receipt
+      WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_generation=$3 AND lease_until>clock_timestamp()
+        AND completed<$3 AND requested>=$3`, string(c.ID), c.Token, c.Generation, c.Pass, outcome)
 	return tag.RowsAffected() == 1, err
 }
 
