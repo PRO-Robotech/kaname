@@ -561,6 +561,13 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 		return nil, e
 	}
 	store := &bindingSnapshotStore{reconcileStore: &reconcileStore{tx: tx, cat: p.facts}}
+	var inventory *bindingInventoryStore
+	if bs.Scope.Type == "project" || bs.Scope.Type == "cluster" {
+		inventory, err = newBindingInventoryStore(store, stage.sequence)
+		if err != nil {
+			return nil, err
+		}
+	}
 	mirrorLocalSeen := false
 	phases := make([]int32, 0, bindingStageSpoolRows)
 	bodies := make([]string, 0, bindingStageSpoolRows)
@@ -638,11 +645,25 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	}
 	slices.Sort(ordered)
 	for _, typ := range ordered {
+		_, direct := iamDirectScanSpecs[typ]
+		bulk := inventory != nil && direct && typ != "iam.group"
 		after := ""
 		for {
+			if bulk {
+				if err = chargeNativePolicyBudget(source.budget, 0, 1); err != nil {
+					return nil, err
+				}
+			}
 			ids, e := bindingCoordinatePage(ctx, tx, bs, typ, after)
 			if e != nil {
 				return nil, e
+			}
+			var pageAncestors map[string][]domain.MirrorObject
+			if bulk {
+				pageAncestors, e = inventory.captureIAMPage(ctx, typ, ids, !(projectUnderAccount && typ == domain.ScopeTypeProjectDotted))
+				if e != nil {
+					return nil, e
+				}
 			}
 			for _, oid := range ids {
 				var obj domain.MirrorObject
@@ -652,7 +673,10 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 				if typ == "iam.group" {
 					capturedGroup, obj, present, e = stage.sequence.captureGroup(ctx, store, oid)
 					coordinateStore = capturedGroup
-				} else if _, direct := iamDirectScanSpecs[typ]; direct {
+				} else if bulk {
+					obj, present, e = parents.captureObjectProjection(ctx, typ, oid)
+					coordinateStore = inventory
+				} else if direct {
 					obj, present, e = store.GetIAMDirectObject(ctx, typ, oid)
 				} else {
 					obj, present, e = store.GetMirrorObject(ctx, typ, oid)
@@ -692,7 +716,9 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 					input, e = p.engine.CaptureStagedProjectCoordinate(ctx, coordinateStore, bs, obj, graph)
 				} else {
 					var ancestors []domain.MirrorObject
-					if !projectCoordinate {
+					if bulk {
+						ancestors = pageAncestors[oid]
+					} else if !projectCoordinate {
 						ancestors, e = store.AncestorObjects(ctx, typ, oid)
 						if e != nil {
 							return nil, e
@@ -707,7 +733,14 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 				if e != nil {
 					return nil, e
 				}
-				if e = stage.sequence.captureCoordinate(ctx, typ, oid, input, commands, capturedGroup); e != nil {
+				if bulk {
+					// The versioned direct projection and the page's reads are
+					// captured. Direct IAM needs no additional ancestor witness.
+					e = stage.sequence.recordCoordinate(typ, oid, input, commands)
+				} else {
+					e = stage.sequence.captureCoordinate(ctx, typ, oid, input, commands, capturedGroup)
+				}
+				if e != nil {
 					return nil, e
 				}
 				if !stage.global {

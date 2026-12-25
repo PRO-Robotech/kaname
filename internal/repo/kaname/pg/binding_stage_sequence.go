@@ -64,7 +64,14 @@ func (s *bindingSequenceCapture) captureCoordinate(ctx context.Context, typ, id 
 		}
 		reads = 1 // The unchanged AncestorObjects SELECT still ran.
 	}
-	if err = s.parents.source.budget.Charge(len(input.Current)+len(input.Ledger)+len(input.Desired)+len(commands)+1, reads); err != nil {
+	if err = s.parents.source.budget.Charge(0, reads); err != nil {
+		return err
+	}
+	return s.recordCoordinate(typ, id, input, commands)
+}
+
+func (s *bindingSequenceCapture) recordCoordinate(typ, id string, input reconcile.CapturedObjectDiff, commands []reconcile.BindingCommand) error {
+	if err := s.parents.source.budget.Charge(len(input.Current)+len(input.Ledger)+len(input.Desired)+len(commands)+1, 0); err != nil {
 		return err
 	}
 	desired := slices.Clone(input.Desired)
