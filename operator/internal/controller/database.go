@@ -5,6 +5,8 @@ package controller
 
 import (
 	"errors"
+	"fmt"
+	"strconv"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -16,6 +18,23 @@ var cnpgGroupVersion = schema.GroupVersion{Group: "postgresql.cnpg.io", Version:
 // Kaname's migration suite is qualified on PostgreSQL 16 independently of the
 // changing default major in the CloudNativePG controller.
 const defaultCNPGImage = "ghcr.io/cloudnative-pg/postgresql:16.16-202612210809-system-bookworm@sha256:742ef4be065a668cf7a4d366de59c63880b4ee56d7ebbc6551d4796b2a891561"
+
+// Keep the workload and the managed database plan on the same capacity model.
+// The application independently checks the live ceiling (including all actual
+// reserved slots) at startup, also for external and referenced databases.
+const (
+	runtimePoolSize         = 10
+	roleWriterPoolSize      = 3
+	subscriptionStreams     = 4
+	backgroundListeners     = 2
+	apiMaxSurge             = 1
+	defaultSuperuserReserve = 3
+)
+
+func minimumManagedConnections(replicas int32) int64 {
+	const perPod = runtimePoolSize + roleWriterPoolSize + subscriptionStreams + backgroundListeners
+	return (int64(replicas)+apiMaxSurge)*perPod + defaultSuperuserReserve
+}
 
 type databasePlan struct {
 	Cluster        client.Object
@@ -70,6 +89,10 @@ func planDatabase(i *KanameInstallation, bundleSecret, serverSecret, replication
 		}
 		plan.ClusterName = ref.Name
 	} else {
+		limit := pg.CloudNativePG.Cluster.PostgreSQL.MaxConnections
+		if need := minimumManagedConnections(i.replicas()); limit != 0 && int64(limit) < need {
+			return databasePlan{}, fmt.Errorf("managed PostgreSQL maxConnections=%d must be at least %d for %d replicas including rollout and reserved slots", limit, need, i.replicas())
+		}
 		plan.ClusterName = i.Name + "-pg"
 		plan.Cluster = newCNPGCluster(i, plan.ClusterName, bundleSecret, serverSecret, replicationSecret)
 	}
@@ -111,6 +134,11 @@ func newCNPGCluster(i *KanameInstallation, name, bundleSecret, serverSecret, rep
 	}
 	postgresql := map[string]any{
 		"pg_hba": []any{"hostnossl all all all reject"},
+	}
+	// Size once for planned peak capacity. A change to max_connections can
+	// restart PostgreSQL, so scaling Kaname must never tune it implicitly.
+	if limit := cluster.PostgreSQL.MaxConnections; limit != 0 {
+		postgresql["parameters"] = map[string]any{"max_connections": strconv.FormatInt(int64(limit), 10)}
 	}
 	if sync := cluster.PostgreSQL.Synchronous; sync != nil {
 		synchronous := map[string]any{"method": sync.Method, "number": int64(sync.Number)}

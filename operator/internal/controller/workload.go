@@ -165,7 +165,7 @@ func (w workloadPlan) config() (*corev1.ConfigMap, error) {
 			"metrics-endpoint": "tcp://0.0.0.0:9095", "rest-endpoint": "tcp://0.0.0.0:9098",
 			"internal-rest-endpoint": "tcp://0.0.0.0:9099", "login-lane-endpoint": "tcp://0.0.0.0:9100",
 			"graceful-shutdown": "10s",
-			"subscription":      map[string]any{"max-streams": 4},
+			"subscription":      map[string]any{"max-streams": subscriptionStreams},
 			"registry-token": map[string]any{
 				"endpoint": "tcp://0.0.0.0:9096", "issuer": access.RegistryToken.Issuer, "service": access.RegistryToken.Service,
 			},
@@ -173,8 +173,8 @@ func (w workloadPlan) config() (*corev1.ConfigMap, error) {
 		},
 		"repository": map[string]any{"type": "POSTGRES", "postgres": map[string]any{
 			"url":       "postgres://" + net.JoinHostPort(w.database.Host, strconv.Itoa(int(w.database.Port))) + "/" + w.database.Database,
-			"max-conns": 10, "ssl-mode": "verify-full", "replica-budget": w.i.replicas() + 1,
-			"role-writer": map[string]any{"password-from-env": "KANAME_ROLE_WRITER_DB_PASSWORD", "max-conns": 3},
+			"max-conns": runtimePoolSize, "ssl-mode": "verify-full", "replica-budget": int64(w.i.replicas()) + apiMaxSurge,
+			"role-writer": map[string]any{"password-from-env": "KANAME_ROLE_WRITER_DB_PASSWORD", "max-conns": roleWriterPoolSize},
 		}},
 		"registration-account-writers": map[string]any{"assignments": []any{}, "disabled": []any{}},
 		"invite-mail": map[string]any{
@@ -403,7 +403,7 @@ func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
 		Spec: appsv1.DeploymentSpec{
 			Replicas: ptr.To(w.i.replicas()), Selector: selector, MinReadySeconds: 10, ProgressDeadlineSeconds: ptr.To(int32(600)),
 			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{
-				MaxSurge: ptr.To(intstr.FromInt(1)), MaxUnavailable: ptr.To(intstr.FromInt(0)),
+				MaxSurge: ptr.To(intstr.FromInt(apiMaxSurge)), MaxUnavailable: ptr.To(intstr.FromInt(0)),
 			}},
 			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: w.labels(), Annotations: annotations}, Spec: pod},
 		},

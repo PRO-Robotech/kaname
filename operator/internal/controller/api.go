@@ -150,7 +150,8 @@ type CNPGStorageSpec struct {
 }
 
 type CNPGPostgreSQLSpec struct {
-	Synchronous *CNPGSynchronousSpec `json:"synchronous,omitempty"`
+	MaxConnections int32                `json:"maxConnections,omitempty"`
+	Synchronous    *CNPGSynchronousSpec `json:"synchronous,omitempty"`
 }
 
 type CNPGSynchronousSpec struct {

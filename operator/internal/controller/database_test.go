@@ -86,6 +86,47 @@ func TestPlanNewCloudNativePG(t *testing.T) {
 	}}, "spec", "schemas")
 }
 
+func TestManagedCapacityIsStableThroughScalingAndRollout(t *testing.T) {
+	i := newDatabaseTestInstallation()
+	pg := &i.Spec.Postgres.CloudNativePG.Cluster.PostgreSQL
+	plan, err := planDatabase(i, "trust", "server", "replication")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCNPGField(t, plan.Cluster.(*unstructured.Unstructured), nil, "spec", "postgresql", "parameters")
+	pg.MaxConnections = 128
+	pg.Synchronous = &CNPGSynchronousSpec{Method: "any", Number: 1}
+	i.Spec.Postgres.CloudNativePG.Cluster.Instances = 3
+	var previous any
+	for _, n := range []int32{1, 3, 5, 3, 1} {
+		i.Spec.Replicas = n
+		plan, err := planDatabase(i, "trust", "server", "replication")
+		if err != nil {
+			t.Fatalf("replicas=%d: %v", n, err)
+		}
+		cluster := plan.Cluster.(*unstructured.Unstructured)
+		assertCNPGField(t, cluster, "128", "spec", "postgresql", "parameters", "max_connections")
+		assertCNPGField(t, cluster, "any", "spec", "postgresql", "synchronous", "method")
+		if previous != nil && !reflect.DeepEqual(previous, cluster.Object["spec"]) {
+			t.Fatal("scaling Kaname unexpectedly reconfigured PostgreSQL")
+		}
+		previous = cluster.Object["spec"]
+	}
+	i.Spec.Replicas = 5
+	pg.MaxConnections = 116 // 6 pods × (10 + 3 + 4 + 2) plus 3 reserved slots require 117.
+	if _, err := planDatabase(i, "", "", ""); err == nil || !strings.Contains(err.Error(), "at least 117") {
+		t.Fatalf("insufficient rollout capacity was not diagnosed: %v", err)
+	}
+	pg.MaxConnections = 117
+	if _, err := planDatabase(i, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	i.Spec.Replicas = 1<<31 - 1
+	if _, err := planDatabase(i, "", "", ""); err == nil {
+		t.Fatal("replica-budget overflow must not admit the installation")
+	}
+}
+
 func TestPlanHighlyAvailableCloudNativePG(t *testing.T) {
 	i := newDatabaseTestInstallation()
 	clusterSpec := i.Spec.Postgres.CloudNativePG.Cluster

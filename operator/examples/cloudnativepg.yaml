@@ -42,6 +42,8 @@ spec:
           size: 100Gi
           storageClass: postgres-ssd
         postgresql:
+          # Pre-size for up to five API replicas plus one rollout pod.
+          maxConnections: 128
           synchronous:
             method: any
             number: 1

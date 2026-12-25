@@ -366,6 +366,11 @@ spec:
                             postgresql:
                               type: object
                               properties:
+                                maxConnections:
+                                  description: PostgreSQL max_connections for the managed cluster, including rollout and reserved slots. Omit to keep the CNPG default.
+                                  type: integer
+                                  format: int32
+                                  minimum: 1
                                 synchronous:
                                   type: object
                                   required: [method, number]
