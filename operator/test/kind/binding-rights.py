@@ -35,6 +35,10 @@ class CheckFailed(Exception):
     pass
 
 
+def diagnostic_route(path):
+    return re.sub(r"/[a-z]{3}[a-z0-9]{17}(?=/|$)", "/<resource>", path.split("?")[0])
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -67,22 +71,22 @@ class PublicFront:
 
     def json(self, method, path, bearer, *, body=None, timeout=10):
         code, _, raw = self.http(
-            self.own + path, method=method, headers={"Authorization": "Bearer " + bearer},
+            self.own + path, method=method, headers={"Authorization": "Bearer " + bearer} if bearer else None,
             body=body, timeout=timeout,
         )
         try:
             document = json.loads(raw)
         except ValueError:
-            raise CheckFailed(f"{method} {path.split('?')[0]} returned HTTP {code} without JSON") from None
+            raise CheckFailed(f"{method} {diagnostic_route(path)} returned HTTP {code} without JSON") from None
         if not isinstance(document, dict):
-            raise CheckFailed(f"{method} {path.split('?')[0]} returned an invalid JSON object")
+            raise CheckFailed(f"{method} {diagnostic_route(path)} returned an invalid JSON object")
         return code, document
 
 
 def get(front, path, bearer, timeout=10):
     code, document = front.json("GET", path, bearer, timeout=timeout)
     if code != 200:
-        raise CheckFailed(f"GET {path.split('?')[0]} returned HTTP {code}")
+        raise CheckFailed(f"GET {diagnostic_route(path)} returned HTTP {code}")
     return document
 
 
@@ -94,23 +98,24 @@ def remaining(deadline, description):
 
 
 def operation(front, method, path, bearer, body, deadline):
-    code, doc = front.json(method, path, bearer, body=body, timeout=remaining(deadline, path))
+    route = diagnostic_route(path)
+    code, doc = front.json(method, path, bearer, body=body, timeout=remaining(deadline, route))
     op_id = doc.get("id")
     if code != 200 or not isinstance(op_id, str) or not re.fullmatch(r"iop[a-z0-9]+", op_id):
-        raise CheckFailed(f"{method} {path} did not return an operation (HTTP {code})")
+        raise CheckFailed(f"{method} {route} did not return an operation (HTTP {code})")
     poll_path = f"/operations/{op_id}"
     while True:
-        doc = get(front, poll_path, bearer, remaining(deadline, path))
+        doc = get(front, poll_path, bearer, remaining(deadline, route))
         if doc.get("id") != op_id or type(doc.get("done")) is not bool:
-            raise CheckFailed(f"{method} {path} returned an invalid operation receipt")
+            raise CheckFailed(f"{method} {route} returned an invalid operation receipt")
         if doc["done"]:
             error = doc.get("error")
             if error is not None:
                 code = error.get("code") if isinstance(error, dict) else None
                 detail = f" with code {code}" if type(code) is int else ""
-                raise CheckFailed(f"{method} {path} operation failed{detail}")
+                raise CheckFailed(f"{method} {route} operation failed{detail}")
             if not isinstance(doc.get("response"), dict):
-                raise CheckFailed(f"{method} {path} operation completed without a result")
+                raise CheckFailed(f"{method} {route} operation completed without a result")
             return op_id, doc["response"]
         time.sleep(POLL_SECONDS)
 
@@ -159,17 +164,21 @@ def who_am_i(front, bearer, user_id, email):
 
 
 def token_for(front, lane, mailbox, env, email, level):
+    stage = "registration and email verification"
     try:
         session, user = ceremony.new_human(lane, mailbox, email, secrets.token_urlsafe(24))
         if level == "2":
+            stage = "second-factor enrollment"
             session = ceremony.level2_session(lane, session)
+        stage = "OAuth authorization"
         client, secret, redirect = (env[key] for key in ("oauthClientId", "oauthClientSecret", "oauthRedirectUri"))
         code, verifier = ceremony.authorize(front, client, redirect, session)
+        stage = "OAuth exchange"
         token = ceremony.exchange(front, client, secret, code, verifier, redirect)
         claims = ceremony.token_claims(token)
     except ceremony.FINDINGS + (Unmet, OSError, ValueError, HTTPException):
         # The shared helpers may attach service response text to their errors.
-        raise CheckFailed(f"Could not register, verify and authenticate the synthetic level-{level} user") from None
+        raise CheckFailed(f"Synthetic level-{level} user failed during {stage}") from None
     if (str(claims.get("acr")) != level or claims.get("sub") != user
             or claims.get("kaname_principal_type") != "user"):
         raise CheckFailed(f"The ceremony did not issue the expected level-{level} user token")
@@ -234,7 +243,7 @@ def check_binding(front, owner, binding, materialized, timeout):
         time.sleep(POLL_SECONDS)
 
 
-def run(front, lane, mailbox, env, timeout):
+def run(front, lane, mailbox, env, timeout, before_change=lambda: None):
     suffix = secrets.token_hex(6)
     owner, user, identity = token_for(front, lane, mailbox, env, f"rights-owner-{suffix}@kaname.example.test", "2")
     reader_mail = f"rights-reader-{suffix}@kaname.example.test"
@@ -285,6 +294,7 @@ def run(front, lane, mailbox, env, timeout):
     if not project_allowed(front, control_path, owner, control):
         raise CheckFailed("The owner cannot read the control project")
 
+    before_change()
     allow = transition(front, owner, reader, project, "on", True, timeout)
     check_binding(front, owner, binding, True, timeout)
     if project_allowed(front, control_path, reader, control):
@@ -300,13 +310,18 @@ def run(front, lane, mailbox, env, timeout):
     return {"allow": allow, "deny": deny}
 
 
-def environment(path):
+def environment(path, ports=None):
     document = json.loads(path.read_text(encoding="utf-8"))
     env = {entry["key"]: entry["value"] for entry in document["values"]}
     urls = {
         "loginLaneBaseUrl": "https", "standMailboxUrl": "http",
         "iamRegistryTokenBaseUrl": "https", "ownRestBaseUrl": "https",
     }
+    for key, port in (ports or {}).items():
+        if not 0 < port < 65536:
+            raise CheckFailed("Invalid loopback port")
+        host = "127.0.0.1" if urls[key] == "http" else "localhost"
+        env[key] = f"{urls[key]}://{host}:{port}"
     for key, scheme in urls.items():
         origin = urlsplit(env[key])
         if (origin.scheme != scheme or origin.hostname not in ("localhost", "127.0.0.1", "::1")
@@ -319,18 +334,85 @@ def environment(path):
     return env
 
 
+def probe_pods(env, pki, rest_ports):
+    if any(not 0 < port < 65536 for port in rest_ports) or len(set(rest_ports)) != len(rest_ports):
+        raise CheckFailed("Expected distinct local REST forwards for the live replicas")
+    email, password, expected_id = (env[key] for key in ("loginLaneEmail", "loginLanePassword", "ceremonyUserId"))
+    if not email or not password or not expected_id:
+        raise CheckFailed("Ordinary human credentials are unavailable from the ceremony fixture")
+    issuer = env["iamRegistryTokenBaseUrl"]
+    ca = pki / "ca.crt"
+    first = PublicFront(f"https://localhost:{rest_ports[0]}", issuer, ca)
+    lane = LaneHttp(env["loginLaneBaseUrl"], pki)
+    try:
+        session, user = ceremony.human_session(lane, email, password)
+        client, secret, redirect = (env[key] for key in ("oauthClientId", "oauthClientSecret", "oauthRedirectUri"))
+        code, verifier = ceremony.authorize(first, client, redirect, session)
+        bearer = ceremony.exchange(first, client, secret, code, verifier, redirect)
+    except ceremony.FINDINGS + (Unmet, OSError, ValueError, HTTPException):
+        raise CheckFailed("Could not authenticate the ordinary human fixture on a ready API replica") from None
+    if user != expected_id:
+        raise CheckFailed("The OAuth principal did not match the established ordinary fixture")
+    for port in rest_ports:
+        front = PublicFront(f"https://localhost:{port}", issuer, ca)
+        status, _ = front.json("GET", "/iam/v1/me", "")
+        if status != 401:
+            raise CheckFailed(f"A ready API replica returned HTTP {status} to the anonymous probe")
+        who_am_i(front, bearer, user, email)
+    return {"authorized_replicas": len(rest_ports)}
+
+
+def wait_for_load(ready_file, start_file):
+    # The rights fixtures are prepared before registration traffic. The shell
+    # arms the timed transition only after all registration pods are ready.
+    ready_file.touch(exist_ok=False)
+    deadline = time.monotonic() + 300
+    while not start_file.exists():
+        remaining(deadline, "registration load start")
+        time.sleep(POLL_SECONDS)
+    start = int(start_file.read_text(encoding="utf8"))
+    now = time.time()
+    if not now - 10 < start < now + 60:
+        raise CheckFailed("Registration load start is outside the expected schedule")
+    time.sleep(max(0, start + 20 - now))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--environment", required=True, type=Path, help="Newman environment written by seed-ceremony")
     parser.add_argument("--pki", required=True, type=Path, help="directory containing ca.crt, edge.crt and edge.key")
     parser.add_argument("--timeout", type=int, default=60, help="maximum seconds for each operation or transition")
+    forwards = parser.add_mutually_exclusive_group()
+    forwards.add_argument("--ports", type=int, nargs=4, metavar=("LANE", "MAIL", "TOKEN", "REST"),
+                          help="fresh loopback forwards, in lieu of the endpoints from Newman")
+    forwards.add_argument("--probe-pods", type=int, nargs="+", metavar="PORT",
+                          help="verify WhoAmI on each pod, using lane and token ports followed by pod REST ports")
+    parser.add_argument("--ready-file", type=Path, help="signal that the grant fixture is ready")
+    parser.add_argument("--load-start-file", type=Path, help="wait for the registration schedule before issuing changes")
     args = parser.parse_args()
+    if bool(args.ready_file) != bool(args.load_start_file):
+        parser.error("--ready-file and --load-start-file must be provided together")
+    if args.probe_pods is not None and (len(args.probe_pods) < 3 or args.ready_file):
+        parser.error("--probe-pods requires lane and token ports and at least one REST port")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     try:
-        env = environment(args.environment)
+        if args.probe_pods:
+            lane, issuer, *rest = args.probe_pods
+            env = environment(args.environment, {"loginLaneBaseUrl": lane, "iamRegistryTokenBaseUrl": issuer})
+            print(json.dumps(probe_pods(env, args.pki, rest)), flush=True)
+            return 0
+        names = ("loginLaneBaseUrl", "standMailboxUrl", "iamRegistryTokenBaseUrl", "ownRestBaseUrl")
+        ports = dict(zip(names, args.ports, strict=True)) if args.ports else None
+        env = environment(args.environment, ports)
+
+        def before_change():
+            if args.ready_file is not None:
+                wait_for_load(args.ready_file, args.load_start_file)
+
         front = PublicFront(env["ownRestBaseUrl"], env["iamRegistryTokenBaseUrl"], args.pki / "ca.crt")
-        result = run(front, LaneHttp(env["loginLaneBaseUrl"], args.pki), Mailbox(env["standMailboxUrl"]), env, args.timeout)
+        result = run(front, LaneHttp(env["loginLaneBaseUrl"], args.pki), Mailbox(env["standMailboxUrl"]),
+                     env, args.timeout, before_change)
     except CheckFailed as error:
         print(f"Binding rights check failed: {error}", file=sys.stderr)
         return 1

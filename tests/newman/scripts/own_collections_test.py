@@ -31,6 +31,44 @@ def own_job():
     return workflow["jobs"]["chart-own"]
 
 
+def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
+    def jobs(name):
+        return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())["jobs"]
+
+    parent = jobs("e2e-newman.yml")
+    assert parent["operator-kind"]["with"]["images_ready"] is True
+    assert set(jobs("kaname-operator-images.yml")) == {"build"}
+    kind = jobs("kaname-operator-e2e.yml")
+    assert set(kind) == {"build", "kubernetes"}
+    assert kind["build"]["if"] == "${{ !inputs.images_ready }}"
+    assert kind["kubernetes"]["strategy"]["matrix"] == {
+        "profile": ["cnpg", "cnpg-ha", "external", "external-csi"]
+    }
+    matrix = own_job["strategy"]["matrix"]
+    assert set(matrix) == {"include"}
+    assert [row["half"] for row in matrix["include"]] == ["entry", "keys"]
+    assert own_job["env"]["KANAME_BINDING_LOAD"] == "${{ matrix.half == 'keys' && 'true' || 'false' }}"
+    steps = own_job["steps"]
+
+    def required(needle):
+        [step] = [s for s in steps if needle in s.get("run", "")]
+        assert step["if"] == "matrix.half == 'keys'"
+        assert not step.get("continue-on-error")
+        return step
+
+    postgres = required("TestBindingWorkersActiveActive")
+    assert postgres["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
+    assert "TestBindingInventoryProjectWithPendingUsers" in postgres["run"]
+    load = required("operator/test/kind/product.sh binding-distribution")
+    assert load["run"].splitlines()[0] == "operator/test/kind/product.sh binding-distribution"
+    assert "python3 -B .github/scripts/active-active-report.py" in load["run"]
+    history = required(".github/scripts/stand-operator.sh verify-binding-history")
+    [upload] = [s for s in steps if s.get("with", {}).get("name") == "kaname-active-active-${{ github.sha }}"]
+    assert upload["if"] == "matrix.half == 'keys'" and not upload.get("continue-on-error")
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert steps.index(postgres) < steps.index(history) < steps.index(load) < steps.index(upload)
+
+
 def test_every_kind_job_compares_image_ids_with_the_same_docker_store(own_job):
     # Docker can report a config digest on one runner and a manifest list on another.
     workflows = ROOT / ".github/workflows"

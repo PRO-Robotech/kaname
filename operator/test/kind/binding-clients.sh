@@ -50,10 +50,10 @@ binding_client_pods() {
     {apiVersion:"v1", kind:"List", items:[range($workers) as $index | {
       apiVersion:"v1", kind:"Pod",
       metadata:{name:($name + "-" + ($index|tostring)), labels:{"app.kubernetes.io/name":$name}},
-      spec:{automountServiceAccountToken:false, restartPolicy:"Never", activeDeadlineSeconds:1250,
+      spec:{automountServiceAccountToken:false, restartPolicy:"Never", activeDeadlineSeconds:1500,
         securityContext:{runAsNonRoot:true,runAsUser:65532,runAsGroup:65532,seccompProfile:{type:"RuntimeDefault"}},
         containers:[{name:"registrations", image:"mirror.gcr.io/library/python:3.12-alpine",
-          command:["sleep","1250"],
+          command:["sleep","1500"],
           securityContext:{allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]}},
           resources:{requests:{cpu:"10m",memory:"20Mi"},limits:{cpu:"200m",memory:"64Mi"}},
           volumeMounts:[{name:"workload",mountPath:"/app",readOnly:true},
@@ -64,7 +64,7 @@ binding_client_pods() {
     }]}'
 }
 
-binding_clients_start() {
+binding_clients_prepare() {
   local run_id index
   local -a pods=()
   [[ $scenario = own && ${KANAME_BINDING_LOAD:-} = true && -z $binding_client_name ]] || return 1
@@ -73,17 +73,24 @@ binding_clients_start() {
   [[ $run_id =~ ^[0-9a-f]{12}$ && -s $work/binding-invitations.json ]] || return 1
   binding_client_name="kaname-binding-$run_id"
   kn --request-timeout=15s create configmap "$binding_client_name" \
-    --from-file="$fixtures/binding-registrations.py" --from-file="$work/binding-invitations.json" || return 1
-  binding_client_pods | kn --request-timeout=20s create -f - || return 1
+    --from-file="$fixtures/binding-registrations.py" --from-file="$work/binding-invitations.json" > /dev/null || return 1
+  binding_client_pods | kn --request-timeout=20s create -f - > /dev/null || return 1
   for ((index=0; index<binding_worker_count; index++)); do
     pods+=("pod/$binding_client_name-$index")
   done
-  kn --request-timeout=200s wait --for=condition=Ready --timeout=180s "${pods[@]}" || return 1
+  kn --request-timeout=200s wait --for=condition=Ready --timeout=180s "${pods[@]}" > /dev/null
+}
+
+binding_clients_start() {
+  local run_id index
+  [[ -n $binding_client_name && ${#binding_pids[@]} = 0 ]] || return 1
+  read -r run_id < "$work/binding-run-id" || return 1
+  [[ $run_id =~ ^[0-9a-f]{12}$ ]] || return 1
   binding_start=$(date +%s) || return 1
   binding_start=$((binding_start + 30))
   for ((index=0; index<binding_worker_count; index++)); do
     timeout --kill-after=5s "$((binding_duration + 70))s" kubectl --context "kind-$cluster" \
-      --kubeconfig "$config" -n kaname exec "${pods[index]}" -c registrations -- \
+      --kubeconfig "$config" -n kaname exec "pod/$binding_client_name-$index" -c registrations -- \
       python3 -B /app/binding-registrations.py worker --base-url https://kaname.example.test \
       --connect-host kaname-ci-edge.kaname.svc.cluster.local --ca /trust/ca.crt \
       --run-id "$run_id" --start-at "$binding_start" --duration "$binding_duration" \
@@ -92,7 +99,7 @@ binding_clients_start() {
       2> "$work/binding-worker-$index.log" &
     binding_pids+=("$!")
   done
-  stamp "Scheduled $binding_worker_count HTTPS registration clients for Unix time $binding_start"
+  stamp "Scheduled $binding_worker_count HTTPS registration clients for $binding_duration seconds"
 }
 
 binding_clients_wait() {
@@ -119,9 +126,9 @@ binding_clients_stop() {
   done
   if [[ -n $binding_client_name ]]; then
     kn --request-timeout=20s delete pods -l "app.kubernetes.io/name=$binding_client_name" \
-      --ignore-not-found --wait=false || status=1
+      --ignore-not-found --wait=false > /dev/null || status=1
     kn --request-timeout=20s delete "configmap/$binding_client_name" \
-      --ignore-not-found --wait=false || status=1
+      --ignore-not-found --wait=false > /dev/null || status=1
     if ((status == 0)); then binding_client_name=; fi
   fi
   for pid in "${binding_pids[@]}"; do

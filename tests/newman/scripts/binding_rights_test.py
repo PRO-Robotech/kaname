@@ -133,6 +133,31 @@ class BindingRightsTest(unittest.TestCase):
                 self.assertGreater(data["latency_ms"], 0)
         self.assertLessEqual(result["allow"]["observed_at_unix_ns"], result["deny"]["started_at_unix_ns"])
 
+    def test_pod_probe_checks_anonymous_and_ordinary_oauth_identity_on_every_port(self):
+        env = {"loginLaneEmail": "fixture@kaname.example.test", "loginLanePassword": "password",
+               "ceremonyUserId": "usrfixture", "loginLaneBaseUrl": "https://localhost:1201",
+               "iamRegistryTokenBaseUrl": "https://localhost:1202", "oauthClientId": "client",
+               "oauthClientSecret": "secret", "oauthRedirectUri": "https://client.example/return"}
+        calls = []
+
+        class PodFront:
+            def __init__(self, host, issuer, ca):
+                self.host = host
+
+            def json(self, method, path, bearer, *, timeout=10):
+                calls.append((self.host, method, path, bearer))
+                if not bearer:
+                    return 401, {"code": 16}
+                return 200, {"userId": "usrfixture", "subject": "user:usrfixture", "email": env["loginLaneEmail"]}
+
+        with (patch.object(rights, "PublicFront", PodFront), patch.object(rights, "LaneHttp"),
+              patch.object(rights.ceremony, "human_session", return_value=("session", "usrfixture")),
+              patch.object(rights.ceremony, "authorize", return_value=("code", "verifier")),
+              patch.object(rights.ceremony, "exchange", return_value="bearer")):
+            self.assertEqual(rights.probe_pods(env, Path("/fixture"), [1203, 1204]), {"authorized_replicas": 2})
+        self.assertEqual(calls, [(f"https://localhost:{port}", "GET", "/iam/v1/me", token)
+                                 for port in (1203, 1204) for token in ("", "bearer")])
+
     def test_successful_label_mutation_without_materialization_is_a_failure(self):
         stand = Stand(stale=True)
         with self.assertRaisesRegex(rights.CheckFailed, "waiting for Allow"):

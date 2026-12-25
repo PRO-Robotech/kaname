@@ -147,6 +147,8 @@ install_product_csi() {
   local inputs=$1 jwks second_factor
   jwks=$(openssl rand -hex 32)
   second_factor=$(openssl rand -hex 32)
+  # The receiving shell in the OpenBao pod expands its own environment.
+  # shellcheck disable=SC2016
   {
     k -n openbao-ci create token kaname-bao-fixture --audience=openbao-kaname-seed --duration=10m -o 'jsonpath={.status.token}{"\n"}'
     printf '{"jwks":"%s","second_factor":"%s"}\n' "$jwks" "$second_factor"
@@ -193,6 +195,11 @@ installation() {
     pin=$(cat "$work/bootstrap-public.sha256")
     [[ $pin =~ ^[0-9a-f]{64}$ ]] || return 2
     key_source='{"secret":{"name":"kaname-ci-authn"}}'
+    if [[ ${KANAME_BINDING_LOAD:-} = true ]]; then
+      # Five pods plus one surge require 114 ordinary connections. Provision
+      # before initdb so the API scale test never restarts PostgreSQL.
+      postgres=$(jq -c '.cloudNativePG.cluster.postgresql.maxConnections = 128' <<< "$postgres")
+    fi
   fi
   jq -n -L "$fixtures" --arg pin "$pin" --argjson replicas "$api_replicas" --arg profile "$profile" --argjson source "$key_source" --argjson postgres "$postgres" '
     include "tls-profile";
@@ -546,6 +553,7 @@ diagnostics() {
 
 source "$fixtures/stand-pki.sh"
 source "$fixtures/binding-clients.sh"
+source "$fixtures/binding-distribution.sh"
 source "$fixtures/own-identities.sh"
 source "$fixtures/tls-existing.sh"
 source "$fixtures/tls-checks.sh"
@@ -567,6 +575,14 @@ case "${1:-}" in
     trap - EXIT
     ;;
   deploy) deploy ;;
+  binding-distribution)
+    [[ $scenario = own && ${KANAME_BINDING_LOAD:-} = true ]]
+    assert_kind_context
+    test "$(pg_admin "SELECT current_setting('max_connections')::int = 128
+      AND current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int
+       - current_setting('reserved_connections')::int >= 114;")" = t
+    binding_distribution "$repo/tests/newman/environments/local.postman_environment.json"
+    ;;
   assert) assert_kind_context; assert_provenance ;;
   bundle) assert_kind_context; public_bundle ;;
   test)
@@ -587,5 +603,5 @@ case "${1:-}" in
   tls) verify_tls_lifecycle ;;
   diagnostics) diagnostics ;;
   manifest) installation ;;
-  *) echo "Usage: $0 install|deploy|assert|bundle|test|lifecycle|tls|diagnostics|manifest" >&2; exit 2 ;;
+  *) echo "Usage: $0 install|deploy|assert|bundle|test|binding-distribution|lifecycle|tls|diagnostics|manifest" >&2; exit 2 ;;
 esac
