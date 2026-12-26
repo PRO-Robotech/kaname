@@ -82,6 +82,9 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 			if err := complete.applyImageRolesAndEnrollWriters(ctx, ownerDSN, executorDSN, enrollment); err != nil {
 				return err
 			}
+			if err := ensureGroupAuthority(ctx, owner, executorDSN, runtimeRole, executorRole); err != nil {
+				return err
+			}
 			// An older approval can confirm the bundle used by the installed writer.
 			// The application needs an approval for this image's exact seed document.
 			if err := runAuthorityCommand(ctx, ownerDSN, "", "stage-module-seed", "--gen1", "--image-only"); err != nil {
@@ -132,6 +135,9 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 		return err
 	}
 	if err := runAuthorityCommand(ctx, ownerDSN, executorDSN, "enroll-module-seed", enrollment...); err != nil {
+		return err
+	}
+	if err := ensureGroupAuthority(ctx, owner, executorDSN, runtimeRole, executorRole); err != nil {
 		return err
 	}
 	return runAuthorityCommand(ctx, ownerDSN, "", "stage-module-seed", "--gen1", "--image-only")
@@ -273,6 +279,53 @@ func requireProjectAuthority(ctx context.Context, executor authorityCompletionRe
 	}
 	if !ready {
 		return errors.New("Gen1 project creator does not match the enrolled role pair")
+	}
+	return nil
+}
+
+// Metadata enrollment alone does not install the signed CreateGroup command.
+// Check the actual executor on every startup. Do not drain a ready installation
+// or overwrite an existing pair when it fails verification.
+func ensureGroupAuthority(ctx context.Context, owner *pgx.Conn, executorDSN, runtimeRole, executorRole string) error {
+	var installed bool
+	if err := owner.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ONLY kaname.authority_group_create_executor)`).Scan(&installed); err != nil {
+		return authorityDatabaseError("read the Gen1 group creator", err)
+	}
+	if !installed {
+		err := pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SELECT kaname.authority_protocol_drain()`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `SELECT kaname.authority_group_create_install_v1($1::text::regrole, $2::text::regrole)
+				WHERE NOT EXISTS (SELECT FROM ONLY kaname.authority_group_create_executor)`,
+				pgx.Identifier{runtimeRole}.Sanitize(), pgx.Identifier{executorRole}.Sanitize())
+			return err
+		})
+		if err != nil {
+			return authorityDatabaseError("install the Gen1 group creator", err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	executor, err := pgx.Connect(ctx, executorDSN)
+	if err != nil {
+		return errors.New("could not connect to verify the Gen1 group creator")
+	}
+	defer executor.Close(ctx)
+	return requireGroupAuthority(ctx, executor, runtimeRole, executorRole)
+}
+
+func requireGroupAuthority(ctx context.Context, executor authorityCompletionReader, runtimeRole, executorRole string) error {
+	var ready bool
+	err := executor.QueryRow(ctx, `SELECT current_user=session_user AND session_user::text=$3
+		AND kaname.authority_group_create_ready_v1($1::text::regrole::oid, $2::text) IS TRUE
+		AND NOT has_any_column_privilege(current_user, 'kaname.groups', 'INSERT')`,
+		pgx.Identifier{runtimeRole}.Sanitize(), runtimeRole, executorRole).Scan(&ready)
+	if err != nil {
+		return authorityDatabaseError("verify the Gen1 group creator", err)
+	}
+	if !ready {
+		return errors.New("Gen1 group creator does not match the enrolled role pair")
 	}
 	return nil
 }

@@ -174,12 +174,15 @@ BEGIN
        OR NOT has_function_privilege(current_user,
            'kaname._authority_role_gen1_apply_v1(jsonb,jsonb,oid,text,timestamptz)', 'EXECUTE')
        OR kaname.authority_project_create_gen1_ready_v1('kaname_runtime'::regrole, 'kaname_runtime') IS DISTINCT FROM true
+       OR kaname.authority_group_create_ready_v1('kaname_runtime'::regrole, 'kaname_runtime') IS DISTINCT FROM true
+       OR has_any_column_privilege(current_user, 'kaname.groups', 'INSERT')
        OR has_any_column_privilege(current_user, 'kaname.projects', 'INSERT') THEN
-      RAISE EXCEPTION 'The restricted Gen1 project creator is not ready';
+      RAISE EXCEPTION 'The restricted Gen1 project or group creator is not ready';
     END IF;
   ELSIF NOT has_table_privilege(current_user, 'kaname.authority_project_create_executor', 'SELECT')
+     OR has_function_privilege(current_user, 'kaname.authority_group_create_ready_v1(oid,text)', 'EXECUTE')
      OR has_function_privilege(current_user, 'kaname.authority_project_create_gen1_ready_v1(oid,text)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'The runtime role has incorrect project creation privileges';
+    RAISE EXCEPTION 'The runtime role has incorrect project or group creation privileges';
   END IF;
   BEGIN
     CREATE TABLE kaname.ci_persistent (n int);

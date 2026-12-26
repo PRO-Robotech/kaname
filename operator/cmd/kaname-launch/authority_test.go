@@ -122,6 +122,26 @@ func TestProjectAuthorityRequiresTheBoundExecutor(t *testing.T) {
 	}
 }
 
+func TestGroupAuthorityRequiresTheBoundRestrictedExecutor(t *testing.T) {
+	for _, ready := range []bool{false, true} {
+		reader := authorityTestReader(func(_ context.Context, query string, args ...any) pgx.Row {
+			if !strings.Contains(query, "authority_group_create_ready_v1") ||
+				!strings.Contains(query, "session_user::text=$3") ||
+				!strings.Contains(query, "NOT has_any_column_privilege(current_user, 'kaname.groups', 'INSERT')") ||
+				!slices.Equal(args, []any{`"Mixed""Role"`, `Mixed"Role`, "executor"}) {
+				t.Fatal("expected the signed group command for the exact runtime and restricted executor")
+			}
+			return authorityTestRow(func(destinations ...any) error {
+				*destinations[0].(*bool) = ready
+				return nil
+			})
+		})
+		if err := requireGroupAuthority(t.Context(), reader, `Mixed"Role`, "executor"); (err == nil) != ready {
+			t.Fatalf("group enrollment ready=%t, error=%v", ready, err)
+		}
+	}
+}
+
 func TestAuthorityCompletionReadFailureStopsPreparation(t *testing.T) {
 	reader := authorityTestReader(func(context.Context, string, ...any) pgx.Row {
 		return authorityTestRow(func(...any) error { return errors.New("private database diagnostic") })

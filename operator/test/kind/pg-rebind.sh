@@ -88,7 +88,8 @@ pg_restore_rebind_roles() {
   test "$(pg_restore_pair_ready "$database")" = t
   test "$(k -n kaname-external-db exec deploy/postgres -c postgres -- \
       psql -XqAtw -v ON_ERROR_STOP=1 -h /tmp -p 55432 -U kaname_role_writer -d "$database" \
-        -c "SELECT kaname.authority_project_create_gen1_ready_v1('kaname_runtime'::regrole, 'kaname_runtime');")" = t
+        -c "SELECT kaname.authority_project_create_gen1_ready_v1('kaname_runtime'::regrole, 'kaname_runtime')
+               AND kaname.authority_group_create_ready_v1('kaname_runtime'::regrole, 'kaname_runtime');")" = t
   test "$(pg_restore_sql "$database" "
     SET search_path = pg_catalog, kaname;
     SELECT (SELECT count(*) = 12 AND bool_and(
