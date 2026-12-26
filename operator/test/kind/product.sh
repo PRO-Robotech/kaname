@@ -222,33 +222,61 @@ installation() {
 }
 
 api_pods_for_current_revision() {
-  local uid=$1 deployment pod_revision
-  deployment=$(kn get deploy/kaname-api -o json) || return
+  local uid=$1 deployment=${2:-} pod_revision
+  if [[ -z $deployment ]]; then
+    deployment=$(kn get deploy/kaname-api -o json) || return
+  fi
   jq -e --arg uid "$uid" '
-    any(.metadata.ownerReferences[]; .kind == "KanameInstallation" and .uid == $uid and .controller)' <<< "$deployment" >/dev/null || return
-  pod_revision=$(jq -er '.spec.template.metadata.annotations["install.kaname.cloud/revision"]' <<< "$deployment") || return
+    if any(.metadata.ownerReferences[]?; .kind == "KanameInstallation" and .uid == $uid and .controller)
+    then true else error("The API Deployment is not owned by the current KanameInstallation") end' <<< "$deployment" >/dev/null || return
+  pod_revision=$(jq -er '.spec.template.metadata.annotations["install.kaname.cloud/revision"] //
+    error("The API Pod template has no installation revision")' <<< "$deployment") || return
   kn get pod -l "install.kaname.cloud/instance=$uid,install.kaname.cloud/workload=api" -o json |
     jq -c --arg revision "$pod_revision" '
       .items |= map(select(.metadata.deletionTimestamp == null and
         .metadata.annotations["install.kaname.cloud/revision"] == $revision))'
 }
 
+assert_api_deployment() {
+  local image=$1 replicas=$2 deployment=$3
+  jq -e --arg image "$image" --argjson replicas "$replicas" '
+    .status as $status |
+    if (.spec.replicas != $replicas or .metadata.generation != $status.observedGeneration or
+      any($status.replicas, $status.updatedReplicas, $status.readyReplicas, $status.availableReplicas; . != $replicas)) then
+      error("The current API Deployment did not complete its rollout to \($replicas) updated, ready and available replicas")
+    elif any(.spec.template.spec.containers[]; .name == "kaname" and .image == $image) then true
+    else error("The API Deployment template does not use the expected image reference") end' <<< "$deployment" >/dev/null
+}
+
 assert_api_pods() {
-  local image=$1 replicas=$2 pods=$3 pod
-  jq -e --arg image "$image" --argjson replicas "$replicas" --arg profile "$scenario" '
+  local image=$1 replicas=$2 pods=$3 reported_image=$4 pod
+  jq -e --arg image "$image" --argjson replicas "$replicas" --arg profile "$scenario" --arg reported_image "$reported_image" '
+    def require($check; $message): if $check then . else error($message) end;
     def read_only_mount($name): any(.volumeMounts[]?; .name == $name and .readOnly == true);
     def no_migration_mount: all(.volumeMounts[]?; .name != "migration-database");
-    def completed_init($name; $image_id): any(.status.initContainerStatuses[]?;
-      .name == $name and .state.terminated.exitCode == 0 and .imageID == $image_id);
     def has_authn_marker: .metadata.labels["install.kaname.cloud/instance"] as $uid |
       any(.spec.volumes[]?; .name == "authn-ready" and .secret.secretName == "kaname-authn" and
         .secret.items == [{key:("ready-" + $uid),path:"ready"}]);
-    .items | length == $replicas and ([.[].spec.nodeName] | unique | length) == $replicas and all(.[];
+    .items |
+    require(length == $replicas; "Expected \($replicas) current API Pods, found \(length)") |
+    ([.[].spec.nodeName | strings | select(length > 0)] | unique | length) as $nodes |
+    require($nodes == $replicas; "Expected current API Pods on \($replicas) distinct nodes, found \($nodes)") |
+    all(.[];
+      . as $pod |
       ([.status.containerStatuses[]? | select(.name == "kaname" and .ready) | .imageID] | first) as $image_id |
-      ($image_id | type == "string" and length > 0) and
-      .spec.serviceAccountName == "kaname-api" and .spec.automountServiceAccountToken == false and
-      any(.spec.volumes[]?; .name == "db-check" and .emptyDir.medium == "Memory") and
-      (if $profile == "external-csi" or $profile == "own" then all(.spec.volumes[]?; .name != "authn-ready") else has_authn_marker end) and
+      require(any(.status.conditions[]?; .type == "Ready" and .status == "True") and ($image_id | type == "string" and length > 0);
+        "A current API Pod is not ready with a reported image ID") |
+      require($image_id == $reported_image; "The KanameInstallation image ID differs from a ready API Pod") |
+      require(all("db-check", "initialize-db"; . as $name |
+        any($pod.status.initContainerStatuses[]?; .name == $name and .state.terminated.exitCode == 0));
+        "A database init container did not exit successfully") |
+      require(all("db-check", "initialize-db"; . as $name |
+        any($pod.status.initContainerStatuses[]?; .name == $name and .imageID == $image_id));
+        "A database init container reports a different image ID from Kaname") |
+      require(.spec.serviceAccountName == "kaname-api" and .spec.automountServiceAccountToken == false and
+        any(.spec.volumes[]?; .name == "db-check" and .emptyDir.medium == "Memory") and
+        (if $profile == "external-csi" or $profile == "own" then all(.spec.volumes[]?; .name != "authn-ready") else has_authn_marker end);
+        "A current API Pod has unexpected service account or database check volumes") |
       ([.spec.initContainers[]?.name] == ["install-launcher", "db-check", "initialize-db"]) and
       all(.spec.initContainers[]; .restartPolicy == null) and
       (.spec.initContainers[0] | no_migration_mount) and
@@ -264,12 +292,15 @@ assert_api_pods() {
         all(.volumeMounts[]; .name != "database" and .name != "authn") and
         (if $profile == "external-csi" or $profile == "own" then all(.volumeMounts[]; .name != "authn-ready")
          else read_only_mount("authn-ready") end)) and
-      completed_init("db-check"; $image_id) and completed_init("initialize-db"; $image_id) and
       all(.spec.containers[]; no_migration_mount) and
       any(.spec.containers[]; .name == "kaname" and .image == $image and
-        read_only_mount("database") and read_only_mount("role-writer")))' <<< "$pods" >/dev/null
+        read_only_mount("database") and read_only_mount("role-writer"))) |
+    require(.; "A current API Pod has unexpected init order, image references, commands or mounts")' <<< "$pods" >/dev/null || return
   for pod in $(jq -r '.items[].metadata.name' <<< "$pods"); do
-    test "$(kn exec "$pod" -c kaname -- cat /etc/kacho/image-revision)" = "$revision"
+    if [[ $(kn exec "$pod" -c kaname -- cat /etc/kacho/image-revision) != "$revision" ]]; then
+      echo 'A current API container did not report the expected build revision' >&2
+      return 1
+    fi
   done
 }
 
@@ -283,7 +314,7 @@ assert_no_installation_jobs() {
 }
 
 assert_provenance() {
-  local installation uid pods
+  local installation uid reported_image deployment pods
   installation=$(kn get kanameinstallation/kaname -o json)
   uid=$(jq -er '.metadata.uid' <<< "$installation")
   jq -e '
@@ -291,8 +322,11 @@ assert_provenance() {
     all(.status.inventory[]; .kind != "Job") and
     all(("DatabaseReady", "MigrationsReady", "Ready"); . as $condition |
       $installation.status.conditions | any(.[]; .type == $condition and .status == "True" and .observedGeneration == $generation))' <<< "$installation" >/dev/null
-  pods=$(api_pods_for_current_revision "$uid")
-  assert_api_pods "$product_image" "$api_replicas" "$pods"
+  reported_image=$(jq -er '.status.image // error("KanameInstallation did not report the deployed image ID")' <<< "$installation")
+  deployment=$(kn get deploy/kaname-api -o json)
+  assert_api_deployment "$product_image" "$api_replicas" "$deployment"
+  pods=$(api_pods_for_current_revision "$uid" "$deployment")
+  assert_api_pods "$product_image" "$api_replicas" "$pods" "$reported_image"
   assert_no_installation_jobs "$uid"
   if [[ $profile = cnpg* ]]; then
     local replicas=1
@@ -397,8 +431,8 @@ wait_current_installation() {
   for ((attempt=0; attempt<120; attempt++)); do
     assert_no_installation_jobs "$uid"
     current=$(kn get kanameinstallation/kaname -o json)
-    if jq -e --argjson generation "$generation" '
-      .status.observedGeneration == $generation and
+    if jq -e --arg uid "$uid" --argjson generation "$generation" '
+      .metadata.uid == $uid and .metadata.generation == $generation and .status.observedGeneration == $generation and
       any(.status.conditions[]; .type == "Ready" and .status == "True" and .observedGeneration == $generation)
     ' <<< "$current" >/dev/null; then
       return 0
@@ -413,7 +447,7 @@ verify_lifecycle() {
   [[ $profile = cnpg ]] || exit 2
   assert_kind_context
   assert_provenance
-  local uid database keys custom_image metrics_source override_pods
+  local uid database keys custom_image metrics_source deployment override_pods reported_image release_id override_id
   uid=$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')
   database=$(kn get clusters.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.metadata.uid}')
   keys=$(kn get secret/kaname-authn -o 'jsonpath={.metadata.uid}')
@@ -436,6 +470,7 @@ verify_lifecycle() {
   custom_image="kaname:override-$revision"
   docker image tag "$product_image" "$custom_image"
   kind load docker-image --name "$cluster" "$custom_image"
+  stamp 'Starting the API image override at one replica'
   kn patch kanameinstallation/kaname --type=json --patch "$(jq -cn --arg image "$custom_image" '[
     {op:"replace", path:"/spec/replicas", value:1},
     {op:"add", path:"/spec/image", value:$image},
@@ -447,18 +482,22 @@ verify_lifecycle() {
     return 1
   fi
   kn wait --for=delete certificate/kaname-metrics secret/kaname-metrics-tls --timeout=2m
-  kn get deploy/kaname-api -o json | jq -e --arg image "$custom_image" '
-    .status.readyReplicas == 1 and any(.spec.template.spec.containers[]; .name == "kaname" and .image == $image)
-  ' >/dev/null
-  # Kind may assign a different repository digest when importing an alias of
-  # the same image. Verify the loaded content and the actual running image ID.
-  test "$(docker image inspect --format '{{.Id}}' "$custom_image")" = "$(docker image inspect --format '{{.Id}}' "$product_image")"
-  override_pods=$(api_pods_for_current_revision "$uid")
-  assert_api_pods "$custom_image" 1 "$override_pods"
+  deployment=$(kn get deploy/kaname-api -o json)
+  assert_api_deployment "$custom_image" 1 "$deployment"
+  # Docker identifies the alias's image config. Kubernetes reports the running
+  # image ID, which can use a repository digest after a Kind import.
+  release_id=$(docker image inspect --format '{{.Id}}' "$product_image")
+  override_id=$(docker image inspect --format '{{.Id}}' "$custom_image")
+  if [[ -z $release_id || $override_id != "$release_id" ]]; then
+    echo 'The override tag does not refer to the loaded release image in Docker' >&2
+    return 1
+  fi
+  reported_image=$(kn get kanameinstallation/kaname -o 'jsonpath={.status.image}')
+  override_pods=$(api_pods_for_current_revision "$uid" "$deployment")
+  assert_api_pods "$custom_image" 1 "$override_pods" "$reported_image"
   assert_no_installation_jobs "$uid"
-  test "$(kn get kanameinstallation/kaname -o 'jsonpath={.status.image}')" = \
-    "$(jq -er '.items[0].status.containerStatuses[] | select(.name == "kaname").imageID' <<< "$override_pods")"
 
+  stamp 'Restoring the release API image and two replicas'
   kn patch kanameinstallation/kaname --type=json --patch "$(jq -cn --argjson source "$metrics_source" '[
     {op:"replace", path:"/spec/replicas", value:2},
     {op:"remove", path:"/spec/image"},
