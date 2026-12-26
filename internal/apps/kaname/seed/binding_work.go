@@ -150,8 +150,11 @@ func (r *BackfillRunner) runDistributed(ctx context.Context, trigger string) (Ba
 			return BackfillResult{}, err
 		}
 		if done {
+			if res.BindingsFailed > 0 {
+				err = fmt.Errorf("backfill: %d of %d bindings not converged, first %s", res.BindingsFailed, res.BindingsExamined, res.FailedBindings[0])
+			}
 			if !res.Executed {
-				return res, nil
+				return res, err
 			}
 			res.Chunks = (res.BindingsExamined + r.chunkSize - 1) / r.chunkSize
 			for outcome, n := range map[string]int{
@@ -162,9 +165,6 @@ func (r *BackfillRunner) runDistributed(ctx context.Context, trigger string) (Ba
 				for range n {
 					r.observe(outcome)
 				}
-			}
-			if res.BindingsFailed > 0 {
-				err = fmt.Errorf("backfill: %d of %d bindings not converged, first %s", res.BindingsFailed, res.BindingsExamined, res.FailedBindings[0])
 			}
 			r.logCensus(ctx, res, err, pass.Trigger, pass.Started)
 			return res, err

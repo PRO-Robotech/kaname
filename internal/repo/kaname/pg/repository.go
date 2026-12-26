@@ -120,8 +120,8 @@ func (r *Repository) BindingCreationReconcileSent(ctx context.Context, bindingID
 		SELECT 1 FROM kaname.resource_reconcile_outbox o
 		WHERE o.id = $1 AND o.object_type = 'iam.accessBinding' AND o.object_id = $2
 		  AND o.event_type = $3 AND o.sent_at IS NOT NULL
-		  AND NOT EXISTS(SELECT FROM kaname.binding_reconcile_event e WHERE e.binding_id=o.object_id
-		      AND e.event_id=o.id AND NOT e.reconciled)
+		  AND EXISTS(SELECT FROM kaname.binding_reconcile_event e WHERE e.binding_id=o.object_id
+		      AND e.event_id=o.id AND e.reconciled)
 	)`, eventID, bindingID, reconcile_outbox.EventUpsert).Scan(&sent)
 	return sent, err
 }

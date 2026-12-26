@@ -259,11 +259,24 @@ func (w *ReconcileWorker) drain(ctx context.Context) {
 			w.recordFailure(ctx, e, err)
 			continue // leave event unsent → re-delivered next drain (idempotent)
 		}
-		if err := w.queue.MarkReconcileEventSent(ctx, e.ID); err != nil {
+		if err := w.ackSynchronousEvent(ctx, e); err != nil {
 			w.logger.WarnContext(ctx, "reconcile mark-sent failed",
 				slog.Int64("event_id", e.ID), slog.Any("err", err))
 		}
 	}
+}
+
+// Only this path has just completed both operations synchronously. A plain
+// sent_at from an earlier distributed worker proves only the object pass.
+func (w *ReconcileWorker) ackSynchronousEvent(ctx context.Context, e reconcile_outbox.Event) error {
+	if e.ObjectType == "iam.accessBinding" && e.EventType == reconcile_outbox.EventUpsert {
+		if queue, ok := w.queue.(interface {
+			MarkBindingAndObjectReconciled(context.Context, int64, string) error
+		}); ok {
+			return queue.MarkBindingAndObjectReconciled(ctx, e.ID, e.ObjectID)
+		}
+	}
+	return w.queue.MarkReconcileEventSent(ctx, e.ID)
 }
 
 func (w *ReconcileWorker) reconcileEvent(ctx context.Context, e reconcile_outbox.Event) (err error, deferEvent bool) {

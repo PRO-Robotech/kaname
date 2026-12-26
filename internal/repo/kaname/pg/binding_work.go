@@ -333,7 +333,8 @@ func (q *BindingWorkQueue) ReadBindingPass(ctx context.Context, p seed.BindingPa
 		res.Executed = tag.RowsAffected() == 1 && p.Size > 0
 	}
 	if err := q.pool.QueryRow(ctx, `SELECT fingerprint FROM kaname.binding_reconcile_report
-		WHERE pass_id=$1 AND expected=$2 AND examined=$2 AND converged=$3 AND deferred=$4 AND failed=$5`,
+		WHERE pass_id=$1 AND expected=$2 AND examined=$2 AND converged=$3 AND deferred=$4 AND failed=$5
+		  AND witnessed=converged+deferred`,
 		p.ID, p.Size, res.BindingsReconciled, res.BindingsDeferred, res.BindingsFailed).Scan(&res.BindingFingerprint); err != nil {
 		return seed.BackfillResult{}, false, fmt.Errorf("binding pass report inconsistent: %w", err)
 	}

@@ -2051,6 +2051,22 @@ func (a *ReconcileAdapter) MarkReconcileEventSent(ctx context.Context, id int64)
 	return tx.Commit(ctx)
 }
 
+// MarkBindingAndObjectReconciled is the synchronous consumer's positive
+// proof. Never infer it from a missing event row during a mixed rollout.
+func (a *ReconcileAdapter) MarkBindingAndObjectReconciled(ctx context.Context, id int64, binding string) error {
+	return pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE kaname.resource_reconcile_outbox SET sent_at=clock_timestamp()
+			WHERE id=$1 AND object_id=$2 AND object_type='iam.accessBinding' AND event_type='mirror.upsert'
+			  AND sent_at IS NULL`, id, binding)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO kaname.binding_reconcile_event(binding_id,event_id,reconciled)
+			VALUES ($1,$2,true) ON CONFLICT (binding_id,event_id) DO UPDATE SET reconciled=true`, binding, id)
+		return err
+	})
+}
+
 // DeferReconcileEvent сохраняет событие для следующей проверки текущего поколения.
 func (a *ReconcileAdapter) DeferReconcileEvent(ctx context.Context, id int64) error {
 	return reconcile_outbox.DeferPending(ctx, a.pool, id)

@@ -25,7 +25,6 @@ func TestBindingCreationWaitsForBothPasses(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(r.ctx))
 	q := kanamepg.NewBindingWorkQueue(r.runtime, "consumer")
-	require.NoError(t, q.RequestBinding(r.ctx, id, event))
 	sent := func(expect bool) {
 		t.Helper()
 		got, err := r.repo.BindingCreationReconcileSent(r.ctx, id, event)
@@ -35,6 +34,8 @@ func TestBindingCreationWaitsForBothPasses(t *testing.T) {
 	sent(false)
 	adapter := kanamepg.NewReconcileAdapter(r.runtime, rolePolicyCatalog(t, r))
 	require.NoError(t, adapter.MarkReconcileEventSent(r.ctx, event))
+	sent(false) // A pre-ledger consumer may have acknowledged just the object.
+	require.NoError(t, q.RequestBinding(r.ctx, id, event))
 	sent(false)
 	job, err := q.ClaimBinding(r.ctx, time.Minute)
 	require.NoError(t, err)
@@ -171,6 +172,11 @@ func TestBindingWorkActiveActive(t *testing.T) {
 		JOIN kaname.binding_reconcile_completion a ON a.binding_id=c.binding_id AND a.generation=c.observed_generation
 		WHERE c.pass_id=$1 AND c.generation<=a.generation AND c.result=a.outcome`, pass.ID).Scan(&witnessed))
 	require.Equal(t, pass.Size, witnessed)
+	_, err = r.admin.Exec(ctx, `UPDATE kaname.binding_reconcile_report SET witnessed=witnessed-1 WHERE pass_id=$1`, pass.ID)
+	require.NoError(t, err)
+	_, done, err = b.ReadBindingPass(ctx, pass)
+	require.ErrorContains(t, err, "report inconsistent")
+	require.False(t, done)
 }
 
 func TestBindingCompletionCoversOnlyCommittedRange(t *testing.T) {
