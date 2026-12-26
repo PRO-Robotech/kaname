@@ -6,6 +6,7 @@
 
 from importlib.util import module_from_spec, spec_from_file_location
 import json
+from itertools import cycle
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -49,10 +50,10 @@ class ReceiptTest(unittest.TestCase):
         receipt = active.Receipt("a" * 40)
         for phase, (count, pods) in active.PHASES.items():
             receipt.begin(phase)
-            for pod in sorted(pods):
-                receipt.record(pod, 200)
-            for _ in range(count - len(pods)):
-                receipt.record(sorted(pods)[0], 200)
+            aliases = cycle(sorted(pods))
+            for status, occurrences in active.PHASE_OUTCOMES.get(phase, {200: count}).items():
+                for _ in range(occurrences):
+                    receipt.record(next(aliases), status)
         receipt.replaced("A", "A2")
         receipt.replaced("B", "B2")
         return receipt
@@ -96,6 +97,18 @@ class ReceiptTest(unittest.TestCase):
         with self.assertRaises(journey.Failed) as failure:
             receipt.finish()
         self.assertNotIn(private, str(failure.exception))
+
+    def test_rejects_missing_refusal_even_with_the_same_pods_and_request_count(self):
+        for phase in active.PHASE_OUTCOMES:
+            receipt = self.complete()
+            observed = receipt.observations[phase]
+            pod = next(alias for (alias, status) in observed if status == 401)
+            observed[pod, 401] -= 1
+            if observed[pod, 401] == 0:
+                del observed[pod, 401]
+            observed[pod, 200] += 1
+            with self.subTest(phase=phase), self.assertRaises(journey.Failed):
+                receipt.finish()
 
 
 class CeremonyTest(unittest.TestCase):
@@ -143,6 +156,23 @@ class CeremonyTest(unittest.TestCase):
         self.assertIs(denied.refused(), denied)
         with self.assertRaises(journey.Failed):
             reply("recovery refused", 401, {"code": 16}, ["kaname_session=private; Path=/"]).refused()
+
+    def test_client_assertion_refusal_has_no_credentials_and_machine_grant_has_no_refresh_token(self):
+        service, key_id = "synthetic-service", "synthetic-key"
+        claims = {"sub": service, "kaname_principal_type": "service_account", "kaname_sa_key_id": key_id}
+        access = f"synthetic.{journey.b64u(json.dumps(claims).encode())}.signature"
+        granted = {"access_token": access, "token_type": "Bearer", "expires_in": 900}
+        self.assertEqual(journey.machine_access(reply("issued", 200, granted), service, key_id), access)
+        for other_service, other_key, fields in (
+                ("other", key_id, granted), (service, "other", granted),
+                (service, key_id, {**granted, "refresh_token": "private"})):
+            with self.subTest(other_service=other_service, other_key=other_key), self.assertRaises(journey.Failed) as error:
+                journey.machine_access(reply("issued", 200, fields), other_service, other_key)
+            self.assertNotIn("private", str(error.exception))
+        journey.invalid_client(reply("refused", 401, {"error": "invalid_client"}))
+        with self.assertRaises(journey.Failed) as error:
+            journey.invalid_client(reply("refused", 401, {"error": "invalid_client", "access_token": "private"}))
+        self.assertNotIn("private", str(error.exception))
 
 
 if __name__ == "__main__":

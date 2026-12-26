@@ -17,16 +17,21 @@ from urllib.parse import parse_qs, quote, urlencode
 
 from seed_ceremony import STATE_BYTES, TOTP_STEP_S, b64u, token_claims, totp
 from seed_login_lane import CSRF, FORM_COOKIE, LOGIN, REGISTER, SESSION_COOKIE, VERIFY_CONFIRM, cookie_value
-from seed_own_stand import LETTER_BUDGET_S, LETTER_POLL_S, code_of
+from seed_own_stand import ASSERTION_TYPE, LETTER_BUDGET_S, LETTER_POLL_S, code_of, sign_client_assertion
 
 SESSIONS = "/iam/v1/auth/sessions"
+SESSION_END = SESSIONS + "/end"
 RECOVERY = "/iam/v1/auth/recovery"
 LOGOUT = "/iam/v1/auth/logout"
 MFA = "/iam/v1/auth/second-factor"
+STEP_UP = "/iam/v1/auth/step-up"
 TOKEN = "/iam/v1/token"
 AUTHORIZE = "/iam/v1/authorize"
 ME = "/iam/v1/me"
 JWKS = "/.well-known/kaname/jwks.json"
+ISSUER = "https://kaname.example.test"
+FEDERATED_GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+VERDICT_CACHE_S = 30
 
 
 class Failed(Exception):
@@ -204,6 +209,9 @@ def recover(a, b, c, mailbox, email, password, user, previous):
     carrier = issued(winner, user=user)
     current(b, "recovered session on request pod", carrier)
     inactive(b, "old cookie denied after recovery", previous)
+    repeated = form(c, "same recovery request form", "recovery-complete")
+    submit(b, "same recovery code and password denied", RECOVERY + "/complete", repeated,
+           email=email, code=code, newPassword=candidates[index]).refused()
     for label, secret in (("old", password), ("losing", candidates[1 - index])):
         context = form(c, f"{label} password login form", "login")
         submit(b, f"{label} password denied", LOGIN, context, email=email, password=secret).refused()
@@ -403,6 +411,202 @@ def check_mfa(b, c, d, env, email, password, user):
     form_code = authorization(d, "authorization for raised session", env, raised)
     access, _ = pair(token(b, "exchange for raised session", env, form_code))
     read_identity(c, "level-two token accepted", access, user, email, level="2")
+    return raised, access, codes
+
+
+def check_backup_code(b, c, d, env, email, password, user, codes):
+    inputs = []
+    for maker, processor in ((b, c), (c, d)):
+        context = form(maker, "backup-code login form", "login")
+        inputs.append(issued(submit(processor, "password login before backup code", LOGIN, context,
+                                    email=email, password=password), user=user))
+    require(inputs[0] != inputs[1], "Backup-code race did not start with two sessions")
+    first = form(b, "first backup-code step-up form", "step-up", inputs[0])
+    second = form(d, "second backup-code step-up form", "step-up", inputs[1])
+    replies = race(lambda: submit(c, "first backup-code step-up", STEP_UP, first,
+                                  method="lookup_secret", code=codes[0]),
+                   lambda: submit(d, "second backup-code step-up", STEP_UP, second,
+                                  method="lookup_secret", code=codes[0]))
+    index, winner = single_winner(replies, lambda reply: reply.refused())
+    target = issued(winner, level="2")
+    usage = winner.document().get("backupCodeSet", {})
+    require(target != inputs[index] and usage.get("remaining") == len(codes) - 1 and usage.get("total") == len(codes),
+            "The backup-code winner did not rotate the session and consume exactly one code")
+    inactive(b, "backup-code winner's previous cookie denied", inputs[index])
+    target_id = current(d, "backup-code winner session visible", target)
+
+    again = form(c, "backup-code retry form on losing session", "step-up", inputs[1 - index])
+    submit(b, "backup-code replay denied for the other session", STEP_UP, again,
+           method="lookup_secret", code=codes[0]).refused()
+    status = lane(d, "backup-code consumption visible on another pod", "GET", MFA,
+                  cookies={SESSION_COOKIE: target}).expect(200).document()
+    remaining = status.get("backupCodeSet", {})
+    require(remaining.get("remaining") == usage["remaining"] and remaining.get("total") == usage["total"],
+            "The backup-code replay changed the remaining set")
+
+    code = authorization(b, "authorization after backup-code step-up", env, target)
+    access, renewal = pair(token(d, "exchange after backup-code step-up", env, code))
+    claim = token_claims(access)
+    require(claim.get("sub") == user and str(claim.get("acr")) == "2", "Backup-code exchange did not issue a level-two token")
+    return target, target_id, access, renewal
+
+
+def check_targeted_end(b, c, d, env, controller, control_access, target, account, user, email):
+    bearer, session_id, access, renewal = target
+    route = "/iam/v1/accounts/" + account
+    first = form(b, "first selected-session end form", "session-end", controller)
+    second = form(c, "second selected-session end form", "session-end", controller)
+    warmed = {pod: pod.instance_id() for pod in (c, d)}
+    start = time.monotonic()
+    for pod in warmed:
+        allowed_account(pod, "target session authorized before selected end", route, access, account)
+    allowed_account(d, "separate session authorized before selected end", route, control_access, account)
+
+    def refused(reply):
+        reply.refused(404, 5, "SESSION_NOT_FOUND")
+
+    replies = race(lambda: submit(b, "first selected-session end", SESSION_END, first, sessionId=session_id),
+                   lambda: submit(c, "second selected-session end", SESSION_END, second, sessionId=session_id))
+    _, winner = single_winner(replies, refused)
+    require(winner.document() == {"ended": True} and not winner.carrier(), "Selected end changed the acting cookie")
+    for pod, instance in warmed.items():
+        access_denied(pod, "warmed peer denied selected session token", route, access)
+        require(pod.instance_id() == instance, "Selected revocation restarted a previously warmed peer")
+    require(time.monotonic() - start < VERDICT_CACHE_S, "Selected revocation did not reach the warmed peers inside the cache window")
+
+    inactive(b, "selected session cookie denied", bearer)
+    refused(submit(d, "same selected-session end denied", SESSION_END, first, sessionId=session_id))
+    invalid_grant(refresh(c, "selected session refresh denied", env, renewal))
+    read_identity(b, "separate level-two token survives selected end", control_access, user, email, level="2")
+    current(d, "acting session survives selected end", controller)
+
+
+def machine_exchange(pod, step, proof):
+    status, _, raw = pod.front.http(pod.front.issuance + TOKEN, method="POST", form={"audience": ISSUER, **proof})
+    pod.record(step, status)
+    return Reply(step, status, raw, [])
+
+
+def invalid_client(reply):
+    require(reply.expect(401).document() == {"error": "invalid_client"}, f"{reply.step} did not deny the client assertion")
+
+
+def machine_access(reply, service, key_id):
+    doc = reply.expect(200).document()
+    access = doc.get("access_token")
+    require(isinstance(access, str) and access and doc.get("token_type", "").lower() == "bearer"
+            and type(doc.get("expires_in")) is int and doc["expires_in"] > 0 and "refresh_token" not in doc,
+            f"{reply.step} did not issue a machine bearer")
+    claims = token_claims(access)
+    require(claims.get("sub") == service and claims.get("kaname_principal_type") == "service_account"
+            and claims.get("kaname_sa_key_id") == key_id, f"{reply.step} issued the wrong service identity")
+    return access
+
+
+def machine_identity(pod, step, bearer, service):
+    status, doc = pod.front.json("GET", ME, bearer)
+    pod.record(step, status)
+    require(status == 200 and doc.get("subject") == "service_account:" + service and doc.get("systemAdmin") is not True,
+            f"{step} did not authenticate the synthetic service account")
+
+
+def check_machine_grant(b, c, d, admin, path, service, key_id, proof):
+    shared_proof = proof()
+    replies = race(lambda: machine_exchange(b, "first concurrent machine grant", shared_proof),
+                   lambda: machine_exchange(c, "second concurrent machine grant", shared_proof))
+    _, winner = single_winner(replies, invalid_client)
+    access = machine_access(winner, service, key_id)
+    invalid_client(machine_exchange(d, "same proof refused on third pod", shared_proof))
+    machine_identity(c, "machine token admitted on first peer", access, service)
+    machine_identity(d, "machine token admitted on second peer", access, service)
+    independent = machine_access(machine_exchange(d, "fresh proof for the same key succeeds", proof()), service, key_id)
+    machine_identity(d, "fresh machine token admitted before key revocation", independent, service)
+
+    b.operation("revoke machine grant key", "DELETE", path + "/keys/" + key_id, admin, None)
+    access_denied(c, "machine token denied on first warmed peer after key revocation", ME, access)
+    access_denied(d, "machine token denied on second warmed peer after key revocation", ME, access)
+    access_denied(d, "fresh machine token denied after key revocation", ME, independent)
+    invalid_client(machine_exchange(c, "fresh proof with revoked key denied", proof()))
+    status, listing = c.front.json("GET", path + "/keys", admin)
+    c.record("revoked key absent from peer listing", status)
+    require(status == 200 and not listing.get("keys") and not listing.get("nextPageToken"), "The revoked key remained visible")
+
+
+def check_client_assertion(b, c, d, admin, account):
+    created = b.operation("create service account", "POST", "/iam/v1/serviceAccounts", admin,
+                          {"accountId": account, "name": "aa08-" + secrets.token_hex(6)})
+    service = created.get("id")
+    require(isinstance(service, str) and re.fullmatch(r"sva[a-z0-9]{17}", service),
+            "Service account creation did not identify the service account")
+    path = "/iam/v1/serviceAccounts/" + service
+    status, row = c.front.json("GET", path, admin)
+    c.record("service account visible in owned account", status)
+    require(status == 200 and row.get("id") == service and row.get("accountId") == account,
+            "Service account creation returned a different account")
+    status, key_operation = d.front.json("POST", path + "/keys", admin, body={"description": "AA-08", "ttlSeconds": 900})
+    d.record("issue client assertion key", status)
+    operation_id = key_operation.get("id")
+    require(status == 200 and isinstance(operation_id, str) and re.fullmatch(r"iop[a-z0-9]+", operation_id)
+            and key_operation.get("done") is True and "error" not in key_operation,
+            "Client assertion key issuance did not complete")
+    issued = key_operation.get("response", {})
+    key_id = issued.get("keyId")
+    private = issued.get("privateKeyPem")
+    require(isinstance(key_id, str) and re.fullmatch(r"soc[a-z0-9]{17}", key_id) and issued.get("clientId") == key_id
+            and issued.get("key", {}).get("svaId") == service and isinstance(private, str) and private,
+            "Key issuance did not return the one-time material for the service account")
+    status, receipt = c.front.json("GET", "/operations/" + operation_id, admin)
+    c.record("completed key issuance receipt on peer", status)
+    require(status == 200 and receipt.get("id") == operation_id and receipt.get("done") is True
+            and receipt.get("response") == {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}},
+            "The cross-pod key issuance receipt did not redact the one-time key material")
+
+    def proof():
+        return {"grant_type": "client_credentials", "client_assertion_type": ASSERTION_TYPE,
+                "client_assertion": sign_client_assertion(key_id, private, key_id, ISSUER)}
+
+    check_machine_grant(b, c, d, admin, path, service, key_id, proof)
+    return service, path
+
+
+def check_federated_assertion(b, c, d, admin, service, path):
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, utils
+
+    issuer = f"https://aa08-{secrets.token_hex(8)}.invalid"
+    subject = "workload:aa08"
+    signer = ec.generate_private_key(ec.SECP256R1())
+    public = signer.public_key().public_bytes(serialization.Encoding.PEM,
+                                              serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+    receipt = d.operation("register federated issuer", "POST", path + "/keys", admin, {
+        "description": "AA-08 federation", "ttlSeconds": 900, "trustedSubjects": [{
+            "issuer": issuer, "subjectPattern": "^" + subject + "$", "publicKeyPem": public, "keyAlgorithm": "ES256",
+        }],
+    })
+    require(not any(receipt.get(field) for field in ("privateKeyPem", "publicKeyPem", "secret", "clientSecret")),
+            "Federated registration issued unexpected key material")
+    status, listing = c.front.json("GET", path + "/keys", admin)
+    c.record("federated key visible on peer", status)
+    keys = listing.get("keys", [])
+    require(status == 200 and len(keys) == 1 and isinstance(keys[0], dict)
+            and not listing.get("nextPageToken"), "Federated registration was not visible to a peer")
+    key_id = keys[0].get("id")
+    require(isinstance(key_id, str) and re.fullmatch(r"soc[a-z0-9]{17}", key_id) and keys[0].get("svaId") == service
+            and keys[0].get("credentialKind") == "CREDENTIAL_KIND_FEDERATED",
+            "The peer did not report a federated key for the service account")
+
+    def proof():
+        now = int(time.time())
+        header = {"alg": "ES256", "typ": "JWT"}
+        claims = {"iss": issuer, "sub": subject, "aud": ISSUER, "iat": now, "exp": now + 120,
+                  "jti": secrets.token_hex(16)}
+        content = ".".join(b64u(json.dumps(part, separators=(",", ":")).encode()) for part in (header, claims))
+        signature = signer.sign(content.encode("ascii"), ec.ECDSA(hashes.SHA256()))
+        r, s = utils.decode_dss_signature(signature)
+        assertion = content + "." + b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+        return {"grant_type": FEDERATED_GRANT, "assertion": assertion}
+
+    check_machine_grant(b, c, d, admin, path, service, key_id, proof)
 
 
 def run(pods, env, mailbox, delete, replace, retire, phase):
@@ -474,6 +678,14 @@ def run(pods, env, mailbox, delete, replace, retire, phase):
     require(repeated.carrier() == "" and repeated.document() == {}, "Repeated logout did not preserve its public outcome")
     inactive(d, "repeated logout still denies old cookie", signed_in)
     phase("mfa")
-    check_mfa(b, c, d, env, email, password, user)
+    raised, admin, codes = check_mfa(b, c, d, env, email, password, user)
+    phase("backup_code")
+    target = check_backup_code(b, c, d, env, email, password, user, codes)
+    phase("selected_session_end")
+    check_targeted_end(b, c, d, env, raised, admin, target, account, user, email)
+    phase("client_assertion")
+    service, path = check_client_assertion(b, c, d, admin, account)
+    phase("federated_assertion")
+    check_federated_assertion(b, c, d, admin, service, path)
     failures = ([str(replay_failure)] if replay_failure is not None else []) + logout_failures
     require(not failures, " | ".join(failures))

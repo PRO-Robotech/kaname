@@ -18,6 +18,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 
@@ -42,15 +43,26 @@ POD_UID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SHA = re.compile(r"[0-9a-f]{40}")
 PHASES = {
     "mail_confirmation": (11, set("ABC")),
-    "recovery": (12, set("ABC")),
+    "recovery": (14, set("ABC")),
     "session_handoff": (10, {"A", "B", "C", "A2"}),
     "oauth_replay": (16, {"B", "C", "A2"}),
     "key_rotation": (14, {"B", "C", "A2"}),
     "revocation": (20, {"B", "C", "A2", "B2"}),
     "mfa": (14, {"B2", "C", "A2"}),
+    "backup_code": (15, {"B2", "C", "A2"}),
+    "selected_session_end": (14, {"B2", "C", "A2"}),
+    "client_assertion": (17, {"B2", "C", "A2"}),
+    "federated_assertion": (15, {"B2", "C", "A2"}),
 }
 REPLACEMENTS = (("A", "A2"), ("B", "B2"))
-HTTP_STATUSES = {200, 302, 400, 401, 403, 409}
+HTTP_STATUSES = {200, 302, 400, 401, 403, 404, 409}
+PHASE_OUTCOMES = {
+    "recovery": {200: 9, 401: 5},
+    "backup_code": {200: 11, 302: 1, 401: 3},
+    "selected_session_end": {200: 8, 400: 1, 401: 3, 404: 2},
+    "client_assertion": {200: 11, 401: 6},
+    "federated_assertion": {200: 9, 401: 6},
+}
 
 
 class Receipt:
@@ -86,6 +98,11 @@ class Receipt:
                             and sum(observed.values()) == expected_count
                             and all(type(status) is int and status in HTTP_STATUSES and type(count) is int and count > 0
                                     for (_, status), count in observed.items()), "Invalid session phase evidence")
+            if phase in PHASE_OUTCOMES:
+                outcomes = Counter()
+                for (_, status), count in observed.items():
+                    outcomes[status] += count
+                journey.require(outcomes == PHASE_OUTCOMES[phase], "Invalid session phase outcomes")
             phases.append({"phase": phase, "status": "passed", "requests": [
                 {"pod": alias, "http": status, "count": count} for (alias, status), count in sorted(observed.items())
             ]})
@@ -173,6 +190,11 @@ class Pod:
         journey.require(pod["metadata"]["uid"] == self.uid and len(listeners) == 1 and listeners[0],
                         f"Could not verify the serving process on {self.alias}")
         return listeners[0]
+
+    def operation(self, step, method, path, bearer, body):
+        _, result = rights.operation(self.front, method, path, bearer, body, time.monotonic() + 30)
+        self.record(step, 200)
+        return result
 
     def record(self, step, status):
         print(f"AA-08 {step} on {self.alias} returned HTTP {status}", file=sys.stderr, flush=True)
