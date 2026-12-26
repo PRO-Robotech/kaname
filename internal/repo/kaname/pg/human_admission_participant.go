@@ -20,6 +20,7 @@ type HumanAdmissionParticipant struct {
 	bundle               *granteffect.Bundle
 	personal             *Repository
 	parallelRegistration bool
+	orderedRegistration  bool
 }
 
 func NewHumanAdmissionParticipant(ctx context.Context, repo *Repository, bundle *granteffect.Bundle) (*HumanAdmissionParticipant, error) {
@@ -32,11 +33,11 @@ func NewHumanAdmissionParticipant(ctx context.Context, repo *Repository, bundle 
 	if err := repo.ValidateAuthorityRuntime(ctx); err != nil {
 		return nil, err
 	}
-	parallelRegistration, err := validateParallelRegistrationEntry(ctx, repo.master)
+	parallelRegistration, ordered, err := validateParallelRegistrationEntry(ctx, repo.master)
 	if err != nil {
 		return nil, err
 	}
-	return &HumanAdmissionParticipant{repo: repo, bundle: bundle, parallelRegistration: parallelRegistration}, nil
+	return &HumanAdmissionParticipant{repo: repo, bundle: bundle, parallelRegistration: parallelRegistration, orderedRegistration: ordered}, nil
 }
 
 // Настройка копии сохраняет исходное хранилище и явно помнит даже выбор nil.

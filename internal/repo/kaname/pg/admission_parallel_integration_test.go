@@ -180,8 +180,10 @@ func TestParallelHumanRegistrationSameAddress(t *testing.T) {
 		err := r.admin.QueryRow(ctx, `SELECT EXISTS(
 			SELECT FROM pg_locks h JOIN pg_locks w
 			  ON (h.locktype,h.database,h.classid,h.objid,h.objsubid)=(w.locktype,w.database,w.classid,w.objid,w.objsubid)
-			WHERE h.locktype='advisory' AND h.classid=1262569340::oid AND h.objsubid=2
+			WHERE h.locktype='advisory' AND h.classid=1262569343::oid AND h.objsubid=2
 			  AND h.objid=(hashtext('email:'||lower($1))::bigint & 4294967295)::oid
+			  AND EXISTS(SELECT FROM pg_locks v1 WHERE v1.pid=h.pid AND v1.locktype='advisory'
+			    AND v1.classid=1262569340 AND v1.objid=h.objid AND v1.objsubid=2 AND v1.granted)
 			  AND h.granted AND NOT w.granted AND h.pid=ANY(pg_blocking_pids(w.pid)))`, address).Scan(&blocked)
 		if err != nil {
 			c.Errorf("reading registration wait: %v", err)

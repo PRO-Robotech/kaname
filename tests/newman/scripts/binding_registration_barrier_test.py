@@ -16,6 +16,7 @@ class WaitEvidenceTest(unittest.TestCase):
         self.pod_ips = ["10.0.0.2", "10.0.0.3"]
         self.snapshot = {
             "visible": 0,
+            "queued_writer": True,
             "waits": [{"slot": 1, "pid": 101, "source": self.pod_ips[0]},
                       {"slot": 2, "pid": 102, "source": self.pod_ips[1]}],
             "duplicates": [{"pid": 103, "source": self.pod_ips[1]}],
@@ -51,6 +52,12 @@ class WaitEvidenceTest(unittest.TestCase):
         self.snapshot["duplicates"] = []
         self.assertTrue(barrier["observed_waits"](self.snapshot, self.pod_ips, False))
         self.assertFalse(barrier["observed_waits"](self.snapshot, self.pod_ips, True))
+
+    def test_requires_writer_behind_both_registrations_during_the_address_wait(self):
+        for value in (False, 1, None):
+            with self.subTest(value=value):
+                self.snapshot["queued_writer"] = value
+                self.assertFalse(barrier["observed_waits"](self.snapshot, self.pod_ips, True))
 
 
 class RegistrationEvidenceTest(unittest.TestCase):
@@ -103,6 +110,7 @@ class RegistrationEvidenceTest(unittest.TestCase):
             "pods": ["A", "B"],
             "registered_http": [200, 200],
             "simultaneous_commit_waiters": 2,
+            "queued_writer": True,
             "visible_before_release": 0,
             "duplicate": {"pod": "B", "address_wait": True, "http": 400},
             "effects_per_address": sorted(barrier["EFFECTS"]),

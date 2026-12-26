@@ -29,6 +29,10 @@ migration_error="Error: ERROR ${pg_invitation_after}_invitation_delivery.sql: fa
 busy_query='failed to execute SQL query "DO $delivery_authority$\nBEGIN\nRAISE EXCEPTION '\''rollback authority protocol is busy'\'' USING ERRCODE='\''55P03'\'';\nEND\n$delivery_authority$;":'
 busy_cause='ERROR: rollback authority protocol is busy (SQLSTATE 55P03)'
 pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query $busy_cause"
+registration_error="Error: ERROR ${pg_invitation_registration}_registration_order.sql: failed to run SQL migration:"
+pg_invitation_down_busy /dev/stdin "${pg_invitation_registration}_registration_order" <<< "$registration_error $busy_query $busy_cause"
+expect_failure pg_invitation_down_busy /dev/stdin "${pg_invitation_registration}_registration_order" <<< "$migration_error $busy_query $busy_cause"
+expect_failure pg_invitation_down_busy /dev/stdin <<< "$registration_error $busy_query $busy_cause"
 expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query ERROR: wrong predecessor (SQLSTATE 55000)"
 expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query ERROR: could not obtain lock on relation (SQLSTATE 55P03)"
 expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query ERROR: rollback authority protocol is busy (SQLSTATE 55000)"
@@ -36,6 +40,7 @@ expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_qu
 expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error ${busy_query//delivery_authority/other} $busy_cause"
 cancel_cause='ERROR: canceling statement due to user request (SQLSTATE 57014)'
 pg_invitation_up_canceled /dev/stdin <<< "$migration_error failed to commit transaction: $cancel_cause"
+expect_failure pg_invitation_up_canceled /dev/stdin <<< "$registration_error failed to commit transaction: $cancel_cause"
 expect_failure pg_invitation_up_canceled /dev/stdin <<< "$migration_error $busy_query $cancel_cause"
 expect_failure pg_invitation_up_canceled /dev/stdin <<< "$migration_error failed to commit transaction: ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)"
 
@@ -109,6 +114,21 @@ expect_failure pg_invitation_applied '2'
 test_history=$(jq -c '. += [{id:4,version_id:2,is_applied:true}]' <<< "$test_history")
 expect_failure pg_invitation_applied "$versions"
 
+versions=$(
+  seq 158
+  printf '%s\n' 20261224020000
+  seq 20261225000000 20261225000029
+  printf '%s\n' "$pg_invitation_before" "$pg_invitation_after" "$pg_invitation_registration"
+)
+pg_invitation_verify_versions "$versions"
+pg_invitation_verify_versions "$versions"$'\n'"$pg_invitation_operation"
+expect_failure pg_invitation_verify_versions "${versions%$'\n'*}"
+expect_failure pg_invitation_verify_versions "${versions/$pg_invitation_after/20261227063100}"
+expect_failure pg_invitation_verify_versions "${versions/$pg_invitation_registration/20261227064600}"
+expect_failure pg_invitation_verify_versions "${versions/20261224020000/20261224020001}"
+expect_failure pg_invitation_verify_versions "${versions/20261225000001/20261225000002}"
+expect_failure pg_invitation_verify_versions "$versions"$'\n'20261227080000
+
 python3 -B - "$fixtures" <<'PYTHON'
 import os
 from pathlib import Path
@@ -135,13 +155,27 @@ def check(profile, action, lines, passed):
         raise SystemExit(f"Unexpected {profile} {action} verdict for anonymized markers: {proc.stderr!r}")
 
 required = verdict["PHASES"]["cnpg", "invitation-upgrade"]
-markers = [line("cnpg", phase, verdict["INVITATION_FIELDS"][phase]) for phase in required]
+registration, future = verdict["INVITATION_SCHEMAS"]
+
+def invitation_markers(schema):
+    return [line("cnpg", phase, verdict["invitation_fields"](phase, schema)) for phase in required]
+
+markers = invitation_markers(registration)
+later = invitation_markers(future)
 check("cnpg", "invitation-upgrade", markers, True)
+check("cnpg", "invitation-upgrade", later, True)
+check("cnpg", "invitation-upgrade", markers[:-1] + later[-1:], False)
 check("cnpg", "invitation-upgrade", markers[:-1], False)
 check("cnpg", "invitation-upgrade", markers + markers[:1], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"old_endpoint=false", b"old_endpoint=true") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"old_live=200", b"old_live=503") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"busy=55P03", b"busy=55000") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"canceled_version=20261227063000", b"canceled_version=20261227064500") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"registration_version=20261227064500", b"registration_version=20261227070000") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=34", b"suite_migrations=33") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192", b"migrations=190,192") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192,193", b"migrations=190,191,193") for m in later], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"intermediate_ready=200", b"intermediate_ready=503") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"revision=" + sha.encode(), b"revision=" + b"b" * 40) for m in markers], False)
 
 restores = []

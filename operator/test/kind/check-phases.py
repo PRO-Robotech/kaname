@@ -7,6 +7,11 @@ import os
 import re
 import sys
 
+INVITATION_ROLLBACK = "I04 Kind cnpg invitation rollback"
+INVITATION_ROLLOUT = "I04 Kind cnpg invitation rollout"
+INVITATION_DOWN_UP = "I04 Kind cnpg invitation down-up"
+INVITATION_RESTORE = "I05 Kind external invitation restore"
+
 PHASES = {
     ("cnpg", "test"): (),
     ("external-csi", "test"): (),
@@ -18,16 +23,16 @@ PHASES = {
     ("external", "test"): (
         "K07 Kind external signing restore",
         "R07 Kind external response review",
-        "I05 Kind external invitation restore",
+        INVITATION_RESTORE,
     ),
     ("cnpg", "mixed-version"): (
         "K07 Kind cnpg signing compatible",
         "R07 Kind compatible response review",
     ),
     ("cnpg", "invitation-upgrade"): (
-        "I04 Kind cnpg invitation rollback",
-        "I04 Kind cnpg invitation rollout",
-        "I04 Kind cnpg invitation down-up",
+        INVITATION_ROLLBACK,
+        INVITATION_ROLLOUT,
+        INVITATION_DOWN_UP,
     ),
     ("cnpg", "legacy-upgrade"): (
         "K07 Kind cnpg signing legacy",
@@ -36,19 +41,25 @@ PHASES = {
 }
 
 RESTORES = ("physical", "logical", "fresh-cluster-logical")
-INVITATION_RESTORE = "I05 Kind external invitation restore"
 INVITATION_PREVIOUS = b"previous=02ccd5962df76ed0f7eb0f361ff7cef507199eea"
+INVITATION_SCHEMAS = {
+    b"20261227064500": (b"192", b"34"),
+    b"20261227070000": (b"193", b"35"),
+}
 INVITATION_FIELDS = {
-    "I04 Kind cnpg invitation rollback": (
-        INVITATION_PREVIOUS, b"migrations=190", b"pre_commit_ready=200", b"canceled_ready=200", b"live=200",
+    INVITATION_ROLLBACK: (
+        INVITATION_PREVIOUS, b"migrations=190", b"canceled_version=20261227063000",
+        b"pre_commit_ready=200", b"canceled_ready=200", b"live=200",
         b"same_process=true", b"catalog_ledger_debt_unchanged=true",
     ),
-    "I04 Kind cnpg invitation rollout": (
-        INVITATION_PREVIOUS, b"migrations=191", b"suite_migrations=33", b"old_ready=503", b"old_live=200",
+    INVITATION_ROLLOUT: (
+        INVITATION_PREVIOUS, b"invitation_version=20261227063000", b"registration_version=20261227064500",
+        b"old_ready=503", b"old_live=200",
         b"old_endpoint=false", b"new_ready=200", b"activation=true", b"project_create=true",
     ),
-    "I04 Kind cnpg invitation down-up": (
-        INVITATION_PREVIOUS, b"migrations=190,191", b"busy=55P03", b"guarded_init=true", b"old_ready=200",
+    INVITATION_DOWN_UP: (
+        INVITATION_PREVIOUS, b"registration_removed=true", b"intermediate_ready=200",
+        b"busy=55P03", b"guarded_init=true", b"old_ready=200",
         b"old_live=200", b"new_ready=200", b"mixed_activation=true", b"project_create=true",
         b"catalog_ledger_debt_preserved=true",
     ),
@@ -57,6 +68,20 @@ INVITATION_FIELDS = {
         b"source_unchanged=true",
     ),
 }
+
+
+def invitation_fields(phase, schema=None):
+    fields = INVITATION_FIELDS[phase]
+    if phase == INVITATION_ROLLOUT:
+        total, span = INVITATION_SCHEMAS[schema]
+        return fields + (b"schema_version=" + schema, b"migrations=" + total, b"suite_migrations=" + span)
+    if phase == INVITATION_DOWN_UP:
+        total, _ = INVITATION_SCHEMAS[schema]
+        counts = b"migrations=190,191,192"
+        if total != b"192":
+            counts += b"," + total
+        return fields + (b"schema_version=" + schema, counts)
+    return fields
 
 
 def expected_methods(profile, phase):
@@ -72,6 +97,7 @@ def main():
     required = PHASES[profile, sys.argv[1]]
     transitions = Counter((phase, method) for phase in required for method in expected_methods(profile, phase))
     seen = Counter()
+    invitation_schemas = set()
     unexpected = 0
     # Forward the runner output without a duplicate log on disk.
     marker = re.compile(rb"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (\[.*?\] (?:R01|R07|K07|I04|I05) Kind .*? revision=\S+)(?: |$)")
@@ -85,9 +111,18 @@ def main():
                 unexpected += 1
                 continue
             fields = line[match.end():].split()
-            if phase in INVITATION_FIELDS and Counter(fields) != Counter(INVITATION_FIELDS[phase]):
-                unexpected += 1
-                continue
+            if phase in INVITATION_FIELDS:
+                schema = None
+                if phase in (INVITATION_ROLLOUT, INVITATION_DOWN_UP):
+                    versions = [field[len(b"schema_version="):] for field in fields if field.startswith(b"schema_version=")]
+                    if len(versions) != 1 or versions[0] not in INVITATION_SCHEMAS:
+                        unexpected += 1
+                        continue
+                    schema = versions[0]
+                    invitation_schemas.add(schema)
+                if Counter(fields) != Counter(invitation_fields(phase, schema)):
+                    unexpected += 1
+                    continue
             method = None
             if profile == "external":
                 names = [field[7:] for field in fields if field.startswith(b"method=")]
@@ -102,7 +137,7 @@ def main():
                         unexpected += 1
                         continue
             seen[phase, method] += 1
-    if unexpected or seen != transitions:
+    if unexpected or seen != transitions or len(invitation_schemas) > 1:
         raise SystemExit(f"Kind phase observations differ for {profile}: {dict(seen)}, unexpected={unexpected}")
 
 

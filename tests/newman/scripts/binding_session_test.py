@@ -66,7 +66,7 @@ class ReceiptTest(unittest.TestCase):
         receipt.recovery_evidence = active.recovery.expected_evidence()
         receipt.registration_evidence = {
             "schema": 1, "pods": ["A", "B"], "registered_http": [200, 200],
-            "simultaneous_commit_waiters": 2, "visible_before_release": 0,
+            "simultaneous_commit_waiters": 2, "visible_before_release": 0, "queued_writer": True,
             "duplicate": {"pod": "B", "address_wait": True, "http": 400},
             "effects_per_address": sorted(active.registration.EFFECTS),
             "unverified_peer_http": [403, 403], "duplicate_password_http": 401,

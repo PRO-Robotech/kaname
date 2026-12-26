@@ -138,7 +138,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "for variant in driver-cancel server-cancel statement-timeout", "TestRecoveryDispatchPollCancellation/$variant (",
                  "TestRecoveryDispatchMigrationAndRuntime/$creation/FULL/address-generation (",
                  "--- PASS: TestActiveActiveUpgradeFromCommonAncestor/populated-and-fresh (",
-                 "33 migrations from 20261224020000 through 20261227063000, [1-9][0-9]* final schema entries",
+                 'bash .github/scripts/verify-active-active-upgrade.sh "$log"',
                  "for status in ACTIVE PENDING BLOCKED", "for password in true false",
                  "TestRecoveryDispatchEligibilityAfterWait/$status/password=$password ("):
         assert part in program
@@ -490,6 +490,12 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "TestReconcileAttemptsShareAndRecover", "TestReconcileAttemptsRecoverWithoutNotify",
                  "TestReconcileAttemptEmptyObjectReceipt", "TestParallelHumanRegistrationIndependentApply",
                  "TestParallelHumanRegistrationSameAddress", "TestParallelHumanRegistrationAcrossSchemaChange",
+                 "TestParallelHumanRegistrationWaitsBeforeQueuedGlobal", "TestParallelHumanRegistrationOrderTransition",
+                 "TestParallelHumanRegistrationAfterWinnerCommitAbort",
+                 "for phase in cancel-before-commit deferred-40001", "TestParallelHumanRegistrationAfterWinnerCommitAbort/$phase (",
+                 "TestParallelHumanRegistrationWaitsBeforeQueuedGlobal/$profile (",
+                 "for pair in old-new new-old old-old new-new queued-before-root live-participant-after-down",
+                 "TestParallelHumanRegistrationOrderTransition/$pair (",
                  "TestParallelHumanRegistrationOverlapsIndependentAccountWriter",
                  "TestParallelHumanRegistrationRechecksConcurrentInviteRemoval",
                  "TestParallelHumanRegistrationMigrationRoundTrip", "TestParallelHumanRegistrationPreservesPreviousClient",

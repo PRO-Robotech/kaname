@@ -716,7 +716,10 @@ func admissionCeremonyChain(srcs map[string]string) []string {
 	}
 	parallel := funcs["HumanAdmissionParticipant.beginParallelRegistration"]
 	if parallel == nil || openingCalls(parallel) != 1 || calls(parallel, "p.beginCeremonyTx") != 1 ||
-		calls(parallel, "tx.QueryRow") != 1 || !strings.Contains(render(parallel.Body), "SELECT kaname.authority_parallel_registration_enter_v1(") {
+		calls(parallel, "tx.QueryRow") != 1 || !strings.Contains(render(parallel.Body), "SELECT kaname.authority_parallel_registration_enter_v1(") ||
+		!strings.Contains(render(parallel.Body), "SELECT kaname.authority_parallel_registration_enter_v2(") ||
+		!strings.Contains(render(parallel.Body), "if p.orderedRegistration {") ||
+		!strings.Contains(render(parallel.Body), "tx.QueryRow(ctx, entry,") {
 		fail("fresh registration ceremony callback")
 	}
 	fresh := false
@@ -825,6 +828,10 @@ func TestHumanAdmissionCeremonyChainRejectsBypasses(t *testing.T) {
 			`ok && p.parallelRegistration`, `true`, "fresh registration candidate entry"},
 		{"fresh_unsigned", "admission_parallel.go",
 			`SELECT kaname.authority_parallel_registration_enter_v1(`, `SELECT kaname.an_ordinary_entry(`, "fresh registration ceremony callback"},
+		{"ordered_unsigned", "admission_parallel.go",
+			`SELECT kaname.authority_parallel_registration_enter_v2(`, `SELECT kaname.an_ordinary_entry(`, "fresh registration ceremony callback"},
+		{"ignore_ordered", "admission_parallel.go",
+			`if p.orderedRegistration {`, `if false {`, "fresh registration ceremony callback"},
 		{"kind", "human_admission_participant.go", `kaname.AuthorityIdentity`, `kaname.AuthorityGroup`, "GLOBAL Identity intent"},
 		{"scope", "human_admission_participant.go", `kaname.AuthorityFenceGlobal`, `kaname.AuthorityFenceAccounts`, "GLOBAL Identity intent"},
 	} {

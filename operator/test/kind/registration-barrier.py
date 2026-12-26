@@ -39,11 +39,12 @@ def require(condition, message):
         raise RegistrationBarrierFailed(message)
 
 
-def wait_for(description, check):
-    deadline = time.monotonic() + WAIT_SECONDS
+def wait_for(description, check, *, deadline=None):
+    if deadline is None:
+        deadline = time.monotonic() + WAIT_SECONDS
     while time.monotonic() < deadline:
         result = check()
-        if result:
+        if result and time.monotonic() < deadline:
             return result
         time.sleep(0.05)
     raise RegistrationBarrierFailed("Timed out observing " + description)
@@ -137,7 +138,7 @@ class CommitBarrier:
         # kubectl process died before closing its server-side stdin.
         released = self.installation.query(f"""
             SELECT coalesce(jsonb_agg(pg_terminate_backend(pid, 3000)), '[]'::jsonb)
-            FROM pg_stat_activity WHERE application_name = '{self.name}'
+            FROM pg_stat_activity WHERE application_name IN ('{self.name}', '{self.name}_writer')
                 AND usename = 'postgres' AND client_addr IS NULL AND datname = current_database();
         """)
         require(all(value is True for value in released), "Kind registration holder did not release its locks")
@@ -156,7 +157,7 @@ class CommitBarrier:
                 AND NOT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory'
                                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
                                 AND classid = {self.namespace}::oid AND objid IN (1, 2) AND objsubid = 2)
-                AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE application_name = '{self.name}'));
+                AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE application_name IN ('{self.name}', '{self.name}_writer')));
         """)
         require(cleared is True, "Kind registration fixture was not removed")
 
@@ -202,6 +203,14 @@ class CommitBarrier:
                 f"AND {table}.classid = {self.namespace}::oid AND {table}.objid IN (1, 2) "
                 f"AND {table}.objsubid = 2 AND {table}.mode = 'ExclusiveLock'")
 
+    def queue_writer(self):
+        # The transaction ends as soon as its lock request succeeds. It
+        # never holds the root while waiting for the fixture or for HTTP.
+        return self.installation.query(f"""
+            SET application_name = '{self.name}_writer';
+            SELECT to_json(true) FROM pg_advisory_xact_lock(1262569283, 0);
+        """)
+
     def observe(self):
         a, b = self.addresses
         return self.installation.query(f"""
@@ -221,12 +230,25 @@ class CommitBarrier:
                 JOIN pg_locks h USING (locktype, database, classid, objid, objsubid)
                 JOIN waits first ON first.slot = 1 AND first.pid = h.pid
                 WHERE w.locktype = 'advisory' AND w.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                    AND w.classid = 1262569340::oid AND w.objsubid = 2
+                    AND w.classid = 1262569343::oid AND w.objsubid = 2
                     AND w.objid = (hashtext('email:{a}')::bigint & 4294967295)::oid
-                    AND NOT w.granted AND h.granted AND h.pid = ANY(pg_blocking_pids(w.pid))
+                    AND w.mode = 'ExclusiveLock' AND h.mode = 'ExclusiveLock'
+                    AND NOT w.granted AND h.granted AND pg_blocking_pids(w.pid) = ARRAY[h.pid]
+                    AND EXISTS (SELECT FROM pg_locks late WHERE late.pid = first.pid AND late.locktype = 'advisory'
+                        AND late.classid = 1262569340 AND late.objid = w.objid AND late.objsubid = 2
+                        AND late.mode = 'ExclusiveLock' AND late.granted)
+                    AND NOT EXISTS (SELECT FROM pg_locks root WHERE root.pid = w.pid AND root.locktype = 'advisory'
+                        AND root.classid = 1262569283 AND root.objid = 0 AND root.objsubid = 2)
                     AND a.usename = 'kaname_runtime' AND a.wait_event_type = 'Lock' AND a.wait_event = 'advisory'
             )
             SELECT jsonb_build_object(
+                'queued_writer', EXISTS (
+                    SELECT FROM pg_locks w JOIN pg_stat_activity a USING (pid)
+                    WHERE w.locktype = 'advisory' AND w.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                        AND w.classid = 1262569283 AND w.objid = 0 AND w.objsubid = 2
+                        AND NOT w.granted AND w.mode = 'ExclusiveLock'
+                        AND a.usename = 'postgres' AND a.client_addr IS NULL AND a.application_name = '{self.name}_writer'
+                        AND (SELECT count(*) FROM waits WHERE pid = ANY(pg_blocking_pids(w.pid))) = 2),
                 'visible', (SELECT count(*) FROM kaname.users WHERE lower(email) IN ('{a}', '{b}'))
                     + (SELECT count(*) FROM kaname.email_verification_codes WHERE lower(email) IN ('{a}', '{b}'))
                     + (SELECT count(*) FROM kaname.invite_mail_outbox
@@ -236,12 +258,17 @@ class CommitBarrier:
             );
         """)
 
-    def commits_wait(self, futures, expect_duplicate):
+    def commits_wait(self, futures, expect_duplicate, writer=None):
+        if writer is not None and writer.done():
+            writer.result()
+            raise RegistrationBarrierFailed("The queued writer completed before release")
         for future in futures:
             if future.done():
                 status, _, _ = future.result()
                 raise RegistrationBarrierFailed(f"Registration returned HTTP {status} before the Kind barrier was released")
-        return observed_waits(self.observe(), self.pod_ips, expect_duplicate)
+        snapshot = self.observe()
+        return (observed_waits(snapshot, self.pod_ips, expect_duplicate)
+                and (writer is None or snapshot["queued_writer"] is True))
 
     def committed(self, identities):
         rows = self.installation.query(f"""
@@ -264,7 +291,7 @@ def observed_waits(snapshot, pod_ips, expect_duplicate):
     require([row["slot"] for row in waits] == [1, 2] and len(pids) == 2,
             "The two addresses did not reach distinct database backends")
     if expect_duplicate:
-        if not duplicates:
+        if not duplicates or snapshot["queued_writer"] is not True:
             return False
         require(duplicates[0]["source"] == pod_ips[1] and duplicates[0]["pid"] not in pids,
                 "The duplicate did not wait on its address from the second Pod")
@@ -300,6 +327,7 @@ def validate_evidence(report):
         "pods": ["A", "B"],
         "registered_http": [200, 200],
         "simultaneous_commit_waiters": 2,
+        "queued_writer": True,
         "visible_before_release": 0,
         "duplicate": {"pod": "B", "address_wait": True, "http": 400},
         "effects_per_address": sorted(EFFECTS),
@@ -309,7 +337,8 @@ def validate_evidence(report):
         "fixture_removed": True,
     } and all(type(report[key]) is int for key in ("simultaneous_commit_waiters", "visible_before_release",
                                                    "duplicate_password_http", "winner_password_http"))
-        and report["duplicate"]["address_wait"] is True and report["fixture_removed"] is True,
+        and report["queued_writer"] is True and report["duplicate"]["address_wait"] is True
+        and report["fixture_removed"] is True,
         "Invalid Kind AA-03 registration barrier evidence")
 
 
@@ -332,17 +361,25 @@ def run(installation, pods):
     barrier = CommitBarrier(installation, [ip for ip, _ in serving])
     try:
         barrier.install()
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=4) as pool:
             with barrier.hold():
                 requests = [pool.submit(submit, lane, REGISTER, challenge, address, password)
                             for lane, challenge, address, password in zip(
                                 lanes, challenges[:2], barrier.addresses, passwords[:2], strict=True)]
+                # All observations share the original wait budget. Never keep
+                # the two commits stopped for an extra interval per probe.
+                deadline = time.monotonic() + WAIT_SECONDS
                 wait_for("both independent registrations at COMMIT",
-                         lambda: barrier.commits_wait(requests, expect_duplicate=False))
+                         lambda: barrier.commits_wait(requests, expect_duplicate=False), deadline=deadline)
+                writer = pool.submit(barrier.queue_writer)
+                wait_for("an exclusive writer behind both uncommitted registrations",
+                         lambda: barrier.commits_wait(requests, expect_duplicate=False, writer=writer), deadline=deadline)
                 duplicate = pool.submit(submit, lanes[1], REGISTER, challenges[2], barrier.addresses[0].upper(),
                                         passwords[2])
                 wait_for("the duplicate address waiter alongside both COMMIT waiters",
-                         lambda: barrier.commits_wait((*requests, duplicate), expect_duplicate=True))
+                         lambda: barrier.commits_wait((*requests, duplicate), expect_duplicate=True, writer=writer),
+                         deadline=deadline)
+            require(writer.result() is True, "The queued writer did not finish after both commits")
             replies = [request.result() for request in requests]
             repeated = duplicate.result()
         created = [issued(reply, email, challenge, "Independent registration")
@@ -371,6 +408,7 @@ def run(installation, pods):
         "pods": [first.alias, second.alias],
         "registered_http": [reply[0] for reply in replies],
         "simultaneous_commit_waiters": 2,
+        "queued_writer": True,
         "visible_before_release": 0,
         "duplicate": {"pod": second.alias, "address_wait": True, "http": repeated[0]},
         "effects_per_address": sorted(EFFECTS),

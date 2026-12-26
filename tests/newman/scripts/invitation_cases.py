@@ -31,7 +31,12 @@ ACTIVE_INVITES = PREPARED_INVITES + (
 )
 LEGACY_SCHEMA = "20261227060000"
 DELIVERY_SCHEMA = "20261227063000"
+REGISTRATION_SCHEMA = "20261227064500"
 CLAIM_FIRST = ("audit-claim-first", "mail-claim-first")
+DELIVERY_SCENARIOS = CLAIM_FIRST + (
+    "confirmation-first-audit", "confirmation-first-mail",
+    "audit-ack-first", "mail-ack-first",
+)
 
 
 def paths(*levels):
@@ -52,11 +57,9 @@ EXPECTED_SUBTESTS = {
     "TestEnrolledPersonalBootstrapUnderDelivery": (
         LEGACY_SCHEMA,
         DELIVERY_SCHEMA,
+        REGISTRATION_SCHEMA,
         *paths((LEGACY_SCHEMA,), CLAIM_FIRST),
-        *paths((DELIVERY_SCHEMA,), CLAIM_FIRST + (
-            "confirmation-first-audit", "confirmation-first-mail",
-            "audit-ack-first", "mail-ack-first",
-        )),
+        *paths((DELIVERY_SCHEMA, REGISTRATION_SCHEMA), DELIVERY_SCENARIOS),
     ),
     "TestEnrolledPersonalBootstrapUnderQueueDDL": paths(
         LANES, ("audit_outbox", "invite_mail_outbox"),

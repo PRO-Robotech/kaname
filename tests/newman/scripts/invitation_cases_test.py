@@ -15,6 +15,7 @@ import invitation_cases as gate
 
 STANDALONE = "TestEnrolledPersonalBootstrapRecoveryRefusesUnregisteredAddress"
 NESTED = "TestEnrolledPersonalBootstrapGrantThroughInviteActivation/active/rejected-project/recovery"
+DELIVERY = "TestEnrolledPersonalBootstrapUnderDelivery"
 SCRIPT = Path(gate.__file__)
 
 
@@ -81,8 +82,8 @@ class InvitationCasesTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {
             "package": gate.PACKAGE,
             "status": "pass",
-            "expected": 199,
-            "passed": 199,
+            "expected": 206,
+            "passed": 206,
             "cases": sorted(gate.EXPECTED_CASES),
         })
 
@@ -90,6 +91,26 @@ class InvitationCasesTest(unittest.TestCase):
         for test in (STANDALONE, NESTED, "TestEnrolledPersonalVerificationQueueScope/request_verification",
                      "TestEnrolledPersonalVerificationQueueScope/recovery_with_no_address_match/audit_outbox"):
             with self.subTest(test=test), self.assertRaisesRegex(gate.VerificationError, test):
+                self.verify_events(record for record in self.events if record.get("Test") != test)
+
+    def test_delivery_scenarios_require_each_supported_schema(self):
+        prefix = f"{DELIVERY}/"
+        cases = {name.removeprefix(prefix) for name in gate.EXPECTED_CASES if name.startswith(prefix)}
+        claim_first = ("audit-claim-first", "mail-claim-first")
+        all_scenarios = claim_first + (
+            "confirmation-first-audit", "confirmation-first-mail", "audit-ack-first", "mail-ack-first",
+        )
+        expected = {
+            "20261227060000": claim_first,
+            "20261227063000": all_scenarios,
+            "20261227064500": all_scenarios,
+        }
+        self.assertEqual(cases, set(expected) | {
+            f"{schema}/{scenario}" for schema, scenarios in expected.items() for scenario in scenarios
+        })
+        for name in cases:
+            test = prefix + name
+            with self.subTest(test=test), self.assertRaises(gate.VerificationError):
                 self.verify_events(record for record in self.events if record.get("Test") != test)
 
     def test_missing_run_or_pass_is_rejected(self):

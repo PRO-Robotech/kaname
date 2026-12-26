@@ -100,14 +100,11 @@ compare_migrations() {
   if [[ $mode == invitation ]]; then
     # Unlike the legacy image, this predecessor already carries the
     # acceptance headers. Require an exact ordered prefix, including blobs.
-    if [[ $(wc -l < "$old") == 190 ]] &&
-      awk -F '\t' 'NR==190 && $2=="20261227060000_binding_verification_delta.sql" {pre=1}
-                   NR==191 && $2=="20261227063000_invitation_delivery.sql" {post=1}
-                   END {exit !(pre && post)}' "$current" &&
+    if [[ $(wc -l < "$old") == 190 ]] && verify_invitation_suffix "$current" &&
       head -n 190 "$current" | cmp -s "$old" -; then
       return 0
     fi
-    printf 'The invitation predecessor must contain the exact 190 migrations ending at 060000.\n' >&2
+    printf 'Expected the exact 190-file predecessor, immutable 063000 and registration 064500 migration suffix.\n' >&2
     return 1
   fi
   if [[ $mode == legacy ]]; then
@@ -119,6 +116,19 @@ compare_migrations() {
     printf 'Previous and current product images require identical embedded SQL. Refresh the compatible previous revision before building.\n' >&2
     return 1
   fi
+}
+
+# The last shipped invitation migration is fixed to the published 42fb078 tree.
+# Only the named operation migration can follow registration in this transition.
+verify_invitation_suffix() {
+  awk -F '\t' '
+    NR==190 && $2!="20261227060000_binding_verification_delta.sql" {exit 1}
+    NR==191 && ($1!="100644 blob c1070c95147c1ab0d45eb74001fb4b09d2396191" ||
+                $2!="20261227063000_invitation_delivery.sql") {exit 1}
+    NR==192 && $2!="20261227064500_registration_order.sql" {exit 1}
+    NR==193 && $2!="20261227070000_operation_execution.sql" {exit 1}
+    END {if (NR!=192 && NR!=193) exit 1}
+  ' "$1"
 }
 
 build_previous() {
