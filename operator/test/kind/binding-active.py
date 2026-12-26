@@ -142,8 +142,18 @@ class Installation:
             raise Failed("Kind command failed during " + args[0])
         return process.stdout.strip()
 
-    def query(self, sql):
-        process = subprocess.run(self.database_command(), capture_output=True, text=True, timeout=25, input=sql)
+    def query(self, sql, *, deadline=None):
+        timeout = 25
+        command = self.database_command()
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.monotonic())
+            expect(timeout >= 0.001, "CNPG observation deadline expired")
+            command = [f"PGOPTIONS=-c statement_timeout={min(15000, int(timeout * 1000))}"
+                       if arg == "PGOPTIONS=-c statement_timeout=15000" else arg for arg in command]
+        try:
+            process = subprocess.run(command, capture_output=True, text=True, timeout=timeout, input=sql)
+        except subprocess.TimeoutExpired as error:
+            raise Failed("CNPG observation exceeded its deadline") from error
         if process.returncode:
             state = re.search(r"^ERROR:\s+([A-Z0-9]{5})\b", process.stderr, re.MULTILINE)
             raise Failed("CNPG observation failed" + (" with SQLSTATE " + state[1] if state else ""))

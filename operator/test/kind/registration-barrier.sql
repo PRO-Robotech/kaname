@@ -83,18 +83,23 @@ CREATE FUNCTION @fixture@.pause() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $pause$
 DECLARE
     slot integer;
+    normalized_email text;
     observed jsonb;
     missing text;
 BEGIN
-    -- The trigger is queued by the initial identity insert, before the product
-    -- queues its deferred root revision update at seal. At COMMIT the entire
-    -- registration body is visible to this transaction.
-    CASE lower(NEW.email)
+    -- The identity ledger is populated immediately by the users INSERT.
+    -- Queue this callback before the application schedules policy carrier
+    -- updates. Keep the role revisions free until both COMMIT slots open,
+    -- so the test's pause does not prolong either transaction's carrier locks.
+    SELECT lower(u.email) INTO normalized_email FROM kaname.users u
+      WHERE u.id=NEW.id AND lower(u.email) IN ('@email_a@', '@email_b@');
+    IF NOT FOUND THEN RETURN NULL; END IF;
+    CASE normalized_email
         WHEN '@email_a@' THEN slot := 1;
         WHEN '@email_b@' THEN slot := 2;
         ELSE RAISE EXCEPTION 'unexpected Kind registration barrier coordinate';
     END CASE;
-    observed := @fixture@.effects(lower(NEW.email));
+    observed := @fixture@.effects(normalized_email);
     SELECT string_agg(e.key, ', ' ORDER BY e.key) INTO missing
     FROM jsonb_each(observed->'effects') AS e WHERE e.value IS DISTINCT FROM 'true'::jsonb;
     IF observed->>'user' IS DISTINCT FROM NEW.id OR missing IS NOT NULL THEN
@@ -107,7 +112,7 @@ $pause$;
 REVOKE ALL ON FUNCTION @fixture@.pause() FROM PUBLIC;
 
 CREATE CONSTRAINT TRIGGER @fixture@
-    AFTER INSERT ON kaname.users DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW WHEN (lower(NEW.email) IN ('@email_a@', '@email_b@'))
+    AFTER INSERT ON kaname.issued_user_ids DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW
     EXECUTE FUNCTION @fixture@.pause();
 COMMIT;

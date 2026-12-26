@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from http.cookies import CookieError, SimpleCookie
 from ipaddress import ip_address
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -21,6 +22,7 @@ SESSIONS = "/iam/v1/auth/sessions"
 FORM = "kaname_form"
 SESSION = "kaname_session"
 WAIT_SECONDS = 8
+RELEASE_SECONDS = 0.3
 REFUSAL = ("registration refused; if this address is already yours, sign in or recover access; "
            "if you were invited, ask an account administrator to invite again; otherwise try again later")
 EFFECTS = {
@@ -39,14 +41,13 @@ def require(condition, message):
         raise RegistrationBarrierFailed(message)
 
 
-def wait_for(description, check, *, deadline=None):
-    if deadline is None:
-        deadline = time.monotonic() + WAIT_SECONDS
+def wait_for(description, check, *, deadline):
     while time.monotonic() < deadline:
         result = check()
-        if result and time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        if result and remaining > 0:
             return result
-        time.sleep(0.05)
+        time.sleep(max(0, min(0.05, remaining)))
     raise RegistrationBarrierFailed("Timed out observing " + description)
 
 
@@ -145,7 +146,7 @@ class CommitBarrier:
         self.installation.query(f"""
             BEGIN;
             SET LOCAL lock_timeout = '2s';
-            DROP TRIGGER IF EXISTS {self.name} ON kaname.users;
+            DROP TRIGGER IF EXISTS {self.name} ON kaname.issued_user_ids;
             DROP FUNCTION IF EXISTS {self.name}.pause();
             DROP FUNCTION IF EXISTS {self.name}.effects(text);
             DROP SCHEMA IF EXISTS {self.name};
@@ -162,40 +163,127 @@ class CommitBarrier:
         require(cleared is True, "Kind registration fixture was not removed")
 
     @contextmanager
-    def hold(self):
-        # psql reads the commands from stdin, then remains in its transaction.
-        # EOF releases both locks. PostgreSQL also expires an abandoned holder.
-        with subprocess.Popen(self.installation.database_command(), text=True, stdin=subprocess.PIPE,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as holder:
+    def hold(self, deadline):
+        # The savepoint owns both address gates. The outer transaction owns
+        # both COMMIT slots and can release them in a single rollback.
+        holder = subprocess.Popen(self.installation.database_command(), bufsize=0, stdin=subprocess.PIPE,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            os.set_blocking(holder.stdin.fileno(), False)
+            observe_until = deadline - RELEASE_SECONDS
+            milliseconds = int((observe_until - time.monotonic()) * 1000)
+            require(milliseconds > 0, "Kind registration holder missed its deadline")
+            self.send(holder, f"""
+                SET application_name = '{self.name}';
+                BEGIN;
+                SELECT clock_timestamp() + interval '{milliseconds} milliseconds' AS release_at \\gset
+                {self.holder_timeout()}
+                SELECT pg_advisory_xact_lock({self.namespace}, 1);
+                SELECT pg_advisory_xact_lock({self.namespace}, 2);
+                SAVEPOINT arrivals;
+                SELECT pg_advisory_xact_lock(1262569343, hashtext('email:{self.addresses[0]}'));
+                SELECT pg_advisory_xact_lock(1262569343, hashtext('email:{self.addresses[1]}'));
+            """)
+            wait_for("both test locks held by the fixture", lambda: self.holding(holder, observe_until),
+                     deadline=observe_until)
+            yield holder
+        except BaseException as failure:
             try:
-                holder.stdin.write(f"""
-                    SET application_name = '{self.name}';
-                    SET idle_in_transaction_session_timeout = '15s';
-                    BEGIN;
-                    SELECT pg_advisory_xact_lock({self.namespace}, 1);
-                    SELECT pg_advisory_xact_lock({self.namespace}, 2);
-                """)
-                holder.stdin.flush()
-                wait_for("both test locks held by the fixture", lambda: self.holding(holder))
-                yield
-            finally:
-                holder.stdin.close()
-                try:
-                    holder.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    holder.kill()
-                    holder.wait(timeout=5)
-                require(holder.returncode == 0, "Kind registration lock holder did not exit normally")
+                self.release(holder, deadline)
+            except RegistrationBarrierFailed as release_failure:
+                failure.add_note(str(release_failure))
+            raise
+        else:
+            self.release(holder, deadline)
 
-    def holding(self, holder):
+    @staticmethod
+    def holder_timeout():
+        # psql keeps release_at across ROLLBACK TO. Recompute the remaining
+        # idle budget on the DB clock since each new statement resets it.
+        return """
+            WITH remaining AS (
+                SELECT greatest(1, floor(extract(epoch FROM :'release_at'::timestamptz
+                                                 - clock_timestamp()) * 1000)::int)::text AS ms)
+            SELECT set_config('lock_timeout', ms, true),
+                   set_config('idle_in_transaction_session_timeout', ms, true)
+            FROM remaining;
+        """
+
+    @staticmethod
+    def send(holder, sql):
+        require(holder.poll() is None, "Kind registration lock holder exited before release")
+        command = sql.encode("ascii")
+        try:
+            sent = holder.stdin.write(command)
+        except BrokenPipeError:
+            raise RegistrationBarrierFailed("Kind registration lock holder disconnected") from None
+        require(sent == len(command), "Could not send the complete command to the Kind registration lock holder")
+
+    def open_arrivals(self, holder):
+        self.send(holder, "ROLLBACK TO SAVEPOINT arrivals;\n" + self.holder_timeout())
+
+    @staticmethod
+    def release(holder, deadline):
+        try:
+            holder.communicate(b"ROLLBACK;\n", timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.stdin.close()
+            holder.poll()
+            raise RegistrationBarrierFailed("Kind registration lock holder exceeded the release deadline") from None
+        require(holder.returncode == 0, "Kind registration lock holder did not confirm rollback")
+
+    def holding(self, holder, deadline):
         require(holder.poll() is None, "Kind registration lock holder exited before registration")
         return self.installation.query(f"""
-            SELECT to_json(count(*) = 2 AND count(DISTINCT l.pid) = 1)
+            SELECT to_json(count(*) = 2 AND count(DISTINCT l.pid) = 1 AND bool_and((
+                SELECT count(*)=2 FROM pg_locks early WHERE early.pid=l.pid AND early.locktype='advisory'
+                  AND early.classid=1262569343 AND early.objsubid=2 AND early.mode='ExclusiveLock'
+                  AND early.granted AND early.objid IN (
+                    (hashtext('email:{self.addresses[0]}')::bigint & 4294967295)::oid,
+                    (hashtext('email:{self.addresses[1]}')::bigint & 4294967295)::oid))))
             FROM pg_locks l JOIN pg_stat_activity a USING (pid)
             WHERE {self.key_filter("l")} AND l.granted AND a.usename = 'postgres'
                 AND a.application_name = '{self.name}' AND a.client_addr IS NULL
                 AND a.state = 'idle in transaction';
-        """)
+        """, deadline=deadline)
+
+    def arrived(self, futures, deadline):
+        require(not any(request.done() for request in futures), "Registration finished before the address gate")
+        snapshot = self.installation.query(f"""
+            WITH expected(slot,key) AS (VALUES (1,hashtext('email:{self.addresses[0]}')),
+                                                (2,hashtext('email:{self.addresses[1]}'))),
+            arrivals AS (
+                SELECT e.slot, w.pid, host(a.client_addr) AS source, a.xact_start
+                FROM expected e JOIN pg_locks w ON w.objid=(e.key::bigint & 4294967295)::oid
+                JOIN pg_stat_activity a USING (pid)
+                JOIN pg_stat_activity h ON pg_blocking_pids(w.pid)=ARRAY[h.pid]
+                WHERE w.locktype='advisory' AND w.classid=1262569343 AND w.objsubid=2
+                    AND w.mode='ExclusiveLock' AND NOT w.granted AND w.database=a.datid
+                    AND a.datname=current_database() AND a.usename='kaname_runtime'
+                    AND h.usename='postgres' AND h.application_name='{self.name}' AND h.client_addr IS NULL
+                    AND NOT EXISTS (SELECT FROM pg_locks r WHERE r.pid=w.pid AND {self.root_filter("r")})
+            )
+            SELECT jsonb_build_object(
+                'arrivals', coalesce((SELECT jsonb_agg(to_jsonb(a) ORDER BY a.slot) FROM arrivals a), '[]'::jsonb),
+                'writer_waiting', EXISTS (SELECT FROM pg_locks w WHERE {self.root_filter("w")}
+                                          AND w.mode='ExclusiveLock' AND NOT w.granted));
+        """, deadline=deadline)
+        arrivals = snapshot["arrivals"]
+        if [row["source"] for row in arrivals] != self.pod_ips:
+            return False
+        require([row["slot"] for row in arrivals] == [1, 2] and arrivals[0]["pid"] != arrivals[1]["pid"]
+                and all(row["xact_start"] for row in arrivals),
+                "The address arrivals did not identify two distinct registration transactions")
+        require(snapshot["writer_waiting"] is False,
+                "An exclusive authority writer was already queued when both registrations reached the address gate")
+        return arrivals
+
+    @staticmethod
+    def root_filter(table):
+        return (f"{table}.locktype = 'advisory' AND {table}.database = "
+                "(SELECT oid FROM pg_database WHERE datname = current_database()) "
+                f"AND {table}.classid = 1262569283 AND {table}.objid = 0 AND {table}.objsubid = 2")
 
     def key_filter(self, table):
         return (f"{table}.locktype = 'advisory' AND {table}.database = "
@@ -203,19 +291,21 @@ class CommitBarrier:
                 f"AND {table}.classid = {self.namespace}::oid AND {table}.objid IN (1, 2) "
                 f"AND {table}.objsubid = 2 AND {table}.mode = 'ExclusiveLock'")
 
-    def queue_writer(self):
+    def queue_writer(self, deadline):
         # The transaction ends as soon as its lock request succeeds. It
         # never holds the root while waiting for the fixture or for HTTP.
         return self.installation.query(f"""
             SET application_name = '{self.name}_writer';
             SELECT to_json(true) FROM pg_advisory_xact_lock(1262569283, 0);
-        """)
+        """, deadline=deadline)
 
-    def observe(self):
+    def observe(self, deadline):
         a, b = self.addresses
         return self.installation.query(f"""
-            WITH waits AS (
-                SELECT w.objid::integer AS slot, w.pid, host(a.client_addr) AS source
+            WITH roots AS MATERIALIZED (
+                SELECT pid, mode, granted FROM pg_locks l WHERE {self.root_filter("l")}
+            ), waits AS (
+                SELECT w.objid::integer AS slot, w.pid, host(a.client_addr) AS source, a.xact_start
                 FROM pg_locks w JOIN pg_stat_activity a USING (pid)
                 JOIN pg_locks h USING (locktype, database, classid, objid, objsubid)
                 JOIN pg_stat_activity fixture ON fixture.pid = h.pid
@@ -224,6 +314,18 @@ class CommitBarrier:
                     AND fixture.client_addr IS NULL AND h.pid = ANY(pg_blocking_pids(w.pid))
                     AND a.usename = 'kaname_runtime' AND a.wait_event_type = 'Lock' AND a.wait_event = 'advisory'
                     AND lower(trim(a.query)) = 'commit'
+                    AND EXISTS (SELECT FROM roots r WHERE r.pid=w.pid AND r.mode='ShareLock' AND r.granted)
+            ), admissions AS (
+                SELECT e.slot, address.pid, host(a.client_addr) AS source, a.xact_start,
+                       pg_blocking_pids(address.pid) AS blockers
+                FROM (VALUES (1, hashtext('email:{a}')), (2, hashtext('email:{b}'))) e(slot,key)
+                JOIN pg_locks address ON address.objid=(e.key::bigint & 4294967295)::oid
+                JOIN pg_stat_activity a USING (pid)
+                JOIN roots r USING (pid)
+                WHERE address.locktype='advisory' AND address.database=a.datid AND a.datname=current_database()
+                    AND address.classid=1262569343 AND address.objsubid=2
+                    AND address.mode='ExclusiveLock' AND address.granted AND a.usename='kaname_runtime'
+                    AND r.mode='ShareLock' AND NOT r.granted
             ), duplicates AS (
                 SELECT w.pid, host(a.client_addr) AS source
                 FROM pg_locks w JOIN pg_stat_activity a USING (pid)
@@ -237,16 +339,21 @@ class CommitBarrier:
                     AND EXISTS (SELECT FROM pg_locks late WHERE late.pid = first.pid AND late.locktype = 'advisory'
                         AND late.classid = 1262569340 AND late.objid = w.objid AND late.objsubid = 2
                         AND late.mode = 'ExclusiveLock' AND late.granted)
-                    AND NOT EXISTS (SELECT FROM pg_locks root WHERE root.pid = w.pid AND root.locktype = 'advisory'
-                        AND root.classid = 1262569283 AND root.objid = 0 AND root.objsubid = 2)
+                    AND NOT EXISTS (SELECT FROM roots r WHERE r.pid = w.pid)
                     AND a.usename = 'kaname_runtime' AND a.wait_event_type = 'Lock' AND a.wait_event = 'advisory'
             )
             SELECT jsonb_build_object(
+                'interposed', coalesce((
+                    SELECT jsonb_agg(to_jsonb(a) - 'blockers' ORDER BY a.slot)
+                    FROM admissions a
+                    WHERE EXISTS (
+                        SELECT FROM roots w JOIN waits c ON c.pid = ANY(pg_blocking_pids(w.pid))
+                        WHERE w.mode='ExclusiveLock' AND NOT w.granted AND w.pid = ANY(a.blockers)
+                            AND c.slot <> a.slot)
+                ), '[]'::jsonb),
                 'queued_writer', EXISTS (
-                    SELECT FROM pg_locks w JOIN pg_stat_activity a USING (pid)
-                    WHERE w.locktype = 'advisory' AND w.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                        AND w.classid = 1262569283 AND w.objid = 0 AND w.objsubid = 2
-                        AND NOT w.granted AND w.mode = 'ExclusiveLock'
+                    SELECT FROM roots w JOIN pg_stat_activity a USING (pid)
+                    WHERE NOT w.granted AND w.mode = 'ExclusiveLock'
                         AND a.usename = 'postgres' AND a.client_addr IS NULL AND a.application_name = '{self.name}_writer'
                         AND (SELECT count(*) FROM waits WHERE pid = ANY(pg_blocking_pids(w.pid))) = 2),
                 'visible', (SELECT count(*) FROM kaname.users WHERE lower(email) IN ('{a}', '{b}'))
@@ -256,9 +363,9 @@ class CommitBarrier:
                 'waits', coalesce((SELECT jsonb_agg(to_jsonb(w) ORDER BY w.slot) FROM waits w), '[]'::jsonb),
                 'duplicates', coalesce((SELECT jsonb_agg(to_jsonb(d)) FROM duplicates d), '[]'::jsonb)
             );
-        """)
+        """, deadline=deadline)
 
-    def commits_wait(self, futures, expect_duplicate, writer=None):
+    def commits_wait(self, futures, arrivals, deadline, *, expect_duplicate, writer=None):
         if writer is not None and writer.done():
             writer.result()
             raise RegistrationBarrierFailed("The queued writer completed before release")
@@ -266,8 +373,8 @@ class CommitBarrier:
             if future.done():
                 status, _, _ = future.result()
                 raise RegistrationBarrierFailed(f"Registration returned HTTP {status} before the Kind barrier was released")
-        snapshot = self.observe()
-        return (observed_waits(snapshot, self.pod_ips, expect_duplicate)
+        snapshot = self.observe(deadline)
+        return (observed_waits(snapshot, arrivals, expect_duplicate)
                 and (writer is None or snapshot["queued_writer"] is True))
 
     def committed(self, identities):
@@ -278,13 +385,18 @@ class CommitBarrier:
         require_committed(rows, identities)
 
 
-def observed_waits(snapshot, pod_ips, expect_duplicate):
+def observed_waits(snapshot, arrivals, expect_duplicate):
     require(snapshot["visible"] == 0, "Registration became visible before its Kind commit barrier was released")
     waits, duplicates = snapshot["waits"], snapshot["duplicates"]
     require(len(waits) <= 2 and len(duplicates) <= 1, "Unexpected waiters at the Kind registration barrier")
-    for row in waits:
-        require(row["slot"] in (1, 2) and row["source"] == pod_ips[row["slot"] - 1],
-                "A registration reached the barrier from an unexpected Pod")
+    for row in (*waits, *snapshot["interposed"]):
+        require(row["slot"] in (1, 2) and row == arrivals[row["slot"] - 1],
+                "The registration transaction or Pod changed after the Kind address gate")
+    if snapshot["interposed"]:
+        raise RegistrationBarrierFailed(
+            "An exclusive authority writer queued between the two shared admissions: "
+            "one registration is at COMMIT and the other waits behind the writer"
+        )
     if len(waits) != 2:
         return False
     pids = {row["pid"] for row in waits}
@@ -293,7 +405,7 @@ def observed_waits(snapshot, pod_ips, expect_duplicate):
     if expect_duplicate:
         if not duplicates or snapshot["queued_writer"] is not True:
             return False
-        require(duplicates[0]["source"] == pod_ips[1] and duplicates[0]["pid"] not in pids,
+        require(duplicates[0]["source"] == arrivals[1]["source"] and duplicates[0]["pid"] not in pids,
                 "The duplicate did not wait on its address from the second Pod")
     else:
         require(not duplicates, "A duplicate was observed before its request was sent")
@@ -362,23 +474,29 @@ def run(installation, pods):
     try:
         barrier.install()
         with ThreadPoolExecutor(max_workers=4) as pool:
-            with barrier.hold():
+            deadline = time.monotonic() + WAIT_SECONDS
+            observe_until = deadline - RELEASE_SECONDS
+            with barrier.hold(deadline) as holder:
                 requests = [pool.submit(submit, lane, REGISTER, challenge, address, password)
                             for lane, challenge, address, password in zip(
                                 lanes, challenges[:2], barrier.addresses, passwords[:2], strict=True)]
-                # All observations share the original wait budget. Never keep
-                # the two commits stopped for an extra interval per probe.
-                deadline = time.monotonic() + WAIT_SECONDS
+                arrivals = wait_for("two independent addresses before shared admission",
+                                    lambda: barrier.arrived(requests, observe_until), deadline=observe_until)
+                barrier.open_arrivals(holder)
                 wait_for("both independent registrations at COMMIT",
-                         lambda: barrier.commits_wait(requests, expect_duplicate=False), deadline=deadline)
-                writer = pool.submit(barrier.queue_writer)
+                         lambda: barrier.commits_wait(requests, arrivals, observe_until, expect_duplicate=False),
+                         deadline=observe_until)
+                writer = pool.submit(barrier.queue_writer, deadline)
                 wait_for("an exclusive writer behind both uncommitted registrations",
-                         lambda: barrier.commits_wait(requests, expect_duplicate=False, writer=writer), deadline=deadline)
+                         lambda: barrier.commits_wait(requests, arrivals, observe_until,
+                                                      expect_duplicate=False, writer=writer),
+                         deadline=observe_until)
                 duplicate = pool.submit(submit, lanes[1], REGISTER, challenges[2], barrier.addresses[0].upper(),
                                         passwords[2])
                 wait_for("the duplicate address waiter alongside both COMMIT waiters",
-                         lambda: barrier.commits_wait((*requests, duplicate), expect_duplicate=True, writer=writer),
-                         deadline=deadline)
+                         lambda: barrier.commits_wait((*requests, duplicate), arrivals, observe_until,
+                                                      expect_duplicate=True, writer=writer),
+                         deadline=observe_until)
             require(writer.result() is True, "The queued writer did not finish after both commits")
             replies = [request.result() for request in requests]
             repeated = duplicate.result()
