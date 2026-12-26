@@ -366,7 +366,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// Role.Update, Account.Create и других глаголах с синхронным сведением.
 	// При первом входе пересчёт выдачи владельца забирает фоновый исполнитель.
 	// Он сообщает размеры в те же гистограммы через services.bindingSizeRecorder
-	// (kaname#116, #1282).
+	// (kaname#116, kaname#1282).
 	rsabReconciler := reconcileapp.New(kanamepg.NewReconcileAdapter(pool, catalogSource), logger, catalogSource)
 	var bindingSizeRecorder reconcileapp.SizeRecorder
 	if metricsReg != nil {

@@ -18,7 +18,7 @@ subject:
     Сверены L01–L07 редакции 2, замечания B1–B5, штатные методы отмены,
     частичное исполнение, одноразовая выдача, границы обновления и
     восстановления. Проверены общие условия active-active и PostgreSQL
-    и действующее описание эпика #1282.
+    и действующее описание эпика kaname#1282.
   predecessor_record: >-
     docs/changes/kn-1282/reviews/acceptance/d171055210cb4eca335d80e97f14481ea9bea176d1a918272385c4427220b648.yaml
   predecessor_commit: 03c9aa100a7ae0762097e8f8d7f60b90f38fa70f

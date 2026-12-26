@@ -386,6 +386,15 @@ func (uc *RegisterUseCase) commit(ctx ctxT, w Writer, user U) error {
 // `SweepAgedFailures`; текст с таблицей, который разбор не классифицирует, —
 // находка.
 
+const frFailureSweepSQL = `
+		DELETE FROM login_failures
+		 WHERE ctid IN (
+		       SELECT ctid FROM login_failures
+		        WHERE failed_at <= now() - $1::interval
+		        ORDER BY failed_at, ctid
+		        LIMIT $2
+		        FOR UPDATE SKIP LOCKED)`
+
 // frAdapterRows — адаптер, на котором посылка ВЫПОЛНЕНА: одно удаление по
 // ключу в реализации порта, одно по возрасту в уборщике, чтение и вставка.
 const frAdapterRows = "package pg\n" +
@@ -393,10 +402,7 @@ const frAdapterRows = "package pg\n" +
 	"	return r.one(ctx, `SELECT count(*) FROM login_failures WHERE scope = $1 AND key = $2 AND failed_at > $3`, scope, key, since)\n" +
 	"}\n" +
 	"func (r *HumanSessionRepo) SweepAgedFailures(ctx ctxT, grace D, batch int) (int64, bool, error) {\n" +
-	"	return r.exec(ctx, `\n" +
-	"		DELETE FROM login_failures\n" +
-	"		 WHERE ctid IN (\n" +
-	"		       SELECT ctid FROM login_failures WHERE failed_at <= now() - $1::interval LIMIT $2)`, grace, batch)\n" +
+	"	return r.exec(ctx, `" + frFailureSweepSQL + "`, grace, batch)\n" +
 	"}\n" +
 	"func (w *humanSessionWriter) RecordFailure(ctx ctxT, scope S, key string, at T) error {\n" +
 	"	return w.exec(ctx, `INSERT INTO login_failures (scope, key, failed_at) VALUES ($1, $2, $3)`, scope, key, at)\n" +
@@ -437,6 +443,43 @@ func TestFailureRowRemovalPremiseIsSilentOnTheLawfulAdapter(t *testing.T) {
 	}
 }
 
+func TestFailureRowRemovalPremiseRejectsChangesToTheAgedSweep(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ name, old, new string }{
+		{"потеря возрастного условия", "WHERE failed_at <= now() - $1::interval", ""},
+		{"обход возрастного условия", "WHERE failed_at <= now() - $1::interval", "WHERE failed_at <= now() - $1::interval OR true"},
+		{"удаление свежих строк", "failed_at <=", "failed_at >="},
+		{"смена источника срока", "now() - $1::interval", "now()"},
+		{"потеря ограничения партии", "LIMIT $2", "LIMIT ALL"},
+		{"потеря порядка захвата", "ORDER BY failed_at, ctid", ""},
+		{"ожидание занятой строки", "FOR UPDATE SKIP LOCKED", "FOR UPDATE"},
+		{"потеря блокировки строки", "FOR UPDATE SKIP LOCKED", ""},
+		{"обход отбора строк снаружи", "FOR UPDATE SKIP LOCKED)", "FOR UPDATE SKIP LOCKED) OR true"},
+		{"второй оператор", "FOR UPDATE SKIP LOCKED)", "FOR UPDATE SKIP LOCKED); UPDATE login_failures SET failed_at = now()"},
+		{"изменение в CTE", "DELETE FROM login_failures", "WITH changed AS (UPDATE login_failures SET failed_at = now()) DELETE FROM login_failures"},
+		{"удаление по возрасту без отбора партии", frFailureSweepSQL, "DELETE FROM login_failures WHERE failed_at <= now() - $1::interval"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			src := strings.Replace(frAdapterRows, tc.old, tc.new, 1)
+			if src == frAdapterRows {
+				t.Fatal("мутация запроса уборщика не внесена")
+			}
+			findings, census, err := check.JudgeFailureRowRemovals(check.TreeCorpus{frRowsRel: src})
+			if err != nil {
+				t.Fatalf("вердикт посылки: %v", err)
+			}
+			if len(findings) != 1 || !strings.Contains(findings[0], frRowsRel+":") ||
+				!strings.Contains(findings[0], "в SweepAgedFailures()") ||
+				census.ByAgeInSweep != 0 || census.ByKeyInPort != 1 {
+				t.Fatalf("находки %v, по возрасту в уборщике %d, по ключу в порту %d",
+					findings, census.ByAgeInSweep, census.ByKeyInPort)
+			}
+		})
+	}
+}
+
 // TestFailureRowRemovalPremiseRedsOnEveryOtherRemoval — КРАСНОЕ: строки счёта
 // снимаются мимо реализации порта либо мимо уборщика, в каждой форме записи;
 // признак — таблица названа и изменяющее слово стоит в ЛЮБОМ месте текста, а не
@@ -465,6 +508,8 @@ func TestFailureRowRemovalPremiseRedsOnEveryOtherRemoval(t *testing.T) {
 		{"удаление по ключу внутри CTE", check.TreeCorpus{other: lane("	return w.exec(ctx, `WITH gone AS (DELETE FROM login_failures WHERE key = $1 RETURNING 1) SELECT count(*) FROM gone`, key)")},
 			"по ключу", other},
 		{"удаление по возрасту мимо уборщика", check.TreeCorpus{other: lane("	return w.exec(ctx, `DELETE FROM login_failures WHERE failed_at < $1`, key)")},
+			"по возрасту", other},
+		{"удаление партии с блокировкой мимо уборщика", check.TreeCorpus{other: lane("	return w.exec(ctx, `" + frFailureSweepSQL + "`, grace, batch)")},
 			"по возрасту", other},
 		{"перенос следа в прошлое оператором UPDATE", check.TreeCorpus{other: lane("	return w.exec(ctx, `UPDATE login_failures SET failed_at = now() - interval '1 day' WHERE key = $1`, key)")},
 			"неизвестным посылке способом", other},
@@ -592,6 +637,8 @@ func TestFailureRowRemovalPremiseStaysSilentOnLegitimateTwins(t *testing.T) {
 		{"удаление по ключу с комментарием SQL — в реализации порта", strings.Replace(frAdapterRows,
 			"`DELETE FROM login_failures WHERE scope = $1 AND key = $2`",
 			"`/* forget the address */ DELETE FROM login_failures WHERE scope = $1 AND key = $2`", 1)},
+		{"уборка с другим регистром, комментарием и точкой с запятой", strings.Replace(frAdapterRows, frFailureSweepSQL,
+			strings.ToLower(strings.Replace(frFailureSweepSQL, "FOR UPDATE", "FOR /* выбираются только свободные строки */ UPDATE", 1))+";", 1)},
 	}
 	for _, tc := range adapter {
 		t.Run(tc.name, func(t *testing.T) {

@@ -203,7 +203,7 @@ func buildHooksMux(pool *pgxpool.Pool) http.Handler { return mux(pool) }
 	}
 }
 
-// #1282 strengthens the gate while the earlier probes still exercise both
+// kaname#1282 strengthens the gate while the earlier probes still exercise both
 // sides of the #116 contract.
 func TestAsyncHookLaneGateRejectsReintroducedReconciliation(t *testing.T) {
 	const clean = `package main

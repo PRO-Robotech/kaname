@@ -79,6 +79,7 @@ import (
 	"go/parser"
 	"go/token"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -523,8 +524,9 @@ func JudgeFailureReset(
 //     `DO $$ … $$`, `EXECUTE '…'`); вставка `ON CONFLICT … DO UPDATE` несёт
 //     UPDATE, — оператор над строками счёта. Законен он ровно в двух формах:
 //     один оператор `DELETE FROM` этой таблицы с условием `key =` в реализации
-//     порта и с условием `failed_at <` в уборщике. Всякий иной — находка, и в
-//     этих двух местах тоже;
+//     порта либо удаление ограниченной партии истёкших строк в уборщике.
+//     `FOR UPDATE SKIP LOCKED` разрешён в составе полного запроса уборщика.
+//     Всякий иной оператор — находка, и в этих двух местах тоже;
 //  3. текст с таблицей без изменяющего слова законен, если это один оператор,
 //     открытый SELECT, WITH либо INSERT, или одно имя таблицы. Всякий иной —
 //     находка: форма, которую разбор не классифицирует, краснеет, а не молчит.
@@ -600,13 +602,40 @@ var failureRowMutationWords = map[string]bool{"delete": true, "update": true, "m
 // где лексика SQL уже не применяется: лишняя находка возможна, пропуск нет.
 var failureRowDeepMutationRe = regexp.MustCompile(`(?i)\b(?:delete|update|merge|truncate)\b`)
 
+// failureRowSweepLexemes — форма удаления именно тех строк, которые выбраны
+// по возрасту и захвачены ограниченной партией в том же операторе.
+var failureRowSweepLexemes = []string{
+	"delete", "from", FailureRowsTable,
+	"where", "ctid", "in", "(",
+	"select", "ctid", "from", FailureRowsTable,
+	"where", "failed_at", "<", "=", "now", "(", ")", "-", "$", "1", ":", ":", "interval",
+	"order", "by", "failed_at", ",", "ctid",
+	"limit", "$", "2",
+	"for", "update", "skip", "locked", ")",
+}
+
+func failureRowMatchesSweep(toks []sqlTok) bool {
+	if last := len(toks) - 1; last >= 0 && toks[last].kind == sqlTokOther && toks[last].op == ';' {
+		toks = toks[:last]
+	}
+	return slices.EqualFunc(toks, failureRowSweepLexemes, func(got sqlTok, want string) bool {
+		if got.kind == sqlTokOther {
+			return len(want) == 1 && got.op == want[0]
+		}
+		return failureRowIsWord(got, want)
+	})
+}
+
 // classifyFailureRowText — судьба строк счёта в одном тексте. named=false —
 // таблица не названа; kind == "" — текст безвреден: чтение, вставка, имя.
-func classifyFailureRowText(text string) (kind FailureRowRemovalKind, named bool) {
+func classifyFailureRowText(text string, inSweep bool) (kind FailureRowRemovalKind, named bool) {
 	if !SQLNamesRelation(text, FailureRowsTable) {
 		return "", false
 	}
 	toks := sqlTokens(text)
+	if failureRowMatchesSweep(toks) {
+		return FailureRowsByAge, true
+	}
 	single := failureRowSingleStatement(toks)
 	words := failureRowMutations(toks, 0)
 	if words == 0 {
@@ -621,7 +650,7 @@ func classifyFailureRowText(text string) (kind FailureRowRemovalKind, named bool
 	switch {
 	case failureRowCondition(toks, "key", '=', '>'):
 		return FailureRowsByKey, true
-	case failureRowCondition(toks, "failed_at", '<', '>'):
+	case !inSweep && failureRowCondition(toks, "failed_at", '<', '>'):
 		return FailureRowsByAge, true
 	}
 	return FailureRowsOther, true
@@ -738,6 +767,7 @@ func scanFailureRowTexts(ix *lvIndex, f *lvFile, census *FailureRowRemovalCensus
 	var out []FailureRowRemoval
 	var visit func(root ast.Node, fn string, method bool)
 	visit = func(root ast.Node, fn string, method bool) {
+		inSweep := method && fn == FailureRowsSweep
 		ast.Inspect(root, func(n ast.Node) bool {
 			if vs, ok := n.(*ast.ValueSpec); ok {
 				// Имена объявления — не обращения: судится значение.
@@ -760,7 +790,7 @@ func scanFailureRowTexts(ix *lvIndex, f *lvFile, census *FailureRowRemovalCensus
 				return true
 			}
 			census.StringValues++
-			kind, named := classifyFailureRowText(text)
+			kind, named := classifyFailureRowText(text, inSweep)
 			if !named {
 				return false
 			}
