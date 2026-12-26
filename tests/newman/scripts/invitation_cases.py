@@ -7,6 +7,7 @@
 
 import argparse
 import json
+import re
 import sys
 
 import pg_cases
@@ -38,6 +39,96 @@ DELIVERY_SCENARIOS = CLAIM_FIRST + (
     "confirmation-first-audit", "confirmation-first-mail",
     "audit-ack-first", "mail-ack-first",
 )
+BOOTSTRAP_TICKET_TEST = "TestPersonalBootstrapDecisionBoundToTransaction"
+BOOTSTRAP_TICKET_FILE = "personal_bootstrap_ticket_integration_test.go"
+# Go's testing package reports the call site outside t.Helper. The additional
+# lines cover the end of multi-line calls in the same test.
+BOOTSTRAP_TICKET_STAGES = {
+    "23": "setup",
+    "26": "check-runtime-privileges",
+    "28": "check-runtime-privileges",
+    "29": "deny-runtime-issue",
+    "30": "deny-runtime-secret-read",
+    "33": "issue-ticket",
+    "34": "issue-ticket",
+    "48": "encode-intent",
+    "51": "begin-transaction",
+    "53": "enter-protocol",
+    "55": "prepare-ticket",
+    "57": "read-clock-digest",
+    "58": "check-digest-length",
+    "61": "snapshot-before",
+    "65": "sign-digest",
+    "68": "rollback-first",
+    "71": "compare-digests",
+    "74": "require-denial-error",
+    "75": "check-denial-code",
+    "76": "rollback-next",
+    "77": "compare-snapshots",
+    "78": "check-ticket-release",
+    "79": "check-ticket-release",
+}
+BOOTSTRAP_TICKET_SITES = {
+    line: f"{BOOTSTRAP_TICKET_FILE}:{line} ({stage})"
+    for line, stage in BOOTSTRAP_TICKET_STAGES.items()
+}
+BOOTSTRAP_SQLSTATES = {
+    code: f"SQLSTATE {code}" for code in (
+        "23505", "40001", "40P01", "42501", "42883", "42P01", "54000", "55000",
+        "55P03", "57014", "P1034", "P1036",
+    )
+}
+GO_BOOTSTRAP_SITE = re.compile(rf"[ \t]+{re.escape(BOOTSTRAP_TICKET_FILE)}:([0-9]+):[ \t]*")
+TESTIFY_ERROR = re.compile(r"[ \t]+Error:[ \t]+(.*)")
+PGX_SQLSTATE = re.compile(r" \(SQLSTATE ([A-Z0-9]{5})\)$")
+
+
+def bootstrap_error_class(message):
+    sqlstate = PGX_SQLSTATE.search(message)
+    if sqlstate:
+        return BOOTSTRAP_SQLSTATES.get(sqlstate[1], "postgres-error")
+    if message.endswith("context deadline exceeded"):
+        return "deadline"
+    if message.endswith("context canceled"):
+        return "canceled"
+    if message.endswith(("i/o timeout", "i/o timeout)")):
+        return "timeout"
+    return "unexpected-error"
+
+
+class BootstrapTicketDiagnostic:
+    """Keep only fixed labels from the first recognizable Go/testify failure."""
+
+    def __init__(self):
+        self.site = None
+        self.error_class = "unknown"
+        self.pending_error = False
+
+    def observe(self, output):
+        if not isinstance(output, str) or (self.error_class != "unknown" and not self.pending_error):
+            return
+        # Go emits the call site, testify's Error label, and each continuation
+        # on separate output lines. Do not interpret diffs, arguments, or Messages.
+        for line in output.splitlines():
+            if self.pending_error:
+                self.pending_error = False
+                self.error_class = bootstrap_error_class(line.strip(" \t"))
+                return
+            location = GO_BOOTSTRAP_SITE.fullmatch(line)
+            if location:
+                self.site = BOOTSTRAP_TICKET_SITES.get(location[1])
+                continue
+            error = TESTIFY_ERROR.fullmatch(line)
+            if self.site is not None and error:
+                if error[1] == "Received unexpected error:":
+                    self.error_class = "unexpected-error"
+                    self.pending_error = True
+                else:
+                    self.error_class = "assertion"
+                    return
+
+    def describe(self):
+        return f"[site={self.site or 'unknown'}, class={self.error_class}]"
 
 
 # Include each actual t.Run. A slash inside a single t.Run name creates
@@ -97,14 +188,15 @@ EXPECTED_SUBTESTS = {
         *paths(("active",), ACTIVE_INVITES),
         *paths(("active",), ACTIVE_INVITES, LANES),
     ),
-    "TestPersonalBootstrapDecisionBoundToTransaction": PHASES,
+    BOOTSTRAP_TICKET_TEST: PHASES,
     "TestProjectCreateGen1SignedPublicHeldGrant": PHASES,
 }
 EXPECTED_CASES = pg_cases.cases(EXPECTED_SUBTESTS)
 
 
 def verify(lines):
-    return pg_cases.verify(lines, EXPECTED_CASES)
+    diagnostics = {f"{BOOTSTRAP_TICKET_TEST}/{phase}": BootstrapTicketDiagnostic() for phase in PHASES}
+    return pg_cases.verify(lines, EXPECTED_CASES, diagnostics)
 
 
 def main():

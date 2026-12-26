@@ -16,6 +16,8 @@ import invitation_cases as gate
 STANDALONE = "TestEnrolledPersonalBootstrapRecoveryRefusesUnregisteredAddress"
 NESTED = "TestEnrolledPersonalBootstrapGrantThroughInviteActivation/active/rejected-project/recovery"
 DELIVERY = "TestEnrolledPersonalBootstrapUnderDelivery"
+TICKET = "TestPersonalBootstrapDecisionBoundToTransaction"
+TICKET_FILE = "personal_bootstrap_ticket_integration_test.go"
 SCRIPT = Path(gate.__file__)
 
 
@@ -48,6 +50,16 @@ def complete_events():
     yield event("pass")
 
 
+def testify_error(test, site, error, *continuations):
+    return [
+        event("output", test, Output=f"    {site}: \n"),
+        event("output", test, Output=f"        \tError Trace:\t{site}\n"),
+        event("output", test, Output=f"        \tError:      \t{error}\n"),
+        *(event("output", test, Output=f"        \t            \t{line}\n")
+          for line in continuations),
+    ]
+
+
 class InvitationCasesTest(unittest.TestCase):
     def setUp(self):
         self.events = list(complete_events())
@@ -76,6 +88,11 @@ class InvitationCasesTest(unittest.TestCase):
     def test_complete_events_yield_only_allowlisted_results(self):
         confidential = "private user, address and code"
         self.events.insert(2, event("output", Output=confidential))
+        phase = f"{TICKET}/prepared"
+        index = self.events.index(event("pass", phase))
+        self.events[index:index] = testify_error(
+            phase, f"{TICKET_FILE}:55", "Received unexpected error:", confidential,
+        )
         result = self.cli(stream="\n".join(map(json.dumps, self.events)))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn(confidential, result.stdout + result.stderr)
@@ -162,11 +179,77 @@ class InvitationCasesTest(unittest.TestCase):
                 ):
                     self.verify_events(self.events[:index] + [event(action, test)] + self.events[index + 1:])
 
+    def test_reports_both_failed_phases_and_later_skip_without_raw_output(self):
+        prepared = f"{TICKET}/prepared"
+        active = f"{TICKET}/active"
+        payload = [
+            event("start"),
+            event("run", TICKET),
+            event("run", prepared),
+            *testify_error(prepared, f"{TICKET_FILE}:55", "Received unexpected error:",
+                           "ERROR: ticket opaque-private-id (SQLSTATE 40001)"),
+            event("fail", prepared, Output="secret-supplied-on-fail"),
+            event("run", active),
+            *testify_error(active, f"{TICKET_FILE}:77", "Not equal:",
+                           "expected: alice@example.invalid", "actual: postgresql://private:password@pg/kaname",
+                           "ERROR: forged inside diff (SQLSTATE 42501)"),
+            event("fail", active),
+            event("fail", TICKET),
+            event("run", STANDALONE),
+            event("skip", STANDALONE),
+            event("fail"),
+        ]
+        result = self.cli(stream="\n".join(map(json.dumps, payload)))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(json.loads(result.stdout), {
+            "package": gate.PACKAGE,
+            "expected": 213,
+            "status": "fail",
+            "error": "; ".join((
+                f"line 8: {prepared} reported fail [site={TICKET_FILE}:55 (prepare-ticket), "
+                "class=SQLSTATE 40001]",
+                f"line 16: {active} reported fail [site={TICKET_FILE}:77 (compare-snapshots), "
+                "class=assertion]",
+                f"line 17: {TICKET} reported fail",
+                f"line 19: {STANDALONE} reported skip",
+                "line 20: package reported fail",
+            )),
+        })
+
+    def test_reports_only_fixed_error_classes_and_sites(self):
+        phase = f"{TICKET}/prepared"
+        for site, message, detail in (
+            (f"{TICKET_FILE}:51", "timeout: context deadline exceeded",
+             f"site={TICKET_FILE}:51 (begin-transaction), class=deadline"),
+            (f"{TICKET_FILE}:55", "ERROR: parameter 2 from private request (SQLSTATE ZZ999)",
+             f"site={TICKET_FILE}:55 (prepare-ticket), class=postgres-error"),
+            (f"{TICKET_FILE}:616161", "ERROR: credential in output (SQLSTATE 42501)",
+             "site=unknown, class=unknown"),
+            (f"/private/path/{TICKET_FILE}:55", "ERROR: hidden (SQLSTATE 42501)",
+             "site=unknown, class=unknown"),
+        ):
+            with self.subTest(site=site, detail=detail):
+                payload = [
+                    event("start"), event("run", TICKET), event("run", phase),
+                    *testify_error(phase, site, "Received unexpected error:", message),
+                    event("fail", phase), event("fail", TICKET), event("fail"),
+                ]
+                result = self.cli(stream="\n".join(map(json.dumps, payload)))
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(
+                    json.loads(result.stdout)["error"],
+                    f"line 8: {phase} reported fail [{detail}]; "
+                    f"line 9: {TICKET} reported fail; line 10: package reported fail",
+                )
+
     def test_invalid_or_ambiguous_json_is_rejected_without_echoing_input(self):
         secret = "private output"
         for malformed in (
             secret,
             f'{{"Package":"{gate.PACKAGE}","Action":"{secret}","Action":"pass"}}',
+            f'{{"Package":"{gate.PACKAGE}","Action":"output","Output":["{secret}",NaN]}}',
         ):
             with self.subTest(malformed=malformed):
                 lines = list(map(json.dumps, self.events[:-1])) + [malformed]
@@ -174,6 +257,17 @@ class InvitationCasesTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(json.loads(result.stdout)["status"], "fail")
                 self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_rejects_invalid_json_after_reported_failure(self):
+        prefix = [event("start"), event("run", STANDALONE), event("fail", STANDALONE)]
+        lines = list(map(json.dumps, prefix)) + ["invalid private payload"] + [json.dumps(event("fail"))]
+        result = self.cli(stream="\n".join(lines))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(
+            json.loads(result.stdout)["error"],
+            f"line 3: {STANDALONE} reported fail; line 4: invalid JSON event",
+        )
 
 
 if __name__ == "__main__":

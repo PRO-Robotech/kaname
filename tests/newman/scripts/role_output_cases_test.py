@@ -78,6 +78,46 @@ class RoleOutputCasesTest(unittest.TestCase):
         with self.assertRaises(gate.VerificationError):
             self.verify([dict(self.events[0], Package="unrelated"), *self.events[1:]])
 
+    def test_reports_all_failed_or_skipped_role_cases(self):
+        first, second = tuple(gate.EXPECTED_SUBTESTS)[:2]
+        records = [
+            self.events[0],
+            {"Package": gate.PACKAGE, "Action": "run", "Test": first},
+            {"Package": gate.PACKAGE, "Action": "fail", "Test": first},
+            {"Package": gate.PACKAGE, "Action": "run", "Test": second},
+            {"Package": gate.PACKAGE, "Action": "output", "Test": second,
+             "Output": "private role fixture at personal_bootstrap_ticket_integration_test.go:55"},
+            {"Package": gate.PACKAGE, "Action": "skip", "Test": second},
+            {"Package": gate.PACKAGE, "Action": "fail"},
+        ]
+        with self.assertRaises(gate.VerificationError) as failure:
+            self.verify(records)
+        error = f"line 3: {first} reported fail; line 6: {second} reported skip; line 7: package reported fail"
+        self.assertEqual(str(failure.exception), error)
+        for extra, message in (
+            ([dict(records[-1], Action="output", Output="private trailing fixture")],
+             "line 8: event after package completion"),
+            ([], "missing package completion"),
+        ):
+            with self.subTest(message=message), self.assertRaises(gate.VerificationError) as failure:
+                self.verify([*records, *extra] if extra else records[:-1])
+            prefix = error if extra else error.rpartition("; ")[0]
+            self.assertEqual(str(failure.exception), f"{prefix}; {message}")
+
+    def test_malformed_role_stream_after_first_failure_stays_rejected(self):
+        first = next(iter(gate.EXPECTED_SUBTESTS))
+        records = [
+            self.events[0],
+            {"Package": gate.PACKAGE, "Action": "run", "Test": first},
+            {"Package": gate.PACKAGE, "Action": "fail", "Test": first},
+            {"Package": gate.PACKAGE, "Action": "fail", "Test": "private fixture"},
+        ]
+        with self.assertRaises(gate.VerificationError) as failure:
+            self.verify(records)
+        self.assertEqual(
+            str(failure.exception), f"line 3: {first} reported fail; line 4: unexpected test name",
+        )
+
     def test_cli_does_not_print_raw_results(self):
         for records, expected in ((self.events, True), (self.events[:-1], False)):
             payload = [records[0], dict(records[0], Action="output", Output="private fixture"), *records[1:]]
