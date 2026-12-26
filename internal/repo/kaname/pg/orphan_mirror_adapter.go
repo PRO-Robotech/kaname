@@ -44,8 +44,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -61,81 +59,61 @@ const orphanMirrorSingletonLockKey int64 = 0x4F_4D_53_57 // "OMSW"
 
 // OrphanMirrorAdapter — адаптер прохода по зеркалу.
 type OrphanMirrorAdapter struct {
-	pool        *pgxpool.Pool
-	logger      *slog.Logger
-	ownerRepair bool
+	pool     *pgxpool.Pool
+	revision string
+	repairer seed.OrphanMirrorRepairer
 }
 
-// NewOrphanMirrorAdapter собирает адаптер над пулом. Логгер nil-безопасен.
+// NewOrphanMirrorAdapter собирает адаптер над пулом.
 func NewOrphanMirrorAdapter(pool *pgxpool.Pool) *OrphanMirrorAdapter {
-	return &OrphanMirrorAdapter{pool: pool, logger: slog.Default()}
+	return &OrphanMirrorAdapter{pool: pool}
 }
 
 var _ seed.OrphanMirrorStore = (*OrphanMirrorAdapter)(nil)
 
-// TryAcquireSingletonOrphanMirrorLock берёт СЕССИОННЫЙ pg_try_advisory_lock по
-// известному ключу. Выделяет ОДНО соединение пула на весь прогон, чтобы
-// сессионный замок пережил отдельные стейтменты.
-func (a *OrphanMirrorAdapter) TryAcquireSingletonOrphanMirrorLock(ctx context.Context) (seed.OrphanMirrorSession, func(context.Context), error) {
-	conn, err := a.pool.Acquire(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("orphan-mirror sweep: acquire conn for singleton lock: %w", err)
+// ForRelease lets startup replicas share a recent census of the same release.
+// A manual repair always needs its own census.
+func (a *OrphanMirrorAdapter) ForRelease(revision string) *OrphanMirrorAdapter {
+	adapter := *a
+	if adapter.repairer == nil {
+		adapter.revision = revision
 	}
-	var ok bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, orphanMirrorSingletonLockKey).Scan(&ok); err != nil {
-		conn.Release()
-		return nil, nil, fmt.Errorf("orphan-mirror sweep: pg_try_advisory_lock: %w", err)
-	}
-	if !ok {
-		conn.Release()
-		return nil, nil, nil
-	}
-	release := func(ctx context.Context) {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if _, err := conn.Exec(cleanup, `SELECT pg_advisory_unlock($1)`, orphanMirrorSingletonLockKey); err != nil {
-			a.logger.WarnContext(cleanup, "orphan-mirror sweep: closing connection after singleton unlock failed", slog.Any("err", err))
-			_ = conn.Hijack().Close(cleanup)
-			return
+	return &adapter
+}
+
+// ScanOrphanMirrors reads the count and bounded list in the same snapshot.
+func (a *OrphanMirrorAdapter) ScanOrphanMirrors(ctx context.Context, limit int) (bool, int, []seed.OrphanMirrorRow, error) {
+	var total int
+	var rows []seed.OrphanMirrorRow
+	executed, err := runStartupCensus(ctx, a.pool, orphanMirrorSingletonLockKey, a.revision, func(tx pgx.Tx) error {
+		var err error
+		total, err = countStartupMirrorRows(ctx, tx)
+		if err != nil {
+			return err
 		}
-		conn.Release()
+		rows, err = listOrphanMirrorRows(ctx, tx, limit, a.repairer != nil)
+		return err
+	})
+	if err != nil {
+		return false, 0, nil, err
 	}
-	reader := orphanMirrorReader{conn: conn}
-	if a.ownerRepair {
-		return orphanMirrorOwnerSession{orphanMirrorReader: reader, pool: a.pool}, release, nil
-	}
-	return reader, release, nil
+	return executed, total, rows, nil
 }
 
-type orphanMirrorReader struct {
-	conn *pgxpool.Conn
-}
-
-type orphanMirrorOwnerSession struct {
-	orphanMirrorReader
+type orphanMirrorOwnerRepair struct {
 	pool *pgxpool.Pool
 }
 
-// CountMirrorRows — знаменатель переписи.
-func (r orphanMirrorReader) CountMirrorRows(ctx context.Context) (int, error) {
+func countStartupMirrorRows(ctx context.Context, tx pgx.Tx) (int, error) {
 	var n int
-	if err := r.conn.QueryRow(ctx,
+	if err := tx.QueryRow(ctx,
 		`SELECT count(*) FROM kaname.resource_mirror`).Scan(&n); err != nil {
-		return 0, fmt.Errorf("orphan-mirror sweep: count mirror rows: %w", err)
+		return 0, fmt.Errorf("count mirror rows: %w", err)
 	}
 	return n, nil
 }
 
-// ListOrphanMirrorRows — строки, у которых пусты ВСЕ ТРИ носителя родителя.
-func (r orphanMirrorReader) ListOrphanMirrorRows(ctx context.Context, limit int) ([]seed.OrphanMirrorRow, error) {
-	return r.listOrphanMirrorRows(ctx, limit, false)
-}
-
-func (r orphanMirrorOwnerSession) ListOrphanMirrorRows(ctx context.Context, limit int) ([]seed.OrphanMirrorRow, error) {
-	return r.orphanMirrorReader.listOrphanMirrorRows(ctx, limit, true)
-}
-
-func (r orphanMirrorReader) listOrphanMirrorRows(ctx context.Context, limit int, prioritizeRepair bool) ([]seed.OrphanMirrorRow, error) {
+func listOrphanMirrorRows(ctx context.Context, tx pgx.Tx, limit int, prioritizeRepair bool) ([]seed.OrphanMirrorRow, error) {
 	order := "m.object_type, m.object_id"
 	if prioritizeRepair {
 		// Orphans without an ancestor survive the sweep. Let later invocations
@@ -145,7 +123,7 @@ func (r orphanMirrorReader) listOrphanMirrorRows(ctx context.Context, limit int,
 		order = `EXISTS (SELECT FROM (SELECT ` + orphanMirrorParentsSQL + `) chain
 		          WHERE ` + orphanMirrorActiveChainSQL + `) DESC, repairable DESC, ` + order
 	}
-	rows, err := r.conn.Query(ctx,
+	rows, err := tx.Query(ctx,
 		`SELECT m.object_type,
 		        m.object_id,
 		        EXISTS (SELECT 1 FROM kaname.resource_parent_edge e
@@ -167,7 +145,7 @@ func (r orphanMirrorReader) listOrphanMirrorRows(ctx context.Context, limit int,
 		limit,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("orphan-mirror sweep: list orphan rows: %w", err)
+		return nil, fmt.Errorf("list orphan rows: %w", err)
 	}
 	defer rows.Close()
 
@@ -175,12 +153,12 @@ func (r orphanMirrorReader) listOrphanMirrorRows(ctx context.Context, limit int,
 	for rows.Next() {
 		var r seed.OrphanMirrorRow
 		if err := rows.Scan(&r.ObjectType, &r.ObjectID, &r.RepairableFromChain); err != nil {
-			return nil, fmt.Errorf("orphan-mirror sweep: scan orphan row: %w", err)
+			return nil, fmt.Errorf("scan orphan row: %w", err)
 		}
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("orphan-mirror sweep: iterate orphan rows: %w", err)
+		return nil, fmt.Errorf("iterate orphan rows: %w", err)
 	}
 	return out, nil
 }
@@ -215,8 +193,10 @@ func (a *OrphanMirrorAdapter) ForOwnerRepair(ctx context.Context) (*OrphanMirror
 	if err := requireOrphanMirrorOwner(ctx, a.pool); err != nil {
 		return nil, err
 	}
-	return &OrphanMirrorAdapter{pool: a.pool, logger: a.logger, ownerRepair: true}, nil
+	return &OrphanMirrorAdapter{pool: a.pool, repairer: orphanMirrorOwnerRepair{pool: a.pool}}, nil
 }
+
+func (a *OrphanMirrorAdapter) OwnerRepair() seed.OrphanMirrorRepairer { return a.repairer }
 
 func requireOrphanMirrorOwner(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
@@ -232,7 +212,7 @@ func requireOrphanMirrorOwner(ctx context.Context, db interface {
 	return nil
 }
 
-func (r orphanMirrorOwnerSession) RepairMirrorParentFromChain(ctx context.Context, objectType, objectID string) (repaired bool, err error) {
+func (r orphanMirrorOwnerRepair) RepairMirrorParentFromChain(ctx context.Context, objectType, objectID string) (repaired bool, err error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, err

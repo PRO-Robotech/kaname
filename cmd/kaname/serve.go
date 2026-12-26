@@ -2515,7 +2515,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		// не пуст (слепое пятно класса дефекта Design-A). Безопасен при nil: деградация FGA →
 		// нефатальный пропуск.
 		WithRelationChecker(svcs.ownGates)
-	// Разовая уборка выдач, чья область УЖЕ УДАЛЕНА (kacho#810, продолжение kacho#792).
+	// Уборка выдач, чья область УЖЕ УДАЛЕНА (kacho#810, продолжение kacho#792).
 	//
 	// ПОЧЕМУ ПЕРЕД ПОДМЁТКОЙ РЕКОНСАЙЛА, А НЕ ПОСЛЕ. Подмётка обходит КАЖДУЮ
 	// активную выдачу и материализует её кортежи — включая висячие. Пойди уборка
@@ -2532,18 +2532,18 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// висячими были 145 выдач из 193, и любой правдоподобный порог отказал бы
 	// ровно там, где уборка и нужна. Радиус одного старта ограничен потолком
 	// прогона, каждая область оставляет событие аудита.
-	orphanScopeSweeper := seed.NewOrphanScopeSweeper(kanameRepo, kanamepg.NewOrphanScopeAdapter(pool),
+	orphanScopeSweeper := seed.NewOrphanScopeSweeper(kanameRepo, kanamepg.NewOrphanScopeAdapter(pool).ForRelease(buildRevision),
 		seed.OrphanScopeConfig{Logger: logger.With(slog.String("component", "orphan_scope_sweep"))})
 	// Проход по строкам зеркала, оставшимся БЕЗ РОДИТЕЛЯ (`kacho#2051`).
 	//
 	// Провязан РЯДОМ с уборкой висячих областей и по тем же причинам: обе читают
-	// собственную базу iam, обе идемпотентны, обе берут общий на кластер замок и
+	// собственную базу iam, обе ограничивают координацию одной переписью БД и
 	// ограничены потолком прогона. Ключи замков РАЗНЫЕ ("OSSW" против "OMSW") —
 	// два разных прохода не вправе исключать друг друга.
 	//
 	// Стартовый проход только называет строки. Изменения, выводимые из
 	// сохранённой цепи, проводит владелец базы через отдельную команду migrator.
-	orphanMirrorSweeper := seed.NewOrphanMirrorSweeper(kanamepg.NewOrphanMirrorAdapter(pool),
+	orphanMirrorSweeper := seed.NewOrphanMirrorSweeper(kanamepg.NewOrphanMirrorAdapter(pool).ForRelease(buildRevision),
 		seed.OrphanMirrorConfig{Logger: logger.With(slog.String("component", "orphan_mirror_sweep"))})
 	// Проход по строкам зеркала, чей проект НАЗВАН и не резолвится (стадия S2
 	// приёмки `non-empty-project-is-not-deleted.md`, kacho#1231).
@@ -2555,7 +2555,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// один отказ. Проход ничего не удаляет и родителя не выдумывает — только
 	// называет и печатает перепись; свой ключ замка ("OMPN"), свой потолок.
 	danglingProjectMirrorSweeper := seed.NewDanglingProjectMirrorSweeper(
-		kanamepg.NewDanglingProjectMirrorAdapter(pool),
+		kanamepg.NewDanglingProjectMirrorAdapter(pool).ForRelease(buildRevision),
 		seed.DanglingProjectMirrorConfig{Logger: logger.With(slog.String("component", "dangling_project_mirror_sweep"))})
 	// Счётчик исходов пересчёта проекции глаголов роли — по одной системной роли.
 	// Успехи считаются наравне с отказами: без знаменателя «ноль отказов» не
@@ -2566,13 +2566,12 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// поднимала бы тревогу одинаково там, где арендатор получает отказ, и там,
 	// где перестаёт работать наша собственная проверка (kacho#1821).
 	ruleRefReseed := metricsReg.NewRuleRefReseedRecorder()
-	startupSeedTask := func(startupCtx context.Context) error {
-		defer close(startupSeedDone)
+	runMaintenance := func(startupCtx context.Context) error {
 		if err := startupCtx.Err(); err != nil {
 			return err
 		}
 		if ores, oerr := orphanScopeSweeper.RunOnce(startupCtx); oerr != nil {
-			logger.Warn("orphan-scope sweep failed (next boot will retry)",
+			logger.Warn("orphan-scope sweep failed (scheduled for retry)",
 				slog.Any("err", oerr),
 				slog.Int("scopes_revoked", ores.ScopesRevoked),
 				slog.Int("bindings_revoked", ores.BindingsRevoked))
@@ -2584,7 +2583,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			return err
 		}
 		if mres, merr := orphanMirrorSweeper.RunOnce(startupCtx); merr != nil {
-			logger.Warn("orphan-mirror sweep failed (next boot will retry)",
+			logger.Warn("orphan-mirror sweep failed (scheduled for retry)",
 				slog.Any("err", merr), slog.String("census", mres.Census()))
 		} else if mres.Executed {
 			logger.Info("orphan-mirror sweep: "+mres.Census(),
@@ -2598,11 +2597,18 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			return err
 		}
 		if dres, derr := danglingProjectMirrorSweeper.RunOnce(startupCtx); derr != nil {
-			logger.Warn("dangling-project-mirror sweep failed (next boot will retry)",
+			logger.Warn("dangling-project-mirror sweep failed (scheduled for retry)",
 				slog.Any("err", derr), slog.String("census", dres.Census()))
 		} else if dres.Executed {
 			logger.Info("dangling-project-mirror sweep: "+dres.Census(),
 				slog.Int("named", len(dres.Named)), slog.Bool("truncated", dres.Truncated))
+		}
+		return startupCtx.Err()
+	}
+	startupSeedTask := func(startupCtx context.Context) error {
+		defer close(startupSeedDone)
+		if err := runMaintenance(startupCtx); err != nil {
+			return err
 		}
 		// Разность зеркала и живого каталога — ЧИТАЕТСЯ, а не чинится
 		// (kacho#1828). Держателем может быть только чтение: ключ на
@@ -2867,6 +2873,30 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	}
 	tasks = append(tasks, func() error {
 		return superviseStartupTask(taskCtx, triggerShutdown, startupSeedTask)
+	})
+	// A dead scanner leaves no marker. A peer can take over outstanding
+	// work and schedule the next census without waiting for a rollout.
+	tasks = append(tasks, func() error {
+		orphanScopeSweeper.RunPending(taskCtx)
+		return nil
+	}, func() error {
+		select {
+		case <-startupSeedDone:
+		case <-taskCtx.Done():
+			return nil
+		}
+		tick := time.NewTicker(5 * time.Minute)
+		defer tick.Stop()
+		for {
+			select {
+			case <-taskCtx.Done():
+				return nil
+			case <-tick.C:
+				if err := runMaintenance(taskCtx); err != nil {
+					return err
+				}
+			}
+		}
 	})
 
 	// Пересчёт ОЧЕРЕДИ глаголов правил (kaname#878) — своя задача, а не шаг

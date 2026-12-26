@@ -82,7 +82,18 @@ type checkTableLanes struct {
 // таблицей.
 var checkValueLanes = map[string]*checkTableLanes{
 	// Поколение, владелец и срок аренды назначаются обработчиками в PostgreSQL.
-	"binding_reconcile_work": nil,
+	"binding_reconcile_work":        nil,
+	"binding_reconcile_census":      nil,
+	"binding_reconcile_completion":  nil,
+	"binding_reconcile_observation": nil,
+	"binding_expiry_attempt":        nil,
+	"resource_reconcile_attempt":    nil,
+	// Оси, ключ окна, хеши, остаток и набор времён формирует сама служба.
+	"authority_oauth_quota_key": nil,
+	"oauth_quota_failed_proofs": nil,
+	"oauth_quota_pace":          nil,
+	// Только исполнитель назначает вид области, поколение и число отказов.
+	"orphan_scope_work": nil,
 	// AddAccessLabelValues принимает ключ и область от владельца. Начальную
 	// редакцию ставит DEFAULT, следующие вычисляет триггер значений.
 	"authority_access_label_definition": {

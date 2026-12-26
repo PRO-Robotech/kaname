@@ -13,14 +13,13 @@ package pg
 //
 // Число сирот считается ТЕМ ЖЕ предикатом в ТОМ ЖЕ снимке, что и выборка:
 // `count(*) OVER ()` вычисляется до `LIMIT`, поэтому потолок отрезает
-// названные строки, а не счёт. Отдельный `SELECT count(*)` брал бы свой снимок и
-// мог бы разойтись с выборкой между двумя операторами.
+// названные строки, а не счёт. Знаменатель и выборка читаются в общей транзакции.
 
 import (
 	"context"
 	"fmt"
-	"log/slog"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
@@ -35,66 +34,49 @@ const danglingProjectMirrorSingletonLockKey int64 = 0x4F_4D_50_4E // "OMPN"
 
 // DanglingProjectMirrorAdapter — адаптер прохода.
 type DanglingProjectMirrorAdapter struct {
-	pool   *pgxpool.Pool
-	logger *slog.Logger
+	pool     *pgxpool.Pool
+	revision string
 }
 
-// NewDanglingProjectMirrorAdapter собирает адаптер над пулом. Логгер nil-безопасен.
+// NewDanglingProjectMirrorAdapter собирает адаптер над пулом.
 func NewDanglingProjectMirrorAdapter(pool *pgxpool.Pool) *DanglingProjectMirrorAdapter {
-	return &DanglingProjectMirrorAdapter{pool: pool, logger: slog.Default()}
+	return &DanglingProjectMirrorAdapter{pool: pool}
 }
 
 var _ seed.DanglingProjectMirrorStore = (*DanglingProjectMirrorAdapter)(nil)
 
-// TryAcquireSingletonDanglingProjectMirrorLock берёт СЕССИОННЫЙ
-// pg_try_advisory_lock по своему ключу на ОДНОМ соединении пула, чтобы замок
-// пережил отдельные стейтменты прогона.
-func (a *DanglingProjectMirrorAdapter) TryAcquireSingletonDanglingProjectMirrorLock(ctx context.Context) (bool, func(context.Context), error) {
-	conn, err := a.pool.Acquire(ctx)
-	if err != nil {
-		return false, nil, fmt.Errorf("dangling-project-mirror sweep: acquire conn for singleton lock: %w", err)
-	}
-	var ok bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, danglingProjectMirrorSingletonLockKey).Scan(&ok); err != nil {
-		conn.Release()
-		return false, nil, fmt.Errorf("dangling-project-mirror sweep: pg_try_advisory_lock: %w", err)
-	}
-	if !ok {
-		conn.Release()
-		return false, nil, nil
-	}
-	release := func(rctx context.Context) {
-		// Отвязываемся от возможно отменённого ctx вызывающего: на отменённом
-		// Exec стал бы no-op и сессионный замок протёк бы до утилизации
-		// соединения.
-		uctx := context.WithoutCancel(rctx)
-		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock($1)`, danglingProjectMirrorSingletonLockKey); err != nil {
-			a.logger.WarnContext(uctx, "dangling-project-mirror sweep: singleton advisory-unlock failed (released on conn recycle)",
-				slog.Any("err", err))
+// ForRelease lets startup replicas share a recent census of the same release.
+func (a *DanglingProjectMirrorAdapter) ForRelease(revision string) *DanglingProjectMirrorAdapter {
+	return &DanglingProjectMirrorAdapter{pool: a.pool, revision: revision}
+}
+
+// ScanDanglingProjectMirrors reads both counts and the bounded list in one snapshot.
+func (a *DanglingProjectMirrorAdapter) ScanDanglingProjectMirrors(ctx context.Context, limit int) (bool, int, []seed.DanglingProjectMirrorRow, int, error) {
+	var total, orphans int
+	var rows []seed.DanglingProjectMirrorRow
+	executed, err := runStartupCensus(ctx, a.pool, danglingProjectMirrorSingletonLockKey, a.revision, func(tx pgx.Tx) error {
+		var err error
+		total, err = countStartupMirrorRows(ctx, tx)
+		if err != nil {
+			return err
 		}
-		conn.Release()
+		rows, orphans, err = listDanglingProjectMirrorRows(ctx, tx, limit)
+		return err
+	})
+	if err != nil {
+		return false, 0, nil, 0, err
 	}
-	return true, release, nil
+	return executed, total, rows, orphans, nil
 }
 
-// CountMirrorRows — знаменатель переписи.
-func (a *DanglingProjectMirrorAdapter) CountMirrorRows(ctx context.Context) (int, error) {
-	var n int
-	if err := a.pool.QueryRow(ctx,
-		`SELECT count(*) FROM kaname.resource_mirror`).Scan(&n); err != nil {
-		return 0, fmt.Errorf("dangling-project-mirror sweep: count mirror rows: %w", err)
-	}
-	return n, nil
-}
-
-// ListDanglingProjectMirrorRows — строки, у которых проект НАЗВАН и строки
+// listDanglingProjectMirrorRows — строки, у которых проект НАЗВАН и строки
 // `kaname.projects` с таким id нет, плюс их точное число в том же снимке.
 //
 // Порядок детерминирован (вид, затем идентификатор), чтобы потолок прогона
 // отрезал одно и то же место, а не случайное. Строки с пустым родителем сюда не
 // попадают by construction — они предмет соседнего прохода.
-func (a *DanglingProjectMirrorAdapter) ListDanglingProjectMirrorRows(ctx context.Context, limit int) ([]seed.DanglingProjectMirrorRow, int, error) {
-	rows, err := a.pool.Query(ctx,
+func listDanglingProjectMirrorRows(ctx context.Context, tx pgx.Tx, limit int) ([]seed.DanglingProjectMirrorRow, int, error) {
+	rows, err := tx.Query(ctx,
 		`SELECT m.object_type, m.object_id, m.parent_project_id, count(*) OVER () AS total
 		   FROM kaname.resource_mirror m
 		  WHERE m.parent_project_id <> ''
@@ -104,7 +86,7 @@ func (a *DanglingProjectMirrorAdapter) ListDanglingProjectMirrorRows(ctx context
 		limit,
 	)
 	if err != nil {
-		return nil, 0, fmt.Errorf("dangling-project-mirror sweep: list dangling rows: %w", err)
+		return nil, 0, fmt.Errorf("list dangling rows: %w", err)
 	}
 	defer rows.Close()
 
@@ -115,12 +97,12 @@ func (a *DanglingProjectMirrorAdapter) ListDanglingProjectMirrorRows(ctx context
 	for rows.Next() {
 		var r seed.DanglingProjectMirrorRow
 		if err := rows.Scan(&r.ObjectType, &r.ObjectID, &r.ParentProjectID, &total); err != nil {
-			return nil, 0, fmt.Errorf("dangling-project-mirror sweep: scan dangling row: %w", err)
+			return nil, 0, fmt.Errorf("scan dangling row: %w", err)
 		}
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("dangling-project-mirror sweep: iterate dangling rows: %w", err)
+		return nil, 0, fmt.Errorf("iterate dangling rows: %w", err)
 	}
 	// Пустая выборка означает ноль сирот: оконный счёт вычисляется по тем же
 	// строкам, и без строк ему не с чего быть ненулевым.

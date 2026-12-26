@@ -53,6 +53,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -77,19 +78,19 @@ type OrphanScope struct {
 	ResourceID   string
 }
 
-// OrphanScopeStore — узкий порт уборки: общий на кластер try-lock + перепись
-// висячих областей. Реализуется pg-адаптером.
-type OrphanScopeStore interface {
-	// TryAcquireSingletonOrphanScopeLock берёт СЕССИОННЫЙ pg_advisory_lock по
-	// известному ключу неблокирующим вариантом. ok=false ⇒ уборку уже ведёт другой
-	// процесс ⇒ этот прогон пропускается. Замыкание освобождения обязано быть
-	// вызвано.
-	TryAcquireSingletonOrphanScopeLock(ctx context.Context) (ok bool, release func(context.Context), err error)
+// OrphanScopeClaim identifies one attempt at one missing account or project.
+type OrphanScopeClaim struct {
+	OrphanScope
+	Generation string
+	Token      string
+}
 
-	// ListOrphanBindingScopes возвращает до `limit` РАЗЛИЧНЫХ областей, на которые
-	// есть выдачи, но чьей строки-владельца в базе iam нет. Только виды, чьего
-	// владельца iam читает у себя (project, account).
-	ListOrphanBindingScopes(ctx context.Context, limit int) ([]OrphanScope, error)
+var ErrOrphanScopeClaimLost = errors.New("orphan-scope sweep: claim no longer current")
+
+type OrphanScopeStore interface {
+	PlanOrphanScopes(context.Context, int) (bool, int, error)
+	ClaimOrphanScope(context.Context) (*OrphanScopeClaim, error)
+	DeferOrphanScope(context.Context, OrphanScopeClaim) error
 }
 
 // OrphanScopeConfig — настройки уборки.
@@ -105,7 +106,7 @@ type OrphanScopeConfig struct {
 // ScopesInspected печатается ВСЕГДА и отдельно от ScopesRevoked: без него «ноль
 // убранного» неотличимо от «ноль осмотренного», а это разные ответы.
 type OrphanScopeResult struct {
-	// Executed — этот ли прогон взял общий замок и вёл уборку.
+	// Executed — выполнила ли эта реплика перепись или обработку.
 	Executed bool
 	// ScopesInspected — сколько областей прогон рассмотрел.
 	ScopesInspected int
@@ -143,44 +144,60 @@ func NewOrphanScopeSweeper(repo kanamerepo.Repository, store OrphanScopeStore, c
 	return &OrphanScopeSweeper{repo: repo, store: store, maxScopes: maxScopes, logger: logger}
 }
 
-// RunOnce исполняет уборку ровно один раз на кластер.
-//
-// Сначала берётся общий неблокирующий замок: держит другой процесс — прогон
-// возвращает Executed=false и НИЧЕГО не делает. Затем берётся снимок висячих
-// областей (не более maxScopes) и каждая убирается в СВОЕЙ транзакции — не
-// десятки тысяч удалений одной.
-//
-// Отказ по одной области НЕ роняет остальные: он считается, называется и
-// возвращается ошибкой в конце. Иначе одна неубираемая область блокировала бы
-// все последующие на каждом прогоне (голова очереди), а тихий пропуск сделал бы
-// невидимым как раз то, ради чего уборка заведена.
-//
-// Повтор безопасен: убранная область в следующую перепись не попадает, а
-// сохранившаяся отсеивается перепроверкой внутри транзакции.
+// RunOnce publishes a bounded census and drains available scopes. A replica
+// joining an existing pass can immediately process work from that pass.
 func (s *OrphanScopeSweeper) RunOnce(ctx context.Context) (OrphanScopeResult, error) {
-	ok, release, err := s.store.TryAcquireSingletonOrphanScopeLock(ctx)
-	if err != nil {
-		return OrphanScopeResult{}, fmt.Errorf("orphan-scope sweep: acquire singleton lock: %w", err)
+	planned, count, planErr := s.store.PlanOrphanScopes(ctx, s.maxScopes)
+	res, drainErr := s.drain(ctx)
+	res.Executed = planned || res.ScopesInspected > 0
+	res.Truncated = count >= s.maxScopes
+	if res.Executed {
+		s.logger.InfoContext(ctx, "orphan-scope sweep complete",
+			slog.Int("scopes_scheduled", count), slog.Int("scopes_inspected", res.ScopesInspected),
+			slog.Int("scopes_revoked", res.ScopesRevoked), slog.Int("scopes_skipped", res.ScopesSkipped),
+			slog.Int("bindings_revoked", res.BindingsRevoked), slog.Int("tuples_retracted", res.TuplesRetracted),
+			slog.Bool("truncated", res.Truncated))
 	}
-	if !ok {
-		s.logger.InfoContext(ctx, "orphan-scope sweep: singleton lock held by another process — skipping")
-		return OrphanScopeResult{Executed: false}, nil
+	return res, errors.Join(planErr, drainErr)
+}
+
+// RunPending resumes interrupted work without enumerating bindings again.
+func (s *OrphanScopeSweeper) RunPending(ctx context.Context) {
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if _, err := s.drain(ctx); err != nil && ctx.Err() == nil {
+				s.logger.WarnContext(ctx, "orphan-scope retry failed", slog.Any("err", err))
+			}
+		}
 	}
-	defer release(ctx)
+}
 
-	scopes, err := s.store.ListOrphanBindingScopes(ctx, s.maxScopes)
-	if err != nil {
-		return OrphanScopeResult{Executed: true}, fmt.Errorf("orphan-scope sweep: list orphan scopes: %w", err)
-	}
-
-	res := OrphanScopeResult{Executed: true, ScopesInspected: len(scopes), Truncated: len(scopes) >= s.maxScopes}
-
+func (s *OrphanScopeSweeper) drain(ctx context.Context) (OrphanScopeResult, error) {
+	var res OrphanScopeResult
 	var failures int
 	var firstErr error
-	for _, sc := range scopes {
-		bindings, tuples, skipped, rerr := s.revokeScope(ctx, sc)
+	for res.ScopesInspected < s.maxScopes {
+		claim, err := s.store.ClaimOrphanScope(ctx)
+		if err != nil {
+			return res, errors.Join(firstErr, err)
+		}
+		if claim == nil {
+			break
+		}
+		res.ScopesInspected++
+		sc := claim.OrphanScope
+		bindings, tuples, skipped, rerr := s.revokeScope(ctx, *claim)
 		switch {
 		case rerr != nil:
+			if ctx.Err() != nil {
+				return res, errors.Join(firstErr, rerr)
+			}
+			rerr = errors.Join(rerr, s.store.DeferOrphanScope(ctx, *claim))
 			failures++
 			if firstErr == nil {
 				firstErr = rerr
@@ -198,18 +215,6 @@ func (s *OrphanScopeSweeper) RunOnce(ctx context.Context) (OrphanScopeResult, er
 		}
 	}
 
-	s.logger.InfoContext(ctx, "orphan-scope sweep complete",
-		slog.Int("scopes_inspected", res.ScopesInspected),
-		slog.Int("scopes_revoked", res.ScopesRevoked),
-		slog.Int("scopes_skipped", res.ScopesSkipped),
-		slog.Int("bindings_revoked", res.BindingsRevoked),
-		slog.Int("tuples_retracted", res.TuplesRetracted),
-		slog.Int("scopes_failed", failures),
-		slog.Bool("truncated", res.Truncated))
-	if res.Truncated {
-		s.logger.WarnContext(ctx, "orphan-scope sweep: hit the per-run scope ceiling — the remainder is left to the next run",
-			slog.Int("max_scopes_per_run", s.maxScopes))
-	}
 	if failures > 0 {
 		return res, fmt.Errorf("orphan-scope sweep: %d scope(s) failed, first: %w", failures, firstErr)
 	}
@@ -224,7 +229,8 @@ func (s *OrphanScopeSweeper) RunOnce(ctx context.Context) (OrphanScopeResult, er
 // нечем (идентификаторы не переиспользуются, поэтому «была висячей» — свойство
 // монотонное), но правильность здесь держится оператором базы, а не рассуждением
 // о том, чего не бывает.
-func (s *OrphanScopeSweeper) revokeScope(ctx context.Context, sc OrphanScope) (bindings, tuples int, skipped bool, err error) {
+func (s *OrphanScopeSweeper) revokeScope(ctx context.Context, claim OrphanScopeClaim) (bindings, tuples int, skipped bool, err error) {
+	sc := claim.OrphanScope
 	noun, ok := orphanScopeNoun(sc.ResourceType)
 	if !ok {
 		// Вид, чьего владельца iam не читает, до переписи дойти не может; если
@@ -233,13 +239,19 @@ func (s *OrphanScopeSweeper) revokeScope(ctx context.Context, sc OrphanScope) (b
 			sc.ResourceType)
 	}
 	terr := shared.DoWithInstallationWriteTxVoid(ctx, s.repo, kanamerepo.AuthorityBinding, func(ctx context.Context, w kanamerepo.Writer) error {
+		finisher, ok := w.(interface {
+			CompleteOrphanScope(context.Context, OrphanScopeClaim) error
+		})
+		if !ok {
+			return errors.New("orphan-scope sweep: missing transaction claim check")
+		}
 		alive, aerr := orphanScopeStillAlive(ctx, w, sc)
 		if aerr != nil {
 			return aerr
 		}
 		if alive {
 			skipped = true
-			return nil
+			return finisher.CompleteOrphanScope(ctx, claim)
 		}
 		fgaDeletes, revoked, rerr := shared.RevokeBindingsInScope(ctx, w, sc.ResourceType, sc.ResourceID, noun)
 		if rerr != nil {
@@ -252,13 +264,13 @@ func (s *OrphanScopeSweeper) revokeScope(ctx context.Context, sc OrphanScope) (b
 		// несостоявшейся — ровно там, где она и нужна.
 		if revoked == 0 {
 			skipped = true
-			return nil
+			return finisher.CompleteOrphanScope(ctx, claim)
 		}
 		bindings, tuples = revoked, len(fgaDeletes)
 		if ferr := w.EmitFGARelationDelete(ctx, fgaDeletes); ferr != nil {
 			return ferr
 		}
-		return w.EmitAuditEvent(ctx, outboxtypes.AuditEvent{
+		if err := w.EmitAuditEvent(ctx, outboxtypes.AuditEvent{
 			EventType: AuditEventOrphanScopeRevoked,
 			Payload: map[string]any{
 				// Учётки-инициатора у уборки нет by construction: она идёт на старте
@@ -270,7 +282,10 @@ func (s *OrphanScopeSweeper) revokeScope(ctx context.Context, sc OrphanScope) (b
 				"resource_id":   sc.ResourceID,
 				"tuples":        tuples,
 			},
-		})
+		}); err != nil {
+			return err
+		}
+		return finisher.CompleteOrphanScope(ctx, claim)
 	})
 	if terr != nil {
 		return 0, 0, false, terr

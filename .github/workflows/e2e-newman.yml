@@ -1694,7 +1694,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: регистрация владельца, аудит отклонений и удаление сервисного аккаунта в PostgreSQL 16
+      - name: регистрация, отзыв, аудит и фоновая очистка в PostgreSQL 16
         if: matrix.half == 'entry'
         timeout-minutes: 12
         env:
@@ -1702,6 +1702,28 @@ jobs:
         run: |
           bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0
           cases=(TestBindingRejectionLocksetBudgetBoundary
+                 TestBindingRejectionLocksetCancelAcrossAudit
+                 TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait
+                 TestRegistrationOwnerBindingRightsBeforeWorker
+                 TestOrphanScope_01_RevokesDeadScope_LeavesLiveScopeIntact
+                 TestOrphanScope_02_Idempotent
+                 TestOrphanScope_03_CensusNamesTheDeadScopeAndNotTheLiveOne
+                 TestInstallationOrphanSweepPreparedStrict
+                 TestIntegration_CheckLedgerCoversTheLiveSchema
+                 TestOrphanScopeDistributedRecovery
+                 TestStartupSweepUpgradeWithPendingWork
+                 TestStartupMirrorCensusCancellationAndIndependentKeys
+                 TestStartupMirrorCensusCountAndListShareSnapshot
+                 TestStartupMirrorCensusOwnerRepairIgnoresReleaseMarker
+                 TestDanglingProjectMirrorSweep_PNE_2_01
+                 TestDanglingProjectMirrorSweep_PNE_2_02
+                 TestDanglingProjectMirrorSweep_PNE_2_03V
+                 TestOrphanMirrorSweep_01_NamesTheOrphanAndRepairsItFromTheChain
+                 TestOrphanMirrorSweep_02_RowWithoutAChainIsLeftToTheOwner
+                 TestOrphanMirrorSweep_03_RowWithProjectOnlyIsNotAnOrphan
+                 TestOrphanMirrorSweep_04_RowWithAccountOnlyIsNotAnOrphan
+                 TestOrphanMirrorSweep_05_RepairIsIdempotent
+                 TestOrphanMirrorSweepProtectedStartupNeedsOwnerRepair
                  TestBindingRejectionLocksetRollsAcrossPublication
                  TestAttestationLocksetActualLoginAndFreshInvocation
                  TestAttestationSingleSnapshotPreservesFirstFailureOrder
@@ -1722,6 +1744,13 @@ jobs:
           done
           for profile in gen1-enrolled full; do
             grep -Fq -- "--- PASS: TestRegistrationOwnerBindingWorkFollowsCommitAcrossWorkers/$profile (" "$log"
+            grep -Fq -- "--- PASS: TestRegistrationOwnerBindingRightsBeforeWorker/$profile (" "$log"
+          done
+          for scenario in expires-during-target-wait revoked-before-signed-entry; do
+            grep -Fq -- "--- PASS: TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait/$scenario (" "$log"
+          done
+          for scenario in retry revoke; do
+            grep -Fq -- "--- PASS: TestBindingRejectionLocksetCancelAcrossAudit/$scenario (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 

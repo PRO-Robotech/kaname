@@ -63,7 +63,34 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "'--- SKIP:'" in registration["run"] and '--- PASS: $name (' in registration["run"]
     assert "for profile in gen1-enrolled full" in registration["run"]
     assert "TestRegistrationOwnerBindingWorkFollowsCommitAcrossWorkers/$profile (" in registration["run"]
-    for name in ("TestBindingRejectionLocksetRollsAcrossPublication",
+    assert "for scenario in retry revoke" in registration["run"]
+    assert "TestBindingRejectionLocksetCancelAcrossAudit/$scenario (" in registration["run"]
+    assert "TestRegistrationOwnerBindingRightsBeforeWorker/$profile (" in registration["run"]
+    assert "for scenario in expires-during-target-wait revoked-before-signed-entry" in registration["run"]
+    assert "TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait/$scenario (" in registration["run"]
+    for name in ("TestBindingRejectionLocksetCancelAcrossAudit",
+                 "TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait",
+                 "TestRegistrationOwnerBindingRightsBeforeWorker",
+                 "TestOrphanScope_01_RevokesDeadScope_LeavesLiveScopeIntact",
+                 "TestOrphanScope_02_Idempotent",
+                 "TestOrphanScope_03_CensusNamesTheDeadScopeAndNotTheLiveOne",
+                 "TestInstallationOrphanSweepPreparedStrict",
+                 "TestIntegration_CheckLedgerCoversTheLiveSchema",
+                 "TestOrphanScopeDistributedRecovery",
+                 "TestStartupSweepUpgradeWithPendingWork",
+                 "TestStartupMirrorCensusCancellationAndIndependentKeys",
+                 "TestStartupMirrorCensusCountAndListShareSnapshot",
+                 "TestStartupMirrorCensusOwnerRepairIgnoresReleaseMarker",
+                 "TestDanglingProjectMirrorSweep_PNE_2_01",
+                 "TestDanglingProjectMirrorSweep_PNE_2_02",
+                 "TestDanglingProjectMirrorSweep_PNE_2_03V",
+                 "TestOrphanMirrorSweep_01_NamesTheOrphanAndRepairsItFromTheChain",
+                 "TestOrphanMirrorSweep_02_RowWithoutAChainIsLeftToTheOwner",
+                 "TestOrphanMirrorSweep_03_RowWithProjectOnlyIsNotAnOrphan",
+                 "TestOrphanMirrorSweep_04_RowWithAccountOnlyIsNotAnOrphan",
+                 "TestOrphanMirrorSweep_05_RepairIsIdempotent",
+                 "TestOrphanMirrorSweepProtectedStartupNeedsOwnerRepair",
+                 "TestBindingRejectionLocksetRollsAcrossPublication",
                  "TestAttestationLocksetActualLoginAndFreshInvocation",
                  "TestAttestationSingleSnapshotPreservesFirstFailureOrder",
                  "TestAttestationLocksetLastKeyAndForeignLocks",

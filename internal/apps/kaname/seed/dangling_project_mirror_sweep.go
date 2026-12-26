@@ -21,7 +21,7 @@ package seed
 // Такую строку не видит ни одна выдача (область не резолвится) и не назовёт
 // ни один отказ (проекта, который она удерживала бы, нет). Без прохода она
 // невидима — этот проход делает её ВИДИМОЙ: называет видом и идентификатором и
-// печатает перепись на каждом старте.
+// печатает завершённую стартовую перепись.
 //
 // ─────────────────────────────────────────────────────────────────────────────
 // ПРЕДМЕТ НЕ ПЕРЕСЕКАЕТСЯ С ДЕЙСТВУЮЩИМ ПРОХОДОМ ЗЕРКАЛА
@@ -70,22 +70,10 @@ type DanglingProjectMirrorRow struct {
 // String — координата строки для текста находки.
 func (r DanglingProjectMirrorRow) String() string { return r.ObjectType + ":" + r.ObjectID }
 
-// DanglingProjectMirrorStore — узкий порт прохода. Реализуется pg-адаптером.
+// DanglingProjectMirrorStore читает общий счёт и ограниченный список в одном
+// снимке и освобождает его перед возвратом. Счёт сирот потолком не ограничен.
 type DanglingProjectMirrorStore interface {
-	// TryAcquireSingletonDanglingProjectMirrorLock берёт СЕССИОННЫЙ неблокирующий
-	// pg_advisory_lock по СВОЕМУ известному ключу — отличному от ключей других
-	// проходов старта: два разных прохода не вправе исключать друг друга.
-	// ok=false ⇒ проход ведёт другой процесс ⇒ этот прогон пропускается.
-	// Замыкание освобождения обязано быть вызвано.
-	TryAcquireSingletonDanglingProjectMirrorLock(ctx context.Context) (ok bool, release func(context.Context), err error)
-
-	// CountMirrorRows — сколько строк в зеркале ВСЕГО: знаменатель переписи.
-	CountMirrorRows(ctx context.Context) (int, error)
-
-	// ListDanglingProjectMirrorRows возвращает до `limit` строк с названным и
-	// нерезолвящимся проектом И ТОЧНОЕ число таких строк в том же снимке.
-	// Второе — не длина выборки: при потолке ниже числа сирот они различаются.
-	ListDanglingProjectMirrorRows(ctx context.Context, limit int) (rows []DanglingProjectMirrorRow, total int, err error)
+	ScanDanglingProjectMirrors(ctx context.Context, limit int) (executed bool, total int, rows []DanglingProjectMirrorRow, orphans int, err error)
 }
 
 // DanglingProjectMirrorConfig — настройки прохода.
@@ -101,7 +89,7 @@ type DanglingProjectMirrorConfig struct {
 // включая чистый прогон: «сирот ноль» обязано быть отличимо от «проход не
 // состоялся».
 type DanglingProjectMirrorResult struct {
-	// Executed — этот ли прогон взял общий замок и вёл проход.
+	// Executed — завершил ли этот вызов перепись.
 	Executed bool
 	// MirrorRows — строк в зеркале ВСЕГО (знаменатель).
 	MirrorRows int
@@ -145,33 +133,23 @@ func NewDanglingProjectMirrorSweeper(store DanglingProjectMirrorStore, cfg Dangl
 	return &DanglingProjectMirrorSweeper{store: store, maxRows: maxRows, logger: logger}
 }
 
-// RunOnce исполняет проход ровно один раз на кластер: читает, называет,
-// печатает. Ничего не пишет, поэтому повтор безопасен by construction.
+// RunOnce читает зеркало одним снимком и печатает перечень после переписи.
 func (s *DanglingProjectMirrorSweeper) RunOnce(ctx context.Context) (DanglingProjectMirrorResult, error) {
-	ok, release, err := s.store.TryAcquireSingletonDanglingProjectMirrorLock(ctx)
+	executed, total, rows, orphans, err := s.store.ScanDanglingProjectMirrors(ctx, s.maxRows)
 	if err != nil {
-		return DanglingProjectMirrorResult{}, fmt.Errorf("dangling-project-mirror sweep: acquire singleton lock: %w", err)
+		return DanglingProjectMirrorResult{}, fmt.Errorf("dangling-project-mirror sweep: census: %w", err)
 	}
-	if !ok {
-		s.logger.InfoContext(ctx, "dangling-project-mirror sweep: singleton lock held by another process — skipping")
-		return DanglingProjectMirrorResult{Executed: false}, nil
+	if !executed {
+		s.logger.InfoContext(ctx, "dangling-project-mirror sweep: census in progress or recently completed — skipping")
+		return DanglingProjectMirrorResult{}, nil
 	}
-	defer release(ctx)
-
-	res := DanglingProjectMirrorResult{Executed: true}
-	total, err := s.store.CountMirrorRows(ctx)
-	if err != nil {
-		return res, fmt.Errorf("dangling-project-mirror sweep: count mirror rows: %w", err)
+	res := DanglingProjectMirrorResult{
+		Executed:   true,
+		MirrorRows: total,
+		Named:      rows,
+		Orphans:    orphans,
+		Truncated:  orphans > len(rows),
 	}
-	res.MirrorRows = total
-
-	rows, orphans, err := s.store.ListDanglingProjectMirrorRows(ctx, s.maxRows)
-	if err != nil {
-		return res, fmt.Errorf("dangling-project-mirror sweep: list dangling rows: %w", err)
-	}
-	res.Named = rows
-	res.Orphans = orphans
-	res.Truncated = orphans > len(rows)
 
 	s.logger.InfoContext(ctx, "dangling-project-mirror sweep: "+res.Census())
 	for _, row := range rows {

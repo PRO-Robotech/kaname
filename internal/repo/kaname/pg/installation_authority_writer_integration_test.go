@@ -201,16 +201,16 @@ func TestInstallationSeedProductionEntriesPreparedStrict(t *testing.T) {
 }
 
 // Историческая orphan-фикстура остаётся той же: мёртвую область убрать, живую сохранить.
-// Существующий неблокирующий singleton lease уборки требует отдельного pool slot.
+// Сама перепись, получение задания и применение работают на одном соединении.
 func TestInstallationOrphanSweepPreparedStrict(t *testing.T) {
 	for _, strict := range []bool{false, true} {
 		t.Run(map[bool]string{false: "prepared", true: "strict"}[strict], func(t *testing.T) {
-			r := writerProtocolRig(t)
+			r := identityLifecycleSingle(t, writerProtocolRig(t))
 			f := setupOrphanScope(t, r.ctx, r.admin, "installation")
 			if strict {
 				require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
 			}
-			sweeper := seed.NewOrphanScopeSweeper(r.repo, kanamepg.NewOrphanScopeAdapter(r.runtime), seed.OrphanScopeConfig{})
+			sweeper := seed.NewOrphanScopeSweeper(r.repo, kanamepg.NewOrphanScopeAdapter(r.runtime).ForRelease("startup-1"), seed.OrphanScopeConfig{})
 			got, err := sweeper.RunOnce(r.ctx)
 			require.NoError(t, err)
 			require.True(t, got.Executed)

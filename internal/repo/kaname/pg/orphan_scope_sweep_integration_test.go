@@ -162,16 +162,6 @@ func TestOrphanScope_01_RevokesDeadScope_LeavesLiveScopeIntact(t *testing.T) {
 		"по живой области снятие не эмитируется")
 }
 
-// Моделируем устаревшую перепись. Обе строки существуют на момент уборки.
-type staleOrphanScopes struct {
-	*kanamepg.OrphanScopeAdapter
-	scopes []seed.OrphanScope
-}
-
-func (s staleOrphanScopes) ListOrphanBindingScopes(context.Context, int) ([]seed.OrphanScope, error) {
-	return s.scopes, nil
-}
-
 // TestOrphanScope_02_Idempotent — повторный прогон на вычищенном дереве не находит
 // ничего и не пишет ничего (пункт 3 предиката снятия kacho#810).
 func TestOrphanScope_02_Idempotent(t *testing.T) {
@@ -208,13 +198,14 @@ func TestOrphanScope_02_Idempotent(t *testing.T) {
 			SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(member),
 			RoleID: domain.SystemViewerRoleID, ResourceType: "account", ResourceID: account,
 		})
-		stale := staleOrphanScopes{kanamepg.NewOrphanScopeAdapter(pool), []seed.OrphanScope{
-			{ResourceType: "project", ResourceID: string(f.live)}, {ResourceType: "account", ResourceID: account},
-		}}
+		// Both scopes exist again by the time another replica takes the work.
+		_, err := pool.Exec(ctx, `INSERT INTO kaname.orphan_scope_work(resource_type,resource_id)
+		    VALUES ('project',$1),('account',$2)`, string(f.live), account)
+		require.NoError(t, err)
 		tag, err := pool.Exec(ctx, `UPDATE kaname.authority_account_access_state SET suspended=true, revision=revision+1 WHERE account_id=$1`, account)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
-		result, err := seed.NewOrphanScopeSweeper(f.repo, stale, seed.OrphanScopeConfig{}).RunOnce(ctx)
+		result, err := sweeper.RunOnce(ctx)
 		require.NoError(t, err)
 		require.Equal(t, 2, result.ScopesSkipped)
 		require.Zero(t, result.BindingsRevoked)

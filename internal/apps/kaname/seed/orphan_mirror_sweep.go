@@ -96,17 +96,14 @@ type OrphanMirrorRow struct {
 // String — координата строки для текста находки.
 func (r OrphanMirrorRow) String() string { return r.ObjectType + ":" + r.ObjectID }
 
-// OrphanMirrorStore holds the singleton lock on the census connection.
+// OrphanMirrorStore reads a single snapshot and releases it before returning.
 type OrphanMirrorStore interface {
-	TryAcquireSingletonOrphanMirrorLock(context.Context) (OrphanMirrorSession, func(context.Context), error)
+	ScanOrphanMirrors(ctx context.Context, limit int) (executed bool, total int, rows []OrphanMirrorRow, err error)
+	OwnerRepair() OrphanMirrorRepairer
 }
 
-type OrphanMirrorSession interface {
-	CountMirrorRows(context.Context) (int, error)
-	ListOrphanMirrorRows(context.Context, int) ([]OrphanMirrorRow, error)
-}
-
-type orphanMirrorRepairSession interface {
+// OrphanMirrorRepairer is available to the migration owner.
+type OrphanMirrorRepairer interface {
 	RepairMirrorParentFromChain(context.Context, string, string) (bool, error)
 }
 
@@ -124,7 +121,7 @@ type OrphanMirrorConfig struct {
 // неотличимо от «ноль осмотренного» и от «чинить было нечем», а это три разных
 // ответа, требующих трёх разных действий.
 type OrphanMirrorResult struct {
-	// Executed — этот ли прогон взял общий замок и вёл проход.
+	// Executed — завершил ли этот вызов перепись.
 	Executed bool
 	// MirrorRows — строк в зеркале ВСЕГО (знаменатель).
 	MirrorRows int
@@ -169,8 +166,8 @@ func NewOrphanMirrorSweeper(store OrphanMirrorStore, cfg OrphanMirrorConfig) *Or
 	return &OrphanMirrorSweeper{store: store, maxRows: maxRows, logger: logger}
 }
 
-// RunOnce выполняет перепись под общим замком. Ремонт каждой строки
-// сериализует собственная транзакция глобального писателя.
+// RunOnce получает перепись одним снимком. Ремонт каждой строки
+// выполняется после завершения переписи в отдельной подписанной транзакции.
 //
 // Повтор безопасен: починенная строка в следующую перепись не попадает (у неё
 // появился родитель), а непочинимая попадает снова и снова НАЗЫВАЕТСЯ — это не
@@ -181,44 +178,21 @@ func NewOrphanMirrorSweeper(store OrphanMirrorStore, cfg OrphanMirrorConfig) *Or
 // возвращается ошибкой в конце. Иначе одна неподатливая строка блокировала бы
 // все последующие на каждом прогоне.
 func (s *OrphanMirrorSweeper) RunOnce(ctx context.Context) (OrphanMirrorResult, error) {
-	session, release, err := s.store.TryAcquireSingletonOrphanMirrorLock(ctx)
+	executed, total, rows, err := s.store.ScanOrphanMirrors(ctx, s.maxRows)
 	if err != nil {
-		return OrphanMirrorResult{}, fmt.Errorf("orphan-mirror sweep: acquire singleton lock: %w", err)
+		return OrphanMirrorResult{}, fmt.Errorf("orphan-mirror sweep: census: %w", err)
 	}
-	if session == nil {
-		s.logger.InfoContext(ctx, "orphan-mirror sweep: singleton lock held by another process — skipping")
-		return OrphanMirrorResult{Executed: false}, nil
+	if !executed {
+		s.logger.InfoContext(ctx, "orphan-mirror sweep: census in progress or recently completed — skipping")
+		return OrphanMirrorResult{}, nil
 	}
-	defer func() {
-		if release != nil {
-			release(ctx)
-		}
-	}()
-
-	res := OrphanMirrorResult{Executed: true}
-
-	// Знаменатель берётся ПЕРВЫМ и печатается даже при нуле сирот: без него
-	// «сирот ноль» не отличить от пустого зеркала.
-	total, err := session.CountMirrorRows(ctx)
-	if err != nil {
-		return res, fmt.Errorf("orphan-mirror sweep: count mirror rows: %w", err)
+	res := OrphanMirrorResult{
+		Executed:   true,
+		MirrorRows: total,
+		Orphans:    len(rows),
+		Truncated:  len(rows) >= s.maxRows,
 	}
-	res.MirrorRows = total
-
-	rows, err := session.ListOrphanMirrorRows(ctx, s.maxRows)
-	if err != nil {
-		return res, fmt.Errorf("orphan-mirror sweep: list orphan rows: %w", err)
-	}
-	res.Orphans = len(rows)
-	res.Truncated = len(rows) >= s.maxRows
-
-	repair, canRepair := session.(orphanMirrorRepairSession)
-	if canRepair {
-		// The signed entry requires a session without advisory locks. Each
-		// repair holds its own global authority fence and rechecks the row.
-		release(ctx)
-		release = nil
-	}
+	repair := s.store.OwnerRepair()
 	var failures []string
 	for _, row := range rows {
 		if !row.RepairableFromChain {
@@ -227,7 +201,7 @@ func (s *OrphanMirrorSweeper) RunOnce(ctx context.Context) (OrphanMirrorResult, 
 			res.LeftToOwner = append(res.LeftToOwner, row)
 			continue
 		}
-		if !canRepair {
+		if repair == nil {
 			res.NeedsOwnerRepair = append(res.NeedsOwnerRepair, row)
 			continue
 		}
