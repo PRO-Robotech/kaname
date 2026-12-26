@@ -290,17 +290,30 @@ func verifyAccountCompatAndHumanStepUp(
 	}
 
 	// 3. Verify HUMAN_LOGIN creation with ACR2 requires step-up (403 acr_values:3) and never mixes into WORKLOAD.
+	type oidcProbeConfig struct {
+		Issuer   string   `json:"issuer"`
+		ClientID string   `json:"clientId"`
+		VaultRef string   `json:"clientSecretRef"`
+		Scopes   []string `json:"scopes"`
+	}
+	type humanLoginProbePayload struct {
+		AccountID      string          `json:"accountId"`
+		Name           string          `json:"name"`
+		Purpose        string          `json:"purpose"`
+		IdempotencyKey string          `json:"idempotencyKey"`
+		OIDC           oidcProbeConfig `json:"oidc"`
+	}
 	hCode, _, err := kc.doJSON(ctx, kc.publicHTTP, http.MethodPost,
-		kc.publicURL+"/iam/v1/identityProviders", ownerA.ACR2Token, nil, map[string]any{
-			"accountId":      ownerA.AccountID,
-			"name":           "human-stepup-probe",
-			"purpose":        "HUMAN_LOGIN",
-			"idempotencyKey": "e2e-human-stepup-probe",
-			"oidc": map[string]any{
-				"issuer":          issA,
-				"clientId":        "e2e-web",
-				"clientSecretRef": "secrets/e2e/oidc/v1",
-				"scopes":          []string{"openid"},
+		kc.publicURL+"/iam/v1/identityProviders", ownerA.ACR2Token, nil, humanLoginProbePayload{
+			AccountID:      ownerA.AccountID,
+			Name:           "human-stepup-probe",
+			Purpose:        "HUMAN_LOGIN",
+			IdempotencyKey: "e2e-human-stepup-probe",
+			OIDC: oidcProbeConfig{
+				Issuer:   issA,
+				ClientID: "e2e-web",
+				VaultRef: "vault://kv/e2e-oidc-v1",
+				Scopes:   []string{"openid"},
 			},
 		}, nil)
 	if err != nil {
@@ -392,7 +405,7 @@ func runSharedSAConfig1(
 	rep.ProviderBID = provB.ProviderID
 	rep.DistinctAudiences = (provA.ProviderID != provB.ProviderID && provA.AssertionAudience != provB.AssertionAudience)
 	if !rep.DistinctAudiences {
-		return rep, errors.New("Config 1: two providers in same account with identical iss did not receive distinct providerId/assertionAudience")
+		return rep, errors.New("config 1: two providers in same account with identical iss did not receive distinct providerId/assertionAudience")
 	}
 	if _, err := publishManagedJWKS(ctx, kc, ownerA.AccountID, provA.ProviderID, provA.PolicyVersion, "c1-kind-a-src", 0, jwksA); err != nil {
 		return rep, err
@@ -436,11 +449,11 @@ func runSharedSAConfig1(
 	// Both clusters exchange and read prjShared; both are denied Update!
 	_, exchA, err := exchangeAndAssertProjectGet(ctx, kubeA, "c1-shared", saID, provA.ProviderID, prjID)
 	if err != nil {
-		return rep, fmt.Errorf("Config 1 kind-a initial read: %w", err)
+		return rep, fmt.Errorf("config 1 kind-a initial read: %w", err)
 	}
 	_, exchB, err := exchangeAndAssertProjectGet(ctx, kubeB, "c1-shared", saID, provB.ProviderID, prjID)
 	if err != nil {
-		return rep, fmt.Errorf("Config 1 kind-b initial read: %w", err)
+		return rep, fmt.Errorf("config 1 kind-b initial read: %w", err)
 	}
 	rep.InitialReadBothOK = true
 
@@ -453,7 +466,7 @@ func runSharedSAConfig1(
 	}
 	rep.InitialWriteBothDenied = (updA.HTTPStatus == http.StatusForbidden && updB.HTTPStatus == http.StatusForbidden)
 	if !rep.InitialWriteBothDenied {
-		return rep, fmt.Errorf("Config 1 expected initial writes denied, got A=%d B=%d", updA.HTTPStatus, updB.HTTPStatus)
+		return rep, fmt.Errorf("config 1 expected initial writes denied, got A=%d B=%d", updA.HTTPStatus, updB.HTTPStatus)
 	}
 	ownerDesc, err := getProjectDescriptionAsOwner(ctx, kc, ownerA.ACR2Token, prjID)
 	if err != nil {
@@ -461,7 +474,7 @@ func runSharedSAConfig1(
 	}
 	rep.OwnerControlReadUnchanged = (ownerDesc == "c1-initial")
 	if !rep.OwnerControlReadUnchanged {
-		return rep, fmt.Errorf("Config 1 owner control read saw unexpected mutation: %q", ownerDesc)
+		return rep, fmt.Errorf("config 1 owner control read saw unexpected mutation: %q", ownerDesc)
 	}
 
 	// Grant updater role on shared SA -> BOTH kind-a AND kind-b gain write access!
@@ -478,7 +491,7 @@ func runSharedSAConfig1(
 			e := kubeA.probeCall(c, e2eNamespace, "c1-shared", http.MethodPost, "/project-update", map[string]any{"project_id": prjID, "description": "c1-updated-by-a"}, &r)
 			return r, e
 		}); err != nil {
-		return rep, fmt.Errorf("Config 1 grant convergence on kind-a: %w", err)
+		return rep, fmt.Errorf("config 1 grant convergence on kind-a: %w", err)
 	}
 	if _, err := waitForRoleFlipConvergence(ctx, roleFlipConvergenceTimeout, roleFlipPollInterval, true, exchB.JTI,
 		func(c context.Context) (bool, error) {
@@ -489,7 +502,7 @@ func runSharedSAConfig1(
 			e := kubeB.probeCall(c, e2eNamespace, "c1-shared", http.MethodPost, "/project-update", map[string]any{"project_id": prjID, "description": "c1-updated-by-b"}, &r)
 			return r, e
 		}); err != nil {
-		return rep, fmt.Errorf("Config 1 grant convergence on kind-b: %w", err)
+		return rep, fmt.Errorf("config 1 grant convergence on kind-b: %w", err)
 	}
 	rep.GrantRolePropagatedBoth = true
 
@@ -506,7 +519,7 @@ func runSharedSAConfig1(
 			e := kubeA.probeCall(c, e2eNamespace, "c1-shared", http.MethodPost, "/project-update", map[string]any{"project_id": prjID, "description": "c1-must-deny-a"}, &r)
 			return r, e
 		}); err != nil {
-		return rep, fmt.Errorf("Config 1 revoke convergence on kind-a: %w", err)
+		return rep, fmt.Errorf("config 1 revoke convergence on kind-a: %w", err)
 	}
 	if _, err := waitForRoleFlipConvergence(ctx, roleFlipConvergenceTimeout, roleFlipPollInterval, false, exchB.JTI,
 		func(c context.Context) (bool, error) {
@@ -517,7 +530,7 @@ func runSharedSAConfig1(
 			e := kubeB.probeCall(c, e2eNamespace, "c1-shared", http.MethodPost, "/project-update", map[string]any{"project_id": prjID, "description": "c1-must-deny-b"}, &r)
 			return r, e
 		}); err != nil {
-		return rep, fmt.Errorf("Config 1 revoke convergence on kind-b: %w", err)
+		return rep, fmt.Errorf("config 1 revoke convergence on kind-b: %w", err)
 	}
 	rep.RevokeRolePropagatedBoth = true
 
@@ -526,7 +539,7 @@ func runSharedSAConfig1(
 	revCode, revRaw, err := kc.doJSON(ctx, kc.publicHTTP, http.MethodDelete,
 		kc.publicURL+"/iam/v1/serviceAccounts/"+saID+"/keys/"+keyA, ownerA.ACR2Token, nil, nil, &revOp)
 	if err != nil || revCode != http.StatusOK {
-		return rep, fmt.Errorf("Config 1 SAKey.Revoke HTTP %d: %s (err=%v)", revCode, truncateMsg(revRaw), err)
+		return rep, fmt.Errorf("config 1 SAKey.Revoke HTTP %d: %s (err=%v)", revCode, truncateMsg(revRaw), err)
 	}
 	if _, err := kc.awaitOp(ctx, ownerA.ACR2Token, revOp); err != nil {
 		return rep, err
@@ -544,10 +557,10 @@ func runSharedSAConfig1(
 		time.Sleep(100 * time.Millisecond)
 	}
 	if !rep.RevokeLinkADeniedA {
-		return rep, errors.New("Config 1: revoked link A was not denied within 5s")
+		return rep, errors.New("config 1: revoked link A was not denied within 5s")
 	}
 	if _, _, err := exchangeAndAssertProjectGet(ctx, kubeB, "c1-shared", saID, provB.ProviderID, prjID); err != nil {
-		return rep, fmt.Errorf("Config 1 kind-b failed after revoking link A: %w", err)
+		return rep, fmt.Errorf("config 1 kind-b failed after revoking link A: %w", err)
 	}
 	rep.RevokeLinkAPreservedB = true
 
@@ -560,10 +573,10 @@ func runSharedSAConfig1(
 		return rep, err
 	}
 	if err := disableIdentityProvider(ctx, kc, ownerA.ACR2Token, provA.ProviderID, gotA.ETag, "e2e-c1-disable-a"); err != nil {
-		return rep, fmt.Errorf("Config 1 disable providerA: %w", err)
+		return rep, fmt.Errorf("config 1 disable providerA: %w", err)
 	}
 	if _, _, err := exchangeAndAssertProjectGet(ctx, kubeB, "c1-shared", saID, provB.ProviderID, prjID); err != nil {
-		return rep, fmt.Errorf("Config 1 kind-b failed after disabling providerA: %w", err)
+		return rep, fmt.Errorf("config 1 kind-b failed after disabling providerA: %w", err)
 	}
 	rep.DisableProviderAPreservedB = true
 	rep.Passed = true
@@ -667,7 +680,7 @@ func runTwoSAsSameAccountConfig2(
 	}
 	rep.ROUpdateStatus = roUpd.HTTPStatus
 	if roUpd.HTTPStatus != http.StatusForbidden {
-		return rep, fmt.Errorf("Config 2 saRO Update expected 403, got %d", roUpd.HTTPStatus)
+		return rep, fmt.Errorf("config 2 saRO Update expected 403, got %d", roUpd.HTTPStatus)
 	}
 	ownerDesc, err := getProjectDescriptionAsOwner(ctx, kc, ownerA.ACR2Token, prjID)
 	if err != nil {
@@ -675,7 +688,7 @@ func runTwoSAsSameAccountConfig2(
 	}
 	rep.OwnerControlUnchangedRO = (ownerDesc == "c2-initial")
 	if !rep.OwnerControlUnchangedRO {
-		return rep, fmt.Errorf("Config 2 owner control read saw unexpected mutation: %q", ownerDesc)
+		return rep, fmt.Errorf("config 2 owner control read saw unexpected mutation: %q", ownerDesc)
 	}
 
 	// RW executes Update -> MUST be 200 and owner readback confirms mutation!
@@ -685,7 +698,7 @@ func runTwoSAsSameAccountConfig2(
 	}
 	rep.RWUpdateStatus = rwUpd.HTTPStatus
 	if rwUpd.HTTPStatus != http.StatusOK || !rwUpd.OperationDone || rwUpd.OperationError != 0 {
-		return rep, fmt.Errorf("Config 2 saRW Update failed: %+v", rwUpd)
+		return rep, fmt.Errorf("config 2 saRW Update failed: %+v", rwUpd)
 	}
 	ownerDescAfter, err := getProjectDescriptionAsOwner(ctx, kc, ownerA.ACR2Token, prjID)
 	if err != nil {
@@ -693,7 +706,7 @@ func runTwoSAsSameAccountConfig2(
 	}
 	rep.RWMutationReadbackOK = (ownerDescAfter == "c2-updated-by-rw")
 	if !rep.RWMutationReadbackOK {
-		return rep, fmt.Errorf("Config 2 owner readback mismatch: got %q", ownerDescAfter)
+		return rep, fmt.Errorf("config 2 owner readback mismatch: got %q", ownerDescAfter)
 	}
 
 	// Match InternalIAMService.Check verdicts for BOTH SAs!
@@ -714,7 +727,7 @@ func runTwoSAsSameAccountConfig2(
 		return rep, err
 	}
 	if !rep.ROCheckVGet || rep.ROCheckVUpdate || !rep.RWCheckVGet || !rep.RWCheckVUpdate {
-		return rep, fmt.Errorf("Config 2 Check verdicts mismatch: RO=(%v,%v) RW=(%v,%v)",
+		return rep, fmt.Errorf("config 2 Check verdicts mismatch: RO=(%v,%v) RW=(%v,%v)",
 			rep.ROCheckVGet, rep.ROCheckVUpdate, rep.RWCheckVGet, rep.RWCheckVUpdate)
 	}
 	rep.Passed = true

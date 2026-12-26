@@ -407,11 +407,12 @@ func (h *Handler) filterBindingsBySAKeyListVisibility(ctx context.Context, items
 	admin, adminErr := authzguard.SubjectIsClusterAdminPlainE(ctx, h.relations, subject)
 	if admin {
 		for i := range items {
+			item := &items[i]
 			var total int64
-			for _, cnt := range items[i].ActiveBindingsBySA {
+			for _, cnt := range item.ActiveBindingsBySA {
 				total += cnt
 			}
-			items[i].ActiveBindings = total
+			item.ActiveBindings = total
 		}
 		return nil
 	}
@@ -436,13 +437,14 @@ func (h *Handler) filterBindingsBySAKeyListVisibility(ctx context.Context, items
 		}
 	}
 	for i := range items {
+		item := &items[i]
 		var visibleCount int64
-		for svaID, cnt := range items[i].ActiveBindingsBySA {
+		for svaID, cnt := range item.ActiveBindingsBySA {
 			if held["iam_service_account:"+svaID] {
 				visibleCount += cnt
 			}
 		}
-		items[i].ActiveBindings = visibleCount
+		item.ActiveBindings = visibleCount
 	}
 	return nil
 }

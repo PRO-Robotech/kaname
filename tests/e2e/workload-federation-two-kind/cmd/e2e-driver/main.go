@@ -623,12 +623,12 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	log.Printf("[step 9b] Executing Config 1 (1 Account + Shared SA + 2 links) and Config 2 (1 Account + 2 SAs on same Project)...")
 	c1Rep, err := runSharedSAConfig1(ctx, kc, ownerA, cfg.kubeA, cfg.kubeB, issA, issB, jwksA, jwksB, roleAReader, roleAUpdater, uidAProbe, uidBProbe)
 	if err != nil {
-		return rep, fmt.Errorf("Config 1 (Shared SA): %w", err)
+		return rep, fmt.Errorf("config 1 (Shared SA): %w", err)
 	}
 	rep.Config1SharedSA = c1Rep
 	c2Rep, err := runTwoSAsSameAccountConfig2(ctx, kc, ownerA, cfg.kubeA, cfg.kubeB, issA, issB, jwksA, jwksB, roleAReader, roleAUpdater, uidAProbe, uidBProbe)
 	if err != nil {
-		return rep, fmt.Errorf("Config 2 (Two SAs same Account): %w", err)
+		return rep, fmt.Errorf("config 2 (Two SAs same Account): %w", err)
 	}
 	rep.Config2TwoSAs = c2Rep
 
