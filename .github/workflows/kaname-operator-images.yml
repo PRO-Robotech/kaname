@@ -11,9 +11,11 @@ env:
   KANAME_OPERATOR_IMAGE: kaname-installation-operator:${{ github.sha }}
   # The CNPG mixed-version scenario uses this pinned previous revision on the
   # same schema. A change to the migration set requires a new compatible pin.
-  KANAME_PREVIOUS_PRODUCT_SHA: 02ccd5962df76ed0f7eb0f361ff7cef507199eea
+  KANAME_PREVIOUS_PRODUCT_SHA: 80f877a665ef24d624d8f777730a1872484a30d1
   # The legacy-upgrade scenario must begin before the delivery protocol.
   KANAME_LEGACY_PRODUCT_SHA: 11f85319450cc1cf8231a2a40008a89f33550221
+  # The last product before the invitation delivery transition (190 SQL files).
+  KANAME_INVITATION_PRODUCT_SHA: 02ccd5962df76ed0f7eb0f361ff7cef507199eea
 
 jobs:
   build:
@@ -37,6 +39,8 @@ jobs:
           bash operator/test/kind/port-forward-test.sh
           bash operator/test/kind/pg-mixed-test.sh
           bash operator/test/kind/pg-legacy-test.sh
+          bash operator/test/kind/pg-invitation-test.sh
+          bash operator/test/kind/invitation-image-test.sh
       - name: Build, stamp, and export images
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -83,6 +87,21 @@ jobs:
         with:
           name: kaname-legacy-product-${{ github.sha }}
           path: ${{ runner.temp }}/kaname-legacy-product/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Check out the product preceding the invitation migration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          ref: ${{ env.KANAME_INVITATION_PRODUCT_SHA }}
+          path: .kind-invitation-product
+          persist-credentials: false
+      - name: Verify and build the invitation predecessor
+        run: bash operator/test/kind/previous-image.sh build invitation
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: kaname-invitation-product-${{ github.sha }}
+          path: ${{ runner.temp }}/kaname-invitation-product/
           compression-level: 0
           retention-days: 1
           if-no-files-found: error

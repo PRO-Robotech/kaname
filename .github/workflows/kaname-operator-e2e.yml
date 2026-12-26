@@ -104,6 +104,23 @@ jobs:
           bash operator/test/kind/previous-image.sh load legacy
           set -o pipefail
           operator/test/kind/product.sh legacy-upgrade | python3 -u operator/test/kind/check-phases.py legacy-upgrade
+      - name: Download the invitation predecessor for CNPG
+        if: matrix.profile == 'cnpg'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: kaname-invitation-product-${{ github.sha }}
+          path: ${{ runner.temp }}/kaname-invitation-product/
+      - name: Verify invitation migration, rollback and reapplication
+        if: matrix.profile == 'cnpg'
+        timeout-minutes: 15
+        env:
+          KANAME_INVITATION_PRODUCT_SHA: 02ccd5962df76ed0f7eb0f361ff7cef507199eea
+        run: |
+          bash operator/test/kind/previous-image.sh load invitation
+          export KANAME_INVITATION_PRODUCT_IMAGE="kaname:$KANAME_INVITATION_PRODUCT_SHA"
+          kind load docker-image --name "$KANAME_KIND_CLUSTER" "$KANAME_INVITATION_PRODUCT_IMAGE"
+          set -o pipefail
+          operator/test/kind/product.sh invitation-upgrade | python3 -u operator/test/kind/check-phases.py invitation-upgrade
       - name: Deployment snapshots
         if: ${{ failure() }}
         run: operator/test/kind/product.sh diagnostics

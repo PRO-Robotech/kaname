@@ -28,12 +28,16 @@ func (e admissionCleanupOutcome) Unwrap() error             { return e.error }
 func admissionFailureCases() map[string]error {
 	exhausted := admissionExhaustedOutcome{errors.Join(iamerr.ErrAborted, errors.New("private-schema-secret"))}
 	return map[string]error{
-		"exhausted":      exhausted,
-		"cancel":         errors.Join(exhausted, context.Canceled),
-		"deadline":       errors.Join(exhausted, context.DeadlineExceeded),
-		"unknown-commit": errors.New("private-connection-secret"),
-		"cleanup":        errors.Join(exhausted, admissionCleanupOutcome{errors.New("private-cleanup-secret")}),
-		"legacy-aborted": errors.Join(iamerr.ErrAborted, errors.New("private-legacy-secret")),
+		"exhausted":               exhausted,
+		"cancel":                  errors.Join(exhausted, context.Canceled),
+		"deadline":                errors.Join(exhausted, context.DeadlineExceeded),
+		"unknown-commit":          errors.New("private-connection-secret"),
+		"cleanup":                 errors.Join(exhausted, admissionCleanupOutcome{errors.New("private-cleanup-secret")}),
+		"cleanup-expired-code":    admissionCleanupOutcome{humansession.ErrAdmissionCodeExpired},
+		"cleanup-expired-invite":  admissionCleanupOutcome{humansession.ErrInviteNotValid},
+		"cancel-expired-code":     errors.Join(context.Canceled, humansession.ErrAdmissionCodeExpired),
+		"deadline-expired-invite": errors.Join(context.DeadlineExceeded, humansession.ErrInviteNotValid),
+		"legacy-aborted":          errors.Join(iamerr.ErrAborted, errors.New("private-legacy-secret")),
 	}
 }
 func assertAdmissionOutcome(t *testing.T, name string, err error) {
@@ -59,7 +63,7 @@ type admissionOutcomeStore struct {
 func (s *admissionOutcomeStore) Resolve(ctx context.Context, digest domain.BearerDigest, now time.Time) (humansession.Resolved, humansession.NoSessionReason, error) {
 	return s.ecStore.Resolve(ctx, digest, now)
 }
-func (s *admissionOutcomeStore) RunVerificationWrite(context.Context, domain.UserID, func(context.Context, humansession.VerificationWriter) error) error {
+func (s *admissionOutcomeStore) RunVerificationWrite(context.Context, domain.UserID, humansession.VerificationWritePurpose, func(context.Context, humansession.VerificationWriter) error) error {
 	s.calls++
 	return s.failure
 }

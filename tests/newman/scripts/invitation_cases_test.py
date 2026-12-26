@@ -1,0 +1,158 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Exercise the strict I05 result gate without a database."""
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import unittest
+
+import invitation_cases as gate
+
+
+STANDALONE = "TestEnrolledPersonalBootstrapRecoveryRefusesUnregisteredAddress"
+NESTED = "TestEnrolledPersonalBootstrapGrantThroughInviteActivation/active/rejected-project/recovery"
+SCRIPT = Path(gate.__file__)
+
+
+def event(action, test=None, **fields):
+    return {
+        "Action": action,
+        "Package": gate.PACKAGE,
+        **({"Test": test} if test is not None else {}),
+        **fields,
+    }
+
+
+def complete_events():
+    children = {}
+    for test in sorted(gate.EXPECTED_CASES):
+        parent = test.rpartition("/")[0]
+        while parent and parent not in gate.EXPECTED_CASES:
+            parent = parent.rpartition("/")[0]
+        children.setdefault(parent, []).append(test)
+
+    def subtree(test):
+        yield event("run", test)
+        for child in children.get(test, ()):
+            yield from subtree(child)
+        yield event("pass", test)
+
+    yield event("start")
+    for top in children[""]:
+        yield from subtree(top)
+    yield event("pass")
+
+
+class InvitationCasesTest(unittest.TestCase):
+    def setUp(self):
+        self.events = list(complete_events())
+
+    def verify_events(self, events):
+        return gate.verify(map(json.dumps, events))
+
+    def cli(self, *args, stream=""):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            input=stream, text=True, capture_output=True, check=False,
+        )
+
+    def test_pattern_matches_only_the_selected_top_level_names(self):
+        result = self.cli("--pattern")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pattern = re.compile(result.stdout.strip())
+        self.assertEqual(len(gate.EXPECTED_SUBTESTS), 14)
+        for test in gate.EXPECTED_SUBTESTS:
+            with self.subTest(test=test):
+                self.assertIsNotNone(pattern.search(test))
+                self.assertIsNone(pattern.search(f"Other{test}"))
+                self.assertIsNone(pattern.search(f"{test}Again"))
+        self.assertIsNone(pattern.search(NESTED))
+
+    def test_complete_events_yield_only_allowlisted_results(self):
+        confidential = "private user, address and code"
+        self.events.insert(2, event("output", Output=confidential))
+        result = self.cli(stream="\n".join(map(json.dumps, self.events)))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn(confidential, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "package": gate.PACKAGE,
+            "status": "pass",
+            "expected": 199,
+            "passed": 199,
+            "cases": sorted(gate.EXPECTED_CASES),
+        })
+
+    def test_missing_top_level_or_nested_case_is_rejected(self):
+        for test in (STANDALONE, NESTED, "TestEnrolledPersonalVerificationQueueScope/request_verification",
+                     "TestEnrolledPersonalVerificationQueueScope/recovery_with_no_address_match/audit_outbox"):
+            with self.subTest(test=test), self.assertRaisesRegex(gate.VerificationError, test):
+                self.verify_events(record for record in self.events if record.get("Test") != test)
+
+    def test_missing_run_or_pass_is_rejected(self):
+        for action in ("run", "pass"):
+            with self.subTest(action=action), self.assertRaisesRegex(gate.VerificationError, NESTED):
+                self.verify_events(record for record in self.events if record != event(action, NESTED))
+
+    def test_empty_truncated_and_package_only_streams_are_rejected(self):
+        for events in ([], self.events[:-1], [event("start"), event("pass")]):
+            with self.subTest(events=len(events)), self.assertRaises(gate.VerificationError):
+                self.verify_events(events)
+
+    def test_missing_or_repeated_package_start_is_rejected(self):
+        for events in (self.events[1:], self.events[:1] + self.events):
+            with self.subTest(events=len(events)), self.assertRaises(gate.VerificationError):
+                self.verify_events(events)
+
+    def test_wrong_package_or_unexpected_name_cannot_replace_a_case(self):
+        secret = "secret@example.invalid"
+        for replacement in (
+            event("run", NESTED, Package=secret),
+            event("run", secret),
+            event("run", NESTED, Package=None),
+        ):
+            with self.subTest(replacement=replacement):
+                events = [replacement if record == event("run", NESTED) else record
+                          for record in self.events]
+                result = self.cli(stream="\n".join(map(json.dumps, events)))
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(json.loads(result.stdout)["status"], "fail")
+                self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_duplicate_run_pass_or_package_completion_is_rejected(self):
+        for action in ("run", "pass"):
+            with self.subTest(action=action), self.assertRaises(gate.VerificationError):
+                index = self.events.index(event(action, NESTED))
+                self.verify_events(self.events[:index] + [self.events[index]] + self.events[index:])
+        for appended in ([event("pass")], self.events):
+            with self.subTest(appended=len(appended)), self.assertRaises(gate.VerificationError):
+                self.verify_events(self.events + appended)
+
+    def test_skip_or_fail_is_rejected_at_test_and_package_level(self):
+        for test in (NESTED, None):
+            index = self.events.index(event("pass", test))
+            for action in ("skip", "fail"):
+                with self.subTest(test=test, action=action), self.assertRaisesRegex(
+                    gate.VerificationError, f"reported {action}",
+                ):
+                    self.verify_events(self.events[:index] + [event(action, test)] + self.events[index + 1:])
+
+    def test_invalid_or_ambiguous_json_is_rejected_without_echoing_input(self):
+        secret = "private output"
+        for malformed in (
+            secret,
+            f'{{"Package":"{gate.PACKAGE}","Action":"{secret}","Action":"pass"}}',
+        ):
+            with self.subTest(malformed=malformed):
+                lines = list(map(json.dumps, self.events[:-1])) + [malformed]
+                result = self.cli(stream="\n".join(lines))
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(json.loads(result.stdout)["status"], "fail")
+                self.assertNotIn(secret, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

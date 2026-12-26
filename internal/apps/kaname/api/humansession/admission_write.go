@@ -11,9 +11,18 @@ import (
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 )
 
+// VerificationWritePurpose определяет зависимости подготовленной попытки до записи.
+type VerificationWritePurpose uint8
+
+const (
+	VerificationRequestLetter VerificationWritePurpose = iota + 1
+	VerificationConfirmAddress
+	VerificationActivateInvite
+)
+
 // Callback включает только записи одной транзакции; её фиксацией владеет хранилище.
 type PreparedVerificationStore interface {
-	RunVerificationWrite(context.Context, domain.UserID, func(context.Context, VerificationWriter) error) error
+	RunVerificationWrite(context.Context, domain.UserID, VerificationWritePurpose, func(context.Context, VerificationWriter) error) error
 }
 type PreparedEmailChangeStore interface {
 	RunEmailChangeWrite(context.Context, domain.UserID, func(context.Context, EmailChangeWriter) error) error
@@ -44,9 +53,9 @@ func runAdmissionOnce[T admissionTransaction](ctx context.Context, open func(con
 	return w.Commit(ctx)
 }
 
-func runVerificationWrite(ctx context.Context, store VerificationStore, id domain.UserID, body func(context.Context, VerificationWriter) error) error {
+func runVerificationWrite(ctx context.Context, store VerificationStore, id domain.UserID, purpose VerificationWritePurpose, body func(context.Context, VerificationWriter) error) error {
 	if prepared, ok := store.(PreparedVerificationStore); ok {
-		return prepared.RunVerificationWrite(ctx, id, body)
+		return prepared.RunVerificationWrite(ctx, id, purpose, body)
 	}
 	return runAdmissionOnce(ctx, func(ctx context.Context) (VerificationWriter, error) { return store.VerificationWriter(ctx, id) }, body)
 }
@@ -65,12 +74,16 @@ func runRecoveryCompletionWrite(ctx context.Context, store RecoveryCompletionSto
 	}, body)
 }
 
+func admissionWriteInterrupted(err error) bool {
+	var cleanup interface{ PreparedCleanupFailed() bool }
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &cleanup) && cleanup.PreparedCleanupFailed())
+}
+
 // AdmissionWriteFailure сохраняет публичный класс исчерпанного конфликта,
 // но не исходную диагностику хранилища. Отмена и отказ уборки терминальны.
 func AdmissionWriteFailure(err error) error {
-	var cleanup interface{ PreparedCleanupFailed() bool }
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		(errors.As(err, &cleanup) && cleanup.PreparedCleanupFailed()) {
+	if admissionWriteInterrupted(err) {
 		return ErrStoreUnavailable
 	}
 	var exhausted interface{ PreparedAttemptsExhausted() bool }

@@ -81,6 +81,9 @@ var (
 	ErrEmailAlreadyVerified = errors.New(TextEmailAlreadyVerified)
 	// ErrInviteNotValid — приглашение приглашённого истекло либо снято (Р11 п. 4).
 	ErrInviteNotValid = errors.New(TextInviteNotValid)
+	// ErrAdmissionCodeExpired is a matched code that reached its deadline
+	// before the signed activation decision. The transaction must roll back.
+	ErrAdmissionCodeExpired = errors.New("admission code expired before the decision")
 )
 
 // VerificationPace — пять величин Р7 и Р9. Незаданная — отказ построения: страж
@@ -173,23 +176,43 @@ const (
 type VerificationWriter interface {
 	Writer
 	VerificationLetterWriter
+	InviteActivationWriter
 	// PresentVerificationCode — ОДИН оператор: счёт попытки и сверка свёртки не
 	// разнесены чтением и записью (Р7); код ищется по человеку сессии, а не по
 	// свёртке глобально. Адрес, на который выдан код, возвращается при
 	// совпадении.
 	PresentVerificationCode(ctx context.Context, userID domain.UserID, digest domain.CodeDigest, now time.Time, attempts int) (PresentedCode, domain.Email, error)
 	// MarkEmailVerified — объявлен в `Writer` (вызывающих два, шапка порта).
+}
+
+// InviteActivationWriter keeps the owner binding and its first outstanding
+// generation in the same transaction, including when the caller loses COMMIT.
+type InviteActivationWriter interface {
 	// ActivateInviteOnVerification — активация приглашения, личность и личные
 	// ресурсы тем же исходом (Р11 п. 2). ErrInviteNotValid — приглашение
 	// истекло либо снято.
 	ActivateInviteOnVerification(ctx context.Context, pending domain.User) (InviteActivation, error)
+	EnqueueOwnerBindingReconcile(context.Context, domain.AccessBindingID) error
+}
+
+func activateInvite(ctx context.Context, w InviteActivationWriter, pending domain.User) (domain.User, error) {
+	act, err := w.ActivateInviteOnVerification(ctx, pending)
+	if err != nil {
+		return domain.User{}, err
+	}
+	if act.OwnerBindingID == "" {
+		return domain.User{}, ErrStoreUnavailable
+	}
+	if err := w.EnqueueOwnerBindingReconcile(ctx, act.OwnerBindingID); err != nil {
+		return domain.User{}, fmt.Errorf("schedule invited owner binding: %w", err)
+	}
+	return act.User, nil
 }
 
 // InviteActivation — исход активации приглашения в исходе подтверждения.
 type InviteActivation struct {
 	User domain.User
-	// OwnerBindingID — собственническая выдача личного аккаунта: её
-	// материализует пост-коммитный согласователь.
+	// OwnerBindingID определяет задание сверки личного аккаунта.
 	OwnerBindingID domain.AccessBindingID
 }
 
@@ -242,13 +265,6 @@ type AddressVerificationObserver interface {
 
 // AddressVerificationObserved — см. порт.
 func (NopObserver) AddressVerificationObserved(VerificationOutcome) {}
-
-// OwnerBindingReconciler — пост-коммитная материализация собственнической
-// выдачи личного аккаунта, заведённого активацией. nil — материализует уборка
-// по намерениям, лежащим в очереди той же транзакцией.
-type OwnerBindingReconciler interface {
-	ReconcileBinding(ctx context.Context, id domain.AccessBindingID) error
-}
 
 // VerificationLetterMaterial — код и идентификатор одного запроса письма подтверждения.
 type VerificationLetterMaterial struct {
@@ -304,7 +320,6 @@ type VerificationDeps struct {
 	Store                VerificationStore
 	Pace                 VerificationPace
 	Observer             AddressVerificationObserver
-	Reconciler           OwnerBindingReconciler
 	Now                  func() time.Time
 	Logger               *slog.Logger
 }
@@ -383,7 +398,7 @@ func (uc *RequestVerificationUseCase) Execute(ctx context.Context, bearer domain
 		return RequestVerificationOutput{}, err
 	}
 	var material VerificationLetterMaterial
-	err = runVerificationWrite(ctx, uc.d.Store, resolved.User.ID, func(ctx context.Context, w VerificationWriter) error {
+	err = runVerificationWrite(ctx, uc.d.Store, resolved.User.ID, VerificationRequestLetter, func(ctx context.Context, w VerificationWriter) error {
 		refusal, err := EnqueuePreparedVerificationLetter(ctx, w, resolved.User, now, uc.d.Pace, &material)
 		if err != nil {
 			return err
@@ -448,12 +463,16 @@ func (uc *ConfirmVerificationUseCase) Execute(ctx context.Context, in ConfirmVer
 		return ConfirmVerificationOutput{}, ErrStoreUnavailable
 	}
 	user := resolved.User
+	activatesInvite := user.InviteStatus == domain.InviteStatusPending
+	purpose := VerificationConfirmAddress
+	if activatesInvite {
+		purpose = VerificationActivateInvite
+	}
 
-	var ownerBinding domain.AccessBindingID
 	var cell VerificationOutcome
 	var rejected bool
-	err = runVerificationWrite(ctx, uc.d.Store, user.ID, func(ctx context.Context, w VerificationWriter) error {
-		user, ownerBinding = resolved.User, ""
+	err = runVerificationWrite(ctx, uc.d.Store, user.ID, purpose, func(ctx context.Context, w VerificationWriter) error {
+		user = resolved.User
 		cell, rejected = VerificationConfirmed, false
 		outcome, email, err := w.PresentVerificationCode(ctx, user.ID, presented.Digest(), now, uc.d.Pace.Attempts)
 		if err != nil {
@@ -491,17 +510,23 @@ func (uc *ConfirmVerificationUseCase) Execute(ctx context.Context, in ConfirmVer
 		}); err != nil {
 			return err
 		}
-		if user.InviteStatus == domain.InviteStatusPending {
-			act, err := w.ActivateInviteOnVerification(ctx, user)
+		if activatesInvite {
+			activated, err := activateInvite(ctx, w, user)
 			if err != nil {
 				return err
 			}
-			user, ownerBinding = act.User, act.OwnerBindingID
+			user = activated
 		}
 		return nil
 	})
 	if err != nil {
 		switch {
+		case admissionWriteInterrupted(err):
+			uc.d.Observer.AddressVerificationObserved(VerificationStoreFailed)
+			return ConfirmVerificationOutput{}, AdmissionWriteFailure(err)
+		case errors.Is(err, ErrAdmissionCodeExpired):
+			uc.d.Observer.AddressVerificationObserved(VerificationCodeNotFound)
+			return ConfirmVerificationOutput{}, ErrAuthenticationFailed
 		case errors.Is(err, ErrAuthenticationFailed):
 			uc.d.Observer.AddressVerificationObserved(cell)
 			return ConfirmVerificationOutput{}, ErrAuthenticationFailed
@@ -516,12 +541,6 @@ func (uc *ConfirmVerificationUseCase) Execute(ctx context.Context, in ConfirmVer
 	if rejected {
 		uc.d.Observer.AddressVerificationObserved(cell)
 		return ConfirmVerificationOutput{}, ErrAuthenticationFailed
-	}
-	if uc.d.Reconciler != nil && ownerBinding != "" {
-		if rerr := uc.d.Reconciler.ReconcileBinding(ctx, ownerBinding); rerr != nil {
-			uc.d.Logger.Error("verification confirm: owner-binding reconcile failed (sweep will retry)",
-				"user_id", string(user.ID), "binding_id", string(ownerBinding), "err", rerr.Error())
-		}
 	}
 	uc.d.Observer.AddressVerificationObserved(VerificationConfirmed)
 	s := resolved.Session

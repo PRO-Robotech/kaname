@@ -140,7 +140,6 @@ type CompleteRecoveryOutput struct {
 type CompleteRecoveryUseCase struct {
 	store      Store
 	completion RecoveryCompletionStore
-	reconciler OwnerBindingReconciler
 	hasher     Hasher
 	rule       *PasswordRule
 	ttl        time.Duration
@@ -165,11 +164,6 @@ type CompleteRecoveryDeps struct {
 	// восстановления и перехода записи над одной транзакцией. Обязательна:
 	// глагол без неё перехода не исполнил бы и молча не деградирует.
 	Completion RecoveryCompletionStore
-	// Reconciler — пост-коммитная материализация собственнической выдачи
-	// личного аккаунта, заведённой активацией приглашения в исходе перехода; nil
-	// — материализацию доводит уборка по намерениям (как у глагола
-	// подтверждения).
-	Reconciler OwnerBindingReconciler
 	Hasher     Hasher
 	Rule       *PasswordRule
 	Limits     Limits
@@ -216,7 +210,7 @@ func NewCompleteRecoveryUseCase(d CompleteRecoveryDeps) (*CompleteRecoveryUseCas
 		d.Logger = slog.Default()
 	}
 	return &CompleteRecoveryUseCase{
-		store: d.Store, completion: d.Completion, reconciler: d.Reconciler, hasher: d.Hasher, rule: d.Rule, ttl: d.TTL, observer: d.Observer, now: d.Now,
+		store: d.Store, completion: d.Completion, hasher: d.Hasher, rule: d.Rule, ttl: d.TTL, observer: d.Observer, now: d.Now,
 		clock: d.CutoffClock, logger: d.Logger,
 		gate: attemptGate{store: d.Store, limits: d.Limits, now: d.Now, observer: d.Observer},
 	}, nil
@@ -303,7 +297,10 @@ func (uc *CompleteRecoveryUseCase) Execute(ctx context.Context, in CompleteRecov
 		return err
 	})
 	switch {
-	case errors.Is(err, errRecoveryCodeNotConsumed):
+	case admissionWriteInterrupted(err):
+		uc.observer.RecoveryCompletionObserved(RecoveryCompletionStoreFailed)
+		return CompleteRecoveryOutput{}, AdmissionWriteFailure(err)
+	case errors.Is(err, errRecoveryCodeNotConsumed), errors.Is(err, ErrAdmissionCodeExpired):
 		outcome := RecoveryCompletionCodeRejected
 		if !found {
 			outcome = RecoveryCompletionNoRow
@@ -323,7 +320,6 @@ func (uc *CompleteRecoveryUseCase) Execute(ctx context.Context, in CompleteRecov
 		uc.observer.RecoveryCompletionObserved(RecoveryCompletionStoreFailed)
 		return CompleteRecoveryOutput{}, AdmissionWriteFailure(err)
 	}
-	uc.reconcileOwnerBinding(ctx, res)
 	if res.blocked {
 		// Тот же отказ, что на входе заблокированной (Ф1-05, Ф1-59); попытка
 		// считается, как у входа.
@@ -349,26 +345,6 @@ type completion struct {
 	// перехода либо `address-verified` у восстановления неподтверждённой
 	// записи с удостоверениями (kaname#458, Р3 п. 7).
 	outcome RecoveryCompletionOutcome
-	// user — личность после исхода (у строки `PENDING`, активированной исходом
-	// неподтверждённой записи, — уже `ACTIVE`).
-	user domain.User
-	// ownerBinding — собственническая выдача личного аккаунта, заведённая
-	// активацией приглашения; пусто — активации не было.
-	ownerBinding domain.AccessBindingID
-}
-
-// reconcileOwnerBinding — пост-коммитная материализация собственнической
-// выдачи, заведённой активацией приглашения в исходе перехода: тем же
-// согласователем, что у глагола подтверждения. Отказ — в журнал; доводит
-// уборка по намерениям.
-func (uc *CompleteRecoveryUseCase) reconcileOwnerBinding(ctx context.Context, res completion) {
-	if uc.reconciler == nil || res.ownerBinding == "" {
-		return
-	}
-	if rerr := uc.reconciler.ReconcileBinding(ctx, res.ownerBinding); rerr != nil {
-		uc.logger.ErrorContext(ctx, "recovery completion: owner-binding reconcile failed (sweep will retry)",
-			"user_id", string(res.user.ID), "binding_id", string(res.ownerBinding), "err", rerr.Error())
-	}
 }
 
 // complete — записи завершения ОДНИМ исходом на открытой транзакции, после точки
@@ -419,7 +395,6 @@ func (uc *CompleteRecoveryUseCase) complete(
 	case unverifiedHolder:
 		outcome = RecoveryCompletionAddressVerified
 	}
-	var ownerBinding domain.AccessBindingID
 	if !emailVerified {
 		// Код дошёл до ящика, и предъявивший доказал владение адресом: отметка
 		// подтверждения ставится на значение адреса, на которое выдан код, тем
@@ -448,11 +423,11 @@ func (uc *CompleteRecoveryUseCase) complete(
 		}
 	}
 	if unverifiedHolder {
-		activated, binding, err := uc.settleUnverifiedHolder(ctx, w, user, claimed)
+		activated, err := uc.settleUnverifiedHolder(ctx, w, user, claimed)
 		if err != nil {
 			return completion{}, err
 		}
-		user, ownerBinding = activated, binding
+		user = activated
 	}
 	// Сессия выдаётся только действующей (Ф1-59); строка `PENDING`,
 	// активированная исходом неподтверждённой записи, к этому месту уже `ACTIVE`.
@@ -525,7 +500,7 @@ func (uc *CompleteRecoveryUseCase) complete(
 	}); err != nil {
 		return completion{}, err
 	}
-	return completion{out: out, blocked: blocked, outcome: outcome, user: user, ownerBinding: ownerBinding}, nil
+	return completion{out: out, blocked: blocked, outcome: outcome}, nil
 }
 
 // credentialsHeld — есть ли на записи удостоверения, которые мог завести её
@@ -562,30 +537,28 @@ func holdsEnrolledCredential(enrolled []assurance.Method) bool {
 // подтверждения (п. 1, её ставит вызывающий): у перехода (claimed) — снятие
 // начатых заведений; в обеих ветвях — активация строки `PENDING` той же
 // функцией, что в исходе подтверждения, — после отметки: оператор активации
-// судит её в своём условии. Отвечает личностью после исхода и
-// собственнической выдачей, если активация её завела.
+// судит её в своём условии. Возвращает личность после исхода.
 //
 // Отказы: ErrInviteNotValid (в обёртке шага) — приглашение негодно (Р6);
 // прочие — отказ хранилища. Вызывающий откатывает исход целиком.
-func (uc *CompleteRecoveryUseCase) settleUnverifiedHolder(ctx context.Context, w RecoveryCompletionWriter, user domain.User, claimed bool) (domain.User, domain.AccessBindingID, error) {
+func (uc *CompleteRecoveryUseCase) settleUnverifiedHolder(ctx context.Context, w RecoveryCompletionWriter, user domain.User, claimed bool) (domain.User, error) {
 	if claimed {
 		retired, err := w.RetireStartedEnrolmentsOf(ctx, user.ID)
 		if err != nil {
-			return domain.User{}, "", fmt.Errorf("recovery completion: started enrolments not retired: %w", err)
+			return domain.User{}, fmt.Errorf("recovery completion: started enrolments not retired: %w", err)
 		}
 		uc.logger.InfoContext(ctx, "recovery completion: the record without credentials passes to the owner of the mailbox — started enrolments retired",
 			"user_id", string(user.ID),
 			"second_factor_rows", retired.SecondFactorRows, "access_key_challenge_rows", retired.AccessKeyChallengeRows)
 	}
-	var binding domain.AccessBindingID
 	if user.InviteStatus == domain.InviteStatusPending {
-		act, err := w.ActivateInviteOnVerification(ctx, user)
+		activated, err := activateInvite(ctx, w, user)
 		if err != nil {
-			return domain.User{}, "", fmt.Errorf("recovery completion: invitation not activated: %w", err)
+			return domain.User{}, fmt.Errorf("recovery completion: invitation not activated: %w", err)
 		}
-		user, binding = act.User, act.OwnerBindingID
+		return activated, nil
 	}
-	return user, binding, nil
+	return user, nil
 }
 
 // refuse — один отказ на все причины предъявления; попытка считается по обеим

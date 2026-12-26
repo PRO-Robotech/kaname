@@ -33,6 +33,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
@@ -58,7 +59,7 @@ func NewRegistrationStore(pool *pgxpool.Pool) *RegistrationStore {
 // отзывом выданного в ней этой транзакции представимо, и уровень её назван
 // там же, где у остальных дверей писателя сессии (kaname#316).
 func (s *RegistrationStore) Writer(ctx context.Context) (*RegistrationWriter, error) {
-	w, err := s.beginPersonalAdmissionSession(ctx, "fresh", "")
+	w, err := s.beginPersonalAdmissionSession(ctx, "fresh", "", noPersonalAdmissionQueueLock)
 	if err != nil {
 		if s != nil && s.participantConfigured {
 			return nil, err
@@ -79,14 +80,46 @@ func (s *RegistrationStore) Writer(ctx context.Context) (*RegistrationWriter, er
 // подтверждение снимает прочие сессии человека, а запрос письма судит предел
 // писем, и одновременные обращения одного человека сериализованы этим замком.
 func (s *RegistrationStore) VerificationWriter(ctx context.Context, userID domain.UserID) (*RegistrationWriter, error) {
-	w, err := s.beginPersonalAdmissionSession(ctx, "verification", userID)
+	return s.verificationWriter(ctx, userID, humansession.VerificationActivateInvite)
+}
+
+func (s *RegistrationStore) verificationWriter(ctx context.Context, userID domain.UserID, purpose humansession.VerificationWritePurpose) (*RegistrationWriter, error) {
+	var queueLock personalAdmissionQueueLock
+	switch purpose {
+	case humansession.VerificationRequestLetter:
+		queueLock = personalAdmissionMailLock
+	case humansession.VerificationConfirmAddress:
+		queueLock = personalAdmissionAuditLock
+	case humansession.VerificationActivateInvite:
+		queueLock = personalAdmissionBothLocks
+	default:
+		return nil, kaname.ErrInvalidAuthorityFencePlan
+	}
+	w, err := s.beginPersonalAdmissionSession(ctx, "verification", userID, queueLock)
 	if err != nil {
 		if s != nil && s.participantConfigured {
 			return nil, err
 		}
 		return nil, mapErr(err, "Verification.Writer", "")
 	}
-	return holdPersonOf(ctx, w, userID)
+	held, err := holdPersonOf(ctx, w, userID)
+	if err != nil {
+		return nil, err
+	}
+	if purpose == humansession.VerificationConfirmAddress {
+		// The use case selected ordinary confirmation from its session snapshot.
+		// Recheck under the person lock before it can consume the code.
+		var pending bool
+		err = held.tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM kaname.users
+			WHERE id=$1 AND invite_status='PENDING')`, string(userID)).Scan(&pending)
+		if err == nil && pending {
+			err = kaname.ErrAuthorityClassificationChanged
+		}
+		if err != nil {
+			return nil, preparedEntryFailure(err, held.Rollback(ctx))
+		}
+	}
+	return held, nil
 }
 
 // EmailChangeWriter — транзакция глаголов смены адреса (kaname#635, Р6, Р8):
@@ -172,8 +205,11 @@ func (w *RegistrationWriter) Rollback(ctx context.Context) error {
 func (s *RegistrationStore) RunRegistrationWrite(ctx context.Context, body func(context.Context, *RegistrationWriter) error) error {
 	return s.runAdmissionWrite(ctx, s.Writer, body)
 }
-func (s *RegistrationStore) RunVerificationWrite(ctx context.Context, id domain.UserID, body func(context.Context, *RegistrationWriter) error) error {
-	return s.runAdmissionWrite(ctx, func(ctx context.Context) (*RegistrationWriter, error) { return s.VerificationWriter(ctx, id) }, body)
+func (s *RegistrationStore) RunVerificationWrite(ctx context.Context, id domain.UserID, purpose humansession.VerificationWritePurpose, body func(context.Context, *RegistrationWriter) error) error {
+	err := s.runAdmissionWrite(ctx, func(ctx context.Context) (*RegistrationWriter, error) {
+		return s.verificationWriter(ctx, id, purpose)
+	}, body)
+	return s.resolvePersonalDeadline(ctx, err)
 }
 func (s *RegistrationStore) RunEmailChangeWrite(ctx context.Context, id domain.UserID, body func(context.Context, *RegistrationWriter) error) error {
 	return s.runAdmissionWrite(ctx, func(ctx context.Context) (*RegistrationWriter, error) { return s.EmailChangeWriter(ctx, id) }, body)

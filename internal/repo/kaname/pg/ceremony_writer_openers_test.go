@@ -502,7 +502,7 @@ func (s *RegistrationStore) Writer(ctx context.Context) (*humanSessionWriter, er
 			mutate: func(s string) string {
 				return s + `
 func (s *RegistrationStore) Writer(ctx context.Context) (*humanSessionWriter, error) {
-	return s.beginPersonalAdmissionSession(ctx, "fresh", "")
+	return s.beginPersonalAdmissionSession(ctx, "fresh", "", noPersonalAdmissionQueueLock)
 }
 `
 			},
@@ -552,15 +552,26 @@ func (s *RegistrationStore) Writer(ctx context.Context) (*humanSessionWriter, er
 // проверяются вместе. Старые инъекции без этой цепочки сохраняют свой предмет.
 func admissionCeremonyChain(srcs map[string]string) []string {
 	funcs := map[string]*ast.FuncDecl{}
+	constants := map[string]ast.Expr{}
 	for name, src := range srcs {
 		f, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
 		if err != nil {
 			return []string{"admission parse failed"}
 		}
 		for _, d := range f.Decls {
-			if fn, ok := d.(*ast.FuncDecl); ok {
-				_, key := declName(fn)
-				funcs[key] = fn
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				_, key := declName(d)
+				funcs[key] = d
+			case *ast.GenDecl:
+				if d.Tok == token.CONST {
+					for _, spec := range d.Specs {
+						values := spec.(*ast.ValueSpec)
+						if len(values.Names) == 1 && len(values.Values) == 1 {
+							constants[values.Names[0].Name] = values.Values[0]
+						}
+					}
+				}
 			}
 		}
 	}
@@ -607,23 +618,41 @@ func admissionCeremonyChain(srcs map[string]string) []string {
 	}
 	var findings []string
 	fail := func(s string) { findings = append(findings, "R6 admission "+s) }
-	for _, door := range []struct{ name, opener string }{
-		{"RegistrationStore.Writer", `s.beginPersonalAdmissionSession(ctx, "fresh", "")`},
-		{"RegistrationStore.VerificationWriter", `s.beginPersonalAdmissionSession(ctx, "verification", userID)`},
-		{"RegistrationStore.EmailChangeWriter", `s.beginAdmissionSession(ctx)`},
-		{"RecoveryCompletionStore.RecoveryCompletionWriter", `s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID)`},
+	for _, door := range []struct {
+		name, opener string
+		entry        int
+	}{
+		{"RegistrationStore.Writer", `s.beginPersonalAdmissionSession(ctx, "fresh", "", noPersonalAdmissionQueueLock)`, 0},
+		{"RegistrationStore.verificationWriter", `s.beginPersonalAdmissionSession(ctx, "verification", userID, queueLock)`, 2},
+		{"RegistrationStore.EmailChangeWriter", `s.beginAdmissionSession(ctx)`, 0},
+		{"RecoveryCompletionStore.RecoveryCompletionWriter", `s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID, personalAdmissionBothLocks)`, 0},
 	} {
 		f := funcs[door.name]
 		if f == nil || f.Body == nil {
 			fail("missing door " + door.name)
 			continue
 		}
-		if len(f.Body.List) == 0 || render(f.Body.List[0]) != "w, err := "+door.opener || openingCalls(f) != 1 {
+		if len(f.Body.List) <= door.entry || render(f.Body.List[door.entry]) != "w, err := "+door.opener || openingCalls(f) != 1 {
 			fail("door bypass " + door.name)
 		}
 	}
+	verification := funcs["RegistrationStore.VerificationWriter"]
+	if verification == nil || len(verification.Body.List) != 1 ||
+		render(verification.Body.List[0]) != "return s.verificationWriter(ctx, userID, humansession.VerificationActivateInvite)" {
+		fail("ordinary verification writer bypass")
+	}
+	for name, lock := range map[string]string{
+		"noPersonalAdmissionQueueLock": `""`,
+		"personalAdmissionMailLock":    "`LOCK TABLE ONLY kaname.invite_mail_outbox IN ROW EXCLUSIVE MODE NOWAIT`",
+		"personalAdmissionAuditLock":   "`LOCK TABLE ONLY kaname.audit_outbox IN ROW EXCLUSIVE MODE NOWAIT`",
+		"personalAdmissionBothLocks":   "`LOCK TABLE ONLY kaname.audit_outbox, ONLY kaname.invite_mail_outbox IN ROW EXCLUSIVE MODE NOWAIT`",
+	} {
+		if constants[name] == nil || render(constants[name]) != lock {
+			fail("personal queue reservation")
+		}
+	}
 	personal := funcs[personalAdmissionHelper]
-	if personal == nil || personal.Body == nil || len(personal.Body.List) != 11 || openingCalls(personal) != 2 {
+	if personal == nil || personal.Body == nil || len(personal.Body.List) != 12 || openingCalls(personal) != 2 {
 		fail("personal opener bypass")
 	} else {
 		// Ветка без билета возвращает писателя напрямую. Ветка с билетом
@@ -645,12 +674,30 @@ func admissionCeremonyChain(srcs map[string]string) []string {
 			fail("personal ticket opener bypass")
 		}
 		onError, ok := body[7].(*ast.IfStmt)
-		discard, discards := body[8].(*ast.IfStmt)
+		reserve, reserves := body[8].(*ast.IfStmt)
+		if !reserves || reserve.Init != nil || reserve.Else != nil || len(reserve.Body.List) != 1 ||
+			render(reserve.Cond) != `queueLock != noPersonalAdmissionQueueLock` {
+			fail("personal queue reservation")
+		} else {
+			lock, ok := reserve.Body.List[0].(*ast.IfStmt)
+			const acquire = "_, err := w.tx.Exec(ctx, string(queueLock))"
+			if !ok || lock.Init == nil || render(lock.Init) != acquire || render(lock.Cond) != "err != nil" ||
+				lock.Else != nil || len(lock.Body.List) != 4 || render(lock.Body.List[0]) != "ticket.close()" ||
+				render(lock.Body.List[1]) != "var e *pgconn.PgError" ||
+				render(lock.Body.List[3]) != "return nil, preparedEntryFailure(err, policyRollback(ctx, w.tx))" {
+				fail("personal queue reservation")
+			} else if busy, ok := lock.Body.List[2].(*ast.IfStmt); !ok || busy.Init != nil || busy.Else != nil ||
+				render(busy.Cond) != `errors.As(err, &e) && e.Code == "55P03"` || len(busy.Body.List) != 1 ||
+				render(busy.Body.List[0]) != "err = errors.Join(kaname.ErrAuthorityClassificationChanged, err)" {
+				fail("personal queue conflict")
+			}
+		}
+		discard, discards := body[9].(*ast.IfStmt)
 		if !ok || onError.Init != nil || onError.Else != nil || render(onError.Cond) != "err != nil" ||
 			len(onError.Body.List) != 2 || render(onError.Body.List[0]) != "ticket.close()" || render(onError.Body.List[1]) != "return nil, err" ||
-			!discards || discard.Init != nil || discard.Else != nil || render(discard.Cond) != "ticketUser != user" ||
+			!discards || discard.Init != nil || discard.Else != nil || render(discard.Cond) != `ticketUser != user || (branch == "verification" && queueLock != personalAdmissionBothLocks)` ||
 			len(discard.Body.List) != 2 || render(discard.Body.List[0]) != "ticket.close()" || render(discard.Body.List[1]) != "return w, nil" ||
-			render(body[9]) != "w.personal = ticket" || render(body[10]) != "return w, nil" {
+			render(body[10]) != "w.personal = ticket" || render(body[11]) != "return w, nil" {
 			fail("personal writer substitution")
 		}
 	}
@@ -730,17 +777,17 @@ func TestHumanAdmissionCeremonyChainRejectsBypasses(t *testing.T) {
 	require.Empty(t, admissionCeremonyChain(original))
 	for _, tc := range []struct{ name, path, old, new, want string }{
 		{"recovery_direct", "recovery_completion_store.go",
-			`s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID)`, `beginHumanSessionWriter(ctx, s.registration.pool)`,
+			`s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID, personalAdmissionBothLocks)`, `beginHumanSessionWriter(ctx, s.registration.pool)`,
 			"door bypass RecoveryCompletionStore.RecoveryCompletionWriter"},
 		{"recovery_receiver", "recovery_completion_store.go",
-			`s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID)`, `s.beginPersonalAdmissionSession(ctx, "recovery", userID)`,
+			`s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID, personalAdmissionBothLocks)`, `s.beginPersonalAdmissionSession(ctx, "recovery", userID, personalAdmissionBothLocks)`,
 			"door bypass RecoveryCompletionStore.RecoveryCompletionWriter"},
 		{"registration_branch", "registration_store.go",
-			`s.beginPersonalAdmissionSession(ctx, "fresh", "")`, `s.beginPersonalAdmissionSession(ctx, "recovery", "")`,
+			`s.beginPersonalAdmissionSession(ctx, "fresh", "", noPersonalAdmissionQueueLock)`, `s.beginPersonalAdmissionSession(ctx, "recovery", "", noPersonalAdmissionQueueLock)`,
 			"door bypass RegistrationStore.Writer"},
 		{"verification_user", "registration_store.go",
-			`s.beginPersonalAdmissionSession(ctx, "verification", userID)`, `s.beginPersonalAdmissionSession(ctx, "verification", "")`,
-			"door bypass RegistrationStore.VerificationWriter"},
+			`s.beginPersonalAdmissionSession(ctx, "verification", userID, queueLock)`, `s.beginPersonalAdmissionSession(ctx, "verification", "", queueLock)`,
+			"door bypass RegistrationStore.verificationWriter"},
 		{"personal_fallback", "personal_bootstrap_command.go",
 			`return s.beginAdmissionSession(ctx)`, `return beginHumanSessionWriter(ctx, s.pool)`, "personal fallback bypass"},
 		{"personal_fallback_predicate", "personal_bootstrap_command.go",
@@ -748,7 +795,19 @@ func TestHumanAdmissionCeremonyChainRejectsBypasses(t *testing.T) {
 		{"personal_ticket_opener", "personal_bootstrap_command.go",
 			`w, err := s.beginAdmissionSession(ctx)`, `w, err := beginHumanSessionWriter(ctx, s.pool)`, "personal ticket opener bypass"},
 		{"personal_empty_recovery_ticket_attached", "personal_bootstrap_command.go",
-			`ticketUser != user`, `false`, "personal writer substitution"},
+			`ticketUser != user || (branch == "verification" && queueLock != personalAdmissionBothLocks)`, `false`, "personal writer substitution"},
+		{"personal_queue_skip_recovery", "recovery_completion_store.go",
+			`s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID, personalAdmissionBothLocks)`,
+			`s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID, noPersonalAdmissionQueueLock)`,
+			"door bypass RecoveryCompletionStore.RecoveryCompletionWriter"},
+		{"personal_queue_missing_mail", "personal_bootstrap_command.go",
+			`ONLY kaname.audit_outbox, ONLY kaname.invite_mail_outbox`, `ONLY kaname.audit_outbox`, "personal queue reservation"},
+		{"personal_queue_waits", "personal_bootstrap_command.go",
+			`IN ROW EXCLUSIVE MODE NOWAIT`, `IN ROW EXCLUSIVE MODE`, "personal queue reservation"},
+		{"personal_queue_missing_rollback", "personal_bootstrap_command.go",
+			`preparedEntryFailure(err, policyRollback(ctx, w.tx))`, `err`, "personal queue reservation"},
+		{"personal_queue_wrong_conflict", "personal_bootstrap_command.go",
+			`e.Code == "55P03"`, `e.Code == "42501"`, "personal queue conflict"},
 		{"personal_recovery_issuer_subject", "personal_bootstrap_command.go",
 			`branch, string(ticketUser))`, `branch, string(user))`, "personal recovery ticket subject"},
 		{"personal_extra_opener", "personal_bootstrap_command.go",

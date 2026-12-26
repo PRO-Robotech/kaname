@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -91,14 +92,16 @@ SELECT current_user=session_user AND EXISTS (
 )`
 
 type personalBootstrapAttempt struct {
-	participant *HumanAdmissionParticipant
-	branch      string
-	user        domain.UserID
-	id          string
-	key         []byte
-	credential  domain.CodeDigest
-	decisionAt  time.Time
-	used        bool
+	participant    *HumanAdmissionParticipant
+	branch         string
+	user           domain.UserID
+	id             string
+	key            []byte
+	credential     domain.CodeDigest
+	codeDeadline   time.Time
+	inviteDeadline *time.Time
+	decisionAt     time.Time
+	used           bool
 }
 
 func (a *personalBootstrapAttempt) close() {
@@ -106,6 +109,8 @@ func (a *personalBootstrapAttempt) close() {
 		clear(a.key)
 		a.key = nil
 		a.credential = ""
+		a.codeDeadline = time.Time{}
+		a.inviteDeadline = nil
 	}
 }
 
@@ -193,7 +198,16 @@ func (p *HumanAdmissionParticipant) WithPersonalBootstrapExecutor(ctx context.Co
 	return &copy, nil
 }
 
-func (s *RegistrationStore) beginPersonalAdmissionSession(ctx context.Context, branch string, user domain.UserID) (*humanSessionWriter, error) {
+type personalAdmissionQueueLock string
+
+const (
+	noPersonalAdmissionQueueLock personalAdmissionQueueLock = ""
+	personalAdmissionMailLock    personalAdmissionQueueLock = `LOCK TABLE ONLY kaname.invite_mail_outbox IN ROW EXCLUSIVE MODE NOWAIT`
+	personalAdmissionAuditLock   personalAdmissionQueueLock = `LOCK TABLE ONLY kaname.audit_outbox IN ROW EXCLUSIVE MODE NOWAIT`
+	personalAdmissionBothLocks   personalAdmissionQueueLock = `LOCK TABLE ONLY kaname.audit_outbox, ONLY kaname.invite_mail_outbox IN ROW EXCLUSIVE MODE NOWAIT`
+)
+
+func (s *RegistrationStore) beginPersonalAdmissionSession(ctx context.Context, branch string, user domain.UserID, queueLock personalAdmissionQueueLock) (*humanSessionWriter, error) {
 	if s == nil || !s.participantConfigured || s.participant == nil || s.participant.personal == nil {
 		return s.beginAdmissionSession(ctx)
 	}
@@ -218,7 +232,21 @@ func (s *RegistrationStore) beginPersonalAdmissionSession(ctx context.Context, b
 		ticket.close()
 		return nil, err
 	}
-	if ticketUser != user {
+	// Reserve the operation's queue modes before taking the person lock.
+	// Invitation activation and recovery reserve both modes used by
+	// the signed command, including recovery for a missing subject.
+	if queueLock != noPersonalAdmissionQueueLock {
+		if _, err := w.tx.Exec(ctx, string(queueLock)); err != nil {
+			ticket.close()
+			var e *pgconn.PgError
+			if errors.As(err, &e) && e.Code == "55P03" {
+				err = errors.Join(kaname.ErrAuthorityClassificationChanged, err)
+			}
+			return nil, preparedEntryFailure(err, policyRollback(ctx, w.tx))
+		}
+	}
+	// Discard verification tickets on the two paths that cannot activate.
+	if ticketUser != user || (branch == "verification" && queueLock != personalAdmissionBothLocks) {
 		ticket.close()
 		return w, nil
 	}
@@ -281,7 +309,7 @@ func (w *personalBootstrapMirror) PreparePersonalBootstrap(ctx context.Context, 
 	var at time.Time
 	var digest []byte
 	if err = w.tx.QueryRow(ctx, clockSQL, a.id).Scan(&at, &digest); err != nil {
-		return fmt.Errorf("read personal bootstrap decision clock: %w", err)
+		return a.clockError(err)
 	}
 	if len(digest) != sha256.Size || at.IsZero() {
 		return kaname.ErrSourceUnconfirmed
@@ -302,6 +330,57 @@ func (w *personalBootstrapMirror) PreparePersonalBootstrap(ctx context.Context, 
 	}
 	a.decisionAt = at.UTC()
 	return nil
+}
+
+// The signed clock uses one exception for two deadlines. Both deadlines
+// come from the rows held by this attempt. Delay the public classification
+// until the transaction has actually rolled back.
+type personalDecisionExpired struct {
+	codeDeadline time.Time
+	inviteFirst  bool
+}
+
+func (*personalDecisionExpired) Error() string { return "personal activation deadline reached" }
+
+func (a *personalBootstrapAttempt) clockError(err error) error {
+	// Only the clock statement's own error establishes expiry. A joined
+	// transport, cancellation or cleanup error has an uncertain outcome.
+	db, direct := err.(*pgconn.PgError)
+	if (a.branch == "verification" || a.branch == "recovery") &&
+		!a.codeDeadline.IsZero() && direct && db != nil &&
+		db.Code == "42501" && db.Message == "personal invitation expired" {
+		return &personalDecisionExpired{
+			codeDeadline: a.codeDeadline,
+			inviteFirst:  a.inviteDeadline != nil && a.inviteDeadline.Before(a.codeDeadline),
+		}
+	}
+	return fmt.Errorf("read personal bootstrap decision clock: %w", err)
+}
+
+func (s *RegistrationStore) resolvePersonalDeadline(ctx context.Context, err error) error {
+	var expired *personalDecisionExpired
+	if err == nil || preparedCleanupFailed(err) || !errors.As(err, &expired) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// A tied or earlier code deadline is sufficient to reject the code.
+	// When the invitation expired first the code may also have expired.
+	// Only disclose the invitation if the primary can still prove the
+	// exact matched code was in time. No second connection is held during
+	// the write, and no application data or ticket is read after rollback.
+	if expired.inviteFirst {
+		var valid bool
+		if e := s.pool.QueryRow(ctx, `SELECT clock_timestamp() < $1::timestamptz`, expired.codeDeadline).Scan(&valid); e != nil {
+			return fmt.Errorf("confirm admission deadline after rollback: %w", e)
+		}
+		if valid {
+			return humansession.ErrInviteNotValid
+		}
+	}
+	return humansession.ErrAdmissionCodeExpired
 }
 
 var _ kaname.PersonalBootstrapWriter = (*personalBootstrapMirror)(nil)

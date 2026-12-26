@@ -382,8 +382,8 @@ func (s regStore) RunRegistrationWrite(ctx context.Context, body func(context.Co
 		return body(ctx, regWriter{RegistrationWriter: w})
 	})
 }
-func (s admissionVerificationStore) RunVerificationWrite(ctx context.Context, id domain.UserID, body func(context.Context, humansession.VerificationWriter) error) error {
-	return s.inner.RunVerificationWrite(ctx, id, func(ctx context.Context, w *kanamepg.RegistrationWriter) error {
+func (s admissionVerificationStore) RunVerificationWrite(ctx context.Context, id domain.UserID, purpose humansession.VerificationWritePurpose, body func(context.Context, humansession.VerificationWriter) error) error {
+	return s.inner.RunVerificationWrite(ctx, id, purpose, func(ctx context.Context, w *kanamepg.RegistrationWriter) error {
 		return body(ctx, admissionVerificationWriter{w})
 	})
 }

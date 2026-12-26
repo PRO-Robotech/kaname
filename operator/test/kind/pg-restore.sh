@@ -359,12 +359,17 @@ pg_restore_binding_census() {
       {level,bindings_examined,bindings_reconciled,bindings_deferred,bindings_failed,chunks}'
 }
 
+pg_invitation_restore_admin() {
+  pg_restore_sql "$invitation_database" "$1"
+}
+
 pg_restore_verify_application() (
   local database=$1 method=$2 name=$3 resource="kanameinstallation/$3" require_expired=${4:-false}
   local current uid generated deployment_revision pod censuses run expected_recovery
   local response_before response_xmins response_modified response_method
   local signing_before signing_pending signing_since signing_started=$SECONDS
   local new_oids=false
+  local invitation_database=$database
   # shellcheck disable=SC2034 # forward and cleanup_forwards use this array.
   forwards=()
   trap cleanup_forwards EXIT
@@ -453,6 +458,11 @@ pg_restore_verify_application() (
     pg_recovery_ready_control "$run" "pod/$pod" pg_restore_sql "$database"
   fi
   pg_restore_protected_session "$name"
+  if [[ $method == 'Fresh-cluster logical' ]]; then
+    pg_invitation_catalog pg_invitation_restore_admin | pg_invitation_catalog_matches "$pg_invitation_after"
+    pg_invitation_prepare_tls "$name" "$work/pki-invitation-restore"
+    pg_invitation_journey "$pod" "$pod" "$work/pki-invitation-restore" pg_invitation_restore_admin
+  fi
   pg_wait 180 "$method restore reconciliation and binding expiry" pg_active_recovered pg_restore_sql "$database"
   stamp "$method restore recovered abandoned application work, acknowledged the original delivery and revoked the expired grant exactly once"
   censuses=$(pg_wait 360 "$method restore binding reconciliation" pg_restore_binding_census "$pod")
@@ -486,6 +496,9 @@ pg_restore_verify_application() (
   pg_signing_observed "$signing_before" "$signing_pending" "$signing_since" pg_restore_sql "$database"
   if [[ $require_expired == true ]]; then new_oids=true; fi
   stamp "K07 Kind external signing restore revision=$revision method=${response_method// /-} active=1 retired=2 observed=1 preserved_observation=1 early_removal_rows=0 new_role_oids=$new_oids duration_s=$((SECONDS-signing_started))"
+  if [[ $method == 'Fresh-cluster logical' ]]; then
+    stamp "I05 Kind external invitation restore revision=$revision method=fresh-cluster-logical new_role_oids=true activation=true project_create=true source_unchanged=true"
+  fi
   stamp "R07 Kind external response review revision=$revision method=${response_method// /-} before=checked:1,review:1,pending:1 after=checked:2,review:1,pending:0 unchanged=2 source_unchanged=true owner_and_permissions=true"
 )
 

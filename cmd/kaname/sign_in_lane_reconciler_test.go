@@ -1,43 +1,11 @@
 // Copyright (c) PRO-Robotech
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// sign_in_lane_reconciler_test.go — ПОЛОСА ПЕРВОГО ВХОДА НЕ СТРОИТ СВОЕГО
-// РЕКОНСАЙЛЕРА, А ПРИНИМАЕТ ЕГО (задача kaname#116).
-//
-// ─────────────────────────────────────────────────────────────────────────────
-// ПРЕДМЕТ
-//
-// Реконсайлер пути запроса собирается в `wiring.go` вместе с приёмником размера
-// материализации привязки. Полоса первого входа — живой путь регистрации
-// человека — собирала СВОЙ экземпляр, и приёмника на нём не было: материализации
-// этой полосы в гистограмму не попадали, а она читалась как полная.
-//
-// Дефект был найден в сборщике хуков внешнего поставщика; поставщика у службы
-// больше нет (kaname#363), и живой путь регистрации человека — полоса своего
-// входа. Гейт стережёт её сборщик: класс тот же, координата другая.
-//
-// Различить это по числам нельзя. Гистограмма, не видящая полосы, выглядит
-// РОВНО ТАК ЖЕ, как гистограмма полосы, по которой нет трафика, — поэтому
-// «ноль наблюдений» тут не улика, и заметить дефект можно только по проводке.
-//
-// ─────────────────────────────────────────────────────────────────────────────
-// ЧТО УТВЕРЖДАЕТСЯ — И ПОЧЕМУ НЕ «ЭКЗЕМПЛЯР ОДИН НА ПРОЦЕСС»
-//
-// Утверждается ровно одно: сборщик полосы реконсайлера НЕ СТРОИТ и ПРИНИМАЕТ его
-// параметром. Требование «экземпляр один на весь процесс» было бы шире
-// измеренного и неверно: фоновый воркер обхода (`serve.go`) строит свой
-// осознанно — у него своё имя в журнале и свой жизненный цикл. Попадают ли ЕГО
-// материализации в ту же гистограмму — вопрос продуктовый, он не решался, и он
-// заведён задачей #157, а не закрыт молча этим гейтом.
-//
-// ─────────────────────────────────────────────────────────────────────────────
-// РАЗБОР СУДИТ УЗЕЛ, А НЕ ТЕКСТ
-//
-// Построение опознаётся узлом `ast.CallExpr` с селектором `<псевдоним>.New`, где
-// псевдоним прочитан из объявления импорта ТОГО ЖЕ файла. Переименование
-// псевдонима распознаватель не обманет, а упоминание имени в комментарии
-// построением не считается — иначе гейт краснел бы на собственном объяснении
-// (`testing.md` §«Гейт на класс», п. 4).
+// kaname#116: отдельный реконсайлер без общего наблюдателя оставлял первый
+// вход вне гистограмм. В #1282 глаголы первого входа передают работу общей
+// очереди в транзакции активации; размер измеряет фоновый исполнитель.
+// Исторические инъекции сохраняют проверку обнаружения собственного экземпляра
+// и параметра реконсайлера даже при смене псевдонима импорта.
 package main
 
 import (
@@ -45,9 +13,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 )
 
@@ -58,7 +24,7 @@ const (
 	hookLaneBuilder = "buildLoginLane"
 	// reconcilePkgPath — путь импорта реконсайлера привязки.
 	reconcilePkgPath = "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
-	// reconcileTypeName — тип, который сборщик обязан принимать.
+	// reconcileTypeName — тип исторического параметра сборщика.
 	reconcileTypeName = "Reconciler"
 )
 
@@ -96,9 +62,6 @@ func readHookLane(path string, src []byte, builderName string) (hookLaneReading,
 			out.Alias = "reconcile"
 		}
 	}
-	if out.Alias == "" {
-		return out, nil
-	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok {
 			out.Calls++
@@ -131,48 +94,113 @@ func readHookLane(path string, src []byte, builderName string) (hookLaneReading,
 	return out, nil
 }
 
-// TestHookLaneTakesTheSharedReconciler — сам гейт.
-func TestHookLaneTakesTheSharedReconciler(t *testing.T) {
-	src, err := os.ReadFile(filepath.Clean(hookLaneFile)) // #nosec G304 -- файл пакета, не ввод снаружи
+// asyncHookLaneViolation judges the current contract. The same reading also
+// recognizes the earlier legal and defective forms exercised by the #116 tests.
+func asyncHookLaneViolation(r hookLaneReading) string {
+	switch {
+	case r.Params == 0 || r.Calls == 0:
+		return "сборщик полосы первого входа не прочитан"
+	case len(r.Builds) > 0:
+		return "сборщик полосы первого входа строит реконсайлер"
+	case r.AcceptsReconciler:
+		return "сборщик полосы первого входа принимает реконсайлер"
+	case r.Alias != "":
+		return "полоса первого входа импортирует пакет реконсайлера"
+	default:
+		return ""
+	}
+}
+
+func TestHookLaneLeavesReconciliationToTheQueue(t *testing.T) {
+	src, err := os.ReadFile(hookLaneFile)
 	if err != nil {
-		t.Fatalf("проверка НЕ ИСПОЛНЯЛАСЬ: %s не прочитан: %v", hookLaneFile, err)
+		t.Fatal(err)
 	}
 	r, err := readHookLane(hookLaneFile, src, hookLaneBuilder)
 	if err != nil {
-		t.Fatalf("разбор %s: %v", hookLaneFile, err)
+		t.Fatal(err)
 	}
+	if problem := asyncHookLaneViolation(r); problem != "" {
+		t.Fatalf("%s: %s (%+v)", hookLaneFile, problem, r)
+	}
+}
 
-	t.Logf("перепись: %s — псевдоним реконсайлера %q, вызовов прочитано %d, параметров "+
-		"%s прочитано %d, построений %v, принимает экземпляр: %t",
-		hookLaneFile, r.Alias, r.Calls, hookLaneBuilder, r.Params, r.Builds, r.AcceptsReconciler)
-
-	if r.Alias == "" {
-		t.Fatalf("%s не импортирует реконсайлер вовсе: либо полоса перестала материализовать "+
-			"доступ, либо файл переименован — и тогда гейт стережёт координату, которой нет",
-			hookLaneFile)
+// queuedBindingSizeWiring verifies the recorder on the engine actually handed
+// to the worker with a work queue. A recorder on another engine or an unused
+// local variable cannot provide observations from these passes.
+func queuedBindingSizeWiring(path string, src []byte) (workers, observed int, err error) {
+	f, err := parser.ParseFile(token.NewFileSet(), path, src, 0)
+	if err != nil {
+		return 0, 0, err
 	}
-	if r.Params == 0 {
-		t.Fatalf("у %s не прочитано ни одного параметра — разбор не нашёл сборщика, и его "+
-			"молчание сказано ни о чём", hookLaneBuilder)
-	}
-	if len(r.Builds) > 0 {
-		var where []string
-		for _, l := range r.Builds {
-			where = append(where, hookLaneFile+":"+strconv.Itoa(l))
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || !isLaneSelector(call.Fun, "seed", "NewReconcileWorker") || len(call.Args) != 3 {
+			return true
 		}
-		t.Fatalf("полоса первого входа строит СВОЙ реконсайлер — %s\n\n"+
-			"Экземпляр пути запроса собирается в wiring.go вместе с приёмником размера "+
-			"материализации привязки; собранный здесь его не несёт, и материализации живой "+
-			"полосы регистрации человека в гистограмму не попадают. Гистограмма, не видящая "+
-			"полосы, выглядит РОВНО ТАК ЖЕ, как гистограмма полосы без трафика, поэтому по "+
-			"числам дефект не различим.\n"+
-			"Снятие: принять экземпляр параметром (`services.bindingReconciler`), а не "+
-			"собирать второй.", strings.Join(where, " · "))
+		cfg, ok := call.Args[2].(*ast.CompositeLit)
+		if !ok || !isLaneSelector(cfg.Type, "seed", "ReconcileWorkerConfig") {
+			return true
+		}
+		for _, e := range cfg.Elts {
+			field, ok := e.(*ast.KeyValueExpr)
+			if ok && laneIdentifier(field.Key) == "Work" && laneIdentifier(field.Value) != "nil" {
+				workers++
+				if usesSharedBindingSizeRecorder(call.Args[0]) {
+					observed++
+				}
+			}
+		}
+		return true
+	})
+	return workers, observed, nil
+}
+
+func usesSharedBindingSizeRecorder(engine ast.Expr) bool {
+	name, ok := engine.(*ast.Ident)
+	if !ok || name.Obj == nil || name.Obj.Kind != ast.Var {
+		return false
 	}
-	if !r.AcceptsReconciler {
-		t.Fatalf("%s не принимает *%s.%s параметром, и своего не строит — значит полоса "+
-			"первого входа материализацию не ведёт вовсе. Либо провязка потеряна, либо "+
-			"предмет гейта исчез; молча это выглядит одинаково",
-			hookLaneBuilder, r.Alias, reconcileTypeName)
+	def, ok := name.Obj.Decl.(*ast.AssignStmt)
+	if !ok || len(def.Lhs) != 1 || len(def.Rhs) != 1 {
+		return false
+	}
+	wiring, ok := def.Rhs[0].(*ast.CallExpr)
+	if !ok || len(wiring.Args) != 1 || !isLaneSelector(wiring.Args[0], "svcs", "bindingSizeRecorder") {
+		return false
+	}
+	withRecorder, ok := wiring.Fun.(*ast.SelectorExpr)
+	if !ok || withRecorder.Sel.Name != "WithSizeRecorder" {
+		return false
+	}
+	ctor, ok := withRecorder.X.(*ast.CallExpr)
+	return ok && isLaneSelector(ctor.Fun, "reconcile", "New")
+}
+
+func isLaneSelector(x ast.Expr, receiver, member string) bool {
+	sel, ok := x.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == member && laneIdentifier(sel.X) == receiver
+}
+
+func laneIdentifier(x ast.Expr) string {
+	if id, ok := x.(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+
+func TestQueuedBindingReconciliationMeasuresMaterialization(t *testing.T) {
+	const path = "serve.go"
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workers, observed, err := queuedBindingSizeWiring(path, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workers != 1 || observed != workers {
+		t.Fatalf("%s: рабочих очередей пересчёта %d, из них с общим наблюдателем %d; нужна одна очередь с services.bindingSizeRecorder",
+			path, workers, observed)
 	}
 }

@@ -202,3 +202,70 @@ func buildHooksMux(pool *pgxpool.Pool) http.Handler { return mux(pool) }
 		t.Fatalf("псевдоним не прочитан: %+v", r)
 	}
 }
+
+// #1282 strengthens the gate while the earlier probes still exercise both
+// sides of the #116 contract.
+func TestAsyncHookLaneGateRejectsReintroducedReconciliation(t *testing.T) {
+	const clean = `package main
+func buildHooksMux(writer activationWriter) http.Handler {
+	// reconcile.New belongs to the consumer.
+	return mux(writer)
+}
+`
+	const importOnly = `package main
+import _ "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+func buildHooksMux(writer activationWriter) http.Handler { return mux(writer) }
+`
+	for _, tc := range []struct {
+		name, src, builder, want string
+	}{
+		{"собственный экземпляр", hookLaneDefectSrc, "buildHooksMux", "строит"},
+		{"переименованный импорт", hookLaneRenamedAliasSrc, "buildHooksMux", "строит"},
+		{"общий экземпляр передан в запрос", hookLaneFixedSrc, "buildHooksMux", "принимает"},
+		{"один импорт", importOnly, "buildHooksMux", "импортирует"},
+		{"потерянный сборщик", clean, "notFound", "не прочитан"},
+		{"работа у писателя", clean, "buildHooksMux", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := readHookLane("hooks_mux.go", []byte(tc.src), tc.builder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if problem := asyncHookLaneViolation(r); (tc.want == "" && problem != "") ||
+				(tc.want != "" && !strings.Contains(problem, tc.want)) {
+				t.Fatalf("ожидалось %q, получено %q (%+v)", tc.want, problem, r)
+			}
+		})
+	}
+}
+
+func TestQueuedBindingSizeWiringRejectsAMuteWorker(t *testing.T) {
+	const base = `package main
+func serve(svcs services) {
+	engine := reconcile.New(adapter, logger, catalog)
+	seed.NewReconcileWorker(engine, adapter, seed.ReconcileWorkerConfig{Work: queue})
+}
+`
+	const constructor = "reconcile.New(adapter, logger, catalog)"
+	for _, tc := range []struct {
+		name, src         string
+		workers, observed int
+	}{
+		{"общий наблюдатель", strings.Replace(base, constructor, constructor+".WithSizeRecorder(svcs.bindingSizeRecorder)", 1), 1, 1},
+		{"наблюдателя нет", base, 1, 0},
+		{"свой наблюдатель", strings.Replace(base, constructor, constructor+".WithSizeRecorder(reg.NewBindingMaterializationRecorder())", 1), 1, 0},
+		{"наблюдатель у другого экземпляра", strings.Replace(base, constructor, constructor+"\n unused := "+constructor+".WithSizeRecorder(svcs.bindingSizeRecorder)", 1), 1, 0},
+		{"очередь потеряна", strings.Replace(base, "Work: queue", "Work: nil", 1), 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workers, observed, err := queuedBindingSizeWiring("serve.go", []byte(tc.src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if workers != tc.workers || observed != tc.observed {
+				t.Fatalf("рабочих очередей %d, с наблюдателем %d; ожидалось %d и %d",
+					workers, observed, tc.workers, tc.observed)
+			}
+		})
+	}
+}

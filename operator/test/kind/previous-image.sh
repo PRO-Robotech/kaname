@@ -97,6 +97,19 @@ compare_legacy_migrations() {
 compare_migrations() {
   local old=$1 current=$2
   test -s "$old" && test -s "$current" || return
+  if [[ $mode == invitation ]]; then
+    # Unlike the legacy image, this predecessor already carries the
+    # acceptance headers. Require an exact ordered prefix, including blobs.
+    if [[ $(wc -l < "$old") == 190 ]] &&
+      awk -F '\t' 'NR==190 && $2=="20261227060000_binding_verification_delta.sql" {pre=1}
+                   NR==191 && $2=="20261227063000_invitation_delivery.sql" {post=1}
+                   END {exit !(pre && post)}' "$current" &&
+      head -n 190 "$current" | cmp -s "$old" -; then
+      return 0
+    fi
+    printf 'The invitation predecessor must contain the exact 190 migrations ending at 060000.\n' >&2
+    return 1
+  fi
   if [[ $mode == legacy ]]; then
     compare_legacy_migrations "$old" "$current" && return 0
     printf 'The legacy image must contain exactly the embedded SQL before the delivery protocol.\n' >&2
@@ -130,6 +143,9 @@ load_previous() {
   mapfile -t pair < "$artifact/pair.txt"
   [[ ${#pair[@]} == 3 && ${pair[0]} == "$GITHUB_SHA" && ${pair[1]} =~ ^[a-f0-9]{40}$ &&
     ${pair[1]} != "$GITHUB_SHA" && ${pair[2]} =~ ^sha256:[a-f0-9]{64}$ ]]
+  if [[ $mode == invitation ]]; then
+    test "${pair[1]}" = "${KANAME_INVITATION_PRODUCT_SHA:?}"
+  fi
   test -s "$artifact/migrations.txt"
   migration_manifest . "$GITHUB_SHA" | cmp -s "$artifact/migrations.txt" -
   compare_migrations "$artifact/previous-migrations.txt" "$artifact/migrations.txt"
@@ -148,6 +164,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
       case "$mode" in
         compatible) readonly name=kaname-previous-product ;;
         legacy) readonly name=kaname-legacy-product ;;
+        invitation) readonly name=kaname-invitation-product ;;
         *) exit 2 ;;
       esac
       readonly artifact="${RUNNER_TEMP:?}/$name"
@@ -155,6 +172,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
       case "$1:$mode" in
         build:compatible) build_previous ".kind-previous-product" "${KANAME_PREVIOUS_PRODUCT_SHA:?}" ;;
         build:legacy) build_previous ".kind-legacy-product" "${KANAME_LEGACY_PRODUCT_SHA:?}" ;;
+        build:invitation) build_previous ".kind-invitation-product" "${KANAME_INVITATION_PRODUCT_SHA:?}" ;;
         load:*) load_previous ;;
       esac
       ;;

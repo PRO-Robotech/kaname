@@ -104,7 +104,7 @@ login lane 9100 и JWKS 9097, а также метрики 9095. Старт `Gen
 | Поверхность | Состояние, транзакция и конкурентность | Срыв и проверка |
 |---|---|---|
 | `knobLoginLane` и маршруты `PathLogin`, `PathLogout`, `PathPassword`, `PathCSRF`, `PathPasswordEnroll`, `PathSessions`, `PathSessionsEnd`, `PathSessionsEndOthers` | Локальный хешер и bounded очередь проверки, общие `users` и `user_login_methods`, `login_failures` и сессии. В writer лицо берётся до метода входа, ключа, сессии и cutoff. SQL защищает пересечение смены пароля, снятия ключа и выдачи bearer. Маркер CSRF проверяется по контракту HTTP формы. [login composition](../../../cmd/kaname/loginlane.go), [routes](../../../internal/handler/loginlanehttp/handler.go), [session writer](../../../internal/repo/kaname/pg/human_session_repo.go) | Начать на A, продолжить на B после потери A. Смена пароля, logout и одновременный вход сохраняют границу отзыва. Сравнить процессные пределы с общим лимитом. |
-| `PathRegister`, `PathVerifyEmail`, `PathVerifyEmailConfirm`, `PathEmailChange`, `PathEmailChangeConfirm` | `RegisterUseCase.Execute` нормализует адрес, выполняет хеширование и списывает окно источника перед основной транзакцией. `RunRegistrationWrite` или его signed ветка применяет лицо, метод входа, личный аккаунт/проект/owner binding, сессию, verification-код и outbox/audit. Если создана привязка владельца, `EnqueueOwnerBindingReconcile` записывает её первое поколение в общую очередь до COMMIT той же транзакции. Сессия и основание прав владельца фиксируются одновременно. До подтверждения адреса доступ закрыт. [После подтверждения](../../../internal/repo/kaname/pg/registration_owner_binding_rights_integration_test.go) владелец может читать личные ресурсы даже до первого фонового прохода. Любая реплика продолжает сведение проекта при обрыве ответа. [Проверка отмены и перехвата](../../../internal/repo/kaname/pg/registration_owner_binding_work_integration_test.go) охватывает Gen1 и FULL. Ключи свежей регистрации и граница совместимости раскрыты ниже. У подтверждения и смены проверяются текущее лицо, прежний/новый адрес, состояние приглашения и одноразовая строка кода. [register.go](../../../internal/apps/kaname/api/registration/register.go), [registration store](../../../internal/repo/kaname/pg/registration_store.go), [admission participant](../../../internal/repo/kaname/pg/human_admission_participant.go), [bootstrap proof](../../../internal/repo/kaname/pg/personal_bootstrap_command.go) | Два независимых адреса на барьере после эффектов до фиксации, одинаковые нормализованные адреса, появление приглашения после чтения, отмена/блокировка, прежняя версия writer, повтор и потеря ответа. Отдельно считать списание окна источника. |
+| `PathRegister`, `PathVerifyEmail`, `PathVerifyEmailConfirm`, `PathEmailChange`, `PathEmailChangeConfirm` | `RegisterUseCase.Execute` нормализует адрес, выполняет хеширование и списывает окно источника перед основной транзакцией. `RunRegistrationWrite` или его signed ветка применяет лицо, метод входа, личный аккаунт/проект/owner binding, сессию, verification-код и outbox/audit. Если создана привязка владельца, `EnqueueOwnerBindingReconcile` записывает её первое поколение в общую очередь до COMMIT той же транзакции. Сессия и основание прав владельца фиксируются одновременно. До подтверждения адреса доступ закрыт. [После подтверждения](../../../internal/repo/kaname/pg/registration_owner_binding_rights_integration_test.go) владелец может читать личные ресурсы даже до первого фонового прохода. Любая реплика продолжает сведение проекта при обрыве ответа. [Проверка отмены и перехвата](../../../internal/repo/kaname/pg/registration_owner_binding_work_integration_test.go) охватывает Gen1 и FULL. Ключи свежей регистрации и граница совместимости раскрыты ниже. У подтверждения и смены проверяются текущее лицо, прежний/новый адрес, состояние приглашения и одноразовая строка кода. Запрос письма резервирует очередь почты, а обычное подтверждение резервирует аудит и проверяет отсутствие ожидающего приглашения под замком пользователя. Подписанная активация и завершение восстановления сохраняют ранний резерв обеих очередей. [register.go](../../../internal/apps/kaname/api/registration/register.go), [registration store](../../../internal/repo/kaname/pg/registration_store.go), [admission participant](../../../internal/repo/kaname/pg/human_admission_participant.go), [bootstrap proof](../../../internal/repo/kaname/pg/personal_bootstrap_command.go) | Два независимых адреса на барьере после эффектов до фиксации, одинаковые нормализованные адреса, появление приглашения после чтения, отмена/блокировка, прежняя версия writer, повтор и потеря ответа. Отдельно считать списание окна источника. |
 | `PathRecovery`, `PathRecoveryComplete`, `lane.recovery.RunRecovery` | [Приём запроса](../../../internal/apps/kaname/api/humansession/recovery_dispatch.go) сохраняет адресную или пустую запись до ответа. В [очереди](../../../internal/repo/kaname/pg/recovery_dispatch.go) нет самого адреса, кода или способа входа. В одной транзакции обработчик блокирует доступный запрос, затем пользователя, проверяет принадлежность адреса, способ входа и срок по часам БД. Код, письмо, списание окна и удаление запроса атомарны. Занятый ключ откладывается, потеря локального сигнала восстанавливается опросом. При подтверждении сначала блокируется человек, затем код и изменение сессий. [Завершение](../../../internal/repo/kaname/pg/recovery_completion_store.go), [коды](../../../internal/repo/kaname/pg/recovery_code_repo.go) | Уничтожить принявшую реплику до выпуска и доставить на другой. Проверить пустой запрос до появления пользователя, смену адреса, блокировку и отмену, отказ окна, истечение, повтор и невозможность двойного выпуска. |
 | `PathSecondFactor`, `PathSecondFactorEnroll`, `PathSecondFactorConfirm`, `PathSecondFactorRemove`, `PathSecondFactorBackupCodes`, `PathStepUp`, `PathStepUpAccessKeyBegin`, `PathAccessKeyBegin`, `PathAccessKeyLogin` | Локальное вычисление доказательства, общие verifier, step, lookup set, challenge и счётчик подлинности. Захваты лица до ключа/сессии и условные обновления привязывают вызов к форме, сессии, ключу и сроку. На этапе применения guard перечитывает текущее состояние. [login method SQL](../../../internal/repo/kaname/pg/login_method_repo.go), [access key SQL](../../../internal/repo/kaname/pg/access_key_repo.go), [routes](../../../internal/handler/loginlanehttp/handler.go) | Начало, вызов и завершение на разных pod, двойное потребление кода, одноразового элемента/шага/challenge, гонка reset/revoke, смена перечня ключей упаковки. |
 | `knobRegistryExchange` и пути `clienttokenhttp.TokenPath`, `ceremonyhttp.AuthorizePath`, `ceremonyhttp.DiscoveryPath` | Registry `/iam/token` читает права/область из PostgreSQL и подписывает короткоживущий результат. Собственная OAuth церемония использует общие коды, семьи и refresh/issued rows. `CeremonyVaults` хранит текущую SQL-транзакцию и промежуточное состояние только в контексте запроса, завершает условное потребление кода и вращение семейства. `ClientAssertionReplayRepo.Redeem` защищает пару клиент/утверждение SQL-уникальностью. [registry token](../../../internal/registrytokenwire), [ceremony wiring](../../../cmd/kaname/ceremony.go), [ceremony vaults](../../../internal/repo/kaname/pg/oauth_ceremony_vaults.go), [assertion replay](../../../internal/repo/kaname/pg/client_assertion_replay_repo.go) | Один code/refresh/assertion на двух pod, смена pod после authorize, восстановление после обрыва, отзыв сессии и семьи перед выпуском, параллельно работающий другой ключ. |
@@ -125,6 +125,40 @@ login lane 9100 и JWKS 9097, а также метрики 9095. Старт `Gen
 Известный адрес переключается в обычную полосу. Решение о наличии entry
 кэшируется при сборке участника, поэтому смешанный состав pod требует пробы
 на реальной схеме. [Вход Go](../../../internal/repo/kaname/pg/admission_parallel.go)
+
+### Активация приглашённого пользователя
+
+Подтверждение почты и завершение восстановления используют одну
+[команду создания личных ресурсов](../../../internal/repo/kaname/pg/personal_bootstrap_command.go).
+Под барьером полномочий проверяется согласованная версия четырёх функций,
+общих с созданием проекта. В [версии 063000](../../../internal/migrations/20261227063000_invitation_delivery.sql)
+клиент резервирует сначала таблицу аудита, затем таблицу почты до первой
+записи. Владелец SQL повторяет проверку перед решением. Режим
+`ROW EXCLUSIVE NOWAIT` допускает параллельную доставку других событий.
+Несовместимая блокировка прерывает попытку с откатом. Сроки кода и
+приглашения сверяются по часам PostgreSQL. После отката можно сообщить
+об истечении приглашения, только если подтверждена действительность кода.
+
+[Проверка независимости](../../../internal/repo/kaname/pg/personal_verification_queue_scope_integration_test.go)
+останавливает запись в одну очередь, пока запрос письма пользуется только
+почтой либо подтверждение активного пользователя только аудитом. Состояние
+пользователя перепроверяется под блокировкой до погашения кода. Приглашение
+нельзя активировать на пути обычного подтверждения. Завершение восстановления
+сохраняет общий порядок резервирования обеих очередей даже при отсутствии
+адресата.
+
+[Подтверждение](../../../internal/apps/kaname/api/humansession/verification.go)
+и [восстановление](../../../internal/apps/kaname/api/humansession/recovery_complete.go)
+сохраняют поколение личной привязки через `EnqueueOwnerBindingReconcile`
+в транзакции активации. После потери pod продолжает любой исполнитель
+очереди. Уведомления и аудит подтверждаются независимо. Замеры размера
+выполняются при фактическом пересчёте, включая общий проход P8.
+
+Проверки охватывают [оба порядка фиксации и коллизии](../../../internal/repo/kaname/pg/personal_bootstrap_delivery_integration_test.go),
+[исходы COMMIT и повтор](../../../internal/repo/kaname/pg/personal_bootstrap_commit_integration_test.go),
+[переходы схемы](../../../internal/repo/kaname/pg/personal_bootstrap_delivery_migration_integration_test.go)
+и [совместную работу версий в Kind](../../../operator/test/kind/pg-invitation.sh).
+Полный список условий приведён в [I01–I05](../acceptance/active-active-invitation-delivery.md).
 
 ### Когда можно сохранить результат расчёта
 
@@ -341,9 +375,13 @@ pod, ровно один факт приёма по выделенному ад�
 при откате занятый ключ отклоняет DDL.
 
 **Откат доставки.** [CLI владельца схемы](../../../cmd/migrator/delivery_rollback.go)
-объединяет запрошенную часть десяти связанных миграций с 20261226215000
-по 20261227060000 в одну транзакцию. Для пересчёта и разблокировки пользователя первым
-проверяется общий ключ команд полномочий. Далее порядок включает журнал Goose,
+объединяет запрошенную часть одиннадцати связанных миграций с 20261226215000
+по 20261227063000 в одну транзакцию. Для активации приглашений, пересчёта
+и разблокировки пользователя первым захватывается общий ключ команд полномочий.
+При переходе через 060000 это делает `authority_protocol_drain()`.
+Под блокировкой журнала Goose проверяется последняя запись каждого шага,
+включая ближайшую сохраняемую миграцию при откате на промежуточный номер.
+Отсутствующая или отменённая запись прерывает откат до DDL. Затем проверяются
 режим, исходные события и попытки аудита, исходные письма и их попытки,
 очередь восстановления, пользователей, операции и ключи подписи. До DDL проверяются состав истории,
 занятые очереди и долг всех снимаемых шагов. Блокировка таблиц с NOWAIT

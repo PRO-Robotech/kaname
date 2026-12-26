@@ -48,7 +48,6 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/servicecontract"
-	reconcileapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_keys"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/loginmethod"
@@ -405,13 +404,11 @@ func laneHasher(cfg config.Config) (*passwordverify.Hasher, error) {
 // buildLoginLane — полоса своего входа. Собирается на КАЖДОМ старте: ключа
 // посадки, который её снимал, больше нет (kaname#363), и незаданные величины
 // полосы — отказ сборки с именем ручки, а не старт без полосы.
-// reconciler — материализация собственнической выдачи после регистрации: тот
-// же экземпляр, что у пути запроса; nil-safe (уборка доберёт по намерениям).
 // modules — перечень личностей модулей, прочитанный корнем ОДИН раз с проверкой
 // ошибки (kaname#987): допуск края полосы судит по тому же значению, что
 // политики вызывающего.
 func buildLoginLane(ctx context.Context, cfg config.Config, modules moduleidentity.Roster, pool *pgxpool.Pool, repo kanamerepo.Repository, admission *kanamepg.HumanAdmissionParticipant,
-	reconciler *reconcileapp.Reconciler, reg *metrics.Registry, logger *slog.Logger, published ...*publishedWriterGenerations,
+	reg *metrics.Registry, logger *slog.Logger, published ...*publishedWriterGenerations,
 ) (*loginLane, error) {
 	login := cfg.AuthN.Login
 	if err := login.ValidateAll(); err != nil {
@@ -598,7 +595,7 @@ func buildLoginLane(ctx context.Context, cfg config.Config, modules moduleidenti
 	// подтверждения адреса.
 	completeUC, err := humansession.NewCompleteRecoveryUseCase(humansession.CompleteRecoveryDeps{
 		RequirePreparedWrite: cfg.AuthorityProtocol.Participant(),
-		Store:                sessions, Completion: completionStore, Reconciler: ownerReconcilerOrNone(reconciler),
+		Store:                sessions, Completion: completionStore,
 		Hasher: hasher, Rule: rule, Limits: limits, TTL: login.SessionTTL,
 		Observer: rec, Now: time.Now, Logger: logger, CutoffClock: sharedClock,
 	})
@@ -661,7 +658,7 @@ func buildLoginLane(ctx context.Context, cfg config.Config, modules moduleidenti
 	verificationDeps := humansession.VerificationDeps{
 		RequirePreparedWrite: cfg.AuthorityProtocol.Participant(),
 		Store:                verificationStore{sessions: sessions, inner: registrationPG}, Pace: letterPace,
-		Observer: rec, Reconciler: ownerReconcilerOrNone(reconciler), Now: time.Now, Logger: logger,
+		Observer: rec, Now: time.Now, Logger: logger,
 	}
 	requestVerificationUC, err := humansession.NewRequestVerificationUseCase(verificationDeps)
 	if err != nil {
@@ -835,16 +832,6 @@ func (s emailChangeStore) EmailChangeWriter(ctx context.Context, userID domain.U
 		return nil, err
 	}
 	return w, nil
-}
-
-// ownerReconcilerOrNone — nil указателя НЕ становится ненулевым интерфейсом:
-// глагол читает «реконсайлера нет» по nil интерфейса и оставляет
-// материализацию уборке по намерениям.
-func ownerReconcilerOrNone(r *reconcileapp.Reconciler) humansession.OwnerBindingReconciler {
-	if r == nil {
-		return nil
-	}
-	return r
 }
 
 // laneVerbs — порт глаголов слушателя над вариантами использования.
@@ -1045,8 +1032,8 @@ func (s registrationStore) RunRegistrationWrite(ctx context.Context, body func(c
 		return body(ctx, registrationWriter{RegistrationWriter: w})
 	})
 }
-func (s verificationStore) RunVerificationWrite(ctx context.Context, id domain.UserID, body func(context.Context, humansession.VerificationWriter) error) error {
-	return s.inner.RunVerificationWrite(ctx, id, func(ctx context.Context, w *kanamepg.RegistrationWriter) error {
+func (s verificationStore) RunVerificationWrite(ctx context.Context, id domain.UserID, purpose humansession.VerificationWritePurpose, body func(context.Context, humansession.VerificationWriter) error) error {
+	return s.inner.RunVerificationWrite(ctx, id, purpose, func(ctx context.Context, w *kanamepg.RegistrationWriter) error {
 		return body(ctx, verificationWriter{RegistrationWriter: w})
 	})
 }

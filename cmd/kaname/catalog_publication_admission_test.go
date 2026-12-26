@@ -65,7 +65,9 @@ func TestPublishedHumanAdmissionUnconfirmedFailsBeforeOpeningWriter(t *testing.T
 			return err
 		},
 		"registration attempt": func(ctx context.Context) error { return store.RunRegistrationWrite(ctx, body) },
-		"verification attempt": func(ctx context.Context) error { return store.RunVerificationWrite(ctx, "usr_fixture", body) },
+		"verification attempt": func(ctx context.Context) error {
+			return store.RunVerificationWrite(ctx, "usr_fixture", humansession.VerificationConfirmAddress, body)
+		},
 		"email change attempt": func(ctx context.Context) error { return store.RunEmailChangeWrite(ctx, "usr_fixture", body) },
 		"recovery attempt": func(ctx context.Context) error {
 			return store.RunRecoveryCompletionWrite(ctx, "usr_fixture", recoveryBody)

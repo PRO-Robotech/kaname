@@ -111,7 +111,11 @@ func (w fakeCompletionWriter) ActivateInviteOnVerification(_ context.Context, pe
 	}
 	u.InviteStatus = domain.InviteStatusActive
 	w.ops = append(w.ops, func() { w.store.users[u.ID] = u })
-	return humansession.InviteActivation{User: u}, nil
+	return humansession.InviteActivation{User: u, OwnerBindingID: domain.AccessBindingID("owner-" + string(u.ID))}, nil
+}
+
+func (w fakeCompletionWriter) EnqueueOwnerBindingReconcile(_ context.Context, _ domain.AccessBindingID) error {
+	return w.fail("enqueue-owner-binding")
 }
 
 // recordingCompletionStore — humansession.RecoveryCompletionStore с журналом.
@@ -160,4 +164,9 @@ func (w recordingCompletionWriter) RetireStartedEnrolmentsOf(ctx context.Context
 func (w recordingCompletionWriter) ActivateInviteOnVerification(ctx context.Context, pending domain.User) (humansession.InviteActivation, error) {
 	defer w.rec("ActivateInviteOnVerification")()
 	return w.completion.ActivateInviteOnVerification(ctx, pending)
+}
+
+func (w recordingCompletionWriter) EnqueueOwnerBindingReconcile(ctx context.Context, id domain.AccessBindingID) error {
+	defer w.rec("EnqueueOwnerBindingReconcile")()
+	return w.completion.EnqueueOwnerBindingReconcile(ctx, id)
 }

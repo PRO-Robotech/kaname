@@ -431,11 +431,8 @@ type RecoveryCompletionWriter interface {
 	// доступа. Заведённых удостоверений оператор не касается по построению:
 	// каждое снятие — один оператор, суженный личностью и состоянием «начато».
 	RetireStartedEnrolmentsOf(ctx context.Context, userID domain.UserID) (RetiredEnrolments, error)
-	// ActivateInviteOnVerification — активация приглашения той же функцией, что
-	// в исходе подтверждения (`#456` Р11 п. 2), и только живого: срок и снятие
-	// судятся в условии оператора активации. ErrInviteNotValid — приглашение
-	// истекло, снято либо строка уже не `PENDING`.
-	ActivateInviteOnVerification(ctx context.Context, pending domain.User) (InviteActivation, error)
+	// Обе ветви активируют живое приглашение и ставят привязку на сверку.
+	InviteActivationWriter
 }
 
 // RetiredEnrolments — сколько начатых заведений снял переход записи, по видам.

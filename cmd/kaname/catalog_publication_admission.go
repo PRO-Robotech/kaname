@@ -21,7 +21,7 @@ type humanRegistrationStore interface {
 	VerificationWriter(context.Context, domain.UserID) (*kanamepg.RegistrationWriter, error)
 	EmailChangeWriter(context.Context, domain.UserID) (*kanamepg.RegistrationWriter, error)
 	RunRegistrationWrite(context.Context, func(context.Context, *kanamepg.RegistrationWriter) error) error
-	RunVerificationWrite(context.Context, domain.UserID, func(context.Context, *kanamepg.RegistrationWriter) error) error
+	RunVerificationWrite(context.Context, domain.UserID, humansession.VerificationWritePurpose, func(context.Context, *kanamepg.RegistrationWriter) error) error
 	RunEmailChangeWrite(context.Context, domain.UserID, func(context.Context, *kanamepg.RegistrationWriter) error) error
 }
 
@@ -117,12 +117,12 @@ func (s *publishedHumanAdmissionStore) RunRegistrationWrite(ctx context.Context,
 	return registration.RunRegistrationWrite(pinned, body)
 }
 
-func (s *publishedHumanAdmissionStore) RunVerificationWrite(ctx context.Context, id domain.UserID, body func(context.Context, *kanamepg.RegistrationWriter) error) error {
+func (s *publishedHumanAdmissionStore) RunVerificationWrite(ctx context.Context, id domain.UserID, purpose humansession.VerificationWritePurpose, body func(context.Context, *kanamepg.RegistrationWriter) error) error {
 	pinned, registration, _, err := s.resolve(ctx)
 	if err != nil {
 		return err
 	}
-	return registration.RunVerificationWrite(pinned, id, body)
+	return registration.RunVerificationWrite(pinned, id, purpose, body)
 }
 
 func (s *publishedHumanAdmissionStore) RunEmailChangeWrite(ctx context.Context, id domain.UserID, body func(context.Context, *kanamepg.RegistrationWriter) error) error {

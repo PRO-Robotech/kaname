@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+set -euo pipefail
+fixtures=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=operator/test/kind/pg-invitation.sh
+source "$fixtures/pg-invitation.sh"
+
+expect_failure() {
+  if "$@" >/dev/null 2>&1; then
+    printf 'Expected failure from %s\n' "$1" >&2
+    exit 1
+  fi
+}
+
+pg_invitation_name=$(pg_invitation_installation_name 0123456789ab)
+test "$pg_invitation_name" = kaname-invitation-0123456789ab
+test "$pg_invitation_name" != "$(pg_invitation_installation_name fedcba987654)"
+expect_failure pg_invitation_installation_name '../other-installation'
+for suffix in -api-0123456789-abcde -internal-abcde -pg-rw -pg-12345 -pg-role-writer-password \
+  -postgres-replication-tls-abcde -delivery-activation -migrator; do
+  derived_name="$pg_invitation_name$suffix"
+  [[ $derived_name =~ ^[a-z][a-z0-9-]*[a-z0-9]$ && ${#derived_name} -le 63 ]]
+done
+
+migration_error="Error: ERROR ${pg_invitation_after}_invitation_delivery.sql: failed to run SQL migration:"
+# shellcheck disable=SC2016 # These are literal Goose log fixtures.
+busy_query='failed to execute SQL query "DO $delivery_authority$\nBEGIN\nRAISE EXCEPTION '\''rollback authority protocol is busy'\'' USING ERRCODE='\''55P03'\'';\nEND\n$delivery_authority$;":'
+busy_cause='ERROR: rollback authority protocol is busy (SQLSTATE 55P03)'
+pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query $busy_cause"
+expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query ERROR: wrong predecessor (SQLSTATE 55000)"
+expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query ERROR: could not obtain lock on relation (SQLSTATE 55P03)"
+expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query ERROR: rollback authority protocol is busy (SQLSTATE 55000)"
+expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query ERROR: other lock refusal\": $busy_cause"
+expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error ${busy_query//delivery_authority/other} $busy_cause"
+cancel_cause='ERROR: canceling statement due to user request (SQLSTATE 57014)'
+pg_invitation_up_canceled /dev/stdin <<< "$migration_error failed to commit transaction: $cancel_cause"
+expect_failure pg_invitation_up_canceled /dev/stdin <<< "$migration_error $busy_query $cancel_cause"
+expect_failure pg_invitation_up_canceled /dev/stdin <<< "$migration_error failed to commit transaction: ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)"
+
+invitation_old_pods=(first second)
+invitation_old_processes=(before-first before-second)
+invitation_old_ports=(10001 10002)
+pg_invitation_probe() {
+  if [[ $1 == first ]]; then
+    [[ $2 == before-first && $3 == 10001 && $4 == "$ready_first" ]]
+  else
+    [[ $1 == second && $2 == before-second && $3 == 10002 && $4 == "$ready_second" ]]
+  fi
+}
+ready_first=200 ready_second=200
+pg_invitation_probe_old 200
+ready_first=503
+expect_failure pg_invitation_probe_old 503
+expect_failure pg_invitation_probe_old 200
+ready_second=503
+pg_invitation_probe_old 503
+
+kn() { printf '%s\n' "$kn_reply"; }
+kn_reply='{"items":[{"endpoints":[{"targetRef":{"name":"api","uid":"observed"},"conditions":{"ready":true}}]}]}'
+pg_invitation_endpoint observed true
+expect_failure pg_invitation_endpoint observed false
+expect_failure pg_invitation_endpoint replaced true
+kn_reply=$(jq -c '.items[0].endpoints[0].conditions.terminating=true' <<< "$kn_reply")
+pg_invitation_endpoint observed false
+expect_failure pg_invitation_endpoint observed true
+kn_reply=$(jq -c '.items[0].endpoints[0].conditions.ready=false' <<< "$kn_reply")
+pg_invitation_endpoint observed false
+expect_failure pg_invitation_endpoint observed true
+kn_reply='{"items":[]}'
+expect_failure pg_invitation_endpoint observed false
+
+pg_invitation_admin() { printf '%s\n' "$test_history"; }
+test_history='[{"id":1,"version_id":0,"is_applied":true},{"id":2,"version_id":1,"is_applied":true},{"id":3,"version_id":2,"is_applied":true}]'
+versions=$'1\n2'
+pg_invitation_applied "$versions"
+expect_failure pg_invitation_applied '2'
+test_history=$(jq -c '. += [{id:4,version_id:2,is_applied:true}]' <<< "$test_history")
+expect_failure pg_invitation_applied "$versions"
+
+python3 -B - "$fixtures" <<'PYTHON'
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+fixtures = Path(sys.argv[1])
+checker = fixtures / "check-phases.py"
+verdict = runpy.run_path(str(checker))
+restore = verdict["INVITATION_RESTORE"]
+sha = "a" * 40
+
+def line(profile, phase, fields):
+    header = f"2026-12-26T10:10:10Z [{profile} {sha}] {phase} revision={sha} ".encode()
+    return header + b" ".join(fields) + b"\n"
+
+def check(profile, action, lines, passed):
+    proc = subprocess.run(
+        [sys.executable, str(checker), action], input=b"".join(lines),
+        env=dict(os.environ, KANAME_KIND_PROFILE=profile, GITHUB_SHA=sha), capture_output=True, check=False,
+    )
+    if (proc.returncode == 0) != passed:
+        raise SystemExit(f"Unexpected {profile} {action} verdict for anonymized markers: {proc.stderr!r}")
+
+required = verdict["PHASES"]["cnpg", "invitation-upgrade"]
+markers = [line("cnpg", phase, verdict["INVITATION_FIELDS"][phase]) for phase in required]
+check("cnpg", "invitation-upgrade", markers, True)
+check("cnpg", "invitation-upgrade", markers[:-1], False)
+check("cnpg", "invitation-upgrade", markers + markers[:1], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"old_endpoint=false", b"old_endpoint=true") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"old_live=200", b"old_live=503") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"busy=55P03", b"busy=55000") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"revision=" + sha.encode(), b"revision=" + b"b" * 40) for m in markers], False)
+
+restores = []
+for method in verdict["RESTORES"]:
+    method_field = ("method=" + method).encode()
+    oid_field = b"new_role_oids=true" if method == "fresh-cluster-logical" else b"new_role_oids=false"
+    restores.append(line("external", "K07 Kind external signing restore", [method_field, oid_field]))
+    restores.append(line("external", "R07 Kind external response review", [method_field]))
+marker = line("external", restore, verdict["INVITATION_FIELDS"][restore])
+check("external", "test", restores + [marker], True)
+check("external", "test", restores, False)
+check("external", "test", restores + [marker.replace(b"method=fresh-cluster-logical", b"method=logical")], False)
+check("external", "test", restores + [marker.replace(b"new_role_oids=true", b"new_role_oids=false")], False)
+PYTHON
+
+printf 'Invitation phase, migration history, exact migrator errors and readiness controls passed\n'

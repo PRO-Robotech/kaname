@@ -1047,15 +1047,14 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 
 	// Полоса входа паролем, регистрация и наша сессия (Ф3 kacho#1269, Ф4
 	// kacho#1270) — строится на каждом старте (kaname#363): отказ сборки есть
-	// отказ старта с именем ручки. Собирается ПОСЛЕ служб: регистрация
-	// ПРИНИМАЕТ тот же реконсайлер материализации привязки, что путь запроса
-	// (`sign_in_lane_reconciler_test.go`), а не строит свой; и ДО уборки,
-	// потому что её таблицы — предметы той же петли.
+	// отказ старта с именем ручки. Регистрация и активация приглашения
+	// сохраняют задание сверки владельца в транзакции запроса. Исполнители
+	// очереди на всех репликах используют общий измеритель размера привязки.
 	var publishedWriters []*publishedWriterGenerations
 	if publication != nil {
 		publishedWriters = append(publishedWriters, publication.writers)
 	}
-	lane, err := buildLoginLane(ctx, cfg, moduleRoster, pool, kanameRepo, admissionParticipant, svcs.bindingReconciler, metricsReg, logger, publishedWriters...)
+	lane, err := buildLoginLane(ctx, cfg, moduleRoster, pool, kanameRepo, admissionParticipant, metricsReg, logger, publishedWriters...)
 	if err != nil {
 		return startupFailureAt(err)
 	}
@@ -2426,7 +2425,8 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// развёртывания; по контракту нефатален.
 	reconcileAdapter := kanamepg.NewReconcileAdapter(pool, catalogSnapshot)
 	reconcileEngine := reconcile.New(reconcileAdapter,
-		logger.With(slog.String("component", "rsab_reconciler")), catalogSnapshot)
+		logger.With(slog.String("component", "rsab_reconciler")), catalogSnapshot).
+		WithSizeRecorder(svcs.bindingSizeRecorder)
 	signedReconcile := publication != nil || cfg.AuthorityProtocol.Participant()
 	if signedReconcile {
 		if err := wireBackgroundAuthorityParticipants(reconcileEngine, bindingStageParticipant, resourceObjectParticipant, groupObjectParticipant); err != nil {

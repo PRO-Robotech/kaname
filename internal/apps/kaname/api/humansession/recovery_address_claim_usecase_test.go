@@ -137,6 +137,8 @@ func TestRecovery_A458_InvalidInvitationRollsTheClaimBackAndKeepsTheCode(t *test
 			humansession.ErrInviteNotValid, humansession.RecoveryCompletionInviteNotValid},
 		{"хранилище не ответило", func(h *harness, _ domain.User) { h.store.failOn = "activate-invite" },
 			humansession.ErrStoreUnavailable, humansession.RecoveryCompletionStoreFailed},
+		{"задание владельца не записано", func(h *harness, _ domain.User) { h.store.failOn = "enqueue-owner-binding" },
+			humansession.ErrStoreUnavailable, humansession.RecoveryCompletionStoreFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, nil)

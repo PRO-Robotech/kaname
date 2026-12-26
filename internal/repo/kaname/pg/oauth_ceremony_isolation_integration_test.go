@@ -1075,7 +1075,7 @@ var sessionEnderDoors = []sessionEnderDoor{
 	{
 		// Подтверждение своего адреса (kaname#456): транзакция, открытая
 		// замком строки личности, снимает прочие сессии человека.
-		name: "RegistrationStore.VerificationWriter",
+		name: "RegistrationStore.verificationWriter",
 		end: func(ctx context.Context, pool *pgxpool.Pool, sc domain.CeremonyContext) (int, error) {
 			w, err := kanamepg.NewRegistrationStore(pool).VerificationWriter(ctx, domain.UserID(sc.UserID))
 			if err != nil {

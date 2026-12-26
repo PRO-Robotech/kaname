@@ -583,6 +583,7 @@ source "$fixtures/pg-lock.sh"
 source "$fixtures/pg-ha.sh"
 source "$fixtures/pg-mixed.sh"
 source "$fixtures/pg-legacy.sh"
+source "$fixtures/pg-invitation.sh"
 source "$fixtures/pg-ref.sh"
 source "$fixtures/pg-restore.sh"
 source "$fixtures/pg-rebind.sh"
@@ -623,8 +624,9 @@ case "${1:-}" in
   lifecycle) verify_lifecycle ;;
   mixed-version) pg_verify_mixed_version ;;
   legacy-upgrade) pg_verify_legacy_upgrade ;;
+  invitation-upgrade) pg_verify_invitation_upgrade ;;
   tls) verify_tls_lifecycle ;;
   diagnostics) diagnostics ;;
   manifest) installation ;;
-  *) echo "Usage: $0 install|deploy|assert|bundle|test|binding-distribution|lifecycle|mixed-version|legacy-upgrade|tls|diagnostics|manifest" >&2; exit 2 ;;
+  *) echo "Usage: $0 install|deploy|assert|bundle|test|binding-distribution|lifecycle|mixed-version|legacy-upgrade|invitation-upgrade|tls|diagnostics|manifest" >&2; exit 2 ;;
 esac

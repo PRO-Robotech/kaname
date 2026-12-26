@@ -152,7 +152,7 @@ const presentVerificationCodeSQL = `
 	   AND c.superseded_at IS NULL
 	   AND c.expires_at > $3::timestamptz
 	   AND c.attempts < $4
-	RETURNING (c.code_digest = $2) AS matched, c.email, c.attempts`
+	RETURNING (c.code_digest = $2) AS matched, c.email, c.attempts, c.expires_at, u.invite_expires_at`
 
 // PresentVerificationCode — см. порт.
 func (w *humanSessionWriter) PresentVerificationCode(ctx context.Context, userID domain.UserID, digest domain.CodeDigest, now time.Time, attempts int) (humansession.PresentedCode, domain.Email, error) {
@@ -160,11 +160,14 @@ func (w *humanSessionWriter) PresentVerificationCode(ctx context.Context, userID
 		return humansession.CodeNotFound, "", nil
 	}
 	var (
-		matched bool
-		email   string
-		spent   int
+		matched        bool
+		email          string
+		spent          int
+		codeDeadline   time.Time
+		inviteDeadline *time.Time
 	)
-	err := w.tx.QueryRow(ctx, presentVerificationCodeSQL, string(userID), string(digest), now, attempts).Scan(&matched, &email, &spent)
+	err := w.tx.QueryRow(ctx, presentVerificationCodeSQL, string(userID), string(digest), now, attempts).
+		Scan(&matched, &email, &spent, &codeDeadline, &inviteDeadline)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return humansession.CodeNotFound, "", nil
@@ -179,6 +182,8 @@ func (w *humanSessionWriter) PresentVerificationCode(ctx context.Context, userID
 	}
 	if w.personal != nil && w.personal.branch == "verification" && w.personal.user == userID {
 		w.personal.credential = digest
+		w.personal.codeDeadline = codeDeadline
+		w.personal.inviteDeadline = inviteDeadline
 	}
 	return humansession.CodeMatched, domain.Email(email), nil
 }

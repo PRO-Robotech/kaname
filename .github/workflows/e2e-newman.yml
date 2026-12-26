@@ -1857,13 +1857,45 @@ jobs:
             grep -Fq -- "--- PASS: TestRecoveryDispatchMigrationAndRuntime/$creation/FULL/address-generation (" "$log"
           done
           grep -Fq -- '--- PASS: TestActiveActiveUpgradeFromCommonAncestor/populated-and-fresh (' "$log"
-          grep -Eq 'PostgreSQL 16\.[0-9]+: 32 migrations from 20261224020000 through 20261227060000, [1-9][0-9]* final schema entries' "$log"
+          grep -Eq 'PostgreSQL 16\.[0-9]+: 33 migrations from 20261224020000 through 20261227063000, [1-9][0-9]* final schema entries' "$log"
           for status in ACTIVE PENDING BLOCKED; do
             for password in true false; do
               grep -Fq -- "--- PASS: TestRecoveryDispatchEligibilityAfterWait/$status/password=$password (" "$log"
             done
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+
+      - name: Активация приглашения при доставке почты и аудита на PostgreSQL 16
+        id: invitation-delivery-pg
+        if: matrix.half == 'entry'
+        timeout-minutes: 20
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -B -m unittest discover -s tests/newman/scripts -p invitation_cases_test.py
+          check_unit() {
+            local pkg=$1 name pattern log
+            shift
+            log=$(mktemp "$RUNNER_TEMP/kaname-invitation.XXXXXXXX")
+            pattern=$(IFS='|'; echo "$*")
+            go test -count=1 -timeout=3m -v "$pkg" -run "^($pattern)$" >"$log" 2>&1
+            for name in "$@"; do
+              grep -Fq -- "--- PASS: $name (" "$log"
+            done
+            if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          }
+          check_unit ./internal/apps/kaname/api/humansession TestAdmissionUseCasesPreserveTerminalOutcome TestRecovery_A458_InvalidInvitationRollsTheClaimBackAndKeepsTheCode TestConfirmVerificationQueuesInvitedOwnerBeforeCommit
+          check_unit ./cmd/kaname TestHookLaneLeavesReconciliationToTheQueue TestQueuedBindingReconciliationMeasuresMaterialization \
+            TestHookLaneGateRedsOnItsOwnBuild TestHookLaneGateRedsUnderARenamedAlias \
+            TestHookLaneGateStaysSilentOnLegalTwins TestHookLaneGateNoticesAMissingParameter \
+            TestAsyncHookLaneGateRejectsReintroducedReconciliation TestQueuedBindingSizeWiringRejectsAMuteWorker
+          check_unit ./internal/repo/kaname/pg TestHumanAdmissionCeremonyChainRejectsBypasses TestPersonalBootstrapDeadlineRequiresClockAndRollback
+          pattern=$(python3 tests/newman/scripts/invitation_cases.py --pattern)
+          test -n "$pattern"
+          go test -count=1 -timeout=17m -json ./internal/repo/kaname/pg -run "$pattern" |
+            python3 tests/newman/scripts/invitation_cases.py
 
       - name: разблокировка пользователя при конкурирующих операциях в PostgreSQL 16
         if: matrix.half == 'entry'
@@ -2055,6 +2087,28 @@ jobs:
           done
           for phase in late-refusal-keeps-verification-and-lease stale-plan-detects-history-before-missing-table; do
             grep -Fq -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log"
+          done
+          invitation_rollback=(invitation-authority-barrier-refuses-entire-request/one-step
+                               invitation-authority-barrier-refuses-entire-request/grouped
+                               invitation-plain-down-restores-predecessor
+                               invitation-plain-down-refuses-missing-predecessor
+                               invitation-plain-down-refuses-unapplied-predecessor
+                               invitation-targeted-down-refuses-missing-predecessor
+                               invitation-targeted-down-refuses-unapplied-predecessor
+                               invitation-grouped-down-refuses-missing-predecessor
+                               invitation-grouped-down-refuses-unapplied-predecessor
+                               invitation-between-versions-target-keeps-predecessor
+                               invitation-debt-audit-attempt
+                               invitation-debt-mail-stamp
+                               invitation-debt-mail-attempt
+                               invitation-debt-recovery-request
+                               invitation-debt-signing-retirement
+                               late-refusal-keeps-verification-and-lease/verification-journal
+                               late-refusal-keeps-verification-and-lease/audit-attempts
+                               another-migration-owner-connection-keeps-fence
+                               unrelated-autovacuum-allows-fence-removal)
+          for phase in "${invitation_rollback[@]}"; do
+            test "$(grep -Fc -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log")" = 1
           done
           verify_delivery ./internal/repo/kaname/pg ownership \
             TestDeliveryProtocolFreshRuntimeAccess \
@@ -2252,6 +2306,9 @@ jobs:
           done
           for profile in gen1-enrolled full; do
             grep -Fq -- "--- PASS: TestParallelHumanRegistrationIndependentApply/$profile (" "$log"
+          done
+          for version in 20261227060000 current; do
+            grep -Fq -- "--- PASS: TestParallelHumanRegistrationPreservesPreviousClient/$version (" "$log"
           done
           for count in 1 3 5; do
             grep -Fq -- "--- PASS: TestOAuthQuotaActiveActive/replicas=$count (" "$log"

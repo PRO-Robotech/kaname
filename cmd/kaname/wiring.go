@@ -120,7 +120,7 @@ type services struct {
 	gen1ResourceDecisions *kanamepg.ResourceDecisionRunner
 	// Создаётся только после успешной FULL composition с тем же runner.
 	childRegistrationHandler *childregistrationapp.Handler
-	// Единственный recorder запроса: новые object engines получают тот же instance.
+	// Общий наблюдатель размера материализации для обработчиков и фоновой очереди.
 	bindingSizeRecorder reconcileapp.SizeRecorder
 
 	// Обработчики ядра авторизации.
@@ -169,16 +169,8 @@ type services struct {
 	// Сценарий собирает startup публикаций; InternalModuleService не заменяется.
 	catalogPublicationHandler *moduleapp.PublicationHandler
 
-	// bindingReconciler — ТОТ ЖЕ экземпляр материализации привязки, вынесенный
-	// наружу для полосы своего входа: регистрация человека материализует его
-	// собственническую выдачу (`buildLoginLane`).
-	//
-	// Полем, а не вторым построением. Шапка построения ниже обещает «создаётся один раз
-	// здесь, чтобы все потребители вели тот же экземпляр», и до задачи #116 это было
-	// неправдой: хук внешнего поставщика (снят, kaname#363) собирал свой
-	// экземпляр БЕЗ приёмника размера, поэтому гистограмма не видела живой
-	// полосы регистрации человека — и выглядела при этом полной. Гистограмма, не
-	// видящая полосы, неотличима от гистограммы полосы, по которой нет трафика.
+	// bindingReconciler — общий обработчик пути запроса. Корень подключает к
+	// нему участников выбранного протокола записи при запуске.
 	bindingReconciler *reconcileapp.Reconciler
 
 	// subscriptionDoor — ТА ЖЕ дверь решения, что у списков, вынесенная наружу
@@ -370,18 +362,11 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		os.Exit(1)
 	}
 
-	// rsabReconciler — ЕДИНСТВЕННЫЙ движок материализации объекта на ПУТИ
-	// ЗАПРОСА (явная модель RBAC 2026 P4). Общий для AccessBinding.Create,
-	// распространения членства Role.Update, материализации автоматической привязки владельца
-	// P6 Account.Create (C-01/C-01b) И хука подготовки первого входа, который получает
-	// именно этот экземпляр через `services.bindingReconciler` — прежде он собирал
-	// собственный, без приёмника размера (#116).
-	//
-	// «Каждый потребитель» здесь означает потребителей ПУТИ ЗАПРОСА, и это не оговорка:
-	// фоновый воркер обхода (`serve.go`) строит свой экземпляр со своим именем
-	// в журнале, и его материализации в эту гистограмму НЕ попадают. Решение
-	// о том, должны ли они туда попадать, не принималось — предмет заведён
-	// задачей #157.
+	// rsabReconciler обслуживает материализацию на пути запроса в AccessBinding.Create,
+	// Role.Update, Account.Create и других глаголах с синхронным сведением.
+	// При первом входе пересчёт выдачи владельца забирает фоновый исполнитель.
+	// Он сообщает размеры в те же гистограммы через services.bindingSizeRecorder
+	// (kaname#116, #1282).
 	rsabReconciler := reconcileapp.New(kanamepg.NewReconcileAdapter(pool, catalogSource), logger, catalogSource)
 	var bindingSizeRecorder reconcileapp.SizeRecorder
 	if metricsReg != nil {

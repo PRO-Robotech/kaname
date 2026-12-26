@@ -70,7 +70,7 @@ func (s *RecoveryCompletionStore) WithHumanAdmissionParticipant(p *HumanAdmissio
 
 // RecoveryCompletionWriter — см. порт.
 func (s *RecoveryCompletionStore) RecoveryCompletionWriter(ctx context.Context, userID domain.UserID) (humansession.RecoveryCompletionWriter, error) {
-	w, err := s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID)
+	w, err := s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID, personalAdmissionBothLocks)
 	if err != nil {
 		if s.registration.participantConfigured {
 			return nil, err
@@ -98,13 +98,17 @@ func (w *recoveryCompletionTx) AddressVerified(ctx context.Context, userID domai
 	if userID == "" {
 		return false, iamerr.Wrapf(iamerr.ErrInvalidArg, "Illegal argument user_id: required")
 	}
-	var at *time.Time
-	err := w.tx.QueryRow(ctx, emailVerifiedAtSQL, string(userID)).Scan(&at)
+	var at, inviteDeadline *time.Time
+	err := w.tx.QueryRow(ctx, `SELECT email_verified_at, invite_expires_at FROM users WHERE id=$1`, string(userID)).
+		Scan(&at, &inviteDeadline)
 	if stderrors.Is(err, pgx.ErrNoRows) {
 		return false, iamerr.Wrapf(iamerr.ErrNotFound, "User %s not found", userID)
 	}
 	if err != nil {
 		return false, mapErr(err, "RecoveryCompletion.AddressVerified", string(userID))
+	}
+	if w.personal != nil && w.personal.branch == "recovery" && w.personal.user == userID {
+		w.personal.inviteDeadline = inviteDeadline
 	}
 	return at != nil, nil
 }
@@ -143,7 +147,7 @@ func (s *RecoveryCompletionStore) RunRecoveryCompletionWrite(ctx context.Context
 		return s.RecoveryCompletionWriter(ctx, id)
 	}
 	if s.registration.participantConfigured {
-		return executePreparedAttempts(ctx, open, body)
+		return s.registration.resolvePersonalDeadline(ctx, executePreparedAttempts(ctx, open, body))
 	}
 	return runLegacyAdmission(ctx, open, body)
 }

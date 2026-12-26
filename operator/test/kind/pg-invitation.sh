@@ -1,0 +1,753 @@
+#!/usr/bin/env bash
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# shellcheck disable=SC2154 # Sourced by product.sh with the isolated Kind context.
+
+readonly pg_invitation_previous=02ccd5962df76ed0f7eb0f361ff7cef507199eea
+readonly pg_invitation_before=20261227060000 pg_invitation_after=20261227063000
+readonly pg_invitation_authority=$((0x4b414743))
+readonly pg_invitation_commit_key=$((0x49303455))
+
+pg_invitation_installation_name() {
+  [[ $1 =~ ^[0-9a-f]{12}$ ]] || return 1
+  # 30 characters leave room for the operator's suffixes and controller-generated names.
+  printf 'kaname-invitation-%s\n' "$1"
+}
+
+pg_invitation_admin() {
+  timeout 25s kubectl --context "kind-$cluster" --kubeconfig "$config" -n kaname exec "$invitation_primary" -c postgres -- \
+    env PGOPTIONS='-c statement_timeout=15000' psql -XqAtw -v ON_ERROR_STOP=1 -U postgres -d kaname -c "$1"
+}
+
+pg_invitation_versions() {
+  git -C "$repo" ls-tree --name-only "$1:internal/migrations" |
+    awk -F_ '/^[0-9]+_.*\.sql$/ {printf "%.0f\n", $1+0}' | sort -n
+}
+
+pg_invitation_history() {
+  pg_invitation_admin 'SELECT jsonb_agg(to_jsonb(v) ORDER BY id) FROM public.goose_db_version AS v;' | jq -ce 'select(type == "array" and length > 0)'
+}
+
+pg_invitation_applied() {
+  local history
+  history=$(pg_invitation_history) || return
+  test "$(jq -r 'sort_by(.version_id) |
+    .[] | select(.is_applied and .version_id > 0) | .version_id' <<< "$history")" = "$1"
+}
+
+pg_invitation_catalog() {
+  local runner=$1
+  shift
+  "$runner" "$@" "SELECT jsonb_object_agg(p.proname,jsonb_build_object(
+     'oid',p.oid,'body',encode(sha256(convert_to(p.prosrc,'UTF8')),'hex'),
+     'shape',to_jsonb(p)-ARRAY['oid','pronamespace','proowner','proacl','prosrc'],
+     'owner',p.proowner::regrole::text,
+     'acl',(SELECT jsonb_agg(jsonb_build_array(
+       CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END,
+       a.grantor::regrole::text,a.privilege_type,a.is_grantable)
+       ORDER BY a.grantee::regrole::text,a.grantor::regrole::text,a.privilege_type)
+       FROM aclexplode(p.proacl) AS a)))
+    FROM pg_proc p WHERE p.pronamespace='kaname'::regnamespace AND p.oid IN (
+      'kaname._authority_personal_bootstrap_frontier_v1(jsonb)'::regprocedure,
+      'kaname.authority_personal_bootstrap_ready_v1()'::regprocedure,
+      'kaname._authority_project_create_gen1_dependencies_v1(oid)'::regprocedure,
+      'kaname.authority_project_create_gen1_ready_v1(oid,text)'::regprocedure);"
+}
+
+pg_invitation_catalog_matches() {
+  local version=$1 frontier personal dependencies project
+  case "$version" in
+    "$pg_invitation_before")
+      frontier=94642272750d2587b19d1a019128aa657f79eff3535fece237a051f497aca377
+      personal=4586070d6a0442f8cddf943e7a39038f4bcb3137dd325bcde59b67a0ede53f09
+      dependencies=ca80415f2c75e958b4de887c8bae37713c011d6a222668fb2885a93ba2b56061
+      project=f7746b5cae1316ed78f7adeb34d9d25bc65c47bcb2570b883715af9d289cefb4 ;;
+    "$pg_invitation_after")
+      frontier=c6105da179be622c7156cd4dc729c5263faf06e86dae7fbcdcff9e1d188a4f9e
+      personal=17adaa5e4f17c204ff071b1cc6e2d34296911f53d0c7f432a5a9478dc4b3a015
+      dependencies=d6b5243743798d9cd545801b82244941a98f49a8bd16c0491fc83ddcada5875c
+      project=21623349e73a8b08f0672b1849c9769f5167abff1ffdf18d5eda098e33a13598 ;;
+    *) return 1 ;;
+  esac
+  jq -e --arg frontier "$frontier" --arg personal "$personal" --arg dependencies "$dependencies" --arg project "$project" '
+    (map_values(.body)) == {
+      _authority_personal_bootstrap_frontier_v1:$frontier, authority_personal_bootstrap_ready_v1:$personal,
+      _authority_project_create_gen1_dependencies_v1:$dependencies, authority_project_create_gen1_ready_v1:$project
+    }' >/dev/null
+}
+
+pg_invitation_identity() {
+  kn get "clusters.postgresql.cnpg.io/$pg_invitation_name-pg" "secret/$pg_invitation_name-authn" -o json |
+    jq -ce '[.items | sort_by(.kind) | .[].metadata.uid] | select(length == 2 and all(.[]; length > 0))' || return
+  pg_invitation_admin "SELECT jsonb_build_object(
+    'db',(SELECT oid FROM pg_database WHERE datname=current_database()),
+    'roles',(SELECT jsonb_object_agg(rolname,oid::bigint) FROM pg_roles
+      WHERE rolname IN ('kaname_runtime','kaname_migrator','kaname_role_writer')));"
+}
+
+pg_invitation_seed_debt() {
+  pg_invitation_admin "BEGIN;
+    SET LOCAL ROLE kaname_migrator;
+    SELECT kaname.mark_delivery_fence_generation_v1(generation,'audit') FROM kaname.delivery_protocol;
+    INSERT INTO kaname.audit_outbox(id,event_type,event_payload,status,next_attempt_at,sent_at)
+    VALUES ('evt_${invitation_run}000000000001','iam.kind.invitation','{}','pending','infinity',NULL),
+           ('evt_${invitation_run}000000000002','iam.kind.invitation','{}','sent','infinity',clock_timestamp());
+    INSERT INTO kaname.audit_delivery(event_id,generation,lease_token,lease_until)
+    SELECT 'evt_${invitation_run}000000000001',generation,gen_random_uuid(),clock_timestamp()+interval '1 hour'
+    FROM kaname.delivery_protocol WHERE singleton AND leased AND NOT pending;
+    WITH debt AS (
+      INSERT INTO kaname.invite_mail_outbox(event_type,payload,resource_kind,resource_id,sent_at)
+      VALUES ('mail.invite.send','{\"to\":\"unused@example.invalid\"}','user','kind-${invitation_run}-pending',NULL),
+             ('mail.invite.send','{\"to\":\"unused@example.invalid\"}','user','kind-${invitation_run}-sent',clock_timestamp())
+      RETURNING id,sent_at
+    )
+    INSERT INTO kaname.invite_mail_delivery(mail_id,lease_token,lease_until,available_at)
+    SELECT id,gen_random_uuid(),clock_timestamp()+interval '1 hour','infinity'
+    FROM debt WHERE sent_at IS NULL;
+    COMMIT;" >/dev/null
+}
+
+pg_invitation_debt() {
+  pg_invitation_admin "SELECT jsonb_build_object(
+    'protocol',(SELECT to_jsonb(p) FROM kaname.delivery_protocol p WHERE singleton AND leased AND NOT pending),
+    'audit',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM kaname.audit_outbox a
+      WHERE id IN ('evt_${invitation_run}000000000001','evt_${invitation_run}000000000002')),
+    'auditAttempt',(SELECT to_jsonb(d) FROM kaname.audit_delivery d WHERE event_id='evt_${invitation_run}000000000001'),
+    'mail',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) FROM kaname.invite_mail_outbox m
+      WHERE resource_id IN ('kind-${invitation_run}-pending','kind-${invitation_run}-sent')),
+    'mailAttempt',(SELECT to_jsonb(d) FROM kaname.invite_mail_delivery d
+      JOIN kaname.invite_mail_outbox m ON m.id=d.mail_id WHERE m.resource_id='kind-${invitation_run}-pending'));" |
+    jq -ce 'select(.protocol.generation == .auditAttempt.generation and .protocol.leased and
+      (.audit | length == 2 and .[0].sent_at == null and .[1].sent_at != null) and
+      (.mail | length == 2 and .[0].sent_at == null and .[1].sent_at != null) and
+      .auditAttempt.lease_token != null and .mailAttempt.lease_token != null and .mailAttempt.message_key != null)'
+}
+
+pg_invitation_lock_start() {
+  local stage=$1 key=$2 namespace_id=$3
+  kn exec "$invitation_primary" -c postgres -- env "PGAPPNAME=kind-invite-$invitation_run-$stage" \
+    PGOPTIONS='-c statement_timeout=600000' psql -XqAtw -v ON_ERROR_STOP=1 -U postgres -d kaname \
+    -c "SELECT pg_advisory_lock($namespace_id,$key);" -c 'SELECT pg_sleep(590);' >/dev/null 2>&1 &
+  invitation_lock_pids+=("$!")
+}
+
+pg_invitation_lock_state() {
+  local stage=$1 key=$2 namespace_id=$3 granted=$4
+  test "$(pg_invitation_admin "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_stat_activity a USING(pid)
+    WHERE a.application_name='kind-invite-$invitation_run-$stage' AND a.usename='postgres' AND a.client_addr IS NULL
+      AND l.locktype='advisory' AND l.database=a.datid AND l.classid=$namespace_id::oid
+      AND l.objid=$key::oid AND l.objsubid=2 AND l.granted=$granted);")" = t
+}
+
+pg_invitation_release() {
+  local stage=$1 released
+  released=$(pg_invitation_admin "SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity WHERE datname=current_database()
+    AND usename='postgres' AND client_addr IS NULL AND application_name='kind-invite-$invitation_run-$stage';") || return
+  test "$released" = t
+}
+
+pg_invitation_initializer() {
+  local image=$1 key=$2 granted=$3 pods
+  pods=$(pg_mixed_image_pods "$invitation_uid" "$image" |
+    jq -ce '[.items[] | select(.metadata.deletionTimestamp == null and
+      any(.status.initContainerStatuses[]?; .name == "initialize-db" and .state.running != null)) |
+      .status.podIP | select(type == "string" and test("^[0-9.]+$"))] | select(length > 0)') || return
+  test "$(pg_invitation_admin "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_stat_activity a USING(pid)
+    WHERE a.usename='kaname_migrator' AND host(a.client_addr) IN (SELECT jsonb_array_elements_text('$pods'))
+      AND l.locktype='advisory' AND l.database=a.datid AND l.classid=$pg_lock_namespace::oid
+      AND l.objid=$key::oid AND l.objsubid=2 AND l.granted=$granted);")" = t
+}
+
+pg_invitation_endpoint() {
+  local uid=$1 expected=$2
+  kn get endpointslices.discovery.k8s.io -l "kubernetes.io/service-name=$pg_invitation_name-internal" -o json |
+    jq -e --arg uid "$uid" --argjson expected "$expected" '
+      (.items | length > 0) and
+      (any(.items[].endpoints[]?; .targetRef.uid == $uid and
+          .conditions.ready == true and .conditions.terminating != true) == $expected)' >/dev/null
+}
+
+pg_invitation_process() {
+  local pod=$1
+  kn get "pod/$pod" -o json | jq -cer '
+    select(.metadata.deletionTimestamp == null) |
+    {uid:.metadata.uid, process:(.status.containerStatuses[] | select(.name=="kaname" and .state.running != null) |
+       {containerID,restartCount,started:.state.running.startedAt})} |
+    select(.uid and .process.containerID and .process.started)'
+}
+
+pg_invitation_probe() {
+  local pod=$1 process=$2 port=$3 ready=$4 expected=false
+  if [[ $ready == 200 ]]; then expected=true; fi
+  test "$(pg_invitation_process "$pod")" = "$process" &&
+    pg_legacy_livez "$port" "$pg_invitation_name" "$invitation_dir" &&
+    pg_legacy_readyz "$port" "$ready" "$pg_invitation_name" "$invitation_dir" &&
+    pg_invitation_endpoint "$(jq -er '.uid' <<< "$process")" "$expected" &&
+    test "$(pg_invitation_process "$pod")" = "$process"
+}
+
+pg_invitation_probe_old() {
+  local ready=$1 index
+  for index in 0 1; do
+    pg_invitation_probe "${invitation_old_pods[index]}" "${invitation_old_processes[index]}" \
+      "${invitation_old_ports[index]}" "$ready" || return
+  done
+}
+
+pg_invitation_rollout() {
+  local image=$1 sha=$2 deployment pods reported
+  wait_current_installation "$invitation_uid" "$pg_invitation_name" || return
+  kn rollout status "deploy/$pg_invitation_name-api" --timeout=120s >/dev/null || return
+  deployment=$(kn get "deploy/$pg_invitation_name-api" -o json) || return
+  assert_api_deployment "$image" 2 "$deployment" || return
+  pods=$(api_pods_for_current_revision "$invitation_uid" "$deployment") || return
+  reported=$(kn get "kanameinstallation/$pg_invitation_name" -o 'jsonpath={.status.image}') || return
+  assert_api_pods "$image" 2 "$pods" "$reported" "$sha" "$pg_invitation_name"
+}
+
+pg_invitation_patch_image() {
+  kn patch "kanameinstallation/$pg_invitation_name" --type=merge -p \
+    "$(jq -cn --arg image "$1" '{spec:{image:$image}}')" >/dev/null
+}
+
+pg_invitation_migrator_pod() {
+  # Use the normal TLS trust and owner credential mounts, without starting an
+  # automatic initializer or projecting any authn or role-writer credentials.
+  kn get "deploy/$pg_invitation_name-api" -o json |
+    jq -ce --arg name "$invitation_tool_pod" --arg image "$product_image" '
+      .spec.template.spec as $s |
+      ($s.initContainers[] | select(.name=="initialize-db")) as $i |
+      {apiVersion:"v1",kind:"Pod",metadata:{name:$name,namespace:"kaname"},
+        spec:{restartPolicy:"Never",activeDeadlineSeconds:900,terminationGracePeriodSeconds:5,automountServiceAccountToken:false,
+          securityContext:$s.securityContext,
+          volumes:[$s.volumes[] | select(.name=="migration-database" or .name=="trust")],
+          containers:[$i | .name="migrator" | .image=$image | .command=["sleep","900"] | del(.args) |
+            .env |= map(select(.name | startswith("KANAME_PG_"))) |
+            .volumeMounts |= map(select(.name=="migration-database" or .name=="trust"))]}}' |
+    kn create -f - >/dev/null || return
+  kn wait --for=condition=Ready "pod/$invitation_tool_pod" --timeout=90s >/dev/null || return
+  test "$(kn exec "$invitation_tool_pod" -c migrator -- cat /etc/kacho/image-revision)" = "$revision"
+}
+
+pg_invitation_migrate() {
+  local action=$1 target=$2 budget=$3
+  # The mounted generated password stays inside the Pod. libpq keyword
+  # quoting accounts for apostrophes and backslashes in either credential.
+  # shellcheck disable=SC2016 # This script runs inside the migration Pod.
+  timeout "$budget" kubectl --context "kind-$cluster" --kubeconfig "$config" -n kaname exec \
+    "$invitation_tool_pod" -c migrator -- sh -ec '
+      quote() { sed "s/[\\\\$delimiter]/\\\\&/g"; }
+      delimiter=$(printf "\047")
+      user=$(quote < /run/kaname/postgres/username)
+      password=$(quote < /run/kaname/postgres/password)
+      [ "$user" = kaname_migrator ]
+      export MIGRATOR_DSN="host=$KANAME_PG_HOST port=$KANAME_PG_PORT dbname=$KANAME_PG_DATABASE user=$user password=${delimiter}${password}${delimiter} sslmode=verify-full sslrootcert=$KANAME_PG_ROOT_CA search_path=kaname,public connect_timeout=5 application_name=$3"
+      exec /usr/local/bin/kaname-migrator "$1" --target "$2"
+    ' sh "$action" "$target" "kind-invite-$invitation_run-$action" > "$invitation_dir/$action.log" 2>&1
+}
+
+pg_invitation_down_busy() {
+  # Goose quotes the failed statement before the actual pgx error. Match the
+  # preflight and the error suffix so embedded RAISE text cannot pass.
+  local migration="^Error: ERROR ${pg_invitation_after}_invitation_delivery[.]sql: failed to run SQL migration: "
+  local statement='failed to execute SQL query "DO [$]delivery_authority[$]\\n([^"\\]|\\.)*": '
+  local cause='ERROR: rollback authority protocol is busy \(SQLSTATE 55P03\)$'
+  grep -Eq "$migration$statement$cause" "$1"
+}
+
+pg_invitation_up_canceled() {
+  local migration="^Error: ERROR ${pg_invitation_after}_invitation_delivery[.]sql: failed to run SQL migration: "
+  local cause='failed to commit transaction: ERROR: canceling statement due to user request \(SQLSTATE 57014\)$'
+  grep -Eq "$migration$cause" "$1"
+}
+
+pg_invitation_commit_barrier_install() {
+  # The deferred trigger runs only during COMMIT after Goose inserts the
+  # actual version row. Releasing the lock alone must never commit this Up.
+  pg_invitation_admin "BEGIN;
+    SET LOCAL ROLE kaname_migrator;
+    CREATE SCHEMA kind_invitation_fixture;
+    CREATE FUNCTION kind_invitation_fixture.hold_commit() RETURNS trigger
+      LANGUAGE plpgsql SET search_path TO pg_catalog SET lock_timeout TO '100s' AS \$\$
+    BEGIN
+      PERFORM pg_advisory_xact_lock($pg_lock_namespace,$pg_invitation_commit_key);
+      RAISE EXCEPTION 'I04 commit barrier released without cancellation';
+    END;
+    \$\$;
+    CREATE CONSTRAINT TRIGGER kind_invitation_hold_commit
+      AFTER INSERT ON public.goose_db_version DEFERRABLE INITIALLY DEFERRED
+      FOR EACH ROW WHEN (NEW.version_id = $pg_invitation_after AND NEW.is_applied)
+      EXECUTE FUNCTION kind_invitation_fixture.hold_commit();
+    COMMIT;" >/dev/null
+}
+
+pg_invitation_commit_barrier_remove() {
+  pg_invitation_admin 'BEGIN;
+    SET LOCAL ROLE kaname_migrator;
+    DROP TRIGGER IF EXISTS kind_invitation_hold_commit ON public.goose_db_version;
+    DROP FUNCTION IF EXISTS kind_invitation_fixture.hold_commit();
+    DROP SCHEMA IF EXISTS kind_invitation_fixture;
+    COMMIT;' >/dev/null
+}
+
+pg_invitation_commit_waiter() {
+  local projection=$1
+  pg_invitation_admin "SELECT $projection FROM pg_stat_activity a
+    JOIN pg_locks l USING (pid)
+    JOIN pg_stat_activity holder ON holder.pid=ANY(pg_blocking_pids(a.pid))
+    WHERE a.datname=current_database() AND a.usename='kaname_migrator' AND a.client_addr IS NOT NULL
+      AND a.application_name='kind-invite-$invitation_run-up'
+      AND a.state='active' AND lower(a.query)='commit'
+      AND l.locktype='advisory' AND l.database=a.datid AND l.classid=$pg_lock_namespace::oid
+      AND l.objid=$pg_invitation_commit_key::oid AND l.objsubid=2 AND l.mode='ExclusiveLock' AND NOT l.granted
+      AND holder.usename='postgres' AND holder.client_addr IS NULL
+      AND holder.application_name='kind-invite-$invitation_run-commit';"
+}
+
+pg_invitation_commit_waiting() {
+  [[ $(pg_invitation_commit_waiter 'a.pid') =~ ^[0-9]+$ ]]
+}
+
+pg_invitation_prepare_tls() {
+  local installation_name=$1 pki=$2
+  mkdir -p "$pki"
+  kn get "secret/$installation_name-trust-bundle" -o 'jsonpath={.data.ca\.crt}' | base64 -d > "$pki/ca.crt" || return
+  kn get secret/kaname-ci-edge-client -o 'jsonpath={.data.tls\.crt}' | base64 -d > "$pki/edge.crt" || return
+  kn get secret/kaname-ci-edge-client -o 'jsonpath={.data.tls\.key}' | base64 -d > "$pki/edge.key"
+}
+
+pg_invitation_journey() (
+  local owner_pod=$1 invitee_pod=$2 pki=$3 sql=$4
+  local run owner_lane lane issuance rest mailbox
+  # shellcheck disable=SC2034 # forward uses this local array.
+  local -a forwards=()
+  trap cleanup_forwards EXIT
+  run=$(openssl rand -hex 6) || return
+  pg_signing_seed_client "$sql" "$run" || return
+  forward "pod/$owner_pod" 9100 || return
+  owner_lane=$forward_port
+  forward "pod/$invitee_pod" 9100 || return
+  lane=$forward_port
+  forward "pod/$invitee_pod" 9096 || return
+  issuance=$forward_port
+  forward "pod/$invitee_pod" 9098 || return
+  rest=$forward_port
+  forward kaname-ci-mail 8025 || return
+  mailbox="http://127.0.0.1:$forward_port"
+  timeout 125s python3 -B - "$fixtures" "$pki" "$run" "$owner_lane" "$lane" "$issuance" "$rest" "$mailbox" <<'PYTHON'
+import base64
+import hashlib
+from http.client import HTTPException
+import json
+from pathlib import Path
+import re
+import runpy
+import secrets
+import ssl
+import sys
+import time
+from urllib.parse import parse_qs, urlencode
+
+fixtures, pki, run, owner_port, lane_port, issuance_port, rest_port, mailbox_url = sys.argv[1:]
+pki = Path(pki)
+runpy.run_path(str(Path(fixtures) / "owner-session.py"))
+import seed_login_lane as login_lane
+
+EdgeConnection = runpy.run_path(str(Path(fixtures) / "binding-registrations.py"))["EdgeConnection"]
+host = "kaname.example.test"
+tls = ssl.create_default_context(cafile=str(pki / "ca.crt"))
+mailbox = login_lane.Mailbox(mailbox_url)
+
+
+class Failed(Exception):
+    pass
+
+
+def require(value, stage):
+    if not value:
+        raise Failed(stage)
+
+
+def request(port, method, path, bearer=None, document=None, form=None, session=None):
+    headers = {"Accept": "application/json"}
+    body = None
+    if document is not None:
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(document)
+    if form is not None:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        body = urlencode(form)
+    if bearer is not None:
+        headers["Authorization"] = "Bearer " + bearer
+    if session is not None:
+        headers["Cookie"] = login_lane.SESSION_COOKIE + "=" + session
+    connection = EdgeConnection(host, int(port), "127.0.0.1", tls, 10)
+    try:
+        connection.request(method, path, body, headers)
+        with connection.getresponse() as response:
+            return response.status, response.headers, response.read(128 * 1024)
+    finally:
+        connection.close()
+
+
+def rest(method, path, bearer, stage, document=None):
+    status, _, body = request(rest_port, method, path, bearer=bearer, document=document)
+    require(status == 200, stage)
+    result = json.loads(body)
+    require(isinstance(result, dict), stage)
+    return result
+
+
+def operation(path, bearer, document, stage):
+    started = rest("POST", path, bearer, stage, document)
+    operation_id = started.get("id", "")
+    require(re.fullmatch(r"iop[a-z0-9]+", operation_id), stage)
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        result = rest("GET", "/operations/" + operation_id, bearer, stage)
+        require(result.get("id") == operation_id, stage)
+        if result.get("done") is True:
+            require(result.get("error") is None and isinstance(result.get("response"), dict), stage)
+            return
+        time.sleep(0.25)
+    raise Failed(stage)
+
+
+def b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def access_token(session):
+    redirect = f"https://{host}/k07/callback"
+    client = f"kind-k07-{run}"
+    verifier, state = b64(secrets.token_bytes(32)), b64(secrets.token_bytes(32))
+    query = urlencode({"response_type": "code", "client_id": client, "redirect_uri": redirect,
+                       "scope": "openid", "state": state, "code_challenge_method": "S256",
+                       "code_challenge": b64(hashlib.sha256(verifier.encode()).digest())})
+    status, headers, _ = request(issuance_port, "GET", "/iam/v1/authorize?" + query, session=session)
+    url, _, args = headers.get("Location", "").partition("?")
+    fields = parse_qs(args, keep_blank_values=True)
+    codes = fields.get("code", [])
+    require(status == 302 and url == redirect and fields.get("state") == [state] and
+            not fields.get("error") and len(codes) == 1 and codes[0], "OAuth authorization")
+    status, _, body = request(issuance_port, "POST", "/iam/v1/token", form={
+        "grant_type": "authorization_code", "client_id": client, "code": codes[0],
+        "code_verifier": verifier, "redirect_uri": redirect,
+    })
+    require(status == 200, "OAuth token exchange")
+    token = json.loads(body).get("access_token")
+    require(isinstance(token, str) and token, "OAuth bearer")
+    return token
+
+
+def sign_up(port, email, expected_user=None):
+    lane = login_lane.LaneHttp(f"https://localhost:{port}", pki)
+    password = "A1!" + secrets.token_urlsafe(24)
+    token, ctx = login_lane.form_token(lane, "register")
+    status, cookies, body = lane.ask("POST", login_lane.REGISTER,
+                                     {"email": email, "password": password, "csrfToken": token},
+                                     {login_lane.FORM_COOKIE: ctx})
+    require(status == 200, "password registration")
+    identity = json.loads(body)
+    user = identity.get("user", {}).get("id", "")
+    require(re.fullmatch(r"usr[a-z0-9]{17}", user) and (expected_user is None or user == expected_user)
+            and identity.get("session", {}).get("emailVerified") is False, "registration identity")
+    carrier = login_lane.cookie_value(cookies, login_lane.SESSION_COOKIE)
+    require(carrier, "registration session")
+    deadline = time.monotonic() + 32
+    while time.monotonic() < deadline:
+        for letter in reversed(mailbox.letters(email)):
+            code = login_lane.code_of(letter)
+            if code:
+                login_lane.confirm(lane, carrier, code)
+                session = login_lane.login(lane, email, password)
+                require(session and session["verified"], "verified password login")
+                return user, access_token(session["bearer"])
+        time.sleep(1)
+    raise Failed("verification mail acceptance")
+
+
+def personal_account(bearer, user, inviter=None):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        identity = rest("GET", "/iam/v1/me", bearer, "authenticated identity")
+        require(identity.get("userId") == user, "OAuth subject")
+        accounts = identity.get("accounts", [])
+        owned = [row["accountId"] for row in accounts if "owner" in row.get("roles", [])]
+        joined = [row for row in accounts if row.get("accountId") == inviter]
+        if len(owned) == 1 and (inviter is None or len(joined) == 1 and owned[0] != inviter):
+            require(re.fullmatch(r"acc[a-z0-9]{17}", owned[0]), "personal account")
+            return owned[0]
+        time.sleep(0.25)
+    raise Failed("personal and invited memberships")
+
+
+try:
+    owner_email = f"kind-invite-{run}-owner@kaname.example.test"
+    invitee_email = f"kind-invite-{run}-join@kaname.example.test"
+    # Distinct synthetic IPs also exercise the two ordinary registration paths.
+    login_lane.SOURCE = "203.0.113.71"
+    owner, author_bearer = sign_up(owner_port, owner_email)
+    account = personal_account(author_bearer, owner)
+    operation("/iam/v1/memberships", author_bearer, {"accountId": account, "email": invitee_email}, "membership invitation")
+
+    query = urlencode({"accountId": account, "filter": f'email="{invitee_email}"'})
+    invited = rest("GET", "/iam/v1/users?" + query, author_bearer, "pending invitee").get("users", [])
+    require(len(invited) == 1 and invited[0].get("email") == invitee_email
+            and invited[0].get("inviteStatus") == "PENDING", "pending invitee")
+    user = invited[0]["id"]
+    require(re.fullmatch(r"usr[a-z0-9]{17}", user), "invited identity")
+    membership_url = f"/iam/v1/accounts/{account}/memberships?" + urlencode({"filter": f'userId="{user}"'})
+    before = rest("GET", membership_url, author_bearer, "pending membership").get("memberships", [])
+    require(len(before) == 1 and before[0].get("state") == "PENDING" and before[0].get("userId") == user
+            and before[0].get("accountId") == account and before[0].get("id"), "pending membership")
+
+    login_lane.SOURCE = "203.0.113.72"
+    _, invitee_bearer = sign_up(lane_port, invitee_email, user)
+    personal = personal_account(invitee_bearer, user, account)
+    after = rest("GET", membership_url, author_bearer, "active membership").get("memberships", [])
+    require(len(after) == 1 and after[0].get("id") == before[0]["id"] and after[0].get("state") == "ACTIVE"
+            and after[0].get("userId") == user and after[0].get("accountId") == account, "active membership")
+
+    project = "kind-invitation-" + run
+    operation("/iam/v1/projects", invitee_bearer, {"accountId": personal, "name": project}, "Project.Create")
+    url = "/iam/v1/projects?" + urlencode({"accountId": personal, "filter": f'name="{project}"'})
+    projects = rest("GET", url, invitee_bearer, "created project").get("projects", [])
+    require(len(projects) == 1 and projects[0].get("accountId") == personal and projects[0].get("name") == project
+            and re.fullmatch(r"prj[a-z0-9]{17}", projects[0].get("id", "")), "created project")
+except Failed as error:
+    raise SystemExit(f"Invitation journey failed at {error}") from None
+except (KeyError, TypeError, ValueError, OSError, HTTPException, login_lane.Finding, login_lane.Unmet):
+    raise SystemExit("Invitation journey failed to obtain an authenticated product response") from None
+PYTHON
+)
+
+pg_invitation_cleanup() {
+  local stage pid tool_deleted=false
+  if [[ -n $invitation_primary ]]; then
+    for stage in commit upgrade busy init return-auth next-init; do
+      pg_invitation_release "$stage" 2>/dev/null || true
+    done
+  fi
+  if [[ -n $invitation_up_pid ]]; then
+    wait "$invitation_up_pid" 2>/dev/null || true
+  fi
+  for pid in "${invitation_lock_pids[@]}"; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  if [[ -n $invitation_tool_pod ]] &&
+    kn delete "pod/$invitation_tool_pod" --ignore-not-found --timeout=20s >/dev/null 2>&1; then
+    tool_deleted=true
+  fi
+  if [[ $invitation_barrier_active == true && $tool_deleted == true ]]; then
+    pg_invitation_commit_barrier_remove 2>/dev/null || true
+  fi
+  cleanup_forwards
+  if [[ -n $invitation_dir ]]; then rm -rf -- "$invitation_dir"; fi
+}
+
+pg_invitation_return_waiting() {
+  pg_invitation_initializer "$1" "$pg_lock_key" false || return
+  # No superseded 191 initializer, including a terminating Pod, can acquire
+  # INIT once the guard is lifted.
+  pg_mixed_image_pods "$invitation_uid" "$product_image" | jq -e '
+    (.items | length > 0) and all(.items[];
+      any(.status.initContainerStatuses[]?;
+        .name == "initialize-db" and .state.terminated.exitCode == 0))' >/dev/null
+}
+
+pg_verify_invitation_upgrade() (
+  [[ $scenario == cnpg ]]
+  assert_kind_context
+  local old_image=${KANAME_INVITATION_PRODUCT_IMAGE:?} old_sha=${KANAME_INVITATION_PRODUCT_SHA:?}
+  [[ $old_sha == "$pg_invitation_previous" && $old_sha != "$revision" && $old_image == "kaname:$old_sha" ]]
+  local current_versions previous_versions previous_history previous_catalog current_history current_catalog
+  local new_pod old_peer peer_process peer_port new_process new_port debt identity
+  local first_image_id second_image_id fresh_catalog old_pod_names index pg_invitation_name
+  local -a invitation_old_pods invitation_old_processes invitation_old_ports
+  # Keep cleanup state in the subshell so the EXIT trap also has it on failure.
+  # shellcheck disable=SC2034 # forward and cleanup_forwards use this array.
+  forwards=()
+  invitation_lock_pids=()
+  invitation_run=$(openssl rand -hex 6)
+  pg_invitation_name=$(pg_invitation_installation_name "$invitation_run")
+  invitation_primary='' invitation_dir='' invitation_tool_pod=''
+  invitation_up_pid='' invitation_barrier_active=false
+  trap pg_invitation_cleanup EXIT
+  umask 077
+  invitation_dir=$(mktemp -d "$work/pg-invitation.XXXXXXXX")
+  current_versions=$(pg_invitation_versions "$revision")
+  previous_versions=$(sed '$d' <<< "$current_versions")
+  [[ $(wc -l <<< "$current_versions") == 191 && $(wc -l <<< "$previous_versions") == 190 ]]
+  [[ ${current_versions##*$'\n'} == "$pg_invitation_after" && ${previous_versions##*$'\n'} == "$pg_invitation_before" ]]
+  [[ $(awk '$1 == 20261224020000 {found=1} found {n++} END {print n+0}' <<< "$current_versions") == 33 ]]
+  installation | jq --arg name "$pg_invitation_name" --arg image "$old_image" '
+    .metadata.name=$name | .spec.image=$image | .spec.replicas=2' | kn create -f - >/dev/null
+  kn wait --for=condition=Ready "kanameinstallation/$pg_invitation_name" --timeout=6m >/dev/null
+  invitation_uid=$(kn get "kanameinstallation/$pg_invitation_name" -o 'jsonpath={.metadata.uid}')
+  invitation_primary=$(kn get "clusters.postgresql.cnpg.io/$pg_invitation_name-pg" -o 'jsonpath={.status.currentPrimary}')
+  [[ $invitation_primary == "$pg_invitation_name-pg-"* && ${invitation_primary##*-} =~ ^[0-9]+$ ]]
+  pg_invitation_rollout "$old_image" "$old_sha"
+  first_image_id=$(kn get "kanameinstallation/$pg_invitation_name" -o 'jsonpath={.status.image}')
+  pg_invitation_applied "$previous_versions"
+  previous_history=$(pg_invitation_history)
+  previous_catalog=$(pg_invitation_catalog pg_invitation_admin)
+  pg_invitation_catalog_matches "$pg_invitation_before" <<< "$previous_catalog"
+  identity=$(pg_invitation_identity)
+  pg_invitation_seed_debt
+  debt=$(pg_invitation_debt)
+  pg_invitation_prepare_tls "$pg_invitation_name" "$invitation_dir/pki"
+  old_pod_names=$(pg_mixed_image_pods "$invitation_uid" "$old_image" | jq -er '[.items[] |
+    select(.metadata.deletionTimestamp == null and
+      any(.status.conditions[]?; .type == "Ready" and .status == "True")) | .metadata.name] |
+    select(length == 2 and (unique | length) == 2) | sort | .[]')
+  mapfile -t invitation_old_pods <<< "$old_pod_names"
+  for index in "${!invitation_old_pods[@]}"; do
+    invitation_old_processes[index]=$(pg_invitation_process "${invitation_old_pods[index]}")
+    forward "pod/${invitation_old_pods[index]}" 9095
+    invitation_old_ports[index]=$forward_port
+  done
+  pg_wait 25 'both original 190 replicas ready on 060000' pg_invitation_probe_old 200
+
+  invitation_tool_pod="$pg_invitation_name-migrator"
+  pg_invitation_migrator_pod
+  invitation_barrier_active=true
+  pg_invitation_commit_barrier_install
+  pg_invitation_lock_start commit "$pg_invitation_commit_key" "$pg_lock_namespace"
+  pg_wait 20 'the I04 commit barrier' pg_invitation_lock_state commit "$pg_invitation_commit_key" "$pg_lock_namespace" true
+  pg_invitation_migrate up "$pg_invitation_after" 120s &
+  invitation_up_pid=$!
+  pg_wait 35 'the 191 migrator blocked in COMMIT after its ledger insert' pg_invitation_commit_waiting
+  pg_invitation_probe_old 200
+  test "$(pg_invitation_history)" = "$previous_history"
+  test "$(pg_invitation_catalog pg_invitation_admin)" = "$previous_catalog"
+  test "$(pg_invitation_debt)" = "$debt"
+  test "$(pg_invitation_commit_waiter 'pg_cancel_backend(a.pid)')" = t
+  if wait "$invitation_up_pid"; then
+    printf 'Invitation Up succeeded after its COMMIT was canceled\n' >&2
+    return 1
+  fi
+  invitation_up_pid=''
+  if ! pg_invitation_up_canceled "$invitation_dir/up.log"; then
+    printf 'Invitation Up did not return the expected 57014 COMMIT cancellation\n' >&2
+    return 1
+  fi
+  pg_invitation_lock_state commit "$pg_invitation_commit_key" "$pg_lock_namespace" true
+  pg_invitation_probe_old 200
+  test "$(pg_invitation_history)" = "$previous_history"
+  test "$(pg_invitation_catalog pg_invitation_admin)" = "$previous_catalog"
+  test "$(pg_invitation_debt)" = "$debt"
+  pg_invitation_release commit
+  pg_invitation_commit_barrier_remove
+  invitation_barrier_active=false
+  stamp "I04 Kind cnpg invitation rollback revision=$revision previous=$old_sha migrations=190 pre_commit_ready=200 canceled_ready=200 live=200 same_process=true catalog_ledger_debt_unchanged=true"
+
+  pg_invitation_lock_start upgrade "$pg_mixed_authority_key" "$pg_lock_namespace"
+  pg_wait 20 'the post-migration AUTH barrier' pg_invitation_lock_state upgrade "$pg_mixed_authority_key" "$pg_lock_namespace" true
+  pg_invitation_patch_image "$product_image"
+  pg_wait 130 'the committed 191 migration and waiting initializer' pg_invitation_initializer "$product_image" "$pg_mixed_authority_key" false
+  pg_invitation_applied "$current_versions"
+  pg_wait 35 'both original 190 replicas refusing 063000 and leaving ready endpoints' pg_invitation_probe_old 503
+  pg_invitation_lock_state upgrade "$pg_mixed_authority_key" "$pg_lock_namespace" true
+  current_catalog=$(pg_invitation_catalog pg_invitation_admin)
+  pg_invitation_catalog_matches "$pg_invitation_after" <<< "$current_catalog"
+  test "$(jq -cS 'map_values(del(.body))' <<< "$current_catalog")" = "$(jq -cS 'map_values(del(.body))' <<< "$previous_catalog")"
+  fresh_catalog=$(pg_invitation_catalog pg_admin)
+  test "$(jq -cS 'map_values(del(.oid))' <<< "$current_catalog")" = "$(jq -cS 'map_values(del(.oid))' <<< "$fresh_catalog")"
+  pg_invitation_release upgrade
+  pg_invitation_rollout "$product_image" "$revision"
+  second_image_id=$(kn get "kanameinstallation/$pg_invitation_name" -o 'jsonpath={.status.image}')
+  [[ -n $first_image_id && -n $second_image_id && $first_image_id != "$second_image_id" ]]
+  pg_wait 75 'the old image to retire after Up' pg_mixed_image_retired "$invitation_uid" "$old_image"
+  new_pod=$(pg_mixed_ready_pod "$invitation_uid" "$product_image" | jq -er '.items[0].metadata.name')
+  new_process=$(pg_invitation_process "$new_pod")
+  forward "pod/$new_pod" 9095
+  pg_wait 25 'the new 191 process serving after Up' pg_invitation_probe "$new_pod" "$new_process" "$forward_port" 200
+  pg_invitation_journey "$new_pod" "$new_pod" "$invitation_dir/pki" pg_invitation_admin
+  test "$(pg_invitation_debt)" = "$debt"
+  stamp "I04 Kind cnpg invitation rollout revision=$revision previous=$old_sha migrations=191 suite_migrations=33 old_ready=503 old_live=200 old_endpoint=false new_ready=200 activation=true project_create=true"
+
+  pg_invitation_lock_start init "$pg_lock_key" "$pg_lock_namespace"
+  pg_wait 20 'the INIT barrier for Down' pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
+  kn patch "kanameinstallation/$pg_invitation_name" --type=merge -p '{"spec":{"restartToken":"invitation-before-down"}}' >/dev/null
+  pg_wait 90 'the 191 initializer attempting to take INIT' pg_invitation_initializer "$product_image" "$pg_lock_key" false
+
+  current_history=$(pg_invitation_history)
+  test "$(jq -c --argjson version "$pg_invitation_after" 'map(select(.version_id != $version))' <<< "$current_history")" = "$previous_history"
+  pg_invitation_lock_start busy 0 "$pg_invitation_authority"
+  pg_wait 20 'the occupied invitation authority barrier' pg_invitation_lock_state busy 0 "$pg_invitation_authority" true
+  if pg_invitation_migrate down "$pg_invitation_before" 20s; then
+    printf 'Invitation Down passed an occupied authority barrier\n' >&2
+    return 1
+  fi
+  if ! pg_invitation_down_busy "$invitation_dir/down.log"; then
+    printf 'Invitation Down did not return the expected 55P03 authority refusal\n' >&2
+    return 1
+  fi
+  pg_invitation_lock_state busy 0 "$pg_invitation_authority" true
+  test "$(pg_invitation_history)" = "$current_history"
+  test "$(pg_invitation_catalog pg_invitation_admin)" = "$current_catalog"
+  test "$(pg_invitation_debt)" = "$debt"
+  pg_invitation_release busy
+
+  pg_invitation_migrate down "$pg_invitation_before" 20s || { printf 'The migrator could not run Down to 060000\n' >&2; return 1; }
+  pg_invitation_initializer "$product_image" "$pg_lock_key" false
+  pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
+  pg_invitation_applied "$previous_versions"
+  test "$(pg_invitation_history)" = "$previous_history"
+  test "$(pg_invitation_catalog pg_invitation_admin)" = "$previous_catalog"
+  test "$(pg_invitation_debt)" = "$debt"
+
+  # Replace the waiting 191 initializer before releasing INIT. Queue a second
+  # INIT holder after the first 190 initializer takes the advisory lock
+  # and reaches AUTH. This holds the Deployment in the ready 190/191 pair.
+  pg_invitation_lock_start return-auth "$pg_mixed_authority_key" "$pg_lock_namespace"
+  pg_wait 20 'the AUTH barrier for return on 060000' pg_invitation_lock_state return-auth "$pg_mixed_authority_key" "$pg_lock_namespace" true
+  pg_invitation_patch_image "$old_image"
+  pg_wait 90 'the compatible 190 initializer alone waiting for INIT' pg_invitation_return_waiting "$old_image"
+  pg_invitation_release init
+  pg_wait 90 'the first 190 initializer past migration on 060000' pg_invitation_initializer "$old_image" "$pg_mixed_authority_key" false
+  pg_invitation_applied "$previous_versions"
+  pg_invitation_lock_start next-init "$pg_lock_key" "$pg_lock_namespace"
+  pg_wait 20 'the second INIT barrier queued behind the 190 initializer' pg_invitation_lock_state next-init "$pg_lock_key" "$pg_lock_namespace" false
+  pg_invitation_release return-auth
+  pg_wait 90 'both product images ready together on 060000' pg_mixed_ready_pair "$invitation_uid" "$old_image" "$product_image"
+  pg_wait 90 'the second 190 initializer held after db-check' pg_invitation_initializer "$old_image" "$pg_lock_key" false
+  old_peer=$(pg_mixed_ready_pod "$invitation_uid" "$old_image")
+  new_pod=$(pg_mixed_ready_pod "$invitation_uid" "$product_image")
+  pg_mixed_assert_pods "$old_image" 1 "$old_peer" "$first_image_id" "$old_sha" "$pg_invitation_name"
+  pg_mixed_assert_pods "$product_image" 1 "$new_pod" "$second_image_id" "$revision" "$pg_invitation_name"
+  old_peer=$(jq -er '.items[0].metadata.name' <<< "$old_peer")
+  new_pod=$(jq -er '.items[0].metadata.name' <<< "$new_pod")
+  peer_process=$(pg_invitation_process "$old_peer")
+  new_process=$(pg_invitation_process "$new_pod")
+  forward "pod/$old_peer" 9095; peer_port=$forward_port
+  forward "pod/$new_pod" 9095; new_port=$forward_port
+  pg_wait 25 'the ready 190 endpoints after Down' pg_invitation_probe "$old_peer" "$peer_process" "$peer_port" 200
+  pg_invitation_probe "$new_pod" "$new_process" "$new_port" 200
+  pg_invitation_journey "$old_peer" "$new_pod" "$invitation_dir/pki" pg_invitation_admin
+  pg_invitation_probe "$old_peer" "$peer_process" "$peer_port" 200
+  pg_invitation_probe "$new_pod" "$new_process" "$new_port" 200
+  pg_invitation_lock_state next-init "$pg_lock_key" "$pg_lock_namespace" true
+  pg_invitation_applied "$previous_versions"
+  test "$(pg_invitation_history)" = "$previous_history"
+  test "$(pg_invitation_catalog pg_invitation_admin)" = "$previous_catalog"
+  test "$(pg_invitation_debt)" = "$debt"
+  pg_invitation_release next-init
+  pg_invitation_rollout "$old_image" "$old_sha"
+  pg_wait 75 'the 191 API pods to retire on 060000' pg_mixed_image_retired "$invitation_uid" "$product_image"
+
+  pg_invitation_patch_image "$product_image"
+  pg_invitation_rollout "$product_image" "$revision"
+  pg_wait 75 'the returning old image to retire after repeat Up' pg_mixed_image_retired "$invitation_uid" "$old_image"
+  pg_invitation_applied "$current_versions"
+  current_history=$(pg_invitation_history)
+  test "$(jq -c --argjson version "$pg_invitation_after" 'map(select(.version_id != $version))' <<< "$current_history")" = "$previous_history"
+  test "$(pg_invitation_catalog pg_invitation_admin)" = "$current_catalog"
+  test "$(pg_invitation_debt)" = "$debt"
+  test "$(pg_invitation_identity)" = "$identity"
+  assert_no_installation_jobs "$invitation_uid"
+  kn delete "kanameinstallation/$pg_invitation_name" --timeout=2m >/dev/null
+  stamp "I04 Kind cnpg invitation down-up revision=$revision previous=$old_sha migrations=190,191 busy=55P03 guarded_init=true old_ready=200 old_live=200 new_ready=200 mixed_activation=true project_create=true catalog_ledger_debt_preserved=true"
+)

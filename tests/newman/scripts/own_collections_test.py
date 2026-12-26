@@ -45,7 +45,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert kind["kubernetes"]["strategy"]["matrix"] == {
         "profile": ["cnpg", "cnpg-ha", "external", "external-csi"]
     }
-    for command in ("test", "mixed-version", "legacy-upgrade"):
+    for command in ("test", "mixed-version", "legacy-upgrade", "invitation-upgrade"):
         call = f"operator/test/kind/product.sh {command} | python3 -u operator/test/kind/check-phases.py {command}"
         [step] = [s for s in kind["kubernetes"]["steps"] if call in s.get("run", "")]
         assert step["run"].strip().splitlines()[-2:] == ["set -o pipefail", call]
@@ -138,7 +138,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "for variant in driver-cancel server-cancel statement-timeout", "TestRecoveryDispatchPollCancellation/$variant (",
                  "TestRecoveryDispatchMigrationAndRuntime/$creation/FULL/address-generation (",
                  "--- PASS: TestActiveActiveUpgradeFromCommonAncestor/populated-and-fresh (",
-                 "32 migrations from 20261224020000 through 20261227060000, [1-9][0-9]* final schema entries",
+                 "33 migrations from 20261224020000 through 20261227063000, [1-9][0-9]* final schema entries",
                  "for status in ACTIVE PENDING BLOCKED", "for password in true false",
                  "TestRecoveryDispatchEligibilityAfterWait/$status/password=$password ("):
         assert part in program
@@ -224,6 +224,33 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert '--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/verification-authority-barrier-refuses-entire-request/$phase (' in delivery["run"]
     assert 'for phase in late-refusal-keeps-verification-and-lease stale-plan-detects-history-before-missing-table; do' in delivery["run"]
     assert '--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (' in delivery["run"]
+    start = delivery["run"].split("invitation_rollback=(", 1)[1]
+    assert start.split(")", 1)[0].split() == [
+        "invitation-authority-barrier-refuses-entire-request/one-step",
+        "invitation-authority-barrier-refuses-entire-request/grouped",
+        "invitation-plain-down-restores-predecessor",
+        "invitation-plain-down-refuses-missing-predecessor",
+        "invitation-plain-down-refuses-unapplied-predecessor",
+        "invitation-targeted-down-refuses-missing-predecessor",
+        "invitation-targeted-down-refuses-unapplied-predecessor",
+        "invitation-grouped-down-refuses-missing-predecessor",
+        "invitation-grouped-down-refuses-unapplied-predecessor",
+        "invitation-between-versions-target-keeps-predecessor",
+        "invitation-debt-audit-attempt",
+        "invitation-debt-mail-stamp",
+        "invitation-debt-mail-attempt",
+        "invitation-debt-recovery-request",
+        "invitation-debt-signing-retirement",
+        "late-refusal-keeps-verification-and-lease/verification-journal",
+        "late-refusal-keeps-verification-and-lease/audit-attempts",
+        "another-migration-owner-connection-keeps-fence",
+        "unrelated-autovacuum-allows-fence-removal",
+    ]
+    assert 'for phase in "${invitation_rollback[@]}"; do' in start
+    assert 'test "$(grep -Fc -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log")" = 1' in start
+    previous = required("TestParallelHumanRegistrationPreservesPreviousClient")
+    assert "for version in 20261227060000 current; do" in previous["run"]
+    assert '--- PASS: TestParallelHumanRegistrationPreservesPreviousClient/$version (' in previous["run"]
     for prefix in ["TestUserUnblockReservationUpgrade/gen1-pairs",
                    "TestUserUnblockReservationUpgrade/full-pairs"]:
         expected[prefix] = ["previous-pair",
@@ -549,6 +576,73 @@ BINDING_VERIFICATION_CASES = {
 }
 
 
+def required_invitation_step(job):
+    matches = [s for s in job["steps"] if s.get("id") == "invitation-delivery-pg"]
+    assert len(matches) == 1
+    step = matches[0]
+    assert step.get("if") == "matrix.half == 'entry'"
+    assert not step.get("continue-on-error")
+    assert step["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
+    body = step["run"].strip().splitlines()
+    assert body[:3] == ["set -euo pipefail", "umask 077",
+                        "python3 -B -m unittest discover -s tests/newman/scripts -p invitation_cases_test.py"]
+    assert body[-4:] == [
+        "pattern=$(python3 tests/newman/scripts/invitation_cases.py --pattern)",
+        'test -n "$pattern"',
+        'go test -count=1 -timeout=17m -json ./internal/repo/kaname/pg -run "$pattern" |',
+        '  python3 tests/newman/scripts/invitation_cases.py',
+    ]
+    assert 'go test -count=1 -timeout=3m -v "$pkg" -run "^($pattern)$" >"$log" 2>&1' in step["run"]
+    assert any("TestHumanAdmissionCeremonyChainRejectsBypasses TestPersonalBootstrapDeadlineRequiresClockAndRollback" in line
+               for line in body if line.startswith("check_unit ./internal/repo/kaname/pg "))
+    assert any("TestAdmissionUseCasesPreserveTerminalOutcome TestRecovery_A458_InvalidInvitationRollsTheClaimBackAndKeepsTheCode TestConfirmVerificationQueuesInvitedOwnerBeforeCommit" in line
+               for line in body if line.startswith("check_unit ./internal/apps/kaname/api/humansession "))
+    assert "check_unit ./cmd/kaname TestHookLaneLeavesReconciliationToTheQueue" in step["run"]
+    assert "TestAsyncHookLaneGateRejectsReintroducedReconciliation TestQueuedBindingSizeWiringRejectsAMuteWorker" in step["run"]
+    return step
+
+
+def test_invitation_delivery_uses_original_jobs(own_job):
+    required_invitation_step(own_job)
+    workflows = ROOT / ".github/workflows"
+    build = yaml.safe_load((workflows / "kaname-operator-images.yml").read_text())
+    steps = build["jobs"]["build"]["steps"]
+    sha = "02ccd5962df76ed0f7eb0f361ff7cef507199eea"
+    assert build["env"]["KANAME_INVITATION_PRODUCT_SHA"] == sha
+    for name in ("port-forward-test.sh", "pg-invitation-test.sh", "invitation-image-test.sh", "previous-image.sh build invitation"):
+        [step] = [s for s in steps if f"bash operator/test/kind/{name}" in s.get("run", "").splitlines()]
+        assert not step.get("if") and not step.get("continue-on-error")
+    kind = yaml.safe_load((workflows / "kaname-operator-e2e.yml").read_text())
+    [transition] = [s for s in kind["jobs"]["kubernetes"]["steps"]
+                    if "operator/test/kind/product.sh invitation-upgrade" in s.get("run", "")]
+    assert transition["env"]["KANAME_INVITATION_PRODUCT_SHA"] == sha
+    assert transition["run"].splitlines()[:3] == [
+        "bash operator/test/kind/previous-image.sh load invitation",
+        'export KANAME_INVITATION_PRODUCT_IMAGE="kaname:$KANAME_INVITATION_PRODUCT_SHA"',
+        'kind load docker-image --name "$KANAME_KIND_CLUSTER" "$KANAME_INVITATION_PRODUCT_IMAGE"',
+    ]
+
+
+@pytest.mark.parametrize("change", ["disabled", "continue", "gone", "no-pipefail", "wrong-filter", "no-report"])
+def test_invitation_wiring_rejects_incomplete_runs(own_job, change):
+    job = deepcopy(own_job)
+    step = required_invitation_step(job)
+    if change == "disabled":
+        step["if"] += " && false"
+    elif change == "continue":
+        step["continue-on-error"] = True
+    elif change == "gone":
+        job["steps"].remove(step)
+    elif change == "no-pipefail":
+        step["run"] = step["run"].replace("set -euo pipefail", "true")
+    elif change == "wrong-filter":
+        step["run"] = step["run"].replace(' -run "$pattern"', " -run '^TestNonexistent$'")
+    else:
+        step["run"] = step["run"].replace("  python3 tests/newman/scripts/invitation_cases.py", "  cat")
+    with pytest.raises(AssertionError):
+        required_invitation_step(job)
+
+
 def required_binding_verification_step(job):
     steps = job["steps"]
     candidates = [step for step in steps if step.get("id") == "binding-verification-pg"]
@@ -643,6 +737,9 @@ def test_kind_requires_each_checked_transition_once(profile, action, required):
                 if name.startswith("K07"):
                     detail += " new_role_oids=" + ("true" if method == "fresh-cluster-logical" else "false")
             records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] {name} revision={sha} {detail}\n")
+    if profile == "external":
+        records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] I05 Kind external invitation restore revision={sha} "
+                       "method=fresh-cluster-logical new_role_oids=true activation=true project_create=true source_unchanged=true\n")
 
     def check(content):
         completed = subprocess.run(

@@ -162,6 +162,7 @@ func (w *humanSessionWriter) ConsumeRecoveryCode(ctx context.Context, userID dom
 	out.ConsumedAt = &consumedAt
 	if w.personal != nil && w.personal.branch == "recovery" && w.personal.user == userID {
 		w.personal.credential = digest
+		w.personal.codeDeadline = out.ExpiresAt
 	}
 	return out, true, nil
 }

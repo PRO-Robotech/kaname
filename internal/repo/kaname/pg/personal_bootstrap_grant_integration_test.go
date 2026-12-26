@@ -134,8 +134,8 @@ type personalBootstrapVerificationObserver struct {
 	err error
 }
 
-func (s *personalBootstrapVerificationObserver) RunVerificationWrite(ctx context.Context, id domain.UserID, body func(context.Context, humansession.VerificationWriter) error) error {
-	s.err = s.admissionVerificationStore.RunVerificationWrite(ctx, id, body)
+func (s *personalBootstrapVerificationObserver) RunVerificationWrite(ctx context.Context, id domain.UserID, purpose humansession.VerificationWritePurpose, body func(context.Context, humansession.VerificationWriter) error) error {
+	s.err = s.admissionVerificationStore.RunVerificationWrite(ctx, id, purpose, body)
 	return s.err
 }
 
