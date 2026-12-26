@@ -1694,6 +1694,37 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: регистрация владельца, аудит отклонений и удаление сервисного аккаунта в PostgreSQL 16
+        if: matrix.half == 'entry'
+        timeout-minutes: 12
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+        run: |
+          bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0
+          cases=(TestBindingRejectionLocksetBudgetBoundary
+                 TestBindingRejectionLocksetRollsAcrossPublication
+                 TestAttestationLocksetActualLoginAndFreshInvocation
+                 TestAttestationSingleSnapshotPreservesFirstFailureOrder
+                 TestAttestationLocksetLastKeyAndForeignLocks
+                 TestAttestationCompatibilitySimpleExpressionGuards
+                 TestAuditOrdinaryWriterNeverAcquiresLateAuthorityFence
+                 TestLoginVerifierStaysInsideTheSchema
+                 TestRegistrationOwnerBindingWorkFollowsCommitAcrossWorkers
+                 TestRegistrationMaterialization_F4_20_22_SessionIsValidBeforeDelivery
+                 TestGen1ServiceAccountDeletePublic
+                 TestFullSevenCRUDServiceAccountDeletePublic
+                 TestFullSevenCRUDServiceAccountDeleteOAuthRestrictPublic)
+          pattern=$(IFS='|'; echo "${cases[*]}")
+          log="$RUNNER_TEMP/kaname-entry-pg.log"
+          go test -count=1 -timeout=10m -v ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"
+          for name in "${cases[@]}"; do
+            grep -Fq -- "--- PASS: $name (" "$log"
+          done
+          for profile in gen1-enrolled full; do
+            grep -Fq -- "--- PASS: TestRegistrationOwnerBindingWorkFollowsCommitAcrossWorkers/$profile (" "$log"
+          done
+          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+
       # На короткой половине запускаем управляемое пересечение записи и
       # пересчёта. Число случайных конфликтов в живом Kind зависит от нагрузки.
       - name: пересчёт после параллельных регистраций в PostgreSQL

@@ -4,6 +4,7 @@
 
 """Publish only checked aggregate measurements from the private Kind workspace."""
 
+import importlib.util
 import json
 import math
 import os
@@ -151,6 +152,21 @@ def public_report(sha, checkout, metrics, load, benchmarks, database):
                               "outcomes": {key: counts.get(key, 0) for key in OUTCOMES}}}
 
 
+def public_quotas(checkout, document):
+    path = Path(__file__).resolve().parents[2] / "operator/test/kind/quota-active.py"
+    spec = importlib.util.spec_from_file_location("quota_active", path)
+    quota = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(quota)
+    require(type(document) is dict and set(document) == {"schema", "revision", "phases", "revoked_client_keys"}
+            and type(document["schema"]) is int and document["schema"] == quota.REPORT_SCHEMA
+            and type(document["revoked_client_keys"]) is int and document["revision"] == checkout
+            and type(document["phases"]) is list, "Unexpected quota artifact")
+    try:
+        return quota.report(checkout, document["phases"], document["revoked_client_keys"])
+    except (quota.Failed, KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise ValueError("Incomplete quota artifact") from exc
+
+
 def main(source, destination):
     def read(name):
         return json.loads((source.parent / name).read_text(encoding="utf-8"))
@@ -158,6 +174,7 @@ def main(source, destination):
     checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     report = public_report(os.environ["GITHUB_SHA"], checkout, read(source.name), read("binding-load.json"),
                            [read(f"binding-rate-{n}.json") for n in (1, 3, 5)], read("binding-diagnostics.json"))
+    report["oauth_quotas"] = public_quotas(checkout, read("binding-quota.json"))
     with destination.open("x", encoding="utf-8") as out:
         json.dump(report, out, allow_nan=False, sort_keys=True)
         out.write("\n")

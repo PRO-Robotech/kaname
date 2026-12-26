@@ -56,7 +56,28 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         assert not step.get("continue-on-error")
         return step
 
+    registration = required("TestBindingRejectionLocksetBudgetBoundary", "entry")
+    assert registration["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
+    assert "preload-test-images.sh postgres:16-alpine" in registration["run"]
+    assert 'go test -count=1 -timeout=10m -v ./internal/repo/kaname/pg -run "^($pattern)$"' in registration["run"]
+    assert "'--- SKIP:'" in registration["run"] and '--- PASS: $name (' in registration["run"]
+    assert "for profile in gen1-enrolled full" in registration["run"]
+    assert "TestRegistrationOwnerBindingWorkFollowsCommitAcrossWorkers/$profile (" in registration["run"]
+    for name in ("TestBindingRejectionLocksetRollsAcrossPublication",
+                 "TestAttestationLocksetActualLoginAndFreshInvocation",
+                 "TestAttestationSingleSnapshotPreservesFirstFailureOrder",
+                 "TestAttestationLocksetLastKeyAndForeignLocks",
+                 "TestAttestationCompatibilitySimpleExpressionGuards",
+                 "TestAuditOrdinaryWriterNeverAcquiresLateAuthorityFence",
+                 "TestLoginVerifierStaysInsideTheSchema",
+                 "TestRegistrationOwnerBindingWorkFollowsCommitAcrossWorkers",
+                 "TestRegistrationMaterialization_F4_20_22_SessionIsValidBeforeDelivery",
+                 "TestGen1ServiceAccountDeletePublic",
+                 "TestFullSevenCRUDServiceAccountDeletePublic",
+                 "TestFullSevenCRUDServiceAccountDeleteOAuthRestrictPublic"):
+        assert name in registration["run"].split("pattern=", 1)[0]
     verbs = required("TestSelectorVerbsQueue_$name")
+    assert steps.index(registration) < steps.index(verbs)
     assert verbs["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "./internal/apps/kaname/seed ./internal/repo/kaname/pg" in verbs["run"]
     assert "-run '^TestSelectorVerbs'" in verbs["run"] and "'--- SKIP:'" in verbs["run"]
@@ -101,6 +122,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     load = required("operator/test/kind/product.sh binding-distribution")
     assert load["run"].splitlines()[0] == "operator/test/kind/product.sh binding-distribution"
     assert "python3 -B .github/scripts/active-active-report.py" in load["run"]
+    assert 'public_quotas(checkout, read("binding-quota.json"))' in (ROOT / ".github/scripts/active-active-report.py").read_text()
+    distribution = (ROOT / "operator/test/kind/binding-distribution.sh").read_text()
+    for command in ("binding_quota_start", "binding_quota_signal before-replacement",
+                    "binding_quota_signal after-replacement", "binding_quota_finish"):
+        assert command in distribution
     history = required(".github/scripts/stand-operator.sh verify-binding-history")
     [upload] = [s for s in steps if s.get("with", {}).get("name") == "kaname-active-active-${{ github.sha }}"]
     assert upload["if"] == "matrix.half == 'keys'" and not upload.get("continue-on-error")

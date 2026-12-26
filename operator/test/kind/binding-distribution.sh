@@ -2,7 +2,11 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Sourced by product.sh for the own keys registration workload.
+# shellcheck source-path=SCRIPTDIR
 # shellcheck disable=SC2154
+
+# shellcheck source=quota-distribution.sh
+source "$fixtures/quota-distribution.sh"
 
 binding_active() {
   python3 -B "$fixtures/binding-active.py" "$@"
@@ -66,6 +70,7 @@ binding_distribution_cleanup() {
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
   done
   binding_close_forwards
+  binding_quota_stop
   binding_clients_stop || status=1
   if ((binding_needs_restore)); then
     binding_active restore > /dev/null || status=1
@@ -100,7 +105,8 @@ binding_start_rights() {
 
 binding_distribution() (
   local environment=$1 pki="$work/binding-pki"
-  local binding_replicas=1 binding_needs_restore=0 binding_port binding_observer='' binding_rights='' replacement count
+  local binding_replicas=1 binding_needs_restore=0 binding_port binding_observer='' binding_rights=''
+  local binding_quota_pid='' binding_quota_control='' replacement count phase client_status=0
   local -a binding_forwards=() binding_pods=() binding_stages=() replacement_pods=()
   [[ $scenario = own && ${KANAME_BINDING_LOAD:-} = true && -f $environment ]] || exit 1
   assert_kind_context || exit 1
@@ -114,18 +120,28 @@ binding_distribution() (
     printf 'The isolated Kind edge client certificate has expired.\n' >&2
     exit 1
   fi
-  rm -f -- "$work/binding-start" "$work/binding-rights-ready" "$work/binding-results.json" || exit 1
+  rm -f -- "$work/binding-start" "$work/binding-rights-ready" "$work/binding-results.json" \
+    "$work/binding-load.json" "$work/binding-queue.json" "$work/binding-diagnostics.json" || exit 1
   trap 'binding_distribution_cleanup "$?"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  binding_quota_start || exit 1
   for count in 1 3 5; do
     if ((count > 1)); then binding_needs_restore=1; fi
     binding_scale "$count" || exit 1
+    case "$count" in
+      1) phase=one ;;
+      3) phase=three ;;
+      5) phase=five ;;
+    esac
+    binding_quota_signal "$phase" && binding_quota_wait "$phase" || exit 1
     binding_active benchmark "$count" || exit 1
   done
   binding_scale 3 || exit 1
+  binding_quota_signal before-replacement || exit 1
   binding_clients_prepare || exit 1
   binding_start_rights "$environment" || exit 1
+  binding_quota_wait before-replacement || exit 1
   binding_clients_start || exit 1
   printf '%s\n' "$binding_start" > "$work/binding-start.tmp" || exit 1
   mv -- "$work/binding-start.tmp" "$work/binding-start" || exit 1
@@ -138,11 +154,17 @@ binding_distribution() (
   mapfile -t replacement_pods <<< "$replacement"
   [[ ${#replacement_pods[@]} = 3 ]] || exit 1
   binding_probe_pods "${replacement_pods[@]}" || exit 1
-  binding_clients_wait || exit 1
+  binding_quota_signal after-replacement || exit 1
+  # A gap is a failed run. Still collect the last queue sample before the
+  # cleanup trap stops observers, so that the failed window is diagnosable.
+  binding_clients_wait || client_status=$?
   wait "$binding_observer" || exit 1
   binding_observer=
+  ((client_status == 0)) || exit "$client_status"
+  binding_quota_wait after-replacement || exit 1
   binding_scale 1 || exit 1
   binding_needs_restore=0
+  binding_quota_signal restored && binding_quota_wait restored && binding_quota_finish || exit 1
   printf '%s\n' "${binding_stages[@]}" | jq -s . > "$work/binding-scale.json" || exit 1
   binding_active verify || exit 1
 )
