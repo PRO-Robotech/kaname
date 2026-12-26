@@ -31,6 +31,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/role"
 )
 
@@ -1371,6 +1372,9 @@ func (w *roleWriter) RegrainSelectorVerbs(ctx context.Context, roleID domain.Rol
 			return mapErr(err, "", string(roleID))
 		}
 	}
+	if claim, ok := kaname.SelectorVerbsClaimFromContext(ctx); ok {
+		return finishSelectorVerbsClaim(ctx, w.tx, roleID, claim)
+	}
 	return w.dequeueSelectorVerbs(ctx, roleID)
 }
 
@@ -1382,6 +1386,15 @@ func (w *roleWriter) RegrainSelectorVerbs(ctx context.Context, roleID domain.Rol
 // роли зависит, влечёт ли правка удаление (kaname#1006), и пересчёт по правилам
 // без владельца дал бы роли модуля удаление, которого её манифест не объявлял.
 func (w *roleWriter) RulesForRegrain(ctx context.Context, roleID domain.RoleID) (domain.Rules, domain.RulePolicy, bool, error) {
+	query := `SELECT CASE WHEN jsonb_typeof(rules) = 'array' THEN rules ELSE '[]'::jsonb END,
+	                 is_system, owner_module, live
+	            FROM kaname.roles WHERE id = $1 FOR SHARE`
+	if _, queued := kaname.SelectorVerbsClaimFromContext(ctx); queued {
+		if err := limitSelectorVerbsLockWait(ctx, w.tx); err != nil {
+			return nil, domain.RulePolicy{}, false, mapErr(err, "", string(roleID))
+		}
+		query += " NOWAIT"
+	}
 	if err := w.admitPrelock(ctx, string(roleID)); err != nil {
 		return nil, domain.RulePolicy{}, false, err
 	}
@@ -1391,10 +1404,7 @@ func (w *roleWriter) RulesForRegrain(ctx context.Context, roleID domain.RoleID) 
 		ownerModule sql.NullString
 		live        bool
 	)
-	err := w.tx.QueryRow(ctx,
-		`SELECT CASE WHEN jsonb_typeof(rules) = 'array' THEN rules ELSE '[]'::jsonb END,
-		        is_system, owner_module, live
-		   FROM kaname.roles WHERE id = $1 FOR SHARE`, string(roleID)).Scan(&raw, &isSystem, &ownerModule, &live)
+	err := w.tx.QueryRow(ctx, query, string(roleID)).Scan(&raw, &isSystem, &ownerModule, &live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.RulePolicy{}, false, nil
 	}

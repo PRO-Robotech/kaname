@@ -28,17 +28,21 @@ package seed
 //
 // # Зернистость — роль
 //
-// Каждая роль — своей транзакцией писателя: правила читаются под замком строки
-// роли (`RulesForRegrain`), карты пишутся по отпечатку правила, роль снимается из
-// очереди тем же оператором транзакции (`RegrainSelectorVerbs`). Отказ одной роли
+// Правила читаются и карты вычисляются до входа в транзакцию писателя.
+// В короткой транзакции снимок перепроверяется под замком строки роли
+// (`RulesForRegrain`), карты пишутся по отпечатку правила, затем подтверждается
+// работа и снимается роль (`RegrainSelectorVerbs`). Отказ одной роли
 // — в том числе неразбираемые правила — считается по этой роли и не прерывает
 // проход: остальные пересчитываются.
 //
 // # Реплики
 //
-// Проход идемпотентен и коммутативен с правкой роли: карта строки — функция
-// отпечатка правила и каталога, снятие из очереди — после чтения правил под
-// замком. Две реплики, пересчитывающие одну роль, пишут одно и то же.
+// Реплики выбирают доступные роли по одной через SKIP LOCKED. Аренда не
+// занимает соединение. Каждая постановка создаёт новое поколение, в том числе
+// при уже существующей pending-строке. Последний замок писателя защищает
+// завершение: поколение, UUID и время БД проверяются в транзакции, которая
+// пишет точные карты и удаляет pending-строку. Прерванная попытка становится
+// доступна по истечении аренды.
 //
 // # Предикат снятия
 //
@@ -55,10 +59,13 @@ package seed
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
@@ -69,7 +76,7 @@ import (
 
 // SelectorVerbsCensus — перепись одного прохода пересчёта очереди.
 type SelectorVerbsCensus struct {
-	// Examined — ролей очереди прочитано в начале прохода.
+	// Examined — ролей, которые эта реплика получила в обработку.
 	Examined int
 	// Regrained — ролей, чья транзакция закоммичена (карты точные, роль снята).
 	Regrained int
@@ -87,9 +94,8 @@ type RoleProjectionSource func(context.Context) (context.Context, kanamerepo.Rep
 // RegrainQueuedSelectorVerbs — один проход по очереди: каждая роль своей
 // транзакцией писателя.
 //
-// Перечень очереди и её длина читаются пулом мимо реплики: прочитанная с
-// отставанием пустая очередь дала бы «осмотрено 0, осталось 0» при роли, которая
-// в ней стоит. Запись идёт только через порт.
+// Выбор доступной работы и измерение длины идут через пишущий PostgreSQL.
+// Точные карты и подтверждение записывает одна транзакция писателя.
 //
 // Ошибка — объединение отказов ролей; перепись возвращается всегда.
 func RegrainQueuedSelectorVerbs(
@@ -98,52 +104,164 @@ func RegrainQueuedSelectorVerbs(
 	pool *pgxpool.Pool,
 	cat *catalog.Facts,
 ) (SelectorVerbsCensus, error) {
-	return regrainQueuedSelectorVerbs(ctx, pool, func(roleCtx context.Context) (context.Context, kanamerepo.Repository, *catalog.Facts, error) {
-		return roleCtx, repo, cat, nil
-	})
+	return regrainQueuedSelectorVerbs(ctx, pool, 30*time.Second, staticRoleProjection(repo, cat))
 }
 
-func regrainQueuedSelectorVerbs(ctx context.Context, pool *pgxpool.Pool, source RoleProjectionSource) (SelectorVerbsCensus, error) {
-	var census SelectorVerbsCensus
-	ids, err := queuedRoleIDs(ctx, pool)
-	if err != nil {
-		return census, err
+func staticRoleProjection(repo kanamerepo.Repository, cat *catalog.Facts) RoleProjectionSource {
+	return func(ctx context.Context) (context.Context, kanamerepo.Repository, *catalog.Facts, error) {
+		return ctx, repo, cat, nil
 	}
-	census.Examined = len(ids)
+}
+
+func regrainQueuedSelectorVerbs(ctx context.Context, pool *pgxpool.Pool, retry time.Duration, source RoleProjectionSource) (SelectorVerbsCensus, error) {
+	var census SelectorVerbsCensus
+	var cutoff time.Time
+	if err := pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&cutoff); err != nil {
+		census.Pending = -1
+		return census, fmt.Errorf("пересчёт очереди глаголов правил: часы PostgreSQL: %w", err)
+	}
 
 	var failures []error
-	for _, id := range ids {
-		// Отмена контекста — один отказ прохода, а не отказ каждой оставшейся
-		// роли: роли остаются в очереди до следующего процесса.
-		if cerr := ctx.Err(); cerr != nil {
-			failures = append(failures, fmt.Errorf("пересчёт очереди глаголов правил прерван: %w", cerr))
+	for {
+		claim, err := claimSelectorVerbs(ctx, pool, cutoff)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("выбрать роль из очереди глаголов: %w", err))
 			break
 		}
-		roleCtx, roleRepo, roleCatalog, rerr := source(ctx)
-		if rerr == nil {
-			rerr = regrainOneRole(roleCtx, roleRepo, roleCatalog, id)
-		} else {
-			rerr = fmt.Errorf("выбрать редакцию для пересчёта глаголов роли %s: %w", id, rerr)
+		if claim.RoleID == "" {
+			break
 		}
-		if rerr != nil {
+		census.Examined++
+		applied, err := applySelectorVerbsClaim(ctx, pool, source, claim, retry)
+		if err != nil {
 			census.Failed++
-			failures = append(failures, rerr)
-			continue
+			failures = append(failures, err)
 		}
-		census.Regrained++
+		if applied {
+			census.Regrained++
+		}
 	}
 	if ctx.Err() != nil {
 		census.Pending = -1
-	} else if perr := pool.QueryRow(ctx,
-		`SELECT count(*) FROM kaname.role_selector_verbs_pending`).Scan(&census.Pending); perr != nil {
-		failures = append(failures, fmt.Errorf("пересчёт очереди глаголов правил: длина очереди: %w", perr))
+	} else if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM kaname.role_selector_verbs_pending`).Scan(&census.Pending); err != nil {
+		failures = append(failures, fmt.Errorf("пересчёт очереди глаголов правил: длина очереди: %w", err))
 		census.Pending = -1
+	} else if err := pruneSelectorVerbsWork(ctx, pool); err != nil {
+		failures = append(failures, fmt.Errorf("очистить завершённую работу очереди глаголов: %w", err))
 	}
 	if len(failures) == 0 {
 		return census, nil
 	}
 	return census, fmt.Errorf("пересчёт очереди глаголов правил: осмотрено %d, пересчитано %d, отказало %d: %w",
 		census.Examined, census.Regrained, census.Failed, errors.Join(failures...))
+}
+
+const (
+	selectorVerbsLease          = time.Minute
+	selectorVerbsAttemptTimeout = 30 * time.Second
+)
+
+func claimSelectorVerbs(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) (kanamerepo.SelectorVerbsClaim, error) {
+	var claim kanamerepo.SelectorVerbsClaim
+	err := pool.QueryRow(ctx, `WITH candidate AS (
+	    SELECT w.role_id FROM kaname.role_selector_verbs_work w
+	    JOIN kaname.role_selector_verbs_pending p ON p.role_id = w.role_id
+	    WHERE w.completed IS DISTINCT FROM w.requested AND w.available_at <= $1
+	    ORDER BY w.available_at, w.role_id
+	    LIMIT 1 FOR UPDATE OF w SKIP LOCKED
+	)
+	UPDATE kaname.role_selector_verbs_work w
+	SET lease_token = gen_random_uuid(), available_at = clock_timestamp() + $2::interval
+	FROM candidate WHERE candidate.role_id = w.role_id
+	RETURNING w.role_id, w.requested::text, w.lease_token::text`, cutoff, selectorVerbsLease).
+		Scan(&claim.RoleID, &claim.Generation, &claim.Token)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return claim, nil
+	}
+	return claim, err
+}
+
+func applySelectorVerbsClaim(ctx context.Context, pool *pgxpool.Pool, source RoleProjectionSource,
+	claim kanamerepo.SelectorVerbsClaim, retry time.Duration) (bool, error) {
+	attemptCtx, cancel := context.WithTimeout(ctx, selectorVerbsAttemptTimeout)
+	defer cancel()
+	roleCtx, repo, cat, err := source(attemptCtx)
+	if err == nil {
+		roleCtx = kanamerepo.WithSelectorVerbsClaim(roleCtx, claim)
+		err = regrainOneRole(roleCtx, repo, pool, cat, claim.RoleID)
+	} else {
+		err = fmt.Errorf("выбрать редакцию для пересчёта глаголов роли %s: %w", claim.RoleID, err)
+	}
+	if err == nil {
+		return true, nil
+	}
+	if ctx.Err() != nil {
+		return false, errors.Join(err, ctx.Err())
+	}
+
+	// A failed Commit can have applied the receipt. Check it before releasing
+	// an owned attempt. A newer generation or a different token never matches.
+	cleanup, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	completed, resolveErr := resolveSelectorVerbsAttempt(cleanup, pool, claim, retry)
+	if resolveErr != nil {
+		return false, errors.Join(err, resolveErr)
+	}
+	if completed {
+		return true, nil
+	}
+	if errors.Is(err, kanamerepo.ErrSelectorVerbsClaimLost) {
+		return false, nil
+	}
+	return false, err
+}
+
+func resolveSelectorVerbsAttempt(ctx context.Context, pool *pgxpool.Pool, claim kanamerepo.SelectorVerbsClaim, retry time.Duration) (bool, error) {
+	var completed bool
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		// Wait for a possibly still committing application, then read its
+		// receipt with a fresh READ COMMITTED snapshot. Later generations
+		// have their own receipts and cannot overwrite this one.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM kaname.role_selector_verbs_work
+		    WHERE role_id = $1 FOR UPDATE`, string(claim.RoleID)); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (
+		    SELECT FROM kaname.role_selector_verbs_completion
+		    WHERE role_id = $1 AND generation = $2::uuid AND token = $3::uuid
+		)`, string(claim.RoleID), claim.Generation, claim.Token).Scan(&completed); err != nil {
+			return err
+		}
+		if completed {
+			return nil
+		}
+		_, err := tx.Exec(ctx, `UPDATE kaname.role_selector_verbs_work
+		    SET lease_token = NULL, available_at = clock_timestamp() + $4::interval
+		    WHERE role_id = $1 AND requested = $2::uuid AND lease_token = $3::uuid`,
+			string(claim.RoleID), claim.Generation, claim.Token, retry)
+		return err
+	})
+	return completed, err
+}
+
+func pruneSelectorVerbsWork(ctx context.Context, pool *pgxpool.Pool) error {
+	// Adjacent versions and ordinary role edits may remove pending work
+	// themselves. Skip rows owned by concurrent enqueues and applications.
+	_, err := pool.Exec(ctx, `WITH unused AS (
+	    DELETE FROM kaname.role_selector_verbs_work WHERE role_id IN (
+	        SELECT w.role_id FROM kaname.role_selector_verbs_work w
+	        WHERE w.available_at < statement_timestamp() - interval '1 day'
+	          AND NOT EXISTS (SELECT FROM kaname.role_selector_verbs_pending p WHERE p.role_id = w.role_id)
+	        ORDER BY w.available_at, w.role_id LIMIT 64 FOR UPDATE OF w SKIP LOCKED
+	    )
+	)
+	DELETE FROM kaname.role_selector_verbs_completion WHERE ctid IN (
+	    SELECT ctid FROM kaname.role_selector_verbs_completion
+	    WHERE finished_at < statement_timestamp() - interval '1 day'
+	    ORDER BY finished_at LIMIT 64 FOR UPDATE SKIP LOCKED
+	)`)
+	return err
 }
 
 // DrainSelectorVerbsQueue разбирает очередь, пока жив контекст: после прохода,
@@ -168,7 +286,7 @@ func DrainSelectorVerbsQueue(
 	report func(SelectorVerbsCensus, error),
 ) error {
 	return drainSelectorVerbsQueue(ctx, every, report, func(ctx context.Context) (SelectorVerbsCensus, error) {
-		return RegrainQueuedSelectorVerbs(ctx, repo, pool, src.Facts())
+		return regrainQueuedSelectorVerbs(ctx, pool, every, staticRoleProjection(repo, src.Facts()))
 	})
 }
 
@@ -180,7 +298,7 @@ func DrainPublishedSelectorVerbsQueue(ctx context.Context, pool *pgxpool.Pool, s
 		return fmt.Errorf("не настроен источник редакции для пересчёта глаголов правил")
 	}
 	return drainSelectorVerbsQueue(ctx, every, report, func(ctx context.Context) (SelectorVerbsCensus, error) {
-		return regrainQueuedSelectorVerbs(ctx, pool, source)
+		return regrainQueuedSelectorVerbs(ctx, pool, every, source)
 	})
 }
 
@@ -213,43 +331,49 @@ func drainSelectorVerbsQueue(ctx context.Context, every time.Duration, report fu
 // на старте), и чтение её длины — одно обращение по пустому индексу.
 const idleFactor = 10
 
-// regrainOneRole — роль очереди: правила под замком, карты по правилу, снятие из
-// очереди — одной транзакцией. Снятая либо удалённая роль строк селекторов не
-// имеет: пересчитывать нечего, и транзакция лишь снимает её из очереди.
-func regrainOneRole(ctx context.Context, repo kanamerepo.Repository, cat *catalog.Facts, id string) error {
-	if err := shared.DoWithInstallationWriteTxVoid(ctx, repo, kanamerepo.AuthorityRole,
+// readSelectorVerbsRole читает только входы расчёта на пишущем PostgreSQL.
+func readSelectorVerbsRole(ctx context.Context, pool *pgxpool.Pool, id domain.RoleID) (domain.Rules, domain.RulePolicy, bool, error) {
+	var raw []byte
+	var isSystem, live bool
+	var ownerModule sql.NullString
+	err := pool.QueryRow(ctx, `SELECT CASE WHEN jsonb_typeof(rules) = 'array' THEN rules ELSE '[]'::jsonb END,
+	    is_system, owner_module, live FROM kaname.roles WHERE id = $1`, string(id)).
+		Scan(&raw, &isSystem, &ownerModule, &live)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.RulePolicy{}, false, nil
+	}
+	if err != nil {
+		return nil, domain.RulePolicy{}, false, err
+	}
+	rules, err := domain.DecodeRules(raw)
+	return rules, domain.PolicyOfRole(isSystem, ownerModule.String), live, err
+}
+
+func regrainOneRole(ctx context.Context, repo kanamerepo.Repository, pool *pgxpool.Pool, cat *catalog.Facts, id domain.RoleID) error {
+	rules, policy, live, err := readSelectorVerbsRole(ctx, pool, id)
+	if err != nil {
+		return fmt.Errorf("прочитать правила для пересчёта глаголов роли %s: %w", id, err)
+	}
+	var sels []domain.RuleSelector
+	if live {
+		sels = cat.GrantSelectors(cat.RegrainSelectors(rules), policy)
+	}
+	var primaryErr error
+	if err := shared.DoWithObservedInstallationWriteTxVoid(ctx, repo, kanamerepo.AuthorityRole,
 		func(ctx context.Context, w kanamerepo.Writer) error {
-			rules, policy, live, err := w.RolesW().RulesForRegrain(ctx, domain.RoleID(id))
+			currentRules, currentPolicy, currentLive, err := w.RolesW().RulesForRegrain(ctx, id)
 			if err != nil {
 				return err
 			}
-			var sels []domain.RuleSelector
-			if live {
-				sels = cat.GrantSelectors(cat.RegrainSelectors(rules), policy)
+			if currentLive != live || currentPolicy != policy || !reflect.DeepEqual(currentRules, rules) {
+				return kanamerepo.ErrSelectorVerbsClaimLost
 			}
-			return w.RolesW().RegrainSelectorVerbs(ctx, domain.RoleID(id), sels)
-		}); err != nil {
+			return w.RolesW().RegrainSelectorVerbs(ctx, id, sels)
+		}, func(err error) { primaryErr = err }); err != nil {
+		if errors.Is(primaryErr, kanamerepo.ErrSelectorVerbsClaimLost) {
+			return kanamerepo.ErrSelectorVerbsClaimLost
+		}
 		return fmt.Errorf("пересчёт глаголов правил роли %s: %w", id, err)
 	}
 	return nil
-}
-
-func queuedRoleIDs(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
-	rows, err := pool.Query(ctx, `SELECT role_id FROM kaname.role_selector_verbs_pending ORDER BY enqueued_at, role_id`)
-	if err != nil {
-		return nil, fmt.Errorf("пересчёт очереди глаголов правил: перечень очереди: %w", err)
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var id string
-		if serr := rows.Scan(&id); serr != nil {
-			return nil, fmt.Errorf("пересчёт очереди глаголов правил: строка очереди: %w", serr)
-		}
-		out = append(out, id)
-	}
-	if rerr := rows.Err(); rerr != nil {
-		return nil, fmt.Errorf("пересчёт очереди глаголов правил: обход очереди: %w", rerr)
-	}
-	return out, nil
 }
