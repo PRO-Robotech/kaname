@@ -7,12 +7,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const (
+	bindingProjectDeltaCapture    = "kaname.authority_binding_stage_capture_delta_v1(jsonb,text[],jsonb,integer,integer)"
+	bindingScopedDeltaCapture     = "kaname.authority_binding_stage_capture_scoped_delta_v1(jsonb,text[],jsonb,integer,integer)"
+	bindingProjectDeltaRebase     = "kaname.authority_binding_stage_rebase_delta_v1(text,jsonb,bigint,uuid,integer,integer)"
+	bindingAccountDeltaRebase     = "kaname.authority_binding_stage_rebase_account_delta_v1(text,text[],jsonb,integer,integer)"
+	bindingPublicationDeltaMark   = "kaname.authority_binding_stage_mark_publication_v1(text,jsonb,integer,integer)"
+	bindingPublicationDeltaRebase = "kaname.authority_binding_stage_rebase_publication_v1(text,text[],jsonb,bigint,uuid,integer,integer)"
 )
 
 func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Context, scope domain.Scope) error {
@@ -27,13 +37,13 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
 	var needsFollowOn bool
 	switch scope {
 	case domain.ScopeProject:
-		legacyCapture = "kaname.authority_binding_stage_capture_delta_v1(jsonb,text[],jsonb,integer,integer)"
+		legacyCapture = bindingProjectDeltaCapture
 		legacyCaptureBody = "596520e40670de4f300b1ed64a074606ae5813384a846f984e779083424f8643"
-		rebase = "kaname.authority_binding_stage_rebase_delta_v1(text,jsonb,bigint,uuid,integer,integer)"
+		rebase = bindingProjectDeltaRebase
 		rebaseBody = "3a35436b6f3e6b5525786d1e31f96be3b622963944d8a3b5716197e061492917"
 		needsFollowOn = true
 	case domain.ScopeAccount:
-		rebase = "kaname.authority_binding_stage_rebase_account_delta_v1(text,text[],jsonb,integer,integer)"
+		rebase = bindingAccountDeltaRebase
 		rebaseBody = "48058dcef2ccb0dc301a003107188ce75b1ac092e7b93475d1cdf4b9a031d8d1"
 	default:
 		return nil
@@ -41,13 +51,16 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
 	if err := chargeNativePolicyBudget(s.parents.source.budget, 1, 1); err != nil {
 		return err
 	}
-	const scopedCapture = "kaname.authority_binding_stage_capture_scoped_delta_v1(jsonb,text[],jsonb,integer,integer)"
 	const scopedCaptureBody = "7b5ae9329e901cbb22a8333e3ca0f6ef20010c1224b4275f7c80aede87626d16"
-	var legacy, scoped, rebaseReady bool
+	const publicationMarkBody = "ecbd890ecf412d554d670bb2aa2e583b9659098cbbf383001927f984385b7677"
+	const publicationRebaseBody = "8b83269d743b02b473b5e7df4aefe54d1fdbb35bd684f5948ee0c97636ce4daf"
+	var legacy, scoped, rebaseReady, publication bool
 	if err := s.parents.tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE signature=$1)=1,
       count(*) FILTER (WHERE signature=$5)=1, count(*) FILTER (WHERE signature=$3)=1 AND (NOT $7::boolean
-      OR pg_catalog.to_regprocedure('kaname.authority_binding_require_follow_on_v1(text,bigint,uuid)') IS NOT NULL)
-    FROM (VALUES (nullif($1::text,''),$2::text),($3::text,$4::text),($5::text,$6::text)) expected(signature,body_sha)
+      OR pg_catalog.to_regprocedure('kaname.authority_binding_require_follow_on_v1(text,bigint,uuid)') IS NOT NULL),
+      count(*) FILTER (WHERE signature IN ($8,$10))=2
+    FROM (VALUES (nullif($1::text,''),$2::text),($3::text,$4::text),($5::text,$6::text),
+       ($8::text,$9::text),($10::text,$11::text)) expected(signature,body_sha)
     JOIN pg_catalog.pg_proc p ON p.oid=pg_catalog.to_regprocedure(expected.signature)
     JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
     WHERE p.proowner=n.nspowner AND p.prokind='f' AND p.prosecdef AND p.provolatile='v'
@@ -55,13 +68,15 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
       AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
       AND pg_catalog.has_function_privilege(p.oid,'EXECUTE')
       AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=expected.body_sha`,
-		legacyCapture, legacyCaptureBody, rebase, rebaseBody, scopedCapture, scopedCaptureBody, needsFollowOn).
-		Scan(&legacy, &scoped, &rebaseReady); err != nil {
+		legacyCapture, legacyCaptureBody, rebase, rebaseBody, bindingScopedDeltaCapture, scopedCaptureBody, needsFollowOn,
+		bindingPublicationDeltaMark, publicationMarkBody, bindingPublicationDeltaRebase, publicationRebaseBody).
+		Scan(&legacy, &scoped, &rebaseReady, &publication); err != nil {
 		return err
 	}
 	s.registrationDeltaCapable = legacy && rebaseReady
 	s.registrationDeltaScoped = scoped && rebaseReady
 	s.registrationDeltaAccount = s.registrationDeltaScoped && scope == domain.ScopeAccount
+	s.registrationDeltaPublication = s.registrationDeltaScoped && publication
 	return nil
 }
 
@@ -80,14 +95,26 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 	var refreshed []byte
 	var rows, reads int
 	var err error
-	if s.registrationDeltaAccount {
-		err = tx.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
+	switch {
+	case s.registrationDeltaPublication:
+		err = s.queryOptionalBindingDelta(ctx, tx, bindingPublicationDeltaRebase, func(run pgx.Tx) error {
+			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
+    FROM kaname.authority_binding_stage_rebase_publication_v1($1,$2::text[],$3::jsonb,$4,$5::uuid,$6,$7)`,
+				string(s.binding), s.registrationDeltaAccounts, epochs, claim.Generation, claim.Token,
+				budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
+		})
+	case s.registrationDeltaAccount:
+		err = s.queryOptionalBindingDelta(ctx, tx, bindingAccountDeltaRebase, func(run pgx.Tx) error {
+			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_account_delta_v1($1,$2::text[],$3::jsonb,$4,$5)`,
-			string(s.binding), s.registrationDeltaAccounts, epochs, budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
-	} else {
-		err = tx.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
+				string(s.binding), s.registrationDeltaAccounts, epochs, budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
+		})
+	default:
+		err = s.queryOptionalBindingDelta(ctx, tx, bindingProjectDeltaRebase, func(run pgx.Tx) error {
+			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_delta_v1($1,$2::jsonb,$3,$4::uuid,$5,$6)`,
-			string(s.binding), epochs, claim.Generation, claim.Token, budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
+				string(s.binding), epochs, claim.Generation, claim.Token, budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
+		})
 	}
 	if err != nil {
 		var postgres *pgconn.PgError
@@ -103,4 +130,55 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 		return nil, err
 	}
 	return refreshed, nil
+}
+
+func (s *bindingSequenceCapture) markPublicationSnapshot(ctx context.Context, epochs []byte) error {
+	if !s.registrationDeltaReady || !s.registrationDeltaPublication {
+		return nil
+	}
+	budget := s.parents.source.budget
+	var rows, reads int
+	if err := s.queryOptionalBindingDelta(ctx, s.parents.tx, bindingPublicationDeltaMark, func(run pgx.Tx) error {
+		return run.QueryRow(ctx, `SELECT logical_rows,logical_reads
+    FROM kaname.authority_binding_stage_mark_publication_v1($1,$2::jsonb,$3,$4)`,
+			string(s.binding), epochs, budget.RemainingRows(), budget.RemainingReads()).Scan(&rows, &reads)
+	}); err != nil {
+		return err
+	}
+	return chargeNativePolicyBudget(budget, rows, reads)
+}
+
+// An optional migration can be rolled back after verification on this
+// backend. The savepoint allows checking the server's own catalog after a
+// top-level undefined-function error without trying to reuse a failed query.
+func (s *bindingSequenceCapture) queryOptionalBindingDelta(ctx context.Context, tx pgx.Tx, signature string, query func(pgx.Tx) error) error {
+	attempt, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	err = query(attempt)
+	if err == nil {
+		return attempt.Commit(ctx)
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	rollbackErr := attempt.Rollback(cleanup)
+	cancel()
+	if rollbackErr != nil {
+		return errors.Join(err, rollbackErr)
+	}
+	var postgres *pgconn.PgError
+	if !errors.As(err, &postgres) || postgres.Code != "42883" || postgres.Position == 0 || postgres.Where != "" || postgres.InternalQuery != "" {
+		return err
+	}
+	if budgetErr := chargeNativePolicyBudget(s.parents.source.budget, 1, 1); budgetErr != nil {
+		return errors.Join(err, budgetErr)
+	}
+	var missing bool
+	if checkErr := tx.QueryRow(ctx, `SELECT pg_catalog.to_regprocedure($1) IS NULL`, signature).Scan(&missing); checkErr != nil {
+		return errors.Join(err, checkErr)
+	}
+	if missing {
+		return errors.Join(&bindingSnapshotConflict{accounts: s.registrationDeltaAccounts}, err)
+	}
+	return err
 }

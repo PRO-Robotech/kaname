@@ -24,17 +24,18 @@ type bindingSequenceCoordinate struct {
 	Commands []reconcile.BindingCommand `json:"commands"`
 }
 type bindingSequenceCapture struct {
-	parents                   *resourceParentCapture
-	binding                   domain.AccessBindingID
-	converge                  bool
-	coordinates               []bindingSequenceCoordinate
-	rejectionBatchCapable     bool
-	rejectionBatchPrepared    bool
-	registrationDeltaCapable  bool
-	registrationDeltaScoped   bool
-	registrationDeltaReady    bool
-	registrationDeltaAccount  bool
-	registrationDeltaAccounts []string
+	parents                      *resourceParentCapture
+	binding                      domain.AccessBindingID
+	converge                     bool
+	coordinates                  []bindingSequenceCoordinate
+	rejectionBatchCapable        bool
+	rejectionBatchPrepared       bool
+	registrationDeltaCapable     bool
+	registrationDeltaScoped      bool
+	registrationDeltaReady       bool
+	registrationDeltaAccount     bool
+	registrationDeltaAccounts    []string
+	registrationDeltaPublication bool
 }
 
 func (s *bindingSequenceCapture) captureCarrier(ctx context.Context) error {
@@ -137,13 +138,17 @@ func (s *bindingSequenceCapture) verifySnapshot(ctx context.Context, accounts []
 	switch {
 	case s.registrationDeltaScoped:
 		s.registrationDeltaAccounts = slices.Clone(accounts)
-		err = s.parents.tx.QueryRow(ctx, `SELECT logical_rows,logical_reads,delta_ready
+		err = s.queryOptionalBindingDelta(ctx, s.parents.tx, bindingScopedDeltaCapture, func(run pgx.Tx) error {
+			return run.QueryRow(ctx, `SELECT logical_rows,logical_reads,delta_ready
     FROM kaname.authority_binding_stage_capture_scoped_delta_v1($1::jsonb,$2::text[],$3::jsonb,$4,$5)`,
-			payload, accounts, encoded, budget.RemainingRows(), budget.RemainingReads()).Scan(&rows, &reads, &s.registrationDeltaReady)
+				payload, accounts, encoded, budget.RemainingRows(), budget.RemainingReads()).Scan(&rows, &reads, &s.registrationDeltaReady)
+		})
 	case s.registrationDeltaCapable && accounts == nil:
-		err = s.parents.tx.QueryRow(ctx, `SELECT logical_rows,logical_reads,delta_ready
+		err = s.queryOptionalBindingDelta(ctx, s.parents.tx, bindingProjectDeltaCapture, func(run pgx.Tx) error {
+			return run.QueryRow(ctx, `SELECT logical_rows,logical_reads,delta_ready
     FROM kaname.authority_binding_stage_capture_delta_v1($1::jsonb,$2::text[],$3::jsonb,$4,$5)`,
-			payload, accounts, encoded, budget.RemainingRows(), budget.RemainingReads()).Scan(&rows, &reads, &s.registrationDeltaReady)
+				payload, accounts, encoded, budget.RemainingRows(), budget.RemainingReads()).Scan(&rows, &reads, &s.registrationDeltaReady)
+		})
 	default:
 		err = s.parents.tx.QueryRow(ctx, `SELECT logical_rows,logical_reads FROM kaname.authority_binding_stage_sequence_capture_v3($1::jsonb,$2::text[],$3::jsonb,$4,$5)`,
 			payload, accounts, encoded, budget.RemainingRows(), budget.RemainingReads()).Scan(&rows, &reads)
@@ -152,6 +157,9 @@ func (s *bindingSequenceCapture) verifySnapshot(ctx context.Context, accounts []
 		return err
 	}
 	if err = chargeNativePolicyBudget(s.parents.source.budget, rows, reads); err != nil {
+		return err
+	}
+	if err = s.markPublicationSnapshot(ctx, encoded); err != nil {
 		return err
 	}
 	// The batch is attested only for a global stage. Account-scoped
