@@ -17,6 +17,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -121,12 +122,14 @@ func Test_MailApplier_RecoveryKindSettingsRefusalIsItsOwnCell(t *testing.T) {
 // НЕ является частью адреса: полоса кодовая, магической ссылки нет (Ф5 §1.2).
 func Test_RenderRecoveryMail_CarriesTheCodeAndNamesNoDelivery(t *testing.T) {
 	t.Parallel()
+	deadline := time.Date(2026, 12, 26, 11, 15, 27, 123456000, time.FixedZone("MSK", 3*60*60))
 	body := string(clients.RenderRecoveryMail(clients.MailRelay{
 		From: "kacho@example.invalid", FromName: "Облако", LoginURL: "https://console.example.invalid/login",
-	}, clients.MailEvent{To: "who@example.invalid", Code: "ABCDE-FGHJK", CodeValidMinutes: 5}))
+	}, clients.MailEvent{To: "who@example.invalid", Code: "ABCDE-FGHJK", CodeExpiresAt: deadline}))
 
 	assert.Contains(t, body, "ABCDE-FGHJK", "письмо несёт код — иначе предъявлять нечего")
-	assert.Contains(t, body, "5", "письмо называет срок кода (Ф1-25: «с объявленным сроком»)")
+	assert.Contains(t, body, "Код действует до 26.12.2026 08:15:27.123456 UTC и применяется один раз.")
+	assert.NotContains(t, body, "с момента отправки")
 	lowered := strings.ToLower(body)
 	for _, forbidden := range []string{"доставлен", "delivered"} {
 		assert.NotContains(t, lowered, forbidden)
@@ -138,4 +141,42 @@ func Test_RenderRecoveryMail_CarriesTheCodeAndNamesNoDelivery(t *testing.T) {
 		}
 	}
 	assert.Contains(t, body, "Облако", "имя отправителя — из настройки, как у приглашения")
+}
+
+func TestRenderRecoveryMailWithOnlyLegacyMinutes(t *testing.T) {
+	t.Parallel()
+	event, err := clients.DecodeMailEvent([]byte(`{"to":"who@example.invalid","code":"ABCDE-FGHJK","code_valid_minutes":5}`))
+	require.NoError(t, err)
+	letter := string(clients.RenderRecoveryMail(clients.MailRelay{From: "kacho@example.invalid"}, event))
+	assert.Contains(t, letter, "ABCDE-FGHJK")
+	assert.Contains(t, letter, "Код применяется один раз.")
+	assert.NotContains(t, letter, "Код действует")
+}
+
+func TestMailApplierUsesDatabaseDeadlineAfterClaim(t *testing.T) {
+	t.Parallel()
+	// The pod wall clock would allow the send. The deadline on the database
+	// clock has elapsed since the earlier claim.
+	databaseTime := time.Now().UTC().Add(time.Hour)
+	sample := time.Now().Add(-10 * time.Second)
+	event := clients.MailEvent{
+		To: "who@example.invalid", Code: "ABCDE-FGHJK", CodeExpiresAt: databaseTime.Add(5 * time.Second),
+		Delivery: &clients.MailDeliveryStamp{DatabaseTime: databaseTime, ClockSampleStart: sample},
+	}
+	sends := 0
+	apply := clients.NewInviteMailApplier(sendFunc(func(ctx context.Context, _ clients.MailEvent) error {
+		sends++
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		require.Equal(t, sample.Add(time.Minute), deadline)
+		return nil
+	}), nil, nil)
+	err := apply(t.Context(), clients.EventRecoveryMailSend, event)
+	require.ErrorIs(t, err, clients.ErrRecoveryMailExpired)
+	require.ErrorIs(t, err, drainer.ErrPermanent)
+	require.Zero(t, sends)
+
+	event.CodeExpiresAt = databaseTime.Add(time.Minute)
+	require.NoError(t, apply(t.Context(), clients.EventRecoveryMailSend, event))
+	require.Equal(t, 1, sends)
 }

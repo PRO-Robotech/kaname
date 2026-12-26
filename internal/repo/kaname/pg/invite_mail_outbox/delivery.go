@@ -5,9 +5,11 @@ package invite_mail_outbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -23,6 +25,12 @@ type DeliveryClaim struct {
 	EventType     string
 	Payload       []byte
 	Attempts      int
+	// The clock sample is tied to a local monotonic reading taken before the
+	// query. Using it bounds the time remaining conservatively across COMMIT.
+	DatabaseTime     time.Time
+	ClockSampleStart time.Time
+	LegacyDeadline   time.Time
+	RecoveryCodeUsed bool
 }
 
 type DeliveryOutcome uint8
@@ -32,6 +40,7 @@ const (
 	DeliveryRetry
 	DeliveryPoisoned
 	DeliveryInvalid
+	DeliveryObsolete
 )
 
 var ErrDeliveryClaimLost = errors.New("invite mail: delivery claim is no longer current")
@@ -50,7 +59,7 @@ func NewDeliveryQueue(pool *pgxpool.Pool, maxAttempts int) *DeliveryQueue {
 // A live or delayed head still owns its recipient's order. A legacy poison
 // left behind a delivered successor keeps its former disposition on handoff.
 const deliveryCandidateSQL = `
-	SELECT m.id,m.event_type,m.payload
+	SELECT m.id,m.event_type,m.payload,m.resource_id,m.created_at
 	FROM kaname.invite_mail_outbox m LEFT JOIN kaname.invite_mail_delivery d ON d.mail_id=m.id
 	WHERE m.sent_at IS NULL
 	  AND (d.mail_id IS NULL OR (NOT d.terminal AND d.available_at<=statement_timestamp()
@@ -81,12 +90,20 @@ func (q *DeliveryQueue) Claim(ctx context.Context, lease time.Duration, domain s
 		return nil, err
 	}
 	claim := DeliveryClaim{Generation: protocol.generation}
-	err = tx.QueryRow(ctx, deliveryCandidateSQL, q.maxAttempts).Scan(&claim.ID, &claim.EventType, &claim.Payload)
+	var recipient string
+	var queuedAt time.Time
+	err = tx.QueryRow(ctx, deliveryCandidateSQL, q.maxAttempts).Scan(&claim.ID, &claim.EventType, &claim.Payload, &recipient, &queuedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if claim.EventType == EventRecoverySend {
+		claim.LegacyDeadline, claim.RecoveryCodeUsed, err = recoveryCodeState(ctx, tx, claim.Payload, recipient, queuedAt)
+		if err != nil {
+			return nil, err
+		}
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO kaname.invite_mail_delivery AS d(mail_id,message_domain,lease_token,lease_until)
 		VALUES ($1,$2,gen_random_uuid(),clock_timestamp()+make_interval(secs=>$3))
@@ -102,8 +119,17 @@ func (q *DeliveryQueue) Claim(ctx context.Context, lease time.Duration, domain s
 	if err != nil {
 		return nil, err
 	}
-	err = tx.QueryRow(ctx, `UPDATE kaname.invite_mail_outbox SET attempt_count=CASE WHEN attempt_count >= $2 THEN 1 ELSE attempt_count+1 END
-		WHERE id=$1 RETURNING attempt_count`, claim.ID, q.maxAttempts).Scan(&claim.Attempts)
+	// Once the exact deadline of a legacy letter is established, keep it with
+	// the attempt. The code row can disappear before another worker retries.
+	confirmedDeadline := ""
+	if !claim.LegacyDeadline.IsZero() {
+		confirmedDeadline = claim.LegacyDeadline.UTC().Format(time.RFC3339Nano)
+	}
+	claim.ClockSampleStart = time.Now()
+	err = tx.QueryRow(ctx, `UPDATE kaname.invite_mail_outbox SET
+		attempt_count=CASE WHEN attempt_count >= $2 THEN 1 ELSE attempt_count+1 END,
+		payload=CASE WHEN $3::text='' THEN payload ELSE jsonb_set(payload,'{code_expires_at}',to_jsonb($3::text)) END
+		WHERE id=$1 RETURNING attempt_count,clock_timestamp()`, claim.ID, q.maxAttempts, confirmedDeadline).Scan(&claim.Attempts, &claim.DatabaseTime)
 	if err != nil {
 		return nil, err
 	}
@@ -111,6 +137,32 @@ func (q *DeliveryQueue) Claim(ctx context.Context, lease time.Duration, domain s
 		return nil, err
 	}
 	return &claim, nil
+}
+
+// The writer inserts the code and its letter in one transaction, so their
+// created_at defaults match. The unique digest and recipient bind the lookup
+// to that code without locking it. Without a matching record, only a deadline
+// already present in the payload can be trusted.
+func recoveryCodeState(ctx context.Context, tx pgx.Tx, payload []byte, recipient string, queuedAt time.Time) (time.Time, bool, error) {
+	var letter struct {
+		Code     string          `json:"code"`
+		Deadline json.RawMessage `json:"code_expires_at"`
+	}
+	if err := json.Unmarshal(payload, &letter); err != nil || letter.Code == "" {
+		return time.Time{}, false, nil
+	}
+	var deadline time.Time
+	var used bool
+	digest := domain.PresentedRecoveryCode(letter.Code).Digest()
+	err := tx.QueryRow(ctx, `SELECT expires_at,consumed_at IS NOT NULL FROM kaname.recovery_codes
+		WHERE code_digest=$1 AND user_id=$2 AND created_at=$3`, string(digest), recipient, queuedAt).Scan(&deadline, &used)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if len(letter.Deadline) != 0 {
+		return time.Time{}, used, err
+	}
+	return deadline, used, err
 }
 
 // Finish locks in the same order as Claim. The database checks the lease after
@@ -125,6 +177,8 @@ func (q *DeliveryQueue) Finish(ctx context.Context, claim DeliveryClaim, outcome
 		failure = "SMTP delivery parked for redrive"
 	case DeliveryInvalid:
 		failure = "invalid mail intent"
+	case DeliveryObsolete:
+		failure = "recovery code no longer usable"
 	default:
 		return errors.New("invite mail: invalid delivery outcome")
 	}
@@ -157,10 +211,11 @@ func (q *DeliveryQueue) Finish(ctx context.Context, claim DeliveryClaim, outcome
 	if tag.RowsAffected() != 1 {
 		return ErrDeliveryClaimLost
 	}
+	terminal := outcome == DeliveryInvalid || outcome == DeliveryObsolete
 	if _, err := tx.Exec(ctx, `UPDATE kaname.invite_mail_outbox SET
 		sent_at=CASE WHEN $2 THEN clock_timestamp() ELSE sent_at END,last_error=nullif($3,''),
 		attempt_count=CASE WHEN $4 THEN greatest(attempt_count,$5) ELSE attempt_count END WHERE id=$1`,
-		id, outcome == DeliveryAccepted, failure, outcome == DeliveryPoisoned || outcome == DeliveryInvalid, q.maxAttempts); err != nil {
+		id, outcome == DeliveryAccepted, failure, outcome == DeliveryPoisoned || terminal, q.maxAttempts); err != nil {
 		return err
 	}
 	// Check the database clock after any source-row work. A stale result
@@ -172,7 +227,7 @@ func (q *DeliveryQueue) Finish(ctx context.Context, claim DeliveryClaim, outcome
 		tag, err = tx.Exec(ctx, `UPDATE kaname.invite_mail_delivery SET lease_token=NULL,lease_until=NULL,
 			available_at=clock_timestamp()+make_interval(secs=>$3),terminal=$4
 			WHERE mail_id=$1 AND lease_token=$2::uuid AND lease_until>clock_timestamp()`,
-			id, claim.Token, delay.Seconds(), outcome == DeliveryInvalid)
+			id, claim.Token, delay.Seconds(), terminal)
 	}
 	if err != nil {
 		return err

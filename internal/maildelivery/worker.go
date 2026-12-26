@@ -90,7 +90,9 @@ func (w *Worker) DeliverOne(ctx context.Context) bool {
 		w.logger.WarnContext(ackCtx, "invite mail outcome could not be recorded", slog.Int64("id", claim.ID), slog.Any("err", err))
 		return false
 	}
-	if outcome == invite_mail_outbox.DeliveryPoisoned || outcome == invite_mail_outbox.DeliveryInvalid {
+	if outcome == invite_mail_outbox.DeliveryObsolete {
+		w.logger.InfoContext(ackCtx, "recovery mail skipped because its code is no longer usable", slog.Int64("id", claim.ID))
+	} else if outcome == invite_mail_outbox.DeliveryPoisoned || outcome == invite_mail_outbox.DeliveryInvalid {
 		w.logger.WarnContext(ackCtx, "invite mail delivery deferred", slog.Int64("id", claim.ID),
 			slog.Int("attempt", claim.Attempts), slog.Duration("retry_after", delay), slog.Bool("terminal", outcome == invite_mail_outbox.DeliveryInvalid))
 	}
@@ -102,13 +104,24 @@ func (w *Worker) applyClaim(ctx context.Context, claim invite_mail_outbox.Delive
 	if err != nil {
 		return invite_mail_outbox.DeliveryInvalid, 0
 	}
-	event.Delivery = &clients.MailDeliveryStamp{Key: claim.MessageKey, Domain: claim.MessageDomain, Date: claim.MessageDate}
+	if claim.RecoveryCodeUsed {
+		return invite_mail_outbox.DeliveryObsolete, 0
+	}
+	if event.CodeExpiresAt.IsZero() {
+		event.CodeExpiresAt = claim.LegacyDeadline
+	}
+	event.Delivery = &clients.MailDeliveryStamp{
+		Key: claim.MessageKey, Domain: claim.MessageDomain, Date: claim.MessageDate,
+		DatabaseTime: claim.DatabaseTime, ClockSampleStart: claim.ClockSampleStart,
+	}
 	if err = ctx.Err(); err == nil {
 		err = w.apply(ctx, claim.EventType, event)
 	}
 	switch {
 	case err == nil:
 		return invite_mail_outbox.DeliveryAccepted, 0
+	case errors.Is(err, clients.ErrRecoveryMailExpired):
+		return invite_mail_outbox.DeliveryObsolete, 0
 	case errors.Is(err, clients.ErrMailMisconfigured):
 		return invite_mail_outbox.DeliveryPoisoned, redriveDelay
 	case errors.Is(err, drainer.ErrPermanent):

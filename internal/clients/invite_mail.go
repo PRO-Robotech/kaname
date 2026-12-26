@@ -162,6 +162,8 @@ var (
 	ErrMailMisconfigured = errors.New("invite mail: relay is misconfigured")
 	// ErrMailTransient — отказ, который лечится временем.
 	ErrMailTransient = errors.New("invite mail: relay is temporarily unavailable")
+	// ErrRecoveryMailExpired is returned before handing an expired code to SMTP.
+	ErrRecoveryMailExpired = errors.New("invite mail: recovery code expired")
 )
 
 // MailTLSMode — посадка полосы до почтового узла.
@@ -259,9 +261,11 @@ type MailEvent struct {
 	// Code — код в форме для человека; у видов восстановления и подтверждения.
 	// Строка этих видов без кода нерастолковываема.
 	Code string `json:"code,omitempty"`
-	// CodeValidMinutes — срок кода в минутах, как его называет письмо (Ф1-25:
-	// «код с объявленным сроком»). У видов восстановления и подтверждения.
+	// CodeValidMinutes — срок кода в минутах для подтверждения адреса.
 	CodeValidMinutes int `json:"code_valid_minutes,omitempty"`
+	// CodeExpiresAt is the recovery code's absolute deadline. Old letters
+	// without a trusted deadline can still be delivered without stating one.
+	CodeExpiresAt time.Time `json:"code_expires_at,omitzero"`
 	// ChangedAt — момент смены адреса (RFC 3339, до секунды); у уведомления о
 	// смене адреса. Нового адреса уведомление не несёт.
 	ChangedAt string `json:"changed_at,omitempty"`
@@ -276,6 +280,10 @@ type MailDeliveryStamp struct {
 	Key    string
 	Domain string
 	Date   time.Time
+	// DatabaseTime paired with ClockSampleStart avoids using the pod's wall
+	// clock to judge a database deadline after the claim has committed.
+	DatabaseTime     time.Time
+	ClockSampleStart time.Time
 }
 
 // InviteMailObserver — писатель счётчика исходов отправки.
@@ -908,8 +916,8 @@ func renderRecoveryMail(relay MailRelay, ev MailEvent, stamp letterStamp) []byte
 	b.WriteString("\r\n")
 	b.WriteString("    " + ev.Code + "\r\n")
 	b.WriteString("\r\n")
-	if ev.CodeValidMinutes > 0 {
-		fmt.Fprintf(b, "Код действует %d мин. с момента отправки и применяется один раз.\r\n", ev.CodeValidMinutes)
+	if !ev.CodeExpiresAt.IsZero() {
+		fmt.Fprintf(b, "Код действует до %s и применяется один раз.\r\n", ev.CodeExpiresAt.UTC().Format("02.01.2006 15:04:05.999999999 UTC"))
 	} else {
 		b.WriteString("Код применяется один раз.\r\n")
 	}
@@ -1059,6 +1067,18 @@ func NewInviteMailApplier(
 		}
 		ev.Kind = eventType
 
+		if eventType == EventRecoveryMailSend && !ev.CodeExpiresAt.IsZero() {
+			deadline := ev.CodeExpiresAt
+			if ev.Delivery != nil && !ev.Delivery.DatabaseTime.IsZero() {
+				deadline = ev.Delivery.ClockSampleStart.Add(deadline.Sub(ev.Delivery.DatabaseTime))
+			}
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, deadline)
+			defer cancel()
+			if !time.Now().Before(deadline) {
+				return fmt.Errorf("%w: %w", drainer.ErrPermanent, ErrRecoveryMailExpired)
+			}
+		}
 		err := transport.Send(ctx, ev)
 		outcome := ClassifyInviteMailOutcome(err)
 		if obs != nil {

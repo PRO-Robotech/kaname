@@ -42,11 +42,11 @@ import (
 
 	coredb "github.com/PRO-Robotech/corelib/db"
 	"github.com/PRO-Robotech/corelib/observability"
-	"github.com/PRO-Robotech/corelib/outbox/drainer"
 	outboxmetrics "github.com/PRO-Robotech/corelib/outbox/metrics"
 	"github.com/PRO-Robotech/corelib/pgtest"
 
 	"github.com/PRO-Robotech/kaname/internal/clients"
+	"github.com/PRO-Robotech/kaname/internal/maildelivery"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/invite_mail_outbox"
 )
 
@@ -253,26 +253,11 @@ func startInviteMailDrainer(
 	t *testing.T, pool *pgxpool.Pool, transport clients.InviteMailTransport, obs clients.InviteMailObserver,
 ) {
 	t.Helper()
+	setLeasedMailMode(t, t.Context(), pool, true)
 	logger := observability.NewSlogger(testLoggerWriter{t})
-	d, err := drainer.New[clients.MailEvent](
-		pool,
-		drainer.Config{
-			Table:           clients.InviteMailTable,
-			Channel:         clients.InviteMailChannel,
-			BatchSize:       32,
-			PollFallback:    200 * time.Millisecond,
-			MaxAttempts:     inviteMailTestMaxAttempts,
-			BackoffMin:      20 * time.Millisecond,
-			BackoffMax:      100 * time.Millisecond,
-			ApplyTimeout:    2 * time.Second,
-			PartitionColumn: "resource_id",
-			PermanentPolicy: drainer.PoisonPermanent,
-		},
-		clients.DecodeMailEvent,
+	d := maildelivery.New(invite_mail_outbox.NewDeliveryQueue(pool, inviteMailTestMaxAttempts), leasedMailDomain,
 		clients.NewInviteMailApplier(transport, obs, logger),
-		logger,
-	)
-	require.NoError(t, err)
+		maildelivery.Config{PollInterval: 200 * time.Millisecond, MaxAttempts: inviteMailTestMaxAttempts, ApplyTimeout: 2 * time.Second}, logger)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

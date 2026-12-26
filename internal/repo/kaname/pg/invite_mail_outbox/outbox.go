@@ -101,17 +101,27 @@ func EmitTx(ctx context.Context, tx pgx.Tx, userID, accountID, to, loginURL stri
 	return emit(ctx, tx, kind, userID, EventSend, payload)
 }
 
-// EmitRecoveryTx кладёт намерение отправить письмо восстановления на
-// транзакцию вызывающего — ту же, что пишет строку кода (Ф5-09).
-//
-// Письмо НЕСЁТ предъявителя — код в форме для человека — потому что
-// предъявитель и есть его предмет (Ф5 Р1). В строке очереди он лежит открытым до
-// сдачи письма узлу; сданную строку снимает уборка. Срок называется письму в
-// минутах: письмо говорит человеку, сколько код действует.
-//
-// userID — ключ партиции порядка, как у приглашения: письма одному человеку
-// уходят в том порядке, в котором их поставили.
+// EmitRecoveryTx writes the historical relative-duration payload. Issuers with
+// the stored code's absolute deadline use EmitRecoveryUntilTx.
 func EmitRecoveryTx(ctx context.Context, tx pgx.Tx, userID, accountID, to, code string, validFor time.Duration) error {
+	minutes := int(validFor / time.Minute)
+	if minutes <= 0 && validFor > 0 {
+		minutes = 1
+	}
+	return emitRecovery(ctx, tx, userID, accountID, to, code, "code_valid_minutes", minutes)
+}
+
+// EmitRecoveryUntilTx queues the human-readable code and its absolute deadline
+// in the transaction that writes the recovery code. Delay and retry cannot
+// extend the deadline. PostgreSQL stores the code deadline to the microsecond.
+func EmitRecoveryUntilTx(ctx context.Context, tx pgx.Tx, userID, accountID, to, code string, expiresAt time.Time) error {
+	if expiresAt.IsZero() {
+		return fmt.Errorf("invite_mail_outbox: recovery code deadline required")
+	}
+	return emitRecovery(ctx, tx, userID, accountID, to, code, "code_expires_at", expiresAt.UTC().Truncate(time.Microsecond))
+}
+
+func emitRecovery(ctx context.Context, tx pgx.Tx, userID, accountID, to, code, deadlineField string, deadline any) error {
 	if tx == nil {
 		return fmt.Errorf("invite_mail_outbox: tx must not be nil")
 	}
@@ -124,16 +134,12 @@ func EmitRecoveryTx(ctx context.Context, tx pgx.Tx, userID, accountID, to, code 
 	if strings.TrimSpace(code) == "" {
 		return fmt.Errorf("invite_mail_outbox: recovery code required — a recovery letter without a bearer recovers nothing")
 	}
-	minutes := int(validFor / time.Minute)
-	if minutes <= 0 && validFor > 0 {
-		minutes = 1
-	}
 	payload := map[string]any{
-		"to":                 to,
-		"account_id":         accountID,
-		"user_id":            userID,
-		"code":               code,
-		"code_valid_minutes": minutes,
+		"to":          to,
+		"account_id":  accountID,
+		"user_id":     userID,
+		"code":        code,
+		deadlineField: deadline,
 	}
 	return emit(ctx, tx, recoveryKind, userID, EventRecoverySend, payload)
 }
