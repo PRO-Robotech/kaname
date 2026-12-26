@@ -81,9 +81,17 @@ BOOTSTRAP_SQLSTATES = {
 GO_BOOTSTRAP_SITE = re.compile(rf"[ \t]+{re.escape(BOOTSTRAP_TICKET_FILE)}:([0-9]+):[ \t]*")
 TESTIFY_ERROR = re.compile(r"[ \t]+Error:[ \t]+(.*)")
 PGX_SQLSTATE = re.compile(r" \(SQLSTATE ([A-Z0-9]{5})\)$")
+BOOTSTRAP_CONFLICT_CLASSES = {
+    "ERROR: personal bootstrap physical frontier is busy (SQLSTATE P1034)": "physical",
+    "ERROR: personal bootstrap source frontier is busy (SQLSTATE P1034)": "source",
+    "ERROR: personal bootstrap unique frontier is busy (SQLSTATE P1034)": "unique",
+    "ERROR: personal bootstrap target changed (SQLSTATE P1034)": "target",
+}
 
 
 def bootstrap_error_class(message):
+    if message in BOOTSTRAP_CONFLICT_CLASSES:
+        return "SQLSTATE P1034 " + BOOTSTRAP_CONFLICT_CLASSES[message]
     sqlstate = PGX_SQLSTATE.search(message)
     if sqlstate:
         return BOOTSTRAP_SQLSTATES.get(sqlstate[1], "postgres-error")

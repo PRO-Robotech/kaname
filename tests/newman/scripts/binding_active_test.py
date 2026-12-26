@@ -54,6 +54,46 @@ class BindingWaitTest(unittest.TestCase):
             sleep.assert_called_once_with(0.25)
 
 
+class ReadinessDiagnosticsTest(unittest.TestCase):
+    def test_report_before_restore_uses_only_known_state_labels(self):
+        pod = {"metadata": {"name": "private", "deletionTimestamp": "private"},
+               "status": {"conditions": [{"type": "PodScheduled", "status": "True"}],
+                          "initContainerStatuses": [
+                              {"name": "db-check", "state": {"terminated": {"exitCode": 0}}},
+                              {"name": "initialize-db", "state": {"waiting": {
+                                  "reason": "CrashLoopBackOff", "message": "private"}}, "restartCount": 3,
+                               "lastState": {"terminated": {"reason": "OOMKilled", "message": "private"}}}],
+                          "containerStatuses": [
+                              {"name": "kaname", "state": {"waiting": {"reason": "PodInitializing"}}},
+                              {"name": "private", "state": {"waiting": {"reason": "private"}}}]}}
+        ready = {"metadata": {}, "status": {"conditions": [{"type": name, "status": "True"}
+                                                           for name in ("PodScheduled", "Ready")],
+                                           "containerStatuses": [{"name": "kaname", "ready": True,
+                                                                  "state": {"running": {}}}]}}
+        self.assertEqual(active.readiness_counts([pod, ready, {"metadata": {}, "status": {}}]), {
+            "pods": 3, "ready": 1, "terminating": 1, "unscheduled": 1, "db-check.completed": 1,
+            "initialize-db.CrashLoopBackOff": 1, "initialize-db.restarted": 1, "initialize-db.oom": 1,
+            "kaname.PodInitializing": 1, "kaname.ready": 1, "other.waiting": 1,
+        })
+
+    def test_snapshot_cannot_replace_or_retry_the_failed_check(self):
+        for failure in (None, active.Failed("private"), ValueError("private")):
+            with self.subTest(failure=failure), mock.patch.object(active, "wait_for") as wait, \
+                    mock.patch("builtins.print") as diagnostic:
+                site = object.__new__(active.Installation)
+                site.api_pods = mock.Mock(return_value=[], side_effect=failure)
+                wait.side_effect = active.Failed("original readiness failure")
+                with self.assertRaisesRegex(active.Failed, "^original readiness failure$"):
+                    site.wait_ready(5)
+                wait.assert_called_once()
+                self.assertEqual(wait.call_args.args[1], 300)
+                site.api_pods.assert_called_once_with()
+                diagnostic.assert_called_once()
+                self.assertEqual(json.loads(diagnostic.call_args.args[1]), {
+                    "desired": 5, "stage": "installation", "counts": None if failure else {"pods": 0}
+                })
+
+
 class BindingAdmissionTest(unittest.TestCase):
     def test_late_database_answer_cannot_release_a_cohort(self):
         site = object.__new__(active.Installation)

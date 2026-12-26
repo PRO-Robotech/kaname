@@ -91,6 +91,39 @@ def ready_condition(document, kind, generation=None):
                for c in document["status"].get("conditions", []))
 
 
+def readiness_counts(pods):
+    """Count fixed state categories before the failure trap scales back to one."""
+    counts = Counter(pods=len(pods))
+    for pod in pods:
+        status = pod["status"]
+        if pod["metadata"].get("deletionTimestamp"):
+            counts["terminating"] += 1
+        if ready_condition(pod, "Ready"):
+            counts["ready"] += 1
+        if not ready_condition(pod, "PodScheduled"):
+            counts["unscheduled"] += 1
+        for section in ("initContainerStatuses", "containerStatuses"):
+            for row in status.get(section, []):
+                name = row["name"]
+                if name not in ("db-check", "initialize-db", "kaname"):
+                    name = "other"
+                state = row["state"]
+                if "running" in state:
+                    category = "ready" if row.get("ready") is True else "starting"
+                elif "terminated" in state:
+                    category = "completed" if state["terminated"].get("exitCode") == 0 else "failed"
+                else:
+                    reason = state.get("waiting", {}).get("reason")
+                    category = reason if reason in ("CrashLoopBackOff", "ErrImagePull", "ImagePullBackOff",
+                                                    "CreateContainerConfigError", "PodInitializing") else "waiting"
+                counts[f"{name}.{category}"] += 1
+                if row.get("restartCount", 0) > 0:
+                    counts[f"{name}.restarted"] += 1
+                if row.get("lastState", {}).get("terminated", {}).get("reason") == "OOMKilled":
+                    counts[f"{name}.oom"] += 1
+    return dict(counts)
+
+
 def cohort_values(ids):
     expect(len(ids) >= 10 and len(set(ids)) == len(ids) and all(BINDING.fullmatch(i) for i in ids),
            "Need at least ten independent owner bindings for the benchmark")
@@ -175,7 +208,12 @@ class Installation:
     def resource(self):
         return json.loads(self.k("get", INSTALLATION, "-o", "json"))
 
+    def api_pods(self):
+        return json.loads(self.k("get", "pods", "-l", f"install.kaname.cloud/instance={self.uid},"
+                                 "install.kaname.cloud/workload=api", "-o", "json"))["items"]
+
     def ready(self, count):
+        self.readiness_stage = "installation"
         installation = self.resource()
         generation = installation["metadata"]["generation"]
         status = installation["status"]
@@ -185,6 +223,7 @@ class Installation:
                 and all(ready_condition(installation, condition, generation)
                         for condition in ("DatabaseReady", "MigrationsReady", "Ready"))):
             return None
+        self.readiness_stage = "deployment"
         deployment = json.loads(self.k("get", DEPLOYMENT, "-o", "json"))
         expect(any(ref.get("controller") and ref["uid"] == self.uid for ref in deployment["metadata"]["ownerReferences"]),
                "The API deployment is not owned by the test installation")
@@ -194,8 +233,8 @@ class Installation:
                         for replicas in ("replicas", "updatedReplicas", "readyReplicas", "availableReplicas"))):
             return None
         revision = deployment["spec"]["template"]["metadata"]["annotations"][REVISION]
-        items = json.loads(self.k("get", "pods", "-l", f"install.kaname.cloud/instance={self.uid},"
-                                  "install.kaname.cloud/workload=api", "-o", "json"))["items"]
+        self.readiness_stage = "pods"
+        items = self.api_pods()
         if len(items) != count:
             return None
         pods = {}
@@ -207,6 +246,7 @@ class Installation:
                 return None
             expect(POD.fullmatch(metadata["name"]), "Unexpected name for an API pod")
             pods[metadata["name"]] = metadata["uid"]
+        self.readiness_stage = "endpoints"
         endpoints = json.loads(self.k("get", "endpointslice.discovery.k8s.io", "-l",
                                      "kubernetes.io/service-name=kaname-api", "-o", "json"))["items"]
         serving = {e.get("targetRef", {}).get("uid") for item in endpoints for e in item["endpoints"]
@@ -214,7 +254,19 @@ class Installation:
         return pods if serving == set(pods.values()) else None
 
     def wait_ready(self, count):
-        return wait_for(f"{count} ready API endpoints at the current generation", 300, lambda: self.ready(count), 2)
+        self.readiness_stage = "installation"
+        try:
+            return wait_for(f"{count} ready API endpoints at the current generation", 300, lambda: self.ready(count), 2)
+        except Failed:
+            # The normal workflow diagnostics run after the trap has undone
+            # this transition. The failed check remains final for this run.
+            try:
+                snapshot = readiness_counts(self.api_pods())
+            except (Failed, OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, subprocess.SubprocessError):
+                snapshot = None
+            print("API readiness at failure:", json.dumps({"desired": count, "stage": self.readiness_stage,
+                                                           "counts": snapshot}, sort_keys=True), file=sys.stderr)
+            raise
 
     def scale(self, previous, count):
         if previous != count:
