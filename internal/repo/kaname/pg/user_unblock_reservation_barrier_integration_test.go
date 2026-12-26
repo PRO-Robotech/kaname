@@ -25,7 +25,9 @@ func TestUserUnblockReservationMigrationBarrier(t *testing.T) {
 	for _, model := range []string{"gen1", "full"} {
 		t.Run(model, func(t *testing.T) {
 			stage, previous := historicalMigrationStage(t, "_user_unblock_effect_reservation.sql")
-			f := userUnblockPasswordRetryFixture(t, model == "full", []string{"barrier-up", "barrier-down"})
+			// The barrier test exercises exactly this migration and its
+			// predecessor, even after newer versions have been added.
+			f := userUnblockRetryFixtureWithIssuerLifetime(t, model == "full", []string{"barrier-up", "barrier-down"}, false, stage)
 			r := f.protocolRig
 			provider := historicalMigrationProvider(t, r, stage)
 			var pgVersion int

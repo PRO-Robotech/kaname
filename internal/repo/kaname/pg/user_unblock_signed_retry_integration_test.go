@@ -284,9 +284,9 @@ func userUnblockPasswordRetryFixture(t *testing.T, full bool, cases []string) us
 	return userUnblockRetryFixtureWithIssuerLifetime(t, full, cases, false)
 }
 
-func userUnblockRetryFixtureWithIssuerLifetime(t *testing.T, full bool, cases []string, expiringIssuer bool) userUnblockRetryFixture {
+func userUnblockRetryFixtureWithIssuerLifetime(t *testing.T, full bool, cases []string, expiringIssuer bool, stages ...migrationStage) userUnblockRetryFixture {
 	t.Helper()
-	r, owner := writerProtocolRigBeforePreparation(t)
+	r, owner := writerProtocolRigBeforePreparation(t, stages...)
 	holder := seedMemberUser(t, r.ctx, r.admin, r.a, "unblock-retry-owner")
 	r.a = string(seedAccount(t, r.ctx, owner, "unblock-retry-home", domain.UserID(holder)).ID)
 	actor := seedSAID(t, r.ctx, r.admin, r.a, "unblock-retry-actor")
