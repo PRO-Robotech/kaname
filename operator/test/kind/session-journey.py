@@ -609,7 +609,7 @@ def check_federated_assertion(b, c, d, admin, service, path):
     check_machine_grant(b, c, d, admin, path, service, key_id, proof)
 
 
-def run(pods, env, mailbox, delete, replace, retire, phase, check_access):
+def run(pods, env, mailbox, delete, replace, retire, phase, check_access, prepare_recovery):
     a, b, c = pods
     email = f"aa08-{secrets.token_hex(8)}@kaname.example.test"
     password = secrets.token_urlsafe(32)
@@ -618,6 +618,9 @@ def run(pods, env, mailbox, delete, replace, retire, phase, check_access):
     phase("recovery")
     password = recover(a, b, c, mailbox, email, password, user, original)
 
+    # Leave a second person's committed request pending across the first
+    # replacement. Do this before issuing the short-lived OAuth code.
+    prepare_recovery(a, b, c)
     phase("session_handoff")
 
     context = form(b, "password login form", "login")

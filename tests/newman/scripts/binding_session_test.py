@@ -63,6 +63,7 @@ class ReceiptTest(unittest.TestCase):
                 evidence.record(name, alias, 200 if allowed else 403, 404, sources)
         evidence.ttl_cleanup_pending = True
         receipt.access_evidence = evidence
+        receipt.recovery_evidence = active.recovery.expected_evidence()
         receipt.registration_evidence = {
             "schema": 1, "pods": ["A", "B"], "registered_http": [200, 200],
             "simultaneous_commit_waiters": 2, "visible_before_release": 0,
@@ -76,8 +77,9 @@ class ReceiptTest(unittest.TestCase):
     def test_public_report_contains_only_approved_fields(self):
         report = self.complete().finish()
         self.assertEqual(set(report), {"schema", "revision", "replicas", "restored_replicas", "phases",
-                                       "replacements", "access", "registration"})
+                                       "replacements", "access", "registration", "recovery"})
         active.registration.validate_evidence(report["registration"])
+        active.recovery.validate_evidence(report["recovery"])
         self.assertEqual(report["replacements"], [{"removed": "A", "replacement": "A2"},
                                                    {"removed": "B", "replacement": "B2"}])
         evidence = report["access"]
@@ -98,6 +100,10 @@ class ReceiptTest(unittest.TestCase):
             self.assertTrue(all(set(request) == {"pod", "http", "count"} for request in phase["requests"]))
 
     def test_missing_phase_missing_observation_and_one_replacement_are_rejected(self):
+        receipt = self.complete()
+        receipt.recovery_evidence = None
+        with self.assertRaises(active.recovery.Failed):
+            receipt.finish()
         receipt = self.complete()
         receipt.observations.pop("mfa")
         with self.assertRaises(journey.Failed):

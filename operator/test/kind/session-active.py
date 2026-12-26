@@ -37,6 +37,7 @@ rights = load_sibling("binding-rights")
 journey = load_sibling("session-journey")
 access = load_sibling("session-access")
 registration = load_sibling("registration-barrier")
+recovery = load_sibling("session-recovery")
 
 import seed_login_lane as login_lane  # noqa: E402
 
@@ -79,6 +80,7 @@ class Receipt:
         self.phase = None
         self.access_evidence = None
         self.registration_evidence = None
+        self.recovery_evidence = None
 
     def begin(self, phase):
         journey.require(phase in PHASES and phase not in self.observations, "Invalid report phase")
@@ -98,6 +100,7 @@ class Receipt:
 
     def finish(self):
         registration.validate_evidence(self.registration_evidence)
+        recovery.validate_evidence(self.recovery_evidence)
         journey.require(SHA.fullmatch(self.revision) and tuple(self.observations) == tuple(PHASES)
                         and tuple(self.replacements) == REPLACEMENTS and self.access_evidence is not None,
                         "Incomplete session report")
@@ -118,7 +121,8 @@ class Receipt:
             ]})
         return {"schema": 1, "revision": self.revision, "replicas": 3, "restored_replicas": 1,
                 "replacements": [{"removed": old, "replacement": new} for old, new in self.replacements],
-                "phases": phases, "access": self.access_evidence.finish(), "registration": self.registration_evidence}
+                "phases": phases, "access": self.access_evidence.finish(), "registration": self.registration_evidence,
+                "recovery": self.recovery_evidence}
 
 
 def stop_forward(process):
@@ -289,6 +293,7 @@ def run(installation, environment):
             print("AA-03 verified two concurrent commits and one refused duplicate", file=sys.stderr, flush=True)
             mail_port = forwarding.open("service/kaname-ci-mail", 8025)
             mailbox = login_lane.Mailbox(f"http://127.0.0.1:{mail_port}")
+            scenario = stack.enter_context(recovery.Scenario(installation, mailbox, journey))
 
             live = initial
 
@@ -302,6 +307,8 @@ def run(installation, environment):
                                 "The replacement changed the checked-out product image")
                 receipt.replaced(original.alias, pod.alias)
                 live = after
+                if original is pods[0]:
+                    receipt.recovery_evidence = scenario.after(pod, pods[1], pods[2])
                 print(f"AA-08 replacement {alias} is ready", file=sys.stderr, flush=True)
                 return pod
 
@@ -311,6 +318,7 @@ def run(installation, environment):
             receipt.access_evidence = journey.run(
                 pods, env, mailbox, lambda pod: delete_source(installation, pod), replacement,
                 lambda pod, kid: retire(installation, pod, kid), receipt.begin, check_access,
+                scenario.before,
             )
     finally:
         resource = installation.resource()
@@ -334,7 +342,8 @@ def main():
     os.umask(0o077)
     try:
         report = run(active.Installation(require_binding_load=False), args.environment)
-    except (journey.Failed, active.Failed, rights.CheckFailed, registration.RegistrationBarrierFailed) as error:
+    except (journey.Failed, active.Failed, rights.CheckFailed, registration.RegistrationBarrierFailed,
+            recovery.Failed) as error:
         print(f"AA-03/AA-07/AA-08 failed: {error}", file=sys.stderr)
         return 1
     except rights.ceremony.FINDINGS + (login_lane.Unmet, OSError, ValueError, KeyError, TypeError, AttributeError,

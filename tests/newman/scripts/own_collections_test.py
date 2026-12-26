@@ -264,6 +264,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "receipt.registration_evidence = registration.run(installation, pods)") < driver.index(
         "receipt.access_evidence = journey.run(")
     assert "registration.validate_evidence(self.registration_evidence)" in driver
+    assert "recovery.validate_evidence(self.recovery_evidence)" in driver
+    assert "receipt.recovery_evidence = scenario.after(pod, pods[1], pods[2])" in driver
+    assert "scenario.before," in driver
+    journey = (ROOT / "operator/test/kind/session-journey.py").read_text()
+    assert journey.index("prepare_recovery(a, b, c)") < journey.index("delete(a)") < journey.index("d = replace(a)")
     [logs] = [s for s in steps if s.get("with", {}).get("name") == "own-landing-logs-${{ matrix.half }}"]
     [evidence] = [s for s in steps if s.get("with", {}).get("name") == "kaname-active-active-session-${{ github.sha }}"]
     assert evidence["if"] == "matrix.half == 'entry'" and not evidence.get("continue-on-error")
