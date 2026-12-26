@@ -1889,6 +1889,7 @@ jobs:
             | tee "$RUNNER_TEMP/kaname-active-active-inventory.log"
           grep -Fq -- '--- PASS: TestActiveActiveInventoryCoversRuntimeWiring (' "$RUNNER_TEMP/kaname-active-active-inventory.log"
           cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive TestBindingStartupSharesRecentCensus
+                 TestBindingOriginalProjectPopulation
                  TestRoleGen1EnrolledWriterPublicCreateUpdate
                  TestBindingClaimFencesApplication TestBindingClaimMigrationRoundTrip
                  TestBindingCreationWaitsForBothPasses TestBindingCreationReceiptMatchesExactCompletedWorkerEvent
@@ -1925,6 +1926,9 @@ jobs:
             grep -Fq -- "--- PASS: $name (" "$log"
           done
           grep -Fq -- '--- PASS: TestRoleGen1EnrolledWriterPublicCreateUpdate/verified-creation-history (' "$log"
+          for pass in sweep converge; do
+            grep -Fq -- "--- PASS: TestBindingOriginalProjectPopulation/$pass (" "$log"
+          done
           for mode in staged legacy; do
             grep -Fq -- "--- PASS: TestBindingClaimFencesApplication/$mode (" "$log"
             grep -Fq -- "--- PASS: TestExpiryAttemptsShareAndFenceWithdrawal/$mode (" "$log"

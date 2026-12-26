@@ -175,6 +175,9 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     postgres = required("TestBindingWorkersActiveActive")
     assert postgres["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "TestBindingInventoryProjectWithPendingUsers" in postgres["run"]
+    assert "TestBindingOriginalProjectPopulation" in postgres["run"].split("pattern=", 1)[0].split()
+    assert "for pass in sweep converge" in postgres["run"]
+    assert "--- PASS: TestBindingOriginalProjectPopulation/$pass (" in postgres["run"]
     for name in ("TestActiveActiveInventoryCoversRuntimeWiring", "TestBindingCompletionCoversOnlyCommittedRange",
                  "TestBindingStartupSharesRecentCensus", "TestBindingLocalEpochAcceptsRegistrationAtFirstLock",
                  "TestBindingLocalEpochDowngradeRebaseBetweenSnapshotAndApply",
