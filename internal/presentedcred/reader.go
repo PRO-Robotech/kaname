@@ -25,8 +25,8 @@
 // Контроль, действующий на выдаче и не действующий на предъявлении, отзывом не
 // является: он лишь не выдаёт нового, а предъявленное продолжает проходить до
 // истечения срока. Это состояние НЕ СХОДИТСЯ САМО, и окно отзыва равнялось бы
-// сроку токена, а не сроку, который мы выбрали. Здесь окно задаёт срок кеша
-// положительного вердикта — величина ОПЕРАТОРА, объявленная им и видимая ему.
+// сроку токена. Окно кеша ограничивает только отсечки по ключам человека.
+// Принадлежность выпуска живому семейству сверяется на каждом предъявлении.
 //
 // Отрицательный вердикт не кешируется: восстановленный доступ не ждёт истечения
 // записи.
@@ -186,8 +186,8 @@ type Config struct {
 	Keys KeySetSource
 	// Revocations — авторитет отзыва.
 	Revocations RevocationReader
-	// RevocationCacheTTL — срок кеша положительного вердикта для человека,
-	// объявленное окно отзыва.
+	// RevocationCacheTTL — срок кеша положительного ответа по отсечкам
+	// человека. Отзыв семейства и отключение машины проверяются сразу.
 	RevocationCacheTTL time.Duration
 	// Clock — источник времени. Передаётся, а не берётся из окружения: без
 	// этого обе половины окна отзыва наблюдаются выжиданием, а не
@@ -640,8 +640,8 @@ func (r *Reader) keySnapshot(ctx context.Context, forced bool) (map[string]domai
 
 // revoked отвечает, отозван ли токен, с коротким кешем ПОЛОЖИТЕЛЬНОГО вердикта.
 //
-// Кешируется только «не отозван». Отрицательный вердикт не кешируется намеренно:
-// восстановленный доступ не должен ждать истечения записи.
+// Кеш хранит положительный ответ по отсечкам. Состояние семейства общее
+// для всех реплик и может измениться при завершении сессии на любой из них.
 func (r *Reader) revoked(ctx context.Context, raw string, claims jwt.MapClaims) (bool, error) {
 	// Отключение машины должно вступать в силу на всех репликах сразу
 	// после фиксации. Сохранённое до этой транзакции решение уже устарело.
@@ -655,7 +655,11 @@ func (r *Reader) revoked(ctx context.Context, raw string, claims jwt.MapClaims) 
 	until, cached := r.cache[key]
 	if cached && now.Before(until) {
 		r.mu.Unlock()
-		return false, nil
+		// A notification can be lost and another replica can commit a
+		// logout while this reader holds a fresh cutoff entry. Use the same
+		// family rule as a cold read, outside the cache mutex.
+		jti, _ := claims["jti"].(string)
+		return tokenrevocation.FamilyRevoked(ctx, r.cfg.Revocations, jti)
 	}
 	if cached {
 		delete(r.cache, key)
