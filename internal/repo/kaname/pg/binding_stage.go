@@ -287,15 +287,26 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		_ = w.Rollback(cleanup)
 		timing.released()
 	}()
-	// The owner can advance a queued direct project snapshot across sealed
-	// fresh registrations, while retaining their missing work for follow-on.
+	// Rebase only over committed changes covered by the owner's proof.
+	// The local guard protects the named accounts and possible new matches
+	// through the subsequent prepare and apply.
 	encoded, err = stage.sequence.rebaseRegistrationDelta(ctx, w.tx, encoded)
 	if err != nil {
 		return err
 	}
+	localEpochGuard, err := stage.sequence.useLocalEpochGuard(ctx, w.tx, accounts)
+	if err != nil {
+		return err
+	}
+	lockEpoch := lockBindingStageEpoch
+	prepare := stage.sequence.prepare
+	if localEpochGuard {
+		lockEpoch = stage.sequence.lockLocalBindingEpoch
+		prepare = stage.sequence.prepareLocalBindingEpoch
+	}
 	// Epoch locks закрывают legacy source writes даже в prepared/compatibility.
 	// Время решения берётся ПОСЛЕ их ожидания, не из snapshot либо начала TX.
-	at, err := lockBindingStageEpoch(ctx, w.tx, accounts, encoded)
+	at, err := lockEpoch(ctx, w.tx, accounts, encoded)
 	if err != nil {
 		return err
 	}
@@ -328,14 +339,14 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if stage.sequence == nil {
 		return kaname.ErrSourceUnconfirmed
 	}
-	if err = stage.sequence.prepare(ctx, w.tx, id, accounts, encoded); err != nil {
+	if err = prepare(ctx, w.tx, id, accounts, encoded); err != nil {
 		return err
 	}
 	var deferred map[int64]bool
 	if current.Scope == domain.ScopeCluster && stage.hasCommands {
 		at, deferred, err = stage.sequence.finalizeCluster(ctx, w.tx)
 	} else {
-		at, err = lockBindingStageEpoch(ctx, w.tx, accounts, encoded)
+		at, err = lockEpoch(ctx, w.tx, accounts, encoded)
 		if err == nil {
 			_, err = w.tx.Exec(ctx, `SELECT kaname.authority_binding_stage_sequence_finalize_v3($1)`, string(id))
 		}
