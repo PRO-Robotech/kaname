@@ -77,6 +77,15 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 			if err := runAuthorityCommand(ctx, ownerDSN, "", "verify", "--image-only"); err != nil {
 				return err
 			}
+			// Older installations staged the seed without enrolling Project.Create.
+			// The outer INIT lock serializes the upgrade. Never replace an existing
+			// seat or reinstate a revoked grant on this path.
+			if !complete.projectEnrolled {
+				if err := installProjectAuthority(ctx, owner, runtimeRole, executorRole); err != nil {
+					return err
+				}
+				return verifyProjectAuthority(ctx, executorDSN, runtimeRole)
+			}
 			fmt.Println("Reusing verified Kaname Gen1 authority preparation")
 			return nil
 		}
@@ -110,6 +119,9 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 	if err := installGen1Authority(ctx, owner, runtimeRole, executorRole); err != nil {
 		return err
 	}
+	if err := verifyProjectAuthority(ctx, executorDSN, runtimeRole); err != nil {
+		return err
+	}
 	if err := runAuthorityCommand(ctx, ownerDSN, executorDSN, "enroll-user-unblock", enrollment...); err != nil {
 		return err
 	}
@@ -129,6 +141,7 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 type authorityCompletion struct {
 	runtimeOID, executorOID       uint32
 	modelID, catalogID, projector string
+	projectEnrolled               bool
 }
 
 type authorityCompletionReader interface {
@@ -139,7 +152,8 @@ type authorityCompletionReader interface {
 // phase without the approval and matching enrolled LOGINs can be a partial
 // installation. Kaname startup still checks the exact embedded seed document.
 func readAuthorityCompletion(ctx context.Context, owner authorityCompletionReader, runtimeRole, executorRole, verifier string) (*authorityCompletion, error) {
-	const query = `SELECT runtime.oid, executor.oid, bundle.model_id, bundle.catalog_id, bundle.projector_version
+	const query = `SELECT runtime.oid, executor.oid, bundle.model_id, bundle.catalog_id, bundle.projector_version,
+			EXISTS (SELECT FROM ONLY kaname.authority_project_create_executor)
 		FROM ONLY kaname.authority_role_actor_login AS pair
 		JOIN pg_catalog.pg_roles AS runtime ON (runtime.oid, runtime.rolname)=(pair.runtime_oid, pair.runtime_name)
 		JOIN pg_catalog.pg_roles AS executor ON (executor.oid, executor.rolname)=(pair.role_oid, pair.role_name)
@@ -169,7 +183,7 @@ func readAuthorityCompletion(ctx context.Context, owner authorityCompletionReade
 				'kaname.authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text)', 'EXECUTE')`
 	var found authorityCompletion
 	err := owner.QueryRow(ctx, query, runtimeRole, executorRole, verifier).
-		Scan(&found.runtimeOID, &found.executorOID, &found.modelID, &found.catalogID, &found.projector)
+		Scan(&found.runtimeOID, &found.executorOID, &found.modelID, &found.catalogID, &found.projector, &found.projectEnrolled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -189,10 +203,16 @@ func (c authorityCompletion) executorReady(ctx context.Context, dsn, runtimeRole
 	defer conn.Close(ctx)
 	var ready bool
 	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT current_user=session_user AND EXISTS (
+		if err := tx.QueryRow(ctx, `SELECT current_user=session_user AND EXISTS (
 			SELECT FROM pg_catalog.pg_roles WHERE oid=$1::oid AND rolname=session_user AND rolname::text=$2)
 			AND kaname.authority_module_seed_execute_ready_v1($3::oid, $4::text, 1, $5::text, $6::text, $7::text, 0::bigint, '') IS TRUE`,
-			c.executorOID, executorRole, c.runtimeOID, runtimeRole, c.modelID, c.catalogID, c.projector).Scan(&ready)
+			c.executorOID, executorRole, c.runtimeOID, runtimeRole, c.modelID, c.catalogID, c.projector).Scan(&ready); err != nil {
+			return err
+		}
+		if ready && c.projectEnrolled {
+			return requireProjectAuthority(ctx, tx, runtimeRole)
+		}
+		return nil
 	})
 	if err != nil {
 		return false, authorityDatabaseError("verify the Gen1 role writer enrollment", err)
@@ -211,8 +231,51 @@ func authorityNeedsActivation(phase string) (bool, error) {
 	}
 }
 
-// The product's stand-chart-authority-gen1.sql installs these contracts under
-// one owner transaction after the credential command has enrolled the pair.
+const projectInstallSQL = `SELECT kaname.authority_project_create_gen1_install_v1($1::text::regrole, $2::text::regrole)`
+
+func requireProjectAuthority(ctx context.Context, executor authorityCompletionReader, runtimeRole string) error {
+	var ready bool
+	err := executor.QueryRow(ctx, `SELECT current_user=session_user AND
+		kaname.authority_project_create_gen1_ready_v1($1::text::regrole::oid, $2::text) IS TRUE`,
+		pgx.Identifier{runtimeRole}.Sanitize(), runtimeRole).Scan(&ready)
+	if err != nil {
+		return authorityDatabaseError("verify the Gen1 project creator", err)
+	}
+	if !ready {
+		return errors.New("Gen1 project creator does not match the enrolled role pair")
+	}
+	return nil
+}
+
+func verifyProjectAuthority(ctx context.Context, dsn, runtimeRole string) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	executor, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return errors.New("could not connect as the Gen1 project creator")
+	}
+	defer executor.Close(ctx)
+	return requireProjectAuthority(ctx, executor, runtimeRole)
+}
+
+func installProjectAuthority(ctx context.Context, owner *pgx.Conn, runtimeRole, executorRole string) error {
+	err := pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT kaname.authority_protocol_drain()`); err != nil {
+			return err
+		}
+		// Recheck under the same barrier used by every enrollment.
+		_, err := tx.Exec(ctx, projectInstallSQL+` WHERE NOT EXISTS
+			(SELECT FROM ONLY kaname.authority_project_create_executor)`,
+			pgx.Identifier{runtimeRole}.Sanitize(), pgx.Identifier{executorRole}.Sanitize())
+		return err
+	})
+	if err != nil {
+		return authorityDatabaseError("enroll the Gen1 project creator on upgrade", err)
+	}
+	return nil
+}
+
+// Register the dependent commands in order under one owner transaction.
 func installGen1Authority(ctx context.Context, owner *pgx.Conn, runtimeRole, executorRole string) error {
 	err := pgx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		for _, query := range []string{
@@ -224,12 +287,18 @@ func installGen1Authority(ctx context.Context, owner *pgx.Conn, runtimeRole, exe
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `SELECT kaname.authority_account_create_install_v1($1::text::regrole, $2::text::regrole)`,
-			pgx.Identifier{runtimeRole}.Sanitize(), pgx.Identifier{executorRole}.Sanitize())
-		return err
+		for _, query := range []string{
+			`SELECT kaname.authority_account_create_install_v1($1::text::regrole, $2::text::regrole)`,
+			projectInstallSQL,
+		} {
+			if _, err := tx.Exec(ctx, query, pgx.Identifier{runtimeRole}.Sanitize(), pgx.Identifier{executorRole}.Sanitize()); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		return authorityDatabaseError("install the Gen1 binding, group and account authority", err)
+		return authorityDatabaseError("install the Gen1 binding, group, account and project authority", err)
 	}
 	return nil
 }

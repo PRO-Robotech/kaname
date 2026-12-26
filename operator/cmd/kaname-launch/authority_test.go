@@ -85,7 +85,7 @@ func TestNoAuthorityCompletionResumesPreparation(t *testing.T) {
 }
 
 func TestAuthorityCompletionUsesEnrolledRolesAndVerifier(t *testing.T) {
-	verified := authorityCompletion{runtimeOID: 1001, executorOID: 1002, modelID: "model", catalogID: "catalog", projector: "projector"}
+	verified := authorityCompletion{runtimeOID: 1001, executorOID: 1002, modelID: "model", catalogID: "catalog", projector: "projector", projectEnrolled: true}
 	verifier := strings.Repeat("e", 64)
 	reader := authorityTestReader(func(_ context.Context, _ string, args ...any) pgx.Row {
 		if !slices.Equal(args, []any{"runtime", "executor", verifier}) {
@@ -94,12 +94,31 @@ func TestAuthorityCompletionUsesEnrolledRolesAndVerifier(t *testing.T) {
 		return authorityTestRow(func(destinations ...any) error {
 			*destinations[0].(*uint32), *destinations[1].(*uint32) = verified.runtimeOID, verified.executorOID
 			*destinations[2].(*string), *destinations[3].(*string), *destinations[4].(*string) = verified.modelID, verified.catalogID, verified.projector
+			*destinations[5].(*bool) = verified.projectEnrolled
 			return nil
 		})
 	})
 	completed, err := readAuthorityCompletion(t.Context(), reader, "runtime", "executor", verifier)
 	if completed == nil || *completed != verified || err != nil {
 		t.Fatalf("authority completion = %+v, error = %v", completed, err)
+	}
+}
+
+func TestProjectAuthorityRequiresTheBoundExecutor(t *testing.T) {
+	for _, ready := range []bool{false, true} {
+		reader := authorityTestReader(func(_ context.Context, query string, args ...any) pgx.Row {
+			if !strings.Contains(query, "authority_project_create_gen1_ready_v1") ||
+				!slices.Equal(args, []any{`"Mixed""Role"`, `Mixed"Role`}) {
+				t.Fatal("expected the product readiness probe with the exact runtime role")
+			}
+			return authorityTestRow(func(destinations ...any) error {
+				*destinations[0].(*bool) = ready
+				return nil
+			})
+		})
+		if err := requireProjectAuthority(t.Context(), reader, `Mixed"Role`); (err == nil) != ready {
+			t.Fatalf("project enrollment ready=%t, error=%v", ready, err)
+		}
 	}
 }
 
