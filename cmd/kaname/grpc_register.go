@@ -27,6 +27,9 @@ func registerPublicServices(srv grpc.ServiceRegistrar, svcs *services, opsRepo o
 	if svcs != nil && svcs.accountHandler != nil {
 		iamv1.RegisterAccountServiceServer(srv, svcs.accountHandler)
 	}
+	if svcs != nil && svcs.identityProviderHandler != nil {
+		iamv1.RegisterIdentityProviderServiceServer(srv, svcs.identityProviderHandler)
+	}
 	if svcs != nil && svcs.projectHandler != nil {
 		iamv1.RegisterProjectServiceServer(srv, svcs.projectHandler)
 	}

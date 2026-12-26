@@ -180,6 +180,16 @@ const (
 	OutcomeRevocationCheckFailed Outcome = "revocation-check-failed"
 	// OutcomeIssuanceFailed — аутентификация прошла, выпуск не состоялся.
 	OutcomeIssuanceFailed Outcome = "issuance-failed"
+	// OutcomeSnapshotStale — локальный снимок JWKS провайдера Р4 просрочен (stale_after).
+	OutcomeSnapshotStale Outcome = "federation-snapshot-stale"
+	// OutcomeKeyRevoked — исходный ключ провайдера Р4 находится под аварийным запретом.
+	OutcomeKeyRevoked Outcome = "federation-key-revoked"
+	// OutcomeProfileClaimMismatch — внешний JWT не прошёл профильные правила claims Р4.
+	OutcomeProfileClaimMismatch Outcome = "federation-profile-claim-mismatch"
+	// OutcomeReassignmentFenced — внешний JWT выпущен не позже барьера переназначения субъекта.
+	OutcomeReassignmentFenced Outcome = "federation-reassignment-fenced"
+	// OutcomeTargetAmbiguous — выходной адресат Р4 неоднозначен или недопустим (invalid_target).
+	OutcomeTargetAmbiguous Outcome = "federation-target-ambiguous"
 )
 
 // Outcomes возвращает закрытый словарь исходов целиком.
@@ -229,6 +239,11 @@ func Outcomes() []Outcome {
 		OutcomeOwnerUnverified,
 		OutcomeRevocationCheckFailed,
 		OutcomeIssuanceFailed,
+		OutcomeSnapshotStale,
+		OutcomeKeyRevoked,
+		OutcomeProfileClaimMismatch,
+		OutcomeReassignmentFenced,
+		OutcomeTargetAmbiguous,
 	}
 }
 

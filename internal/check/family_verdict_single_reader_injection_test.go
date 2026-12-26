@@ -45,6 +45,14 @@ type FamilyReader interface{ FamilyRevoked(jti string) (bool, error) }
 // Утверждения — ключи отсечки: закрытый перечень клиентов.
 var subjectClaims = []string{"kaname_user_token_id", "kaname_sa_key_id"}
 
+const (
+	claimAccountID        = "kaname_account_id"
+	claimFedMode          = "kaname_fed_mode"
+	claimFedProviderID    = "kaname_fed_provider_id"
+	claimFedPolicyVersion = "kaname_fed_policy_version"
+	claimFedSourceKeyID   = "kaname_fed_source_key_id"
+)
+
 func Keys(claims jwt.MapClaims) []string {
 	_, _ = claims[owner.ClaimPrincipalType], claims[owner.ClaimPrincipalID]
 	var out []string
@@ -64,6 +72,7 @@ func FamilyRevoked(r FamilyReader, jti string) (bool, error) { return r.FamilyRe
 func Revoked(r FamilyReader, claims jwt.MapClaims) (bool, error) {
 	_ = Keys(claims)
 	jti, _ := claims["jti"].(string)
+	_, _, _, _, _ = claims[claimAccountID], claims[claimFedMode], claims[claimFedProviderID], claims[claimFedPolicyVersion], claims[claimFedSourceKeyID]
 	return FamilyRevoked(r, jti)
 }
 `

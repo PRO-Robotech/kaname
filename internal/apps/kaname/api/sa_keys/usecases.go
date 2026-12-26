@@ -51,6 +51,7 @@ import (
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 // ───────────────── Port interfaces ─────────────────
@@ -122,6 +123,9 @@ type IssueSAKeyUseCase struct {
 	opsRepo             operations.Repo
 	issueWriter         IssueWriter
 	requiresIssueWriter bool
+	workloadFed         ProviderRefStore
+	providerRefWriter   ProviderRefIssueWriter
+	providerRefGrant    ProviderRefGrantChecker
 	// trustedIssuers — писатель нашего перечня доверенных издателей. Nil на
 	// федеративной выдаче — ОТКАЗ, а не «пропустить»: ключ, чей перечень не
 	// записан, не примет никого, и выдача ответила бы успехом на невыполнимое.
@@ -180,6 +184,18 @@ func (u *IssueSAKeyUseCase) WithLogger(l *slog.Logger) *IssueSAKeyUseCase {
 	return u
 }
 
+// WithWorkloadFederation wires the R4 PROVIDER_REF binding store.
+func (u *IssueSAKeyUseCase) WithWorkloadFederation(s ProviderRefStore) *IssueSAKeyUseCase {
+	u.workloadFed = s
+	return u
+}
+
+// WithProviderRefGrantChecker wires the Grant checker for PROVIDER_REF issuance.
+func (u *IssueSAKeyUseCase) WithProviderRefGrantChecker(c ProviderRefGrantChecker) *IssueSAKeyUseCase {
+	u.providerRefGrant = c
+	return u
+}
+
 // NewIssueSAKeyUseCase constructs.
 func NewIssueSAKeyUseCase(r SAClientRepo, tx service.TxBeginner, ops operations.Repo) *IssueSAKeyUseCase {
 	return &IssueSAKeyUseCase{
@@ -233,6 +249,13 @@ type IssueInput struct {
 	// сохраняется, пустые элементы снимаются, повторы схлопываются. Пустой
 	// перечень = сужения не объявлено; действует перечень посадки.
 	Audience []string
+
+	// FederatedReference binds a FEDERATED PROVIDER_REF credential to an
+	// account-scoped R4 external issuer policy version and digest.
+	FederatedReference *iamv1.FederatedReference
+	// ReplacesKeyID atomically replaces an existing PROVIDER_REF credential on
+	// the same ServiceAccount, provider, and subject without consuming an extra quota slot.
+	ReplacesKeyID domain.SAOAuthClientID
 }
 
 // Execute returns a started Operation.
@@ -258,9 +281,25 @@ func (u *IssueSAKeyUseCase) Execute(ctx context.Context, in IssueInput) (*operat
 	}
 	// Вид разрешается СИНХРОННО, до любой записи. У служебной учётки
 	// федеративный вид достижим — поле, которым он задаётся, у неё есть.
-	kind, kerr := domain.ResolveIssuedKind(in.CredentialKind, len(in.TrustedSubjects) > 0, true)
+	if in.FederatedReference != nil && len(in.TrustedSubjects) > 0 {
+		return nil, status.Error(codes.InvalidArgument, "trusted_subjects and federated_reference are mutually exclusive")
+	}
+	if in.ReplacesKeyID != "" && in.FederatedReference == nil {
+		return nil, status.Error(codes.InvalidArgument, "replaces_key_id requires federated_reference")
+	}
+	kind, kerr := domain.ResolveIssuedKind(in.CredentialKind, len(in.TrustedSubjects) > 0 || in.FederatedReference != nil, true)
 	if kerr != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", kerr)
+	}
+	if in.FederatedReference != nil {
+		if err := validateProviderRefIssueInput(in, kind); err != nil {
+			return nil, err
+		}
+		if in.ReplacesKeyID != "" {
+			if err := shared.ValidateResourceID(string(in.ReplacesKeyID), domain.PrefixSAOAuthClient, "sa key"); err != nil {
+				return nil, err
+			}
+		}
 	}
 	// Срок переводится в длительность ОДИН раз и без заворота: срок сверх
 	// представимого заворачивался в ноль («срок не назван»), в отрицательное
@@ -392,6 +431,14 @@ func (u *IssueSAKeyUseCase) Execute(ctx context.Context, in IssueInput) (*operat
 	// principal (anti-spoofing, acceptance 5.2-40), never a request-body field.
 	actor := authzguard.PrincipalUserID(ctx)
 
+	if in.FederatedReference != nil {
+		principal := operations.PrincipalFromContext(ctx)
+		operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+			ctx = operations.WithPrincipal(ctx, principal)
+			return u.doIssueProviderRef(ctx, keyID, in, actor)
+		})
+		return &op, nil
+	}
 	if len(in.TrustedSubjects) > 0 {
 		// Федеративное удостоверение не содержит одноразового материала.
 		operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
@@ -694,12 +741,20 @@ type RevokeSAKeyUseCase struct {
 	audit auditEmitter
 	// logger — reader of the mapped-error detail (mapPGErrLogged). nil → the
 	// process default.
-	logger *slog.Logger
+	logger      *slog.Logger
+	workloadFed ProviderRefStore
 }
 
 // NewRevokeSAKeyUseCase constructs.
 func NewRevokeSAKeyUseCase(r SAClientRepo, tx service.TxBeginner, ops operations.Repo) *RevokeSAKeyUseCase {
 	return &RevokeSAKeyUseCase{repo: r, tx: tx, opsRepo: ops}
+}
+
+// WithWorkloadFederation wires the R4 PROVIDER_REF store so revoking a
+// PROVIDER_REF credential atomically writes reassignment fences and invalidations.
+func (u *RevokeSAKeyUseCase) WithWorkloadFederation(s ProviderRefStore) *RevokeSAKeyUseCase {
+	u.workloadFed = s
+	return u
 }
 
 // WithAuditEmitter wires the durable audit_outbox emitter.
@@ -825,6 +880,22 @@ func (u *RevokeSAKeyUseCase) Execute(ctx context.Context, in RevokeInput) (*oper
 // docs/engineering/architecture/provider-mirror-column-retirement.md), so
 // there is nothing outside to remove.
 func (u *RevokeSAKeyUseCase) doRevoke(ctx context.Context, in RevokeInput, actor string) (*anypb.Any, error) {
+	if u.workloadFed != nil {
+		isProvRef, perr := u.workloadFed.IsProviderRefCredential(ctx, in.ServiceAccountID, in.KeyID)
+		if perr != nil {
+			return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Revoke.isProviderRef", perr)
+		}
+		if isProvRef {
+			fence, rerr := u.workloadFed.RevokeProviderRefBinding(ctx, in.ServiceAccountID, in.KeyID, actor, 24*time.Hour)
+			if errors.Is(rerr, workloadfed.ErrUnknownBinding) {
+				return nil, saKeyNotFound(in.KeyID)
+			}
+			if rerr != nil {
+				return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Revoke.providerRef", rerr)
+			}
+			return revokeSAKeyResponse(in.KeyID, fence.UpdatedAt)
+		}
+	}
 	tx, err := u.tx.Begin(ctx)
 	if err != nil {
 		return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Revoke.txBegin", err)
@@ -891,11 +962,26 @@ func saKeyNotFound(id domain.SAOAuthClientID) error {
 
 // ListSAKeysUseCase — sync read.
 type ListSAKeysUseCase struct {
-	repo SAClientRepo
+	repo        SAClientRepo
+	workloadFed ProviderRefStore
 }
 
 // NewListSAKeysUseCase constructs.
 func NewListSAKeysUseCase(r SAClientRepo) *ListSAKeysUseCase { return &ListSAKeysUseCase{repo: r} }
+
+// WithWorkloadFederation wires the R4 PROVIDER_REF store for metadata enrichment.
+func (u *ListSAKeysUseCase) WithWorkloadFederation(s ProviderRefStore) *ListSAKeysUseCase {
+	u.workloadFed = s
+	return u
+}
+
+// providerRefBindings returns PROVIDER_REF bindings for svaID indexed by credential_id.
+func (u *ListSAKeysUseCase) providerRefBindings(ctx context.Context, svaID domain.ServiceAccountID) (map[string]workloadfed.SubjectBinding, error) {
+	if u.workloadFed == nil || svaID == "" {
+		return nil, nil
+	}
+	return u.workloadFed.GetSubjectBindingsBySA(ctx, svaID)
+}
 
 // ListInput — sanitized.
 type ListInput struct {

@@ -35,6 +35,7 @@ func TestRefusal_OneRecordOfTheDeclaredLevelPerOutcome(t *testing.T) {
 	}
 	issuerSide := map[clientassertion.Outcome]bool{
 		clientassertion.OutcomeAudienceNotAllowed:    true,
+		clientassertion.OutcomeTargetAmbiguous:       true,
 		clientassertion.OutcomeClientExpired:         true,
 		clientassertion.OutcomeOwnerNotActive:        true,
 		clientassertion.OutcomeOwnerRevoked:          true,

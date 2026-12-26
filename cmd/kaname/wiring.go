@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"log/slog"
@@ -29,6 +30,7 @@ import (
 	grantdelegationapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/grant_delegation"
 	groupapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
+	identityproviderapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/identity_provider"
 	identityquotaapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/identityquota"
 	interactiveclientapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/interactive_client"
 	internaliamapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
@@ -52,6 +54,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 	"github.com/PRO-Robotech/kaname/internal/observability/metrics"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
@@ -75,8 +78,9 @@ type services struct {
 	accessKeyHandler *access_keys.Handler
 	// humanSessionHandler — InternalHumanSessionService.Resolve (Ф3). Ставится
 	// корнем ПОСЛЕ сборки: полоса входа строится отдельно, на каждом старте.
-	humanSessionHandler *humansession.Handler
-	accountHandler      *accountapp.Handler
+	humanSessionHandler     *humansession.Handler
+	accountHandler          *accountapp.Handler
+	identityProviderHandler *identityproviderapp.Handler
 	// Те же Update UC, которые уже переданы публичным handlers.
 	// Эти же семь UC уже переданы actual public handlers.
 	accountCreate                *accountapp.CreateAccountUseCase
@@ -393,6 +397,25 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		rsabReconciler = rsabReconciler.WithSizeRecorder(bindingSizeRecorder)
 	}
 
+	workloadFedRepo := kanamepg.NewWorkloadFederationRepo(pool)
+	humanFreshness := kanamepg.NewHumanSessionFreshness(pool)
+	loginMethods := kanamepg.NewLoginMethodRepo(pool)
+
+	// IdentityProviderService — единый ресурс провайдеров идентичности уровня
+	// аккаунта (purpose=WORKLOAD | HUMAN_LOGIN, kaname#1185, kaname#1186, kaname#1194, ADR-0008).
+	// Браузерный runtime входа HUMAN_LOGIN (kaname#1194) намеренно выключен (:enable fail-closed).
+	identityProviderHandler := identityproviderapp.NewHandler(identityproviderapp.Config{
+		Store:                    workloadFedRepo,
+		Accounts:                 accountOwnerReader{repo: kanameRepo},
+		OpsRepo:                  opsRepo,
+		Relations:                relationStore,
+		Freshness:                humanFreshness,
+		FreshnessWindow:          cfg.AuthN.SelfServiceFreshness,
+		WebAuthn:                 loginMethods,
+		PublicBaseURL:            cfg.AuthN.TokenSigning.Issuer,
+		HumanLoginRuntimeEnabled: false,
+	})
+
 	// AccountService.
 	accountCreate := accountapp.NewCreateAccountUseCase(kanameRepo, opsRepo).
 		RequireAccountCreationAuthority().
@@ -408,9 +431,14 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		// такой же провязки здесь путь iam имел только совместно коммитимое событие
 		// сверки, поэтому задержка отзыва равнялась глубине очереди сверки FIFO —
 		// измерено 7м30с в очереди плюс 65с обхода до исчезновения кортежа.
-		WithObjectReconciler(rsabReconciler)
-	accountDelete := accountapp.NewDeleteAccountUseCase(kanameRepo, opsRepo)
-	accountGet := accountapp.NewGetAccountUseCase(views).WithRelationStore(relationStore)
+		WithObjectReconciler(rsabReconciler).
+		WithWorkloadFederation(workloadFedRepo).
+		WithFreshness(humanFreshness, cfg.AuthN.SelfServiceFreshness)
+	accountDelete := accountapp.NewDeleteAccountUseCase(kanameRepo, opsRepo).
+		WithWorkloadFederation(workloadFedRepo)
+	accountGet := accountapp.NewGetAccountUseCase(views).
+		WithRelationStore(relationStore).
+		WithWorkloadFederation(workloadFedRepo)
 	// listScanRec — съём стоимости страницы для списков с добором (kacho#653).
 	// Один экземпляр на сборку: гистограммы размечены видом ресурса.
 	listScanRec := metricsReg.NewListScanRecorder()
@@ -1099,6 +1127,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	return &services{
 		subscriptionDoor:             relationStore,
 		accountHandler:               accountHandler,
+		identityProviderHandler:      identityProviderHandler,
 		accountCreate:                accountCreate,
 		accountDelete:                accountDelete,
 		projectCreate:                projectCreate,
@@ -1265,6 +1294,8 @@ func buildSAKeysHandler(pool *pgxpool.Pool, opsRepo operations.Repo, cfg config.
 	// изменением отображения ключа (запрет #10). Полезная нагрузка не несёт ключевого материала.
 	auditEmitter := kanamepg.NewAuditOutboxEmitter(pool)
 
+	workloadFedRepo := kanamepg.NewWorkloadFederationRepo(pool)
+
 	issueUC := sakeysapp.NewIssueSAKeyUseCase(saClientRepo, kanamepg.NewPoolTxBeginner(pool), opsRepo)
 	// Есть ли у посадки токен-эндпоинт — решается ЗДЕСЬ, в единственном месте
 	// сборки: это свойство посадки, и use-case его не выводит.
@@ -1274,6 +1305,7 @@ func buildSAKeysHandler(pool *pgxpool.Pool, opsRepo operations.Repo, cfg config.
 	// Перечень доверенных издателей федеративного ключа — НАША таблица (kacho#1124):
 	// писатель провязан здесь, читает её проверка утверждения на пути запроса.
 	issueUC.WithTrustedIssuerWriter(kanamepg.NewTrustedIssuerRepo(pool))
+	issueUC.WithWorkloadFederation(workloadFedRepo)
 	issueUC.WithAuditEmitter(auditEmitter)
 	// Ограничение срока машинного удостоверения. Ключ служебной учётки — то,
 	// чем аутентифицируется машина, а машинные субъекты освобождены от
@@ -1284,9 +1316,10 @@ func buildSAKeysHandler(pool *pgxpool.Pool, opsRepo operations.Repo, cfg config.
 	issueUC.MaxTTL = cfg.AuthN.SAKeyMaxTTL
 	issueUC.WithLogger(logger)
 	revokeUC := sakeysapp.NewRevokeSAKeyUseCase(saClientRepo, kanamepg.NewPoolTxBeginner(pool), opsRepo)
+	revokeUC.WithWorkloadFederation(workloadFedRepo)
 	revokeUC.WithAuditEmitter(auditEmitter)
 	revokeUC.WithLogger(logger)
-	listKeysUC := sakeysapp.NewListSAKeysUseCase(saClientRepo)
+	listKeysUC := sakeysapp.NewListSAKeysUseCase(saClientRepo).WithWorkloadFederation(workloadFedRepo)
 
 	// Посадка контура печатается ВСЕГДА: оператору, разбирающему выдачу, это
 	// первое, что нужно знать.
@@ -1412,4 +1445,21 @@ func inviteMailRateLimit(cfg config.Config) outboxtypes.InviteMailRateLimit {
 		MaxPerWindow: cfg.Invite.MailRateLimit.MaxPerWindow,
 		Window:       cfg.Invite.MailRateLimit.Window,
 	}
+}
+
+type accountOwnerReader struct {
+	repo kanamerepo.Repository
+}
+
+func (a accountOwnerReader) GetAccountOwner(ctx context.Context, accountID domain.AccountID) (domain.UserID, error) {
+	rd, err := a.repo.Reader(ctx)
+	if err != nil {
+		return "", err
+	}
+	acct, err := rd.Accounts().Get(ctx, accountID)
+	_ = rd.Rollback(ctx)
+	if err != nil {
+		return "", err
+	}
+	return acct.OwnerUserID, nil
 }

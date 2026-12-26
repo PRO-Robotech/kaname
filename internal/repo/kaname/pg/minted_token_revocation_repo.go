@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 // MintedTokenRevocationRepo — хранилище отзывов токенов, отчеканенных
@@ -230,4 +231,91 @@ DELETE FROM kaname.minted_token_revocations
 	}
 	n := tag.RowsAffected()
 	return n, n == int64(batch), nil
+}
+
+// federationChainActiveSQL verifies the entire active R4 workload federation
+// chain (provider -> policy -> source key [without emergency revocation] ->
+// binding -> PROVIDER_REF credential -> enabled SA -> account) in one query.
+// Routine key rotation removes a key from the active snapshot for NEW exchanges
+// without inserting an emergency revocation row, so existing unexpired tokens
+// minted from K1 continue passing until exp.
+const federationChainActiveSQL = `
+SELECT EXISTS (
+    SELECT 1
+      FROM kaname.external_issuers i
+      JOIN kaname.accounts a
+        ON a.id = i.account_id
+      JOIN kaname.active_account_ids aa
+        ON aa.account_id = a.id
+      JOIN kaname.external_issuer_policies p
+        ON p.provider_id = i.id
+       AND p.version = $2
+       AND p.account_id = i.account_id
+      JOIN kaname.external_issuer_keys k
+        ON k.provider_id = i.id
+       AND k.id = $3
+      JOIN kaname.federated_subject_bindings b
+        ON b.credential_id = $4
+       AND b.provider_id = i.id
+       AND b.policy_version = p.version
+       AND b.policy_digest = p.digest
+       AND b.account_id = i.account_id
+       AND b.sva_id = $5
+      JOIN kaname.service_account_oauth_clients c
+        ON c.id = b.credential_id
+       AND c.sva_id = b.sva_id
+       AND c.credential_kind = 'FEDERATED'
+       AND c.trust_format = 'PROVIDER_REF'
+      JOIN kaname.service_accounts sa
+        ON sa.id = b.sva_id
+       AND sa.account_id = i.account_id
+     WHERE i.id = $1
+       AND i.account_id = $6
+       AND i.purpose = 'WORKLOAD'
+       AND i.state = 'ACTIVE'
+       AND (i.not_after IS NULL OR clock_timestamp() < i.not_after)
+       AND (p.not_after IS NULL OR clock_timestamp() < p.not_after)
+       AND (b.not_after IS NULL OR clock_timestamp() < b.not_after)
+       AND (c.expires_at IS NULL OR clock_timestamp() < c.expires_at)
+       AND sa.enabled = TRUE
+       AND (
+           i.profile <> 'IORI'
+           OR EXISTS (
+               SELECT 1
+                 FROM kaname.iori_workload_enrollments e
+                WHERE e.cluster_id = b.profile_constraints->'iori'->>'cluster_id'
+                  AND e.account_id = i.account_id
+                  AND e.application_id = b.profile_constraints->'iori'->>'application_id'
+                  AND e.provider_id = i.id
+                  AND e.policy_version = p.version
+                  AND e.namespace_uid = b.profile_constraints->'iori'->>'namespace_uid'
+                  AND e.service_account_uid = b.profile_constraints->'iori'->>'service_account_uid'
+                  AND e.revoked_at IS NULL
+                  AND clock_timestamp() < e.confirmed_until
+           )
+       )
+       AND NOT EXISTS (
+           SELECT 1
+             FROM kaname.external_issuer_key_revocations kr
+            WHERE kr.provider_id = i.id
+              AND (kr.key_id = k.id OR kr.thumbprint_sha256 = k.thumbprint_sha256)
+       )
+)`
+
+// FederationChainActive implements tokenrevocation.FederationChainReader on
+// primary PostgreSQL.
+func (r *MintedTokenRevocationRepo) FederationChainActive(ctx context.Context, ref workloadfed.ChainRef) (bool, error) {
+	if ref.Mode != workloadfed.ModeR4ProviderRef || ref.ProviderID == "" || ref.PolicyVersion < 1 ||
+		ref.SourceKeyID == "" || ref.CredentialID == "" || ref.SvaID == "" || ref.AccountID == "" {
+		return false, nil
+	}
+	var active bool
+	err := r.pool.QueryRow(ctx, federationChainActiveSQL,
+		ref.ProviderID, ref.PolicyVersion, ref.SourceKeyID,
+		ref.CredentialID, ref.SvaID, ref.AccountID,
+	).Scan(&active)
+	if err != nil {
+		return false, wrapPgErr(err, "FederationChainRevocation", ref.CredentialID)
+	}
+	return active, nil
 }

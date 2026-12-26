@@ -67,6 +67,24 @@ func (s *stubFGA) Check(_ context.Context, subject, relation, object string) (bo
 	return ok, nil
 }
 
+func (s *stubFGA) CheckWithContext(ctx context.Context, subject, relation, object string, _ map[string]any) (bool, error) {
+	return s.Check(ctx, subject, relation, object)
+}
+
+func (s *stubFGA) BatchCheckWithContext(_ context.Context, subject, relation string, objects []string, _ map[string]any) ([]bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]bool, len(objects))
+	for i, obj := range objects {
+		_, out[i] = s.store[subject+"|"+relation+"|"+obj]
+	}
+	return out, nil
+}
+
+func (s *stubFGA) ListSubjects(context.Context, string, string, string, int, string) ([]string, string, error) {
+	return nil, "", nil
+}
+
 var _ clients.RelationStore = (*stubFGA)(nil)
 
 // authzAcctRepo — fake Repo that stubs Accounts().Get with a fixed owner.

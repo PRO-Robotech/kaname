@@ -26,11 +26,46 @@
 
 Действия на издателе привязаны к полномочиям на Account. Делегирование в пределах конкретного SA проходит через контроль выдачи SAKey. Ролевой словарь и тип входящего субъекта определяются действующими манифестом и FGA-моделью. [Привязки субъектов](02-subject-bindings.md)
 
-## Контракт управления
+## Контракт управления (`IdentityProviderService` и совместимость `Account`)
+
+Основной контракт управления регистрациями доверия на уровне аккаунта — самостоятельная служба `IdentityProviderService` (`proto/kaname/cloud/iam/v1/identity_provider_service.proto`, [kaname#1185](https://github.com/PRO-Robotech/kaname/issues/1185), [kaname#1194](https://github.com/PRO-Robotech/kaname/issues/1194)):
+
+- `POST /iam/v1/identityProviders` (`Create`) — создаёт регистрацию с обязательным неизменяемым `purpose = WORKLOAD | HUMAN_LOGIN` и ровно одной ветвью конфигурации (`workload` для `WORKLOAD`; `oidc` или `saml` для `HUMAN_LOGIN`), а также опциональным `transportTrust.origins[]` (`SYSTEM` или изолированный `CUSTOM_CA` с публичными `caCertificatesPem`).
+- `GET /iam/v1/identityProviders?accountId=...&purpose=...&pageSize=...&pageToken=...` (`List`) и `GET /iam/v1/identityProviders/{provider_id}` (`Get`) — возвращают `id`, `purpose`, `state`, `readiness`, `etag`, `objectRevision`, `configRevision`, `trustEpoch`, `transportTrust` (отпечатки SHA-256) и `lastTest`. Токен продолжения `pageToken` криптографически привязан к аккаунту, вызывающему, сессии/удостоверению, фильтру `purpose` и размеру страницы.
+- `POST /iam/v1/identityProviders/{provider_id}:test` (`Test`) — изолированно проверяет TLS (`transportTrust.origins[]`), метаданные и ключи без создания пользовательской сессии и сохраняет `lastTest`.
+- Команды по ID с `expectedEtag` CAS и `idempotencyKey`: `:preparePolicy`, `:revokeKey` (только `WORKLOAD`), `:updateConfig`, `:enable` (для `HUMAN_LOGIN` fail-closed `FAILED_PRECONDITION` до включения браузерного runtime в `kaname#1194`), `:disable`, `:retire`. Каждая операция имеет собственный тип метаданных (`CreateIdentityProviderMetadata`, `PrepareIdentityProviderPolicyMetadata`, `RevokeIdentityProviderKeyMetadata`, `UpdateIdentityProviderConfigMetadata`, `EnableIdentityProviderMetadata`, `DisableIdentityProviderMetadata`, `RetireIdentityProviderMetadata`).
+- **Разделение прав и процедур:** `WORKLOAD`-запись требует человека, свежую ACR2, `account#v_update` и `owner` или `super_admin` (повторно подтверждается на primary внутри транзакции). `HUMAN_LOGIN`-запись требует владельца аккаунта и свежий WebAuthn (`ACR >= 3` + зарегистрированный ключ доступа). В `SAKey.Issue` и обмене RFC 8693 допускаются исключительно провайдеры с `purpose = WORKLOAD` того же аккаунта.
+
+Пример создания `WORKLOAD` `IdentityProvider`:
+
+```json
+{
+  "accountId": "acc0123456789abcdef0",
+  "name": "prod-eu-kubernetes",
+  "purpose": "WORKLOAD",
+  "idempotencyKey": "create-prod-eu-k8s-1",
+  "workload": {
+    "issuer": "https://oidc.cluster.example/cluster-17",
+    "profile": "KUBERNETES",
+    "trustMode": "MANAGED_PUSH",
+    "sourceConfig": {
+      "source_ref": "cluster-17-signing-keys",
+      "publisher_san": "spiffe://kaname.local/ns/kaname/sa/kaname"
+    },
+    "allowedAlgorithms": ["RS256", "ES256"],
+    "maxJwtLifetimeSeconds": 3600,
+    "maxAccessTokenTtlSeconds": 300
+  }
+}
+```
+
+### Совместимость с `Account.Get` и `Account.Update`
+
+Прежний контракт `Account.Get` / `Account.Update` сохранён как слой совместимости поверх того же хранилища, команд, `ETag`, `Operation` и аудита (строго для `purpose = WORKLOAD`; `HUMAN_LOGIN` никогда не возвращается и не изменяется через `Account`):
 
 `GET /iam/v1/accounts/{accountId}` принимает явную выборку `externalIssuers` с `pageSize`, `pageToken` и необязательным фильтром `providerId`. В ответе Account появляется страница с `items` и `nextPageToken`. Токен продолжения привязан к аккаунту и параметрам выборки. Элемент содержит ID, профиль, точный `issuer`, `assertionAudience`, статусы и сроки политик, их отпечатки, поколение и давность применённого снимка, публичные отпечатки ключей и `etag`. Поля доверия доступны через явную выборку в Get и при завершении соответствующей операции изменения. [Account.Get и его текущий запрос](https://github.com/PRO-Robotech/kaname/blob/6d22ecaf74f0ac15e9ccb46d7b92f0a8dd8f95f7/proto/kaname/cloud/iam/v1/account_service.proto#L18-L34)
 
-`PATCH /iam/v1/accounts/{accountId}` принимает ровно одну команду в `externalIssuerChange`. Маска должна содержать ровно это поле. Пустая маска, передача команды с другими полями обновления или две команды в одном запросе возвращают `INVALID_ARGUMENT`. Асинхронная операция сохраняет штатный тип ответа `Account` с результатом команды в дополнительном поле `externalIssuerChangeResult`. Результат защищён проверками чтения операции, в метаданных находятся только необходимые идентификаторы. [Текущий контракт Account.Update](https://github.com/PRO-Robotech/kaname/blob/6d22ecaf74f0ac15e9ccb46d7b92f0a8dd8f95f7/proto/kaname/cloud/iam/v1/account_service.proto#L90-L103), [поля UpdateAccountRequest](https://github.com/PRO-Robotech/kaname/blob/6d22ecaf74f0ac15e9ccb46d7b92f0a8dd8f95f7/proto/kaname/cloud/iam/v1/account_service.proto#L242-L268)
+`PATCH /iam/v1/accounts/{accountId}` принимает ровно одну команду в `externalIssuerChange` (и отказывает, если `preparePolicy` попытался бы молча сбросить настроенный `transportTrust` провайдера). Маска должна содержать ровно это поле. Пустая маска, передача команды с другими полями обновления или две команды в одном запросе возвращают `INVALID_ARGUMENT`. Асинхронная операция сохраняет штатный тип ответа `Account` с результатом команды в дополнительном поле `externalIssuerChangeResult`. Результат защищён проверками чтения операции, в метаданных находятся только необходимые идентификаторы. [Текущий контракт Account.Update](https://github.com/PRO-Robotech/kaname/blob/6d22ecaf74f0ac15e9ccb46d7b92f0a8dd8f95f7/proto/kaname/cloud/iam/v1/account_service.proto#L90-L103), [поля UpdateAccountRequest](https://github.com/PRO-Robotech/kaname/blob/6d22ecaf74f0ac15e9ccb46d7b92f0a8dd8f95f7/proto/kaname/cloud/iam/v1/account_service.proto#L242-L268)
 
 ```json
 {

@@ -82,6 +82,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/failurewindow"
 	"github.com/PRO-Robotech/kaname/internal/handler/methodrefusal"
 	"github.com/PRO-Robotech/kaname/internal/tokensigner"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 // exchangePath — объявленный путь эндпоинта.
@@ -112,6 +113,15 @@ type Verifier interface {
 // Issuer — порт выдачи.
 type Issuer interface {
 	Issue(ctx context.Context, in client_token.Input) (client_token.Output, clientassertion.Outcome, error)
+}
+
+// WorkloadExchangeLane — полоса RFC 8693 workload token exchange (Р4,
+// kaname#1186). Когда не задана (nil), вид выдачи
+// `urn:ietf:params:oauth:grant-type:token-exchange` считается выключенным и
+// получает `unsupported_grant_type`.
+type WorkloadExchangeLane interface {
+	Exchange(ctx context.Context, in client_token.WorkloadExchangeInput) (
+		client_token.WorkloadExchangeOutput, clientassertion.Outcome, time.Duration, error)
 }
 
 // CeremonyLane — полосы церемонии OAuth на этом же эндпоинте:
@@ -165,6 +175,9 @@ type Config struct {
 	// корня либо выключенный вне боевого режима эндпоинт), и её виды выдачи —
 	// вне перечня.
 	Ceremony CeremonyLane
+	// WorkloadExchange — полоса RFC 8693 обмена токенов нагрузок (Р4). nil —
+	// флаг выключен, и grant_type token-exchange отвечает unsupported_grant_type.
+	WorkloadExchange WorkloadExchangeLane
 	// FailedProofs — окно отказов доказательства клиента на источник (П3).
 	// ОБЯЗАТЕЛЬНО: эндпоинт без него не решал бы П3 ни разу.
 	FailedProofs *failurewindow.Window
@@ -303,15 +316,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// (3) Вид выдачи — из ЗАКРЫТОГО перечня. «Прочее» не является корзиной
-	// приёма: машинные виды названы поимённо, виды церемонии — словом полосы, а
-	// всё остальное отвергается здесь.
+	// приёма: машинные виды названы поимённо, виды церемонии — словом полосы,
+	// Р4 token-exchange — только когда полоса включена, а всё остальное
+	// отвергается здесь.
 	grantType := r.PostForm.Get("grant_type")
 	ceremonyGrant := h.cfg.Ceremony != nil && slices.Contains(h.cfg.Ceremony.Grants(), grantType)
-	if !ceremonyGrant && grantType != tokenpolicy.GrantTypeClientCredentials &&
+	workloadExchangeGrant := h.cfg.WorkloadExchange != nil && grantType == workloadfed.RFC8693GrantExchange
+	if !ceremonyGrant && !workloadExchangeGrant && grantType != tokenpolicy.GrantTypeClientCredentials &&
 		grantType != tokenpolicy.GrantTypeJWTBearer {
 		h.count(clientassertion.OutcomeUnsupportedGrantType)
 		writeJSON(w, http.StatusBadRequest, errorBody("unsupported_grant_type"))
 		return
+	}
+
+	var workloadIn client_token.WorkloadExchangeInput
+	if workloadExchangeGrant {
+		parsed, outcome, ok := parseWorkloadExchangeForm(r)
+		if !ok {
+			h.count(outcome)
+			writeJSON(w, http.StatusBadRequest, errorBody("invalid_request"))
+			return
+		}
+		workloadIn = parsed
 	}
 
 	// (3а) П3 — отказы доказательства клиента с этого источника. Раньше
@@ -323,7 +349,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// (3б) П1 — потолок одновременных обменов, все четыре вида выдачи, ДО
+	// (3б) П1 — потолок одновременных обменов, все виды выдачи, ДО
 	// проверки: всё, что ниже, обращается к хранилищам и сверяет подпись либо
 	// секрет, и обмен сверх потолка до этого не доходит.
 	select {
@@ -341,6 +367,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if h.cfg.Ceremony.ServeGrant(w, r, grantType) == LaneProofRefused {
 			h.cfg.FailedProofs.Record(source)
 		}
+		return
+	}
+
+	if workloadExchangeGrant {
+		h.serveWorkloadExchange(w, r, source, workloadIn)
 		return
 	}
 
@@ -400,6 +431,91 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// parseWorkloadExchangeForm validates the strict RFC 8693 HTTP form contract
+// before any pacing, DB lookup, or signature verification runs.
+func parseWorkloadExchangeForm(r *http.Request) (client_token.WorkloadExchangeInput, clientassertion.Outcome, bool) {
+	if r.URL.RawQuery != "" {
+		return client_token.WorkloadExchangeInput{}, clientassertion.OutcomeMalformedRequest, false
+	}
+	for k, vals := range r.PostForm {
+		switch k {
+		case "grant_type", "subject_token_type", "subject_token", "requested_token_type", "audience":
+			if len(vals) != 1 {
+				if k == "subject_token" {
+					return client_token.WorkloadExchangeInput{}, clientassertion.OutcomeMultipleAssertions, false
+				}
+				return client_token.WorkloadExchangeInput{}, clientassertion.OutcomeMalformedRequest, false
+			}
+		default:
+			// Reject mixed grant params (assertion, client_assertion, client_assertion_type)
+			// and out-of-scope RFC 8693 params (actor_token, actor_token_type, resource, scope).
+			return client_token.WorkloadExchangeInput{}, clientassertion.OutcomeMalformedRequest, false
+		}
+	}
+
+	subjectTokenTypeVals := r.PostForm["subject_token_type"]
+	if len(subjectTokenTypeVals) != 1 || subjectTokenTypeVals[0] != workloadfed.RFC8693SubjectJWT {
+		return client_token.WorkloadExchangeInput{}, clientassertion.OutcomeMalformedRequest, false
+	}
+	subjectTokenVals := r.PostForm["subject_token"]
+	if len(subjectTokenVals) != 1 || subjectTokenVals[0] == "" || len(subjectTokenVals[0]) > workloadfed.MaxSubjectTokenBytes {
+		return client_token.WorkloadExchangeInput{}, clientassertion.OutcomeMalformedRequest, false
+	}
+	if reqTypeVals, present := r.PostForm["requested_token_type"]; present {
+		if len(reqTypeVals) != 1 || reqTypeVals[0] != workloadfed.RFC8693IssuedAccess {
+			return client_token.WorkloadExchangeInput{}, clientassertion.OutcomeMalformedRequest, false
+		}
+	}
+	var requestedAud string
+	if audVals, present := r.PostForm["audience"]; present {
+		if len(audVals) != 1 || audVals[0] == "" {
+			return client_token.WorkloadExchangeInput{}, clientassertion.OutcomeMalformedRequest, false
+		}
+		requestedAud = audVals[0]
+	}
+
+	return client_token.WorkloadExchangeInput{
+		SubjectToken:      subjectTokenVals[0],
+		RequestedAudience: requestedAud,
+		Confirmation:      confirmationFrom(r),
+	}, "", true
+}
+
+func (h *Handler) serveWorkloadExchange(
+	w http.ResponseWriter,
+	r *http.Request,
+	source string,
+	in client_token.WorkloadExchangeInput,
+) {
+	out, outcome, retryAfter, err := h.cfg.WorkloadExchange.Exchange(r.Context(), in)
+	if err != nil {
+		switch {
+		case outcome == clientassertion.OutcomeClientPaceExceeded:
+			h.count(clientassertion.OutcomeClientPaceExceeded)
+			writeRetryLater(w, retryAfter)
+		case outcome == clientassertion.OutcomeTargetAmbiguous || outcome == clientassertion.OutcomeAudienceNotAllowed:
+			h.refuse(r, outcome, err)
+			writeJSON(w, http.StatusBadRequest, errorBody("invalid_target"))
+		case clientassertion.OurSide(outcome):
+			h.refuse(r, outcome, err)
+			writeJSON(w, http.StatusServiceUnavailable, errorBody("temporarily_unavailable"))
+		default:
+			h.refuse(r, outcome, err)
+			h.cfg.FailedProofs.Record(source)
+			writeJSON(w, http.StatusBadRequest, errorBody("invalid_request"))
+		}
+		return
+	}
+
+	h.count(clientassertion.OutcomeAccepted)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_token":      out.AccessToken,
+		"issued_token_type": out.IssuedTokenType,
+		"token_type":        out.TokenType,
+		"expires_in":        out.ExpiresIn,
+	})
+}
+
 // outcomeMalformedGrantForm — внутренний признак «форма запроса не та».
 //
 // Не значение закрытого словаря исходов: у того словаря каждое значение несёт
@@ -415,8 +531,9 @@ const outcomeMalformedGrantForm clientassertion.Outcome = "\x00malformed-grant-f
 func (h *Handler) authenticate(r *http.Request, grantType string) (clientassertion.Result, error) {
 	switch grantType {
 	case tokenpolicy.GrantTypeJWTBearer:
-		// Параметры полосы клиента здесь не принимаются вовсе.
-		if len(r.PostForm["client_assertion"]) != 0 || len(r.PostForm["client_assertion_type"]) != 0 {
+		// Параметры полосы клиента и RFC 8693 здесь не принимаются вовсе.
+		if len(r.PostForm["client_assertion"]) != 0 || len(r.PostForm["client_assertion_type"]) != 0 ||
+			len(r.PostForm["subject_token"]) != 0 || len(r.PostForm["subject_token_type"]) != 0 {
 			return clientassertion.Result{Outcome: outcomeMalformedGrantForm},
 				errFormMismatch
 		}
@@ -430,10 +547,9 @@ func (h *Handler) authenticate(r *http.Request, grantType string) (clientasserti
 		return h.verifier.VerifyFederated(r.Context(), values[0])
 
 	default: // tokenpolicy.GrantTypeClientCredentials — проверен вызывающим.
-		// Зеркально: одиночный параметр федеративной полосы здесь не
-		// принимается. Запрет симметричен, потому что и предмет его
-		// симметричен: выбирать проверку не вправе ни один вид выдачи.
-		if len(r.PostForm["assertion"]) != 0 {
+		// Зеркально: параметры федеративных полос здесь не принимаются.
+		if len(r.PostForm["assertion"]) != 0 ||
+			len(r.PostForm["subject_token"]) != 0 || len(r.PostForm["subject_token_type"]) != 0 {
 			return clientassertion.Result{Outcome: outcomeMalformedGrantForm}, errFormMismatch
 		}
 		assertionValues := r.PostForm["client_assertion"]

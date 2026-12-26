@@ -24,6 +24,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/ceremonyport"
 	"github.com/PRO-Robotech/kaname/internal/tokenrevocation"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 // cutoffRule — правило выдачи и читатель правила отзыва над одной отсечкой
@@ -47,6 +48,10 @@ func (r cutoffRule) RevokedBefore(ctx context.Context, subject string) (time.Tim
 func (cutoffRule) ServiceAccountEnabled(context.Context, string) (bool, error) { return true, nil }
 
 func (cutoffRule) FamilyRevoked(context.Context, string) (bool, error) { return false, nil }
+
+func (cutoffRule) FederationChainActive(context.Context, workloadfed.ChainRef) (bool, error) {
+	return true, nil
+}
 
 // issueAfterCutoff — выпуск по гранту сессии, аутентифицированной через
 // offset/2 после отсечки, часами, идущими от момента offset после неё.

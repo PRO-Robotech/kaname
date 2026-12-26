@@ -53,6 +53,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/handler/diagnostics"
 	"github.com/PRO-Robotech/kaname/internal/handler/jwksproxyhttp"
 	"github.com/PRO-Robotech/kaname/internal/handler/tokenintrospecthttp"
+	"github.com/PRO-Robotech/kaname/internal/handler/workloadkeysethttp"
 	"github.com/PRO-Robotech/kaname/internal/issuingsource"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/observability/metrics"
@@ -66,6 +67,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/resource_mirror"
 	"github.com/PRO-Robotech/kaname/internal/restfront"
 	"github.com/PRO-Robotech/kaname/internal/tokensigner"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"golang.org/x/sync/errgroup"
@@ -1931,6 +1933,12 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 				}
 			})
 			jwksMux.Handle(tokenintrospecthttp.IntrospectPath, introspect)
+			workloadKeyset := workloadkeysethttp.NewHandler(workloadkeysethttp.Config{
+				Store:             kanamepg.NewWorkloadFederationRepo(pool),
+				RequireClientCert: true,
+				Logger:            logger.With(slog.String("component", "workload_federation_keysets")),
+			})
+			workloadKeyset.Register(jwksMux)
 		}
 		jwksProxyHandler = jwksMux
 	}
@@ -2142,6 +2150,31 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			admission.report(admissionCtx, logger)
 			return nil
 		},
+		// Р4 invalidation watcher: работает ВСЕГДА (включая остановку новых обменов
+		// WorkloadFederationExchangeEnabled=false), чтобы проверка и отзыв ранее
+		// выданных токенов федерации продолжали сходиться без разрыва (kaname#1186,
+		// ADR-0008). При временной недоступности БД OnFeedError не очищает локальный
+		// кэш человеческих церемоний (authz-failclosed), т.к. presentedcred обходит
+		// положительный кэш для токенов service_account и проверяет их напрямую
+		// fail-closed через tokenrevocation.
+		func() error {
+			if presentedReader == nil {
+				return nil
+			}
+			watcherLog := logger.With(slog.String("component", "workload_federation_invalidation_watcher"))
+			watcher := workloadfed.NewInvalidationWatcher(workloadfed.InvalidationWatcherConfig{
+				Feed:         kanamepg.NewWorkloadFederationRepo(pool),
+				PollInterval: 250 * time.Millisecond,
+				OnFlushAll:   presentedReader.InvalidateAll,
+				OnFeedError: func(err error) {
+					watcherLog.Warn("workload federation invalidation feed temporarily unreachable (SA tokens remain fail-closed via revocation store)",
+						slog.String("err", err.Error()))
+				},
+				Logger: watcherLog,
+			})
+			watcher.Run(taskCtx)
+			return nil
+		},
 		// публичный сервер gRPC
 		func() error {
 			err := grpcSrv.Serve(listener)
@@ -2176,6 +2209,15 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			return nil
 		},
 	}
+
+	// Опциональные фоновые задачи Р4 (OIDC_JWKS syncer и E05 SIEM outbox shipper).
+	// По умолчанию выключены; некорректная конфигурация отказывает в старте до открытия слушателей.
+	workloadOpsTasks, opsErr := buildWorkloadOpsTasks(taskCtx, pool, logger, os.Getenv)
+	if opsErr != nil {
+		stopSurfaces()
+		return startupFailureAt(opsErr)
+	}
+	tasks = append(tasks, workloadOpsTasks...)
 
 	// Не-gRPC поверхности. Порты привязываются ЗДЕСЬ, до постановки задач:
 	// занятый адрес есть ошибка посадки, и узнать о ней надо до того, как процесс

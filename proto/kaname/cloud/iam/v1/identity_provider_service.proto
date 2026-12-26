@@ -1,0 +1,300 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package kaname.cloud.iam.v1;
+
+import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
+import "corelib/api/v1/operation.proto";
+import "corelib/operation/operation.proto";
+import "corelib/authz/v1/authz_options.proto";
+import "kaname/cloud/iam/v1/identity_provider.proto";
+
+option go_package = "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1";
+
+// IdentityProviderService manages account-scoped external trust registrations
+// separated by mandatory immutable purpose (WORKLOAD vs HUMAN_LOGIN).
+//
+// Authorization is enforced in-handler (`HANDLER_DECIDES`):
+//   - Get / List: Account.Get (`account#v_get`) + SAKey.List visibility for counts.
+//   - WORKLOAD writes: human caller, fresh ACR2, Account.Update, and account owner
+//     or cluster super_admin re-verified inside the protected write transaction.
+//   - HUMAN_LOGIN writes: account owner + fresh registered WebAuthn per kaname#1194.
+service IdentityProviderService {
+  rpc Create (CreateIdentityProviderRequest) returns (corelib.operation.Operation) {
+    option (google.api.http) = {
+      post: "/iam/v1/identityProviders"
+      body: "*"
+    };
+    option (corelib.api.v1.operation) = {
+      metadata: "CreateIdentityProviderMetadata"
+      response: "IdentityProvider"
+    };
+    option (corelib.authz.v1.permission)       = "<exempt>";
+    option (corelib.authz.v1.exempt_reason)    = "HANDLER_DECIDES";
+    option (corelib.authz.v1.required_acr_min) = "2";
+  }
+
+  rpc List (ListIdentityProvidersRequest) returns (ListIdentityProvidersResponse) {
+    option (google.api.http) = {
+      get: "/iam/v1/identityProviders"
+    };
+    option (corelib.authz.v1.permission)       = "<exempt>";
+    option (corelib.authz.v1.exempt_reason)    = "HANDLER_DECIDES";
+    option (corelib.authz.v1.required_acr_min) = "1";
+  }
+
+  rpc Get (GetIdentityProviderRequest) returns (IdentityProvider) {
+    option (google.api.http) = {
+      get: "/iam/v1/identityProviders/{provider_id}"
+    };
+    option (corelib.authz.v1.permission)       = "<exempt>";
+    option (corelib.authz.v1.exempt_reason)    = "HANDLER_DECIDES";
+    option (corelib.authz.v1.required_acr_min) = "1";
+  }
+
+  rpc Test (TestIdentityProviderRequest) returns (TestIdentityProviderResponse) {
+    option (google.api.http) = {
+      post: "/iam/v1/identityProviders/{provider_id}:test"
+      body: "*"
+    };
+    option (corelib.authz.v1.permission)       = "<exempt>";
+    option (corelib.authz.v1.exempt_reason)    = "HANDLER_DECIDES";
+    option (corelib.authz.v1.required_acr_min) = "2";
+  }
+
+  rpc PreparePolicy (PrepareIdentityProviderPolicyRequest) returns (corelib.operation.Operation) {
+    option (google.api.http) = {
+      post: "/iam/v1/identityProviders/{provider_id}:preparePolicy"
+      body: "*"
+    };
+    option (corelib.api.v1.operation) = {
+      metadata: "PrepareIdentityProviderPolicyMetadata"
+      response: "IdentityProvider"
+    };
+    option (corelib.authz.v1.permission)       = "<exempt>";
+    option (corelib.authz.v1.exempt_reason)    = "HANDLER_DECIDES";
+    option (corelib.authz.v1.required_acr_min) = "2";
+  }
+
+  rpc RevokeKey (RevokeIdentityProviderKeyRequest) returns (corelib.operation.Operation) {
+    option (google.api.http) = {
+      post: "/iam/v1/identityProviders/{provider_id}:revokeKey"
+      body: "*"
+    };
+    option (corelib.api.v1.operation) = {
+      metadata: "RevokeIdentityProviderKeyMetadata"
+      response: "IdentityProvider"
+    };
+    option (corelib.authz.v1.permission)       = "<exempt>";
+    option (corelib.authz.v1.exempt_reason)    = "HANDLER_DECIDES";
+    option (corelib.authz.v1.required_acr_min) = "2";
+  }
+
+  rpc UpdateConfig (UpdateIdentityProviderConfigRequest) returns (corelib.operation.Operation) {
+    option (google.api.http) = {
+      post: "/iam/v1/identityProviders/{provider_id}:updateConfig"
+      body: "*"
+    };
+    option (corelib.api.v1.operation) = {
+      metadata: "UpdateIdentityProviderConfigMetadata"
+      response: "IdentityProvider"
+    };
+    option (corelib.authz.v1.permission)       = "<exempt>";
+    option (corelib.authz.v1.exempt_reason)    = "HANDLER_DECIDES";
+    option (corelib.authz.v1.required_acr_min) = "2";
+  }
+
+  rpc Enable (EnableIdentityProviderRequest) returns (corelib.operation.Operation) {
+    option (google.api.http) = {
+      post: "/iam/v1/identityProviders/{provider_id}:enable"
+      body: "*"
+    };
+    option (corelib.api.v1.operation) = {
+      metadata: "EnableIdentityProviderMetadata"
+      response: "IdentityProvider"
+    };
+    option (corelib.authz.v1.permission)       = "<exempt>";
+    option (corelib.authz.v1.exempt_reason)    = "HANDLER_DECIDES";
+    option (corelib.authz.v1.required_acr_min) = "2";
+  }
+
+  rpc Disable (DisableIdentityProviderRequest) returns (corelib.operation.Operation) {
+    option (google.api.http) = {
+      post: "/iam/v1/identityProviders/{provider_id}:disable"
+      body: "*"
+    };
+    option (corelib.api.v1.operation) = {
+      metadata: "DisableIdentityProviderMetadata"
+      response: "IdentityProvider"
+    };
+    option (corelib.authz.v1.permission)       = "<exempt>";
+    option (corelib.authz.v1.exempt_reason)    = "HANDLER_DECIDES";
+    option (corelib.authz.v1.required_acr_min) = "2";
+  }
+
+  rpc Retire (RetireIdentityProviderRequest) returns (corelib.operation.Operation) {
+    option (google.api.http) = {
+      post: "/iam/v1/identityProviders/{provider_id}:retire"
+      body: "*"
+    };
+    option (corelib.api.v1.operation) = {
+      metadata: "RetireIdentityProviderMetadata"
+      response: "IdentityProvider"
+    };
+    option (corelib.authz.v1.permission)       = "<exempt>";
+    option (corelib.authz.v1.exempt_reason)    = "HANDLER_DECIDES";
+    option (corelib.authz.v1.required_acr_min) = "2";
+  }
+}
+
+message CreateIdentityProviderMetadata {
+  string account_id = 1;
+  string provider_id = 2;
+  IdentityProvider.Purpose purpose = 3;
+}
+
+message PrepareIdentityProviderPolicyMetadata {
+  string account_id = 1;
+  string provider_id = 2;
+  IdentityProvider.Purpose purpose = 3;
+}
+
+message RevokeIdentityProviderKeyMetadata {
+  string account_id = 1;
+  string provider_id = 2;
+  IdentityProvider.Purpose purpose = 3;
+}
+
+message UpdateIdentityProviderConfigMetadata {
+  string account_id = 1;
+  string provider_id = 2;
+  IdentityProvider.Purpose purpose = 3;
+}
+
+message EnableIdentityProviderMetadata {
+  string account_id = 1;
+  string provider_id = 2;
+  IdentityProvider.Purpose purpose = 3;
+}
+
+message DisableIdentityProviderMetadata {
+  string account_id = 1;
+  string provider_id = 2;
+  IdentityProvider.Purpose purpose = 3;
+}
+
+message RetireIdentityProviderMetadata {
+  string account_id = 1;
+  string provider_id = 2;
+  IdentityProvider.Purpose purpose = 3;
+}
+
+message CreateIdentityProviderRequest {
+  string account_id = 1;
+  string name = 2;
+  IdentityProvider.Purpose purpose = 3;
+
+  oneof config {
+    WorkloadIdentityProviderInput workload = 4;
+    OidcIdentityProviderConfig oidc = 5;
+    SamlIdentityProviderConfig saml = 6;
+  }
+
+  TransportTrust transport_trust = 7;
+  string idempotency_key = 8;
+  google.protobuf.Timestamp not_after = 9;
+}
+
+message ListIdentityProvidersRequest {
+  string account_id = 1;
+  IdentityProvider.Purpose purpose = 2;
+  // Maximum number of identity providers per page. 0 selects the platform default (50), max 200.
+  int32 page_size = 3;
+  string page_token = 4;
+}
+
+message ListIdentityProvidersResponse {
+  repeated IdentityProvider identity_providers = 1;
+  string next_page_token = 2;
+}
+
+message GetIdentityProviderRequest {
+  string provider_id = 1;
+}
+
+message TestIdentityProviderRequest {
+  string provider_id = 1;
+  int64 policy_version = 2;
+}
+
+message TestIdentityProviderResponse {
+  string provider_id = 1;
+  IdentityProvider.Purpose purpose = 2;
+  IdentityProvider.State state = 3;
+  IdentityProvider.Readiness readiness = 4;
+  int64 tested_revision = 5;
+  google.protobuf.Timestamp tested_at = 6;
+  bool passed = 7;
+  IdentityProviderCheckOutcome tls_check = 8;
+  IdentityProviderCheckOutcome metadata_check = 9;
+  IdentityProviderCheckOutcome keys_check = 10;
+  IdentityProviderCheckOutcome end_to_end_check = 11;
+}
+
+message PrepareIdentityProviderPolicyRequest {
+  string provider_id = 1;
+  string expected_etag = 2;
+  string idempotency_key = 3;
+  string trust_mode = 4;
+  map<string, string> source_config = 5;
+  repeated string allowed_algorithms = 6;
+  int32 max_jwt_lifetime_seconds = 7;
+  int32 max_access_token_ttl_seconds = 8;
+  google.protobuf.Timestamp not_after = 9;
+  repeated IdentityProviderPublicKeyInput pinned_keys = 10;
+  TransportTrust transport_trust = 11;
+  string verification_profile_id = 12;
+}
+
+message RevokeIdentityProviderKeyRequest {
+  string provider_id = 1;
+  string expected_etag = 2;
+  string idempotency_key = 3;
+  string key_id = 4;
+  string reason = 5;
+}
+
+message UpdateIdentityProviderConfigRequest {
+  string provider_id = 1;
+  string expected_etag = 2;
+  string idempotency_key = 3;
+
+  oneof config {
+    OidcIdentityProviderConfig oidc = 4;
+    SamlIdentityProviderConfig saml = 5;
+  }
+
+  TransportTrust transport_trust = 6;
+  google.protobuf.Timestamp not_after = 7;
+}
+
+message EnableIdentityProviderRequest {
+  string provider_id = 1;
+  string expected_etag = 2;
+  string idempotency_key = 3;
+}
+
+message DisableIdentityProviderRequest {
+  string provider_id = 1;
+  string expected_etag = 2;
+  string idempotency_key = 3;
+}
+
+message RetireIdentityProviderRequest {
+  string provider_id = 1;
+  string expected_etag = 2;
+  string idempotency_key = 3;
+}

@@ -46,6 +46,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/presentedcred"
 	"github.com/PRO-Robotech/kaname/internal/signingkeygen"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 // prodPolicy — политика в боевой посадке: именно там пол «проверенный модульный
@@ -235,6 +236,10 @@ func (noRevocations) PersonMarks(context.Context, []string) (map[string]bool, er
 func (noRevocations) ServiceAccountEnabled(context.Context, string) (bool, error) { return true, nil }
 
 func (noRevocations) FamilyRevoked(context.Context, string) (bool, error) { return false, nil }
+
+func (noRevocations) FederationChainActive(context.Context, workloadfed.ChainRef) (bool, error) {
+	return true, nil
+}
 
 var _ = jwt.MapClaims{}
 var _ = grpcsrv.NewTrustDomain

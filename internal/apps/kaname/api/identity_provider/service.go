@@ -1,0 +1,771 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package identity_provider
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
+
+	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzfilter"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/callerorigin"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/refusaldomain"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+)
+
+const (
+	cursorPrefix = "idp1."
+	maxCursorLen = 1024
+)
+
+var idempotencyKeyRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// Config holds dependencies for IdentityProviderService Handler.
+type Config struct {
+	Store                    Store
+	Accounts                 AccountReader
+	OpsRepo                  operations.Repo
+	Relations                authzguard.RelationChecker
+	Freshness                Freshness
+	FreshnessWindow          time.Duration
+	WebAuthn                 WebAuthnChecker
+	PublicBaseURL            string
+	HumanLoginRuntimeEnabled bool
+	ProbeDialContext         func(ctx context.Context, network, addr string) (net.Conn, error)
+	Now                      func() time.Time
+}
+
+// Handler implements iamv1.IdentityProviderServiceServer.
+type Handler struct {
+	iamv1.UnimplementedIdentityProviderServiceServer
+	store                    Store
+	accounts                 AccountReader
+	opsRepo                  operations.Repo
+	relations                authzguard.RelationChecker
+	freshness                Freshness
+	freshnessWindow          time.Duration
+	webAuthn                 WebAuthnChecker
+	publicBaseURL            string
+	humanLoginRuntimeEnabled bool
+	probeDialContext         func(ctx context.Context, network, addr string) (net.Conn, error)
+	now                      func() time.Time
+}
+
+// NewHandler constructs IdentityProviderServiceServer.
+func NewHandler(cfg Config) *Handler {
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	fw := cfg.FreshnessWindow
+	if fw <= 0 {
+		fw = 15 * time.Minute
+	}
+	return &Handler{
+		store:                    cfg.Store,
+		accounts:                 cfg.Accounts,
+		opsRepo:                  cfg.OpsRepo,
+		relations:                cfg.Relations,
+		freshness:                cfg.Freshness,
+		freshnessWindow:          fw,
+		webAuthn:                 cfg.WebAuthn,
+		publicBaseURL:            cfg.PublicBaseURL,
+		humanLoginRuntimeEnabled: cfg.HumanLoginRuntimeEnabled,
+		probeDialContext:         cfg.ProbeDialContext,
+		now:                      nowFn,
+	}
+}
+
+func sessionNotFreshError() error {
+	st := status.New(codes.PermissionDenied, "re-authentication required: present a credential again")
+	detailed, err := st.WithDetails(&errdetails.ErrorInfo{
+		Reason: "SESSION_NOT_FRESH",
+		Domain: refusaldomain.For(refusaldomain.ServiceIAM),
+	})
+	if err != nil {
+		return st.Err()
+	}
+	return detailed.Err()
+}
+
+func (h *Handler) requireAccountGetAuthority(ctx context.Context, accountID string) error {
+	if err := authzguard.RequireAuthenticated(ctx); err != nil {
+		return err
+	}
+	if err := shared.ValidateAccountID(accountID); err != nil {
+		return err
+	}
+	if h.relations == nil {
+		return authzguard.AuthzBackendUnavailable()
+	}
+	allowed, err := authzguard.AllowsVerb(ctx, h.relations, "v_get", "account", accountID)
+	if err != nil {
+		return authzguard.AuthzBackendUnavailable()
+	}
+	if !allowed {
+		return authzguard.PermissionDenied()
+	}
+	return nil
+}
+
+func (h *Handler) checkFreshness(ctx context.Context, userID string) error {
+	if h.freshness == nil {
+		return nil
+	}
+	at, found, err := h.freshness.LastPresentedAt(ctx, domain.UserID(userID))
+	if err != nil {
+		return status.Error(codes.Unavailable, "freshness check unavailable")
+	}
+	if !found || h.now().UTC().Sub(at) > h.freshnessWindow {
+		return workloadfed.ErrSessionNotFresh
+	}
+	return nil
+}
+
+// authorizeWorkloadWrite enforces kaname#1185 §1:
+// human principal + fresh ACR2 + Account.Update (`account#v_update`) + owner or super_admin.
+func (h *Handler) authorizeWorkloadWrite(ctx context.Context, accountID string) (actorUserID string, txAuthFn func(context.Context, bool) error, txFreshFn func(context.Context) error, err error) {
+	if err := authzguard.RequireAuthenticated(ctx); err != nil {
+		return "", nil, nil, err
+	}
+	if err := shared.ValidateAccountID(accountID); err != nil {
+		return "", nil, nil, err
+	}
+	principal, err := authzguard.RequirePublicPrincipalACR(ctx, "2")
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if principal.Type != "user" {
+		return "", nil, nil, authzguard.PermissionDenied()
+	}
+	if err := h.checkFreshness(ctx, principal.ID); err != nil {
+		return "", nil, nil, mapErr(err)
+	}
+	if h.accounts == nil || h.relations == nil {
+		return "", nil, nil, authzguard.AuthzBackendUnavailable()
+	}
+	subject := "user:" + principal.ID
+	ownerID, err := h.accounts.GetAccountOwner(ctx, domain.AccountID(accountID))
+	if err != nil {
+		return "", nil, nil, authzguard.PermissionDenied()
+	}
+	isOwner := string(ownerID) == principal.ID
+	if !isOwner {
+		admin, azErr := authzguard.SubjectIsClusterAdminPlainE(ctx, h.relations, subject)
+		if azErr != nil {
+			return "", nil, nil, authzguard.AuthzBackendUnavailable()
+		}
+		if !admin {
+			return "", nil, nil, authzguard.PermissionDenied()
+		}
+	}
+	// Also enforce active Account.Update (`account#v_update`) unless cluster super_admin.
+	if isOwner {
+		canUpdate, azErr := authzguard.AllowsVerb(ctx, h.relations, "v_update", "account", accountID)
+		if azErr != nil {
+			return "", nil, nil, authzguard.AuthzBackendUnavailable()
+		}
+		if !canUpdate {
+			return "", nil, nil, authzguard.PermissionDenied()
+		}
+	}
+
+	txAuthFn = func(txCtx context.Context, isAccountOwner bool) error {
+		if isAccountOwner {
+			canUpdate, azErr := authzguard.AllowsVerb(txCtx, h.relations, "v_update", "account", accountID)
+			if azErr == nil && canUpdate {
+				return nil
+			}
+			return workloadfed.ErrAuthorityLost
+		}
+		admin, azErr := authzguard.SubjectIsClusterAdminPlainE(txCtx, h.relations, subject)
+		if azErr != nil || !admin {
+			return workloadfed.ErrAuthorityLost
+		}
+		return nil
+	}
+	txFreshFn = func(txCtx context.Context) error {
+		return h.checkFreshness(txCtx, principal.ID)
+	}
+	return principal.ID, txAuthFn, txFreshFn, nil
+}
+
+// authorizeHumanLoginWrite enforces kaname#1194:
+// account owner ONLY + fresh registered WebAuthn confirmation (ACR >= 3 + enrolled access key + fresh session).
+func (h *Handler) authorizeHumanLoginWrite(ctx context.Context, accountID string) (actorUserID string, txFreshFn func(context.Context) error, err error) {
+	if err := authzguard.RequireAuthenticated(ctx); err != nil {
+		return "", nil, err
+	}
+	if err := shared.ValidateAccountID(accountID); err != nil {
+		return "", nil, err
+	}
+	principal, err := authzguard.RequirePublicPrincipalACR(ctx, "3")
+	if err != nil {
+		return "", nil, err
+	}
+	if principal.Type != "user" {
+		return "", nil, authzguard.PermissionDenied()
+	}
+	if err := h.checkFreshness(ctx, principal.ID); err != nil {
+		return "", nil, mapErr(err)
+	}
+	if h.webAuthn != nil {
+		enrolled, werr := h.webAuthn.AccessKeyEnrolled(ctx, domain.UserID(principal.ID))
+		if werr != nil {
+			return "", nil, status.Error(codes.Unavailable, "webauthn enrollment check unavailable")
+		}
+		if !enrolled {
+			return "", nil, authzguard.PermissionDenied()
+		}
+	}
+	if h.accounts == nil {
+		return "", nil, authzguard.AuthzBackendUnavailable()
+	}
+	ownerID, err := h.accounts.GetAccountOwner(ctx, domain.AccountID(accountID))
+	if err != nil {
+		return "", nil, authzguard.PermissionDenied()
+	}
+	if string(ownerID) != principal.ID {
+		return "", nil, authzguard.PermissionDenied()
+	}
+	txFreshFn = func(txCtx context.Context) error {
+		if h.webAuthn != nil {
+			enrolled, werr := h.webAuthn.AccessKeyEnrolled(txCtx, domain.UserID(principal.ID))
+			if werr != nil || !enrolled {
+				return workloadfed.ErrAuthorityLost
+			}
+		}
+		return h.checkFreshness(txCtx, principal.ID)
+	}
+	return principal.ID, txFreshFn, nil
+}
+
+func resolveIdempotencyKey(ctx context.Context, bodyKey string) (string, error) {
+	bodyKey = strings.TrimSpace(bodyKey)
+	var hdrKey string
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		vals := md.Get("idempotency-key")
+		if len(vals) > 1 {
+			return "", shared.InvalidArg("idempotency_key", "duplicate idempotency-key metadata")
+		}
+		if len(vals) == 1 {
+			hdrKey = strings.TrimSpace(vals[0])
+		}
+	}
+	if bodyKey != "" && hdrKey != "" && bodyKey != hdrKey {
+		return "", shared.InvalidArg("idempotency_key", "idempotency_key in request body and metadata differ")
+	}
+	key := bodyKey
+	if key == "" {
+		key = hdrKey
+	}
+	if key != "" && !idempotencyKeyRE.MatchString(key) {
+		return "", shared.InvalidArg("idempotency_key", "idempotency_key must match ^[A-Za-z0-9_-]{1,128}$")
+	}
+	return key, nil
+}
+
+func computeRequestDigest(kind string, accountID string, msg proto.Message) ([32]byte, error) {
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(msg)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	sum := sha256.New()
+	_, _ = sum.Write([]byte("kaname.r4.identity_provider.v1:"))
+	_, _ = sum.Write([]byte(kind))
+	_, _ = sum.Write([]byte{0})
+	_, _ = sum.Write([]byte(accountID))
+	_, _ = sum.Write([]byte{0})
+	_, _ = sum.Write(raw)
+	var out [32]byte
+	copy(out[:], sum.Sum(nil))
+	return out, nil
+}
+
+type cursorScope struct {
+	accountID     string
+	principalType string
+	principalID   string
+	sessionID     string
+	credentialID  string
+	purpose       string
+	pageSize      int
+}
+
+func cursorScopeFromContext(ctx context.Context, accountID string, purpose workloadfed.Purpose, pageSize int) cursorScope {
+	p := operations.PrincipalFromContext(ctx)
+	sid, _ := callerorigin.SessionIDFrom(ctx)
+	cid, _ := callerorigin.CredentialIDFrom(ctx)
+	return cursorScope{
+		accountID:     accountID,
+		principalType: p.Type,
+		principalID:   p.ID,
+		sessionID:     sid,
+		credentialID:  cid,
+		purpose:       string(purpose),
+		pageSize:      pageSize,
+	}
+}
+
+func (s cursorScope) encode(lastID string) string {
+	if lastID == "" {
+		return ""
+	}
+	body := base64.RawURLEncoding.EncodeToString([]byte(lastID))
+	view, _ := json.Marshal([]string{
+		s.accountID,
+		s.principalType,
+		s.principalID,
+		s.sessionID,
+		s.credentialID,
+		s.purpose,
+		strconv.Itoa(s.pageSize),
+		body,
+	})
+	digest := sha256.Sum256(view)
+	return cursorPrefix + base64.RawURLEncoding.EncodeToString(digest[:]) + "." + body
+}
+
+func (s cursorScope) decode(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	invalid := shared.InvalidArg("page_token", "page_token is invalid or does not match caller and query")
+	if len(raw) > maxCursorLen {
+		return "", invalid
+	}
+	rest, ok := strings.CutPrefix(raw, cursorPrefix)
+	if !ok {
+		return "", invalid
+	}
+	_, body, ok := strings.Cut(rest, ".")
+	if !ok || body == "" {
+		return "", invalid
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(body)
+	if err != nil || len(decoded) == 0 {
+		return "", invalid
+	}
+	lastID := string(decoded)
+	if s.encode(lastID) != raw {
+		return "", invalid
+	}
+	return lastID, nil
+}
+
+func (h *Handler) filterBindingsBySAKeyListVisibility(ctx context.Context, items []workloadfed.ExternalIssuerDetails) error {
+	if len(items) == 0 {
+		return nil
+	}
+	uniqueSA := make(map[string]struct{})
+	for i := range items {
+		for svaID := range items[i].ActiveBindingsBySA {
+			if svaID != "" {
+				uniqueSA[svaID] = struct{}{}
+			}
+		}
+	}
+	if len(uniqueSA) == 0 {
+		for i := range items {
+			items[i].ActiveBindings = 0
+		}
+		return nil
+	}
+	if h.relations == nil {
+		return authzguard.AuthzBackendUnavailable()
+	}
+	subject, ok := authzguard.PrincipalSubject(ctx)
+	if !ok {
+		for i := range items {
+			items[i].ActiveBindings = 0
+		}
+		return nil
+	}
+	admin, adminErr := authzguard.SubjectIsClusterAdminPlainE(ctx, h.relations, subject)
+	if admin {
+		for i := range items {
+			item := &items[i]
+			var total int64
+			for _, cnt := range item.ActiveBindingsBySA {
+				total += cnt
+			}
+			item.ActiveBindings = total
+		}
+		return nil
+	}
+	batchChecker, ok := h.relations.(authzfilter.BatchObjectChecker)
+	if !ok {
+		return authzguard.AuthzBackendUnavailable()
+	}
+	objects := make([]string, 0, len(uniqueSA))
+	for svaID := range uniqueSA {
+		objects = append(objects, "iam_service_account:"+svaID)
+	}
+	sort.Strings(objects)
+	held, err := authzfilter.HeldOn(ctx, batchChecker, subject, "v_list", objects)
+	if err != nil {
+		return authzguard.AuthzBackendUnavailable()
+	}
+	if adminErr != nil {
+		for _, obj := range objects {
+			if !held[obj] {
+				return authzguard.AuthzBackendUnavailable()
+			}
+		}
+	}
+	for i := range items {
+		item := &items[i]
+		var visibleCount int64
+		for svaID, cnt := range item.ActiveBindingsBySA {
+			if held["iam_service_account:"+svaID] {
+				visibleCount += cnt
+			}
+		}
+		item.ActiveBindings = visibleCount
+	}
+	return nil
+}
+
+func commandOperationMetadata(kind workloadfed.ExternalIssuerCommandKind, accountID, providerID string, purpose iamv1.IdentityProvider_Purpose) proto.Message {
+	switch kind {
+	case workloadfed.CommandCreateIssuer:
+		return &iamv1.CreateIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	case workloadfed.CommandPreparePolicy:
+		return &iamv1.PrepareIdentityProviderPolicyMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	case workloadfed.CommandRevokeKey:
+		return &iamv1.RevokeIdentityProviderKeyMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	case workloadfed.CommandUpdateConfig:
+		return &iamv1.UpdateIdentityProviderConfigMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	case workloadfed.CommandEnableIssuer:
+		return &iamv1.EnableIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	case workloadfed.CommandDisableIssuer:
+		return &iamv1.DisableIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	case workloadfed.CommandRetireIssuer:
+		return &iamv1.RetireIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	default:
+		return &iamv1.CreateIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	}
+}
+
+func (h *Handler) executeCommand(
+	ctx context.Context,
+	cmdReq workloadfed.ExternalIssuerCommandRequest,
+	idempotencyKey string,
+	digest [32]byte,
+	opDesc string,
+	purpose workloadfed.Purpose,
+) (*operations.Operation, error) {
+	if h.store == nil || h.opsRepo == nil {
+		return nil, status.Error(codes.Unavailable, "identity provider store unavailable")
+	}
+	if idempotencyKey != "" {
+		cmdReq.HasIdempotencyKey = true
+		cmdReq.RequestKey = sha256.Sum256([]byte(idempotencyKey))
+		cmdReq.RequestDigest = digest
+		existingOpID, savedDigest, found, lerr := h.store.LookupExternalIssuerCommandIdempotency(
+			ctx, cmdReq.AccountID, cmdReq.ActorUserID, cmdReq.RequestKey,
+		)
+		if lerr != nil {
+			return nil, mapErr(lerr)
+		}
+		if found {
+			if savedDigest != cmdReq.RequestDigest {
+				return nil, status.Error(codes.AlreadyExists, workloadfed.ErrIdempotencyConflict.Error())
+			}
+			existingOp, gerr := h.opsRepo.Get(ctx, existingOpID)
+			if gerr != nil {
+				return nil, status.Error(codes.Unavailable, "failed to load idempotent operation")
+			}
+			return existingOp, nil
+		}
+	}
+
+	opMeta := commandOperationMetadata(cmdReq.Kind, cmdReq.AccountID, cmdReq.ProviderID, domainPurposeToProto(purpose))
+	op, err := operations.NewFromContext(ctx,
+		domain.PrefixOperationIAM,
+		opDesc,
+		opMeta,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.opsRepo.Create(ctx, op); err != nil {
+		return nil, err
+	}
+	cmdReq.OperationID = op.ID
+
+	var builtResp *anypb.Any
+	outcome, existingOpID, aerr := h.store.ExecuteExternalIssuerCommandAtomic(
+		ctx,
+		cmdReq,
+		func(o workloadfed.ExternalIssuerCommandOutcome) (string, []byte, error) {
+			pb := &iamv1.IdentityProvider{
+				Id:             o.ProviderID,
+				AccountId:      o.AccountID,
+				Purpose:        domainPurposeToProto(o.Purpose),
+				State:          domainStateToProto(o.State),
+				Etag:           o.ETag,
+				ObjectRevision: o.ObjectRevision,
+				ConfigRevision: o.ConfigRevision,
+				TrustEpoch:     o.TrustEpoch,
+			}
+			if o.Purpose == workloadfed.PurposeWorkload && (o.AssertionAudience != "" || o.PolicyVersion > 0) {
+				wv := &iamv1.WorkloadIdentityProviderView{
+					AssertionAudience: o.AssertionAudience,
+				}
+				if o.PolicyVersion > 0 {
+					wv.Policies = []*iamv1.WorkloadIdentityProviderPolicy{
+						{
+							Version: o.PolicyVersion,
+							Digest:  o.PolicyDigest,
+						},
+					}
+				}
+				pb.Config = &iamv1.IdentityProvider_Workload{Workload: wv}
+			}
+			respAny, anerr := anypb.New(pb)
+			if anerr != nil {
+				return "", nil, anerr
+			}
+			builtResp = respAny
+			return respAny.GetTypeUrl(), respAny.GetValue(), nil
+		},
+	)
+	if aerr != nil {
+		mapped := mapErr(aerr)
+		_ = h.opsRepo.MarkError(ctx, op.ID, status.Convert(mapped).Proto())
+		return nil, mapped
+	}
+	if existingOpID != "" {
+		_ = h.opsRepo.MarkError(ctx, op.ID, status.New(codes.Aborted, "superseded by concurrent idempotent operation").Proto())
+		existingOp, gerr := h.opsRepo.Get(ctx, existingOpID)
+		if gerr != nil {
+			return nil, status.Error(codes.Unavailable, "failed to load idempotent operation")
+		}
+		return existingOp, nil
+	}
+
+	// Best-effort refresh of full projection for immediate caller ergonomics;
+	// Operation is already durably committed in PostgreSQL.
+	if det, gerr := h.store.GetIdentityProviderByID(ctx, outcome.ProviderID); gerr == nil {
+		if ferr := h.filterBindingsBySAKeyListVisibility(ctx, []workloadfed.ExternalIssuerDetails{det}); ferr == nil {
+			if fullAny, anerr := anypb.New(detailsToProto(det, h.now().UTC(), h.publicBaseURL)); anerr == nil {
+				builtResp = fullAny
+			}
+		}
+	}
+	op.Done = true
+	op.Response = builtResp
+	return &op, nil
+}
+
+func (h *Handler) runProviderTest(ctx context.Context, det workloadfed.ExternalIssuerDetails, policyVersion int64) workloadfed.TestSummary {
+	now := h.now().UTC()
+	iss := det.Issuer
+	summary := workloadfed.TestSummary{
+		Kind:     string(iss.Purpose),
+		TestedAt: now,
+	}
+
+	switch iss.Purpose {
+	case workloadfed.PurposeWorkload:
+		if len(det.Policies) == 0 {
+			summary.TestedRevision = iss.ObjectRevision
+			summary.TLSCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "NO_POLICY"}
+			summary.MetadataCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "NO_POLICY", Message: "no policy versions registered"}
+			summary.KeysCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "NO_POLICY"}
+			summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "NOT_RUN", Code: "NO_POLICY"}
+			return summary
+		}
+		var targetPol *workloadfed.IssuerPolicy
+		if policyVersion > 0 {
+			for i := range det.Policies {
+				if det.Policies[i].Version == policyVersion {
+					targetPol = &det.Policies[i]
+					break
+				}
+			}
+		} else {
+			targetPol = &det.Policies[len(det.Policies)-1]
+		}
+		if targetPol == nil {
+			summary.TestedRevision = policyVersion
+			summary.TLSCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "POLICY_NOT_FOUND"}
+			summary.MetadataCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "POLICY_NOT_FOUND", Message: "requested policy_version not found"}
+			summary.KeysCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "POLICY_NOT_FOUND"}
+			summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "NOT_RUN", Code: "POLICY_NOT_FOUND"}
+			return summary
+		}
+		summary.TestedRevision = targetPol.Version
+		snap := det.SnapshotsByVersion[targetPol.Version]
+		switch targetPol.TrustMode {
+		case workloadfed.TrustModeOIDCJWKS:
+			discURL, _ := targetPol.SourceConfig["discovery_url"].(string)
+			tlsOut, metaOut, keysOut := workloadfed.ProbeOIDCEndpoint(
+				ctx, iss.Issuer, discURL, targetPol.AllowedAlgorithms, targetPol.TransportTrust, h.probeDialContext,
+			)
+			summary.TLSCheck = tlsOut
+			summary.MetadataCheck = metaOut
+			summary.KeysCheck = keysOut
+			if tlsOut.Status == "PASSED" && metaOut.Status == "PASSED" && keysOut.Status == "PASSED" {
+				if policyReadiness(iss, *targetPol, snap, now) == workloadfed.ReadinessReady {
+					summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "SNAPSHOT_READY", KeyCount: snap.KeyCount}
+					summary.Passed = true
+				} else {
+					summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "PENDING", Code: "AWAITING_SNAPSHOT_SYNC", Message: "remote discovery/JWKS verified; awaiting confirmed local snapshot"}
+					summary.Passed = true
+				}
+			} else {
+				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "PREREQUISITE_FAILED"}
+			}
+		default: // MANAGED_PUSH or PINNED
+			summary.TLSCheck = workloadfed.CheckOutcome{Status: "NOT_APPLICABLE", Code: "NO_OUTBOUND_HTTPS_KEY_FETCH"}
+			summary.MetadataCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "POLICY_VALIDATED"}
+			if policyReadiness(iss, *targetPol, snap, now) == workloadfed.ReadinessReady {
+				summary.KeysCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "SNAPSHOT_CONFIRMED", KeyCount: snap.KeyCount}
+				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "NOT_RUN", Code: "REQUIRES_LIVE_WORKLOAD_EXCHANGE", Message: "keys ready; real exchange verified from workload"}
+				summary.Passed = true
+			} else {
+				summary.KeysCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "KEYS_NOT_READY", Message: "policy has no confirmed non-stale keyset snapshot"}
+				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "KEYS_NOT_READY"}
+			}
+		}
+
+	case workloadfed.PurposeHumanLogin:
+		summary.TestedRevision = iss.ConfigRevision
+		switch iss.HumanProtocol {
+		case workloadfed.HumanProtocolOIDC:
+			if iss.OIDCConfig == nil {
+				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "OIDC_CONFIG_MISSING"}
+				return summary
+			}
+			tlsOut, metaOut, keysOut := workloadfed.ProbeOIDCEndpoint(
+				ctx, iss.OIDCConfig.Issuer, iss.OIDCConfig.DiscoveryURL, nil, iss.TransportTrust, h.probeDialContext,
+			)
+			summary.TLSCheck = tlsOut
+			summary.MetadataCheck = metaOut
+			summary.KeysCheck = keysOut
+			if tlsOut.Status == "PASSED" && metaOut.Status == "PASSED" && keysOut.Status == "PASSED" {
+				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "ISOLATED_TEST_NO_SESSION", Message: "TLS, metadata, and JWKS verified without creating a session"}
+				summary.Passed = true
+			} else {
+				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "PREREQUISITE_FAILED"}
+			}
+		case workloadfed.HumanProtocolSAML:
+			if iss.SAMLConfig == nil {
+				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "SAML_CONFIG_MISSING"}
+				return summary
+			}
+			if iss.SAMLConfig.MetadataURL == "" {
+				summary.TLSCheck = workloadfed.CheckOutcome{Status: "NOT_APPLICABLE", Code: "LOCAL_METADATA_REF"}
+				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "METADATA_REF_CONFIGURED"}
+				summary.KeysCheck = workloadfed.CheckOutcome{Status: "NOT_APPLICABLE", Code: "SAML_LOCAL_METADATA"}
+				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "ISOLATED_TEST_NO_SESSION"}
+				summary.Passed = true
+				return summary
+			}
+			originPolicy, err := iss.TransportTrust.OriginPolicy(iss.SAMLConfig.MetadataURL)
+			if err != nil {
+				summary.TLSCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "ORIGIN_NOT_APPROVED", Message: err.Error()}
+				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+				summary.KeysCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+				return summary
+			}
+			client, err := workloadfed.BuildOriginHTTPClient(originPolicy, 10*time.Second, h.probeDialContext)
+			if err != nil {
+				summary.TLSCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "TLS_CONFIG_ERROR", Message: err.Error(), Origin: originPolicy.Origin}
+				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+				summary.KeysCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+				return summary
+			}
+			if tr, ok := client.Transport.(*http.Transport); ok {
+				defer tr.CloseIdleConnections()
+			}
+			req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, iss.SAMLConfig.MetadataURL, nil)
+			if rerr != nil {
+				summary.TLSCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "INVALID_METADATA_URL", Message: rerr.Error()}
+				return summary
+			}
+			resp, derr := client.Do(req) // #nosec G704 -- URL проверен transportTrust.OriginPolicy, транспорт с проверкой SafeIPAllowed и без редиректов
+			if derr != nil {
+				summary.TLSCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "TLS_OR_NETWORK_ERROR", Message: derr.Error(), Origin: originPolicy.Origin, VerifiedCAThumbprintsSHA256: originPolicy.CACertificateThumbprintsSHA256}
+				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+				summary.KeysCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+				return summary
+			}
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, workloadfed.MaxKeysetPayloadBytes+1))
+			_ = resp.Body.Close()
+			summary.TLSCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "TLS_VERIFIED", Origin: originPolicy.Origin, VerifiedCAThumbprintsSHA256: originPolicy.CACertificateThumbprintsSHA256}
+			if resp.StatusCode != http.StatusOK || len(body) == 0 || len(body) > workloadfed.MaxKeysetPayloadBytes || !strings.Contains(string(body), "EntityDescriptor") {
+				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "SAML_METADATA_INVALID", Message: fmt.Sprintf("HTTP %d or invalid EntityDescriptor", resp.StatusCode), Origin: originPolicy.Origin}
+				summary.KeysCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "METADATA_FAILED"}
+				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "METADATA_FAILED"}
+				return summary
+			}
+			summary.MetadataCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "SAML_METADATA_VERIFIED", Origin: originPolicy.Origin}
+			summary.KeysCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "SAML_METADATA_LOADED", Origin: originPolicy.Origin}
+			summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "ISOLATED_TEST_NO_SESSION"}
+			summary.Passed = true
+		}
+	}
+	return summary
+}
+
+func mapErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, workloadfed.ErrSessionNotFresh):
+		return sessionNotFreshError()
+	case errors.Is(err, workloadfed.ErrAuthorityLost):
+		return authzguard.PermissionDenied()
+	case errors.Is(err, workloadfed.ErrIdempotencyConflict):
+		return status.Error(codes.AlreadyExists, err.Error())
+	case errors.Is(err, workloadfed.ErrETagMismatch), errors.Is(err, workloadfed.ErrGenerationConflict):
+		return status.Error(codes.Aborted, err.Error())
+	case errors.Is(err, workloadfed.ErrPurposeMismatch),
+		errors.Is(err, workloadfed.ErrHumanLoginDisabled),
+		errors.Is(err, workloadfed.ErrLegacyFieldLoss),
+		errors.Is(err, workloadfed.ErrRetirePrecondition),
+		errors.Is(err, workloadfed.ErrChainInactive),
+		errors.Is(err, workloadfed.ErrKeyMaterialRevoked),
+		errors.Is(err, workloadfed.ErrKeyMaterialConflict):
+		return status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, workloadfed.ErrUnknownProvider), errors.Is(err, workloadfed.ErrUnknownKey):
+		return status.Error(codes.NotFound, err.Error())
+	case errors.Is(err, workloadfed.ErrInvalidArgument),
+		errors.Is(err, workloadfed.ErrAccountMismatch),
+		errors.Is(err, workloadfed.ErrTransportTrustInvalid),
+		errors.Is(err, workloadfed.ErrTransportTrustOriginDenied):
+		return status.Error(codes.InvalidArgument, err.Error())
+	default:
+		return shared.MapRepoErr(err)
+	}
+}

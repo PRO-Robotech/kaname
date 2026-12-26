@@ -64,6 +64,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/handler/tokenintrospecthttp"
 	"github.com/PRO-Robotech/kaname/internal/passwordverify"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 const (
@@ -158,6 +159,10 @@ func (m *memFamilies) FamilyRevoked(_ context.Context, jti string) (bool, error)
 	}
 	_, revoked := m.revoked[family]
 	return revoked, nil
+}
+
+func (*memFamilies) FederationChainActive(context.Context, workloadfed.ChainRef) (bool, error) {
+	return true, nil
 }
 
 func (m *memFamilies) isRevoked(familyID string) (domain.FamilyRevocationReason, bool) {

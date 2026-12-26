@@ -8,12 +8,16 @@ package account
 import (
 	"context"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // GetAccountUseCase читает Account по id.
@@ -22,12 +26,56 @@ type GetAccountUseCase struct {
 	// relations — FGA relation-Check port resolving the caller's v_get grant on
 	// account:<id> (Design B). nil → fail-closed (every non-cluster-admin Get is
 	// hidden); production wiring always injects it via WithRelationStore.
-	relations clients.RelationStore
+	relations   clients.RelationStore
+	workloadFed ExternalIssuerStore
 }
 
 // NewGetAccountUseCase создает use-case.
 func NewGetAccountUseCase(r Repo) *GetAccountUseCase {
 	return &GetAccountUseCase{repo: r}
+}
+
+// WithWorkloadFederation wires the R4 external issuer store used when
+// Account.Get requests include_external_issuers=true.
+func (u *GetAccountUseCase) WithWorkloadFederation(store ExternalIssuerStore) *GetAccountUseCase {
+	u.workloadFed = store
+	return u
+}
+
+// externalIssuersPage returns a deterministic page of account-scoped external
+// issuers after Account.Get has already authorized v_get on the account,
+// binding the pagination cursor to caller + query and restricting active
+// binding counts to ServiceAccounts visible via SAKey.List (ADR-0006).
+func (u *GetAccountUseCase) externalIssuersPage(
+	ctx context.Context,
+	accountID domain.AccountID,
+	providerID string,
+	pageSize int64,
+	pageToken string,
+) (*iamv1.ExternalIssuerPage, error) {
+	if pageSize < 0 || pageSize > 200 {
+		return nil, shared.InvalidArg("external_issuers_page_size", "must be in [0..200]")
+	}
+	effectiveSize := int(pageSize)
+	if effectiveSize == 0 {
+		effectiveSize = 50
+	}
+	cursorScope := externalIssuerCursorScopeFromContext(ctx, string(accountID), providerID, effectiveSize)
+	afterID, err := cursorScope.decode(pageToken)
+	if err != nil {
+		return nil, err
+	}
+	if u.workloadFed == nil {
+		return nil, status.Error(codes.Unavailable, "workload federation store unavailable")
+	}
+	items, nextLastID, err := u.workloadFed.ListExternalIssuers(ctx, string(accountID), providerID, effectiveSize, afterID)
+	if err != nil {
+		return nil, mapWorkloadFedErr(err)
+	}
+	if err := u.filterExternalIssuerBindingsBySAKeyListVisibility(ctx, items); err != nil {
+		return nil, err
+	}
+	return externalIssuersToPb(items, cursorScope.encode(nextLastID)), nil
 }
 
 // WithRelationStore wires the FGA client used to authorize the read via the

@@ -163,6 +163,17 @@ func (r *Resolver) Resolve(ctx context.Context, op operations.Operation) (operat
 		// The writer commits the mirror change and this operation's response in
 		// one transaction. A pending operation can be interrupted safely.
 		return interrupted(), nil
+	case *iamv1.CreateIdentityProviderMetadata,
+		*iamv1.PrepareIdentityProviderPolicyMetadata,
+		*iamv1.RevokeIdentityProviderKeyMetadata,
+		*iamv1.UpdateIdentityProviderConfigMetadata,
+		*iamv1.EnableIdentityProviderMetadata,
+		*iamv1.DisableIdentityProviderMetadata,
+		*iamv1.RetireIdentityProviderMetadata:
+		// ExecuteExternalIssuerCommandAtomic commits the IdentityProvider mutation
+		// and marks the operation done in one PostgreSQL transaction. A pending
+		// row proves the command did not commit and can be interrupted safely.
+		return interrupted(), nil
 	case *iamv1.UpdateGrantDelegationMetadata:
 		// Метаданные содержат только ID делегирования и аккаунта, без целевых
 		// осей или версии. Строка есть и ДО Update: даже primary не доказывает

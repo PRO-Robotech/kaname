@@ -109,6 +109,7 @@ func registerPublicRESTServices(
 		// некуда обратиться.
 		{"OperationService", operationpb.RegisterOperationServiceHandlerFromEndpoint},
 		{"AccountService", iamv1.RegisterAccountServiceHandlerFromEndpoint},
+		{"IdentityProviderService", iamv1.RegisterIdentityProviderServiceHandlerFromEndpoint},
 		{"ProjectService", iamv1.RegisterProjectServiceHandlerFromEndpoint},
 		{"IdentityQuotaService", iamv1.RegisterIdentityQuotaServiceHandlerFromEndpoint},
 		{"UserService", iamv1.RegisterUserServiceHandlerFromEndpoint},

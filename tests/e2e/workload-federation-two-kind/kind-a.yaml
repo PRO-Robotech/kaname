@@ -1,0 +1,17 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# First kind cluster for R4 multi-cluster workload federation E2E.
+# Uses default OIDC issuer https://kubernetes.default.svc.cluster.local and
+# auto-generates its own cluster-unique service-account signing keypair.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: kaname-r4-kind-a
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    apiVersion: kubelet.config.k8s.io/v1beta1
+    syncFrequency: 5s
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.34.0

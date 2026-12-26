@@ -37,13 +37,25 @@ package tokenrevocation
 
 import (
 	"context"
+	"encoding/json"
+	"math"
+	"strconv"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/PRO-Robotech/kaname/internal/admission"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
+
+// FederationChainReader проверяет актуальность полной цепочки доверия Р4
+// (provider -> policy -> key [без аварийного запрета] -> binding -> credential -> SA)
+// на primary PostgreSQL. Порт встроен в Reader, чтобы ни одна поверхность не
+// могла проверять токены Р4 без проверки цепочки (ADR-0003, kaname#1186).
+type FederationChainReader interface {
+	FederationChainActive(ctx context.Context, ref workloadfed.ChainRef) (bool, error)
+}
 
 // Reader — хранилище отсечек.
 //
@@ -51,9 +63,10 @@ import (
 // записи — законный ответ «отзыва нет», а НЕ ошибка: пустое обязано означать
 // пусто.
 //
-// Хранилище отвечает и о СЕМЕЙСТВЕ выпуска: порт встроен, а не отдельный, чтобы
-// поверхность не могла получить правило без ответа о семействе — непровязанный
-// ответ о семействе был бы непровязанным отзывом, неотличимым от «не отозван».
+// Хранилище отвечает и о СЕМЕЙСТВЕ выпуска, и о цепочке Р4: порты встроены, а
+// не отдельные, чтобы поверхность не могла получить правило без ответа о
+// семействе или о федеративной цепочке — непровязанный ответ был бы неотличим
+// от «не отозван».
 type Reader interface {
 	RevokedBefore(ctx context.Context, subject string) (time.Time, bool, error)
 	// Удалённая или отключённая учётка возвращает false. Ошибка чтения
@@ -65,6 +78,8 @@ type Reader interface {
 	// задаётся тому же предикату допуска, что у двери решения (`admission`);
 	// своего чтения отметки у правила нет, и копии в поверхности нет.
 	admission.Marks
+	// FederationChainReader — проверка активной цепочки Р4 (ADR-0003).
+	FederationChainReader
 }
 
 // FamilyReader — хранилище принадлежности выпуска семейству.
@@ -107,6 +122,19 @@ var subjectClaims = []string{
 	// Клиент ключа служебной учётки.
 	"kaname_sa_key_id",
 }
+
+// Подписанные утверждения происхождения Р4 (kaname#1186, ADR-0003).
+// Объявлены константами пакета, чтобы AST-гейт `family_verdict_single_reader`
+// статически сверял закрытый перечень читаемых правилом полей; совпадение с
+// `internal/domain/principal_claims.go` проверяется модульным тестом.
+const (
+	claimSAKeyID          = "kaname_sa_key_id"
+	claimAccountID        = "kaname_account_id"
+	claimFedMode          = "kaname_fed_mode"
+	claimFedProviderID    = "kaname_fed_provider_id"
+	claimFedPolicyVersion = "kaname_fed_policy_version"
+	claimFedSourceKeyID   = "kaname_fed_source_key_id"
+)
 
 // forwardKeys — ключи отсечки: субъект и закрытый перечень клиентов. Отсечка
 // каждого действует ВПЕРЁД.
@@ -206,7 +234,10 @@ func Revoked(ctx context.Context, r Reader, claims jwt.MapClaims) (bool, error) 
 		if err != nil {
 			return false, err
 		}
-		return !enabled, nil
+		if !enabled {
+			return true, nil
+		}
+		return federationChainRevoked(ctx, r, sub, claims)
 	}
 	// Субъект — человек с неподтверждённым ТЕКУЩИМ адресом: токен
 	// недействителен на предъявлении, пока адрес не подтверждён, и снова
@@ -217,5 +248,75 @@ func Revoked(ctx context.Context, r Reader, claims jwt.MapClaims) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	return !admitted, nil
+	if !admitted {
+		return true, nil
+	}
+	return federationChainRevoked(ctx, r, sub, claims)
+}
+
+func federationChainRevoked(ctx context.Context, r Reader, sub string, claims jwt.MapClaims) (bool, error) {
+	// Происхождение Р4: если токен помечен признаком федерации нагрузок,
+	// проверяем всю цепочку (provider -> policy -> key -> binding -> credential -> SA)
+	// на primary. Неполные, невалидные или неизвестные поля происхождения
+	// закрываются fail-closed (revoked=true).
+	if rawMode, hasFed := claims[claimFedMode]; hasFed {
+		ref, ok := extractFederationChainRef(sub, rawMode, claims)
+		if !ok {
+			return true, nil
+		}
+		active, ferr := r.FederationChainActive(ctx, ref)
+		if ferr != nil {
+			return false, ferr
+		}
+		if !active {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func extractFederationChainRef(sub string, rawMode any, claims jwt.MapClaims) (workloadfed.ChainRef, bool) {
+	mode, _ := rawMode.(string)
+	if mode != workloadfed.ModeR4ProviderRef || sub == "" {
+		return workloadfed.ChainRef{}, false
+	}
+	providerID, _ := claims[claimFedProviderID].(string)
+	sourceKeyID, _ := claims[claimFedSourceKeyID].(string)
+	credentialID, _ := claims[claimSAKeyID].(string)
+	accountID, _ := claims[claimAccountID].(string)
+	policyVersion, ok := parsePositiveInt64Claim(claims[claimFedPolicyVersion])
+	if !ok || providerID == "" || sourceKeyID == "" || credentialID == "" || accountID == "" {
+		return workloadfed.ChainRef{}, false
+	}
+	return workloadfed.ChainRef{
+		Mode:          mode,
+		ProviderID:    providerID,
+		PolicyVersion: policyVersion,
+		SourceKeyID:   sourceKeyID,
+		CredentialID:  credentialID,
+		SvaID:         sub,
+		AccountID:     accountID,
+	}, true
+}
+
+func parsePositiveInt64Claim(v any) (int64, bool) {
+	switch x := v.(type) {
+	case int64:
+		return x, x >= 1
+	case int:
+		return int64(x), x >= 1
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) || math.Trunc(x) != x || x < 1 || x > float64(math.MaxInt64) {
+			return 0, false
+		}
+		return int64(x), true
+	case json.Number:
+		n, err := x.Int64()
+		return n, err == nil && n >= 1
+	case string:
+		n, err := strconv.ParseInt(x, 10, 64)
+		return n, err == nil && n >= 1
+	default:
+		return 0, false
+	}
 }

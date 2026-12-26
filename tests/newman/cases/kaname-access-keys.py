@@ -4677,6 +4677,10 @@ CASES.append(Case(
         *_password_login(_MU, "lmr03-u-password-still", _MU + "Password", into="LoginCookie"),
         *_reset(_LA, "lmr03-admin-resets", "resetAccessKeys", _MU, "MR3"),
         _keys_of(_LA, "lmr03-u-no-keys", _MU, count=0),
+        # Сброс ключей отсекает ранее выданные удостоверения U (Р4), поэтому перед
+        # матрицей прав Ф12-30 U входит заново и получает свежие сессию и токен «2»
+        # (при revocationCacheTtl <= 2s прежний токен отвергается 401 до проверки прав).
+        *_login(_MU, "f1230-u-relogin", code=True),
         # Ф12-30: второй фактор.
         _sf_state(_MU, "f1230-u-factor-before", _MU + "SessionCookie", True, keep_remaining="akMuRemaining"),
         *_rights_matrix("resetSecondFactor", "f1230"),
