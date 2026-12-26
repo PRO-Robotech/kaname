@@ -34,6 +34,7 @@ jobs:
         run: go -C operator test -mod=readonly ./...
       - name: Test the CNPG version-transition checks
         run: |
+          bash operator/test/kind/port-forward-test.sh
           bash operator/test/kind/pg-mixed-test.sh
           bash operator/test/kind/pg-legacy-test.sh
       - name: Build, stamp, and export images

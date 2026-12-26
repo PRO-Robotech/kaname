@@ -517,27 +517,7 @@ verify_lifecycle() {
   pg_verify_retention
 }
 
-forward() {
-  local target=$1 remote=$2 pid i logfile="$work/${1##*/}-forward.log"
-  if [[ $target != pod/* ]]; then target="service/$target"; fi
-  kn port-forward --address 127.0.0.1 "$target" ":$remote" > "$logfile" 2>&1 &
-  pid=$!
-  forwards+=("$pid")
-  for ((i=0; i<50; i++)); do
-    forward_port=$(sed -nE 's/^Forwarding from 127\.0\.0\.1:([0-9]+) -> .*/\1/p' "$logfile")
-    if [[ -n $forward_port ]]; then return 0; fi
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 0.2
-  done
-  cat "$logfile" >&2
-  return 1
-}
-
-cleanup_forwards() {
-  if ((${#forwards[@]})); then
-    kill "${forwards[@]}" 2>/dev/null || true
-  fi
-}
+source "$fixtures/port-forward.sh"
 
 product_tests() (
   local mailbox edge edge_port login response
@@ -550,7 +530,7 @@ product_tests() (
   kn get secret kaname-ci-edge-client -o 'jsonpath={.data.tls\.crt}' | base64 -d > "$work/pki/edge.crt"
   kn get secret kaname-ci-edge-client -o 'jsonpath={.data.tls\.key}' | base64 -d > "$work/pki/edge.key"
   forward kaname-ci-mail 8025; mailbox="http://127.0.0.1:$forward_port"
-  forward kaname-ci-edge 443; edge_port=$forward_port; edge="https://localhost:$edge_port"
+  forward kaname-ci-edge 443 8443; edge_port=$forward_port; edge="https://localhost:$edge_port"
   local random_user
   random_user=$(openssl rand -hex 8)
   KANAME_STAND_LANE_EMAIL="kind-$random_user@kaname.example.test"

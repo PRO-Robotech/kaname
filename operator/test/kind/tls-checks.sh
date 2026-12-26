@@ -44,7 +44,7 @@ tls_probe() (
       -cert "$work/pki/edge.crt" -key "$work/pki/edge.key" </dev/null | openssl x509 -noout -serial)
     test "$served" = "$expected"
   done <<< "$pods"
-  forward kaname-ci-edge 443
+  forward kaname-ci-edge 443 8443
   curl --silent --show-error --fail --max-time 15 --cacert "$work/probe-ca.crt" \
     "https://localhost:$forward_port/iam/v1/auth/csrf?form=login" |
     jq -e '.csrfToken | type == "string" and length > 0' >/dev/null
