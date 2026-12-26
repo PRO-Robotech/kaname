@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"testing"
 	"time"
@@ -359,10 +360,48 @@ VALUES (decode(repeat('00',16),'hex'),decode(repeat('00',32),'hex'),now(),now()+
 	require.EqualValues(t, 1, exec("DELETE FROM kaname.recovery_dispatch"))
 
 	// An unexpected DDL dependency in a later step rolls all earlier steps back.
-	exec("CREATE VIEW kaname.rollback_audit_attempts AS SELECT event_id FROM kaname.audit_delivery")
-	requireUnchanged(cli("down", "--target", "20261226220000", confirmed), "2BP01")
-	requireUnchanged(rollbackRange(), "2BP01")
-	exec("DROP VIEW kaname.rollback_audit_attempts")
+	t.Run("late-refusal-keeps-verification-and-lease", func(t *testing.T) {
+		// Produce a witness through the real users transition trigger. The
+		// queue key represents an in-flight generation in the same database.
+		exec(`BEGIN;
+SET CONSTRAINTS ALL DEFERRED;
+INSERT INTO kaname.accounts (id,name,owner_user_id)
+VALUES ('acc00000000000000mgr','rollback-verify','usr00000000000000mgr');
+INSERT INTO kaname.users (id,external_id,email,account_id,invite_status,recovery_path_opened_at)
+VALUES ('usr00000000000000mgr','rollback-verify','rollback@example.invalid','acc00000000000000mgr','ACTIVE',now());
+UPDATE kaname.users SET email_verified_at=statement_timestamp() WHERE id='usr00000000000000mgr';
+INSERT INTO kaname.binding_reconcile_work (binding_id,requested,lease_generation,holder,claimed_at,lease_token,lease_until)
+VALUES ('rollback-verification',3,2,'rollback-worker',clock_timestamp(),gen_random_uuid(),clock_timestamp()+interval '5 minutes');
+COMMIT;`)
+		live := func() string {
+			t.Helper()
+			var image string
+			withOwner(func(conn *pgx.Conn) {
+				require.NoError(t, conn.QueryRow(ctx, `SELECT encode(sha256(convert_to(
+    jsonb_build_array(d.xmin::text,to_jsonb(d),w.xmin::text,to_jsonb(w))::text,'UTF8')),'hex')
+FROM ONLY kaname_reconcile.binding_verification_delta d CROSS JOIN ONLY kaname.binding_reconcile_work w
+WHERE d.user_id='usr00000000000000mgr' AND d.account_id='acc00000000000000mgr'
+  AND w.binding_id='rollback-verification' AND w.lease_generation=2 AND w.requested=3
+  AND w.lease_token IS NOT NULL AND w.lease_until>clock_timestamp()`).Scan(&image))
+			})
+			return image
+		}
+		before := live()
+		exec("CREATE VIEW kaname.rollback_audit_attempts AS SELECT event_id FROM kaname.audit_delivery")
+		defer exec("DROP VIEW kaname.rollback_audit_attempts")
+		for _, down := range []func() error{
+			func() error { return cli("down", "--target", "20261226220000", confirmed) },
+			rollbackRange,
+		} {
+			failure := down()
+			var pgErr *pgconn.PgError
+			require.ErrorAs(t, failure, &pgErr)
+			require.Equal(t, "2BP01", pgErr.Code)
+			require.Equal(t, initial, snapshot())
+			require.Equal(t, intact, reviewSnapshot())
+			require.Equal(t, before, live())
+		}
+	})
 
 	err = dropFence()
 	require.ErrorContains(t, err, confirmed)
@@ -421,7 +460,36 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	require.ErrorContains(t, err, "observed signing key retirement window")
 	requireUnchanged(err, "55000")
 	ageRetirement()
+	// Both owners selected the same plan. The first commits its entire
+	// rollback before the second starts executing the captured SQL.
+	stale, err := deliveryRollbackSource(migrations.FS, beforeProtocol, true)
+	require.NoError(t, err)
+	script, err := fs.ReadFile(stale, deliveryRollbackSteps[0].file)
+	require.NoError(t, err)
+	parts, ok := migrations.LocateMigrationSections(script)
+	require.True(t, ok)
 	require.NoError(t, rollbackRange())
+	t.Run("stale-plan-detects-history-before-missing-table", func(t *testing.T) {
+		withOwner(func(conn *pgx.Conn) {
+			history := func() string {
+				var ledger string
+				require.NoError(t, conn.QueryRow(ctx, `SELECT jsonb_agg(to_jsonb(v) ORDER BY id)::text
+                    FROM goose_db_version v WHERE to_regclass('kaname.audit_delivery') IS NULL`).Scan(&ledger))
+				return ledger
+			}
+			before := history()
+			tx, err := conn.Begin(ctx)
+			require.NoError(t, err)
+			defer tx.Rollback(context.Background())
+			_, err = tx.Exec(ctx, string(script[parts.DownBody:]))
+			var pgErr *pgconn.PgError
+			require.ErrorAs(t, err, &pgErr)
+			require.Equal(t, "55000", pgErr.Code)
+			require.Contains(t, pgErr.Message, "expected migration history")
+			require.NoError(t, tx.Rollback(ctx))
+			require.Equal(t, before, history())
+		})
+	})
 	withOwner(func(conn *pgx.Conn) {
 		var consistent bool
 		require.NoError(t, conn.QueryRow(ctx, `SELECT

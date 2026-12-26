@@ -243,6 +243,22 @@ $delivery_authority$;
 		w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
 	}
 	w.WriteString("LOCK TABLE goose_db_version IN EXCLUSIVE MODE NOWAIT;\n")
+	// A competing Down may already have removed a table in our plan.
+	// Establish the expected versions before resolving those table names.
+	w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")
+	fmt.Fprintf(w, `DO $delivery_history$
+BEGIN
+    IF (SELECT array_agg(version_id ORDER BY version_id DESC)
+        FROM (SELECT DISTINCT ON (version_id) version_id, is_applied FROM goose_db_version
+              WHERE version_id > %d ORDER BY version_id, id DESC) AS latest
+        WHERE is_applied) IS DISTINCT FROM ARRAY[%s]::bigint[] THEN
+        RAISE EXCEPTION 'delivery rollback requires the expected migration history; inspect status before retrying'
+            USING ERRCODE='55000';
+    END IF;
+END
+$delivery_history$;
+`, oldest, strings.Join(versions, ","))
+	w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
 	var locks []string
 	for _, table := range deliveryRollbackTables {
 		if slices.Contains(affected, table.name) {
@@ -253,16 +269,7 @@ $delivery_authority$;
 		fmt.Fprintf(w, "LOCK TABLE %s IN ACCESS EXCLUSIVE MODE NOWAIT;\n", strings.Join(locks, ", "))
 	}
 	w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")
-	fmt.Fprintf(w, `DO $delivery_rollback$
-BEGIN
-    IF (SELECT array_agg(version_id ORDER BY version_id DESC)
-        FROM (SELECT DISTINCT ON (version_id) version_id, is_applied FROM goose_db_version
-              WHERE version_id > %d ORDER BY version_id, id DESC) AS latest
-        WHERE is_applied) IS DISTINCT FROM ARRAY[%s]::bigint[] THEN
-        RAISE EXCEPTION 'delivery rollback requires the expected migration history; inspect status before retrying'
-            USING ERRCODE='55000';
-    END IF;
-`, oldest, strings.Join(versions, ","))
+	w.WriteString("DO $delivery_rollback$\nBEGIN\n")
 	for _, table := range deliveryRollbackTables {
 		if table.debt != "" && slices.Contains(affected, table.name) {
 			fmt.Fprintf(w, "    IF EXISTS (SELECT FROM kaname.%s) THEN\n        RAISE EXCEPTION '%s' USING ERRCODE='55000';\n    END IF;\n", table.name, table.debt)
