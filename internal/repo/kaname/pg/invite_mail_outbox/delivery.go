@@ -191,7 +191,10 @@ type deliveryProtocol struct {
 
 func lockDeliveryProtocol(ctx context.Context, tx pgx.Tx) (deliveryProtocol, error) {
 	var p deliveryProtocol
-	err := tx.QueryRow(ctx, `SELECT generation::text, leased, pending FROM kaname.delivery_protocol WHERE singleton FOR SHARE`).
+	// The delivery fence accepts this generation only in the claim or ACK transaction.
+	err := tx.QueryRow(ctx, `WITH protocol AS MATERIALIZED (
+		SELECT generation, leased, pending FROM kaname.delivery_protocol WHERE singleton FOR SHARE
+	) SELECT kaname.mark_delivery_fence_generation_v1(generation, 'mail'), leased, pending FROM protocol`).
 		Scan(&p.generation, &p.leased, &p.pending)
 	return p, err
 }

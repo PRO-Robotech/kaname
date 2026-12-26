@@ -100,11 +100,13 @@ func (w *Worker) DeliverOne(ctx context.Context) (bool, error) {
 // internal/check/drain_order_declared_test.go for the ordering contract.
 // Lock protocol → event → attempt. A new snapshot after the gate and the
 // conflict predicate on the attempt protect a concurrent lease takeover.
+// Marking the local generation requires the database's legacy fence.
 func (w *Worker) claim(ctx context.Context) (*attempt, error) {
 	var a attempt
 	err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `SELECT generation::text FROM kaname.delivery_protocol
-            WHERE singleton AND leased FOR SHARE`).Scan(&a.generation); err != nil {
+		if err := tx.QueryRow(ctx, `WITH protocol AS MATERIALIZED (
+            SELECT generation FROM kaname.delivery_protocol WHERE singleton AND leased FOR SHARE
+        ) SELECT kaname.mark_delivery_fence_generation_v1(generation, 'audit') FROM protocol`).Scan(&a.generation); err != nil {
 			return err
 		}
 		err := tx.QueryRow(ctx, `
@@ -141,8 +143,9 @@ func (w *Worker) claim(ctx context.Context) (*attempt, error) {
 // alter the transport state, even if the previous sender reports success.
 func (w *Worker) finish(ctx context.Context, a *attempt, accepted bool) error {
 	return pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `SELECT 1 FROM kaname.delivery_protocol
-             WHERE singleton AND generation=$1 AND NOT pending FOR SHARE`, a.generation)
+		tag, err := tx.Exec(ctx, `WITH protocol AS MATERIALIZED (
+            SELECT generation FROM kaname.delivery_protocol WHERE singleton AND generation=$1 AND NOT pending FOR SHARE
+        ) SELECT kaname.mark_delivery_fence_generation_v1(generation, 'audit') FROM protocol`, a.generation)
 		if err != nil {
 			return err
 		}

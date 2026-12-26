@@ -551,7 +551,8 @@ var checkValueLanes = map[string]*checkTableLanes{
 		"public_read_publication_object_type_model_dictionary",
 	}},
 	// Код восстановления — идентификатор, дайджест и сроки чеканит служба.
-	"recovery_codes": nil,
+	"recovery_codes":    nil,
+	"recovery_dispatch": nil,
 	// Завершение восстановления: внешний субъект и идентификатор токена приходят
 	// вызывающим внутреннего глагола (прежде — вебхук поставщика личности, снят
 	// с ним, kaname#363); человека и счёт сессий определяет служба.

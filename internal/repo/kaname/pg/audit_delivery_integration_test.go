@@ -281,8 +281,13 @@ func TestLeasedAuditRejectsStaleResultsAndReplaysByEventID(t *testing.T) {
 func TestLeasedAuditRetryIsolationAndAtomicRollback(t *testing.T) {
 	r := auditFixture(t)
 	poison, healthy := auditEvent(t, r, 201), auditEvent(t, r, 202)
-	_, err := r.admin.Exec(r.ctx, `UPDATE kaname.audit_outbox SET attempts=17 WHERE id=$1`, poison)
+	tx, err := r.admin.Begin(r.ctx)
 	require.NoError(t, err)
+	defer attestationLocksetRollback(tx)
+	markDeliveryFenceGeneration(t, r.ctx, tx)
+	_, err = tx.Exec(r.ctx, `UPDATE kaname.audit_outbox SET attempts=17 WHERE id=$1`, poison)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(r.ctx))
 	worker := auditWorker(t, r, func(_ context.Context, ev audit.Record) error {
 		if ev.ID == poison {
 			return errors.New("sensitive transport detail")
@@ -331,7 +336,7 @@ func TestLeasedAuditRetryIsolationAndAtomicRollback(t *testing.T) {
 }
 
 func TestLeasedAuditRollbackProtectsOutstandingAttempts(t *testing.T) {
-	stage, previous := historicalMigrationStage(t, "_audit_delivery.sql")
+	stage, previous := historicalMigrationStage(t, "_delivery_fence.sql")
 	pre := migrationStage{source: stage.source, version: previous}
 	r := writerProtocolRig(t, pre)
 	roleActorFiniteLogin(t, r)
@@ -351,7 +356,7 @@ func TestLeasedAuditRollbackProtectsOutstandingAttempts(t *testing.T) {
 		return nil
 	})
 	moved, err := worker.DeliverOne(r.ctx)
-	require.Error(t, err, "an absent attempts table must fail before shipping")
+	requireAccessDefinitionSQLState(t, err, "42883") // current workers require the fence before shipping
 	require.False(t, moved)
 	require.Zero(t, deliveries)
 	_, err = provider.UpTo(r.ctx, stage.version)

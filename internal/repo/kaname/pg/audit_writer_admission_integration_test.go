@@ -160,6 +160,7 @@ func TestAuditBootstrapWitnessCannotBeForgedOrReused(t *testing.T) {
 				require.NoError(t, err)
 				statement := strings.ReplaceAll(auditAdmissionInsert, auditAdmissionID, auditAdmissionProbeID)
 				if operation == "update" {
+					markDeliveryFenceGeneration(t, r.ctx, tx)
 					statement = `UPDATE kaname.audit_outbox SET attempts=attempts+1 WHERE id='` + auditAdmissionID + `'`
 				} else if operation == "delete" {
 					statement = `DELETE FROM kaname.audit_outbox WHERE id='` + auditAdmissionID + `'`
@@ -231,6 +232,7 @@ func TestAuditOrdinaryWriterNeverAcquiresLateAuthorityFence(t *testing.T) {
 				require.False(t, auditAdmissionRootHeld(t, r, tx), "root lock прошлого entry освобождён")
 				_, err = tx.Exec(r.ctx, `SET LOCAL lock_timeout='500ms'`)
 				require.NoError(t, err)
+				markDeliveryFenceGeneration(t, r.ctx, tx)
 				for _, statement := range []string{
 					auditAdmissionInsert,
 					`UPDATE kaname.audit_outbox SET attempts=attempts+1 WHERE id='` + auditAdmissionID + `'`,
@@ -334,6 +336,7 @@ func TestAuditOrdinaryFastPathRejectsMissingOrForgedAuthorityWitness(t *testing.
 					require.NoError(t, err)
 					statement := strings.ReplaceAll(auditAdmissionInsert, auditAdmissionID, auditAdmissionProbeID)
 					if operation == "update" {
+						markDeliveryFenceGeneration(t, r.ctx, tx)
 						statement = `UPDATE kaname.audit_outbox SET attempts=attempts+1 WHERE id='` + auditAdmissionID + `'`
 					} else if operation == "delete" {
 						statement = `DELETE FROM kaname.audit_outbox WHERE id='` + auditAdmissionID + `'`
@@ -506,6 +509,7 @@ func TestAuditReconcileWitnessCannotBeForgedOrReused(t *testing.T) {
 				require.NoError(t, err)
 				statement := strings.ReplaceAll(auditAdmissionInsert, auditAdmissionID, auditAdmissionProbeID)
 				if operation == "update" {
+					markDeliveryFenceGeneration(t, r.ctx, tx)
 					statement = `UPDATE kaname.audit_outbox SET attempts=attempts+1 WHERE id='` + auditAdmissionID + `'`
 				} else if operation == "delete" {
 					statement = `DELETE FROM kaname.audit_outbox WHERE id='` + auditAdmissionID + `'`
