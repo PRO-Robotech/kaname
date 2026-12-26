@@ -1,0 +1,124 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-user-unblock.md
+  sha256: f9c5a2703e2bf192174afc0f0d33f6cf863cff5f20d8a0b3b3d96bc32db0dbb8
+  revision: 2
+  static_status: DRAFT
+  static_status_note: >-
+    Вердикт относится к указанному отпечатку требований к миграции.
+  base_commit: 378521071660a1bf7f5f1c6846921bd1a5b7fd36
+  content_commit: none
+  branch: '1282'
+  task: PRO-Robotech/kaname#1282
+  round: 2
+  round_scope: >-
+    Проверены закрытие B1 и уточнения N1–N3, границы изменения двух
+    SQL-тел и конструируемость U01–U05 для 20261227050000.
+  predecessor_record: >-
+    docs/changes/kn-1282/reviews/acceptance/9b6584e3b00e39edcf0ca9e57351e7a54c39c48e89a74c2cbc6539aedb95b255.yaml
+  predecessor_commit: 378521071660a1bf7f5f1c6846921bd1a5b7fd36
+  fingerprint_predicate: >-
+    SHA-256 рабочей редакции совпал с subject.sha256 до ревью и при записи.
+  measurement_revisions: >-
+    Исходные функции сверены с ee715a651c6e4e2e50ea5a7aa655bc9ed81193ad.
+    Механизм подготовки, предел повторов и действующие проверки
+    сопоставлены с subject.base_commit.
+
+verdict: APPROVED
+verdict_note: >-
+  B1 и N1–N3 закрыты. Критерии различают отказ одной попытки,
+  ограниченный повтор исходной операции, подтверждение эффекта,
+  неопределённый COMMIT и отказ без права на повтор. Наблюдения
+  сохраняют точные области блокировок и полномочия Gen1 и FULL.
+publication_mode: >-
+  Локальная запись рецензента. Внешнее событие имеет статус not_performed.
+reviewer_role: acceptance-reviewer
+reviewer: независимый рецензент
+reviewed_at: '2026-12-26T10:25:35+03:00'
+
+blocking: []
+
+closed_from_previous:
+  - id: B1
+    result: closed
+    predicate: >-
+      active-active-user-unblock.md:99–119. В обеих моделях задан
+      опыт штатного писателя Go с точным конфликтом в Reserve и
+      подтверждённым ROLLBACK. Тот же вызов обязан повторить Prepare
+      и Hold на новой транзакции, сверить полномочия и время,
+      зафиксировать один эффект и терминальный ответ исходной
+      операции. Постоянное удержание проверяет предел трёх попыток,
+      возврат соединения и отсутствие эффекта. Отрицательные контроли
+      охватывают чужой 55P03, отмену, неподтверждённый откат и потерю
+      ответа на COMMIT.
+  - id: N1
+    result: closed
+    predicate: >-
+      Строки 92–97 фиксируют способы захвата соседнего аудита,
+      операции, пользователя и членства. FOR NO KEY UPDATE на
+      соседнем пользователе совместим с проверкой FK при конкурентной
+      вставке способа входа. Отдельно удерживается другой способ
+      входа целевого пользователя.
+  - id: N2
+    result: closed
+    predicate: >-
+      Строки 121–123 требуют сверку user_token_revocations и
+      minted_token_revocations и отказ ранее отозванному токену
+      после разрешённой разблокировки.
+  - id: N3
+    result: closed
+    predicate: >-
+      Строки 123–127 и 129–135 требуют точные LOGIN, отсутствие
+      расширения прав, проверку каталогов Gen1 и FULL, прежние
+      проверки хранения login verifier и отметки открытого пути,
+      а также сверку при новых OID.
+
+non_blocking:
+  - id: R2-N1
+    kind: FIXTURE
+    note: >-
+      Для опыта U02 засевать целевого BLOCKED с паролем и без
+      открытого пути восстановления. Так штатный Reserve обращается
+      к удерживаемому паролю. Фаза 55P03 уже обязательна к проверке.
+
+checks:
+  - id: fingerprint
+    result: pass
+    evidence: >-
+      Отпечаток совпал с subject.sha256. В документе указаны редакция
+      2 и DRAFT.
+  - id: retry_boundary
+    result: feasible
+    evidence: >-
+      В исходном _authority_user_unblock_effect_reserve_v1 точная
+      проверка ссылки на пароль находится в Reserve. Для штатного
+      повтора internal/repo/kaname/pg/prepared_write.go:76–95,135–212
+      различает известный отказ и неопределённую фиксацию, запускает
+      новую подготовку и учитывает общий бюджет. Предел трёх
+      попыток объявлен в writer_protocol.go.
+  - id: concurrent_and_schema_scope
+    result: feasible
+    evidence: >-
+      U01 и U02 отделяют конкуренцию независимых записей от
+      пересечения. U04 требует точные исходные и конечные тела с
+      сохранением закрытой формы и атомарный связанный Down, а
+      U05 привязывает именованные проверки к действующим заданиям
+      на той же ревизии. Защиты источников Prepare и Hold сохраняются.
+  - id: migration_basis
+    result: approved
+    evidence: >-
+      Вердикт по TestNewMigrationCitesAnApprovedAcceptance относится
+      к точному SHA-256 редакции требований для 20261227050000.
+  - id: implementation_execution
+    result: not_executed
+    evidence: >-
+      Проведена статическая экспертиза требований. Исполнение
+      миграции, продуктовых конкурентных опытов, PostgreSQL,
+      Kind и CI проверяется отдельно на ревизии реализации.
+
+event_body: acceptance-reviewer · APPROVED · f9c5a2703e2bf192174afc0f0d33f6cf863cff5f20d8a0b3b3d96bc32db0dbb8
+event:
+  status: not_performed
+  published: false
