@@ -79,9 +79,12 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 			if err := runAuthorityCommand(ctx, ownerDSN, "", "verify", "--image-only"); err != nil {
 				return err
 			}
-			// Pre-upgrade installations may have staged the module seed without
-			// enabling the signed project and role writers. INIT serializes Pods.
-			if err := complete.enrollMissingWriters(ctx, ownerDSN, executorDSN, enrollment); err != nil {
+			if err := complete.applyImageRolesAndEnrollWriters(ctx, ownerDSN, executorDSN, enrollment); err != nil {
+				return err
+			}
+			// An older approval can confirm the bundle used by the installed writer.
+			// The application needs an approval for this image's exact seed document.
+			if err := runAuthorityCommand(ctx, ownerDSN, "", "stage-module-seed", "--gen1", "--image-only"); err != nil {
 				return err
 			}
 			fmt.Println("Reusing verified Kaname Gen1 authority preparation")
@@ -115,7 +118,7 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 	if err := installGen1Authority(ctx, owner, runtimeRole, executorRole); err != nil {
 		return err
 	}
-	if err := (authorityCompletion{}).enrollMissingWriters(ctx, ownerDSN, executorDSN, enrollment); err != nil {
+	if err := (authorityCompletion{}).applyImageRolesAndEnrollWriters(ctx, ownerDSN, executorDSN, enrollment); err != nil {
 		return err
 	}
 	if err := runAuthorityCommand(ctx, ownerDSN, executorDSN, "enroll-user-unblock", enrollment...); err != nil {
@@ -243,7 +246,15 @@ func (c authorityCompletion) missingWriters() []string {
 	return actions
 }
 
-func (c authorityCompletion) enrollMissingWriters(ctx context.Context, ownerDSN, executorDSN string, enrollment []string) error {
+func (c authorityCompletion) applyImageRolesAndEnrollWriters(ctx context.Context, ownerDSN, executorDSN string, enrollment []string) error {
+	// The image can declare new system roles after an upgrade. Apply them as
+	// the migration owner on every initialization, before API startup or new
+	// writer enrollment. INIT already serializes the owner commands across Pods.
+	if err := runAuthorityCommand(ctx, ownerDSN, "", "apply-module-roles", "--gen1", "--image-only"); err != nil {
+		return err
+	}
+	// Pre-upgrade installations may already have staged the seed while either
+	// signed writer was missing.
 	for _, action := range c.missingWriters() {
 		if err := runAuthorityCommand(ctx, ownerDSN, executorDSN, action, enrollment...); err != nil {
 			return err
