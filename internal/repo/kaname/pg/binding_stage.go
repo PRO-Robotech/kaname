@@ -343,6 +343,10 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 			return reconcileAdmission(err)
 		}
 	}
+	batchedRejections, err := stage.sequence.applyRejectionBatch(ctx, w.tx)
+	if err != nil {
+		return err
+	}
 	// Здесь читается только уже вычисленный spool, не inventory/normalizer.
 	// Все batches — в одной TX; deletes после всех новых ledger claims.
 	for phase := 0; phase < 2; phase++ {
@@ -363,7 +367,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 				}
 				scanned++
 				after = seq
-				if deferred[seq] {
+				if deferred[seq] || batchedRejections[seq] {
 					continue
 				}
 				var command reconcile.BindingCommand

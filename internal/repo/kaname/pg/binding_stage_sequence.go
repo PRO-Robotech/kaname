@@ -24,10 +24,12 @@ type bindingSequenceCoordinate struct {
 	Commands []reconcile.BindingCommand `json:"commands"`
 }
 type bindingSequenceCapture struct {
-	parents     *resourceParentCapture
-	binding     domain.AccessBindingID
-	converge    bool
-	coordinates []bindingSequenceCoordinate
+	parents                *resourceParentCapture
+	binding                domain.AccessBindingID
+	converge               bool
+	coordinates            []bindingSequenceCoordinate
+	rejectionBatchCapable  bool
+	rejectionBatchPrepared bool
 }
 
 func (s *bindingSequenceCapture) captureCarrier(ctx context.Context) error {
@@ -37,7 +39,13 @@ func (s *bindingSequenceCapture) captureCarrier(ctx context.Context) error {
 		}
 	}
 	out := &resourceOutputCapture{bindings: map[string]domain.AccessBinding{}, roles: map[string]domain.Role{}}
-	return out.captureBindings(ctx, s.parents, map[string]bool{string(s.binding): true})
+	if err := out.captureBindings(ctx, s.parents, map[string]bool{string(s.binding): true}); err != nil {
+		return err
+	}
+	if b := out.bindings[string(s.binding)]; b.Scope == domain.ScopeProject && b.ResourceType == "project" {
+		return s.findRejectionBatchCapability(ctx)
+	}
+	return nil
 }
 func (s *bindingSequenceCapture) captureCoordinate(ctx context.Context, typ, id string, input reconcile.CapturedObjectDiff, commands []reconcile.BindingCommand, group *bindingCapturedGroupStore) error {
 	_, present, err := s.parents.captureObjectProjection(ctx, typ, id)
@@ -116,7 +124,15 @@ func (s *bindingSequenceCapture) verifySnapshot(ctx context.Context, accounts []
 	if err = s.parents.tx.QueryRow(ctx, `SELECT logical_rows,logical_reads FROM kaname.authority_binding_stage_sequence_capture_v3($1::jsonb,$2::text[],$3::jsonb,$4,$5)`, payload, accounts, encoded, s.parents.source.budget.RemainingRows(), s.parents.source.budget.RemainingReads()).Scan(&rows, &reads); err != nil {
 		return err
 	}
-	return chargeNativePolicyBudget(s.parents.source.budget, rows, reads)
+	if err = chargeNativePolicyBudget(s.parents.source.budget, rows, reads); err != nil {
+		return err
+	}
+	// The batch is attested only for a global stage. Account-scoped
+	// programs (including local mirror proofs) keep their normal replay.
+	if accounts != nil {
+		return nil
+	}
+	return s.captureRejectionBatch(ctx)
 }
 
 // The fresh spool uses contiguous one-based identities in capture order.

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/registration"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
@@ -70,14 +71,48 @@ FROM invitation`, lastInvited, r.b)
     FROM kaname.access_bindings b JOIN kaname.projects p ON p.id=b.resource_id
     WHERE b.subject_id=$1 AND b.role_id=$2 AND b.resource_type='project' AND b.status='ACTIVE'`, user, domain.ClusterAdminRoleID).Scan(&binding, &project, &ownerAccount))
 
-	trace := &capturedGroupTrace{}
+	trace := &bindingRejectionTrace{prepared: make(chan struct{}), proceed: make(chan struct{})}
 	engine := bindingStageEngine(t, r, trace)
 	r = bindingFunctionalRequestRig(t, r, base)
-	require.NoError(t, engine.SweepBinding(r.ctx, binding))
+	done := make(chan error, 1)
+	go func() { done <- engine.SweepBinding(r.ctx, binding) }()
+	select {
+	case <-trace.prepared:
+	case err := <-done:
+		t.Fatalf("sweep ended before preparing the owner rejection batch: %v", err)
+	case <-r.ctx.Done():
+		t.Fatal(r.ctx.Err())
+	}
+	// Insert a fresh foreign project between the old RR plan and signed apply.
+	// Its rejection must come from the recaptured census.
+	concurrent, err := registrar.Execute(r.ctx, registration.Input{Email: "concurrent-inventory@example.invalid", Password: "correct-horse-battery-staple-9"})
+	require.NoError(t, store.err)
+	require.NoError(t, err)
+	var freshProject string
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT b.resource_id FROM kaname.access_bindings b
+    WHERE b.subject_id=$1 AND b.role_id=$2 AND b.resource_type='project' AND b.status='ACTIVE'`,
+		concurrent.View.User.ID, domain.ClusterAdminRoleID).Scan(&freshProject))
+	trace.releaseStage()
+	select {
+	case err = <-done:
+		require.NoError(t, err)
+	case <-r.ctx.Done():
+		t.Fatal(r.ctx.Err())
+	}
+	membersBefore, auditsBefore := bindingRejectionEffects(t, r, binding)
+	checkBindingRejectionDiff(t, trace.payload, binding, ownerAccount, membersBefore, auditsBefore)
 	require.NoError(t, engine.ConvergeBinding(r.ctx, binding))
+	membersAfter, auditsAfter := bindingRejectionEffects(t, r, binding)
+	require.ElementsMatch(t, membersBefore, membersAfter, "unchanged rejections keep their row versions")
+	require.ElementsMatch(t, auditsBefore, auditsAfter, "unchanged rejections keep their existing audits")
 	require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, binding, "user:"+string(user), "admin", "project:"+project))
 	require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, binding, "user:"+string(user), "admin", "project:"+foreignProject))
-	for typ, id := range map[string]string{"iam.project": foreignProject, "iam.user": lastInvited} {
+	for _, coord := range []reconcile.MemberCoord{
+		{ObjectType: "iam.project", ObjectID: foreignProject},
+		{ObjectType: "iam.project", ObjectID: freshProject},
+		{ObjectType: "iam.user", ObjectID: lastInvited},
+	} {
+		typ, id := coord.ObjectType, coord.ObjectID
 		var members, audits int
 		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
     (SELECT count(*) FROM kaname.access_binding_target_members WHERE binding_id=$1 AND object_type=$2 AND object_id=$3 AND verification_status='REJECTED'),
@@ -92,9 +127,12 @@ FROM invitation`, lastInvited, r.b)
 	proposal := append([]byte(nil), trace.payload...)
 	rrRows, rrReads := trace.beforeRRRows, trace.beforeRRReads
 	captures, prepares := trace.captureCalls, trace.prepareCalls
+	batchCaptures, batchApplies := trace.captures, trace.applies
 	trace.mu.Unlock()
-	require.Equal(t, 2, captures)
+	require.Equal(t, 3, captures)
 	require.Equal(t, 2, prepares)
+	require.Equal(t, 2, batchCaptures)
+	require.Equal(t, 1, batchApplies)
 	require.Greater(t, rrReads, 3000, "the runtime reads the inventory by page")
 	t.Logf("signed project inventory: %d pending users, %d foreign projects, owner capture starts with %d of 4096 reads", pending, foreignProjects, rrReads)
 
@@ -106,6 +144,11 @@ FROM invitation`, lastInvited, r.b)
     'kaname._authority_binding_stage_special_member_v1(jsonb,jsonb,text,jsonb,jsonb,jsonb)'
 ]) signature`).Scan(&directAccess))
 	require.False(t, directAccess)
+	_, err = r.runtime.Exec(r.ctx, `SELECT kaname.authority_binding_stage_apply_rejections_v1($1,100000,4096)`, binding)
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "42501", pgErr.Code)
+	require.Contains(t, pgErr.Message, "authority transaction attestation required")
 
 	// Verify both memberships in the complete set, then remove one from the
 	// proposal and require the independent owner reads to detect the change.
@@ -138,7 +181,6 @@ FROM invitation`, lastInvited, r.b)
 	require.Positive(t, reads)
 	require.Less(t, reads, len(input.Sources), "each reread covers a complete set of requested keys")
 	_, err = verify(proposal, 0)
-	var pgErr *pgconn.PgError
 	require.ErrorAs(t, err, &pgErr)
 	require.Equal(t, "54000", pgErr.Code)
 
