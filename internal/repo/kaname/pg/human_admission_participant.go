@@ -13,12 +13,13 @@ import (
 )
 
 // HumanAdmissionParticipant — транзакции регистрации/admission и жизненного цикла личности.
-// Глобальная личность заранее требует GLOBAL Identity; это не fallback для
-// account writers и не право на новый grant. Bootstrap policy остаётся в UC.
+// Fresh registration can use a separately attested, insert-only ceremony.
+// Existing identities and invitations use GLOBAL Identity admission.
 type HumanAdmissionParticipant struct {
-	repo     *Repository
-	bundle   *granteffect.Bundle
-	personal *Repository
+	repo                 *Repository
+	bundle               *granteffect.Bundle
+	personal             *Repository
+	parallelRegistration bool
 }
 
 func NewHumanAdmissionParticipant(ctx context.Context, repo *Repository, bundle *granteffect.Bundle) (*HumanAdmissionParticipant, error) {
@@ -31,7 +32,11 @@ func NewHumanAdmissionParticipant(ctx context.Context, repo *Repository, bundle 
 	if err := repo.ValidateAuthorityRuntime(ctx); err != nil {
 		return nil, err
 	}
-	return &HumanAdmissionParticipant{repo: repo, bundle: bundle}, nil
+	parallelRegistration, err := validateParallelRegistrationEntry(ctx, repo.master)
+	if err != nil {
+		return nil, err
+	}
+	return &HumanAdmissionParticipant{repo: repo, bundle: bundle, parallelRegistration: parallelRegistration}, nil
 }
 
 // Настройка копии сохраняет исходное хранилище и явно помнит даже выбор nil.
@@ -79,6 +84,19 @@ func (p *HumanAdmissionParticipant) begin(ctx context.Context, pool *pgxpool.Poo
 	}
 	if err := p.bundle.Validate(); err != nil {
 		return nil, err
+	}
+	if candidate, ok := kaname.RegistrationCandidateFromContext(ctx); ok && p.parallelRegistration {
+		tx, err := p.beginParallelRegistration(ctx, candidate)
+		if err != nil {
+			return nil, err
+		}
+		if tx != nil {
+			w := &humanSessionWriter{tx: tx}
+			if p.personal == nil {
+				w.personal = &personalBootstrapAttempt{participant: p, branch: "fresh"}
+			}
+			return w, nil
+		}
 	}
 	intent := kaname.AuthorityWriteIntent{Kind: kaname.AuthorityIdentity, Bundle: p.bundle, Plan: kaname.AuthorityFencePlan{Mode: kaname.AuthorityFenceGlobal}}
 	w, err := p.repo.coordinatedAuthorityWriterWithBegin(ctx, intent, "participant", p.beginCeremonyTx)

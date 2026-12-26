@@ -18,6 +18,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/account"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/project"
 )
 
@@ -65,10 +66,32 @@ type personalBootstrapMirror struct {
 	attempt *personalBootstrapAttempt
 }
 
+func (w *personalBootstrapMirror) AccountsW() account.WriterIface {
+	if !w.parallelPersonal() {
+		return w.writeTx.AccountsW()
+	}
+	return &accountWriter{
+		accountReader:    accountReader{tx: w.tx},
+		ownerFKHintSink:  &w.ownerFKHint,
+		parallelPersonal: true,
+	}
+}
+
+func (w *personalBootstrapMirror) parallelPersonal() bool {
+	_, parallel := w.tx.(*parallelRegistrationTx)
+	return parallel && w.attempt != nil && w.attempt.id != ""
+}
+
 func (w *personalBootstrapMirror) ProjectsW() project.WriterIface {
+	if w.attempt.id == "" {
+		return w.writeTx.ProjectsW()
+	}
 	return &personalBootstrapProjectWriter{
-		projectWriter: projectWriter{projectReader: projectReader{tx: w.tx}},
-		decisionAt:    w.attempt.decisionAt,
+		projectWriter: projectWriter{
+			projectReader:    projectReader{tx: w.tx},
+			parallelPersonal: w.parallelPersonal(),
+		},
+		decisionAt: w.attempt.decisionAt,
 	}
 }
 
@@ -163,6 +186,9 @@ func (w *personalBootstrapMirror) PreparePersonalBootstrap(ctx context.Context, 
 		}
 	}()
 	a := w.attempt
+	if a != nil && a.id == "" {
+		return bindParallelRegistration(ctx, w.tx, in)
+	}
 	if a == nil || a.used || len(a.key) != sha256.Size || in.Fresh != (a.branch == "fresh") ||
 		(!in.Fresh && (a.user != in.UserID || a.credential == "" || in.PreviousAccount == "" || in.Actor != string(in.UserID))) ||
 		(in.Fresh && (a.user != "" || a.credential != "" || in.PreviousAccount != "" || in.Actor != "system")) {
@@ -178,7 +204,15 @@ func (w *personalBootstrapMirror) PreparePersonalBootstrap(ctx context.Context, 
 	if err = chargeNativePolicyBudget(budget, 1, 1); err != nil {
 		return err
 	}
-	_, err = w.tx.Exec(ctx, `SELECT kaname.authority_personal_bootstrap_prepare_v1($1::uuid,$2,$3::jsonb,$4)`, a.id, a.branch, encoded, string(a.credential))
+	prepareSQL := `SELECT kaname.authority_personal_bootstrap_prepare_v1($1::uuid,$2,$3::jsonb,$4)`
+	clockSQL := `SELECT decision_at,digest FROM kaname.authority_personal_bootstrap_clock_v1($1::uuid)`
+	acceptSQL := `SELECT kaname.authority_personal_bootstrap_accept_v1($1::uuid,$2::bytea)`
+	if w.parallelPersonal() {
+		prepareSQL = `SELECT kaname.authority_parallel_personal_prepare_v2($1::uuid,$2,$3::jsonb,$4)`
+		clockSQL = `SELECT decision_at,digest FROM kaname.authority_parallel_personal_clock_v2($1::uuid)`
+		acceptSQL = `SELECT kaname.authority_parallel_personal_accept_v2($1::uuid,$2::bytea)`
+	}
+	_, err = w.tx.Exec(ctx, prepareSQL, a.id, a.branch, encoded, string(a.credential))
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if in.Fresh && errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "users_email_unique" {
@@ -198,7 +232,7 @@ func (w *personalBootstrapMirror) PreparePersonalBootstrap(ctx context.Context, 
 	}
 	var at time.Time
 	var digest []byte
-	if err = w.tx.QueryRow(ctx, `SELECT decision_at,digest FROM kaname.authority_personal_bootstrap_clock_v1($1::uuid)`, a.id).Scan(&at, &digest); err != nil {
+	if err = w.tx.QueryRow(ctx, clockSQL, a.id).Scan(&at, &digest); err != nil {
 		return fmt.Errorf("read personal bootstrap decision clock: %w", err)
 	}
 	if len(digest) != sha256.Size || at.IsZero() {
@@ -214,7 +248,7 @@ func (w *personalBootstrapMirror) PreparePersonalBootstrap(ctx context.Context, 
 	if err = chargeNativePolicyBudget(budget, 0, 1); err != nil {
 		return err
 	}
-	_, err = w.tx.Exec(ctx, `SELECT kaname.authority_personal_bootstrap_accept_v1($1::uuid,$2::bytea)`, a.id, sig)
+	_, err = w.tx.Exec(ctx, acceptSQL, a.id, sig)
 	if err != nil {
 		return fmt.Errorf("accept personal bootstrap ticket: %w", err)
 	}

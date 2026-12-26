@@ -166,6 +166,7 @@ func (r *projectReader) CountByAccount(ctx context.Context, accountID domain.Acc
 // projectWriter — DML над projects через writer-TX.
 type projectWriter struct {
 	projectReader
+	parallelPersonal bool
 }
 
 // Insert — INSERT INTO projects ... RETURNING ...
@@ -188,6 +189,9 @@ func (w *projectWriter) insertAt(ctx context.Context, p domain.Project, now time
 		INSERT INTO projects (id, account_id, name, description, labels, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING %s`, projectCols)
+	if w.parallelPersonal {
+		q = "SELECT " + projectCols + " FROM kaname.authority_parallel_personal_insert_project_v2($1,$2,$3,$4,$5,$6)"
+	}
 	row := w.tx.QueryRow(ctx, q,
 		string(p.ID), string(p.AccountID), string(p.Name), string(p.Description), labelsJSON, now,
 	)

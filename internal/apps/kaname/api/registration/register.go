@@ -38,6 +38,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/revocationpolicy"
 )
 
@@ -245,7 +246,10 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (Output, error
 	externalID := domain.NewOwnLaneSubject()
 	candidateID := domain.UserID(ids.NewID(domain.PrefixUser))
 	writeStarted := time.Now()
-	err = runRegistrationWrite(ctx, uc.store, func(ctx context.Context, w Writer) error {
+	writeCtx := kaname.WithRegistrationCandidate(ctx, kaname.RegistrationCandidate{
+		UserID: candidateID, Email: email, ExternalID: externalID,
+	})
+	err = runRegistrationWrite(writeCtx, uc.store, func(ctx context.Context, w Writer) error {
 		mirror, session, bearer = MirrorResult{}, domain.HumanSession{}, domain.SessionBearer{}
 		for _, c := range Consequences() {
 			if !uc.lane.Produces(c) {

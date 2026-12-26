@@ -202,6 +202,7 @@ func (r *accountReader) CountAccountsByOwner(ctx context.Context, ownerUserID do
 // (G.2 — writer видит свои writes в рамках той же TX).
 type accountWriter struct {
 	accountReader
+	parallelPersonal bool
 	// ownerFKHintSink — optional back-pointer into the enclosing writeTx (set by
 	// writeTx.AccountsW). accounts_owner_fk is DEFERRABLE INITIALLY DEFERRED, so an
 	// owner that does not exist is NOT caught by this INSERT statement — the 23503
@@ -274,6 +275,9 @@ func (w *accountWriter) insertAt(ctx context.Context, a domain.Account, now time
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT DO NOTHING
 		RETURNING %s`, accountCols)
+	if w.parallelPersonal {
+		q = "SELECT " + accountCols + " FROM kaname.authority_parallel_personal_insert_account_v2($1,$2,$3,$4,$5,$6)"
+	}
 
 	row := w.tx.QueryRow(ctx, q,
 		string(a.ID), string(a.Name), string(a.Description), labelsJSON,

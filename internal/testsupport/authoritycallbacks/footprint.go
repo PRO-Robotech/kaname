@@ -32,7 +32,8 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 }) {
 	t.Helper()
 	for _, f := range []struct{ name, digest, volatility string }{
-		{"authority_binding_epoch_changed", "87333063eb120126db65aea1a7a88dd51532e363e7162ec84e32e4a525f3b6f8", "v"},
+		// Fresh registration retains every ROOT invalidation in the commit trigger.
+		{"authority_binding_epoch_changed", "b42bb4ce0973ff35afd604b4e84c574bc5974f869876f9d285de2dc360ad1d29", "v"},
 		{"authority_binding_epoch_scope", "ae4b14d1640a4473eb8852512b1722b6439a178b2f1fde5fdc76dcc637e2fb30", "s"},
 		{"authority_binding_mutation_scopes", "520582c7dca0731080b562c1f7dcc948391f722bf6779e7b64c7e30898518fd5", "s"},
 		{"authority_group_member_row_scopes", "892302f4e4f38e2c9c016749bd6a10cadbcfa01d98ea19214500f9d6105ae6de", "s"},
@@ -43,11 +44,12 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"authority_policy_changed", "f591fb2563bd479ada38021301279f33c5f33bbb33f5683caf10075163e9c5f0", "v"},
 		{"authority_policy_keys", "5bed24d2efa4e9dd3eadd3224d06031b5eeebf6785e7461ece8a4830adb46e86", "s"},
 		{"authority_policy_object_account", "ae235eb8c5286d375d830c4d86f9f52d956035c49af8119d1b175173e81d7337", "s"},
-		{"authority_protocol_attestation", "130a504f7da2b6780cd4e91a2c7103f9fabe765541f0f2611f900ce679ddd502", "v"},
+		{"authority_protocol_attestation", "1ee855ce4f4484bb5b23917c4aceabdc6ecb7ee15392268ce7ef12a19bcb7dfa", "v"},
 		{"authority_protocol_catalog_changed", "974332f1dc2c6f42d12d35c49c89c201ac5deecf153f46070746ca0fcef6fbbb", "v"},
 		{"authority_protocol_row_account", "36453c01ccca68634dcf0aac077f00cb17a82cb6fe9bb2406ac633380c4b4a9e", "s"},
-		// The row guard checks held Binding.Create receipts and signed registration writes.
-		{"authority_protocol_row_guard", "ba84402024dd09c92d92183ebcdad94d60cff44406505211b02a2e8507e75291", "v"},
+		// The row guard checks held Binding.Create receipts and verifies the exact
+		// fresh registration coordinates before allowing signed inserts.
+		{"authority_protocol_row_guard", "f572fd2ed6dbf125eb5b8f29d3496fe43a3dfd3a563fee767361f84c55d16022", "v"},
 		{"authority_protocol_row_scopes", "e45ac0e22f60f4dfee2d813f29a43a63d9859dc2c3551a3f4eeacf1103ee5d1d", "s"},
 		{"authority_protocol_row_scopes_before_binding", "635a0ee4afa8490d61d3023caa6e15c5fc57f244e2ae4b66a2466b1714062f63", "s"},
 		{"authority_protocol_statement_guard", "56cd88c55faf299b1409b9e5fee7c947f23ed5fa9e482216fe653bdcb23e3c8c", "v"},

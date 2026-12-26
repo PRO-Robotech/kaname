@@ -31,16 +31,28 @@ func personalBootstrapLocks(ctx context.Context, tx pgx.Tx, budget *relverdict.A
 	if err := chargeNativePolicyBudget(budget, len(personalBootstrapSourceTables), 1); err != nil {
 		return err
 	}
-	var complete bool
-	err := tx.QueryRow(ctx, `SELECT count(*)=cardinality($1::text[]) FROM pg_catalog.pg_class c
+	var complete, parallel bool
+	err := tx.QueryRow(ctx, `SELECT count(*)=cardinality($1::text[]),
+		to_regclass('pg_temp.kaname_parallel_registration') IS NOT NULL
+		FROM pg_catalog.pg_class c
 		JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kaname' AND c.relname=ANY($1)
 		AND c.relkind='r' AND c.relpersistence='p' AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
 		AND NOT EXISTS(SELECT FROM pg_catalog.pg_inherits i WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)
 		AND EXISTS(SELECT FROM pg_catalog.pg_locks l WHERE l.locktype='relation' AND l.pid=pg_backend_pid()
 		AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.relation=c.oid
-		AND l.granted AND l.mode IN ('ExclusiveLock','AccessExclusiveLock'))`, personalBootstrapSourceTables).Scan(&complete)
+		AND l.granted AND l.mode IN ('ExclusiveLock','AccessExclusiveLock'))`,
+		personalBootstrapSourceTables).Scan(&complete, &parallel)
 	if err != nil {
 		return err
+	}
+	if parallel && !complete {
+		if err := chargeNativePolicyBudget(budget, len(personalBootstrapSourceTables), 1); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT kaname.authority_parallel_registration_frontier_ready_v1($1)`,
+			personalBootstrapSourceTables).Scan(&complete); err != nil {
+			return err
+		}
 	}
 	if !complete {
 		return kaname.ErrSourceUnconfirmed

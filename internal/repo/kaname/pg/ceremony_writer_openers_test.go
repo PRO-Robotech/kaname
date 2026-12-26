@@ -667,6 +667,24 @@ func admissionCeremonyChain(srcs map[string]string) []string {
 	if calls(begin, "p.repo.coordinatedAuthorityWriterWithBegin") != 1 {
 		fail("coordinator required")
 	}
+	parallel := funcs["HumanAdmissionParticipant.beginParallelRegistration"]
+	if parallel == nil || openingCalls(parallel) != 1 || calls(parallel, "p.beginCeremonyTx") != 1 ||
+		calls(parallel, "tx.QueryRow") != 1 || !strings.Contains(render(parallel.Body), "SELECT kaname.authority_parallel_registration_enter_v1(") {
+		fail("fresh registration ceremony callback")
+	}
+	fresh := false
+	for _, stmt := range begin.Body.List {
+		branch, ok := stmt.(*ast.IfStmt)
+		if ok && branch.Init != nil && render(branch.Init) == "candidate, ok := kaname.RegistrationCandidateFromContext(ctx)" &&
+			render(branch.Cond) == "ok && p.parallelRegistration" && len(branch.Body.List) == 3 &&
+			render(branch.Body.List[0]) == "tx, err := p.beginParallelRegistration(ctx, candidate)" {
+			fresh = true
+		}
+	}
+	if !fresh || calls(begin, "p.beginParallelRegistration") != 1 {
+		fail("fresh registration candidate entry")
+	}
+
 	found := false
 	identityGlobal := false
 	ast.Inspect(begin.Body, func(n ast.Node) bool {
@@ -686,7 +704,7 @@ func admissionCeremonyChain(srcs map[string]string) []string {
 			identityGlobal = len(fields) == 3 && render(fields["Kind"]) == "kaname.AuthorityIdentity" && render(fields["Bundle"]) == "p.bundle" && ok && render(plan.Type) == "kaname.AuthorityFencePlan" && len(plan.Elts) == 1 && render(plan.Elts[0]) == "Mode: kaname.AuthorityFenceGlobal"
 		}
 		if c, ok := n.(*ast.CompositeLit); ok && isIdentNamed(c.Type, sessionWriterType) {
-			if len(c.Elts) != 1 || render(c.Elts[0]) != "tx: w.tx" {
+			if len(c.Elts) != 1 || (render(c.Elts[0]) != "tx: w.tx" && (!fresh || render(c.Elts[0]) != "tx: tx")) {
 				fail("foreign transaction constructor")
 			}
 		}
@@ -744,6 +762,10 @@ func TestHumanAdmissionCeremonyChainRejectsBypasses(t *testing.T) {
 		{"configured_fallback", "human_admission_participant.go",
 			`return s.participant.begin(ctx, s.pool)`, `return beginHumanSessionWriter(ctx, s.pool)`, "explicit configured selector"},
 		{"foreign_tx", "human_admission_participant.go", `tx: w.tx`, `tx: nil`, "foreign transaction constructor"},
+		{"fresh_without_candidate", "human_admission_participant.go",
+			`ok && p.parallelRegistration`, `true`, "fresh registration candidate entry"},
+		{"fresh_unsigned", "admission_parallel.go",
+			`SELECT kaname.authority_parallel_registration_enter_v1(`, `SELECT kaname.an_ordinary_entry(`, "fresh registration ceremony callback"},
 		{"kind", "human_admission_participant.go", `kaname.AuthorityIdentity`, `kaname.AuthorityGroup`, "GLOBAL Identity intent"},
 		{"scope", "human_admission_participant.go", `kaname.AuthorityFenceGlobal`, `kaname.AuthorityFenceAccounts`, "GLOBAL Identity intent"},
 	} {
