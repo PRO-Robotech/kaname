@@ -38,14 +38,34 @@ WITH root AS (
     END
     FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace AND p.proowner=r.relowner
     WHERE p.oid=pg_catalog.to_regprocedure('kaname.relation_fact_fold_row(text,jsonb,timestamptz)')
-), effective_acl(installed) AS (
-    -- The ACL migration changes the storage predicate pinned by both exports
-    -- and install. Select one coherent pair, including on a pre-upgrade DB.
-    SELECT CASE pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')
-        WHEN 'fa5ec2bf6a59941fee52b1454778863e859c6106d2825164a517d0ebb95811df' THEN false
-        WHEN '5d38c87bc10eae534423227b68550e0995936b544b4877754763c7117b88befd' THEN true
-    END
+), user_metadata_manifest(exports_digest, install_digest) AS (
+    -- Each migration replaces a mutually pinned storage, exports, and installer tuple.
+    SELECT manifest.exports_digest, manifest.install_digest
     FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace AND p.proowner=r.relowner
+    JOIN (VALUES
+        ('fa5ec2bf6a59941fee52b1454778863e859c6106d2825164a517d0ebb95811df',
+         '9cf7619b9a5cb2f0d01ae6fb2fcb0f01917a50d113e129a06757c94fbad5f2c0',
+         '93bcbab82535fc2aebdc49c7a5f2e91e3c22a6b5324fe287446c262b1f7c7bad'),
+        ('5d38c87bc10eae534423227b68550e0995936b544b4877754763c7117b88befd',
+         '50cdae2ec11590fe3c226ae6772b39028a0604f063042d6afb4ffff455c29f0d',
+         'dbf45eb76aa0538ded3e21808a3aa846dbd6fab76e2c111684a073323c843bbc'),
+        ('16fbfe6c7177b58f4b857c6e3501030d84f71765459f0c54351ead04f6e2f33c',
+         '801d2e4c29a97e97d93abd90f27ad7ea96f5fd86edd77d2e3c30a419afafe00b',
+         '6ca299112fe34fb6a9f482de35b51555002aa359e10fd9a536aa7acae04ba8de'),
+        ('1292cf50407137532030c5e266405766707aa3805596e51997fa9f93bf760824',
+         'c0727d78cc2c3335d83af1ecb97b5f68b526154bf211991d90ac101a767b899d',
+         '03f4ba68c7bf20ac541b9f96bf169a4dddd992453876185da144a9185dc458f9'),
+        ('456f89c6b09b2d762980f487505c8ecb597cda790393f5d17683df3acb4fd33e',
+         'a49615cca57f96fc876427d0a67a299508c8688625aa68ef0d8f6adee88acb2c',
+         '32d9d70f4b543648a392d925c5189df6b74bd3bf4b65386a22e40d1eb3cfafe3'),
+        ('aa51f2e22d24d31205785d97c55f4331ea9fc1cbf27a5044c61a685a5cfa18fd',
+         '046a7f2262caec59387adba7264f19773ef5aa4bfc6645b9f7c517ea258349bd',
+         'ecfb0f361c29e046b6dc0472874656af78921fc126bfb6f1c809d92389a4b3d8'),
+        ('d934137c5f2f0564ea49ac6675f03f836a37d5b91ed43ffd1b9713c863591b18',
+         'c68fdf34206ccdcc2875d159264459bcb9871ea11efd1ff65e03b5bdfb8a787b',
+         'dddbb3462043fe00c4ad222bc41bb0cbe62ab7a707be9acd1674dadd6647dce1')
+    ) AS manifest(storage_digest, exports_digest, install_digest)
+      ON pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=manifest.storage_digest
     WHERE p.oid=pg_catalog.to_regprocedure('kaname._authority_full_contract_storage_v3()')
       AND p.prokind='f' AND p.prosecdef
 ), policy_reservation(version) AS (
@@ -78,9 +98,7 @@ WITH root AS (
                WHEN true THEN CASE (SELECT version FROM policy_reservation)
                    WHEN 3 THEN CASE (SELECT installed FROM removal_version)
                        WHEN true THEN CASE WHEN to_regclass('kaname.active_account_ids') IS NOT NULL
-                           THEN CASE (SELECT installed FROM effective_acl)
-                               WHEN true THEN '50cdae2ec11590fe3c226ae6772b39028a0604f063042d6afb4ffff455c29f0d'
-                               WHEN false THEN '9cf7619b9a5cb2f0d01ae6fb2fcb0f01917a50d113e129a06757c94fbad5f2c0' END
+                           THEN (SELECT exports_digest FROM user_metadata_manifest)
                            ELSE '56bc67069d90a16f2fa98b312c36e3c93ac874e76ce810941ac2211e6899ef48' END
                        WHEN false THEN '2232a9561ce0b50424b42f591d0b6674c1cbdbe730a14dde61ec4d77c3725acb' END
                    WHEN 2 THEN '3c51143426d3627eb6ecfa9122d88432dbf904fb557a8493b8b33cad0fa6a9de'
@@ -98,9 +116,7 @@ WITH root AS (
                WHEN true THEN CASE (SELECT version FROM policy_reservation)
                    WHEN 3 THEN CASE (SELECT installed FROM removal_version)
                        WHEN true THEN CASE WHEN to_regclass('kaname.active_account_ids') IS NOT NULL
-                           THEN CASE (SELECT installed FROM effective_acl)
-                               WHEN true THEN 'dbf45eb76aa0538ded3e21808a3aa846dbd6fab76e2c111684a073323c843bbc'
-                               WHEN false THEN '93bcbab82535fc2aebdc49c7a5f2e91e3c22a6b5324fe287446c262b1f7c7bad' END
+                           THEN (SELECT install_digest FROM user_metadata_manifest)
                            ELSE '1f8da7ec53b1530ebf3d92566db892485cc42dd5d88708a80bb5e58a647e1d8c' END
                        WHEN false THEN '0bfd74c64703dbd515d153e7a57f54c6c42206e016ff4ee8283589177502475c' END
                    WHEN 2 THEN 'dd20c67e13aa76f3dfadc4b1259104c12d871dfda385a9d443d0da33fcffe029'

@@ -80,6 +80,10 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert 'go test -count=1 -timeout=12m -v ./internal/repo/kaname/pg -run "^($pattern)$"' in registration["run"]
     assert """grep -Fc -- '--- PASS: TestGrantLockOrderCensusPairsDoNotDeadlock/' "$log")" = 36""" in registration["run"]
     for name in ("TestGrantLockOrderCensusPairsDoNotDeadlock",
+                 "TestUserMetadataGen1RequiresCoherentManifestVersion",
+                 "TestUserMetadataGen1SignedOperations",
+                 "TestUserAccessLabelsPendingRequiresCurrentPublication",
+                 "TestUserMetadataSignedProtectedOperationCommit",
                  "TestNativeBatchRegistrationPointsFullMigrationRoundTrip",
                  "TestNativeDeleteBatchRejectsRegistrationPointDrift",
                  "TestNativeForwardWriteBatchPreservesRowwiseMetadataAndBoundsInsertWork",

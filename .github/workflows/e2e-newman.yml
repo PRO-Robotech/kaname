@@ -1774,6 +1774,10 @@ jobs:
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
           grants=(TestGrantLockOrderCensusPairsDoNotDeadlock
+                  TestUserMetadataGen1RequiresCoherentManifestVersion
+                  TestUserMetadataGen1SignedOperations
+                  TestUserAccessLabelsPendingRequiresCurrentPublication
+                  TestUserMetadataSignedProtectedOperationCommit
                   TestNativeBatchRegistrationPointsFullMigrationRoundTrip
                   TestNativeDeleteBatchRejectsRegistrationPointDrift
                   TestNativeForwardWriteBatchPreservesRowwiseMetadataAndBoundsInsertWork
