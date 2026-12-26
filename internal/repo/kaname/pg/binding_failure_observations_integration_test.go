@@ -5,6 +5,7 @@ package pg_test
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,15 +104,51 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 		return totals
 	}
 	const applied = `[{"path":"accounts","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"apply_ns":30}]`
+	const snapshotRead = `"before_primary_acquire_ns":1,"primary_acquire_ns":2,"before_rr_ns":1,` +
+		`"rr_begin_ns":1,"rr_spool_setup_ns":2,"rr_capture_ns":7`
+	const snapshotFinish = `"rr_finish_ns":2,"before_writer_admission_ns":0,` +
+		`"spool_hijack_ns":2,"spool_close_ns":7,"after_spool_close_ns":0`
+	const snapshotStages = snapshotRead + `,"rr_verify_ns":4,` + snapshotFinish
+	const writerStages = snapshotStages + `,"after_writer_ns":1`
+	const stagedApply = `{"path":"accounts","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"apply_ns":30,` +
+		`"staged":{` + writerStages + `,"epoch_guard_ns":8,"writer_prepare_ns":12}}`
+	const stagedApplied = `[` + stagedApply + `]`
 	for _, tc := range []struct {
 		name, attempts             string
 		recovered, incomplete      bool
 		failureReason, failurePath string
 		conflicts                  []string
 	}{
-		{name: "applied", attempts: applied},
+		{name: "historical-applied", attempts: applied},
 		{name: "snapshot-only", attempts: `[{"path":"snapshot","elapsed_ns":100}]`},
 		{name: "locked-no-op", attempts: `[{"path":"global","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"skipped_apply":true}]`},
+		{name: "staged-applied", attempts: stagedApplied},
+		{name: "staged-command-spool", attempts: strings.Replace(strings.Replace(stagedApplied,
+			`"elapsed_ns":100`, `"elapsed_ns":105`, 1), `"rr_capture_ns":7`, `"rr_capture_ns":7,"rr_command_spool_ns":5`, 1)},
+		{name: "staged-missing-binding", attempts: `[{"path":"snapshot","elapsed_ns":25,"staged":{` + snapshotRead + `,` + snapshotFinish + `}}]`},
+		{name: "staged-locked-no-op", attempts: `[{"path":"global","elapsed_ns":80,"lock_wait_ns":20,"lock_hold_ns":30,"skipped_apply":true,` +
+			`"staged":{` + writerStages + `,"epoch_guard_ns":8,"writer_prepare_ns":12,"pre_apply_rollback_ns":10}}]`},
+		{name: "staged-retries-before-apply", conflicts: []string{"snapshot", "scope", "clock"}, attempts: `[
+			{"path":"snapshot","elapsed_ns":29,"conflict":"snapshot","staged":{` + snapshotStages + `}},
+			{"path":"accounts","elapsed_ns":50,"lock_wait_ns":20,"conflict":"scope","staged":{` + writerStages + `}},
+			{"path":"accounts","elapsed_ns":62,"lock_wait_ns":20,"lock_hold_ns":12,"conflict":"clock",` +
+			`"staged":{` + writerStages + `,"epoch_guard_ns":8,"pre_apply_rollback_ns":4}},` + stagedApply + `]`},
+		{name: "staged-truncated", incomplete: true, attempts: `[{"path":"accounts","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"apply_ns":30,
+			"staged":{"before_primary_acquire_ns":0}}]`},
+		{name: "staged-missing-zero-phase", incomplete: true, attempts: strings.Replace(stagedApplied, `,"after_spool_close_ns":0`, "", 1)},
+		{name: "staged-missing-writer-verification", incomplete: true, attempts: strings.Replace(
+			stagedApplied, `"rr_capture_ns":7,"rr_verify_ns":4`, `"rr_capture_ns":11`, 1)},
+		{name: "staged-wrong-elapsed-sum", incomplete: true, attempts: strings.Replace(stagedApplied, `"elapsed_ns":100`, `"elapsed_ns":101`, 1)},
+		{name: "staged-wrong-hold-sum", incomplete: true, attempts: strings.Replace(stagedApplied, `"lock_hold_ns":50`, `"lock_hold_ns":49`, 1)},
+		{name: "staged-rollback-after-apply", incomplete: true, attempts: strings.Replace(
+			stagedApplied, `"writer_prepare_ns":12`, `"writer_prepare_ns":12,"pre_apply_rollback_ns":0`, 1)},
+		{name: "staged-unknown-phase", incomplete: true, attempts: strings.Replace(
+			stagedApplied, `"spool_close_ns":7`, `"spool_close_ns":7,"unknown_ns":0`, 1)},
+		{name: "staged-nonnumeric-phase", incomplete: true, attempts: strings.Replace(stagedApplied, `"spool_close_ns":7`, `"spool_close_ns":"7"`, 1)},
+		{name: "staged-fractional-phase", incomplete: true, attempts: strings.Replace(stagedApplied, `"spool_close_ns":7`, `"spool_close_ns":7.0`, 1)},
+		{name: "staged-negative-phase", incomplete: true, attempts: strings.Replace(
+			stagedApplied, `"after_spool_close_ns":0,"after_writer_ns":1`, `"after_spool_close_ns":-1,"after_writer_ns":2`, 1)},
+		{name: "legacy-with-staged-phases", incomplete: true, attempts: strings.Replace(stagedApplied, `"path":"accounts"`, `"path":"legacy"`, 1)},
 		{name: "snapshot-and-admission-conflicts", conflicts: []string{"snapshot", "40001", "40P01"}, attempts: `[
 			{"path":"snapshot","conflict":"snapshot","elapsed_ns":90},
 			{"path":"accounts","conflict":"40001","elapsed_ns":90,"lock_wait_ns":20},

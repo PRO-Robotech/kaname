@@ -187,6 +187,7 @@ func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id
 
 type bindingStage struct {
 	conn        *pgxpool.Conn
+	timing      *bindingTimer
 	binding     domain.AccessBinding
 	epochs      map[string]json.RawMessage
 	accounts    map[string]bool
@@ -208,10 +209,13 @@ func (s *bindingStage) close() {
 	}
 	// Соединение со spool не возвращается в pool: ни остаточного temp state, ни
 	// зависимости cleanup от отменённого request context.
+	s.timing.markStage(stageSpoolHijack)
 	c := s.conn.Hijack()
+	s.timing.markStage(stageSpoolClose)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = c.Close(ctx)
+	s.timing.markStage(stageAfterSpoolClose)
 }
 
 func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, conflict *bindingSnapshotConflict) (result error) {
@@ -225,7 +229,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		}
 		defer p.maintenance.Release(weight)
 	}
-	stage, err := p.stageAttempt(ctx, id, mode == bindingStageConverge, conflict)
+	stage, err := p.stageAttempt(ctx, id, mode == bindingStageConverge, conflict, timing)
 	if err != nil {
 		return err
 	}
@@ -286,6 +290,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		return err
 	}
 	defer func() {
+		timing.rollingBack()
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		result = preparedEntryFailure(result, w.Rollback(cleanup))
@@ -317,6 +322,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if err != nil {
 		return err
 	}
+	timing.markStage(stageWriterPrepare)
 	store := &reconcileStore{tx: w.tx, cat: p.facts, decisionAt: at}
 	if err = store.AcquireBindingLock(ctx, id); err != nil {
 		return err
@@ -455,7 +461,7 @@ func lockBindingStageEpoch(ctx context.Context, tx pgx.Tx, accounts []string, ex
 }
 
 func (p *BindingStageParticipant) stage(ctx context.Context, id domain.AccessBindingID, converge bool) (*bindingStage, error) {
-	return p.stageAttempt(ctx, id, converge, nil)
+	return p.stageAttempt(ctx, id, converge, nil, nil)
 }
 
 // The verifier runs as the function owner on the same backend after the
@@ -511,12 +517,14 @@ BEGIN
 END;
 $stage$`
 
-func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.AccessBindingID, converge bool, conflict *bindingSnapshotConflict) (result *bindingStage, err error) {
+func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.AccessBindingID, converge bool, conflict *bindingSnapshotConflict, timing *bindingTimer) (result *bindingStage, err error) {
+	timing.markStage(stagePrimaryAcquire)
 	conn, err := p.owner.repo.master.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
-	stage := &bindingStage{conn: conn, accounts: map[string]bool{}}
+	timing.markStage(stageBeforeRR)
+	stage := &bindingStage{conn: conn, timing: timing, accounts: map[string]bool{}}
 	defer func() {
 		if err != nil {
 			stage.close()
@@ -528,22 +536,33 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 			return nil, err
 		}
 	}
+	timing.markStage(stageRRBegin)
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
+		timing.markStage(stageRRFinish)
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		err = preparedEntryFailure(err, tx.Rollback(cleanup))
+		timing.markStage(stageBeforeWriterAdmission)
 	}()
+	commit := func() error {
+		timing.markStage(stageRRFinish)
+		return tx.Commit(ctx)
+	}
 	// CREATE без IF NOT EXISTS: чужой заранее созданный temp spool не принимается.
+	timing.markStage(stageRRSpoolSetup)
 	if _, err = tx.Exec(ctx, bindingStageSpoolSQL); err != nil {
 		return nil, err
 	}
 	if err = createGrantChildSpool(ctx, tx); err != nil {
 		return nil, err
 	}
+	// Capture covers the source reads and witness construction. Time writes of
+	// the compiled commands at their existing batch boundaries.
+	timing.markStage(stageRRCapture)
 	var raw []byte
 	if err = tx.QueryRow(ctx, `SELECT kaname.authority_binding_epoch_read(ARRAY[]::text[])`).Scan(&raw); err != nil {
 		return nil, err
@@ -558,7 +577,7 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	stage.binding, err = reader.Get(ctx, id)
 	if errors.Is(err, iamerr.ErrNotFound) {
 		err = nil
-		return stage, tx.Commit(ctx)
+		return stage, commit()
 	}
 	if err != nil {
 		return nil, err
@@ -575,7 +594,7 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	}
 	bs := bindingScopeFrom(p.facts, stage.binding, roles[stage.binding.RoleID])
 	if !bs.Active {
-		return stage, tx.Commit(ctx)
+		return stage, commit()
 	}
 	stage.global = bs.Scope.Type != "account" || len(bs.Target.Resources) > 0
 	for _, sel := range bs.Selectors {
@@ -619,10 +638,12 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 			return nil
 		}
 		// Ordinality сохраняет последовательность spool и назначаемых seq.
+		timing.markStage(stageRRCommandSpool)
 		_, err := tx.Exec(ctx, `INSERT INTO pg_temp.kaname_binding_stage(phase,body)
 			SELECT item.phase, item.body::jsonb
 			FROM unnest($1::int[], $2::text[]) WITH ORDINALITY AS item(phase, body, ord)
 			ORDER BY item.ord`, phases, bodies)
+		timing.markStage(stageRRCapture)
 		clear(bodies)
 		phases, bodies, bytes = phases[:0], bodies[:0], 0
 		return err
@@ -646,7 +667,9 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 			}
 		}
 		if len(data) > bindingStageSpoolBytes {
+			timing.markStage(stageRRCommandSpool)
 			_, e = tx.Exec(ctx, `INSERT INTO pg_temp.kaname_binding_stage(phase,body) VALUES($1,$2::jsonb)`, phase, data)
+			timing.markStage(stageRRCapture)
 			return e
 		}
 		phases = append(phases, phase)
@@ -827,6 +850,7 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	if err = flush(); err != nil {
 		return nil, err
 	}
+	timing.markStage(stageRRVerify)
 	// Новая mirror ветвь остаётся singleton даже при смешанных IAM coordinates.
 	if mirrorLocalSeen && len(stage.accounts) != 1 {
 		stage.global = true
@@ -853,7 +877,7 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	if err = stage.sequence.verifySnapshot(ctx, accounts, stage.epochs); err != nil {
 		return nil, err
 	}
-	return stage, tx.Commit(ctx)
+	return stage, commit()
 }
 
 // Keyset pages берут надмножество candidates и прежние coordinates, включая

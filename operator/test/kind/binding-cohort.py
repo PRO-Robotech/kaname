@@ -31,6 +31,13 @@ BACKGROUND_QUEUES = ("binding_pending", "binding_claims", "resource_pending", "r
 SCHEDULE = ("sweep_us", "p8_started_us", "p8_finished_us", "p8_pass", "p8_converged")
 BACKGROUND_FIELDS = ("at_us", *SCHEDULE, *BACKGROUND_QUEUES, "selector_work_fingerprint")
 PHASES = ("queue_ns", "elapsed_ns", "lock_wait_ns", "lock_hold_ns", "apply_ns")
+RR_PHASES = ("rr_begin_ns", "rr_spool_setup_ns", "rr_capture_ns", "rr_command_spool_ns", "rr_verify_ns", "rr_finish_ns")
+SPOOL_CLOSE_PHASES = ("spool_hijack_ns", "spool_close_ns", "after_spool_close_ns")
+OUTSIDE_WRITER_PHASES = ("before_primary_acquire_ns", "primary_acquire_ns", "before_rr_ns", *RR_PHASES,
+                         "before_writer_admission_ns", "after_writer_ns", *SPOOL_CLOSE_PHASES)
+BEFORE_APPLY_PHASES = ("epoch_guard_ns", "writer_prepare_ns", "pre_apply_rollback_ns")
+STAGED_PHASES = (*OUTSIDE_WRITER_PHASES, *BEFORE_APPLY_PHASES)
+STAGED_WRITER_REQUIRED = set(OUTSIDE_WRITER_PHASES) - {"rr_command_spool_ns"}
 PATHS = ("accounts", "global", "legacy", "snapshot")
 CONFLICTS = ("snapshot", "scope", "clock", "40001", "40P01")
 POOL_COUNTERS = ("waits", "wait_ns", "cancelled")
@@ -315,9 +322,41 @@ def aligned_fixture(rows, ids):
     return rows
 
 
+def staged_timing(attempt, elapsed, waiting, held, applied):
+    path = attempt["path"]
+    if path == "legacy":
+        require("staged" not in attempt, "legacy attempt recorded staged timings")
+        return {}
+    stages = attempt.get("staged")
+    require(type(stages) is dict and "before_primary_acquire_ns" in stages and set(stages) <= set(STAGED_PHASES)
+            and all(natural(ns) for ns in stages.values()), "missing or invalid staged timing")
+    reached = set(stages)
+    close = set(SPOOL_CLOSE_PHASES)
+    require((close <= reached if "before_rr_ns" in reached else not close & reached)
+            and ("primary_acquire_ns" in reached or "before_rr_ns" not in reached)
+            and ("before_rr_ns" in reached or "rr_begin_ns" not in reached)
+            and ("rr_begin_ns" in reached or "rr_spool_setup_ns" not in reached)
+            and (("rr_spool_setup_ns" in reached) == ("rr_finish_ns" in reached)
+                 == ("before_writer_admission_ns" in reached))
+            and ("rr_spool_setup_ns" in reached or "rr_capture_ns" not in reached)
+            and ("rr_capture_ns" in reached or not {"rr_verify_ns", "rr_command_spool_ns"} & reached),
+            "incomplete staged snapshot phases")
+    require((STAGED_WRITER_REQUIRED <= reached if waiting else "after_writer_ns" not in reached)
+            and (("epoch_guard_ns" in reached) == bool(held))
+            and ("writer_prepare_ns" in reached if applied or attempt.get("skipped_apply")
+                 else "writer_prepare_ns" not in reached or held)
+            and (("pre_apply_rollback_ns" in reached) == bool(held and not applied)),
+            "missing or inconsistent staged writer phases")
+    require(sum(stages.values()) + waiting + applied == elapsed
+            and sum(stages.get(name, 0) for name in BEFORE_APPLY_PHASES) + applied == held,
+            "staged phase sums disagree with elapsed or writer hold")
+    return stages
+
+
 def attempt_timing(attempt, metrics, paths, conflicts):
     require(type(attempt) is dict and {"path", "elapsed_ns"} <= set(attempt)
-            and set(attempt) <= {"path", "conflict", "skipped_apply", *PHASES[1:]}, "invalid or failed processing attempt")
+            and set(attempt) <= {"path", "conflict", "skipped_apply", "staged", *PHASES[1:]},
+            "invalid or failed processing attempt")
     path, elapsed = attempt["path"], attempt["elapsed_ns"]
     require(path in PATHS and natural(elapsed, 1), "invalid processing path or time")
     paths[path] += 1
@@ -342,6 +381,8 @@ def attempt_timing(attempt, metrics, paths, conflicts):
         require((path == "legacy" or waiting) and (path != "legacy" or not held or applied)
                 and ("conflict" in attempt or (held and (applied or attempt.get("skipped_apply")))),
                 "missing processing phase")
+    for name, ns in staged_timing(attempt, elapsed, waiting, held, applied).items():
+        metrics[name].append(ns)
     metrics["elapsed_ns"].append(elapsed)
     return elapsed
 
@@ -377,6 +418,7 @@ def timings(receipts, pods):
 
     per_pod = [{key: lower_bound(workers[pod], key) for key in POOL_COUNTERS} for pod in pods]
     return {"phases": {name: sample(metrics[name]) for name in PHASES}, "attempts_by_path": dict(paths),
+            "staged_phases": {name: sample(metrics[name]) if metrics[name] else None for name in STAGED_PHASES},
             "conflicts": dict(conflicts), "retries": retries, "recovered": recovered,
             "pool_ack_lower_bounds": {key: sum(row[key] for row in per_pod) for key in POOL_COUNTERS},
             "pool_ack_max_in_use": max(row["pool_in_use"] for row in receipts)}, per_pod
@@ -437,24 +479,49 @@ def comparable_background(batch, submitted, last):
             "background work changed during the trial")
 
 
+def attempt_breakdown(attempts):
+    outside = dict.fromkeys((*OUTSIDE_WRITER_PHASES, "legacy_ns"), 0)
+    before_apply = dict.fromkeys((*BEFORE_APPLY_PHASES, "legacy_ns"), 0)
+    elapsed = waiting = held = applying = 0
+    for attempt in attempts:
+        duration = attempt["elapsed_ns"]
+        wait, hold, apply = (attempt.get(name, 0) for name in ("lock_wait_ns", "lock_hold_ns", "apply_ns"))
+        elapsed += duration
+        waiting += wait
+        held += hold
+        applying += apply
+        staged = attempt.get("staged")
+        if staged is None:
+            outside["legacy_ns"] += duration - wait - hold
+            before_apply["legacy_ns"] += hold - apply
+            continue
+        for group in (outside, before_apply):
+            for name in group:
+                group[name] += staged.get(name, 0)
+    require(sum(outside.values()) == elapsed - waiting - held and sum(before_apply.values()) == held - applying,
+            "finishing attempt breakdown disagrees with its writer phases")
+    return {"elapsed_ns": elapsed, "lock_wait_ns": waiting, "lock_hold_ns": held, "apply_ns": applying,
+            "outside_writer_lock_ns": outside, "before_apply_ns": before_apply}
+
+
 def finishing_path(receipts, submitted, first):
     # Use the same job for every term on the path to the last ACK. Mixing
     # medians of unrelated jobs does not account for the elapsed batch time.
     tail = max(receipts, key=lambda row: (row["ack_us"], row["id"]))
-    attempts = tail["attempts"]
     claimed = tail["claimed_us"]
     wall = (tail["ack_us"] - claimed) * 1000
-    elapsed, waiting, held, applying = (
-        sum(row.get(field, 0) for row in attempts)
-        for field in ("elapsed_ns", "lock_wait_ns", "lock_hold_ns", "apply_ns"))
+    breakdown = attempt_breakdown(tail["attempts"])
+    terminal = attempt_breakdown(tail["attempts"][-1:])
+    elapsed, waiting, held, applying = (breakdown[key] for key in ("elapsed_ns", "lock_wait_ns", "lock_hold_ns", "apply_ns"))
     # Two DB timestamps are rounded to microseconds. A sub-microsecond
     # residual is accounted for explicitly, never charged as lock time.
-    return {"queue_to_first_claim": (first - submitted) * 1000,
+    path = {"queue_to_first_claim": (first - submitted) * 1000,
             "first_to_finishing_claim": (claimed - first) * 1000,
             "lock_wait": waiting, "apply": applying, "other_lock_hold": held - applying,
             "outside_writer_lock": elapsed - waiting - held,
             "claim_and_ack_residual": max(0, wall - elapsed),
             "rounding_adjustment": min(0, wall - elapsed)}
+    return path, breakdown, terminal
 
 
 def summarize(batch, ids, pods, history, validate_resources=None):
@@ -493,19 +560,30 @@ def summarize(batch, ids, pods, history, validate_resources=None):
         updates[key] = row["last"], completed, successes, row["recoveries"]
         counts[worker] += 1
         edges.extend(((t0, 1, worker), (t1, -1, worker)))
-    peak = 0
-    for _, direction, worker in sorted(edges):
+    # Integrate the distinct occupied replicas. If two receipts on the same
+    # replica overlap, their claim durations still appear separately in the sum.
+    first = previous = min(edges)[0]
+    peak = worker_busy_us = 0
+    for at, direction, worker in sorted(edges):
+        worker_busy_us += (at - previous) * len(active)
+        previous = at
         active[worker] += direction
         if not active[worker]:
             del active[worker]
         peak = max(peak, len(active))
-    first, last = min(edges)[0], max(edges)[0]
+    last = previous
     require(last - submitted < MAX_TRIAL_US, "invalid ACK duration")
     comparable_background(batch, submitted, last)
     work, pool_bounds = timings(rows, pods)
+    path, breakdown, terminal = finishing_path(rows, submitted, first)
+    occupancy = {"busy": worker_busy_us * 1000,
+                 "capacity_from_first_claim": len(pods) * (last - first) * 1000,
+                 "capacity_from_enqueue": len(pods) * (last - submitted) * 1000,
+                 "claim_to_ack_sum": sum(row["ack_us"] - row["claimed_us"] for row in rows) * 1000}
     result = {"confirmed": len(rows), "per_replica": [counts[pod] for pod in pods],
               "concurrent": peak, "first_claim_to_last_ack_us": last - first,
-              "finishing_path_ns": finishing_path(rows, submitted, first),
+              "worker_occupancy_ns": occupancy,
+              "finishing_path_ns": path, "finishing_claim_attempts": breakdown, "finishing_attempt": terminal,
               "enqueue_to_last_ack_us": last - submitted, "enqueue_to_first_claim_us": first - submitted,
               "enqueue_to_ack_per_second": 1e6 * len(rows) / (last - submitted),
               "per_second": 1e6 * len(rows) / (last - first),
@@ -611,16 +689,33 @@ def compare_finishing_paths(topologies, duration):
     def median_path(size):
         rows = topologies[size]["trials"]
         index = sorted(range(len(rows)), key=lambda i: rows[i][duration])[1]
-        path = dict(rows[index]["finishing_path_ns"])
+        row = rows[index]
+        path = dict(row["finishing_path_ns"])
         if duration == "first_claim_to_last_ack_us":
             del path["queue_to_first_claim"]
-        require(sum(path.values()) == 1000 * rows[index][duration], "incomplete finishing path")
-        return index + 1, path
+        require(sum(path.values()) == 1000 * row[duration], "incomplete finishing path")
+        return index + 1, path, row
 
-    three, base = median_path("3")
-    five, scaled = median_path("5")
+    medians = {str(size): median_path(str(size)) for size in SIZES}
+    three, base, base_row = medians["3"]
+    five, scaled, scaled_row = medians["5"]
     delta = {key: scaled[key] - value for key, value in base.items()}
-    return {"three_trial": three, "five_trial": five, "change_ns": sum(delta.values()), "phase_change_ns": delta,
+
+    def breakdown_delta(name):
+        old, new = base_row[name], scaled_row[name]
+        return {key: ({phase: new[key][phase] - ns for phase, ns in value.items()}
+                      if isinstance(value, dict) else new[key] - value)
+                for key, value in old.items()}
+
+    attempt_change = breakdown_delta("finishing_claim_attempts")
+    require(sum(attempt_change["outside_writer_lock_ns"].values()) == delta["outside_writer_lock"]
+            and sum(attempt_change["before_apply_ns"].values()) == delta["other_lock_hold"],
+            "finishing trial phase changes disagree with its path")
+    return {"one_trial": medians["1"][0], "three_trial": three, "five_trial": five,
+            "change_ns": sum(delta.values()), "phase_change_ns": delta,
+            "finishing_claim_attempt_change_ns": attempt_change,
+            "finishing_attempt_change_ns": breakdown_delta("finishing_attempt"),
+            "median_worker_occupancy_ns": {size: row["worker_occupancy_ns"] for size, (_, _, row) in medians.items()},
             "longer_phases": sorted(k for k, v in delta.items() if v > 1000 and k != "rounding_adjustment")}
 
 
@@ -642,10 +737,16 @@ def saturation(topologies, processing_ratio, enqueue_ratio):
     if plateau:
         for path in paths.values():
             if path["change_ns"] >= 0:
-                require(path["longer_phases"] and (candidates or any(
-                    key in ("lock_wait", "apply", "other_lock_hold", "queue_to_first_claim")
-                    for key in path["longer_phases"])), "unexplained five-replica plateau")
+                # An unmeasured claim/ACK residual alone explains nothing,
+                # even if the host or a pool was busy throughout the run.
+                longer = set(path["longer_phases"])
+                measured = longer & {"lock_wait", "apply", "other_lock_hold", "queue_to_first_claim"}
+                outside = path["finishing_claim_attempt_change_ns"]["outside_writer_lock_ns"]
+                staged = "outside_writer_lock" in longer and any(ns > 1000 for ns in outside.values())
+                require(path["change_ns"] > 0 and (measured or (staged and candidates)),
+                        "unexplained five-replica plateau")
     return {"five_vs_three_plateau": plateau, "scope": "trial_pressure_indicators",
+            "requires_cause_review": plateau,
             "five_vs_three_speedup": {"first_claim_to_last_ack": processing_ratio,
                                       "enqueue_to_last_ack": enqueue_ratio},
             "pressure_candidates": candidates if plateau else [], "signals": counts,

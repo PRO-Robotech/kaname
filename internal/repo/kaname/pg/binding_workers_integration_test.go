@@ -247,7 +247,9 @@ func TestBindingWorkersActiveActive(t *testing.T) {
 		count(*) FILTER(WHERE jsonb_array_length(attempts)>0 AND
 			(attempts->-1->>'lock_wait_ns')::bigint>0 AND
 			(attempts->-1->>'lock_hold_ns')::bigint >= (attempts->-1->>'apply_ns')::bigint AND
-			(attempts->-1->>'apply_ns')::bigint>0 AND pool_capacity>=pool_in_use AND pool_wait_ns>=0),
+			(attempts->-1->>'apply_ns')::bigint>0 AND pool_capacity>=pool_in_use AND pool_wait_ns>=0 AND
+			attempts->-1->'staged' ?& ARRAY['primary_acquire_ns','rr_spool_setup_ns','rr_capture_ns','rr_verify_ns',
+				'before_writer_admission_ns','epoch_guard_ns','writer_prepare_ns','spool_hijack_ns','spool_close_ns']),
 		count(*) FILTER(WHERE recovered AND attempts='[]'::jsonb)
 		FROM kaname.binding_reconcile_observation o WHERE binding_id IN ($1,$2,$3)
 			AND outcome='converged'`, bindings[0], bindings[1], bindings[2]).Scan(&observed, &matching, &measured, &recovered))

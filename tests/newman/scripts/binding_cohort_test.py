@@ -97,8 +97,14 @@ def batch(ids, state, pods, duration, ordinal, *, warmup, pressure=False):
         jobs[binding] = [requested, ordinal, 0, ordinal]
         completed_jobs[binding] = [requested, requested, ordinal + 1, 0]
         attempt = {"path": "accounts", "elapsed_ns": 4_000, "lock_wait_ns": 1_000,
-                   "lock_hold_ns": 2_000, "apply_ns": 500}
-        attempts = ([{"path": "snapshot", "elapsed_ns": 100, "conflict": "scope"}] if i == 0 else []) + [attempt]
+                   "lock_hold_ns": 2_000, "apply_ns": 500,
+                   "staged": dict.fromkeys(cohort.STAGED_WRITER_REQUIRED, 50) | {
+                       "rr_capture_ns": 400, "epoch_guard_ns": 1_000, "writer_prepare_ns": 500,
+                   }}
+        retry = {"path": "snapshot", "elapsed_ns": 100, "conflict": "scope",
+                 "staged": dict.fromkeys(cohort.STAGED_WRITER_REQUIRED - {"after_writer_ns"}, 0)
+                 | {"rr_capture_ns": 100}}
+        attempts = ([retry] if i == 0 else []) + [attempt]
         rows.append({
             "id": binding, "target": requested, "first": requested, "last": requested, "outcome": "converged",
             "worker": pods[i % len(pods)], "ack_us": last_ack - (len(ids) - 1 - i) * 1_000,
@@ -182,6 +188,12 @@ class BindingCohortTest(unittest.TestCase):
                           "p50": 20_000_000, "p95": 26_000_000, "p99": 26_000_000})
         self.assertEqual(first["work"]["retries"], 1)
         self.assertEqual(first["work"]["conflicts"]["scope"], 1)
+        self.assertEqual(first["work"]["staged_phases"]["rr_capture_ns"]["sum"], 4900)
+        self.assertIsNone(first["work"]["staged_phases"]["pre_apply_rollback_ns"])
+        self.assertEqual(first["worker_occupancy_ns"], {"busy": 1_194_000_000,
+                                                        "capacity_from_first_claim": 1_200_000_000,
+                                                        "capacity_from_enqueue": 1_245_000_000,
+                                                        "claim_to_ack_sum": 4_668_000_000})
         public = json.dumps(result, allow_nan=False)
         for private in ("kaname-api", "private-", "acb0000", "acc0000", "usr0000",
                         cohort.OWNER, str(EPOCH_US), "77777777-7777", "a" * 64, "c" * 64,
@@ -191,6 +203,10 @@ class BindingCohortTest(unittest.TestCase):
     def test_plateau_reports_pressure_and_unsampled_evidence(self):
         durations = ((700_000,) * 3, (250_000,) * 3, (500_000,) * 3)
         inputs = evidence(durations)
+        for measured in inputs[2]["trials"]:
+            last = measured["receipts"][-1]["attempts"][-1]
+            last["elapsed_ns"] += 250_000_000
+            last["staged"]["rr_capture_ns"] += 250_000_000
         batch = inputs[2]["trials"][1]
         end = max(row["ack_us"] for row in batch["receipts"])
         batch["resources"] = resources(5, batch["enqueued_us"], end, pressure=True, sample=False)
@@ -202,7 +218,10 @@ class BindingCohortTest(unittest.TestCase):
         path = diagnostic["median_finishing_paths"]["first_claim_to_last_ack_us"]
         self.assertEqual(path["change_ns"], 250_000_000)
         self.assertEqual(path["change_ns"], sum(path["phase_change_ns"].values()))
-        self.assertEqual(path["longer_phases"], ["claim_and_ack_residual"])
+        self.assertEqual(path["longer_phases"], ["outside_writer_lock"])
+        self.assertTrue(diagnostic["requires_cause_review"])
+        self.assertEqual(path["finishing_claim_attempt_change_ns"]["outside_writer_lock_ns"]["rr_capture_ns"],
+                         250_000_000)
         self.assertEqual(diagnostic["signals"]["5"]["postgres_root_epoch_tuple_lock"],
                          {"measured_trials": 2, "observed_trials": 2})
         self.assertEqual(diagnostic["signals"]["5"]["host_cpu_at_least_90_percent_busy"],
@@ -236,7 +255,9 @@ class BindingCohortTest(unittest.TestCase):
     def test_unexplained_plateau_cannot_be_published_as_a_diagnosis(self):
         from unittest import mock
         inputs = evidence(((700_000,) * 3, (250_000,) * 3, (500_000,) * 3))
-        for condition in (False, None):
+        # Even pressure in every measured trial cannot turn a residual
+        # into a measured phase of the last acknowledged job.
+        for condition in (False, None, True):
             with self.subTest(condition=condition), mock.patch.object(
                     cohort, "pressure", return_value={"postgres_io_wait": condition}):
                 with self.assertRaisesRegex(ValueError, "unexplained"):
@@ -270,6 +291,54 @@ class BindingCohortTest(unittest.TestCase):
             del final[key]
             with self.subTest(phase=key), self.assertRaises(ValueError):
                 cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
+    def test_rejects_missing_invalid_and_unbalanced_staged_timings(self):
+        mutations = {
+            "missing breakdown": lambda a: a.pop("staged"),
+            "missing reached phase": lambda a: a["staged"].pop("spool_hijack_ns"),
+            "missing zero phase": lambda a: a["staged"].pop("after_spool_close_ns"),
+            "unknown phase": lambda a: a["staged"].update(private_timing=0),
+            "negative phase": lambda a: a["staged"].update(rr_verify_ns=-1),
+            "wrong elapsed sum": lambda a: a["staged"].update(rr_verify_ns=51),
+            "wrong writer hold sum": lambda a: a["staged"].update(rr_verify_ns=51, epoch_guard_ns=999),
+            "unused rollback": lambda a: a["staged"].update(pre_apply_rollback_ns=0),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name=name):
+                inputs = evidence()
+                attempt = inputs[2]["trials"][1]["receipts"][1]["attempts"][-1]
+                attempt["staged"].update(after_spool_close_ns=0, rr_capture_ns=450)
+                mutate(attempt)
+                with self.assertRaises(ValueError):
+                    cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
+    def test_finishing_breakdowns_follow_each_median_boundary_and_exact_ack(self):
+        inputs = evidence()
+        # Reorder the median at five only for the enqueue boundary.
+        self.move_enqueue(inputs[2]["trials"][0], 5, 150_000)
+        for index, batch in enumerate(inputs[2]["trials"], 1):
+            tail = batch["receipts"][-1]
+            terminal = tail["attempts"][-1]
+            terminal["elapsed_ns"] += 1000 * index
+            terminal["staged"]["primary_acquire_ns"] += 1000 * index
+            tail["attempts"].insert(0, {"path": "snapshot", "elapsed_ns": 250, "conflict": "scope",
+                                      "staged": {"before_primary_acquire_ns": 250}})
+        comparison = cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        paths = comparison["saturation"]["median_finishing_paths"]
+        for boundary, selected in (("first_claim_to_last_ack_us", 1), ("enqueue_to_last_ack_us", 2)):
+            with self.subTest(boundary=boundary):
+                path = paths[boundary]
+                self.assertEqual(path["five_trial"], selected)
+                all_attempts = path["finishing_claim_attempt_change_ns"]
+                terminal = path["finishing_attempt_change_ns"]
+                self.assertEqual(terminal["outside_writer_lock_ns"]["primary_acquire_ns"], 1000 * selected)
+                self.assertEqual(all_attempts["outside_writer_lock_ns"]["before_primary_acquire_ns"], 250)
+                self.assertEqual(terminal["outside_writer_lock_ns"]["before_primary_acquire_ns"], 0)
+                self.assertEqual(sum(all_attempts["outside_writer_lock_ns"].values()),
+                                 path["phase_change_ns"]["outside_writer_lock"])
+        inputs[2]["trials"][0]["receipts"][-1]["last"] += 1
+        with self.assertRaisesRegex(ValueError, "merged"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
 
     def test_every_owner_ack_requires_a_fresh_terminal_accounts_apply(self):
         def skipped(row):

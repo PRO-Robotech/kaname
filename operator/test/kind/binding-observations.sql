@@ -22,6 +22,7 @@ WITH period AS (
     WHERE coalesce(c.completed_at,o.finished_at)>=p.start_at AND coalesce(c.completed_at,o.finished_at)<p.end_at
 ), attempt_values AS (
     SELECT entry,entry->>'path' AS path,entry->>'conflict' AS conflict,entry->>'failure' AS failure,
+           entry->'staged' AS staged,
            CASE WHEN jsonb_typeof(entry->'elapsed_ns')='number' THEN (entry->>'elapsed_ns')::numeric END AS elapsed,
            CASE WHEN jsonb_typeof(entry->'lock_wait_ns')='number' THEN (entry->>'lock_wait_ns')::numeric END AS waited,
            CASE WHEN jsonb_typeof(entry->'lock_hold_ns')='number' THEN (entry->>'lock_hold_ns')::numeric END AS held,
@@ -31,7 +32,7 @@ WITH period AS (
 ), attempts AS MATERIALIZED (
     SELECT *,(
         CASE WHEN jsonb_typeof(entry)='object' THEN
-            entry - ARRAY['path','conflict','failure','elapsed_ns','lock_wait_ns','lock_hold_ns','apply_ns','skipped_apply']
+            entry - ARRAY['path','conflict','failure','elapsed_ns','lock_wait_ns','lock_hold_ns','apply_ns','skipped_apply','staged']
                 = '{}'::jsonb
         ELSE false END
         AND path IN ('accounts','global','legacy','snapshot')
@@ -42,6 +43,41 @@ WITH period AS (
         AND (NOT entry ? 'lock_wait_ns' OR waited BETWEEN 1 AND elapsed AND waited=trunc(waited))
         AND (NOT entry ? 'lock_hold_ns' OR waited>0 AND held BETWEEN 1 AND elapsed-waited AND held=trunc(held))
         AND (NOT entry ? 'apply_ns' OR applied BETWEEN 1 AND held AND applied=trunc(applied))
+        -- Old receipts have no staged data. When present, check the same
+        -- reached phases and duration partitions as the controlled cohort.
+        AND CASE WHEN staged IS NULL THEN true
+                 WHEN path='legacy' OR jsonb_typeof(staged)<>'object' THEN false
+                 ELSE staged ? 'before_primary_acquire_ns'
+                      AND staged - ARRAY[
+                          'before_primary_acquire_ns','primary_acquire_ns','before_rr_ns','rr_begin_ns',
+                          'rr_spool_setup_ns','rr_capture_ns','rr_command_spool_ns','rr_verify_ns','rr_finish_ns',
+                          'before_writer_admission_ns','epoch_guard_ns','writer_prepare_ns','pre_apply_rollback_ns',
+                          'after_writer_ns','spool_hijack_ns','spool_close_ns','after_spool_close_ns'] = '{}'::jsonb
+                      AND CASE WHEN staged ? 'before_rr_ns' THEN staged ?& ARRAY[
+                                    'primary_acquire_ns','spool_hijack_ns','spool_close_ns','after_spool_close_ns']
+                               ELSE NOT staged ?| ARRAY[
+                                    'rr_begin_ns','spool_hijack_ns','spool_close_ns','after_spool_close_ns'] END
+                      AND (staged ? 'rr_begin_ns' OR NOT staged ? 'rr_spool_setup_ns')
+                      AND (staged ? 'rr_spool_setup_ns')=(staged ? 'rr_finish_ns')
+                      AND (staged ? 'rr_spool_setup_ns')=(staged ? 'before_writer_admission_ns')
+                      AND (staged ? 'rr_spool_setup_ns' OR NOT staged ? 'rr_capture_ns')
+                      AND (staged ? 'rr_capture_ns' OR NOT staged ?| ARRAY['rr_verify_ns','rr_command_spool_ns'])
+                      -- Reaching writer admission implies snapshot verification succeeded.
+                      AND CASE WHEN waited IS NOT NULL THEN staged ?& ARRAY['rr_verify_ns','after_writer_ns']
+                               ELSE NOT staged ? 'after_writer_ns' END
+                      AND (staged ? 'epoch_guard_ns')=(held IS NOT NULL)
+                      AND CASE WHEN applied IS NOT NULL OR entry ? 'skipped_apply' THEN staged ? 'writer_prepare_ns'
+                               ELSE held IS NOT NULL OR NOT staged ? 'writer_prepare_ns' END
+                      AND (staged ? 'pre_apply_rollback_ns')=(held IS NOT NULL AND applied IS NULL)
+                      AND (SELECT count(*)=count(ns)
+                                  AND bool_and(ns BETWEEN 0 AND 9223372036854775807 AND scale(ns)=0)
+                                  AND sum(ns)+coalesce(waited,0)+coalesce(applied,0)=elapsed
+                                  AND coalesce(sum(ns) FILTER (WHERE key IN (
+                                      'epoch_guard_ns','writer_prepare_ns','pre_apply_rollback_ns')),0)
+                                      +coalesce(applied,0)=coalesce(held,0)
+                           FROM (SELECT key,CASE WHEN jsonb_typeof(value)='number' THEN value::numeric END AS ns
+                                 FROM jsonb_each(staged)) durations)
+                 END
         -- Stage names accounts/global are assigned just before writer
         -- admission. A snapshot alone never reaches that point.
         AND (path<>'snapshot' OR NOT entry ?| ARRAY['lock_wait_ns','lock_hold_ns','apply_ns'])

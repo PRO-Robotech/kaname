@@ -48,14 +48,38 @@ type BindingObservation struct {
 }
 
 type BindingAttemptTiming struct {
-	Path         string        `json:"path"`
-	Conflict     string        `json:"conflict,omitempty"`
-	Failure      string        `json:"failure,omitempty"` // Fixed category for errors outside the conflict allowlist.
-	Elapsed      time.Duration `json:"elapsed_ns"`
-	LockWait     time.Duration `json:"lock_wait_ns,omitempty"`
-	LockHold     time.Duration `json:"lock_hold_ns,omitempty"`
-	Apply        time.Duration `json:"apply_ns,omitempty"`
-	SkippedApply bool          `json:"skipped_apply,omitempty"` // The locked binding was inactive or expired.
+	Path         string              `json:"path"`
+	Conflict     string              `json:"conflict,omitempty"`
+	Failure      string              `json:"failure,omitempty"` // Fixed category for errors outside the conflict allowlist.
+	Elapsed      time.Duration       `json:"elapsed_ns"`
+	LockWait     time.Duration       `json:"lock_wait_ns,omitempty"`
+	LockHold     time.Duration       `json:"lock_hold_ns,omitempty"`
+	Apply        time.Duration       `json:"apply_ns,omitempty"`
+	SkippedApply bool                `json:"skipped_apply,omitempty"` // The locked binding was inactive or expired.
+	Staged       *BindingStageTiming `json:"staged,omitempty"`
+}
+
+// BindingStageTiming partitions the staged path around the existing lock wait
+// and apply durations. EpochGuard, WriterPrepare and PreApplyRollback are
+// inside LockHold. A nil duration distinguishes an unentered phase from zero.
+type BindingStageTiming struct {
+	BeforePrimaryAcquire  *time.Duration `json:"before_primary_acquire_ns,omitempty"`
+	PrimaryAcquire        *time.Duration `json:"primary_acquire_ns,omitempty"`
+	BeforeRR              *time.Duration `json:"before_rr_ns,omitempty"`
+	RRBegin               *time.Duration `json:"rr_begin_ns,omitempty"`
+	RRSpoolSetup          *time.Duration `json:"rr_spool_setup_ns,omitempty"`
+	RRCapture             *time.Duration `json:"rr_capture_ns,omitempty"`
+	RRCommandSpool        *time.Duration `json:"rr_command_spool_ns,omitempty"`
+	RRVerify              *time.Duration `json:"rr_verify_ns,omitempty"`
+	RRFinish              *time.Duration `json:"rr_finish_ns,omitempty"`
+	BeforeWriterAdmission *time.Duration `json:"before_writer_admission_ns,omitempty"`
+	EpochGuard            *time.Duration `json:"epoch_guard_ns,omitempty"`
+	WriterPrepare         *time.Duration `json:"writer_prepare_ns,omitempty"`
+	PreApplyRollback      *time.Duration `json:"pre_apply_rollback_ns,omitempty"`
+	AfterWriter           *time.Duration `json:"after_writer_ns,omitempty"`
+	SpoolHijack           *time.Duration `json:"spool_hijack_ns,omitempty"`
+	SpoolClose            *time.Duration `json:"spool_close_ns,omitempty"`
+	AfterSpoolClose       *time.Duration `json:"after_spool_close_ns,omitempty"`
 }
 
 type bindingClaimKey struct{}

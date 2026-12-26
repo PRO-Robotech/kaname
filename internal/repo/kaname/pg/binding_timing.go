@@ -22,16 +22,104 @@ type bindingTimer struct {
 	observation                     *seed.BindingObservation
 	sample                          seed.BindingAttemptTiming
 	started, requested, held, apply time.Time
+	stageStarted                    time.Time
+	stagePhase                      bindingStagePhase
+	stageDurations                  [stagePhaseCount]time.Duration
+	staged                          seed.BindingStageTiming
 }
+
+type bindingStagePhase uint8
+
+const (
+	stagePause bindingStagePhase = iota // Writer wait or apply already has its own timer.
+	stageBeforePrimaryAcquire
+	stagePrimaryAcquire
+	stageBeforeRR
+	stageRRBegin
+	stageRRSpoolSetup
+	stageRRCapture
+	stageRRCommandSpool
+	stageRRVerify
+	stageRRFinish
+	stageBeforeWriterAdmission
+	stageEpochGuard
+	stageWriterPrepare
+	stagePreApplyRollback
+	stageAfterWriter
+	stageSpoolHijack
+	stageSpoolClose
+	stageAfterSpoolClose
+	stagePhaseCount
+)
 
 func newBindingTimer(ctx context.Context, path string) *bindingTimer {
 	claim, _ := seed.BindingClaimFromContext(ctx)
 	if claim.Observation == nil {
 		return nil
 	}
-	return &bindingTimer{
+	b := &bindingTimer{
 		observation: claim.Observation, started: time.Now(),
 		sample: seed.BindingAttemptTiming{Path: path},
+	}
+	if path == "snapshot" {
+		b.sample.Staged = &b.staged
+		b.advanceStage(b.started, stageBeforePrimaryAcquire)
+	}
+	return b
+}
+
+func (b *bindingTimer) markStage(next bindingStagePhase) {
+	if b != nil {
+		b.advanceStage(time.Now(), next)
+	}
+}
+
+// Every adjacent phase shares one monotonic boundary. The phase durations
+// live in the timer so recording them needs no per-phase allocation.
+func (b *bindingTimer) advanceStage(now time.Time, next bindingStagePhase) {
+	if b.sample.Staged == nil {
+		return
+	}
+	if b.stagePhase != stagePause {
+		b.stageDurations[b.stagePhase] += now.Sub(b.stageStarted)
+	}
+	b.stagePhase, b.stageStarted = next, now
+	duration := &b.stageDurations[next]
+	switch next {
+	case stageBeforePrimaryAcquire:
+		b.staged.BeforePrimaryAcquire = duration
+	case stagePrimaryAcquire:
+		b.staged.PrimaryAcquire = duration
+	case stageBeforeRR:
+		b.staged.BeforeRR = duration
+	case stageRRBegin:
+		b.staged.RRBegin = duration
+	case stageRRSpoolSetup:
+		b.staged.RRSpoolSetup = duration
+	case stageRRCapture:
+		b.staged.RRCapture = duration
+	case stageRRCommandSpool:
+		b.staged.RRCommandSpool = duration
+	case stageRRVerify:
+		b.staged.RRVerify = duration
+	case stageRRFinish:
+		b.staged.RRFinish = duration
+	case stageBeforeWriterAdmission:
+		b.staged.BeforeWriterAdmission = duration
+	case stageEpochGuard:
+		b.staged.EpochGuard = duration
+	case stageWriterPrepare:
+		b.staged.WriterPrepare = duration
+	case stagePreApplyRollback:
+		b.staged.PreApplyRollback = duration
+	case stageAfterWriter:
+		b.staged.AfterWriter = duration
+	case stageSpoolHijack:
+		b.staged.SpoolHijack = duration
+	case stageSpoolClose:
+		b.staged.SpoolClose = duration
+	case stageAfterSpoolClose:
+		b.staged.AfterSpoolClose = duration
 	}
 }
 
@@ -46,6 +134,7 @@ func (b *bindingTimer) waitForFence(global bool) {
 		}
 	}
 	b.requested = time.Now()
+	b.advanceStage(b.requested, stagePause)
 }
 
 func (b *bindingTimer) fenceAcquired(err error) {
@@ -56,12 +145,16 @@ func (b *bindingTimer) fenceAcquired(err error) {
 	b.sample.LockWait = now.Sub(b.requested)
 	if err == nil {
 		b.held = now
+		b.advanceStage(now, stageEpochGuard)
+	} else {
+		b.advanceStage(now, stageAfterWriter)
 	}
 }
 
 func (b *bindingTimer) applying() {
 	if b != nil {
 		b.apply = time.Now()
+		b.advanceStage(b.apply, stagePause)
 	}
 }
 
@@ -76,19 +169,34 @@ func (b *bindingTimer) released() {
 		return
 	}
 	now := time.Now()
+	b.releaseAt(now)
+}
+
+func (b *bindingTimer) releaseAt(now time.Time) {
 	b.sample.LockHold = now.Sub(b.held)
 	if !b.apply.IsZero() {
 		b.sample.Apply = now.Sub(b.apply)
 	}
 	b.held = time.Time{}
+	b.advanceStage(now, stageAfterWriter)
+}
+
+func (b *bindingTimer) rollingBack() {
+	if b != nil && !b.held.IsZero() && b.apply.IsZero() {
+		b.markStage(stagePreApplyRollback)
+	}
 }
 
 func (b *bindingTimer) finish(err error) {
 	if b == nil {
 		return
 	}
-	b.released()
-	b.sample.Elapsed = time.Since(b.started)
+	now := time.Now()
+	if !b.held.IsZero() {
+		b.releaseAt(now)
+	}
+	b.advanceStage(now, stagePause)
+	b.sample.Elapsed = now.Sub(b.started)
 	if err != nil {
 		b.sample.SkippedApply = false
 	}
