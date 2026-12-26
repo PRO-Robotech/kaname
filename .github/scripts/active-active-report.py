@@ -275,8 +275,9 @@ def checked_throughput(read, rates, checkout):
         baseline = read("binding-population.json")
         cohort.check_baseline(baseline, read("binding-original-28.json"), installation=installation,
                               revision=checkout, plan=read("binding-invitations.json"))
-        details = cohort.comparison(measurements, trial.validate_trial_diagnostics)
+        details = cohort.measurement_diagnostics(measurements, trial.validate_trial_diagnostics)
         cohort.link_baseline(baseline, measurements)
+        criterion = cohort.performance_criterion(details)
     except (ValueError, trial.TrialDiagnosticsError) as exc:
         raise EvidenceRejected("Incomplete performance measurements") from exc
     for size, raw, reported in zip((1, 3, 5), measurements, rates, strict=True):
@@ -288,14 +289,15 @@ def checked_throughput(read, rates, checkout):
                 ("replicas", "bindings", "workers", "concurrent", "rates", "median_per_second")),
                 "Trial results disagree with their summaries")
     stages = checked_stages(read, "binding-early", THROUGHPUT_SCALE, installation, measurements)
-    return details, stages, installation
+    return details, criterion, stages, installation
 
 
 def public_throughput(sha, checkout, read):
     check_checkout(sha, checkout)
     rates = [read(f"binding-rate-{n}.json") for n in (1, 3, 5)]
-    details, stages, _ = checked_throughput(read, rates, checkout)
+    details, criterion, stages, _ = checked_throughput(read, rates, checkout)
     return {"report_type": "binding_throughput", "acceptance_complete": False, "head_sha": sha,
+            "performance_criterion": criterion,
             "measurements": {name: details[name] for name in THROUGHPUT_MEASUREMENTS},
             "topologies": details["topologies"], "saturation": details["saturation"],
             "throughput_authenticated": stages}
@@ -303,7 +305,11 @@ def public_throughput(sha, checkout, read):
 
 def checked_evidence(read, metrics, rates, database, checkout):
     """Recompute the rates, cross-check all five stages and export counts only."""
-    details, early, installation = checked_throughput(read, rates, checkout)
+    details, criterion, early, installation = checked_throughput(read, rates, checkout)
+    try:
+        binding_tool("cohort").require_performance(criterion)
+    except ValueError as exc:
+        raise EvidenceRejected("Performance criterion not met") from exc
     for name in THROUGHPUT_MEASUREMENTS:
         require(metrics[name] == details[name], "Performance summary disagrees with database receipts")
     window, drain = binding_tool("window"), binding_tool("drain")
@@ -353,6 +359,8 @@ def main(source, destination, *, throughput=False):
         with destination.open("x", encoding="utf-8") as out:
             json.dump(report, out, allow_nan=False, sort_keys=True)
             out.write("\n")
+        if throughput and not report["performance_criterion"]["met"]:
+            print("Binding throughput diagnostics published. AA-11 performance criterion FAILED.", file=sys.stderr)
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, ArithmeticError,
             subprocess.SubprocessError) as exc:
         sys.exit(rejection_message(exc, database, metrics))

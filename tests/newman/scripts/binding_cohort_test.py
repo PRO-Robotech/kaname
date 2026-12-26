@@ -301,6 +301,13 @@ class BindingCohortTest(unittest.TestCase):
                     cohort, "pressure", return_value={"postgres_io_wait": condition}):
                 with self.assertRaisesRegex(ValueError, "unexplained"):
                     cohort.comparison(inputs, trial.validate_trial_diagnostics)
+                details = cohort.measurement_diagnostics(inputs, trial.validate_trial_diagnostics)
+                criterion = cohort.performance_criterion(details)
+                self.assertIs(criterion["met"], False)
+                self.assertIs(criterion["first_claim_to_last_ack"]["met"], True)
+                self.assertIs(criterion["enqueue_to_last_ack"]["met"], True)
+                self.assertEqual(set(criterion["unexplained_five_vs_three_boundaries"]),
+                                 {"first_claim_to_last_ack_us", "enqueue_to_last_ack_us"})
         # A tie has no measured delay to attribute even with resource pressure.
         tied = evidence(((700_000,) * 3, (250_000,) * 3, (250_000,) * 3))
         with self.assertRaisesRegex(ValueError, "unexplained"):
@@ -589,6 +596,18 @@ class BindingCohortTest(unittest.TestCase):
             self.move_enqueue(measured, 3, 500_000)
         with self.assertRaisesRegex(ValueError, "including queueing"):
             cohort.comparison(bad, trial.validate_trial_diagnostics)
+
+    def test_first_claim_growth_is_independent_of_enqueue_growth(self):
+        inputs = evidence(((700_000,) * 3, (400_000,) * 3, (800_000,) * 3))
+        for measured in inputs[0]["trials"]:
+            self.move_enqueue(measured, 1, 500_000)
+        details = cohort.measurement_diagnostics(inputs, trial.validate_trial_diagnostics)
+        criterion = cohort.performance_criterion(details)
+        self.assertIs(criterion["met"], False)
+        self.assertIs(criterion["first_claim_to_last_ack"]["met"], False)
+        self.assertIs(criterion["enqueue_to_last_ack"]["met"], True)
+        with self.assertRaisesRegex(ValueError, "adding ready pods did not improve median throughput$"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
 
     def test_background_changes_without_acks_invalidate_any_trial(self):
         def late_sweep(batch):

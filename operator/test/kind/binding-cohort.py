@@ -804,19 +804,6 @@ def saturation(topologies, processing_ratio, enqueue_ratio):
     candidates = [key for key, value in counts["5"].items() if value["observed_trials"] >= 2]
     paths = {key: compare_finishing_paths(topologies, key)
              for key in ("first_claim_to_last_ack_us", "enqueue_to_last_ack_us")}
-    # A sampled wait alone cannot explain a plateau. Report the exact
-    # additional time in the slow phases separately from pressure signals.
-    if plateau:
-        for path in paths.values():
-            if path["change_ns"] >= 0:
-                # An unmeasured claim/ACK residual alone explains nothing,
-                # even if the host or a pool was busy throughout the run.
-                longer = set(path["longer_phases"])
-                measured = longer & {"lock_wait", "apply", "other_lock_hold", "queue_to_first_claim"}
-                outside = path["finishing_claim_attempt_change_ns"]["outside_writer_lock_ns"]
-                staged = "outside_writer_lock" in longer and any(ns > 1000 for ns in outside.values())
-                require(path["change_ns"] > 0 and (measured or (staged and candidates)),
-                        "unexplained five-replica plateau")
     return {"five_vs_three_plateau": plateau, "scope": "trial_pressure_indicators",
             "requires_cause_review": plateau,
             "five_vs_three_speedup": {"first_claim_to_last_ack": processing_ratio,
@@ -826,7 +813,46 @@ def saturation(topologies, processing_ratio, enqueue_ratio):
             "waits": {str(size): wait_comparison(topologies[str(size)]["trials"], size) for size in SIZES}}
 
 
-def comparison(benchmarks, validate_resources):
+def unexplained_plateau_boundaries(saturation):
+    if not saturation["five_vs_three_plateau"]:
+        return []
+
+    unexplained = []
+    for boundary, path in saturation["median_finishing_paths"].items():
+        if path["change_ns"] < 0:
+            continue
+        # A sampled wait alone cannot attribute additional time to a phase.
+        longer = set(path["longer_phases"])
+        measured = longer & {"lock_wait", "apply", "other_lock_hold", "queue_to_first_claim"}
+        outside = path["finishing_claim_attempt_change_ns"]["outside_writer_lock_ns"]
+        staged = "outside_writer_lock" in longer and any(ns > 1000 for ns in outside.values())
+        if path["change_ns"] == 0 or not (measured or (staged and saturation["pressure_candidates"])):
+            unexplained.append(boundary)
+    return unexplained
+
+
+def performance_criterion(details):
+    """Assess AA-11 using both time boundaries of the validated trials."""
+    def growth(three_vs_one, five_vs_one):
+        return {"three_vs_one_speedup": three_vs_one, "five_vs_one_speedup": five_vs_one,
+                "met": three_vs_one > 1 and five_vs_one > 1}
+
+    processing = growth(details["speedup"], details["five_vs_one_speedup"])
+    one, three, five = (details["topologies"][str(size)]["enqueue_to_ack_median_per_second"] for size in SIZES)
+    enqueue = growth(three / one, five / one)
+    unexplained = unexplained_plateau_boundaries(details["saturation"])
+    return {"met": processing["met"] and enqueue["met"] and not unexplained,
+            "first_claim_to_last_ack": processing, "enqueue_to_last_ack": enqueue,
+            "unexplained_five_vs_three_boundaries": unexplained}
+
+
+def require_performance(criterion):
+    require(criterion["first_claim_to_last_ack"]["met"], "adding ready pods did not improve median throughput")
+    require(criterion["enqueue_to_last_ack"]["met"], "adding ready pods did not improve median throughput including queueing")
+    require(not criterion["unexplained_five_vs_three_boundaries"], "unexplained five-replica plateau")
+
+
+def measurement_diagnostics(benchmarks, validate_resources):
     """Verify the private 1/3/5 trials and return only public allowlisted evidence."""
     require(type(benchmarks) is list and len(benchmarks) == len(SIZES) and callable(validate_resources),
             "missing topology or resource validator")
@@ -888,12 +914,15 @@ def comparison(benchmarks, validate_resources):
 
     one, three, five = (topologies[str(size)]["median_per_second"] for size in SIZES)
     speedup, five_vs_one, five_vs_three = three / one, five / one, five / three
-    require(speedup > 1 and five_vs_one > 1, "adding ready pods did not improve median throughput")
-    full_one, full_three, full_five = (topologies[str(size)]["enqueue_to_ack_median_per_second"] for size in SIZES)
-    require(full_three > full_one and full_five > full_one,
-            "adding ready pods did not improve median throughput including queueing")
+    full_three, full_five = (topologies[str(size)]["enqueue_to_ack_median_per_second"] for size in (3, 5))
     enqueue_five_vs_three = full_five / full_three
     return {"cohort": len(ids), "one_per_second": one, "three_per_second": three, "five_per_second": five,
             "speedup": speedup, "five_vs_one_speedup": five_vs_one, "five_vs_three_speedup": five_vs_three,
             "enqueue_to_ack_five_vs_three_speedup": enqueue_five_vs_three,
             "topologies": topologies, "saturation": saturation(topologies, five_vs_three, enqueue_five_vs_three)}
+
+
+def comparison(benchmarks, validate_resources):
+    details = measurement_diagnostics(benchmarks, validate_resources)
+    require_performance(performance_criterion(details))
+    return details

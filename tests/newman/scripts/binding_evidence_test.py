@@ -61,6 +61,9 @@ def drained_inventory(pods, cohort_size):
 
 class BindingEvidenceTest(unittest.TestCase):
     def setUp(self):
+        self.load_evidence(DURATIONS)
+
+    def load_evidence(self, durations):
         baseline = binding_report_test.ReportTest()
         baseline.setUp()
         window = binding_window_test.BindingWindowTest()
@@ -77,7 +80,7 @@ class BindingEvidenceTest(unittest.TestCase):
         window.load = load
         window.metrics["fresh"] = baseline.metrics["fresh"]
 
-        trials = binding_cohort_test.evidence(DURATIONS)
+        trials = binding_cohort_test.evidence(durations)
         cohort_size = len(trials[0]["ids"])
         for row in window.census["acks"]:
             if row["binding"] in trials[0]["ids"]:
@@ -132,8 +135,8 @@ class BindingEvidenceTest(unittest.TestCase):
             self.artifacts[f"binding-early-ready-{stage}.json"] = dict(pods)
             self.artifacts[f"binding-early-served-{stage}.json"] = dict(pods)
             self.artifacts[f"binding-early-probe-{stage}.json"] = {"authorized_replicas": len(pods)}
-        for size, raw, durations, pods, name in zip(SIZES, trials, DURATIONS, (one, initial, five),
-                                                    ("one", "three", "five"), strict=True):
+        for size, raw, times, pods, name in zip(SIZES, trials, durations, (one, initial, five),
+                                                ("one", "three", "five"), strict=True):
             # Keep the fixture receipts and authenticated probes on the same pods.
             names = dict(zip(sorted(raw["pods"]), sorted(pods), strict=True))
             raw["pods"] = [names[pod] for pod in raw["pods"]]
@@ -141,7 +144,7 @@ class BindingEvidenceTest(unittest.TestCase):
                 for receipt in batch["receipts"]:
                     receipt["worker"] = names[receipt["worker"]]
 
-            rates = [1_000_000 * cohort_size / duration for duration in durations]
+            rates = [1_000_000 * cohort_size / duration for duration in times]
             metrics[f"{name}_per_second"] = median(rates)
             self.artifacts[f"binding-trials-{size}.json"] = raw
             self.artifacts[f"binding-rate-{size}.json"] = {
@@ -203,6 +206,16 @@ class BindingEvidenceTest(unittest.TestCase):
         checked = self.checked(self.artifacts)
         self.assertEqual(public, {
             "report_type": "binding_throughput", "acceptance_complete": False, "head_sha": sha,
+            "performance_criterion": {
+                "met": True,
+                "first_claim_to_last_ack": {
+                    "met": True, "three_vs_one_speedup": 1.75, "five_vs_one_speedup": 3.5,
+                },
+                "enqueue_to_last_ack": {
+                    "met": True, "three_vs_one_speedup": 715_000 / 415_000, "five_vs_one_speedup": 715_000 / 215_000,
+                },
+                "unexplained_five_vs_three_boundaries": [],
+            },
             "measurements": {name: self.artifacts[RESULTS][name] for name in (
                 "cohort", "one_per_second", "three_per_second", "five_per_second",
                 "speedup", "five_vs_one_speedup", "five_vs_three_speedup",
@@ -256,14 +269,57 @@ class BindingEvidenceTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assert_throughput_rejected(self.changed(trial, path, value), "Incomplete performance measurements")
 
+        inconsistent = self.changed("binding-rate-5.json", ("median_per_second",), 1)
+        self.assert_throughput_rejected(inconsistent, "Trial results disagree with their summaries")
+
+    def assert_failed_growth_diagnostics(self, artifacts, final_reason):
+        sha, process, output = self.run_publisher(artifacts, throughput=True)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(process.stdout, "")
+        self.assertEqual(process.stderr, "Binding throughput diagnostics published. AA-11 performance criterion FAILED.\n")
+        diagnostic = json.loads(output)
+        self.assertEqual(diagnostic["head_sha"], sha)
+        self.assertIs(diagnostic["acceptance_complete"], False)
+        self.assertIs(diagnostic["performance_criterion"]["met"], False)
+        for key in ("first_claim_to_last_ack_us", "enqueue_to_last_ack_us"):
+            median_path = diagnostic["saturation"]["median_finishing_paths"][key]
+            self.assertEqual(median_path["change_ns"], sum(median_path["phase_change_ns"].values()))
+            self.assertEqual(set(median_path["median_worker_occupancy_ns"]), {"1", "3", "5"})
+        _, final, final_output = self.run_publisher(artifacts)
+        self.assertEqual(final.returncode, 1)
+        self.assertIsNone(final_output)
+        self.assertIn(final_reason, final.stderr)
+        return diagnostic
+
+    def test_throughput_publishes_complete_diagnostics_when_five_is_slower_than_one(self):
+        self.load_evidence((*DURATIONS[:2], (800_000, 900_000, 1_000_000)))
+        diagnostic = self.assert_failed_growth_diagnostics(self.artifacts, "Scaling benefit is missing or inconsistent")
+        criterion = diagnostic["performance_criterion"]
+        for boundary in ("first_claim_to_last_ack", "enqueue_to_last_ack"):
+            self.assertGreater(criterion[boundary]["three_vs_one_speedup"], 1)
+            self.assertLess(criterion[boundary]["five_vs_one_speedup"], 1)
+            self.assertIs(criterion[boundary]["met"], False)
+        self.assertEqual(set(criterion["unexplained_five_vs_three_boundaries"]),
+                         {"first_claim_to_last_ack_us", "enqueue_to_last_ack_us"})
+        trial = diagnostic["topologies"]["5"]["trials"][1]
+        self.assertEqual(trial["concurrent"], 5)
+        self.assertEqual(trial["work"]["apply_phases"]["execute_commands_ns"]["max"], 0)
+        missing = self.artifacts.copy()
+        del missing["binding-early-probe-5-1.json"]
+        self.assert_throughput_rejected(missing, "Missing, malformed or inconsistent evidence")
+
+    def test_throughput_publishes_complete_diagnostics_when_only_enqueue_criterion_fails(self):
+        trial = "binding-trials-3.json"
         slow_enqueue = deepcopy(self.artifacts[trial])
         fixture = binding_cohort_test.BindingCohortTest()
         for batch in slow_enqueue["trials"]:
             fixture.move_enqueue(batch, 3, 500_000)
-        self.assert_throughput_rejected(self.artifacts | {trial: slow_enqueue}, "Incomplete performance measurements")
-
-        inconsistent = self.changed("binding-rate-5.json", ("median_per_second",), 1)
-        self.assert_throughput_rejected(inconsistent, "Trial results disagree with their summaries")
+        artifacts = self.artifacts | {trial: slow_enqueue}
+        diagnostic = self.assert_failed_growth_diagnostics(artifacts, "Performance criterion not met")
+        criterion = diagnostic["performance_criterion"]
+        self.assertIs(criterion["first_claim_to_last_ack"]["met"], True)
+        self.assertIs(criterion["enqueue_to_last_ack"]["met"], False)
+        self.assertLess(criterion["enqueue_to_last_ack"]["three_vs_one_speedup"], 1)
 
     def test_throughput_requires_pod_authentication_and_installation_at_every_stage(self):
         for stage in EARLY_STAGES:
