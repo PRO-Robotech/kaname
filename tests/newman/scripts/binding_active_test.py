@@ -29,7 +29,7 @@ class BindingActiveTest(unittest.TestCase):
         self.rights = {name: {"started_at_unix_ns": (self.start + offset) * ns,
                               "operation_done_at_unix_ns": (self.start + offset) * ns + 2_000_000,
                               "observed_at_unix_ns": (self.start + offset) * ns + 5_000_000,
-                              "latency_ms": 5}
+                              "latency_ms": 5, "observed_replicas": 3}
                        for name, offset in [("allow", 20), ("deny", 21)]}
         self.recovery = {"recovered": True, "started": self.start + 22, "finished": self.start + 40,
                          "recovery_seconds": 16, "claimed_generation": 10, "completed_generation": 10}
@@ -61,6 +61,11 @@ class BindingActiveTest(unittest.TestCase):
     def test_busy_worker_recovery_after_the_window_is_rejected(self):
         self.recovery["finished"] = self.start + 900
         with self.assertRaisesRegex(active.Failed, "during traffic"):
+            self.evaluate()
+
+    def test_access_on_only_two_replicas_is_rejected(self):
+        self.rights["allow"]["observed_replicas"] = 2
+        with self.assertRaisesRegex(active.Failed, "Access change"):
             self.evaluate()
 
     def test_successes_without_root_progress_are_rejected(self):

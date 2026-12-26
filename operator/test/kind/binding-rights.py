@@ -198,7 +198,7 @@ def utc(ns):
     return datetime.fromtimestamp(ns / NS_PER_SECOND, timezone.utc).isoformat(timespec="microseconds")
 
 
-def transition(front, owner, reader, project, label, allowed, timeout):
+def transition(front, owner, reader, project, label, allowed, timeout, peers=()):
     path = f"{PROJECTS}/{project['id']}"
     started_mono = time.monotonic()
     started_at = time.time_ns()
@@ -210,7 +210,9 @@ def transition(front, owner, reader, project, label, allowed, timeout):
         raise CheckFailed("Label operation identified a different project")
 
     phase = "Allow" if allowed else "Deny"
-    while project_allowed(front, path, reader, project, remaining(deadline, phase)) != allowed:
+    replicas = (front, *peers)
+    while not all(project_allowed(replica, path, reader, project, remaining(deadline, phase)) == allowed
+                  for replica in replicas):
         time.sleep(POLL_SECONDS)
     observed_at = time.time_ns()
     latency_ms = round((time.monotonic() - started_mono) * 1000, 3)
@@ -220,6 +222,7 @@ def transition(front, owner, reader, project, label, allowed, timeout):
         raise CheckFailed(f"Owner read after {phase} did not confirm the committed project label")
 
     return {
+        "observed_replicas": len(replicas),
         "started_at": utc(started_at),
         "operation_done_at": utc(done_at),
         "observed_at": utc(observed_at),
@@ -243,7 +246,7 @@ def check_binding(front, owner, binding, materialized, timeout):
         time.sleep(POLL_SECONDS)
 
 
-def run(front, lane, mailbox, env, timeout, before_change=lambda: None):
+def run(front, lane, mailbox, env, timeout, before_change=lambda: None, peers=()):
     suffix = secrets.token_hex(6)
     owner, user, identity = token_for(front, lane, mailbox, env, f"rights-owner-{suffix}@kaname.example.test", "2")
     reader_mail = f"rights-reader-{suffix}@kaname.example.test"
@@ -293,21 +296,60 @@ def run(front, lane, mailbox, env, timeout, before_change=lambda: None):
         raise CheckFailed("Baseline requires the owner to read the project and the reader to be denied")
     if not project_allowed(front, control_path, owner, control):
         raise CheckFailed("The owner cannot read the control project")
+    for peer in peers:
+        who_am_i(peer, reader, reader_id, reader_mail)
+        if project_allowed(peer, project_path, reader, project) or project_allowed(peer, control_path, reader, control):
+            raise CheckFailed("A replica allowed access before the selector matched")
 
     before_change()
-    allow = transition(front, owner, reader, project, "on", True, timeout)
+    allow = transition(front, owner, reader, project, "on", True, timeout, peers)
     check_binding(front, owner, binding, True, timeout)
     if project_allowed(front, control_path, reader, control):
         raise CheckFailed("The selector allowed access to the control project")
     if not project_allowed(front, project_path, reader, project):
         raise CheckFailed("The reader's Allow did not persist until the revocation phase")
 
-    deny = transition(front, owner, reader, project, "off", False, timeout)
+    for peer in peers:
+        if project_allowed(peer, control_path, reader, control) or not project_allowed(peer, project_path, reader, project):
+            raise CheckFailed("A replica did not preserve the selector boundary")
+    # Send the withdrawal to a different pod, then check every live listener.
+    withdrawal = (*peers, front)
+    deny = transition(withdrawal[0], owner, reader, project, "off", False, timeout, withdrawal[1:])
     check_binding(front, owner, binding, False, timeout)
     who_am_i(front, reader, reader_id, reader_mail)
     if project_allowed(front, project_path, reader, project):
         raise CheckFailed("The reader regained access after the Deny observation")
+    for peer in peers:
+        who_am_i(peer, reader, reader_id, reader_mail)
+        if project_allowed(peer, project_path, reader, project) or project_allowed(peer, control_path, reader, control):
+            raise CheckFailed("A replica returned access after the confirmed withdrawal")
     return {"allow": allow, "deny": deny}
+
+
+class AlternatingLane:
+    """Send successive form, registration, verification and MFA steps to different pods."""
+
+    def __init__(self, lanes):
+        self.lanes = lanes
+        self.index = 0
+
+    def ask(self, *args, **kwargs):
+        lane = self.lanes[self.index]
+        self.index = (self.index + 1) % len(self.lanes)
+        return lane.ask(*args, **kwargs)
+
+
+class ExchangeFront(PublicFront):
+    """Authorize on one issuer and exchange the same code on a second one."""
+
+    def __init__(self, own, issuance, exchange, ca):
+        super().__init__(own, issuance, ca)
+        self.exchange = exchange
+
+    def http(self, url, **kwargs):
+        if url == self.issuance + "/iam/v1/token":
+            url = self.exchange + "/iam/v1/token"
+        return super().http(url, **kwargs)
 
 
 def environment(path, ports=None):
@@ -385,6 +427,8 @@ def main():
     forwards = parser.add_mutually_exclusive_group()
     forwards.add_argument("--ports", type=int, nargs=4, metavar=("LANE", "MAIL", "TOKEN", "REST"),
                           help="fresh loopback forwards, in lieu of the endpoints from Newman")
+    forwards.add_argument("--replicas", type=int, nargs=10, metavar="PORT",
+                          help="mailbox, then three distinct (lane, issuer, REST) forwards per API pod")
     forwards.add_argument("--probe-pods", type=int, nargs="+", metavar="PORT",
                           help="verify WhoAmI on each pod, using lane and token ports followed by pod REST ports")
     parser.add_argument("--ready-file", type=Path, help="signal that the grant fixture is ready")
@@ -404,6 +448,11 @@ def main():
             return 0
         names = ("loginLaneBaseUrl", "standMailboxUrl", "iamRegistryTokenBaseUrl", "ownRestBaseUrl")
         ports = dict(zip(names, args.ports, strict=True)) if args.ports else None
+        if args.replicas:
+            if len(set(args.replicas)) != 10 or not all(0 < port < 65536 for port in args.replicas):
+                raise CheckFailed("Every pod listener must have a distinct loopback forward")
+            mail, *routes = args.replicas
+            ports = dict(zip(names, (routes[0], mail, routes[4], routes[2]), strict=True))
         env = environment(args.environment, ports)
 
         def before_change():
@@ -411,8 +460,14 @@ def main():
                 wait_for_load(args.ready_file, args.load_start_file)
 
         front = PublicFront(env["ownRestBaseUrl"], env["iamRegistryTokenBaseUrl"], args.pki / "ca.crt")
-        result = run(front, LaneHttp(env["loginLaneBaseUrl"], args.pki), Mailbox(env["standMailboxUrl"]),
-                     env, args.timeout, before_change)
+        if args.replicas:
+            urls = [f"https://localhost:{port}" for port in routes]
+            lane = AlternatingLane([LaneHttp(url, args.pki) for url in urls[::3]])
+            front = ExchangeFront(urls[2], urls[4], urls[7], args.pki / "ca.crt")
+            peers = tuple(PublicFront(urls[i], urls[4], args.pki / "ca.crt") for i in (5, 8))
+        else:
+            lane, peers = LaneHttp(env["loginLaneBaseUrl"], args.pki), ()
+        result = run(front, lane, Mailbox(env["standMailboxUrl"]), env, args.timeout, before_change, peers)
     except CheckFailed as error:
         print(f"Binding rights check failed: {error}", file=sys.stderr)
         return 1

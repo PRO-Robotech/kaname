@@ -163,6 +163,63 @@ class BindingRightsTest(unittest.TestCase):
         with self.assertRaisesRegex(rights.CheckFailed, "waiting for Allow"):
             self.run_probe(stand, timeout=0.05)
 
+    def test_every_replica_must_read_the_grant_and_its_withdrawal(self):
+        stand = Stand()
+        peers = []
+
+        class Replica:
+            def __init__(self):
+                self.writes = []
+                self.reads = []
+
+            def json(self, method, path, bearer, **kwargs):
+                if method == "PATCH":
+                    self.writes.append(kwargs["body"]["labels"][rights.READER_LABEL])
+                result = stand.json(method, path, bearer, **kwargs)
+                if method == "GET" and path.endswith("/prjtest") and bearer == stand.reader[0]:
+                    self.reads.append(result[0])
+                return result
+
+        peers.extend([Replica(), Replica()])
+        with patch.object(rights, "token_for", stand.token_for), patch.object(rights, "POLL_SECONDS", 0.001):
+            result = rights.run(stand, None, None, {}, 1, peers=peers)
+        self.assertEqual(peers[0].writes, ["off"])
+        self.assertEqual(peers[1].writes, [])
+        for replica in peers:
+            self.assertEqual(replica.reads[0], 403)
+            self.assertIn(200, replica.reads[1:-1])
+            self.assertEqual(replica.reads[-1], 403)
+        self.assertEqual([result[phase]["observed_replicas"] for phase in ("allow", "deny")], [3, 3])
+
+    def test_one_stale_replica_prevents_confirmation_of_revocation(self):
+        stand = Stand()
+
+        class Stale:
+            def json(self, method, path, bearer, **kwargs):
+                if (stand.label_writes == ["on", "off"] and method == "GET"
+                        and path.endswith("/prjtest") and bearer == stand.reader[0]):
+                    return 200, stand.project.copy()
+                return stand.json(method, path, bearer, **kwargs)
+
+        with (patch.object(rights, "token_for", stand.token_for), patch.object(rights, "POLL_SECONDS", 0.001),
+              self.assertRaisesRegex(rights.CheckFailed, "waiting for Deny")):
+            rights.run(stand, None, None, {}, 0.05, peers=[stand, Stale()])
+
+    def test_ceremony_legs_move_across_replica_listeners(self):
+        from unittest.mock import Mock
+        lanes = [Mock(), Mock(), Mock()]
+        rotating = rights.AlternatingLane(lanes)
+        for number in range(7):
+            rotating.ask("POST", str(number))
+        self.assertEqual([[call.args[1] for call in lane.ask.call_args_list] for lane in lanes],
+                         [["0", "3", "6"], ["1", "4"], ["2", "5"]])
+        with patch.object(rights.PublicFront, "http") as call:
+            front = rights.ExchangeFront("https://localhost:1", "https://localhost:2", "https://localhost:3", None)
+            front.http(front.issuance + "/iam/v1/authorize?request")
+            front.http(front.issuance + "/iam/v1/token", method="POST")
+            self.assertEqual([item.args[0] for item in call.call_args_list],
+                             ["https://localhost:2/iam/v1/authorize?request", "https://localhost:3/iam/v1/token"])
+
     def test_authorization_errors_are_not_counted_as_denials(self):
         for status, code in ((401, 16), (403, 16), (404, 7), (500, 13), (503, 14)):
             with self.subTest(status=status, code=code):

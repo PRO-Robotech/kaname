@@ -16,7 +16,7 @@ import sys
 
 COUNTS = {
     "fresh", "invited", "max_pending", "samples", "max_busy", "completed_during_load",
-    "root_revision_increase", "drained", "cohort",
+    "root_revision_increase", "drained", "cohort", "rights_replicas",
 }
 MEASUREMENTS = {
     "duration_seconds", "max_commit_gap_bound_seconds", "allow_ms", "deny_ms",
@@ -50,7 +50,7 @@ def public_report(sha, checkout, metrics, load, benchmarks):
     require(all(number(metrics[k]) for k in MEASUREMENTS), "Invalid measurement")
     require(metrics["duration_seconds"] >= 900 and 0 < metrics["max_commit_gap_bound_seconds"] < 5
             and metrics["fresh"] >= 28 and metrics["invited"] >= 400, "Incomplete registration load")
-    require(0 < metrics["allow_ms"] < 60000 and 0 < metrics["deny_ms"] < 60000
+    require(metrics["rights_replicas"] == 3 and 0 < metrics["allow_ms"] < 60000 and 0 < metrics["deny_ms"] < 60000
             and 0 < metrics["recovery_seconds"] <= 300, "Missing access or recovery evidence")
     require(metrics["max_busy"] == 3 and metrics["samples"] >= 150 and metrics["max_oldest_seconds"] <= 600
             and metrics["completed_during_load"] > 0 and metrics["root_revision_increase"] > 0

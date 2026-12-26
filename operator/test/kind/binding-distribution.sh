@@ -40,7 +40,8 @@ binding_probe_pods() {
   done
   binding_distribution_forward "pod/$1" 9100 || return 1
   lane=$binding_port
-  binding_distribution_forward "pod/$1" 9096 || return 1
+  # Use another replica for OAuth whenever the topology permits it.
+  binding_distribution_forward "pod/${2:-$1}" 9096 || return 1
   token=$binding_port
   python3 -B "$fixtures/binding-rights.py" --environment "$environment" --pki "$pki" \
     --probe-pods "$lane" "$token" "${rests[@]}" || return 1
@@ -76,13 +77,18 @@ binding_distribution_cleanup() {
 }
 
 binding_start_rights() {
-  local environment=$1 pod=${binding_pods[0]} lane mailbox token rest
-  binding_distribution_forward "pod/$pod" 9100 || return 1; lane=$binding_port
+  local environment=$1 pod mailbox port
+  local -a routes=()
+  [[ ${#binding_pods[@]} = 3 ]] || return 1
   binding_distribution_forward service/kaname-ci-mail 8025 || return 1; mailbox=$binding_port
-  binding_distribution_forward "pod/$pod" 9096 || return 1; token=$binding_port
-  binding_distribution_forward "pod/$pod" 9098 || return 1; rest=$binding_port
+  for pod in "${binding_pods[@]}"; do
+    for port in 9100 9096 9098; do
+      binding_distribution_forward "pod/$pod" "$port" || return 1
+      routes+=("$binding_port")
+    done
+  done
   python3 -B "$fixtures/binding-rights.py" --environment "$environment" --pki "$pki" \
-    --ports "$lane" "$mailbox" "$token" "$rest" --ready-file "$work/binding-rights-ready" \
+    --replicas "$mailbox" "${routes[@]}" --ready-file "$work/binding-rights-ready" \
     --load-start-file "$work/binding-start" > "$work/binding-rights.json" &
   binding_rights=$!
   local deadline=$((SECONDS + 180))

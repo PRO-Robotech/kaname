@@ -31,7 +31,7 @@ class ReportTest(unittest.TestCase):
         self.metrics = dict(scale=[1, 3, 5, 3, 1], duration_seconds=900, fresh=30, invited=420,
                             max_pending=10, samples=400, max_busy=3, completed_during_load=19,
                             root_revision_increase=8, drained=45, cohort=14, max_commit_gap_bound_seconds=2.1,
-                            allow_ms=20, deny_ms=21, recovery_seconds=20, max_oldest_seconds=10,
+                            allow_ms=20, deny_ms=21, rights_replicas=3, recovery_seconds=20, max_oldest_seconds=10,
                             one_per_second=1, three_per_second=3, five_per_second=5,
                             speedup=3, five_vs_one_speedup=5, five_vs_three_speedup=5 / 3)
 
@@ -64,7 +64,7 @@ class ReportTest(unittest.TestCase):
 
     def test_reject_untrusted_or_incomplete_results(self):
         for key, value in (("raw", "private"), ("fresh", True), ("duration_seconds", float("nan")),
-                           ("allow_ms", "ok"), ("scale", [1, 3, 1]), ("samples", 0), ("speedup", 4),
+                           ("allow_ms", "ok"), ("rights_replicas", 2), ("scale", [1, 3, 1]), ("samples", 0), ("speedup", 4),
                            ("max_commit_gap_bound_seconds", 5), ("max_oldest_seconds", 601)):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 report.public_report(self.sha, self.sha, dict(self.metrics, **{key: value}), self.load, self.benches)

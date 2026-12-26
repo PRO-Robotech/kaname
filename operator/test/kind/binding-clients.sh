@@ -51,6 +51,7 @@ binding_client_pods() {
       apiVersion:"v1", kind:"Pod",
       metadata:{name:($name + "-" + ($index|tostring)), labels:{"app.kubernetes.io/name":$name}},
       spec:{automountServiceAccountToken:false, restartPolicy:"Never", activeDeadlineSeconds:1500,
+        dnsConfig:{options:[{name:"ndots",value:"4"}]},
         securityContext:{runAsNonRoot:true,runAsUser:65532,runAsGroup:65532,seccompProfile:{type:"RuntimeDefault"}},
         containers:[{name:"registrations", image:"mirror.gcr.io/library/python:3.12-alpine",
           command:["sleep","1500"],

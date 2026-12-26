@@ -248,7 +248,8 @@ class Installation:
         ids = read(cohort)
         values = cohort_values(ids)
         rates, overlaps, workers = [], [], set()
-        for _ in range(3):
+        # One complete warm-up with the same workload at every topology.
+        for iteration in range(4):
             jobs = wait_for("available account bindings", 300, lambda: self.enqueue(values))
             expect(set(jobs) == set(ids) and all(type(n) is int and n >= 0 for pair in jobs.values() for n in pair),
                    "Incomplete account cohort")
@@ -268,6 +269,8 @@ class Installation:
             elapsed = max(row["finished"] for row in rows) - min(row["claimed"] for row in rows)
             expect(0 < elapsed < 300 and all(0 < row["claimed"] < row["finished"] for row in rows),
                    "Invalid database timing for the benchmark")
+            if iteration == 0:
+                continue
             workers.update(row["worker"] for row in rows)
             overlaps.append(simultaneous_workers(rows))
             rates.append(len(ids) / elapsed)
@@ -444,7 +447,7 @@ def evaluate(load, rights, recovery, samples, benchmarks, stages, drained):
     previous = start
     for name in ("allow", "deny"):
         phase = rights[name]
-        expect(previous <= phase["started_at_unix_ns"] <= phase["operation_done_at_unix_ns"]
+        expect(phase["observed_replicas"] == 3 and previous <= phase["started_at_unix_ns"] <= phase["operation_done_at_unix_ns"]
                <= phase["observed_at_unix_ns"] < end and 0 < phase["latency_ms"] < 60_000,
                "Access change was not observed during registration traffic")
         previous = phase["observed_at_unix_ns"]
@@ -503,6 +506,7 @@ def evaluate(load, rights, recovery, samples, benchmarks, stages, drained):
         "fresh": load["fresh_registered"], "invited": load["invited_registered"],
         "max_commit_gap_bound_seconds": load["max_commit_gap_upper_bound_ns"]/NS,
         "allow_ms": rights["allow"]["latency_ms"], "deny_ms": rights["deny"]["latency_ms"],
+        "rights_replicas": rights["deny"]["observed_replicas"],
         "recovery_seconds": recovery["recovery_seconds"], "max_pending": max(s["pending"] for s in samples),
         "max_oldest_seconds": oldest, "samples": len(samples), "max_busy": max(s["busy"] for s in stable),
         "completed_during_load": completed,
