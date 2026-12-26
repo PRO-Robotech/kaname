@@ -6,8 +6,11 @@ package pg_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/migrations"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 )
@@ -42,6 +45,11 @@ func TestBindingObservationsUpgradeGrants(t *testing.T) {
 			DROP ROLE aa_observe_runtime,aa_observe_executor,aa_observe_report`)
 		require.NoError(t, err)
 	})
+	cfg := admin.Config()
+	cfg.ConnConfig.RuntimeParams["role"] = "aa_observe_runtime"
+	runtime, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	defer runtime.Close()
 	for attempt := 0; attempt < 2; attempt++ {
 		up, err := provider.UpByOne(ctx)
 		require.NoError(t, err)
@@ -59,6 +67,20 @@ func TestBindingObservationsUpgradeGrants(t *testing.T) {
 					'kaname.binding_reconcile_work','kaname.binding_reconcile_report']) AS t(name)
 		`).Scan(&correct))
 		require.True(t, correct, "remove broad defaults on worker receipts while preserving the enrolled runtime and unrelated grants")
+		_, err = admin.Exec(ctx, `UPDATE kaname.binding_reconcile_schedule SET started_at=NULL WHERE kind='sweep';
+			INSERT INTO kaname.binding_reconcile_observation
+				(binding_id,generation,worker,claimed_at,finished_at,queued_at,outcome,recovered,attempts,
+				pool_in_use,pool_capacity,pool_waits,pool_wait_ns,pool_cancelled)
+			SELECT 'observation',n,'worker',now(),now()-(n-1)*interval '3 hours',now(),'converged',true,
+				'[]'::jsonb,1,10,0,0,0 FROM generate_series(1,2) n`)
+		require.NoError(t, err)
+		require.NoError(t, runtime.QueryRow(ctx, `SELECT current_user='aa_observe_runtime'
+			AND NOT has_table_privilege(current_user,'kaname.binding_reconcile_observation','UPDATE')`).Scan(&correct))
+		require.True(t, correct)
+		require.NoError(t, kanamepg.NewBindingWorkQueue(runtime, "worker").ScheduleSelectors(ctx, time.Minute))
+		require.NoError(t, runtime.QueryRow(ctx, `SELECT count(*)=1 AND min(generation)=1
+			FROM kaname.binding_reconcile_observation`).Scan(&correct))
+		require.True(t, correct, "a real schedule must delete only expired evidence under the upgraded runtime grants")
 		down, err := provider.Down(ctx)
 		require.NoError(t, err)
 		require.EqualValues(t, version, down.Source.Version)

@@ -102,11 +102,13 @@ func (q *BindingWorkQueue) ScheduleSelectors(ctx context.Context, interval time.
 // Bound cleanup per schedule. Keep every active pass, every outstanding
 // delivery and every member of the most recently published census.
 func pruneBindingHistory(ctx context.Context, tx pgx.Tx) error {
+	// The scheduler already owns the sweep row. Observation rows are
+	// immutable, so deleting a bounded batch needs no UPDATE privilege.
 	for _, cleanup := range []string{
 		`DELETE FROM kaname.binding_reconcile_observation WHERE ctid IN (
 		    SELECT ctid FROM kaname.binding_reconcile_observation
 		    WHERE finished_at<statement_timestamp()-interval '2 hours'
-		    ORDER BY finished_at LIMIT 4096 FOR UPDATE SKIP LOCKED)`,
+		    ORDER BY finished_at LIMIT 4096)`,
 		`DELETE FROM kaname.binding_expiry_attempt WHERE ctid IN (
 		    SELECT a.ctid FROM kaname.binding_expiry_attempt a
 		    WHERE (a.lease_until IS NULL OR a.lease_until<=statement_timestamp())
