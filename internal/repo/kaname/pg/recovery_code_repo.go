@@ -102,8 +102,16 @@ func (r *HumanSessionRepo) SweepUnservableRecoveryCodes(ctx context.Context, gra
 
 var _ humansession.RecoveryCodeSweeper = (*HumanSessionRepo)(nil)
 
+// recoveryIssuer writes only the code and its mail. It cannot end sessions,
+// change credentials or commit the owner's transaction.
+type recoveryIssuer struct{ tx pgx.Tx }
+
 // InsertRecoveryCode — см. порт.
 func (w *humanSessionWriter) InsertRecoveryCode(ctx context.Context, c domain.RecoveryCode) error {
+	return recoveryIssuer{tx: w.tx}.InsertRecoveryCode(ctx, c)
+}
+
+func (w recoveryIssuer) InsertRecoveryCode(ctx context.Context, c domain.RecoveryCode) error {
 	if err := c.Validate(); err != nil {
 		return iamerr.Wrapf(iamerr.ErrInvalidArg, "%s", err.Error())
 	}
@@ -120,6 +128,10 @@ func (w *humanSessionWriter) InsertRecoveryCode(ctx context.Context, c domain.Re
 // SupersedeRecoveryCodes — см. порт: неприменённые коды личности снимаются;
 // новый запрос вытесняет прежний.
 func (w *humanSessionWriter) SupersedeRecoveryCodes(ctx context.Context, userID domain.UserID) (int, error) {
+	return recoveryIssuer{tx: w.tx}.SupersedeRecoveryCodes(ctx, userID)
+}
+
+func (w recoveryIssuer) SupersedeRecoveryCodes(ctx context.Context, userID domain.UserID) (int, error) {
 	tag, err := w.tx.Exec(ctx, `DELETE FROM recovery_codes WHERE user_id = $1 AND consumed_at IS NULL`, string(userID))
 	if err != nil {
 		return 0, mapErr(err, "RecoveryCode.Supersede", string(userID))
@@ -160,6 +172,10 @@ func (w *humanSessionWriter) ConsumeRecoveryCode(ctx context.Context, userID dom
 // `humansession.ErrLetterWindowFull`: письма нет, строка кода откатывается
 // вместе с транзакцией.
 func (w *humanSessionWriter) EmitRecoveryMail(ctx context.Context, in humansession.RecoveryMailIntent) error {
+	return recoveryIssuer{tx: w.tx}.EmitRecoveryMail(ctx, in)
+}
+
+func (w recoveryIssuer) EmitRecoveryMail(ctx context.Context, in humansession.RecoveryMailIntent) error {
 	if in.Code.IsZero() {
 		return iamerr.Wrapf(iamerr.ErrInvalidArg, "Illegal argument recovery_mail.code: required")
 	}

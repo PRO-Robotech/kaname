@@ -114,13 +114,23 @@ func (r *HumanSessionRepo) ConsumeRecovery(ctx context.Context, issue humansessi
 			return true, humansession.RecoveryRequestStoreFailed, nil
 		}
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM kaname.recovery_dispatch WHERE id=$1`, item.id); err != nil {
-		return false, "", err
+	if outcome != humansession.RecoveryRequestQueued {
+		if err := item.remove(ctx, tx); err != nil {
+			return false, "", err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, "", err
 	}
 	return true, outcome, nil
+}
+
+func (item recoveryItem) remove(ctx context.Context, tx pgx.Tx) error {
+	tag, err := tx.Exec(ctx, `DELETE FROM kaname.recovery_dispatch WHERE id=$1`, item.id)
+	if err == nil && tag.RowsAffected() != 1 {
+		return errors.New("recovery request was not removed")
+	}
+	return err
 }
 
 func (item recoveryItem) deliver(ctx context.Context, tx pgx.Tx, issue humansession.RecoveryIssue) error {
@@ -134,8 +144,7 @@ func (item recoveryItem) deliver(ctx context.Context, tx pgx.Tx, issue humansess
 	if expired {
 		return humansession.ErrRecoveryDispatchExpired
 	}
-	w := &humanSessionWriter{tx: tx}
-	if err := w.holdPersonForSessionSet(ctx, domain.UserID(item.person)); err != nil {
+	if _, err := tx.Exec(ctx, lockPersonForSessionSetSQL, item.person); err != nil {
 		return err
 	}
 	var address domain.Email
@@ -159,7 +168,15 @@ func (item recoveryItem) deliver(ctx context.Context, tx pgx.Tx, issue humansess
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		return err
 	}
-	if err := issue(ctx, w, humansession.RecoveryTarget{User: u, EmailVerified: verified, HasPassword: password}, item.start, item.deadline, now); err != nil {
+	if err := issue(ctx, recoveryIssuer{tx: tx}, humansession.RecoveryTarget{User: u, EmailVerified: verified, HasPassword: password}, item.start, item.deadline, now); err != nil {
+		return err
+	}
+	if err := item.remove(ctx, tx); err != nil {
+		return err
+	}
+	// Flush deferred triggers, including those on the removal itself, while
+	// the savepoint can still restore the previous code and recipient window.
+	if _, err := tx.Exec(ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
 		return err
 	}
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()>=$1`, item.deadline).Scan(&expired); err != nil {

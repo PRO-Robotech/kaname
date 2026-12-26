@@ -143,6 +143,64 @@ func TestRecoveryDispatchSurvivesReplicaLoss(t *testing.T) {
 	require.Equal(t, previous, current, "recipient pacing rolled back supersession")
 }
 
+func TestRecoveryDispatchExpiryAtDeferredRelease(t *testing.T) {
+	pool := hsPool(t)
+	ctx := t.Context()
+	person := lmPeople(t, pool, "rde", 1)[0]
+	replica := recoveryReplica(t, pool, 2)
+	request := humansession.RequestRecoveryInput{Email: "rde-00@example.invalid"}
+	send := func() {
+		t.Helper()
+		require.NoError(t, replica.Execute(ctx, request))
+	}
+	consume := func() {
+		t.Helper()
+		more, err := replica.ProcessRecovery(ctx)
+		require.NoError(t, err)
+		require.True(t, more)
+	}
+	codeID := func() string {
+		t.Helper()
+		var id string
+		require.NoError(t, pool.QueryRow(ctx, "SELECT id FROM recovery_codes WHERE user_id=$1",
+			string(person)).Scan(&id))
+		return id
+	}
+	send()
+	consume()
+	original := codeID()
+	send()
+	// Pause the transaction at the deferred work on the DELETE, after the
+	// replacement, mail and quota charge have all been staged. The sequence
+	// witnesses that boundary even when the whole savepoint is rolled back.
+	_, err := pool.Exec(ctx, `CREATE SEQUENCE kaname.test_recovery_deferred_calls;
+		CREATE FUNCTION kaname.test_expire_after_removal() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+		    IF EXISTS(SELECT FROM kaname.recovery_codes WHERE user_id=OLD.user_id AND expires_at=OLD.expires_at) THEN
+		        PERFORM nextval('kaname.test_recovery_deferred_calls');
+		        PERFORM pg_sleep(greatest(0,extract(epoch FROM OLD.expires_at-clock_timestamp()))+0.02);
+		    END IF;
+		    RETURN NULL;
+		END $$;
+		CREATE CONSTRAINT TRIGGER test_expire_after_removal
+		    AFTER DELETE ON kaname.recovery_dispatch DEFERRABLE INITIALLY DEFERRED
+		    FOR EACH ROW WHEN (OLD.expires_at-OLD.requested_at < interval '5 seconds')
+		    EXECUTE FUNCTION kaname.test_expire_after_removal();
+		UPDATE kaname.recovery_dispatch SET expires_at=clock_timestamp()+interval '1 second'`)
+	require.NoError(t, err)
+	consume()
+	var expired bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT is_called AND last_value=1
+	    AND NOT EXISTS(SELECT FROM kaname.recovery_dispatch) FROM kaname.test_recovery_deferred_calls`).Scan(&expired))
+	require.True(t, expired)
+	require.Equal(t, original, codeID())
+	checkRecoveryEffects(t, pool, person, 1, 1)
+	send()
+	consume()
+	require.NotEqual(t, original, codeID(), "expired issuance consumed the last recipient slot")
+	checkRecoveryEffects(t, pool, person, 1, 2)
+}
+
 func TestRecoveryDispatchCancellationAndIsolation(t *testing.T) {
 	pool := hsPool(t)
 	ctx := t.Context()
