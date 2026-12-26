@@ -35,6 +35,8 @@ func TestAccountStatusRequiresWiredAuthorization(t *testing.T) {
 		{"подмена результата после запроса", control, "g.state.ChangedAt = time.Time{}", "g.owner = true; g.state.ChangedAt = time.Time{}"},
 		{"подмена владельца", control, "Scan(&g.owner,", "Scan(&other, "},
 		{"не загружен владелец", metadataPG + "policy_partition_writer.go", "e = in.suspension.lock(ctx, w.tx)", "e = nil"},
+		{"обойдена защита плана", metadataPG + "policy_partition_writer.go", "p.openPolicyWriterWithProtection(ctx, in, p.protectPolicyPlan)", "p.openPolicyWriterWithProtection(ctx, in, nil)"},
+		{"пропущена проверка после блокировки", metadataPG + "policy_partition_writer.go", "e = protect(ctx, w, plan)", "e = nil"},
 		{"право оператора не проверяется", control, "g.changing || !g.owner", "g.changing && !g.owner"},
 		{"обычное чтение", control, `const relation = "identity_suspender"`, `const relation = "v_get"`},
 		{"разрешён отказ", control, "if err != nil || !active {", "if err != nil {"},

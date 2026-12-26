@@ -249,7 +249,7 @@ seed_stored_value() {
 	python3 "$FIXTURES/seed_stored_value.py" \
 		--base-url "$LANE_URL" --pki "$EDGE_DIR" --store-exec "$store_exec"
 	# Four fresh users now own four projects. The mail fixture below
-	# registers a fifth, changing the exact population of regression #1262.
+	# registers a fifth, changing the exact population of regression kaname#1262.
 	if [[ ${KANAME_BINDING_LOAD:-false} = true ]]; then
 		python3 -B "$ROOT/operator/test/kind/binding-baseline.py"
 	fi

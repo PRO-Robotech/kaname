@@ -4,6 +4,7 @@
 package check
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"path"
 	"regexp"
@@ -34,6 +35,7 @@ type RoleSubtableCensus struct {
 	Files, Sections, Future int
 	Writers, Calling        int
 	Historical              []string
+	ReviewedReads           []string
 }
 
 type roleSubtableSection struct {
@@ -93,7 +95,9 @@ func AuditRoleSubtableWriters(corpus TreeCorpus) ([]string, RoleSubtableCensus, 
 		}
 		census.Future++
 		for _, section := range file.sections {
-			if section.literal {
+			if section.literal && section.name == "Up" && reviewedRoleSourceRead(file.rel, corpus[file.rel]) {
+				census.ReviewedReads = append(census.ReviewedReads, file.rel)
+			} else if section.literal {
 				findings = append(findings, fmt.Sprintf("%s [%s]: динамическое имя подтаблицы роли нельзя проверить", file.rel, section.name))
 			}
 			if len(section.writes) == 0 {
@@ -113,6 +117,27 @@ func AuditRoleSubtableWriters(corpus TreeCorpus) ([]string, RoleSubtableCensus, 
 		}
 	}
 	return findings, census, nil
+}
+
+// These two immutable migrations pass table names as data. Check the entire
+// file, including every consumer of those names, before classifying the
+// literal as a read. New code and changes to a consumer require fresh review.
+// Static writes and the Down section are always checked independently.
+func reviewedRoleSourceRead(rel, body string) bool {
+	var reviewed string
+	switch path.Base(rel) {
+	case "20261226010000_binding_inventory.sql":
+		// _authority_binding_stage_inventory_v1 passes source_table only to
+		// has_table_privilege(...,'SELECT') and FROM kaname.%2$I in $read$.
+		reviewed = "c3dc49b14141abeb5355336508f83bd8edd0a030be3b93127d190f496f50fcfe"
+	case "20261226020000_parallel_registration.sql":
+		// _read_sources_v1 and _source_mode_v1 enumerate relations and
+		// choose LOCK TABLE modes. ROW EXCLUSIVE does not change a row.
+		reviewed = "59b1f8600eb2820e018238d8b751785339a8a74e467a4e649d2a9c65f64c1eee"
+	default:
+		return false
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(body))) == reviewed
 }
 
 func inspectRoleSubtableSection(name, body string) roleSubtableSection {

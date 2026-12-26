@@ -109,4 +109,4 @@ openssl pkey -in signing-key.pem -pubout | sha256sum | cut -d' ' -f1
 
 ## Проверки
 
-[Definition of Done](DEFINITION-OF-DONE.md) содержит сценарии Kind, проверки продуктовых API и дополнительные критерии [Kaname #1200](https://github.com/PRO-Robotech/kaname/issues/1200). Требования #1200 по одноразовому первичному допуску с WebAuthn и связанные продуктовые сценарии учитываются отдельно по их фактическому покрытию.
+[Definition of Done](DEFINITION-OF-DONE.md) содержит сценарии Kind, проверки продуктовых API и дополнительные критерии [Kaname kaname#1200](https://github.com/PRO-Robotech/kaname/issues/1200). Требования kaname#1200 по одноразовому первичному допуску с WebAuthn и связанные продуктовые сценарии учитываются отдельно по их фактическому покрытию.

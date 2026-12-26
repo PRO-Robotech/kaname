@@ -60,7 +60,7 @@ func TestIntegration_IamDropsAreMeasured(t *testing.T) {
 		// the anchor rewrite function. Its session-local marker is absent
 		// throughout migration on a fresh install (kaname#1061).
 		// The fourth and fifth statements clean up transaction-local
-		// registration and rejection markers in runtime functions (#1282).
+		// registration and rejection markers in runtime functions (kaname#1282).
 		DropsExpected: dropsExpected,
 	})
 

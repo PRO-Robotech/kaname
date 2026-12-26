@@ -167,7 +167,12 @@ func accountStatusDecision(files map[string]*ast.File) bool {
 		"g.state.ChangedAt=time.Time{}", "if changed!=nil{g.state.ChangedAt=changed.UTC()}", "return nil") {
 		return false
 	}
-	writer := routeMethod(files[metadataPG+"policy_partition_writer.go"], "GrantPolicyWriters", "openPolicyWriter")
+	policy := files[metadataPG+"policy_partition_writer.go"]
+	entry := routeMethod(policy, "GrantPolicyWriters", "openPolicyWriter")
+	if !metadataWholeBody(entry, "return p.openPolicyWriterWithProtection(ctx,in,p.protectPolicyPlan)") {
+		return false
+	}
+	writer := routeMethod(policy, "GrantPolicyWriters", "openPolicyWriterWithProtection")
 	if writer == nil || writer.Body == nil {
 		return false
 	}
@@ -178,7 +183,8 @@ func accountStatusDecision(files map[string]*ast.File) bool {
 		}
 		return childAuthorityStatements(&ast.FuncDecl{Body: loop.Body},
 			`w,e:=p.repo.enterAuthority(ctx,tx,intent,owners,intent.Plan.Mode,intent.Plan.Accounts,false,"decision",plan)`,
-			"if e==nil && in.suspension!=nil{e=in.suspension.lock(ctx,w.tx)}")
+			"if e==nil && in.suspension!=nil{e=in.suspension.lock(ctx,w.tx)}",
+			`if e==nil{in.groupNative.recordAdmissionStage("hold-policy"); e=protect(ctx,w,plan)}`)
 	}
 	return false
 }

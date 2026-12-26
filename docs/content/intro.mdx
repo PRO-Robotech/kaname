@@ -213,6 +213,7 @@ flowchart LR
   <tbody>
     <tr><td><strong>cmd/</strong></td><td>Исполняемые: служба <code>kaname</code>, отдельный <code>migrator</code>, утилита оператора <code>iamctl</code>, генератор таблиц <code>authzmap-tables</code></td></tr>
     <tr><td><strong>internal/</strong></td><td>Реализация: обработчики, use-case'ы, домен, репозитории, миграции схемы, гейты дерева</td></tr>
+    <tr><td><strong>operator/</strong></td><td>Оператор Kubernetes, описание <code>KanameInstallation</code> и сквозные проверки установки на Kind</td></tr>
     <tr><td><strong>proto/</strong></td><td>Контракт <code>kaname.cloud.iam.v1</code> и модель прав</td></tr>
     <tr><td><strong>pkg/</strong></td><td>То, что импортируют потребители: сгенерированные stubs (<code>pkg/api</code>) и клиентские пакеты</td></tr>
     <tr><td><strong>deploy/</strong></td><td>Helm-чарт службы и профили развёртывания</td></tr>
