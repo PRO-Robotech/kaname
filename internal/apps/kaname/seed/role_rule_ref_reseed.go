@@ -147,8 +147,8 @@ func ReseedSystemRoleRuleRefs(
 		if err := ctx.Err(); err != nil {
 			return census, errors.Join(append(failures, err)...)
 		}
-		refs := domain.RuleRefsOf(rr.rules)
-		if rerr := replaceRuleRefsInOwnTx(ctx, repo, rr.id, refs); rerr != nil {
+		count, rerr := replaceRuleRefsInOwnTx(ctx, repo, rr.id)
+		if rerr != nil {
 			// Фиксируем исход работы до вызова наблюдателя: отмена после
 			// последней законченной роли уже не прерывает обход.
 			interrupted := ctx.Err()
@@ -167,7 +167,7 @@ func ReseedSystemRoleRuleRefs(
 		}
 		census.Completed = i == len(roles)-1
 		census.Reseeded++
-		census.Refs += len(refs)
+		census.Refs += count
 		if obs != nil {
 			obs.IncRuleRefReseed(RuleRefReseedOutcomeReseeded)
 		}
@@ -183,9 +183,9 @@ func ReseedSystemRoleRuleRefs(
 
 // replaceRuleRefsInOwnTx — одна роль, одна транзакция порта записи.
 //
-// Замена «снять всё, положить текущее» обязана быть атомарной по той же причине,
-// что у соседней полосы: читатель не вправе увидеть пустой промежуток, в котором
-// правило выглядит не объявляющим ничего.
+// Перечень нужен только для выбора ID. Сегменты выводятся по правилам
+// под замком роли и сверяются в той же транзакции. Изменение роли после
+// перечисления не должно восстанавливать старую проекцию.
 //
 // Пустой набор сегментов — законный вход, а не пропуск: правило из одних
 // подстановок (`*.*`) конкретных сегментов не даёт, и его прежние строки обязаны
@@ -194,13 +194,19 @@ func replaceRuleRefsInOwnTx(
 	ctx context.Context,
 	repo kanamerepo.Repository,
 	roleID string,
-	refs []domain.RoleRuleRef,
-) error {
+) (int, error) {
+	var count int
 	if err := shared.DoWithInstallationWriteTxVoid(ctx, repo, kanamerepo.AuthorityRole,
 		func(ctx context.Context, w kanamerepo.Writer) error {
+			rules, _, live, err := w.RolesW().RulesForRegrain(ctx, domain.RoleID(roleID))
+			if err != nil || !live {
+				return err
+			}
+			refs := domain.RuleRefsOf(rules)
+			count = len(refs)
 			return w.RolesW().ReplaceRuleRefs(ctx, domain.RoleID(roleID), refs)
 		}); err != nil {
-		return fmt.Errorf("пересчёт проекции сегментов роли %s: %w", roleID, err)
+		return 0, fmt.Errorf("пересчёт проекции сегментов роли %s: %w", roleID, err)
 	}
-	return nil
+	return count, nil
 }

@@ -8,8 +8,10 @@ import (
 	"errors"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/authorityprotocol"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/role"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -30,6 +32,25 @@ func (r *Repository) InstallationAuthorityWriter(ctx context.Context, kind kanam
 }
 
 type installationWriteTx struct{ *writeTx }
+
+// The installation participant can repair a set under its authority fence.
+// Prepared public commands keep their exact captured DELETE/INSERT ordinals.
+type installationRoleWriter struct{ *roleWriter }
+
+func (w *installationWriteTx) RolesW() role.WriterIface {
+	return &installationRoleWriter{&roleWriter{roleReader{tx: w.tx}}}
+}
+
+func (w *installationRoleWriter) ReplaceRoleVerbs(ctx context.Context, id domain.RoleID, pairs []domain.RoleVerb) error {
+	return mapErr(writeRoleVerbProjection(ctx, w.tx, string(id), nil, pairs...), "", string(id))
+}
+
+func (w *installationRoleWriter) ReplaceRuleRefs(ctx context.Context, id domain.RoleID, refs []domain.RoleRuleRef) error {
+	if len(refs) == 0 {
+		return w.roleWriter.ReplaceRuleRefs(ctx, id, nil)
+	}
+	return writeRoleRuleRefProjection(ctx, w.tx, string(id), nil, refs...)
+}
 
 // Отмена тела не отменяет ограниченное освобождение единственного соединения.
 func (w *installationWriteTx) Rollback(ctx context.Context) error {

@@ -1036,7 +1036,30 @@ type roleVerbProjectionRow struct {
 	Verb       *string `json:"verb"`
 }
 
-func writeRoleVerbProjection(ctx context.Context, tx pgx.Tx, roleID string, row *roleVerbProjectionRow) error {
+// A nonempty installation repair describes the entire expected set. Empty
+// input still executes the ordinary clear, including its statement triggers.
+// The two arms below operate on disjoint keys in a single statement snapshot.
+func writeRoleVerbProjection(ctx context.Context, tx pgx.Tx, roleID string, row *roleVerbProjectionRow, repair ...domain.RoleVerb) error {
+	if len(repair) > 0 {
+		types, verbs := make([]string, len(repair)), make([]string, len(repair))
+		for i, pair := range repair {
+			types[i], verbs[i] = pair.ObjectType, pair.Verb
+		}
+		_, err := tx.Exec(ctx, `
+			WITH wanted AS MATERIALIZED (
+				SELECT DISTINCT object_type, verb FROM unnest($2::text[], $3::text[]) AS p(object_type, verb)
+			), pruned AS (
+				DELETE FROM ONLY kaname.role_verb AS v WHERE v.role_id=$1
+				  AND NOT EXISTS (SELECT FROM wanted p WHERE (p.object_type,p.verb)=(v.object_type,v.verb))
+			)
+			INSERT INTO kaname.role_verb (role_id, object_type, verb)
+			SELECT $1, p.object_type, p.verb FROM wanted p
+			WHERE NOT EXISTS (SELECT FROM ONLY kaname.role_verb v
+			                  WHERE v.role_id=$1 AND (p.object_type,p.verb)=(v.object_type,v.verb))
+			ORDER BY p.object_type, p.verb
+			ON CONFLICT (role_id, object_type, verb) DO NOTHING`, roleID, types, verbs)
+		return err
+	}
 	if row == nil {
 		_, err := tx.Exec(ctx, `DELETE FROM ONLY kaname.role_verb WHERE role_id = $1`, roleID)
 		return err
@@ -1118,13 +1141,17 @@ func (w *roleWriter) ReplaceRuleRefs(ctx context.Context, roleID domain.RoleID, 
 	if err := writeRoleRuleRefProjection(ctx, w.tx, id, nil); err != nil {
 		return mapErr(err, "", string(roleID))
 	}
+	return insertRoleRuleRefs(ctx, w.tx, id, refs)
+}
+
+func insertRoleRuleRefs(ctx context.Context, tx pgx.Tx, id string, refs []domain.RoleRuleRef) error {
 	for _, ref := range refs {
 		var verb *string
 		if !ref.IsAnchor() {
 			verb = &ref.Verb
 		}
 		row := roleRuleRefProjectionRow{RoleID: &id, Module: &ref.Module, Resource: &ref.Resource, Verb: verb}
-		if err := writeRoleRuleRefProjection(ctx, w.tx, id, &row); err != nil {
+		if err := writeRoleRuleRefProjection(ctx, tx, id, &row); err != nil {
 			// Подсказка — ТОТ САМЫЙ токен, на котором отказал оператор. Какой
 			// сегмент назвать, решает ветвь `fkText` по имени ограничения; здесь
 			// подаются оба, потому что писатель не знает, который из двух ключей
@@ -1142,7 +1169,39 @@ type roleRuleRefProjectionRow struct {
 	Verb     *string `json:"verb"`
 }
 
-func writeRoleRuleRefProjection(ctx context.Context, tx pgx.Tx, roleID string, row *roleRuleRefProjectionRow) error {
+func writeRoleRuleRefProjection(ctx context.Context, tx pgx.Tx, roleID string, row *roleRuleRefProjectionRow, repair ...domain.RoleRuleRef) error {
+	if len(repair) > 0 {
+		modules, resources, verbs := make([]string, len(repair)), make([]string, len(repair)), make([]string, len(repair))
+		for i, ref := range repair {
+			modules[i], resources[i], verbs[i] = ref.Module, ref.Resource, ref.Verb
+		}
+		// Wildcard anchors are SQL NULL. They need the resource FK even
+		// though no verb FK applies, and must compare equal on replay.
+		rows, err := tx.Query(ctx, `
+			WITH wanted AS MATERIALIZED (
+				SELECT DISTINCT module, resource, nullif(verb,'') AS verb
+				FROM unnest($2::text[], $3::text[], $4::text[]) AS p(module, resource, verb)
+			), pruned AS (
+				DELETE FROM ONLY kaname.role_rule_ref AS r WHERE r.role_id=$1
+				  AND NOT EXISTS (SELECT FROM wanted p WHERE (p.module,p.resource)=(r.module,r.resource)
+				                  AND p.verb IS NOT DISTINCT FROM r.verb)
+			)
+			SELECT p.module, p.resource, coalesce(p.verb,'') FROM wanted p
+			WHERE NOT EXISTS (SELECT FROM ONLY kaname.role_rule_ref r
+			                  WHERE r.role_id=$1 AND (p.module,p.resource)=(r.module,r.resource)
+			                  AND p.verb IS NOT DISTINCT FROM r.verb)
+			ORDER BY p.module, p.resource, p.verb`, roleID, modules, resources, verbs)
+		if err != nil {
+			return mapErr(err, "", roleID)
+		}
+		missing, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.RoleRuleRef])
+		if err != nil {
+			return mapErr(err, "", roleID)
+		}
+		// Insert only new references through the single-row writer so that
+		// each FK refusal still names the exact authored resource or verb.
+		return insertRoleRuleRefs(ctx, tx, roleID, missing)
+	}
 	if row == nil {
 		_, err := tx.Exec(ctx, `DELETE FROM ONLY kaname.role_rule_ref WHERE role_id = $1`, roleID)
 		return err

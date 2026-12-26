@@ -430,7 +430,7 @@ func upsertRoleSelectorTx(ctx context.Context, tx pgxExecer, roleID string, sel 
 		`WITH prior AS (
 		   SELECT object_types FROM kaname.role_rule_selectors WHERE role_id = $1 AND rule_fp = $2
 		 ), upsert AS (
-		   INSERT INTO kaname.role_rule_selectors
+		   INSERT INTO kaname.role_rule_selectors AS current_selector
 		     (role_id, rule_fp, arm, object_types, resource_names, match_labels,
 		      container_type, container_arm, container_resource_names, container_match_labels,
 		      verbs_by_type, created_by_subject, match_access_labels, container_match_access_labels, created_at, updated_at)
@@ -449,10 +449,23 @@ func upsertRoleSelectorTx(ctx context.Context, tx pgxExecer, roleID string, sel 
 		          container_match_access_labels = EXCLUDED.container_match_access_labels,
 		          created_by_subject       = EXCLUDED.created_by_subject,
 		          verbs_by_type            = CASE
-		              WHEN kaname.role_rule_selectors.object_types IS DISTINCT FROM EXCLUDED.object_types
+		              WHEN current_selector.object_types IS DISTINCT FROM EXCLUDED.object_types
 		              THEN EXCLUDED.verbs_by_type
-		              ELSE kaname.role_rule_selectors.verbs_by_type END,
+		              ELSE current_selector.verbs_by_type END,
 		          updated_at               = now()
+		   -- Compare the row locked by ON CONFLICT, including the model name
+		   -- resolved by the BEFORE trigger. Regrain owns the exact verb map.
+		   WHERE (current_selector.arm, current_selector.object_types, current_selector.resource_names,
+		          current_selector.match_labels, current_selector.match_access_labels, current_selector.container_type,
+		          current_selector.container_object_type, current_selector.container_arm,
+		          current_selector.container_resource_names, current_selector.container_match_labels,
+		          current_selector.container_match_access_labels, current_selector.created_by_subject)
+		     IS DISTINCT FROM
+		         (EXCLUDED.arm, EXCLUDED.object_types, EXCLUDED.resource_names,
+		          EXCLUDED.match_labels, EXCLUDED.match_access_labels, EXCLUDED.container_type,
+		          EXCLUDED.container_object_type, EXCLUDED.container_arm,
+		          EXCLUDED.container_resource_names, EXCLUDED.container_match_labels,
+		          EXCLUDED.container_match_access_labels, EXCLUDED.created_by_subject)
 		   RETURNING 1
 		 )
 		 INSERT INTO kaname.role_selector_verbs_pending (role_id)
