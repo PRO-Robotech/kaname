@@ -129,11 +129,11 @@ func reviewedRoleSourceRead(rel, body string) bool {
 	case "20261226010000_binding_inventory.sql":
 		// _authority_binding_stage_inventory_v1 passes source_table only to
 		// has_table_privilege(...,'SELECT') and FROM kaname.%2$I in $read$.
-		reviewed = "c3dc49b14141abeb5355336508f83bd8edd0a030be3b93127d190f496f50fcfe"
+		reviewed = "4f3f839363b4efca1d27e904adbf0845cd30ff45b1ca983cdd2ea2dc6870e332"
 	case "20261226020000_parallel_registration.sql":
 		// _read_sources_v1 and _source_mode_v1 enumerate relations and
 		// choose LOCK TABLE modes. ROW EXCLUSIVE does not change a row.
-		reviewed = "59b1f8600eb2820e018238d8b751785339a8a74e467a4e649d2a9c65f64c1eee"
+		reviewed = "cdf90d0f2fd2c9394aa258db78415a824724d5e93a0a6c01f6af3b4cc264cd2b"
 	default:
 		return false
 	}

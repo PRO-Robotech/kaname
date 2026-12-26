@@ -1,6 +1,7 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
+-- Приёмка: docs/engineering/acceptance/active-active-postgresql.md
 -- +goose Up
 CREATE TABLE kaname.oauth_quota_pace (
     axis smallint NOT NULL CHECK (axis IN (1, 2)),

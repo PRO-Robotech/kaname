@@ -1,6 +1,7 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 -- PRO-Robotech/kaname#1262
+-- Приёмка: docs/engineering/acceptance/active-active-postgresql.md
 -- +goose Up
 -- One short transaction per schedule, no leader connection. Rows with a
 -- finished generation stay as receipts until the binding leaves the inventory.

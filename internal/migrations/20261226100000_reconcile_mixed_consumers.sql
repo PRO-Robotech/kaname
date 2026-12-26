@@ -1,6 +1,7 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
+-- Приёмка: docs/engineering/acceptance/active-active-postgresql.md
 -- +goose Up
 -- The first distributed consumer had no generation receipt. Its UPDATE
 -- names lease_token but never lease_generation. PostgreSQL fires an UPDATE

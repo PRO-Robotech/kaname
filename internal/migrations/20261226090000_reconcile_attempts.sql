@@ -1,6 +1,7 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
+-- Приёмка: docs/engineering/acceptance/active-active-postgresql.md
 -- +goose Up
 -- The outbox row is part of the signed resource protocol. Keep its exact
 -- shape during rolling updates and keep the co-committed event immutable.

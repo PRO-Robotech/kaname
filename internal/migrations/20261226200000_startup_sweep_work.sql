@@ -1,6 +1,7 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 -- PRO-Robotech/kaname#1282
+-- Приёмка: docs/engineering/acceptance/active-active-postgresql.md
 -- +goose Up
 SET LOCAL lock_timeout = '10s';
 

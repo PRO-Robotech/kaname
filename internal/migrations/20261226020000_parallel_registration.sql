@@ -4,6 +4,7 @@
 -- A registration may share the writer barrier only for a new identity and the
 -- exact resources it creates. The existing typed entry and personal ticket
 -- stay responsible for semantic identity and bootstrap authorization.
+-- Приёмка: docs/engineering/acceptance/active-active-postgresql.md
 -- +goose Up
 SELECT kaname.authority_protocol_drain();
 

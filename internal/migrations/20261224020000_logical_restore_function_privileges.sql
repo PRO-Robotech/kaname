@@ -8,6 +8,7 @@
 -- default only for NULL: an explicit REVOKE must continue to fail the checks.
 -- No function grants, owners, login identities or application data are changed.
 
+-- Приёмка: docs/engineering/acceptance/active-active-postgresql.md
 -- +goose Up
 SELECT kaname.authority_protocol_drain();
 

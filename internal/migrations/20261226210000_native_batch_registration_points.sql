@@ -4,6 +4,7 @@
 -- batch tables. Include the exact new callbacks in the closed trigger graph
 -- and update every stored dependency fingerprint in the same transaction.
 
+-- Приёмка: docs/engineering/acceptance/active-active-postgresql.md
 -- +goose Up
 
 -- +goose StatementBegin

@@ -1,6 +1,7 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
+-- Приёмка: docs/engineering/acceptance/active-active-postgresql.md
 -- +goose Up
 -- One bounded set of monotonic measurements per acknowledged attempt.
 -- No user input, token or diagnostic error text is part of the payload.
