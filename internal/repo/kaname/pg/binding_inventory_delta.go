@@ -4,6 +4,7 @@
 package pg
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ const (
 	bindingAccountDeltaRebase     = "kaname.authority_binding_stage_rebase_account_delta_v1(text,text[],jsonb,integer,integer)"
 	bindingPublicationDeltaMark   = "kaname.authority_binding_stage_mark_publication_v1(text,jsonb,integer,integer)"
 	bindingPublicationDeltaRebase = "kaname.authority_binding_stage_rebase_publication_v1(text,text[],jsonb,bigint,uuid,integer,integer)"
+	bindingVerificationRebase     = "kaname.authority_binding_stage_rebase_publication_v2(text,text[],jsonb,bigint,uuid,integer,integer)"
 )
 
 func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Context, scope domain.Scope) error {
@@ -48,19 +50,25 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
 	default:
 		return nil
 	}
-	if err := chargeNativePolicyBudget(s.parents.source.budget, 1, 1); err != nil {
+	catalogRows := 5
+	if needsFollowOn {
+		catalogRows++ // The project also checks its legacy capture entry.
+	}
+	if err := chargeNativePolicyBudget(s.parents.source.budget, catalogRows, 1); err != nil {
 		return err
 	}
 	const scopedCaptureBody = "7b5ae9329e901cbb22a8333e3ca0f6ef20010c1224b4275f7c80aede87626d16"
 	const publicationMarkBody = "ecbd890ecf412d554d670bb2aa2e583b9659098cbbf383001927f984385b7677"
 	const publicationRebaseBody = "8b83269d743b02b473b5e7df4aefe54d1fdbb35bd684f5948ee0c97636ce4daf"
-	var legacy, scoped, rebaseReady, publication bool
+	const verificationBody = "e2f6166a8538da0fd7eb61dc7fe2c09a8e3b99428c3f53a18dd1083097ce43e2"
+	var legacy, scoped, rebaseReady, publication, installed, verified bool
 	if err := s.parents.tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE signature=$1)=1,
       count(*) FILTER (WHERE signature=$5)=1, count(*) FILTER (WHERE signature=$3)=1 AND (NOT $7::boolean
       OR pg_catalog.to_regprocedure('kaname.authority_binding_require_follow_on_v1(text,bigint,uuid)') IS NOT NULL),
-      count(*) FILTER (WHERE signature IN ($8,$10))=2
+      count(*) FILTER (WHERE signature IN ($8,$10))=2,
+      pg_catalog.to_regprocedure($12) IS NOT NULL, count(*) FILTER (WHERE signature=$12)=1
     FROM (VALUES (nullif($1::text,''),$2::text),($3::text,$4::text),($5::text,$6::text),
-       ($8::text,$9::text),($10::text,$11::text)) expected(signature,body_sha)
+       ($8::text,$9::text),($10::text,$11::text),($12::text,$13::text)) expected(signature,body_sha)
     JOIN pg_catalog.pg_proc p ON p.oid=pg_catalog.to_regprocedure(expected.signature)
     JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
     WHERE p.proowner=n.nspowner AND p.prokind='f' AND p.prosecdef AND p.provolatile='v'
@@ -69,15 +77,60 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
       AND pg_catalog.has_function_privilege(p.oid,'EXECUTE')
       AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=expected.body_sha`,
 		legacyCapture, legacyCaptureBody, rebase, rebaseBody, bindingScopedDeltaCapture, scopedCaptureBody, needsFollowOn,
-		bindingPublicationDeltaMark, publicationMarkBody, bindingPublicationDeltaRebase, publicationRebaseBody).
-		Scan(&legacy, &scoped, &rebaseReady, &publication); err != nil {
+		bindingPublicationDeltaMark, publicationMarkBody, bindingPublicationDeltaRebase, publicationRebaseBody,
+		bindingVerificationRebase, verificationBody).
+		Scan(&legacy, &scoped, &rebaseReady, &publication, &installed, &verified); err != nil {
 		return err
 	}
+	// An older schema may lack v2. An installed but unusable verifier
+	// (including its required capture and v1 compatibility routines) is a
+	// contract error, never evidence that the migration was rolled back.
+	if installed && !(verified && scoped && rebaseReady && publication) {
+		return kaname.ErrSourceUnconfirmed
+	}
+	s.verificationDeltaReady = verified
 	s.registrationDeltaCapable = legacy && rebaseReady
 	s.registrationDeltaScoped = scoped && rebaseReady
 	s.registrationDeltaAccount = s.registrationDeltaScoped && scope == domain.ScopeAccount
 	s.registrationDeltaPublication = s.registrationDeltaScoped && publication
 	return nil
+}
+
+// Discard an expired attempt or replaced epoch generation before competing
+// for writer admission. This observation cannot advance either cursor. The
+// signed rebase still proves every change since the RR census.
+func (s *bindingSequenceCapture) checkLocalAttempt(ctx context.Context, accounts []string, expected map[string]json.RawMessage) error {
+	if s == nil || accounts == nil || !s.verificationDeltaReady || !s.registrationDeltaReady || !s.registrationDeltaAccount {
+		return nil
+	}
+	claim, queued := seed.BindingClaimFromContext(ctx)
+	if !queued || claim.ID != s.binding || claim.Token == "" || claim.Generation <= 0 {
+		return seed.ErrBindingClaimLost
+	}
+	if err := chargeNativePolicyBudget(s.parents.source.budget, len(accounts)+2, 2); err != nil {
+		return err
+	}
+	var observed map[string]json.RawMessage
+	var owned bool
+	if err := s.parents.source.conn.QueryRow(ctx, `SELECT kaname.authority_binding_epoch_read($1::text[]) AS observed_before_admission,
+        EXISTS (SELECT FROM ONLY kaname.binding_reconcile_work WHERE binding_id=$2 AND lease_generation=$3
+          AND lease_token=$4::uuid AND lease_until>clock_timestamp() AND completed<$3
+          AND requested>=$3 AND applied_generation IS DISTINCT FROM $3)`,
+		accounts, string(s.binding), claim.Generation, claim.Token).Scan(&observed, &owned); err != nil {
+		return err
+	}
+	if !owned {
+		return seed.ErrBindingClaimLost
+	}
+	if len(observed["$generation"]) == 0 || !bytes.Equal(observed["$generation"], expected["$generation"]) {
+		return &bindingSnapshotConflict{accounts: accounts}
+	}
+	return nil
+}
+
+func verificationLeaseLost(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "40001" && pgErr.ConstraintName == "kaname_binding_verification_lease_v1"
 }
 
 func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx pgx.Tx, epochs []byte) ([]byte, error) {
@@ -96,6 +149,13 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 	var rows, reads int
 	var err error
 	switch {
+	case s.verificationDeltaReady:
+		err = s.queryOptionalBindingDelta(ctx, tx, bindingVerificationRebase, func(run pgx.Tx) error {
+			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
+    FROM kaname.authority_binding_stage_rebase_publication_v2($1,$2::text[],$3::jsonb,$4,$5::uuid,$6,$7)`,
+				string(s.binding), s.registrationDeltaAccounts, epochs, claim.Generation, claim.Token,
+				budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
+		})
 	case s.registrationDeltaPublication:
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingPublicationDeltaRebase, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
@@ -119,6 +179,9 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 	if err != nil {
 		if preparedCleanupFailed(err) {
 			return nil, err
+		}
+		if verificationLeaseLost(err) {
+			return nil, errors.Join(seed.ErrBindingClaimLost, err)
 		}
 		var postgres *pgconn.PgError
 		if errors.As(err, &postgres) && postgres.Code == "40001" && postgres.Message == "binding stage changed" {

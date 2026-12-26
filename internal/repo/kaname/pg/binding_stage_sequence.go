@@ -36,6 +36,7 @@ type bindingSequenceCapture struct {
 	registrationDeltaAccount     bool
 	registrationDeltaAccounts    []string
 	registrationDeltaPublication bool
+	verificationDeltaReady       bool
 }
 
 func (s *bindingSequenceCapture) captureCarrier(ctx context.Context) error {

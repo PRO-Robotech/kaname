@@ -141,7 +141,8 @@ func TestBindingDeltaRestagesAfterMigrationRollback(t *testing.T) {
 }
 
 func TestBindingDeltaPreservesUndefinedDependencyError(t *testing.T) {
-	r := writerProtocolRig(t)
+	stage, _ := historicalMigrationStage(t, "_user_unblock_effect_reservation.sql")
+	r := writerProtocolRig(t, stage)
 	target := seedBindingPublicationTarget(t, r, r.a, "missing_dependency", "project")
 	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
 	r = bindingFunctionalRequestRig(t, r, context.WithoutCancel(r.ctx))

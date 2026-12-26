@@ -67,7 +67,8 @@ func (c *bindingRegistrationDeltaTrace) TraceQueryStart(ctx context.Context, con
 		c.censuses.Add(1)
 	}
 	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_rebase_delta_v1(") ||
-		strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_rebase_publication_v1(") {
+		strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_rebase_publication_v1(") ||
+		strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_rebase_publication_v2(") {
 		c.rebases.Add(1)
 	}
 	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_sequence_prepare_v3(") ||
@@ -86,7 +87,8 @@ func (c *bindingRegistrationDeltaTrace) TraceQueryEnd(ctx context.Context, _ *pg
 	var err *pgconn.PgError
 	if statement != "" && errors.As(q.Err, &err) {
 		if err.Code == "40001" && (strings.Contains(statement, "FROM kaname.authority_binding_stage_rebase_delta_v1(") ||
-			strings.Contains(statement, "FROM kaname.authority_binding_stage_rebase_publication_v1(")) {
+			strings.Contains(statement, "FROM kaname.authority_binding_stage_rebase_publication_v1(") ||
+			strings.Contains(statement, "FROM kaname.authority_binding_stage_rebase_publication_v2(")) {
 			c.refusedRebases.Add(1)
 		}
 		c.t.Logf("%s: %s (%s), %s", statement, err.Message, err.Code, err.Where)

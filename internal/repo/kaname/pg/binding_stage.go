@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -168,7 +169,7 @@ func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id
 			}
 		}
 		last = p.once(ctx, id, mode, recorder, conflict)
-		if last == nil || preparedCleanupFailed(last) {
+		if last == nil || preparedCleanupFailed(last) || errors.Is(last, seed.ErrBindingClaimLost) {
 			return last
 		}
 		// A verified capability change during rollback can also invalidate
@@ -273,6 +274,9 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	}
 	encoded, err := json.Marshal(expected)
 	if err != nil {
+		return err
+	}
+	if err = stage.sequence.checkLocalAttempt(ctx, accounts, expected); err != nil {
 		return err
 	}
 	timing.waitForFence(stage.global)

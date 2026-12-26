@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """В каждой половине own запускается один полный прогон своего списка коллекций."""
 
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -122,7 +123,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "for variant in driver-cancel server-cancel statement-timeout", "TestRecoveryDispatchPollCancellation/$variant (",
                  "TestRecoveryDispatchMigrationAndRuntime/$creation/FULL/address-generation (",
                  "--- PASS: TestActiveActiveUpgradeFromCommonAncestor/populated-and-fresh (",
-                 "31 migrations from 20261224020000 through 20261227050000, [1-9][0-9]* final schema entries",
+                 "32 migrations from 20261224020000 through 20261227060000, [1-9][0-9]* final schema entries",
                  "for status in ACTIVE PENDING BLOCKED", "for password in true false",
                  "TestRecoveryDispatchEligibilityAfterWait/$status/password=$password ("):
         assert part in program
@@ -204,6 +205,10 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         expected[prefix] = ["up-waits-for-previous-reservation", "down-refuses-current-reservation"]
     assert 'for phase in skips-unrelated-step refuses-entire-request/one-step refuses-entire-request/grouped; do' in delivery["run"]
     assert '--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/unblock-authority-barrier-$phase (' in delivery["run"]
+    assert 'for phase in one-step grouped; do' in delivery["run"]
+    assert '--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/verification-authority-barrier-refuses-entire-request/$phase (' in delivery["run"]
+    assert 'for phase in late-refusal-keeps-verification-and-lease stale-plan-detects-history-before-missing-table; do' in delivery["run"]
+    assert '--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (' in delivery["run"]
     for prefix in ["TestUserUnblockReservationUpgrade/gen1-pairs",
                    "TestUserUnblockReservationUpgrade/full-pairs"]:
         expected[prefix] = ["previous-pair",
@@ -486,6 +491,119 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert evidence["if"] == "matrix.half == 'entry'" and not evidence.get("continue-on-error")
     assert evidence["with"]["if-no-files-found"] == "error"
     assert steps.index(seed) < steps.index(entry) < steps.index(logs) < steps.index(session) < steps.index(evidence)
+
+
+BINDING_VERIFICATION_CASES = {
+    "TestBindingIndependentEmailVerificationDuringSweep": "previous local global project",
+    "TestBindingVerificationRefusesIntersectingDependencies": (
+        "account_only principal_ID_only additional_subject_ID_only coordinate_ID_only absent_source_ID_only"),
+    "TestBindingVerificationRefusesChangedAuthority": (
+        "incompatible_selector revoked_binding unknown_writer_after_confirmation"),
+    "TestBindingVerificationWitnessUpdateShape": (
+        "no_rows no_value_change positive_infinity negative_infinity changed_address reset repeated_confirmation "
+        "extra_changed_field changed_account changed_status old_and_new_blocked invitation_activation blocked_to_active "
+        "two_matching_rows only_one_of_two_rows_changes deleted_row future_column rollback_exact_confirmation "
+        "insert_already_verified"),
+    "TestBindingVerificationMixedProjectInterval": "",
+    "TestBindingVerificationLateIntervalAtEpochLock": (
+        "local_independent_confirmation_before_admission local_dependent_confirmation_before_admission "
+        "local_independent_registration_after_signed_rebase local_unknown_change_after_signed_rebase "
+        "global_unknown_change_after_signed_rebase"),
+    "TestBindingVerificationLockedSuffix": "independent dependent lease_lost",
+    "TestBindingVerificationRefusesUnprovenInterval": (
+        "missing evicted_ring_slot repeated_event rewritten_row_version transaction_predates_snapshot wrong_generation "
+        "same_transaction_gap"),
+    "TestBindingVerificationSharedBudget": "local project",
+    "TestBindingVerificationLostLease": "before_admission after_admission",
+    "TestBindingVerificationMigrationRoundTrip": "",
+    "TestBindingVerificationMigrationDrift": (
+        " ".join(case for item in (
+            "function-body", "function-security", "historical-grant-option", "legacy-stage-function",
+            "follow-on-helper", "publication-producer", "registration-producer", "local-match", "registration-trigger",
+            "ordinary-root-trigger", "trigger-disabled", "trigger-rebound")
+                 for case in (item, f"{item}/up", f"{item}/down"))
+        + " publication-v2/down local-v3/down extra-execute-grant/down strict-local-function/down"),
+    "TestBindingVerificationMigrationLiveConsumer": " ".join(
+        case for profile in ("gen1", "full") for case in (
+            profile, f"{profile}/old-consumer", f"{profile}/down-between-snapshot-and-write",
+            f"{profile}/migration-waits-for-signed-transaction")),
+    "TestBindingVerificationMigrationErrors": "missing-internal-function execute-revoked",
+}
+
+
+def required_binding_verification_step(job):
+    steps = job["steps"]
+    candidates = [step for step in steps if step.get("id") == "binding-verification-pg"]
+    assert len(candidates) == 1, "chart-own must execute V01–V06 in one dedicated step"
+    step = candidates[0]
+    assert step.get("if") == "matrix.half == 'keys'"
+    assert not step.get("continue-on-error")
+    assert step["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
+    [postgres] = [item for item in steps if "TestBindingWorkersActiveActive" in item.get("run", "")]
+    [history] = [item for item in steps if "stand-operator.sh verify-binding-history" in item.get("run", "")]
+    assert steps.index(postgres) < steps.index(step) < steps.index(history)
+    return step
+
+
+def test_binding_verification_job_requires_the_keys_step(own_job):
+    required_binding_verification_step(own_job)
+
+
+@pytest.mark.parametrize("mutation", ["deleted", "never-runs", "continues-on-error"])
+def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
+    mutated = deepcopy(own_job)
+    step = required_binding_verification_step(mutated)
+    if mutation == "deleted":
+        mutated["steps"].remove(step)
+    elif mutation == "never-runs":
+        step["if"] = "matrix.half == 'keys' && false"
+    else:
+        step["continue-on-error"] = True
+    with pytest.raises(AssertionError):
+        required_binding_verification_step(mutated)
+
+
+@pytest.mark.parametrize("verdict", ["complete", "missing-parent", "missing-child", "nested-skip", "go-failed"])
+def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, verdict):
+    step = required_binding_verification_step(own_job)
+    go = tmp_path / "go"
+    go.write_text(
+        '#!/usr/bin/env bash\n'
+        'printf "%s\\n" "$@" > "$VERIFICATION_ARGS"\n'
+        'cat "$VERIFICATION_OUTPUT"\n'
+        'exit "$VERIFICATION_STATUS"\n'
+    )
+    go.chmod(0o755)
+    args = tmp_path / "args"
+    output = tmp_path / "stdout"
+    missing = {
+        "missing-parent": "TestBindingVerificationSharedBudget",
+        "missing-child": "TestBindingVerificationMigrationDrift/historical-grant-option/down",
+    }.get(verdict)
+    rows = []
+    for parent, children in BINDING_VERIFICATION_CASES.items():
+        for name in (parent, *(f"{parent}/{child}" for child in children.split())):
+            if name == missing:
+                rows.append(f"    --- PASS: {name}_similar (0.00s)")
+            else:
+                indent = "    " * name.count("/")
+                rows.append(f"{indent}--- PASS: {name} (0.00s)")
+    if verdict == "nested-skip":
+        rows.append("        --- SKIP: TestBindingVerificationSharedBudget/local/extra (0.00s)")
+    output.write_text("\n".join(rows) + "\n")
+
+    result = subprocess.run(
+        ["bash"], input=step["run"], text=True, capture_output=True, cwd=ROOT, timeout=20,
+        env={**os.environ, **step["env"], "RUNNER_TEMP": str(tmp_path),
+             "PATH": f"{tmp_path}:{os.environ['PATH']}", "VERIFICATION_ARGS": str(args),
+             "VERIFICATION_OUTPUT": str(output), "VERIFICATION_STATUS": "7" if verdict == "go-failed" else "0"},
+    )
+    expected = {"complete": 0, "go-failed": 7}.get(verdict, 1)
+    assert result.returncode == expected, result.stderr
+    assert args.read_text().splitlines() == [
+        "test", "-count=1", "-timeout=12m", "-v", "./internal/repo/kaname/pg",
+        "-run", "^(" + "|".join(BINDING_VERIFICATION_CASES) + ")$",
+    ]
 
 
 @pytest.mark.parametrize("profile,action,required", [

@@ -1839,7 +1839,7 @@ jobs:
             grep -Fq -- "--- PASS: TestRecoveryDispatchMigrationAndRuntime/$creation/FULL/address-generation (" "$log"
           done
           grep -Fq -- '--- PASS: TestActiveActiveUpgradeFromCommonAncestor/populated-and-fresh (' "$log"
-          grep -Eq 'PostgreSQL 16\.[0-9]+: 31 migrations from 20261224020000 through 20261227050000, [1-9][0-9]* final schema entries' "$log"
+          grep -Eq 'PostgreSQL 16\.[0-9]+: 32 migrations from 20261224020000 through 20261227060000, [1-9][0-9]* final schema entries' "$log"
           for status in ACTIVE PENDING BLOCKED; do
             for password in true false; do
               grep -Fq -- "--- PASS: TestRecoveryDispatchEligibilityAfterWait/$status/password=$password (" "$log"
@@ -2027,6 +2027,12 @@ jobs:
             TestIORIHistoryBootstrapResumesAsDatabaseOwner
           for phase in skips-unrelated-step refuses-entire-request/one-step refuses-entire-request/grouped; do
             grep -Fq -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/unblock-authority-barrier-$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log"
+          done
+          for phase in one-step grouped; do
+            grep -Fq -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/verification-authority-barrier-refuses-entire-request/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log"
+          done
+          for phase in late-refusal-keeps-verification-and-lease stale-plan-detects-history-before-missing-table; do
+            grep -Fq -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log"
           done
           verify_delivery ./internal/repo/kaname/pg ownership \
             TestDeliveryProtocolFreshRuntimeAccess \
@@ -2229,6 +2235,86 @@ jobs:
             grep -Fq -- "--- PASS: TestOAuthQuotaActiveActive/replicas=$count (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+
+      - name: подтверждение адреса во время пересчёта привязок в PostgreSQL 16
+        id: binding-verification-pg
+        if: matrix.half == 'keys'
+        timeout-minutes: 13
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+        run: |
+          set -euo pipefail
+          cases=(
+            TestBindingIndependentEmailVerificationDuringSweep
+            TestBindingVerificationRefusesIntersectingDependencies
+            TestBindingVerificationRefusesChangedAuthority
+            TestBindingVerificationWitnessUpdateShape
+            TestBindingVerificationMixedProjectInterval
+            TestBindingVerificationLateIntervalAtEpochLock
+            TestBindingVerificationLockedSuffix
+            TestBindingVerificationRefusesUnprovenInterval
+            TestBindingVerificationSharedBudget
+            TestBindingVerificationLostLease
+            TestBindingVerificationMigrationRoundTrip
+            TestBindingVerificationMigrationDrift
+            TestBindingVerificationMigrationLiveConsumer
+            TestBindingVerificationMigrationErrors
+          )
+          pattern=$(IFS='|'; echo "${cases[*]}")
+          log="$RUNNER_TEMP/kaname-binding-verification.log"
+          go test -count=1 -timeout=12m -v ./internal/repo/kaname/pg -run "^($pattern)$" 2>&1 | tee "$log"
+          if grep -Eq '^[[:space:]]*--- SKIP:' "$log"; then
+            echo 'Проверки подтверждения адреса содержат пропуск' >&2
+            exit 1
+          fi
+
+          require_pass() {
+            local name
+            for name in "$@"; do
+              if ! grep -Eq -- "^[[:space:]]*--- PASS: $name \(" "$log"; then
+                echo "Нет PASS для $name" >&2
+                return 1
+              fi
+            done
+          }
+          require_subtests() {
+            local parent=$1 name
+            shift
+            for name in "$@"; do
+              require_pass "$parent/$name"
+            done
+          }
+
+          require_pass "${cases[@]}"
+          require_subtests TestBindingIndependentEmailVerificationDuringSweep previous local global project
+          require_subtests TestBindingVerificationRefusesIntersectingDependencies account_only principal_ID_only \
+            additional_subject_ID_only coordinate_ID_only absent_source_ID_only
+          require_subtests TestBindingVerificationRefusesChangedAuthority incompatible_selector revoked_binding \
+            unknown_writer_after_confirmation
+          require_subtests TestBindingVerificationWitnessUpdateShape no_rows no_value_change positive_infinity \
+            negative_infinity changed_address reset repeated_confirmation extra_changed_field changed_account \
+            changed_status old_and_new_blocked invitation_activation blocked_to_active two_matching_rows \
+            only_one_of_two_rows_changes deleted_row future_column rollback_exact_confirmation insert_already_verified
+          require_subtests TestBindingVerificationLateIntervalAtEpochLock local_independent_confirmation_before_admission \
+            local_dependent_confirmation_before_admission local_independent_registration_after_signed_rebase \
+            local_unknown_change_after_signed_rebase global_unknown_change_after_signed_rebase
+          require_subtests TestBindingVerificationLockedSuffix independent dependent lease_lost
+          require_subtests TestBindingVerificationRefusesUnprovenInterval missing evicted_ring_slot repeated_event \
+            rewritten_row_version transaction_predates_snapshot wrong_generation same_transaction_gap
+          require_subtests TestBindingVerificationSharedBudget local project
+          require_subtests TestBindingVerificationLostLease before_admission after_admission
+          for scenario in function-body function-security historical-grant-option legacy-stage-function follow-on-helper \
+            publication-producer registration-producer local-match registration-trigger ordinary-root-trigger \
+            trigger-disabled trigger-rebound; do
+            require_subtests TestBindingVerificationMigrationDrift "$scenario" "$scenario/up" "$scenario/down"
+          done
+          require_subtests TestBindingVerificationMigrationDrift publication-v2/down local-v3/down \
+            extra-execute-grant/down strict-local-function/down
+          for profile in gen1 full; do
+            require_subtests TestBindingVerificationMigrationLiveConsumer "$profile" "$profile/old-consumer" \
+              "$profile/down-between-snapshot-and-write" "$profile/migration-waits-for-signed-transaction"
+          done
+          require_subtests TestBindingVerificationMigrationErrors missing-internal-function execute-revoked
 
       # В ручном прогоне Kind задание changes пропущено. Вычисляем тот же ключ
       # локально, чтобы обе половины могли использовать проверенное зеркало.
