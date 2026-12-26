@@ -124,7 +124,7 @@ func (p *resourceObjectTransactions) WithObjectTx(ctx context.Context, typ, id s
 	if p == nil || p.facts == nil || typ == "" || id == "" || strings.ContainsAny(typ+id, ":#* \t\r\n\x00") || fn == nil {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
-	return p.withGlobalWriter(ctx, func(ctx context.Context, store *reconcileStore) error {
+	return p.withGlobalWriter(ctx, typ, id, func(ctx context.Context, store *reconcileStore) error {
 		return fn(ctx, heldResourceObjectStore{liveMemberStore{store}})
 	})
 }
@@ -139,12 +139,12 @@ func (p *resourceObjectTransactions) WithRegistryRemovalTx(ctx context.Context, 
 	if p == nil || p.facts == nil || !shared.IsExternalRemovalType(coord.ObjectType) || !nativeQuestionToken(coord.ObjectID) || fn == nil {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
-	return p.withGlobalWriter(ctx, func(ctx context.Context, store *reconcileStore) error {
+	return p.withGlobalWriter(ctx, coord.ObjectType, coord.ObjectID, func(ctx context.Context, store *reconcileStore) error {
 		return fn(ctx, &registryRemovalStore{store: store, coord: coord})
 	})
 }
 
-func (p *resourceObjectTransactions) withGlobalWriter(ctx context.Context, fn func(context.Context, *reconcileStore) error) error {
+func (p *resourceObjectTransactions) withGlobalWriter(ctx context.Context, typ, id string, fn func(context.Context, *reconcileStore) error) error {
 	w, err := p.participant.begin(ctx)
 	if err != nil {
 		return err
@@ -154,7 +154,11 @@ func (p *resourceObjectTransactions) withGlobalWriter(ctx context.Context, fn fu
 		defer cancel()
 		_ = w.Rollback(cleanup)
 	}()
-	if err = fn(ctx, &reconcileStore{tx: w.tx, cat: p.facts, decisionAt: w.AuthorityFence().DecisionAt()}); err != nil {
+	store := &reconcileStore{tx: w.tx, cat: p.facts, decisionAt: w.AuthorityFence().DecisionAt()}
+	if err = fn(ctx, store); err != nil {
+		return err
+	}
+	if err = guardObjectAttempt(ctx, w.tx, typ, id, true); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {

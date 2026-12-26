@@ -49,7 +49,17 @@ func (q *BindingWorkQueue) RequestBinding(ctx context.Context, id domain.AccessB
 		}
 		_, err = tx.Exec(ctx, `UPDATE kaname.binding_reconcile_event SET generation=$3
 		    WHERE binding_id=$1 AND event_id=$2`, string(id), event, generation)
-		return err
+		if err != nil {
+			return err
+		}
+		if attempt, ok := seed.ReconcileAttemptFromContext(ctx); ok {
+			if attempt.Event.ID != event || attempt.Event.ObjectType != "iam.accessBinding" ||
+				attempt.Event.ObjectID != string(id) || attempt.Event.EventType != "mirror.upsert" {
+				return seed.ErrReconcileAttemptLost
+			}
+			return eventAttemptFence(ctx, tx, attempt, false)
+		}
+		return nil
 	})
 }
 
@@ -89,6 +99,12 @@ func (q *BindingWorkQueue) ScheduleSelectors(ctx context.Context, interval time.
 // delivery and every member of the most recently published census.
 func pruneBindingHistory(ctx context.Context, tx pgx.Tx) error {
 	for _, cleanup := range []string{
+		`DELETE FROM kaname.binding_expiry_attempt WHERE ctid IN (
+		    SELECT a.ctid FROM kaname.binding_expiry_attempt a
+		    WHERE (a.lease_until IS NULL OR a.lease_until<=statement_timestamp())
+		      AND NOT EXISTS(SELECT FROM kaname.access_bindings b WHERE b.id=a.binding_id
+		                     AND b.status='ACTIVE' AND b.expires_at<=statement_timestamp())
+		    ORDER BY available_at,binding_id LIMIT 512 FOR UPDATE OF a SKIP LOCKED)`,
 		`DELETE FROM kaname.binding_reconcile_event WHERE ctid IN (
 		    SELECT e.ctid FROM kaname.binding_reconcile_event e
 		    WHERE reconciled AND created_at<statement_timestamp()-interval '1 day'
@@ -152,9 +168,12 @@ func (q *BindingWorkQueue) ClaimBinding(ctx context.Context, lease time.Duration
 }
 
 func (q *BindingWorkQueue) RenewBinding(ctx context.Context, c seed.BindingClaim, lease time.Duration) (bool, error) {
-	tag, err := q.pool.Exec(ctx, `UPDATE kaname.binding_reconcile_work
+	tag, err := q.pool.Exec(ctx, `WITH owned AS MATERIALIZED (
+            SELECT lease_until FROM kaname.binding_reconcile_work
+            WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_generation=$4 FOR UPDATE)
+        UPDATE kaname.binding_reconcile_work
         SET lease_until=clock_timestamp()+$3::interval
-        WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_until>clock_timestamp()
+        WHERE binding_id=$1 AND lease_token=$2::uuid AND (SELECT lease_until FROM owned)>clock_timestamp()
           AND lease_generation=$4`, string(c.ID), c.Token, lease, c.Generation)
 	return tag.RowsAffected() == 1, err
 }
@@ -215,7 +234,8 @@ func (q *BindingWorkQueue) AcknowledgeBinding(ctx context.Context, c seed.Bindin
 	// Lock first so the result cannot race a still-committing application.
 	var resolved string
 	err := q.pool.QueryRow(ctx, `WITH receipt AS MATERIALIZED (
-        SELECT CASE WHEN applied_generation=$3 THEN applied_result ELSE $5::text END AS outcome
+        SELECT CASE WHEN applied_generation=$3 THEN applied_result ELSE $5::text END AS outcome,
+               lease_until AS owned_until
         FROM kaname.binding_reconcile_work
         WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_generation=$3 FOR UPDATE)
       UPDATE kaname.binding_reconcile_work w SET
@@ -230,7 +250,7 @@ func (q *BindingWorkQueue) AcknowledgeBinding(ctx context.Context, c seed.Bindin
         pass_attempts=pass_attempts+(pass_id::text IS NOT DISTINCT FROM $4 AND $4<>'')::int,
         pass_result=CASE WHEN pass_id::text=$4 AND (outcome<>'failed' OR pass_attempts>0) THEN outcome ELSE pass_result END
       FROM receipt
-      WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_generation=$3 AND lease_until>clock_timestamp()
+      WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_generation=$3 AND receipt.owned_until>clock_timestamp()
         AND completed<$3 AND requested>=$3 RETURNING outcome`, string(c.ID), c.Token, c.Generation, c.Pass, outcome).Scan(&resolved)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil

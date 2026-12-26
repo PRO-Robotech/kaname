@@ -252,6 +252,9 @@ func (r *ResourceDecisionRunner) runResourceObjectOnce(ctx context.Context, conn
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err = guardObjectAttempt(ctx, rc, typ, id, decision.accessLabelPending == 0); err != nil {
+		return nil, err
+	}
 	commitStarted = true
 	if err = decision.Commit(ctx); err != nil {
 		return nil, err

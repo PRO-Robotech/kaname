@@ -93,6 +93,9 @@ func (a *ReconcileAdapter) WithTx(ctx context.Context, fn func(ctx context.Conte
 	if err := recordBindingApplication(ctx, tx, store.lockedBinding, store.deferred); err != nil {
 		return err
 	}
+	if err := guardLegacyAttempt(ctx, tx, store.lockedBinding, store.deferred); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("reconcile: commit: %w", err)
 	}

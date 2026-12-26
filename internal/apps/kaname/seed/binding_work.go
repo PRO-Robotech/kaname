@@ -18,6 +18,7 @@ import (
 // requested generation. The worker never holds a queue transaction across a
 // call into the authority writer.
 type BindingWork interface {
+	ReconcileAttempts
 	ScheduleSelectors(context.Context, time.Duration) error
 	RequestBinding(context.Context, domain.AccessBindingID, int64) error
 	ClaimBinding(context.Context, time.Duration) (BindingClaim, error)
@@ -91,38 +92,16 @@ func (w *ReconcileWorker) applyClaim(ctx context.Context, claim BindingClaim) {
 		w.acknowledgeClaim(ctx, claim, claim.Applied, nil, 0)
 		return
 	}
-	attempt, cancel := context.WithTimeout(WithBindingClaim(ctx, claim), w.bindingTimeout)
-	defer cancel()
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		tick := time.NewTicker(bindingLease / 3)
-		defer tick.Stop()
-		for {
-			select {
-			case <-attempt.Done():
-				return
-			case <-tick.C:
-				renew, stop := context.WithTimeout(attempt, bindingLease/3)
-				owned, err := w.work.RenewBinding(renew, claim, bindingLease)
-				stop()
-				if err != nil || !owned {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
 	started := time.Now()
-	var err error
-	if claim.Pass != "" {
-		err = w.distributed.ConvergeBinding(attempt, claim.ID)
-	} else {
-		err = w.distributed.SweepBinding(attempt, claim.ID)
-	}
-	cancel()
-	<-stopped
-	if ctx.Err() != nil || errors.Is(err, ErrBindingClaimLost) {
+	err := withRenewal(WithBindingClaim(ctx, claim), w.bindingTimeout, func(call context.Context) (bool, error) {
+		return w.work.RenewBinding(call, claim, bindingLease)
+	}, func(attempt context.Context) error {
+		if claim.Pass != "" {
+			return w.distributed.ConvergeBinding(attempt, claim.ID)
+		}
+		return w.distributed.SweepBinding(attempt, claim.ID)
+	})
+	if ctx.Err() != nil || errors.Is(err, ErrBindingClaimLost) || errors.Is(err, context.Canceled) {
 		// A terminating pod must not mark a cancelled call as processed.
 		// A different worker can claim it after lease expiry.
 		return

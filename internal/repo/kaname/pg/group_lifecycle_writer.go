@@ -162,6 +162,9 @@ func (p *groupObjectTransactions) WithObjectTx(ctx context.Context, typ, id stri
 	if err = fn(ctx, liveMemberStore{store}); err != nil {
 		return err
 	}
+	if err = guardObjectAttempt(ctx, w.tx, typ, id, true); err != nil {
+		return err
+	}
 	if err = ctx.Err(); err != nil {
 		return err
 	}

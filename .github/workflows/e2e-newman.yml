@@ -1722,6 +1722,8 @@ jobs:
                  TestBindingClaimFencesApplication TestBindingClaimMigrationRoundTrip
                  TestBindingCreationWaitsForBothPasses TestBindingCreationReceiptMatchesExactCompletedWorkerEvent
                  TestBindingCompletionCoversOnlyCommittedRange
+                 TestReconcileAttemptsShareAndRecover TestReconcileAttemptsRecoverWithoutNotify
+                 TestExpiryAttemptsShareAndFenceWithdrawal TestReconcileAttemptsMigrationRoundTrip
                  TestBindingInventoryProjectWithPendingUsers TestBindingInventoryMigrationRoundTrip)
           pattern=$(IFS='|'; echo "${cases[*]}")
           log="$RUNNER_TEMP/kaname-active-active-pg.log"
@@ -1731,6 +1733,7 @@ jobs:
           done
           for mode in staged legacy; do
             grep -Fq -- "--- PASS: TestBindingClaimFencesApplication/$mode (" "$log"
+            grep -Fq -- "--- PASS: TestExpiryAttemptsShareAndFenceWithdrawal/$mode (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 

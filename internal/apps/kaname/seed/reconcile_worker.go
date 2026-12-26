@@ -152,9 +152,8 @@ func NewReconcileWorker(engine ReconcileEngine, queue ReconcileQueue, cfg Reconc
 // Term enforcement runs on its OWN goroutine (runExpiry), not in this loop. See
 // runExpiry for why that is a correctness property and not a scheduling nicety.
 //
-// Клейм пропускает строки, заблокированные текущими SELECT. После выхода
-// из клейма одна выдача может прийти на две реплики. Их изменения
-// сериализуют блокировки самого пересчёта.
+// In distributed mode, polling, expiry and binding work progress independently.
+// The database arbitrates the claim again in each effect transaction.
 func (w *ReconcileWorker) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	if w.work != nil {
@@ -163,8 +162,24 @@ func (w *ReconcileWorker) Run(ctx context.Context) error {
 			return errors.New("binding queue requires a full convergence engine")
 		}
 		w.distributed = engine
-		wg.Add(1)
+		wg.Add(2)
 		go func() { defer wg.Done(); w.consumeBindings(ctx) }()
+		go func() {
+			defer wg.Done()
+			ticker := time.NewTicker(w.sweepIvl)
+			defer ticker.Stop()
+			if !w.initialSweepViaConvergence {
+				w.sweep(ctx, nil)
+			}
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					w.sweep(ctx, nil)
+				}
+			}
+		}()
 	}
 	wg.Add(1)
 	go func() {
@@ -185,7 +200,8 @@ func (w *ReconcileWorker) Run(ctx context.Context) error {
 	// drainTick деградирует до poll-fallback на пропущенный NOTIFY.
 	wakeup := make(chan struct{}, 1)
 	if w.notify != nil {
-		go w.notify.Watch(ctx, wakeup)
+		wg.Add(1)
+		go func() { defer wg.Done(); w.notify.Watch(ctx, wakeup) }()
 	}
 	drainBetweenBindings := func() {
 		select {
@@ -200,7 +216,7 @@ func (w *ReconcileWorker) Run(ctx context.Context) error {
 
 	// Where startup has its own convergence pass, avoid a second signed scan
 	// while the catalog projections and first binding pass are getting ready.
-	if !w.initialSweepViaConvergence {
+	if w.work == nil && !w.initialSweepViaConvergence {
 		w.sweep(ctx, drainBetweenBindings)
 	}
 
@@ -213,7 +229,9 @@ func (w *ReconcileWorker) Run(ctx context.Context) error {
 		case <-drainTick.C:
 			w.drain(ctx)
 		case <-sweepTick.C:
-			w.sweep(ctx, drainBetweenBindings)
+			if w.work == nil {
+				w.sweep(ctx, drainBetweenBindings)
+			}
 		}
 	}
 }
@@ -221,6 +239,10 @@ func (w *ReconcileWorker) Run(ctx context.Context) error {
 // drain claims a batch of reconcile events and processes each: reconcile the
 // affected bindings, then mark the event sent only on success (at-least-once).
 func (w *ReconcileWorker) drain(ctx context.Context) {
+	if w.work != nil {
+		w.drainAttempts(ctx, false)
+		return
+	}
 	events, err := w.queue.ClaimReconcileEvents(ctx, w.batchSize)
 	if err != nil {
 		w.logger.WarnContext(ctx, "reconcile drain claim failed", slog.Any("err", err))
@@ -259,6 +281,9 @@ func (w *ReconcileWorker) reconcileEvent(ctx context.Context, e reconcile_outbox
 	}
 	// Reconcile the binding as an object even if its own membership failed:
 	// other grants can refer to this object independently of its own grant.
+	if a, ok := ReconcileAttemptFromContext(ctx); ok && a.ObjectApplied {
+		return bindingErr, errors.Is(bindingErr, kaname.ErrBindingStageEpochChanged) || errors.Is(bindingErr, kaname.ErrAccountReconcileSuspended)
+	}
 	var objectErr error
 	if e.EventType == reconcile_outbox.EventDelete && shared.IsRegistryRemovalType(e.ObjectType) {
 		removal, ok := w.engine.(shared.RegistryRemovalReconciler)
@@ -306,6 +331,10 @@ func (w *ReconcileWorker) recordFailure(ctx context.Context, e reconcile_outbox.
 			slog.Int64("event_id", e.ID), slog.Any("err", rerr))
 		return
 	}
+	w.logEventFailure(ctx, e, cause, attempts)
+}
+
+func (w *ReconcileWorker) logEventFailure(ctx context.Context, e reconcile_outbox.Event, cause error, attempts int) {
 	if attempts >= reconcile_outbox.MaxAttempts {
 		w.logger.ErrorContext(ctx, "reconcile event poisoned, cut off from the claim",
 			slog.Int64("event_id", e.ID),
@@ -415,6 +444,10 @@ func (w *ReconcileWorker) runExpiry(ctx context.Context) {
 
 // expireElapsed runs one pass of term enforcement (D9 eager-revoke, γ-16).
 func (w *ReconcileWorker) expireElapsed(ctx context.Context) {
+	if w.work != nil {
+		w.drainAttempts(ctx, true)
+		return
+	}
 	expiredIDs, err := w.queue.ListExpiredBindingIDs(ctx)
 	if err != nil {
 		w.logger.WarnContext(ctx, "reconcile expiry: list expired bindings failed", slog.Any("err", err))
