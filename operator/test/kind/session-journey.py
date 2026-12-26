@@ -609,7 +609,7 @@ def check_federated_assertion(b, c, d, admin, service, path):
     check_machine_grant(b, c, d, admin, path, service, key_id, proof)
 
 
-def run(pods, env, mailbox, delete, replace, retire, phase):
+def run(pods, env, mailbox, delete, replace, retire, phase, check_access):
     a, b, c = pods
     email = f"aa08-{secrets.token_hex(8)}@kaname.example.test"
     password = secrets.token_urlsafe(32)
@@ -689,3 +689,4 @@ def run(pods, env, mailbox, delete, replace, retire, phase):
     check_federated_assertion(b, c, d, admin, service, path)
     failures = ([str(replay_failure)] if replay_failure is not None else []) + logout_failures
     require(not failures, " | ".join(failures))
+    return check_access((b, c, d), account, admin, user)

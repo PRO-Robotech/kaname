@@ -2,7 +2,7 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Run AA-08 on the isolated own entry Kind installation after Newman and P8."""
+"""Run the AA-07 and AA-08 API journeys on the isolated own Kind installation."""
 
 import argparse
 from collections import Counter
@@ -35,6 +35,7 @@ def load_sibling(name):
 active = load_sibling("binding-active")
 rights = load_sibling("binding-rights")
 journey = load_sibling("session-journey")
+access = load_sibling("session-access")
 
 import seed_login_lane as login_lane  # noqa: E402
 
@@ -53,6 +54,8 @@ PHASES = {
     "selected_session_end": (14, {"B2", "C", "A2"}),
     "client_assertion": (17, {"B2", "C", "A2"}),
     "federated_assertion": (15, {"B2", "C", "A2"}),
+    "aa07_identities": (28, access.PODS),
+    "aa07_operator": (7, access.PODS),
 }
 REPLACEMENTS = (("A", "A2"), ("B", "B2"))
 HTTP_STATUSES = {200, 302, 400, 401, 403, 404, 409}
@@ -62,6 +65,8 @@ PHASE_OUTCOMES = {
     "selected_session_end": {200: 8, 400: 1, 401: 3, 404: 2},
     "client_assertion": {200: 11, 401: 6},
     "federated_assertion": {200: 9, 401: 6},
+    "aa07_identities": {200: 18, 302: 2, 400: 2, 401: 4, 403: 2},
+    "aa07_operator": {200: 6, 302: 1},
 }
 
 
@@ -71,6 +76,7 @@ class Receipt:
         self.observations = {}
         self.replacements = []
         self.phase = None
+        self.access_evidence = None
 
     def begin(self, phase):
         journey.require(phase in PHASES and phase not in self.observations, "Invalid report phase")
@@ -90,7 +96,8 @@ class Receipt:
 
     def finish(self):
         journey.require(SHA.fullmatch(self.revision) and tuple(self.observations) == tuple(PHASES)
-                        and tuple(self.replacements) == REPLACEMENTS, "Incomplete session report")
+                        and tuple(self.replacements) == REPLACEMENTS and self.access_evidence is not None,
+                        "Incomplete session report")
         phases = []
         for phase, (expected_count, expected_pods) in PHASES.items():
             observed = self.observations[phase]
@@ -108,7 +115,7 @@ class Receipt:
             ]})
         return {"schema": 1, "revision": self.revision, "replicas": 3, "restored_replicas": 1,
                 "replacements": [{"removed": old, "replacement": new} for old, new in self.replacements],
-                "phases": phases}
+                "phases": phases, "access": self.access_evidence.finish()}
 
 
 def stop_forward(process):
@@ -197,7 +204,8 @@ class Pod:
         return result
 
     def record(self, step, status):
-        print(f"AA-08 {step} on {self.alias} returned HTTP {status}", file=sys.stderr, flush=True)
+        case = "AA-07" if self.receipt.phase in {"aa07_identities", "aa07_operator"} else "AA-08"
+        print(f"{case} {step} on {self.alias} returned HTTP {status}", file=sys.stderr, flush=True)
         self.receipt.record(self.alias, status)
 
 
@@ -292,8 +300,13 @@ def run(installation, environment):
                 print(f"AA-08 replacement {alias} is ready", file=sys.stderr, flush=True)
                 return pod
 
-            journey.run(pods, env, mailbox, lambda pod: delete_source(installation, pod),
-                        replacement, lambda pod, kid: retire(installation, pod, kid), receipt.begin)
+            def check_access(peers, account, owner, owner_id):
+                return access.run(peers, env, mailbox, installation, receipt.begin, account, owner, owner_id)
+
+            receipt.access_evidence = journey.run(
+                pods, env, mailbox, lambda pod: delete_source(installation, pod), replacement,
+                lambda pod, kid: retire(installation, pod, kid), receipt.begin, check_access,
+            )
     finally:
         resource = installation.resource()
         journey.require(resource["metadata"]["uid"] == installation.uid, "The session installation changed during the test")
@@ -317,14 +330,14 @@ def main():
     try:
         report = run(active.Installation(require_binding_load=False), args.environment)
     except (journey.Failed, active.Failed, rights.CheckFailed) as error:
-        print(f"AA-08 failed: {error}", file=sys.stderr)
+        print(f"AA-07/AA-08 failed: {error}", file=sys.stderr)
         return 1
     except rights.ceremony.FINDINGS + (login_lane.Unmet, OSError, ValueError, KeyError, TypeError, AttributeError,
                                      HTTPException, subprocess.SubprocessError):
-        print("AA-08 failed: Kind, HTTPS, mailbox or the ceremony fixture was unavailable or invalid", file=sys.stderr)
+        print("AA-07/AA-08 failed: Kind, HTTPS, mailbox or the ceremony fixture was unavailable or invalid", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("AA-08 interrupted", file=sys.stderr)
+        print("AA-07/AA-08 interrupted", file=sys.stderr)
         return 130
     print(json.dumps(report, sort_keys=True))
     return 0

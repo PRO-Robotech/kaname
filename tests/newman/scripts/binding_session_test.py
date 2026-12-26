@@ -2,7 +2,7 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Check that AA-08 refuses ambiguous topology and unexpected ceremony results."""
+"""Check AA-07 and AA-08 topology, API outcomes and evidence."""
 
 from importlib.util import module_from_spec, spec_from_file_location
 import json
@@ -19,6 +19,7 @@ spec = spec_from_file_location("session_active", entry)
 active = module_from_spec(spec)
 spec.loader.exec_module(active)
 journey = active.journey
+access = active.access
 
 
 def reply(step, status, body=None, cookies=()):
@@ -56,13 +57,28 @@ class ReceiptTest(unittest.TestCase):
                     receipt.record(next(aliases), status)
         receipt.replaced("A", "A2")
         receipt.replaced("B", "B2")
+        evidence = access.Evidence()
+        for name, (allowed, sources) in access.CHECKPOINTS.items():
+            for alias in access.PODS:
+                evidence.record(name, alias, 200 if allowed else 403, 404, sources)
+        evidence.ttl_cleanup_pending = True
+        receipt.access_evidence = evidence
         return receipt
 
     def test_public_report_contains_only_approved_fields(self):
         report = self.complete().finish()
-        self.assertEqual(set(report), {"schema", "revision", "replicas", "restored_replicas", "phases", "replacements"})
+        self.assertEqual(set(report), {"schema", "revision", "replicas", "restored_replicas", "phases", "replacements", "access"})
         self.assertEqual(report["replacements"], [{"removed": "A", "replacement": "A2"},
                                                    {"removed": "B", "replacement": "B2"}])
+        evidence = report["access"]
+        self.assertEqual(set(evidence), {"ttl_cleanup_pending", "checkpoints"})
+        self.assertTrue(evidence["ttl_cleanup_pending"])
+        self.assertEqual([row["checkpoint"] for row in evidence["checkpoints"]], list(access.CHECKPOINTS))
+        for check in evidence["checkpoints"]:
+            self.assertEqual(set(check), {"checkpoint", "replicas"})
+            self.assertEqual({row["pod"] for row in check["replicas"]}, access.PODS)
+            for row in check["replicas"]:
+                self.assertEqual(set(row), {"pod", "project_http", "neighbor_http", "direct_sources", "group_sources"})
         for phase in report["phases"]:
             self.assertEqual(set(phase), {"phase", "status", "requests"})
             count, pods = active.PHASES[phase["phase"]]
@@ -98,17 +114,98 @@ class ReceiptTest(unittest.TestCase):
             receipt.finish()
         self.assertNotIn(private, str(failure.exception))
 
-    def test_rejects_missing_refusal_even_with_the_same_pods_and_request_count(self):
+    def test_rejects_missing_expected_status_even_with_the_same_pods_and_request_count(self):
         for phase in active.PHASE_OUTCOMES:
             receipt = self.complete()
             observed = receipt.observations[phase]
-            pod = next(alias for (alias, status) in observed if status == 401)
-            observed[pod, 401] -= 1
-            if observed[pod, 401] == 0:
-                del observed[pod, 401]
+            pod, non_success = next((alias, status) for alias, status in observed if status != 200)
+            observed[pod, non_success] -= 1
+            if observed[pod, non_success] == 0:
+                del observed[pod, non_success]
             observed[pod, 200] += 1
             with self.subTest(phase=phase), self.assertRaises(journey.Failed):
                 receipt.finish()
+
+
+    def test_rejects_missing_access_evidence_even_when_the_ceremonies_are_complete(self):
+        receipt = self.complete()
+        receipt.access_evidence = None
+        with self.assertRaises(journey.Failed):
+            receipt.finish()
+        receipt = self.complete()
+        receipt.access_evidence.ttl_cleanup_pending = False
+        with self.assertRaises(journey.Failed):
+            receipt.finish()
+        receipt = self.complete()
+        receipt.access_evidence.checkpoints["two_sources"].pop("B2")
+        with self.assertRaises(journey.Failed):
+            receipt.finish()
+
+
+class AccessTest(unittest.TestCase):
+    def setUp(self):
+        self.project = {"id": "project-fixture", "accountId": "account-fixture"}
+        self.role = {"id": "role-fixture", "name": "test-reader"}
+        self.common = {"roleId": self.role["id"], "roleName": self.role["name"], "scopeId": "account-fixture",
+                       "scopeType": "iam.account", "status": "ACTIVE", "grantedByUserId": "owner-fixture"}
+
+    def pod(self, status, body):
+        return SimpleNamespace(alias="B2", front=SimpleNamespace(json=lambda *_a, **_kw: (status, body)))
+
+    def test_project_requires_a_product_decision_and_correct_resource(self):
+        for status, code in access.DENIED:
+            self.assertEqual(access.project_http(self.pod(status, {"code": code}), "test", self.project, "unused"),
+                             status)
+        self.assertEqual(access.project_http(self.pod(200, self.project), "test", self.project, "unused"), 200)
+        for status, body in ((403, {"code": 16}), (404, {}), (401, {"code": 16}), (503, {"code": 14}),
+                             (200, {"id": self.project["id"], "accountId": "wrong"}),
+                             (403, {"code": 7, **self.project})):
+            with self.subTest(status=status, body=body), self.assertRaises(journey.Failed):
+                access.project_http(self.pod(status, body), "test", self.project, "unused")
+
+        def transport_error(*_a, **_kw):
+            raise OSError("private fixture detail")
+
+        pod = SimpleNamespace(alias="B2", front=SimpleNamespace(json=transport_error))
+        with self.assertRaisesRegex(journey.Failed, "no valid HTTPS response") as failure:
+            access.project_http(pod, "test", self.project, "unused")
+        self.assertNotIn("private fixture detail", str(failure.exception))
+
+    def test_cross_replica_operation_reports_terminal_rpc_code_without_returning_private_content(self):
+        op_id = "iopfixture"
+        writer = self.pod(200, {"id": op_id})
+        reader = SimpleNamespace(alias="C", front=SimpleNamespace(json=lambda *_a, **_kw: (
+            200, {"id": op_id, "done": True, "error": {"code": 14, "message": "private fixture detail"}},
+        )))
+        with self.assertRaisesRegex(journey.Failed, r"on C \(RPC 14\)") as failure:
+            access.operation(writer, reader, "test", "POST", "/public-action", "unused")
+        self.assertNotIn("private fixture detail", str(failure.exception))
+
+    def test_provenance_requires_each_binding_and_its_exact_derivation(self):
+        expected = {"direct": ("DIRECT", ""), "indirect": ("GROUP", "group-fixture")}
+        direct = {**self.common, "bindingId": "direct", "derivation": "DIRECT"}
+        group = {**self.common, "bindingId": "indirect", "derivation": "GROUP", "viaGroupId": "group-fixture"}
+
+        def sources(rows, **fields):
+            return access.privilege_sources({"privileges": rows, **fields}, self.role, "account-fixture",
+                                            "owner-fixture", expected)
+
+        self.assertEqual(sources([direct, group]), ("DIRECT", "GROUP"))
+        with self.assertRaises(journey.Failed):
+            sources([direct, group], nextPageToken="unread-page")
+        for rows in ([direct], [direct, group, group], [direct, {**group, "viaGroupId": "wrong"}],
+                     [direct, {**group, "derivation": "DIRECT"}], [direct, {**group, "status": "REVOKED"}]):
+            with self.subTest(rows=rows), self.assertRaises(journey.Failed):
+                sources(rows)
+
+    def test_checkpoint_rejects_an_unexpected_allow_and_wrong_source_count(self):
+        evidence = access.Evidence()
+        for args in (("member_removed", "B2", 200, 403, ()),
+                     ("two_sources", "B2", 200, 200, ("DIRECT", "GROUP")),
+                     ("two_sources", "B2", 200, 403, ("DIRECT", "DIRECT")),
+                     ("ttl_expired_before_cleanup", "B2", 503, 403, None)):
+            with self.subTest(args=args), self.assertRaises(journey.Failed):
+                evidence.record(*args)
 
 
 class CeremonyTest(unittest.TestCase):
