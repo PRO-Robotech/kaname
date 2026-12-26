@@ -192,6 +192,26 @@ class WorkerTests(unittest.TestCase):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_failed_window_prints_only_aggregate_bounds_including_edges(self):
+        reports = load_reports()
+        for slot in (0, 1, 2, 90, 91, 447, 448, 449):
+            worker = reports[slot % PLAN.worker_count]
+            worker["attempts"][slot // PLAN.worker_count] = {"slot": slot, "outcome": "transport_error"}
+        report = load.merge_reports(reports)
+        self.assertFalse(report["passed"])
+        report["counts"]["private"] = "forbidden"
+        summary = load.failure_summary(report)
+        self.assertEqual(summary["intervals_at_or_over_limit"], 3)
+        self.assertEqual(summary["start_bound_ns"], 6_250_000_000)
+        self.assertEqual(summary["end_bound_ns"], 7_900_000_000)
+        self.assertEqual(summary["max_commit_gap_upper_bound_ns"], 7_900_000_000)
+        self.assertEqual(summary["outcomes"]["transport_error"], 8)
+        self.assertEqual(summary["outcomes"]["registered"], 442)
+        self.assertEqual(set(summary["outcomes"]), load.OUTCOMES)
+        self.assertTrue(all(type(v) is int for k,v in summary.items() if k != "outcomes"))
+        for marker in ("usr", PLAN.run_id, "10.244.", "forbidden", "worker_index", "user_id"):
+            self.assertNotIn(marker, json.dumps(summary))
+
     def test_complete_mixed_15_minute_schedule(self):
         report = load.merge_reports(load_reports())
         self.assertTrue(report["passed"])

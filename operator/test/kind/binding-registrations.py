@@ -353,21 +353,35 @@ def merge_reports(reports):
                                   "post_started_at_unix_ns": sent_at, "response_received_at_unix_ns": response_at})
     registrations.sort(key=lambda row: row["response_received_at_unix_ns"])
     previous_send = plan.start_at_unix_ns
-    largest_gap = 0
+    gaps = []
     # A validated response proves its commit took place between send and ack.
     # A gap between real commits is bounded by the previous send and next ack,
     # even if two concurrent commits were acknowledged out of order.
     for row in registrations:
-        largest_gap = max(largest_gap, row["response_received_at_unix_ns"] - previous_send)
+        gaps.append(row["response_received_at_unix_ns"] - previous_send)
         previous_send = max(previous_send, row["post_started_at_unix_ns"])
-    largest_gap = max(largest_gap, plan.end_at_unix_ns - previous_send)
+    gaps.append(plan.end_at_unix_ns - previous_send)
+    largest_gap = max(gaps)
     return dict(asdict(plan), schema=SCHEMA, end_at_unix_ns=plan.end_at_unix_ns,
                 planned_slots=plan.slot_count, counts=dict(counts),
                 fresh_registered=sum(not row["invited"] for row in registrations),
                 invited_registered=sum(row["invited"] for row in registrations),
                 registered_after_window=counts["registered"] - len(registrations),
                 registrations=registrations, max_commit_gap_upper_bound_ns=largest_gap,
+                intervals_at_or_over_limit=sum(gap >= MAX_GAP_NS for gap in gaps),
+                start_bound_ns=gaps[0], end_bound_ns=gaps[-1],
                 passed=largest_gap < MAX_GAP_NS and not any(counts[name] for name in FATAL))
+
+
+def failure_summary(report):
+    # The private report includes run IDs, source information and account IDs.
+    # Print only counts computed by merge_reports and fixed outcome names.
+    return {
+        **{name: report[name] for name in ("planned_slots", "fresh_registered", "invited_registered",
+           "registered_after_window", "intervals_at_or_over_limit", "max_commit_gap_upper_bound_ns",
+           "start_bound_ns", "end_bound_ns")},
+        "outcomes": {name: report["counts"].get(name, 0) for name in OUTCOMES},
+    }
 
 
 def write_report(target, result):
@@ -413,7 +427,7 @@ def main():
         report = merge_reports(reports)
         write_report(args.report, report)
         if not report["passed"]:
-            print("Registration evidence did not establish a commit gap under five seconds", file=sys.stderr)
+            print("Registration window failed", json.dumps(failure_summary(report), sort_keys=True), file=sys.stderr)
         return 0 if report["passed"] else 1
     except EvidenceError as error:
         print(error, file=sys.stderr)
