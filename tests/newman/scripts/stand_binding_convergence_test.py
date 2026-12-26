@@ -189,6 +189,9 @@ class StandTests(unittest.TestCase):
         failure = json.dumps(dict(component="rsab_reconciler", msg=SWEEP_BINDING_FAILED, err=SERIALIZATION_FAILURE))
         with self.assertRaisesRegex(gate.VerificationError, "rsab_reconciler.+40001"):
             self.run_gate([*steps, STARTUP + "\n" + failure], history_only=True)
+        cleanup = json.dumps(dict(component="rsab_reconciler", msg="binding claim cleanup unconfirmed"))
+        with self.assertRaisesRegex(gate.VerificationError, "не подтверждён откат"):
+            self.run_gate([*steps, STARTUP + "\n" + cleanup], history_only=True)
 
     def test_rechecks_population_and_process_after_success(self):
         process = json.dumps(PROCESS)

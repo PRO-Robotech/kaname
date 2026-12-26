@@ -414,7 +414,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "TestBindingInventoryProjectWithPendingUsers" in postgres["run"]
     assert "TestBindingOriginalProjectPopulation" in postgres["run"].split("pattern=", 1)[0].split()
     for expected in ("TestBindingStageSurvivesReplicaStartup", "TestBindingStageForeignSelectorAppendInvalidatesLocalScope",
-                     "TestBindingTimerRecordsOnlyAllowlistedErrorCategories", "TestBindingFailureObservationCategories"):
+                     "TestBindingTimerRecordsOnlyAllowlistedErrorCategories", "TestBindingFailureObservationCategories",
+                     "TestBindingStageCleanupWriter", "TestBindingStageCleanupSavepoint"):
         assert expected in postgres["run"].split("pattern=", 1)[0].split()
     assert "for pass in sweep converge" in postgres["run"]
     assert "--- PASS: TestBindingOriginalProjectPopulation/$pass (" in postgres["run"]

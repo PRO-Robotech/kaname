@@ -72,6 +72,11 @@ func BindingClaimFromContext(ctx context.Context) (BindingClaim, bool) {
 
 var ErrBindingClaimLost = errors.New("binding work is no longer owned by this attempt")
 
+func bindingCleanupFailed(err error) bool {
+	var cleanup interface{ PreparedCleanupFailed() bool }
+	return errors.As(err, &cleanup) && cleanup.PreparedCleanupFailed()
+}
+
 type BindingPass struct {
 	ID      string
 	Started time.Time
@@ -121,6 +126,13 @@ func (w *ReconcileWorker) applyClaim(ctx context.Context, claim BindingClaim) {
 		}
 		return w.distributed.SweepBinding(attempt, claim.ID)
 	})
+	if bindingCleanupFailed(err) {
+		// Leave the lease for takeover. Its claimant reads the durable apply
+		// receipt first, before any new attempt or outcome is recorded.
+		w.logger.WarnContext(ctx, "binding claim cleanup unconfirmed",
+			slog.String("binding_id", string(claim.ID)), slog.Int64("generation", claim.Generation))
+		return
+	}
 	if ctx.Err() != nil || errors.Is(err, ErrBindingClaimLost) || errors.Is(err, context.Canceled) {
 		// A terminating pod must not mark a cancelled call as processed.
 		// A different worker can claim it after lease expiry.

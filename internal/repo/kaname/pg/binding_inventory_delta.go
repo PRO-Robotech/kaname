@@ -117,6 +117,9 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 		})
 	}
 	if err != nil {
+		if preparedCleanupFailed(err) {
+			return nil, err
+		}
 		var postgres *pgconn.PgError
 		if errors.As(err, &postgres) && postgres.Code == "40001" && postgres.Message == "binding stage changed" {
 			return nil, errors.Join(&bindingSnapshotConflict{accounts: s.registrationDeltaAccounts}, err)
@@ -164,7 +167,9 @@ func (s *bindingSequenceCapture) queryOptionalBindingDelta(ctx context.Context, 
 	rollbackErr := attempt.Rollback(cleanup)
 	cancel()
 	if rollbackErr != nil {
-		return errors.Join(err, rollbackErr)
+		// This is the only rollback of the savepoint. ErrTxClosed also
+		// leaves the rollback unconfirmed, so do not consult the catalog.
+		return &preparedCleanupFailure{cause: err, cleanup: rollbackErr}
 	}
 	var postgres *pgconn.PgError
 	if !errors.As(err, &postgres) || postgres.Code != "42883" || postgres.Position == 0 || postgres.Where != "" || postgres.InternalQuery != "" {

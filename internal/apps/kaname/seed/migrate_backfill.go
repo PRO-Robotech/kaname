@@ -658,11 +658,11 @@ func (r *BackfillRunner) runOnce(ctx context.Context, trigger string) (BackfillR
 	// остальные выдачи.
 	var still []bindingFailure
 	for _, f := range failed {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || bindingCleanupFailed(f.err) {
 			still = append(still, f)
 			continue
 		}
-		if rerr := r.convergeOne(ctx, f.id); errors.Is(rerr, kaname.ErrAccountReconcileSuspended) {
+		if rerr := r.convergeOne(ctx, f.id); !bindingCleanupFailed(rerr) && errors.Is(rerr, kaname.ErrAccountReconcileSuspended) {
 			res.BindingsDeferred++
 			r.observe(BindingConvergeOutcomeDeferred)
 			continue
@@ -711,7 +711,7 @@ func (r *BackfillRunner) walk(ctx context.Context, res *BackfillResult, failed *
 				return fmt.Errorf("backfill: sweep cancelled before %s: %w", bID, cerr)
 			}
 			res.BindingsExamined++
-			if rerr := r.convergeOne(ctx, bID); errors.Is(rerr, kaname.ErrAccountReconcileSuspended) {
+			if rerr := r.convergeOne(ctx, bID); !bindingCleanupFailed(rerr) && errors.Is(rerr, kaname.ErrAccountReconcileSuspended) {
 				res.BindingsDeferred++
 				r.observe(BindingConvergeOutcomeDeferred)
 			} else if rerr != nil {

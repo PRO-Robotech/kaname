@@ -2137,7 +2137,12 @@ jobs:
         run: |
           bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0
           log="$RUNNER_TEMP/kaname-binding-registrations.log"
-          go test -count=1 -timeout=1m -v ./internal/apps/kaname/seed -run '^TestBindingRetry'
+          go test -count=1 -timeout=1m -v ./internal/apps/kaname/seed -run '^TestBinding(Retry|Cleanup)' \
+            | tee "$RUNNER_TEMP/kaname-binding-cleanup.log"
+          for check in ClaimRetainsLeaseUntilReceiptRecovery LegacySweepLeavesOnlyConfirmedConflictForRestage \
+            LegacyEventRemainsUnsent LegacyBackfillKeepsFailedBindingInCensus; do
+            grep -Fq -- "--- PASS: TestBindingCleanup$check (" "$RUNNER_TEMP/kaname-binding-cleanup.log"
+          done
           go test -count=1 -timeout=5m -v ./internal/repo/kaname/pg \
             -run '^TestBindingStage(ConvergesAfterConcurrentRegistrations|Retry.*)$' | tee "$log"
           for pass in converge sweep; do
@@ -2170,6 +2175,7 @@ jobs:
             | tee "$RUNNER_TEMP/kaname-active-active-inventory.log"
           grep -Fq -- '--- PASS: TestActiveActiveInventoryCoversRuntimeWiring (' "$RUNNER_TEMP/kaname-active-active-inventory.log"
           cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive TestBindingStartupSharesRecentCensus
+                 TestBindingStageCleanupWriter TestBindingStageCleanupSavepoint
                  TestBindingStageSurvivesReplicaStartup TestBindingStageForeignSelectorAppendInvalidatesLocalScope
                  TestBindingTimerRecordsOnlyAllowlistedErrorCategories TestBindingFailureObservationCategories
                  TestBindingOriginalProjectPopulation

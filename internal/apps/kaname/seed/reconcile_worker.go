@@ -292,6 +292,9 @@ func (w *ReconcileWorker) reconcileEvent(ctx context.Context, e reconcile_outbox
 			bindingErr = fmt.Errorf("reconcile own binding membership: %w", err)
 		}
 	}
+	if bindingCleanupFailed(bindingErr) {
+		return bindingErr, false
+	}
 	// Reconcile the binding as an object even if its own membership failed:
 	// other grants can refer to this object independently of its own grant.
 	if a, ok := ReconcileAttemptFromContext(ctx); ok && a.ObjectApplied {
@@ -394,10 +397,11 @@ func (w *ReconcileWorker) sweep(ctx context.Context, drainBetweenBindings func()
 				return
 			}
 			err := sweepBinding(ctx, id)
-			if err == nil || errors.Is(err, kaname.ErrAccountReconcileSuspended) {
+			cleanupFailed := bindingCleanupFailed(err)
+			if !cleanupFailed && (err == nil || errors.Is(err, kaname.ErrAccountReconcileSuspended)) {
 				continue
 			}
-			if pass == 0 && errors.Is(err, kaname.ErrBindingStageEpochChanged) {
+			if !cleanupFailed && pass == 0 && errors.Is(err, kaname.ErrBindingStageEpochChanged) {
 				stale = append(stale, id)
 				continue
 			}

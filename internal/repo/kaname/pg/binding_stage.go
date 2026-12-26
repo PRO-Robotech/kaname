@@ -168,8 +168,8 @@ func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id
 			}
 		}
 		last = p.once(ctx, id, mode, recorder, conflict)
-		if last == nil {
-			return nil
+		if last == nil || preparedCleanupFailed(last) {
+			return last
 		}
 		// A verified capability change during rollback can also invalidate
 		// the snapshot. An unclassified SQL error stays terminal.
@@ -284,7 +284,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = w.Rollback(cleanup)
+		result = preparedEntryFailure(result, w.Rollback(cleanup))
 		timing.released()
 	}()
 	// Rebase only over committed changes covered by the owner's proof.
@@ -515,6 +515,7 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	defer func() {
 		if err != nil {
 			stage.close()
+			result = nil
 		}
 	}()
 	if conflict != nil {
@@ -529,7 +530,7 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = tx.Rollback(cleanup)
+		err = preparedEntryFailure(err, tx.Rollback(cleanup))
 	}()
 	// CREATE без IF NOT EXISTS: чужой заранее созданный temp spool не принимается.
 	if _, err = tx.Exec(ctx, bindingStageSpoolSQL); err != nil {

@@ -96,6 +96,8 @@ func bindingAttemptState(err error) string {
 	switch {
 	case err == nil:
 		return ""
+	case preparedCleanupFailed(err):
+		return "cleanup"
 	case errors.Is(err, kaname.ErrBindingStageEpochChanged):
 		return "snapshot"
 	case errors.Is(err, kaname.ErrAuthorityClassificationChanged):

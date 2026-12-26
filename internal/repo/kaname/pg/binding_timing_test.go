@@ -29,6 +29,7 @@ func TestBindingTimerRecordsOnlyAllowlistedErrorCategories(t *testing.T) {
 	}{
 		{name: "success"},
 		{name: "snapshot", err: kaname.ErrBindingStageEpochChanged, conflict: "snapshot"},
+		{name: "unconfirmed_rollback", err: preparedEntryFailure(kaname.ErrBindingStageEpochChanged, pgError("40001")), failure: "cleanup"},
 		{name: "scope", err: kaname.ErrAuthorityClassificationChanged, conflict: "scope"},
 		{name: "clock", err: target_members.ErrMemberClockConflict, conflict: "clock"},
 		{name: "serialization", err: pgError("40001"), conflict: "40001"},

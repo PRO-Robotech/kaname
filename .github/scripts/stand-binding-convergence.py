@@ -150,6 +150,8 @@ def check_history(log, baseline):
             if (message == CENSUS and row.get("trigger") == "startup" and
                     timestamp(row.get("time")) <= baseline.sampled_at):
                 startup = True
+        elif message == "binding claim cleanup unconfirmed":
+            raise VerificationError("у rsab_reconciler не подтверждён откат попытки")
         elif message == SWEEP_BINDING_FAILED and "SQLSTATE 40001" in error:
             raise VerificationError("обход rsab_reconciler завершился ошибкой SQLSTATE 40001")
     if not startup:
