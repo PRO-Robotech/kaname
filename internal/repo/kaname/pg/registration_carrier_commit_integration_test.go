@@ -13,6 +13,7 @@ import (
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/registration"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
@@ -74,6 +75,11 @@ func TestParallelHumanRegistrationCarrierCommit(t *testing.T) {
 			if !beforeMigration {
 				checkRegistrationCarrierFinalization(t, r, store, seat != nil)
 			}
+			if beforeMigration {
+				t.Run("carrier-catalog", func(t *testing.T) {
+					checkRegistrationCarrierCatalog(t, r)
+				})
+			}
 			if profile == "full" {
 				t.Run("cancel", func(t *testing.T) {
 					checkRegistrationCarrierCancel(t, r, store)
@@ -90,6 +96,83 @@ func TestParallelHumanRegistrationCarrierCommit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func checkRegistrationCarrierCatalog(t *testing.T, r protocolRig) {
+	t.Helper()
+	const carrier = "kaname.authority_policy_carrier_flush()"
+	const epoch = "kaname._authority_parallel_registration_epoch_flush_v1()"
+	const registrationState = "kaname._authority_parallel_registration_state_v1()"
+	const personalState = "kaname._authority_parallel_personal_state_v2()"
+	definition := func(signature string) string {
+		t.Helper()
+		var ddl string
+		require.NoError(t, r.admin.QueryRow(r.ctx, "SELECT pg_get_functiondef($1::regprocedure)", signature).Scan(&ddl))
+		return ddl
+	}
+	open := func() {
+		t.Helper()
+		participant, err := kanamepg.NewHumanAdmissionParticipant(r.ctx, r.repo, r.bundle)
+		require.NoError(t, err)
+		require.NotNil(t, participant)
+	}
+	stage, previous := historicalMigrationStage(t, "_registration_carrier.sql")
+	migrator := historicalMigrationProvider(t, r, migrationStage{source: stage.source, version: previous})
+	priorCarrier, priorEpoch := definition(carrier), definition(epoch)
+	_, err := migrator.UpTo(r.ctx, stage.version)
+	require.NoError(t, err)
+	open()
+	currentCarrier, currentEpoch := definition(carrier), definition(epoch)
+	require.NotEqual(t, priorCarrier, currentCarrier)
+	require.NotEqual(t, priorEpoch, currentEpoch)
+	const pending = "kaname.authority_policy_carrier_pending"
+	const rebind = "DROP TRIGGER policy_carrier_flush ON " + pending + ";" +
+		"CREATE CONSTRAINT TRIGGER policy_carrier_flush AFTER INSERT ON " + pending +
+		" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "
+	const entryArgs = "(text,text,text,text,text,text,integer)"
+	const consumerArgs = "(text,text[],jsonb,text,text,text,text,text,text,jsonb,integer,text[])"
+	const protocolArgs = "(text,text[],jsonb,text,text,text,text,integer,text,integer,text[])"
+	// A complete Down to v1 also restores both earlier callbacks.
+	const hideV2 = "ALTER FUNCTION kaname.authority_parallel_registration_enter_v2" + entryArgs + " RENAME TO test_entry;" +
+		"ALTER FUNCTION kaname._authority_parallel_registration_consumer_v2" + consumerArgs + " RENAME TO test_consumer;" +
+		"ALTER FUNCTION kaname._authority_parallel_registration_protocol_v2" + protocolArgs + " RENAME TO test_protocol"
+	const restoreV2 = "ALTER FUNCTION kaname.test_protocol" + protocolArgs + " RENAME TO _authority_parallel_registration_protocol_v2;" +
+		"ALTER FUNCTION kaname.test_consumer" + consumerArgs + " RENAME TO _authority_parallel_registration_consumer_v2;" +
+		"ALTER FUNCTION kaname.test_entry" + entryArgs + " RENAME TO authority_parallel_registration_enter_v2"
+	for _, change := range []struct{ name, apply, undo string }{
+		{"mixed-prior-carrier", priorCarrier, currentCarrier},
+		{"mixed-prior-epoch", priorEpoch, currentEpoch},
+		{"wrong-trigger-target", rebind + epoch, rebind + carrier},
+		{"missing-v2-with-current-carrier", hideV2, restoreV2},
+		{"disabled-trigger", "ALTER TABLE " + pending + " DISABLE TRIGGER policy_carrier_flush",
+			"ALTER TABLE " + pending + " ENABLE TRIGGER policy_carrier_flush"},
+		{"missing-epoch", "ALTER FUNCTION " + epoch + " RENAME TO test_missing_epoch",
+			"ALTER FUNCTION kaname.test_missing_epoch() RENAME TO _authority_parallel_registration_epoch_flush_v1"},
+		{"changed-registration-state", "CREATE OR REPLACE FUNCTION " + registrationState + " RETURNS jsonb " +
+			"LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ BEGIN RETURN NULL; END; $$",
+			definition(registrationState)},
+		{"missing-personal-state", "ALTER FUNCTION " + personalState + " RENAME TO test_missing_personal_state",
+			"ALTER FUNCTION kaname.test_missing_personal_state() RENAME TO _authority_parallel_personal_state_v2"},
+		{"public-carrier", "GRANT EXECUTE ON FUNCTION " + carrier + " TO PUBLIC",
+			"REVOKE EXECUTE ON FUNCTION " + carrier + " FROM PUBLIC"},
+		{"public-personal-state", "GRANT EXECUTE ON FUNCTION " + personalState + " TO PUBLIC",
+			"REVOKE EXECUTE ON FUNCTION " + personalState + " FROM PUBLIC"},
+		{"invoker-epoch", "ALTER FUNCTION " + epoch + " SECURITY INVOKER",
+			"ALTER FUNCTION " + epoch + " SECURITY DEFINER"},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			_, err := r.admin.Exec(r.ctx, change.apply)
+			require.NoError(t, err)
+			participant, cause := kanamepg.NewHumanAdmissionParticipant(r.ctx, r.repo, r.bundle)
+			_, err = r.admin.Exec(r.ctx, change.undo)
+			require.NoError(t, err)
+			require.ErrorIs(t, cause, kaname.ErrSemanticIdentityUnavailable)
+			require.Nil(t, participant)
+		})
+	}
+	_, err = migrator.Down(r.ctx)
+	require.NoError(t, err)
+	open()
 }
 
 func checkRegistrationCarrierCommit(t *testing.T, r protocolRig, store *kanamepg.RegistrationStore, trace *carrierCommitTrace, beforeMigration, enrolled bool) {

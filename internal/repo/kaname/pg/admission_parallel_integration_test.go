@@ -544,6 +544,32 @@ func TestParallelHumanRegistrationAcrossSchemaChange(t *testing.T) {
 
 	updated := newStore()
 	register(updated, "current-schema")
+	t.Run("missing-v1-entry", func(t *testing.T) {
+		const args = "(text,text,text,text,text,text,integer)"
+		_, err := r.admin.Exec(ctx, "ALTER FUNCTION kaname.authority_parallel_registration_enter_v1"+args+" RENAME TO test_missing_v1")
+		require.NoError(t, err)
+		defer func() {
+			_, err := r.admin.Exec(ctx, "ALTER FUNCTION kaname.test_missing_v1"+args+" RENAME TO authority_parallel_registration_enter_v1")
+			require.NoError(t, err)
+		}()
+		participant, err := kanamepg.NewHumanAdmissionParticipant(ctx, repo, r.bundle)
+		require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
+		require.Nil(t, participant)
+
+		address := "missing-v1-" + ids.NewID("tst") + "@example.invalid"
+		barrier, result := startParallelAdmission(t, ctx, r, updated, address)
+		close(barrier.resume)
+		select {
+		case outcome := <-result:
+			require.Error(t, outcome.err)
+			require.ErrorIs(t, outcome.storeErr, kaname.ErrSemanticIdentityUnavailable)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		var created bool
+		require.NoError(t, r.admin.QueryRow(ctx, "SELECT EXISTS(SELECT FROM kaname.users WHERE email=$1)", address).Scan(&created))
+		require.False(t, created)
+	})
 	_, err = provider.Down(ctx)
 	require.NoError(t, err)
 	register(existing, "retained-after-downgrade")

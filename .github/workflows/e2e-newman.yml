@@ -2280,11 +2280,15 @@ jobs:
               grep -Fq -- "--- PASS: TestParallelHumanRegistrationCarrierCommit/$profile/$check (" "$log"
             done
           done
+          grep -Fq -- "--- PASS: TestParallelHumanRegistrationAcrossSchemaChange/missing-v1-entry (" "$log"
           for pair in old-new new-old old-old new-new queued-before-root live-participant-after-down incomplete unexpected-grant unexpected-behavior; do
             grep -Fq -- "--- PASS: TestParallelHumanRegistrationOrderTransition/$pair (" "$log"
           done
-          for phase in gen1-enrolled full full/cancel full/external-row-lock full/busy-root full/busy-coordinate full/short-key-share before-migration; do
+          for phase in gen1-enrolled full full/cancel full/external-row-lock full/busy-root full/busy-coordinate full/short-key-share before-migration before-migration/carrier-catalog; do
             grep -Fq -- "--- PASS: TestParallelHumanRegistrationCarrierCommit/$phase (" "$log"
+          done
+          for change in mixed-prior-carrier mixed-prior-epoch missing-epoch changed-registration-state missing-personal-state public-carrier public-personal-state invoker-epoch wrong-trigger-target disabled-trigger missing-v2-with-current-carrier; do
+            grep -Fq -- "--- PASS: TestParallelHumanRegistrationCarrierCommit/before-migration/carrier-catalog/$change (" "$log"
           done
           for phase in cancel-before-commit deferred-40001; do
             grep -Fq -- "--- PASS: TestParallelHumanRegistrationAfterWinnerCommitAbort/$phase (" "$log"

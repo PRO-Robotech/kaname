@@ -15,39 +15,68 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Check the whole registration entry in one catalog snapshot. The prior
-// release can still use v1 on the expanded schema. A partial v2 installation
-// must never look like a rollback to v1.
+// Check the registration entries and their shared carrier functions in one
+// catalog snapshot. The carrier migration changes both callbacks together.
+// Accept the complete pair on either side of that migration, including Down.
 func validateParallelRegistrationEntry(ctx context.Context, pool *pgxpool.Pool) (parallel, ordered bool, err error) {
 	var complete bool
 	err = pool.QueryRow(ctx, `
-		WITH expected(signature,digest,public_entry,original) AS (VALUES
-			('kaname.authority_parallel_registration_enter_v1(text,text,text,text,text,text,integer)',
-			 '85010d2ea3a419568d5cb11d342d70a6a5843e20532ba18849d3cbaf230f9dfa',true,true),
-			('kaname.authority_parallel_registration_enter_v2(text,text,text,text,text,text,integer)',
-			 '49322bd353bc67b90a45c5d77f84ed297af36aeb7aa8de5f77a8a4d57788a1cf',true,false),
-			('kaname._authority_parallel_registration_consumer_v2(text,text[],jsonb,text,text,text,text,text,text,jsonb,integer,text[])',
-			 '7cc7189b9224797faf8bc8e0330da32b667b7602c30991437ebe5639e757c74b',false,false),
-			('kaname._authority_parallel_registration_protocol_v2(text,text[],jsonb,text,text,text,text,integer,text,integer,text[])',
-			 '57797caa78b38f24dfc7a4674569bd6eacd4d5427cc61ffd2cad67828b583b55',false,false)
-		), entries AS (
-			SELECT e.original, p.oid IS NOT NULL AS present, coalesce(
-				p.proowner=n.nspowner AND n.nspname='kaname' AND p.prosecdef=e.public_entry AND p.prokind='f'
+		WITH expected(fn,args,result,entry_version,public_entry,prior_digest,current_digest) AS (VALUES
+			('authority_parallel_registration_enter_v1','{text,text,text,text,text,text,integer}','timestamptz',1,true,
+			 '85010d2ea3a419568d5cb11d342d70a6a5843e20532ba18849d3cbaf230f9dfa',NULL),
+			('authority_parallel_registration_enter_v2','{text,text,text,text,text,text,integer}','timestamptz',2,true,
+			 '49322bd353bc67b90a45c5d77f84ed297af36aeb7aa8de5f77a8a4d57788a1cf',NULL),
+			('_authority_parallel_registration_consumer_v2','{text,text[],jsonb,text,text,text,text,text,text,jsonb,integer,text[]}','timestamptz',2,false,
+			 '7cc7189b9224797faf8bc8e0330da32b667b7602c30991437ebe5639e757c74b',NULL),
+			('_authority_parallel_registration_protocol_v2','{text,text[],jsonb,text,text,text,text,integer,text,integer,text[]}','timestamptz',2,false,
+			 '57797caa78b38f24dfc7a4674569bd6eacd4d5427cc61ffd2cad67828b583b55',NULL),
+			('_authority_parallel_registration_state_v1','{}','jsonb',NULL,false,
+			 '173fee1f46d8bd2b3d790733ebb3f5e61c1cd64356945ee18c4118fe7d86129a',NULL),
+			('_authority_parallel_personal_state_v2','{}','jsonb',NULL,false,
+			 '4fe8a08e4b26b380058b8bdc5b0e4df4d46de80c66872d5ceaa4964490555c1e',NULL),
+			('authority_policy_carrier_flush','{}','trigger',NULL,false,
+			 'a7c37c306eab607cb0946ec362223ac2e7a3aef89eab24adec452287a84c546c',
+			 '44d505666892219f81e6982694215597ff8c69b38a251cf8cb7cb0436785b22a'),
+			('_authority_parallel_registration_epoch_flush_v1','{}','trigger',NULL,false,
+			 '11ebf68f1e3cee2036ea688d39a01892c30e75d3251e185474cfb47846d3eced',
+			 '6975f9aba07c3d38dd39eca032208b5ab2916093282eb6da8e73b20db24166f1')
+		), matched AS (
+			SELECT e.fn, e.entry_version, p.oid IS NOT NULL AS present, e.prior_digest, e.current_digest,
+				encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') AS digest, coalesce(
+				p.proowner=n.nspowner AND p.prosecdef=(e.public_entry OR e.entry_version IS NULL) AND p.prokind='f'
 				AND p.provolatile='v' AND p.proparallel='u' AND NOT (p.proretset OR p.proisstrict OR p.proleakproof)
-				AND p.prorettype='timestamptz'::regtype AND p.pronargdefaults=0 AND p.provariadic=0
+				AND p.prorettype=e.result::regtype AND p.pronargdefaults=0 AND p.provariadic=0
 				AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
-				AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
-				AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=e.digest
+				AND p.prolang=(SELECT oid FROM pg_catalog.pg_language WHERE lanname='plpgsql')
+				AND (e.fn<>'authority_policy_carrier_flush' OR EXISTS (
+					SELECT FROM pg_catalog.pg_trigger t
+					JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+					WHERE c.relnamespace=n.oid AND c.relname='authority_policy_carrier_pending'
+					  AND t.tgname='policy_carrier_flush' AND t.tgfoid=p.oid
+					  -- AFTER INSERT FOR EACH ROW (INSERT=4, ROW=1).
+					  AND t.tgtype=5 AND t.tgenabled='O' AND NOT t.tgisinternal
+					  AND t.tgdeferrable AND t.tginitdeferred AND t.tgnargs=0 AND t.tgqual IS NULL))
 				AND CASE WHEN e.public_entry THEN has_function_privilege(p.oid,'EXECUTE')
 					ELSE NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
 					                 WHERE a.grantee<>p.proowner) END,false) AS valid
-			FROM expected e LEFT JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)
-			LEFT JOIN pg_namespace n ON n.oid=p.pronamespace
+			FROM expected e LEFT JOIN pg_catalog.pg_namespace n ON n.nspname='kaname'
+			LEFT JOIN pg_catalog.pg_proc p ON p.pronamespace=n.oid AND p.proname=e.fn
+				AND ARRAY(SELECT unnest(p.proargtypes::oid[]))=e.args::regtype[]::oid[]
+		), status AS (
+			SELECT bool_or(present) FILTER (WHERE entry_version=1) AS parallel,
+				bool_or(present) FILTER (WHERE entry_version=2) AS ordered,
+				bool_or(present) FILTER (WHERE entry_version IS NULL
+					AND fn<>'authority_policy_carrier_flush') AS parallel_helpers,
+				bool_and(valid AND digest=prior_digest) FILTER (WHERE entry_version=1) AS valid_v1,
+				bool_and(valid AND digest=prior_digest) FILTER (WHERE entry_version=2) AS valid_v2,
+				bool_and(valid AND digest=prior_digest) FILTER (WHERE entry_version IS NULL) AS prior_carrier,
+				bool_and(valid AND digest=coalesce(current_digest,prior_digest))
+					FILTER (WHERE entry_version IS NULL) AS current_carrier
+			FROM matched
 		)
-		SELECT bool_or(original AND present), bool_or(NOT original AND present),
-			NOT bool_or(present) OR
-			(bool_or(original AND valid) AND (NOT bool_or(NOT original AND present) OR bool_and(valid)))
-		FROM entries`).Scan(&parallel, &ordered, &complete)
+		SELECT parallel, ordered, (NOT parallel AND NOT ordered AND NOT parallel_helpers) OR
+			(valid_v1 AND (NOT ordered OR valid_v2) AND (prior_carrier OR (ordered AND current_carrier)))
+		FROM status`).Scan(&parallel, &ordered, &complete)
 	if err != nil {
 		return false, false, err
 	}
