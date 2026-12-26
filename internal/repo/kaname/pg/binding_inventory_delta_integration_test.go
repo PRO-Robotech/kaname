@@ -44,10 +44,12 @@ func (c *bindingRegistrationDeltaTrace) TraceQueryStart(ctx context.Context, con
 		strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_rebase_publication_v1(") {
 		c.rebases.Add(1)
 	}
-	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_sequence_prepare_v3(") {
+	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_sequence_prepare_v3(") ||
+		strings.Contains(q.SQL, "FROM kaname.authority_binding_local_sequence_prepare_v1(") {
 		c.prepares.Add(1)
 	}
-	if strings.Contains(q.SQL, "authority_binding_stage_") || strings.Contains(q.SQL, "authority_binding_epoch_") || q.SQL == "commit" {
+	if strings.Contains(q.SQL, "authority_binding_stage_") || strings.Contains(q.SQL, "authority_binding_epoch_") ||
+		strings.Contains(q.SQL, "authority_binding_local_") || q.SQL == "commit" {
 		ctx = context.WithValue(ctx, bindingDeltaTraceStatement{}, q.SQL)
 	}
 	return c.stageQueryBarrier.TraceQueryStart(ctx, conn, q)

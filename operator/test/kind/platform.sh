@@ -176,6 +176,8 @@ install_openbao() {
   k -n openbao-ci wait --for=condition=TLSReady openbaocluster/kaname-bao --timeout=3m
   k -n openbao-ci wait --for=condition=Available openbaocluster/kaname-bao --timeout=6m
   k -n openbao-ci wait --for=condition=Ready pod/kaname-bao-0 --timeout=2m
+  # The OpenBao container expands the shell variables using the token on stdin.
+  # shellcheck disable=SC2016
   k -n openbao-ci create token kaname-bao-fixture --audience=openbao-kaname-fixture --duration=10m -o 'jsonpath={.status.token}{"\n"}' |
     k -n openbao-ci exec -i kaname-bao-0 -c openbao -- sh -ec '
       IFS= read -r jwt
@@ -217,6 +219,24 @@ install_cert_csi() {
   wait_csi_driver csi.cert-manager.io
 }
 
+apply_openbao_provider() (
+  # A transient raw.githubusercontent.com error makes Kustomize fall back to
+  # git fetch against the raw file host. Fetch the pinned YAML as data first.
+  local bundle="$fixtures/openbao-provider/kustomization.yaml" tmp url
+  local digest=e70db8ddf35490b2a04816208f341741d0259a30d8613e412b1028ac69acdd39
+  url=$(awk '/^  - https:/ {print $2}' "$bundle")
+  [[ $url = https://raw.githubusercontent.com/openbao/openbao-csi-provider/v2.0.3/deployment/openbao-csi-provider.yaml ]] ||
+    die 'Review the OpenBao provider version and checksum together'
+  tmp=$(mktemp -d)
+  trap 'rm -f -- "$tmp/provider.yaml" "$tmp/kustomization.yaml"; rmdir -- "$tmp"' EXIT
+  curl --proto '=https' --fail --silent --show-error --connect-timeout 10 --max-time 45 \
+    --retry 4 --retry-max-time 90 --output "$tmp/provider.yaml" "$url"
+  printf '%s  %s\n' "$digest" "$tmp/provider.yaml" | sha256sum --check --status ||
+    die 'OpenBao CSI provider manifest checksum mismatch'
+  sed 's@^  - https://.*@  - provider.yaml@' "$bundle" > "$tmp/kustomization.yaml"
+  k apply -k "$tmp"
+)
+
 install_csi() {
   install_cert_csi
   apply_chart secrets-store-csi-driver secrets-store-csi-driver --version "${store_csi#v}" \
@@ -226,7 +246,7 @@ install_csi() {
     --set 'tokenRequests[0].audience=openbao-kaname-csi,tokenRequests[0].expirationSeconds=600'
   established crd/secretproviderclasses.secrets-store.csi.x-k8s.io
 
-  k apply -k "$fixtures/openbao-provider"
+  apply_openbao_provider
   k -n openbao-ci get secret kaname-bao-tls-ca -o 'jsonpath={.data.ca\.crt}' | base64 -d |
     k -n csi create configmap openbao-ca --from-file=ca.crt=/dev/stdin --dry-run=client -o yaml | k apply -f -
 
