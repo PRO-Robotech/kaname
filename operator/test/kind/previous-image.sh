@@ -104,7 +104,7 @@ compare_migrations() {
       head -n 190 "$current" | cmp -s "$old" -; then
       return 0
     fi
-    printf 'Expected the exact 190-file predecessor, immutable 063000 and 064500 migrations, then carrier 065000.\n' >&2
+    printf 'Expected the exact 190-file predecessor, immutable 063000, 064500 and 065000 migrations, then optional 065500 and 070000 in order.\n' >&2
     return 1
   fi
   if [[ $mode == legacy ]]; then
@@ -118,8 +118,8 @@ compare_migrations() {
   fi
 }
 
-# Both published migrations are immutable. Only operation execution may
-# follow the registration carrier migration in this transition.
+# Preserve the published suffix byte for byte. Operation execution, if present,
+# must follow bearer-letter retention.
 verify_invitation_suffix() {
   awk -F '\t' '
     NR==190 && $2!="20261227060000_binding_verification_delta.sql" {exit 1}
@@ -127,10 +127,22 @@ verify_invitation_suffix() {
                 $2!="20261227063000_invitation_delivery.sql") {exit 1}
     NR==192 && ($1!="100644 blob f5746e49d5a39cbef763f3d280a929c998ace6dd" ||
                 $2!="20261227064500_registration_order.sql") {exit 1}
-    NR==193 && $2!="20261227065000_registration_carrier.sql" {exit 1}
-    NR==194 && $2!="20261227070000_operation_execution.sql" {exit 1}
-    END {if (NR!=193 && NR!=194) exit 1}
+    NR==193 && ($1!="100644 blob 41bd46ba2734348e6823e0f33e4c5f2f62c1863e" ||
+                $2!="20261227065000_registration_carrier.sql") {exit 1}
+    NR>=194 && ($1 !~ /^100644 blob [0-9a-f]+$/ || length($1)!=52 || NF!=2) {exit 1}
+    NR==194 && $2!="20261227065500_bearer_letter_retention.sql" {exit 1}
+    NR==195 && $2!="20261227070000_operation_execution.sql" {exit 1}
+    END {if (NR<193 || NR>195) exit 1}
   ' "$1"
+}
+
+invitation_migration_head() {
+  local manifest last
+  manifest=$(migration_manifest "$1" "$2") || return
+  verify_invitation_suffix /dev/stdin <<< "$manifest" || return
+  last=${manifest##*$'\n'}
+  last=${last#*$'\t'}
+  printf '%s\n' "${last%%_*}"
 }
 
 build_previous() {
@@ -169,6 +181,7 @@ load_previous() {
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   case "${1:-}" in
+    invitation-head) invitation_migration_head "${2:?source repository required}" "${3:?revision required}" ;;
     manifest) migration_manifest "${2:?source repository required}" "${3:?revision required}" ;;
     product-code) product_code_manifest "${2:?source repository required}" "${3:?revision required}" ;;
     build|load)

@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.dont_write_bytecode = True
 root = Path(__file__).resolve().parents[3]
@@ -32,7 +32,33 @@ def mail(message_id="<fixture@kaname.example.test>", *, code="ABCDE-FGHJK", dead
             f"    {code}\r\n\r\nКод действует до {deadline} UTC и применяется один раз.\r\n")
 
 
+def verification(message, code):
+    return f"Message-ID: <{message}@example.test>\r\n\r\nКод подтверждения:\r\n\r\n    {code}\r\n"
+
+
 class AnonymousReplyTest(unittest.TestCase):
+    def test_open_pair_counts_one_new_anonymous_admission_after_other_cases(self):
+        for initial in (0, recovery.SOURCE_LIMIT + 4):
+            for delta in (0, 1, 2):
+                with self.subTest(initial=initial, delta=delta):
+                    scenario = recovery.Scenario(None, None, None)
+                    scenario.register = Mock(return_value=SimpleNamespace(address="synthetic@example.test"))
+                    scenario.requested = Mock(return_value=anonymous())
+                    scenario.letter = Mock(return_value="fixture")
+                    scenario.no_letters = Mock()
+                    scenario.state = Mock(side_effect=[
+                        {"admitted": initial},
+                        {"admitted": 1, "pending": 0, "mail": 1, "bound": 1, "recipient_charged": 1},
+                        {"admitted": initial + delta, "pending": 0, "mail": 0, "bound": 0,
+                         "recipient_charged": 0, "live": 0, "consumed": 0},
+                    ])
+                    if delta == 1:
+                        scenario.ordinary_pair(None, None, None)
+                        self.assertEqual(scenario.evidence["pairs"]["open"], recovery.expected_evidence()["pairs"]["open"])
+                    else:
+                        with self.assertRaisesRegex(recovery.Failed, "unexpected number of admissions"):
+                            scenario.ordinary_pair(None, None, None)
+
     def test_exact_body_and_no_set_cookie(self):
         body = anonymous()
         self.assertIs(recovery.anonymous_reply((200, [], body)), body)
@@ -70,6 +96,40 @@ class AnonymousReplyTest(unittest.TestCase):
 
 
 class MailboxTest(unittest.TestCase):
+    def test_reassigned_address_waits_for_the_new_owners_letter_before_confirming(self):
+        old = verification("prior", "first")
+        new = verification("current", "second")
+        mailbox = SimpleNamespace(letters=Mock(side_effect=[
+            [old], [old, mail(), old], [old, mail(), new, old, new],
+        ]))
+        scenario = recovery.Scenario(None, mailbox, None)
+        a, b = SimpleNamespace(alias="C"), SimpleNamespace(alias="B")
+        person = "usr" + "a" * 17
+        with patch.object(recovery, "form"), patch.object(recovery, "submit") as submit, \
+                patch.object(recovery, "session", side_effect=[(person, "original"), (None, "verified")]), \
+                patch.object(scenario, "query"), patch.object(recovery.time, "sleep") as sleep:
+            result = scenario.register("new-owner", a, b, address="reassigned@example.test")
+        self.assertEqual((result.identity, result.carrier), (person, "verified"))
+        self.assertEqual(mailbox.letters.call_count, 3)
+        sleep.assert_called_once_with(recovery.LETTER_POLL_S)
+        self.assertEqual(submit.call_count, 2)
+        self.assertIs(submit.call_args_list[0].args[0], a)
+        self.assertIs(submit.call_args.args[0], b)
+        self.assertEqual(submit.call_args.kwargs, {"code": "second"})
+
+    def test_verification_rejects_ambiguous_or_changed_mail_history(self):
+        old = verification("prior", "first")
+        new = verification("current", "second")
+        before = recovery.verification_letters([old])
+        self.assertEqual(recovery.new_verification_code([new], {}), "second")
+        self.assertIsNone(recovery.new_verification_code([old, old, mail()], before))
+        for letters in ([new], [old, verification("prior", "changed")],
+                        [old, new, verification("another", "third")],
+                        [old, new.replace("Message-ID:", "Ignored:")],
+                        [old, "Message-ID: <dup@example.test>\r\n" + new]):
+            with self.subTest(count=len(letters)), self.assertRaises(recovery.Failed):
+                recovery.new_verification_code(letters, before)
+
     def test_same_transport_message_is_one_obligation_with_the_same_deadline(self):
         first = mail()
         second = mail("<second@kaname.example.test>", code="ZZZZZ-YYYYY", deadline="01.02.2027 03:05:05")

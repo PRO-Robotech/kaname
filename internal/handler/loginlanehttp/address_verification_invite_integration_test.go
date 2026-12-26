@@ -286,10 +286,16 @@ func TestEV85_RecordMadeBeforeLanding_LaneHalf(t *testing.T) {
 	h.requireVerbs(t, "EV-85")
 	s := h.register(t, freshAddress("ev85"))
 	// Письма регистрации у записи, заведённой до посадки, нет.
-	_, err := h.pool.Exec(h.ctx, `DELETE FROM kaname.invite_mail_outbox WHERE payload->>'user_id' = $1`, string(s.user))
+	_, err := h.pool.Exec(h.ctx, `DELETE FROM kaname.email_verification_codes WHERE user_id = $1`, string(s.user))
 	require.NoError(t, err)
-	_, err = h.pool.Exec(h.ctx, `DELETE FROM kaname.email_verification_codes WHERE user_id = $1`, string(s.user))
+	// Simulate a historical account with neither a letter nor a live code.
+	// The delivery guard deliberately refuses to delete a live bearer.
+	_, err = h.pool.Exec(h.ctx, `UPDATE kaname.invite_mail_outbox SET payload=payload-'code'
+		WHERE payload->>'user_id' = $1`, string(s.user))
 	require.NoError(t, err)
+	removed, err := h.pool.Exec(h.ctx, `DELETE FROM kaname.invite_mail_outbox WHERE payload->>'user_id' = $1`, string(s.user))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, removed.RowsAffected())
 
 	require.False(t, h.resolve(t, s.bearer).GetSession().GetEmailVerified(), "EV-85: email_verified = false")
 	rp := h.post(t, s, loginlanehttp.PathPassword, map[string]any{

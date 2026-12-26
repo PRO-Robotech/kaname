@@ -11,12 +11,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/outbox/drainer"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/invite_mail_outbox"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMailDeadlineRequiresTimestampWhenPresent(t *testing.T) {
+	for _, invalid := range []string{`null`, `""`, `"0001-01-01T00:00:00Z"`, `"2026-02-30T01:02:03Z"`, `[]`, `0`} {
+		_, err := clients.DecodeMailEvent([]byte(`{"to":"a@example.invalid","code_valid_minutes":15,"code_expires_at":` + invalid + `}`))
+		require.ErrorIs(t, err, drainer.ErrPermanent)
+	}
+	legacy, err := clients.DecodeMailEvent([]byte(`{"to":"a@example.invalid","code_valid_minutes":15}`))
+	require.NoError(t, err)
+	require.True(t, legacy.CodeExpiresAt.IsZero())
+	require.Equal(t, 15, legacy.CodeValidMinutes)
+}
 
 func TestLeasedRecoveryMailKeepsDeadlineAndMessageIDAcrossWorkers(t *testing.T) {
 	pool := setupInviteMailDB(t)

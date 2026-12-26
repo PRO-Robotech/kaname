@@ -343,7 +343,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert subjects.split()[3:] == [
         "login_failures", "user_login_methods", "access_key_challenges", "access_key_login_challenges",
         "access_key_step_up_challenges", "email_verification_codes", "email_change_codes", "source_request_windows",
-        "provider_compensation_outbox;", "do"]
+        "invite_mail_outbox", "provider_compensation_outbox;", "do"]
     assert '--- PASS: TestIndependentRetentionSweepSkipsLockedAndRecoversAfterRollback/$subject (' in delivery["run"]
     assert 'for transfer in передача_фиксируется передача_обрывается; do' in delivery["run"]
     assert '--- PASS: TestSigningKey_SweepersRacingAHandOverToTheSameKeyRetireOnlyWhatStaysPublished/$transfer (' in delivery["run"]
@@ -403,7 +403,9 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
             "TestAccessKeyChallengeSweep_RegistryGraceKeepsTheStatesDistinguishable",
             "TestAccessKeyStepUpRepo_SweepRemovesOnlyUnservable",
             "TestUnservableVerificationCodesSweepKeepsWhatThePaceStillCounts",
-            "TestExpiredBearerLettersAreSweptEvenUndelivered", "TestHumanSessionRepo_F3_49_SweepRemovesUnservableRowsOnly",
+            "TestExpiredBearerLettersAreSweptEvenUndelivered", "TestRecoveryLetterSweepPreservesLiveObligations",
+            "TestBearerRetentionFollowsUnroundedCodeDeadline",
+            "TestHumanSessionRepo_F3_49_SweepRemovesUnservableRowsOnly",
             "TestProviderCompensation_DeliveredRowsAreSweptAndTheRestAreNot",
             "TestProviderCompensation_SweepReportsAFullBatch", "TestProviderCompensation_SweepRejectsANonPositiveBatch",
             "TestSecondFactor_SweepTakesOnlyExpiredPending",
@@ -430,8 +432,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "./internal/repo/kaname/pg/invite_mail_outbox fifo": (
             "TestInviteMailEmitOrdersAllKindsBeforeAllocatingID",
             "TestInviteMailEmitCancellationAndRollbackReleaseRecipient",
+            "TestBearerRetentionPreservesDeliveryAndArchive",
+            "TestOrphanInviteMailArchiveRequiresOwnerReview",
             "TestTerminalInviteMailArchiveAllowsGuardedRollback"),
         "./internal/clients mail": (
+            "TestMailDeadlineRequiresTimestampWhenPresent",
             "TestLeasedRecoveryMailKeepsDeadlineAndMessageIDAcrossWorkers",
             "TestLeasedRecoveryMailSkipsExpiredRetryAndLetsSuccessorAdvance",
             "TestLeasedLegacyRecoveryMailUsesOnlyAConfirmedDeadline",

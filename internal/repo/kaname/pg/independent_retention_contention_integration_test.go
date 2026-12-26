@@ -12,6 +12,7 @@ import (
 	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/retention"
 	pg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/invite_mail_outbox"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
@@ -118,6 +119,18 @@ func TestIndependentRetentionSweepSkipsLockedAndRecoversAfterRollback(t *testing
 				SELECT 'registration', label, CASE WHEN aged THEN old_at ELSE now() END, 3 FROM fixtures`,
 			sweep: func(pool *pgxpool.Pool) retention.SweepFunc {
 				return pg.NewHumanSessionRepo(pool).SweepAgedSourceWindows
+			},
+		},
+		{
+			table: "invite_mail_outbox", key: "resource_id", grace: grace,
+			seed: `INSERT INTO invite_mail_outbox (event_type, resource_id, payload, created_at)
+				SELECT 'mail.recovery.send', label, jsonb_build_object(
+					'to', 'recover@example.invalid', 'code', 'ABCDE-FGH12',
+					'code_expires_at', CASE WHEN aged THEN old_at WHEN slot=4 THEN now()-interval '1 minute'
+						ELSE now()+interval '1 hour' END), old_at-interval '10 minutes'
+				FROM fixtures ORDER BY slot`,
+			sweep: func(pool *pgxpool.Pool) retention.SweepFunc {
+				return invite_mail_outbox.NewDeliveryQueue(pool, 3).SweepExpiredBearerLetters
 			},
 		},
 		{

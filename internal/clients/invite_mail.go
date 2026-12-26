@@ -1007,8 +1007,19 @@ func mimeEncodedHeader(s string) string {
 // судит применитель: декодер вида не знает.
 func DecodeMailEvent(payload []byte) (MailEvent, error) {
 	var ev MailEvent
-	if err := json.Unmarshal(payload, &ev); err != nil {
+	wire := struct {
+		*MailEvent
+		Deadline json.RawMessage `json:"code_expires_at"`
+	}{MailEvent: &ev}
+	if err := json.Unmarshal(payload, &wire); err != nil {
 		return MailEvent{}, fmt.Errorf("%w: decode invite mail payload: %w", drainer.ErrPermanent, err)
+	}
+	// Missing means legacy. JSON null decodes as a zero time, which must
+	// never turn an explicit but unusable deadline into an unlimited send.
+	if len(wire.Deadline) != 0 {
+		if err := json.Unmarshal(wire.Deadline, &ev.CodeExpiresAt); err != nil || ev.CodeExpiresAt.IsZero() {
+			return MailEvent{}, fmt.Errorf("%w: invalid mail code deadline", drainer.ErrPermanent)
+		}
 	}
 	if strings.TrimSpace(ev.To) == "" {
 		return MailEvent{}, fmt.Errorf(

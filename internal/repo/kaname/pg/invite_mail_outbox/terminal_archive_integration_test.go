@@ -272,7 +272,7 @@ func terminalMailArchiveRoles(t *testing.T, adminDSN string) (string, string, st
 	ownerRole := pgx.Identifier{owner}.Sanitize()
 	runtimeRole := pgx.Identifier{runtime}.Sanitize()
 	const password = "terminal-mail-archive-test"
-	_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD '%s'; CREATE ROLE %s LOGIN PASSWORD '%s'`,
+	_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD '%s'; CREATE ROLE %s LOGIN NOINHERIT PASSWORD '%s'`,
 		ownerRole, password, runtimeRole, password))
 	require.NoError(t, err)
 	_, err = admin.Exec(ctx, "ALTER DATABASE "+pgx.Identifier{admin.Config().Database}.Sanitize()+" OWNER TO "+ownerRole)

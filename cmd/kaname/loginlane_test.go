@@ -21,6 +21,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/retention"
 	"github.com/PRO-Robotech/kaname/internal/assurance"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/invite_mail_outbox"
 )
 
 func loginLaneCfg() config.Config {
@@ -119,6 +120,7 @@ var _ = strings.Contains
 // предмет — заведения — с порогом, равным окну свежести (Ф12-44, Р8).
 func TestLoginLane_F12_34_WiredLaneNamesThreeMethodsAndTwoLevels(t *testing.T) {
 	lane := &loginLane{
+		letters:  invite_mail_outbox.NewDeliveryQueue(nil, 3),
 		sessions: kanamepg.NewHumanSessionRepo(nil), methods: kanamepg.NewLoginMethodRepo(nil),
 		freshness: 15 * time.Minute, keys: kanamepg.NewAccessKeyRepo(nil), keyFreshness: kanamepg.NewHumanSessionFreshness(nil),
 		letterWindow: 24 * time.Hour, limits: humansession.Limits{SourceWindow: time.Hour},
@@ -152,6 +154,7 @@ func TestLoginLane_F12_34_WiredLaneNamesThreeMethodsAndTwoLevels(t *testing.T) {
 func TestLoginLane_F13_14_KeyLaneAddsWebAuthnAndTheThirdLevel(t *testing.T) {
 	keys := kanamepg.NewAccessKeyRepo(nil)
 	lane := &loginLane{
+		letters:  invite_mail_outbox.NewDeliveryQueue(nil, 3),
 		sessions: kanamepg.NewHumanSessionRepo(nil), methods: kanamepg.NewLoginMethodRepo(nil),
 		freshness: 15 * time.Minute, keys: keys, keyFreshness: kanamepg.NewHumanSessionFreshness(nil),
 		loginChallenges: kanamepg.NewAccessKeyLoginRepo(nil, keys),

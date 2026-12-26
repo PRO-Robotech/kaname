@@ -67,6 +67,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/refusaldomain"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/invite_mail_outbox"
 	"github.com/PRO-Robotech/kaname/internal/totpverify"
 )
 
@@ -92,6 +93,7 @@ type loginLane struct {
 	handler  *loginlanehttp.Handler
 	resolve  *humansession.Handler
 	sessions *kanamepg.HumanSessionRepo
+	letters  *invite_mail_outbox.DeliveryQueue
 	methods  *kanamepg.LoginMethodRepo
 	limits   humansession.Limits
 	recovery *humansession.RequestRecoveryUseCase
@@ -206,7 +208,7 @@ func (l *loginLane) retentionReapers() retention.HumanSessionReapers {
 		Sessions: l.sessions, Failures: l.sessions, Codes: l.sessions, LongestWindow: l.limits.LongestWindow(),
 		Enrollments: l.methods, EnrollmentWindow: l.freshness,
 		Challenges: l.keys, ChallengeTTL: access_keys.ChallengeTTL,
-		VerificationCodes: l.sessions, SourceWindows: l.sessions, BearerLetters: l.sessions,
+		VerificationCodes: l.sessions, SourceWindows: l.sessions, BearerLetters: l.letters,
 		LetterWindow: l.letterWindow, SourceWindow: l.limits.SourceWindow,
 		EmailChangeCodes: l.sessions,
 	}
@@ -753,6 +755,7 @@ func buildLoginLane(ctx context.Context, cfg config.Config, modules moduleidenti
 	return &loginLane{
 		handler: handler, resolve: humansession.NewHandler(resolveUC),
 		sessions: sessions, methods: methods, limits: limits, recovery: requestUC,
+		letters:   invite_mail_outbox.NewDeliveryQueue(pool, cfg.InviteMail.MaxAttemptsOrDefault()),
 		freshness: cfg.AuthN.SelfServiceFreshness,
 		keys:      accessKeys, keyFreshness: kanamepg.NewHumanSessionFreshness(pool),
 		loginChallenges: loginChallenges, stepUpChallenges: stepUpChallenges,

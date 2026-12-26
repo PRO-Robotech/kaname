@@ -15,7 +15,7 @@ import time
 from urllib.parse import urlsplit
 
 from seed_login_lane import CSRF, FORM_COOKIE, REGISTER, SESSION_COOKIE, VERIFY_CONFIRM, cookie_value
-from seed_own_stand import code_of
+from seed_own_stand import LETTER_BUDGET_S, LETTER_POLL_S, code_of
 
 RECOVERY = "/iam/v1/auth/recovery"
 EMAIL_CHANGE = "/iam/v1/auth/email-change"
@@ -110,6 +110,31 @@ def letter_code(letter, heading):
     return None
 
 
+def message_id(letter):
+    head = letter.replace("\r\n", "\n").partition("\n\n")[0]
+    ids = re.findall(r"^Message-ID:[ \t]*(<[^<>\n]+>)[ \t]*$", head, flags=re.MULTILINE | re.IGNORECASE)
+    require(len(ids) == 1, "An observed letter lacked a unique Message-ID")
+    return ids[0]
+
+
+def verification_letters(letters):
+    by_message = {}
+    for letter in letters:
+        code = code_of(letter)
+        if code:
+            key = message_id(letter)
+            require(by_message.setdefault(key, code) == code, "An SMTP retry changed a verification code")
+    return by_message
+
+
+def new_verification_code(letters, previous):
+    current = verification_letters(letters)
+    require(previous.items() <= current.items(), "Verification mail history was lost or changed")
+    fresh = current.keys() - previous.keys()
+    require(len(fresh) <= 1, "Registration produced multiple verification letters")
+    return current[fresh.pop()] if fresh else None
+
+
 def recovery_letters(letters):
     """Separate accepted obligations by stable Message-ID, allowing SMTP retry."""
     by_message = {}
@@ -117,17 +142,16 @@ def recovery_letters(letters):
         code = letter_code(letter, "Код восстановления:")
         if not code:
             continue
-        head = letter.replace("\r\n", "\n").partition("\n\n")[0]
-        message_id = re.findall(r"^Message-ID:[ \t]*(<[^<>\n]+>)[ \t]*$", head, flags=re.MULTILINE | re.IGNORECASE)
+        key = message_id(letter)
         deadline = re.findall(r"^Код действует до (\d\d\.\d\d\.\d{4} \d\d:\d\d:\d\d(?:\.\d{1,6})?) UTC и применяется один раз\.$",
                               letter.replace("\r\n", "\n"), flags=re.MULTILINE)
-        require(len(message_id) == len(deadline) == 1, "A recovery letter lacked its Message-ID or absolute deadline")
+        require(len(deadline) == 1, "A recovery letter lacked its absolute deadline")
         text = deadline[0]
         expiry = datetime.strptime(text, "%d.%m.%Y %H:%M:%S" + (".%f" if text.count(".") == 3 else ""))
         observation = (code, expiry)
-        require(by_message.get(message_id[0], observation) == observation,
+        require(by_message.get(key, observation) == observation,
                 "An SMTP retry changed its recovery code or deadline")
-        by_message[message_id[0]] = observation
+        by_message[key] = observation
     return list(by_message.values())
 
 
@@ -247,6 +271,9 @@ class Scenario:
 
     def register(self, label, submitter, peer, *, verify=True, address=None):
         address = address or self.address(label)
+        # The address-move case registers a second owner at the same address.
+        # Keep the first owner's mail and its possible SMTP retries out of this confirmation.
+        previous = verification_letters(self.mailbox.letters(address)) if verify else {}
         source = self.source()
         challenge = form(peer, source, "register")
         registered = submit(submitter, source, REGISTER, challenge, email=address, password=secrets.token_urlsafe(32))
@@ -254,10 +281,12 @@ class Scenario:
         require(isinstance(identity, str) and re.fullmatch(r"usr[a-z0-9]{17}", identity),
                 "Recovery fixture registration did not identify the person")
         if verify:
-            code = self.journey.await_letter(self.mailbox, address, code_of, "Recovery fixture verification")
+            code = await_observation("a new registration letter",
+                                     lambda: new_verification_code(self.mailbox.letters(address), previous),
+                                     seconds=LETTER_BUDGET_S, interval=LETTER_POLL_S)
             challenge = form(submitter, source, "verify-email-confirm", carrier)
             _, carrier = session(submit(peer, source, VERIFY_CONFIRM, challenge, code=code),
-                                 "Recovery fixture verification", verified=True)
+                                 f"Recovery fixture verification ({label} on {peer.alias})", verified=True)
         self.query(f"INSERT INTO @fixture@.target (label, person, address) VALUES "
                    f"({literal(label)}, {literal(identity)}, {literal(address)});")
         return Person(address, identity, carrier)
@@ -338,13 +367,14 @@ class Scenario:
     def ordinary_pair(self, a, b, c):
         person = self.register("handoff", a, b)
         unknown_address = self.address("unknown")
+        baseline = self.state("blind")["admitted"]
         known = self.requested(a, b, person.address)
         unknown = self.requested(c, a, unknown_address)
         self.pair("open", known, unknown)
         initial = self.drained("handoff", 1)
         require(initial["bound"] == initial["recipient_charged"] == initial["mail"] == 1,
                 "The paired known address did not produce one initial letter")
-        self.no_effect("blind", 1, bound=0)
+        self.no_effect("blind", baseline + 1, bound=0)
         self.no_letters(unknown_address)
         return person, initial, self.letter(person, initial), known
 
@@ -536,6 +566,9 @@ class Scenario:
         self.evidence["unverified_address_issued"] = True
         held = self.held("handoff", 2, mail=1, bound=2)
         self.evidence["independent_key_issued_while_held"] = True
+        # The same fixture also observed the source fill and one unknown
+        # recipient in each of recipient, move, late signup, expiry and open.
+        self.no_effect("blind", SOURCE_LIMIT + 5, bound=0)
         self.check_anonymized_queue()
         self.anchor = (a, person, held, old_code)
 

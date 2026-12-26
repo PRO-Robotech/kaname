@@ -4,7 +4,9 @@
 
 from collections import Counter
 import os
+from pathlib import Path
 import re
+import subprocess
 import sys
 
 INVITATION_ROLLBACK = "I04 Kind cnpg invitation rollback"
@@ -39,9 +41,12 @@ PHASES = {
 
 RESTORES = ("physical", "logical", "fresh-cluster-logical")
 INVITATION_PREVIOUS = b"previous=02ccd5962df76ed0f7eb0f361ff7cef507199eea"
+INVITATION_CARRIER = b"20261227065000"
+INVITATION_RETENTION = b"20261227065500"
 INVITATION_SCHEMAS = {
-    b"20261227065000": (b"193", b"35"),
-    b"20261227070000": (b"194", b"36"),
+    INVITATION_CARRIER: (b"193", b"35"),
+    INVITATION_RETENTION: (b"194", b"36"),
+    b"20261227070000": (b"195", b"37"),
 }
 INVITATION_FIELDS = {
     INVITATION_ROLLBACK: (
@@ -71,10 +76,14 @@ def invitation_fields(phase, schema=None):
     fields = INVITATION_FIELDS[phase]
     if phase == INVITATION_ROLLOUT:
         total, span = INVITATION_SCHEMAS[schema]
+        if schema != INVITATION_CARRIER:
+            fields += (b"retention_version=" + INVITATION_RETENTION,)
         return fields + (b"schema_version=" + schema, b"migrations=" + total, b"suite_migrations=" + span)
     if phase == INVITATION_DOWN_UP:
         total, _ = INVITATION_SCHEMAS[schema]
         counts = [str(count).encode() for count in range(190, int(total) + 1)]
+        if schema != INVITATION_CARRIER:
+            fields += (b"retention_restored=true", b"legacy_retention_live_recovery=preserved")
         return fields + (
             b"schema_version=" + schema, b"migrations=" + b",".join(counts),
             b"down_migrations=" + b",".join(reversed(counts)),
@@ -88,14 +97,26 @@ def expected_methods(profile, phase):
     return RESTORES if profile == "external" else (None,)
 
 
+def invitation_head(revision):
+    fixtures = Path(__file__).resolve().parent
+    command = ["bash", str(fixtures / "previous-image.sh"), "invitation-head",
+               str(fixtures.parents[2]), revision]
+    result = subprocess.run(command, stdout=subprocess.PIPE, check=False)
+    schema = result.stdout.removesuffix(b"\n")
+    if result.returncode != 0 or schema not in INVITATION_SCHEMAS:
+        raise SystemExit("Invalid invitation migration lineage for the Kind revision")
+    return schema
+
+
 def main():
     profile, revision = os.environ["KANAME_KIND_PROFILE"], os.environ["GITHUB_SHA"]
     if not re.fullmatch("[0-9a-f]{40}", revision):
         raise SystemExit("Invalid Kind revision")
-    required = PHASES[profile, sys.argv[1]]
+    action = sys.argv[1]
+    required = PHASES[profile, action]
+    schema = invitation_head(revision) if action == "invitation-upgrade" else None
     transitions = Counter((phase, method) for phase in required for method in expected_methods(profile, phase))
     seen = Counter()
-    invitation_schemas = set()
     invitation_phases = []
     unexpected = 0
     # Forward the runner output without a duplicate log on disk.
@@ -111,14 +132,6 @@ def main():
                 continue
             fields = line[match.end():].split()
             if phase in INVITATION_FIELDS:
-                schema = None
-                if phase in (INVITATION_ROLLOUT, INVITATION_DOWN_UP):
-                    versions = [field[len(b"schema_version="):] for field in fields if field.startswith(b"schema_version=")]
-                    if len(versions) != 1 or versions[0] not in INVITATION_SCHEMAS:
-                        unexpected += 1
-                        continue
-                    schema = versions[0]
-                    invitation_schemas.add(schema)
                 if Counter(fields) != Counter(invitation_fields(phase, schema)):
                     unexpected += 1
                     continue
@@ -138,9 +151,9 @@ def main():
             seen[phase, method] += 1
             if phase in INVITATION_UPGRADE:
                 invitation_phases.append(phase)
-    if (profile, sys.argv[1]) == ("cnpg", "invitation-upgrade") and tuple(invitation_phases) != required:
+    if action == "invitation-upgrade" and tuple(invitation_phases) != required:
         unexpected += 1
-    if unexpected or seen != transitions or len(invitation_schemas) > 1:
+    if unexpected or seen != transitions:
         raise SystemExit(f"Kind phase observations differ for {profile}: {dict(seen)}, unexpected={unexpected}")
 
 
