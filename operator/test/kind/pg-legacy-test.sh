@@ -94,6 +94,27 @@ expect_failure pg_legacy_mail_received fixture@example.test 1 '<replacement@exam
 messages=$(jq -c '.messages += .messages' <<< "$messages")
 expect_failure pg_legacy_mail_received fixture@example.test 1 '<fixture@example.test>'
 
+uncertain='aa-legacy-000000000000-uncertain@kaname.example.test'
+messages=$(jq -cn --arg to "$uncertain" '{messages:[{to:[$to],receivedAt:"2026-12-26T10:00:01.123456Z"}]}')
+test "$(pg_legacy_verified_receipt)" = '2026-12-26T10:00:01.123456Z'
+messages=$(jq -c '.messages += .messages' <<< "$messages")
+expect_failure pg_legacy_verified_receipt
+messages=$(jq -c '.messages = [.messages[0]] | .messages[0].to = ["other@example.test"]' <<< "$messages")
+expect_failure pg_legacy_verified_receipt
+messages=$(jq -c --arg to "$uncertain" '.messages[0] |= (.to=[$to] | .receivedAt=null)' <<< "$messages")
+expect_failure pg_legacy_verified_receipt
+messages='{"messages":[]}'
+expect_failure pg_legacy_verified_receipt
+lost_before=2
+messages='{"armed":false,"waiting":true,"dropped":2}'
+pg_legacy_waiting_ack
+expect_failure pg_legacy_reply_lost
+messages='{"armed":false,"waiting":false,"dropped":3}'
+pg_legacy_reply_lost
+expect_failure pg_legacy_waiting_ack
+messages='{"armed":false,"waiting":false,"dropped":4}'
+expect_failure pg_legacy_reply_lost
+
 legacy_uid=fixture
 pg_mixed_image_pods() { printf '%s\n' '{"items":[{"metadata":{"name":"api"}}]}'; }
 kn() { printf '%s\n' "$audit_log"; }
@@ -102,4 +123,4 @@ pg_legacy_audit_received evt_test kaname:test
 expect_failure pg_legacy_audit_received evt_other kaname:test
 audit_log='{"stream":"worker","audit":{"event_type":"iam.user.registered","id":"evt_test"}}'
 expect_failure pg_legacy_audit_received evt_test kaname:test
-printf 'Legacy migration lineage, schema readiness, audit receipts and SMTP identity controls passed\n'
+printf 'Legacy migration lineage, schema readiness, audit, SMTP identity and lost-reply controls passed\n'

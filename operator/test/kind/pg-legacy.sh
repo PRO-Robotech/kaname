@@ -79,7 +79,7 @@ PY
 
 pg_legacy_snapshot() {
   local email=$1
-  [[ $email =~ ^aa-legacy-[a-f0-9]{12}-(baseline|carry|pending)@kaname\.example\.test$ ]] || return
+  [[ $email =~ ^aa-legacy-[a-f0-9]{12}-(baseline|carry|pending|uncertain)@kaname\.example\.test$ ]] || return
   pg_legacy_admin "SELECT jsonb_build_object('audit',a.id,'mail',m.id,
     'auditSent',a.status='sent' AND a.sent_at IS NOT NULL,
     'auditDue',a.next_attempt_at<=clock_timestamp(),
@@ -258,7 +258,7 @@ pg_legacy_acknowledged() {
 }
 
 pg_legacy_smtp_worker() {
-  local peers
+  local peers image=${1:-$product_image}
   # While the disposable relay withholds its greeting, identify the actual
   # sending Pod from an established SMTP connection, without inspecting data.
   peers=$(kn exec deploy/kaname-ci-mail -c mail -- python3 -c '
@@ -267,14 +267,118 @@ with open("/proc/net/tcp", encoding="ascii") as status:
     rows = (line.split() for line in status.readlines()[1:])
     print(json.dumps(sorted({socket.inet_ntoa(bytes.fromhex(row[2].split(":")[0])[::-1])
         for row in rows if row[1].endswith(":05B9") and row[3] == "01"})))') || return
-  pg_mixed_image_pods "$legacy_uid" "$product_image" |
+  pg_mixed_image_pods "$legacy_uid" "$image" |
     jq -er --argjson peers "$peers" 'first(.items[] | .status.podIP as $ip |
       select(.metadata.deletionTimestamp == null and .status.phase=="Running" and ($peers | index($ip) != null)) |
       .metadata.name)'
 }
 
+pg_legacy_waiting_ack() {
+  pg_legacy_mailbox delay-ack | jq -e --argjson prior "$lost_before" '
+    .waiting == true and .armed == false and .dropped == $prior' >/dev/null
+}
+
+pg_legacy_lose_reply() {
+  # The original sender holds the outbox row while it waits for the last
+  # SMTP reply. Disconnect only that transaction, with its socket still live.
+  local sender ip snapshot
+  lost_before=$(curl -fsS --max-time 8 -X POST "$legacy_mailbox/delay-ack?to=$uncertain" |
+    jq -er 'select(.armed == true and .waiting == false) | .dropped | select(type=="number")')
+  pg_legacy_register "$legacy_old_pod" "$uncertain"
+  pg_wait 45 'legacy SMTP receiver waiting after accepting DATA' pg_legacy_waiting_ack
+  snapshot=$(pg_legacy_snapshot "$uncertain")
+  uncertain_mail=$(jq -er 'select(.mailSent == false) | .mail' <<< "$snapshot")
+  [[ $uncertain_mail =~ ^[0-9]+$ ]]
+  uncertain_audit=$(jq -er '.audit | select(test("^evt_[A-Za-z0-9]+$"))' <<< "$snapshot")
+  sender=$(pg_legacy_smtp_worker "$legacy_image")
+  ip=$(kn get "pod/$sender" -o 'jsonpath={.status.podIP}')
+  [[ $ip =~ ^[0-9]+(\.[0-9]+){3}$ ]]
+  test "$(pg_legacy_admin "WITH holder AS MATERIALIZED (
+    SELECT a.pid FROM kaname.invite_mail_outbox m
+    JOIN pg_stat_activity a ON a.backend_xid=m.xmax
+    WHERE m.id=$uncertain_mail AND m.sent_at IS NULL AND a.usename='kaname_runtime'
+    AND a.datname=current_database() AND a.client_addr='$ip'::inet AND a.state='idle in transaction'
+    AND EXISTS (SELECT FROM pg_locks l WHERE l.pid=a.pid AND l.granted
+        AND l.relation='kaname.invite_mail_outbox'::regclass))
+    SELECT pg_terminate_backend(pid,5000) FROM holder WHERE (SELECT count(*) FROM holder)=1;")" = t
+  test "$(pg_legacy_smtp_worker "$legacy_image")" = "$sender"
+  pg_legacy_waiting_ack
+  pg_legacy_mail_received "$uncertain" 1
+  pg_wait 60 'audit for the legacy registration awaiting SMTP confirmation' pg_legacy_audit_received "$uncertain_audit" "$legacy_image"
+  pg_legacy_snapshot "$uncertain" | jq -e '.mailSent == false' >/dev/null
+  stamp 'A legacy sender lost its database transaction while the SMTP receiver held an accepted message'
+}
+
+pg_legacy_manual_pause() {
+  # A disconnected database session is not an approval to replay mail.
+  # Rotate under the owner's lock before removing the retirement witness.
+  local old=$1
+  [[ $old =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]] || return
+  pg_legacy_admin "BEGIN; SET LOCAL ROLE kaname_migrator;
+    UPDATE kaname.delivery_protocol SET pending=false,generation=gen_random_uuid()
+      WHERE singleton AND pending AND NOT leased AND generation='$old'::uuid
+      RETURNING generation; COMMIT;"
+}
+
+pg_legacy_still_paused() {
+  test "$(pg_legacy_admin "SELECT NOT leased AND NOT pending AND generation='$paused_generation'::uuid
+    FROM kaname.delivery_protocol WHERE singleton;")" = t || return
+  kn get "kanameinstallation/$pg_legacy_name" -o json | jq -e '
+    .metadata.generation as $g | .status |
+    (.deliveryGeneration // "") == "" and (.deliveryDatabase // "") == "" and
+    any(.conditions[]?; .type=="DeliveryReady" and .observedGeneration==$g and
+      .status=="False" and .reason=="DeliveryPaused")' >/dev/null
+}
+
+pg_legacy_reply_lost() {
+  pg_legacy_mailbox delay-ack | jq -e --argjson prior "$lost_before" '
+    .waiting == false and .armed == false and .dropped == $prior+1' >/dev/null
+}
+
+pg_legacy_verified_receipt() {
+  # With no persistent Message-ID, this fixture has exactly one unique
+  # registration, one matching outbox record and one observed acceptance.
+  curl -fsS --max-time 8 --get --data-urlencode "to=$uncertain" "$legacy_mailbox/messages" |
+    jq -er --arg to "$uncertain" '.messages | select(length==1) | .[0] |
+      select(.to==[$to]) | .receivedAt | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$"))'
+}
+
+pg_legacy_resolve_reply() {
+  local receipt snapshot
+  pg_mixed_image_retired "$legacy_uid" "$legacy_image"
+  pg_legacy_still_paused
+  pg_legacy_waiting_ack
+  curl -fsS --max-time 8 -X POST "$legacy_mailbox/drop-ack" >/dev/null
+  pg_wait 15 'loss of the final legacy SMTP reply' pg_legacy_reply_lost
+  receipt=$(pg_legacy_verified_receipt)
+  snapshot=$(pg_legacy_snapshot "$uncertain")
+  jq -e --arg id "$uncertain_audit" --argjson mail "$uncertain_mail" '
+    .audit==$id and .auditSent and .mail==$mail and .mailSent==false' <<< "$snapshot" >/dev/null
+  # Only a positive relay receipt permits the schema owner to record
+  # acceptance. An ambiguous result must leave both queues paused.
+  test "$(pg_legacy_admin "BEGIN; SET LOCAL ROLE kaname_migrator;
+    WITH paused AS MATERIALIZED (
+      SELECT singleton FROM kaname.delivery_protocol
+      WHERE singleton AND NOT pending AND NOT leased AND generation='$paused_generation'::uuid FOR UPDATE NOWAIT)
+    UPDATE kaname.invite_mail_outbox m SET sent_at='$receipt'::timestamptz
+      FROM paused WHERE m.id=$uncertain_mail AND m.event_type='mail.verification.send'
+        AND m.payload->>'to'='$uncertain' AND m.sent_at IS NULL
+        AND NOT EXISTS(SELECT FROM kaname.invite_mail_delivery d WHERE d.mail_id=m.id)
+      RETURNING m.id; COMMIT;")" = "$uncertain_mail"
+  pg_legacy_snapshot "$uncertain" | jq -e '.mailSent and .auditSent' >/dev/null
+  pg_legacy_still_paused
+}
+
+pg_legacy_resume() {
+  pg_legacy_admin "BEGIN; SET LOCAL ROLE kaname_migrator;
+    UPDATE kaname.delivery_protocol SET pending=true,generation=gen_random_uuid()
+      WHERE singleton AND NOT pending AND NOT leased AND generation='$paused_generation'::uuid
+      RETURNING generation; COMMIT;"
+}
+
 pg_legacy_cleanup() {
   if [[ -n $legacy_mailbox ]]; then
+    curl -fsS --max-time 5 -X POST "$legacy_mailbox/drop-ack" >/dev/null 2>&1 || true
     curl -fsS --max-time 5 -X POST "$legacy_mailbox/speak" >/dev/null 2>&1 || true
     curl -fsS --max-time 5 -X POST "$legacy_mailbox/release" >/dev/null 2>&1 || true
   fi
@@ -298,6 +402,7 @@ pg_verify_legacy_upgrade() (
   [[ ${#pair[@]} == 3 && ${pair[0]} == "$revision" && ${pair[1]} =~ ^[a-f0-9]{40}$ && ${pair[1]} != "$revision" ]]
   local legacy_image="kaname:${pair[1]}" legacy_uid legacy_primary legacy_dir legacy_auth
   local legacy_mailbox='' legacy_lock_pid='' legacy_old_pod='' legacy_carry legacy_carry_audit
+  local uncertain uncertain_mail uncertain_audit lost_before paused_generation
   local old_ready_port old_image_id new_image_id database_before run baseline pending generation snapshot sample initial_refusals
   local carry_mail pending_mail pending_audit carry_stamp pending_stamp worker new_pod pending_revision
   test "$(docker image inspect --format '{{.Id}}' "$legacy_image")" = "${pair[2]}"
@@ -328,11 +433,13 @@ pg_verify_legacy_upgrade() (
   legacy_old_pod=$(pg_mixed_ready_pod "$legacy_uid" "$legacy_image" | jq -er '.items[0].metadata.name')
   run=$(openssl rand -hex 6)
   baseline="aa-legacy-$run-baseline@kaname.example.test"
+  uncertain="aa-legacy-$run-uncertain@kaname.example.test"
   legacy_carry="aa-legacy-$run-carry@kaname.example.test"
   pending="aa-legacy-$run-pending@kaname.example.test"
   legacy_auth="kaname-ci-legacy-$run-auth"
   pg_legacy_register "$legacy_old_pod" "$baseline"
   pg_wait 75 'legacy SMTP acceptance and audit receipt' pg_legacy_delivered "$baseline" "$legacy_image"
+  pg_legacy_lose_reply
   pg_legacy_delay_carry_audit
   initial_refusals=$(curl -fsS --max-time 8 -X POST "$legacy_mailbox/hold" | jq -er '
     select(.hold == true) | .refusedWhileHeld | select(type=="number")')
@@ -382,14 +489,27 @@ pg_verify_legacy_upgrade() (
     pg_legacy_queued "$pending"
     if [[ $sample != 3 ]]; then sleep 2; fi
   done
-  test "$(pg_legacy_admin "SELECT count(*) FROM kaname.invite_mail_outbox WHERE sent_at IS NULL;")" = 2
+  test "$(pg_legacy_admin "SELECT count(*) FROM kaname.invite_mail_outbox WHERE sent_at IS NULL;")" = 3
 
   curl -fsS --max-time 8 -X POST "$legacy_mailbox/silence" | jq -e '.silence == true' >/dev/null
   pg_legacy_terminated_and_draining
   pg_legacy_paused_cutover "$generation" >/dev/null
+  pg_legacy_waiting_ack
+  paused_generation=$(pg_legacy_manual_pause "$generation")
+  [[ $paused_generation =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ && $paused_generation != "$generation" ]]
   pg_wait 20 'removal of the test retirement witness' pg_legacy_retirement_witness false
   pg_wait 75 'the last legacy Pod to retire' pg_mixed_image_retired "$legacy_uid" "$legacy_image"
   legacy_old_pod=''
+  kn patch "kanameinstallation/$pg_legacy_name" --type=merge -p '{"spec":{"restartToken":"legacy-manual-pause"}}' >/dev/null
+  pg_wait 150 'the owner pause after replacement of all original pods' pg_legacy_still_paused
+  pg_legacy_queued "$legacy_carry"
+  pg_legacy_queued "$pending"
+  pg_legacy_resolve_reply
+  test "$(pg_legacy_admin "SELECT count(*) FROM kaname.invite_mail_outbox WHERE sent_at IS NULL;")" = 2
+  generation=$(pg_legacy_resume)
+  [[ $generation =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ && $generation != "$paused_generation" ]]
+  kn patch "kanameinstallation/$pg_legacy_name" --type=merge -p '{"spec":{"restartToken":"legacy-owner-resume"}}' >/dev/null
+  stamp 'Manual pause survived retirement and restart until the owner verified the unique relay receipt'
   pg_wait 100 'the carried mail to obtain a real lease' pg_legacy_mail_stamp "$carry_mail" true >/dev/null
   pg_wait 35 'the pending mail to obtain a real lease' pg_legacy_mail_stamp "$pending_mail" true >/dev/null
   pg_wait 30 'the current audit receiver to see the carried event' pg_legacy_audit_received "$legacy_carry_audit" "$product_image"
@@ -416,6 +536,8 @@ pg_verify_legacy_upgrade() (
   test "$(pg_legacy_admin "SELECT generation::text='$generation' AND leased AND NOT pending
     FROM kaname.delivery_protocol WHERE singleton;")" = t
   pg_wait 30 'both durable database ACKs without unresolved delivery attempts' pg_legacy_acknowledged
+  pg_legacy_mail_received "$uncertain" 1
+  pg_legacy_snapshot "$uncertain" | jq -e '.mailSent and .auditSent' >/dev/null
   pg_legacy_mail_received "$legacy_carry" 1 "$carry_stamp"
   pg_legacy_mail_received "$pending" 1 "$pending_stamp"
   test "$(pg_legacy_identity)" = "$database_before"

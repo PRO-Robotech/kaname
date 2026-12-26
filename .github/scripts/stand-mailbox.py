@@ -47,6 +47,11 @@
     из очереди без доставки — проба увидела бы «возраст вернулся к нулю» там,
     где письмо потеряно. Число отказов — положительный контроль: служба
     ПЫТАЛАСЬ сдать письмо и получила отказ, а не молчала.
+  · ПОТЕРЯ ОТВЕТА — `POST /delay-ack?to=...` задерживает последний ответ после
+    приёма одного письма адресату. Затем включается временный отказ новых
+    подключений. `GET /delay-ack` показывает состояние без адреса и содержимого.
+    `POST /drop-ack` отпускает этот обработчик без отправки ответа 250.
+
   · МОЛЧАНИЕ УЗЛА — `POST /silence` и `POST /speak`, состояние — `GET /silence`:
     `{"silence": <bool>, "silencedConnections": <число>}`. Пока узел молчит, он
     принимает соединение и рукопожатие TLS, но приветствия НЕ шлёт и ничего не
@@ -122,6 +127,9 @@ class Store:
         self._refused = 0
         self._silent = False
         self._silenced = 0
+        self._delay_to = ""
+        self._inflight = None
+        self._lost = 0
 
     def set_hold(self, held: bool) -> dict:
         with self._lock:
@@ -155,11 +163,36 @@ class Store:
                 self._silenced += 1
             return self._silent
 
-    def add(self, sender: str, rcpts: list[str], data: str) -> None:
+    def delay_ack(self, to: str = "", drop: bool = False) -> dict:
+        """One real receipt, followed by loss of the final SMTP response."""
+        with self._lock:
+            if drop:
+                self._delay_to = ""
+                if self._inflight is not None:
+                    self._inflight.set()
+            elif to and not self._delay_to and self._inflight is None:
+                self._delay_to = to
+            return {"armed": bool(self._delay_to), "waiting": self._inflight is not None,
+                    "dropped": self._lost}
+
+    def add(self, sender: str, rcpts: list[str], data: str) -> bool:
         now = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         with self._lock:
             self._msgs.append({"from": sender, "to": list(rcpts), "receivedAt": now,
                                "data": data})
+            if not self._delay_to or self._delay_to not in rcpts:
+                return True
+            self._delay_to = ""
+            self._inflight = release = threading.Event()
+            # Subsequent connections get a temporary refusal. The old sender
+            # has no persistent Message-ID and must not be allowed to replay.
+            self._held = True
+        # Continue to serve the observation API while the sender waits.
+        release.wait(timeout=600)
+        with self._lock:
+            self._inflight = None
+            self._lost += 1
+        return False
 
     def to(self, addr: str) -> list[dict]:
         want = addr.strip().lower()
@@ -268,7 +301,8 @@ def make_smtp_handler(store: Store, ctx: ssl.SSLContext):
                         if data is None:
                             self._say("552 message too large or connection lost")
                             return
-                        store.add(sender, rcpts, data)
+                        if not store.add(sender, rcpts, data):
+                            return
                         sender, rcpts = "", []
                         self._say("250 OK queued")
                     elif verb == "RSET":
@@ -339,6 +373,9 @@ def make_http_handler(store: Store):
             if u.path == "/hold":
                 self._send(200, store.hold_state())
                 return
+            if u.path == "/delay-ack":
+                self._send(200, store.delay_ack())
+                return
             if u.path == "/silence":
                 self._send(200, store.silence_state())
                 return
@@ -353,6 +390,17 @@ def make_http_handler(store: Store):
                 self.rfile.read(length)
             if path == "/hold":
                 self._send(200, store.set_hold(True))
+                return
+            if path == "/delay-ack":
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                to = query.get("to", [""])[0]
+                if not to or len(to) > 254:
+                    self._send(400, {"message": "one recipient required"})
+                    return
+                self._send(200, store.delay_ack(to=to))
+                return
+            if path == "/drop-ack":
+                self._send(200, store.delay_ack(drop=True))
                 return
             if path == "/release":
                 self._send(200, store.set_hold(False))
@@ -467,6 +515,8 @@ def _silence(port: int, verb: str) -> tuple[int, dict]:
 
 def self_test() -> int:
     import smtplib
+    import time
+    import urllib.request
 
     if shutil.which("openssl") is None:
         print("УСЛОВИЕ НЕ СОЗДАНО: нет openssl — лист самопроверки выписать нечем",
@@ -605,6 +655,39 @@ def self_test() -> int:
             spoke = f"{type(e).__name__}: {e}"
         _c("ЗАКОННЫЙ БЛИЗНЕЦ: после снятия молчания письмо принимается",
            spoke == "принято" and len(_read(hport, "q@stand.invalid")) == 1, spoke)
+
+        def control(path, post=False):
+            request = urllib.request.Request(f"http://127.0.0.1:{hport}/{path}",
+                                             data=b"" if post else None)
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return json.load(response)
+
+        result = []
+
+        def submit():
+            try:
+                with smtplib.SMTP_SSL("localhost", sport, context=client_ctx, timeout=10) as s:
+                    s.sendmail("kaname@kaname.local", ["lost@stand.invalid"],
+                               b"Subject: lost reply\r\n\r\nreceived\r\n")
+                    result.append("ack")
+            except smtplib.SMTPServerDisconnected:
+                result.append("lost")
+
+        _c("Настроена задержка ответа после приёма DATA",
+           control("delay-ack?to=lost%40stand.invalid", True)["armed"], "")
+        sender = threading.Thread(target=submit, daemon=True)
+        sender.start()
+        limit = time.monotonic() + 5
+        while not control("delay-ack")["waiting"] and time.monotonic() < limit:
+            time.sleep(0.02)
+        _c("Приёмник уже сохранил письмо, пока отправитель ждёт ответа",
+           len(_read(hport, "lost@stand.invalid")) == 1 and sender.is_alive()
+           and not result and control("hold")["hold"], "")
+        control("drop-ack", True)
+        sender.join(timeout=5)
+        _c("После потери ответа письмо принято ровно один раз",
+           result == ["lost"] and len(_read(hport, "lost@stand.invalid")) == 1 and
+           control("delay-ack") == {"armed": False, "waiting": False, "dropped": 1}, str(result))
         smtp.shutdown()
         http.shutdown()
     print()
