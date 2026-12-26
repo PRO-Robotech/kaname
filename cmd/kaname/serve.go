@@ -968,11 +968,15 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		if svcs.serviceAccountCreate == nil {
 			return startupFailureAt(fmt.Errorf("service account creation authority participant public handler is absent"))
 		}
+		if svcs.serviceAccountDelete == nil {
+			return startupFailureAt(fmt.Errorf("service account deletion authority participant public handler is absent"))
+		}
 		if svcs.accountCreate == nil {
 			return startupFailureAt(fmt.Errorf("account creation authority participant public handler is absent"))
 		}
 		svcs.accountCreate.WithAccountCreationCommand(stagedAccountCreation)
 		svcs.serviceAccountCreate.WithServiceAccountCreateCommand(stagedServiceAccountCreation)
+		svcs.serviceAccountDelete.WithServiceAccountDeleteWriter(bindingDecisions)
 		// Это те же UC, что получили публичные handlers в buildServices.
 		// Ordinary repository, маски и operation lifecycle остаются прежними.
 		metadataPorts, metadataErr := stagedMetadataWriters.WithInstalledAccessLabels(ctx)

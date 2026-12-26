@@ -51,6 +51,11 @@ func policyRetry(err error) bool {
 }
 
 func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWriteRequest) (kaname.SemanticAuthorityWriter, error) {
+	return p.openPolicyWriterWithFinalCheck(ctx, in, nil)
+}
+
+func (p *GrantPolicyWriters) openPolicyWriterWithFinalCheck(ctx context.Context, in policyWriteRequest,
+	finalCheck func(context.Context, *authorityWriteTx, *policyPlan) error) (kaname.SemanticAuthorityWriter, error) {
 	if p == nil || p.repo == nil {
 		return nil, kaname.ErrInvalidAuthorityFencePlan
 	}
@@ -137,6 +142,9 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 		}
 		if e == nil && in.groupNative != nil {
 			e = w.requireActiveGroup(ctx, in.groupNative.member.GroupID, plan.nativeBudget)
+		}
+		if e == nil && finalCheck != nil {
+			e = finalCheck(ctx, w, plan)
 		}
 		if e != nil {
 			if cleanup := policyRollback(ctx, tx); cleanup != nil {
