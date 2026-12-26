@@ -152,8 +152,12 @@ def check_history(log, baseline):
                 startup = True
         elif message == "binding claim cleanup unconfirmed":
             raise VerificationError("у rsab_reconciler не подтверждён откат попытки")
-        elif message == SWEEP_BINDING_FAILED and "SQLSTATE 40001" in error:
-            raise VerificationError("обход rsab_reconciler завершился ошибкой SQLSTATE 40001")
+        elif message == SWEEP_BINDING_FAILED:
+            # The worker logs this only after the queue confirms a failed
+            # outcome. Error details may be redacted or absent after cleanup.
+            if "SQLSTATE 40001" in error:
+                raise VerificationError("обход rsab_reconciler завершился ошибкой SQLSTATE 40001")
+            raise VerificationError("в полном журнале API обнаружен неуспешный обход rsab_reconciler")
     if not startup:
         raise VerificationError("в полном журнале API отсутствует успешный начальный проход")
 
@@ -242,7 +246,7 @@ def verify_history(context, api_pod, process, before):
     if api_process(context, api_pod) != process:
         raise VerificationError("процесс Kaname сменился за время сверки")
     print("Журнал содержит стартовый проход и подтверждает отсутствие отказов p8_backfill, "
-          "ошибок SQLSTATE 54000 и отказов обхода rsab_reconciler с SQLSTATE 40001.")
+          "ошибок SQLSTATE 54000 и отказов обхода rsab_reconciler.")
 
 
 def verify(context, api_pod, pg_pod, history_only=False):

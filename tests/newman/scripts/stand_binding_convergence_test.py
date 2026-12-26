@@ -111,11 +111,23 @@ class CensusTests(unittest.TestCase):
         with self.assertRaisesRegex(gate.VerificationError, "неуспешный проход p8_backfill"):
             gate.check_history("\n".join([STARTUP, failure, census()]), BASELINE)
 
+    def test_history_rejects_every_failed_sweep_even_without_database_details(self):
+        # A later pass can succeed after a genuine failure. Only intermediate
+        # retries are allowed, regardless of how much error text was retained.
+        for fields in ({}, {"err": None}, {"err": "binding stage retry exhausted: epoch changed"},
+                       {"err": "context deadline exceeded"}, {"err": "deadlock detected (SQLSTATE 40P01)"}):
+            failure = json.dumps(dict(component="rsab_reconciler", msg=SWEEP_BINDING_FAILED,
+                                      binding_id="private-fixture-binding", **fields))
+            with self.subTest(fields=fields):
+                with self.assertRaisesRegex(gate.VerificationError, "rsab_reconciler") as exc:
+                    gate.check_history("\n".join([STARTUP, failure, census()]), BASELINE)
+                self.assertNotIn("private-fixture-binding", str(exc.exception))
+
     def test_history_accepts_recovered_retries_and_errors_outside_the_failed_sweep(self):
         records = [
             ("p8_backfill", "binding stage retry scheduled", SERIALIZATION_FAILURE),
             ("rsab_reconciler", "reconcile event failed, will retry", RETRY_EXHAUSTED),
-            ("rsab_reconciler", SWEEP_BINDING_FAILED, "binding stage retry exhausted: epoch changed"),
+            ("rsab_reconciler", "binding stage retry scheduled", "binding stage changed (SQLSTATE 40001)"),
             ("other_component", gate.CENSUS_FAILED, RETRY_EXHAUSTED),
             ("other_component", SWEEP_BINDING_FAILED, RETRY_EXHAUSTED),
             ("other_component", SWEEP_BINDING_FAILED, "statement too complex (SQLSTATE 54000)"),
