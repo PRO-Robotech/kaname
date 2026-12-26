@@ -30,6 +30,7 @@ const (
 	bindingVerificationVersion    = 20261227060000
 	invitationDeliveryVersion     = 20261227063000
 	registrationOrderVersion      = 20261227064500
+	registrationCarrierVersion    = 20261227065000
 )
 
 // The delivery fence rejects every other backend. Read the baseline and
@@ -137,6 +138,7 @@ type deliveryRollbackStep struct {
 }
 
 var deliveryRollbackSteps = []deliveryRollbackStep{
+	{registrationCarrierVersion, "20261227065000_registration_carrier.sql", nil},
 	{registrationOrderVersion, "20261227064500_registration_order.sql", nil},
 	{invitationDeliveryVersion, "20261227063000_invitation_delivery.sql", nil},
 	// The verification journal must survive if a later delivery preflight
@@ -335,7 +337,8 @@ $delivery_authority$;
 `)
 		w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
 		w.WriteString("SET LOCAL lock_timeout = '1s';\n")
-	} else if (latest >= registrationOrderVersion && oldest < registrationOrderVersion) ||
+	} else if (latest >= registrationCarrierVersion && oldest < registrationCarrierVersion) ||
+		(latest >= registrationOrderVersion && oldest < registrationOrderVersion) ||
 		(latest >= invitationDeliveryVersion && oldest < invitationDeliveryVersion) ||
 		(latest >= userUnblockReservationVersion && oldest < userUnblockReservationVersion) {
 		w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")

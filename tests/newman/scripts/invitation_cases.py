@@ -32,6 +32,7 @@ ACTIVE_INVITES = PREPARED_INVITES + (
 LEGACY_SCHEMA = "20261227060000"
 DELIVERY_SCHEMA = "20261227063000"
 REGISTRATION_SCHEMA = "20261227064500"
+CARRIER_SCHEMA = "20261227065000"
 CLAIM_FIRST = ("audit-claim-first", "mail-claim-first")
 DELIVERY_SCENARIOS = CLAIM_FIRST + (
     "confirmation-first-audit", "confirmation-first-mail",
@@ -58,8 +59,9 @@ EXPECTED_SUBTESTS = {
         LEGACY_SCHEMA,
         DELIVERY_SCHEMA,
         REGISTRATION_SCHEMA,
+        CARRIER_SCHEMA,
         *paths((LEGACY_SCHEMA,), CLAIM_FIRST),
-        *paths((DELIVERY_SCHEMA, REGISTRATION_SCHEMA), DELIVERY_SCENARIOS),
+        *paths((DELIVERY_SCHEMA, REGISTRATION_SCHEMA, CARRIER_SCHEMA), DELIVERY_SCENARIOS),
     ),
     "TestEnrolledPersonalBootstrapUnderQueueDDL": paths(
         LANES, ("audit_outbox", "invite_mail_outbox"),

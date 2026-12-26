@@ -38,6 +38,68 @@ expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_qu
 expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query ERROR: rollback authority protocol is busy (SQLSTATE 55000)"
 expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query ERROR: other lock refusal\": $busy_cause"
 expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error ${busy_query//delivery_authority/other} $busy_cause"
+carrier_migration=20261227065000_registration_carrier
+carrier_error="Error: ERROR $carrier_migration.sql: failed to run SQL migration:"
+pg_invitation_down_busy /dev/stdin "$carrier_migration" <<< "$carrier_error $busy_query $busy_cause"
+expect_failure pg_invitation_down_busy /dev/stdin "$carrier_migration" <<< "$registration_error $busy_query $busy_cause"
+
+(
+  invitation_dir=$(mktemp -d)
+  trap 'rm -rf -- "$invitation_dir"' EXIT
+  current_catalog=invite
+  product_image=current
+  pg_lock_key=100
+  pg_lock_namespace=200
+  call_count=0
+  pg_invitation_lock_start() { [[ $* == "busy 0 $pg_invitation_authority" ]]; }
+  pg_wait() { [[ $1 == 20 && $3 == pg_invitation_lock_state ]]; }
+  pg_invitation_lock_state() { [[ $* == "busy 0 $pg_invitation_authority true" || $* == 'init 100 200 true' ]]; }
+  pg_invitation_preserved() { [[ $* == 'ledger invite registration carrier' ]]; }
+  pg_invitation_release() { [[ $1 == busy ]]; }
+  pg_invitation_initializer() { [[ $* == 'current 100 false' ]]; }
+  pg_invitation_migrate() {
+    [[ $* == "down $pg_invitation_registration 20s" ]] || return 99
+    call_count=$((call_count + 1))
+    if [[ $call_count == 1 ]]; then
+      printf '%s\n' "$carrier_error $busy_query $busy_cause" > "$invitation_dir/down.log"
+      return 1
+    fi
+    [[ $call_count == 2 ]] || return 99
+    printf '%s\n' "$down_error" > "$invitation_dir/down.log"
+    return "$down_status"
+  }
+
+  check_down() {
+    local expected_status=$1 diagnostic=$2 status=0
+    call_count=0
+    pg_invitation_down_step "$carrier_migration" "$pg_invitation_registration" ledger registration carrier \
+      2> "$invitation_dir/diagnostic" || status=$?
+    [[ $status == "$expected_status" && $call_count == 2 && $(cat "$invitation_dir/diagnostic") == "$diagnostic" ]]
+  }
+
+  down_status=0 down_error=''
+  check_down 0 ''
+  down_status=1 down_error='Error: private test identifier (SQLSTATE 55P03)'
+  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03'
+  down_error="$carrier_error $busy_query $busy_cause"
+  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03_authority'
+  down_error='Error: ERROR: could not obtain lock on relation "private test relation" (SQLSTATE 55P03)'
+  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03_relation'
+  down_error='Error: ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)'
+  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03_lock_timeout'
+  down_error='Error: private test identifier (SQLSTATE 55000)'
+  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55000'
+  down_error='error: unable to upgrade connection: private pod identifier'
+  check_down 1 'Invitation Down phase=064500 failure=kubectl_transport'
+  down_error='command terminated with exit code 1'
+  check_down 1 'Invitation Down phase=064500 failure=remote_process'
+  down_error='Error: private test identifier (SQLSTATE ABCDE)'
+  check_down 1 'Invitation Down phase=064500 failure=cli_or_transport'
+  down_status=124 down_error='private test timeout'
+  check_down 124 'Invitation Down phase=064500 failure=timeout_or_killed'
+  expect_failure pg_invitation_report_down_failure private-identifier 1
+)
+
 cancel_cause='ERROR: canceling statement due to user request (SQLSTATE 57014)'
 pg_invitation_up_canceled /dev/stdin <<< "$migration_error failed to commit transaction: $cancel_cause"
 expect_failure pg_invitation_up_canceled /dev/stdin <<< "$registration_error failed to commit transaction: $cancel_cause"
@@ -118,13 +180,15 @@ versions=$(
   seq 158
   printf '%s\n' 20261224020000
   seq 20261225000000 20261225000029
-  printf '%s\n' "$pg_invitation_before" "$pg_invitation_after" "$pg_invitation_registration"
+  printf '%s\n' "$pg_invitation_before" "$pg_invitation_after" "$pg_invitation_registration" "$pg_invitation_carrier"
 )
 pg_invitation_verify_versions "$versions"
 pg_invitation_verify_versions "$versions"$'\n'"$pg_invitation_operation"
 expect_failure pg_invitation_verify_versions "${versions%$'\n'*}"
 expect_failure pg_invitation_verify_versions "${versions/$pg_invitation_after/20261227063100}"
 expect_failure pg_invitation_verify_versions "${versions/$pg_invitation_registration/20261227064600}"
+expect_failure pg_invitation_verify_versions "${versions/$pg_invitation_carrier/20261227065100}"
+expect_failure pg_invitation_verify_versions "${versions%$'\n'*}"$'\n'"$pg_invitation_operation"
 expect_failure pg_invitation_verify_versions "${versions/20261224020000/20261224020001}"
 expect_failure pg_invitation_verify_versions "${versions/20261225000001/20261225000002}"
 expect_failure pg_invitation_verify_versions "$versions"$'\n'20261227080000
@@ -155,26 +219,33 @@ def check(profile, action, lines, passed):
         raise SystemExit(f"Unexpected {profile} {action} verdict for anonymized markers: {proc.stderr!r}")
 
 required = verdict["PHASES"]["cnpg", "invitation-upgrade"]
-registration, future = verdict["INVITATION_SCHEMAS"]
+carrier, future = b"20261227065000", b"20261227070000"
 
 def invitation_markers(schema):
     return [line("cnpg", phase, verdict["invitation_fields"](phase, schema)) for phase in required]
 
-markers = invitation_markers(registration)
+markers = invitation_markers(carrier)
 later = invitation_markers(future)
 check("cnpg", "invitation-upgrade", markers, True)
 check("cnpg", "invitation-upgrade", later, True)
 check("cnpg", "invitation-upgrade", markers[:-1] + later[-1:], False)
 check("cnpg", "invitation-upgrade", markers[:-1], False)
+check("cnpg", "invitation-upgrade", [markers[1], markers[0], markers[2]], False)
 check("cnpg", "invitation-upgrade", markers + markers[:1], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"old_endpoint=false", b"old_endpoint=true") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"old_live=200", b"old_live=503") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"busy=55P03", b"busy=55000") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"canceled_version=20261227063000", b"canceled_version=20261227064500") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"registration_version=20261227064500", b"registration_version=20261227070000") for m in markers], False)
-check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=34", b"suite_migrations=33") for m in markers], False)
-check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192", b"migrations=190,192") for m in markers], False)
-check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192,193", b"migrations=190,191,193") for m in later], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"carrier_version=20261227065000", b"carrier_version=20261227064500") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"schema_version=20261227065000", b"schema_version=20261227064500") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"carrier_restored=true", b"carrier_restored=false") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=35", b"suite_migrations=34") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=36", b"suite_migrations=35") for m in later], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192,193", b"migrations=190,191,192") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192,193,194", b"migrations=190,191,192,194") for m in later], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=193,192,191,190", b"down_migrations=193,191,192,190") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=194,193,192,191,190", b"down_migrations=194,192,191,190") for m in later], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"intermediate_ready=200", b"intermediate_ready=503") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"revision=" + sha.encode(), b"revision=" + b"b" * 40) for m in markers], False)
 

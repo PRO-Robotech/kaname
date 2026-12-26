@@ -104,7 +104,7 @@ compare_migrations() {
       head -n 190 "$current" | cmp -s "$old" -; then
       return 0
     fi
-    printf 'Expected the exact 190-file predecessor, immutable 063000 and registration 064500 migration suffix.\n' >&2
+    printf 'Expected the exact 190-file predecessor, immutable 063000 and 064500 migrations, then carrier 065000.\n' >&2
     return 1
   fi
   if [[ $mode == legacy ]]; then
@@ -118,16 +118,18 @@ compare_migrations() {
   fi
 }
 
-# The last shipped invitation migration is fixed to the published 42fb078 tree.
-# Only the named operation migration can follow registration in this transition.
+# Both published migrations are immutable. Only operation execution may
+# follow the registration carrier migration in this transition.
 verify_invitation_suffix() {
   awk -F '\t' '
     NR==190 && $2!="20261227060000_binding_verification_delta.sql" {exit 1}
     NR==191 && ($1!="100644 blob c1070c95147c1ab0d45eb74001fb4b09d2396191" ||
                 $2!="20261227063000_invitation_delivery.sql") {exit 1}
-    NR==192 && $2!="20261227064500_registration_order.sql" {exit 1}
-    NR==193 && $2!="20261227070000_operation_execution.sql" {exit 1}
-    END {if (NR!=192 && NR!=193) exit 1}
+    NR==192 && ($1!="100644 blob f5746e49d5a39cbef763f3d280a929c998ace6dd" ||
+                $2!="20261227064500_registration_order.sql") {exit 1}
+    NR==193 && $2!="20261227065000_registration_carrier.sql" {exit 1}
+    NR==194 && $2!="20261227070000_operation_execution.sql" {exit 1}
+    END {if (NR!=193 && NR!=194) exit 1}
   ' "$1"
 }
 

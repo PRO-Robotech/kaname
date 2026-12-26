@@ -194,6 +194,7 @@ func TestEnrolledPersonalBootstrapUnderDelivery(t *testing.T) {
 		{"20261227060000", 20261227060000, true},
 		{"20261227063000", 20261227063000, false},
 		{"20261227064500", 20261227064500, false},
+		{"20261227065000", 20261227065000, false},
 	} {
 		t.Run(schema.name, func(t *testing.T) {
 			scenarios := []personalDeliveryScenario{

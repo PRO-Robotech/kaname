@@ -11,6 +11,7 @@ INVITATION_ROLLBACK = "I04 Kind cnpg invitation rollback"
 INVITATION_ROLLOUT = "I04 Kind cnpg invitation rollout"
 INVITATION_DOWN_UP = "I04 Kind cnpg invitation down-up"
 INVITATION_RESTORE = "I05 Kind external invitation restore"
+INVITATION_UPGRADE = (INVITATION_ROLLBACK, INVITATION_ROLLOUT, INVITATION_DOWN_UP)
 
 PHASES = {
     ("cnpg", "test"): (),
@@ -29,11 +30,7 @@ PHASES = {
         "K07 Kind cnpg signing compatible",
         "R07 Kind compatible response review",
     ),
-    ("cnpg", "invitation-upgrade"): (
-        INVITATION_ROLLBACK,
-        INVITATION_ROLLOUT,
-        INVITATION_DOWN_UP,
-    ),
+    ("cnpg", "invitation-upgrade"): INVITATION_UPGRADE,
     ("cnpg", "legacy-upgrade"): (
         "K07 Kind cnpg signing legacy",
         "R01 Kind legacy response review",
@@ -43,8 +40,8 @@ PHASES = {
 RESTORES = ("physical", "logical", "fresh-cluster-logical")
 INVITATION_PREVIOUS = b"previous=02ccd5962df76ed0f7eb0f361ff7cef507199eea"
 INVITATION_SCHEMAS = {
-    b"20261227064500": (b"192", b"34"),
-    b"20261227070000": (b"193", b"35"),
+    b"20261227065000": (b"193", b"35"),
+    b"20261227070000": (b"194", b"36"),
 }
 INVITATION_FIELDS = {
     INVITATION_ROLLBACK: (
@@ -54,11 +51,11 @@ INVITATION_FIELDS = {
     ),
     INVITATION_ROLLOUT: (
         INVITATION_PREVIOUS, b"invitation_version=20261227063000", b"registration_version=20261227064500",
-        b"old_ready=503", b"old_live=200",
+        b"carrier_version=20261227065000", b"old_ready=503", b"old_live=200",
         b"old_endpoint=false", b"new_ready=200", b"activation=true", b"project_create=true",
     ),
     INVITATION_DOWN_UP: (
-        INVITATION_PREVIOUS, b"registration_removed=true", b"intermediate_ready=200",
+        INVITATION_PREVIOUS, b"registration_removed=true", b"carrier_restored=true", b"intermediate_ready=200",
         b"busy=55P03", b"guarded_init=true", b"old_ready=200",
         b"old_live=200", b"new_ready=200", b"mixed_activation=true", b"project_create=true",
         b"catalog_ledger_debt_preserved=true",
@@ -77,10 +74,11 @@ def invitation_fields(phase, schema=None):
         return fields + (b"schema_version=" + schema, b"migrations=" + total, b"suite_migrations=" + span)
     if phase == INVITATION_DOWN_UP:
         total, _ = INVITATION_SCHEMAS[schema]
-        counts = b"migrations=190,191,192"
-        if total != b"192":
-            counts += b"," + total
-        return fields + (b"schema_version=" + schema, counts)
+        counts = [str(count).encode() for count in range(190, int(total) + 1)]
+        return fields + (
+            b"schema_version=" + schema, b"migrations=" + b",".join(counts),
+            b"down_migrations=" + b",".join(reversed(counts)),
+        )
     return fields
 
 
@@ -98,6 +96,7 @@ def main():
     transitions = Counter((phase, method) for phase in required for method in expected_methods(profile, phase))
     seen = Counter()
     invitation_schemas = set()
+    invitation_phases = []
     unexpected = 0
     # Forward the runner output without a duplicate log on disk.
     marker = re.compile(rb"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (\[.*?\] (?:R01|R07|K07|I04|I05) Kind .*? revision=\S+)(?: |$)")
@@ -137,6 +136,10 @@ def main():
                         unexpected += 1
                         continue
             seen[phase, method] += 1
+            if phase in INVITATION_UPGRADE:
+                invitation_phases.append(phase)
+    if (profile, sys.argv[1]) == ("cnpg", "invitation-upgrade") and tuple(invitation_phases) != required:
+        unexpected += 1
     if unexpected or seen != transitions or len(invitation_schemas) > 1:
         raise SystemExit(f"Kind phase observations differ for {profile}: {dict(seen)}, unexpected={unexpected}")
 

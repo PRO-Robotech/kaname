@@ -392,6 +392,40 @@ LOCK TABLE kaname.operations IN ROW EXCLUSIVE MODE`)
 		require.Equal(t, initial, snapshot())
 		require.Equal(t, invitation, personalCatalog())
 	})
+	carryBody := func() string {
+		t.Helper()
+		var body string
+		withOwner(func(conn *pgx.Conn) {
+			require.NoError(t, conn.QueryRow(ctx, `SELECT string_agg(p.prosrc, '|' ORDER BY p.proname)
+FROM pg_proc p WHERE p.oid IN ('kaname.authority_policy_carrier_flush()'::regprocedure,
+    'kaname._authority_parallel_registration_epoch_flush_v1()'::regprocedure)
+HAVING count(*)=2`).Scan(&body))
+		})
+		return body
+	}
+	orderBody := carryBody()
+	require.NoError(t, cli("up", "--target", "20261227065000"))
+	initial.version = registrationCarrierVersion
+	require.Equal(t, initial, snapshot())
+	carrierBody := carryBody()
+	require.NotEqual(t, orderBody, carrierBody)
+	intact = reviewSnapshot()
+	t.Run("carrier-authority-barrier-refuses-entire-request", checkAuthority)
+	require.Equal(t, carrierBody, carryBody())
+	t.Run("carrier-plain-down-restores-predecessor", func(t *testing.T) {
+		require.NoError(t, plainDown())
+		require.EqualValues(t, registrationOrderVersion, snapshot().version)
+		require.Equal(t, orderBody, carryBody())
+		require.Equal(t, sentReceipts, receipts())
+		require.NoError(t, cli("up", "--target", "20261227065000"))
+		require.Equal(t, initial, snapshot())
+		require.Equal(t, carrierBody, carryBody())
+	})
+	require.NoError(t, cli("down", "--target", invitationHead))
+	initial.version = invitationDeliveryVersion
+	require.Equal(t, initial, snapshot())
+	require.Equal(t, orderBody, carryBody())
+	intact = reviewSnapshot()
 	// Rollback must preserve live attempts as well as the sent receipts.
 	exec(`BEGIN;
 SELECT kaname.mark_delivery_fence_generation_v1(generation,'audit') FROM kaname.delivery_protocol;
@@ -722,7 +756,7 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	})
 	require.NoError(t, cli("up"))
 	initial.generation, initial.leased = paused.generation, false
-	initial.version = registrationOrderVersion
+	initial.version = registrationCarrierVersion
 	require.Equal(t, initial, snapshot(), "reapplying the fence preserves the owner-controlled pause")
 	require.Equal(t, invitation, personalCatalog())
 	require.Equal(t, sentReceipts, receipts())

@@ -82,8 +82,8 @@ class InvitationCasesTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {
             "package": gate.PACKAGE,
             "status": "pass",
-            "expected": 206,
-            "passed": 206,
+            "expected": 213,
+            "passed": 213,
             "cases": sorted(gate.EXPECTED_CASES),
         })
 
@@ -104,6 +104,7 @@ class InvitationCasesTest(unittest.TestCase):
             "20261227060000": claim_first,
             "20261227063000": all_scenarios,
             "20261227064500": all_scenarios,
+            "20261227065000": all_scenarios,
         }
         self.assertEqual(cases, set(expected) | {
             f"{schema}/{scenario}" for schema, scenarios in expected.items() for scenario in scenarios

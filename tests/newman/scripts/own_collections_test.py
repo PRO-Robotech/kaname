@@ -222,6 +222,20 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert '--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/unblock-authority-barrier-$phase (' in delivery["run"]
     assert 'for phase in one-step grouped; do' in delivery["run"]
     assert '--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/verification-authority-barrier-refuses-entire-request/$phase (' in delivery["run"]
+    assert delivery["run"].split("seed_replay=(", 1)[1].split(")", 1)[0].split() == [
+        "replay_while_a_reader_holds_a_protected_table",
+        "reject_a_duplicate_authority_guard",
+        "defer_to_the_changed_staging_function",
+        "defer_to_a_new_check_on_inserts",
+        "defer_to_a_changed_validated_check",
+        "stage_current_key_beside_a_different_document_digest",
+        "stage_current_key_beside_a_different_raw_digest",
+        "reject_a_different_effect_digest",
+        "reject_a_different_actions",
+        "reject_a_different_role_witness",
+    ]
+    assert 'for phase in "${seed_replay[@]}"; do' in delivery["run"]
+    assert '--- PASS: TestStageModuleSeedWithoutBusinessWritesThroughMigrator/$phase (' in delivery["run"]
     assert 'for phase in late-refusal-keeps-verification-and-lease stale-plan-detects-history-before-missing-table; do' in delivery["run"]
     assert '--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (' in delivery["run"]
     start = delivery["run"].split("invitation_rollback=(", 1)[1]
@@ -229,6 +243,9 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "invitation-authority-barrier-refuses-entire-request/one-step",
         "invitation-authority-barrier-refuses-entire-request/grouped",
         "invitation-plain-down-restores-predecessor",
+        "carrier-authority-barrier-refuses-entire-request/one-step",
+        "carrier-authority-barrier-refuses-entire-request/grouped",
+        "carrier-plain-down-restores-predecessor",
         "invitation-plain-down-refuses-missing-predecessor",
         "invitation-plain-down-refuses-unapplied-predecessor",
         "invitation-targeted-down-refuses-missing-predecessor",
@@ -294,7 +311,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     for group, names in {
         "./cmd/migrator rollback": (
             "TestDeliveryRollbackCLIProtectsTheWholeRequestedRange", "TestRollbackAboveTheBaselineStillWorks",
-            "TestRollbackBelowTheBaselineIsRefusedWhileACredentialIsInFlight", "TestIORIHistoryBootstrapResumesAsDatabaseOwner"),
+            "TestRollbackBelowTheBaselineIsRefusedWhileACredentialIsInFlight", "TestIORIHistoryBootstrapResumesAsDatabaseOwner",
+            "TestStageModuleSeedWithoutBusinessWritesThroughMigrator"),
         "./internal/repo/kaname/pg retirement": (
             "TestSigningKey_RetirementGuardOnFreshAndPopulatedDatabase",
             "TestSigningKey_RetirementPolicyMatchesGuard",
@@ -467,6 +485,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "TestParallelHumanRegistrationSameAddress", "TestParallelHumanRegistrationAcrossSchemaChange",
                  "TestParallelHumanRegistrationWaitsBeforeQueuedGlobal", "TestParallelHumanRegistrationOrderTransition",
                  "TestParallelHumanRegistrationAfterWinnerCommitAbort",
+                 "TestParallelHumanRegistrationCarrierCommit",
+                 "for phase in gen1-enrolled full full/cancel full/external-row-lock full/busy-root full/busy-coordinate full/short-key-share before-migration",
+                 "TestParallelHumanRegistrationCarrierCommit/$phase (",
+                 "for check in early-immediate partial-pair missing-pair",
+                 "TestParallelHumanRegistrationCarrierCommit/$profile/$check (",
                  "for phase in cancel-before-commit deferred-40001", "TestParallelHumanRegistrationAfterWinnerCommitAbort/$phase (",
                  "TestParallelHumanRegistrationWaitsBeforeQueuedGlobal/$profile (",
                  "for pair in old-new new-old old-old new-new queued-before-root live-participant-after-down",
