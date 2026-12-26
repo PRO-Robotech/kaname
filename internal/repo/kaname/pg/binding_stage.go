@@ -171,13 +171,15 @@ func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id
 		if last == nil {
 			return nil
 		}
+		// A verified capability change during rollback can also invalidate
+		// the snapshot. An unclassified SQL error stays terminal.
+		conflict = nil
 		var pgerr *pgconn.PgError
-		if !errors.Is(last, target_members.ErrMemberClockConflict) && !errors.Is(last, kaname.ErrAuthorityClassificationChanged) && (!errors.As(last, &pgerr) || (pgerr.Code != "40001" && pgerr.Code != "40P01")) {
+		if !errors.As(last, &conflict) && !errors.Is(last, target_members.ErrMemberClockConflict) &&
+			!errors.Is(last, kaname.ErrAuthorityClassificationChanged) &&
+			(!errors.As(last, &pgerr) || (pgerr.Code != "40001" && pgerr.Code != "40P01")) {
 			return last
 		}
-		// Never carry an old global conflict over a different failure.
-		conflict = nil
-		errors.As(last, &conflict)
 	}
 	return fmt.Errorf("binding stage retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
 }
