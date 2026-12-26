@@ -136,6 +136,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
             "TestInviteMailEmitOrdersAllKindsBeforeAllocatingID",
             "TestInviteMailEmitCancellationAndRollbackReleaseRecipient"),
         "./internal/clients mail": (
+            "TestLeasedRecoveryMailKeepsDeadlineAndMessageIDAcrossWorkers",
+            "TestLeasedRecoveryMailSkipsExpiredRetryAndLetsSuccessorAdvance",
+            "TestLeasedLegacyRecoveryMailUsesOnlyAConfirmedDeadline",
+            "Test_InviteMailQueue_SurvivesTheDeathOfTheProcessThatEmitted",
+            "Test_InviteMailQueue_MisconfiguredLaneIsPoisonedNotRetriedForever",
             "TestLeasedInviteMailHandoffAndClaimRecovery", "TestLeasedInviteMailSenderDoesNotHoldConnection",
             "TestLeasedInviteMailDeduplicatesAtSupportingRelayAfterLostReplies",
             "TestLeasedInviteMailPoisonBackoffLetsOtherRecipientsProgress",

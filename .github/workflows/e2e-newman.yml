@@ -1877,6 +1877,11 @@ jobs:
             TestInviteMailEmitOrdersAllKindsBeforeAllocatingID \
             TestInviteMailEmitCancellationAndRollbackReleaseRecipient
           verify_delivery ./internal/clients mail \
+            TestLeasedRecoveryMailKeepsDeadlineAndMessageIDAcrossWorkers \
+            TestLeasedRecoveryMailSkipsExpiredRetryAndLetsSuccessorAdvance \
+            TestLeasedLegacyRecoveryMailUsesOnlyAConfirmedDeadline \
+            Test_InviteMailQueue_SurvivesTheDeathOfTheProcessThatEmitted \
+            Test_InviteMailQueue_MisconfiguredLaneIsPoisonedNotRetriedForever \
             TestLeasedInviteMailHandoffAndClaimRecovery \
             TestLeasedInviteMailSenderDoesNotHoldConnection \
             TestLeasedInviteMailDeduplicatesAtSupportingRelayAfterLostReplies \

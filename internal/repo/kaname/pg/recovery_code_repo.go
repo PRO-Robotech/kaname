@@ -197,7 +197,7 @@ func (w recoveryIssuer) EmitRecoveryMail(ctx context.Context, in humansession.Re
 	if !admitted {
 		return humansession.ErrLetterWindowFull
 	}
-	if err := invite_mail_outbox.EmitRecoveryTx(ctx, w.tx, string(in.UserID), string(in.AccountID), in.To, in.Code.Letter(), in.ValidFor); err != nil {
+	if err := invite_mail_outbox.EmitRecoveryUntilTx(ctx, w.tx, string(in.UserID), string(in.AccountID), in.To, in.Code.Letter(), in.ExpiresAt); err != nil {
 		return mapErr(err, "RecoveryMail.Emit", string(in.UserID))
 	}
 	return nil

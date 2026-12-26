@@ -241,7 +241,7 @@ func (uc *RequestRecoveryUseCase) issue(ctx context.Context, w RecoveryIssuer, u
 		return err
 	}
 	if err := w.EmitRecoveryMail(ctx, RecoveryMailIntent{
-		UserID: user.ID, AccountID: user.AccountID, To: string(user.Email), Code: value, ValidFor: remaining,
+		UserID: user.ID, AccountID: user.AccountID, To: string(user.Email), Code: value, ValidFor: remaining, ExpiresAt: code.ExpiresAt,
 		Limit: uc.mailLimit,
 	}); err != nil {
 		return err

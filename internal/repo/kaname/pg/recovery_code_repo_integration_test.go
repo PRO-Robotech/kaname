@@ -72,7 +72,7 @@ func TestRecoveryCodes_F5_09_MailIntentIsAtomicWithTheCodeRow(t *testing.T) {
 	user := lmPeople(t, pool, "rc09", 1)[0]
 	code, value := rcCode(t, "rcv-09a", user, hsBase)
 	intent := humansession.RecoveryMailIntent{
-		UserID: user, AccountID: "acc00000000000058015", To: "rc09-00@example.invalid", Code: value, ValidFor: rcTTL,
+		UserID: user, AccountID: "acc00000000000058015", To: "rc09-00@example.invalid", Code: value, ValidFor: rcTTL, ExpiresAt: code.ExpiresAt,
 		Limit: outboxtypes.InviteMailRateLimit{MaxPerWindow: 1000, Window: time.Hour},
 	}
 
@@ -96,9 +96,13 @@ func TestRecoveryCodes_F5_09_MailIntentIsAtomicWithTheCodeRow(t *testing.T) {
 	require.NoError(t, w.Commit(ctx))
 
 	var eventType, to, letterCode string
+	var exact bool
 	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT event_type, payload->>'to', payload->>'code' FROM invite_mail_outbox WHERE resource_id = $1`,
-		string(user)).Scan(&eventType, &to, &letterCode))
+		`SELECT m.event_type, m.payload->>'to', m.payload->>'code',
+		        (m.payload->>'code_expires_at')::timestamptz=c.expires_at AND NOT m.payload ? 'code_valid_minutes'
+		   FROM invite_mail_outbox m JOIN recovery_codes c ON c.user_id=m.resource_id
+		  WHERE m.resource_id=$1`, string(user)).Scan(&eventType, &to, &letterCode, &exact))
+	require.True(t, exact, "срок письма должен совпадать с сохранённым сроком кода")
 	require.Equal(t, "mail.recovery.send", eventType, "вид события объявлен и отличен от приглашения (Р3)")
 	require.NotEqual(t, "mail.invite.send", eventType)
 	require.Equal(t, "rc09-00@example.invalid", to)

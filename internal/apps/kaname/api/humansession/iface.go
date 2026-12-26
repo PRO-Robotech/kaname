@@ -97,7 +97,9 @@ type RecoveryMailIntent struct {
 	AccountID domain.AccountID
 	To        string
 	Code      domain.RecoveryCodeValue
-	// ValidFor — срок кода, как его назовёт письмо.
+	// ExpiresAt совпадает со сроком строки кода, включая задержку выпуска.
+	ExpiresAt time.Time
+	// ValidFor фиксирует остаток при выпуске. Отправитель использует ExpiresAt.
 	ValidFor time.Duration
 	// Limit — окно писем адресата (kaname#456): списывается тем же оператором,
 	// что ставит письмо; окно полно — ErrLetterWindowFull, письма нет.
