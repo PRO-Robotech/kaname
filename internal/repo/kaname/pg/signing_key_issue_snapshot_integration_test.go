@@ -121,9 +121,15 @@ func TestSigningKey_AbortedAccessIssuanceHasNoCommittedRecord(t *testing.T) {
 			vaults := ceremonyVaults(t, pool)
 			sig := ceremonyDigest(0x7d1200)
 			storeVaultCode(t, ctx, vaults, sc, sig)
+			var authAt time.Time
+			require.NoError(t, pool.QueryRow(ctx,
+				`SELECT authenticated_at FROM kaname.human_sessions WHERE id = $1`, sc.SessionID).Scan(&authAt))
+			// This probe stops a key snapshot after opening the transaction.
+			// Let the login's issuance second arrive before taking any locks.
+			awaitSigningKeyNextSecond(t, ctx, pool, authAt)
 			now, err := kanamepg.NewSharedClock(pool).Now(ctx)
 			require.NoError(t, err)
-			grant := vaultCodeRecord(sc, "1", now).Grant
+			grant := vaultCodeRecord(sc, "1", authAt).Grant
 			grant.GrantedAudiences = []string{"registry.kacho.local"}
 			grant.Session.ExpiresAt[oauthceremony.TokenKindAccess] = now.Add(10 * time.Minute)
 

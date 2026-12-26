@@ -136,7 +136,11 @@ func (r *deadlineRig) code(t *testing.T) string {
 		},
 	})
 	require.NoError(t, err, "Authorize отказал")
-	result, err := r.ceremony.CompleteAuthorization(t.Context(), intent, loginGrant())
+	// Подписант и проверка срока используют управляемое время synctest.
+	// Фиксированная календарная дата общей фикстуры здесь лежит в будущем.
+	login := loginGrant()
+	login.AuthTime = time.Now()
+	result, err := r.ceremony.CompleteAuthorization(t.Context(), intent, login)
 	require.NoError(t, err, "CompleteAuthorization отказал")
 	require.Len(t, result.Parameters["code"], 1, "НЕ ВЫПОЛНИЛОСЬ: кода нет")
 	return result.Parameters["code"][0]

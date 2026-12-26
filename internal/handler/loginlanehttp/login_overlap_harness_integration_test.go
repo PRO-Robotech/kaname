@@ -555,6 +555,10 @@ func (w overlapForceWriter) EmitAudit(ctx context.Context, ev outboxtypes.AuditE
 
 // Commit — точка З5: снятие, отсечка и событие положены, замок строки
 // личности держится.
+func (w overlapForceWriter) FinishForceLogout(ctx context.Context, op operations.Operation) error {
+	return w.inner.FinishForceLogout(ctx, op)
+}
+
 func (w overlapForceWriter) Commit(ctx context.Context) error {
 	if g := w.exit.gates.take(pointExitCommit); g != nil {
 		g.hold()

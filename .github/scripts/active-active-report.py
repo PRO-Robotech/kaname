@@ -25,6 +25,11 @@ MEASUREMENTS = {
     "five_per_second", "speedup", "five_vs_one_speedup", "five_vs_three_speedup",
 }
 SCALE = [1, 3, 5, 3, 1]
+THROUGHPUT_SCALE = (1, 3, 5, 1)
+THROUGHPUT_MEASUREMENTS = (
+    "cohort", "one_per_second", "three_per_second", "five_per_second",
+    "speedup", "five_vs_one_speedup", "five_vs_three_speedup",
+)
 OUTCOMES = {"registered", "rate_limited", "retry_after", "transient_http", "transport_error", "late_slot"}
 PHASES = {"queue_ms", "attempt_ms", "lock_wait_ms", "lock_hold_ms", "apply_ms"}
 DB_COUNTS = {"acknowledgements", "confirmed", "distinct_receipts", "unmatched", "recovered_receipts",
@@ -130,8 +135,12 @@ def check_database(data, metrics):
             "Failure observation counters disagree with confirmed receipts")
 
 
-def public_report(sha, checkout, metrics, load, benchmarks, database):
+def check_checkout(sha, checkout):
     require(re.fullmatch("[a-f0-9]{40}", sha) and sha == checkout, "Unexpected checkout")
+
+
+def public_report(sha, checkout, metrics, load, benchmarks, database):
+    check_checkout(sha, checkout)
     require(set(metrics) == COUNTS | MEASUREMENTS | {"scale"}, "Unknown or missing measurement")
     require(metrics["scale"] == SCALE and all(type(n) is int for n in metrics["scale"]), "Unexpected topology")
     require(all(type(metrics[k]) is int and metrics[k] >= 0 for k in COUNTS), "Invalid count")
@@ -230,10 +239,36 @@ def checked_rights_probe(probe, expected_counts, earliest, message, *, before=No
     return {key: probe[key] for key in expected_counts}
 
 
-def checked_evidence(read, metrics, rates, database, checkout):
-    """Recompute the rates, cross-check all five stages and export counts only."""
+def checked_stages(read, prefix, scale, installation, measurements=()):
+    window = binding_tool("window")
+    require(type(installation) is str and window.UID.fullmatch(installation),
+            "Missing installation identity for the measured workload")
+    counts = []
+    for index, (old, new) in enumerate(zip((1, *scale[:-1]), scale, strict=True)):
+        stage = f"{old}-{new}"
+        ready = read(f"{prefix}-ready-{stage}.json")
+        served = read(f"{prefix}-served-{stage}.json")
+        probe = read(f"{prefix}-probe-{stage}.json")
+        require(read(f"{prefix}-installation-{stage}.json") == installation,
+                "Workload used a different installation")
+        require(type(ready) is dict and len(ready) == new and served == ready
+                and all(window.POD.fullmatch(pod) and type(uid) is str and window.UID.fullmatch(uid)
+                        for pod, uid in ready.items()) and len(set(ready.values())) == new
+                and type(probe) is dict and probe == {"authorized_replicas": new}
+                and type(probe["authorized_replicas"]) is int,
+                "Missing or inconsistent authenticated API probes")
+        if index < len(measurements):
+            require(set(measurements[index]["pods"]) == set(ready), "Measured workers differ from authenticated pods")
+        if (old, new) == (5, 3):
+            require(ready == read("binding-window-topology.json")["initial_pods"],
+                    "The initial window topology changed after authentication")
+        counts.append({"replicas": new, "ready": len(ready), "authorized": probe["authorized_replicas"]})
+    return counts
+
+
+def checked_throughput(read, rates, checkout):
+    """Check the original population, every trial, and all early authenticated stages."""
     cohort, trial = binding_tool("cohort"), binding_tool("trial")
-    window, drain = binding_tool("window"), binding_tool("drain")
     measurements = [read(f"binding-trials-{n}.json") for n in (1, 3, 5)]
     installation = read("binding-early-installation-1-1.json")
     try:
@@ -244,9 +279,6 @@ def checked_evidence(read, metrics, rates, database, checkout):
         cohort.link_baseline(baseline, measurements)
     except (ValueError, trial.TrialDiagnosticsError) as exc:
         raise EvidenceRejected("Incomplete performance measurements") from exc
-    for name in ("cohort", "one_per_second", "three_per_second", "five_per_second",
-                 "speedup", "five_vs_one_speedup", "five_vs_three_speedup"):
-        require(metrics[name] == details[name], "Performance summary disagrees with database receipts")
     for size, raw, reported in zip((1, 3, 5), measurements, rates, strict=True):
         proof = details["topologies"][str(size)]
         require(raw["ids"] == reported["ids"]
@@ -255,34 +287,27 @@ def checked_evidence(read, metrics, rates, database, checkout):
                 and all(reported[name] == proof[name] for name in
                 ("replicas", "bindings", "workers", "concurrent", "rates", "median_per_second")),
                 "Trial results disagree with their summaries")
-    require(type(installation) is str and window.UID.fullmatch(installation),
-            "Missing installation identity for the measured workload")
+    stages = checked_stages(read, "binding-early", THROUGHPUT_SCALE, installation, measurements)
+    return details, stages, installation
 
-    def verify_stages(prefix, scale):
-        counts = []
-        for index, (old, new) in enumerate(zip((1, *scale[:-1]), scale, strict=True)):
-            stage = f"{old}-{new}"
-            ready = read(f"{prefix}-ready-{stage}.json")
-            served = read(f"{prefix}-served-{stage}.json")
-            probe = read(f"{prefix}-probe-{stage}.json")
-            require(read(f"{prefix}-installation-{stage}.json") == installation,
-                    "Workload used a different installation")
-            require(type(ready) is dict and len(ready) == new and served == ready
-                    and all(window.POD.fullmatch(pod) and type(uid) is str and window.UID.fullmatch(uid)
-                            for pod, uid in ready.items()) and len(set(ready.values())) == new
-                    and type(probe) is dict and probe == {"authorized_replicas": new}
-                    and type(probe["authorized_replicas"]) is int,
-                    "Missing or inconsistent authenticated API probes")
-            if prefix == "binding-early" and index < 3:
-                require(set(measurements[index]["pods"]) == set(ready), "Measured workers differ from authenticated pods")
-            if (old, new) == (5, 3):
-                require(ready == read("binding-window-topology.json")["initial_pods"],
-                        "The initial window topology changed after authentication")
-            counts.append({"replicas": new, "ready": len(ready), "authorized": probe["authorized_replicas"]})
-        return counts
 
-    early = verify_stages("binding-early", (1, 3, 5, 1))
-    counts = verify_stages("binding", SCALE)
+def public_throughput(sha, checkout, read):
+    check_checkout(sha, checkout)
+    rates = [read(f"binding-rate-{n}.json") for n in (1, 3, 5)]
+    details, stages, _ = checked_throughput(read, rates, checkout)
+    return {"report_type": "binding_throughput", "acceptance_complete": False, "head_sha": sha,
+            "measurements": {name: details[name] for name in THROUGHPUT_MEASUREMENTS},
+            "topologies": details["topologies"], "saturation": details["saturation"],
+            "throughput_authenticated": stages}
+
+
+def checked_evidence(read, metrics, rates, database, checkout):
+    """Recompute the rates, cross-check all five stages and export counts only."""
+    details, early, installation = checked_throughput(read, rates, checkout)
+    for name in THROUGHPUT_MEASUREMENTS:
+        require(metrics[name] == details[name], "Performance summary disagrees with database receipts")
+    window, drain = binding_tool("window"), binding_tool("drain")
+    counts = checked_stages(read, "binding", SCALE, installation)
     drained = drain.validate_public(read("binding-drained.json"))
     require(drained["initial_pairs"] == metrics["drained"], "Drain disagrees with the frozen inventory")
     observed = window.validate(read("binding-window.json"), metrics, database)
@@ -307,19 +332,24 @@ def checked_evidence(read, metrics, rates, database, checkout):
             "rights_rechecks": {"after_replacement": replacement_rights, "after_deletion": deletion_rights}}
 
 
-def main(source, destination):
+def main(source, destination, *, throughput=False):
+    workspace = source if throughput else source.parent
+
     def read(name):
-        return json.loads((source.parent / name).read_text(encoding="utf-8"))
+        return json.loads((workspace / name).read_text(encoding="utf-8"))
 
     database = metrics = None
     try:
         checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
-        database = read("binding-diagnostics.json")
-        metrics = read(source.name)
-        rates = [read(f"binding-rate-{n}.json") for n in (1, 3, 5)]
-        report = public_report(os.environ["GITHUB_SHA"], checkout, metrics, read("binding-load.json"), rates, database)
-        report.update(checked_evidence(read, metrics, rates, database, checkout))
-        report["oauth_quotas"] = public_quotas(checkout, read("binding-quota.json"))
+        if throughput:
+            report = public_throughput(os.environ["GITHUB_SHA"], checkout, read)
+        else:
+            database = read("binding-diagnostics.json")
+            metrics = read(source.name)
+            rates = [read(f"binding-rate-{n}.json") for n in (1, 3, 5)]
+            report = public_report(os.environ["GITHUB_SHA"], checkout, metrics, read("binding-load.json"), rates, database)
+            report.update(checked_evidence(read, metrics, rates, database, checkout))
+            report["oauth_quotas"] = public_quotas(checkout, read("binding-quota.json"))
         with destination.open("x", encoding="utf-8") as out:
             json.dump(report, out, allow_nan=False, sort_keys=True)
             out.write("\n")
@@ -329,6 +359,9 @@ def main(source, destination):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) == 4 and sys.argv[1] == "--throughput":
+        main(Path(sys.argv[2]), Path(sys.argv[3]), throughput=True)
+    elif len(sys.argv) == 3:
+        main(*(Path(arg) for arg in sys.argv[1:]))
+    else:
         sys.exit("Active-active evidence requires a source and a destination")
-    main(*(Path(arg) for arg in sys.argv[1:]))

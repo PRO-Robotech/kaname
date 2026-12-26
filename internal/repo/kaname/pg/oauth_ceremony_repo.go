@@ -35,9 +35,8 @@ package pg
 // Порт фундамента различает исходы предъявления, и различение стоит на строке,
 // а не на тексте отказа:
 //
-//   - строки нет вовсе либо она жива, но срок вышел → «записи нет»
-//     (`oauthceremony.ErrGrantNotFound` у выборки хранилищ). Отзыва не влечёт:
-//     истечение — не признак похищения;
+//   - код исчез, истёк либо его семейство отозвано → «записи нет»
+//     (`oauthceremony.ErrGrantNotFound` у хранилищ);
 //   - строка ПОГАШЕНА (обёрнута) → ПОВТОР. Кодом уже воспользовались, второй
 //     предъявитель — либо похититель, либо тот, у кого похитили, и различить их
 //     нельзя. Поэтому движок отзывает ВСЁ семейство (RFC 6819 §5.2.1.1):
@@ -420,9 +419,8 @@ func (r *OAuthCeremonyRepo) IssueAuthorizationCode(ctx context.Context, in NewAu
 	return nil
 }
 
-// lockFamilyOfCodeSQL — ЗАМОК, А НЕ ПРОВЕРКА. Оператор не читает состояния и ни
-// на что не влияет своим результатом: ноль строк — законный исход, разбираемый
-// ниже по нулю строк самого обмена.
+// lockFamilyOfCodeSQL захватывает семейство предъявленного кода. Его ID
+// связывает следующую блокировку с тем же семейством.
 //
 // # ЗАЧЕМ ОН СТОИТ ЗДЕСЬ И ПОЧЕМУ ЕГО НЕЛЬЗЯ СНЕСТИ
 //
@@ -445,13 +443,19 @@ func (r *OAuthCeremonyRepo) IssueAuthorizationCode(ctx context.Context, in NewAu
 // # ЭТО НЕ НАРУШАЕТ ban #10
 //
 // Условие сравнения-и-записи осталось ЦЕЛИКОМ в `UPDATE` ниже: здесь не
-// читается ни `active`, ни срок, ни живость семейства, и ни одно решение по
-// результату этого оператора не принимается. Пары «проверил, затем записал» тут
+// читается ни `active`, ни срок, ни живость семейства. Пары «проверил, затем записал» тут
 // нет — есть упорядочивание замков, которое движок иначе выстроить не может.
 const lockFamilyOfCodeSQL = `
-SELECT 1 FROM kaname.token_families
+SELECT id FROM kaname.token_families
  WHERE id = (SELECT family_id FROM kaname.authorization_codes WHERE code_digest = $1)
    FOR KEY SHARE`
+
+// Lock the code after its family. The expiry check starts a new statement
+// after both lock waits, even when a holder releases an unchanged row.
+const lockPresentedCodeSQL = `
+SELECT 1 FROM kaname.authorization_codes
+ WHERE code_digest = $1 AND family_id = $2
+   FOR NO KEY UPDATE`
 
 // exchangeCodeSQL — ТОТ САМЫЙ оператор: условие на прежнее состояние и возврат
 // затронутой строки. Стоит ОДНОЙ константой: второе написание разошлось бы с
@@ -467,10 +471,10 @@ SELECT 1 FROM kaname.token_families
 // проходит мимо.
 const exchangeCodeSQL = `
 UPDATE kaname.authorization_codes AS c
-   SET deactivated_at = now(), deactivated_reason = 'redeemed'
+   SET deactivated_at = statement_timestamp(), deactivated_reason = 'redeemed'
  WHERE c.code_digest = $1
    AND c.active
-   AND c.expires_at > now()
+   AND c.expires_at > statement_timestamp()
    AND NOT ` + codeSessionCutOffSQL + `
 RETURNING EXISTS (SELECT FROM kaname.human_sessions s
                   WHERE s.id=c.session_id AND ` + ceremonyScopeSQL + `)`
@@ -486,14 +490,11 @@ RETURNING EXISTS (SELECT FROM kaname.human_sessions s
 //
 // # ПОЧЕМУ READ COMMITTED
 //
-// Одноинструкционное погашение держит строчный замок, и проигравший, СТОЯВШИЙ
-// на строке победителя, после фиксации победителя перепроверяет условие `WHERE`
-// по НОВОЙ версии строки: код уже неактивен — затронуто ноль строк. Ноль строк
-// разбирает `adjudicatePresented` в той же транзакции и отдаёт порту фундамента
-// нулём, а движок читает его одновременным ПОВТОРОМ (LINE-A-1-13, LINE-A-1-17).
-// Перепроверку по новой версии делает ТОЛЬКО этот уровень: при REPEATABLE READ
-// и SERIALIZABLE движок ту же строку не перепроверяет, а отказывает транзакции
-// целиком (40001), и разбору нуля строк вход не достаётся вовсе.
+// Проигравший, стоявший на строке победителя, проверяет состояние кода по
+// новой версии после ожидания. Только ранее погашенный код даёт ноль строк:
+// движок читает его одновременным повтором (LINE-A-1-13, LINE-A-1-17).
+// При REPEATABLE READ и SERIALIZABLE изменение строки после первого чтения
+// могло бы завершить транзакцию отказом сериализации (40001).
 //
 // Устройство то же у остальных писателей, и потому решение одно на всех:
 // оборот токена обновления (единица работы хранилищ открывается этим же
@@ -589,15 +590,9 @@ func insertRefreshTokenTx(ctx context.Context, tx pgx.Tx, digest string, c domai
 	return nil
 }
 
-// ConsumeAuthorizationCode гасит код — ТЕМ ЖЕ оператором, что обмен
-// (`exchangeCodeSQL`), после замка семейства (`lockFamilyOfCodeSQL`), на
-// названном уровне (`ceremonyWriterTx()`). Возвращает число погашенных строк:
-// 1 — погасил этот вызов; 0 — условие не выполнилось (уже погашен, истёк либо
-// семейство отозвано). Разбор нуля — забота вызывающего: у церемонии
-// фундамента (`oauth_ceremony_vaults.go`) повтор узнаётся выборкой кода, а ноль
-// строк после живой выборки — одновременный повтор (контракт
-// `oauthceremony.AuthorizationCodeVault`).
-//
+// ConsumeAuthorizationCode гасит код после замков семейства и кода на
+// READ COMMITTED. Возвращает 1 для состоявшегося погашения и 0 без ошибки
+// только если код уже погасил другой вызов. Недоступный грант даёт ошибку.
 // Первого поколения обновляющего токена здесь нет, и это не сокращение: движок
 // фундамента гасит код при ПРЕДЪЯВЛЕНИИ, до сверки доказательства, а пару
 // кладёт позже, своей единицей работы (`CeremonyVaults.StoreRefreshToken`).
@@ -620,24 +615,29 @@ func (r *OAuthCeremonyRepo) ConsumeAuthorizationCode(ctx context.Context, digest
 	return consumed, nil
 }
 
-// consumeCodeTx — погашение кода в транзакции вызывающего: замок семейства
-// ПЕРВЫМ (`lockFamilyOfCodeSQL`, порядок «родитель → ребёнок»), затем оператор
-// обмена (`exchangeCodeSQL`). Число погашенных строк — 1 либо 0.
-//
-// Ноль строк от ОТСЕЧКИ СУБЪЕКТА — не ноль, а отказ
-// `domain.ErrCeremonySubjectCutOff`: ноль строк у порта фундамента — повтор, и
-// повтор отзывает семейство, а журнал назвал бы атакой отзыв доступа. Причина
-// читается ТЕМ ЖЕ предикатом, что в условии (`codeRefusalSQL`), в той же
-// транзакции — второй связи из пула погашение не берёт.
+// consumeCodeTx checks the code under the same family and child locks that
+// protect consumption. Revoking the family deactivates the code without
+// redeeming it, so only the redemption marker signals replay.
 func consumeCodeTx(ctx context.Context, tx pgx.Tx, digest string) (int64, error) {
-	if _, err := tx.Exec(ctx, lockFamilyOfCodeSQL, digest); err != nil {
+	var familyID string
+	err := tx.QueryRow(ctx, lockFamilyOfCodeSQL, digest).Scan(&familyID)
+	if stderrors.Is(err, pgx.ErrNoRows) {
+		return 0, domain.ErrCeremonyCodeUnavailable
+	}
+	if err != nil {
 		return 0, wrapPgErr(err, "TokenFamily", "")
 	}
-	// The digest is unique. Both callers roll back on error, before any
-	// issuance savepoint. Never return zero rows for a suspended account:
-	// the exchange engine would treat that as replay and revoke the family.
+	locked, err := tx.Exec(ctx, lockPresentedCodeSQL, digest, familyID)
+	if err != nil {
+		return 0, wrapPgErr(err, "AuthorizationCode", "")
+	}
+	if locked.RowsAffected() == 0 {
+		return 0, domain.ErrCeremonyCodeUnavailable
+	}
+
+	// Both callers roll back on error, before any issuance savepoint.
 	var allowed bool
-	err := tx.QueryRow(ctx, exchangeCodeSQL, digest).Scan(&allowed)
+	err = tx.QueryRow(ctx, exchangeCodeSQL, digest).Scan(&allowed)
 	if err == nil {
 		if !allowed {
 			return 0, domain.ErrCeremonyScopeInactive
@@ -647,26 +647,26 @@ func consumeCodeTx(ctx context.Context, tx pgx.Tx, digest string) (int64, error)
 	if !stderrors.Is(err, pgx.ErrNoRows) {
 		return 0, wrapPgErr(err, "AuthorizationCode", "")
 	}
-	why, familyID, err := adjudicatePresented(ctx, tx, codeRefusalSQL, digest, "AuthorizationCode")
-	if err != nil {
-		return 0, err
+	var redeemed, cutOff bool
+	if err := tx.QueryRow(ctx, codeRefusalSQL, digest).Scan(&redeemed, &cutOff); err != nil {
+		return 0, wrapPgErr(err, "AuthorizationCode", "")
 	}
-	if why == presentedCutOff {
+	switch {
+	case redeemed:
+		return 0, nil
+	case cutOff:
 		return 0, fmt.Errorf("%w: family %s", domain.ErrCeremonySubjectCutOff, familyID)
+	default:
+		return 0, domain.ErrCeremonyCodeUnavailable
 	}
-	return 0, nil
 }
 
 // presentedRefusal — чем предъявленная строка не прошла условную запись
 // погашения либо оборота. Корзины «прочее» нет: пятая причина на этой схеме —
 // расхождение условия и разбора, и она названа своим значением.
 //
-// Вызывающие различают ОДНУ причину — отсечку (`consumeCodeTx`,
-// `refuseCutOffRefresh`): она отказ «записи нет», а не ноль строк. Прочие
-// уходят порту фундамента нулём строк, и движок читает его одновременным
-// повтором. Разбор нужен и им: без него неактивная строка отрезанной сессии
-// читалась бы отсечкой, и повтор остался бы без отзыва (порядок —
-// `adjudicatePresented`).
+// Разбор относится к ротации токенов обновления. Отсечка возвращается
+// вызывающему как отказ гранта, остальные причины дают ноль строк.
 type presentedRefusal int
 
 const (
@@ -677,12 +677,11 @@ const (
 	presentedDiverged                         // жива, в сроке и не отрезана — условие и разбор разошлись
 )
 
-// codeRefusalSQL, refreshRefusalSQL — разбор нуля строк условной записи: те же
-// признаки, что в её условии, и тот же предикат отсечки. Читает их транзакция
-// решающей записи: второй связи из пула разбор не берёт.
+// The code is already locked. The redemption marker and cutoff distinguish
+// replay from refusal after its conditional write affected no rows.
 const (
 	codeRefusalSQL = `
-SELECT c.active, ` + codeSessionCutOffSQL + `, c.expires_at <= now(), c.family_id
+SELECT c.deactivated_at IS NOT NULL, ` + codeSessionCutOffSQL + `
   FROM kaname.authorization_codes c
  WHERE c.code_digest = $1`
 	refreshRefusalSQL = `

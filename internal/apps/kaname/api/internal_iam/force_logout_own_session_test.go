@@ -62,6 +62,8 @@ func snapshotOf(ctx context.Context) ctxSnapshot {
 // оператор на истёкшем сроке, зеленил бы ровно тот дефект, который пробы ниже
 // ловят.
 type recordingOwnWriter struct {
+	ops     *recordingForceLogoutOps
+	pending operations.Operation
 	// Сценарий.
 	ended     int
 	endErr    error
@@ -135,6 +137,11 @@ func (w *recordingOwnWriter) EmitAudit(ctx context.Context, ev outboxtypes.Audit
 	return nil
 }
 
+func (w *recordingOwnWriter) FinishForceLogout(ctx context.Context, op operations.Operation) error {
+	w.pending = op
+	return ctx.Err()
+}
+
 func (w *recordingOwnWriter) Commit(ctx context.Context) error {
 	w.calls = append(w.calls, "commit")
 	if w.onCommit != nil {
@@ -146,6 +153,9 @@ func (w *recordingOwnWriter) Commit(ctx context.Context) error {
 	}
 	if w.commitErr != nil {
 		return w.commitErr
+	}
+	if err := w.ops.finish(ctx, w.pending); err != nil {
+		return err
 	}
 	w.committed = true
 	return nil
@@ -162,6 +172,7 @@ func (w *recordingOwnWriter) Rollback(context.Context) error {
 // ПОПЫТКА открыть оставляет в `opens` состояние своего контекста; на
 // законченном контексте открытие отказывает, как отказывает пул.
 type recordingOwnSessions struct {
+	ops       *recordingForceLogoutOps
 	script    []*recordingOwnWriter
 	opened    []*recordingOwnWriter
 	opens     []ctxSnapshot
@@ -182,6 +193,7 @@ func (r *recordingOwnSessions) ForceLogoutWriter(ctx context.Context, subject do
 	if i := len(r.opened); i < len(r.script) {
 		w = r.script[i]
 	}
+	w.ops = r.ops
 	r.opened = append(r.opened, w)
 	return w, nil
 }
@@ -193,6 +205,7 @@ func ownSessionsScripted(writers ...*recordingOwnWriter) *recordingOwnSessions {
 
 func ownSessionHandler(own *recordingOwnSessions) (*Handler, *recordingForceLogoutOps) {
 	ops := &recordingForceLogoutOps{}
+	own.ops = ops
 	h := NewHandler(NewLookupSubjectUseCase(nil), nil).
 		WithAdminChecker(&fakeForceLogoutChecker{allow: true}).
 		WithOperations(ops).

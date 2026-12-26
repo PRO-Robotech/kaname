@@ -6,6 +6,7 @@ package tokensigner_test
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -49,6 +50,25 @@ func TestSign_UsesReplacementKeyFromTheSnapshotAfterCutoffWait(t *testing.T) {
 	require.Equal(t, 2, reads)
 	require.Equal(t, next.KID, tok.KID)
 	require.Equal(t, nextSecond, tok.IssuedAt)
+}
+
+func TestSign_CutoffWaitGuardRefusesWithoutWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		at := time.Date(2026, 10, 7, 9, 37, 12, 500_000_000, time.UTC)
+		material := newMaterial(t, "kaname-guarded-cutoff")
+		reads := 0
+		signer := snapshotSigner(t, time.Second, func(context.Context) (tokensigner.SigningSnapshot, error) {
+			reads++
+			return tokensigner.SigningSnapshot{Material: material, TakenAt: at}, nil
+		})
+		ctx := tokensigner.WithCutoffWaitGuard(context.Background(), func() bool { return false })
+		start := time.Now()
+		token, err := signer.Sign(ctx, afterRequest(at))
+		require.ErrorIs(t, err, tokensigner.ErrIssueMomentNotAfterCutoff)
+		require.True(t, token.Token == "")
+		require.Equal(t, 1, reads, "the guarded call takes a single fresh snapshot")
+		require.Zero(t, time.Since(start), "the guarded call refuses before creating a timer")
+	})
 }
 
 func TestSign_DoesNotReturnAResultAfterItsSnapshotWindow(t *testing.T) {

@@ -47,13 +47,16 @@ var (
 	// а право завести новую.
 	ErrCeremonySessionNotLive = errors.New("ceremony session: not live")
 
+	// ErrCeremonyCodeUnavailable means the code is missing, expired or its
+	// family is revoked. None of these outcomes proves that it was redeemed.
+	ErrCeremonyCodeUnavailable = errors.New("ceremony authorization code: unavailable")
+
 	// ErrCeremonyScopeInactive leaves a previously issued code and family
 	// untouched. The account bound to this session is unavailable for use.
 	ErrCeremonyScopeInactive = errors.New("ceremony session: account scope inactive")
 
-	// ErrCeremonySubjectCutOff — предъявленная строка (код либо токен
-	// обновления) есть, активна и в сроке, но сессия, в которой она выдана,
-	// аутентифицирована НЕ ПОЗЖЕ отсечки своего субъекта
+	// ErrCeremonySubjectCutOff — предъявленный код или токен обновления
+	// отвергнут из-за времени входа его сессии: оно НЕ ПОЗЖЕ отсечки субъекта
 	// (`user_token_revocations.revoke_before`).
 	//
 	// Исход ПРЕДЪЯВЛЕНИЯ, и у порта фундамента своего слова у него нет: это не

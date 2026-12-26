@@ -17,6 +17,7 @@ package ceremonyport_test
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -97,4 +98,69 @@ func TestIssue_TokenIssuedAfterTheCutoffInAnEarlierSecondIsNotDelayed(t *testing
 	require.False(t, revoked, "токен, выпущенный в секунду после отсечки, жив")
 	require.Equal(t, cutoff.Truncate(time.Second).Add(time.Second).Unix(), iat.Unix(),
 		"момент выпуска — секунда вызова: ожидания нет")
+}
+
+// A ForceLogout can take its timestamp, wait for the person row and commit
+// after a later login has already exchanged its code. The issuer sees the
+// preceding cutoff. Presentation on another replica sees the committed one.
+func TestIssue_LaterLoginSurvivesDelayedCutoff(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		login time.Duration
+		at    time.Duration
+	}{
+		{"one-microsecond-later", 250*time.Millisecond + time.Microsecond, 320 * time.Millisecond},
+		{"last-microsecond", time.Second - time.Microsecond, time.Second - time.Microsecond},
+		{"exact-second", time.Second, time.Second},
+		{"next-second", time.Second + time.Microsecond, 2 * time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				origin := time.Now()
+				second := testAuthTime.Add(time.Hour).UTC().Truncate(time.Second)
+				clock := func() time.Time { return second.Add(test.at + time.Since(origin)) }
+				ring := newKeyRing(t, testKID)
+				records := &issuanceLog{}
+				preceding := cutoffRule{cutoff: second.Add(-time.Second)}
+				issuer, err := ceremonyport.NewAccessTokens(newSigner(t, ring, clock), ring, records, preceding)
+				require.NoError(t, err)
+				grant := grantWithin(clock().Add(10 * time.Minute))
+				grant.Session.AuthTime = second.Add(test.login)
+				token, err := issuer.IssueAccessToken(t.Context(), grant)
+				require.NoError(t, err)
+				_, claims := unverifiedClaims(t, token.Token)
+				committed := cutoffRule{cutoff: second.Add(250 * time.Millisecond)}
+				require.True(t, committed.cutoff.Before(grant.Session.AuthTime))
+				revoked, err := tokenrevocation.Revoked(t.Context(), committed, claims)
+				require.NoError(t, err)
+				require.False(t, revoked, "the earlier cutoff invalidated a later login")
+				require.Len(t, records.all(), 1)
+				require.Equal(t, clock().Truncate(time.Second), token.IssuedAt)
+				require.Equal(t, max(time.Duration(0), time.Second-test.at), time.Since(origin))
+				equal := cutoffRule{cutoff: token.IssuedAt}
+				revoked, err = tokenrevocation.Revoked(t.Context(), equal, claims)
+				require.NoError(t, err)
+				require.True(t, revoked, "a later cutoff must still include the issue second")
+			})
+		})
+	}
+}
+
+func TestIssue_LoginSecondWaitHonorsCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		origin := time.Now()
+		login := testAuthTime.Add(time.Hour + 10*time.Millisecond)
+		clock := func() time.Time { return login.Add(time.Since(origin)) }
+		records := &issuanceLog{}
+		issuer := newRecordingAccessTokens(t, newKeyRing(t, testKID), clock, records)
+		grant := grantWithin(login.Add(10 * time.Minute))
+		grant.Session.AuthTime = login
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		token, err := issuer.IssueAccessToken(ctx, grant)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Zero(t, token)
+		require.Empty(t, records.all())
+		require.Equal(t, 50*time.Millisecond, time.Since(origin))
+	})
 }

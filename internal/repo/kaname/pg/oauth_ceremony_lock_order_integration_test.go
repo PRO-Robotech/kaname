@@ -323,16 +323,15 @@ func TestOAuthExchangeTakesTheFamilyBeforeTheChild(t *testing.T) {
 
 	// ВОТ УТВЕРЖДЕНИЕ: стоя на семействе, обмен НЕ ДЕРЖИТ РЕБЁНКА.
 	//
-	// `RowExclusiveLock` на `authorization_codes` берётся первым же `UPDATE`
-	// строки кода. Если он уже захвачен ТЕМ ЖЕ backend'ом, значит обмен успел
-	// тронуть ребёнка раньше родителя — то есть идёт встречным порядком.
+	// Замок строки кода даёт RowShareLock на таблице, UPDATE даёт
+	// RowExclusiveLock. Ни один из режимов не должен быть взят перед семьёй.
 	var childHeld bool
 	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT EXISTS (
 		  SELECT 1 FROM pg_locks l
 		   WHERE l.pid = $1 AND l.granted
 		     AND l.relation = 'kaname.authorization_codes'::regclass
-		     AND l.mode = 'RowExclusiveLock')`, waiterPID).Scan(&childHeld))
+		     AND l.mode IN ('RowShareLock', 'RowExclusiveLock'))`, waiterPID).Scan(&childHeld))
 	require.False(t, childHeld,
 		"обмен, стоящий на семействе, НЕ ДОЛЖЕН держать захвата на строке кода: "+
 			"захват на ребёнке раньше родителя — это и есть встречный порядок, "+

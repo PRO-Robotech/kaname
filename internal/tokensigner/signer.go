@@ -439,6 +439,41 @@ func parsePrivateKey(alg domain.SigningAlgorithm, pemBytes []byte) (any, error) 
 	}
 }
 
+type cutoffWaitGuardKey struct{}
+
+// WithCutoffWaitGuard supplies the check for whether signing may wait for a
+// later second. A request that owns a transaction must obtain a fresh snapshot
+// and either sign immediately or return the usual cutoff error.
+func WithCutoffWaitGuard(ctx context.Context, canWait func() bool) context.Context {
+	return context.WithValue(ctx, cutoffWaitGuardKey{}, canWait)
+}
+
+// WaitForIssueSecond waits at most one second based on a clock sample. The
+// receiver's monotonic clock only schedules the timer. Issuance must still
+// confirm the boundary using a fresh sample from the signing source.
+func WaitForIssueSecond(ctx context.Context, after, sampledAt, receivedAt time.Time) error {
+	if after.IsZero() || sampledAt.Truncate(time.Second).After(after) {
+		return nil
+	}
+	wait := after.Truncate(time.Second).Add(time.Second).Sub(sampledAt)
+	if wait > cutoffWaitCeiling {
+		return fmt.Errorf("%w: cutoff %s is %s ahead of the issue moment %s",
+			ErrIssueMomentNotAfterCutoff, after.UTC().Format(time.RFC3339Nano), wait, sampledAt.Format(time.RFC3339Nano))
+	}
+	if remaining := wait - time.Since(receivedAt); remaining > 0 {
+		timer := time.NewTimer(remaining)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: waiting for the second after the cutoff: %w", ErrIssueMomentNotAfterCutoff, err)
+	}
+	return nil
+}
+
 // issueSnapshot берёт ключ для секунды выпуска строго позже отсечки. После
 // ожидания перечитывается и ключ: сосед мог успеть передать подпись.
 func (s *Signer) issueSnapshot(ctx context.Context, after time.Time) (SigningSnapshot, error) {
@@ -449,21 +484,15 @@ func (s *Signer) issueSnapshot(ctx context.Context, after time.Time) (SigningSna
 	if after.IsZero() || snapshot.TakenAt.Truncate(time.Second).After(after) {
 		return snapshot, nil
 	}
-	wait := after.Truncate(time.Second).Add(time.Second).Sub(snapshot.TakenAt)
-	if wait > cutoffWaitCeiling {
-		return SigningSnapshot{}, fmt.Errorf("%w: cutoff %s is %s ahead of the issue moment %s",
-			ErrIssueMomentNotAfterCutoff, after.UTC().Format(time.RFC3339Nano), wait, snapshot.TakenAt.Format(time.RFC3339Nano))
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return SigningSnapshot{}, fmt.Errorf("%w: waiting for the second after the cutoff: %w", ErrIssueMomentNotAfterCutoff, ctx.Err())
-	case <-timer.C:
-	}
-	snapshot, err = s.readSnapshot(ctx)
-	if err != nil {
-		return SigningSnapshot{}, err
+	canWait, _ := ctx.Value(cutoffWaitGuardKey{}).(func() bool)
+	if canWait == nil || canWait() {
+		if err := WaitForIssueSecond(ctx, after, snapshot.TakenAt, time.Now()); err != nil {
+			return SigningSnapshot{}, err
+		}
+		snapshot, err = s.readSnapshot(ctx)
+		if err != nil {
+			return SigningSnapshot{}, err
+		}
 	}
 	if !snapshot.TakenAt.Truncate(time.Second).After(after) {
 		return SigningSnapshot{}, fmt.Errorf("%w: the source moment %s is still not after the cutoff %s",

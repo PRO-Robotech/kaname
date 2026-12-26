@@ -175,6 +175,15 @@ func (a *AccessTokens) IssueAccessToken(ctx context.Context, grant oauthceremony
 		return oauthceremony.IssuedAccessToken{}, fmt.Errorf("ceremonyport: %w: %v", domain.ErrGrantRuleUndecidable, verr)
 	}
 
+	// ForceLogout выбирает отсечку до захвата строки пользователя. Если
+	// более поздний вход уже завершился, эта отсечка ещё может быть не видна.
+	// iat с точностью до секунды должен быть не раньше самого входа и строго
+	// позже видимой отсечки. IssuedAfter задаёт строгую нижнюю границу.
+	issueAfter := cutoff
+	if loginFloor := grant.Session.AuthTime.Add(-time.Nanosecond); loginFloor.After(issueAfter) {
+		issueAfter = loginFloor
+	}
+
 	claims := map[string]any{
 		"client_id": grant.ClientID,
 		// Вид и идентификатор принципала — обязательная пара читателя
@@ -204,7 +213,7 @@ func (a *AccessTokens) IssueAccessToken(ctx context.Context, grant oauthceremony
 		// `iat` — строго позже отсечки, по которой судила выдача (kaname#684):
 		// сессия, вошедшая после отсечки в ту же секунду, иначе получила бы
 		// токен, отвергнутый первым предъявлением.
-		IssuedAfter: cutoff,
+		IssuedAfter: issueAfter,
 		Claims:      claims,
 	})
 	if err != nil {

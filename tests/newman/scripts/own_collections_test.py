@@ -32,24 +32,33 @@ def own_job():
     return workflow["jobs"]["chart-own"]
 
 
-def required_active_active_report_upload(job):
-    name = "kaname-active-active-${{ github.sha }}"
+def required_active_active_report_upload(job, report="kaname-active-active"):
+    name = report + "-${{ github.sha }}"
     uploads = [step for step in job["steps"] if step.get("with", {}).get("name") == name]
     assert len(uploads) == 1
     upload = uploads[0]
     assert upload["if"] == "matrix.half == 'keys'" and not upload.get("continue-on-error")
     assert upload["uses"].startswith("actions/upload-artifact@")
-    assert upload["with"]["path"] == "${{ runner.temp }}/kaname-active-active.json"
+    assert upload["with"]["path"] == "${{ runner.temp }}/" + report + ".json"
     assert upload["with"]["if-no-files-found"] == "error"
     return upload
 
 
-@pytest.mark.parametrize("gate", [False, "matrix.half == 'keys' && false"])
-def test_active_active_rejects_disabled_report_publication(own_job, gate):
+@pytest.mark.parametrize("gate", [False, "matrix.half == 'keys' && false", "unsafe-path", "optional", "ignore-error"])
+@pytest.mark.parametrize("report", ["kaname-active-active", "kaname-binding-throughput"])
+def test_active_active_rejects_disabled_report_publication(own_job, gate, report):
     mutated = deepcopy(own_job)
-    required_active_active_report_upload(mutated)["if"] = gate
+    upload = required_active_active_report_upload(mutated, report)
+    if gate == "unsafe-path":
+        upload["with"]["path"] = "${{ env.KANAME_KIND_WORKDIR }}/**"
+    elif gate == "optional":
+        upload["with"]["if-no-files-found"] = "warn"
+    elif gate == "ignore-error":
+        upload["continue-on-error"] = True
+    else:
+        upload["if"] = gate
     with pytest.raises(AssertionError):
-        required_active_active_report_upload(mutated)
+        required_active_active_report_upload(mutated, report)
 
 
 PAIRED_PG = {
@@ -193,6 +202,29 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "TestSessionEndingWritersRevokeWhatTheSessionHolds",
                  "TestEveryMomentComparedWithTheCutoffComesFromTheSharedClock",
                  "TestSigningSnapshotCensusInjection",
+                 "TestTokenLane_PKCEConsumptionRefusalsKeepTheirHTTPContract",
+                 "TestOAuthPairSurvivesDelayedForceLogoutAcrossReplicas",
+                 "TestForceLogoutAdmittedReceiptAgreesWithTeardown",
+                 "TestForceLogoutCanceledWriterOpenRequiresConfirmedRollback",
+                 "TestIssue_LaterLoginSurvivesDelayedCutoff",
+                 "TestOAuthCodeExchangeWaitRechecksCutoffAndPKCE",
+                 "TestOAuthCodeExchangeExpiryIsNotReplay",
+                 "TestOAuthCodeExchangeConcurrentLiveCodeStillSignalsReplay",
+                 "TestIssue_LoginSecondWaitHonorsCancellation",
+                 "TestIssue_TokenIssuedAfterTheCutoffInTheSameSecondIsNotRevoked",
+                 "TestIssue_TokenIssuedAfterTheCutoffInAnEarlierSecondIsNotDelayed",
+                 "TestClientSecrets_WaitForAPlaceIsBoundedByTheOperationNotThePort",
+                 "TestSign_CutoffWaitGuardRefusesWithoutWaiting",
+                 "TestSigningKey_AbortedAccessIssuanceHasNoCommittedRecord",
+                 "TestOAuthCodeExchangeSurvivesDelayedSubjectCutoff",
+                 "TestOAuthCodeExchangeWaitLeavesPoolAndRowsFree",
+                 "TestOAuthCodeExchangeCanceledWaitPreservesTheCode",
+                 "TestOAuthCodeExchangeWaitHonorsForceLogout",
+                 "TestOAuthCodeExchangeWaitRefusesRevokedFamily",
+                 "TestCeremonyVaults_ConcurrentConsumptionWaitsForTheWinnersIssuance",
+                 "TestOAuthFamilyRevocationDoesNotDeadlockWithIssuance",
+                 "TestOAuthExchangeTakesTheFamilyBeforeTheChild",
+                 "TestOAuthRotationTakesTheFamilyBeforeTheChild",
                  "TestSigningSnapshotPreservesDatabaseIssueMoment"):
         assert name in boundary.split(")", 1)[0].split()
     assert 'echo "${boundary[*]}"' in boundary
@@ -201,6 +233,19 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert 'for name in "${boundary[@]}"' in boundary and '--- PASS: $name (' in boundary
     assert "for scenario in zero older-and-equal" in boundary
     assert "TestForceLogoutRespectsLoginMomentAcrossTheSessionLock/$scenario (" in boundary
+    assert "./internal/tokensigner ./internal/ceremonyport ./internal/handler/ceremonyhttp" in boundary
+    for check, scenarios in {
+        "TestTokenLane_PKCEConsumptionRefusalsKeepTheirHTTPContract": "code-unavailable session-cutoff storage-failed port-deadline",
+        "TestForceLogoutAdmittedReceiptAgreesWithTeardown": "completed canceled partial canceled-partial lost-ack lost-partial-ack cancel-at-commit cancel-at-partial-commit cancel-after-abort cancel-after-partial-abort",
+        "TestForceLogoutCanceledWriterOpenRequiresConfirmedRollback": "confirmed-allows-partial-outcome unconfirmed-stops-before-fallback",
+        "TestIssue_LaterLoginSurvivesDelayedCutoff": "one-microsecond-later last-microsecond exact-second next-second",
+        "TestOAuthCodeExchangeWaitRechecksCutoffAndPKCE": "cutoff-published-during-wait invalid-pkce-still-consumes-code",
+        "TestOAuthCodeExchangeExpiryIsNotReplay": "before-transaction while-waiting-on-code-row deleted-before-transaction",
+        "TestOAuthCodeExchangeConcurrentLiveCodeStillSignalsReplay": "RC S",
+    }.items():
+        assert (f'for scenario in {scenarios}; do\n'
+                f'  grep -Fq -- "--- PASS: {check}/$scenario (" "$log"\n'
+                'done') in boundary
     assert "if grep -Fq -- '--- SKIP:'" in boundary
     for probe in ("TestReplicaReadinessRejectsUnknownMigration",
                   "TestPublishedOrphanScopeSweepRefreshesWriterGeneration",
@@ -745,6 +790,14 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         'binding_start_rights "$environment" delete || exit 1') < window.index("binding_scale 1 || exit 1")
     assert "--deleted-binding-state" in distribution and "drain.before_scale(site, deleted_binding=" in active
     [seed] = [s for s in steps if ".github/scripts/stand-operator.sh seed-stored-value" in s.get("run", "")]
+    early = required("active-active-report.py --throughput")
+    assert early["run"].splitlines() == [
+        "python3 -B .github/scripts/active-active-report.py --throughput \\",
+        '  "$KANAME_KIND_WORKDIR" "$RUNNER_TEMP/kaname-binding-throughput.json"',
+    ]
+    early_upload = required_active_active_report_upload(own_job, "kaname-binding-throughput")
+    [newman] = [s for s in steps if s.get("env", {}).get("OWN_HALF") == "${{ matrix.half }}"]
+    assert steps.index(seed) < steps.index(early) < steps.index(early_upload) < steps.index(newman) < steps.index(history)
     assert not seed.get("if") and not seed.get("continue-on-error")
     assert 'binding-baseline.py" || exit 76' in fixture and "product binding-throughput || exit 76" in fixture
     assert "76)" in seed["run"] and "Сверка и скорость пересчёта привязок" in seed["run"]

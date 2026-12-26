@@ -118,6 +118,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/tokensigner"
 )
 
 // CeremonyVaults — хранилища церемонии фундамента над записью церемонии.
@@ -130,6 +131,8 @@ type CeremonyVaults struct {
 	// familyTTL — срок семейства от первой выдачи: слагаемое границы семейства
 	// при сборке гранта из записи.
 	familyTTL time.Duration
+
+	waitForCodeIssueSecond func(context.Context, time.Time, time.Time, time.Time) error
 }
 
 var (
@@ -150,7 +153,13 @@ func NewCeremonyVaults(pool *pgxpool.Pool, familyTTL time.Duration) (*CeremonyVa
 	case familyTTL <= 0:
 		return nil, stderrors.New("ceremony vaults: the refresh token family lifespan is not a positive duration")
 	}
-	return &CeremonyVaults{repo: NewOAuthCeremonyRepo(pool), pool: pool, scopes: domain.CeremonyScopes(), familyTTL: familyTTL}, nil
+	return &CeremonyVaults{
+		repo:                   NewOAuthCeremonyRepo(pool),
+		pool:                   pool,
+		scopes:                 domain.CeremonyScopes(),
+		familyTTL:              familyTTL,
+		waitForCodeIssueSecond: tokensigner.WaitForIssueSecond,
+	}, nil
 }
 
 // ── Единица работы ──────────────────────────────────────────────────────────
@@ -184,8 +193,18 @@ const issuanceSavepoint = "ceremony_issuance"
 type ceremonyRequest struct {
 	mu sync.Mutex
 	tx pgx.Tx
+	// issueMoment is only a timer hint for this request's live code. The
+	// consume statement and the issuer make their own decisions.
+	issueMoment *codeIssueMoment
 	// done — транзакция закреплена единицей работы либо урегулирована.
 	done bool
+}
+
+type codeIssueMoment struct {
+	signature  string
+	issueAfter time.Time
+	sampledAt  time.Time
+	receivedAt time.Time
 }
 
 // open — транзакция запроса, если она открыта и не закреплена.
@@ -217,7 +236,12 @@ func requestTx(ctx context.Context) (pgx.Tx, bool) {
 // после операции и ДО ответа клиенту.
 func (v *CeremonyVaults) OpenRequest(ctx context.Context) (context.Context, func(context.Context) error) {
 	rq := &ceremonyRequest{}
-	return context.WithValue(ctx, ceremonyRequestKey{}, rq), func(ctx context.Context) (err error) {
+	ctx = context.WithValue(ctx, ceremonyRequestKey{}, rq)
+	ctx = tokensigner.WithCutoffWaitGuard(ctx, func() bool {
+		_, open := rq.open()
+		return !open
+	})
+	return ctx, func(ctx context.Context) (err error) {
 		defer func() { err = iamerr.OnEndedCall(ctx, err) }()
 		rq.mu.Lock()
 		defer rq.mu.Unlock()
@@ -423,7 +447,9 @@ SELECT c.family_id, c.client_id, c.user_id, c.session_id, c.scope, c.redirect_ur
        c.deactivated_at IS NOT NULL,
        (c.active AND c.expires_at > now() AND NOT ` + sessionCutOffBySubjectSQL + `),
        f.acr, f.created_at, s.authenticated_at, s.expires_at,
-       ic.audiences
+       ic.audiences,
+       CASE WHEN s.ended_at IS NULL AND s.expires_at > now() AND f.revoked_at IS NULL
+            THEN clock_timestamp() END
   FROM kaname.authorization_codes c
   JOIN kaname.token_families f ON f.id = c.family_id
   JOIN kaname.human_sessions s ON s.id = c.session_id
@@ -447,11 +473,13 @@ func (v *CeremonyVaults) FetchAuthorizationCode(ctx context.Context, signature s
 		method         string
 		codeExpiry     time.Time
 		consumed, live bool
+		sampledAt      *time.Time
 	)
 	err = v.querier(ctx).QueryRow(ctx, fetchCodeSQL, signature).Scan(
 		&row.familyID, &row.clientID, &row.userID, &row.sessionID, &row.scope, &redirect,
 		&challenge, &method, &codeExpiry, &consumed, &live,
-		&row.acr, &row.createdAt, &row.authTime, &row.sessionExpiresAt, &row.audiences)
+		&row.acr, &row.createdAt, &row.authTime, &row.sessionExpiresAt, &row.audiences, &sampledAt)
+	receivedAt := time.Now()
 	if stderrors.Is(err, pgx.ErrNoRows) {
 		return oauthceremony.AuthorizationCodeRecord{}, oauthceremony.ErrGrantNotFound
 	}
@@ -470,6 +498,14 @@ func (v *CeremonyVaults) FetchAuthorizationCode(ctx context.Context, signature s
 		return rec, oauthceremony.ErrAuthorizationCodeConsumed
 	case !live:
 		return oauthceremony.AuthorizationCodeRecord{}, oauthceremony.ErrGrantNotFound
+	}
+	if rq, ok := requestFrom(ctx); ok && sampledAt != nil && sampledAt.Truncate(time.Second).Before(row.authTime) {
+		rq.mu.Lock()
+		rq.issueMoment = &codeIssueMoment{
+			signature: signature, issueAfter: row.authTime.Add(-time.Nanosecond),
+			sampledAt: *sampledAt, receivedAt: receivedAt,
+		}
+		rq.mu.Unlock()
 	}
 	return rec, nil
 }
@@ -493,6 +529,23 @@ func (v *CeremonyVaults) ConsumeAuthorizationCode(ctx context.Context, signature
 	if err := domain.ValidateCeremonyDigest("authorization_code.code_digest", signature); err != nil {
 		return oauthceremony.StoreOutcome{}, err
 	}
+	rq.mu.Lock()
+	issueMoment := rq.issueMoment
+	alreadyConsumed := rq.tx != nil || rq.done
+	rq.mu.Unlock()
+	if alreadyConsumed {
+		return oauthceremony.StoreOutcome{}, fmt.Errorf("ceremony request: a second authorization code consumption in one exchange")
+	}
+
+	// The bridge first fetches the live code, then consumes it during PKCE.
+	// That read has already returned its connection. Wait before BEGIN so
+	// independent exchanges can use the pool and this code's rows stay free.
+	if issueMoment != nil && issueMoment.signature == signature {
+		if err := v.waitForCodeIssueSecond(ctx, issueMoment.issueAfter, issueMoment.sampledAt, issueMoment.receivedAt); err != nil {
+			return oauthceremony.StoreOutcome{}, err
+		}
+	}
+
 	rq.mu.Lock()
 	defer rq.mu.Unlock()
 	if rq.tx != nil || rq.done {
@@ -525,11 +578,12 @@ func (v *CeremonyVaults) ConsumeAuthorizationCode(ctx context.Context, signature
 	return oauthceremony.RowsTouched(consumed), nil
 }
 
-// A subject cutoff and an inactive account both mean that the grant
-// cannot be used. Keep the specific cause for the HTTP error mapping.
+// These outcomes refuse the grant. Keep the specific cause for the HTTP
+// error mapping.
 // Returning zero affected rows would instead report a replay.
 func ceremonyGrantRefusal(err error) error {
-	if stderrors.Is(err, domain.ErrCeremonySubjectCutOff) || stderrors.Is(err, domain.ErrCeremonyScopeInactive) {
+	if stderrors.Is(err, domain.ErrCeremonySubjectCutOff) || stderrors.Is(err, domain.ErrCeremonyScopeInactive) ||
+		stderrors.Is(err, domain.ErrCeremonyCodeUnavailable) {
 		return fmt.Errorf("%w: %w", oauthceremony.ErrGrantNotFound, err)
 	}
 	return err

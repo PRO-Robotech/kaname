@@ -54,6 +54,7 @@ var errForceLogoutDown = errors.New("user_token_revocations: backend down")
 // посадке без наших записей; посадка у службы одна (kaname#363), и второй
 // писатель снят. Исход самого снятия судит `force_logout_own_session_test.go`.
 type fakeForceLogoutRecorder struct {
+	ops *recordingForceLogoutOps
 	// User-level revoke-all state.
 	allCnt       int
 	allUser      domain.UserID
@@ -74,6 +75,7 @@ func (f *fakeForceLogoutRecorder) ForceLogoutWriter(context.Context, domain.User
 // fakeForceLogoutRecorderTx — транзакция заглушки: копит отсечку и тип записи
 // события и отдаёт их записывающему только при фиксации.
 type fakeForceLogoutRecorderTx struct {
+	pending   operations.Operation
 	rec       *fakeForceLogoutRecorder
 	cutoff    *domain.UserTokenRevocation
 	cutoffBy  domain.UserID
@@ -99,7 +101,15 @@ func (w *fakeForceLogoutRecorderTx) EmitAudit(_ context.Context, ev outboxtypes.
 	return nil
 }
 
-func (w *fakeForceLogoutRecorderTx) Commit(context.Context) error {
+func (w *fakeForceLogoutRecorderTx) FinishForceLogout(ctx context.Context, op operations.Operation) error {
+	w.pending = op
+	return ctx.Err()
+}
+
+func (w *fakeForceLogoutRecorderTx) Commit(ctx context.Context) error {
+	if err := w.rec.ops.finish(ctx, w.pending); err != nil {
+		return err
+	}
 	if w.cutoff != nil {
 		w.rec.allCnt++
 		w.rec.allUser = w.cutoff.UserID
@@ -129,6 +139,20 @@ type recordingForceLogoutOps struct {
 	// Состояние контекста в момент отметки — ошибкой и завершением.
 	markErrorCtx ctxSnapshot
 	markDoneCtx  ctxSnapshot
+}
+
+func (f *recordingForceLogoutOps) finish(ctx context.Context, op operations.Operation) error {
+	if f == nil {
+		return nil
+	}
+	if op.Error != nil {
+		return f.MarkError(ctx, op.ID, op.Error)
+	}
+	return f.MarkDoneWithMetadata(ctx, op.ID, op.Metadata, op.Response)
+}
+
+func (f *recordingForceLogoutOps) Get(context.Context, string) (*operations.Operation, error) {
+	return &f.created, nil
 }
 
 func (f *recordingForceLogoutOps) Create(_ context.Context, op operations.Operation) error {
@@ -167,6 +191,7 @@ func forceLogoutHandlerWithOps(rec *fakeForceLogoutRecorder) (*Handler, *recordi
 	// An allowing ReBAC checker — these tests exercise the revocation behaviour,
 	// not the authZ gate (gate-specific cases live in force_logout_authz_test.go).
 	ops := &recordingForceLogoutOps{}
+	rec.ops = ops
 	h := NewHandler(NewLookupSubjectUseCase(nil), nil).
 		WithAdminChecker(&fakeForceLogoutChecker{allow: true}).
 		WithOperations(ops).

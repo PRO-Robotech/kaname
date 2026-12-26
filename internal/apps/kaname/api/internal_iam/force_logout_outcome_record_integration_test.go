@@ -191,21 +191,9 @@ func TestIntegration_ForceLogoutWhoseTeardownFailsKeepsTheCutoffAndRecordsTheFai
 	sessions := kanamepg.NewHumanSessionRepo(pool)
 	requireLiveBefore(t, ctx, sessions, outcomeSessionDigestA)
 
-	// Снятие отвергает база: отметка окончания записи сессии не принимается.
-	_, err := pool.Exec(ctx, `
-		CREATE FUNCTION kaname.probe_refuse_session_end() RETURNS trigger
-		LANGUAGE plpgsql AS $$
-		BEGIN
-			RAISE EXCEPTION 'probe: ending a login session is refused';
-		END $$`)
-	require.NoError(t, err, "функция отказа снятия")
-	_, err = pool.Exec(ctx, `
-		CREATE TRIGGER probe_refuse_session_end
-		BEFORE UPDATE OF ended_at ON kaname.human_sessions
-		FOR EACH ROW EXECUTE FUNCTION kaname.probe_refuse_session_end()`)
-	require.NoError(t, err, "триггер отказа снятия")
+	installRejectedSessionEnd(t, ctx, pool)
 
-	_, err = h.ForceLogout(forceLogoutAdminCtx(), &iamv1.ForceLogoutRequest{
+	_, err := h.ForceLogout(forceLogoutAdminCtx(), &iamv1.ForceLogoutRequest{
 		UserId: string(uid),
 		Reason: "admin-force-logout",
 	})
@@ -235,4 +223,22 @@ func TestIntegration_ForceLogoutWhoseTeardownFailsKeepsTheCutoffAndRecordsTheFai
 	_, carriesCount := record["sessions_ended"]
 	require.False(t, carriesCount,
 		"запись несостоявшегося снятия не имеет права нести число снятых: %v", record)
+}
+
+func installRejectedSessionEnd(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	// Снятие отвергает база: отметка окончания записи сессии не принимается.
+	_, err := pool.Exec(ctx, `
+		CREATE FUNCTION kaname.probe_refuse_session_end() RETURNS trigger
+		LANGUAGE plpgsql AS $$
+		BEGIN
+			RAISE EXCEPTION 'probe: ending a login session is refused';
+		END $$`)
+	require.NoError(t, err, "функция отказа снятия")
+	_, err = pool.Exec(ctx, `
+		CREATE TRIGGER probe_refuse_session_end
+		BEFORE UPDATE OF ended_at ON kaname.human_sessions
+		FOR EACH ROW EXECUTE FUNCTION kaname.probe_refuse_session_end()`)
+	require.NoError(t, err, "триггер отказа снятия")
+
 }

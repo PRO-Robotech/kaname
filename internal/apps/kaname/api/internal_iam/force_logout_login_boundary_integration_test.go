@@ -151,7 +151,7 @@ type forceLogoutLoginReply struct {
 }
 
 func startForceLogoutAtLoginBarrier(t *testing.T, adminCtx context.Context, handler *internaliam.Handler,
-	store *kanamepg.HumanSessionRepo, request *iamv1.ForceLogoutRequest,
+	store internaliam.OwnSessions, request *iamv1.ForceLogoutRequest,
 ) (resume chan struct{}, terminal <-chan forceLogoutLoginReply) {
 	t.Helper()
 	barrier := forceLogoutLoginBarrier{OwnSessions: store, entered: make(chan struct{}, 1), resume: make(chan struct{})}

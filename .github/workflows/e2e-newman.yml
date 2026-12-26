@@ -1788,16 +1788,61 @@ jobs:
                     TestSessionEndingWritersRevokeWhatTheSessionHolds
                     TestEveryMomentComparedWithTheCutoffComesFromTheSharedClock
                     TestSigningSnapshotCensusInjection
+                    TestTokenLane_PKCEConsumptionRefusalsKeepTheirHTTPContract
+                    TestOAuthPairSurvivesDelayedForceLogoutAcrossReplicas
+                    TestForceLogoutAdmittedReceiptAgreesWithTeardown
+                    TestForceLogoutCanceledWriterOpenRequiresConfirmedRollback
+                    TestIssue_LaterLoginSurvivesDelayedCutoff
+                    TestOAuthCodeExchangeWaitRechecksCutoffAndPKCE
+                    TestOAuthCodeExchangeExpiryIsNotReplay
+                    TestOAuthCodeExchangeConcurrentLiveCodeStillSignalsReplay
+                    TestIssue_LoginSecondWaitHonorsCancellation
+                    TestIssue_TokenIssuedAfterTheCutoffInTheSameSecondIsNotRevoked
+                    TestIssue_TokenIssuedAfterTheCutoffInAnEarlierSecondIsNotDelayed
+                    TestClientSecrets_WaitForAPlaceIsBoundedByTheOperationNotThePort
+                    TestSign_CutoffWaitGuardRefusesWithoutWaiting
+                    TestSigningKey_AbortedAccessIssuanceHasNoCommittedRecord
+                    TestOAuthCodeExchangeSurvivesDelayedSubjectCutoff
+                    TestOAuthCodeExchangeWaitLeavesPoolAndRowsFree
+                    TestOAuthCodeExchangeCanceledWaitPreservesTheCode
+                    TestOAuthCodeExchangeWaitHonorsForceLogout
+                    TestOAuthCodeExchangeWaitRefusesRevokedFamily
+                    TestCeremonyVaults_ConcurrentConsumptionWaitsForTheWinnersIssuance
+                    TestOAuthFamilyRevocationDoesNotDeadlockWithIssuance
+                    TestOAuthExchangeTakesTheFamilyBeforeTheChild
+                    TestOAuthRotationTakesTheFamilyBeforeTheChild
                     TestSigningSnapshotPreservesDatabaseIssueMoment)
           pattern=$(IFS='|'; echo "${boundary[*]}")
           log="$RUNNER_TEMP/kaname-entry-login-boundary.log"
           go test -count=1 -timeout=4m -v ./internal/apps/kaname/api/internal_iam ./internal/check \
+            ./internal/tokensigner ./internal/ceremonyport ./internal/handler/ceremonyhttp \
             ./internal/revocationpolicy ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"
           for name in "${boundary[@]}"; do
             grep -Fq -- "--- PASS: $name (" "$log"
           done
           for scenario in zero older-and-equal; do
             grep -Fq -- "--- PASS: TestForceLogoutRespectsLoginMomentAcrossTheSessionLock/$scenario (" "$log"
+          done
+          for scenario in completed canceled partial canceled-partial lost-ack lost-partial-ack cancel-at-commit cancel-at-partial-commit cancel-after-abort cancel-after-partial-abort; do
+            grep -Fq -- "--- PASS: TestForceLogoutAdmittedReceiptAgreesWithTeardown/$scenario (" "$log"
+          done
+          for scenario in confirmed-allows-partial-outcome unconfirmed-stops-before-fallback; do
+            grep -Fq -- "--- PASS: TestForceLogoutCanceledWriterOpenRequiresConfirmedRollback/$scenario (" "$log"
+          done
+          for scenario in one-microsecond-later last-microsecond exact-second next-second; do
+            grep -Fq -- "--- PASS: TestIssue_LaterLoginSurvivesDelayedCutoff/$scenario (" "$log"
+          done
+          for scenario in cutoff-published-during-wait invalid-pkce-still-consumes-code; do
+            grep -Fq -- "--- PASS: TestOAuthCodeExchangeWaitRechecksCutoffAndPKCE/$scenario (" "$log"
+          done
+          for scenario in before-transaction while-waiting-on-code-row deleted-before-transaction; do
+            grep -Fq -- "--- PASS: TestOAuthCodeExchangeExpiryIsNotReplay/$scenario (" "$log"
+          done
+          for scenario in RC S; do
+            grep -Fq -- "--- PASS: TestOAuthCodeExchangeConcurrentLiveCodeStillSignalsReplay/$scenario (" "$log"
+          done
+          for scenario in code-unavailable session-cutoff storage-failed port-deadline; do
+            grep -Fq -- "--- PASS: TestTokenLane_PKCEConsumptionRefusalsKeepTheirHTTPContract/$scenario (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
           REGISTRATION
@@ -2714,6 +2759,22 @@ jobs:
               echo "::error title=Посев хранимых значений отвергнут продуктом::регистрация либо строка способа входа не по контракту — это вердикт о дереве"
               exit "$rc" ;;
           esac
+
+      # Keep the checked measurements if a later phase fails. The full
+      # report still recomputes them and requires the continuous window.
+      - name: Проверить время пересчёта на одной, трёх и пяти репликах
+        if: matrix.half == 'keys'
+        run: |
+          python3 -B .github/scripts/active-active-report.py --throughput \
+            "$KANAME_KIND_WORKDIR" "$RUNNER_TEMP/kaname-binding-throughput.json"
+
+      - name: Сохранить обезличенные измерения перед Newman
+        if: matrix.half == 'keys'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: kaname-binding-throughput-${{ github.sha }}
+          path: ${{ runner.temp }}/kaname-binding-throughput.json
+          if-no-files-found: error
 
       # ЧИСЛОВОЙ ВЕРДИКТ даёт прогонщик набора: исполненные и неотвеченные
       # запросы, упавшие утверждения, строка на коллекцию. Лист края и УЦ стенда

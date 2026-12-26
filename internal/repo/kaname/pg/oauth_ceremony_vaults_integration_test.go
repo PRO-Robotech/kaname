@@ -201,6 +201,14 @@ func TestCeremonyVaults_ConcurrentConsumptionWaitsForTheWinnersIssuance(t *testi
 	storeVaultCode(t, ctx, v, sc, sig)
 
 	reqCtx, settle := v.OpenRequest(ctx)
+	settled := false
+	t.Cleanup(func() {
+		if !settled {
+			settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			_ = settle(settleCtx)
+		}
+	})
 	out, err := v.ConsumeAuthorizationCode(reqCtx, sig)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, out.Rows())
@@ -214,7 +222,7 @@ func TestCeremonyVaults_ConcurrentConsumptionWaitsForTheWinnersIssuance(t *testi
 		n, err := repo.ConsumeAuthorizationCode(ctx, sig)
 		loser <- consumed{n, err}
 	}()
-	waiter, returnedFirst := awaitLockWaiterOrReturn(t, ctx, pool, "UPDATE kaname.authorization_codes",
+	waiter, returnedFirst := awaitLockWaiterOrReturn(t, ctx, pool, "FOR NO KEY UPDATE",
 		func() bool { return len(loser) > 0 })
 	if returnedFirst {
 		got := <-loser
@@ -246,6 +254,7 @@ func TestCeremonyVaults_ConcurrentConsumptionWaitsForTheWinnersIssuance(t *testi
 
 	require.NoError(t, v.Commit(unitCtx), "закрепление выдачи")
 	require.NoError(t, settle(ctx))
+	settled = true
 
 	select {
 	case got := <-loser:

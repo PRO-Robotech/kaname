@@ -1189,14 +1189,21 @@ func (r *HumanSessionRepo) ForceLogoutWriter(ctx context.Context, subject domain
 	}
 	if _, err := w.tx.Exec(ctx, `SELECT set_config('lock_timeout', $1, true)`,
 		fmt.Sprintf("%dms", lockWait.Milliseconds())); err != nil {
-		_ = w.tx.Rollback(ctx)
-		return nil, mapErr(err, "HumanSession.ForceLogoutWriter", "")
+		return nil, rollbackForceLogoutOpen(ctx, w.tx, mapErr(err, "HumanSession.ForceLogoutWriter", ""))
 	}
 	if err := w.holdPersonForKey(ctx, subject); err != nil {
-		_ = w.tx.Rollback(ctx)
-		return nil, err
+		return nil, rollbackForceLogoutOpen(ctx, w.tx, err)
 	}
 	return &forceLogoutSessionWriter{humanSessionWriter: w}, nil
+}
+
+func rollbackForceLogoutOpen(ctx context.Context, tx pgx.Tx, cause error) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := tx.Rollback(cleanup); err != nil {
+		return &internaliam.ForceLogoutOpenRollbackError{Cause: cause, Rollback: err}
+	}
+	return cause
 }
 
 // RotateBearer — новый дайджест, сдвиг момента последнего предъявления; момент
@@ -1390,7 +1397,7 @@ func (w *humanSessionWriter) Rollback(ctx context.Context) error {
 
 var (
 	_ internaliam.OwnSessions       = (*HumanSessionRepo)(nil)
-	_ internaliam.OwnSessionsWriter = (*humanSessionWriter)(nil)
+	_ internaliam.OwnSessionsWriter = (*forceLogoutSessionWriter)(nil)
 	_ humansession.Store            = (*HumanSessionRepo)(nil)
 	_ humansession.Writer           = (*humanSessionWriter)(nil)
 	_ humansession.SessionSweeper   = (*HumanSessionRepo)(nil)

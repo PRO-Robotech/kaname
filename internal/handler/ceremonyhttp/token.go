@@ -161,6 +161,11 @@ func (l *TokenLane) refuseExchange(r *http.Request, w http.ResponseWriter, clien
 		// обновления клиент выбрасывать не должен.
 		l.refuse(r, w, http.StatusServiceUnavailable, "temporarily_unavailable", OutcomeExchangeUnavailable, clientID,
 			"the issuance rule could not be asked: "+err.Error())
+	case errors.Is(err, domain.ErrCeremonyCodeUnavailable), errors.Is(err, domain.ErrCeremonySubjectCutOff):
+		// The engine can wrap a refusal during PKCE consumption as server_error.
+		// The domain cause still identifies a grant refusal.
+		l.refuse(r, w, http.StatusBadRequest, "invalid_grant", OutcomeExchangeGrantRefused, clientID,
+			"the grant is no longer usable")
 	case errors.Is(err, domain.ErrCeremonyScopeInactive):
 		l.refuse(r, w, http.StatusBadRequest, "invalid_grant", OutcomeExchangeGrantRefused, clientID,
 			"the session scope is not active")

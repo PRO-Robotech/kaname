@@ -36,6 +36,7 @@ REPLACEMENT_PROBE = "binding-probe-replacement.json"
 DELETE_PROBE = "binding-delete.json"
 SIZES = (1, 3, 5)
 STAGES = ("1-1", "1-3", "3-5", "5-3", "3-1")
+EARLY_STAGES = ("1-1", "1-3", "3-5", "5-1")
 DURATIONS = ((600_000, 800_000, 700_000), (400_000, 300_000, 500_000), (200_000, 300_000, 100_000))
 
 
@@ -126,7 +127,7 @@ class BindingEvidenceTest(unittest.TestCase):
             self.artifacts[f"binding-ready-{stage}.json"] = dict(pods)
             self.artifacts[f"binding-served-{stage}.json"] = dict(pods)
             self.artifacts[f"binding-probe-{stage}.json"] = {"authorized_replicas": len(pods)}
-        for stage, pods in zip(("1-1", "1-3", "3-5", "5-1"), (one, initial, five, one), strict=True):
+        for stage, pods in zip(EARLY_STAGES, (one, initial, five, one), strict=True):
             self.artifacts[f"binding-early-installation-{stage}.json"] = next(iter(one.values()))
             self.artifacts[f"binding-early-ready-{stage}.json"] = dict(pods)
             self.artifacts[f"binding-early-served-{stage}.json"] = dict(pods)
@@ -171,19 +172,114 @@ class BindingEvidenceTest(unittest.TestCase):
         section[path[-1]] = value
         return self.artifacts | {name: artifact}
 
-    def run_publisher(self, artifacts):
-        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-        quota = binding_quota_test.quota.report(sha, binding_quota_test.good_phases(), 2)
+    def run_publisher(self, artifacts, *, throughput=False, github_sha=None):
+        sha = self.checkout
+        if not throughput:
+            quota = binding_quota_test.quota.report(sha, binding_quota_test.good_phases(), 2)
+            artifacts = artifacts | {"binding-quota.json": quota}
         with TemporaryDirectory() as folder:
             workspace = Path(folder)
-            for name, value in (artifacts | {"binding-quota.json": quota}).items():
+            for name, value in artifacts.items():
                 (workspace / name).write_text(json.dumps(value), encoding="utf-8")
             output = workspace / "public.json"
+            source = ["--throughput", workspace] if throughput else [workspace / RESULTS]
             process = subprocess.run(
-                [sys.executable, "-B", SCRIPT, workspace / RESULTS, output],
-                cwd=ROOT, env=os.environ | {"GITHUB_SHA": sha}, capture_output=True, text=True, check=False,
+                [sys.executable, "-B", SCRIPT, *source, output],
+                cwd=ROOT, env=os.environ | {"GITHUB_SHA": sha if github_sha is None else github_sha},
+                capture_output=True, text=True, check=False,
             )
             return sha, process, output.read_text(encoding="utf-8") if output.exists() else None
+
+    def test_throughput_can_publish_with_only_early_evidence(self):
+        early = {
+            name: value for name, value in self.artifacts.items()
+            if name.startswith(("binding-early-", "binding-trials-", "binding-rate-"))
+            or name in {"binding-population.json", "binding-original-28.json", "binding-invitations.json"}
+        }
+        sha, process, output = self.run_publisher(early, throughput=True)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual((process.stdout, process.stderr), ("", ""))
+        public = json.loads(output)
+        checked = self.checked(self.artifacts)
+        self.assertEqual(public, {
+            "report_type": "binding_throughput", "acceptance_complete": False, "head_sha": sha,
+            "measurements": {name: self.artifacts[RESULTS][name] for name in (
+                "cohort", "one_per_second", "three_per_second", "five_per_second",
+                "speedup", "five_vs_one_speedup", "five_vs_three_speedup",
+            )},
+            **{name: checked[name] for name in ("topologies", "saturation", "throughput_authenticated")},
+        })
+        for private in (*self.private_values, early["binding-population.json"]["invitations"],
+                        next(iter(early["binding-invitations.json"].values()))):
+            self.assertNotIn(private, output)
+        for key in ("enqueued_us", "ack_us", "failure_observations"):
+            self.assertNotIn(f'"{key}"', output)
+        _, process, output = self.run_publisher(early)
+        self.assertEqual(process.returncode, 1)
+        self.assertIsNone(output)
+
+    def test_throughput_requires_original_p8_and_the_same_checkout(self):
+        baseline = "binding-population.json"
+        different_sha = "1" * 40 if self.checkout == "0" * 40 else "0" * 40
+        for artifacts, github_sha, reason in (
+            (self.artifacts, different_sha, "Unexpected checkout"),
+            (self.changed(baseline, ("revision",), different_sha), None, "Incomplete performance measurements"),
+            (self.changed(baseline, ("population", 22), "acb" + "e" * 17), None,
+             "Incomplete performance measurements"),
+            (self.changed("binding-original-28.json", ("valid",), 1), None, "Incomplete performance measurements"),
+        ):
+            with self.subTest(reason=reason):
+                self.assert_throughput_rejected(artifacts, reason, github_sha=github_sha)
+
+    def assert_throughput_rejected(self, artifacts, reason, *, github_sha=None):
+        _, process, output = self.run_publisher(artifacts, throughput=True, github_sha=github_sha)
+        self.assertEqual(process.returncode, 1)
+        self.assertIsNone(output)
+        self.assertEqual(process.stdout, "")
+        self.assertEqual(process.stderr, f"Active-active evidence rejected: {reason}\n")
+
+    def test_throughput_rejects_invalid_trials_and_unmatched_summaries(self):
+        trial = "binding-trials-3.json"
+        first = self.artifacts[trial]["trials"][0]["receipts"][0]
+        terminal = ("trials", 0, "receipts", 0, "attempts", 1)
+        phases = first["attempts"][-1]["apply_phases"].copy()
+        del phases["execute_commands_ns"]
+        for path, value in (
+            (("trials", 0, "receipts", 0, "first"), first["target"] + 1),
+            (("trials", 0, "receipts", 0, "attempts"), []),
+            (("trials", 0, "receipts", 0, "ack_us"), first["claimed_us"]),
+            (("trials", 0, "other_acks"), 1),
+            (terminal + ("apply_phases",), phases),
+            (terminal + ("path",), "private-unpublished-credential"),
+            (("trials", 0, "resources", "pools"), []),
+        ):
+            with self.subTest(path=path):
+                self.assert_throughput_rejected(self.changed(trial, path, value), "Incomplete performance measurements")
+
+        slow_enqueue = deepcopy(self.artifacts[trial])
+        fixture = binding_cohort_test.BindingCohortTest()
+        for batch in slow_enqueue["trials"]:
+            fixture.move_enqueue(batch, 3, 500_000)
+        self.assert_throughput_rejected(self.artifacts | {trial: slow_enqueue}, "Incomplete performance measurements")
+
+        inconsistent = self.changed("binding-rate-5.json", ("median_per_second",), 1)
+        self.assert_throughput_rejected(inconsistent, "Trial results disagree with their summaries")
+
+    def test_throughput_requires_pod_authentication_and_installation_at_every_stage(self):
+        for stage in EARLY_STAGES:
+            for proof in ("ready", "served", "probe", "installation"):
+                missing = self.artifacts.copy()
+                del missing[f"binding-early-{proof}-{stage}.json"]
+                with self.subTest(stage=stage, proof=proof):
+                    self.assert_throughput_rejected(missing, "Missing, malformed or inconsistent evidence")
+        wrong_installation = self.artifacts | {"binding-early-installation-5-1.json": "10000000-0000-0000-0000-000000000004"}
+        self.assert_throughput_rejected(wrong_installation, "Workload used a different installation")
+        last = self.artifacts | {"binding-early-served-5-1.json": {}}
+        self.assert_throughput_rejected(last, "Missing or inconsistent authenticated API probes")
+        ready = self.artifacts["binding-early-ready-3-5.json"].copy()
+        ready["kaname-api-private-unmeasured"] = ready.pop(next(iter(ready)))
+        different = self.artifacts | {"binding-early-ready-3-5.json": ready, "binding-early-served-3-5.json": ready}
+        self.assert_throughput_rejected(different, "Measured workers differ from authenticated pods")
 
     def test_reference_census_and_plan_bind_every_warmup_and_repetition(self):
         baseline = "binding-population.json"
