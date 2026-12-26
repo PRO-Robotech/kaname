@@ -336,6 +336,12 @@ func TestLeasedAuditRetryIsolationAndAtomicRollback(t *testing.T) {
 }
 
 func TestLeasedAuditRollbackProtectsOutstandingAttempts(t *testing.T) {
+	t.Run("historic-mail-220000", testHistoricalMailDeliveryRollback)
+	t.Run("historic-audit-230000", testHistoricalAuditDeliveryRollback)
+	t.Run("current-fence", testCurrentAuditDeliveryRollback)
+}
+
+func testCurrentAuditDeliveryRollback(t *testing.T) {
 	stage, previous := historicalMigrationStage(t, "_delivery_fence.sql")
 	pre := migrationStage{source: stage.source, version: previous}
 	r := writerProtocolRig(t, pre)

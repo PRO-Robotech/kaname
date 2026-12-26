@@ -92,11 +92,34 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "TestNativeForwardWriteBatchPreservesRowwiseMetadataAndBoundsInsertWork",
                  "TestReconcileNativeDelete_PublicExpiry"):
         assert name in locks["run"].split("grants=(", 1)[1].split(")", 1)[0].split()
+    transition = required("fence=(TestDeliveryFenceUpgradeWhileLeased", "entry")
+    assert transition["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
+    program = transition["run"]
+    assert program.split("fence=(", 1)[1].split(")", 1)[0].split() == [
+        "TestDeliveryFenceUpgradeWhileLeased", "TestDeliveryFenceLegacyTransportAndPause",
+        "TestDeliveryFenceRestoresClaimsAndReceiptsAfterGuardLoss"]
+    assert program.split("cases=(", 1)[1].split(")", 1)[0].split() == [
+        '"${fence[@]}"', "TestDeliveryFenceMigrationContentionAndRollback",
+        "TestDeliveryFenceMarkerDoesNotGrantAuthorityOrSurviveTheTransaction",
+        "TestRecoveryDispatchEligibilityAfterWait", "TestRecoveryDispatchRequestTiming",
+        "TestRecoveryDispatchCommitBoundaryAndSourceWindow", "TestRecoveryDispatchMigrationAndRuntime",
+        "TestRecoveryDispatchSurvivesReplicaLoss", "TestRecoveryDispatchCancellationAndIsolation",
+        "TestRecoveryDispatchPollsWithoutWakeup"]
+    for part in ('go test -count=1 -timeout=9m -v ./internal/repo/kaname/pg -run "^($pattern)$"',
+                 'for name in "${cases[@]}"', "'--- SKIP:'", "--- PASS: $name (",
+                 'for name in "${fence[@]}"', "for mode in Gen1 FULL", "--- PASS: $name/$mode (",
+                 "for creation in fresh upgrade", "TestRecoveryDispatchMigrationAndRuntime/$creation/$mode (",
+                 "for variant in normal verified eligible unknown", "TestRecoveryDispatchRequestTiming/$variant (",
+                 "for status in ACTIVE PENDING BLOCKED", "for password in true false",
+                 "TestRecoveryDispatchEligibilityAfterWait/$status/password=$password ("):
+        assert part in program
     delivery = required("verify_delivery ./internal/repo/kaname/pg ownership", "entry")
     assert delivery["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "'--- SKIP:'" in delivery["run"] and '--- PASS: $name (' in delivery["run"]
     assert 'go test -count=1 -timeout=8m -v "$package" -run "^($pattern)$"' in delivery["run"]
     assert 'for phase in stale-success stale-failure expired generation token cancelled lost-reply' in delivery["run"]
+    assert 'for phase in historic-mail-220000 historic-audit-230000 current-fence' in delivery["run"]
+    assert '--- PASS: TestLeasedAuditRollbackProtectsOutstandingAttempts/$phase (' in delivery["run"]
     commands = delivery["run"].replace("\\\n", " ").splitlines()
     for group, names in {
         "./internal/repo/kaname/pg ownership": (

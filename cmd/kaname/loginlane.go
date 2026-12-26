@@ -77,19 +77,6 @@ const knobLoginLane = "KANAME_API_SERVER__LOGIN_LANE_ENDPOINT"
 // breachCheckTimeout — потолок одного обращения к авторитету утечек.
 const breachCheckTimeout = 5 * time.Second
 
-// recoveryDispatchTimeout — предел одной постановки письма восстановления вне
-// пути ответа: запись двух строк одной транзакцией, а не разговор с узлом.
-const recoveryDispatchTimeout = 30 * time.Second
-
-// recoveryDispatchInFlight — предел одновременных постановок письма
-// восстановления вне пути ответа (kaname#456): запрос приходит без
-// удостоверения, и горутина с транзакцией записи на каждый запрос без предела
-// была бы ценой, которую назначает вызывающий. Величина — число соединений
-// записи, которое постановки вправе занять разом, не отнимая пул у глаголов на
-// пути ответа; сверх предела работа не принимается и считается клеткой
-// `dispatch-dropped`, а ответ вызывающему тот же.
-const recoveryDispatchInFlight = 16
-
 // envelopeCensusTimeout — предел переписи классов стоимости при старте: один
 // последовательный проход по таблице способов (индекса по материалу нет
 // намеренно — шапка её миграции). Калибровка классов в этот срок не входит:
@@ -103,12 +90,12 @@ const envelopeCalibrationTimeout = 2 * time.Minute
 
 // loginLane — всё, что корень собирает под полосу; nil — полосы нет.
 type loginLane struct {
-	handler    *loginlanehttp.Handler
-	resolve    *humansession.Handler
-	sessions   *kanamepg.HumanSessionRepo
-	methods    *kanamepg.LoginMethodRepo
-	limits     humansession.Limits
-	dispatcher *humansession.GoDispatcher
+	handler  *loginlanehttp.Handler
+	resolve  *humansession.Handler
+	sessions *kanamepg.HumanSessionRepo
+	methods  *kanamepg.LoginMethodRepo
+	limits   humansession.Limits
+	recovery *humansession.RequestRecoveryUseCase
 	// freshness — окно свежести правки своих данных (Ф12 Р8): срок `pending`
 	// и порог уборки заведений — та же величина.
 	freshness time.Duration
@@ -154,15 +141,6 @@ func (l *loginLane) secretCheckCost() time.Duration {
 		return 0
 	}
 	return l.envelope.Floor()
-}
-
-// drain — дождаться постановок письма, начатых до гашения (Ф5 Р2): ответ их не
-// ждал, гашение — ждёт. nil-полоса — нечего ждать.
-func (l *loginLane) drain() {
-	if l == nil || l.dispatcher == nil {
-		return
-	}
-	l.dispatcher.Wait()
 }
 
 // wired — хранилища полосы провязаны (наблюдение для посадки, `kaname#21`).
@@ -606,11 +584,8 @@ func buildLoginLane(ctx context.Context, cfg config.Config, modules moduleidenti
 		return nil, fmt.Errorf("sign-in lane: %w", err)
 	}
 	// Восстановление доступа (Ф5): постановка письма — вне пути ответа (Р2).
-	dispatcher := humansession.NewGoDispatcher(recoveryDispatchTimeout).WithCap(recoveryDispatchInFlight, func() {
-		rec.RecoveryRequestObserved(humansession.RecoveryRequestDispatchDropped)
-	})
 	requestUC, err := humansession.NewRequestRecoveryUseCase(humansession.RequestRecoveryDeps{
-		Store: sessions, CodeTTL: login.RecoveryCodeTTL, Dispatcher: dispatcher,
+		Store: sessions, CodeTTL: login.RecoveryCodeTTL, Queue: sessions,
 		Sources: sessions, SourcePace: sourcePace, MailLimit: inviteMailRateLimit(cfg),
 		Observer: rec, Now: time.Now, Logger: logger,
 	})
@@ -780,7 +755,7 @@ func buildLoginLane(ctx context.Context, cfg config.Config, modules moduleidenti
 	}
 	return &loginLane{
 		handler: handler, resolve: humansession.NewHandler(resolveUC),
-		sessions: sessions, methods: methods, limits: limits, dispatcher: dispatcher,
+		sessions: sessions, methods: methods, limits: limits, recovery: requestUC,
 		freshness: cfg.AuthN.SelfServiceFreshness,
 		keys:      accessKeys, keyFreshness: kanamepg.NewHumanSessionFreshness(pool),
 		loginChallenges: loginChallenges, stepUpChallenges: stepUpChallenges,

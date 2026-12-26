@@ -2138,9 +2138,6 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		// здесь нет намеренно: оно росло молча (в день заведения комментарий
 		// говорил «четыре»), а перечень выводится из `httpSurfaces`.
 		stopSurfaces()
-		// Постановки письма восстановления, начатые до гашения, дожидаются
-		// ПОСЛЕ слушателей: новых не придёт, начатые доедут (Ф5 Р2).
-		lane.drain()
 	})
 	defer rootShutdown.Stop()
 	// taskCtx — контекст ФОНОВЫХ ЗАДАЧ. Отдельное имя, а не затенение `ctx`:
@@ -2150,6 +2147,14 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	triggerShutdown := rootShutdown.Trigger
 
 	tasks := []func() error{
+		// Cancellation returns an uncommitted recovery request to the
+		// shared queue without exposing a partial code or letter.
+		func() error {
+			if lane != nil && lane.recovery != nil {
+				lane.recovery.RunRecovery(taskCtx)
+			}
+			return nil
+		},
 		// Счёт допущенных и отвергнутых по каждому слушателю. Печатается ВСЕГДА,
 		// включая нули: «ноль отказов за всю жизнь контроля» обязано быть
 		// заметно, иначе мёртвый ограничитель невидим.

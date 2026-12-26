@@ -161,33 +161,36 @@ func deliveryFenceContractFixture(t *testing.T, contract string, stage ...migrat
 // These are the earlier leased consumers' claim statements from 0f3e9ec.
 // They claim independently of the later fence and invoke transport only
 // after this transaction returns a claim and commits it.
-func claimEarlyLeasedAudit(r protocolRig) (string, string, error) {
-	var id, token string
+type earlyLeasedAudit struct {
+	id, eventType, generation, token string
+	created, next                    time.Time
+	attempts                         int
+	lastError                        *string
+	fields                           json.RawMessage
+}
+
+func claimEarlyLeasedAudit(r protocolRig) (earlyLeasedAudit, error) {
+	var claim earlyLeasedAudit
 	err := pgx.BeginFunc(r.ctx, r.runtime, func(tx pgx.Tx) error {
-		var generation, eventType string
 		if err := tx.QueryRow(r.ctx, `SELECT generation::text FROM kaname.delivery_protocol
- WHERE singleton AND leased FOR SHARE`).Scan(&generation); err != nil {
+ WHERE singleton AND leased FOR SHARE`).Scan(&claim.generation); err != nil {
 			return err
 		}
-		var created, next time.Time
-		var attempts int
-		var lastError *string
-		var fields json.RawMessage
 		if err := tx.QueryRow(r.ctx, `SELECT a.id,a.event_type,a.created_at,a.attempts,a.next_attempt_at,a.last_error,
  to_jsonb(a)-ARRAY['id','event_type','created_at','status','attempts','next_attempt_at','sent_at','last_error']
  FROM kaname.audit_outbox a
  WHERE a.sent_at IS NULL AND a.status='pending' AND a.next_attempt_at<=statement_timestamp()
  AND NOT EXISTS (SELECT FROM kaname.audit_delivery d WHERE d.event_id=a.id AND d.lease_until>statement_timestamp())
  ORDER BY a.created_at,a.id LIMIT 1 FOR UPDATE OF a SKIP LOCKED`).
-			Scan(&id, &eventType, &created, &attempts, &next, &lastError, &fields); err != nil {
+			Scan(&claim.id, &claim.eventType, &claim.created, &claim.attempts, &claim.next, &claim.lastError, &claim.fields); err != nil {
 			return err
 		}
 		return tx.QueryRow(r.ctx, `INSERT INTO kaname.audit_delivery AS d(event_id,generation,lease_token,lease_until)
  VALUES ($1,$2,gen_random_uuid(),clock_timestamp()+interval '30 seconds') ON CONFLICT(event_id) DO UPDATE
  SET generation=excluded.generation,lease_token=excluded.lease_token,lease_until=excluded.lease_until
- WHERE d.lease_until<=clock_timestamp() RETURNING lease_token::text`, id, generation).Scan(&token)
+ WHERE d.lease_until<=clock_timestamp() RETURNING lease_token::text`, claim.id, claim.generation).Scan(&claim.token)
 	})
-	return id, token, err
+	return claim, err
 }
 
 func claimEarlyLeasedMail(r protocolRig) (invite_mail_outbox.DeliveryClaim, error) {
@@ -241,10 +244,10 @@ func TestDeliveryFenceUpgradeWhileLeased(t *testing.T) {
 			require.False(t, before.pending)
 			event := auditEvent(t, r, 406)
 			mail := seedDeliveryFenceMail(t, r)
-			id, auditToken, err := claimEarlyLeasedAudit(r)
+			oldAudit, err := claimEarlyLeasedAudit(r)
 			require.NoError(t, err)
-			require.Equal(t, event, id)
-			require.NotEmpty(t, auditToken)
+			require.Equal(t, event, oldAudit.id)
+			require.NotEmpty(t, oldAudit.token)
 			oldMail, err := claimEarlyLeasedMail(r)
 			require.NoError(t, err)
 			require.Equal(t, mail, oldMail.ID)
@@ -267,7 +270,7 @@ func TestDeliveryFenceUpgradeWhileLeased(t *testing.T) {
 			_, err = r.admin.Exec(r.ctx, `UPDATE kaname.audit_delivery SET lease_until=clock_timestamp()-interval '1 second';
  UPDATE kaname.invite_mail_delivery SET lease_until=clock_timestamp()-interval '1 second'`)
 			require.NoError(t, err)
-			_, _, err = claimEarlyLeasedAudit(r)
+			_, err = claimEarlyLeasedAudit(r)
 			requireAccessDefinitionSQLState(t, err, "55000")
 			_, err = claimEarlyLeasedMail(r)
 			requireAccessDefinitionSQLState(t, err, "55000")
@@ -275,7 +278,7 @@ func TestDeliveryFenceUpgradeWhileLeased(t *testing.T) {
 			require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT
  EXISTS(SELECT FROM kaname.audit_delivery WHERE event_id=$1 AND lease_token=$2::uuid),
  EXISTS(SELECT FROM kaname.invite_mail_delivery WHERE mail_id=$3 AND lease_token=$4::uuid)`,
-				event, auditToken, mail, oldMail.Token).Scan(&auditRetained, &mailRetained))
+				event, oldAudit.token, mail, oldMail.Token).Scan(&auditRetained, &mailRetained))
 			require.True(t, auditRetained)
 			require.True(t, mailRetained, "an old failed claim must roll back its tentative new token")
 

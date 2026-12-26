@@ -181,12 +181,13 @@ const (
 	RecoveryRequestSourcePaced     RecoveryRequestOutcome = "source-paced"
 	RecoveryRequestRecipientPaced  RecoveryRequestOutcome = "recipient-paced"
 	RecoveryRequestDispatchDropped RecoveryRequestOutcome = "dispatch-dropped"
+	RecoveryRequestExpired         RecoveryRequestOutcome = "dispatch-expired"
 )
 
 // RecoveryRequestOutcomes — закрытый перечень.
 func RecoveryRequestOutcomes() []RecoveryRequestOutcome {
 	return []RecoveryRequestOutcome{RecoveryRequestQueued, RecoveryRequestNoRow, RecoveryRequestUnverified, RecoveryRequestStoreFailed,
-		RecoveryRequestSourcePaced, RecoveryRequestRecipientPaced, RecoveryRequestDispatchDropped}
+		RecoveryRequestSourcePaced, RecoveryRequestRecipientPaced, RecoveryRequestDispatchDropped, RecoveryRequestExpired}
 }
 
 // RecoveryCompletionOutcome — исход предъявления кода (Ф5-03…08, Ф5-17).

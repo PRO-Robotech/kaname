@@ -555,6 +555,7 @@ func TestRecovery_ClosedOutcomeSetsAreDeclared(t *testing.T) {
 		humansession.RecoveryRequestQueued, humansession.RecoveryRequestNoRow, humansession.RecoveryRequestUnverified,
 		humansession.RecoveryRequestStoreFailed, humansession.RecoveryRequestSourcePaced,
 		humansession.RecoveryRequestRecipientPaced, humansession.RecoveryRequestDispatchDropped,
+		humansession.RecoveryRequestExpired,
 	}, humansession.RecoveryRequestOutcomes())
 	require.ElementsMatch(t, []humansession.RecoveryCompletionOutcome{
 		humansession.RecoveryCompletionIssued, humansession.RecoveryCompletionNoRow, humansession.RecoveryCompletionCodeRejected,

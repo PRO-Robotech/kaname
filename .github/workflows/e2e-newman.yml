@@ -1798,6 +1798,44 @@ jobs:
           test "$(grep -Fc -- '--- PASS: TestGrantLockOrderCensusPairsDoNotDeadlock/' "$log")" = 36
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 
+      - name: восстановление после потери реплики и переключение доставки на PostgreSQL 16
+        if: matrix.half == 'entry'
+        timeout-minutes: 10
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+        run: |
+          fence=(TestDeliveryFenceUpgradeWhileLeased TestDeliveryFenceLegacyTransportAndPause
+                 TestDeliveryFenceRestoresClaimsAndReceiptsAfterGuardLoss)
+          cases=("${fence[@]}" TestDeliveryFenceMigrationContentionAndRollback
+                 TestDeliveryFenceMarkerDoesNotGrantAuthorityOrSurviveTheTransaction
+                 TestRecoveryDispatchEligibilityAfterWait TestRecoveryDispatchRequestTiming
+                 TestRecoveryDispatchCommitBoundaryAndSourceWindow TestRecoveryDispatchMigrationAndRuntime
+                 TestRecoveryDispatchSurvivesReplicaLoss TestRecoveryDispatchCancellationAndIsolation
+                 TestRecoveryDispatchPollsWithoutWakeup)
+          pattern=$(IFS='|'; echo "${cases[*]}")
+          log="$RUNNER_TEMP/kaname-delivery-transition.log"
+          go test -count=1 -timeout=9m -v ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"
+          for name in "${cases[@]}"; do
+            grep -Fq -- "--- PASS: $name (" "$log"
+          done
+          for mode in Gen1 FULL; do
+            for name in "${fence[@]}"; do
+              grep -Fq -- "--- PASS: $name/$mode (" "$log"
+            done
+            for creation in fresh upgrade; do
+              grep -Fq -- "--- PASS: TestRecoveryDispatchMigrationAndRuntime/$creation/$mode (" "$log"
+            done
+          done
+          for variant in normal verified eligible unknown; do
+            grep -Fq -- "--- PASS: TestRecoveryDispatchRequestTiming/$variant (" "$log"
+          done
+          for status in ACTIVE PENDING BLOCKED; do
+            for password in true false; do
+              grep -Fq -- "--- PASS: TestRecoveryDispatchEligibilityAfterWait/$status/password=$password (" "$log"
+            done
+          done
+          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+
       - name: распределённая доставка аудита и почты на PostgreSQL 16
         if: matrix.half == 'entry'
         timeout-minutes: 12
@@ -1823,6 +1861,9 @@ jobs:
             TestLeasedAuditRollbackProtectsOutstandingAttempts
           for phase in stale-success stale-failure expired generation token cancelled lost-reply; do
             grep -Fq -- "--- PASS: TestLeasedAuditRejectsStaleResultsAndReplaysByEventID/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
+          done
+          for phase in historic-mail-220000 historic-audit-230000 current-fence; do
+            grep -Fq -- "--- PASS: TestLeasedAuditRollbackProtectsOutstandingAttempts/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
           done
           verify_delivery ./internal/repo/kaname/pg/invite_mail_outbox fifo \
             TestInviteMailEmitOrdersAllKindsBeforeAllocatingID \

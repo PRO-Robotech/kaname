@@ -1,0 +1,172 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+)
+
+var _ humansession.RecoveryQueue = (*HumanSessionRepo)(nil)
+
+// This per-request equality witness is never a credential. Check the actual
+// owner and eligibility under the user lock before calling the issuer.
+func recoveryAddressWitness(salt []byte, user domain.User) []byte {
+	h := sha256.New()
+	h.Write(salt)
+	h.Write([]byte(user.ID))
+	h.Write([]byte{0})
+	h.Write([]byte(user.CreatedAt.UTC().Format(time.RFC3339Nano)))
+	h.Write([]byte{0})
+	h.Write([]byte(user.Email))
+	return h.Sum(nil)
+}
+
+// PublishRecovery gives every admitted address the same pair of statements.
+// The lock orders commits with sequence allocation for the same address. It
+// is never taken by a consumer, so a slow user write cannot block the reply.
+// An absent/ineligible recipient has a NULL user_id and cannot be looked up
+// later. No code, request address or external call is needed for admission.
+func (r *HumanSessionRepo) PublishRecovery(ctx context.Context, address string, user domain.User, ttl time.Duration) error {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
+	var batch pgx.Batch
+	batch.Queue(`SELECT pg_catalog.pg_advisory_xact_lock(
+	    pg_catalog.hashtextextended('kaname.recovery_dispatch:' || $1::text, 0))`, address)
+	batch.Queue(`INSERT INTO kaname.recovery_dispatch
+		(user_id,salt,address_witness,requested_at,expires_at,available_at)
+		SELECT NULLIF($1::text,''),$2,$3,t,t+$4::interval,t FROM (SELECT clock_timestamp() AS t) AS admission`,
+		string(user.ID), salt, recoveryAddressWitness(salt, user), ttl)
+	// One implicit transaction. Even a lost response to its commit leaves a
+	// complete item which any replica can process.
+	return r.pool.SendBatch(ctx, &batch).Close()
+}
+
+type recoveryItem struct {
+	id              int64
+	person          string
+	salt, witness   []byte
+	start, deadline time.Time
+}
+
+const nextRecoveryItem = `SELECT id,coalesce(user_id,''),salt,address_witness,requested_at,expires_at
+    FROM kaname.recovery_dispatch q
+    WHERE q.available_at <= statement_timestamp()
+      AND (q.user_id IS NULL OR q.expires_at<=statement_timestamp() OR NOT EXISTS (
+          SELECT FROM kaname.recovery_dispatch older
+           WHERE older.user_id=q.user_id AND older.id<q.id AND older.expires_at>statement_timestamp()))
+    ORDER BY q.available_at,q.id LIMIT 1 FOR UPDATE OF q SKIP LOCKED`
+
+func (r *HumanSessionRepo) ConsumeRecovery(ctx context.Context, issue humansession.RecoveryIssue) (bool, humansession.RecoveryRequestOutcome, error) {
+	tx, err := r.pool.BeginTx(ctx, ceremonyWriterTx())
+	if err != nil {
+		return false, "", err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var item recoveryItem
+	err = tx.QueryRow(ctx, nextRecoveryItem).Scan(&item.id, &item.person, &item.salt, &item.witness, &item.start, &item.deadline)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, "", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+
+	var outcome humansession.RecoveryRequestOutcome
+	if item.person != "" {
+		// The savepoint prevents pacing, drift or a failed insert from
+		// superseding a still usable code without replacing it.
+		err = pgx.BeginFunc(ctx, tx, func(attempt pgx.Tx) error {
+			return item.deliver(ctx, attempt, issue)
+		})
+		switch {
+		case err == nil:
+			outcome = humansession.RecoveryRequestQueued
+		case errors.Is(err, humansession.ErrLetterWindowFull):
+			outcome = humansession.RecoveryRequestRecipientPaced
+		case errors.Is(err, humansession.ErrRecoveryDispatchExpired):
+			outcome = humansession.RecoveryRequestExpired
+		case errors.Is(err, humansession.ErrRecoveryAddressMoved):
+			outcome = humansession.RecoveryRequestNoRow
+		default:
+			if _, updateErr := tx.Exec(ctx, `UPDATE kaname.recovery_dispatch
+			    SET failures=failures+1,
+			        available_at=least(expires_at,clock_timestamp()+make_interval(secs=>1<<least(failures,5)))
+			    WHERE id=$1`, item.id); updateErr != nil {
+				return false, "", updateErr
+			}
+			if commitErr := tx.Commit(ctx); commitErr != nil {
+				return false, "", commitErr
+			}
+			// Retry is durably postponed. Other keys must not wait for it.
+			return true, humansession.RecoveryRequestStoreFailed, nil
+		}
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM kaname.recovery_dispatch WHERE id=$1`, item.id); err != nil {
+		return false, "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, "", err
+	}
+	return true, outcome, nil
+}
+
+func (item recoveryItem) deliver(ctx context.Context, tx pgx.Tx, issue humansession.RecoveryIssue) error {
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout='100ms'`); err != nil {
+		return err
+	}
+	var expired bool
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()>=$1`, item.deadline).Scan(&expired); err != nil {
+		return err
+	}
+	if expired {
+		return humansession.ErrRecoveryDispatchExpired
+	}
+	w := &humanSessionWriter{tx: tx}
+	if err := w.holdPersonForSessionSet(ctx, domain.UserID(item.person)); err != nil {
+		return err
+	}
+	var address domain.Email
+	if err := tx.QueryRow(ctx, `SELECT email FROM users WHERE id=$1`, item.person).Scan(&address); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return humansession.ErrRecoveryAddressMoved
+		}
+		return err
+	}
+	u, verified, password, err := recoveryTargetRow(ctx, tx, address)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return humansession.ErrRecoveryAddressMoved
+	}
+	if err != nil {
+		return err
+	}
+	if string(u.ID) != item.person || !bytes.Equal(item.witness, recoveryAddressWitness(item.salt, u)) {
+		return humansession.ErrRecoveryAddressMoved
+	}
+	var now time.Time
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return err
+	}
+	if err := issue(ctx, w, humansession.RecoveryTarget{User: u, EmailVerified: verified, HasPassword: password}, item.start, item.deadline, now); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()>=$1`, item.deadline).Scan(&expired); err != nil {
+		return err
+	}
+	if expired {
+		return humansession.ErrRecoveryDispatchExpired
+	}
+	return nil
+}

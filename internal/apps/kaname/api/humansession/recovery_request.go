@@ -19,7 +19,7 @@ package humansession
 //
 // # Порядок внутри запроса — несущий
 //
-//	форма → ЧТЕНИЕ адреса (одно, обе полосы) → ответ; работа полосы «адрес
+//	форма → ЧТЕНИЕ адреса (одно, обе полосы) → запись запроса → ответ; работа полосы «адрес
 //	есть» — вытеснить прежние коды, записать код и намерение — уходит
 //	диспетчером ВНЕ пути ответа
 //
@@ -56,6 +56,8 @@ type RequestRecoveryUseCase struct {
 	store      Store
 	codeTTL    time.Duration
 	dispatch   Dispatcher
+	queue      RecoveryQueue
+	wake       chan struct{}
 	sources    SourcePacer
 	sourcePace SourcePace
 	mailLimit  outboxtypes.InviteMailRateLimit
@@ -74,6 +76,7 @@ type RequestRecoveryDeps struct {
 	Store      Store
 	CodeTTL    time.Duration
 	Dispatcher Dispatcher
+	Queue      RecoveryQueue
 	Sources    SourcePacer
 	SourcePace SourcePace
 	MailLimit  outboxtypes.InviteMailRateLimit
@@ -89,8 +92,10 @@ func NewRequestRecoveryUseCase(d RequestRecoveryDeps) (*RequestRecoveryUseCase, 
 		return nil, fmt.Errorf("recovery request: session store required")
 	case d.CodeTTL <= 0:
 		return nil, fmt.Errorf("recovery request: recovery code ttl must be positive")
-	case d.Dispatcher == nil:
+	case d.Dispatcher == nil && d.Queue == nil:
 		return nil, fmt.Errorf("recovery request: dispatcher required")
+	case d.Dispatcher != nil && d.Queue != nil:
+		return nil, fmt.Errorf("recovery request: select one dispatcher")
 	case d.Sources == nil:
 		return nil, fmt.Errorf("recovery request: source pacer required")
 	case d.MailLimit.MaxPerWindow <= 0 || d.MailLimit.Window <= 0:
@@ -110,6 +115,7 @@ func NewRequestRecoveryUseCase(d RequestRecoveryDeps) (*RequestRecoveryUseCase, 
 	}
 	return &RequestRecoveryUseCase{
 		store: d.Store, codeTTL: d.CodeTTL, dispatch: d.Dispatcher, sources: d.Sources, sourcePace: d.SourcePace,
+		queue: d.Queue, wake: make(chan struct{}, 1),
 		mailLimit: d.MailLimit, observer: d.Observer, now: d.Now, logger: d.Logger,
 	}, nil
 }
@@ -139,6 +145,9 @@ func (uc *RequestRecoveryUseCase) Execute(ctx context.Context, in RequestRecover
 	if err != nil {
 		uc.observer.RecoveryRequestObserved(RecoveryRequestStoreFailed)
 		return ErrStoreUnavailable
+	}
+	if uc.queue != nil {
+		return uc.persist(ctx, addressKey, target, found)
 	}
 	switch {
 	case !found:
@@ -218,6 +227,13 @@ func (uc *RequestRecoveryUseCase) write(ctx context.Context, user domain.User, c
 		return err
 	}
 	defer func() { _ = w.Rollback(ctx) }()
+	if err := uc.issue(ctx, w, user, code, value, uc.codeTTL); err != nil {
+		return err
+	}
+	return w.Commit(ctx)
+}
+
+func (uc *RequestRecoveryUseCase) issue(ctx context.Context, w RecoveryIssuer, user domain.User, code domain.RecoveryCode, value domain.RecoveryCodeValue, remaining time.Duration) error {
 	if _, err := w.SupersedeRecoveryCodes(ctx, user.ID); err != nil {
 		return err
 	}
@@ -225,12 +241,12 @@ func (uc *RequestRecoveryUseCase) write(ctx context.Context, user domain.User, c
 		return err
 	}
 	if err := w.EmitRecoveryMail(ctx, RecoveryMailIntent{
-		UserID: user.ID, AccountID: user.AccountID, To: string(user.Email), Code: value, ValidFor: uc.codeTTL,
+		UserID: user.ID, AccountID: user.AccountID, To: string(user.Email), Code: value, ValidFor: remaining,
 		Limit: uc.mailLimit,
 	}); err != nil {
 		return err
 	}
-	return w.Commit(ctx)
+	return nil
 }
 
 // unverifiedMayRecover — получает ли код НЕПОДТВЕРЖДЁННЫЙ адрес (kaname#458,

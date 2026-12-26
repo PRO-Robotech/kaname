@@ -1,0 +1,574 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+)
+
+func recoveryReplica(t *testing.T, pool *pgxpool.Pool, limit int) *humansession.RequestRecoveryUseCase {
+	t.Helper()
+	store := pg.NewHumanSessionRepo(pool)
+	uc, err := humansession.NewRequestRecoveryUseCase(humansession.RequestRecoveryDeps{
+		Store: store, Queue: store, CodeTTL: rcTTL, Sources: store, SourcePace: recoveryTimingSourcePace,
+		MailLimit: outboxtypes.InviteMailRateLimit{MaxPerWindow: limit, Window: time.Hour},
+	})
+	require.NoError(t, err)
+	return uc
+}
+
+func checkRecoveryEffects(t *testing.T, pool *pgxpool.Pool, user domain.UserID, codes, letters int) {
+	t.Helper()
+	var gotCodes, gotLetters int
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT
+		(SELECT count(*) FROM recovery_codes WHERE user_id=$1 AND consumed_at IS NULL),
+		(SELECT count(*) FROM invite_mail_outbox WHERE resource_id=$1)`, string(user)).Scan(&gotCodes, &gotLetters))
+	require.Equal(t, codes, gotCodes)
+	require.Equal(t, letters, gotLetters)
+}
+
+func TestRecoveryDispatchSurvivesReplicaLoss(t *testing.T) {
+	pool := hsPool(t)
+	ctx := t.Context()
+	people := lmPeople(t, pool, "rdq", 5)
+	send := func(addr string) {
+		t.Helper()
+		// Throw the front-end instance away immediately. Its local wakeup
+		// cannot help a peer and its observer cannot submit another request.
+		require.NoError(t, recoveryReplica(t, pool, 1).Execute(ctx, humansession.RequestRecoveryInput{Email: addr, Source: "192.0.2.3"}))
+	}
+	send("rdq-00@example.invalid")
+	send("rdq-01@example.invalid")
+	send("rdq-02@example.invalid")
+	send("rdq-03@example.invalid")
+	send("later@example.invalid")
+	var queued, blind, leaked int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*),count(*) FILTER(WHERE user_id IS NULL),
+		count(*) FILTER(WHERE row_to_json(q)::text LIKE '%@example.invalid%') FROM recovery_dispatch q`).Scan(&queued, &blind, &leaked))
+	require.Equal(t, 5, queued)
+	require.Equal(t, 1, blind)
+	require.Zero(t, leaked)
+	for _, id := range people {
+		checkRecoveryEffects(t, pool, id, 0, 0)
+	}
+	// No reassignment of a pending intent when the old address is moved
+	// or a previously unknown address is registered.
+	_, err := pool.Exec(ctx, `UPDATE users SET email=CASE WHEN id=$1 THEN 'moved@example.invalid' ELSE 'later@example.invalid' END
+		WHERE id IN ($1,$2)`, string(people[1]), string(people[4]))
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE recovery_dispatch SET requested_at=now()-interval '2 hours', expires_at=now()-interval '1 hour' WHERE user_id=$1`, string(people[2]))
+	require.NoError(t, err)
+
+	holder, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(ctx) }()
+	_, err = holder.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, string(people[0]))
+	require.NoError(t, err)
+	peer := recoveryReplica(t, pool, 1)
+	processed, err := peer.ProcessRecovery(ctx)
+	require.NoError(t, err)
+	require.True(t, processed)
+	var failures int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT failures FROM recovery_dispatch WHERE user_id=$1`, string(people[0])).Scan(&failures))
+	require.Equal(t, 1, failures)
+	for range 4 {
+		more, err := peer.ProcessRecovery(ctx)
+		require.NoError(t, err)
+		require.True(t, more)
+	}
+	for _, i := range []int{0, 1, 2, 4} {
+		checkRecoveryEffects(t, pool, people[i], 0, 0)
+	}
+	checkRecoveryEffects(t, pool, people[3], 1, 1)
+	require.NoError(t, holder.Rollback(ctx))
+	_, err = pool.Exec(ctx, `UPDATE recovery_dispatch SET available_at=now()`)
+	require.NoError(t, err)
+	// All consumers start together. The lost response to the successful
+	// transaction is represented by polling the same database once more.
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	type result struct {
+		consumed bool
+		err      error
+	}
+	results := make(chan result, 3)
+	for range 3 {
+		replica := recoveryReplica(t, pool, 1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			ok, err := replica.ProcessRecovery(ctx)
+			results <- result{ok, err}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	n := 0
+	for v := range results {
+		require.NoError(t, v.err)
+		if v.consumed {
+			n++
+		}
+	}
+	require.Equal(t, 1, n)
+	more, err := peer.ProcessRecovery(ctx)
+	require.NoError(t, err)
+	require.False(t, more)
+	checkRecoveryEffects(t, pool, people[0], 1, 1)
+	var previous string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM recovery_codes WHERE user_id=$1`, string(people[0])).Scan(&previous))
+	send("rdq-00@example.invalid")
+	more, err = peer.ProcessRecovery(ctx)
+	require.NoError(t, err)
+	require.True(t, more)
+	checkRecoveryEffects(t, pool, people[0], 1, 1)
+	var current string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM recovery_codes WHERE user_id=$1`, string(people[0])).Scan(&current))
+	require.Equal(t, previous, current, "recipient pacing rolled back supersession")
+}
+
+func TestRecoveryDispatchCancellationAndIsolation(t *testing.T) {
+	pool := hsPool(t)
+	ctx := t.Context()
+	people := lmPeople(t, pool, "rdc", 3)
+	store := pg.NewHumanSessionRepo(pool)
+	origin := recoveryReplica(t, pool, 10)
+	for _, i := range []int{0, 0, 1, 2} {
+		require.NoError(t, origin.Execute(ctx, humansession.RequestRecoveryInput{Email: fmt.Sprintf("rdc-%02d@example.invalid", i)}))
+	}
+	started := make(chan struct{})
+	lost, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	code, _ := rcCode(t, "rcv-interrupted", people[0], time.Now().UTC())
+	go func() {
+		_, _, err := store.ConsumeRecovery(lost, func(ctx context.Context, w humansession.RecoveryIssuer, u humansession.RecoveryTarget, at, until, now time.Time) error {
+			if u.User.ID != code.UserID {
+				return errors.New("claim selected the wrong recipient")
+			}
+			if e := w.InsertRecoveryCode(ctx, code); e != nil {
+				return e
+			}
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("interrupted claim ended before the barrier: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("first claim never reached its write")
+	}
+	peer := recoveryReplica(t, pool, 10)
+	for _, id := range people[1:] {
+		more, err := peer.ProcessRecovery(ctx)
+		require.NoError(t, err)
+		require.True(t, more)
+		checkRecoveryEffects(t, pool, id, 1, 1)
+	}
+	more, err := peer.ProcessRecovery(ctx)
+	require.NoError(t, err)
+	require.False(t, more, "another request for the busy recipient cannot jump the queue")
+	cancel()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled consumer retained the transaction")
+	}
+	checkRecoveryEffects(t, pool, people[0], 0, 0)
+	// A failure after staging a replacement must not discard the request.
+	processed, outcome, err := store.ConsumeRecovery(ctx, func(ctx context.Context, w humansession.RecoveryIssuer, u humansession.RecoveryTarget, at, until, now time.Time) error {
+		return errors.New("simulated storage outage")
+	})
+	require.NoError(t, err)
+	require.True(t, processed)
+	require.Equal(t, humansession.RecoveryRequestStoreFailed, outcome)
+	_, err = pool.Exec(ctx, `UPDATE recovery_dispatch SET available_at=now()`)
+	require.NoError(t, err)
+	for range 2 {
+		more, err = peer.ProcessRecovery(ctx)
+		require.NoError(t, err)
+		require.True(t, more)
+	}
+	checkRecoveryEffects(t, pool, people[0], 1, 2)
+	more, err = peer.ProcessRecovery(ctx)
+	require.NoError(t, err)
+	require.False(t, more)
+	require.Eventually(t, func() bool { return pool.Stat().AcquiredConns() == 0 }, time.Second, 10*time.Millisecond)
+}
+
+// Lose only the acknowledgement, after the real database commit.
+type lostRecoveryReply struct{ humansession.RecoveryQueue }
+
+func (q lostRecoveryReply) PublishRecovery(ctx context.Context, address string, u domain.User, ttl time.Duration) error {
+	if err := q.RecoveryQueue.PublishRecovery(ctx, address, u, ttl); err != nil {
+		return err
+	}
+	return errors.New("admission reply lost")
+}
+
+func TestRecoveryDispatchCommitBoundaryAndSourceWindow(t *testing.T) {
+	pool := hsPool(t)
+	ctx := t.Context()
+	people := lmPeople(t, pool, "rdb", 2)
+	repo := pg.NewHumanSessionRepo(pool)
+	source := humansession.SourcePace{Limit: 1, Window: time.Hour}
+	obs := newRecoveryTimingObserver()
+	newReplica := func(queue humansession.RecoveryQueue) *humansession.RequestRecoveryUseCase {
+		t.Helper()
+		uc, err := humansession.NewRequestRecoveryUseCase(humansession.RequestRecoveryDeps{
+			Store: repo, Queue: queue, CodeTTL: rcTTL, Observer: obs, Sources: repo,
+			SourcePace: source, MailLimit: recoveryTimingMailLimit,
+		})
+		require.NoError(t, err)
+		return uc
+	}
+	front, other := newReplica(repo), newReplica(repo)
+	// Only a deferred trigger can distinguish COMMIT from the completed INSERT.
+	_, err := pool.Exec(ctx, `CREATE FUNCTION kaname.test_dispatch_before_commit() RETURNS trigger
+		LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(71282,28001); RETURN NULL; END $$;
+		CREATE CONSTRAINT TRIGGER test_dispatch_before_commit
+		AFTER INSERT ON kaname.recovery_dispatch DEFERRABLE INITIALLY DEFERRED
+		FOR EACH ROW EXECUTE FUNCTION kaname.test_dispatch_before_commit()`)
+	require.NoError(t, err)
+	holder, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	_, err = holder.Exec(ctx, "SELECT pg_advisory_xact_lock(71282,28001)")
+	require.NoError(t, err)
+	request := humansession.RequestRecoveryInput{Email: "rdb-00@example.invalid", Source: "192.0.2.41"}
+	done := make(chan error, 1)
+	go func() { done <- front.Execute(ctx, request) }()
+	require.Eventually(t, func() bool {
+		var blocked bool
+		return pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory' AND database=
+			(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=71282 AND objid=28001 AND NOT granted)`).Scan(&blocked) == nil && blocked
+	}, 3*time.Second, 10*time.Millisecond)
+	select {
+	case result := <-done:
+		t.Fatalf("public call returned before admission committed: %v", result)
+	default:
+	}
+	more, err := other.ProcessRecovery(ctx)
+	require.NoError(t, err)
+	require.False(t, more)
+	require.NoError(t, holder.Commit(ctx))
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(4 * time.Second):
+		t.Fatal("admission did not return after commit")
+	}
+	require.NoError(t, other.Execute(ctx, request))
+	require.Equal(t, 1, obs.count(humansession.RecoveryRequestSourcePaced))
+	request.Email = "rdb-01@example.invalid"
+	request.Source = "192.0.2.42"
+	require.ErrorIs(t, newReplica(lostRecoveryReply{repo}).Execute(ctx, request), humansession.ErrStoreUnavailable)
+	for i, id := range people {
+		more, err = other.ProcessRecovery(ctx)
+		require.NoError(t, err)
+		require.True(t, more, "missing committed request %d", i)
+		checkRecoveryEffects(t, pool, id, 1, 1)
+	}
+	more, err = other.ProcessRecovery(ctx)
+	require.NoError(t, err)
+	require.False(t, more, "paced source or lost reply produced an extra request")
+	require.Equal(t, 2, obs.count(humansession.RecoveryRequestQueued))
+}
+
+// A calibrated, real code+mail write on one lane must be visible to the
+// same measurement that judges the three normal responses (Ф5-20…22).
+func TestRecoveryDispatchRequestTiming(t *testing.T) {
+	pool := hsPool(t)
+	people := lmPeople(t, pool, "rdt", 3)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err := pool.Exec(ctx, "UPDATE users SET email_verified_at=now() WHERE id=ANY($1)", []string{string(people[0]), string(people[2])})
+	require.NoError(t, err)
+	repo := pg.NewHumanSessionRepo(pool)
+	capture := &captureDispatcher{}
+	calibration := newRecoveryTimingObserver()
+	require.NoError(t, newRequestUC(t, repo, capture, calibration).Execute(ctx,
+		humansession.RequestRecoveryInput{Email: "rdt-02@example.invalid", Source: recoveryTimingSource}))
+	require.NotNil(t, capture.work)
+	var samples []time.Duration
+	for range recoveryTimingCostSamples {
+		start := time.Now()
+		capture.work(ctx)
+		samples = append(samples, time.Since(start))
+	}
+	ceiling := medianOf(samples)
+	require.Positive(t, ceiling)
+	require.GreaterOrEqual(t, recoveryTimingLaneN, recoveryTimingFloor)
+	t.Logf("independent code and outbox median %v, samples %d", ceiling, len(samples))
+	for _, defect := range []string{"normal", "verified", "eligible", "unknown"} {
+		t.Run(defect, func(t *testing.T) {
+			obs := newRecoveryTimingObserver()
+			uc, err := humansession.NewRequestRecoveryUseCase(humansession.RequestRecoveryDeps{
+				Store: repo, Queue: repo, CodeTTL: rcTTL, Observer: obs, Sources: repo,
+				SourcePace: recoveryTimingSourcePace, MailLimit: recoveryTimingMailLimit,
+			})
+			require.NoError(t, err)
+			bg, stop := context.WithCancel(ctx)
+			done := make(chan struct{})
+			go func() { defer close(done); uc.RunRecovery(bg) }()
+			defer func() { stop(); <-done }()
+			v := &recoveryLane{tag: "verified", name: "verified", email: "rdt-00@example.invalid"}
+			a := &recoveryLane{tag: "eligible", name: "eligible", email: "rdt-01@example.invalid"}
+			z := &recoveryLane{tag: "unknown", name: "unknown", email: "rdt-03@example.invalid"}
+			lanes := []*recoveryLane{v, a, z}
+			for _, l := range lanes {
+				if l.tag == defect {
+					l.after = capture.work
+				}
+			}
+			verdicts, rows, spread := runRecoveryLanes(t, uc, lanes, []recoveryPair{{"Ф5-20", v, z}, {"Ф5-29", a, z}})
+			for _, row := range rows {
+				t.Log(row)
+			}
+			require.Eventually(t, func() bool {
+				var n int
+				return pool.QueryRow(ctx, "SELECT count(*) FROM kaname.recovery_dispatch").Scan(&n) == nil && n == 0
+			}, 15*time.Second, 20*time.Millisecond)
+			stop()
+			<-done
+			obs.mustBeExecuted(t, defect)
+			obs.mustHaveQueued(t, defect, 2*(recoveryTimingLaneN+1), recoveryTimingLaneN+1)
+			require.Zero(t, obs.count(humansession.RecoveryRequestExpired))
+			require.LessOrEqual(t, spread, ceiling, "measurement noise exceeds the calibrated difference")
+			for _, v := range verdicts {
+				switch defect {
+				case "normal":
+					require.False(t, v.red, v.text)
+				case v.pair.coded.tag, v.pair.nobody.tag:
+					require.True(t, v.red, "failed to see the additional synchronous work on %s", defect)
+					require.Equal(t, defect, v.slower.tag)
+				}
+			}
+		})
+	}
+	calibration.mustBeExecuted(t, "injected work")
+	calibration.mustHaveQueued(t, "injected work", recoveryTimingCostSamples+3*(recoveryTimingLaneN+1), 0)
+}
+
+// TestRecoveryDispatchEligibilityAfterWait exercises the mailbox-owner
+// contract (kaname#458). A later change can disqualify an accepted request,
+// but it must never promote a request initially received without a target.
+func TestRecoveryDispatchEligibilityAfterWait(t *testing.T) {
+	pool := hsPool(t)
+	ctx := t.Context()
+	people := lmPeople(t, pool, "rde", 12)
+	origin, worker := recoveryReplica(t, pool, 20), recoveryReplica(t, pool, 20)
+	login := pg.NewLoginMethodRepo(pool)
+	password := func(i int) {
+		t.Helper()
+		_, err := login.Create(ctx, domain.LoginMethod{UserID: people[i], Kind: domain.LoginMethodPassword,
+			Verifier: lmVerifier(t, "$2a$12$test.recovery.fixture"), State: domain.LoginMethodStateActive})
+		require.NoError(t, err)
+	}
+	status := func(i int, state string) {
+		t.Helper()
+		_, err := pool.Exec(ctx, `UPDATE users SET invite_status=$2,external_id=CASE WHEN $2='PENDING' THEN '' ELSE external_id END,
+			invited_by=CASE WHEN $2='PENDING' THEN $3::text ELSE NULL END,
+			invite_expires_at=CASE WHEN $2='PENDING' THEN now()+interval '1 day' ELSE NULL END WHERE id=$1`,
+			string(people[i]), state, string(people[0]))
+		require.NoError(t, err)
+	}
+	send := func(i int) {
+		t.Helper()
+		require.NoError(t, origin.Execute(ctx, humansession.RequestRecoveryInput{Email: fmt.Sprintf("rde-%02d@example.invalid", i)}))
+	}
+	consume := func(i, want int) {
+		t.Helper()
+		more, err := worker.ProcessRecovery(ctx)
+		require.NoError(t, err)
+		require.True(t, more)
+		checkRecoveryEffects(t, pool, people[i], want, want)
+	}
+	for i, c := range []struct {
+		state       string
+		hasPassword bool
+		want        int
+	}{
+		{"ACTIVE", false, 1}, {"ACTIVE", true, 1}, {"PENDING", false, 0},
+		{"PENDING", true, 1}, {"BLOCKED", false, 0}, {"BLOCKED", true, 0},
+	} {
+		t.Run(fmt.Sprintf("%s/password=%t", c.state, c.hasPassword), func(t *testing.T) {
+			if c.state != "ACTIVE" {
+				status(i, c.state)
+			}
+			if c.hasPassword {
+				password(i)
+			}
+			send(i)
+			consume(i, c.want)
+		})
+	}
+	// Admission never transferred to a newly eligible PENDING record.
+	status(6, "PENDING")
+	send(6)
+	password(6)
+	consume(6, 0)
+	// Conversely, withdrawal of a PENDING record's way in closes admission.
+	status(7, "PENDING")
+	password(7)
+	send(7)
+	_, err := pool.Exec(ctx, "DELETE FROM user_login_methods WHERE user_id=$1 AND kind='password'", string(people[7]))
+	require.NoError(t, err)
+	consume(7, 0)
+
+	for _, test := range []struct {
+		name            string
+		index, expected int
+		change          string
+	}{
+		{"blocked", 8, 0, "UPDATE users SET invite_status='BLOCKED' WHERE id=$1"},
+		{"changed-owner", 9, 0, "UPDATE users SET email='moved-recovery@example.invalid' WHERE id=$1"},
+		{"verified", 10, 1, "UPDATE users SET email_verified_at=now() WHERE id=$1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			send(test.index)
+			tx, err := pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(ctx) }()
+			_, err = tx.Exec(ctx, test.change, string(people[test.index]))
+			require.NoError(t, err)
+			// Lock timeout preserves the request. Retry must repeat eligibility.
+			consume(test.index, 0)
+			var failures int
+			require.NoError(t, pool.QueryRow(ctx, "SELECT failures FROM recovery_dispatch WHERE user_id=$1", string(people[test.index])).Scan(&failures))
+			require.Equal(t, 1, failures)
+			require.NoError(t, tx.Commit(ctx))
+			_, err = pool.Exec(ctx, "UPDATE recovery_dispatch SET available_at=now() WHERE user_id=$1", string(people[test.index]))
+			require.NoError(t, err)
+			consume(test.index, test.expected)
+		})
+	}
+	send(11)
+	password(11)
+	consume(11, 1)
+	more, err := worker.ProcessRecovery(ctx)
+	require.NoError(t, err)
+	require.False(t, more)
+}
+
+func TestRecoveryDispatchMigrationAndRuntime(t *testing.T) {
+	stage, previous := historicalMigrationStage(t, "_recovery_dispatch.sql")
+	for _, fresh := range []bool{false, true} {
+		t.Run(map[bool]string{true: "fresh", false: "upgrade"}[fresh], func(t *testing.T) {
+			initial := stage
+			if !fresh {
+				initial.version = previous
+			}
+			var r protocolRig
+			if fresh {
+				var owner *pg.Repository
+				r, owner = writerProtocolRigWithRuntimeGrants(t, false, initial)
+				created, err := owner.BootstrapMetadataAuthority(r.ctx, r.bundle, r.role)
+				require.NoError(t, err)
+				require.True(t, created)
+			} else {
+				r = writerProtocolRig(t, initial)
+			}
+			roleActorFiniteLogin(t, r)
+			require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+			provider := historicalMigrationProvider(t, r, initial)
+			restoreStagedMigrationAtCleanup(t, provider, stage.version)
+			if !fresh {
+				_, err := provider.UpTo(r.ctx, stage.version)
+				require.NoError(t, err)
+			}
+			store := pg.NewHumanSessionRepo(r.runtime)
+			consumeBlind := func() {
+				t.Helper()
+				called := false
+				ok, outcome, err := store.ConsumeRecovery(r.ctx, func(context.Context, humansession.RecoveryIssuer, humansession.RecoveryTarget, time.Time, time.Time, time.Time) error {
+					called = true
+					return errors.New("unexpected delivery")
+				})
+				require.NoError(t, err)
+				require.True(t, ok)
+				require.False(t, called)
+				require.Empty(t, outcome)
+			}
+			for _, mode := range []string{"Gen1", "FULL"} {
+				t.Run(mode, func(t *testing.T) {
+					var allowed, elevated bool
+					require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT
+						bool_and(has_table_privilege(current_user,'kaname.recovery_dispatch',p)),
+						has_table_privilege(current_user,'kaname.recovery_dispatch','TRUNCATE,REFERENCES,TRIGGER')
+						FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) AS p`).Scan(&allowed, &elevated))
+					require.True(t, allowed)
+					require.False(t, elevated)
+					_, err := r.runtime.Exec(r.ctx, "TRUNCATE TABLE kaname.recovery_dispatch")
+					requireAccessDefinitionSQLState(t, err, "42501")
+					_, err = r.runtime.Exec(r.ctx, "SELECT kaname.limit_worker_grants_v1(current_user::regrole)")
+					requireAccessDefinitionSQLState(t, err, "42501")
+					require.NoError(t, store.PublishRecovery(r.ctx, "missing@example.invalid", domain.User{}, rcTTL))
+					_, err = provider.Down(r.ctx)
+					require.ErrorContains(t, err, "drain recovery requests before rollback")
+					consumeBlind()
+					_, err = provider.Down(r.ctx)
+					require.NoError(t, err)
+					_, err = provider.UpTo(r.ctx, stage.version)
+					require.NoError(t, err)
+					require.NoError(t, store.PublishRecovery(r.ctx, "missing@example.invalid", domain.User{}, rcTTL))
+					consumeBlind()
+				})
+				if mode == "Gen1" {
+					require.NoError(t, lifecycleOwner(r).CloseAuthorityBundle(r.ctx))
+					fullContractActivate(t, r)
+				}
+			}
+		})
+	}
+}
+
+func TestRecoveryDispatchPollsWithoutWakeup(t *testing.T) {
+	pool := hsPool(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	id := lmPeople(t, pool, "rdp", 1)[0]
+	origin := recoveryReplica(t, pool, 3)
+	peer := recoveryReplica(t, pool, 3)
+	require.NoError(t, origin.Execute(ctx, humansession.RequestRecoveryInput{Email: "rdp-00@example.invalid"}))
+	done := make(chan struct{})
+	go func() { defer close(done); peer.RunRecovery(ctx) }()
+	for n := 1; n <= 2; n++ {
+		if n == 2 {
+			require.NoError(t, origin.Execute(ctx, humansession.RequestRecoveryInput{Email: "rdp-00@example.invalid"}))
+		}
+		require.Eventually(t, func() bool {
+			var count int
+			return pool.QueryRow(ctx, "SELECT count(*) FROM invite_mail_outbox WHERE resource_id=$1", string(id)).Scan(&count) == nil && count == n
+		}, 5*time.Second, 20*time.Millisecond)
+		checkRecoveryEffects(t, pool, id, 1, n)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("consumer did not stop")
+	}
+	require.Eventually(t, func() bool { return pool.Stat().AcquiredConns() == 0 }, time.Second, 10*time.Millisecond)
+}
