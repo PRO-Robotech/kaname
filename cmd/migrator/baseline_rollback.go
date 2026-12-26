@@ -6,10 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
 	"io/fs"
-
-	"github.com/pressly/goose/v3"
 
 	"github.com/PRO-Robotech/corelib/migratorcli"
 
@@ -112,34 +109,4 @@ func baselineRollbackRefusal(baseline int64, requested string) error {
 		"of the baseline — `down --target %d` keeps the baseline applied, and that is the form the "+
 		"deployment page means. Tearing the whole schema down is a database operation, not a product "+
 		"verb: this tool does not perform it. Requested: %s", baseline, baseline, requested)
-}
-
-// headVersionFrom — читатель применённой головы цепочки.
-//
-// Соединение открывается ЛЕНИВО, внутри замыкания: страж зовёт его только на
-// форме без цели, а на `--target` не зовёт вовсе.
-//
-// Уведомления сервера уходят в никуда осознанно: чтение версии их не производит,
-// а перепись доставленного печатает сам накат — вторая перепись в том же выводе
-// сделала бы один отчёт двумя.
-func headVersionFrom(opts *rootOptions, migrationsFS fs.FS) func(context.Context) (int64, error) {
-	return func(ctx context.Context) (int64, error) {
-		spec, err := migratorcli.ResolveDialectSpec(opts.dialect)
-		if err != nil {
-			return 0, err
-		}
-		if err := migratorcli.SetupGoose(migrationsFS, spec); err != nil {
-			return 0, err
-		}
-		dsn, err := validatedMigrationDSN(opts)
-		if err != nil {
-			return 0, err
-		}
-		db, err := migratorcli.OpenDB(ctx, dsn, spec, migratorcli.NewNoticeRelay(serviceName, io.Discard))
-		if err != nil {
-			return 0, err
-		}
-		defer func() { _ = db.Close() }()
-		return goose.GetDBVersionContext(ctx, db)
-	}
 }

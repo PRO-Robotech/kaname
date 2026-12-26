@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/PRO-Robotech/corelib/pgtest"
+	"github.com/PRO-Robotech/corelib/schemaguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -67,6 +69,36 @@ func historicalMigrationStage(t *testing.T, suffix string) (migrationStage, int6
 	}
 	require.NotZero(t, previous)
 	return migrationStage{source: migrations.FS, version: own}, previous
+}
+
+// Derive readiness from the SQL shipped on each side of the transition.
+// Later migrations and their points of no return belong to neither image.
+func historicalReadinessPair(t *testing.T, stage migrationStage, previous int64) (schemaguard.Set, schemaguard.Set) {
+	t.Helper()
+	files, err := fs.Glob(stage.source, "*.sql")
+	require.NoError(t, err)
+	before, after := fstest.MapFS{}, fstest.MapFS{}
+	for _, name := range files {
+		version, err := goose.NumericComponent(name)
+		require.NoError(t, err)
+		if version > stage.version {
+			continue
+		}
+		body, err := fs.ReadFile(stage.source, name)
+		require.NoError(t, err)
+		after[name] = &fstest.MapFile{Data: body}
+		if version <= previous {
+			before[name] = after[name]
+		}
+	}
+	old, err := schemaguard.Describe(before)
+	require.NoError(t, err)
+	current, err := schemaguard.Describe(after)
+	require.NoError(t, err)
+	require.Equal(t, previous, old.Version)
+	require.Equal(t, stage.version, current.Version)
+	require.Equal(t, old.Files+1, current.Files)
+	return old, current
 }
 
 func historicalActiveAccounts(t *testing.T, r protocolRig) {

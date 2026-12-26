@@ -34,6 +34,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 // addressEnv — все переменные, которыми адрес базы доезжает до точки наката:
@@ -158,9 +160,9 @@ func TestDownHeadReader_RefusesAnAddressDeclaredTwice(t *testing.T) {
 	tc := refusalCases()[0]
 	opts := applyCase(t, tc.flag, tc.env, tc.file)
 
-	_, err := headVersionFrom(opts, fstest.MapFS{})(context.Background())
+	err := runMigrationDown(context.Background(), opts, migrations.FS, "", false)
 	if err == nil {
-		t.Fatal("headVersionFrom() = nil error, want refusal: адрес базы объявлен двумя источниками")
+		t.Fatal("runMigrationDown() = nil error, want refusal: адрес базы объявлен двумя источниками")
 	}
 	for _, name := range tc.names {
 		if !strings.Contains(err.Error(), name) {

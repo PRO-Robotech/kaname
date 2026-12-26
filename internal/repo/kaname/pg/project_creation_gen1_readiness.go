@@ -70,10 +70,14 @@ func NewStagedProjectCreation(ctx context.Context, primary, seat *Repository, bu
 
 const projectCreationGen1ReadyDigestSQL = `CASE (` + inviteServiceOriginSchemaSQL + `)
     WHEN false THEN 'c13c805f5d88c66a69e13f3408cea37f64a4aeb7cb782b47f29123925c2d334a'
-    WHEN true THEN 'f7746b5cae1316ed78f7adeb34d9d25bc65c47bcb2570b883715af9d289cefb4'
+    WHEN true THEN CASE ` + personalBootstrapGenerationSQL + `
+        WHEN 1 THEN 'f7746b5cae1316ed78f7adeb34d9d25bc65c47bcb2570b883715af9d289cefb4'
+        WHEN 2 THEN '21623349e73a8b08f0672b1849c9769f5167abff1ffdf18d5eda098e33a13598'
+    END
 END`
 
 const projectCreationGen1ReadinessSQL = `
+WITH personal_expected(executor,project_installed) AS (VALUES(current_user::regrole::oid,true))
 SELECT current_user=session_user AND EXISTS(
     SELECT FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace AND n.nspowner=p.proowner

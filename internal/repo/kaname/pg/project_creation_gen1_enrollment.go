@@ -156,6 +156,7 @@ const projectCreateGen1BundleSQL = `SELECT kaname.authority_staged_contract_vali
    WHERE (b.model_id,b.catalog_id,b.projector_version,b.model_source,b.catalog_json)=($1,$2,$3,$4,$5))`
 
 const projectCreateGen1OwnerContractSQL = roleGen1OwnerSQL + `,
+personal_expected(executor,project_installed) AS (VALUES($2::oid,$3::boolean)),
 expected(signature,digest,args,result,volatility,definer,exported) AS (VALUES
   ('authority_project_create_gen1_install_v1(regrole,regrole)','8737227ddc964082301b348bb9bb013003c78e12296f646eead95a22802181e2',ARRAY['p_runtime','p_executor'],'void','v',false,false),
   ('_authority_project_create_gen1_clear_acl_v1()','c05c3e494d3a631fc8df295d5c4b9a5d70980982cde22dff887dfa5e9ea2180c',NULL,'void','v',false,false),
@@ -166,7 +167,10 @@ expected(signature,digest,args,result,volatility,definer,exported) AS (VALUES
   ('_authority_resource_access_label_sources_require_v1(jsonb,jsonb,timestamptz,integer,integer)','cc67f3220faa4440e9afbd81e9f644833871b85f598df52c77c7a5339716c416',ARRAY['p_receipt','p_requirements','p_at','p_rows','p_reads'],'jsonb','v',false,false),
   ('_authority_project_create_gen1_dependencies_v1(oid)',CASE (` + inviteServiceOriginSchemaSQL + `)
      WHEN false THEN '532c35dcc25182276ab68e83c8433b0cfbdc2198cd97b8aa95aaadfc8dca7001'
-     WHEN true THEN 'ca80415f2c75e958b4de887c8bae37713c011d6a222668fb2885a93ba2b56061'
+     WHEN true THEN CASE ` + personalBootstrapGenerationSQL + `
+        WHEN 1 THEN 'ca80415f2c75e958b4de887c8bae37713c011d6a222668fb2885a93ba2b56061'
+        WHEN 2 THEN 'd6b5243743798d9cd545801b82244941a98f49a8bd16c0491fc83ddcada5875c'
+    END
    END,ARRAY['p_executor'],'boolean','s',false,false),
   ('_authority_project_create_gen1_proof_v1(boolean)','0cdf21bb311344ad340ac4ba04678e95171fc07b62fa251ee755792fc52dd857',ARRAY['p_finalized'],'jsonb','v',false,false),
   ('_authority_project_create_gen1_complete_v1()','c61e77a83e5a4aae56c1ccc29197d0d4c9d12ccf68a2a6d07862f7b6a8f5405e',NULL,'trigger','v',true,false),

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/PRO-Robotech/corelib/pgtest"
@@ -54,16 +55,35 @@ func TestDeliveryRollbackCLIProtectsTheWholeRequestedRange(t *testing.T) {
 			_, _ = cleanup.Exec(context.Background(), "REASSIGN OWNED BY "+ownerRole+" TO CURRENT_USER; DROP OWNED BY "+ownerRole+", "+runtimeRole+"; DROP ROLE "+ownerRole+", "+runtimeRole)
 		}
 	})
-	_, err = admin.Exec(ctx, "ALTER DATABASE "+pgx.Identifier{admin.Config().Database}.Sanitize()+" OWNER TO "+ownerRole)
+	dbName := admin.Config().Database
+	_, err = admin.Exec(ctx, "ALTER DATABASE "+pgx.Identifier{dbName}.Sanitize()+" OWNER TO "+ownerRole)
 	require.NoError(t, err)
 	require.NoError(t, admin.Close(ctx))
 	ownerURL, err := url.Parse(adminDSN)
 	require.NoError(t, err)
 	ownerURL.User = url.UserPassword(ownerName, password)
 	ownerDSN := ownerURL.String()
+	observerURL := *ownerURL
+	observerURL.Path, observerURL.RawPath = "/postgres", ""
 	runtimeURL := *ownerURL
 	runtimeURL.User = url.UserPassword(runtimeName, password)
 
+	// A client Close can return before PostgreSQL removes the backend from
+	// pg_stat_activity. Observe it with the migration owner's visibility
+	// from a separate database, so the observer stays outside the fence.
+	awaitClientExit := func(t *testing.T) {
+		t.Helper()
+		observer, err := pgx.Connect(ctx, observerURL.String())
+		require.NoError(t, err)
+		defer observer.Close(context.Background())
+		require.EventuallyWithT(t, func(check *assert.CollectT) {
+			var clients int
+			require.NoError(check, observer.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+WHERE datname=$1
+  AND (backend_type='client backend' OR (backend_type IS NULL AND usesysid IS NOT NULL))`, dbName).Scan(&clients))
+			require.Zero(check, clients)
+		}, 2*time.Second, 20*time.Millisecond)
+	}
 	cli := func(args ...string) error {
 		_, _, err := runCommandFS(t, migrations.FS, append(args, "--dsn", ownerDSN), nil)
 		return err
@@ -152,23 +172,70 @@ func TestDeliveryRollbackCLIProtectsTheWholeRequestedRange(t *testing.T) {
 	}
 	const confirmed = "--confirm-delivery-workers-stopped"
 	const beforeProtocol = "20261226210000"
+	const bindingHead = "20261227060000"
+	const invitationHead = "20261227063000"
 	rollbackRange := func() error { return cli("down", "--target", beforeProtocol, confirmed) }
 	require.EqualValues(t, 1, exec(`INSERT INTO kaname.operations
     (id,description,done,response_type,response_data,secret_response_state,secret_response_id,
      secret_response_type,secret_response_at,secret_response_hash)
     VALUES ('rollback-review','synthetic response',true,'test.review',''::bytea,1,
             'rollback-review','test.review',now(),pg_catalog.sha256(''::bytea))`))
-	// Compare ledger row identities, exact stored state and catalog definitions
-	// across a failed rollback without ever printing the contents of responses.
-	reviewSnapshot := func() string {
+	exec(`INSERT INTO kaname.audit_outbox (id,event_type,event_payload,status,attempts,sent_at)
+VALUES ('evt_00000000000000000000000001','test.rollback','{}','sent',1,now());
+INSERT INTO kaname.invite_mail_outbox (id,event_type,payload,resource_id,attempt_count,sent_at)
+VALUES (950,'mail.invite.send','{"to":"rollback@example.invalid"}','rollback-recipient',1,now());`)
+	receipts := func() string {
 		t.Helper()
 		var digest string
+		withOwner(func(conn *pgx.Conn) {
+			require.NoError(t, conn.QueryRow(ctx, `SELECT encode(sha256(convert_to(jsonb_build_array(
+    a.xmin::text,to_jsonb(a),m.xmin::text,to_jsonb(m))::text,'UTF8')),'hex')
+FROM kaname.audit_outbox a CROSS JOIN kaname.invite_mail_outbox m
+WHERE a.id='evt_00000000000000000000000001' AND a.status='sent' AND a.sent_at IS NOT NULL
+  AND m.id=950 AND m.sent_at IS NOT NULL`).Scan(&digest))
+		})
+		return digest
+	}
+	sentReceipts := receipts()
+	type personalCatalogImage struct {
+		attributes, bodies string
+	}
+	personalCatalog := func() personalCatalogImage {
+		t.Helper()
+		var image personalCatalogImage
+		var count int
+		withOwner(func(conn *pgx.Conn) {
+			require.NoError(t, conn.QueryRow(ctx, `SELECT count(*),
+    encode(sha256(convert_to(jsonb_agg(to_jsonb(p)-'prosrc' ORDER BY p.oid)::text,'UTF8')),'hex'),
+    encode(sha256(convert_to(jsonb_agg(p.prosrc ORDER BY p.oid)::text,'UTF8')),'hex')
+FROM pg_proc p WHERE p.oid IN (
+    'kaname._authority_personal_bootstrap_frontier_v1(jsonb)'::regprocedure,
+    'kaname.authority_personal_bootstrap_ready_v1()'::regprocedure,
+    'kaname._authority_project_create_gen1_dependencies_v1(oid)'::regprocedure,
+    'kaname.authority_project_create_gen1_ready_v1(oid,text)'::regprocedure
+)`).Scan(&count, &image.attributes, &image.bodies))
+		})
+		require.Equal(t, 4, count)
+		return image
+	}
+	// Compare ledger row identities, exact stored state and catalog definitions
+	// across a failed rollback without ever printing the contents of responses.
+	type rollbackImage struct {
+		review, receipts string
+		personal         personalCatalogImage
+	}
+	reviewSnapshot := func() rollbackImage {
+		t.Helper()
+		var image rollbackImage
 		withOwner(func(conn *pgx.Conn) {
 			require.NoError(t, conn.QueryRow(ctx, `SELECT encode(pg_catalog.sha256(convert_to(jsonb_build_array(
     (SELECT jsonb_agg(to_jsonb(v) ORDER BY v.id) FROM goose_db_version v),
     (SELECT to_jsonb(o) FROM kaname.operations o WHERE id='rollback-review'),
     (SELECT to_jsonb(p) FROM kaname.delivery_protocol p),
     (SELECT jsonb_agg(to_jsonb(k) ORDER BY kid) FROM kaname.token_signing_keys k),
+    (SELECT jsonb_agg(jsonb_build_array(a.xmin::text,to_jsonb(a)) ORDER BY a.event_id) FROM kaname.audit_delivery a),
+    (SELECT jsonb_agg(jsonb_build_array(m.xmin::text,to_jsonb(m)) ORDER BY m.mail_id) FROM kaname.invite_mail_delivery m),
+    (SELECT jsonb_agg(jsonb_build_array(r.xmin::text,to_jsonb(r)) ORDER BY r.id) FROM kaname.recovery_dispatch r),
     (SELECT pg_get_functiondef('kaname.guard_signing_retirement_v1()'::regprocedure)),
     (SELECT pg_get_functiondef('kaname._authority_user_unblock_effect_reserve_v1(uuid,text,text)'::regprocedure)),
     (SELECT pg_get_functiondef('kaname._authority_user_unblock_enrollment_storage_v1()'::regprocedure)),
@@ -188,9 +255,11 @@ func TestDeliveryRollbackCLIProtectsTheWholeRequestedRange(t *testing.T) {
         WHERE c.conrelid='kaname.operations'::regclass),
     (SELECT jsonb_agg(pg_get_triggerdef(t.oid) ORDER BY t.oid) FROM pg_trigger t
         WHERE t.tgrelid='kaname.operations'::regclass)
-    )::text, 'UTF8')), 'hex')`).Scan(&digest))
+    )::text, 'UTF8')), 'hex')`).Scan(&image.review))
 		})
-		return digest
+		image.personal = personalCatalog()
+		image.receipts = receipts()
+		return image
 	}
 	intact := reviewSnapshot()
 	requireSQLState := func(err error, code string) {
@@ -268,7 +337,7 @@ COMMIT;`)
 			// The holder already entered authority and also owns a relation
 			// lock needed by the group. The authority rejection must win.
 			_, err = tx.Exec(ctx, `SET LOCAL idle_in_transaction_session_timeout='10s';
-SELECT pg_advisory_xact_lock(1262569283,0);
+SELECT pg_advisory_xact_lock_shared(1262569283,0);
 LOCK TABLE kaname.operations IN ROW EXCLUSIVE MODE`)
 			require.NoError(t, err)
 			for _, scenario := range []struct {
@@ -290,7 +359,7 @@ LOCK TABLE kaname.operations IN ROW EXCLUSIVE MODE`)
 		})
 	}
 	t.Run("unblock-authority-barrier-refuses-entire-request", checkAuthority)
-	require.NoError(t, cli("up"))
+	require.NoError(t, cli("up", "--target", bindingHead))
 	initial.version = bindingVerificationVersion
 	require.Equal(t, initial, snapshot())
 	intact = reviewSnapshot()
@@ -305,6 +374,101 @@ LOCK TABLE kaname.operations IN ROW EXCLUSIVE MODE`)
 		requireUnchanged(plainDown(), "55P03")
 	})
 
+	predecessor := personalCatalog()
+	require.NoError(t, cli("up", "--target", invitationHead))
+	initial.version = invitationDeliveryVersion
+	require.Equal(t, initial, snapshot())
+	invitation := personalCatalog()
+	require.Equal(t, predecessor.attributes, invitation.attributes)
+	require.NotEqual(t, predecessor.bodies, invitation.bodies)
+	intact = reviewSnapshot()
+	t.Run("invitation-authority-barrier-refuses-entire-request", checkAuthority)
+	t.Run("invitation-plain-down-restores-predecessor", func(t *testing.T) {
+		require.NoError(t, plainDown())
+		require.EqualValues(t, bindingVerificationVersion, snapshot().version)
+		require.Equal(t, predecessor, personalCatalog())
+		require.Equal(t, sentReceipts, receipts())
+		require.NoError(t, cli("up", "--target", invitationHead))
+		require.Equal(t, initial, snapshot())
+		require.Equal(t, invitation, personalCatalog())
+	})
+	// Rollback must preserve live attempts as well as the sent receipts.
+	exec(`BEGIN;
+SELECT kaname.mark_delivery_fence_generation_v1(generation,'audit') FROM kaname.delivery_protocol;
+INSERT INTO kaname.audit_delivery (event_id,generation,lease_token,lease_until)
+SELECT 'cli-predecessor-audit',generation,gen_random_uuid(),now()+interval '1 hour' FROM kaname.delivery_protocol;
+INSERT INTO kaname.invite_mail_delivery (mail_id,lease_token,lease_until)
+VALUES (952,gen_random_uuid(),now()+interval '1 hour');
+COMMIT;`)
+	for _, command := range []struct {
+		name        string
+		args        []string
+		predecessor int64
+	}{
+		{"plain-down", []string{"down"}, bindingVerificationVersion},
+		{"targeted-down", []string{"down", "--target", bindingHead}, bindingVerificationVersion},
+		{"grouped-down", []string{"down", "--target", "20261227055000"}, userUnblockReservationVersion},
+	} {
+		for _, missing := range []bool{true, false} {
+			state := "unapplied"
+			if missing {
+				state = "missing"
+			}
+			t.Run("invitation-"+command.name+"-refuses-"+state+"-predecessor", func(t *testing.T) {
+				var id int64
+				var stamp time.Time
+				withOwner(func(conn *pgx.Conn) {
+					if missing {
+						require.NoError(t, conn.QueryRow(ctx, `DELETE FROM goose_db_version
+WHERE version_id=$1 AND is_applied RETURNING id, tstamp`, command.predecessor).Scan(&id, &stamp))
+					} else {
+						// A newer negative record must supersede the earlier positive record.
+						require.NoError(t, conn.QueryRow(ctx, `INSERT INTO goose_db_version
+(version_id, is_applied) VALUES ($1, false) RETURNING id`, command.predecessor).Scan(&id))
+					}
+				})
+				var downSucceeded bool
+				t.Cleanup(func() {
+					withOwner(func(conn *pgx.Conn) {
+						if missing {
+							_, err := conn.Exec(ctx, `INSERT INTO goose_db_version
+(id, version_id, is_applied, tstamp) VALUES ($1, $2, true, $3)`, id, command.predecessor, stamp)
+							require.NoError(t, err)
+						} else {
+							_, err := conn.Exec(ctx, `DELETE FROM goose_db_version WHERE id=$1`, id)
+							require.NoError(t, err)
+						}
+					})
+					if downSucceeded {
+						// Restore the fixture so each case can report its own failure.
+						require.NoError(t, cli("up", "--target", invitationHead))
+					}
+				})
+				before := reviewSnapshot()
+				result := cli(command.args...)
+				downSucceeded = result == nil
+				var pgErr *pgconn.PgError
+				require.ErrorAs(t, result, &pgErr)
+				require.Equal(t, "55000", pgErr.Code)
+				require.Contains(t, pgErr.Message, "expected migration history")
+				require.Equal(t, initial, snapshot())
+				require.Equal(t, before, reviewSnapshot())
+			})
+		}
+	}
+	require.EqualValues(t, 1, exec("DELETE FROM kaname.audit_delivery WHERE event_id='cli-predecessor-audit'"))
+	require.EqualValues(t, 1, exec("DELETE FROM kaname.invite_mail_delivery WHERE mail_id=952"))
+	t.Run("invitation-between-versions-target-keeps-predecessor", func(t *testing.T) {
+		require.NoError(t, cli("down", "--target", "20261227061500"))
+		require.EqualValues(t, bindingVerificationVersion, snapshot().version)
+		require.Equal(t, predecessor, personalCatalog())
+		require.Equal(t, sentReceipts, receipts())
+		require.NoError(t, cli("up", "--target", invitationHead))
+		require.Equal(t, initial, snapshot())
+		require.Equal(t, invitation, personalCatalog())
+	})
+	intact = reviewSnapshot()
+
 	withOwner(func(conn *pgx.Conn) {
 		tx, err := conn.Begin(ctx)
 		require.NoError(t, err)
@@ -318,6 +482,7 @@ LOCK TABLE goose_db_version IN ACCESS EXCLUSIVE MODE`)
 		require.Less(t, time.Since(start), 8*time.Second)
 	})
 	require.Equal(t, initial, snapshot())
+	require.Equal(t, intact, reviewSnapshot())
 	withOwner(func(conn *pgx.Conn) {
 		tx, err := conn.Begin(ctx)
 		require.NoError(t, err)
@@ -338,26 +503,52 @@ LOCK TABLE goose_db_version IN ACCESS EXCLUSIVE MODE`)
 			require.NoError(t, err, "Down released its locks on refusal")
 		})
 	}
-	withOwner(func(conn *pgx.Conn) {
-		_, err := conn.Exec(ctx, `BEGIN;
+	for _, debt := range []struct {
+		name, seed, cleanup, refusal string
+	}{
+		{
+			"audit-attempt",
+			`BEGIN;
 SELECT kaname.mark_delivery_fence_generation_v1(generation,'audit') FROM kaname.delivery_protocol;
 INSERT INTO kaname.audit_delivery (event_id,generation,lease_token,lease_until)
 SELECT 'cli-rollback-audit',generation,gen_random_uuid(),now()+interval '1 hour' FROM kaname.delivery_protocol;
-COMMIT;`)
-		require.NoError(t, err)
-	})
-	requireUnchanged(dropFence(confirmed), "55000")
-	err = rollbackRange()
-	require.ErrorContains(t, err, "resolve outstanding audit attempts")
-	requireUnchanged(err, "55000")
-	require.EqualValues(t, 1, exec("DELETE FROM kaname.audit_delivery WHERE event_id='cli-rollback-audit'"))
-	exec("INSERT INTO kaname.invite_mail_delivery (mail_id) VALUES (951)")
-	requireUnchanged(dropFence(confirmed), "55000")
-	require.EqualValues(t, 1, exec("DELETE FROM kaname.invite_mail_delivery WHERE mail_id=951"))
-	exec(`INSERT INTO kaname.recovery_dispatch (salt,address_witness,requested_at,expires_at,available_at)
-VALUES (decode(repeat('00',16),'hex'),decode(repeat('00',32),'hex'),now(),now()+interval '1 hour',now())`)
-	requireUnchanged(dropFence(confirmed), "55000")
-	require.EqualValues(t, 1, exec("DELETE FROM kaname.recovery_dispatch"))
+COMMIT;`,
+			"DELETE FROM kaname.audit_delivery WHERE event_id='cli-rollback-audit'",
+			"resolve outstanding audit attempts",
+		},
+		{
+			"mail-stamp",
+			"INSERT INTO kaname.invite_mail_delivery (mail_id) VALUES (951)",
+			"DELETE FROM kaname.invite_mail_delivery WHERE mail_id=951",
+			"resolve pending mail delivery stamps",
+		},
+		{
+			"mail-attempt",
+			`INSERT INTO kaname.invite_mail_delivery (mail_id,lease_token,lease_until)
+VALUES (951,gen_random_uuid(),now()+interval '1 hour')`,
+			"DELETE FROM kaname.invite_mail_delivery WHERE mail_id=951",
+			"resolve pending mail delivery stamps",
+		},
+		{
+			"recovery-request",
+			`INSERT INTO kaname.recovery_dispatch (salt,address_witness,requested_at,expires_at,available_at)
+VALUES (decode(repeat('00',16),'hex'),decode(repeat('00',32),'hex'),now(),now()+interval '1 hour',now())`,
+			"DELETE FROM kaname.recovery_dispatch",
+			"drain recovery requests",
+		},
+	} {
+		t.Run("invitation-debt-"+debt.name, func(t *testing.T) {
+			exec(debt.seed)
+			intact = reviewSnapshot()
+			for _, down := range []func() error{func() error { return dropFence(confirmed) }, rollbackRange} {
+				err := down()
+				require.ErrorContains(t, err, debt.refusal)
+				requireUnchanged(err, "55000")
+			}
+			require.EqualValues(t, 1, exec(debt.cleanup))
+		})
+	}
+	intact = reviewSnapshot()
 
 	// An unexpected DDL dependency in a later step rolls all earlier steps back.
 	t.Run("late-refusal-keeps-verification-and-lease", func(t *testing.T) {
@@ -387,30 +578,48 @@ WHERE d.user_id='usr00000000000000mgr' AND d.account_id='acc00000000000000mgr'
 			return image
 		}
 		before := live()
-		exec("CREATE VIEW kaname.rollback_audit_attempts AS SELECT event_id FROM kaname.audit_delivery")
-		defer exec("DROP VIEW kaname.rollback_audit_attempts")
-		for _, down := range []func() error{
-			func() error { return cli("down", "--target", "20261226220000", confirmed) },
-			rollbackRange,
+		for _, obstacle := range []struct{ name, relation, target string }{
+			{"verification-journal", "kaname_reconcile.binding_verification_delta", "20261227050000"},
+			{"audit-attempts", "kaname.audit_delivery", "20261226220000"},
 		} {
-			failure := down()
-			var pgErr *pgconn.PgError
-			require.ErrorAs(t, failure, &pgErr)
-			require.Equal(t, "2BP01", pgErr.Code)
-			require.Equal(t, initial, snapshot())
-			require.Equal(t, intact, reviewSnapshot())
-			require.Equal(t, before, live())
+			t.Run(obstacle.name, func(t *testing.T) {
+				exec("CREATE VIEW kaname.rollback_dependent_view AS SELECT 1 FROM " + obstacle.relation)
+				defer exec("DROP VIEW kaname.rollback_dependent_view")
+				for _, down := range []func() error{
+					func() error { return cli("down", "--target", obstacle.target, confirmed) },
+					rollbackRange,
+				} {
+					awaitClientExit(t)
+					requireUnchanged(down(), "2BP01")
+					require.Equal(t, before, live())
+				}
+			})
 		}
 	})
 
+	awaitClientExit(t)
 	err = dropFence()
 	require.ErrorContains(t, err, confirmed)
 	requireUnchanged(err, "55000")
+	t.Run("another-migration-owner-connection-keeps-fence", func(t *testing.T) {
+		withOwner(func(conn *pgx.Conn) {
+			err := dropFence(confirmed)
+			require.ErrorContains(t, err, "close the other database client connections")
+			requireUnchanged(err, "55000")
+			require.NoError(t, conn.Ping(ctx))
+		})
+	})
 	exec("GRANT USAGE ON SCHEMA kaname TO " + runtimeRole + "; GRANT SELECT, UPDATE ON kaname.audit_outbox TO " + runtimeRole)
 	const legacyClaim = `UPDATE kaname.audit_outbox SET attempts=attempts+1 WHERE false`
 	legacy, err := pgx.Connect(ctx, runtimeURL.String())
 	require.NoError(t, err)
 	defer legacy.Close(context.Background())
+	withOwner(func(conn *pgx.Conn) {
+		var hiddenClient bool
+		require.NoError(t, conn.QueryRow(ctx, `SELECT backend_type IS NULL AND usesysid IS NOT NULL
+FROM pg_catalog.pg_stat_activity WHERE pid=$1`, legacy.PgConn().PID()).Scan(&hiddenClient))
+		require.True(t, hiddenClient)
+	})
 	_, err = legacy.Exec(ctx, legacyClaim)
 	requireSQLState(err, "55000")
 	err = dropFence(confirmed)
@@ -420,7 +629,77 @@ WHERE d.user_id='usr00000000000000mgr' AND d.account_id='acc00000000000000mgr'
 	requireSQLState(err, "55000")
 	require.NoError(t, legacy.Close(ctx))
 
-	require.NoError(t, dropFence(confirmed))
+	if !t.Run("unrelated-autovacuum-allows-fence-removal", func(t *testing.T) {
+		// Give the launcher dead tuples on an unrelated heap. Keep its scan
+		// active with table-local cost settings, without tuning the server.
+		const relation = "public.delivery_rollback_autovacuum"
+		var relationOID uint32
+		withOwner(func(conn *pgx.Conn) {
+			_, err := conn.Exec(ctx, `CREATE TABLE `+relation+` (id integer, payload text STORAGE PLAIN)
+WITH (autovacuum_vacuum_threshold=0, autovacuum_vacuum_scale_factor=0,
+      autovacuum_vacuum_cost_limit=1, autovacuum_vacuum_cost_delay=100);
+INSERT INTO `+relation+` SELECT n, repeat('x', 1000) FROM generate_series(1,4096) AS n;
+DELETE FROM `+relation+` WHERE id % 2 = 0;
+SELECT pg_catalog.pg_stat_force_next_flush();`)
+			require.NoError(t, err)
+			require.NoError(t, conn.QueryRow(ctx, `SELECT $1::regclass::oid`, relation).Scan(&relationOID))
+		})
+		awaitClientExit(t)
+
+		// Observe the exact autovacuum from another database. The migration
+		// owner sees the same row but lacks access to its progress and type.
+		observer, err := pgx.Connect(ctx, observerURL.String())
+		require.NoError(t, err)
+		defer observer.Close(context.Background())
+		observerConfig, err := pgx.ParseConfig(adminDSN)
+		require.NoError(t, err)
+		observerConfig.Database = observer.Config().Database
+		monitor, err := pgx.ConnectConfig(ctx, observerConfig)
+		require.NoError(t, err)
+		defer monitor.Close(context.Background())
+		type vacuumRun struct {
+			pid                    int32
+			backendStart, txnStart time.Time
+		}
+		readVacuum := func(ctx context.Context, minUnscannedBlocks int64) (vacuumRun, error) {
+			var run vacuumRun
+			err := monitor.QueryRow(ctx, `SELECT a.pid, a.backend_start, a.xact_start
+FROM pg_catalog.pg_stat_progress_vacuum AS v JOIN pg_catalog.pg_stat_activity AS a USING (pid)
+WHERE v.datname=$1 AND v.relid=$2 AND a.backend_type='autovacuum worker'
+  AND v.heap_blks_total-v.heap_blks_scanned >= $3`, dbName, relationOID, minUnscannedBlocks).
+				Scan(&run.pid, &run.backendStart, &run.txnStart)
+			return run, err
+		}
+		var before vacuumRun
+		waitCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+		require.EventuallyWithT(t, func(check *assert.CollectT) {
+			var err error
+			before, err = readVacuum(waitCtx, 128)
+			require.NoError(check, err, "wait for an autovacuum with at least 128 heap blocks left to scan")
+		}, 90*time.Second, 100*time.Millisecond)
+		ownerSeesHiddenVacuum := func() {
+			t.Helper()
+			var hidden bool
+			require.NoError(t, observer.QueryRow(ctx, `SELECT backend_type IS NULL AND usesysid IS NULL
+FROM pg_catalog.pg_stat_activity WHERE datname=$1 AND pid=$2`, dbName, before.pid).Scan(&hidden))
+			require.True(t, hidden)
+		}
+		ownerSeesHiddenVacuum()
+		started := time.Now()
+		downErr := dropFence(confirmed)
+		after, err := readVacuum(ctx, 0)
+		require.NoError(t, err, "autovacuum must still be running after Down")
+		require.Equal(t, before, after, "the same autovacuum transaction overlaps Down")
+		ownerSeesHiddenVacuum()
+		t.Logf("autovacuum PID %d remained active across Down (%s)", before.pid, time.Since(started))
+		require.NoError(t, downErr)
+		exec("DROP TABLE " + relation)
+	}) {
+		return
+	}
+	require.Equal(t, predecessor, personalCatalog())
+	require.Equal(t, sentReceipts, receipts())
 	paused := snapshot()
 	require.EqualValues(t, 20261227000000, paused.version)
 	require.False(t, paused.addressColumn || paused.addressTrigger || paused.leased || paused.pending)
@@ -444,6 +723,8 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	require.NoError(t, cli("up"))
 	initial.generation, initial.leased = paused.generation, false
 	require.Equal(t, initial, snapshot(), "reapplying the fence preserves the owner-controlled pause")
+	require.Equal(t, invitation, personalCatalog())
+	require.Equal(t, sentReceipts, receipts())
 	legacy, err = pgx.Connect(ctx, runtimeURL.String())
 	require.NoError(t, err)
 	defer legacy.Close(context.Background())
@@ -455,10 +736,22 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	// second Up must see neither holes nor stale ledger rows from the group.
 	// Reinstalling the guard also discarded the previous observation. The
 	// grouped rollback must still refuse this key on the paused installation.
-	intact = reviewSnapshot()
-	err = rollbackRange()
-	require.ErrorContains(t, err, "observed signing key retirement window")
-	requireUnchanged(err, "55000")
+	t.Run("invitation-debt-signing-retirement", func(t *testing.T) {
+		intact = reviewSnapshot()
+		err := rollbackRange()
+		require.ErrorContains(t, err, "observed signing key retirement window")
+		requireUnchanged(err, "55000")
+		// The real observation trigger requires the owner to clear the review
+		// barrier. No previous issuer is running on this isolated database.
+		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.delivery_protocol SET response_review_pending=false WHERE singleton"))
+		require.EqualValues(t, 1, exec(`UPDATE ONLY kaname.token_signing_keys
+SET retirement_seen_at=clock_timestamp() WHERE kid='rollback-key'`))
+		require.EqualValues(t, 1, exec("UPDATE ONLY kaname.delivery_protocol SET response_review_pending=true WHERE singleton"))
+		intact = reviewSnapshot()
+		err = rollbackRange()
+		require.ErrorContains(t, err, "observed signing key retirement window")
+		requireUnchanged(err, "55000")
+	})
 	ageRetirement()
 	// Both owners selected the same plan. The first commits its entire
 	// rollback before the second starts executing the captured SQL.
@@ -468,7 +761,22 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	require.NoError(t, err)
 	parts, ok := migrations.LocateMigrationSections(script)
 	require.True(t, ok)
+	ledgerPrefix := func() string {
+		t.Helper()
+		var digest string
+		withOwner(func(conn *pgx.Conn) {
+			require.NoError(t, conn.QueryRow(ctx, `SELECT encode(sha256(convert_to(
+    jsonb_agg(to_jsonb(v) ORDER BY v.id)::text,'UTF8')),'hex')
+FROM goose_db_version v WHERE version_id<=20261226210000`).Scan(&digest))
+		})
+		return digest
+	}
+	priorLedger := ledgerPrefix()
+	awaitClientExit(t)
 	require.NoError(t, rollbackRange())
+	require.Equal(t, priorLedger, ledgerPrefix())
+	require.Equal(t, predecessor, personalCatalog())
+	require.Equal(t, sentReceipts, receipts())
 	t.Run("stale-plan-detects-history-before-missing-table", func(t *testing.T) {
 		withOwner(func(conn *pgx.Conn) {
 			history := func() string {
@@ -508,6 +816,8 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 		require.True(t, consistent, "the original outboxes and cleaned response must survive all steps")
 	})
 	require.NoError(t, cli("up"))
+	require.Equal(t, invitation, personalCatalog())
+	require.Equal(t, sentReceipts, receipts())
 	restored := snapshot()
 	require.NotEqual(t, paused.generation, restored.generation)
 	require.Equal(t, initial.version, restored.version)

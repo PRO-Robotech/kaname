@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -83,26 +84,28 @@ func (f registrationHistoryFS) Open(name string) (fs.File, error) {
 // registrationMigrationSource отказывает до первого Down, если запрос пересёк
 // границу с неизвестным происхождением. Номер максимальной записи недостаточен:
 // WithAllowMissing допускает дыру ниже головы, поэтому читаются все версии.
-func registrationMigrationSource(ctx context.Context, opts *rootOptions, source fs.FS, target string, down bool) (fs.FS, error) {
+func registrationMigrationSource(ctx context.Context, opts *rootOptions, source fs.FS, target string, down bool, db *sql.DB) (fs.FS, error) {
 	if _, err := fs.Stat(source, "20261026090001_reconcile_registration_and_creator_lineages.sql"); err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
 		return source, nil
 	}
-	spec, err := migratorcli.ResolveDialectSpec(opts.dialect)
-	if err != nil {
-		return nil, err
+	if db == nil {
+		spec, err := migratorcli.ResolveDialectSpec(opts.dialect)
+		if err != nil {
+			return nil, err
+		}
+		dsn, err := validatedMigrationDSN(opts)
+		if err != nil {
+			return nil, err
+		}
+		db, err = migratorcli.OpenDB(ctx, dsn, spec, migratorcli.NewNoticeRelay(serviceName, io.Discard))
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = db.Close() }()
 	}
-	dsn, err := validatedMigrationDSN(opts)
-	if err != nil {
-		return nil, err
-	}
-	db, err := migratorcli.OpenDB(ctx, dsn, spec, migratorcli.NewNoticeRelay(serviceName, io.Discard))
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = db.Close() }()
 	// Проверка соединения не заменяет тот же отказ внутри Goose-транзакции.
 	// Старый снимок RR нельзя освежить ожиданием табличного замка.
 	var isolation string
@@ -146,10 +149,11 @@ func registrationMigrationSource(ctx context.Context, opts *rootOptions, source 
 	}
 	floor := head - 1
 	if target != "" {
-		floor, err = migratorcli.ParseTargetVersion(target)
+		targetVersion, err := migratorcli.ParseTargetVersion(target)
 		if err != nil {
 			return nil, err
 		}
+		floor = targetVersion
 	}
 	if !hasOrigin {
 		if down && applied[registrationReconciliation] && floor < registrationReconciliation {

@@ -22,7 +22,52 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/project"
 )
 
+// The issuer and Project.Create share one chain of catalog attestations.
+// Check the whole chain under the authority barrier, including the private
+// frontier. Picking an allowed digest independently at each call site would
+// accept a partial upgrade. Pre-origin schemas retain their original checks.
+const personalBootstrapGenerationSQL = `(
+ SELECT CASE array_agg(encode(sha256(convert_to(fn.prosrc,'UTF8')),'hex') ORDER BY spec.position)
+  WHEN ARRAY['94642272750d2587b19d1a019128aa657f79eff3535fece237a051f497aca377',
+             '4586070d6a0442f8cddf943e7a39038f4bcb3137dd325bcde59b67a0ede53f09',
+             'ca80415f2c75e958b4de887c8bae37713c011d6a222668fb2885a93ba2b56061',
+             'f7746b5cae1316ed78f7adeb34d9d25bc65c47bcb2570b883715af9d289cefb4'] THEN 1
+  WHEN ARRAY['c6105da179be622c7156cd4dc729c5263faf06e86dae7fbcdcff9e1d188a4f9e',
+             '17adaa5e4f17c204ff071b1cc6e2d34296911f53d0c7f432a5a9478dc4b3a015',
+             'd6b5243743798d9cd545801b82244941a98f49a8bd16c0491fc83ddcada5875c',
+             '21623349e73a8b08f0672b1849c9769f5167abff1ffdf18d5eda098e33a13598'] THEN 2
+ END FROM (VALUES
+    (1,'kaname._authority_personal_bootstrap_frontier_v1(jsonb)',ARRAY['p_intent'],'void'::regtype,true,'v'),
+    (2,'kaname.authority_personal_bootstrap_ready_v1()',NULL::text[],'boolean'::regtype,true,'s'),
+    (3,'kaname._authority_project_create_gen1_dependencies_v1(oid)',ARRAY['p_executor'],'boolean'::regtype,false,'s'),
+    (4,'kaname.authority_project_create_gen1_ready_v1(oid,text)',ARRAY['p_runtime','p_runtime_name'],'boolean'::regtype,true,'s')
+ ) spec(position,signature,arg_names,returns_type,definer,volatility)
+ JOIN pg_catalog.pg_proc fn ON fn.oid=pg_catalog.to_regprocedure(spec.signature)
+ JOIN pg_catalog.pg_namespace ns ON ns.oid=fn.pronamespace AND ns.nspowner=fn.proowner
+ JOIN pg_catalog.pg_language lang ON lang.oid=fn.prolang AND lang.lanname='plpgsql'
+ CROSS JOIN personal_expected expected
+ WHERE fn.prokind='f' AND fn.prosecdef=spec.definer AND fn.provolatile::text=spec.volatility
+   AND fn.prorettype=spec.returns_type AND fn.proargnames IS NOT DISTINCT FROM spec.arg_names
+   AND NOT (fn.proisstrict OR fn.proretset OR fn.proleakproof)
+   AND fn.proargmodes IS NULL AND fn.proallargtypes IS NULL AND fn.pronargdefaults=0 AND fn.provariadic=0
+   AND fn.proparallel='u' AND fn.prosupport=0 AND fn.procost=100 AND fn.prorows=0
+   AND fn.probin IS NULL AND fn.prosqlbody IS NULL
+   AND fn.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+   AND EXISTS (SELECT FROM pg_catalog.aclexplode(fn.proacl) acl
+                WHERE acl.grantee=fn.proowner AND acl.grantor=fn.proowner AND acl.privilege_type='EXECUTE')
+   AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(fn.proacl) acl WHERE acl.grantee<>fn.proowner
+     AND (acl.grantee<>expected.executor OR acl.grantor<>fn.proowner OR acl.is_grantable OR acl.privilege_type<>'EXECUTE'))
+   AND EXISTS (SELECT FROM pg_catalog.aclexplode(fn.proacl) acl WHERE acl.grantee=expected.executor)
+       = (spec.position=2 OR (spec.position=4 AND expected.project_installed))
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_proc overload
+   WHERE overload.pronamespace=fn.pronamespace AND overload.proname=fn.proname AND overload.oid<>fn.oid)
+)`
+
 const personalBootstrapIssuerReadinessSQL = `
+WITH personal_expected(executor,project_installed) AS (
+    SELECT current_user::regrole::oid, pg_catalog.has_function_privilege(current_user,
+        pg_catalog.to_regprocedure('kaname.authority_project_create_gen1_apply_v1(timestamptz,integer,integer,oid,text)'), 'EXECUTE')
+)
 SELECT current_user=session_user AND EXISTS (
     SELECT FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace AND n.nspowner=p.proowner
@@ -34,7 +79,10 @@ SELECT current_user=session_user AND EXISTS (
     AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
     AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=CASE (` + inviteServiceOriginSchemaSQL + `)
         WHEN false THEN 'a06e60c9feddbdeafaa9ac1ba4561055030e376966ec843d8d48193a2a655faa'
-        WHEN true THEN '4586070d6a0442f8cddf943e7a39038f4bcb3137dd325bcde59b67a0ede53f09'
+        WHEN true THEN CASE ` + personalBootstrapGenerationSQL + `
+        WHEN 1 THEN '4586070d6a0442f8cddf943e7a39038f4bcb3137dd325bcde59b67a0ede53f09'
+        WHEN 2 THEN '17adaa5e4f17c204ff071b1cc6e2d34296911f53d0c7f432a5a9478dc4b3a015'
+    END
     END
     AND has_function_privilege(p.oid,'EXECUTE')
     AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc a WHERE a.pronamespace=n.oid AND a.proname=p.proname AND a.oid<>p.oid)

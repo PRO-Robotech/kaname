@@ -202,7 +202,7 @@ func newUpCmd(opts *rootOptions, migrationsFS fs.FS) *cobra.Command {
 			if freshIORIHistory && target != "" {
 				return errors.New("--fresh-iori-history requires the complete initial migration")
 			}
-			source, err := registrationMigrationSource(cmd.Context(), opts, migrationsFS, target, false)
+			source, err := registrationMigrationSource(cmd.Context(), opts, migrationsFS, target, false, nil)
 			if err != nil {
 				return err
 			}
@@ -237,26 +237,7 @@ func newDownCmd(opts *rootOptions, migrationsFS fs.FS) *cobra.Command {
 			// который снёс бы свод, отвергается ДО открытия базы: иначе оператор
 			// ждал бы её две минуты ради ответа, известного заранее, — а на
 			// достижимой базе снос успел бы начаться. Разбор — baseline_rollback.go.
-			down := *opts
-			down.rollback = true
-			if err := refuseRollbackOfTheBaseline(
-				cmd.Context(), migrationsFS, target, headVersionFrom(&down, migrationsFS),
-			); err != nil {
-				return err
-			}
-			source, err := registrationMigrationSource(cmd.Context(), &down, migrationsFS, target, true)
-			if err != nil {
-				return err
-			}
-			source, err = deliveryRollbackSource(source, target, deliveryWorkersStopped)
-			if err != nil {
-				return err
-			}
-			r, err := buildRunner(&down, source)
-			if err != nil {
-				return err
-			}
-			return r.Down(cmd.Context(), target)
+			return runMigrationDown(cmd.Context(), opts, migrationsFS, target, deliveryWorkersStopped)
 		},
 	}
 	cmd.Flags().StringVar(&target, "target", "", "rollback down to this version (inclusive); default — one step back")

@@ -41,7 +41,7 @@ var lmCustodyPins = []struct {
 	// The command holds that row through commit and never selects its verifier.
 	{lmAccountFactor, "0810417bf8a3c8e5621a557f09c4d21b84e95761db4c6e1c90f9eedea16a2174", "boolean", "person sid at_time", false},
 	{lmAccountLock, "3f6628b148b1e0418ca9de450c26b9b5ed380770516bbed82016e60bc2f74e16", "TABLE(is_owner boolean, is_suspended boolean, current_revision bigint, last_change timestamp with time zone, instance uuid)", "person sid target changing is_owner is_suspended current_revision last_change instance", true},
-	{lmPersonalBootstrapFrontier, "94642272750d2587b19d1a019128aa657f79eff3535fece237a051f497aca377", "void", "p_intent", true},
+	{lmPersonalBootstrapFrontier, "c6105da179be622c7156cd4dc729c5263faf06e86dae7fbcdcff9e1d188a4f9e", "void", "p_intent", true},
 	{"kaname._authority_user_unblock_effect_reserve_v1(uuid,text,text)", "d214a5b9e8047fd6e6b4487b6354c77ff793f293f22022dd406fa5a01cbca7b6", "void", "p_nonce p_request p_audit", false},
 	{"kaname._authority_reset_second_factor_custody_v1()", "1a8e1c95fce4112da1d03d3f2382490c891cef80cb65fa12033ce03f2b9df1c9", "trigger", "", false},
 	{"kaname._authority_reset_second_factor_preflight_v1(uuid,text,text,text,text,bytea,bigint,text)", "09dda423f76d2639d0afb2eaef66401e234125074831d3de6edb42aa315af9bb", lmTimestampResult, lmResetPreflightArguments, false},

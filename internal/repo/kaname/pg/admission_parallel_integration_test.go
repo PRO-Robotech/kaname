@@ -402,7 +402,33 @@ func (s legacyAdmissionStore) RunRegistrationWrite(_ context.Context, body func(
 }
 
 func TestParallelHumanRegistrationPreservesPreviousClient(t *testing.T) {
-	world, seat, _ := personalBootstrapTestRig(t, "active", false, nil)
+	for _, want := range []personalContractDigests{
+		{"20261227060000", 20261227060000,
+			"4586070d6a0442f8cddf943e7a39038f4bcb3137dd325bcde59b67a0ede53f09",
+			"f7746b5cae1316ed78f7adeb34d9d25bc65c47bcb2570b883715af9d289cefb4",
+			"ca80415f2c75e958b4de887c8bae37713c011d6a222668fb2885a93ba2b56061"},
+		{"current", 0,
+			"17adaa5e4f17c204ff071b1cc6e2d34296911f53d0c7f432a5a9478dc4b3a015",
+			"21623349e73a8b08f0672b1849c9769f5167abff1ffdf18d5eda098e33a13598",
+			"d6b5243743798d9cd545801b82244941a98f49a8bd16c0491fc83ddcada5875c"},
+	} {
+		t.Run(want.name, func(t *testing.T) { checkPersonalRegistrationClients(t, want) })
+	}
+}
+
+type personalContractDigests struct {
+	name                          string
+	version                       int64
+	issuer, project, dependencies string
+}
+
+func checkPersonalRegistrationClients(t *testing.T, want personalContractDigests) {
+	t.Helper()
+	var stages []migrationStage
+	if want.version > 0 {
+		stages = []migrationStage{{source: migrations.FS, version: want.version}}
+	}
+	world, seat, _ := personalBootstrapTestRig(t, "active", false, nil, stages...)
 	r := world.r
 	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 	defer cancel()
@@ -416,9 +442,9 @@ func TestParallelHumanRegistrationPreservesPreviousClient(t *testing.T) {
 		 WHERE oid='kaname.authority_project_create_gen1_ready_v1(oid,text)'::regprocedure),
 		(SELECT encode(sha256(convert_to(prosrc,'UTF8')),'hex') FROM pg_proc
 		 WHERE oid='kaname._authority_project_create_gen1_dependencies_v1(oid)'::regprocedure)`).Scan(&issuer, &project, &dependencies))
-	require.Equal(t, "4586070d6a0442f8cddf943e7a39038f4bcb3137dd325bcde59b67a0ede53f09", issuer)
-	require.Equal(t, "f7746b5cae1316ed78f7adeb34d9d25bc65c47bcb2570b883715af9d289cefb4", project)
-	require.Equal(t, "ca80415f2c75e958b4de887c8bae37713c011d6a222668fb2885a93ba2b56061", dependencies)
+	require.Equal(t, want.issuer, issuer)
+	require.Equal(t, want.project, project)
+	require.Equal(t, want.dependencies, dependencies)
 
 	projects, err := kanamepg.NewStagedProjectCreation(ctx, r.repo, seat, r.bundle)
 	require.NoError(t, err)

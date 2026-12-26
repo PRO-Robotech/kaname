@@ -5,13 +5,18 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/pressly/goose/v3"
 
 	"github.com/PRO-Robotech/corelib/migratorcli"
 	"github.com/PRO-Robotech/corelib/tokenpolicy"
@@ -23,7 +28,79 @@ const (
 	deliveryFenceVersion          = 20261227010000
 	userUnblockReservationVersion = 20261227050000
 	bindingVerificationVersion    = 20261227060000
+	invitationDeliveryVersion     = 20261227063000
 )
+
+// The delivery fence rejects every other backend. Read the baseline and
+// registration lineage on the same connection Goose will use for Down.
+func runMigrationDown(ctx context.Context, opts *rootOptions, source fs.FS, target string, workersStopped bool) error {
+	down := *opts
+	down.rollback = true
+	var db *sql.DB
+	var spec migratorcli.DialectSpec
+	notices := migratorcli.NewNoticeRelay(serviceName, os.Stderr)
+	open := func(ctx context.Context) error {
+		if db != nil {
+			return nil
+		}
+		var err error
+		spec, err = migratorcli.ResolveDialectSpec(down.dialect)
+		if err != nil {
+			return err
+		}
+		dsn, err := validatedMigrationDSN(&down)
+		if err != nil {
+			return err
+		}
+		db, err = migratorcli.OpenDB(ctx, dsn, spec, notices)
+		if err != nil {
+			return err
+		}
+		db.SetMaxOpenConns(1)
+		return nil
+	}
+	defer func() {
+		if db != nil {
+			notices.WriteCensus()
+			_ = db.Close()
+		}
+	}()
+
+	readHead := func(ctx context.Context) (int64, error) {
+		if err := open(ctx); err != nil {
+			return 0, err
+		}
+		if err := migratorcli.SetupGoose(source, spec); err != nil {
+			return 0, err
+		}
+		return goose.GetDBVersionContext(ctx, db)
+	}
+	if err := refuseRollbackOfTheBaseline(ctx, source, target, readHead); err != nil {
+		return err
+	}
+	if err := open(ctx); err != nil {
+		return err
+	}
+	source, err := registrationMigrationSource(ctx, &down, source, target, true, db)
+	if err != nil {
+		return err
+	}
+	source, err = deliveryRollbackSource(source, target, workersStopped)
+	if err != nil {
+		return err
+	}
+	if err := migratorcli.SetupGoose(source, spec); err != nil {
+		return err
+	}
+	if target == "" {
+		return goose.DownContext(ctx, db, defaultMigrationsDir)
+	}
+	version, err := migratorcli.ParseTargetVersion(target)
+	if err != nil {
+		return err
+	}
+	return goose.DownToContext(ctx, db, defaultMigrationsDir, version)
+}
 
 // Goose and both lineage checks read the ledger before the transactional
 // Down. Bound those reads too, including when another session holds the
@@ -59,6 +136,7 @@ type deliveryRollbackStep struct {
 }
 
 var deliveryRollbackSteps = []deliveryRollbackStep{
+	{invitationDeliveryVersion, "20261227063000_invitation_delivery.sql", nil},
 	// The verification journal must survive if a later delivery preflight
 	// refuses the same request. Both cuts drain authority before the ledger.
 	{bindingVerificationVersion, "20261227060000_binding_verification_delta.sql", nil},
@@ -153,7 +231,7 @@ func (f deliveryRollbackFS) Open(name string) (fs.File, error) {
 			// the front of the combined request and verify its complete lock
 			// set here, immediately before the original catalog checks.
 			remainder, ok := bytes.CutPrefix(bytes.TrimLeft(down, " \r\t\n"), []byte("SELECT kaname.authority_protocol_drain();\n"))
-			if !ok || len(versions) != 0 {
+			if !ok {
 				return nil, fmt.Errorf("%s: expected initial authority drain", step.file)
 			}
 			bodies.WriteString("SELECT kaname.authority_protocol_require_drain();\n")
@@ -171,16 +249,40 @@ func (f deliveryRollbackFS) Open(name string) (fs.File, error) {
 		tables = append(tables, step.tables...)
 		removeFence = removeFence || step.version == deliveryFenceVersion
 	}
+	predecessor, err := deliveryRollbackPredecessor(f.FS, oldest)
+	if err != nil {
+		return nil, err
+	}
 	info, err := fs.Stat(f.FS, name)
 	if err != nil {
 		return nil, err
 	}
 	var result bytes.Buffer
 	result.Write(head)
-	f.writeDeliveryRollbackPreflight(&result, oldest, versions, tables, removeFence,
+	f.writeDeliveryRollbackPreflight(&result, oldest, predecessor, versions, tables, removeFence,
 		deliveryRollbackSteps[first].version)
 	result.Write(bodies.Bytes())
 	return &migrationSourceFile{Reader: bytes.NewReader(result.Bytes()), info: migrationSourceInfo{FileInfo: info, size: int64(result.Len())}}, nil
+}
+
+// The caller's target may fall between files, or below this overlay's
+// range. The last file at or below the effective bound must stay applied.
+func deliveryRollbackPredecessor(source fs.FS, bound int64) (int64, error) {
+	files, err := fs.Glob(source, "*.sql")
+	if err != nil {
+		return 0, err
+	}
+	var predecessor int64
+	for _, file := range files {
+		version, err := goose.NumericComponent(file)
+		if err != nil {
+			return 0, err
+		}
+		if version <= bound {
+			predecessor = max(predecessor, version)
+		}
+	}
+	return predecessor, nil
 }
 
 func transactionalDeliveryMigration(body []byte) bool {
@@ -202,16 +304,17 @@ func transactionalDeliveryMigration(body []byte) bool {
 	return true
 }
 
-func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, oldest int64, versions, affected []string, removeFence bool, latest int64) {
+func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, oldest, predecessor int64, versions, affected []string, removeFence bool, latest int64) {
 	// An exclusive ledger lock permits status reads and rejects competing writes.
-	// Verify the actual history under the lock before running the generated plan.
+	// Verify the actual history under the lock, including the head that must
+	// remain applied after the generated plan.
 	w.WriteString("SET TRANSACTION ISOLATION LEVEL READ COMMITTED;\n")
 	// NOWAIT covers the listed relations. PostgreSQL also locks dependent
 	// objects during DDL, including the sequence owned by recovery_dispatch.
 	w.WriteString("SET LOCAL lock_timeout = '1s';\n")
-	// Binding and unblock writers enter authority before taking relation locks.
+	// Invitation, binding and unblock writers enter authority before relation locks.
 	// Follow that order for the whole group, including the locks taken by preflight.
-	if latest == bindingVerificationVersion {
+	if latest >= bindingVerificationVersion && oldest < bindingVerificationVersion {
 		// Reject an already occupied barrier promptly without taking a lock
 		// before drain(). Only drain() establishes ownership, including if a
 		// writer raced this observation. Restore the shorter DDL timeout.
@@ -230,7 +333,8 @@ $delivery_authority$;
 `)
 		w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
 		w.WriteString("SET LOCAL lock_timeout = '1s';\n")
-	} else if latest == userUnblockReservationVersion {
+	} else if (latest >= invitationDeliveryVersion && oldest < invitationDeliveryVersion) ||
+		(latest >= userUnblockReservationVersion && oldest < userUnblockReservationVersion) {
 		w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")
 		w.WriteString(`DO $delivery_authority$
 BEGIN
@@ -250,14 +354,14 @@ $delivery_authority$;
 BEGIN
     IF (SELECT array_agg(version_id ORDER BY version_id DESC)
         FROM (SELECT DISTINCT ON (version_id) version_id, is_applied FROM goose_db_version
-              WHERE version_id > %d ORDER BY version_id, id DESC) AS latest
-        WHERE is_applied) IS DISTINCT FROM ARRAY[%s]::bigint[] THEN
+              WHERE version_id >= %d ORDER BY version_id, id DESC) AS latest
+        WHERE is_applied) IS DISTINCT FROM ARRAY[%s, %d]::bigint[] THEN
         RAISE EXCEPTION 'delivery rollback requires the expected migration history; inspect status before retrying'
             USING ERRCODE='55000';
     END IF;
 END
 $delivery_history$;
-`, oldest, strings.Join(versions, ","))
+`, predecessor, strings.Join(versions, ","), predecessor)
 	w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
 	var locks []string
 	for _, table := range deliveryRollbackTables {
@@ -284,10 +388,12 @@ $delivery_history$;
 `, tokenpolicy.KeyRemovalGrace/time.Second)
 	}
 	if removeFence {
+		// PostgreSQL can hide backend_type from the migration owner. A
+		// client still has a visible session user, unlike autovacuum.
 		w.WriteString(`    PERFORM pg_catalog.pg_stat_clear_snapshot();
     IF EXISTS (SELECT FROM pg_catalog.pg_stat_activity
                WHERE datname=pg_catalog.current_database() AND pid<>pg_catalog.pg_backend_pid()
-                 AND (backend_type='client backend' OR backend_type IS NULL)) THEN
+                 AND (backend_type='client backend' OR (backend_type IS NULL AND usesysid IS NOT NULL))) THEN
         RAISE EXCEPTION 'close the other database client connections before removing the delivery fence'
             USING ERRCODE='55000';
     END IF;

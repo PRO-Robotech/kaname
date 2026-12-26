@@ -216,11 +216,7 @@ func TestBindingVerificationMigrationRoundTrip(t *testing.T) {
 	freshSchema := activeActiveUpgradeSchema(t, fresh)
 	before := bindingVerificationPreserved(t, r, claim)
 	beforeLedger := userUnblockUpgradeLedger(t, r, provider, bindingVerificationPrevious)
-	published, err := schemaguard.Describe(stage.source)
-	require.NoError(t, err)
-	require.Equal(t, bindingVerificationVersion, published.Version)
-	old := published
-	old.Version, old.Files = bindingVerificationPrevious, published.Files-1
+	old, published := historicalReadinessPair(t, stage, bindingVerificationPrevious)
 	oldReadiness := old.Check(schemaguard.PgxVersionReader(r.admin))
 	newReadiness := published.Check(schemaguard.PgxVersionReader(r.admin))
 	userUnblockUpgradeLedger(t, fresh, installer, bindingVerificationVersion)
