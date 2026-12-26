@@ -14,6 +14,25 @@ WITH period AS (
     WHERE coalesce(c.completed_at,o.finished_at)>=p.start_at AND coalesce(c.completed_at,o.finished_at)<p.end_at
 ), attempts AS MATERIALIZED (
     SELECT a.value AS entry FROM observations o CROSS JOIN LATERAL jsonb_array_elements(o.attempts) a
+), failure_reasons(label) AS (
+    VALUES ('snapshot'),('scope'),('clock'),('40001'),('40P01'),('54000'),('55P03'),('57014'),
+           ('42501'),('22023'),('23505'),('deadline'),('other'),('missing')
+), attempt_paths(label) AS (
+    VALUES ('accounts'),('global'),('legacy'),('snapshot'),('other'),('missing')
+), failed_attempts AS (
+    -- Attempts are recorded in execution order. Count one sample per failed
+    -- ACK, including older rows and failures without an instrumented attempt.
+    SELECT coalesce(reason.label,CASE WHEN latest.state IS NULL THEN 'missing' ELSE 'other' END) AS reason,
+           coalesce(path.label,CASE WHEN latest.path IS NULL THEN 'missing' ELSE 'other' END) AS path
+    FROM observations o
+    CROSS JOIN LATERAL (
+        SELECT coalesce(nullif(o.attempts->-1->'failure','null'::jsonb),
+                        nullif(o.attempts->-1->'conflict','null'::jsonb)) AS state,
+               nullif(o.attempts->-1->'path','null'::jsonb) AS path
+    ) latest
+    LEFT JOIN failure_reasons reason ON to_jsonb(reason.label)=latest.state
+    LEFT JOIN attempt_paths path ON to_jsonb(path.label)=latest.path
+    WHERE o.outcome='failed'
 ), samples AS (
     SELECT 'queue_ms' AS name,extract(epoch FROM (claimed_at-queued_at))*1000 AS ms FROM observations
     UNION ALL
@@ -41,6 +60,15 @@ SELECT json_build_object(
                                    AND outcome='converged'),
     'distinct_receipts',count(DISTINCT (binding_id,generation)),
     'unmatched',count(*) FILTER (WHERE outcome IS DISTINCT FROM completed_outcome),
+    'failure_observations',json_build_object(
+        'failed',count(*) FILTER (WHERE outcome='failed'),
+        'deferred',count(*) FILTER (WHERE outcome='deferred' OR completed_outcome='deferred'),
+        'by_reason',(SELECT json_object_agg(label,n) FROM (
+            SELECT label,count(reason) AS n FROM failure_reasons LEFT JOIN failed_attempts ON label=reason GROUP BY label
+        ) totals),
+        'by_path',(SELECT json_object_agg(label,n) FROM (
+            SELECT label,count(path) AS n FROM attempt_paths LEFT JOIN failed_attempts ON label=path GROUP BY label
+        ) totals)),
     'recovered_receipts',count(*) FILTER (WHERE recovered),
     'attempts',(SELECT count(*) FROM attempts),
     'retries',sum(greatest(jsonb_array_length(attempts)-1,0)),

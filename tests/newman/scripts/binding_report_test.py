@@ -7,7 +7,9 @@
 import importlib.util
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / ".github/scripts/active-active-report.py"
@@ -49,6 +51,28 @@ class ReportTest(unittest.TestCase):
     def run_report(self):
         return report.public_report(self.sha, "a" * 40, self.metrics, self.load, self.benches, self.database)
 
+    def failure_observations(self, failed, deferred):
+        return {"failed": failed, "deferred": deferred,
+                "by_reason": dict.fromkeys(report.FAILURE_REASONS, 0) | {"54000": failed},
+                "by_path": dict.fromkeys(report.ATTEMPT_PATHS, 0) | {"accounts": failed}}
+
+    def run_rejected_cli(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, target = root / "binding-results.json", root / "public.json"
+            artifacts = {source.name: self.metrics, "binding-load.json": self.load,
+                         "binding-diagnostics.json": self.database,
+                         **{f"binding-rate-{n}.json": bench for n, bench in zip((1, 3, 5), self.benches)}}
+            for name, artifact in artifacts.items():
+                (root / name).write_text(json.dumps(artifact), encoding="utf-8")
+            with patch.dict(report.os.environ, GITHUB_SHA=self.sha), \
+                    patch.object(report.subprocess, "check_output", return_value=self.sha), \
+                    self.assertRaises(SystemExit) as rejected:
+                report.main(source, target)
+            self.assertFalse(target.exists())
+        message, details = rejected.exception.code.split("\n", 1)
+        return message, json.loads(details)
+
     def test_independent_timing_and_only_aggregates(self):
         public = self.run_report()
         self.assertNotIn("private-", json.dumps(public))
@@ -57,6 +81,57 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(public["head_sha"], self.sha)
         self.assertEqual(public["registrations"]["completed_in_window"], 450)
         self.assertEqual(public["database"]["timings"]["lock_wait_ms"]["count"], 20)
+        self.database["failure_observations"] = self.failure_observations(0, 0)
+        self.assertEqual(self.run_report(), public)
+
+    def test_failed_and_deferred_receipts_are_reported_and_rejected(self):
+        self.database.update(confirmed=18, unmatched=1, distinct_receipts=19,
+                             failure_observations=self.failure_observations(1, 1))
+        reason, counts = self.run_rejected_cli()
+        self.assertTrue(reason.endswith("Database receipts do not cover the measured workload"))
+        self.assertEqual({key: counts[key] for key in ("acknowledgements", "confirmed", "unmatched",
+                                                      "distinct_receipts", "retries", "incomplete",
+                                                      "completed_during_load")},
+                         dict(acknowledgements=20, confirmed=18, unmatched=1, distinct_receipts=19,
+                              retries=2, incomplete=0, completed_during_load=19))
+        self.assertEqual(counts["failure_observations"], self.database["failure_observations"])
+
+    def test_failure_observations_cannot_disagree_with_success_counts(self):
+        for failed, deferred in ((1, 0), (0, 1)):
+            with self.subTest(failed=failed, deferred=deferred):
+                self.database["failure_observations"] = self.failure_observations(failed, deferred)
+                reason, counts = self.run_rejected_cli()
+                self.assertTrue(reason.endswith("Failure observation counters disagree with confirmed receipts"))
+                self.assertEqual(counts["failure_observations"], self.database["failure_observations"])
+
+    def test_rejection_omits_unknown_labels_and_noninteger_counters(self):
+        self.database.update(acknowledgements="private-account-id", confirmed=True, retries=1.5,
+                             incomplete=-1, distinct_receipts=2**63, pool_capacity={"private": "value"},
+                             failure_observations=self.failure_observations(1, 0))
+        self.database["failure_observations"]["by_path"]["private-path"] = 7
+        self.database["private-db-key"] = 2
+        reason, counts = self.run_rejected_cli()
+        self.assertTrue(reason.endswith("Missing or unexpected database measurements"))
+        self.assertEqual(set(counts), {"unmatched", "recovered_receipts", "attempts", "workers", "pool_max_in_use",
+                                      "pool_waits_observed", "pool_cancellations_observed", "completed_during_load"})
+        self.assertNotIn("private", json.dumps([reason, counts]))
+
+    def test_rejection_does_not_expose_raw_errors_or_malformed_histograms(self):
+        self.load["registrations"][0]["user_id"] = {"private-user": "value"}
+        for key, value in (("54000", True), ("54000", "1"), ("54000", 1.0), ("other", -1),
+                           ("private-code", 1), ("54000", 2), ("54000", ["private-value"])):
+            self.database["failure_observations"] = self.failure_observations(1, 0)
+            self.database["failure_observations"]["by_reason"][key] = value
+            with self.subTest(key=key, value=value):
+                reason, counts = self.run_rejected_cli()
+                self.assertTrue(reason.endswith("Missing, malformed or inconsistent evidence"))
+                self.assertNotIn("unhashable", reason)
+                self.assertNotIn("failure_observations", counts)
+                self.assertNotIn("private", json.dumps([reason, counts]))
+
+        with patch.object(report, "public_report", side_effect=ValueError("private raw exception")):
+            reason, counts = self.run_rejected_cli()
+        self.assertNotIn("private", json.dumps([reason, counts]))
 
     def test_missing_generation_phase_wait_or_sample_is_rejected(self):
         for section, key, bad in (

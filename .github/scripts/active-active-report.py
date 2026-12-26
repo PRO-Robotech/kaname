@@ -30,11 +30,18 @@ PHASES = {"queue_ms", "attempt_ms", "lock_wait_ms", "lock_hold_ms", "apply_ms"}
 DB_COUNTS = {"acknowledgements", "confirmed", "distinct_receipts", "unmatched", "recovered_receipts",
              "attempts", "retries", "incomplete", "workers", "pool_max_in_use", "pool_capacity",
              "pool_waits_observed", "pool_cancellations_observed"}
+FAILURE_REASONS = {"snapshot", "scope", "clock", "40001", "40P01", "54000", "55P03", "57014",
+                   "42501", "22023", "23505", "deadline", "other", "missing"}
+ATTEMPT_PATHS = {"accounts", "global", "legacy", "snapshot", "other", "missing"}
+
+
+class EvidenceRejected(ValueError):
+    """A failed check with a fixed, public-safe reason."""
 
 
 def require(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise EvidenceRejected(message)
 
 
 def number(value):
@@ -52,8 +59,41 @@ def count(value):
     return type(value) is int and value >= 0
 
 
+def diagnostic_count(value):
+    return count(value) and value < 2**63
+
+
+def valid_failure_observations(data):
+    if type(data) is not dict or set(data) != {"failed", "deferred", "by_reason", "by_path"}:
+        return False
+    if not all(diagnostic_count(data[key]) for key in ("failed", "deferred")):
+        return False
+    for key, labels in (("by_reason", FAILURE_REASONS), ("by_path", ATTEMPT_PATHS)):
+        series = data[key]
+        if type(series) is not dict or set(series) != labels or not all(diagnostic_count(v) for v in series.values()):
+            return False
+        if sum(series.values()) != data["failed"]:
+            return False
+    return True
+
+
+def rejection_message(error, database, metrics):
+    reason = str(error) if isinstance(error, EvidenceRejected) else "Missing, malformed or inconsistent evidence"
+    details = {}
+    if type(database) is dict:
+        details.update({key: database[key] for key in DB_COUNTS if diagnostic_count(database.get(key))})
+        observations = database.get("failure_observations")
+        if valid_failure_observations(observations):
+            details["failure_observations"] = observations
+    if type(metrics) is dict and diagnostic_count(metrics.get("completed_during_load")):
+        details["completed_during_load"] = metrics["completed_during_load"]
+    message = f"Active-active evidence rejected: {reason}"
+    return f"{message}\n{json.dumps(details, sort_keys=True)}" if details else message
+
+
 def check_database(data, metrics):
-    require(set(data) == DB_COUNTS | {"timings", "conflicts", "connections", "pool_wait_ms_observed"}
+    required = DB_COUNTS | {"timings", "conflicts", "connections", "pool_wait_ms_observed"}
+    require(set(data) in (required, required | {"failure_observations"})
             and all(count(data[key]) for key in DB_COUNTS) and number(data["pool_wait_ms_observed"]),
             "Missing or unexpected database measurements")
     ack = data["acknowledgements"]
@@ -84,6 +124,11 @@ def check_database(data, metrics):
             and series["apply_ms"]["max"] <= series["lock_hold_ms"]["max"] <= series["attempt_ms"]["max"]
             and series["lock_wait_ms"]["max"] <= series["attempt_ms"]["max"],
             "Incomplete timing coverage")
+    if "failure_observations" in data:
+        observations = data["failure_observations"]
+        require(valid_failure_observations(observations), "Invalid failure observation counters")
+        require(observations["failed"] == observations["deferred"] == 0,
+                "Failure observation counters disagree with confirmed receipts")
 
 
 def public_report(sha, checkout, metrics, load, benchmarks, database):
@@ -146,7 +191,8 @@ def public_report(sha, checkout, metrics, load, benchmarks, database):
             "Scaling benefit is missing or inconsistent")
     check_database(database, metrics)
     return {"head_sha": sha, "measurements": metrics, "registration_latency_ms": summary(latency),
-            "cohort_trials_per_second": trials, "database": database,
+            "cohort_trials_per_second": trials,
+            "database": {key: value for key, value in database.items() if key != "failure_observations"},
             "registrations": {"planned_slots": load["planned_slots"], "completed_in_window": len(rows),
                               "completed_after_window": load["registered_after_window"],
                               "outcomes": {key: counts.get(key, 0) for key in OUTCOMES}}}
@@ -164,24 +210,30 @@ def public_quotas(checkout, document):
     try:
         return quota.report(checkout, document["phases"], document["revoked_client_keys"])
     except (quota.Failed, KeyError, IndexError, TypeError, AttributeError) as exc:
-        raise ValueError("Incomplete quota artifact") from exc
+        raise EvidenceRejected("Incomplete quota artifact") from exc
 
 
 def main(source, destination):
     def read(name):
         return json.loads((source.parent / name).read_text(encoding="utf-8"))
 
-    checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    report = public_report(os.environ["GITHUB_SHA"], checkout, read(source.name), read("binding-load.json"),
-                           [read(f"binding-rate-{n}.json") for n in (1, 3, 5)], read("binding-diagnostics.json"))
-    report["oauth_quotas"] = public_quotas(checkout, read("binding-quota.json"))
-    with destination.open("x", encoding="utf-8") as out:
-        json.dump(report, out, allow_nan=False, sort_keys=True)
-        out.write("\n")
+    database = metrics = None
+    try:
+        checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
+        database = read("binding-diagnostics.json")
+        metrics = read(source.name)
+        report = public_report(os.environ["GITHUB_SHA"], checkout, metrics, read("binding-load.json"),
+                               [read(f"binding-rate-{n}.json") for n in (1, 3, 5)], database)
+        report["oauth_quotas"] = public_quotas(checkout, read("binding-quota.json"))
+        with destination.open("x", encoding="utf-8") as out:
+            json.dump(report, out, allow_nan=False, sort_keys=True)
+            out.write("\n")
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, ArithmeticError,
+            subprocess.SubprocessError) as exc:
+        sys.exit(rejection_message(exc, database, metrics))
 
 
 if __name__ == "__main__":
-    try:
-        main(*(Path(arg) for arg in sys.argv[1:]))
-    except (OSError, ValueError, KeyError, IndexError, TypeError, ArithmeticError, subprocess.SubprocessError):
-        sys.exit("Active-active evidence is missing, malformed or inconsistent")
+    if len(sys.argv) != 3:
+        sys.exit("Active-active evidence requires a source and a destination")
+    main(*(Path(arg) for arg in sys.argv[1:]))

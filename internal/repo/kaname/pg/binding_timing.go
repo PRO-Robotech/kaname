@@ -83,16 +83,35 @@ func (b *bindingTimer) finish(err error) {
 	}
 	b.released()
 	b.sample.Elapsed = time.Since(b.started)
-	var state *pgconn.PgError
-	switch {
-	case errors.Is(err, kaname.ErrBindingStageEpochChanged):
-		b.sample.Conflict = "snapshot"
-	case errors.Is(err, kaname.ErrAuthorityClassificationChanged):
-		b.sample.Conflict = "scope"
-	case errors.Is(err, target_members.ErrMemberClockConflict):
-		b.sample.Conflict = "clock"
-	case errors.As(err, &state) && (state.Code == "40001" || state.Code == "40P01"):
-		b.sample.Conflict = state.Code
+	switch state := bindingAttemptState(err); state {
+	case "snapshot", "scope", "clock", "40001", "40P01":
+		b.sample.Conflict = state
+	default:
+		b.sample.Failure = state
 	}
 	b.observation.Attempts = append(b.observation.Attempts, b.sample)
+}
+
+func bindingAttemptState(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, kaname.ErrBindingStageEpochChanged):
+		return "snapshot"
+	case errors.Is(err, kaname.ErrAuthorityClassificationChanged):
+		return "scope"
+	case errors.Is(err, target_members.ErrMemberClockConflict):
+		return "clock"
+	}
+	var state *pgconn.PgError
+	if errors.As(err, &state) && state != nil {
+		switch state.Code {
+		case "40001", "40P01", "54000", "55P03", "57014", "42501", "22023", "23505":
+			return state.Code
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "deadline"
+	}
+	return "other"
 }

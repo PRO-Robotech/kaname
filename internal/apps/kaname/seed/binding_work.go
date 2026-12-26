@@ -50,6 +50,7 @@ type BindingObservation struct {
 type BindingAttemptTiming struct {
 	Path     string        `json:"path"`
 	Conflict string        `json:"conflict,omitempty"`
+	Failure  string        `json:"failure,omitempty"` // Fixed category for errors outside the conflict allowlist.
 	Elapsed  time.Duration `json:"elapsed_ns"`
 	LockWait time.Duration `json:"lock_wait_ns,omitempty"`
 	LockHold time.Duration `json:"lock_hold_ns,omitempty"`
