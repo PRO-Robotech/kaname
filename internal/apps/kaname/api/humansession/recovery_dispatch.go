@@ -85,7 +85,11 @@ func (uc *RequestRecoveryUseCase) issuePending(ctx context.Context, w RecoveryIs
 func (uc *RequestRecoveryUseCase) ProcessRecovery(ctx context.Context) (bool, error) {
 	processed, outcome, err := uc.queue.ConsumeRecovery(ctx, uc.issuePending)
 	if err != nil {
-		uc.observer.RecoveryRequestObserved(RecoveryRequestStoreFailed)
+		// A stopped worker can interrupt an empty poll or an attempt that
+		// will be retried by a peer. Keep timeouts and storage errors visible.
+		if ctx.Err() != context.Canceled || !errors.Is(err, context.Canceled) {
+			uc.observer.RecoveryRequestObserved(RecoveryRequestStoreFailed)
+		}
 		return processed, err
 	}
 	if outcome != "" {

@@ -1814,7 +1814,7 @@ jobs:
                  TestActiveActiveUpgradeFromCommonAncestor TestRecoveryCodes_F5_09_MailIntentIsAtomicWithTheCodeRow
                  TestRecoveryDispatchCommitBoundaryAndSourceWindow TestRecoveryDispatchMigrationAndRuntime
                  TestRecoveryDispatchSurvivesReplicaLoss TestRecoveryDispatchCancellationAndIsolation
-                 TestRecoveryDispatchPollsWithoutWakeup)
+                 TestRecoveryDispatchPollCancellation TestRecoveryDispatchPollsWithoutWakeup)
           pattern=$(IFS='|'; echo "${cases[*]}")
           log="$RUNNER_TEMP/kaname-delivery-transition.log"
           go test -count=1 -timeout=9m -v ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"
@@ -1831,6 +1831,9 @@ jobs:
           done
           for variant in normal verified eligible unknown; do
             grep -Fq -- "--- PASS: TestRecoveryDispatchRequestTiming/$variant (" "$log"
+          done
+          for variant in driver-cancel server-cancel statement-timeout; do
+            grep -Fq -- "--- PASS: TestRecoveryDispatchPollCancellation/$variant (" "$log"
           done
           for creation in fresh upgrade; do
             grep -Fq -- "--- PASS: TestRecoveryDispatchMigrationAndRuntime/$creation/FULL/address-generation (" "$log"

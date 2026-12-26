@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -92,7 +93,20 @@ const nextRecoveryItem = `SELECT id,coalesce(user_id,''),salt,address_witness,re
            WHERE older.user_id=q.user_id AND older.id<q.id AND older.expires_at>statement_timestamp()))
     ORDER BY q.available_at,q.id LIMIT 1 FOR UPDATE OF q SKIP LOCKED`
 
-func (r *HumanSessionRepo) ConsumeRecovery(ctx context.Context, issue humansession.RecoveryIssue) (bool, humansession.RecoveryRequestOutcome, error) {
+func (r *HumanSessionRepo) ConsumeRecovery(ctx context.Context, issue humansession.RecoveryIssue) (_ bool, _ humansession.RecoveryRequestOutcome, err error) {
+	var issueErr error
+	defer func() {
+		if !recoveryPollCanceled(ctx, err) {
+			return
+		}
+		// Preserve the issuance error when cancellation interrupts retry
+		// scheduling.
+		if issueErr != nil && !recoveryPollCanceled(ctx, issueErr) {
+			err = issueErr
+		} else if !errors.Is(err, context.Canceled) {
+			err = errors.Join(context.Canceled, err)
+		}
+	}()
 	tx, err := r.pool.BeginTx(ctx, ceremonyWriterTx())
 	if err != nil {
 		return false, "", err
@@ -124,6 +138,10 @@ func (r *HumanSessionRepo) ConsumeRecovery(ctx context.Context, issue humansessi
 		case errors.Is(err, humansession.ErrRecoveryAddressMoved):
 			outcome = humansession.RecoveryRequestNoRow
 		default:
+			if ctx.Err() == context.Canceled {
+				return false, "", err
+			}
+			issueErr = err
 			if _, updateErr := tx.Exec(ctx, `UPDATE kaname.recovery_dispatch
 			    SET failures=failures+1,
 			        available_at=least(expires_at,clock_timestamp()+make_interval(secs=>1<<least(failures,5)))
@@ -146,6 +164,20 @@ func (r *HumanSessionRepo) ConsumeRecovery(ctx context.Context, issue humansessi
 		return false, "", err
 	}
 	return true, outcome, nil
+}
+
+func recoveryPollCanceled(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != context.Canceled {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	// The production pool sends a PostgreSQL CancelRequest for this
+	// context. SQLSTATE 57014 also covers server-side statement timeouts.
+	var serverErr *pgconn.PgError
+	return errors.As(err, &serverErr) && serverErr.Code == "57014" &&
+		serverErr.Message == "canceling statement due to user request"
 }
 
 func (item recoveryItem) remove(ctx context.Context, tx pgx.Tx) error {

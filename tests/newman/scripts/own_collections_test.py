@@ -107,12 +107,13 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "TestActiveActiveUpgradeFromCommonAncestor", "TestRecoveryCodes_F5_09_MailIntentIsAtomicWithTheCodeRow",
         "TestRecoveryDispatchCommitBoundaryAndSourceWindow", "TestRecoveryDispatchMigrationAndRuntime",
         "TestRecoveryDispatchSurvivesReplicaLoss", "TestRecoveryDispatchCancellationAndIsolation",
-        "TestRecoveryDispatchPollsWithoutWakeup"]
+        "TestRecoveryDispatchPollCancellation", "TestRecoveryDispatchPollsWithoutWakeup"]
     for part in ('go test -count=1 -timeout=9m -v ./internal/repo/kaname/pg -run "^($pattern)$"',
                  'for name in "${cases[@]}"', "'--- SKIP:'", "--- PASS: $name (",
                  'for name in "${fence[@]}"', "for mode in Gen1 FULL", "--- PASS: $name/$mode (",
                  "for creation in fresh upgrade", "TestRecoveryDispatchMigrationAndRuntime/$creation/$mode (",
                  "for variant in normal verified eligible unknown", "TestRecoveryDispatchRequestTiming/$variant (",
+                 "for variant in driver-cancel server-cancel statement-timeout", "TestRecoveryDispatchPollCancellation/$variant (",
                  "TestRecoveryDispatchMigrationAndRuntime/$creation/FULL/address-generation (",
                  "--- PASS: TestActiveActiveUpgradeFromCommonAncestor/populated-and-fresh (",
                  "28 migrations from 20261224020000 through 20261227020000, [1-9][0-9]* final schema entries",

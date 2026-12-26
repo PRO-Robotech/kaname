@@ -14,8 +14,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	coredb "github.com/PRO-Robotech/corelib/db"
+	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 )
@@ -324,13 +327,34 @@ func TestRecoveryDispatchCancellationAndIsolation(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
-		require.Error(t, err)
+		require.ErrorIs(t, err, context.Canceled)
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancelled consumer retained the transaction")
 	}
 	checkRecoveryEffects(t, pool, people[0], 0, 0)
+
+	// Stopping after an issuance error preserves that error and rolls the
+	// staged write back without marking the shared request as failed.
+	interrupted, stop := context.WithCancel(ctx)
+	defer stop()
+	processed, outcome, err := store.ConsumeRecovery(interrupted, func(ctx context.Context, w humansession.RecoveryIssuer, u humansession.RecoveryTarget, at, until, now time.Time) error {
+		if err := w.InsertRecoveryCode(ctx, code); err != nil {
+			return err
+		}
+		err := w.InsertRecoveryCode(ctx, code)
+		stop()
+		return err
+	})
+	require.ErrorIs(t, err, iamerr.ErrAlreadyExists)
+	require.False(t, processed)
+	require.Empty(t, outcome)
+	checkRecoveryEffects(t, pool, people[0], 0, 0)
+	var failures int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT failures FROM recovery_dispatch WHERE user_id=$1 ORDER BY id LIMIT 1`, people[0]).Scan(&failures))
+	require.Zero(t, failures)
+
 	// A failure after staging a replacement must not discard the request.
-	processed, outcome, err := store.ConsumeRecovery(ctx, func(ctx context.Context, w humansession.RecoveryIssuer, u humansession.RecoveryTarget, at, until, now time.Time) error {
+	processed, outcome, err = store.ConsumeRecovery(ctx, func(ctx context.Context, w humansession.RecoveryIssuer, u humansession.RecoveryTarget, at, until, now time.Time) error {
 		return errors.New("simulated storage outage")
 	})
 	require.NoError(t, err)
@@ -747,6 +771,109 @@ func TestRecoveryDispatchMigrationAndRuntime(t *testing.T) {
 					fullContractActivate(t, r)
 				}
 			}
+		})
+	}
+}
+
+type recoveryPollProbe struct {
+	humansession.RecoveryQueue
+	afterConsume func(error)
+}
+
+func (q recoveryPollProbe) ConsumeRecovery(ctx context.Context, issue humansession.RecoveryIssue) (bool, humansession.RecoveryRequestOutcome, error) {
+	processed, outcome, err := q.RecoveryQueue.ConsumeRecovery(ctx, issue)
+	q.afterConsume(err)
+	return processed, outcome, err
+}
+
+func TestRecoveryDispatchPollCancellation(t *testing.T) {
+	pool := hsPool(t)
+	for _, mode := range []string{"driver-cancel", "server-cancel", "statement-timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			workerPool := pool
+			switch mode {
+			case "server-cancel":
+				var err error
+				workerPool, err = coredb.NewPool(ctx, pool.Config().ConnString())
+				require.NoError(t, err)
+				pgtest.ClosePoolAtEnd(t, workerPool)
+			case "statement-timeout":
+				cfg := pool.Config()
+				cfg.ConnConfig.RuntimeParams["statement_timeout"] = "100ms"
+				var err error
+				workerPool, err = pgxpool.NewWithConfig(ctx, cfg)
+				require.NoError(t, err)
+				pgtest.ClosePoolAtEnd(t, workerPool)
+			}
+			holder, err := pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = holder.Rollback(ctx) }()
+			// The queue is empty, but its next poll cannot finish until the
+			// worker is stopped or PostgreSQL times the statement out.
+			_, err = holder.Exec(ctx, "LOCK TABLE kaname.recovery_dispatch IN ACCESS EXCLUSIVE MODE")
+			require.NoError(t, err)
+
+			bg, stop := context.WithCancel(ctx)
+			defer stop()
+			repo := pg.NewHumanSessionRepo(workerPool)
+			obs := newRecoveryTimingObserver()
+			result := make(chan error, 1)
+			queue := recoveryPollProbe{repo, func(err error) {
+				if mode == "statement-timeout" {
+					// Deliver a real storage error after shutdown has begun.
+					stop()
+				}
+				select {
+				case result <- err:
+				default:
+				}
+			}}
+			uc, err := humansession.NewRequestRecoveryUseCase(humansession.RequestRecoveryDeps{
+				Store: repo, Queue: queue, CodeTTL: rcTTL, Observer: obs, Sources: repo,
+				SourcePace: recoveryTimingSourcePace, MailLimit: recoveryTimingMailLimit,
+			})
+			require.NoError(t, err)
+			done := make(chan struct{})
+			go func() { defer close(done); uc.RunRecovery(bg) }()
+			if mode != "statement-timeout" {
+				require.Eventually(t, func() bool {
+					var waiting bool
+					return pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_locks
+						WHERE locktype='relation' AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+						AND relation='kaname.recovery_dispatch'::regclass AND mode='RowShareLock' AND NOT granted)`).Scan(&waiting) == nil && waiting
+				}, 3*time.Second, 10*time.Millisecond)
+				stop()
+			}
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("recovery poll did not stop")
+			}
+			select {
+			case err = <-result:
+			default:
+				t.Fatal("worker stopped without polling the queue")
+			}
+			require.NoError(t, holder.Rollback(ctx))
+			switch mode {
+			case "statement-timeout":
+				requireAccessDefinitionSQLState(t, err, "57014")
+				require.ErrorContains(t, err, "statement timeout")
+				require.Equal(t, 1, obs.count(humansession.RecoveryRequestStoreFailed))
+			case "driver-cancel", "server-cancel":
+				require.Zero(t, obs.count(humansession.RecoveryRequestStoreFailed), "stopping an empty poll cannot be a storage failure")
+				require.ErrorIs(t, err, context.Canceled)
+				if mode == "server-cancel" {
+					requireAccessDefinitionSQLState(t, err, "57014")
+				}
+				deadline, cancel := context.WithDeadline(ctx, time.Time{})
+				defer cancel()
+				_, err = uc.ProcessRecovery(deadline)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Equal(t, 1, obs.count(humansession.RecoveryRequestStoreFailed), "attempt deadline remains observable")
+			}
+			require.Eventually(t, func() bool { return workerPool.Stat().AcquiredConns() == 0 }, time.Second, 10*time.Millisecond)
 		})
 	}
 }
