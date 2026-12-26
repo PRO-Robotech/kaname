@@ -18,7 +18,7 @@ import (
 // request without an eligible target follows the same write path and can
 // never turn into an issuance if someone registers that address later.
 type RecoveryQueue interface {
-	PublishRecovery(context.Context, string, domain.User, time.Duration) error
+	PublishRecovery(context.Context, string, RecoveryTarget, time.Duration) error
 	ConsumeRecovery(context.Context, RecoveryIssue) (bool, RecoveryRequestOutcome, error)
 }
 
@@ -46,9 +46,9 @@ func (uc *RequestRecoveryUseCase) persist(ctx context.Context, address string, t
 		outcome = RecoveryRequestUnverified
 	}
 	if outcome != "" {
-		t.User = domain.User{}
+		t = RecoveryTarget{}
 	}
-	if err := uc.queue.PublishRecovery(ctx, address, t.User, uc.codeTTL); err != nil {
+	if err := uc.queue.PublishRecovery(ctx, address, t, uc.codeTTL); err != nil {
 		uc.observer.RecoveryRequestObserved(RecoveryRequestStoreFailed)
 		return ErrStoreUnavailable
 	}

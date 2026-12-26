@@ -48,6 +48,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/loginmethod"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -387,23 +388,19 @@ func putLoginVerifierTx(ctx context.Context, tx pgx.Tx, m domain.LoginMethod) (b
 const recoveryTargetSQL = `
 	SELECT ` + userCols + `, (email_verified_at IS NOT NULL) AS verified,
 	       EXISTS (SELECT 1 FROM ` + loginMethodsTable + ` m
-	                WHERE m.user_id = users.id AND m.kind = 'password') AS has_password
+	                WHERE m.user_id = users.id AND m.kind = 'password') AS has_password,
+	       coalesce(recovery_address_generation::text,'')
 	  FROM users
 	 WHERE lower(email) = lower($1)
 	 ORDER BY created_at ASC, id ASC
 	 LIMIT 1`
 
-// recoveryTargetRow — исполнитель чтения цели (пул). Живёт в этом файле, потому
-// что запрос называет таблицу секрета; наружу уходят личность и два признака.
-func recoveryTargetRow(ctx context.Context, q loginMethodQuerier, email domain.Email) (domain.User, bool, bool, error) {
-	var (
-		u                     domain.User
-		verified, hasPassword bool
-	)
-	if err := scanUserInto(q.QueryRow(ctx, recoveryTargetSQL, string(email)), &u, &verified, &hasPassword); err != nil {
-		return domain.User{}, false, false, err
-	}
-	return u, verified, hasPassword, nil
+// recoveryTargetRow читает поколение адреса и условия выпуска на одном снимке.
+func recoveryTargetRow(ctx context.Context, q loginMethodQuerier, email domain.Email) (humansession.RecoveryTarget, error) {
+	var target humansession.RecoveryTarget
+	err := scanUserInto(q.QueryRow(ctx, recoveryTargetSQL, string(email)), &target.User,
+		&target.EmailVerified, &target.HasPassword, &target.AddressGeneration)
+	return target, err
 }
 
 // EnrollLoginMethod — заведение строки способа входа в транзакции писателя

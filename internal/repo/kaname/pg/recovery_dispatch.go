@@ -21,7 +21,8 @@ var _ humansession.RecoveryQueue = (*HumanSessionRepo)(nil)
 
 // This per-request equality witness is never a credential. Check the actual
 // owner and eligibility under the user lock before calling the issuer.
-func recoveryAddressWitness(salt []byte, user domain.User) []byte {
+func recoveryAddressWitness(salt []byte, target humansession.RecoveryTarget) []byte {
+	user := target.User
 	h := sha256.New()
 	h.Write(salt)
 	h.Write([]byte(user.ID))
@@ -29,26 +30,48 @@ func recoveryAddressWitness(salt []byte, user domain.User) []byte {
 	h.Write([]byte(user.CreatedAt.UTC().Format(time.RFC3339Nano)))
 	h.Write([]byte{0})
 	h.Write([]byte(user.Email))
+	// The initial generation retains the original witness across the
+	// additive migration. A completed address change never returns to it.
+	if target.AddressGeneration != "" {
+		h.Write([]byte{0})
+		h.Write([]byte(target.AddressGeneration))
+	}
 	return h.Sum(nil)
 }
 
-// PublishRecovery gives every admitted address the same pair of statements.
+// PublishRecovery gives every admitted address the same bounded transaction.
 // The lock orders commits with sequence allocation for the same address. It
 // is never taken by a consumer, so a slow user write cannot block the reply.
 // An absent/ineligible recipient has a NULL user_id and cannot be looked up
 // later. No code, request address or external call is needed for admission.
-func (r *HumanSessionRepo) PublishRecovery(ctx context.Context, address string, user domain.User, ttl time.Duration) error {
+func (r *HumanSessionRepo) PublishRecovery(ctx context.Context, address string, target humansession.RecoveryTarget, ttl time.Duration) error {
+	// Wait outside the pool for this process's writer. A different key can
+	// still make progress while the database orders this one across pods.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	release, err := r.recoveryWriters.Acquire(ctx, sha256.Sum256([]byte(address)))
+	if err != nil {
+		return err
+	}
+	defer release()
+	select {
+	case r.recoverySlots <- struct{}{}:
+		defer func() { <-r.recoverySlots }()
+	default:
+		return errors.New("recovery admission capacity reached")
+	}
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
 		return err
 	}
 	var batch pgx.Batch
+	batch.Queue("SET LOCAL lock_timeout='100ms'")
 	batch.Queue(`SELECT pg_catalog.pg_advisory_xact_lock(
 	    pg_catalog.hashtextextended('kaname.recovery_dispatch:' || $1::text, 0))`, address)
 	batch.Queue(`INSERT INTO kaname.recovery_dispatch
 		(user_id,salt,address_witness,requested_at,expires_at,available_at)
 		SELECT NULLIF($1::text,''),$2,$3,t,t+$4::interval,t FROM (SELECT clock_timestamp() AS t) AS admission`,
-		string(user.ID), salt, recoveryAddressWitness(salt, user), ttl)
+		string(target.User.ID), salt, recoveryAddressWitness(salt, target), ttl)
 	// One implicit transaction. Even a lost response to its commit leaves a
 	// complete item which any replica can process.
 	return r.pool.SendBatch(ctx, &batch).Close()
@@ -154,21 +177,21 @@ func (item recoveryItem) deliver(ctx context.Context, tx pgx.Tx, issue humansess
 		}
 		return err
 	}
-	u, verified, password, err := recoveryTargetRow(ctx, tx, address)
+	target, err := recoveryTargetRow(ctx, tx, address)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return humansession.ErrRecoveryAddressMoved
 	}
 	if err != nil {
 		return err
 	}
-	if string(u.ID) != item.person || !bytes.Equal(item.witness, recoveryAddressWitness(item.salt, u)) {
+	if string(target.User.ID) != item.person || !bytes.Equal(item.witness, recoveryAddressWitness(item.salt, target)) {
 		return humansession.ErrRecoveryAddressMoved
 	}
 	var now time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		return err
 	}
-	if err := issue(ctx, recoveryIssuer{tx: tx}, humansession.RecoveryTarget{User: u, EmailVerified: verified, HasPassword: password}, item.start, item.deadline, now); err != nil {
+	if err := issue(ctx, recoveryIssuer{tx: tx}, target, item.start, item.deadline, now); err != nil {
 		return err
 	}
 	if err := item.remove(ctx, tx); err != nil {

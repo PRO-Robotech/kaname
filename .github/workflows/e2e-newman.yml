@@ -1809,6 +1809,8 @@ jobs:
           cases=("${fence[@]}" TestDeliveryFenceMigrationContentionAndRollback
                  TestDeliveryFenceMarkerDoesNotGrantAuthorityOrSurviveTheTransaction
                  TestRecoveryDispatchEligibilityAfterWait TestRecoveryDispatchRequestTiming
+                 TestRecoveryDispatchBoundsPoolWait TestRecoveryDispatchExpiryAtDeferredRelease
+                 TestRecoveryDispatchAddressGeneration
                  TestRecoveryDispatchCommitBoundaryAndSourceWindow TestRecoveryDispatchMigrationAndRuntime
                  TestRecoveryDispatchSurvivesReplicaLoss TestRecoveryDispatchCancellationAndIsolation
                  TestRecoveryDispatchPollsWithoutWakeup)
@@ -1828,6 +1830,9 @@ jobs:
           done
           for variant in normal verified eligible unknown; do
             grep -Fq -- "--- PASS: TestRecoveryDispatchRequestTiming/$variant (" "$log"
+          done
+          for creation in fresh upgrade; do
+            grep -Fq -- "--- PASS: TestRecoveryDispatchMigrationAndRuntime/$creation/FULL/address-generation (" "$log"
           done
           for status in ACTIVE PENDING BLOCKED; do
             for password in true false; do

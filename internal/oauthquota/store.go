@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PRO-Robotech/kaname/internal/failurewindow"
+	"github.com/PRO-Robotech/kaname/internal/localadmission"
 )
 
 const (
@@ -42,13 +43,7 @@ type Store struct {
 
 	admissionSlots chan struct{}
 
-	mu      sync.Mutex
-	writers map[[sha256.Size]byte]*keyWriter
-}
-
-type keyWriter struct {
-	slot chan struct{}
-	refs int
+	writers localadmission.Writers
 }
 
 // Open checks the additive migration and loads the installation's digest key
@@ -92,7 +87,6 @@ func Open(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration, logger
 	return &Store{
 		pool: pool, secret: secret, timeout: timeout, logger: logger,
 		admissionSlots: make(chan struct{}, admissionWidth),
-		writers:        make(map[[sha256.Size]byte]*keyWriter),
 	}, nil
 }
 
@@ -116,38 +110,6 @@ func (s *Store) digest(axis int16, key string) [sha256.Size]byte {
 	var digest [sha256.Size]byte
 	mac.Sum(digest[:0])
 	return digest
-}
-
-// A blocked writer holds at most one connection per key per process. Queue
-// subsequent writers for this key outside the pool, under the same deadline.
-func (s *Store) acquireWriter(ctx context.Context, key [sha256.Size]byte) (func(), error) {
-	s.mu.Lock()
-	writer := s.writers[key]
-	if writer == nil {
-		writer = &keyWriter{slot: make(chan struct{}, 1)}
-		s.writers[key] = writer
-	}
-	writer.refs++
-	s.mu.Unlock()
-
-	releaseRef := func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		writer.refs--
-		if writer.refs == 0 {
-			delete(s.writers, key)
-		}
-	}
-	select {
-	case writer.slot <- struct{}{}:
-		return func() {
-			<-writer.slot
-			releaseRef()
-		}, nil
-	case <-ctx.Done():
-		releaseRef()
-		return nil, ctx.Err()
-	}
 }
 
 // Avoid propagating SQL details or connection strings through the HTTP
@@ -193,7 +155,7 @@ func (p *Pace) ReserveContext(ctx context.Context, key string) (func(), time.Dur
 	digest := p.store.digest(p.axis, key)
 	op, cancel := context.WithTimeout(ctx, p.store.timeout)
 	defer cancel()
-	release, err := p.store.acquireWriter(op, digest)
+	release, err := p.store.writers.Acquire(op, digest)
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -228,7 +190,7 @@ func (p *Pace) refund(parent context.Context, digest [sha256.Size]byte, generati
 	// and is never retried after an uncertain commit.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), p.store.timeout)
 	defer cancel()
-	release, err := p.store.acquireWriter(ctx, digest)
+	release, err := p.store.writers.Acquire(ctx, digest)
 	if err == nil {
 		defer release()
 		_, err = p.store.pool.Exec(ctx, "SELECT kaname.oauth_quota_pace_v1($1, $2, $3, $4)",
@@ -290,7 +252,7 @@ func (f *FailedProofs) RecordContext(parent context.Context, key string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), f.store.timeout)
 	defer cancel()
 	digest := f.store.digest(failedProofAxis, key)
-	release, err := f.store.acquireWriter(ctx, digest)
+	release, err := f.store.writers.Acquire(ctx, digest)
 	if err != nil {
 		return err
 	}

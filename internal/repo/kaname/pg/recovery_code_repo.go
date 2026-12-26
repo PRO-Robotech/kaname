@@ -45,16 +45,16 @@ import (
 // человек по адресу, подтверждённость адреса и наличие строки пароля — одним
 // оператором. Оператор называет таблицу секрета и потому живёт в её адаптере
 // (`recoveryTargetRow`, `login_method_repo.go`); сюда возвращаются только
-// личность и два признака.
+// личность, поколение адреса и два признака.
 func (r *HumanSessionRepo) RecoveryTarget(ctx context.Context, email domain.Email) (humansession.RecoveryTarget, bool, error) {
-	u, verified, hasPassword, err := recoveryTargetRow(ctx, r.pool, email)
+	target, err := recoveryTargetRow(ctx, r.pool, email)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return humansession.RecoveryTarget{}, false, nil
 		}
 		return humansession.RecoveryTarget{}, false, mapErr(err, "RecoveryTarget", "")
 	}
-	return humansession.RecoveryTarget{User: u, EmailVerified: verified, HasPassword: hasPassword}, true, nil
+	return target, true, nil
 }
 
 // CloseRecoveryPath — см. порт: ЕДИНСТВЕННЫЙ оператор, снимающий отметку

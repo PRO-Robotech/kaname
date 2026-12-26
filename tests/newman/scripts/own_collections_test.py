@@ -102,6 +102,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         '"${fence[@]}"', "TestDeliveryFenceMigrationContentionAndRollback",
         "TestDeliveryFenceMarkerDoesNotGrantAuthorityOrSurviveTheTransaction",
         "TestRecoveryDispatchEligibilityAfterWait", "TestRecoveryDispatchRequestTiming",
+        "TestRecoveryDispatchBoundsPoolWait", "TestRecoveryDispatchExpiryAtDeferredRelease",
+        "TestRecoveryDispatchAddressGeneration",
         "TestRecoveryDispatchCommitBoundaryAndSourceWindow", "TestRecoveryDispatchMigrationAndRuntime",
         "TestRecoveryDispatchSurvivesReplicaLoss", "TestRecoveryDispatchCancellationAndIsolation",
         "TestRecoveryDispatchPollsWithoutWakeup"]
@@ -110,6 +112,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  'for name in "${fence[@]}"', "for mode in Gen1 FULL", "--- PASS: $name/$mode (",
                  "for creation in fresh upgrade", "TestRecoveryDispatchMigrationAndRuntime/$creation/$mode (",
                  "for variant in normal verified eligible unknown", "TestRecoveryDispatchRequestTiming/$variant (",
+                 "TestRecoveryDispatchMigrationAndRuntime/$creation/FULL/address-generation (",
                  "for status in ACTIVE PENDING BLOCKED", "for password in true false",
                  "TestRecoveryDispatchEligibilityAfterWait/$status/password=$password ("):
         assert part in program
@@ -253,6 +256,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                                          "python3 -B operator/test/kind/binding-baseline.py --entry"]
     session = required("python3 -B operator/test/kind/session-active.py", "entry")
     assert session["run"].startswith("python3 -B operator/test/kind/session-active.py ")
+    driver = (ROOT / "operator/test/kind/session-active.py").read_text()
+    assert driver.index("installation.scale(1, 3)") < driver.index(
+        "receipt.registration_evidence = registration.run(installation, pods)") < driver.index(
+        "receipt.access_evidence = journey.run(")
+    assert "registration.validate_evidence(self.registration_evidence)" in driver
     [logs] = [s for s in steps if s.get("with", {}).get("name") == "own-landing-logs-${{ matrix.half }}"]
     [evidence] = [s for s in steps if s.get("with", {}).get("name") == "kaname-active-active-session-${{ github.sha }}"]
     assert evidence["if"] == "matrix.half == 'entry'" and not evidence.get("continue-on-error")

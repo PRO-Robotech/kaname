@@ -201,6 +201,81 @@ func TestRecoveryDispatchExpiryAtDeferredRelease(t *testing.T) {
 	checkRecoveryEffects(t, pool, person, 1, 2)
 }
 
+func TestRecoveryDispatchBoundsPoolWait(t *testing.T) {
+	if testing.Short() {
+		t.Skip("PostgreSQL 16 integration")
+	}
+	dsn := setupTestDB(t)
+	ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+	defer stop()
+	const hot = "busy@example.invalid"
+	const peers = 32
+	tracer := &quotaCapacityTracer{started: make(chan string, peers+4)}
+	pool, _ := openQuotaCapacityStore(t, ctx, dsn, tracer)
+	store := pg.NewHumanSessionRepo(pool)
+	publish := func(ctx context.Context, address string) error {
+		return store.PublishRecovery(context.WithValue(ctx, quotaCapacitySource{}, address),
+			address, humansession.RecoveryTarget{}, rcTTL)
+	}
+
+	var held []*pgxpool.Conn
+	release := sync.OnceFunc(func() {
+		for _, conn := range held {
+			conn.Release()
+		}
+	})
+	defer release()
+	for range pool.Config().MaxConns {
+		conn, err := pool.Acquire(ctx)
+		require.NoError(t, err)
+		held = append(held, conn)
+	}
+	first, other := make(chan error, 1), make(chan error, 1)
+	go func() { first <- publish(ctx, hot) }()
+	require.Equal(t, hot, quotaCapacityReceive(t, ctx, tracer.started))
+	wait, cancel := context.WithCancel(ctx)
+	defer cancel()
+	started := make(chan struct{}, peers)
+	ended := make(chan error, peers)
+	for range peers {
+		go func() {
+			started <- struct{}{}
+			ended <- publish(wait, hot)
+		}()
+	}
+	for range peers {
+		quotaCapacityReceive(t, ctx, started)
+	}
+	const cold = "independent@example.invalid"
+	go func() { other <- publish(ctx, cold) }()
+	require.Equal(t, cold, quotaCapacityReceive(t, ctx, tracer.started))
+	require.ErrorContains(t, publish(ctx, "overflow@example.invalid"), "capacity")
+	cancel()
+	for range peers {
+		require.ErrorIs(t, quotaCapacityReceive(t, ctx, ended), context.Canceled)
+	}
+	require.Empty(t, tracer.started, "same-key contenders entered the pool")
+	release()
+	require.NoError(t, quotaCapacityReceive(t, ctx, first))
+	require.NoError(t, quotaCapacityReceive(t, ctx, other))
+
+	// A lock held by a different process must cost at most one checkout
+	// for this address, with a database deadline even for a long request.
+	holder, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	_, err = holder.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('kaname.recovery_dispatch:' || $1::text,0))", hot)
+	require.NoError(t, err)
+	requireAccessDefinitionSQLState(t, publish(ctx, hot), "55P03")
+	require.NoError(t, publish(ctx, cold))
+	require.NoError(t, holder.Rollback(ctx))
+	require.NoError(t, publish(ctx, hot))
+	var count int
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM kaname.recovery_dispatch").Scan(&count))
+	require.Equal(t, 4, count, "only successfully admitted requests must be durable")
+	require.Eventually(t, func() bool { return pool.Stat().AcquiredConns() == 0 }, time.Second, time.Millisecond)
+}
+
 func TestRecoveryDispatchCancellationAndIsolation(t *testing.T) {
 	pool := hsPool(t)
 	ctx := t.Context()
@@ -278,7 +353,7 @@ func TestRecoveryDispatchCancellationAndIsolation(t *testing.T) {
 // Lose only the acknowledgement, after the real database commit.
 type lostRecoveryReply struct{ humansession.RecoveryQueue }
 
-func (q lostRecoveryReply) PublishRecovery(ctx context.Context, address string, u domain.User, ttl time.Duration) error {
+func (q lostRecoveryReply) PublishRecovery(ctx context.Context, address string, u humansession.RecoveryTarget, ttl time.Duration) error {
 	if err := q.RecoveryQueue.PublishRecovery(ctx, address, u, ttl); err != nil {
 		return err
 	}
@@ -530,6 +605,58 @@ func TestRecoveryDispatchEligibilityAfterWait(t *testing.T) {
 	require.False(t, more)
 }
 
+func TestRecoveryDispatchAddressGeneration(t *testing.T) {
+	pool := hsPool(t)
+	ctx := t.Context()
+	person := lmPeople(t, pool, "rdg", 1)[0]
+	store := pg.NewHumanSessionRepo(pool)
+	peer := recoveryReplica(t, pool, 5)
+	const original = "rdg-00@example.invalid"
+	read := func() humansession.RecoveryTarget {
+		t.Helper()
+		target, found, err := store.RecoveryTarget(ctx, original)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, person, target.User.ID)
+		return target
+	}
+	move := func(email domain.Email, commit bool) {
+		t.Helper()
+		w, err := pg.NewRegistrationStore(pool).EmailChangeWriter(ctx, person)
+		require.NoError(t, err)
+		defer func() { _ = w.Rollback(context.Background()) }()
+		_, err = w.ChangeEmail(ctx, person, email)
+		require.NoError(t, err)
+		if commit {
+			require.NoError(t, w.Commit(ctx))
+		}
+	}
+	old := read()
+	require.NoError(t, store.PublishRecovery(ctx, original, old, rcTTL))
+	move("intermediate@example.invalid", true)
+	move(original, true)
+	current := read()
+	require.NotEmpty(t, current.AddressGeneration)
+	require.NotEqual(t, old.AddressGeneration, current.AddressGeneration)
+	// An in-flight reader can publish only after the address has returned.
+	require.NoError(t, store.PublishRecovery(ctx, original, old, rcTTL))
+	for range 2 {
+		more, err := peer.ProcessRecovery(ctx)
+		require.NoError(t, err)
+		require.True(t, more)
+		checkRecoveryEffects(t, pool, person, 0, 0)
+	}
+	require.NoError(t, store.PublishRecovery(ctx, original, current, rcTTL))
+	move("rolled-back@example.invalid", false)
+	_, err := pool.Exec(ctx, "UPDATE kaname.users SET email=email WHERE id=$1", string(person))
+	require.NoError(t, err)
+	require.Equal(t, current.AddressGeneration, read().AddressGeneration)
+	more, err := peer.ProcessRecovery(ctx)
+	require.NoError(t, err)
+	require.True(t, more)
+	checkRecoveryEffects(t, pool, person, 1, 1)
+}
+
 func TestRecoveryDispatchMigrationAndRuntime(t *testing.T) {
 	stage, previous := historicalMigrationStage(t, "_recovery_dispatch.sql")
 	for _, fresh := range []bool{false, true} {
@@ -582,7 +709,7 @@ func TestRecoveryDispatchMigrationAndRuntime(t *testing.T) {
 					requireAccessDefinitionSQLState(t, err, "42501")
 					_, err = r.runtime.Exec(r.ctx, "SELECT kaname.limit_worker_grants_v1(current_user::regrole)")
 					requireAccessDefinitionSQLState(t, err, "42501")
-					require.NoError(t, store.PublishRecovery(r.ctx, "missing@example.invalid", domain.User{}, rcTTL))
+					require.NoError(t, store.PublishRecovery(r.ctx, "missing@example.invalid", humansession.RecoveryTarget{}, rcTTL))
 					_, err = provider.Down(r.ctx)
 					require.ErrorContains(t, err, "drain recovery requests before rollback")
 					consumeBlind()
@@ -590,8 +717,30 @@ func TestRecoveryDispatchMigrationAndRuntime(t *testing.T) {
 					require.NoError(t, err)
 					_, err = provider.UpTo(r.ctx, stage.version)
 					require.NoError(t, err)
-					require.NoError(t, store.PublishRecovery(r.ctx, "missing@example.invalid", domain.User{}, rcTTL))
+					require.NoError(t, store.PublishRecovery(r.ctx, "missing@example.invalid", humansession.RecoveryTarget{}, rcTTL))
 					consumeBlind()
+					if mode == "FULL" {
+						t.Run("address-generation", func(t *testing.T) {
+							generation, _ := historicalMigrationStage(t, "_recovery_address_generation.sql")
+							_, err := provider.UpTo(r.ctx, generation.version)
+							require.NoError(t, err)
+							require.NoError(t, store.PublishRecovery(r.ctx, "missing@example.invalid", humansession.RecoveryTarget{}, rcTTL))
+							_, err = provider.Down(r.ctx)
+							require.ErrorContains(t, err, "drain recovery requests before removing address generations")
+							consumeBlind()
+							_, err = provider.Down(r.ctx)
+							require.NoError(t, err)
+							version, err := provider.GetDBVersion(r.ctx)
+							require.NoError(t, err)
+							fence, _ := historicalMigrationStage(t, "_delivery_fence.sql")
+							require.Equal(t, fence.version, version, "address rollback bypassed delivery fencing")
+							_, err = provider.Down(r.ctx)
+							require.NoError(t, err)
+							version, err = provider.GetDBVersion(r.ctx)
+							require.NoError(t, err)
+							require.Equal(t, stage.version, version)
+						})
+					}
 				})
 				if mode == "Gen1" {
 					require.NoError(t, lifecycleOwner(r).CloseAuthorityBundle(r.ctx))

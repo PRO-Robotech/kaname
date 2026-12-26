@@ -80,6 +80,9 @@ type Resolved struct {
 type RecoveryTarget struct {
 	User          domain.User
 	EmailVerified bool
+	// AddressGeneration changes only when the address itself changes. It
+	// distinguishes a returned mailbox from its previous assignment.
+	AddressGeneration string
 	// HasPassword — у личности есть строка способа входа «пароль». Читается
 	// ТЕМ ЖЕ чтением, что личность и подтверждённость (Ф5 Р9 п. 2): лишнее
 	// чтение на одной полосе стало бы различием по времени (Р7).

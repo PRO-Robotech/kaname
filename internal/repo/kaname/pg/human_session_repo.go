@@ -35,17 +35,25 @@ import (
 	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/localadmission"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 )
 
 // HumanSessionRepo — хранилище сессии на пуле.
 type HumanSessionRepo struct {
-	pool *pgxpool.Pool
+	pool            *pgxpool.Pool
+	recoveryWriters localadmission.Writers
+	recoverySlots   chan struct{}
 }
 
 // NewHumanSessionRepo — адаптер поверх пула.
 func NewHumanSessionRepo(pool *pgxpool.Pool) *HumanSessionRepo {
-	return &HumanSessionRepo{pool: pool}
+	repo := &HumanSessionRepo{pool: pool}
+	if pool != nil {
+		width := int(pool.Config().MaxConns)
+		repo.recoverySlots = make(chan struct{}, min(width, max(2, width/2)))
+	}
+	return repo
 }
 
 // resolveSQL — запись по свёртке носителя вместе с тем, что о субъекте читает
