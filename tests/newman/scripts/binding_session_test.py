@@ -63,11 +63,21 @@ class ReceiptTest(unittest.TestCase):
                 evidence.record(name, alias, 200 if allowed else 403, 404, sources)
         evidence.ttl_cleanup_pending = True
         receipt.access_evidence = evidence
+        receipt.registration_evidence = {
+            "schema": 1, "pods": ["A", "B"], "registered_http": [200, 200],
+            "simultaneous_commit_waiters": 2, "visible_before_release": 0,
+            "duplicate": {"pod": "B", "address_wait": True, "http": 400},
+            "effects_per_address": sorted(active.registration.EFFECTS),
+            "unverified_peer_http": [403, 403], "duplicate_password_http": 401,
+            "winner_password_http": 200, "fixture_removed": True,
+        }
         return receipt
 
     def test_public_report_contains_only_approved_fields(self):
         report = self.complete().finish()
-        self.assertEqual(set(report), {"schema", "revision", "replicas", "restored_replicas", "phases", "replacements", "access"})
+        self.assertEqual(set(report), {"schema", "revision", "replicas", "restored_replicas", "phases",
+                                       "replacements", "access", "registration"})
+        active.registration.validate_evidence(report["registration"])
         self.assertEqual(report["replacements"], [{"removed": "A", "replacement": "A2"},
                                                    {"removed": "B", "replacement": "B2"}])
         evidence = report["access"]
@@ -126,6 +136,17 @@ class ReceiptTest(unittest.TestCase):
             with self.subTest(phase=phase), self.assertRaises(journey.Failed):
                 receipt.finish()
 
+
+    def test_requires_concurrent_commits_and_cleanup(self):
+        for field, value in (("simultaneous_commit_waiters", 1), ("fixture_removed", False)):
+            receipt = self.complete()
+            receipt.registration_evidence[field] = value
+            with self.assertRaises(active.registration.RegistrationBarrierFailed):
+                receipt.finish()
+        receipt = self.complete()
+        receipt.registration_evidence = None
+        with self.assertRaises(active.registration.RegistrationBarrierFailed):
+            receipt.finish()
 
     def test_rejects_missing_access_evidence_even_when_the_ceremonies_are_complete(self):
         receipt = self.complete()

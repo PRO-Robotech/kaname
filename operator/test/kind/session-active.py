@@ -2,7 +2,7 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Run the AA-07 and AA-08 API journeys on the isolated own Kind installation."""
+"""Run the AA-03, AA-07 and AA-08 API journeys on the isolated own Kind installation."""
 
 import argparse
 from collections import Counter
@@ -36,6 +36,7 @@ active = load_sibling("binding-active")
 rights = load_sibling("binding-rights")
 journey = load_sibling("session-journey")
 access = load_sibling("session-access")
+registration = load_sibling("registration-barrier")
 
 import seed_login_lane as login_lane  # noqa: E402
 
@@ -77,6 +78,7 @@ class Receipt:
         self.replacements = []
         self.phase = None
         self.access_evidence = None
+        self.registration_evidence = None
 
     def begin(self, phase):
         journey.require(phase in PHASES and phase not in self.observations, "Invalid report phase")
@@ -95,6 +97,7 @@ class Receipt:
         self.replacements.append((removed, replacement))
 
     def finish(self):
+        registration.validate_evidence(self.registration_evidence)
         journey.require(SHA.fullmatch(self.revision) and tuple(self.observations) == tuple(PHASES)
                         and tuple(self.replacements) == REPLACEMENTS and self.access_evidence is not None,
                         "Incomplete session report")
@@ -115,7 +118,7 @@ class Receipt:
             ]})
         return {"schema": 1, "revision": self.revision, "replicas": 3, "restored_replicas": 1,
                 "replacements": [{"removed": old, "replacement": new} for old, new in self.replacements],
-                "phases": phases, "access": self.access_evidence.finish()}
+                "phases": phases, "access": self.access_evidence.finish(), "registration": self.registration_evidence}
 
 
 def stop_forward(process):
@@ -282,6 +285,8 @@ def run(installation, environment):
                     for (name, uid), alias in zip(sorted(initial.items()), "ABC", strict=True)]
             image_ids = {pod_image(installation, pod, receipt.revision) for pod in pods}
             journey.require(len(image_ids) == 1, "The three replicas are running different build images")
+            receipt.registration_evidence = registration.run(installation, pods)
+            print("AA-03 verified two concurrent commits and one refused duplicate", file=sys.stderr, flush=True)
             mail_port = forwarding.open("service/kaname-ci-mail", 8025)
             mailbox = login_lane.Mailbox(f"http://127.0.0.1:{mail_port}")
 
@@ -329,15 +334,15 @@ def main():
     os.umask(0o077)
     try:
         report = run(active.Installation(require_binding_load=False), args.environment)
-    except (journey.Failed, active.Failed, rights.CheckFailed) as error:
-        print(f"AA-07/AA-08 failed: {error}", file=sys.stderr)
+    except (journey.Failed, active.Failed, rights.CheckFailed, registration.RegistrationBarrierFailed) as error:
+        print(f"AA-03/AA-07/AA-08 failed: {error}", file=sys.stderr)
         return 1
     except rights.ceremony.FINDINGS + (login_lane.Unmet, OSError, ValueError, KeyError, TypeError, AttributeError,
                                      HTTPException, subprocess.SubprocessError):
-        print("AA-07/AA-08 failed: Kind, HTTPS, mailbox or the ceremony fixture was unavailable or invalid", file=sys.stderr)
+        print("AA-03/AA-07/AA-08 failed: Kind, HTTPS, mailbox or the ceremony fixture was unavailable or invalid", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("AA-07/AA-08 interrupted", file=sys.stderr)
+        print("AA-03/AA-07/AA-08 interrupted", file=sys.stderr)
         return 130
     print(json.dumps(report, sort_keys=True))
     return 0
