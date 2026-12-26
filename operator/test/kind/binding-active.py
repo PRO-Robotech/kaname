@@ -449,24 +449,49 @@ class Installation:
 
         wait_for("all queued generations on the remaining replica", 1200, drained, 4)
         expect(self.ready(1), "The single API replica did not remain ready through convergence")
+        result = self.confirm_registrations(load)
+        result["inventory"] = len(snapshot)
+        return result
+
+    def confirm_registrations(self, load):
         run_id = load["run_id"]
         registrations = load["registrations"]
         expect(RUN.fullmatch(run_id) and registrations and all(USER.fullmatch(row["user_id"])
                and type(row["slot"]) is int and 0 <= row["slot"] < 450 and type(row["invited"]) is bool
-               for row in registrations), "Invalid synthetic registration inventory")
+               and row["invited"] == (row["slot"] % 15 != 0) for row in registrations)
+               and len({row["slot"] for row in registrations}) == len(registrations)
+               and len({row["user_id"] for row in registrations}) == len(registrations),
+               "Invalid synthetic registration inventory")
         registered = ",".join(f"('{row['user_id']}',{row['slot']},{str(row['invited']).lower()})" for row in registrations)
         result = self.query(f"""
             WITH requested(subject,slot,invited) AS (VALUES {registered}), observed AS (
-                SELECT r.*,u.account_id,a.owner_user_id,p.id AS project
+                SELECT r.*,u.account_id,u.invite_status,u.invited_by,u.email_verified_at,
+                       a.owner_user_id,p.id AS project
                 FROM requested r LEFT JOIN kaname.users u ON u.id=r.subject
                   AND u.email=format('binding-reg-{run_id}-%s@kaname.example.test',r.slot)
                 LEFT JOIN kaname.accounts a ON a.id=u.account_id
                 LEFT JOIN kaname.projects p ON p.account_id=a.id AND p.name='default'
             ), registered AS (
                 SELECT o.* FROM observed o
-                WHERE EXISTS(SELECT FROM kaname.user_login_methods m WHERE m.user_id=o.subject)
+                WHERE o.email_verified_at IS NULL
+                  AND (SELECT count(*)=1 FROM kaname.user_login_methods m WHERE m.user_id=o.subject)
+                  AND (SELECT count(*)=1 AND bool_and(a.tenant_account_id=o.account_id
+                             AND (a.event_payload->'invited') IS NOT DISTINCT FROM to_jsonb(o.invited)
+                             AND EXISTS(SELECT FROM kaname.human_sessions s WHERE s.user_id=o.subject
+                                 AND s.id=a.event_payload->>'session_id' AND s.assurance_level='1'))
+                       FROM kaname.audit_outbox a WHERE a.event_type='iam.user.registered'
+                           AND a.event_payload->>'user_id'=o.subject)
                   AND EXISTS(SELECT FROM kaname.memberships m
-                             WHERE m.user_id=o.subject AND m.account_id=o.account_id AND m.state='ACTIVE')
+                      WHERE m.user_id=o.subject AND m.account_id=o.account_id AND
+                      -- Registration creates a login and a session. An invite
+                      -- becomes an active membership only after email verification.
+                      CASE WHEN o.invited THEN m.state='PENDING' AND o.invite_status='PENDING'
+                           AND m.invited_by=o.invited_by AND o.invited_by=o.owner_user_id
+                           AND NOT EXISTS(SELECT FROM kaname.accounts owned WHERE owned.owner_user_id=o.subject)
+                           AND NOT EXISTS(SELECT FROM kaname.access_bindings b
+                               WHERE b.subject_type='user' AND b.subject_id=o.subject AND b.status='ACTIVE')
+                      ELSE m.state='ACTIVE' AND o.invite_status='ACTIVE' AND o.owner_user_id=o.subject
+                      END)
             ), grants AS (
                 SELECT r.subject,r.project,b.id AS binding
                 FROM registered r JOIN kaname.access_bindings b ON b.subject_id=r.subject
@@ -481,7 +506,6 @@ class Installation:
                 'invited',(SELECT count(*) FROM registered WHERE invited AND subject<>owner_user_id))
             FROM census;
         """)
-        result["inventory"] = len(snapshot)
         return result
 
 

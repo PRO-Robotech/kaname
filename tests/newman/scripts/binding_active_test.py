@@ -58,6 +58,22 @@ class BindingActiveTest(unittest.TestCase):
         self.assertEqual(report["duration_seconds"], 900)
         self.assertTrue(all(isinstance(value, (int, float)) or key == "scale" for key, value in report.items()))
 
+    def test_registration_receipts_bind_one_person_to_one_slot_and_lane(self):
+        site = object.__new__(active.Installation)
+        statements = []
+        site.query = statements.append
+        fresh = dict(user_id="usr" + "a" * 17, slot=0, invited=False)
+        pending = dict(user_id="usr" + "b" * 17, slot=1, invited=True)
+        for wrong in (dict(pending, user_id=fresh["user_id"]), dict(pending, slot=0, invited=False),
+                      dict(pending, invited=False), dict(pending, slot=451)):
+            with self.assertRaisesRegex(active.Failed, "registration inventory"):
+                site.confirm_registrations({"run_id": "abc123def456", "registrations": [fresh, wrong]})
+        self.assertEqual(statements, [])
+        site.confirm_registrations({"run_id": "abc123def456", "registrations": [fresh, pending]})
+        self.assertIn("iam.user.registered", statements[0])
+        self.assertIn("m.state='PENDING'", statements[0])
+        self.assertIn("m.state='ACTIVE'", statements[0])
+
     def test_cohort_advances_even_when_prior_generations_are_busy(self):
         site = object.__new__(active.Installation)
         statements = []
