@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,9 +15,33 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const testDeliveryGeneration = "251901bc-e3a6-4ae6-b9db-92987205e61f"
+
+type deliveryTestSession struct {
+	authorityTestReader
+	tx *deliveryTestTransaction
+}
+
+func (s deliveryTestSession) Begin(context.Context) (pgx.Tx, error) { return s.tx, nil }
+
+type deliveryTestTransaction struct {
+	pgx.Tx
+	authorityTestReader
+	exec   func(string) error
+	commit func() error
+}
+
+func (tx *deliveryTestTransaction) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	return tx.authorityTestReader.QueryRow(ctx, query, args...)
+}
+func (tx *deliveryTestTransaction) Exec(_ context.Context, query string, _ ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, tx.exec(query)
+}
+func (tx *deliveryTestTransaction) Commit(context.Context) error   { return tx.commit() }
+func (tx *deliveryTestTransaction) Rollback(context.Context) error { return nil }
 
 func TestDeliveryProtocolInitialization(t *testing.T) {
 	const (
@@ -35,7 +60,9 @@ func TestDeliveryProtocolInitialization(t *testing.T) {
 		exists, leased, pending, changed     bool
 		uncertain                            string
 		approvalDatabase                     string
-		writes                               int
+		verifyError                          error
+		denied, tableBusy                    bool
+		checks, writes                       int
 	}{
 		{name: "legacy database", want: "legacy"},
 		{name: "old image on the upgraded database", exists: true, wantErr: "does not support"},
@@ -50,14 +77,21 @@ func TestDeliveryProtocolInitialization(t *testing.T) {
 			approvalDatabase: deliveryDatabaseFingerprint(database, databaseOID, tableOID, "112", postmaster, host, port), want: "pending"},
 		{name: "same generation after postmaster restart", exists: true, marker: "1\n", pending: true, approve: testDeliveryGeneration,
 			approvalDatabase: deliveryDatabaseFingerprint(database, databaseOID, tableOID, rowVersion, postmaster.Add(-time.Second), host, port), want: "pending"},
-		{name: "matching approval", exists: true, marker: "1\n", pending: true, approve: testDeliveryGeneration, approvalDatabase: fingerprint, want: "leased", writes: 1},
+		{name: "matching approval", exists: true, marker: "1\n", pending: true, approve: testDeliveryGeneration, approvalDatabase: fingerprint,
+			want: "leased", checks: 1, writes: 1},
+		{name: "stale Kubernetes approval", exists: true, marker: "1\n", pending: true, approve: testDeliveryGeneration, approvalDatabase: fingerprint,
+			denied: true, want: "pending", checks: 1},
+		{name: "Kubernetes API unavailable", exists: true, marker: "1\n", pending: true, approve: testDeliveryGeneration, approvalDatabase: fingerprint,
+			verifyError: errors.New("Kubernetes unavailable"), wantErr: "Kubernetes unavailable", checks: 1},
+		{name: "table becomes locked during verification", exists: true, marker: "1\n", pending: true, approve: testDeliveryGeneration, approvalDatabase: fingerprint,
+			tableBusy: true, wantErr: "SQLSTATE 55P03", checks: 1},
 		{name: "already active with approval", exists: true, marker: "1\n", leased: true, approve: testDeliveryGeneration, approvalDatabase: fingerprint, want: "leased"},
 		{name: "connection lost before activation commit", exists: true, marker: "1\n", pending: true, approve: testDeliveryGeneration, approvalDatabase: fingerprint,
-			uncertain: "before", want: "leased", writes: 2},
+			uncertain: "before", want: "leased", checks: 2, writes: 2},
 		{name: "connection lost after activation commit", exists: true, marker: "1\n", pending: true, approve: testDeliveryGeneration, approvalDatabase: fingerprint,
-			uncertain: "after", want: "leased", writes: 1},
+			uncertain: "after", want: "leased", checks: 1, writes: 1},
 		{name: "maintenance pause with matching approval", exists: true, marker: "1\n", approve: testDeliveryGeneration, approvalDatabase: fingerprint, want: "paused"},
-		{name: "owner pauses during activation", exists: true, marker: "1\n", pending: true, approve: testDeliveryGeneration, approvalDatabase: fingerprint, changed: true, want: "paused", writes: 1},
+		{name: "owner pauses during activation", exists: true, marker: "1\n", pending: true, approve: testDeliveryGeneration, approvalDatabase: fingerprint, changed: true, want: "paused", checks: 1, writes: 1},
 		{name: "invalid flags", exists: true, marker: "1\n", leased: true, pending: true, wantErr: "invalid delivery protocol"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,19 +114,14 @@ func TestDeliveryProtocolInitialization(t *testing.T) {
 						if !slices.Equal(args, []any{testDeliveryGeneration, tableOID, rowVersion}) {
 							t.Fatal("approval must bind the observed generation, relation and row version")
 						}
-						if tc.uncertain == "before" && writes == 1 {
-							return io.ErrUnexpectedEOF
-						}
-						pending = false
 						if tc.changed {
+							pending = false
 							return pgx.ErrNoRows
 						}
-						leased = true
-						version = activatedVersion
-						if tc.uncertain == "after" && writes == 1 {
-							return io.ErrUnexpectedEOF
-						}
-						*destinations[3].(*string) = version
+						*destinations[0].(*string) = testDeliveryGeneration
+						*destinations[1].(*bool), *destinations[2].(*bool) = true, false
+						*destinations[3].(*string) = activatedVersion
+						return nil
 					case readDeliveryProtocol:
 						*destinations[3].(*string), *destinations[4].(*uint32), *destinations[5].(*uint32) = database, databaseOID, tableOID
 						*destinations[6].(*string), *destinations[7].(*time.Time) = version, postmaster
@@ -106,12 +135,45 @@ func TestDeliveryProtocolInitialization(t *testing.T) {
 				})
 			})
 			approval := deliveryApproval{generation: tc.approve, database: tc.approvalDatabase}
-			got, err := deliveryProtocolResult(t.Context(), reader, marker, approval)
+			checks := 0
+			verify := func(_ context.Context, bound deliveryApproval) (bool, error) {
+				if bound != approval {
+					t.Fatalf("activation checked a mismatched approval: %+v", bound)
+				}
+				checks++
+				return !tc.denied, tc.verifyError
+			}
+			session := deliveryTestSession{authorityTestReader: reader, tx: &deliveryTestTransaction{
+				authorityTestReader: reader,
+				exec: func(query string) error {
+					if query != lockDeliveryProtocol || checks == 0 {
+						t.Fatal("the activation transaction must lock the table without waiting after Kubernetes verification")
+					}
+					if tc.tableBusy {
+						return &pgconn.PgError{Code: "55P03"}
+					}
+					return nil
+				},
+				commit: func() error {
+					if tc.uncertain == "before" && writes == 1 {
+						return io.ErrUnexpectedEOF
+					}
+					leased, pending, version = true, false, activatedVersion
+					if tc.uncertain == "after" && writes == 1 {
+						return io.ErrUnexpectedEOF
+					}
+					return nil
+				},
+			}}
+			got, err := deliveryProtocolResult(t.Context(), session, marker, approval, verify)
 			if tc.uncertain != "" {
 				if err == nil || !strings.Contains(err.Error(), "could not activate") || (got != deliveryProtocolEvidence{}) {
 					t.Fatalf("a lost activation result cannot authorize readiness: delivery=%+v, error=%v", got, err)
 				}
-				got, err = deliveryProtocolResult(t.Context(), reader, marker, approval)
+				got, err = deliveryProtocolResult(t.Context(), session, marker, approval, verify)
+			}
+			if checks != tc.checks {
+				t.Fatalf("performed %d Kubernetes checks, want %d", checks, tc.checks)
 			}
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || writes != 0 {

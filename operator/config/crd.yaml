@@ -568,6 +568,32 @@ spec:
                     sourcePods:
                       type: string
                       pattern: '^[0-9a-f]{12}$'
+                deliveryActivation:
+                  type: object
+                  required: [nonce, podName, podUID, revision]
+                  properties:
+                    nonce:
+                      type: string
+                      pattern: '^[0-9a-f]{32}$'
+                    podName:
+                      type: string
+                    podUID:
+                      type: string
+                    revision:
+                      type: string
+                    pods: &deliveryVersions
+                      type: array
+                      items:
+                        type: object
+                        required: [name, uid, resourceVersion]
+                        properties:
+                          name:
+                            type: string
+                          uid:
+                            type: string
+                          resourceVersion:
+                            type: string
+                    replicaSets: *deliveryVersions
                 inventory:
                   type: array
                   items:

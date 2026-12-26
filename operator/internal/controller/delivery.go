@@ -17,6 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/PRO-Robotech/kaname/operator/internal/deliveryhandoff"
 )
 
 const (
@@ -43,26 +45,61 @@ func (a deliveryApproval) valid() bool {
 		deliveryDatabaseHash.MatchString(a.Database)
 }
 
-func (a deliveryApproval) revision(base string) string {
-	return shortHash(base, "delivery-approval", a)
+func (a deliveryApproval) revision(b deliveryhandoff.Binding) string {
+	b.Revision = ""
+	return shortHash("delivery-approval", a, b)
 }
 
-func (a deliveryApproval) render(deployment *appsv1.Deployment, base string) {
+func (a deliveryApproval) render(deployment *appsv1.Deployment, b deliveryhandoff.Binding) {
 	template := &deployment.Spec.Template
-	template.Annotations[deliveryBaseAnnotation] = base
-	template.Annotations[revisionAnnotation] = a.revision(base)
+	template.Annotations[deliveryBaseAnnotation] = b.BaseRevision
+	template.Annotations[revisionAnnotation] = a.revision(b)
+	b.Revision = template.Annotations[revisionAnnotation]
+	binding, err := json.Marshal(b)
+	if err != nil {
+		panic(err) // A binding contains only primitive fields.
+	}
+	const volumeName = "delivery-api"
+	template.Spec.Volumes = append(template.Spec.Volumes, corev1.Volume{
+		Name: volumeName, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+			DefaultMode: ptr.To(int32(0440)),
+			Sources: []corev1.VolumeProjection{
+				{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: deliveryhandoff.TokenFile, ExpirationSeconds: ptr.To(int64(600))}},
+				{ConfigMap: &corev1.ConfigMapProjection{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "kube-root-ca.crt"},
+					Items:                []corev1.KeyToPath{{Key: "ca.crt", Path: deliveryhandoff.CAFile}},
+				}},
+			},
+		}},
+	})
 	for index := range template.Spec.InitContainers {
 		init := &template.Spec.InitContainers[index]
 		if init.Name == databaseInitName {
-			init.Env = append(init.Env, corev1.EnvVar{Name: deliveryGenerationEnv, Value: a.Generation},
-				corev1.EnvVar{Name: deliveryDatabaseEnv, Value: a.Database})
+			init.Env = append(init.Env,
+				corev1.EnvVar{Name: deliveryGenerationEnv, Value: a.Generation},
+				corev1.EnvVar{Name: deliveryDatabaseEnv, Value: a.Database},
+				corev1.EnvVar{Name: deliveryhandoff.BindingEnv, Value: string(binding)},
+				corev1.EnvVar{Name: deliveryhandoff.PodNameEnv, ValueFrom: &corev1.EnvVarSource{
+					FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+				}},
+				corev1.EnvVar{Name: deliveryhandoff.PodUIDEnv, ValueFrom: &corev1.EnvVarSource{
+					FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.uid"},
+				}},
+			)
+			init.VolumeMounts = append(init.VolumeMounts, readOnlyMount(volumeName, deliveryhandoff.APIMount))
 		}
 	}
 }
 
 func deliveryTemplateApproval(deployment *appsv1.Deployment, base string) (deliveryApproval, bool) {
+	approval, _, ok := deliveryTemplateBinding(deployment, base)
+	return approval, ok
+}
+
+func deliveryTemplateBinding(deployment *appsv1.Deployment, base string) (deliveryApproval, deliveryhandoff.Binding, bool) {
 	template := &deployment.Spec.Template
 	approval := deliveryApproval{}
+	var binding deliveryhandoff.Binding
 	for _, init := range template.Spec.InitContainers {
 		if init.Name != databaseInitName {
 			continue
@@ -73,15 +110,28 @@ func deliveryTemplateApproval(deployment *appsv1.Deployment, base string) (deliv
 				approval.Generation = env.Value
 			case deliveryDatabaseEnv:
 				approval.Database = env.Value
+			case deliveryhandoff.BindingEnv:
+				if json.Unmarshal([]byte(env.Value), &binding) != nil {
+					return deliveryApproval{}, deliveryhandoff.Binding{}, false
+				}
 			}
 		}
 	}
-	return approval, template.Annotations[deliveryBaseAnnotation] == base && approval.valid() &&
-		template.Annotations[revisionAnnotation] == approval.revision(base)
+	return approval, binding, binding.BaseRevision == base && template.Annotations[deliveryBaseAnnotation] == base &&
+		approval.valid() && binding.InstallationUID != "" && binding.DeploymentUID != "" &&
+		binding.Revision == template.Annotations[revisionAnnotation] && binding.Revision == approval.revision(binding)
+}
+
+func (s *installationRun) deliveryBinding(base string, handoff DeliveryHandoff) deliveryhandoff.Binding {
+	return deliveryhandoff.Binding{
+		Handoff: handoff, Namespace: s.i.Namespace, Installation: s.i.Name, InstallationUID: string(s.i.UID),
+		RestartHash: deliveryhandoff.RestartHash(s.i.Spec.RestartToken), BaseRevision: base,
+	}
 }
 
 func (s *InstallationStatus) clearDeliveryHandoff() {
 	s.DeliveryGeneration, s.DeliveryDatabase, s.DeliveryHandoff = "", "", nil
+	s.DeliveryActivation = nil
 }
 
 func (s *InstallationStatus) clearDeliveryApproval() {
@@ -138,8 +188,8 @@ func (s *installationRun) planDelivery(ctx context.Context, deployment *appsv1.D
 	}
 	if err == nil && current.UID != "" && current.ResourceVersion != "" && owns(s.i, current, false) && current.DeletionTimestamp.IsZero() &&
 		deliveryReceipt(current) == s.status.DeliveryReceipt {
-		if approval, ok := deliveryTemplateApproval(current, base); ok {
-			approval.render(deployment, base)
+		if approval, binding, ok := deliveryTemplateBinding(current, base); ok {
+			approval.render(deployment, binding)
 			deployment.UID = current.UID
 			deployment.ResourceVersion = current.ResourceVersion
 			return nil
@@ -161,7 +211,10 @@ func (s *installationRun) planDeliveryHandoff(ctx context.Context, deployment *a
 		!owns(s.i, current, false) || !current.DeletionTimestamp.IsZero() {
 		return false, nil
 	}
-	if observed, ok := deliveryTemplateApproval(current, base); !ok || observed != approval || current.Generation != handoff.DeploymentGeneration+1 {
+	binding := s.deliveryBinding(base, handoff)
+	binding.Revision = approval.revision(binding)
+	if observed, currentBinding, ok := deliveryTemplateBinding(current, base); !ok || observed != approval ||
+		currentBinding != binding || current.Generation != handoff.DeploymentGeneration+1 {
 		// A restart can preserve the exact rollout that already received the
 		// approval. Issuing it for the first time requires fresh drain evidence.
 		if current.Generation != handoff.DeploymentGeneration || current.Spec.Template.Annotations[revisionAnnotation] != handoff.SourceRevision ||
@@ -173,7 +226,7 @@ func (s *installationRun) planDeliveryHandoff(ctx context.Context, deployment *a
 			return false, err
 		}
 	}
-	approval.render(deployment, base)
+	approval.render(deployment, binding)
 	deployment.UID = current.UID
 	deployment.ResourceVersion = current.ResourceVersion
 	return true, nil
@@ -205,6 +258,7 @@ func (s *installationRun) verifyDeliveryHandoff(ctx context.Context, deployment 
 		return false, client.IgnoreNotFound(err)
 	}
 	return latest.UID == s.i.UID && latest.DeletionTimestamp.IsZero() && latest.Generation == handoff.InstallationGeneration &&
+		latest.Spec.RestartToken == s.i.Spec.RestartToken &&
 		latest.Status.DeliveryHandoff != nil && *latest.Status.DeliveryHandoff == handoff &&
 		latest.Status.DeliveryBaseRevision == s.status.DeliveryBaseRevision && latest.Status.DeliveryGeneration == approval.Generation &&
 		latest.Status.DeliveryDatabase == approval.Database, nil
@@ -347,11 +401,8 @@ func (s *installationRun) observeDelivery(ctx context.Context, deployment *appsv
 		return wait("DeliveryPaused", "Mail and audit delivery are paused in PostgreSQL")
 	case "pending":
 		s.status.DeliveryReceipt = ""
-		if handoff := s.status.DeliveryHandoff; handoff != nil && handoff.InstallationGeneration == s.i.Generation &&
-			handoff.DeploymentUID == string(deployment.UID) && deployment.Generation == handoff.DeploymentGeneration+1 &&
-			s.status.DeliveryBaseRevision == base && s.status.DeliveryGeneration == evidence.Generation && s.status.DeliveryDatabase == evidence.Database {
-			return wait("DeliveryHandoff", "Waiting for database initialization to activate the approved delivery generation")
-		}
+		// All current pods have initialized and still report pending. A handoff
+		// that was not consumed cannot keep this rollout waiting indefinitely.
 		s.status.clearDeliveryHandoff()
 		if s.i.Generation <= 0 || deployment.UID == "" || deployment.Generation <= 0 || deployment.Spec.Template.Annotations[revisionAnnotation] == "" {
 			return wait("DeliveryEvidencePending", "Waiting for a current Deployment revision")

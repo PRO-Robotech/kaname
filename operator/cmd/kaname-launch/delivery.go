@@ -34,6 +34,11 @@ type deliveryProtocolDB interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
+type deliveryProtocolSession interface {
+	deliveryProtocolDB
+	Begin(context.Context) (pgx.Tx, error)
+}
+
 func checkDeliveryProtocolImage(ctx context.Context, db deliveryProtocolDB, marker string) (bool, error) {
 	var exists bool
 	if err := db.QueryRow(ctx, `SELECT to_regclass('kaname.delivery_protocol') IS NOT NULL`).Scan(&exists); err != nil {
@@ -79,9 +84,18 @@ const readDeliveryProtocol = `SELECT p.generation::text, p.leased, p.pending, d.
 	FROM ONLY kaname.delivery_protocol p CROSS JOIN pg_catalog.pg_database d
 	WHERE p.singleton AND d.datname=pg_catalog.current_database()`
 
-const activateDeliveryProtocol = `UPDATE ONLY kaname.delivery_protocol SET leased=true,pending=false
-	WHERE singleton AND pending AND NOT leased AND generation=$1::uuid AND tableoid=$2::oid AND xmin=$3::text::xid
-	RETURNING generation::text, leased, pending, xmin::text`
+const lockDeliveryProtocol = `LOCK TABLE ONLY kaname.delivery_protocol IN ROW EXCLUSIVE MODE NOWAIT`
+
+const activateDeliveryProtocol = `WITH approved AS MATERIALIZED (
+	SELECT p.ctid FROM ONLY kaname.delivery_protocol p
+	WHERE p.singleton AND p.pending AND NOT p.leased AND p.generation=$1::uuid
+		AND p.tableoid=$2::oid AND p.xmin=$3::text::xid
+	FOR UPDATE OF p NOWAIT
+)
+UPDATE ONLY kaname.delivery_protocol p SET leased=true,pending=false
+FROM approved
+WHERE p.ctid=approved.ctid AND p.generation=$1::uuid AND p.tableoid=$2::oid AND p.xmin=$3::text::xid
+RETURNING p.generation::text, p.leased, p.pending, p.xmin::text`
 
 type deliveryApproval struct {
 	generation string
@@ -93,7 +107,9 @@ func deliveryDatabaseFingerprint(database string, databaseOID, tableOID uint32, 
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
 }
 
-func deliveryProtocolResult(ctx context.Context, db deliveryProtocolDB, marker string, approved deliveryApproval) (deliveryProtocolEvidence, error) {
+type deliveryActivationVerifier func(context.Context, deliveryApproval) (bool, error)
+
+func deliveryProtocolResult(ctx context.Context, db deliveryProtocolSession, marker string, approved deliveryApproval, verify deliveryActivationVerifier) (deliveryProtocolEvidence, error) {
 	installed, err := checkDeliveryProtocolImage(ctx, db, marker)
 	if err != nil {
 		return deliveryProtocolEvidence{}, err
@@ -115,14 +131,21 @@ func deliveryProtocolResult(ctx context.Context, db deliveryProtocolDB, marker s
 		return deliveryProtocolEvidence{}, errors.New("invalid delivery protocol state")
 	}
 	fingerprint := deliveryDatabaseFingerprint(database, databaseOID, tableOID, rowVersion, postmaster, host, port)
-	if pending && generation == approved.generation && fingerprint == approved.database {
-		// The session cannot move to another PostgreSQL process. Check the
-		// relation and row identities for a concurrent restore or owner change.
-		err := db.QueryRow(ctx, activateDeliveryProtocol, approved.generation, tableOID, rowVersion).Scan(&generation, &leased, &pending, &rowVersion)
+	if pending && generation == approved.generation && fingerprint == approved.database && verify != nil {
+		eligible, err := verify(ctx, approved)
+		if err != nil {
+			return deliveryProtocolEvidence{}, err
+		}
+		if !eligible {
+			return deliveryProtocolResult(ctx, db, marker, deliveryApproval{}, nil)
+		}
+		// Check the relation and row identities for a concurrent restore
+		// or owner change on the same session that holds INIT.
+		err = updateDeliveryProtocol(ctx, db, approved.generation, tableOID, rowVersion, &generation, &leased, &pending, &rowVersion)
 		if errors.Is(err, pgx.ErrNoRows) {
 			// An owner can pause delivery after initialization read the row.
 			// Report the new state without retrying the transition.
-			return deliveryProtocolResult(ctx, db, marker, deliveryApproval{})
+			return deliveryProtocolResult(ctx, db, marker, deliveryApproval{}, nil)
 		}
 		if err != nil {
 			return deliveryProtocolEvidence{}, authorityDatabaseError("activate the approved delivery generation", err)
@@ -138,12 +161,29 @@ func deliveryProtocolResult(ctx context.Context, db deliveryProtocolDB, marker s
 	return deliveryProtocolEvidence{State: state, Generation: generation, Database: fingerprint}, nil
 }
 
+func updateDeliveryProtocol(ctx context.Context, db deliveryProtocolSession, generation string, tableOID uint32, rowVersion string, result ...any) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// Neither DDL nor a delivery transaction may queue this write behind
+	// the Kubernetes decision. All Kubernetes reads precede this transaction.
+	if _, err := tx.Exec(ctx, lockDeliveryProtocol); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(ctx, activateDeliveryProtocol, generation, tableOID, rowVersion).Scan(result...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func finishDeliveryProtocol(ctx context.Context, lock *pgx.Conn) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	evidence, err := deliveryProtocolResult(ctx, lock, deliveryProtocolMarker, deliveryApproval{
 		generation: os.Getenv(deliveryGenerationEnv), database: os.Getenv(deliveryDatabaseEnv),
-	})
+	}, verifyDeliveryActivation)
 	if err != nil {
 		return err
 	}

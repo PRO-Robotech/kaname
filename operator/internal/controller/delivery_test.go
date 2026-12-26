@@ -14,6 +14,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,6 +23,8 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/PRO-Robotech/kaname/operator/internal/deliveryhandoff"
 )
 
 const testDeliveryGeneration = "251901bc-e3a6-4ae6-b9db-92987205e61f"
@@ -101,7 +104,7 @@ func deliveryHandoffFixture(t *testing.T) (*installationRun, *appsv1.Deployment)
 	}
 	scheme := runtime.NewScheme()
 	AddToScheme(scheme)
-	for _, install := range []func(*runtime.Scheme) error{appsv1.AddToScheme, corev1.AddToScheme} {
+	for _, install := range []func(*runtime.Scheme) error{appsv1.AddToScheme, corev1.AddToScheme, rbacv1.AddToScheme} {
 		if err := install(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -412,7 +415,10 @@ func TestDeliveryApprovalOnlyChangesTheInitializationTemplate(t *testing.T) {
 	check := func(container corev1.Container, want bool) {
 		t.Helper()
 		if slices.Contains(container.Env, corev1.EnvVar{Name: deliveryGenerationEnv, Value: testDeliveryGeneration}) != want ||
-			slices.Contains(container.Env, corev1.EnvVar{Name: deliveryDatabaseEnv, Value: testDeliveryApproval.Database}) != want {
+			slices.Contains(container.Env, corev1.EnvVar{Name: deliveryDatabaseEnv, Value: testDeliveryApproval.Database}) != want ||
+			slices.ContainsFunc(container.VolumeMounts, func(mount corev1.VolumeMount) bool {
+				return mount.MountPath == deliveryhandoff.APIMount
+			}) != want {
 			t.Fatalf("unexpected delivery approval in %s", container.Name)
 		}
 	}
@@ -445,7 +451,7 @@ func TestDeliveryApprovalConsumedWithoutAnotherRollout(t *testing.T) {
 	base := fresh.Spec.Template.Annotations[revisionAnnotation]
 	s.status.DeliveryGeneration, s.status.DeliveryDatabase, s.status.DeliveryBaseRevision = testDeliveryGeneration, testDeliveryApproval.Database, base
 	approved := fresh.DeepCopy()
-	testDeliveryApproval.render(approved, base)
+	testDeliveryApproval.render(approved, s.deliveryBinding(base, DeliveryHandoff{DeploymentUID: string(fresh.UID)}))
 	if err := s.Create(t.Context(), approved); err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +506,7 @@ func TestDeliveryRequiresDrainBeforeReplacingAnApproval(t *testing.T) {
 	previous := testDeliveryDeployment(s, testDeliveryImage)
 	base := previous.Spec.Template.Annotations[revisionAnnotation]
 	s.status.DeliveryGeneration, s.status.DeliveryDatabase, s.status.DeliveryBaseRevision = testDeliveryGeneration, testDeliveryApproval.Database, base
-	testDeliveryApproval.render(previous, base)
+	testDeliveryApproval.render(previous, s.deliveryBinding(base, DeliveryHandoff{DeploymentUID: string(previous.UID)}))
 	reason, _, err := s.observeDelivery(t.Context(), previous, base, []corev1.Pod{first, second}, testDeliveryImage)
 	if err != nil || reason != "DeliveryDraining" || s.status.DeliveryGeneration != "" || s.status.DeliveryDatabase != "" || s.status.DeliveryHandoff != nil {
 		t.Fatalf("a database replacement must retire the old approval and repeat the drain check: reason=%q error=%v", reason, err)

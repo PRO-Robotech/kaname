@@ -11,6 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/PRO-Robotech/kaname/operator/internal/deliveryhandoff"
 )
 
 var groupVersion = schema.GroupVersion{Group: "install.kaname.cloud", Version: "v1alpha1"}
@@ -232,15 +234,11 @@ type InstallationStatus struct {
 	DeliveryHandoff      *DeliveryHandoff   `json:"deliveryHandoff,omitempty"`
 	Inventory            []InventoryItem    `json:"inventory,omitempty"`
 	Conditions           []metav1.Condition `json:"conditions,omitempty"`
+
+	DeliveryActivation *deliveryhandoff.Decision `json:"deliveryActivation,omitempty"`
 }
 
-type DeliveryHandoff struct {
-	InstallationGeneration int64  `json:"installationGeneration"`
-	DeploymentUID          string `json:"deploymentUID"`
-	DeploymentGeneration   int64  `json:"deploymentGeneration"`
-	SourceRevision         string `json:"sourceRevision"`
-	SourcePods             string `json:"sourcePods"`
-}
+type DeliveryHandoff = deliveryhandoff.Handoff
 
 type InventoryItem struct {
 	APIVersion string `json:"apiVersion"`
@@ -294,6 +292,11 @@ func (i *KanameInstallation) DeepCopyObject() runtime.Object {
 	copy.Status.Conditions = slices.Clone(i.Status.Conditions)
 	copy.Status.Inventory = slices.Clone(i.Status.Inventory)
 	copy.Status.DeliveryHandoff = cloneRef(i.Status.DeliveryHandoff)
+	if decision := cloneRef(i.Status.DeliveryActivation); decision != nil {
+		decision.Pods = slices.Clone(decision.Pods)
+		decision.ReplicaSets = slices.Clone(decision.ReplicaSets)
+		copy.Status.DeliveryActivation = decision
+	}
 	return &copy
 }
 

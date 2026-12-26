@@ -52,6 +52,7 @@ func (r *Reconciler) SetupWithManager(manager ctrl.Manager) error {
 		For(&KanameInstallation{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
+		Owns(&corev1.ConfigMap{}).
 		Complete(r)
 }
 
@@ -244,12 +245,23 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 	}
 	revision := deployment.Spec.Template.Annotations[revisionAnnotation]
 	migrationRevision := shortHash(deployment.Spec.Template.Spec.InitContainers, database.Runtime, database.Migrator, database.RoleWriter, i.Spec.RestartToken)
-	resources := []client.Object{config, workloads.service("api", publicListeners), workloads.service("internal", internalListeners), deployment}
+	resources := []client.Object{config, workloads.service("api", publicListeners), workloads.service("internal", internalListeners)}
+	approval, binding, approved := deliveryTemplateBinding(deployment, baseRevision)
+	handoffPending := approved && s.status.DeliveryHandoff != nil
+	if handoffPending {
+		resources = append(resources, deliveryActivationResources(binding, s.status.DeliveryActivation)...)
+	}
+	resources = append(resources, deployment)
 	if i.replicas() > 1 {
 		resources = append(resources, workloads.disruptionBudget())
 	}
 	if err := s.apply(ctx, resources...); err != nil {
 		return phaseFailure("Rollout", err)
+	}
+	if handoffPending {
+		if err := s.observeDeliveryActivation(ctx, binding, approval); err != nil {
+			return phaseFailure("Delivery", err)
+		}
 	}
 	s.status.ReadyReplicas = deployment.Status.ReadyReplicas
 	pods, err := s.workloadPods(ctx, deployment, revision)
