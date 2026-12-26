@@ -56,9 +56,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/smtp"
@@ -266,6 +268,14 @@ type MailEvent struct {
 	// Kind — вид события строки; проставляется применителем, в нагрузке не
 	// хранится.
 	Kind string `json:"-"`
+	// Delivery is the stamp committed by the queue before the first SMTP call.
+	Delivery *MailDeliveryStamp `json:"-"`
+}
+
+type MailDeliveryStamp struct {
+	Key    string
+	Domain string
+	Date   time.Time
 }
 
 // InviteMailObserver — писатель счётчика исходов отправки.
@@ -353,10 +363,7 @@ func (s *InviteMailSender) Send(ctx context.Context, ev MailEvent) error {
 		// путь закрыт и здесь: отправка «никому» — форма отправки без предмета.
 		return fmt.Errorf("%w: invite mail names no recipient", drainer.ErrPermanent)
 	}
-	// Штамп письма (`Date`, `Message-ID`) ставится ДО разговора с узлом: письмо,
-	// которому его не поставить, не уходит ни при каком входе, и узел о нём не
-	// узнаёт. Собирается письмо здесь же, один раз на попытку.
-	stamp, err := s.stamp()
+	stamp, err := s.stamp(ev.Delivery)
 	if err != nil {
 		return err
 	}
@@ -386,7 +393,10 @@ func (s *InviteMailSender) Send(ctx context.Context, ev MailEvent) error {
 	if err != nil {
 		return classifyDialErr(addr, err)
 	}
-	defer func() { _ = conn.Close() }()
+	socket := conn
+	defer socket.Close()
+	stopCancel := context.AfterFunc(ctx, func() { _ = socket.Close() })
+	defer stopCancel()
 
 	// АБСОЛЮТНЫЙ срок на соединении — то, чем обрывается МОЛЧАЩИЙ узел. Без него
 	// «ограниченный повтор» ограничивал бы число попыток, каждая из которых
@@ -447,11 +457,12 @@ func (s *InviteMailSender) Send(ctx context.Context, ev MailEvent) error {
 	}
 
 	if userSet {
+		if ok, _ := client.Extension("AUTH"); !ok {
+			return fmt.Errorf("%w: mail relay %s offers no AUTH", ErrMailMisconfigured, addr)
+		}
 		auth := smtp.PlainAuth("", relay.Username, relay.Password, serverName)
 		if aerr := client.Auth(auth); aerr != nil {
-			// Отвергнутое удостоверение временем не лечится.
-			return fmt.Errorf("%w: mail relay %s rejected our credentials: %w",
-				ErrMailMisconfigured, addr, aerr)
+			return classifySMTPErr(addr, "AUTH", aerr)
 		}
 	}
 
@@ -531,7 +542,9 @@ func classifyTLSErr(addr string, err error) error {
 		return fmt.Errorf("%w: mail relay %s presented a certificate we do not trust: %w",
 			ErrMailMisconfigured, addr, err)
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	var netErr *net.OpError
+	if isTimeout(err) || errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &netErr) {
 		return fmt.Errorf("%w: TLS handshake with mail relay %s did not finish in time: %w",
 			ErrMailTransient, addr, err)
 	}
@@ -552,7 +565,7 @@ func classifyProtocolErr(addr string, err error) error {
 	}
 	var protoErr textproto.ProtocolError
 	if errors.As(err, &protoErr) {
-		return fmt.Errorf("%w: the address %s does not speak SMTP: %w", ErrMailMisconfigured, addr, err)
+		return fmt.Errorf("%w: the address %s does not speak SMTP", ErrMailMisconfigured, addr)
 	}
 	return classifySMTPErr(addr, "greeting", err)
 }
@@ -570,17 +583,17 @@ func classifySMTPErr(addr, stage string, err error) error {
 	}
 	var protoErr textproto.ProtocolError
 	if errors.As(err, &protoErr) {
-		return fmt.Errorf("%w: the address %s does not speak SMTP (at %s): %w",
-			ErrMailMisconfigured, addr, stage, err)
+		return fmt.Errorf("%w: the address %s does not speak SMTP (at %s)",
+			ErrMailMisconfigured, addr, stage)
 	}
 	var tpErr *textproto.Error
 	if errors.As(err, &tpErr) {
 		if tpErr.Code >= 500 && tpErr.Code < 600 {
-			return fmt.Errorf("%w: mail relay %s permanently refused at %s: %w",
-				ErrMailMisconfigured, addr, stage, err)
+			return fmt.Errorf("%w: mail relay %s permanently refused at %s with status %d",
+				ErrMailMisconfigured, addr, stage, tpErr.Code)
 		}
-		return fmt.Errorf("%w: mail relay %s temporarily refused at %s: %w",
-			ErrMailTransient, addr, stage, err)
+		return fmt.Errorf("%w: mail relay %s temporarily refused at %s with status %d",
+			ErrMailTransient, addr, stage, tpErr.Code)
 	}
 	return fmt.Errorf("%w: mail relay %s failed at %s: %w", ErrMailTransient, addr, stage, err)
 }
@@ -625,25 +638,27 @@ func ClassifyInviteMailOutcome(err error) string {
 type letterStamp struct {
 	date      time.Time
 	messageID string
-	// domain — домен отправителя, в котором отчеканен messageID; им же
-	// отправитель представляется узлу.
+	// domain is the current relay sender's EHLO identity.
 	domain string
 }
 
-// stamp чеканит штамп одного письма. Отказ — по НАСТРОЙКЕ: без домена
-// отправителя `Message-ID` чеканить негде, и письмо без него не уходит.
-//
-// Левая часть `Message-ID` — 128 случайных бит (`crypto/rand.Text`) и ничего
-// сверх: заголовок видят адресат и каждый промежуточный узел, поэтому в нём нет
-// ни адреса получателя, ни строки человека, ни аккаунта, ни кода, ни строки
-// очереди. Повтор попытки чеканит новый штамп: принятое узлом письмо повторно
-// не сдаётся (MAIL-53), так что два письма с одним идентификатором не уходят.
-func (s *InviteMailSender) stamp() (letterStamp, error) {
+// stamp uses the persisted identity on every attempt of a queued message.
+// Standalone renders and sends still get a fresh random ID in the sender domain.
+func (s *InviteMailSender) stamp(delivery *MailDeliveryStamp) (letterStamp, error) {
 	domain, ok := mailaddr.SenderDomain(s.relay.From)
 	if !ok {
 		return letterStamp{}, fmt.Errorf("%w: mail headers: sender address has no domain "+
 			"(invite-mail.from) — Message-ID is minted in the sender domain, "+
 			"and there is no built-in default for it", ErrMailMisconfigured)
+	}
+	if delivery != nil {
+		key := strings.ReplaceAll(delivery.Key, "-", "")
+		_, keyErr := hex.DecodeString(key)
+		storedDomain, valid := mailaddr.SenderDomain("sender@" + delivery.Domain)
+		if len(key) != 32 || keyErr != nil || !valid || storedDomain != delivery.Domain || delivery.Date.IsZero() {
+			return letterStamp{}, fmt.Errorf("%w: invalid queued mail stamp", drainer.ErrPermanent)
+		}
+		return letterStamp{date: delivery.Date, messageID: "<" + key + "@" + storedDomain + ">", domain: domain}, nil
 	}
 	return letterStamp{
 		date:      s.now(),
@@ -666,7 +681,7 @@ func RenderMail(relay MailRelay, ev MailEvent) []byte {
 // renderStamped — сборка письма для осмотра: штамп ставит отправитель по
 // умолчанию, отказ штампа — nil.
 func renderStamped(relay MailRelay, ev MailEvent, render func(MailRelay, MailEvent, letterStamp) []byte) []byte {
-	stamp, err := NewInviteMailSender(relay).stamp()
+	stamp, err := NewInviteMailSender(relay).stamp(ev.Delivery)
 	if err != nil {
 		return nil
 	}

@@ -131,6 +131,7 @@ ARG OCI_IMAGE_VERSION=""
 LABEL org.opencontainers.image.revision="$OCI_IMAGE_REVISION" \
       org.opencontainers.image.version="$OCI_IMAGE_VERSION"
 RUN mkdir -p /etc/kacho && printf '%s\n' "$OCI_IMAGE_REVISION" > /etc/kacho/image-revision
+RUN mkdir -p /usr/local/share/kaname && printf '1\n' > /usr/local/share/kaname/delivery-protocol-v1
 
 USER 65532
 ENTRYPOINT ["/usr/local/bin/kaname"]

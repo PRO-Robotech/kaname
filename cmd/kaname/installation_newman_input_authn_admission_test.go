@@ -150,10 +150,9 @@ func rid11AuthnUnchanged(a, b rid11AuthnSnapshot) bool {
 	return rid11AuthnShape(a) && rid11AuthnShape(b) && !b.Started.Before(a.Finished) && reflect.DeepEqual(a.Columns, b.Columns) && reflect.DeepEqual(a.Raw["client_assertion_replay"], b.Raw["client_assertion_replay"]) && reflect.DeepEqual(a.Raw["access_tokens"], b.Raw["access_tokens"]) && rid11AuditHistoryValid(a, b)
 }
 
-// Контракт исходника: corelib v1.15.0 audit/shipper.go shipBatch, backoff,
-// buildShipperSQL. Фикстура buildAuditShipper задаёт только Table, поэтому
-// производственные значения по умолчанию — BackoffMin=1s/BackoffMax=5m. Это прогресс транспорта,
-// а не новое действие аутентификации/бизнеса и не утверждение физического нуля SQL.
+// Старый corelib и internal/auditdelivery сохраняют одни и те же поля
+// события. Аренда новой доставки находится отдельно. Счётчик и результат
+// меняются при подтверждении, интервал повторов от 1 с до 5 минут.
 func rid11AuditImmutable(row rid09PrimaryRow) rid09PrimaryRow {
 	out := rid09PrimaryRow{}
 	for _, key := range []string{"id", "event_type", "tenant_account_id", "event_payload", "created_at"} {
@@ -241,8 +240,8 @@ func rid11AuditTransition(a, b rid09PrimaryRow, beforeUpper, afterUpper time.Tim
 	}
 	if rid03S(b, "status") == "sent" {
 		sent, _ := rid03Cell[*time.Time](b, "sent_at")
-		// Захват и отправка используют now() той же транзакции; транзакция до базы может
-		// зафиксироваться позже, поэтому необоснованное ограничение sent_at >= снимку до не вводится.
+		// Подтверждение может относиться к уже начатой отправке. В прежней
+		// версии sent_at отсчитывается от начала транзакции захвата.
 		if sent.Before(oldNext) || next.After(*sent) {
 			return false
 		}

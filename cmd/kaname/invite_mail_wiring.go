@@ -37,24 +37,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PRO-Robotech/corelib/outbox"
-	"github.com/PRO-Robotech/corelib/outbox/drainer"
 	outboxmetrics "github.com/PRO-Robotech/corelib/outbox/metrics"
 
-	"github.com/PRO-Robotech/corelib/outbox/reconciler"
 	"github.com/PRO-Robotech/corelib/retention"
+	"github.com/PRO-Robotech/kaname/internal/mailaddr"
+	"github.com/PRO-Robotech/kaname/internal/maildelivery"
 	"github.com/PRO-Robotech/kaname/internal/observability/metrics"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/invite_mail_outbox"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 )
-
-// inviteMailPartitionColumn — КЛЮЧ ПАРТИЦИИ порядка очереди писем.
-//
-// Он объявлен ОДНАЖДЫ и приезжает значением и в дренаж, и в возврат отравленных,
-// и в уборку доставленных. Второе написание того же ключа разошлось бы с
-// остальными молча, а расхождение здесь означает, что одна половина правила
-// сторожит партицию, которой другая не видит.
-const inviteMailPartitionColumn = "resource_id"
 
 // applyTimeoutHeadroom — насколько терпение дренажа превышает предел попытки
 // внешнего разговора.
@@ -92,9 +85,8 @@ const applyTimeoutHeadroom = 5 * time.Second
 //
 // Теперь неотменяемый контекст здесь НЕВЫРАЗИМ by construction: сборщику
 // неоткуда его взять, а корень отдаёт тот же сигнальный контекст, что и
-// остальным своим задачам. По его отмене дренаж дозавершает текущую партию с
-// внутренней отсрочкой — то есть исходящий разговор доживает до конца, а не
-// рвётся снятием процесса.
+// остальным своим задачам. При отмене отправитель закрывает соединение SMTP,
+// а дренаж с отдельным коротким сроком записывает подтверждение или повтор.
 func buildInviteMailDrainer(
 	pool *pgxpool.Pool, cfg config.Config, obs clients.InviteMailObserver, logger *slog.Logger,
 ) (func(context.Context) error, error) {
@@ -104,21 +96,16 @@ func buildInviteMailDrainer(
 	}
 
 	drainerLogger := logger.With(slog.String("component", "invite_mail_drainer"))
-	d, derr := drainer.New[clients.MailEvent](
-		pool,
-		inviteMailDrainerConfig(cfg.InviteMail),
-		clients.DecodeMailEvent,
+	domain, _ := mailaddr.SenderDomain(relay.From)
+	workerCfg := inviteMailDrainerConfig(cfg.InviteMail)
+	d := maildelivery.New(invite_mail_outbox.NewDeliveryQueue(pool, workerCfg.MaxAttempts), domain,
 		clients.NewInviteMailApplier(clients.NewInviteMailSender(relay), obs, drainerLogger),
-		drainerLogger,
-	)
-	if derr != nil {
-		return nil, fmt.Errorf("init invite mail drainer: %w", derr)
-	}
+		workerCfg, drainerLogger)
 
 	return func(ctx context.Context) error {
 		logger.Info("kaname invite mail drainer starting",
 			"table", clients.InviteMailTable,
-			"channel", clients.InviteMailChannel,
+			"poll_interval", workerCfg.PollInterval,
 			// Величины печатаются ОБЕ и порознь: слитые в одну строку, они
 			// читались бы как одна настройка.
 			"attempt_timeout", relay.AttemptTimeout,
@@ -137,32 +124,15 @@ func buildInviteMailDrainer(
 // есть величина была бы объявлена и не исполнялась бы никогда. Требование,
 // живущее только в комментарии, проверить нечем; здесь его проверяет
 // `Test_InviteMailDrainerConfig_PatienceOutlastsTheAttempt`.
-func inviteMailDrainerConfig(cfg config.InviteMailConfig) drainer.Config {
-	return drainer.Config{
-		Table:        clients.InviteMailTable,
-		Channel:      clients.InviteMailChannel,
-		BatchSize:    32,
-		PollFallback: 30 * time.Second,
+func inviteMailDrainerConfig(cfg config.InviteMailConfig) maildelivery.Config {
+	return maildelivery.Config{
+		PollInterval: time.Second,
 		// ЧИСЛО ПОВТОРОВ — величина объявления, не константа корня (MAIL-53).
 		// Отдельная от предела времени на попытку.
 		MaxAttempts: cfg.MaxAttemptsOrDefault(),
-		BackoffMin:  time.Second,
-		BackoffMax:  30 * time.Second,
 		// ТЕРПЕНИЕ ДРЕНАЖА ВЫВОДИТСЯ из предела попытки отправителя, а не
 		// назначается рядом: два независимо выбранных числа разошлись бы молча.
 		ApplyTimeout: cfg.AttemptTimeoutOrDefault() + applyTimeoutHeadroom,
-		// КЛЮЧ ПАРТИЦИИ ЕСТЬ, поэтому записи в commutativeDrainExempt не
-		// требуется. Он покупает три вещи, и каждая — свойство: порядок писем
-		// ОДНОМУ человеку (повторное письмо видно адресату, и порядок в его
-		// ящике — часть того, что он видит); радиус застрявшей строки в один
-		// адресат; выразимость уборки доставленных — общий уборщик платформы
-		// ОТКАЗЫВАЕТ на сборке без ключа.
-		PartitionColumn: inviteMailPartitionColumn,
-		// Отравление ПОСТОЯННОГО отказа — исход по умолчанию, и здесь он верен:
-		// постоянный отказ у этой очереди означает настройку (MAIL-33 требует
-		// «без бесконечных повторов»). Строка не теряется — её поднимает обратно
-		// возврат отравленных, когда настройку починят.
-		PermanentPolicy: drainer.PoisonPermanent,
 	}
 }
 
@@ -245,32 +215,12 @@ func valueFromEnvName(name string) string {
 	return os.Getenv(name)
 }
 
-// startInviteMailBackstop поднимает возврат отравленных строк и наблюдаемость
-// очереди писем.
-//
-// ВОЗВРАТ НУЖЕН ИМЕННО ЗДЕСЬ, а не «для симметрии»: отравляется у этой очереди
-// то, что отказало ПО НАСТРОЙКЕ, — а настройку чинят. Без возврата письмо,
-// отравленное неверным адресом ретранслятора, не ушло бы уже никогда, и починка
-// настройки не имела бы никакого наблюдаемого следствия для тех, кого пригласили
-// в это окно.
+// startInviteMailBackstop observes the queue and removes delivered rows.
+// The delivery worker plans retries itself using database time and its claim.
 func startInviteMailBackstop(
 	ctx context.Context, pool *pgxpool.Pool, cfg config.Config,
 	rec *metrics.OutboxRecorder, logger *slog.Logger,
 ) error {
-	rc, err := reconciler.NewRedriveOnly(pool, reconciler.Config{
-		Table:   clients.InviteMailTable,
-		Channel: clients.InviteMailChannel,
-		// Ключ — ТОТ ЖЕ, что у клейма дренажа, и приезжает из ОДНОГО
-		// объявления: на разных ключах каждая половина правила сторожила бы
-		// партицию, которой не видит другая.
-		PartitionColumn: inviteMailPartitionColumn,
-		MaxAttempts:     cfg.InviteMail.MaxAttemptsOrDefault(),
-	}, logger.With(slog.String("component", "invite_mail_reconciler")))
-	if err != nil {
-		return fmt.Errorf("invite mail redrive: %w", err)
-	}
-	go runInviteMailRedrive(ctx, rc, logger)
-
 	// РАЗЛОЖЕНИЯ ПО НАПРАВЛЕНИЮ ЗДЕСЬ НЕТ И БЫТЬ НЕ МОЖЕТ: у потока одно
 	// направление — отправка. Обратной половины («разотправить письмо») не
 	// существует by construction, поэтому разложение разложило бы очередь на неё
@@ -296,7 +246,7 @@ func startInviteMailBackstop(
 		ctx, pool,
 		outbox.QueueRetentionConfig{
 			Table:           clients.InviteMailTable,
-			PartitionColumn: inviteMailPartitionColumn,
+			PartitionColumn: invite_mail_outbox.DeliveryPartitionColumn,
 		},
 		retention.DefaultConfig(),
 		logger.With(slog.String("component", "invite_mail_retention_sweep")),
@@ -304,34 +254,7 @@ func startInviteMailBackstop(
 		return fmt.Errorf("invite mail delivered-row sweep: %w", err)
 	}
 
-	logger.Info("invite mail backstop started (redrive + metrics + sweep)",
+	logger.Info("invite mail backstop started (metrics + sweep)",
 		"table", clients.InviteMailTable)
 	return nil
-}
-
-// runInviteMailRedrive гоняет проход возврата отравленных строк на периодическом
-// тикере.
-//
-// РЕПЛИКИ: на-реплику — проход есть один условный оператор возврата отравленных
-// строк. Строки заперты самим оператором, повтор идемпотентен, к соседям проход
-// не ходит; вторая реплика приводит к тому же состоянию. Вид тот же, что у
-// одноимённого прохода vpc, и это не совпадение: механизм у них общий
-// (`reconciler.RedrivePoisoned`), а два одинаковых прохода, названные разными
-// видами, и есть то расхождение, ради которого словарь закрыт.
-func runInviteMailRedrive(ctx context.Context, rc *reconciler.Reconciler, logger *slog.Logger) {
-	const interval = 5 * time.Minute
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			if n, err := rc.RedrivePoisoned(ctx); err != nil {
-				logger.Warn("invite mail redrive-poisoned failed", "err", err)
-			} else if n > 0 {
-				logger.Info("invite mail redrive re-queued poisoned letters", "count", n)
-			}
-		}
-	}
 }

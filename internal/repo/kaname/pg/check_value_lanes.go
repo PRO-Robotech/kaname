@@ -94,6 +94,9 @@ var checkValueLanes = map[string]*checkTableLanes{
 	"oauth_quota_pace":          nil,
 	// Только исполнитель назначает вид области, поколение и число отказов.
 	"orphan_scope_work": nil,
+	// Версию протокола и принадлежность попытки задаёт БД.
+	"delivery_protocol":    nil,
+	"invite_mail_delivery": nil,
 	// AddAccessLabelValues принимает ключ и область от владельца. Начальную
 	// редакцию ставит DEFAULT, следующие вычисляет триггер значений.
 	"authority_access_label_definition": {
@@ -332,7 +335,8 @@ var checkValueLanes = map[string]*checkTableLanes{
 		service: []string{"accounts_name_check"},
 	},
 	// Журнал аудита — событие пишет служба.
-	"audit_outbox": nil,
+	"audit_outbox":   nil,
+	"audit_delivery": nil,
 	// Сохранённый bundle, его фаза и режим записи выводятся службой из принятой
 	// модели и каталога. Их контрольные значения не являются полями запроса.
 	"authority_bundle_handoff":         nil,

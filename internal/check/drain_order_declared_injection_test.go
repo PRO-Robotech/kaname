@@ -235,6 +235,25 @@ func drain(q querier) {
 }
 `
 
+const operatorWithPartitionHead = `package fixture
+
+const partition = "resource_id"
+const claim = ` + "`" + `SELECT m.id FROM kaname.demo_outbox m
+    WHERE m.sent_at IS NULL
+      AND NOT EXISTS (
+          SELECT FROM kaname.demo_outbox p
+          WHERE p.` + "`" + ` + partition + ` + "`" + `=m.` + "`" + ` + partition + ` + "`" + `
+              AND p.id < m.id AND p.sent_at IS NULL
+              AND (p.attempt_count < $1 OR p.attempt_count IS NULL)
+      )
+    ORDER BY m.attempt_count,m.id LIMIT 1 FOR UPDATE OF m SKIP LOCKED` + "`" + `
+
+func drain(q querier) {
+    q.Query(claim, 3)
+    q.Exec(` + "`" + `UPDATE kaname.demo_outbox SET sent_at = clock_timestamp() WHERE id = $1` + "`" + `, 1)
+}
+`
+
 // invOf — перепись синтетического мира, собранная ТЕМ ЖЕ разбором, каким судит
 // гейт.
 func invOf(t *testing.T, corpus check.TreeCorpus) check.QueueInventory {
@@ -432,6 +451,44 @@ func TestDrainRecognizer_OperatorFormCanFindAndCanStaySilent(t *testing.T) {
 				"прятать в середину запроса, где его никто не читает")
 		}
 	})
+}
+
+func TestDrainRecognizer_UsedSQLConstantAndPartitionHead(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		query   string
+		drained bool
+		key     string
+	}{
+		{"mandatory predecessor guard", operatorWithPartitionHead, true, "resource_id"},
+		{"unused constant", strings.Replace(operatorWithPartitionHead, "q.Query(claim, 3)", "", 1), false, ""},
+		{"no acknowledgement", strings.Replace(operatorWithPartitionHead, "SET sent_at =", "SET last_error =", 1), false, ""},
+		{"successors instead of predecessors", strings.Replace(operatorWithPartitionHead, "p.id < m.id", "p.id > m.id", 1), true, ""},
+		{"guard can be bypassed", strings.Replace(operatorWithPartitionHead, "AND NOT EXISTS", "OR NOT EXISTS", 1), true, ""},
+		{"same table proof missing", strings.Replace(operatorWithPartitionHead, "kaname.demo_outbox p", "kaname.some_table p", 1), true, ""},
+		{"pending predecessor proof missing", strings.Replace(operatorWithPartitionHead, "p.sent_at IS NULL", "p.sent_at IS NOT NULL", 1), true, ""},
+		{"comment does not enforce the guard", strings.Replace(strings.Replace(operatorWithPartitionHead,
+			"AND NOT EXISTS (", "/* AND NOT EXISTS (", 1), ")\n    ORDER BY", ") */\n    ORDER BY", 1), true, ""},
+		{"machine order only", strings.Replace(operatorNamesTheRosterInItsDoc,
+			"FROM kaname.demo_outbox\n\t\t WHERE sent_at IS NULL\n\t\t ORDER BY id ASC",
+			"FROM kaname.demo_outbox a WHERE a.sent_at IS NULL ORDER BY a.created_at,a.id", 1), true, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := invOf(t, check.TreeCorpus{"a.go": tc.query})
+			site, found := inv.Drained["kaname.demo_outbox"]
+			if found != tc.drained {
+				t.Fatalf("drained = %t, want %t", found, tc.drained)
+			}
+			if found && site.OrderKey != tc.key {
+				t.Fatalf("partition = %q, want %q", site.OrderKey, tc.key)
+			}
+			if tc.name == "machine order only" && !site.RosterNamed {
+				t.Fatal("an aliased ORDER BY of machine columns still needs the declared exemption")
+			}
+		})
+	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

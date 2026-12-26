@@ -85,4 +85,26 @@ func TestReplicaReadinessRejectsUnknownMigration(t *testing.T) {
 	require.EqualValues(t, 1, tag.RowsAffected())
 	checkVersion(schema.Version)
 	check(true)
+	// A partial downgrade cannot advertise a ready leased worker if only
+	// mail has an ownership table. Recreate the exact ledger at cleanup.
+	const auditDelivery = int64(20261226230000)
+	require.Contains(t, schema.Points, auditDelivery)
+	var removed []int64
+	rows, err := pool.Query(ctx, `DELETE FROM public.goose_db_version
+        WHERE version_id>=$1 AND is_applied RETURNING version_id`, auditDelivery)
+	require.NoError(t, err)
+	for rows.Next() {
+		var version int64
+		require.NoError(t, rows.Scan(&version))
+		removed = append(removed, version)
+	}
+	require.NoError(t, rows.Err())
+	require.Contains(t, removed, auditDelivery)
+	checkVersion(20261226220000)
+	check(false)
+	_, err = pool.Exec(ctx, `INSERT INTO public.goose_db_version(version_id,is_applied)
+        SELECT v,true FROM unnest($1::bigint[]) v ORDER BY v`, removed)
+	require.NoError(t, err)
+	checkVersion(schema.Version)
+	check(true)
 }

@@ -446,6 +446,15 @@ func TestExemptDrainSiteNamesTheRosterOfThisTree(t *testing.T) {
 		"областей объявления %d", len(commutativeDrainExempt), checked, inv.CommentsSeen)
 }
 
+func TestInviteMailDrainRecognizesItsRecipientPartition(t *testing.T) {
+	t.Parallel()
+	inv, _ := drainInventory(t)
+	site := inv.Drained["kaname.invite_mail_outbox"]
+	if site == nil || site.Form != check.DrainFormOperator || site.OrderKey != "resource_id" {
+		t.Fatalf("invite mail delivery requires its own recipient-partitioned drain, got %+v", site)
+	}
+}
+
 func sortedTables(m map[string]*check.DrainSite) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

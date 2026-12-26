@@ -77,8 +77,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                   "TestMaintenancePollChecksMarkersBeforeNextFullInterval",
                   "TestMaintenancePollStopsCleanlyDuringPass"):
         assert probe in registration["run"].split("probes=(", 1)[1].split(")", 1)[0].split()
-    assert 'go test -count=1 -timeout=12m -v ./internal/repo/kaname/pg -run "^($pattern)$"' in registration["run"]
-    assert """grep -Fc -- '--- PASS: TestGrantLockOrderCensusPairsDoNotDeadlock/' "$log")" = 36""" in registration["run"]
+    locks = required("grants=(TestGrantLockOrderCensusPairsDoNotDeadlock", "entry")
+    assert locks["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
+    assert 'go test -count=1 -timeout=12m -v ./internal/repo/kaname/pg -run "^($pattern)$"' in locks["run"]
+    assert """grep -Fc -- '--- PASS: TestGrantLockOrderCensusPairsDoNotDeadlock/' "$log")" = 36""" in locks["run"]
+    assert "'--- SKIP:'" in locks["run"] and '--- PASS: $name (' in locks["run"]
     for name in ("TestGrantLockOrderCensusPairsDoNotDeadlock",
                  "TestUserMetadataGen1RequiresCoherentManifestVersion",
                  "TestUserMetadataGen1SignedOperations",
@@ -88,7 +91,34 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "TestNativeDeleteBatchRejectsRegistrationPointDrift",
                  "TestNativeForwardWriteBatchPreservesRowwiseMetadataAndBoundsInsertWork",
                  "TestReconcileNativeDelete_PublicExpiry"):
-        assert name in registration["run"].split("grants=(", 1)[1].split(")", 1)[0].split()
+        assert name in locks["run"].split("grants=(", 1)[1].split(")", 1)[0].split()
+    delivery = required("verify_delivery ./internal/repo/kaname/pg ownership", "entry")
+    assert delivery["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
+    assert "'--- SKIP:'" in delivery["run"] and '--- PASS: $name (' in delivery["run"]
+    assert 'go test -count=1 -timeout=8m -v "$package" -run "^($pattern)$"' in delivery["run"]
+    assert 'for phase in stale-success stale-failure expired generation token cancelled lost-reply' in delivery["run"]
+    commands = delivery["run"].replace("\\\n", " ").splitlines()
+    for group, names in {
+        "./internal/repo/kaname/pg ownership": (
+            "TestDeliveryProtocolFreshRuntimeAccess", "TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip",
+            "TestLeasedAuditReleasesPoolAndDistributesEvents", "TestLeasedAuditRejectsStaleResultsAndReplaysByEventID",
+            "TestLeasedAuditRetryIsolationAndAtomicRollback", "TestLeasedAuditRollbackProtectsOutstandingAttempts"),
+        "./internal/clients mail": (
+            "TestLeasedInviteMailHandoffAndClaimRecovery", "TestLeasedInviteMailSenderDoesNotHoldConnection",
+            "TestLeasedInviteMailDeduplicatesAtSupportingRelayAfterLostReplies",
+            "TestLeasedInviteMailPoisonBackoffLetsOtherRecipientsProgress",
+            "TestLeasedInviteMailCancellationKeepsTheUnacknowledgedMessage",
+            "TestLeasedInviteMailMigrationRollbackProtectsPendingStamp"),
+        "./cmd/kaname wiring": (
+            "TestAuditShipperRefusesToStartOnASilencedStream", "Test_InviteMailDrainerConfig_PollsWithoutNotifications",
+            "TestRID11AuditTransport", "TestRID11AuditIdentitySet", "TestRID11AuditSanitizedBytes"),
+        "./internal/check ordering": (
+            "TestEveryDrainedQueueDeclaresItsOrdering", "TestEveryQueueOfTheSchemaIsAccountedFor",
+            "TestInviteMailDrainRecognizesItsRecipientPartition", "TestCommutativeDrainExemptionsHaveSubject",
+            "TestExemptDrainSiteNamesTheRosterOfThisTree", "TestDrainRecognizer_UsedSQLConstantAndPartitionHead"),
+    }.items():
+        [line] = [line for line in commands if line.startswith("verify_delivery " + group + " ")]
+        assert list(names) == line.split()[3:]
     for name in ("TestBindingRejectionLocksetCancelAcrossAudit",
                  "TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait",
                  "TestChargePolicyEpochLockSharedBudget",

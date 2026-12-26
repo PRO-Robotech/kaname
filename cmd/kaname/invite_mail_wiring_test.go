@@ -16,8 +16,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/PRO-Robotech/corelib/outbox/drainer"
-
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 )
@@ -65,22 +63,11 @@ func Test_InviteMailDrainerConfig_CarriesBothValuesSeparately(t *testing.T) {
 		"терпение обязано выводиться из предела попытки, а не назначаться рядом")
 }
 
-// Test_InviteMailDrainerConfig_OrderingKeyIsNamedOnce — ключ партиции объявлен
-// ОДНАЖДЫ и приезжает и в дренаж, и в возврат отравленных.
-//
-// На разных ключах каждая половина правила порядка сторожила бы партицию,
-// которой не видит другая, — и расхождение было бы молчаливым.
-func Test_InviteMailDrainerConfig_OrderingKeyIsNamedOnce(t *testing.T) {
+func Test_InviteMailDrainerConfig_PollsWithoutNotifications(t *testing.T) {
 	t.Parallel()
 
 	got := inviteMailDrainerConfig(config.InviteMailConfig{})
-	require.Equal(t, inviteMailPartitionColumn, got.PartitionColumn,
-		"клейм обязан партиционироваться тем же ключом, что объявлен один раз")
-	assert.NotEmpty(t, got.PartitionColumn,
-		"пустой ключ означал бы «порядка нет» — и уборка доставленных строк стала бы "+
-			"невыразимой: общий уборщик платформы отказывает на сборке без ключа")
-	assert.Equal(t, drainer.PoisonPermanent, got.PermanentPolicy,
-		"MAIL-33: отказ по настройке ограничен числом повторов, а не крутится вечно")
+	require.Equal(t, time.Second, got.PollInterval)
 }
 
 // Test_BuildMailRelay_UnconfiguredLaneStillBoots — свойство ПРОИЗВОДСТВЕННОЕ, а

@@ -146,6 +146,7 @@ type capturedLetters struct {
 	mu      sync.Mutex
 	letters [][]byte
 	data    int
+	accept  func([]byte) bool
 }
 
 func (c *capturedLetters) snapshot() (letters [][]byte, dataCommands int) {
@@ -157,11 +158,15 @@ func (c *capturedLetters) snapshot() (letters [][]byte, dataCommands int) {
 // capturingRelay — минимальный узел SMTP: доводит разговор до принятого письма
 // и запоминает, ЧТО ему сдали в DATA, и сколько раз до DATA дошло.
 func capturingRelay(t *testing.T) (string, *capturedLetters) {
+	return capturingRelayWithReply(t, nil)
+}
+
+func capturingRelayWithReply(t *testing.T, accept func([]byte) bool) (string, *capturedLetters) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
-	got := &capturedLetters{}
+	got := &capturedLetters{accept: accept}
 	go func() {
 		for {
 			conn, aerr := ln.Accept()
@@ -206,9 +211,13 @@ func serveCapturing(c net.Conn, got *capturedLetters) {
 				}
 				letter.WriteString(strings.TrimPrefix(dl, "."))
 			}
+			message := []byte(letter.String())
 			got.mu.Lock()
-			got.letters = append(got.letters, []byte(letter.String()))
+			got.letters = append(got.letters, message)
 			got.mu.Unlock()
+			if got.accept != nil && !got.accept(message) {
+				return
+			}
 			write("250 2.0.0 Ok: queued\r\n")
 		case cmd == "QUIT":
 			write("221 2.0.0 Bye\r\n")

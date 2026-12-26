@@ -464,17 +464,9 @@ func scanOperatorForm(fset *token.FileSet, file *ast.File, rel string, queues ma
 		if !ok || fn.Body == nil {
 			return true
 		}
-		ast.Inspect(fn.Body, func(m ast.Node) bool {
-			bl, ok := m.(*ast.BasicLit)
-			if !ok || bl.Kind != token.STRING {
-				return true
-			}
-			sql, uerr := strconv.Unquote(bl.Value)
-			if uerr != nil {
-				return true
-			}
+		record := func(sql string, pos token.Pos) {
 			inv.LiteralsRead++
-			coord := fmt.Sprintf("%s:%d", rel, fset.Position(bl.Pos()).Line)
+			coord := fmt.Sprintf("%s:%d", rel, fset.Position(pos).Line)
 			if g := claimRe.FindStringSubmatch(sql); g != nil {
 				if t := normalizeSQLName(g[1]); queues[t] && strings.Contains(strings.ToUpper(sql), "ORDER BY") {
 					claims[t], claimSQL[t], decls[t] = coord, sql, fn
@@ -483,6 +475,30 @@ func scanOperatorForm(fset *token.FileSet, file *ast.File, rel string, queues ma
 			if g := markSentRe.FindStringSubmatch(sql); g != nil {
 				if t := normalizeSQLName(g[1]); queues[t] {
 					marks[t] = coord
+				}
+			}
+		}
+		ast.Inspect(fn.Body, func(m ast.Node) bool {
+			switch v := m.(type) {
+			case *ast.BasicLit:
+				if sql, ok := operatorString(v, 0); ok {
+					record(sql, v.Pos())
+				}
+			case *ast.CallExpr:
+				selector, ok := v.Fun.(*ast.SelectorExpr)
+				if !ok {
+					break
+				}
+				switch selector.Sel.Name {
+				case "Query", "QueryRow", "Exec", "QueryContext", "QueryRowContext", "ExecContext":
+					for _, arg := range v.Args {
+						if _, literal := arg.(*ast.BasicLit); literal {
+							continue
+						}
+						if sql, ok := operatorString(arg, 0); ok {
+							record(sql, arg.Pos())
+						}
+					}
 				}
 			}
 			return true
@@ -497,6 +513,9 @@ func scanOperatorForm(fset *token.FileSet, file *ast.File, rel string, queues ma
 		site := siteOf(inv, table, DrainFormOperator)
 		site.Where = append(site.Where, claim+" (клейм) + "+marks[table]+" (пометка)")
 		site.OrderKey = orderKeyOf(claimSQL[table])
+		if site.OrderKey == "" {
+			site.OrderKey = predecessorOrderKey(claimSQL[table], table)
+		}
 		if fn := decls[table]; fn != nil {
 			// Область объявления начинается с ШАПКИ функции, а не с её тела:
 			// читатель решает вопрос о порядке там, где написано, что делает
@@ -514,6 +533,40 @@ func scanOperatorForm(fset *token.FileSet, file *ast.File, rel string, queues ma
 	}
 }
 
+// Only resolve string constants referenced by an observed SQL call. An unused
+// package declaration by itself cannot establish that a queue is drained.
+func operatorString(expr ast.Expr, depth int) (string, bool) {
+	if depth >= 24 {
+		return "", false
+	}
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		if e.Kind == token.STRING {
+			s, err := strconv.Unquote(e.Value)
+			return s, err == nil
+		}
+	case *ast.BinaryExpr:
+		if e.Op == token.ADD {
+			left, lok := operatorString(e.X, depth+1)
+			right, rok := operatorString(e.Y, depth+1)
+			return left + right, lok && rok
+		}
+	case *ast.ParenExpr:
+		return operatorString(e.X, depth+1)
+	case *ast.Ident:
+		if e.Obj != nil && e.Obj.Kind == ast.Con {
+			if spec, ok := e.Obj.Decl.(*ast.ValueSpec); ok {
+				for i, name := range spec.Names {
+					if name.Name == e.Name && i < len(spec.Values) {
+						return operatorString(spec.Values[i], depth+1)
+					}
+				}
+			}
+		}
+	}
+	return "", false
+}
+
 // orderKeyOf — ключ порядка выборки: первая колонка `ORDER BY`, не
 // принадлежащая машинерии очереди.
 //
@@ -526,15 +579,133 @@ func orderKeyOf(sql string) string {
 		return ""
 	}
 	for _, col := range strings.Split(g[1], ",") {
-		name := strings.ToLower(strings.TrimSpace(col))
-		name = strings.TrimSuffix(strings.TrimSuffix(name, " asc"), " desc")
-		name = strings.TrimSpace(name)
-		if name == "" || machineryColumns[name] {
+		m := orderColumnRE.FindStringSubmatch(strings.ToLower(strings.TrimSpace(col)))
+		if m == nil || machineryColumns[m[1]] {
 			continue
 		}
-		return name
+		return m[1]
 	}
 	return ""
+}
+
+var (
+	orderColumnRE         = regexp.MustCompile(`^(?:[a-z_]\w*\.)?([a-z_]\w*)(?:\s+(?:asc|desc))?(?:\s+nulls\s+(?:first|last))?$`)
+	claimAliasRE          = regexp.MustCompile(`(?i)\bFROM\s+([a-z_][\w.]*)\s+(?:AS\s+)?([a-z_]\w*)\b`)
+	predecessorStartRE    = regexp.MustCompile(`(?i)\bAND\s+NOT\s+EXISTS\s*\(`)
+	predecessorSourceRE   = regexp.MustCompile(`(?i)^\s*SELECT\s+(?:1\s+)?FROM\s+([a-z_][\w.]*)\s+(?:AS\s+)?([a-z_]\w*)\b`)
+	whereWordRE           = regexp.MustCompile(`(?i)\bWHERE\b`)
+	andWordRE             = regexp.MustCompile(`(?i)\bAND\b`)
+	orWordRE              = regexp.MustCompile(`(?i)\bOR\b`)
+	pendingPredecessorRE  = regexp.MustCompile(`(?i)^([a-z_]\w*)\.` + DeliveryMarkerColumn + `\s+IS\s+NULL$`)
+	qualifiedComparisonRE = regexp.MustCompile(`(?i)^([a-z_]\w*)\.([a-z_]\w*)\s*([=<>])\s*([a-z_]\w*)\.([a-z_]\w*)$`)
+)
+
+// A mandatory anti-join against older, unsent rows of the same partition also
+// declares order. Global ORDER BY still controls which partition gets a turn.
+func predecessorOrderKey(sql, table string) string {
+	top := sqlTopLevel(sql)
+	alias := claimAliasRE.FindStringSubmatch(top)
+	if alias == nil || normalizeSQLName(alias[1]) != table || orWordRE.MatchString(top) {
+		return ""
+	}
+	for _, guard := range predecessorStartRE.FindAllStringIndex(sql, -1) {
+		// A guard inside another branch or a quoted string is not mandatory.
+		if strings.TrimSpace(top[guard[0]:guard[1]]) == "" {
+			continue
+		}
+		inner := sqlTopLevel(tableBodyAt(sql, guard[1]))
+		source := predecessorSourceRE.FindStringSubmatch(inner)
+		where := whereWordRE.FindStringIndex(inner)
+		if source == nil || where == nil || normalizeSQLName(source[1]) != table || strings.EqualFold(source[2], alias[2]) {
+			continue
+		}
+		if key := predecessorConjuncts(inner[where[1]:], strings.ToLower(alias[2]), strings.ToLower(source[2])); key != "" {
+			return key
+		}
+	}
+	return ""
+}
+
+func predecessorConjuncts(predicates, candidate, predecessor string) string {
+	if orWordRE.MatchString(predicates) {
+		return ""
+	}
+	var key string
+	var pending, earlier bool
+	for _, clause := range andWordRE.Split(strings.ToLower(predicates), -1) {
+		clause = strings.TrimSpace(clause)
+		if m := pendingPredecessorRE.FindStringSubmatch(clause); m != nil && m[1] == predecessor {
+			pending = true
+		}
+		m := qualifiedComparisonRE.FindStringSubmatch(clause)
+		if m == nil || m[2] != m[5] {
+			continue
+		}
+		if m[1] == candidate && m[4] == predecessor {
+			m[1], m[4] = m[4], m[1]
+			if m[3] == ">" {
+				m[3] = "<"
+			} else if m[3] == "<" {
+				m[3] = ">"
+			}
+		}
+		if m[1] != predecessor || m[4] != candidate {
+			continue
+		}
+		if m[3] == "<" && m[2] == "id" {
+			earlier = true
+		}
+		if m[3] == "=" && !machineryColumns[m[2]] {
+			key = m[2]
+		}
+	}
+	if earlier && pending {
+		return key
+	}
+	return ""
+}
+
+// Mask nested SQL while keeping offsets for the recognized outer clauses.
+func sqlTopLevel(sql string) string {
+	top := []byte(sql)
+	var depth int
+	var quoted byte
+	for i := 0; i < len(top); i++ {
+		c := top[i]
+		switch {
+		case quoted != 0:
+			if c == quoted {
+				quoted = 0
+			}
+			top[i] = ' '
+		case c == '\'' || c == '"':
+			quoted = c
+			top[i] = ' '
+		case c == '-' && i+1 < len(top) && top[i+1] == '-':
+			for ; i < len(top) && top[i] != '\n'; i++ {
+				top[i] = ' '
+			}
+			i--
+		case c == '/' && i+1 < len(top) && top[i+1] == '*':
+			end := len(top)
+			if close := strings.Index(sql[i+2:], "*/"); close >= 0 {
+				end = i + close + 4
+			}
+			for ; i < end; i++ {
+				top[i] = ' '
+			}
+			i--
+		case c == '(':
+			depth++
+			top[i] = ' '
+		case c == ')':
+			depth--
+			top[i] = ' '
+		case depth != 0:
+			top[i] = ' '
+		}
+	}
+	return string(top)
 }
 
 // siteOf — запись очереди в переписи; форма фиксируется первой найденной.

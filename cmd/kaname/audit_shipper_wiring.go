@@ -23,12 +23,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PRO-Robotech/corelib/audit"
 	outboxmetrics "github.com/PRO-Robotech/corelib/outbox/metrics"
+	"github.com/PRO-Robotech/kaname/internal/auditdelivery"
 )
 
 // buildAuditShipper строит вывоз журнала аудита.
@@ -39,31 +41,15 @@ import (
 // настраивал.
 func buildAuditShipper(
 	pool *pgxpool.Pool, rec outboxmetrics.Recorder, logger *slog.Logger,
-) (*audit.Shipper, error) {
+) (*auditdelivery.Worker, error) {
 	sink, err := auditSink(logger)
 	if err != nil {
 		return nil, err
 	}
-	return audit.NewShipper(pool, sink, rec,
-		logger.With(slog.String("component", "audit_shipper")),
-		audit.ShipperConfig{
-			Table: auditOutboxTable,
-			// Ключа порядка у этой очереди НЕТ, и решение об этом принято НЕ
-			// ЗДЕСЬ: обоснование живёт одним экземпляром в росписи
-			// commutativeDrainExempt, где его держит гейт порядка очередей
-			// (`internal/check/drain_order_declared_test.go`) — он же покраснеет,
-			// когда у записи не станет предмета.
-			//
-			// Пересказывать обоснование тут нельзя: пересказ того же вывода у
-			// соседней очереди уже пережил свой предмет и стал ложью, когда
-			// приехал второй вид события.
-			//
-			// ЗДЕСЬ СТОЯЛА ССЫЛКА НА РОСПИСЬ МОНОРЕПО (`repohygiene.…`), и она
-			// пережила свой предмет: после выноса службы отдельным продуктом обе
-			// записи её очередей в той росписи истекли, то есть ссылка вела туда,
-			// где про эту очередь не написано ничего. Выглядела она при этом
-			// исполненной.
-		})
+	if rec == nil {
+		return nil, errors.New("audit shipper requires queue metrics")
+	}
+	return auditdelivery.New(pool, sink, logger.With(slog.String("component", "audit_shipper")))
 }
 
 // auditSink строит приёмник и ПРОВЕРЯЕТ его предпосылку.

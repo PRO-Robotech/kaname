@@ -1773,6 +1773,13 @@ jobs:
             grep -Fq -- "--- PASS: $probe (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+
+      - name: порядок блокировок и совместимость писателей PostgreSQL
+        if: matrix.half == 'entry'
+        timeout-minutes: 12
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+        run: |
           grants=(TestGrantLockOrderCensusPairsDoNotDeadlock
                   TestUserMetadataGen1RequiresCoherentManifestVersion
                   TestUserMetadataGen1SignedOperations
@@ -1790,6 +1797,51 @@ jobs:
           done
           test "$(grep -Fc -- '--- PASS: TestGrantLockOrderCensusPairsDoNotDeadlock/' "$log")" = 36
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+
+      - name: распределённая доставка аудита и почты на PostgreSQL 16
+        if: matrix.half == 'entry'
+        timeout-minutes: 12
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+        run: |
+          verify_delivery() {
+            local package=$1 log="$RUNNER_TEMP/kaname-delivery-$2.log" pattern name
+            shift 2
+            pattern=$(IFS='|'; echo "$*")
+            go test -count=1 -timeout=8m -v "$package" -run "^($pattern)$" | tee "$log"
+            for name in "$@"; do
+              grep -Fq -- "--- PASS: $name (" "$log"
+            done
+            if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          }
+          verify_delivery ./internal/repo/kaname/pg ownership \
+            TestDeliveryProtocolFreshRuntimeAccess \
+            TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip \
+            TestLeasedAuditReleasesPoolAndDistributesEvents \
+            TestLeasedAuditRejectsStaleResultsAndReplaysByEventID \
+            TestLeasedAuditRetryIsolationAndAtomicRollback \
+            TestLeasedAuditRollbackProtectsOutstandingAttempts
+          for phase in stale-success stale-failure expired generation token cancelled lost-reply; do
+            grep -Fq -- "--- PASS: TestLeasedAuditRejectsStaleResultsAndReplaysByEventID/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
+          done
+          verify_delivery ./internal/clients mail \
+            TestLeasedInviteMailHandoffAndClaimRecovery \
+            TestLeasedInviteMailSenderDoesNotHoldConnection \
+            TestLeasedInviteMailDeduplicatesAtSupportingRelayAfterLostReplies \
+            TestLeasedInviteMailPoisonBackoffLetsOtherRecipientsProgress \
+            TestLeasedInviteMailCancellationKeepsTheUnacknowledgedMessage \
+            TestLeasedInviteMailMigrationRollbackProtectsPendingStamp
+          verify_delivery ./cmd/kaname wiring \
+            TestAuditShipperRefusesToStartOnASilencedStream \
+            Test_InviteMailDrainerConfig_PollsWithoutNotifications \
+            TestRID11AuditTransport TestRID11AuditIdentitySet TestRID11AuditSanitizedBytes
+          verify_delivery ./internal/check ordering \
+            TestEveryDrainedQueueDeclaresItsOrdering \
+            TestEveryQueueOfTheSchemaIsAccountedFor \
+            TestInviteMailDrainRecognizesItsRecipientPartition \
+            TestCommutativeDrainExemptionsHaveSubject \
+            TestExemptDrainSiteNamesTheRosterOfThisTree \
+            TestDrainRecognizer_UsedSQLConstantAndPartitionHead
 
       # На короткой половине запускаем управляемое пересечение записи и
       # пересчёта. Число случайных конфликтов в живом Kind зависит от нагрузки.
