@@ -24,9 +24,14 @@ import (
 
 const rid06OperationColumns = "id description created_at created_by principal_type principal_id principal_display_name modified_at done " +
 	"metadata_type metadata_data resource_id error_code error_message error_details response_type response_data account_id " +
-	"user_access_labels signed_second_factor_reset second_factor_reset_audit_id second_factor_reset_full_pin"
+	"user_access_labels signed_second_factor_reset second_factor_reset_audit_id second_factor_reset_full_pin " + ridOperationSweepColumns
 
 func rid06OrdinaryOperationFields(row rid09PrimaryRow) bool {
+	for _, column := range strings.Fields(ridOperationSweepColumns) {
+		if !rid03SameCell(row, column, nil) {
+			return false
+		}
+	}
 	return rid03SameCell(row, "user_access_labels", false) &&
 		rid03SameCell(row, "signed_second_factor_reset", false) &&
 		rid03SameCell(row, "second_factor_reset_audit_id", nil) &&
@@ -153,6 +158,17 @@ func rid06FailedBoundRows(s ridWholeDeliverySnapshot, table string) (map[string]
 		row, ok := rid06FailedObject(raw)
 		if !ok || !rid03Columns(row, columns) {
 			return nil, nil, false
+		}
+		if table == "operations" {
+			if _, valid := ridOperationSweepState(row); !valid {
+				return nil, nil, false
+			}
+			row = ridOperationComparisonRow(row)
+			var err error
+			raw, err = json.Marshal(row)
+			if err != nil {
+				return nil, nil, false
+			}
 		}
 		id := rid03S(row, key)
 		if table == "client_assertion_replay" {

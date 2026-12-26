@@ -4,6 +4,9 @@
 # shellcheck disable=SC2154 # product.sh and pg-lock.sh supply the isolated Kind context.
 
 # initialize-db waits on AUTH after running Goose, while it still holds INIT.
+# shellcheck source=operator/test/kind/pg-signing-retirement.sh
+source "$fixtures/pg-signing-retirement.sh"
+
 readonly pg_mixed_authority_key=$((0x41555448))
 
 pg_mixed_lock_start() {
@@ -170,12 +173,24 @@ pg_mixed_delivery_leased() {
      else length == 0 end)' >/dev/null
 }
 
+pg_mixed_review_pair() {
+  local previous=$1 current=$2
+  [[ $previous =~ ^[a-f0-9-]+$ && $current =~ ^[a-f0-9-]+$ && $previous != "$current" ]] || return 1
+  test "$(pg_admin "SELECT EXISTS (SELECT FROM public.goose_db_version
+    WHERE version_id=20261227030000 AND is_applied)
+    AND EXISTS (SELECT FROM kaname.delivery_protocol WHERE singleton AND NOT response_review_pending)
+    AND (SELECT count(DISTINCT application_name)=2 FROM pg_stat_activity
+      WHERE datname=current_database() AND usename='kaname_runtime'
+        AND application_name IN ('kaname-review:$previous','kaname-review:$current'));")" = t
+}
+
 pg_verify_mixed_version() (
   [[ $scenario == cnpg ]]
   assert_kind_context
   assert_provenance
   public_bundle > "$work/pki/ca.crt"
   local uid previous_sha previous_image previous_id current_id before run pending old_pod new_pod
+  local signing_start=$SECONDS signing_active signing_previous signing_current signing_early
   local delivery_generation='' first_current_revision recovery_before endpoint
   local init_holder auth_holder next_holder artifact="${RUNNER_TEMP:?}/kaname-previous-product"
   local -a pair mixed_lock_pids=()
@@ -252,6 +267,19 @@ pg_verify_mixed_version() (
   assert_no_installation_jobs "$uid"
   pg_mixed_api "$old_pod"
   pg_mixed_api "$new_pod"
+  pg_mixed_review_pair "$(jq -er '.items[0].metadata.uid' <<< "$old_pod")" \
+    "$(jq -er '.items[0].metadata.uid' <<< "$new_pod")"
+  pg_signing_protection pg_admin
+  signing_active=$(pg_signing_active pg_admin)
+  signing_previous=$(jq -er '.items[0].metadata.name' <<< "$old_pod")
+  signing_current=$(jq -er '.items[0].metadata.name' <<< "$new_pod")
+  pg_signing_mixed_http "$signing_previous" "$signing_current" "$signing_active"
+  signing_early="kind-k07-$run-seen"
+  pg_signing_seed_retired pg_admin "$signing_early"
+  pg_signing_probe observe pg_admin "$signing_early" t
+  pg_signing_probe remove pg_admin "$signing_early" ''
+  stamp "K07 Kind cnpg signing compatible revision=$revision previous=$previous_sha ready=2 active=1 guard=enabled issuance_http=200 peer_verification_http=200 early_removal_rows=0 migrations=20261227030000,20261227040000 duration_s=$((SECONDS-signing_start))"
+  stamp "R07 Kind compatible response review revision=$revision previous=$previous_sha migration=20261227030000 ready=2 runtime_sessions=2"
   test "$(pg_recovery_snapshot pg_admin)" = "$recovery_before"
   pg_mixed_recovery "$pending"
   pg_mixed_ready_pair "$uid" "$previous_image" "$product_image"

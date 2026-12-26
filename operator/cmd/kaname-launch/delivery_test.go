@@ -106,7 +106,7 @@ func TestDeliveryProtocolInitialization(t *testing.T) {
 			reader := authorityTestReader(func(_ context.Context, query string, args ...any) pgx.Row {
 				return authorityTestRow(func(destinations ...any) error {
 					switch query {
-					case `SELECT to_regclass('kaname.delivery_protocol') IS NOT NULL`:
+					case locateDeliveryProtocol:
 						*destinations[0].(*bool) = tc.exists
 						return nil
 					case activateDeliveryProtocol:
@@ -136,12 +136,15 @@ func TestDeliveryProtocolInitialization(t *testing.T) {
 			})
 			approval := deliveryApproval{generation: tc.approve, database: tc.approvalDatabase}
 			checks := 0
-			verify := func(_ context.Context, bound deliveryApproval) (bool, error) {
+			verify := func(_ context.Context, bound deliveryApproval) ([]string, error) {
 				if bound != approval {
 					t.Fatalf("activation checked a mismatched approval: %+v", bound)
 				}
 				checks++
-				return !tc.denied, tc.verifyError
+				if tc.denied {
+					return nil, nil
+				}
+				return []string{"pod"}, tc.verifyError
 			}
 			session := deliveryTestSession{authorityTestReader: reader, tx: &deliveryTestTransaction{
 				authorityTestReader: reader,
@@ -165,12 +168,12 @@ func TestDeliveryProtocolInitialization(t *testing.T) {
 					return nil
 				},
 			}}
-			got, err := deliveryProtocolResult(t.Context(), session, marker, approval, verify)
+			got, err := deliveryProtocolResult(t.Context(), session, marker, "runtime", approval, verify)
 			if tc.uncertain != "" {
 				if err == nil || !strings.Contains(err.Error(), "could not activate") || (got != deliveryProtocolEvidence{}) {
 					t.Fatalf("a lost activation result cannot authorize readiness: delivery=%+v, error=%v", got, err)
 				}
-				got, err = deliveryProtocolResult(t.Context(), session, marker, approval, verify)
+				got, err = deliveryProtocolResult(t.Context(), session, marker, "runtime", approval, verify)
 			}
 			if checks != tc.checks {
 				t.Fatalf("performed %d Kubernetes checks, want %d", checks, tc.checks)
@@ -194,13 +197,22 @@ func TestDeliveryProtocolInitialization(t *testing.T) {
 
 func TestDeliveryChecksImageBeforeAndAfterMigrations(t *testing.T) {
 	for _, tc := range []struct {
-		name, marker         string
-		initial, wantError   bool
-		wantChecks, wantRuns int
+		name, marker                               string
+		initial, wantError                         bool
+		initialReview, migrateReview, reviewMarker bool
+		wantChecks, wantRuns                       int
 	}{
 		{name: "existing protocol rejects an old image before migrations", initial: true, wantError: true, wantChecks: 1},
 		{name: "protocol introduced by migrations still requires a capable image", wantError: true, wantChecks: 2, wantRuns: 1},
 		{name: "capable image can upgrade the old schema", marker: "1\n", wantChecks: 2, wantRuns: 1},
+		{name: "delivery v1 image cannot run migrations with response cleanup already installed",
+			initial: true, initialReview: true, marker: "1\n", wantError: true, wantChecks: 1},
+		{name: "response cleanup migration requires the new image marker",
+			initial: true, migrateReview: true, marker: "1\n", wantError: true, wantChecks: 2, wantRuns: 1},
+		{name: "new image can migrate from delivery v1",
+			initial: true, migrateReview: true, marker: "1\n", reviewMarker: true, wantChecks: 2, wantRuns: 1},
+		{name: "new image can migrate from pre-protocol",
+			migrateReview: true, marker: "1\n", reviewMarker: true, wantChecks: 2, wantRuns: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "delivery-protocol-v1")
@@ -209,10 +221,15 @@ func TestDeliveryChecksImageBeforeAndAfterMigrations(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			installed, checks, runs := tc.initial, 0, 0
+			if tc.reviewMarker {
+				if err := os.WriteFile(filepath.Join(filepath.Dir(marker), responseReviewMarker), []byte("1\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			installed, review, checks, runs := tc.initial, tc.initialReview, 0, 0
 			db := authorityTestReader(func(_ context.Context, _ string, _ ...any) pgx.Row {
 				return authorityTestRow(func(destinations ...any) error {
-					*destinations[0].(*bool) = installed
+					*destinations[0].(*bool), *destinations[1].(*bool) = installed, review
 					return nil
 				})
 			})
@@ -222,7 +239,7 @@ func TestDeliveryChecksImageBeforeAndAfterMigrations(t *testing.T) {
 				return err
 			}, func() error {
 				runs++
-				installed = true
+				installed, review = true, tc.migrateReview
 				return nil
 			})
 			if (err != nil) != tc.wantError || checks != tc.wantChecks || runs != tc.wantRuns {

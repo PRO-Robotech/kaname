@@ -22,6 +22,7 @@ func TestUserUnblockFullSignedEffectSQL(t *testing.T) {
 	r.a = string(seedAccount(t, r.ctx, owner, "full-unblock-home", domain.UserID(holder)).ID)
 	actor := seedSAID(t, r.ctx, r.admin, r.a, "full-unblock-actor")
 	blocked := seedMemberUser(t, r.ctx, r.admin, r.a, "full-unblock-blocked")
+	neighbor := seedMemberUser(t, r.ctx, r.admin, r.b, "full-unblock-neighbor")
 	active := seedMemberUser(t, r.ctx, r.admin, r.a, "full-unblock-active")
 	definition, err := owner.AddAccessLabelValues(r.ctx, kanamepg.AccessLabelDeclaration{
 		Account: r.a, Module: "iam", Resource: "user", Key: "full-unblock", Values: []string{"allowed"},
@@ -35,7 +36,9 @@ func TestUserUnblockFullSignedEffectSQL(t *testing.T) {
 		Type: domain.SubjectTypeUser, ID: domain.SubjectID(blocked),
 	}, scope, "full_unblock_target", nil, definition.ID)
 	seed := tokenStorageTx(t, r.ctx, r.admin)
-	_, err = seed.Exec(r.ctx, `UPDATE kaname.users SET invite_status='BLOCKED' WHERE id=$1`, blocked)
+	_, err = seed.Exec(r.ctx, `UPDATE kaname.users SET invite_status='BLOCKED' WHERE id=ANY($1::text[])`, []string{blocked, neighbor})
+	require.NoError(t, err)
+	_, err = seed.Exec(r.ctx, `UPDATE kaname.memberships SET state='PENDING' WHERE user_id=$1 AND account_id=$2`, blocked, r.a)
 	require.NoError(t, err)
 	require.NoError(t, seed.Commit(r.ctx))
 
@@ -178,6 +181,8 @@ func TestUserUnblockFullSignedEffectSQL(t *testing.T) {
 		tx, err := seat.Begin(r.ctx)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(r.ctx) }()
+		_, err = tx.Exec(r.ctx, `SET LOCAL lock_timeout='1s'`)
+		require.NoError(t, err)
 		refuse := func(query string, args ...any) {
 			t.Helper()
 			child, err := tx.Begin(r.ctx)
@@ -266,15 +271,28 @@ func TestUserUnblockFullSignedEffectSQL(t *testing.T) {
 		claim(t, op)
 		refusePrepare(t, prepareArgs(op.ID, active, 0, ""))
 		before := snapshot(t, blocked, audit)
-		run(t, op, blocked, audit, 0, "", true, false)
-		require.Equal(t, before, snapshot(t, blocked, audit))
-		pending, err := ops.Get(caller, op.ID)
+		claimed, err := ops.Get(caller, op.ID)
 		require.NoError(t, err)
-		require.False(t, pending.Done)
+		unchanged := func(t *testing.T) {
+			t.Helper()
+			require.Equal(t, before, snapshot(t, blocked, audit))
+			pending, err := ops.Get(caller, op.ID)
+			require.NoError(t, err)
+			require.Equal(t, claimed, pending)
+		}
+		run(t, op, blocked, audit, 0, "", true, false)
+		unchanged(t)
 
-		run(t, op, blocked, audit, 0, "", true, true)
+		probe := userUnblockSignedReservation{seat: seat, prepare: prepare, hold: hold, reserve: reserve, args: prepareArgs(op.ID, blocked, 0, "")}
+		probe.checkOverlaps(t, r, op.ID, blocked, audit, unchanged)
+		appliedAt := userUnblockWithIndependentLocks(t, r, ops, caller, blocked, neighbor, func(t *testing.T, commit bool) time.Time {
+			return run(t, op, blocked, audit, 0, "", true, commit)
+		}, unchanged)
 		require.Equal(t, effects{"ACTIVE", "ACTIVE", before.audits + 1, before.journal + 1}, snapshot(t, blocked, audit))
 		refusePrepare(t, prepareArgs(op.ID, blocked, 0, ""))
+		response, err := proto.Marshal(&iamv1.User{Id: blocked, InviteStatus: iamv1.User_ACTIVE})
+		require.NoError(t, err)
+		requireUserUnblockExactCommit(t, r, op.ID, blocked, actor, audit, appliedAt, response)
 	})
 	t.Run("published-active-noop", func(t *testing.T) {
 		const audit = "evt_0000000000000000083002"

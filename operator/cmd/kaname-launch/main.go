@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/PRO-Robotech/kaname/operator/internal/deliveryhandoff"
 )
 
 const (
@@ -70,6 +72,13 @@ func run(args []string) error {
 	dsn, err := databaseURL(databaseDirectory)
 	if err != nil {
 		return err
+	}
+	if args[0] == "check-runtime" || args[0] == "serve" {
+		dsn, err = responseReviewRuntimeDSN(dsn, os.Getenv(deliveryhandoff.PodUIDEnv),
+			filepath.Join(filepath.Dir(deliveryProtocolMarker), responseReviewMarker))
+		if err != nil {
+			return err
+		}
 	}
 	if args[0] == "check-runtime" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -172,7 +181,7 @@ func initialize(ctx context.Context, roleFile string) error {
 		return errors.New("PostgreSQL migration, runtime and role-writer identities must be distinct")
 	}
 
-	err = withInitializationLock(ctx, lock, func(ctx context.Context) error {
+	err = withInitializationLock(ctx, lock, runtimeRole, func(ctx context.Context) error {
 		if err := migrateWithDeliveryPreflight(
 			func() error { return preflightDeliveryProtocol(ctx, ownerDSN) },
 			func() error {
@@ -194,7 +203,7 @@ func initialize(ctx context.Context, roleFile string) error {
 	return err
 }
 
-func withInitializationLock(ctx context.Context, lock *pgx.Conn, initialize func(context.Context) error) error {
+func withInitializationLock(ctx context.Context, lock *pgx.Conn, runtimeRole string, initialize func(context.Context) error) error {
 	fmt.Println("Waiting for the PostgreSQL initialization lock")
 	if _, err := lock.Exec(ctx, `SELECT pg_catalog.pg_advisory_lock($1, $2)`, initializationLockNamespace, initializationLockKey); err != nil {
 		if ctx.Err() != nil {
@@ -221,7 +230,7 @@ func withInitializationLock(ctx context.Context, lock *pgx.Conn, initialize func
 	}
 	// The monitor has stopped. Use the session still holding INIT for the
 	// delivery transition so losing the lock also loses the ability to write it.
-	if err := finishDeliveryProtocol(ctx, lock); err != nil {
+	if err := finishDeliveryProtocol(ctx, lock, runtimeRole); err != nil {
 		return err
 	}
 	var released bool

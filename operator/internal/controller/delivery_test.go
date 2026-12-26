@@ -34,7 +34,11 @@ var testDeliveryApproval = deliveryApproval{Generation: testDeliveryGeneration, 
 var nextDeliveryApproval = deliveryApproval{Generation: testDeliveryGeneration, Database: strings.Repeat("b", 64)}
 
 func deliveryTestPod(name, state string, approval deliveryApproval) corev1.Pod {
-	message, _ := json.Marshal(deliveryEvidence{State: state, deliveryApproval: approval})
+	return deliveryTestPodWithEvidence(name, deliveryEvidence{State: state, deliveryApproval: approval})
+}
+
+func deliveryTestPodWithEvidence(name string, evidence deliveryEvidence) corev1.Pod {
+	message, _ := json.Marshal(evidence)
 	return corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "kaname", UID: types.UID(name), ResourceVersion: "13",
 			Labels: map[string]string{instanceLabel: "installation", workloadLabel: "api"}},
@@ -87,6 +91,34 @@ func deliveryTestReplicaSet(deployment *appsv1.Deployment, name, revision string
 
 func deliveryHandoffFixture(t *testing.T) (*installationRun, *appsv1.Deployment) {
 	t.Helper()
+	return deliveryHandoffFixtureForEvidence(t, deliveryEvidence{State: "pending", deliveryApproval: testDeliveryApproval})
+}
+
+func deliveryHandoffFixtureForEvidence(t *testing.T, evidence deliveryEvidence) (*installationRun, *appsv1.Deployment) {
+	t.Helper()
+	s, deployment := deliverySourceFixture(t, evidence)
+	base := deployment.Spec.Template.Annotations[revisionAnnotation]
+	if evidence.needsReview() {
+		challenge := expectPreviousProcessesChallenge(t, s, deployment, base)
+		setPreviousProcessesProof(t, s, challenge)
+		s = restartDeliveryController(t, s)
+	}
+	pods, err := s.workloadPods(t.Context(), deployment, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason, _, err := s.observeDelivery(t.Context(), deployment, base, pods, testDeliveryImage)
+	if err != nil || reason != "DeliveryHandoff" || s.status.DeliveryHandoff == nil {
+		t.Fatalf("persisting the handoff requires the observed Pod cohort: reason=%q error=%v", reason, err)
+	}
+	if err := s.writeStatus(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return s, deployment
+}
+
+func deliverySourceFixture(t *testing.T, evidence deliveryEvidence) (*installationRun, *appsv1.Deployment) {
+	t.Helper()
 	s := testRun()
 	deployment := testDeliveryDeployment(s, testDeliveryImage)
 	base := deployment.Spec.Template.Annotations[revisionAnnotation]
@@ -96,8 +128,8 @@ func deliveryHandoffFixture(t *testing.T) (*installationRun, *appsv1.Deployment)
 	current := deliveryTestReplicaSet(deployment, "current", base, 2)
 	current.Status.Replicas = 2
 	archived := deliveryTestReplicaSet(deployment, "archived", "previous-revision", 0)
-	first := deliveryTestPod("first", "pending", testDeliveryApproval)
-	second := deliveryTestPod("second", "pending", testDeliveryApproval)
+	first := deliveryTestPodWithEvidence("first", evidence)
+	second := deliveryTestPodWithEvidence("second", evidence)
 	for _, pod := range []*corev1.Pod{&first, &second} {
 		pod.Annotations = map[string]string{revisionAnnotation: base}
 		pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(current, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}
@@ -114,17 +146,6 @@ func deliveryHandoffFixture(t *testing.T) (*installationRun, *appsv1.Deployment)
 	s.Reconciler = &Reconciler{Client: c, Reader: c}
 	s = restartDeliveryController(t, s)
 	if err := s.Reader.Get(t.Context(), client.ObjectKeyFromObject(deployment), deployment); err != nil {
-		t.Fatal(err)
-	}
-	pods, err := s.workloadPods(t.Context(), deployment, base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reason, _, err := s.observeDelivery(t.Context(), deployment, base, pods, testDeliveryImage)
-	if err != nil || reason != "DeliveryHandoff" || s.status.DeliveryHandoff == nil {
-		t.Fatalf("persisting the handoff requires the observed Pod cohort: reason=%q error=%v", reason, err)
-	}
-	if err := s.writeStatus(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return s, deployment

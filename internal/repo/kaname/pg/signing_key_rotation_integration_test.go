@@ -17,6 +17,7 @@ import (
 
 	coredb "github.com/PRO-Robotech/corelib/db"
 	"github.com/PRO-Robotech/corelib/pgtest"
+	"github.com/PRO-Robotech/corelib/tokenpolicy"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
@@ -31,7 +32,7 @@ func signingKeyPool(t *testing.T) (*pgxpool.Pool, *kanamepg.SigningKeyRepo) {
 	return pool, kanamepg.NewSigningKeyRepo(pool)
 }
 
-func seedKey(t *testing.T, repo *kanamepg.SigningKeyRepo, kid string, state domain.SigningKeyState) domain.SigningKeyRecord {
+func seedKey(t *testing.T, pool *pgxpool.Pool, kid string, state domain.SigningKeyState) domain.SigningKeyRecord {
 	t.Helper()
 	mat, err := signingkeygen.Generate(domain.SigningAlgRS256)
 	require.NoError(t, err)
@@ -46,12 +47,14 @@ func seedKey(t *testing.T, repo *kanamepg.SigningKeyRepo, kid string, state doma
 		rec.ActivatedAt = &now
 	case domain.SigningKeyRetired:
 		rec.RetiredAt = &now
-	case domain.SigningKeyRemoved:
-		rec.RemovedAt = &now
 	case domain.SigningKeyCompromised:
 		rec.CompromisedAt = &now
 	}
-	require.NoError(t, repo.Insert(context.Background(), rec))
+	_, err = pool.Exec(context.Background(), `INSERT INTO kaname.token_signing_keys
+		(kid,algorithm,state,public_key_pem,private_key_wrapped,created_at,not_after,activated_at,retired_at,removed_at,compromised_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, rec.KID, rec.Algorithm, rec.State, rec.PublicKeyPEM,
+		rec.PrivateKeyWrapped, rec.CreatedAt, rec.NotAfter, rec.ActivatedAt, rec.RetiredAt, rec.RemovedAt, rec.CompromisedAt)
+	require.NoError(t, err)
 	return rec
 }
 
@@ -72,14 +75,14 @@ func TestSigningKey_F1_06_ExactlyOneSignerUnderConcurrency(t *testing.T) {
 	pool, repo := signingKeyPool(t)
 
 	// Given — в ключнице есть подписывающий ключ.
-	seedKey(t, repo, "kaname-f106-active", domain.SigningKeyActive)
+	seedKey(t, pool, "kaname-f106-active", domain.SigningKeyActive)
 
 	// When — N параллельных попыток сделать подписывающим ДРУГОЙ ключ.
 	const n = 8
 	kids := make([]domain.KeyID, n)
 	for i := range kids {
 		kids[i] = domain.KeyID("kaname-f106-cand" + string(rune('a'+i)))
-		seedKey(t, repo, string(kids[i]), domain.SigningKeyPublished)
+		seedKey(t, pool, string(kids[i]), domain.SigningKeyPublished)
 	}
 	var wg sync.WaitGroup
 	errs := make([]error, n)
@@ -89,7 +92,7 @@ func TestSigningKey_F1_06_ExactlyOneSignerUnderConcurrency(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			errs[i] = repo.Activate(ctx, kids[i], time.Now().UTC())
+			errs[i] = repo.Activate(ctx, kids[i])
 		}(i)
 	}
 	close(start)
@@ -164,9 +167,9 @@ func TestSigningKey_F1_07_SwapIsAtomic(t *testing.T) {
 	ctx := context.Background()
 	pool, repo := signingKeyPool(t)
 
-	seedKey(t, repo, "kaname-f107-a", domain.SigningKeyActive)
-	seedKey(t, repo, "kaname-f107-b", domain.SigningKeyPublished)
-	seedKey(t, repo, "kaname-f107-c", domain.SigningKeyPublished)
+	seedKey(t, pool, "kaname-f107-a", domain.SigningKeyActive)
+	seedKey(t, pool, "kaname-f107-b", domain.SigningKeyPublished)
+	seedKey(t, pool, "kaname-f107-c", domain.SigningKeyPublished)
 
 	// Читатель наблюдает состояние ПОКА идёт конкурентная смена: момента, в
 	// котором подписывающих ноль или два, не существует.
@@ -192,7 +195,7 @@ func TestSigningKey_F1_07_SwapIsAtomic(t *testing.T) {
 		wg.Add(1)
 		go func(i int, kid domain.KeyID) {
 			defer wg.Done()
-			errs[i] = repo.Activate(ctx, kid, time.Now().UTC())
+			errs[i] = repo.Activate(ctx, kid)
 		}(i, kid)
 	}
 	wg.Wait()
@@ -222,13 +225,19 @@ func TestSigningKey_F1_29_KeySetFollowsStateAndActivationIsNotExpressible(t *tes
 		t.Skip("skipping integration test")
 	}
 	ctx := context.Background()
-	_, repo := signingKeyPool(t)
+	pool, repo := signingKeyPool(t)
 
-	published := seedKey(t, repo, "kaname-f129-pub", domain.SigningKeyPublished)
-	active := seedKey(t, repo, "kaname-f129-act", domain.SigningKeyActive)
-	retired := seedKey(t, repo, "kaname-f129-ret", domain.SigningKeyRetired)
-	removed := seedKey(t, repo, "kaname-f129-rem", domain.SigningKeyRemoved)
-	compromised := seedKey(t, repo, "kaname-f129-cmp", domain.SigningKeyCompromised)
+	published := seedKey(t, pool, "kaname-f129-pub", domain.SigningKeyPublished)
+	active := seedKey(t, pool, "kaname-f129-act", domain.SigningKeyActive)
+	retired := seedKey(t, pool, "kaname-f129-ret", domain.SigningKeyRetired)
+	removed := seedKey(t, pool, "kaname-f129-rem", domain.SigningKeyRetired)
+	ageObservedRetirement(t, ctx, pool, removed.KID)
+	changes, err := repo.Sweep(ctx, time.Minute, tokenpolicy.KeyRemovalGrace)
+	require.NoError(t, err)
+	require.Len(t, changes, 1)
+	require.Equal(t, removed.KID, changes[0].KID)
+	require.Equal(t, domain.SigningKeyRemoved, changes[0].State)
+	compromised := seedKey(t, pool, "kaname-f129-cmp", domain.SigningKeyCompromised)
 
 	set, err := repo.KeySet(ctx)
 	require.NoError(t, err)
@@ -248,13 +257,13 @@ func TestSigningKey_F1_29_KeySetFollowsStateAndActivationIsNotExpressible(t *tes
 	require.False(t, inSet[compromised.KID])
 
 	// And — переход в подпись из REMOVED и COMPROMISED НЕ ВЫРАЖАЕТСЯ.
-	require.Error(t, repo.Activate(ctx, removed.KID, time.Now().UTC()))
-	require.Error(t, repo.Activate(ctx, compromised.KID, time.Now().UTC()))
+	require.Error(t, repo.Activate(ctx, removed.KID))
+	require.Error(t, repo.Activate(ctx, compromised.KID))
 	require.False(t, domain.SigningKeyRemoved.CanActivate())
 	require.False(t, domain.SigningKeyCompromised.CanActivate())
 
 	// Положительный контроль перехода: из PUBLISHED — выражается.
-	require.NoError(t, repo.Activate(ctx, published.KID, time.Now().UTC()))
+	require.NoError(t, repo.Activate(ctx, published.KID))
 }
 
 // TestSigningKey_F1_31_CompromisedLeavesTheKeySetImmediately — F1-31.
@@ -263,8 +272,8 @@ func TestSigningKey_F1_31_CompromisedLeavesTheKeySetImmediately(t *testing.T) {
 		t.Skip("skipping integration test")
 	}
 	ctx := context.Background()
-	_, repo := signingKeyPool(t)
-	rec := seedKey(t, repo, "kaname-f131", domain.SigningKeyActive)
+	pool, repo := signingKeyPool(t)
+	rec := seedKey(t, pool, "kaname-f131", domain.SigningKeyActive)
 
 	// Given (зеркало F1-29) — ДО глагола тот же ключ в наборе ПРИСУТСТВУЕТ.
 	// Без этой половины проба зелена и на наборе, который не отдаёт ничего.
@@ -273,7 +282,7 @@ func TestSigningKey_F1_31_CompromisedLeavesTheKeySetImmediately(t *testing.T) {
 	require.True(t, containsKID(set, rec.KID), "до глагола ключ обязан быть в наборе")
 
 	// When — ключ объявлен скомпрометированным.
-	require.NoError(t, repo.Compromise(ctx, rec.KID, time.Now().UTC()))
+	require.NoError(t, repo.Compromise(ctx, rec.KID))
 
 	// Then — он покидает набор НЕМЕДЛЕННО.
 	set, err = repo.KeySet(ctx)
@@ -284,8 +293,9 @@ func TestSigningKey_F1_31_CompromisedLeavesTheKeySetImmediately(t *testing.T) {
 	// наборе, объявление утёкшим — нет.
 	// Выводимый — опубликованный: подписывающего без преемника вывод не
 	// выражает (#314), и глагол судится на том, что он выражает.
-	other := seedKey(t, repo, "kaname-f131-ret", domain.SigningKeyPublished)
-	require.NoError(t, repo.Retire(ctx, other.KID, time.Now().UTC()))
+	other := seedKey(t, pool, "kaname-f131-ret", domain.SigningKeyPublished)
+	_, err = repo.Retire(ctx, other.KID)
+	require.NoError(t, err)
 	set, err = repo.KeySet(ctx)
 	require.NoError(t, err)
 	require.True(t, containsKID(set, other.KID), "выведенный остаётся в наборе — иначе два глагола сливаются в один")

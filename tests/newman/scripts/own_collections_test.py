@@ -44,6 +44,12 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert kind["kubernetes"]["strategy"]["matrix"] == {
         "profile": ["cnpg", "cnpg-ha", "external", "external-csi"]
     }
+    for command in ("test", "mixed-version", "legacy-upgrade"):
+        call = f"operator/test/kind/product.sh {command} | python3 -u operator/test/kind/check-phases.py {command}"
+        [step] = [s for s in kind["kubernetes"]["steps"] if call in s.get("run", "")]
+        assert step["run"].strip().splitlines()[-2:] == ["set -o pipefail", call]
+        assert step.get("if") == (None if command == "test" else "matrix.profile == 'cnpg'")
+        assert not step.get("continue-on-error")
     matrix = own_job["strategy"]["matrix"]
     assert set(matrix) == {"include"}
     assert [row["half"] for row in matrix["include"]] == ["entry", "keys"]
@@ -116,7 +122,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "for variant in driver-cancel server-cancel statement-timeout", "TestRecoveryDispatchPollCancellation/$variant (",
                  "TestRecoveryDispatchMigrationAndRuntime/$creation/FULL/address-generation (",
                  "--- PASS: TestActiveActiveUpgradeFromCommonAncestor/populated-and-fresh (",
-                 "28 migrations from 20261224020000 through 20261227020000, [1-9][0-9]* final schema entries",
+                 "31 migrations from 20261224020000 through 20261227050000, [1-9][0-9]* final schema entries",
                  "for status in ACTIVE PENDING BLOCKED", "for password in true false",
                  "TestRecoveryDispatchEligibilityAfterWait/$status/password=$password ("):
         assert part in program
@@ -127,17 +133,160 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert 'for phase in stale-success stale-failure expired generation token cancelled lost-reply' in delivery["run"]
     assert 'for phase in historic-mail-220000 historic-audit-230000 current-fence' in delivery["run"]
     assert '--- PASS: TestLeasedAuditRollbackProtectsOutstandingAttempts/$phase (' in delivery["run"]
-    commands = delivery["run"].replace("\\\n", " ").splitlines()
+    unblock = required("TestUserUnblockSignedGoExactPasswordContention", "entry")
+    assert unblock["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
+    assert 'go test -count=1 -timeout=8m -v ./internal/repo/kaname/pg -run "^($pattern)$"' in unblock["run"]
+    assert 'go test -count=1 -timeout=90s -v ./internal/check -run "^($pattern)$"' in unblock["run"]
+    assert unblock["run"].count("'--- SKIP:'") == unblock["run"].count('--- PASS: $name (') == 2
+    assert '--- PASS: $prefix/$name (' in unblock["run"]
+    assert unblock["run"].split("cases=(", 1)[1].split(")", 1)[0].split() == [
+        "TestLoginVerifierStaysInsideTheSchema",
+        "TestUserUnblockFullSignedEffectSQL",
+        "TestUserUnblockGen1SignedEffectSQL",
+        "TestUserUnblockOwnerApplySources",
+        "TestUserUnblockOwnerPreparation",
+        "TestUserUnblockGen1Preparation",
+        "TestUserUnblockClosedEnrollment",
+        "TestLoginVerifierCustodyApprovalInjection",
+        "TestUserUnblockSignedGoExactPasswordContention",
+        "TestUserUnblockReservationUpgrade",
+        "TestUserUnblockReservationMigrationBarrier",
+        "TestUnblockReservationFailureIsScopedToThePreparedAttempt",
+        "TestPreparedAttemptsRejectUnknownCommitAndFailedCleanup",
+        "TestPreparedAttemptsEntryCleanupAndCancellationAreTerminal",
+        "TestPreparedAttemptsExhaustionPreservesLastCauseWithoutPublicLeak",
+        "TestPreparedAttemptsRestageAfterKnownCommitAbort"]
+    assert unblock["run"].split("checks=(", 1)[1].split(")", 1)[0].split() == [
+        "TestTheRecoveryPathMarkHasTwoNamedWriters",
+        "TestRecoveryPathMarkInjection_LawfulTwinIsSilent",
+        "TestRecoveryPathMarkInjection_EveryDefectIsFound",
+        "TestRecoveryPathMarkInjection_RegistryReadOnly",
+        "TestLoginVerifierStaysInside"]
+    cases = {}
+    for line in unblock["run"].replace("\\\n", " ").splitlines():
+        if line.startswith("require_unblock_cases "):
+            _, prefix, *names = line.split()
+            assert prefix not in cases
+            cases[prefix] = names
+    expected = {}
+    for prefix in ["TestUserUnblockGen1SignedEffectSQL/blocked",
+                   "TestUserUnblockFullSignedEffectSQL/static-blocked-rollback-and-commit"]:
+        expected[prefix] = ["claimed-operation",
+                            "target-user",
+                            "target-home-membership",
+                            "target-password-delete",
+                            "target-password-for-update",
+                            "same-audit-identifier",
+                            "independent-audit-claim",
+                            "independent-operation-claim",
+                            "independent-user",
+                            "independent-membership",
+                            "independent-password-write",
+                            "independent-login-method-insert",
+                            "independent-target-other-login-method", "all-seven-held-commit"]
+    for prefix in ["TestUserUnblockSignedGoExactPasswordContention/Gen1",
+                   "TestUserUnblockSignedGoExactPasswordContention/FULL"]:
+        expected[prefix] = ["release-after-rollback",
+                            "three-attempts-exhausted",
+                            "cancel-after-rollback",
+                            "missing-password", "recovery-marker-without-password", "expiry-after-reserve"]
+    for prefix in ["TestUserUnblockReservationUpgrade"]:
+        expected[prefix] = ["round-trip"]
+    for prefix in ["TestUserUnblockReservationUpgrade/ddl-drift"]:
+        expected[prefix] = ["up-rejects-reserve",
+                            "up-rejects-enrollment",
+                            "down-rejects-reserve",
+                            "down-rejects-enrollment",
+                            "up-rejects-reserve-volatility", "up-rejects-enrollment-volatility",
+                            "down-rejects-reserve-volatility", "down-rejects-enrollment-volatility"]
+    for prefix in ["TestUserUnblockReservationMigrationBarrier/gen1",
+                   "TestUserUnblockReservationMigrationBarrier/full"]:
+        expected[prefix] = ["up-waits-for-previous-reservation", "down-refuses-current-reservation"]
+    assert 'for phase in skips-unrelated-step refuses-entire-request/one-step refuses-entire-request/grouped; do' in delivery["run"]
+    assert '--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/unblock-authority-barrier-$phase (' in delivery["run"]
+    for prefix in ["TestUserUnblockReservationUpgrade/gen1-pairs",
+                   "TestUserUnblockReservationUpgrade/full-pairs"]:
+        expected[prefix] = ["previous-pair",
+                            "current-pair",
+                            "rejects-previous-reserve",
+                            "rejects-previous-enrollment"]
+    for prefix in ["TestUnblockReservationFailureIsScopedToThePreparedAttempt"]:
+        expected[prefix] = ["exact",
+                            "unrelated",
+                            "untagged",
+                            "wrong-state",
+                            "rollback-failed",
+                            "cancelled"]
+    assert cases == expected
+    review = required("verify_delivery ./internal/repo/kaname/pg retirement", "entry")
+    assert review["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
+    assert 'bash .github/scripts/operator-response-review-postgres.sh | tee "$log"' in review["run"]
+    assert '--- PASS: TestManagedResponseReviewPostgreSQL (' in review["run"]
+    assert '--- PASS: TestSigningKey_UpgradeWaitsForLegacyIssuanceAfterActiveRead/legacy-lookup-paused-across-up (' in review["run"]
+    assert 'for phase in cancel-code-exchange deadline-refresh compromise-before-return; do' in review["run"]
+    assert '--- PASS: TestSigningKey_AbortedAccessIssuanceHasNoCommittedRecord/$phase (' in review["run"]
+    assert 'for window in key_read JWT_serialization; do' in review["run"]
+    assert '--- PASS: TestSign_DoesNotReturnAResultAfterItsSnapshotWindow/$window (' in review["run"]
+    assert "'--- SKIP:'" in review["run"] and '--- PASS: $name (' in review["run"]
+    assert 'go test -count=1 -timeout=8m -v "$package" -run "^($pattern)$"' in review["run"]
+    assert '--- PASS: TestOperationResponseReviewUpgrade/old-writer-after-ddl (' in review["run"]
+    assert 'for decision in 1 2; do' in review["run"]
+    assert 'for change in id type bytes time running unchanged; do' in review["run"]
+    assert '--- PASS: TestOperationResponseReviewBindsStoredVersion/$decision-$change (' in review["run"]
+    commands = (delivery["run"] + "\n" + review["run"]).replace("\\\n", " ").splitlines()
     [subjects] = [line for line in commands if line.startswith("for subject in ")]
     assert subjects.split()[3:] == [
         "login_failures", "user_login_methods", "access_key_challenges", "access_key_login_challenges",
         "access_key_step_up_challenges", "email_verification_codes", "email_change_codes", "source_request_windows",
         "provider_compensation_outbox;", "do"]
     assert '--- PASS: TestIndependentRetentionSweepSkipsLockedAndRecoversAfterRollback/$subject (' in delivery["run"]
+    assert 'for transfer in передача_фиксируется передача_обрывается; do' in delivery["run"]
+    assert '--- PASS: TestSigningKey_SweepersRacingAHandOverToTheSameKeyRetireOnlyWhatStaysPublished/$transfer (' in delivery["run"]
     for group, names in {
         "./cmd/migrator rollback": (
             "TestDeliveryRollbackCLIProtectsTheWholeRequestedRange", "TestRollbackAboveTheBaselineStillWorks",
             "TestRollbackBelowTheBaselineIsRefusedWhileACredentialIsInFlight", "TestIORIHistoryBootstrapResumesAsDatabaseOwner"),
+        "./internal/repo/kaname/pg retirement": (
+            "TestSigningKey_RetirementGuardOnFreshAndPopulatedDatabase",
+            "TestSigningKey_RetirementPolicyMatchesGuard",
+            "TestSigningKey_UpgradeWaitsForLegacyIssuanceAfterActiveRead",
+            "TestSigningKey_RuntimeLegacyRemovalStopsAtObservationGrace",
+            "TestSigningKey_ObservationDividesBatchesAndRecoversAfterBackendLoss",
+            "TestSigningKey_ObservationRetryKeepsTimestampAfterUnacknowledgedCommit",
+            "TestSigningKey_RemovalBoundariesUseDatabaseClockAndKeepLongerGrace",
+            "TestSigningKey_IssuedAfterRefetchesAcrossRotation",
+            "TestSigningKey_AbortedAccessIssuanceHasNoCommittedRecord"),
+        "./internal/tokensigner signing": (
+            "TestSign_UsesReplacementKeyFromTheSnapshotAfterCutoffWait",
+            "TestSign_DoesNotReturnAResultAfterItsSnapshotWindow"),
+        "./internal/apps/kaname/api/signingkeys round": (
+            "TestRotateIfDueWithinDeadline_DefersRetirementAfterCancellation",
+            "TestRotateIfDueWithinDeadline_ImmediateRetirementInheritsTheDeadline"),
+        "./internal/repo/kaname/pg review": (
+            "TestOperationResponseReviewUpgrade",
+            "TestOperationResponseReviewBindsStoredVersion",
+            "TestStagedResetSecondFactorCustody",
+            "TestFullResetSecondFactorCustody",
+            "TestSweepStrandedSecrets_ClearsWhatTheDetachedCleanupNeverGotTo",
+            "TestSweepStrandedSecrets_LeavesTheGraceWindowAlone",
+            "TestSweepStrandedSecrets_ReadsOnlyCredentialBearingResponses",
+            "TestSweepStrandedSecrets_StrictDatabaseTimeBounds",
+            "TestSweepStrandedSecrets_DurableBatchesAndMalformedResponse",
+            "TestSweepStrandedSecrets_CompetingReplicasAndCommitFailures",
+            "TestSweepStrandedSecrets_RejectsStalePayload",
+            "TestSweepStrandedSecrets_RespectsReviewProtocolFence",
+            "TestSweepStrandedSecrets_ReleasesConnectionBeforeDecoding",
+            "TestSweepStrandedSecrets_ReconcilesLostCommitReply",
+            "TestOpsResponseRedactor_ConcurrentFieldEditsPreserveBothRedactions",
+            "TestOperationTarget_CredentialDelivery",
+            "TestIntegration_IC01_02_03_SecretIsShownOnceAndStoredAsItsVerifier"),
+        "./cmd/kaname credentials": (
+            "TestIntegration_IC12_BackstopSweepsAClientSecretStrandedInAnOperationRow",
+            "TestBAT1_73_EverySecretBearingOperationResponseFieldIsInTheSweeperLedger",
+            "TestBAT1_73_InjectionProvesTheGateCanFailAndCanStaySilent",
+            "TestRID01ExactTypedKeyRedaction",
+            "TestRID01ActualRedactionProfile",
+            "TestRID06FailedStartupProof"),
         "./internal/repo/kaname/pg ownership": (
             "TestDeliveryProtocolFreshRuntimeAccess", "TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip",
             "TestLeasedAuditReleasesPoolAndDistributesEvents", "TestLeasedAuditClaimContinuesAfterStaleSnapshot",
@@ -150,7 +299,25 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
             "TestExpiredBearerLettersAreSweptEvenUndelivered", "TestHumanSessionRepo_F3_49_SweepRemovesUnservableRowsOnly",
             "TestProviderCompensation_DeliveredRowsAreSweptAndTheRestAreNot",
             "TestProviderCompensation_SweepReportsAFullBatch", "TestProviderCompensation_SweepRejectsANonPositiveBatch",
-            "TestSecondFactor_SweepTakesOnlyExpiredPending"),
+            "TestSecondFactor_SweepTakesOnlyExpiredPending",
+            "TestF2_39_F2_40_ClientCredentialsContourIssuesForBothClientKinds",
+            "TestSigningKey_DatabaseClockPreservesLiveTokenAcrossReplicas",
+            "TestSigningKey_DueHandoverRechecksDeadlineAfterRowWait",
+            "TestSigningKey_SweepDividesBatchesAndRecoversAfterBackendLoss",
+            "TestSigningKey_RotationEndedByItsPassLimitRetiresTheKeyItGenerated",
+            "TestSigningKey_ConcurrentDueRotationsYieldOneSignerAndNoStrandedKey",
+            "TestSigningKey_ReplaceActiveHandsOverOnlyFromTheExpectedSigner",
+            "TestSigningKey_RetireOfAnUnknownKeyIsNotFound",
+            "TestSigningKey_RetireWithoutASuccessorIsNotExpressibleForTheSigner",
+            "TestSigningKey_F1_06_ExactlyOneSignerUnderConcurrency",
+            "TestSigningKey_F1_07_SwapIsAtomic",
+            "TestSigningKey_F1_29_KeySetFollowsStateAndActivationIsNotExpressible",
+            "TestSigningKey_F1_31_CompromisedLeavesTheKeySetImmediately",
+            "TestSigningKey_StateStampsAreEnforcedByTheSchema",
+            "TestSigningKeyStore_F1_08_ReadBackPrivateHalfIsFitToSign",
+            "TestSigningKey_SweepersRacingAHandOverToTheSameKeyRetireOnlyWhatStaysPublished",
+            "TestSigningKeyContour_StandRaisedOverAnExistingDatabase",
+            "TestTokenContour_MintedTokenVerifiesAgainstOurPublishedSet"),
         "./internal/apps/kaname/retention thresholds": (
             "TestRegistryThresholdsAreTheReadersPredicate", "TestRegistryThresholdsFollowPolicyRatherThanACopy"),
         "./internal/repo/kaname/pg/invite_mail_outbox fifo": (
@@ -170,7 +337,21 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
             "TestLeasedInviteMailMigrationRollbackProtectsPendingStamp"),
         "./cmd/kaname wiring": (
             "TestAuditShipperRefusesToStartOnASilencedStream", "Test_InviteMailDrainerConfig_PollsWithoutNotifications",
-            "TestRID11AuditTransport", "TestRID11AuditIdentitySet", "TestRID11AuditSanitizedBytes"),
+            "TestRID11AuditTransport", "TestRID11AuditIdentitySet", "TestRID11AuditSanitizedBytes",
+            "TestSigningKeyCommand_CompromiseTakesTheKeyOutOfTheServedSet",
+            "TestSigningKeyCommand_ForeignWrappingKeyIsNotRunAndTouchesNothing",
+            "TestSigningKeyCommand_OwnLimitEndsAHungStoreWithNoVerdict",
+            "TestSigningKeyCommand_RefusalAfterPartialLeavesTheSignerAlone",
+            "TestSigningKeyCommand_RefusalsLeaveTheServedSetAlone",
+            "TestSigningKeyCommand_RepeatAfterPartialNamesTheReplacement",
+            "TestSigningKeyCommand_RepeatUnderAConcurrentSignerNamesItAndDoesNotClaimAStoppedService",
+            "TestSigningKeyCommand_RetireEndedByItsLimitRetiresTheKeyItGenerated",
+            "TestSigningKeyCommand_RetireKeepsTheKeyInTheServedSet",
+            "TestSigningKeyMaintenancePass_ObservesAndRemovesWhileRotationWaits",
+            "TestSigningKeyMaintenancePass_RotatesBeforeTheDeclaredTerm",
+            "TestSigningKeyMaintenancePass_TheNextPassRetiresAKeyStrandedBeforeItsHandOver",
+            "TestStartSigningKeyMaintenance_DeadlineLeavesUnfinishedHandoverForSweep",
+            "TestStartSigningKeyMaintenance_FirstPassRunsAtStart"),
         "./internal/check ordering": (
             "TestEveryDrainedQueueDeclaresItsOrdering", "TestEveryQueueOfTheSchemaIsAccountedFor",
             "TestInviteMailDrainRecognizesItsRecipientPartition", "TestCommutativeDrainExemptionsHaveSubject",
@@ -304,6 +485,33 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert evidence["if"] == "matrix.half == 'entry'" and not evidence.get("continue-on-error")
     assert evidence["with"]["if-no-files-found"] == "error"
     assert steps.index(seed) < steps.index(entry) < steps.index(logs) < steps.index(session) < steps.index(evidence)
+
+
+@pytest.mark.parametrize("profile,action,required", [
+    ("cnpg", "legacy-upgrade", ("K07 Kind cnpg signing legacy", "R01 Kind legacy response review")),
+    ("cnpg", "mixed-version", ("K07 Kind cnpg signing compatible", "R07 Kind compatible response review")),
+    ("cnpg-ha", "test", ("K07 Kind cnpg-ha signing pod-stop", "K07 Kind cnpg-ha signing primary-failover",
+                         "R07 Kind cnpg-ha response review")),
+    ("external", "test", ("K07 Kind external signing restore", "R07 Kind external response review")),
+])
+def test_kind_requires_each_checked_transition_once(profile, action, required):
+    sha = "a" * 40
+    records = [f"2026-12-26T09:20:00Z [{profile} {sha}] {name} revision={sha} checked=1\n" for name in required]
+
+    def check(content):
+        completed = subprocess.run(
+            [sys.executable, str(ROOT / "operator/test/kind/check-phases.py"), action],
+            input=content, capture_output=True, text=True,
+            env={**os.environ, "KANAME_KIND_PROFILE": profile, "GITHUB_SHA": sha})
+        assert completed.stdout == content
+        return completed.returncode == 0
+
+    assert check("unrelated\n" + "".join(records))
+    assert not check("")
+    for record in records:
+        assert not check("".join(line for line in records if line != record))
+        assert not check("".join(records) + record)
+    assert not check("".join(records).replace(f"revision={sha}", "revision=" + "b" * 40))
 
 
 def test_every_kind_job_compares_image_ids_with_the_same_docker_store(own_job):

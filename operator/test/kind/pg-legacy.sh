@@ -4,7 +4,13 @@
 
 # shellcheck disable=SC2154 # product.sh supplies the isolated Kind context and helpers.
 
+# shellcheck source=operator/test/kind/pg-response-review.sh
+source "$fixtures/pg-response-review.sh"
+# shellcheck source=operator/test/kind/pg-signing-retirement.sh
+source "$fixtures/pg-signing-retirement.sh"
+
 readonly pg_legacy_name=kaname-legacy
+readonly pg_legacy_sha=11f85319450cc1cf8231a2a40008a89f33550221
 readonly pg_legacy_finalizer=kind.kaname.cloud/observe-delivery-drain
 
 pg_legacy_admin() {
@@ -58,6 +64,110 @@ pg_legacy_readyz() {
       any(.dependencies[]?; .name == "schema-version" and .status == "down") and
       all(.dependencies[]?; .name != "database")' "$legacy_dir/readiness.json" >/dev/null
   fi
+}
+
+pg_legacy_livez() {
+  local port=$1 host="$pg_legacy_name-internal.kaname.svc.cluster.local"
+  test "$(curl -sS --max-time 8 --cacert "$legacy_dir/pki/ca.crt" --noproxy "$host" \
+    --resolve "$host:$port:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$host:$port/healthz")" = 200
+}
+
+pg_legacy_review_lock() {
+  local stage=$1 id="op_kind_review_${run}_$1" age="-235 seconds" seed
+  [[ $run =~ ^[a-f0-9]{12}$ && $stage =~ ^(pre|post|neighbor|repeat)$ ]] || return 1
+  # The retired image has a four-minute settlement period. Leave its row
+  # briefly ineligible so the independent session can lock it before a tick.
+  if [[ $stage == neighbor || $stage == repeat ]]; then age='-25 hours'; fi
+  seed="INSERT INTO kaname.operations
+    (id,description,created_at,modified_at,done,response_type,response_data)
+    VALUES ('$id','synthetic kind response',clock_timestamp()-interval '26 hours',
+      clock_timestamp()+interval '$age',true,'$pg_response_type',decode('$pg_response_staged','hex'));"
+  if [[ $stage == pre || $stage == post ]]; then
+    response_hold_app="kaname-ci-review-$run-$stage"
+    pg_response_hold_start "$legacy_primary" "$response_hold_app" \
+      "SELECT id FROM kaname.operations WHERE id='$id' FOR NO KEY UPDATE" "$seed"
+  else
+    pg_legacy_admin "$seed" 2>/dev/null
+  fi
+}
+
+pg_legacy_review_held() {
+  local mode=$1
+  test "$(pg_legacy_admin "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_stat_activity a USING(pid)
+    WHERE l.relation='kaname.operations'::regclass AND l.locktype='relation' AND l.mode='$mode' AND l.granted
+      AND a.datname=current_database() AND a.application_name='$response_hold_app' AND a.wait_event='PgSleep');")" = t
+}
+
+pg_legacy_review_update_waiting() {
+  test "$(pg_legacy_admin "SELECT EXISTS (SELECT FROM pg_stat_activity a
+    JOIN pg_stat_activity holder ON holder.pid=ANY(pg_blocking_pids(a.pid))
+    WHERE a.datname=current_database() AND a.usename='kaname_runtime' AND a.wait_event_type='Lock'
+      AND host(a.client_addr) IN (SELECT jsonb_array_elements_text('$legacy_ips'::jsonb))
+      AND a.query='UPDATE \"kaname\".\"operations\" SET response_data = \$2 WHERE id = \$1'
+      AND holder.application_name='$response_hold_app' AND holder.wait_event='PgSleep');")" = t
+}
+
+pg_legacy_review_release() {
+  pg_response_hold_release pg_legacy_admin "$response_hold_app" || return
+  wait "$response_hold_pid" 2>/dev/null || true
+  response_hold_pid=''
+  response_hold_app=''
+}
+
+pg_legacy_review_bytes() {
+  local stage=$1 body=$2 mark=$3 predicate
+  [[ $run =~ ^[a-f0-9]{12}$ && $stage =~ ^(pre|post|neighbor|repeat)$ ]] || return 1
+  case "$mark" in
+    original) predicate=true ;;
+    absent) predicate='ROW(secret_response_state,secret_response_id,secret_response_type,secret_response_at,secret_response_hash) IS NULL' ;;
+    checked) predicate='secret_response_state=1 AND secret_response_id=id AND secret_response_type=response_type
+      AND secret_response_at=modified_at AND secret_response_hash=sha256(response_data)' ;;
+    *) return 1 ;;
+  esac
+  test "$(pg_legacy_admin "SELECT done AND response_type='$pg_response_type' AND ($predicate)
+    AND response_data=decode('$body','hex') FROM kaname.operations WHERE id='op_kind_review_${run}_$stage';" 2>/dev/null)" = t
+}
+
+pg_legacy_review_pending_rows() {
+  pg_legacy_review_bytes pre "$pg_response_open" absent &&
+    pg_legacy_review_bytes post "$pg_response_open" absent &&
+    pg_legacy_review_bytes neighbor "$pg_response_staged" absent
+}
+
+pg_legacy_review_completed() {
+  local stage
+  for stage in pre post neighbor; do
+    pg_legacy_review_bytes "$stage" "$pg_response_open" checked || return
+  done
+  test "$(pg_legacy_admin 'SELECT leased AND NOT pending AND NOT response_review_pending FROM kaname.delivery_protocol WHERE singleton;')" = t
+}
+
+pg_legacy_review_snapshot() {
+  pg_legacy_admin "SELECT jsonb_agg(jsonb_build_array(id, xmin::text, extract(epoch FROM modified_at),
+    encode(response_data,'hex'),secret_response_state,secret_response_id,secret_response_type,
+    extract(epoch FROM secret_response_at),encode(secret_response_hash,'hex')) ORDER BY id)
+    FROM kaname.operations WHERE id IN ('op_kind_review_${run}_pre','op_kind_review_${run}_post','op_kind_review_${run}_neighbor');"
+}
+
+pg_legacy_review_sessions_gone() {
+  test "$(pg_legacy_admin "SELECT NOT EXISTS (SELECT FROM pg_stat_activity
+    WHERE datname=current_database() AND usename='kaname_runtime'
+      AND (host(client_addr) IN (SELECT jsonb_array_elements_text('$legacy_ips'::jsonb))
+        OR application_name NOT LIKE 'kaname-review:%'));")" = t
+}
+
+pg_legacy_review_rollback() {
+  local ddl
+  ddl=$(awk '/^ALTER TABLE kaname.delivery_protocol/{exit} {print}' \
+    "$repo/internal/migrations/20261227030000_operation_response_review.sql") || return
+  response_hold_app="kaname-ci-review-$run-pre"
+  pg_response_hold_start "$legacy_primary" "$response_hold_app" "$ddl
+    INSERT INTO public.goose_db_version(version_id,is_applied) VALUES (20261227030000,true)"
+  pg_wait 20 'the uncommitted response review DDL' pg_legacy_review_held AccessExclusiveLock || return
+  pg_legacy_livez "$old_ready_port" && pg_legacy_readyz "$old_ready_port" 200 || return
+  pg_legacy_review_release || return
+  pg_legacy_migrations "$artifact/previous-migrations.txt" &&
+    pg_legacy_livez "$old_ready_port" && pg_legacy_readyz "$old_ready_port" 200
 }
 
 pg_legacy_register() (
@@ -209,7 +319,7 @@ pg_legacy_retirement_witness() {
 pg_legacy_paused_cutover() {
   local expected=${1:-} generation
   generation=$(pg_legacy_admin "SELECT generation::text FROM kaname.delivery_protocol
-    WHERE singleton AND pending AND NOT leased;" 2>/dev/null) || return
+    WHERE singleton AND pending AND NOT leased AND response_review_pending;" 2>/dev/null) || return
   [[ $generation =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && ( -z $expected || $generation == "$expected" ) ]] || return
   kn get "kanameinstallation/$pg_legacy_name" -o json | jq -e '
     .status | (.deliveryGeneration // "") == "" and (.deliveryDatabase // "") == "" and
@@ -222,7 +332,8 @@ pg_legacy_terminated_and_draining() {
     .items | length == 1 and .[0].metadata.name == $pod and .[0].metadata.deletionTimestamp != null and
     any(.[0].status.containerStatuses[]?; .name=="kaname" and .state.terminated != null)' >/dev/null || return
   kn get "kanameinstallation/$pg_legacy_name" -o json |
-    jq -e '.metadata.generation as $g | any(.status.conditions[]?;
+    jq -e '.metadata.generation as $g | (.status.previousProcessesChallenge // "") == "" and
+      (.status.deliveryHandoff == null) and any(.status.conditions[]?;
       .type=="DeliveryReady" and .observedGeneration==$g and .status=="False" and .reason=="DeliveryDraining")' >/dev/null
 }
 
@@ -316,18 +427,31 @@ pg_legacy_manual_pause() {
   [[ $old =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]] || return
   pg_legacy_admin "BEGIN; SET LOCAL ROLE kaname_migrator;
     UPDATE kaname.delivery_protocol SET pending=false,generation=gen_random_uuid()
-      WHERE singleton AND pending AND NOT leased AND generation='$old'::uuid
+      WHERE singleton AND pending AND NOT leased AND response_review_pending AND generation='$old'::uuid
       RETURNING generation; COMMIT;"
 }
 
 pg_legacy_still_paused() {
-  test "$(pg_legacy_admin "SELECT NOT leased AND NOT pending AND generation='$paused_generation'::uuid
+  test "$(pg_legacy_admin "SELECT NOT leased AND NOT pending AND response_review_pending AND generation='$paused_generation'::uuid
     FROM kaname.delivery_protocol WHERE singleton;")" = t || return
   kn get "kanameinstallation/$pg_legacy_name" -o json | jq -e '
     .metadata.generation as $g | .status |
+    (.previousProcessesChallenge // "") == "" and .deliveryHandoff == null and
     (.deliveryGeneration // "") == "" and (.deliveryDatabase // "") == "" and
     any(.conditions[]?; .type=="DeliveryReady" and .observedGeneration==$g and
       .status=="False" and .reason=="DeliveryPaused")' >/dev/null
+}
+
+pg_legacy_paused_after_replacement() {
+  local baseline=$1 deployment pods
+  pg_legacy_still_paused || return
+  deployment=$(kn get "deploy/$pg_legacy_name-api" -o json) || return
+  pods=$(api_pods_for_current_revision "$legacy_uid" "$deployment") || return
+  jq -e --argjson baseline "$baseline" '
+    .items | length==2 and all(.[]; .metadata.uid as $uid |
+      ($baseline | index($uid)) == null and
+      any(.status.containerStatuses[]?; .name=="kaname" and .ready))
+  ' <<< "$pods" >/dev/null
 }
 
 pg_legacy_reply_lost() {
@@ -359,7 +483,7 @@ pg_legacy_resolve_reply() {
   test "$(pg_legacy_admin "BEGIN; SET LOCAL ROLE kaname_migrator;
     WITH paused AS MATERIALIZED (
       SELECT singleton FROM kaname.delivery_protocol
-      WHERE singleton AND NOT pending AND NOT leased AND generation='$paused_generation'::uuid FOR UPDATE NOWAIT)
+      WHERE singleton AND NOT pending AND NOT leased AND response_review_pending AND generation='$paused_generation'::uuid FOR UPDATE NOWAIT)
     UPDATE kaname.invite_mail_outbox m SET sent_at='$receipt'::timestamptz
       FROM paused WHERE m.id=$uncertain_mail AND m.event_type='mail.verification.send'
         AND m.payload->>'to'='$uncertain' AND m.sent_at IS NULL
@@ -372,11 +496,48 @@ pg_legacy_resolve_reply() {
 pg_legacy_resume() {
   pg_legacy_admin "BEGIN; SET LOCAL ROLE kaname_migrator;
     UPDATE kaname.delivery_protocol SET pending=true,generation=gen_random_uuid()
-      WHERE singleton AND NOT pending AND NOT leased AND generation='$paused_generation'::uuid
+      WHERE singleton AND NOT pending AND NOT leased AND response_review_pending AND generation='$paused_generation'::uuid
       RETURNING generation; COMMIT;"
 }
 
+pg_legacy_owner_challenge() {
+  kn get "kanameinstallation/$pg_legacy_name" -o json | jq -er --arg uid "$legacy_uid" '
+    .metadata.generation as $g | select(.metadata.uid==$uid and .metadata.deletionTimestamp==null) |
+    select(.status.deliveryHandoff == null and (.status.deliveryGeneration // "") == "") |
+    select(any(.status.conditions[]?; .type=="Ready" and .observedGeneration==$g and
+      .status=="False" and .reason=="PreviousProcessesUnconfirmed")) |
+    .status.previousProcessesChallenge | strings | select(test("^[a-f0-9]{96}$"))'
+}
+
+# Only this isolated fixture witnessed the old processes terminate and owns all
+# external workers. A production controller cannot make that decision for the owner.
+pg_legacy_confirm_isolation() {
+  local proof patch
+  pg_wait 150 'the owner decision after the current rollout' pg_legacy_owner_challenge >/dev/null
+  proof=$(pg_legacy_owner_challenge)
+  pg_mixed_image_retired "$legacy_uid" "$legacy_image"
+  pg_legacy_review_sessions_gone
+  pg_legacy_paused_cutover "$generation" >/dev/null
+  pg_legacy_review_pending_rows
+  pg_legacy_queued "$legacy_carry"
+  pg_legacy_queued "$pending"
+  test "$(pg_signing_snapshot pg_legacy_admin "$signing_old,$signing_pending")" = "$signing_before"
+  patch=$(kn get "kanameinstallation/$pg_legacy_name" -o json |
+    jq -ce --arg uid "$legacy_uid" --arg challenge "$proof" '
+      select(.metadata.uid==$uid and .status.previousProcessesChallenge==$challenge) |
+      [{op:"test",path:"/metadata/uid",value:$uid},
+       {op:"test",path:"/status/previousProcessesChallenge",value:$challenge},
+       {op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
+       {op:"add",path:"/metadata/annotations",value:((.metadata.annotations // {})+
+         {"install.kaname.cloud/previous-processes-isolated":$challenge})}]')
+  kn patch "kanameinstallation/$pg_legacy_name" --type=json -p "$patch" >/dev/null
+}
+
 pg_legacy_cleanup() {
+  rm -f -- "$legacy_dir/k07-issue.json"
+  if [[ -n $response_hold_pid ]]; then
+    pg_legacy_review_release 2>/dev/null || kill "$response_hold_pid" 2>/dev/null || true
+  fi
   if [[ -n $legacy_mailbox ]]; then
     curl -fsS --max-time 5 -X POST "$legacy_mailbox/drop-ack" >/dev/null 2>&1 || true
     curl -fsS --max-time 5 -X POST "$legacy_mailbox/speak" >/dev/null 2>&1 || true
@@ -399,12 +560,15 @@ pg_verify_legacy_upgrade() (
   # shellcheck disable=SC2034 # forward and cleanup_forwards use this local array.
   local -a pair forwards=()
   mapfile -t pair < "$artifact/pair.txt"
-  [[ ${#pair[@]} == 3 && ${pair[0]} == "$revision" && ${pair[1]} =~ ^[a-f0-9]{40}$ && ${pair[1]} != "$revision" ]]
+  [[ ${#pair[@]} == 3 && ${pair[0]} == "$revision" && ${pair[1]} == "$pg_legacy_sha" && ${pair[1]} != "$revision" ]]
+  test "$(wc -l < "$artifact/previous-migrations.txt")" = 180
   local legacy_image="kaname:${pair[1]}" legacy_uid legacy_primary legacy_dir legacy_auth
-  local legacy_mailbox='' legacy_lock_pid='' legacy_old_pod='' legacy_carry legacy_carry_audit
+  local legacy_mailbox='' legacy_lock_pid='' legacy_old_pod='' legacy_carry legacy_carry_audit legacy_ips
+  local response_hold_pid='' response_hold_app='' response_completed
+  local signing_old signing_peer signing_pending signing_before signing_first signing_start signing_new
   local uncertain uncertain_mail uncertain_audit lost_before paused_generation
   local old_ready_port old_image_id new_image_id database_before run baseline pending generation snapshot sample initial_refusals
-  local carry_mail pending_mail pending_audit carry_stamp pending_stamp worker new_pod pending_revision
+  local carry_mail pending_mail pending_audit carry_stamp pending_stamp worker new_pod pending_revision pending_pods
   test "$(docker image inspect --format '{{.Id}}' "$legacy_image")" = "${pair[2]}"
   test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$legacy_image")" = "${pair[1]}"
   kind load docker-image --name "$cluster" "$legacy_image"
@@ -437,7 +601,8 @@ pg_verify_legacy_upgrade() (
   legacy_carry="aa-legacy-$run-carry@kaname.example.test"
   pending="aa-legacy-$run-pending@kaname.example.test"
   legacy_auth="kaname-ci-legacy-$run-auth"
-  pg_legacy_register "$legacy_old_pod" "$baseline"
+  pg_signing_seed_client pg_legacy_admin "$run"
+  pg_signing_legacy_http register "$legacy_old_pod" "$legacy_old_pod" ''
   pg_wait 75 'legacy SMTP acceptance and audit receipt' pg_legacy_delivered "$baseline" "$legacy_image"
   pg_legacy_lose_reply
   pg_legacy_delay_carry_audit
@@ -453,9 +618,30 @@ pg_verify_legacy_upgrade() (
   pg_legacy_mail_received "$legacy_carry" 0
   forward "pod/$legacy_old_pod" 9095
   old_ready_port=$forward_port
+  pg_legacy_livez "$old_ready_port"
   pg_legacy_readyz "$old_ready_port" 200
+  legacy_ips=$(pg_mixed_image_pods "$legacy_uid" "$legacy_image" | jq -ce '
+    [.items[].status.podIP] | select(length == 2 and all(.[]; type == "string" and test("^[0-9.]+$")))')
+  # Check the historical process's actual settlement interval before staging.
+  kn logs "$legacy_old_pod" -c kaname | jq -Rne 'reduce (inputs | fromjson?) as $record (false;
+    . or ($record.msg=="one-shot credential backstop started" and $record.settled_after=="4m0s"))' >/dev/null
+  pg_legacy_review_rollback
+  pg_legacy_review_lock pre
+  pg_wait 10 'the held legacy response before DDL' pg_legacy_review_held RowShareLock
+  pg_wait 68 'the original legacy UPDATE before DDL' pg_legacy_review_update_waiting
+  pg_legacy_review_bytes pre "$pg_response_staged" original
+  pg_legacy_review_release
+  pg_wait 15 'the committed original legacy UPDATE' pg_legacy_review_bytes pre "$pg_response_open" original
   stamp 'The legacy product served registrations on its exact old schema and delivered audit and verification mail'
 
+  signing_start=$SECONDS
+  signing_old=$(pg_signing_active pg_legacy_admin)
+  signing_peer=$(pg_mixed_image_pods "$legacy_uid" "$legacy_image" | jq -er --arg pod "$legacy_old_pod" '
+    .items[] | select(.metadata.name != $pod) | .metadata.name')
+  pg_signing_legacy_http previous "$legacy_old_pod" "$signing_peer" "$signing_old"
+  test "$(pg_legacy_admin "SELECT to_regprocedure('kaname.guard_signing_retirement_v1()') IS NULL;")" = t
+  signing_pending="kind-k07-$run-legacy"
+  pg_signing_seed_retired pg_legacy_admin "$signing_pending"
   pg_legacy_retirement_witness true
   pg_legacy_auth_hold
   pg_wait 25 'the legacy upgrade AUTH lock' pg_legacy_auth_held
@@ -463,7 +649,27 @@ pg_verify_legacy_upgrade() (
   pg_wait 130 'the real pre-protocol database migration and waiting initializer' pg_legacy_migrated_under_auth_hold "$artifact/migrations.txt"
   generation=$(pg_legacy_paused_cutover)
   pg_legacy_auth_held
+  pg_legacy_livez "$old_ready_port"
   pg_legacy_readyz "$old_ready_port" 503
+  pg_signing_protection pg_legacy_admin
+  signing_before=$(pg_signing_snapshot pg_legacy_admin "$signing_old,$signing_pending")
+  jq -e --arg active "$signing_old" --arg retired "$signing_pending" '
+    keys == ([$active,$retired] | sort) and .[$active].state=="ACTIVE" and
+    (.[$retired] | .state=="RETIRED" and .seen==null and .xid==null and .removed==null)
+  ' <<< "$signing_before" >/dev/null
+  pg_signing_probe observe pg_legacy_admin "$signing_pending" ''
+  pg_signing_probe remove pg_legacy_admin "$signing_pending" ''
+  test "$(pg_signing_snapshot pg_legacy_admin "$signing_old,$signing_pending")" = "$signing_before"
+  pg_legacy_review_lock neighbor
+  pg_legacy_review_lock post
+  pg_wait 10 'the held legacy response after committed DDL' pg_legacy_review_held RowShareLock
+  pg_wait 68 'the original legacy UPDATE after committed DDL' pg_legacy_review_update_waiting
+  pg_legacy_paused_cutover "$generation" >/dev/null
+  pg_legacy_review_bytes post "$pg_response_staged" absent
+  pg_legacy_review_release
+  pg_wait 15 'the committed legacy UPDATE on the current schema' pg_legacy_review_bytes post "$pg_response_open" absent
+  pg_legacy_review_pending_rows
+  pg_legacy_auth_held
   stamp 'The same running legacy API refused the new schema while current initialization held before completion'
   pg_legacy_release_auth
   wait "$legacy_lock_pid" || true
@@ -474,7 +680,12 @@ pg_verify_legacy_upgrade() (
   pending_revision=$(kn get "deploy/$pg_legacy_name-api" -o json | jq -er '
     .spec.template.metadata.annotations["install.kaname.cloud/revision"] | select(length > 0)')
   pg_legacy_paused_cutover "$generation" >/dev/null
+  pg_legacy_review_pending_rows
+  pg_response_permissions pg_legacy_admin
   new_pod=$(pg_mixed_ready_pod "$legacy_uid" "$product_image" | jq -er '.items[0].metadata.name')
+  forward "pod/$new_pod" 9095
+  pg_legacy_livez "$forward_port"
+  pg_legacy_readyz "$forward_port" 200
   pg_legacy_register "$new_pod" "$pending"
   snapshot=$(pg_legacy_snapshot "$pending")
   pending_audit=$(jq -er '.audit | select(test("^evt_[A-Za-z0-9]+$"))' <<< "$snapshot")
@@ -500,15 +711,23 @@ pg_verify_legacy_upgrade() (
   pg_wait 20 'removal of the test retirement witness' pg_legacy_retirement_witness false
   pg_wait 75 'the last legacy Pod to retire' pg_mixed_image_retired "$legacy_uid" "$legacy_image"
   legacy_old_pod=''
+  pg_wait 25 'all original legacy runtime connections to retire' pg_legacy_review_sessions_gone
+  pg_legacy_review_pending_rows
+  pending_pods=$(pg_mixed_image_pods "$legacy_uid" "$product_image" | jq -ce '
+    [.items[].metadata.uid] | select(length==2 and all(.[]; length>0))')
   kn patch "kanameinstallation/$pg_legacy_name" --type=merge -p '{"spec":{"restartToken":"legacy-manual-pause"}}' >/dev/null
-  pg_wait 150 'the owner pause after replacement of all original pods' pg_legacy_still_paused
+  pg_wait 150 'the owner pause after both current pods were replaced' pg_legacy_paused_after_replacement "$pending_pods"
   pg_legacy_queued "$legacy_carry"
   pg_legacy_queued "$pending"
   pg_legacy_resolve_reply
+  pg_legacy_review_pending_rows
   test "$(pg_legacy_admin "SELECT count(*) FROM kaname.invite_mail_outbox WHERE sent_at IS NULL;")" = 2
+  test "$(pg_signing_snapshot pg_legacy_admin "$signing_old,$signing_pending")" = "$signing_before"
+  signing_first=$(pg_signing_now pg_legacy_admin)
   generation=$(pg_legacy_resume)
   [[ $generation =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ && $generation != "$paused_generation" ]]
   kn patch "kanameinstallation/$pg_legacy_name" --type=merge -p '{"spec":{"restartToken":"legacy-owner-resume"}}' >/dev/null
+  pg_legacy_confirm_isolation
   stamp 'Manual pause survived retirement and restart until the owner verified the unique relay receipt'
   pg_wait 100 'the carried mail to obtain a real lease' pg_legacy_mail_stamp "$carry_mail" true >/dev/null
   pg_wait 35 'the pending mail to obtain a real lease' pg_legacy_mail_stamp "$pending_mail" true >/dev/null
@@ -532,10 +751,30 @@ pg_verify_legacy_upgrade() (
     .spec.template.metadata.annotations["install.kaname.cloud/revision"] | strings | length > 0 and . != $prior' >/dev/null
   kn get "kanameinstallation/$pg_legacy_name" -o json | jq -e '
     .status | (.deliveryGeneration // "") == "" and (.deliveryDatabase // "") == "" and
+    (.previousProcessesChallenge // "") == "" and
     any(.conditions[]?; .type=="DeliveryReady" and .status=="True" and .reason=="LeasedDelivery")' >/dev/null
   test "$(pg_legacy_admin "SELECT generation::text='$generation' AND leased AND NOT pending
     FROM kaname.delivery_protocol WHERE singleton;")" = t
   pg_wait 30 'both durable database ACKs without unresolved delivery attempts' pg_legacy_acknowledged
+  pg_wait 75 'the old signing retirement to be observed after issuer retirement' \
+    pg_signing_observed "$signing_before" "$signing_pending" "$signing_first" pg_legacy_admin
+  pg_signing_probe remove pg_legacy_admin "$signing_pending" ''
+  new_pod=$(pg_mixed_ready_pod "$legacy_uid" "$product_image" | jq -er '.items[0].metadata.name')
+  signing_peer=$(pg_mixed_image_pods "$legacy_uid" "$product_image" | jq -er --arg pod "$new_pod" '
+    .items[] | select(.metadata.name != $pod and .metadata.deletionTimestamp == null and
+      any(.status.conditions[]?; .type=="Ready" and .status=="True")) | .metadata.name')
+  pg_signing_retire "$new_pod" "$signing_old"
+  signing_new=$(pg_signing_active pg_legacy_admin)
+  pg_signing_check_rotation pg_legacy_admin "$signing_old" "$signing_new"
+  pg_signing_legacy_http current "$new_pod" "$signing_peer" "$signing_new"
+  pg_signing_probe remove pg_legacy_admin "$signing_old" ''
+  stamp "K07 Kind cnpg signing legacy revision=$revision previous=${pair[1]} issuance_http=200 peer_verification_http=200 transitions=1 observed=1 early_removal_rows=0 duration_s=$((SECONDS-signing_start))"
+  pg_wait 68 'three version-bound response decisions after automatic activation' pg_legacy_review_completed
+  response_completed=$(pg_legacy_review_snapshot)
+  pg_legacy_review_lock repeat
+  pg_wait 68 'a subsequent product sweep with an eligible control' pg_legacy_review_bytes repeat "$pg_response_open" checked
+  test "$(pg_legacy_review_snapshot)" = "$response_completed"
+  stamp "R01 Kind legacy response review revision=$revision previous=${pair[1]} pre_ddl_update=1 post_ddl_update=1 held_until_retired=true manual_pause=true resumed=true checked=3 unchanged_on_repeat=3"
   pg_legacy_mail_received "$uncertain" 1
   pg_legacy_snapshot "$uncertain" | jq -e '.mailSent and .auditSent' >/dev/null
   pg_legacy_mail_received "$legacy_carry" 1 "$carry_stamp"

@@ -14,12 +14,14 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/migratorcli"
+	"github.com/PRO-Robotech/corelib/tokenpolicy"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 const (
-	deliveryProtocolVersion = 20261226215000
-	deliveryFenceVersion    = 20261227010000
+	deliveryProtocolVersion       = 20261226215000
+	deliveryFenceVersion          = 20261227010000
+	userUnblockReservationVersion = 20261227050000
 )
 
 // Goose and both lineage checks read the ledger before the transactional
@@ -56,6 +58,11 @@ type deliveryRollbackStep struct {
 }
 
 var deliveryRollbackSteps = []deliveryRollbackStep{
+	// A targeted rollback past the reservation change must not revert its
+	// two catalog pins before the delivery and key preflights have passed.
+	{userUnblockReservationVersion, "20261227050000_user_unblock_effect_reservation.sql", nil},
+	{20261227040000, "20261227040000_signing_retirement_observation.sql", []string{"token_signing_keys"}},
+	{20261227030000, "20261227030000_operation_response_review.sql", []string{"operations", "delivery_protocol"}},
 	{20261227020000, "20261227020000_recovery_address_generation.sql", []string{"recovery_dispatch", "users"}},
 	{deliveryFenceVersion, "20261227010000_delivery_fence.sql", []string{
 		"delivery_protocol", "audit_outbox", "audit_delivery", "invite_mail_outbox", "invite_mail_delivery",
@@ -74,6 +81,8 @@ var deliveryRollbackTables = []struct {
 	name string
 	debt string
 }{
+	{"operations", ""},
+	{"token_signing_keys", ""},
 	{"delivery_protocol", ""},
 	{"audit_outbox", ""},
 	{"audit_delivery", "resolve outstanding audit attempts before rollback"},
@@ -152,7 +161,8 @@ func (f deliveryRollbackFS) Open(name string) (fs.File, error) {
 	}
 	var result bytes.Buffer
 	result.Write(head)
-	f.writeDeliveryRollbackPreflight(&result, oldest, versions, tables, removeFence)
+	f.writeDeliveryRollbackPreflight(&result, oldest, versions, tables, removeFence,
+		deliveryRollbackSteps[first].version == userUnblockReservationVersion)
 	result.Write(bodies.Bytes())
 	return &migrationSourceFile{Reader: bytes.NewReader(result.Bytes()), info: migrationSourceInfo{FileInfo: info, size: int64(result.Len())}}, nil
 }
@@ -176,13 +186,27 @@ func transactionalDeliveryMigration(body []byte) bool {
 	return true
 }
 
-func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, oldest int64, versions, affected []string, removeFence bool) {
+func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, oldest int64, versions, affected []string, removeFence, revertUnblockReservation bool) {
 	// An exclusive ledger lock permits status reads and rejects competing writes.
 	// Verify the actual history under the lock before running the generated plan.
 	w.WriteString("SET TRANSACTION ISOLATION LEVEL READ COMMITTED;\n")
 	// NOWAIT covers the listed relations. PostgreSQL also locks dependent
 	// objects during DDL, including the sequence owned by recovery_dispatch.
 	w.WriteString("SET LOCAL lock_timeout = '1s';\n")
+	// The unblock writers enter authority before they take effect relation locks.
+	// Follow that order for the whole group, including the locks taken by preflight.
+	if revertUnblockReservation {
+		w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")
+		w.WriteString(`DO $delivery_authority$
+BEGIN
+    IF NOT pg_catalog.pg_try_advisory_xact_lock(1262569283, 0) THEN
+        RAISE EXCEPTION 'user unblock authority protocol is busy' USING ERRCODE='55P03';
+    END IF;
+END
+$delivery_authority$;
+`)
+		w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
+	}
 	w.WriteString("LOCK TABLE goose_db_version IN EXCLUSIVE MODE NOWAIT;\n")
 	var locks []string
 	for _, table := range deliveryRollbackTables {
@@ -190,7 +214,9 @@ func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, olde
 			locks = append(locks, "kaname."+table.name)
 		}
 	}
-	fmt.Fprintf(w, "LOCK TABLE %s IN ACCESS EXCLUSIVE MODE NOWAIT;\n", strings.Join(locks, ", "))
+	if len(locks) > 0 {
+		fmt.Fprintf(w, "LOCK TABLE %s IN ACCESS EXCLUSIVE MODE NOWAIT;\n", strings.Join(locks, ", "))
+	}
 	w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")
 	fmt.Fprintf(w, `DO $delivery_rollback$
 BEGIN
@@ -206,6 +232,14 @@ BEGIN
 		if table.debt != "" && slices.Contains(affected, table.name) {
 			fmt.Fprintf(w, "    IF EXISTS (SELECT FROM kaname.%s) THEN\n        RAISE EXCEPTION '%s' USING ERRCODE='55000';\n    END IF;\n", table.name, table.debt)
 		}
+	}
+	if slices.Contains(affected, "token_signing_keys") {
+		fmt.Fprintf(w, `    IF EXISTS (SELECT FROM ONLY kaname.token_signing_keys WHERE state='RETIRED'
+               AND (retirement_seen_at IS NULL OR greatest(created_at,activated_at,retired_at,retirement_seen_at)
+                    > clock_timestamp() - interval '%d seconds')) THEN
+        RAISE EXCEPTION 'complete the observed signing key retirement window before rollback' USING ERRCODE='55000';
+    END IF;
+`, tokenpolicy.KeyRemovalGrace/time.Second)
 	}
 	if removeFence {
 		w.WriteString(`    PERFORM pg_catalog.pg_stat_clear_snapshot();

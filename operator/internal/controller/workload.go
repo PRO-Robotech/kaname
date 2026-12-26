@@ -19,6 +19,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
+
+	"github.com/PRO-Robotech/kaname/operator/internal/deliveryhandoff"
 )
 
 const (
@@ -297,6 +299,11 @@ func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
 	initialize.VolumeMounts = append(initialize.VolumeMounts, readOnlyMount("role-writer", roleWriterMount),
 		readOnlyMount(databaseCheckName, databaseCheckPath))
 	container := w.workloadContainer("kaname", "database", "serve", "/usr/local/bin/kaname", "serve")
+	podUID := corev1.EnvVar{Name: deliveryhandoff.PodUIDEnv, ValueFrom: &corev1.EnvVarSource{
+		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.uid"},
+	}}
+	check.Env = append(check.Env, podUID)
+	container.Env = append(container.Env, podUID)
 	if secret := w.authn.Secret; secret != nil && ptr.Deref(secret.Optional, false) {
 		// Kubelet must be able to start db-check before the first key rings
 		// exist. Only the non-secret marker is projected into the migrator.

@@ -124,6 +124,19 @@ def reconciliation_events(log):
 def check_history(log, baseline):
     # A settled pass cannot establish that either worker succeeded under load.
     startup = False
+    # Include reservations that rolled back before a successful retry.
+    for line in log.splitlines():
+        if "signed user unblock" not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (isinstance(row, dict) and
+                row.get("msg") in ("signed user unblock unavailable", "signed user unblock conflict",
+                                   "signed user unblock reservation contention") and
+                row.get("stage") == "effect_reservation" and row.get("sqlstate") == "55P03"):
+            raise VerificationError("при резервировании разблокировки обнаружен SQLSTATE 55P03")
     for row in reconciliation_events(log):
         component, message, error = row["component"], row.get("msg"), str(row.get("err", ""))
         if "SQLSTATE 54000" in error:

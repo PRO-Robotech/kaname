@@ -125,15 +125,9 @@ func (s *installationRun) deliveryActivationSnapshot(ctx context.Context, b deli
 		return denied, err
 	}
 	decision := s.matchDeliveryActivation(deployment, b, approval, request, pods, sets.Items)
-	latest := &KanameInstallation{}
-	if err := s.Reader.Get(ctx, client.ObjectKeyFromObject(s.i), latest); err != nil {
-		return denied, client.IgnoreNotFound(err)
-	}
-	if string(latest.UID) != b.InstallationUID || latest.Generation != b.InstallationGeneration || !latest.DeletionTimestamp.IsZero() ||
-		deliveryhandoff.RestartHash(latest.Spec.RestartToken) != b.RestartHash || latest.Status.DeliveryHandoff == nil ||
-		*latest.Status.DeliveryHandoff != b.Handoff || latest.Status.DeliveryBaseRevision != b.BaseRevision ||
-		latest.Status.DeliveryGeneration != approval.Generation || latest.Status.DeliveryDatabase != approval.Database {
-		return denied, nil
+	current, err := s.currentDeliveryHandoff(ctx, b, approval)
+	if err != nil || !current {
+		return denied, err
 	}
 	return decision, nil
 }
@@ -178,7 +172,8 @@ func (s *installationRun) matchDeliveryActivation(deployment *appsv1.Deployment,
 		active[rs.Name]++
 		decision.Pods = append(decision.Pods, activationVersion(pod))
 	}
-	if !found || len(sources) != int(s.i.replicas()) || deliveryPodCohort(sources) != b.SourcePods {
+	if !found || len(sources) != int(s.i.replicas()) ||
+		deliveryPodCohort(sources, b.PreviousProcessesChallenge != "") != b.SourcePods {
 		return denied
 	}
 	image, err := deployedImage(sources, s.i.replicas())
@@ -187,7 +182,7 @@ func (s *installationRun) matchDeliveryActivation(deployment *appsv1.Deployment,
 	}
 	for index := range sources {
 		evidence, ok := podDeliveryEvidence(&sources[index], image)
-		if !ok || evidence.State != "pending" || evidence.deliveryApproval != approval {
+		if !ok || !evidence.matchesHandoff(approval, b.Handoff) {
 			return denied
 		}
 	}

@@ -32,17 +32,15 @@ func (s secretSweepStore) SweepStrandedSecrets(ctx context.Context, spec secrets
 	res, err := s.inner.SweepStrandedSecrets(ctx, kanamepg.SecretSweepSpec{
 		Targets: targets, Settled: spec.Settled, Window: spec.Window, Limit: spec.Limit,
 	})
-	return secretsweep.Result{Scanned: res.Scanned, Redacted: res.Redacted}, err
+	return secretsweep.Result{Scanned: res.Scanned, Redacted: res.Redacted, NeedsReview: res.NeedsReview}, err
 }
-
-// secretSweepWindow — how far back a sweep looks. The backstop covers a process
-// restart, which is minutes; the bound is what keeps the cost of a sweep
-// independent of the size of the operations table.
-const secretSweepWindow = 24 * time.Hour
 
 // secretSweepMargin preserves the existing settlement threshold for legacy
 // rows. New issuances never rely on the sweeper for one-time delivery.
 const secretSweepMargin = 2 * time.Minute
+
+// Zero covers every settled response still retained by the operations store.
+const secretSweepWindow time.Duration = 0
 
 // secretSweepBatch — rows per response type per sweep.
 const secretSweepBatch = 200
@@ -74,7 +72,7 @@ func startSecretBackstop(ctx context.Context, pool *pgxpool.Pool, cfg config.Con
 	)
 	go sw.Run(ctx)
 	logger.Info("one-shot credential backstop started",
-		"settled_after", settled.String(), "window", secretSweepWindow.String())
+		"settled_after", settled.String(), "batch_per_response_type", secretSweepBatch)
 	return nil
 }
 
@@ -126,9 +124,7 @@ func secretSweepTargets() ([]secretsweep.Target, error) {
 		// `client_secret` — секрет конфиденциального интерактивного клиента
 		// (kaname#405). В тело строки операции он не кладётся ВОВСЕ — тело для
 		// строки собирается без него, — поэтому подметать здесь нечего; запись
-		// стоит как БЭКСТОП против будущего второго пути записи. Предел назван:
-		// подметаются только строки, осевшие дольше льготы плюс запас
-		// (`secretSweepMargin`) и моложе окна (`secretSweepWindow`).
+		// стоит как БЭКСТОП против будущего второго пути записи.
 		{ResponseType: interactiveClientType, Fields: []string{"client_secret"}},
 	}, nil
 }

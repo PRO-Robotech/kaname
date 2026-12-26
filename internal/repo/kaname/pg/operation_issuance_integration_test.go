@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	"github.com/PRO-Robotech/corelib/operations"
@@ -32,9 +33,8 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
-// OH-14. No sweeper runs in this fixture. Check the first committed row
-// before either public read, then check both transports and the history.
-// Assertions never print key material, even on a mismatch.
+// OH-14. Check the first commit, both public transports and history. Repeat
+// the receipt reads at a second server around cleanup of legacy responses.
 func TestOperationTarget_CredentialDelivery(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: PostgreSQL")
@@ -61,7 +61,9 @@ func TestOperationTarget_CredentialDelivery(t *testing.T) {
 		}
 		return nil, errors.New("unexpected target")
 	}
+	var issuer *grpc.Server
 	conn, front := operationWireReader(t, l, repo.PublicResultReads(readable), func(s *grpc.Server) {
+		issuer = s
 		iamv1.RegisterSAKeyServiceServer(s, sakeys.NewHandler(keys, nil, nil))
 		iamv1.RegisterUserTokenServiceServer(s, usertokens.NewHandler(tokens, nil, nil))
 	})
@@ -88,6 +90,13 @@ func TestOperationTarget_CredentialDelivery(t *testing.T) {
 		require.True(t, protojson.Unmarshal(rec.Body.Bytes(), &out) == nil)
 		return &out
 	}
+	type legacyIssuance struct {
+		id      string
+		receipt *operationpb.Operation
+		clean   proto.Message
+		body    *anypb.Any
+	}
+	var saved []legacyIssuance
 	for _, target := range []struct{ kind, id string }{
 		{"iam.serviceAccount", sa}, {"iam.user", l.first.ctx.UserID},
 	} {
@@ -152,7 +161,84 @@ func TestOperationTarget_CredentialDelivery(t *testing.T) {
 					require.True(t, entry.Metadata == nil && proto.Equal(receipt.GetResponse(), entry.GetResponse()))
 				}
 				require.True(t, found)
+
+				legacy := proto.Clone(clean)
+				switch msg := legacy.(type) {
+				case *iamv1.IssueSAKeyResponse:
+					msg.PrivateKeyPem, msg.ClientSecret, msg.Secret = "fixture-private", "fixture-client", "fixture-secret"
+				case *iamv1.IssueUserTokenResponse:
+					msg.PrivateKeyPem, msg.Secret = "fixture-private", "fixture-secret"
+				}
+				body, err := anypb.New(legacy)
+				require.NoError(t, err)
+				saved = append(saved, legacyIssuance{id: direct.Id, receipt: receipt, clean: clean, body: body})
 			})
 		}
+	}
+	require.Len(t, saved, 4)
+	issuer.Stop()
+	second, _ := deliveryProtocolRuntime(t, ctx, pool)
+	secondRepo, err := pg.NewOperationRepo(second, shared.NewTerminalRefusalRepo(operations.NewRepo(second, "kaname")))
+	require.NoError(t, err)
+	secondConn, secondFront := operationWireReader(t, l, secondRepo.PublicResultReads(readable), nil)
+	secondClient := operationpb.NewOperationServiceClient(secondConn)
+	stranger := l.otherPerson(t, "sk7th", 0x728a)
+	strangerBearer := "Bearer " + stranger.at.Token
+	foreignCall := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", strangerBearer))
+
+	checkReaders := func() {
+		t.Helper()
+		for _, row := range saved {
+			query := &operationpb.GetOperationRequest{OperationId: row.id}
+			reply, err := secondClient.Get(call, query)
+			require.NoError(t, err)
+			require.True(t, proto.Equal(row.receipt, reply), "author can recover the same receipt at another server")
+			reply, err = secondClient.Get(foreignCall, query)
+			require.Equal(t, codes.NotFound, status.Code(err))
+			require.Nil(t, reply)
+			for _, actor := range []struct {
+				bearer string
+				code   int
+			}{{bearer, http.StatusOK}, {strangerBearer, http.StatusNotFound}} {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/operations/"+row.id, nil)
+				req.Header.Set("Authorization", actor.bearer)
+				resp := httptest.NewRecorder()
+				secondFront.ServeHTTP(resp, req)
+				require.Equal(t, actor.code, resp.Code)
+				if resp.Code == http.StatusOK {
+					var wire operationpb.Operation
+					require.NoError(t, protojson.Unmarshal(resp.Body.Bytes(), &wire))
+					require.True(t, proto.Equal(row.receipt, &wire))
+				}
+			}
+		}
+	}
+	checkReaders()
+
+	for _, row := range saved {
+		// Simulate the persisted response of a previous writer after checking
+		// the new issuer's first committed, public-only result.
+		_, err := pool.Exec(ctx, `UPDATE kaname.operations
+			SET response_data=$2, modified_at=statement_timestamp()-interval '25 hours' WHERE id=$1`, row.id, row.body.Value)
+		require.NoError(t, err)
+	}
+	checkReaders()
+	targets := saKeySweepTargets(t)
+	targets[0].Fields = append(targets[0].Fields, "secret")
+	userType, err := anypb.New(&iamv1.IssueUserTokenResponse{})
+	require.NoError(t, err)
+	targets = append(targets, pg.SecretSweepTarget{ResponseType: userType.TypeUrl, Fields: []string{"private_key_pem", "secret"}})
+	sweep, err := pg.NewOpsResponseRedactor(second, "kaname").SweepStrandedSecrets(ctx, pg.SecretSweepSpec{
+		Targets: targets, Settled: time.Minute, Limit: 200,
+	})
+	require.NoError(t, err)
+	require.Equal(t, pg.SecretSweepResult{Scanned: 4, Redacted: 4}, sweep)
+	checkReaders()
+	for _, row := range saved {
+		got, err := secondRepo.Get(ctx, row.id)
+		require.NoError(t, err)
+		body, err := got.Response.UnmarshalNew()
+		require.NoError(t, err)
+		require.True(t, proto.Equal(row.clean, body), "legacy response retains the exact public fields")
 	}
 }

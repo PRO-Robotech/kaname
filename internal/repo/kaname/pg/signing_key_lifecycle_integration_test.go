@@ -37,12 +37,12 @@ func TestSigningKey_ReplaceActiveHandsOverOnlyFromTheExpectedSigner(t *testing.T
 	}
 	ctx := context.Background()
 	pool, repo := signingKeyPool(t)
-	cur := seedKey(t, repo, "kaname-rpl-cur", domain.SigningKeyActive)
-	next := seedKey(t, repo, "kaname-rpl-next", domain.SigningKeyPublished)
-	stale := seedKey(t, repo, "kaname-rpl-stale", domain.SigningKeyPublished)
+	cur := seedKey(t, pool, "kaname-rpl-cur", domain.SigningKeyActive)
+	next := seedKey(t, pool, "kaname-rpl-next", domain.SigningKeyPublished)
+	stale := seedKey(t, pool, "kaname-rpl-stale", domain.SigningKeyPublished)
 
 	// Отрицание: ожидается не тот, кто подписывает.
-	err := repo.ReplaceActive(ctx, next.KID, stale.KID, time.Now().UTC())
+	_, err := repo.ReplaceActive(ctx, next.KID, stale.KID, 0)
 	require.ErrorIs(t, err, iamerr.ErrFailedPrecondition)
 	active, err := repo.Active(ctx)
 	require.NoError(t, err)
@@ -52,7 +52,8 @@ func TestSigningKey_ReplaceActiveHandsOverOnlyFromTheExpectedSigner(t *testing.T
 	require.Equal(t, domain.SigningKeyPublished, got.State)
 
 	// Законный близнец: ожидается тот — подпись переходит, прежний выведен.
-	require.NoError(t, repo.ReplaceActive(ctx, next.KID, cur.KID, time.Now().UTC()))
+	_, err = repo.ReplaceActive(ctx, next.KID, cur.KID, 0)
+	require.NoError(t, err)
 	active, err = repo.Active(ctx)
 	require.NoError(t, err)
 	require.Equal(t, next.KID, active.KID)
@@ -75,15 +76,16 @@ func TestSigningKey_RetireWithoutASuccessorIsNotExpressibleForTheSigner(t *testi
 	}
 	ctx := context.Background()
 	pool, repo := signingKeyPool(t)
-	signer := seedKey(t, repo, "kaname-ret-signer", domain.SigningKeyActive)
-	spare := seedKey(t, repo, "kaname-ret-spare", domain.SigningKeyPublished)
+	signer := seedKey(t, pool, "kaname-ret-signer", domain.SigningKeyActive)
+	spare := seedKey(t, pool, "kaname-ret-spare", domain.SigningKeyPublished)
 
-	err := repo.Retire(ctx, signer.KID, time.Now().UTC())
+	_, err := repo.Retire(ctx, signer.KID)
 	require.ErrorIs(t, err, iamerr.ErrFailedPrecondition)
 	require.Equal(t, 1, countActive(t, pool), "вывод подписывающего без преемника не выражается")
 
 	// Законный близнец: опубликованный, не подписывающий ключ выводится.
-	require.NoError(t, repo.Retire(ctx, spare.KID, time.Now().UTC()))
+	_, err = repo.Retire(ctx, spare.KID)
+	require.NoError(t, err)
 	got, err := repo.Get(ctx, spare.KID)
 	require.NoError(t, err)
 	require.Equal(t, domain.SigningKeyRetired, got.State)
@@ -102,21 +104,20 @@ func TestSigningKey_ConcurrentDueRotationsYieldOneSignerAndNoStrandedKey(t *test
 	require.NoError(t, err)
 
 	const lifetime, lead = 48 * time.Hour, time.Hour
-	start := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
-	newKS := func(at time.Time) *signingkeys.Keystore {
+	newKS := func() *signingkeys.Keystore {
 		ks, err := signingkeys.New(signingkeys.Config{
 			Algorithm: domain.SigningAlgES256, KeyLifetime: lifetime,
 			RemovalGrace: tokenpolicy.KeyRemovalGrace, RotationLead: lead,
 			HandoverLimit: time.Minute, StrandedAfter: 2 * time.Minute,
-			Clock: func() time.Time { return at },
 		}, repo, repo, wrapper)
 		require.NoError(t, err)
 		return ks
 	}
-	require.NoError(t, newKS(start).EnsureSigningKey(ctx))
+	require.NoError(t, newKS().EnsureSigningKey(ctx))
 	first, err := repo.Active(ctx)
 	require.NoError(t, err)
-	due := first.NotAfter.Add(-lead)
+	_, err = pool.Exec(ctx, `UPDATE kaname.token_signing_keys SET not_after = clock_timestamp() + interval '30 minutes' WHERE kid = $1`, first.KID)
+	require.NoError(t, err)
 
 	const replicas = 4
 	var (
@@ -126,7 +127,7 @@ func TestSigningKey_ConcurrentDueRotationsYieldOneSignerAndNoStrandedKey(t *test
 		errs    = make([]error, replicas)
 	)
 	for i := 0; i < replicas; i++ {
-		ks := newKS(due)
+		ks := newKS()
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -171,7 +172,6 @@ func TestSigningKey_RetireOfAnUnknownKeyIsNotFound(t *testing.T) {
 		Algorithm: domain.SigningAlgES256, KeyLifetime: 48 * time.Hour,
 		RemovalGrace: tokenpolicy.KeyRemovalGrace, RotationLead: time.Hour,
 		HandoverLimit: time.Minute, StrandedAfter: 2 * time.Minute,
-		Clock: time.Now,
 	}, repo, repo, wrapper)
 	require.NoError(t, err)
 	require.NoError(t, ks.EnsureSigningKey(ctx))

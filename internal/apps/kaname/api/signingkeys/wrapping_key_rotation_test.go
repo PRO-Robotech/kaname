@@ -49,6 +49,7 @@ func wrappingKey(b byte) []byte {
 // корень после смены значения ручки.
 func keystoreOver(t *testing.T, store *memStore, at time.Time, wrapKeys ...[]byte) *signingkeys.Keystore {
 	t.Helper()
+	store.clock = func() time.Time { return at }
 	wrapper, err := keywrap.New(wrapKeys...)
 	require.NoError(t, err)
 	ks, err := signingkeys.New(signingkeys.Config{
@@ -58,7 +59,6 @@ func keystoreOver(t *testing.T, store *memStore, at time.Time, wrapKeys ...[]byt
 		RotationLead:  time.Minute,
 		HandoverLimit: time.Minute,
 		StrandedAfter: 2 * time.Minute,
-		Clock:         fixedClock(at),
 	}, store, store, wrapper)
 	require.NoError(t, err)
 	return ks

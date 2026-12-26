@@ -158,6 +158,8 @@ type SigningKeyRecord struct {
 	RetiredAt         *time.Time
 	RemovedAt         *time.Time
 	CompromisedAt     *time.Time
+	// RetirementSeenAt фиксирует наблюдение уже зафиксированного вывода.
+	RetirementSeenAt *time.Time
 }
 
 // Published — проекция строки в ПУБЛИКУЕМУЮ форму. Единственный переход между
@@ -174,4 +176,12 @@ type PublishedKey struct {
 	KID          KeyID
 	Algorithm    SigningAlgorithm
 	PublicKeyPEM string
+}
+
+// SigningKeySweepChange — зафиксированный переход фонового обслуживания.
+type SigningKeySweepChange struct {
+	KID       KeyID
+	State     SigningKeyState
+	CreatedAt time.Time
+	RetiredAt time.Time
 }

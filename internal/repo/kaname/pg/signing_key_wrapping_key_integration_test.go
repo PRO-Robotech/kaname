@@ -53,7 +53,6 @@ func bootIAM(t *testing.T, ctx context.Context, dsn string, wrapKey byte, clock 
 		RotationLead:  time.Minute,
 		HandoverLimit: time.Minute,
 		StrandedAfter: 2 * time.Minute,
-		Clock:         clock,
 	}, repo, repo, wrapper)
 	require.NoError(t, err)
 

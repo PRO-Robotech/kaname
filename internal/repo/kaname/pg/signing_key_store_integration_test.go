@@ -52,19 +52,12 @@ func TestSigningKeyStore_F1_08_ReadBackPrivateHalfIsFitToSign(t *testing.T) {
 	require.NoError(t, err)
 
 	now := time.Now().UTC().Truncate(time.Second)
-	rec := domain.SigningKeyRecord{
-		KID:               "kaname-f108",
-		Algorithm:         domain.SigningAlgRS256,
-		State:             domain.SigningKeyPublished,
-		PublicKeyPEM:      material.PublicKeyPEM,
-		PrivateKeyWrapped: wrapped,
-		CreatedAt:         now,
-		NotAfter:          now.Add(90 * 24 * time.Hour),
-	}
-	require.NoError(t, repo.Insert(ctx, rec))
+	key := domain.PublishedKey{KID: "kaname-f108", Algorithm: domain.SigningAlgRS256, PublicKeyPEM: material.PublicKeyPEM}
+	_, err = repo.Publish(ctx, key, wrapped, 90*24*time.Hour)
+	require.NoError(t, err)
 
 	// When — тот же процесс читает ключ обратно.
-	got, err := repo.Get(ctx, rec.KID)
+	got, err := repo.Get(ctx, key.KID)
 	require.NoError(t, err)
 
 	// Then — приватная половина восстанавливается И ПРИГОДНА К ПОДПИСИ.

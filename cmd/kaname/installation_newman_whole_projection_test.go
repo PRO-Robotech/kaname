@@ -127,6 +127,24 @@ func rid09PrimaryValue[T any](t *testing.T, r rid09PrimaryRow, key string) T {
 }
 func rid09PrimaryRows(t *testing.T, ctx context.Context, tx pgx.Tx, table string) []rid09PrimaryRow {
 	t.Helper()
+	rows := rid09PrimaryRawRows(t, ctx, tx, table)
+	if table == "operations" {
+		for i, row := range rows {
+			_, valid := ridOperationSweepState(row)
+			require.True(t, valid, "operation response check must match its retained response")
+			rows[i] = ridOperationComparisonRow(row)
+		}
+		// The raw SQL order can change with the state of a check. Order by
+		// identity for stable equality of the projected operation rows.
+		slices.SortFunc(rows, func(a, b rid09PrimaryRow) int {
+			return strings.Compare(string(a["id"]), string(b["id"]))
+		})
+	}
+	return rows
+}
+
+func rid09PrimaryRawRows(t *testing.T, ctx context.Context, tx pgx.Tx, table string) []rid09PrimaryRow {
+	t.Helper()
 	return rid09PrimaryJSONRows(t, ctx, tx, table, "SELECT to_jsonb(r) FROM "+pgx.Identifier{"kaname", table}.Sanitize()+" r ORDER BY to_jsonb(r)::text")
 }
 

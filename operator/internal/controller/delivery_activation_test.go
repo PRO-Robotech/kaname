@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/PRO-Robotech/kaname/operator/internal/deliveryhandoff"
@@ -20,7 +21,12 @@ import (
 
 func deliveryActivationFixture(t *testing.T) (*installationRun, *appsv1.Deployment, deliveryhandoff.Binding, deliveryhandoff.Request) {
 	t.Helper()
-	s, source := deliveryHandoffFixture(t)
+	return deliveryActivationFixtureForEvidence(t, deliveryEvidence{State: "pending", deliveryApproval: testDeliveryApproval})
+}
+
+func deliveryActivationFixtureForEvidence(t *testing.T, evidence deliveryEvidence) (*installationRun, *appsv1.Deployment, deliveryhandoff.Binding, deliveryhandoff.Request) {
+	t.Helper()
+	s, source := deliveryHandoffFixtureForEvidence(t, evidence)
 	approved := deliveryDesiredTemplate(source)
 	base := source.Spec.Template.Annotations[revisionAnnotation]
 	if err := s.planDelivery(t.Context(), approved, base); err != nil {
@@ -192,11 +198,37 @@ func TestDeliveryReexaminesACompletedRolloutThatDidNotActivate(t *testing.T) {
 	reason, _, err := s.observeDelivery(t.Context(), deployment, base, pods, testDeliveryImage)
 	got := s.status.DeliveryHandoff
 	if err != nil || reason != "DeliveryHandoff" || got == nil || got.DeploymentGeneration != deployment.Generation ||
-		got.SourceRevision != deployment.Spec.Template.Annotations[revisionAnnotation] || got.SourcePods != deliveryPodCohort(pods) ||
+		got.SourceRevision != deployment.Spec.Template.Annotations[revisionAnnotation] || got.SourcePods != deliveryPodCohort(pods, false) ||
 		s.status.DeliveryActivation != nil {
 		t.Fatalf("pending rollout must get a fresh examination instead of retaining its attempt: handoff=%+v reason=%q err=%v", got, reason, err)
 	}
 	if testDeliveryApproval.revision(s.deliveryBinding(base, *got)) == testDeliveryApproval.revision(binding) {
 		t.Fatal("the next examination must create a different activation revision")
+	}
+}
+
+func TestResponseReviewActivationUsesFreshPhysicalPods(t *testing.T) {
+	for _, state := range []string{"leased", "pending"} {
+		t.Run(state, func(t *testing.T) {
+			s, deployment, binding, request := deliveryActivationFixtureForEvidence(t, deliveryEvidence{
+				State: state, ResponseReviewPending: ptr.To(true), deliveryApproval: testDeliveryApproval,
+			})
+			ctx := t.Context()
+			decision, err := s.deliveryActivationSnapshot(ctx, binding, testDeliveryApproval, request)
+			if err != nil || !decision.Approved() {
+				t.Fatalf("the response review must obtain fresh approval: %+v, %v", decision, err)
+			}
+			setPreviousProcessesProof(t, s, "")
+			decision, err = s.deliveryActivationSnapshot(ctx, binding, testDeliveryApproval, request)
+			if err != nil || decision.Approved() {
+				t.Fatalf("revoking owner proof must deny activation after the approved roll: %+v, %v", decision, err)
+			}
+			setPreviousProcessesProof(t, s, binding.PreviousProcessesChallenge)
+			replaceDeliveryActivationPod(t, s, deployment.Namespace, "first")
+			decision, err = s.deliveryActivationSnapshot(ctx, binding, testDeliveryApproval, request)
+			if err != nil || decision.Approved() {
+				t.Fatalf("same-name replacement must invalidate the source cohort: %+v, %v", decision, err)
+			}
+		})
 	}
 }

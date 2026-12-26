@@ -25,7 +25,7 @@ kn() {
 }
 api_pods_for_current_revision() { printf '%s\n' "$current_pods"; }
 pg_lock_snapshot() { printf '%s\n' "$lock_rows"; }
-pg_admin() { printf 't\n'; }
+pg_admin() { printf '%s\n' "${admin_result:-t}"; }
 assert_api_pods() { return 0; }
 
 ready_pair='{"items":[
@@ -93,6 +93,10 @@ installation=$(jq -c 'del(.status.deliveryGeneration, .status.deliveryReceipt)' 
 expect_failure pg_mixed_delivery_leased "$generation" false
 deployment=$(jq -c 'del(.spec.template.spec.initContainers[1].env)' <<< "$deployment")
 pg_mixed_delivery_leased "$generation" false
+pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 22222222-2222-2222-2222-222222222222
+expect_failure pg_mixed_review_pair "$generation" "$generation"
+admin_result=f
+expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 22222222-2222-2222-2222-222222222222
 
 # Exercise the artifact verifier with the real embedded migration manifest.
 # A manifest with the same filenames and maximum still fails on changed bytes.

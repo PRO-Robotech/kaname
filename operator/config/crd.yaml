@@ -547,6 +547,9 @@ spec:
                   type: string
                 deliveryReceipt:
                   type: string
+                previousProcessesChallenge:
+                  type: string
+                  pattern: '^[0-9a-f]{96}$'
                 deliveryHandoff:
                   type: object
                   required: [installationGeneration, deploymentUID, deploymentGeneration, sourceRevision, sourcePods]
@@ -567,7 +570,10 @@ spec:
                       minLength: 1
                     sourcePods:
                       type: string
-                      pattern: '^[0-9a-f]{12}$'
+                      pattern: '^([0-9a-f]{12}|[0-9a-f]{64})$'
+                    previousProcessesChallenge:
+                      type: string
+                      pattern: '^[0-9a-f]{96}$'
                 deliveryActivation:
                   type: object
                   required: [nonce, podName, podUID, revision]

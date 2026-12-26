@@ -232,8 +232,7 @@ func TestSigningKeyMaintenancePass_RotatesBeforeTheDeclaredTerm(t *testing.T) {
 	require.NoError(t, err)
 	pgtest.ClosePoolAtEnd(t, pool)
 
-	now := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
-	ks, _, err := buildTokenSigningAt(ctx, pool, cfg, func() time.Time { return now }, quietLogger())
+	ks, _, err := buildTokenSigning(ctx, pool, cfg, quietLogger())
 	require.NoError(t, err)
 	repoActive := func() domain.SigningKeyRecord {
 		var rec domain.SigningKeyRecord
@@ -242,20 +241,22 @@ func TestSigningKeyMaintenancePass_RotatesBeforeTheDeclaredTerm(t *testing.T) {
 		return rec
 	}
 	first := repoActive()
-	due := first.NotAfter.Add(-signingKeyRotationLead)
 
 	// Близнец: до запаса ротации проход подпись не трогает, но проходом считается.
-	now = due.Add(-time.Minute)
 	signingKeyMaintenancePass(ctx, ks, quietLogger())
 	require.Equal(t, first.KID, repoActive().KID)
 	require.Equal(t, uint64(1), ks.Stats().Sweeps)
 
 	// В запасе ротации — подпись переходит раньше срока.
-	now = due
+	require.NoError(t, pool.QueryRow(ctx, `UPDATE kaname.token_signing_keys
+		SET not_after = clock_timestamp() + ($2::double precision * interval '1 second')
+		WHERE kid = $1 RETURNING not_after`, first.KID, signingKeyRotationLead.Seconds()/2).Scan(&first.NotAfter))
 	signingKeyMaintenancePass(ctx, ks, quietLogger())
 	next := repoActive()
 	require.NotEqual(t, first.KID, next.KID, "в запасе ротации подпись обязана перейти")
-	require.True(t, now.Before(first.NotAfter), "переход обязан случиться ДО объявленного срока")
+	var retiredAt time.Time
+	require.NoError(t, pool.QueryRow(ctx, `SELECT retired_at FROM kaname.token_signing_keys WHERE kid = $1`, first.KID).Scan(&retiredAt))
+	require.True(t, retiredAt.Before(first.NotAfter), "переход обязан случиться ДО объявленного срока")
 	require.Equal(t, uint64(2), ks.Stats().Sweeps)
 }
 
@@ -660,9 +661,7 @@ func TestSigningKeyMaintenancePass_TheNextPassRetiresAKeyStrandedBeforeItsHandOv
 	require.NoError(t, err)
 	pgtest.ClosePoolAtEnd(t, pool)
 
-	t0 := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
-	now := t0
-	ks, _, err := buildTokenSigningAt(ctx, pool, cfg, func() time.Time { return now }, quietLogger())
+	ks, _, err := buildTokenSigning(ctx, pool, cfg, quietLogger())
 	require.NoError(t, err)
 	var signer domain.KeyID
 	require.NoError(t, pool.QueryRow(ctx,
@@ -670,20 +669,178 @@ func TestSigningKeyMaintenancePass_TheNextPassRetiresAKeyStrandedBeforeItsHandOv
 	stranded, err := ks.Generate(ctx)
 	require.NoError(t, err)
 
-	now = t0.Add(time.Second)
 	signingKeyMaintenancePass(ctx, ks, quietLogger())
 	require.Equal(t, domain.SigningKeyPublished, keyState(t, pool, stranded.KID),
 		"ключ, чья передача могла бы ещё идти, не трогается")
 
-	now = t0.Add(signingKeySweepInterval)
+	_, err = pool.Exec(ctx, `UPDATE kaname.token_signing_keys
+		SET created_at = clock_timestamp() - ($2::double precision * interval '1 second') WHERE kid = $1`,
+		stranded.KID, signingKeySweepInterval.Seconds())
+	require.NoError(t, err)
 	signingKeyMaintenancePass(ctx, ks, quietLogger())
 	require.Equal(t, domain.SigningKeyRetired, keyState(t, pool, stranded.KID),
 		"следующий проход доделывает прерванную передачу: застрявший ключ выведен")
 	require.Equal(t, domain.SigningKeyActive, keyState(t, pool, signer), "вывод застрявшего не трогает подписывающего")
 	require.Equal(t, uint64(2), ks.Stats().Sweeps)
 
-	now = t0.Add(signingKeySweepInterval + tokenpolicy.KeyRemovalGrace + signingKeySweepInterval)
+	// У отдельного наблюдателя может быть следующий проход. Оно начнёт отсрочку
+	// после состоявшегося вывода, даже если он произошёл в том же раунде.
+	require.NoError(t, ks.ObserveRetirements(ctx))
+	var observed bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT retirement_seen_at IS NOT NULL FROM kaname.token_signing_keys
+		WHERE kid = $1`, stranded.KID).Scan(&observed))
+	require.True(t, observed)
+	ageSigningCommandFixture(t, ctx, pool, stranded.KID)
 	signingKeyMaintenancePass(ctx, ks, quietLogger())
 	require.Equal(t, domain.SigningKeyRemoved, keyState(t, pool, stranded.KID), "через отсрочку он снят из набора")
 	require.Zero(t, countPublishedKeys(t, pool))
+}
+
+func TestSigningKeyMaintenancePass_ObservesAndRemovesWhileRotationWaits(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	cfg := signingCommandCfg(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	pool := storePool(t, cfg)
+	ks, _, err := buildTokenSigning(ctx, pool, cfg, quietLogger())
+	require.NoError(t, err)
+	var signer domain.KeyID
+	require.NoError(t, pool.QueryRow(ctx, `UPDATE kaname.token_signing_keys
+		SET not_after = clock_timestamp() + interval '30 minutes' WHERE state = 'ACTIVE' RETURNING kid`).Scan(&signer))
+	ready, err := ks.Generate(ctx)
+	require.NoError(t, err)
+	_, err = ks.Retire(ctx, ready.KID, "fixture")
+	require.NoError(t, err)
+	ageSigningCommandFixture(t, ctx, pool, ready.KID)
+	pending, err := ks.Generate(ctx)
+	require.NoError(t, err)
+	_, err = ks.Retire(ctx, pending.KID, "fixture")
+	require.NoError(t, err)
+
+	holder, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	_, err = holder.Exec(ctx, `SELECT kid FROM kaname.token_signing_keys WHERE kid = $1 FOR UPDATE`, signer)
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		signingKeyMaintenancePass(ctx, ks, quietLogger())
+		close(done)
+	}()
+	awaitLockWaiter(t, pool)
+	require.Eventually(t, func() bool {
+		var observed, removed bool
+		err := pool.QueryRow(ctx, `SELECT
+			(SELECT retirement_seen_at IS NOT NULL FROM kaname.token_signing_keys WHERE kid = $1),
+			(SELECT state = 'REMOVED' FROM kaname.token_signing_keys WHERE kid = $2)`, pending.KID, ready.KID).
+			Scan(&observed, &removed)
+		return err == nil && observed && removed
+	}, 5*time.Second, 10*time.Millisecond, "обе операции успевают до снятия блокировки ротации")
+	require.Equal(t, domain.SigningKeyActive, keyState(t, pool, signer))
+	require.NoError(t, holder.Rollback(ctx))
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.Equal(t, domain.SigningKeyRetired, keyState(t, pool, signer))
+}
+
+func TestStartSigningKeyMaintenance_DeadlineLeavesUnfinishedHandoverForSweep(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	cfg := signingCommandCfg(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	pool := storePool(t, cfg)
+	ks, _, err := buildTokenSigning(ctx, pool, cfg, quietLogger())
+	require.NoError(t, err)
+	var signer domain.KeyID
+	require.NoError(t, pool.QueryRow(ctx, `UPDATE kaname.token_signing_keys
+		SET not_after = clock_timestamp() + interval '30 minutes' WHERE state = 'ACTIVE' RETURNING kid`).Scan(&signer))
+
+	holder, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	var holderPID int
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	require.NoError(t, holder.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holderPID))
+	_, err = holder.Exec(ctx, `SELECT kid FROM kaname.token_signing_keys WHERE kid = $1 FOR UPDATE`, signer)
+	require.NoError(t, err)
+	const roundLimit = 2 * time.Second
+	roundCtx, stopRound := context.WithTimeout(ctx, roundLimit)
+	done := make(chan struct{})
+	go func() {
+		startSigningKeyMaintenance(roundCtx, ks, quietLogger())
+		close(done)
+	}()
+	defer func() {
+		stopRound()
+		_ = holder.Rollback(context.Background())
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Errorf("обслуживание не завершилось после снятия блокировок: %v", ctx.Err())
+		}
+	}()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))`, holderPID).Scan(&waiting)
+		return err == nil && waiting
+	}, roundLimit, 10*time.Millisecond, "передача дошла до заблокированного ACTIVE")
+
+	// Держим и кандидата. После отказа передачи отдельное ожидание вывода
+	// кандидата продлило бы синхронный проход даже при живой БД.
+	var candidate domain.KeyID
+	require.NoError(t, holder.QueryRow(ctx, `SELECT kid FROM kaname.token_signing_keys
+		WHERE state = 'PUBLISHED' FOR UPDATE`).Scan(&candidate))
+	require.NoError(t, roundCtx.Err(), "обе строки удерживаются до конца бюджета")
+	<-roundCtx.Done()
+	require.ErrorIs(t, roundCtx.Err(), context.DeadlineExceeded)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("синхронный старт ждёт вывод кандидата после истечения бюджета раунда")
+	}
+	require.Equal(t, domain.SigningKeyPublished, keyState(t, pool, candidate))
+	require.Equal(t, domain.SigningKeyActive, keyState(t, pool, signer))
+	require.NoError(t, holder.Rollback(ctx))
+
+	// Возраст проверяет PostgreSQL. Продвигаем только две синтетические записи:
+	// ACTIVE ещё свеж, а оставленный кандидат уже прожил до следующего прохода.
+	_, err = pool.Exec(ctx, `UPDATE kaname.token_signing_keys SET not_after = clock_timestamp() + interval '1 day' WHERE kid = $1`, signer)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE kaname.token_signing_keys
+		SET created_at = clock_timestamp() - ($2::double precision * interval '1 second') WHERE kid = $1`,
+		candidate, signingKeySweepInterval.Seconds())
+	require.NoError(t, err)
+	signingKeyMaintenancePass(ctx, ks, quietLogger())
+	require.Equal(t, domain.SigningKeyRetired, keyState(t, pool, candidate))
+	require.Equal(t, domain.SigningKeyActive, keyState(t, pool, signer))
+	require.Zero(t, countPublishedKeys(t, pool))
+}
+
+func ageSigningCommandFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, kid domain.KeyID) {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err = tx.Exec(ctx, `ALTER TABLE kaname.token_signing_keys DISABLE TRIGGER signing_retirement_observation`)
+	require.NoError(t, err)
+	tag, err := tx.Exec(ctx, `UPDATE kaname.token_signing_keys
+		SET created_at = dates.past, retired_at = dates.past, retirement_seen_at = dates.past
+		FROM (SELECT clock_timestamp() - ($2::double precision * interval '1 second') AS past) AS dates
+		WHERE kid = $1 AND state = 'RETIRED'`, kid, (tokenpolicy.KeyRemovalGrace + time.Minute).Seconds())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	_, err = tx.Exec(ctx, `ALTER TABLE kaname.token_signing_keys ENABLE TRIGGER signing_retirement_observation`)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+	var enabled bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT tgenabled = 'O' FROM pg_trigger
+		WHERE tgrelid='kaname.token_signing_keys'::regclass AND tgname='signing_retirement_observation'`).Scan(&enabled))
+	require.True(t, enabled)
 }

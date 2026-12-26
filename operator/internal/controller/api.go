@@ -235,7 +235,8 @@ type InstallationStatus struct {
 	Inventory            []InventoryItem    `json:"inventory,omitempty"`
 	Conditions           []metav1.Condition `json:"conditions,omitempty"`
 
-	DeliveryActivation *deliveryhandoff.Decision `json:"deliveryActivation,omitempty"`
+	DeliveryActivation         *deliveryhandoff.Decision `json:"deliveryActivation,omitempty"`
+	PreviousProcessesChallenge string                    `json:"previousProcessesChallenge,omitempty"`
 }
 
 type DeliveryHandoff = deliveryhandoff.Handoff

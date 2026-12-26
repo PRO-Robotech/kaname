@@ -50,9 +50,8 @@ import (
 // означает потерю материала; второе — временно.
 var ErrWrappingKeyMismatch = errors.New("signingkeys: the wrapping key does not open the stored signing keys")
 
-// ErrSignerChanged — передача подписи не состоялась: подписывающий сменился
-// между чтением и передачей (соседняя реплика успела раньше). Повтором не
-// лечится и отказом не является — подпись уже у нового ключа.
+// ErrSignerChanged — между выбором и передачей изменилось её предусловие:
+// подписывающий сменился либо срок ротации больше не наступил.
 var ErrSignerChanged = errors.New("signingkeys: the signing key changed before the hand-over")
 
 // ErrNoSignerAfterCompromise — ЧАСТИЧНЫЙ исход реакции на утечку: утёкший ключ
@@ -74,29 +73,31 @@ var ErrNoSignerAfterCompromise = errors.New("signingkeys: the compromised key le
 // возможно, подписывает. Снятие и здесь СОСТОЯЛОСЬ и не откатывается.
 var ErrSignerUnknownAfterCompromise = errors.New("signingkeys: the compromised key left the key set, but whether a key signs is not established")
 
-// Clock — источник времени ключницы. Вход, а не окружение.
-type Clock func() time.Time
-
 // KeyReader — читающий порт ключницы (CQRS-разделение: читатель отдельно от
 // писателя, потому что публикатор читает и не пишет никогда).
 type KeyReader interface {
 	Get(ctx context.Context, kid domain.KeyID) (domain.SigningKeyRecord, error)
 	Active(ctx context.Context) (domain.SigningKeyRecord, error)
+	ActiveSnapshot(ctx context.Context) (domain.SigningKeyRecord, time.Time, error)
+	CheckSigningKey(ctx context.Context, kid domain.KeyID) error
+	// RotationCandidate возвращает пустой kid, пока срок ротации не подошёл по часам хранилища.
+	RotationCandidate(ctx context.Context, lead time.Duration) (domain.KeyID, error)
 	KeySet(ctx context.Context) ([]domain.SigningKeyRecord, error)
+	PublishedSet(ctx context.Context) ([]domain.PublishedKey, error)
 }
 
-// KeyWriter — пишущий порт ключницы.
+// KeyWriter — переходы ключницы. Время переходов и отсечки определяет хранилище.
 type KeyWriter interface {
-	Insert(ctx context.Context, rec domain.SigningKeyRecord) error
-	Activate(ctx context.Context, kid domain.KeyID, at time.Time) error
-	// ReplaceActive передаёт подпись от `expected` к `next` одним переходом и
-	// ТОЛЬКО если `expected` всё ещё подписывает; иначе — невыполненное
-	// предусловие, и не меняется ничего. Условность держит хранилище: решение
-	// «кого сменяем» не отделено от смены чужим исполнением.
-	ReplaceActive(ctx context.Context, next, expected domain.KeyID, at time.Time) error
-	Retire(ctx context.Context, kid domain.KeyID, at time.Time) error
-	Remove(ctx context.Context, kid domain.KeyID, at time.Time) error
-	Compromise(ctx context.Context, kid domain.KeyID, at time.Time) error
+	Publish(ctx context.Context, key domain.PublishedKey, wrapped []byte, lifetime time.Duration) (notAfter time.Time, err error)
+	Activate(ctx context.Context, kid domain.KeyID) error
+	// ReplaceActive сверяет действующего и срок под блокировками. Нулевой запас
+	// означает ручную передачу, положительный — ротацию по сроку.
+	ReplaceActive(ctx context.Context, next, expected domain.KeyID, rotationLead time.Duration) (retiredAt time.Time, err error)
+	Retire(ctx context.Context, kid domain.KeyID) (retiredAt time.Time, err error)
+	Compromise(ctx context.Context, kid domain.KeyID) error
+	ObserveRetirements(ctx context.Context) error
+	// Sweep применяет ограниченную партию доступных переходов по общим часам.
+	Sweep(ctx context.Context, strandedAfter, removalGrace time.Duration) ([]domain.SigningKeySweepChange, error)
 }
 
 // Wrapper — обёртка приватной половины.
@@ -111,8 +112,8 @@ type Config struct {
 	Algorithm domain.SigningAlgorithm
 	// KeyLifetime — срок ключа.
 	KeyLifetime time.Duration
-	// RemovalGrace — отсрочка снятия выведенного ключа из набора. Величина
-	// ВЫЧИСЛЕНА (pkg/tokenpolicy), а не выбрана здесь.
+	// RemovalGrace — отсрочка снятия ключа с момента наблюдения зафиксированного
+	// вывода. Величина вычислена политикой срока выпущенного токена и кэша JWKS.
 	RemovalGrace time.Duration
 	// RotationLead — за сколько до объявленного срока подписывающего подпись
 	// переходит к новому ключу (RotateIfDue). Строго меньше срока ключа:
@@ -125,24 +126,17 @@ type Config struct {
 	HandoverLimit time.Duration
 	// StrandedAfter — возраст опубликованного ключа, после которого сметатель
 	// выводит его как застрявший: передача ему подписи уже не состоится.
-	// Строго больше HandoverLimit — запас покрывает расхождение часов реплик
-	// (время порождения пишет одна, судит другая) и фиксацию, дошедшую до
+	// Строго больше HandoverLimit — запас покрывает фиксацию, дошедшую до
 	// сервера позже отмены у клиента. Опубликованный ключ иного будущего, чем
 	// передача в пределах HandoverLimit, не имеет: заблаговременной публикации
 	// ключа до его подписи здесь нет, и заводящий её обязан учесть её здесь.
 	StrandedAfter time.Duration
-	Clock         Clock
 	Logger        *slog.Logger
 }
 
-// abandonLimit — предел вывода ключа, так и не вступившего в подпись.
-//
-// Свой и ОТСОЕДИНЁННЫЙ от вызывающего: вывод нужен ровно тогда, когда вызов
-// кончился — пределом прохода или команды, сигналом остановки, — и под тем же
-// контекстом он отказывал бы сразу. Работа — одна условная запись по ключу:
-// десять секунд много больше её обычной длительности и меньше срока
-// корректной остановки процесса. Не уложился — ключ выводит сметатель, когда
-// тот станет старше StrandedAfter.
+// abandonLimit ограничивает условный вывод кандидата. В фоновом раунде также
+// действует его дедлайн. Оставшийся PUBLISHED подхватывает сметатель после
+// StrandedAfter.
 const abandonLimit = 10 * time.Second
 
 // handoverLimitExpired — причина отмены, когда кончился предел передачи САМОЙ
@@ -218,8 +212,6 @@ func New(cfg Config, reader KeyReader, writer KeyWriter, wrapper Wrapper) (*Keys
 	case cfg.StrandedAfter <= cfg.HandoverLimit:
 		return nil, fmt.Errorf("signingkeys: stranded age %s must exceed the hand-over limit %s — "+
 			"otherwise the sweeper could retire a key whose hand-over is still under way", cfg.StrandedAfter, cfg.HandoverLimit)
-	case cfg.Clock == nil:
-		return nil, fmt.Errorf("signingkeys: clock is required (time source is an input, not the environment)")
 	case reader == nil || writer == nil || wrapper == nil:
 		return nil, fmt.Errorf("signingkeys: reader, writer and wrapper are all required")
 	}
@@ -269,31 +261,27 @@ func (k *Keystore) Generate(ctx context.Context) (domain.PublishedKey, error) {
 		k.failures.Add(1)
 		return domain.PublishedKey{}, err
 	}
-	now := k.now()
-	rec := domain.SigningKeyRecord{
-		KID:               kid,
-		Algorithm:         k.cfg.Algorithm,
-		State:             domain.SigningKeyPublished,
-		PublicKeyPEM:      mat.PublicKeyPEM,
-		PrivateKeyWrapped: wrapped,
-		CreatedAt:         now,
-		NotAfter:          now.Add(k.cfg.KeyLifetime),
+	pub := domain.PublishedKey{
+		KID:          kid,
+		Algorithm:    k.cfg.Algorithm,
+		PublicKeyPEM: mat.PublicKeyPEM,
 	}
-	if err := k.writer.Insert(ctx, rec); err != nil {
+	notAfter, err := k.writer.Publish(ctx, pub, wrapped, k.cfg.KeyLifetime)
+	if err != nil {
 		k.failures.Add(1)
 		return domain.PublishedKey{}, fmt.Errorf("signingkeys: store generated key: %w", err)
 	}
 	k.generated.Add(1)
 	// В журнал идёт идентификатор ключа и алгоритм — то, по чему оператор
 	// связывает событие с ключом. Материала здесь нет.
-	k.logger.Info("signing key generated", "kid", string(rec.KID), "alg", string(rec.Algorithm),
-		"not_after", rec.NotAfter.Format(time.RFC3339))
-	return rec.Published(), nil
+	k.logger.Info("signing key generated", "kid", string(pub.KID), "alg", string(pub.Algorithm),
+		"not_after", notAfter.UTC().Format(time.RFC3339))
+	return pub, nil
 }
 
 // Activate делает названный ключ подписывающим.
 func (k *Keystore) Activate(ctx context.Context, kid domain.KeyID) error {
-	if err := k.writer.Activate(ctx, kid, k.now()); err != nil {
+	if err := k.writer.Activate(ctx, kid); err != nil {
 		k.failures.Add(1)
 		return err
 	}
@@ -343,17 +331,20 @@ func underHandoverLimit(ctx context.Context, err error) error {
 //
 // Порождение идёт первым по той же причине, что в Rotate: ключ рождается
 // опубликованным и лишь потом вступает в подпись, — и под тем же пределом
-// передачи. Ключ, проигравший передачу, выводится сразу (abandon), а если и
-// это не удалось — сметателем по возрасту.
-func (k *Keystore) rotateReplacing(ctx context.Context, expected domain.KeyID) (domain.PublishedKey, error) {
+// передачи. Попытка вывести кандидата после отказа подчиняется бюджету
+// вызывающего пути.
+func (k *Keystore) rotateReplacing(ctx context.Context, expected domain.KeyID, rotationLead time.Duration,
+	abandon func(context.Context, domain.KeyID),
+) (domain.PublishedKey, error) {
 	ctx, cancel := k.handoverContext(ctx)
 	defer cancel()
 	pub, err := k.Generate(ctx)
 	if err != nil {
 		return domain.PublishedKey{}, underHandoverLimit(ctx, err)
 	}
-	if err := k.writer.ReplaceActive(ctx, pub.KID, expected, k.now()); err != nil {
-		k.abandon(ctx, pub.KID)
+	retiredAt, err := k.writer.ReplaceActive(ctx, pub.KID, expected, rotationLead)
+	if err != nil {
+		abandon(ctx, pub.KID)
 		if errors.Is(err, iamerr.ErrFailedPrecondition) {
 			return domain.PublishedKey{}, fmt.Errorf("%w: %w", ErrSignerChanged, err)
 		}
@@ -363,25 +354,33 @@ func (k *Keystore) rotateReplacing(ctx context.Context, expected domain.KeyID) (
 	k.activated.Add(1)
 	k.retired.Add(1)
 	k.logger.Info("signing handed over to a new key", "kid", string(pub.KID), "retired_kid", string(expected),
-		"removable_after", k.now().Add(k.cfg.RemovalGrace).Format(time.RFC3339))
+		"retired_at", retiredAt.UTC().Format(time.RFC3339))
 	return pub, nil
 }
 
-// abandon выводит порождённый ключ, так и не вступивший в подпись.
-//
-// Под СВОИМ контекстом (abandonLimit), отсоединённым от вызывающего: передачу
-// обрывает чаще всего конец самого вызова, и вывод под тем же контекстом
-// отказывал бы сразу — ключ оставался бы опубликованным и доверенным.
-//
-// Отказ здесь не прерывает вызывающего — его исход уже решён, — но звучит.
-// Невыполненное предусловие отказом ключницы не считается: ключ больше не
-// опубликован, то есть передача ему легла, хотя вызов получил отказ (фиксация
-// дошла до сервера, ответ — нет), либо его уже вывели. Иной отказ оставляет
-// ключ опубликованным до сметателя (StrandedAfter).
+// abandon даёт ручным операциям и обеспечению ключа при старте собственный
+// срок вывода после завершения вызова передачи.
 func (k *Keystore) abandon(ctx context.Context, kid domain.KeyID) {
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abandonLimit)
 	defer cancel()
-	err := k.writer.Retire(actx, kid, k.now())
+	k.retireAbandonedKey(actx, kid)
+}
+
+func (k *Keystore) abandonWithinDeadline(ctx context.Context, kid domain.KeyID) {
+	if err := ctx.Err(); err != nil {
+		k.logger.Warn("signing key hand-over ended; the sweeper will retire the key if it is still published",
+			"kid", string(kid), "stranded_after", k.cfg.StrandedAfter.String(), "err", err.Error())
+		return
+	}
+	actx, cancel := context.WithTimeout(ctx, abandonLimit)
+	defer cancel()
+	k.retireAbandonedKey(actx, kid)
+}
+
+// retireAbandonedKey выводит только PUBLISHED. Если фиксация дошла до сервера
+// или сосед уже обработал ключ, условный переход оставляет их результат.
+func (k *Keystore) retireAbandonedKey(ctx context.Context, kid domain.KeyID) {
+	_, err := k.writer.Retire(ctx, kid)
 	switch {
 	case err == nil:
 		k.retired.Add(1)
@@ -441,7 +440,7 @@ func (k *Keystore) Retire(ctx context.Context, kid domain.KeyID, decidedBy strin
 	}
 	switch rec.State {
 	case domain.SigningKeyActive:
-		pub, rerr := k.rotateReplacing(ctx, kid)
+		pub, rerr := k.rotateReplacing(ctx, kid, 0, k.abandon)
 		if errors.Is(rerr, ErrSignerChanged) {
 			// Подписывающего сменили раньше нас: ответ — по тому, что стало.
 			return k.retireOutcomeAfterRace(ctx, kid)
@@ -451,11 +450,15 @@ func (k *Keystore) Retire(ctx context.Context, kid domain.KeyID, decidedBy strin
 		}
 		out.Replacement = pub.KID
 	case domain.SigningKeyPublished:
-		if werr := k.writer.Retire(ctx, kid, k.now()); werr != nil {
+		retiredAt, werr := k.writer.Retire(ctx, kid)
+		if werr != nil {
 			k.failures.Add(1)
 			return out, werr
 		}
 		k.retired.Add(1)
+		k.logger.Info("published signing key retired", "kid", string(kid), "decided_by", decidedBy,
+			"retired_at", retiredAt.UTC().Format(time.RFC3339))
+		return out, nil
 	case domain.SigningKeyRetired:
 		out.AlreadyDone = true
 		return out, nil
@@ -464,8 +467,7 @@ func (k *Keystore) Retire(ctx context.Context, kid domain.KeyID, decidedBy strin
 			iamerr.ErrFailedPrecondition, kid, rec.State)
 	}
 	k.logger.Info("signing key retired from signing", "kid", string(kid), "decided_by", decidedBy,
-		"replacement_kid", string(out.Replacement),
-		"removable_after", k.now().Add(k.cfg.RemovalGrace).Format(time.RFC3339))
+		"replacement_kid", string(out.Replacement))
 	return out, nil
 }
 
@@ -516,7 +518,7 @@ func (k *Keystore) Compromise(ctx context.Context, kid domain.KeyID, decidedBy s
 	if err := requireDecider("declaring a key compromised", decidedBy); err != nil {
 		return out, err
 	}
-	if err := k.writer.Compromise(ctx, kid, k.now()); err != nil {
+	if err := k.writer.Compromise(ctx, kid); err != nil {
 		if !errors.Is(err, iamerr.ErrFailedPrecondition) {
 			k.failures.Add(1)
 			return out, err
@@ -606,24 +608,42 @@ func (k *Keystore) compromiseOutcomeAfterFailedReplacement(
 // ротация до срока держит выдачу и делает срок действующим. Запас ротации
 // объявлен вызывающим с расчётом на пропущенные проходы.
 //
-// Проигранная гонка (соседняя реплика успела раньше) — не отказ: подпись уже у
-// нового ключа, а свой порождённый ключ выведен.
+// При отказе передачи используется самостоятельный срок вывода кандидата.
 func (k *Keystore) RotateIfDue(ctx context.Context) (bool, error) {
-	rec, err := k.reader.Active(ctx)
+	return k.rotateIfDue(ctx, k.abandon)
+}
+
+// RotateIfDueWithinDeadline обслуживает фоновый раунд. Попытка вывести ключ
+// входит в его бюджет. Следующий проход обработает оставшийся PUBLISHED.
+func (k *Keystore) RotateIfDueWithinDeadline(ctx context.Context) (bool, error) {
+	return k.rotateIfDue(ctx, k.abandonWithinDeadline)
+}
+
+func (k *Keystore) rotateIfDue(ctx context.Context, abandon func(context.Context, domain.KeyID)) (bool, error) {
+	kid, err := k.reader.RotationCandidate(ctx, k.cfg.RotationLead)
 	if err != nil {
 		k.failures.Add(1)
 		return false, fmt.Errorf("signingkeys: read the signing key: %w", err)
 	}
-	if k.now().Before(rec.NotAfter.Add(-k.cfg.RotationLead)) {
+	if kid == "" {
 		return false, nil
 	}
-	if _, err := k.rotateReplacing(ctx, rec.KID); err != nil {
+	if _, err := k.rotateReplacing(ctx, kid, k.cfg.RotationLead, abandon); err != nil {
 		if errors.Is(err, ErrSignerChanged) {
 			return false, nil
 		}
 		return false, err
 	}
 	return true, nil
+}
+
+// ObserveRetirements фиксирует, когда вывод стал видимым соседней транзакции.
+func (k *Keystore) ObserveRetirements(ctx context.Context) error {
+	if err := k.writer.ObserveRetirements(ctx); err != nil {
+		k.failures.Add(1)
+		return err
+	}
+	return nil
 }
 
 // SweepRemovable — сметатель ключей без будущего. Возвращает число СНЯТЫХ.
@@ -634,71 +654,32 @@ func (k *Keystore) RotateIfDue(ctx context.Context) (bool, error) {
 // плюс потолок кэша самого медленного потребителя.
 //
 // Опубликованный ключ старше StrandedAfter ВЫВОДИТСЯ — это передача, которую
-// никто не довёл: процесс не дожил до неё либо не смог вывести порождённый
-// ключ. Иначе такой ключ оставался бы в наборе доверенным навсегда. Вывод
-// условен, как всякий переход: легла передача раньше — вывод получает
-// невыполненное предусловие, и это не отказ. Выведенный здесь снимается через
-// отсрочку, как всякий выведенный, и звучит журналом и счётчиком выводов.
+// никто не довёл. Хранилище отбирает ограниченную партию по своим часам,
+// пропускает занятые строки и проверяет пригодность перехода под блокировкой.
+// Выведенный здесь снимается через отсрочку, как всякий выведенный.
 func (k *Keystore) SweepRemovable(ctx context.Context) (int, error) {
-	set, err := k.reader.KeySet(ctx)
+	changes, err := k.writer.Sweep(ctx, k.cfg.StrandedAfter, k.cfg.RemovalGrace)
 	if err != nil {
 		k.failures.Add(1)
 		return 0, err
 	}
-	now := k.now()
 	var n int
-	for _, rec := range set {
-		if rec.State == domain.SigningKeyPublished {
-			if err := k.retireStranded(ctx, rec, now); err != nil {
-				return n, err
-			}
-			continue
+	for _, change := range changes {
+		switch change.State {
+		case domain.SigningKeyRetired:
+			k.retired.Add(1)
+			k.logger.Warn("signing key stranded before its hand-over retired by the sweeper",
+				"kid", string(change.KID), "created_at", change.CreatedAt.UTC().Format(time.RFC3339),
+				"stranded_after", k.cfg.StrandedAfter.String(),
+				"retired_at", change.RetiredAt.UTC().Format(time.RFC3339))
+		case domain.SigningKeyRemoved:
+			k.removed.Add(1)
+			n++
+			k.logger.Info("signing key removed from the key set", "kid", string(change.KID))
 		}
-		if rec.State != domain.SigningKeyRetired || rec.RetiredAt == nil {
-			continue
-		}
-		if now.Before(rec.RetiredAt.Add(k.cfg.RemovalGrace)) {
-			continue
-		}
-		if err := k.writer.Remove(ctx, rec.KID, now); err != nil {
-			if errors.Is(err, iamerr.ErrFailedPrecondition) {
-				// Ключ уже снят — соседней репликой либо оператором. Это
-				// НЕ отказ: снятие идемпотентно по существу, и прерывать из-за
-				// него обход остальных ключей значило бы, что сметатель
-				// работает тем хуже, чем больше реплик.
-				continue
-			}
-			k.failures.Add(1)
-			return n, err
-		}
-		k.removed.Add(1)
-		n++
-		k.logger.Info("signing key removed from the key set", "kid", string(rec.KID))
 	}
 	k.sweeps.Add(1)
 	return n, nil
-}
-
-// retireStranded выводит опубликованный ключ, передача которому уже не
-// состоится, — и только такой: младший ключ, возможно, ещё ждёт своей передачи.
-func (k *Keystore) retireStranded(ctx context.Context, rec domain.SigningKeyRecord, now time.Time) error {
-	if now.Before(rec.CreatedAt.Add(k.cfg.StrandedAfter)) {
-		return nil
-	}
-	if err := k.writer.Retire(ctx, rec.KID, now); err != nil {
-		if errors.Is(err, iamerr.ErrFailedPrecondition) {
-			// Передача легла раньше либо ключ вывел соседний сметатель: ни то
-			// ни другое не отказ, и обход остальных ключей продолжается.
-			return nil
-		}
-		k.failures.Add(1)
-		return err
-	}
-	k.retired.Add(1)
-	k.logger.Warn("signing key stranded before its hand-over retired by the sweeper", "kid", string(rec.KID),
-		"created_at", rec.CreatedAt.UTC().Format(time.RFC3339), "stranded_after", k.cfg.StrandedAfter.String(),
-		"removable_after", now.Add(k.cfg.RemovalGrace).Format(time.RFC3339))
-	return nil
 }
 
 // EnsureSigningKey обеспечивает наличие подписывающего ключа при старте.
@@ -725,6 +706,10 @@ func (k *Keystore) EnsureSigningKey(ctx context.Context) error {
 	if aerr == nil {
 		k.logger.Info("signing key already present", "kid", string(rec.KID))
 		return nil
+	}
+	if !errors.Is(aerr, iamerr.ErrFailedPrecondition) {
+		k.failures.Add(1)
+		return fmt.Errorf("signingkeys: read the signing key: %w", aerr)
 	}
 	pub, gerr := k.Rotate(ctx)
 	if gerr != nil {
@@ -796,47 +781,52 @@ func (k *Keystore) assertWrappingKeyOpens(set []domain.SigningKeyRecord) error {
 // Проекция строк ключницы; собственной копии набора публикатор не держит,
 // поэтому состояния «ключ подписывает, а в ответе его нет» не существует.
 func (k *Keystore) PublishedSet(ctx context.Context) ([]domain.PublishedKey, error) {
-	set, err := k.reader.KeySet(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]domain.PublishedKey, 0, len(set))
-	for _, rec := range set {
-		out = append(out, rec.Published())
-	}
-	return out, nil
+	return k.reader.PublishedSet(ctx)
 }
 
-// ActiveSigningKey отдаёт подписной материал подписанту: приватная половина
-// развёрнута здесь и дальше процесса не уходит.
-//
-// Реализует порт tokensigner.KeyProvider — и это ЕДИНСТВЕННЫЙ читатель
-// приватной половины в производстве. Хранилище, у которого нет такого
-// читателя, неотличимо от исправного: запись в него удаётся.
+// ActiveSigningKey отдаёт материал вызывающим с отдельно поданными часами.
 func (k *Keystore) ActiveSigningKey(ctx context.Context) (tokensigner.SigningMaterial, error) {
-	rec, err := k.reader.Active(ctx)
+	snapshot, err := k.ActiveSigningSnapshot(ctx)
+	return snapshot.Material, err
+}
+
+// ActiveSigningSnapshot читает тот же снимок ключа и момента для `iat`.
+// Приватная половина разворачивается в процессе подписанта.
+func (k *Keystore) ActiveSigningSnapshot(ctx context.Context) (tokensigner.SigningSnapshot, error) {
+	rec, at, err := k.reader.ActiveSnapshot(ctx)
 	if err != nil {
 		k.failures.Add(1)
-		return tokensigner.SigningMaterial{}, err
+		return tokensigner.SigningSnapshot{}, err
 	}
 	plain, err := k.wrapper.Unwrap(rec.PrivateKeyWrapped)
 	if err != nil {
 		k.failures.Add(1)
 		// Текст не несёт ни байта материала и не называет, чем именно
 		// значение негодно.
-		return tokensigner.SigningMaterial{}, fmt.Errorf("signingkeys: signing key %s is not readable back: %w", rec.KID, err)
+		return tokensigner.SigningSnapshot{}, fmt.Errorf("signingkeys: signing key %s is not readable back: %w", rec.KID, err)
 	}
-	return tokensigner.SigningMaterial{
-		KID:           rec.KID,
-		Algorithm:     rec.Algorithm,
-		PrivateKeyPEM: plain,
-		PublicKeyPEM:  rec.PublicKeyPEM,
+	return tokensigner.SigningSnapshot{
+		Material: tokensigner.SigningMaterial{
+			KID:           rec.KID,
+			Algorithm:     rec.Algorithm,
+			PrivateKeyPEM: plain,
+			PublicKeyPEM:  rec.PublicKeyPEM,
+		},
+		TakenAt: at,
 	}, nil
 }
 
-var _ tokensigner.KeyProvider = (*Keystore)(nil)
+// CheckSigningKey предъявляет выбранный ключ перед возвратом подписанного JWT.
+func (k *Keystore) CheckSigningKey(ctx context.Context, kid domain.KeyID) error {
+	if err := k.reader.CheckSigningKey(ctx, kid); err != nil {
+		k.failures.Add(1)
+		return err
+	}
+	return nil
+}
 
-func (k *Keystore) now() time.Time { return k.cfg.Clock().UTC().Truncate(time.Second) }
+var _ tokensigner.KeyProvider = (*Keystore)(nil)
+var _ tokensigner.KeySnapshotProvider = (*Keystore)(nil)
 
 // newKeyID порождает идентификатор ключа объявленной формы.
 //

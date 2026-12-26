@@ -405,12 +405,16 @@ func phaseFailure(phase string, err error) (string, string, string, error) {
 }
 
 func shortHash(parts ...any) string {
+	return fullHash(parts...)[:12]
+}
+
+func fullHash(parts ...any) string {
 	data, err := json.Marshal(parts)
 	if err != nil {
 		panic(err) // Every caller supplies primitive values or API types.
 	}
 	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:6])
+	return hex.EncodeToString(sum[:])
 }
 
 func validateCredentials(namespace string, ref CredentialReference) error {

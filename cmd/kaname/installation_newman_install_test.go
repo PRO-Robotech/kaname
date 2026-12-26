@@ -71,10 +71,6 @@ func rid01CaptureSnapshot(t *testing.T, ctx context.Context, f *installationNati
 	t.Helper()
 	require.NoError(t, ctx.Err())
 	p := rid09ReadNewmanProjectionContext(t, ctx, f)
-	readWorld, readGiven := *f, *f.given
-	readGiven.ctx = ctx
-	readWorld.given = &readGiven
-	whole := ridReadWholeDelivery(t, &readWorld)
 	tx, err := f.given.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	require.NoError(t, err)
 	defer func() {
@@ -85,13 +81,16 @@ func rid01CaptureSnapshot(t *testing.T, ctx context.Context, f *installationNati
 	var recovery bool
 	require.NoError(t, tx.QueryRow(ctx, "SELECT pg_is_in_recovery()").Scan(&recovery))
 	require.False(t, recovery)
+	whole := ridReadWholeDeliveryTx(t, ctx, tx)
 	ops := map[string]string{}
 	operationRawRows := map[string]rid09PrimaryRow{}
 	columns := map[string]map[string]rid01OperationColumnProof{}
-	for _, row := range rid09PrimaryRows(t, ctx, tx, "operations") {
+	for _, row := range rid09PrimaryRawRows(t, ctx, tx, "operations") {
 		id := rid09PrimaryValue[string](t, row, "id")
 		require.NotContains(t, ops, id)
-		ops[id] = ridWholeDigest(t, row)
+		_, valid := ridOperationSweepState(row)
+		require.True(t, valid, "operation response check must match its retained response")
+		ops[id] = ridWholeDigest(t, ridOperationComparisonRow(row))
 		operationRawRows[id] = row
 		columns[id] = map[string]rid01OperationColumnProof{}
 		for name, value := range row {
@@ -127,7 +126,7 @@ func rid01CaptureSnapshot(t *testing.T, ctx context.Context, f *installationNati
 	return rid01NewmanSnapshot{Projection: p, Whole: whole, Operations: ops, OperationColumnHashes: columns, OperationRawRows: operationRawRows}, reflect.DeepEqual(p, after)
 }
 func rid01StableSnapshots(a, b rid01NewmanSnapshot) bool {
-	return reflect.DeepEqual(a.Projection, b.Projection) && reflect.DeepEqual(a.Whole.Delivery, b.Whole.Delivery) && reflect.DeepEqual(a.Whole.OwnCeilings, b.Whole.OwnCeilings) && reflect.DeepEqual(a.Operations, b.Operations) && reflect.DeepEqual(a.Whole.Bookkeeping["operations"], b.Whole.Bookkeeping["operations"])
+	return reflect.DeepEqual(a.Projection, b.Projection) && reflect.DeepEqual(a.Whole.Delivery, b.Whole.Delivery) && reflect.DeepEqual(a.Whole.OwnCeilings, b.Whole.OwnCeilings) && reflect.DeepEqual(a.Operations, b.Operations) && reflect.DeepEqual(a.Whole.Bookkeeping["operations"], b.Whole.Bookkeeping["operations"]) && rid01OperationSweepAdvances(a, b)
 }
 
 func rid01LogSnapshotDelta(t *testing.T, before, after rid01NewmanSnapshot, composed bool) {
@@ -438,6 +437,8 @@ func rid01RequireOperations(t *testing.T, f *installationNativeWorld, before, af
 	require.Len(t, after.Operations, len(before.Operations)+delta)
 	for id, row := range before.Operations {
 		if row == after.Operations[id] {
+			require.True(t, rid01OperationSweepAdvance(before.OperationRawRows[id], after.OperationRawRows[id]),
+				"historical response checks must advance for the same operation")
 			continue
 		}
 		accepted := redaction != nil && delta == 0 && redaction.CaseID == rid01KeyRedactionCase && redaction.OperationID == f.creator.KeyOperation.ID && id == redaction.OperationID && row == redaction.BeforeRowSHA256 && after.Operations[id] == redaction.AfterRowSHA256
@@ -652,6 +653,7 @@ func rid01RequireRefusalBeforeRestore(t *testing.T, h *rid01PublicContext) {
 	ridRequireWholeDeliveryUnchanged(t, h.Previous.Whole, refused.Whole)
 	require.Equal(t, h.Previous.Operations, refused.Operations, "refused startup creates no Operation and preserves all full historical rows")
 	require.Equal(t, h.Previous.Whole.Bookkeeping["operations"], refused.Whole.Bookkeeping["operations"], "full physical Operation ledger zero delta before restore")
+	require.True(t, rid01OperationSweepAdvances(*h.Previous, refused), "operation check transitions must match their retained responses")
 	require.NoError(t, ctx.Err(), "aggregate RID01 pre-restore refusal budget expired before success return")
 	proof := refused
 	h.RefusalBeforeRestore = &proof

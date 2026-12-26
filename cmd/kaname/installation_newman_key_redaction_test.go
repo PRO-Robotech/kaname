@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -19,10 +20,105 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
 const rid01KeyRedactionCase = "registry-installation-rid01-EXPIRED-KEY-REFUSAL"
+
+const ridOperationSweepColumns = "secret_response_state secret_response_id secret_response_type secret_response_at secret_response_hash"
+
+// Validate each stored check against the exact terminal response. Snapshot
+// comparison can allow only verified housekeeping changes on top of the
+// original operation ledger.
+func ridOperationSweepState(row rid09PrimaryRow) (int, bool) {
+	empty := true
+	for _, column := range strings.Fields(ridOperationSweepColumns) {
+		raw, present := row[column]
+		if !present {
+			return 0, false
+		}
+		empty = empty && bytes.Equal(raw, []byte("null"))
+	}
+	if empty {
+		return 0, true
+	}
+	state, ok := rid03Cell[int](row, "secret_response_state")
+	if !ok || (state != 1 && state != 2) || !rid03SameCell(row, "done", true) {
+		return 0, false
+	}
+	id, idOK := rid01RawString(row, "id")
+	typeURL, typeOK := rid01RawString(row, "response_type")
+	modified, modifiedOK := rid03Cell[time.Time](row, "modified_at")
+	checkedAt, checkedOK := rid03Cell[time.Time](row, "secret_response_at")
+	if !idOK || id == "" || !typeOK || !modifiedOK || !checkedOK || modified.IsZero() ||
+		!rid03SameCell(row, "secret_response_id", id) || !rid03SameCell(row, "secret_response_type", typeURL) ||
+		!modified.Equal(checkedAt) {
+		return 0, false
+	}
+	payload, err := rid01ReadByteaCell(row, "response_data")
+	if err != nil {
+		return 0, false
+	}
+	digest := sha256.Sum256(payload)
+	marked, err := rid01ReadByteaCell(row, "secret_response_hash")
+	if err != nil || !bytes.Equal(digest[:], marked) {
+		return 0, false
+	}
+	targets, err := secretSweepTargets()
+	if err != nil {
+		return 0, false
+	}
+	for _, target := range targets {
+		if target.ResponseType != typeURL {
+			continue
+		}
+		messageType, err := protoregistry.GlobalTypes.FindMessageByURL(typeURL)
+		if err != nil {
+			return 0, false
+		}
+		msg := messageType.New()
+		if err := proto.Unmarshal(payload, msg.Interface()); err != nil {
+			return state, state == 2
+		}
+		for _, name := range target.Fields {
+			field := msg.Descriptor().Fields().ByName(protoreflect.Name(name))
+			if field != nil && msg.Has(field) {
+				return 0, false
+			}
+		}
+		return state, state == 1
+	}
+	return 0, false
+}
+
+// Preserve the complete schema and every operation cell apart from the
+// validated response-check values.
+func ridOperationComparisonRow(row rid09PrimaryRow) rid09PrimaryRow {
+	row = maps.Clone(row)
+	for _, column := range strings.Fields(ridOperationSweepColumns) {
+		if _, present := row[column]; present {
+			row[column] = json.RawMessage("null")
+		}
+	}
+	return row
+}
+
+func rid01OperationSweepAdvance(before, after rid09PrimaryRow) bool {
+	old, oldOK := ridOperationSweepState(before)
+	current, currentOK := ridOperationSweepState(after)
+	return oldOK && currentOK && (old == 0 || old == current)
+}
+
+func rid01OperationSweepAdvances(before, after rid01NewmanSnapshot) bool {
+	for id, row := range before.OperationRawRows {
+		if !rid01OperationSweepAdvance(row, after.OperationRawRows[id]) {
+			return false
+		}
+	}
+	return true
+}
 
 type rid01KeyRedactionProfile struct {
 	SAKeyGrace        time.Duration
@@ -71,7 +167,7 @@ func rid01ResolveRedactionProfile(environment []string, extra map[string]any) (r
 		settled = user
 	}
 	settled += secretSweepMargin
-	if settled <= 0 || secretSweepWindow <= settled {
+	if settled <= 0 || (secretSweepWindow != 0 && secretSweepWindow <= settled) {
 		return rid01KeyRedactionProfile{}, fail
 	}
 	return rid01KeyRedactionProfile{SAKeyGrace: sa, UserTokenGrace: user, Settled: settled, Window: secretSweepWindow, EnvironmentSHA256: rid01RedactionHash(environment), ExtraConfigSHA256: rid01RedactionHash(extra)}, nil
@@ -137,7 +233,7 @@ func rid01RawString(row rid09PrimaryRow, name string) (string, bool) {
 
 // Единственная нормализация — клон BEFORE. AFTER остаётся нетронутым и должен
 // равняться этому полному типизированному клону, включая вложенные поля и неизвестные байты
-// proto. Ячейки/столбцы SQL вне response_data сохраняются побайтно, без отбора.
+// proto. SQL вне response_data и проверенной отметки сохраняется побайтно.
 func rid01ProveKeyRedaction(caseID, keyID string, before, after, preRestore rid01NewmanSnapshot, profile rid01KeyRedactionProfile) (*rid01KeyRedactionProof, error) {
 	fail := errors.New("RID01 typed key redaction NOT_ACCEPTED")
 	if caseID != rid01KeyRedactionCase || keyID == "" || len(before.Operations) != len(after.Operations) || len(before.OperationRawRows) != len(before.Operations) || len(after.OperationRawRows) != len(after.Operations) {
@@ -169,15 +265,24 @@ func rid01ProveKeyRedaction(caseID, keyID string, before, after, preRestore rid0
 		if !present {
 			return nil, fail
 		}
-		if digest != rid01RedactionHash(originalRow) || after.Operations[id] != rid01RedactionHash(row) {
+		originalComparison := ridOperationComparisonRow(originalRow)
+		comparison := ridOperationComparisonRow(row)
+		if digest != rid01RedactionHash(originalComparison) || after.Operations[id] != rid01RedactionHash(comparison) {
 			return nil, fail
 		}
-		if id != keyID && (digest != after.Operations[id] || !reflect.DeepEqual(before.OperationRawRows[id], row)) {
+		if id != keyID && (digest != after.Operations[id] || !reflect.DeepEqual(originalComparison, comparison) ||
+			!rid01OperationSweepAdvance(originalRow, row)) {
 			return nil, fail
 		}
 	}
-	for key, raw := range a {
-		other, present := b[key]
+	previousState, previousOK := ridOperationSweepState(a)
+	newState, newOK := ridOperationSweepState(b)
+	if !previousOK || previousState != 0 || !newOK || newState != 1 {
+		return nil, fail
+	}
+	projectedAfter := ridOperationComparisonRow(b)
+	for key, raw := range ridOperationComparisonRow(a) {
+		other, present := projectedAfter[key]
 		if !present {
 			return nil, fail
 		}
@@ -209,13 +314,19 @@ func rid01ProveKeyRedaction(caseID, keyID string, before, after, preRestore rid0
 		return nil, fail
 	}
 	start, end := preRestore.Whole.PrimaryStartedAt, preRestore.Whole.PrimaryFinishedAt
-	if start.IsZero() || end.Before(start) || !modified.Before(start.Add(-profile.Settled)) || !modified.After(end.Add(-profile.Window)) {
+	if start.IsZero() || end.Before(start) || !modified.Before(start.Add(-profile.Settled)) ||
+		(profile.Window > 0 && !modified.After(end.Add(-profile.Window))) {
 		return nil, fail
 	}
 	// Сохраняем исходную строгую контрольную точку нулевой разницы независимой обязательной
 	// предпосылкой. Этот компаратор сам не может разрешить неудачное доказательство до восстановления.
-	if !reflect.DeepEqual(before.Operations, preRestore.Operations) || !reflect.DeepEqual(before.OperationRawRows, preRestore.OperationRawRows) {
+	if !reflect.DeepEqual(before.Operations, preRestore.Operations) || !rid01OperationSweepAdvances(before, preRestore) {
 		return nil, fail
+	}
+	for id, row := range before.OperationRawRows {
+		if !reflect.DeepEqual(ridOperationComparisonRow(row), ridOperationComparisonRow(preRestore.OperationRawRows[id])) {
+			return nil, fail
+		}
 	}
 	rawBefore, err := rid01ReadByteaCell(a, "response_data")
 	if err != nil {

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"strings"
@@ -38,13 +39,32 @@ func rid01UnitResponseCell(t *testing.T, v *iamv1.IssueSAKeyResponse) json.RawMe
 func (x *rid01RedactionUnitFixture) rehash() {
 	for _, s := range []*rid01NewmanSnapshot{&x.before, &x.after, &x.pre} {
 		for id, row := range s.OperationRawRows {
-			s.Operations[id] = rid01RedactionHash(row)
+			s.Operations[id] = rid01RedactionHash(ridOperationComparisonRow(row))
 		}
 	}
 }
 func (x *rid01RedactionUnitFixture) currentCell(t *testing.T) {
 	t.Helper()
-	x.after.OperationRawRows[x.keyID]["response_data"] = rid01UnitResponseCell(t, x.current)
+	row := x.after.OperationRawRows[x.keyID]
+	row["response_data"] = rid01UnitResponseCell(t, x.current)
+	rid01UnitMark(t, row, 1)
+}
+func rid01UnitUnmarked(t *testing.T, row rid09PrimaryRow) {
+	t.Helper()
+	for _, column := range strings.Fields(ridOperationSweepColumns) {
+		row[column] = rid01UnitCell(t, nil)
+	}
+}
+func rid01UnitMark(t *testing.T, row rid09PrimaryRow, state int) {
+	t.Helper()
+	payload, err := rid01ReadByteaCell(row, "response_data")
+	require.NoError(t, err)
+	digest := sha256.Sum256(payload)
+	row["secret_response_state"] = rid01UnitCell(t, state)
+	row["secret_response_id"] = row["id"]
+	row["secret_response_type"] = row["response_type"]
+	row["secret_response_at"] = row["modified_at"]
+	row["secret_response_hash"] = rid01UnitCell(t, "\\x"+hex.EncodeToString(digest[:]))
 }
 func rid01RedactionUnit(t *testing.T) *rid01RedactionUnitFixture {
 	t.Helper()
@@ -65,12 +85,15 @@ func rid01RedactionUnit(t *testing.T) *rid01RedactionUnitFixture {
 	require.NoError(t, err)
 	keyID := "unit-key-operation"
 	row := rid09PrimaryRow{"id": rid01UnitCell(t, keyID), "done": rid01UnitCell(t, true), "response_type": rid01UnitCell(t, typ.TypeUrl), "response_data": rid01UnitResponseCell(t, original), "modified_at": rid01UnitCell(t, modified), "created_at": rid01UnitCell(t, modified.Add(-time.Second)), "metadata_type": rid01UnitCell(t, "stable-metadata"), "metadata_data": rid01UnitCell(t, "\\x00"), "principal_type": rid01UnitCell(t, "service_account"), "principal_id": rid01UnitCell(t, "unit-service-account"), "resource_id": rid01UnitCell(t, "unit-client"), "account_id": rid01UnitCell(t, "unit-system"), "unknown_future_column": rid01UnitCell(t, map[string]any{"stable": "retained"})}
+	rid01UnitUnmarked(t, row)
 	after := rid09PrimaryRow{}
 	for k, v := range row {
 		after[k] = append(json.RawMessage{}, v...)
 	}
 	after["response_data"] = rid01UnitResponseCell(t, current)
+	rid01UnitMark(t, after, 1)
 	other := rid09PrimaryRow{"id": rid01UnitCell(t, "unit-other-operation"), "done": rid01UnitCell(t, true), "response_data": rid01UnitCell(t, "\\x0102"), "modified_at": rid01UnitCell(t, modified)}
+	rid01UnitUnmarked(t, other)
 	otherAfter := rid09PrimaryRow{}
 	for k, v := range other {
 		otherAfter[k] = append(json.RawMessage{}, v...)
@@ -152,11 +175,41 @@ func TestRID01ExactTypedKeyRedaction(t *testing.T) {
 				s.OperationRawRows[x.keyID]["modified_at"] = rid01UnitCell(t, at)
 			}
 		}, false},
-		{"outside-sweep-window", func(t *testing.T, x *rid01RedactionUnitFixture) {
-			at := x.pre.Whole.PrimaryFinishedAt.Add(-x.profile.Window)
+		{"older-than-the-former-sweep-window", func(t *testing.T, x *rid01RedactionUnitFixture) {
+			at := x.pre.Whole.PrimaryStartedAt.Add(-25 * time.Hour)
 			for _, s := range []*rid01NewmanSnapshot{&x.before, &x.after} {
 				s.OperationRawRows[x.keyID]["modified_at"] = rid01UnitCell(t, at)
 			}
+			rid01UnitMark(t, x.after.OperationRawRows[x.keyID], 1)
+		}, true},
+		{"unchanged-clean-other-operation-can-advance", func(t *testing.T, x *rid01RedactionUnitFixture) {
+			for _, snap := range []*rid01NewmanSnapshot{&x.before, &x.after} {
+				row := snap.OperationRawRows["unit-other-operation"]
+				row["response_type"] = x.before.OperationRawRows[x.keyID]["response_type"]
+				row["response_data"] = rid01UnitResponseCell(t, x.current)
+			}
+			rid01UnitMark(t, x.after.OperationRawRows["unit-other-operation"], 1)
+		}, true},
+		{"missing-redaction-check", func(t *testing.T, x *rid01RedactionUnitFixture) {
+			rid01UnitUnmarked(t, x.after.OperationRawRows[x.keyID])
+		}, false},
+		{"malformed-redaction-check", func(t *testing.T, x *rid01RedactionUnitFixture) {
+			x.after.OperationRawRows[x.keyID]["secret_response_state"] = rid01UnitCell(t, 2)
+		}, false},
+		{"check-from-another-operation", func(t *testing.T, x *rid01RedactionUnitFixture) {
+			x.after.OperationRawRows[x.keyID]["secret_response_id"] = rid01UnitCell(t, "unit-other-operation")
+		}, false},
+		{"check-from-another-type", func(t *testing.T, x *rid01RedactionUnitFixture) {
+			x.after.OperationRawRows[x.keyID]["secret_response_type"] = rid01UnitCell(t, "type.googleapis.com/other.Fixture")
+		}, false},
+		{"check-from-another-version", func(t *testing.T, x *rid01RedactionUnitFixture) {
+			x.after.OperationRawRows[x.keyID]["secret_response_at"] = rid01UnitCell(t, x.pre.Whole.PrimaryStartedAt)
+		}, false},
+		{"check-from-another-payload", func(t *testing.T, x *rid01RedactionUnitFixture) {
+			x.after.OperationRawRows[x.keyID]["secret_response_hash"] = rid01UnitCell(t, "\\x"+strings.Repeat("00", 32))
+		}, false},
+		{"check-on-unrelated-operation", func(t *testing.T, x *rid01RedactionUnitFixture) {
+			rid01UnitMark(t, x.after.OperationRawRows["unit-other-operation"], 1)
 		}, false},
 		{"missing-pre-restore-clock", func(t *testing.T, x *rid01RedactionUnitFixture) { x.pre.Whole.PrimaryStartedAt = time.Time{} }, false},
 		{"reversed-pre-restore-clock", func(t *testing.T, x *rid01RedactionUnitFixture) {

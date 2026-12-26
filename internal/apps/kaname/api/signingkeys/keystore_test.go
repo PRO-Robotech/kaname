@@ -37,8 +37,9 @@ import (
 // котором настоящий отвечает отказом, сделал бы невидимым ровно тот дефект,
 // ради которого его подставляют.
 type memStore struct {
-	rows map[domain.KeyID]domain.SigningKeyRecord
-	err  error
+	rows  map[domain.KeyID]domain.SigningKeyRecord
+	clock func() time.Time
+	err   error
 	// insertErr — отказ ТОЛЬКО записи новой строки: так проба получает
 	// частичный исход «снять удалось, завести замену — нет».
 	insertErr error
@@ -77,9 +78,20 @@ func (m *memStore) sawWrite(op string, ctx context.Context) {
 	}
 }
 
-func newMemStore() *memStore { return &memStore{rows: map[domain.KeyID]domain.SigningKeyRecord{}} }
+func newMemStore() *memStore {
+	return &memStore{rows: map[domain.KeyID]domain.SigningKeyRecord{}, clock: time.Now}
+}
 
 var errTwoActive = errors.New("memstore: two signing keys would be active")
+
+func (m *memStore) Publish(ctx context.Context, key domain.PublishedKey, wrapped []byte, lifetime time.Duration) (time.Time, error) {
+	now := m.clock()
+	rec := domain.SigningKeyRecord{
+		KID: key.KID, Algorithm: key.Algorithm, PublicKeyPEM: key.PublicKeyPEM, State: domain.SigningKeyPublished,
+		PrivateKeyWrapped: wrapped, CreatedAt: now, NotAfter: now.Add(lifetime),
+	}
+	return rec.NotAfter, m.Insert(ctx, rec)
+}
 
 func (m *memStore) Insert(ctx context.Context, rec domain.SigningKeyRecord) error {
 	m.sawWrite("Insert", ctx)
@@ -145,28 +157,53 @@ func (m *memStore) Active(ctx context.Context) (domain.SigningKeyRecord, error) 
 	return domain.SigningKeyRecord{}, fmt.Errorf("%w: no active signing key", iamerr.ErrFailedPrecondition)
 }
 
+func (m *memStore) ActiveSnapshot(ctx context.Context) (domain.SigningKeyRecord, time.Time, error) {
+	rec, err := m.Active(ctx)
+	return rec, m.clock(), err
+}
+
+func (m *memStore) CheckSigningKey(ctx context.Context, kid domain.KeyID) error {
+	rec, err := m.Get(ctx, kid)
+	if err != nil {
+		return err
+	}
+	if rec.State != domain.SigningKeyActive && rec.State != domain.SigningKeyRetired {
+		return iamerr.ErrFailedPrecondition
+	}
+	return nil
+}
+
+func (m *memStore) RotationCandidate(ctx context.Context, lead time.Duration) (domain.KeyID, error) {
+	rec, err := m.Active(ctx)
+	if err != nil || m.clock().Before(rec.NotAfter.Add(-lead)) {
+		return "", err
+	}
+	return rec.KID, nil
+}
+
 // ReplaceActive — передача подписи УСЛОВНО на ожидаемого подписывающего, с
 // тем же контрактом, что у настоящего хранилища: ожидаемый обязан быть
 // подписывающим, следующий — опубликованным; иначе невыполненное предусловие.
-func (m *memStore) ReplaceActive(ctx context.Context, next, expected domain.KeyID, at time.Time) error {
+func (m *memStore) ReplaceActive(ctx context.Context, next, expected domain.KeyID, lead time.Duration) (time.Time, error) {
 	m.sawWrite("ReplaceActive", ctx)
 	if m.err != nil {
-		return m.err
+		return time.Time{}, m.err
 	}
 	if m.beforeReplace != nil {
 		m.beforeReplace()
 	}
 	// После вмешательства: вызов мог кончиться, пока передача ждала замка.
 	if err := refuseEnded(ctx); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	cur, ok := m.rows[expected]
-	if !ok || cur.State != domain.SigningKeyActive {
-		return fmt.Errorf("%w: SigningKey %s is no longer the signing key", iamerr.ErrFailedPrecondition, expected)
+	at := m.clock()
+	if !ok || cur.State != domain.SigningKeyActive || (lead > 0 && at.Before(cur.NotAfter.Add(-lead))) {
+		return time.Time{}, fmt.Errorf("%w: SigningKey %s is no longer the signing key", iamerr.ErrFailedPrecondition, expected)
 	}
 	nr, ok := m.rows[next]
 	if !ok || nr.State != domain.SigningKeyPublished {
-		return fmt.Errorf("%w: SigningKey %s cannot become the signing key", iamerr.ErrFailedPrecondition, next)
+		return time.Time{}, fmt.Errorf("%w: SigningKey %s cannot become the signing key", iamerr.ErrFailedPrecondition, next)
 	}
 	cur.State = domain.SigningKeyRetired
 	cur.RetiredAt = &at
@@ -174,7 +211,7 @@ func (m *memStore) ReplaceActive(ctx context.Context, next, expected domain.KeyI
 	nr.State = domain.SigningKeyActive
 	nr.ActivatedAt = &at
 	m.rows[next] = nr
-	return nil
+	return at, nil
 }
 
 func (m *memStore) KeySet(ctx context.Context) ([]domain.SigningKeyRecord, error) {
@@ -193,7 +230,19 @@ func (m *memStore) KeySet(ctx context.Context) ([]domain.SigningKeyRecord, error
 	return out, nil
 }
 
-func (m *memStore) Activate(ctx context.Context, kid domain.KeyID, at time.Time) error {
+func (m *memStore) PublishedSet(ctx context.Context) ([]domain.PublishedKey, error) {
+	set, err := m.KeySet(ctx)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]domain.PublishedKey, 0, len(set))
+	for _, rec := range set {
+		keys = append(keys, rec.Published())
+	}
+	return keys, nil
+}
+
+func (m *memStore) Activate(ctx context.Context, kid domain.KeyID) error {
 	m.sawWrite("Activate", ctx)
 	if m.err != nil {
 		return m.err
@@ -210,6 +259,7 @@ func (m *memStore) Activate(ctx context.Context, kid domain.KeyID, at time.Time)
 	if !ok || !r.State.CanActivate() {
 		return errors.New("memstore: key cannot become the signing key")
 	}
+	at := m.clock()
 	if cur := m.activeKID(); cur != "" && cur != kid {
 		prev := m.rows[cur]
 		prev.State = domain.SigningKeyRetired
@@ -222,31 +272,69 @@ func (m *memStore) Activate(ctx context.Context, kid domain.KeyID, at time.Time)
 	return nil
 }
 
-func (m *memStore) Retire(ctx context.Context, kid domain.KeyID, at time.Time) error {
+func (m *memStore) Retire(ctx context.Context, kid domain.KeyID) (time.Time, error) {
 	m.sawWrite("Retire", ctx)
 	if m.beforeRetire != nil {
 		m.beforeRetire(kid)
 	}
 	if err := refuseEnded(ctx); err != nil {
-		return err
+		return time.Time{}, err
 	}
-	// Предусловие перехода — то же, что у настоящего хранилища: выводится
-	// только опубликованный; подписывающий уходит передачей преемнику.
 	if r, ok := m.rows[kid]; ok && r.State != domain.SigningKeyPublished {
-		return fmt.Errorf("%w: SigningKey %s cannot take this transition", iamerr.ErrFailedPrecondition, kid)
+		return time.Time{}, fmt.Errorf("%w: SigningKey %s cannot take this transition", iamerr.ErrFailedPrecondition, kid)
 	}
-	return m.set(kid, domain.SigningKeyRetired, &at, func(r *domain.SigningKeyRecord) { r.RetiredAt = &at })
+	at := m.clock()
+	return at, m.set(kid, domain.SigningKeyRetired, func(r *domain.SigningKeyRecord) { r.RetiredAt = &at })
 }
 
-func (m *memStore) Remove(ctx context.Context, kid domain.KeyID, at time.Time) error {
-	m.sawWrite("Remove", ctx)
+func (m *memStore) ObserveRetirements(ctx context.Context) error {
+	if m.err != nil {
+		return m.err
+	}
 	if err := refuseEnded(ctx); err != nil {
 		return err
 	}
-	return m.set(kid, domain.SigningKeyRemoved, &at, func(r *domain.SigningKeyRecord) { r.RemovedAt = &at })
+	at := m.clock()
+	for kid, rec := range m.rows {
+		if rec.State == domain.SigningKeyRetired && rec.RetirementSeenAt == nil {
+			rec.RetirementSeenAt = &at
+			m.rows[kid] = rec
+		}
+	}
+	return nil
 }
 
-func (m *memStore) Compromise(ctx context.Context, kid domain.KeyID, at time.Time) error {
+func (m *memStore) Sweep(ctx context.Context, strandedAfter, removalGrace time.Duration) ([]domain.SigningKeySweepChange, error) {
+	set, err := m.KeySet(ctx)
+	if err != nil {
+		return nil, err
+	}
+	at := m.clock()
+	var changes []domain.SigningKeySweepChange
+	for _, rec := range set {
+		switch {
+		case rec.State == domain.SigningKeyPublished && !at.Before(rec.CreatedAt.Add(strandedAfter)):
+			retiredAt, err := m.Retire(ctx, rec.KID)
+			if errors.Is(err, iamerr.ErrFailedPrecondition) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			changes = append(changes, domain.SigningKeySweepChange{
+				KID: rec.KID, State: domain.SigningKeyRetired, CreatedAt: rec.CreatedAt, RetiredAt: retiredAt,
+			})
+		case rec.State == domain.SigningKeyRetired && rec.RetirementSeenAt != nil && !at.Before(rec.RetirementSeenAt.Add(removalGrace)):
+			if err := m.set(rec.KID, domain.SigningKeyRemoved, func(r *domain.SigningKeyRecord) { r.RemovedAt = &at }); err != nil {
+				return nil, err
+			}
+			changes = append(changes, domain.SigningKeySweepChange{KID: rec.KID, State: domain.SigningKeyRemoved})
+		}
+	}
+	return changes, nil
+}
+
+func (m *memStore) Compromise(ctx context.Context, kid domain.KeyID) error {
 	m.sawWrite("Compromise", ctx)
 	if err := refuseEnded(ctx); err != nil {
 		return err
@@ -254,10 +342,11 @@ func (m *memStore) Compromise(ctx context.Context, kid domain.KeyID, at time.Tim
 	if r, ok := m.rows[kid]; ok && r.State == domain.SigningKeyCompromised {
 		return fmt.Errorf("%w: SigningKey %s cannot take this transition", iamerr.ErrFailedPrecondition, kid)
 	}
-	return m.set(kid, domain.SigningKeyCompromised, &at, func(r *domain.SigningKeyRecord) { r.CompromisedAt = &at })
+	at := m.clock()
+	return m.set(kid, domain.SigningKeyCompromised, func(r *domain.SigningKeyRecord) { r.CompromisedAt = &at })
 }
 
-func (m *memStore) set(kid domain.KeyID, st domain.SigningKeyState, _ *time.Time, stamp func(*domain.SigningKeyRecord)) error {
+func (m *memStore) set(kid domain.KeyID, st domain.SigningKeyState, stamp func(*domain.SigningKeyRecord)) error {
 	if m.err != nil {
 		return m.err
 	}
@@ -272,8 +361,6 @@ func (m *memStore) set(kid domain.KeyID, st domain.SigningKeyState, _ *time.Time
 	m.rows[kid] = r
 	return nil
 }
-
-func fixedClock(at time.Time) signingkeys.Clock { return func() time.Time { return at } }
 
 func mustKeystore(t *testing.T, store *memStore, logBuf *bytes.Buffer) *signingkeys.Keystore {
 	t.Helper()
@@ -290,7 +377,6 @@ func mustKeystore(t *testing.T, store *memStore, logBuf *bytes.Buffer) *signingk
 		RotationLead:  time.Minute,
 		HandoverLimit: time.Minute,
 		StrandedAfter: 2 * time.Minute,
-		Clock:         fixedClock(time.Date(2026, 8, 21, 12, 0, 0, 0, time.UTC)),
 		Logger:        logger,
 	}, store, store, wrapper)
 	require.NoError(t, err)
@@ -310,7 +396,6 @@ func TestKeystore_F1_01_AlgorithmComesFromConfigurationAndBindsToTheKey(t *testi
 			RotationLead:  time.Minute,
 			HandoverLimit: time.Minute,
 			StrandedAfter: 2 * time.Minute,
-			Clock:         fixedClock(time.Now()),
 		}, store, store, wrapper)
 		require.NoError(t, err)
 
@@ -443,12 +528,10 @@ func TestKeystore_RefusesToBuildIncomplete(t *testing.T) {
 		RotationLead:  time.Minute,
 		HandoverLimit: time.Minute,
 		StrandedAfter: 2 * time.Minute,
-		Clock:         fixedClock(time.Now()),
 	}
 	for name, mutate := range map[string]func(*signingkeys.Config){
 		"без алгоритма":        func(c *signingkeys.Config) { c.Algorithm = "" },
 		"чужой алгоритм":       func(c *signingkeys.Config) { c.Algorithm = "HS256" },
-		"без часов":            func(c *signingkeys.Config) { c.Clock = nil },
 		"без срока":            func(c *signingkeys.Config) { c.KeyLifetime = 0 },
 		"без отсрочки":         func(c *signingkeys.Config) { c.RemovalGrace = 0 },
 		"без предела передачи": func(c *signingkeys.Config) { c.HandoverLimit = 0 },
@@ -501,6 +584,7 @@ func TestKeystore_F1_30_SweepRemovesOnlyAfterTheComputedGrace(t *testing.T) {
 	require.NoError(t, err)
 
 	clockAt := at
+	store.clock = func() time.Time { return clockAt }
 	ks, err := signingkeys.New(signingkeys.Config{
 		Algorithm:     domain.SigningAlgRS256,
 		KeyLifetime:   90 * 24 * time.Hour,
@@ -508,7 +592,6 @@ func TestKeystore_F1_30_SweepRemovesOnlyAfterTheComputedGrace(t *testing.T) {
 		RotationLead:  time.Minute,
 		HandoverLimit: time.Minute,
 		StrandedAfter: 2 * time.Minute,
-		Clock:         func() time.Time { return clockAt },
 	}, store, store, wrapper)
 	require.NoError(t, err)
 
@@ -518,6 +601,7 @@ func TestKeystore_F1_30_SweepRemovesOnlyAfterTheComputedGrace(t *testing.T) {
 	fresh, err := ks.Generate(ctx)
 	require.NoError(t, err)
 	require.NoError(t, ks.Activate(ctx, fresh.KID)) // старый выведен сменой
+	require.NoError(t, ks.ObserveRetirements(ctx))
 
 	// ВНУТРИ отсрочки ключ ещё в наборе: токены, подписанные им, живы, и
 	// снимок набора у потребителя ещё может быть не обновлён.

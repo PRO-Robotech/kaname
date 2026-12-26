@@ -11,10 +11,13 @@ package main
 // Секрет кладётся в тело строки операции В ОБХОД конструкции глагола (тело
 // строки у `Create` секрета не несёт вовсе): это ровно тот будущий второй путь
 // записи, против которого стоит бэкстоп. Строка состарена за предел «осела» —
-// подметаются только строки старше льготы плюс запас и моложе окна.
+// подметаются только строки старше льготы плюс запас.
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +28,7 @@ import (
 
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/secretsweep"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/iampgtest"
 )
@@ -61,7 +65,7 @@ func TestIntegration_IC12_BackstopSweepsAClientSecretStrandedInAnOperationRow(t 
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx,
-		`UPDATE kaname.operations SET modified_at = now() - interval '30 minutes' WHERE id = $1`, opID); err != nil {
+		`UPDATE kaname.operations SET modified_at = now() - interval '2 days' WHERE id = $1`, opID); err != nil {
 		t.Fatal(err)
 	}
 	read := func() *iamv1.CreateInteractiveClientResponse {
@@ -79,20 +83,33 @@ func TestIntegration_IC12_BackstopSweepsAClientSecretStrandedInAnOperationRow(t 
 	if read().GetClientSecret() != secret {
 		t.Fatal("ПРЕДУСЛОВИЕ: секрет не положен в тело строки — подметать нечего")
 	}
+	const unreadableID = "iop00000000000000406"
+	const unreadable = "\xffsynthetic-invalid"
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO kaname.operations(id, description, done, modified_at, response_type, response_data)
+		VALUES($1, 'synthetic malformed response', true, now() - interval '25 hours', $2, $3)`,
+		unreadableID, body.TypeUrl, []byte(unreadable)); err != nil {
+		t.Fatal(err)
+	}
 
 	targets, err := secretSweepTargets()
 	if err != nil {
 		t.Fatal(err)
 	}
-	pgTargets := make([]kanamepg.SecretSweepTarget, 0, len(targets))
-	for _, tg := range targets {
-		pgTargets = append(pgTargets, kanamepg.SecretSweepTarget{ResponseType: tg.ResponseType, Fields: tg.Fields})
+	store := secretSweepStore{inner: kanamepg.NewOpsResponseRedactor(pool, "kaname")}
+	var logs bytes.Buffer
+	sweeper := secretsweep.New(store, secretsweep.Spec{
+		Targets: targets, Settled: 10 * time.Minute, Window: secretSweepWindow, Limit: secretSweepBatch,
+	}, 0, slog.New(slog.NewTextHandler(&logs, nil)))
+	res := sweeper.SweepOnce(ctx)
+	again := sweeper.SweepOnce(ctx)
+	if res.NeedsReview != 1 || again != (secretsweep.Result{}) || strings.Count(logs.String(), "needs_review=1") != 1 {
+		t.Fatal("a malformed response must be reported once and allow the rest of the batch to finish")
 	}
-	res, err := kanamepg.NewOpsResponseRedactor(pool, "kaname").SweepStrandedSecrets(ctx, kanamepg.SecretSweepSpec{
-		Targets: pgTargets, Settled: 10 * time.Minute, Window: secretSweepWindow, Limit: secretSweepBatch,
-	})
-	if err != nil {
-		t.Fatal(err)
+	for _, private := range []string{opID, unreadableID, secret, "synthetic-invalid"} {
+		if strings.Contains(logs.String(), private) {
+			t.Fatal("the backstop log contains private operation data")
+		}
 	}
 	t.Logf("подметальщик: прочитано %d, вычищено %d", res.Scanned, res.Redacted)
 	after := read()

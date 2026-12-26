@@ -130,7 +130,6 @@ func ctBuildWithClock(t *testing.T, f assertionFixture, clock func() time.Time) 
 		RotationLead:  time.Minute,
 		HandoverLimit: time.Minute,
 		StrandedAfter: 2 * time.Minute,
-		Clock:         clock,
 	}, repo, repo, wrapper)
 	require.NoError(t, err)
 	require.NoError(t, ks.EnsureSigningKey(ctx))
@@ -139,8 +138,8 @@ func ctBuildWithClock(t *testing.T, f assertionFixture, clock func() time.Time) 
 	// датирует та же база, и подписант кладёт `iat` строго позже неё
 	// (kaname#684). Часы утверждения пробы (`now`) — для срока утверждения, а не
 	// для `iat`: подписант на них видел бы отсечку на недели впереди себя.
-	signer, err := tokensigner.New(tokensigner.Config{
-		Issuer: ctIssuer, Clock: kanamepg.NewSharedClock(f.pool), MaxTokenTTL: tokenpolicy.MaxTokenTTL,
+	signer, err := tokensigner.NewFromKeySnapshot(tokensigner.SnapshotConfig{
+		Issuer: ctIssuer, IssueTimeout: 3 * time.Second, MaxTokenTTL: tokenpolicy.MaxTokenTTL,
 	}, ks)
 	require.NoError(t, err)
 

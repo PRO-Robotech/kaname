@@ -41,7 +41,7 @@ func (p *userUnblockGen1Preparation) holdScope(ctx context.Context, tx pgx.Tx, p
 const userUnblockGen1HoldCatalogSQL = `
 WITH expected(signature,digest,result,args,definer,volatility,exported,language) AS (VALUES
  ('kaname._authority_user_unblock_enrollment_storage_v1()',
-  '33675067f6b8fecb096fb55af225885df42a47c0d1d5b79e24bfa757712a711a','boolean',
+  '13c8b1d1e91a763f39d1123f9c141693e0da5c4e5237ce0c74b05885716de2bb','boolean',
   NULL::text[],false,'s',false,'sql'),
  ('kaname._authority_user_unblock_gen1_held_frame_v1()',
   '7268a29628b5158c28f85e727ade413dca59426221b4f86ca3b4724047067d1a','jsonb',

@@ -30,6 +30,7 @@ func TestUserUnblockGen1SignedEffectSQL(t *testing.T) {
 	actor := seedSAID(t, r.ctx, r.admin, r.a, "unblock-ports-actor")
 	sibling := seedSAID(t, r.ctx, r.admin, r.a, "unblock-ports-sibling")
 	blocked := seedMemberUser(t, r.ctx, r.admin, r.a, "unblock-ports-blocked")
+	neighbor := seedMemberUser(t, r.ctx, r.admin, r.b, "unblock-ports-neighbor")
 	active := seedMemberUser(t, r.ctx, r.admin, r.a, "unblock-ports-active")
 	heldBlocked := seedMemberUser(t, r.ctx, r.admin, r.a, "unblock-held-blocked")
 	heldPromote := seedMemberUser(t, r.ctx, r.admin, r.a, "unblock-held-pending-home")
@@ -54,9 +55,9 @@ func TestUserUnblockGen1SignedEffectSQL(t *testing.T) {
 	seedMetadataActualApplyForSubject(t, r, domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: domain.SubjectID(sibling)},
 		scope, "unblock_held_sibling", nil, siblingDefinition.ID)
 	seed := tokenStorageTx(t, r.ctx, r.admin)
-	_, err = seed.Exec(r.ctx, `UPDATE kaname.users SET invite_status='BLOCKED' WHERE id=ANY($1::text[])`, []string{blocked, heldBlocked})
+	_, err = seed.Exec(r.ctx, `UPDATE kaname.users SET invite_status='BLOCKED' WHERE id=ANY($1::text[])`, []string{blocked, heldBlocked, neighbor})
 	require.NoError(t, err)
-	_, err = seed.Exec(r.ctx, `UPDATE kaname.memberships SET state='PENDING' WHERE user_id=ANY($1::text[]) AND account_id=$2`, []string{promote, heldPromote}, r.a)
+	_, err = seed.Exec(r.ctx, `UPDATE kaname.memberships SET state='PENDING' WHERE user_id=ANY($1::text[]) AND account_id=$2`, []string{blocked, promote, heldPromote}, r.a)
 	require.NoError(t, err)
 	for _, machine := range []string{actor, sibling} {
 		_, granted, err := kanamepg.NewClusterAdminGrantWriter(r.admin).Grant(r.ctx, seed, domain.GrantSubjectTypeServiceAccount, domain.SubjectID(machine), holder)
@@ -88,6 +89,10 @@ func TestUserUnblockGen1SignedEffectSQL(t *testing.T) {
 	const ready = `SELECT kaname.authority_user_unblock_gen1_effects_ready_v1($1::oid,$2,$3,$4,$5)`
 	const reserve = `SELECT kaname.authority_user_unblock_gen1_reserve_v1($1)`
 	const execute = `SELECT kaname.authority_user_unblock_gen1_execute_v1($1)`
+	const population = `(SELECT jsonb_build_object('generation',generation,'count',row_count,'revision',revision_sum)
+	      FROM kaname.authority_policy_population_read(100000))`
+	const prepare = `SELECT kaname.authority_user_unblock_gen1_prepare_v1($1,'service_account',$2,$3,$4,$5,$6,` + population + `,$7::oid,$8)`
+	const hold = `SELECT kaname.authority_user_unblock_gen1_hold_v1()`
 	const apply = `SELECT
 	    (s->>'allowed')::boolean,(s->>'rows')::integer,(s->>'reads')::integer
 	    FROM kaname.authority_user_unblock_gen1_apply_source_v1(
@@ -266,11 +271,14 @@ func TestUserUnblockGen1SignedEffectSQL(t *testing.T) {
 			var priorJournal int
 			require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT count(*) FROM ONLY kaname.resource_journal WHERE resource_kind='iam_user' AND resource_id=$1`, tc.target).Scan(&priorJournal))
 
+			prepareArgs := []any{op.ID, actor, tc.target, id.ModelID, id.CatalogID, id.ProjectorVersion, runtimeOID, r.role}
 			run := func(t *testing.T, commit bool) time.Time {
 				t.Helper()
 				tx, err := seat.Begin(r.ctx)
 				require.NoError(t, err)
 				defer func() { _ = tx.Rollback(r.ctx) }()
+				_, err = tx.Exec(r.ctx, `SET LOCAL lock_timeout='1s'`)
+				require.NoError(t, err)
 				refuse := func(sql string, args ...any) {
 					t.Helper()
 					sub, err := tx.Begin(r.ctx)
@@ -279,12 +287,9 @@ func TestUserUnblockGen1SignedEffectSQL(t *testing.T) {
 					_, err = sub.Exec(r.ctx, sql, args...)
 					requireAccessDefinitionSQLState(t, err, "42501")
 				}
-				const population = `(SELECT jsonb_build_object('generation',generation,'count',row_count,'revision',revision_sum)
-				      FROM kaname.authority_policy_population_read(100000))`
-				_, err = tx.Exec(r.ctx, `SELECT kaname.authority_user_unblock_gen1_prepare_v1($1,'service_account',$2,$3,$4,$5,$6,`+population+`,$7::oid,$8)`,
-					op.ID, actor, tc.target, id.ModelID, id.CatalogID, id.ProjectorVersion, runtimeOID, r.role)
+				_, err = tx.Exec(r.ctx, prepare, prepareArgs...)
 				require.NoError(t, err)
-				_, err = tx.Exec(r.ctx, `SELECT kaname.authority_user_unblock_gen1_hold_v1()`)
+				_, err = tx.Exec(r.ctx, hold)
 				require.NoError(t, err)
 				var native, grants, disclosure bool
 				require.NoError(t, tx.QueryRow(r.ctx, `SELECT
@@ -331,15 +336,25 @@ func TestUserUnblockGen1SignedEffectSQL(t *testing.T) {
 				return appliedAt
 			}
 
+			var appliedAt time.Time
 			if tc.journal {
+				unchanged := func(t *testing.T) {
+					t.Helper()
+					require.Equal(t, before, snapshot(t))
+					pending, err := ops.Get(r.ctx, op.ID)
+					require.NoError(t, err)
+					require.Equal(t, claimedOp, pending)
+				}
 				run(t, false)
-				require.Equal(t, before, snapshot(t))
-				pending, err := ops.Get(r.ctx, op.ID)
-				require.NoError(t, err)
-				require.False(t, pending.Done)
-				require.Equal(t, claimedOp.ModifiedAt, pending.ModifiedAt)
+				unchanged(t)
+				probe := userUnblockSignedReservation{seat: seat, prepare: prepare, hold: hold, reserve: reserve, args: prepareArgs}
+				probe.checkOverlaps(t, r, op.ID, tc.target, tc.audit, unchanged)
+				appliedAt = userUnblockWithIndependentLocks(t, r, ops, caller, tc.target, neighbor, run, unchanged)
+				requireAccessDefinitionSQLState(t, probe.try(t, r.ctx, tc.audit), "42501")
+				requireUserUnblockExactCommit(t, r, op.ID, tc.target, actor, tc.audit, appliedAt, response)
+			} else {
+				appliedAt = run(t, true)
 			}
-			appliedAt := run(t, true)
 			complete, err := ops.Get(r.ctx, op.ID)
 			require.NoError(t, err)
 			require.True(t, complete.Done)

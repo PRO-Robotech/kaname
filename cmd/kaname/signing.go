@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -42,28 +43,11 @@ func buildTokenSigning(
 	cfg config.Config,
 	logger *slog.Logger,
 ) (*signingkeys.Keystore, *tokensigner.Signer, error) {
-	return buildTokenSigningAt(ctx, pool, cfg, time.Now, logger)
-}
-
-// buildTokenSigningAt — то же построение с часами КЛЮЧНИЦЫ на ВХОДЕ.
-//
-// Часы вынесены в вызов, а не подставлены в теле: момент ротации есть функция
-// времени, и проба, поднимающая ключницу ТЕМ ЖЕ построением, что `serve`, без
-// управляемых часов не различила бы «рано» и «пора». Производственный вызов
-// один — buildTokenSigning, и он подаёт системные часы. Момент выпуска
-// подписанта (`iat`) — не эти часы, а общий источник ([buildSharedClock]).
-func buildTokenSigningAt(
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	cfg config.Config,
-	clock signingkeys.Clock,
-	logger *slog.Logger,
-) (*signingkeys.Keystore, *tokensigner.Signer, error) {
 	ts := cfg.AuthN.TokenSigning
 	if !ts.Enabled {
 		return nil, nil, nil
 	}
-	keystore, err := buildKeystoreAt(pool, cfg, clock, logger)
+	keystore, err := buildKeystore(pool, cfg, logger)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -80,17 +64,11 @@ func buildTokenSigningAt(
 		return nil, nil, signingKeyStartupRefusal(cfg.AuthN, err)
 	}
 
-	// `iat` сравнивается с отсечкой отзыва, поэтому его ставит тот же общий
-	// для всех реплик источник, что и отсечку (kaname#589), а не часы ключницы:
-	// они — часы процесса для срока ротации ключа, с отсечкой не сравниваемого.
-	issueClock, err := buildSharedClock(pool)
-	if err != nil {
-		return nil, nil, fmt.Errorf("подписант: %w", err)
-	}
-	signer, err := tokensigner.New(tokensigner.Config{
-		Issuer:      ts.Issuer,
-		Clock:       issueClock,
-		MaxTokenTTL: tokenpolicy.MaxTokenTTL,
+	// PostgreSQL выдаёт ключ и общий момент выпуска для `iat` одним оператором.
+	signer, err := tokensigner.NewFromKeySnapshot(tokensigner.SnapshotConfig{
+		Issuer:       ts.Issuer,
+		MaxTokenTTL:  tokenpolicy.MaxTokenTTL,
+		IssueTimeout: credentialLanePeerTimeout,
 	}, keystore)
 	if err != nil {
 		return nil, nil, fmt.Errorf("подписант: %w", err)
@@ -105,19 +83,18 @@ func buildTokenSigningAt(
 	return keystore, signer, nil
 }
 
-// buildKeystoreAt собирает ключницу — и ТОЛЬКО её: ни одного обращения к
+// buildKeystore собирает ключницу — и ТОЛЬКО её: ни одного обращения к
 // базе, ни подписывающего, ни подписанта.
 //
-// Отдельно от buildTokenSigningAt, потому что ключница нужна двум
+// Отдельно от buildTokenSigning, потому что ключница нужна двум
 // вызывающим с разным правом: служба на старте обеспечивает подписывающего,
 // а команда оператора (signing_key_command.go) этого делать НЕ вправе —
 // подпись, вылеченная до глагола, прячет от глагола то, что он обязан
 // сделать и назвать. Своя чеканка обязана быть включена: выключенную
 // вызывающий отсекает сам.
-func buildKeystoreAt(
+func buildKeystore(
 	pool *pgxpool.Pool,
 	cfg config.Config,
-	clock signingkeys.Clock,
 	logger *slog.Logger,
 ) (*signingkeys.Keystore, error) {
 	ts := cfg.AuthN.TokenSigning
@@ -159,7 +136,6 @@ func buildKeystoreAt(
 		RotationLead:  signingKeyRotationLead,
 		HandoverLimit: signingKeyHandoverLimit,
 		StrandedAfter: signingKeyStrandedAfter,
-		Clock:         clock,
 		Logger:        logger.With(slog.String("component", "signing_keystore")),
 	}, repo, repo, wrapper)
 	if err != nil {
@@ -172,26 +148,17 @@ func buildKeystoreAt(
 	return keystore, nil
 }
 
-// startSigningKeyMaintenance поднимает обслуживание ключницы: ротацию до
-// объявленного срока подписывающего и снятие выведенных ключей, чья отсрочка
-// истекла.
-//
-// Почему снятие отдельным ходом, а не при ротации: отсрочка истекает ПОЗЖЕ
-// действия, её вызвавшего, и снятие, привязанное к ротации, случалось бы либо
-// слишком рано (живые токены отвергаются), либо не случалось бы вовсе.
+// startSigningKeyMaintenance поднимает ротацию, наблюдение зафиксированных
+// выводов и снятие ключей после отсрочки.
 //
 // ПЕРВЫЙ ПРОХОД — ПРИ СТАРТЕ и синхронно (#314): ноль проходов у живого
 // процесса иначе читался бы как норма целый интервал, а ротация, чей срок
 // наступил, пока служба стояла, ждала бы его же.
 //
-// РЕПЛИКИ: на-реплику — петля идёт в каждой реплике, и дубль безвреден не по
-// намерению, а по СВОЙСТВУ ОПЕРАТОРОВ: снятие и вывод застрявшего выражены
-// переходом из определённого состояния (`WHERE state = 'RETIRED'` и
-// `'PUBLISHED'`), а передача подписи — условно на ожидаемого подписывающего,
-// поэтому второй исполнитель получает ноль строк, а не отменяет работу
-// первого. Проигравший ротацию выводит свой порождённый ключ сам
-// (signingkeys.RotateIfDue); ключ, которого не вывел никто (процесс не дожил
-// до передачи), выводит сметатель по возрасту.
+// Петля идёт в каждой реплике. PostgreSQL отсчитывает сроки, отдаёт сметателю
+// ограниченную партию свободных строк и перепроверяет состояние при переходе.
+// Передача также сверяет ожидаемого подписывающего и срок. Вывод проигравшего
+// ключа входит в бюджет раунда. Оставшуюся работу подхватит сметатель.
 func startSigningKeyMaintenance(ctx context.Context, ks *signingkeys.Keystore, logger *slog.Logger) {
 	if ks == nil {
 		return
@@ -211,38 +178,38 @@ func startSigningKeyMaintenance(ctx context.Context, ks *signingkeys.Keystore, l
 	}()
 }
 
-// signingKeyMaintenancePass — ОДИН проход обслуживания: ротация, если срок
-// подошёл, затем снятие.
-//
-// Порядок несущий: ротация первой, потому что ключ, выведенный ею, снимается
-// не этим проходом, а через отсрочку, — обратный порядок ничего не выиграл бы,
-// а отказ ротации не должен останавливать снятие. Отставшее обслуживание НЕ
-// фатально: ключ постоит в наборе дольше нужного либо подпишет дольше запаса,
-// и ронять сервис из-за него значило бы менять ограниченное отставание на
-// полный отказ. Оба отказа звучат журналом и счётчиком отказов ключницы, а
-// сорванный проход сметателя проходом не считается — правило тревоги на ноль
-// проходов его увидит.
-//
-// Проход ограничен своим сроком: зависшее хранилище не держит петлю вечно.
+// signingKeyMaintenancePass запускает три независимые операции в одном раунде.
+// Ожидание передачи подписи не исчерпывает время наблюдения и снятия.
 func signingKeyMaintenancePass(ctx context.Context, ks *signingkeys.Keystore, logger *slog.Logger) {
 	passCtx, cancel := context.WithTimeout(ctx, signingKeyPassTimeout)
 	defer cancel()
-	rotated, err := ks.RotateIfDue(passCtx)
-	switch {
-	case err != nil:
-		logger.Warn("signing key rotation failed", slog.String("err", err.Error()))
-	case rotated:
-		logger.Info("signing key rotated ahead of its declared term",
-			slog.String("rotation_lead", signingKeyRotationLead.String()))
-	}
-	n, err := ks.SweepRemovable(passCtx)
-	if err != nil {
-		logger.Warn("signing key sweep failed", slog.String("err", err.Error()))
-		return
-	}
-	if n > 0 {
-		logger.Info("signing keys removed from the key set", slog.Int("count", n))
-	}
+	var pass sync.WaitGroup
+	pass.Go(func() {
+		rotated, err := ks.RotateIfDueWithinDeadline(passCtx)
+		switch {
+		case err != nil:
+			logger.Warn("signing key rotation failed", slog.String("err", err.Error()))
+		case rotated:
+			logger.Info("signing key rotated ahead of its declared term",
+				slog.String("rotation_lead", signingKeyRotationLead.String()))
+		}
+	})
+	pass.Go(func() {
+		if err := ks.ObserveRetirements(passCtx); err != nil {
+			logger.Warn("signing key retirement observation failed", slog.String("err", err.Error()))
+		}
+	})
+	pass.Go(func() {
+		n, err := ks.SweepRemovable(passCtx)
+		if err != nil {
+			logger.Warn("signing key sweep failed", slog.String("err", err.Error()))
+			return
+		}
+		if n > 0 {
+			logger.Info("signing keys removed from the key set", slog.Int("count", n))
+		}
+	})
+	pass.Wait()
 }
 
 // signingKeySweepInterval — как часто идёт проход обслуживания. Величина мала
@@ -259,9 +226,7 @@ const signingKeySweepInterval = 15 * time.Minute
 // обязан быть длиннее запаса; иначе ключница отказывает в построении.
 const signingKeyRotationLead = 4 * signingKeySweepInterval
 
-// signingKeyPassTimeout — срок ОДНОГО прохода обслуживания: порождение ключа,
-// передача подписи и обход набора. Много больше их обычной длительности и
-// меньше интервала, чтобы зависший проход не наложился на следующий.
+// signingKeyPassTimeout задаёт общий дедлайн параллельных операций раунда.
 const signingKeyPassTimeout = 2 * time.Minute
 
 // signingKeyHandoverLimit — предел пути «порождение ключа → передача ему
@@ -276,9 +241,8 @@ const signingKeyHandoverLimit = max(signingKeyPassTimeout, signingKeyCommandTime
 // signingKeyStrandedAfter — возраст опубликованного ключа, после которого
 // сметатель выводит его как застрявший: передача ему подписи уже не состоится.
 //
-// Запас сверх предела передачи равен самому пределу: он покрывает расхождение
-// часов реплик и фиксацию, дошедшую до сервера позже отмены у клиента, — обе
-// много меньше минут. Не длиннее интервала прохода: ключ, оставленный
+// Запас сверх предела передачи равен самому пределу: он покрывает фиксацию,
+// дошедшую до сервера позже отмены у клиента. Не длиннее интервала прохода: ключ, оставленный
 // прерванным проходом, выводит СЛЕДУЮЩИЙ проход.
 const signingKeyStrandedAfter = 2 * signingKeyHandoverLimit
 

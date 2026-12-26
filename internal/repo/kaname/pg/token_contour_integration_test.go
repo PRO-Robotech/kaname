@@ -68,7 +68,6 @@ func TestTokenContour_MintedTokenVerifiesAgainstOurPublishedSet(t *testing.T) {
 		RotationLead:  time.Minute,
 		HandoverLimit: time.Minute,
 		StrandedAfter: 2 * time.Minute,
-		Clock:         clock,
 	}, repo, repo, wrapper)
 	require.NoError(t, err)
 	require.NoError(t, ks.EnsureSigningKey(ctx))

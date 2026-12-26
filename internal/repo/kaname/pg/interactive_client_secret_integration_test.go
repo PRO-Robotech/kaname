@@ -25,11 +25,13 @@ package pg_test
 // же вызовом, с тем же вердиктом.
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	stderrors "errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"regexp"
 	"strings"
 	"sync"
@@ -39,15 +41,23 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	coredb "github.com/PRO-Robotech/corelib/db"
+	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/oauthceremony"
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/principalwire"
+	"github.com/PRO-Robotech/corelib/tokenpolicy"
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -56,6 +66,7 @@ import (
 	interactiveclient "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/interactive_client"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/ceremonyport"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -65,6 +76,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/iampgtest"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/logbuf"
+	"github.com/PRO-Robotech/kaname/internal/tokensigner"
 )
 
 // icRedirect — адрес возврата R приёмки (тот же, что REDIRECT набора края
@@ -198,7 +210,7 @@ func (w *icSecretWorld) requireJournalClean(clientID, secret string) {
 		"искажённый секрет": mangle(secret),
 		"пара Basic":        basicPair(clientID, secret),
 	} {
-		require.NotContains(w.t, journal, v, "журнал несёт %s", form)
+		require.False(w.t, strings.Contains(journal, v), "журнал несёт %s", form)
 	}
 }
 
@@ -208,8 +220,12 @@ func (w *icSecretWorld) requireJournalClean(clientID, secret string) {
 // а не секрет).
 func TestIntegration_IC01_02_03_SecretIsShownOnceAndStoredAsItsVerifier(t *testing.T) {
 	w := newICSecretWorld(t)
+	writer, err := kanamepg.NewOperationRepo(w.pool, shared.NewTerminalRefusalRepo(operations.NewRepo(w.pool, "kaname")))
+	require.NoError(t, err)
+	w.ops = writer
+	w.handler = w.handlerOver(w.repo)
 
-	op, resp := w.mustCreate("ic-secret-shown-once")
+	op, resp := createThroughInternalICRPC(t, w)
 	answeredAt := time.Now()
 	ic := resp.GetInteractiveClient()
 	s := resp.GetClientSecret()
@@ -239,8 +255,8 @@ func TestIntegration_IC01_02_03_SecretIsShownOnceAndStoredAsItsVerifier(t *testi
 	readAfter := time.Since(answeredAt)
 	t.Logf("строка операции прочитана через %s после ответа Create", readAfter)
 	require.Less(t, readAfter, time.Second, "чтение обязано быть в пределах секунды после ответа")
-	require.Contains(t, string(raw), ic.GetId(), "ПОЛОЖИТЕЛЬНЫЙ КОНТРОЛЬ: тело строки операции не несёт id клиента")
-	require.NotContains(t, string(raw), s, "тело строки операции несёт секрет подстрокой")
+	require.True(t, bytes.Contains(raw, []byte(ic.GetId())), "ПОЛОЖИТЕЛЬНЫЙ КОНТРОЛЬ: тело строки операции не несёт id клиента")
+	require.False(t, bytes.Contains(raw, []byte(s)), "тело строки операции несёт секрет подстрокой")
 	require.Empty(t, storedResp.GetClientSecret(), "OperationService.Get отдаёт секрет")
 	require.True(t, proto.Equal(ic, storedResp.GetInteractiveClient()), "ресурс в строке операции не тот, что в ответе вызова")
 
@@ -248,19 +264,114 @@ func TestIntegration_IC01_02_03_SecretIsShownOnceAndStoredAsItsVerifier(t *testi
 	var row string
 	require.NoError(t, w.pool.QueryRow(w.ctx,
 		`SELECT row_to_json(c)::text FROM kaname.interactive_clients c WHERE id = $1`, ic.GetId()).Scan(&row))
-	require.NotContains(t, row, s, "строка реестра несёт секрет")
+	require.False(t, strings.Contains(row, s), "строка реестра несёт секрет")
 	var material string
 	var setAt *time.Time
 	require.NoError(t, w.pool.QueryRow(w.ctx,
 		`SELECT secret_verifier, secret_verifier_set_at FROM kaname.interactive_clients WHERE id = $1`,
 		ic.GetId()).Scan(&material, &setAt))
-	require.Regexp(t, icPHC, material, "проверочное значение не argon2id PHC")
+	require.True(t, icPHC.MatchString(material), "проверочное значение не argon2id PHC")
 	require.NotNil(t, setAt, "момент установки проверочного значения не задан")
 	require.Equal(t, oauthceremony.SecretMatched, w.verdict(ic.GetClientId(), s), "порт сверки не узнал выданный секрет")
 	require.Equal(t, oauthceremony.SecretMismatched, w.verdict(ic.GetClientId(), mangle(s)),
 		"порт сверки принял секрет с одним изменённым знаком")
 
 	w.requireJournalClean(ic.GetClientId(), s)
+	checkInteractiveResponseAcrossReplicas(t, w, stored, &storedResp)
+}
+
+func createThroughInternalICRPC(t *testing.T, w *icSecretWorld) (*operationpb.Operation, *iamv1.CreateInteractiveClientResponse) {
+	t.Helper()
+	// Use the local listener profile and the product's internal RPC handler.
+	// The handler checks the bootstrap principal against the database.
+	server := grpc.NewServer(grpc.ChainUnaryInterceptor(grpcsrv.PrincipalExtractUnary(
+		grpcsrv.NewTrustDomain(""), grpcsrv.NewTrustedForwarders())...))
+	iamv1.RegisterInternalInteractiveClientServiceServer(server, w.handler)
+	listener := bufconn.Listen(1 << 20)
+	defer func() { _ = listener.Close() }()
+	go func() { _ = server.Serve(listener) }()
+	defer server.Stop()
+	conn, err := grpc.NewClient("passthrough:///interactive-client-issuer",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	principal := operations.PrincipalFromContext(w.ctx)
+	ctx, cancel := context.WithTimeout(metadata.NewOutgoingContext(t.Context(), metadata.Pairs(
+		principalwire.MetaPrincipalType, principal.Type, principalwire.MetaPrincipalID, principal.ID)), 10*time.Second)
+	defer cancel()
+	op, err := iamv1.NewInternalInteractiveClientServiceClient(conn).Create(ctx, &iamv1.CreateInteractiveClientRequest{
+		Name: "ic-secret-shown-once", RedirectUris: []string{icRedirect},
+	})
+	require.NoError(t, err)
+	require.True(t, op.GetDone())
+	require.Nil(t, op.GetError())
+	var shown iamv1.CreateInteractiveClientResponse
+	require.True(t, op.GetResponse().UnmarshalTo(&shown) == nil)
+	require.NotEmpty(t, shown.GetClientSecret())
+	return op, &shown
+}
+
+func checkInteractiveResponseAcrossReplicas(t *testing.T, w *icSecretWorld, stored *operations.Operation, clean *iamv1.CreateInteractiveClientResponse) {
+	t.Helper()
+	logins := twoOperationLogins(t, w.pool)
+	machine, err := logins.rig.signer.Sign(w.ctx, tokensigner.Request{
+		Subject: stored.Principal.ID, Audience: []string{presentedAudience},
+		TokenType: tokenpolicy.TokenTypeAccess, TTL: assertionTokenTTL,
+		Claims: map[string]any{
+			domain.ClaimPrincipalType: stored.Principal.Type, domain.ClaimPrincipalID: stored.Principal.ID,
+			domain.ClaimSAKeyID: "soc00000000000000011", "acr": "2",
+		},
+	})
+	require.NoError(t, err)
+	same := codeScene{at: machine}
+	verified, ok := authzguard.VerifiedPublicPrincipal(logins.presented(t, same))
+	require.True(t, ok)
+	require.Equal(t, stored.Principal.ID, verified.ID)
+
+	second, _ := deliveryProtocolRuntime(t, w.ctx, w.pool)
+	secondRepo, err := kanamepg.NewOperationRepo(second, shared.NewTerminalRefusalRepo(operations.NewRepo(second, "kaname")))
+	require.NoError(t, err)
+	conn, _ := operationWire(t, logins, secondRepo, nil)
+	wire := operationpb.NewOperationServiceClient(conn)
+	checkUnavailable := func() {
+		t.Helper()
+		query := &operationpb.GetOperationRequest{OperationId: stored.ID}
+		for _, token := range []string{same.at.Token, logins.first.at.Token} {
+			ctx := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+token))
+			reply, err := wire.Get(ctx, query)
+			require.Equal(t, codes.NotFound, status.Code(err))
+			require.Nil(t, reply)
+		}
+	}
+	checkUnavailable()
+	readInternal := func() *iamv1.CreateInteractiveClientResponse {
+		t.Helper()
+		row, err := secondRepo.Get(w.ctx, stored.ID)
+		require.NoError(t, err)
+		var resp iamv1.CreateInteractiveClientResponse
+		require.True(t, row.Response.UnmarshalTo(&resp) == nil, "read retained internal response")
+		return &resp
+	}
+	require.True(t, proto.Equal(clean, readInternal()))
+	legacy := proto.Clone(clean).(*iamv1.CreateInteractiveClientResponse)
+	legacy.ClientSecret = "synthetic-legacy-interactive-secret"
+	body, err := anypb.New(legacy)
+	require.NoError(t, err)
+	_, err = w.pool.Exec(w.ctx, `UPDATE kaname.operations SET response_data=$2,
+		modified_at=statement_timestamp()-interval '25 hours' WHERE id=$1`, stored.ID, body.Value)
+	require.NoError(t, err)
+	require.True(t, proto.Equal(legacy, readInternal()))
+	checkUnavailable()
+
+	sweep, err := kanamepg.NewOpsResponseRedactor(second, "kaname").SweepStrandedSecrets(w.ctx, kanamepg.SecretSweepSpec{
+		Targets: []kanamepg.SecretSweepTarget{{ResponseType: body.TypeUrl, Fields: []string{"client_secret"}}},
+		Settled: time.Minute, Limit: 200,
+	})
+	require.NoError(t, err)
+	require.Equal(t, kanamepg.SecretSweepResult{Scanned: 1, Redacted: 1}, sweep)
+	require.True(t, proto.Equal(clean, readInternal()))
+	checkUnavailable()
 }
 
 // TestIntegration_IC04_TakenNameIssuesNoSecretAndLeavesNoMaterial —

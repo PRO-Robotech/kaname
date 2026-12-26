@@ -74,21 +74,20 @@ func TestSigningKey_RotationEndedByItsPassLimitRetiresTheKeyItGenerated(t *testi
 			pool, repo := signingKeyPool(t)
 			wrapper, err := keywrap.New(make([]byte, keywrap.KeySize))
 			require.NoError(t, err)
-			start := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
-			newKS := func(at time.Time) *signingkeys.Keystore {
+			newKS := func() *signingkeys.Keystore {
 				ks, err := signingkeys.New(signingkeys.Config{
 					Algorithm: domain.SigningAlgES256, KeyLifetime: lifetime,
 					RemovalGrace: tokenpolicy.KeyRemovalGrace, RotationLead: lead,
 					HandoverLimit: time.Minute, StrandedAfter: 2 * time.Minute,
-					Clock: func() time.Time { return at },
 				}, repo, repo, wrapper)
 				require.NoError(t, err)
 				return ks
 			}
-			require.NoError(t, newKS(start).EnsureSigningKey(ctx))
+			require.NoError(t, newKS().EnsureSigningKey(ctx))
 			first, err := repo.Active(ctx)
 			require.NoError(t, err)
-			due := first.NotAfter.Add(-lead)
+			_, err = pool.Exec(ctx, `UPDATE kaname.token_signing_keys SET not_after = clock_timestamp() + interval '30 minutes' WHERE kid = $1`, first.KID)
+			require.NoError(t, err)
 
 			release := func() {}
 			if tc.hold {
@@ -99,7 +98,7 @@ func TestSigningKey_RotationEndedByItsPassLimitRetiresTheKeyItGenerated(t *testi
 				release = func() { require.NoError(t, tx.Rollback(ctx)) }
 			}
 			passCtx, cancel := context.WithTimeout(ctx, passLimit)
-			rotated, rerr := newKS(due).RotateIfDue(passCtx)
+			rotated, rerr := newKS().RotateIfDue(passCtx)
 			passEnded := passCtx.Err()
 			cancel()
 			release()
@@ -127,10 +126,16 @@ func TestSigningKey_RotationEndedByItsPassLimitRetiresTheKeyItGenerated(t *testi
 			}
 
 			// Далеко за отсрочкой в наборе остаётся только подписывающий.
-			far := due.Add(100 * lifetime)
-			_, err = newKS(far).SweepRemovable(ctx)
+			keys, err := repo.KeySet(ctx)
 			require.NoError(t, err)
-			set, err := newKS(far).PublishedSet(ctx)
+			for _, key := range keys {
+				if key.State == domain.SigningKeyRetired {
+					ageObservedRetirement(t, ctx, pool, key.KID)
+				}
+			}
+			_, err = newKS().SweepRemovable(ctx)
+			require.NoError(t, err)
+			set, err := newKS().PublishedSet(ctx)
 			require.NoError(t, err)
 			require.Len(t, set, 1, "за отсрочкой в наборе только подписывающий: %v", set)
 			require.Equal(t, active.KID, set[0].KID)

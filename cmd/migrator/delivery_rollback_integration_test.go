@@ -22,6 +22,8 @@ type deliveryRollbackSnapshot struct {
 	version                                int64
 	generation                             string
 	leased, pending                        bool
+	reviewColumn, reviewIndex              bool
+	retirementGuard                        bool
 	addressColumn, addressTrigger          bool
 	fenceTriggers                          int
 	auditOutbox, mailOutbox, recoveryQueue bool
@@ -86,6 +88,11 @@ func TestDeliveryRollbackCLIProtectsTheWholeRequestedRange(t *testing.T) {
 			err := conn.QueryRow(ctx, `SELECT
     (SELECT max(version_id) FROM goose_db_version WHERE is_applied),
     p.generation::text,p.leased,p.pending,
+    EXISTS (SELECT FROM pg_attribute WHERE attrelid='kaname.delivery_protocol'::regclass
+            AND attname='response_review_pending' AND NOT attisdropped),
+    to_regclass('kaname.operations_pending_response_review') IS NOT NULL,
+    EXISTS (SELECT FROM pg_trigger WHERE tgrelid='kaname.token_signing_keys'::regclass
+            AND tgname='signing_retirement_observation' AND tgenabled='O'),
     EXISTS (SELECT FROM pg_attribute WHERE attrelid='kaname.users'::regclass
             AND attname='recovery_address_generation' AND NOT attisdropped),
     EXISTS (SELECT FROM pg_trigger WHERE tgrelid='kaname.users'::regclass
@@ -95,29 +102,92 @@ func TestDeliveryRollbackCLIProtectsTheWholeRequestedRange(t *testing.T) {
     to_regclass('kaname.invite_mail_outbox') IS NOT NULL,
     to_regclass('kaname.recovery_dispatch') IS NOT NULL
     FROM kaname.delivery_protocol AS p WHERE singleton`).Scan(&s.version, &s.generation, &s.leased, &s.pending,
-				&s.addressColumn, &s.addressTrigger, &s.fenceTriggers, &s.auditOutbox, &s.mailOutbox, &s.recoveryQueue)
+				&s.reviewColumn, &s.reviewIndex, &s.retirementGuard, &s.addressColumn, &s.addressTrigger,
+				&s.fenceTriggers, &s.auditOutbox, &s.mailOutbox, &s.recoveryQueue)
 			require.NoError(t, err)
 		})
 		return s
 	}
 
-	require.NoError(t, cli("up"))
+	// Exercise a true one-step rollback at the signing guard's own head
+	// before checking the full range from the current release.
+	const signingHead = "20261227040000"
+	require.NoError(t, cli("up", "--target", signingHead))
 	exec("UPDATE kaname.delivery_protocol SET leased=true,pending=false WHERE singleton")
 	initial := snapshot()
-	require.EqualValues(t, 20261227020000, initial.version)
+	require.EqualValues(t, 20261227040000, initial.version)
+	require.True(t, initial.retirementGuard)
+	require.True(t, initial.reviewColumn && initial.reviewIndex)
 	require.True(t, initial.addressColumn && initial.addressTrigger && initial.leased && !initial.pending)
 	require.Equal(t, 3, initial.fenceTriggers)
+	t.Run("unblock-authority-barrier-skips-unrelated-step", func(t *testing.T) {
+		withOwner(func(conn *pgx.Conn) {
+			tx, err := conn.Begin(ctx)
+			require.NoError(t, err)
+			defer tx.Rollback(context.Background())
+			_, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(1262569283,0)")
+			require.NoError(t, err)
+			require.NoError(t, cli("down"))
+		})
+	})
+	keysOnly := initial
+	keysOnly.version = 20261227030000
+	keysOnly.retirementGuard = false
+	require.Equal(t, keysOnly, snapshot())
 	require.NoError(t, cli("down"))
-	addressOnly := initial
+	reviewOnly := keysOnly
+	reviewOnly.version = 20261227020000
+	reviewOnly.reviewColumn, reviewOnly.reviewIndex = false, false
+	require.Equal(t, reviewOnly, snapshot())
+	require.NoError(t, cli("down"))
+	addressOnly := reviewOnly
 	addressOnly.version = deliveryFenceVersion
 	addressOnly.addressColumn, addressOnly.addressTrigger = false, false
 	require.Equal(t, addressOnly, snapshot(), "plain Down takes only one step without removing the fence")
-	require.NoError(t, cli("up"))
+	require.NoError(t, cli("up", "--target", signingHead))
 	require.Equal(t, initial, snapshot())
 	dropFence := func(extra ...string) error {
 		return cli(append([]string{"down", "--target", "20261227000000"}, extra...)...)
 	}
 	const confirmed = "--confirm-delivery-workers-stopped"
+	const beforeProtocol = "20261226210000"
+	rollbackRange := func() error { return cli("down", "--target", beforeProtocol, confirmed) }
+	require.EqualValues(t, 1, exec(`INSERT INTO kaname.operations
+    (id,description,done,response_type,response_data,secret_response_state,secret_response_id,
+     secret_response_type,secret_response_at,secret_response_hash)
+    VALUES ('rollback-review','synthetic response',true,'test.review',''::bytea,1,
+            'rollback-review','test.review',now(),pg_catalog.sha256(''::bytea))`))
+	// Compare ledger row identities, exact stored state and catalog definitions
+	// across a failed rollback without ever printing the contents of responses.
+	reviewSnapshot := func() string {
+		t.Helper()
+		var digest string
+		withOwner(func(conn *pgx.Conn) {
+			require.NoError(t, conn.QueryRow(ctx, `SELECT encode(pg_catalog.sha256(convert_to(jsonb_build_array(
+    (SELECT jsonb_agg(to_jsonb(v) ORDER BY v.id) FROM goose_db_version v),
+    (SELECT to_jsonb(o) FROM kaname.operations o WHERE id='rollback-review'),
+    (SELECT to_jsonb(p) FROM kaname.delivery_protocol p),
+    (SELECT jsonb_agg(to_jsonb(k) ORDER BY kid) FROM kaname.token_signing_keys k),
+    (SELECT pg_get_functiondef('kaname.guard_signing_retirement_v1()'::regprocedure)),
+    (SELECT pg_get_functiondef('kaname._authority_user_unblock_effect_reserve_v1(uuid,text,text)'::regprocedure)),
+    (SELECT pg_get_functiondef('kaname._authority_user_unblock_enrollment_storage_v1()'::regprocedure)),
+    (SELECT jsonb_agg(jsonb_build_array(pg_get_triggerdef(t.oid),t.tgenabled) ORDER BY t.oid)
+        FROM pg_trigger t WHERE t.tgrelid='kaname.token_signing_keys'::regclass),
+    (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.attnum) FROM pg_attribute a
+        WHERE a.attrelid='kaname.token_signing_keys'::regclass AND NOT a.attisdropped),
+    (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.attnum) FROM pg_attribute a
+        WHERE a.attrelid='kaname.operations'::regclass AND NOT a.attisdropped),
+    (SELECT jsonb_agg(pg_get_indexdef(i.indexrelid) ORDER BY i.indexrelid) FROM pg_index i
+        WHERE i.indrelid='kaname.operations'::regclass),
+    (SELECT jsonb_agg(pg_get_constraintdef(c.oid) ORDER BY c.oid) FROM pg_constraint c
+        WHERE c.conrelid='kaname.operations'::regclass),
+    (SELECT jsonb_agg(pg_get_triggerdef(t.oid) ORDER BY t.oid) FROM pg_trigger t
+        WHERE t.tgrelid='kaname.operations'::regclass)
+    )::text, 'UTF8')), 'hex')`).Scan(&digest))
+		})
+		return digest
+	}
+	intact := reviewSnapshot()
 	requireSQLState := func(err error, code string) {
 		t.Helper()
 		var pgErr *pgconn.PgError
@@ -128,7 +198,92 @@ func TestDeliveryRollbackCLIProtectsTheWholeRequestedRange(t *testing.T) {
 		t.Helper()
 		requireSQLState(err, state)
 		require.Equal(t, initial, snapshot())
+		require.Equal(t, intact, reviewSnapshot())
 	}
+
+	// The oldest possible local timestamp is not an observation of COMMIT.
+	// Exercise both the one-step rollback and the full transaction under the
+	// same migration owner before any dependent DDL is allowed.
+	require.EqualValues(t, 1, exec(`INSERT INTO kaname.token_signing_keys
+    (kid,algorithm,state,public_key_pem,private_key_wrapped,created_at,not_after,retired_at)
+    VALUES ('rollback-key','EdDSA','RETIRED','fixture',decode('01','hex'),
+            now()-interval '10 days',now()+interval '1 day',now()-interval '2 days')`))
+	plainDown := func() error { return cli("down") }
+	for _, step := range []string{"unseen", "observed"} {
+		if step == "observed" {
+			require.EqualValues(t, 1, exec(`UPDATE kaname.token_signing_keys
+    SET retirement_seen_at=now()-interval '2 days' WHERE kid='rollback-key'`))
+		}
+		intact = reviewSnapshot()
+		for _, down := range []func() error{plainDown, rollbackRange} {
+			err := down()
+			require.ErrorContains(t, err, "observed signing key retirement window")
+			requireUnchanged(err, "55000")
+		}
+	}
+	withOwner(func(conn *pgx.Conn) {
+		tx, err := conn.Begin(ctx)
+		require.NoError(t, err)
+		defer tx.Rollback(context.Background())
+		_, err = tx.Exec(ctx, "LOCK TABLE kaname.token_signing_keys IN ROW EXCLUSIVE MODE")
+		require.NoError(t, err)
+		requireUnchanged(plainDown(), "55P03")
+		requireUnchanged(rollbackRange(), "55P03")
+	})
+	// Build a separate historical fixture. No client has a JWT for this key.
+	ageRetirement := func() {
+		exec(`BEGIN;
+LOCK TABLE kaname.token_signing_keys IN ACCESS EXCLUSIVE MODE;
+ALTER TABLE kaname.token_signing_keys DISABLE TRIGGER signing_retirement_observation;
+UPDATE kaname.token_signing_keys SET retirement_seen_at=now()-interval '3 hours' WHERE kid='rollback-key';
+ALTER TABLE kaname.token_signing_keys ENABLE TRIGGER signing_retirement_observation;
+COMMIT;`)
+		require.True(t, snapshot().retirementGuard)
+	}
+	ageRetirement()
+	require.NoError(t, plainDown())
+	require.Equal(t, keysOnly, snapshot())
+	require.NoError(t, cli("up"))
+	initial.version = 20261227050000
+	require.Equal(t, initial, snapshot())
+	withOwner(func(conn *pgx.Conn) {
+		var preserved bool
+		require.NoError(t, conn.QueryRow(ctx, `SELECT state='RETIRED' AND retirement_seen_at IS NULL
+            AND retirement_xid IS NULL FROM kaname.token_signing_keys WHERE kid='rollback-key'`).Scan(&preserved))
+		require.True(t, preserved)
+	})
+	ageRetirement()
+	intact = reviewSnapshot()
+
+	t.Run("unblock-authority-barrier-refuses-entire-request", func(t *testing.T) {
+		withOwner(func(conn *pgx.Conn) {
+			tx, err := conn.Begin(ctx)
+			require.NoError(t, err)
+			defer tx.Rollback(context.Background())
+			// The holder already entered authority and also owns a relation
+			// lock needed by the group. The authority rejection must win.
+			_, err = tx.Exec(ctx, `SET LOCAL idle_in_transaction_session_timeout='10s';
+SELECT pg_advisory_xact_lock(1262569283,0);
+LOCK TABLE kaname.operations IN ROW EXCLUSIVE MODE`)
+			require.NoError(t, err)
+			for _, scenario := range []struct {
+				name string
+				down func() error
+			}{{"one-step", plainDown}, {"grouped", rollbackRange}} {
+				t.Run(scenario.name, func(t *testing.T) {
+					start := time.Now()
+					err := scenario.down()
+					require.Less(t, time.Since(start), 2*time.Second)
+					var busy *pgconn.PgError
+					require.ErrorAs(t, err, &busy)
+					require.Equal(t, "55P03", busy.Code)
+					require.Equal(t, "user unblock authority protocol is busy", busy.Message)
+					require.Equal(t, initial, snapshot())
+					require.Equal(t, intact, reviewSnapshot())
+				})
+			}
+		})
+	})
 
 	withOwner(func(conn *pgx.Conn) {
 		tx, err := conn.Begin(ctx)
@@ -143,6 +298,14 @@ LOCK TABLE goose_db_version IN ACCESS EXCLUSIVE MODE`)
 		require.Less(t, time.Since(start), 8*time.Second)
 	})
 	require.Equal(t, initial, snapshot())
+	withOwner(func(conn *pgx.Conn) {
+		tx, err := conn.Begin(ctx)
+		require.NoError(t, err)
+		defer tx.Rollback(context.Background())
+		_, err = tx.Exec(ctx, "LOCK TABLE kaname.operations IN ROW EXCLUSIVE MODE")
+		require.NoError(t, err)
+		requireUnchanged(rollbackRange(), "55P03")
+	})
 	for _, queues := range [][2]string{{"audit_outbox", "invite_mail_outbox"}, {"invite_mail_outbox", "audit_outbox"}} {
 		withOwner(func(conn *pgx.Conn) {
 			tx, err := conn.Begin(ctx)
@@ -164,6 +327,9 @@ COMMIT;`)
 		require.NoError(t, err)
 	})
 	requireUnchanged(dropFence(confirmed), "55000")
+	err = rollbackRange()
+	require.ErrorContains(t, err, "resolve outstanding audit attempts")
+	requireUnchanged(err, "55000")
 	require.EqualValues(t, 1, exec("DELETE FROM kaname.audit_delivery WHERE event_id='cli-rollback-audit'"))
 	exec("INSERT INTO kaname.invite_mail_delivery (mail_id) VALUES (951)")
 	requireUnchanged(dropFence(confirmed), "55000")
@@ -176,6 +342,7 @@ VALUES (decode(repeat('00',16),'hex'),decode(repeat('00',32),'hex'),now(),now()+
 	// An unexpected DDL dependency in a later step rolls all earlier steps back.
 	exec("CREATE VIEW kaname.rollback_audit_attempts AS SELECT event_id FROM kaname.audit_delivery")
 	requireUnchanged(cli("down", "--target", "20261226220000", confirmed), "2BP01")
+	requireUnchanged(rollbackRange(), "2BP01")
 	exec("DROP VIEW kaname.rollback_audit_attempts")
 
 	err = dropFence()
@@ -226,10 +393,16 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	requireSQLState(err, "55000")
 	require.NoError(t, legacy.Close(ctx))
 
-	// Exercise all six dependent steps through the real Goose runner. A
+	// Exercise the whole dependent range through the real Goose runner. A
 	// second Up must see neither holes nor stale ledger rows from the group.
-	const beforeProtocol = "20261226210000"
-	require.NoError(t, cli("down", "--target", beforeProtocol, confirmed))
+	// Reinstalling the guard also discarded the previous observation. The
+	// grouped rollback must still refuse this key on the paused installation.
+	intact = reviewSnapshot()
+	err = rollbackRange()
+	require.ErrorContains(t, err, "observed signing key retirement window")
+	requireUnchanged(err, "55000")
+	ageRetirement()
+	require.NoError(t, rollbackRange())
 	withOwner(func(conn *pgx.Conn) {
 		var consistent bool
 		require.NoError(t, conn.QueryRow(ctx, `SELECT
@@ -239,9 +412,13 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
     AND to_regclass('kaname.audit_delivery') IS NULL
     AND to_regclass('kaname.invite_mail_delivery') IS NULL
     AND to_regclass('kaname.recovery_dispatch') IS NULL
+    AND to_regclass('kaname.operations_pending_response_review') IS NULL
+    AND to_regprocedure('kaname.guard_signing_retirement_v1()') IS NULL
+    AND EXISTS (SELECT FROM kaname.token_signing_keys WHERE kid='rollback-key' AND state='RETIRED')
+    AND EXISTS (SELECT FROM kaname.operations WHERE id='rollback-review' AND response_data=''::bytea)
     AND to_regclass('kaname.audit_outbox') IS NOT NULL
     AND to_regclass('kaname.invite_mail_outbox') IS NOT NULL`).Scan(&consistent))
-		require.True(t, consistent, "the original outboxes must survive all six steps")
+		require.True(t, consistent, "the original outboxes and cleaned response must survive all steps")
 	})
 	require.NoError(t, cli("up"))
 	restored := snapshot()
@@ -249,4 +426,16 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	require.Equal(t, initial.version, restored.version)
 	require.True(t, restored.addressColumn && restored.addressTrigger && restored.recoveryQueue)
 	require.Equal(t, initial.fenceTriggers, restored.fenceTriggers)
+	require.True(t, restored.reviewColumn && restored.reviewIndex && restored.retirementGuard)
+	withOwner(func(conn *pgx.Conn) {
+		var awaitingReview bool
+		require.NoError(t, conn.QueryRow(ctx, `SELECT p.response_review_pending
+    AND EXISTS (SELECT FROM kaname.token_signing_keys WHERE kid='rollback-key' AND state='RETIRED'
+                AND retirement_seen_at IS NULL AND retirement_xid IS NULL)
+    AND o.response_data=''::bytea AND o.secret_response_state IS NULL AND o.secret_response_id IS NULL
+    AND o.secret_response_type IS NULL AND o.secret_response_at IS NULL AND o.secret_response_hash IS NULL
+    FROM kaname.operations o CROSS JOIN kaname.delivery_protocol p
+    WHERE o.id='rollback-review' AND p.singleton`).Scan(&awaitingReview))
+		require.True(t, awaitingReview)
+	})
 }

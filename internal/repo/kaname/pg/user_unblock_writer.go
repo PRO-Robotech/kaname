@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
@@ -117,8 +116,14 @@ func (p *UserUnblockWriter) UnblockUser(ctx context.Context, actor domain.Subjec
 	var response *anypb.Any
 	work := granteffect.NewProofBudget()
 	stage := unblockStageExecution
+	reservationConflicts := 0
 	err = executePreparedAttempts(ctx, func(attempt context.Context) (*userUnblockReserved, error) {
-		return p.open(attempt, conn, command, &stage)
+		reserved, openErr := p.open(attempt, conn, command, &stage)
+		var pe *pgconn.PgError
+		if stage == unblockStageEffectReservation && errors.As(openErr, &pe) && pe.Code == "55P03" {
+			reservationConflicts++
+		}
+		return reserved, openErr
 	}, func(attempt context.Context, reserved *userUnblockReserved) error {
 		var applyErr error
 		response, applyErr = reserved.execute(attempt, work, &stage)
@@ -127,6 +132,11 @@ func (p *UserUnblockWriter) UnblockUser(ctx context.Context, actor domain.Subjec
 		}
 		return applyErr
 	})
+	if reservationConflicts != 0 {
+		// Report after leaving the transaction, including retries that recovered.
+		slog.WarnContext(ctx, "signed user unblock reservation contention", "stage", userUnblockStageLabels[unblockStageEffectReservation],
+			"sqlstate", "55P03", "attempts", reservationConflicts)
+	}
 	if err != nil {
 		var pe *pgconn.PgError
 		if errors.Is(err, kaname.ErrSourceUnconfirmed) || errors.Is(err, kaname.ErrSourceReadLimit) ||
@@ -135,7 +145,7 @@ func (p *UserUnblockWriter) UnblockUser(ctx context.Context, actor domain.Subjec
 			logUserUnblockUnavailable(ctx, stage, err)
 			return nil, iamerr.ErrUnavailable
 		}
-		mapped := mapErr(err, "User.Unblock", string(target))
+		mapped := mapUnblockAttemptError(err, string(target), stage)
 		if isUserUnblockUnavailable(mapped) {
 			logUserUnblockUnavailable(ctx, stage, err)
 		} else if errors.Is(mapped, iamerr.ErrAborted) {
@@ -380,17 +390,36 @@ func (s *userUnblockHeldSources) captureSignedSources(ctx context.Context) error
 	return s.captureDisclosure(ctx)
 }
 
+func userUnblockReservationBusy(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "55P03" && pe.ConstraintName == "kaname_user_unblock_effect_busy_v1"
+}
+
+func mapUnblockAttemptError(err error, target string, stage userUnblockStage) error {
+	// The executor has already produced a closed conflict after three
+	// confirmed rollbacks. Mapping its inner lock error again would turn
+	// that outcome into a generic database outage.
+	var exhausted preparedAttemptsExhausted
+	if stage == unblockStageEffectReservation && errors.As(err, &exhausted) &&
+		errors.Is(err, iamerr.ErrAborted) && userUnblockReservationBusy(err) {
+		return err
+	}
+	return mapErr(err, "User.Unblock", target)
+}
+
 func (s *userUnblockHeldSources) reserveSigned(ctx context.Context, query, audit string) error {
 	if err := chargeNativePolicyBudget(s.budget, 4+2*len(s.scope.Memberships), 18); err != nil {
 		return err
 	}
 	_, err := s.tx.Exec(ctx, query, audit)
-	var pe *pgconn.PgError
-	if errors.As(err, &pe) && pe.Code == "55P03" &&
-		(strings.Contains(pe.Where, "LOCK TABLE ONLY kaname.users,ONLY kaname.memberships,ONLY kaname.operations,ONLY kaname.audit_outbox IN EXCLUSIVE MODE NOWAIT") ||
-			isLoginMethodShareLockContext(pe.Where)) {
-		// These statements reserve before any effect is written. The common
-		// attempt runner retries only after a successful rollback.
+	return classifyUnblockReservation(err)
+}
+
+func classifyUnblockReservation(err error) error {
+	if userUnblockReservationBusy(err) {
+		// Only the pinned pre-effect reservation can return this marker.
+		// Retry the full preparation after rollback, never an arbitrary lock
+		// timeout in the caller, the apply path or the commit.
 		return errors.Join(kaname.ErrAuthorityClassificationChanged, err)
 	}
 	return err

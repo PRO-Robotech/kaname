@@ -6,6 +6,10 @@
 
 # shellcheck source=operator/test/kind/pg-recovery.sh
 source "$fixtures/pg-recovery.sh"
+# shellcheck source=operator/test/kind/pg-response-review.sh
+source "$fixtures/pg-response-review.sh"
+# shellcheck source=operator/test/kind/pg-signing-retirement.sh
+source "$fixtures/pg-signing-retirement.sh"
 
 pg_restore_source_resources() {
   k -n kaname-external-db get deployment/postgres service/postgres --no-headers \
@@ -69,6 +73,7 @@ pg_record_external() {
     COMMIT;" >/dev/null
   local run
   run=$(openssl rand -hex 6)
+  pg_response_triple_seed pg_admin "$run"
   pg_active_register_fixtures "$run"
   pg_wait 45 'abandoned work on the source database' pg_active_stage "$run" 3600
   pg_active_pending pg_admin > "$work/pg-external-pending"
@@ -78,6 +83,9 @@ pg_record_external() {
   (umask 077; printf '%s\n' "$run" > "$work/pg-external-run")
   pg_recovery_snapshot pg_admin > "$work/pg-external-recovery"
   stamp 'S28 durably captured the matching known and unknown HTTP recovery requests on the source'
+  pg_wait 68 'three exact response review states on the source database' \
+    pg_response_triple_ready pg_admin "$run" > "$work/pg-external-response-review"
+  pg_response_permissions pg_admin
   pg_restore_source_resources > "$work/pg-external-resources"
   pg_admin "$(pg_restore_state_sql)" > "$work/pg-external-state"
   pg_admin "$(pg_restore_identity_sql)" > "$work/pg-external-identity"
@@ -91,6 +99,13 @@ pg_record_external() {
 }
 
 pg_restore_compare_source() {
+  local run
+  IFS= read -r run < "$work/pg-external-run" || return
+  pg_response_triple_snapshot pg_admin "$run" | cmp -s "$work/pg-external-response-review" - || {
+    printf 'Response review fixture changed on the retained source PostgreSQL\n' >&2
+    return 1
+  }
+  pg_signing_compare_external pg_admin || return
   pg_restore_source_resources | diff -u "$work/pg-external-resources" - || return
   pg_active_pending pg_admin | cmp -s "$work/pg-external-pending" - || {
     printf 'Abandoned work or fixture audit changed on the retained source PostgreSQL\n' >&2
@@ -347,6 +362,9 @@ pg_restore_binding_census() {
 pg_restore_verify_application() (
   local database=$1 method=$2 name=$3 resource="kanameinstallation/$3" require_expired=${4:-false}
   local current uid generated deployment_revision pod censuses run expected_recovery
+  local response_before response_xmins response_modified response_method
+  local signing_before signing_pending signing_since signing_started=$SECONDS
+  local new_oids=false
   # shellcheck disable=SC2034 # forward and cleanup_forwards use this array.
   forwards=()
   trap cleanup_forwards EXIT
@@ -357,6 +375,17 @@ pg_restore_verify_application() (
   stamp "$method restore preserved all fields of the two original S28 recovery requests"
   IFS= read -r run < "$work/pg-external-run"
   IFS= read -r expected_recovery < "$work/pg-external-recovery"
+  IFS= read -r response_before < "$work/pg-external-response-review"
+  IFS= read -r signing_before < "$work/pg-external-signing"
+  signing_pending="kind-k07-$run-pending"
+  pg_signing_compare_external pg_restore_sql "$database"
+  pg_signing_protection pg_restore_sql "$database"
+  pg_signing_probe remove pg_restore_sql "$signing_pending" '' "$database"
+  pg_response_triple_matches false <<< "$response_before"
+  test "$(pg_response_triple_snapshot pg_restore_sql "$run" "$database")" = "$response_before"
+  pg_response_permissions pg_restore_sql "$database"
+  response_xmins=$(pg_response_triple_xmins pg_restore_sql "$run" "$database")
+  [[ $response_xmins =~ ^[0-9]+,[0-9]+$ ]]
   stamp "$method restore preserved three pending leases, their exact keys, registration audit and the OAuth proof window"
   installation | jq --arg name "$name" --arg database "$database" '
     .metadata.name = $name | .spec.replicas = 1 |
@@ -384,7 +413,10 @@ pg_restore_verify_application() (
   assert_no_installation_jobs "$uid"
   stamp "$method restore reached KeyRecoveryRequired and blocked application startup and replacement keys"
 
+  test "$(pg_response_triple_snapshot pg_restore_sql "$run" "$database")" = "$response_before"
   pg_active_resume pg_restore_sql "$database"
+  response_modified=$(pg_response_triple_release pg_restore_sql "$run" "$database")
+  signing_since=$(pg_signing_now pg_restore_sql "$database")
   kn patch "$resource" --type=json --patch '[{"op":"replace","path":"/spec/access/encryptionKeys/source",
     "value":{"secret":{"name":"kaname-authn"}}}]'
   kn wait --for=condition=Ready "$resource" --timeout=180s
@@ -411,6 +443,9 @@ pg_restore_verify_application() (
         any(.status.containerStatuses[]?; .name == "kaname" and .ready)) |
       .metadata.name')
   assert_no_installation_jobs "$uid"
+  pg_signing_observed "$signing_before" "$signing_pending" "$signing_since" pg_restore_sql "$database"
+  pg_signing_probe remove pg_restore_sql "$signing_pending" '' "$database"
+  pg_signing_probe remove pg_restore_sql "kind-k07-$run-seen" '' "$database"
   if [[ $require_expired = false ]]; then
     PG_RECOVERY_EXPECTED_FINGERPRINT="$expected_recovery" \
       pg_recovery_resume "$run" "pod/$pod" pg_restore_sql "$database"
@@ -437,19 +472,31 @@ pg_restore_verify_application() (
     SELECT count(DISTINCT usename) = 2 AND bool_and(ssl)
     FROM pg_stat_activity JOIN pg_stat_ssl USING (pid)
     WHERE datname = current_database() AND usename IN ('kaname_runtime', 'kaname_role_writer')")" = t
+  pg_wait 68 'the pending response to finish on the restored database' \
+    pg_response_triple_recovered "$response_before" "$response_modified" pg_restore_sql "$run" "$database"
+  test "$(pg_response_triple_xmins pg_restore_sql "$run" "$database")" = "$response_xmins"
+  pg_response_permissions pg_restore_sql "$database"
   kn delete "$resource" --timeout=2m
+  pg_response_triple_recovered "$response_before" "$response_modified" pg_restore_sql "$run" "$database"
   pg_active_recovered pg_restore_sql "$database"
   pg_active_quota_recovered "$database"
   pg_restore_assert_state "$database"
   pg_restore_compare_source
+  response_method=${method,,}
+  pg_signing_observed "$signing_before" "$signing_pending" "$signing_since" pg_restore_sql "$database"
+  if [[ $require_expired == true ]]; then new_oids=true; fi
+  stamp "K07 Kind external signing restore revision=$revision method=${response_method// /-} active=1 retired=2 observed=1 preserved_observation=1 early_removal_rows=0 new_role_oids=$new_oids duration_s=$((SECONDS-signing_started))"
+  stamp "R07 Kind external response review revision=$revision method=${response_method// /-} before=checked:1,review:1,pending:1 after=checked:2,review:1,pending:0 unchanged=2 source_unchanged=true owner_and_permissions=true"
 )
 
 pg_verify_restore() {
   [[ $profile = external ]]
   assert_kind_context
-  local original suffix database
+  local original suffix database run
   original=$(kn get kanameinstallation/kaname --ignore-not-found -o name)
   [[ -z $original ]]
+  IFS= read -r run < "$work/pg-external-run"
+  pg_signing_stage_external "$run"
   pg_restore_compare_source
 
   suffix=$(openssl rand -hex 4)

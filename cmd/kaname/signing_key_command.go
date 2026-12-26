@@ -113,8 +113,7 @@ func runSigningKeyCommand(ctx context.Context, cfg config.Config, args []string,
 
 // runSigningKeyCommandWithin — та же команда с пределом на ВХОДЕ.
 //
-// Предел вынесен в вызов по той же причине, что часы у buildTokenSigningAt:
-// проба зависшего хранилища с минутным пределом ждала бы минуту. Производственный
+// Предел вынесен в вызов: проба зависшего хранилища с минутным пределом ждала бы минуту. Производственный
 // вызов один — runSigningKeyCommand, и он подаёт объявленный предел.
 func runSigningKeyCommandWithin(
 	ctx context.Context,
@@ -193,7 +192,7 @@ func runSigningKeyCommandWithin(
 	// предъявленный ключ обёртки открывает записанное: замена, порождённая с
 	// чужим ключом обёртки, была бы нечитаема каждой репликой. Подписывающего
 	// команда здесь НЕ заводит — это дело глагола (шапка файла).
-	ks, err := buildKeystoreAt(pool, cfg, time.Now, logger)
+	ks, err := buildKeystore(pool, cfg, logger)
 	if err == nil {
 		err = ks.VerifyWrappingKey(ctx)
 	}

@@ -1839,7 +1839,7 @@ jobs:
             grep -Fq -- "--- PASS: TestRecoveryDispatchMigrationAndRuntime/$creation/FULL/address-generation (" "$log"
           done
           grep -Fq -- '--- PASS: TestActiveActiveUpgradeFromCommonAncestor/populated-and-fresh (' "$log"
-          grep -Eq 'PostgreSQL 16\.[0-9]+: 28 migrations from 20261224020000 through 20261227020000, [1-9][0-9]* final schema entries' "$log"
+          grep -Eq 'PostgreSQL 16\.[0-9]+: 31 migrations from 20261224020000 through 20261227050000, [1-9][0-9]* final schema entries' "$log"
           for status in ACTIVE PENDING BLOCKED; do
             for password in true false; do
               grep -Fq -- "--- PASS: TestRecoveryDispatchEligibilityAfterWait/$status/password=$password (" "$log"
@@ -1847,7 +1847,164 @@ jobs:
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 
-      - name: распределённая доставка аудита и почты, фоновая очистка на PostgreSQL 16
+      - name: разблокировка пользователя при конкурирующих операциях в PostgreSQL 16
+        if: matrix.half == 'entry'
+        timeout-minutes: 10
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+        run: |
+          log="$RUNNER_TEMP/kaname-unblock-pg.log"
+          cases=(TestLoginVerifierStaysInsideTheSchema
+                 TestUserUnblockFullSignedEffectSQL
+                 TestUserUnblockGen1SignedEffectSQL
+                 TestUserUnblockOwnerApplySources
+                 TestUserUnblockOwnerPreparation
+                 TestUserUnblockGen1Preparation
+                 TestUserUnblockClosedEnrollment
+                 TestLoginVerifierCustodyApprovalInjection
+                 TestUserUnblockSignedGoExactPasswordContention
+                 TestUserUnblockReservationUpgrade
+                 TestUserUnblockReservationMigrationBarrier
+                 TestUnblockReservationFailureIsScopedToThePreparedAttempt
+                 TestPreparedAttemptsRejectUnknownCommitAndFailedCleanup
+                 TestPreparedAttemptsEntryCleanupAndCancellationAreTerminal
+                 TestPreparedAttemptsExhaustionPreservesLastCauseWithoutPublicLeak
+                 TestPreparedAttemptsRestageAfterKnownCommitAbort)
+          pattern=$(IFS='|'; echo "${cases[*]}")
+          go test -count=1 -timeout=8m -v ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"
+          for name in "${cases[@]}"; do
+            grep -Fq -- "--- PASS: $name (" "$log"
+          done
+          require_unblock_cases() {
+            local prefix=$1 name
+            shift
+            for name in "$@"; do
+              grep -Fq -- "--- PASS: $prefix/$name (" "$log"
+            done
+          }
+          require_unblock_cases TestUserUnblockGen1SignedEffectSQL/blocked \
+            claimed-operation target-user target-home-membership target-password-delete \
+            target-password-for-update same-audit-identifier independent-audit-claim independent-operation-claim \
+            independent-user independent-membership independent-password-write independent-login-method-insert \
+            independent-target-other-login-method all-seven-held-commit
+          require_unblock_cases TestUserUnblockFullSignedEffectSQL/static-blocked-rollback-and-commit \
+            claimed-operation target-user target-home-membership target-password-delete \
+            target-password-for-update same-audit-identifier independent-audit-claim independent-operation-claim \
+            independent-user independent-membership independent-password-write independent-login-method-insert \
+            independent-target-other-login-method all-seven-held-commit
+          require_unblock_cases TestUserUnblockSignedGoExactPasswordContention/Gen1 \
+            release-after-rollback three-attempts-exhausted cancel-after-rollback \
+            missing-password recovery-marker-without-password expiry-after-reserve
+          require_unblock_cases TestUserUnblockSignedGoExactPasswordContention/FULL \
+            release-after-rollback three-attempts-exhausted cancel-after-rollback \
+            missing-password recovery-marker-without-password expiry-after-reserve
+          require_unblock_cases TestUserUnblockReservationUpgrade \
+            round-trip
+          require_unblock_cases TestUserUnblockReservationUpgrade/ddl-drift \
+            up-rejects-reserve up-rejects-enrollment down-rejects-reserve down-rejects-enrollment \
+            up-rejects-reserve-volatility up-rejects-enrollment-volatility \
+            down-rejects-reserve-volatility down-rejects-enrollment-volatility
+          require_unblock_cases TestUserUnblockReservationMigrationBarrier/gen1 \
+            up-waits-for-previous-reservation down-refuses-current-reservation
+          require_unblock_cases TestUserUnblockReservationMigrationBarrier/full \
+            up-waits-for-previous-reservation down-refuses-current-reservation
+          require_unblock_cases TestUserUnblockReservationUpgrade/gen1-pairs \
+            previous-pair current-pair rejects-previous-reserve rejects-previous-enrollment
+          require_unblock_cases TestUserUnblockReservationUpgrade/full-pairs \
+            previous-pair current-pair rejects-previous-reserve rejects-previous-enrollment
+          require_unblock_cases TestUnblockReservationFailureIsScopedToThePreparedAttempt \
+            exact unrelated untagged wrong-state \
+            rollback-failed cancelled
+          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          log="$RUNNER_TEMP/kaname-unblock-check.log"
+          checks=(TestTheRecoveryPathMarkHasTwoNamedWriters
+                  TestRecoveryPathMarkInjection_LawfulTwinIsSilent
+                  TestRecoveryPathMarkInjection_EveryDefectIsFound
+                  TestRecoveryPathMarkInjection_RegistryReadOnly
+                  TestLoginVerifierStaysInside)
+          pattern=$(IFS='|'; echo "${checks[*]}")
+          go test -count=1 -timeout=90s -v ./internal/check -run "^($pattern)$" | tee "$log"
+          for name in "${checks[@]}"; do
+            grep -Fq -- "--- PASS: $name (" "$log"
+          done
+          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+
+      - name: выдача токенов, сохранность ответов и обновление обработчиков на PostgreSQL 16
+        if: matrix.half == 'entry'
+        timeout-minutes: 12
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+        run: |
+          verify_delivery() {
+            local package=$1 log="$RUNNER_TEMP/kaname-delivery-$2.log" pattern name
+            shift 2
+            pattern=$(IFS='|'; echo "$*")
+            go test -count=1 -timeout=8m -v "$package" -run "^($pattern)$" | tee "$log"
+            for name in "$@"; do
+              grep -Fq -- "--- PASS: $name (" "$log"
+            done
+            if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          }
+          verify_delivery ./internal/repo/kaname/pg review \
+            TestOperationResponseReviewUpgrade \
+            TestOperationResponseReviewBindsStoredVersion \
+            TestStagedResetSecondFactorCustody \
+            TestFullResetSecondFactorCustody \
+            TestSweepStrandedSecrets_ClearsWhatTheDetachedCleanupNeverGotTo \
+            TestSweepStrandedSecrets_LeavesTheGraceWindowAlone \
+            TestSweepStrandedSecrets_ReadsOnlyCredentialBearingResponses \
+            TestSweepStrandedSecrets_StrictDatabaseTimeBounds \
+            TestSweepStrandedSecrets_DurableBatchesAndMalformedResponse \
+            TestSweepStrandedSecrets_CompetingReplicasAndCommitFailures \
+            TestSweepStrandedSecrets_RejectsStalePayload \
+            TestSweepStrandedSecrets_RespectsReviewProtocolFence \
+            TestSweepStrandedSecrets_ReleasesConnectionBeforeDecoding \
+            TestSweepStrandedSecrets_ReconcilesLostCommitReply \
+            TestOpsResponseRedactor_ConcurrentFieldEditsPreserveBothRedactions \
+            TestOperationTarget_CredentialDelivery \
+            TestIntegration_IC01_02_03_SecretIsShownOnceAndStoredAsItsVerifier
+          verify_delivery ./cmd/kaname credentials \
+            TestIntegration_IC12_BackstopSweepsAClientSecretStrandedInAnOperationRow \
+            TestBAT1_73_EverySecretBearingOperationResponseFieldIsInTheSweeperLedger \
+            TestBAT1_73_InjectionProvesTheGateCanFailAndCanStaySilent \
+            TestRID01ExactTypedKeyRedaction \
+            TestRID01ActualRedactionProfile \
+            TestRID06FailedStartupProof
+          grep -Fq -- '--- PASS: TestOperationResponseReviewUpgrade/old-writer-after-ddl (' "$RUNNER_TEMP/kaname-delivery-review.log"
+          for decision in 1 2; do
+            for change in id type bytes time running unchanged; do
+              grep -Fq -- "--- PASS: TestOperationResponseReviewBindsStoredVersion/$decision-$change (" "$RUNNER_TEMP/kaname-delivery-review.log"
+            done
+          done
+          verify_delivery ./internal/repo/kaname/pg retirement \
+            TestSigningKey_RetirementGuardOnFreshAndPopulatedDatabase \
+            TestSigningKey_RetirementPolicyMatchesGuard \
+            TestSigningKey_UpgradeWaitsForLegacyIssuanceAfterActiveRead \
+            TestSigningKey_RuntimeLegacyRemovalStopsAtObservationGrace \
+            TestSigningKey_ObservationDividesBatchesAndRecoversAfterBackendLoss \
+            TestSigningKey_ObservationRetryKeepsTimestampAfterUnacknowledgedCommit \
+            TestSigningKey_RemovalBoundariesUseDatabaseClockAndKeepLongerGrace \
+            TestSigningKey_IssuedAfterRefetchesAcrossRotation \
+            TestSigningKey_AbortedAccessIssuanceHasNoCommittedRecord
+          verify_delivery ./internal/tokensigner signing \
+            TestSign_UsesReplacementKeyFromTheSnapshotAfterCutoffWait \
+            TestSign_DoesNotReturnAResultAfterItsSnapshotWindow
+          verify_delivery ./internal/apps/kaname/api/signingkeys round \
+            TestRotateIfDueWithinDeadline_DefersRetirementAfterCancellation \
+            TestRotateIfDueWithinDeadline_ImmediateRetirementInheritsTheDeadline
+          for phase in cancel-code-exchange deadline-refresh compromise-before-return; do
+            grep -Fq -- "--- PASS: TestSigningKey_AbortedAccessIssuanceHasNoCommittedRecord/$phase (" "$RUNNER_TEMP/kaname-delivery-retirement.log"
+          done
+          for window in key_read JWT_serialization; do
+            grep -Fq -- "--- PASS: TestSign_DoesNotReturnAResultAfterItsSnapshotWindow/$window (" "$RUNNER_TEMP/kaname-delivery-signing.log"
+          done
+          grep -Fq -- '--- PASS: TestSigningKey_UpgradeWaitsForLegacyIssuanceAfterActiveRead/legacy-lookup-paused-across-up (' "$RUNNER_TEMP/kaname-delivery-retirement.log"
+          log="$RUNNER_TEMP/kaname-managed-review.log"
+          bash .github/scripts/operator-response-review-postgres.sh | tee "$log"
+          grep -Fq -- '--- PASS: TestManagedResponseReviewPostgreSQL (' "$log"
+          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+
+      - name: доставка аудита и почты, ротация ключей и очистка на PostgreSQL 16
         if: matrix.half == 'entry'
         timeout-minutes: 12
         env:
@@ -1868,6 +2025,9 @@ jobs:
             TestRollbackAboveTheBaselineStillWorks \
             TestRollbackBelowTheBaselineIsRefusedWhileACredentialIsInFlight \
             TestIORIHistoryBootstrapResumesAsDatabaseOwner
+          for phase in skips-unrelated-step refuses-entire-request/one-step refuses-entire-request/grouped; do
+            grep -Fq -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/unblock-authority-barrier-$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log"
+          done
           verify_delivery ./internal/repo/kaname/pg ownership \
             TestDeliveryProtocolFreshRuntimeAccess \
             TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip \
@@ -1886,7 +2046,28 @@ jobs:
             TestProviderCompensation_DeliveredRowsAreSweptAndTheRestAreNot \
             TestProviderCompensation_SweepReportsAFullBatch \
             TestProviderCompensation_SweepRejectsANonPositiveBatch \
-            TestSecondFactor_SweepTakesOnlyExpiredPending
+            TestSecondFactor_SweepTakesOnlyExpiredPending \
+            TestF2_39_F2_40_ClientCredentialsContourIssuesForBothClientKinds \
+            TestSigningKey_DatabaseClockPreservesLiveTokenAcrossReplicas \
+            TestSigningKey_DueHandoverRechecksDeadlineAfterRowWait \
+            TestSigningKey_SweepDividesBatchesAndRecoversAfterBackendLoss \
+            TestSigningKey_RotationEndedByItsPassLimitRetiresTheKeyItGenerated \
+            TestSigningKey_ConcurrentDueRotationsYieldOneSignerAndNoStrandedKey \
+            TestSigningKey_ReplaceActiveHandsOverOnlyFromTheExpectedSigner \
+            TestSigningKey_RetireOfAnUnknownKeyIsNotFound \
+            TestSigningKey_RetireWithoutASuccessorIsNotExpressibleForTheSigner \
+            TestSigningKey_F1_06_ExactlyOneSignerUnderConcurrency \
+            TestSigningKey_F1_07_SwapIsAtomic \
+            TestSigningKey_F1_29_KeySetFollowsStateAndActivationIsNotExpressible \
+            TestSigningKey_F1_31_CompromisedLeavesTheKeySetImmediately \
+            TestSigningKey_StateStampsAreEnforcedByTheSchema \
+            TestSigningKeyStore_F1_08_ReadBackPrivateHalfIsFitToSign \
+            TestSigningKey_SweepersRacingAHandOverToTheSameKeyRetireOnlyWhatStaysPublished \
+            TestSigningKeyContour_StandRaisedOverAnExistingDatabase \
+            TestTokenContour_MintedTokenVerifiesAgainstOurPublishedSet
+          for transfer in передача_фиксируется передача_обрывается; do
+            grep -Fq -- "--- PASS: TestSigningKey_SweepersRacingAHandOverToTheSameKeyRetireOnlyWhatStaysPublished/$transfer (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
+          done
           for subject in login_failures user_login_methods access_key_challenges access_key_login_challenges \
               access_key_step_up_challenges email_verification_codes email_change_codes source_request_windows \
               provider_compensation_outbox; do
@@ -1923,7 +2104,21 @@ jobs:
           verify_delivery ./cmd/kaname wiring \
             TestAuditShipperRefusesToStartOnASilencedStream \
             Test_InviteMailDrainerConfig_PollsWithoutNotifications \
-            TestRID11AuditTransport TestRID11AuditIdentitySet TestRID11AuditSanitizedBytes
+            TestRID11AuditTransport TestRID11AuditIdentitySet TestRID11AuditSanitizedBytes \
+            TestSigningKeyCommand_CompromiseTakesTheKeyOutOfTheServedSet \
+            TestSigningKeyCommand_ForeignWrappingKeyIsNotRunAndTouchesNothing \
+            TestSigningKeyCommand_OwnLimitEndsAHungStoreWithNoVerdict \
+            TestSigningKeyCommand_RefusalAfterPartialLeavesTheSignerAlone \
+            TestSigningKeyCommand_RefusalsLeaveTheServedSetAlone \
+            TestSigningKeyCommand_RepeatAfterPartialNamesTheReplacement \
+            TestSigningKeyCommand_RepeatUnderAConcurrentSignerNamesItAndDoesNotClaimAStoppedService \
+            TestSigningKeyCommand_RetireEndedByItsLimitRetiresTheKeyItGenerated \
+            TestSigningKeyCommand_RetireKeepsTheKeyInTheServedSet \
+            TestSigningKeyMaintenancePass_ObservesAndRemovesWhileRotationWaits \
+            TestSigningKeyMaintenancePass_RotatesBeforeTheDeclaredTerm \
+            TestSigningKeyMaintenancePass_TheNextPassRetiresAKeyStrandedBeforeItsHandOver \
+            TestStartSigningKeyMaintenance_DeadlineLeavesUnfinishedHandoverForSweep \
+            TestStartSigningKeyMaintenance_FirstPassRunsAtStart
           verify_delivery ./internal/check ordering \
             TestEveryDrainedQueueDeclaresItsOrdering \
             TestEveryQueueOfTheSchemaIsAccountedFor \

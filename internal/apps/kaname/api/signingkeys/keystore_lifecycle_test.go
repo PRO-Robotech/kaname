@@ -47,6 +47,7 @@ const (
 // «рано» и «пора».
 func lifecycleKeystore(t *testing.T, store *memStore, clock *time.Time) *signingkeys.Keystore {
 	t.Helper()
+	store.clock = func() time.Time { return *clock }
 	wrapper, err := keywrap.New(bytes.Repeat([]byte{7}, keywrap.KeySize))
 	require.NoError(t, err)
 	ks, err := signingkeys.New(signingkeys.Config{
@@ -56,7 +57,6 @@ func lifecycleKeystore(t *testing.T, store *memStore, clock *time.Time) *signing
 		RotationLead:  lifecycleLead,
 		HandoverLimit: lifecycleHandoverLimit,
 		StrandedAfter: lifecycleStrandedAfter,
-		Clock:         func() time.Time { return *clock },
 	}, store, store, wrapper)
 	require.NoError(t, err)
 	return ks
@@ -282,7 +282,7 @@ func failActivationAfter(store *memStore, meanwhile func()) {
 // второй оператор с тем же повтором поставили подписывающим свой ключ.
 func promoteElsewhere(t *testing.T, store *memStore, kid domain.KeyID, at time.Time) {
 	t.Helper()
-	require.NoError(t, store.set(kid, domain.SigningKeyActive, &at, func(r *domain.SigningKeyRecord) { r.ActivatedAt = &at }))
+	require.NoError(t, store.set(kid, domain.SigningKeyActive, func(r *domain.SigningKeyRecord) { r.ActivatedAt = &at }))
 }
 
 // TestCompromise_AFailedReplacementUnderASignerPlacedElsewhereNamesThatSigner —
@@ -443,7 +443,6 @@ func TestNew_RefusesALifetimeWithinTheRotationLead(t *testing.T) {
 			RotationLead:  lead,
 			HandoverLimit: time.Minute,
 			StrandedAfter: 2 * time.Minute,
-			Clock:         time.Now,
 		}, store, store, wrapper)
 		return err
 	}
@@ -538,6 +537,63 @@ func TestRotateIfDue_AHandOverEndedByTheCallStillRetiresTheKeyItGenerated(t *tes
 	require.NotNil(t, retire, "порождённый ключ обязан выводиться")
 	require.NoError(t, retire.err, "вывод идёт под живым контекстом, а не под оконченным вызовом")
 	require.True(t, retire.hasDeadline, "и под своим сроком: вывод, ждущий вечно, держал бы остановку процесса")
+}
+
+func TestRotateIfDueWithinDeadline_DefersRetirementAfterCancellation(t *testing.T) {
+	now := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
+	store := newMemStore()
+	ks := lifecycleKeystore(t, store, &now)
+	require.NoError(t, ks.EnsureSigningKey(context.Background()))
+	first := activeKID(t, store)
+	now = store.rows[first].NotAfter.Add(-lifecycleLead)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store.beforeReplace = cancel
+	writes := recordWrites(store)
+
+	rotated, err := ks.RotateIfDueWithinDeadline(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, rotated)
+	require.NotContains(t, writes, "Retire")
+	require.Equal(t, 1, countPublished(store))
+	require.Equal(t, first, activeKID(t, store))
+
+	now = now.Add(lifecycleStrandedAfter)
+	removed, err := ks.SweepRemovable(context.Background())
+	require.NoError(t, err)
+	require.Zero(t, removed, "подхват выводит опубликованный ключ в RETIRED")
+	require.Zero(t, countPublished(store))
+	require.Equal(t, first, activeKID(t, store))
+	require.EqualValues(t, 1, ks.Stats().Retired)
+}
+
+func TestRotateIfDueWithinDeadline_ImmediateRetirementInheritsTheDeadline(t *testing.T) {
+	now := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
+	store := newMemStore()
+	ks := lifecycleKeystore(t, store, &now)
+	require.NoError(t, ks.EnsureSigningKey(context.Background()))
+	first := activeKID(t, store)
+	now = store.rows[first].NotAfter.Add(-lifecycleLead)
+	store.beforeReplace = func() {
+		active := store.rows[first]
+		active.NotAfter = now.Add(lifecycleLifetime)
+		store.rows[first] = active
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	writes := recordWrites(store)
+
+	rotated, err := ks.RotateIfDueWithinDeadline(ctx)
+	require.NoError(t, err)
+	require.False(t, rotated)
+	require.Equal(t, first, activeKID(t, store))
+	require.Zero(t, countPublished(store))
+	retire := writes["Retire"]
+	require.NotNil(t, retire)
+	require.NoError(t, retire.err)
+	require.True(t, retire.hasDeadline)
+	require.Equal(t, deadline, retire.deadline)
 }
 
 // TestRotate_TheHandOverRunsUnderTheKeystoresOwnLimit — путь «порождение →
@@ -645,7 +701,8 @@ func TestSweepRemovable_AStrandedKeyWhoseHandOverLandsMeanwhileKeepsSigning(t *t
 			return
 		}
 		attempted = true
-		require.NoError(t, store.ReplaceActive(ctx, late.KID, first, now))
+		_, err := store.ReplaceActive(ctx, late.KID, first, 0)
+		require.NoError(t, err)
 	}
 	now = t0.Add(lifecycleStrandedAfter)
 	_, err = ks.SweepRemovable(ctx)
@@ -675,7 +732,6 @@ func TestEnsureSigningKey_AHandOverOutlivingTheKeystoreLimitEndsNamedAndRetiresI
 		RotationLead:  lifecycleLead,
 		HandoverLimit: limit,
 		StrandedAfter: 2 * limit,
-		Clock:         fixedClock(time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)),
 	}, store, store, wrapper)
 	require.NoError(t, err)
 	// Повышение ждёт, пока его вызов не кончится: так выглядит зависшее хранилище.
@@ -719,7 +775,8 @@ func TestRotateIfDue_AHandOverThatLandedDespiteItsRefusalIsNotACleanupFailure(t 
 				landed = kid
 			}
 		}
-		require.NoError(t, store.ReplaceActive(context.Background(), landed, first, now))
+		_, err := store.ReplaceActive(context.Background(), landed, first, 0)
+		require.NoError(t, err)
 		cancel()
 	}
 

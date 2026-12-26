@@ -1,42 +1,15 @@
 // Copyright (c) PRO-Robotech
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// ops_response_redactor.go — in-place redaction of secret fields in
-// operations.response_data (the BYTEA column where corelib
-// operations.Repo.MarkDone marshals the Any-wrapped success response).
-//
-// Used by sa_keys.IssueSAKeyUseCase to redact `client_secret` AFTER the
-// operations row is MarkDone'd. Combined with the anonymous-Get-returns-
-// NotFound guard and the CreatedBy-from-principal stamping, this prevents
-// both anonymous secret-leak via operation-id replay and audit-attribution
-// spoofing.
-//
-// Implementation note: `operations` only has `response_type TEXT` and
-// `response_data BYTEA` (proto-marshalled `Any`) — there is no JSONB
-// `response` column to `jsonb_set`, so we redact at the proto layer.
-//
-// We now redact by:
-//
-//  1. SELECT response_type, response_data FROM <schema>.operations WHERE id = $1.
-//  2. Unmarshal the Any (response_type → proto type URL; response_data → bytes).
-//  3. Reflectively clear the named field on the inner message.
-//  4. Marshal back, UPDATE response_data. Single statement.
-//
-// Idempotent: clearing an already-empty field is a no-op (the marshalled
-// bytes will be identical). Concurrency-safe: each operation row has a
-// single producer (the worker that MarkDone'd it); the redact runs after
-// that worker returns and uses row-level UPDATE.
-//
-// Lives in repo/kaname/pg (not internal/clients) because it is a Postgres
-// adapter owning a *pgxpool.Pool — pgx stays confined here (Clean Architecture).
-// It satisfies the sa_keys.OpsResponseRedactor use-case port.
 package pg
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -45,133 +18,124 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
-// OpsResponseRedactor wraps a pgxpool.Pool and provides the in-place proto
-// redaction used by sa_keys IssueSAKeyUseCase to redact the plaintext
-// `client_secret` field after the Operation is marked done.
+// OpsResponseRedactor clears named protobuf fields in the response_data of
+// finished operations. Corelib stores the Any's type URL and payload separately.
 type OpsResponseRedactor struct {
 	pool   *pgxpool.Pool
-	schema string // "kaname"
+	schema string
 }
 
-// NewOpsResponseRedactor builds the adapter for the given schema.
 func NewOpsResponseRedactor(pool *pgxpool.Pool, schema string) *OpsResponseRedactor {
 	return &OpsResponseRedactor{pool: pool, schema: schema}
 }
 
-// RedactResponseField clears the named proto field in operations.response_data
-// for the given operation id.
-//
-//	opID       — primary key of operations row.
-//	fieldPath  — proto field name(s) to clear. Top-level only (no dotted paths;
-//	             multi-field redaction iterates them). Names match the proto
-//	             field name in lowerCamel form ("client_secret", "password").
-//	             Each named field is set to its zero value (strings → "", bytes
-//	             → empty, etc.); the cleared value is never surfaced.
-//
-// Returns nil even when no row matches OR when the row has no response_data
-// (defensive — the redact races with worker.MarkError; a failed op never
-// stored the secret).
+type operationResponse struct {
+	id         string
+	typeURL    string
+	modifiedAt time.Time
+	data       []byte
+}
+
+// RedactResponseField clears the named top-level protobuf fields. A missing
+// operation or successful response is a no-op.
 func (r *OpsResponseRedactor) RedactResponseField(ctx context.Context, opID string, fieldPath []string) error {
 	_, err := r.RedactResponseFields(ctx, opID, fieldPath)
 	return err
 }
 
-// RedactResponseFields does the same and REPORTS whether anything was actually
-// cleared.
-//
-// The boolean is not a convenience: it is what tells "the credential was still
-// there" apart from "there was nothing to do". The durable backstop
-// (SweepStrandedSecrets) counts on it — a backstop that cannot say whether it had
-// to act is indistinguishable from one that has never been needed, which is the
-// state the in-process clean-up was already in.
+// RedactResponseFields reports whether it changed the stored response. On a
+// concurrent edit it retries against the latest payload of the same response
+// so that independent redactions do not undo each other.
 func (r *OpsResponseRedactor) RedactResponseFields(ctx context.Context, opID string, fieldPath []string) (bool, error) {
 	if len(fieldPath) == 0 {
 		return false, errors.New("ops redact: empty field path")
 	}
-
-	table := pgx.Identifier{r.schema, "operations"}.Sanitize()
 	if r.pool == nil {
-		// Guarded by tests; production wiring always passes a real pool.
 		return false, errors.New("ops redact: nil pool")
 	}
 
-	// 1. SELECT current response. response_type / response_data are nullable
-	//    (un-finalised op, or finalised with MarkError); scan into *string /
-	//    *[]byte and treat NULL as "no response yet" → no-op.
-	var (
-		respType *string
-		respData []byte
-	)
-	selectSQL := fmt.Sprintf(
-		`SELECT response_type, response_data FROM %s WHERE id = $1`, table)
-	err := r.pool.QueryRow(ctx, selectSQL, opID).Scan(&respType, &respData)
-	if err != nil {
-		// pgx.ErrNoRows or any other error → defensive return.
+	table := pgx.Identifier{r.schema, "operations"}.Sanitize()
+	selectSQL := fmt.Sprintf(`
+		SELECT response_type, modified_at, response_data
+		FROM %s
+		WHERE id = $1 AND done AND response_type <> '' AND response_data IS NOT NULL`, table)
+	updateSQL := fmt.Sprintf(`
+		UPDATE %s
+		SET response_data = $5
+		WHERE id = $1 AND done AND response_type = $2 AND modified_at = $3
+		  AND pg_catalog.sha256(response_data) = $4`, table)
+
+	var original operationResponse
+	const maxAttempts = 3
+	for attempt := range maxAttempts {
+		var current operationResponse
+		err := r.pool.QueryRow(ctx, selectSQL, opID).Scan(&current.typeURL, &current.modifiedAt, &current.data)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
-		return false, fmt.Errorf("ops redact SELECT: %w", err)
-	}
-	if respType == nil || *respType == "" || len(respData) == 0 {
-		// Not yet finalised with a success response (or final error path).
-		return false, nil
-	}
-	respTypeStr := *respType
+		if err != nil {
+			return false, fmt.Errorf("ops redact: read response: %w", err)
+		}
+		if attempt > 0 && (current.typeURL != original.typeURL || !current.modifiedAt.Equal(original.modifiedAt)) {
+			return false, nil
+		}
+		original = current
 
-	// 2. Resolve proto message type from response_type.
-	//
-	// corelib operations.Repo stores the response_type as the Any.TypeUrl
-	// ("type.googleapis.com/<fullname>"), not the bare proto name. Strip the
-	// "<host>/" prefix to recover the FullName the registry expects.
-	fullName := respTypeStr
+		cleaned, err := redactOperationResponse(current.typeURL, current.data, fieldPath)
+		if err != nil || cleaned == nil {
+			return false, err
+		}
+		digest := sha256.Sum256(current.data)
+		tag, err := r.pool.Exec(ctx, updateSQL, opID, current.typeURL, current.modifiedAt, digest[:], cleaned)
+		if err != nil {
+			return false, fmt.Errorf("ops redact: update response: %w", err)
+		}
+		if tag.RowsAffected() == 1 {
+			return true, nil
+		}
+	}
+	return false, errors.New("ops redact: response changed repeatedly")
+}
+
+// redactOperationResponse returns nil if no fields needed clearing. A
+// non-nil empty slice represents an updated protobuf with no remaining fields.
+func redactOperationResponse(typeURL string, data []byte, fields []string) ([]byte, error) {
+	fullName := typeURL
 	if i := strings.LastIndex(fullName, "/"); i >= 0 {
 		fullName = fullName[i+1:]
 	}
-	mt, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(fullName))
+	messageType, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(fullName))
 	if err != nil {
-		return false, fmt.Errorf("ops redact: unknown response type %q: %w", respTypeStr, err)
+		return nil, errors.New("ops redact: unknown protobuf response type")
 	}
-	msg := mt.New().Interface()
-	if err := proto.Unmarshal(respData, msg); err != nil {
-		return false, fmt.Errorf("ops redact: unmarshal %s: %w", respTypeStr, err)
+	message := messageType.New().Interface()
+	if err := proto.Unmarshal(data, message); err != nil {
+		return nil, errors.New("ops redact: invalid protobuf response")
 	}
 
-	// 3. Clear each named field reflectively.
-	mr := msg.ProtoReflect()
-	desc := mr.Descriptor()
-	cleared := false
-	for _, name := range fieldPath {
-		fd := desc.Fields().ByName(protoreflect.Name(name))
-		if fd == nil {
-			// Some callers pass JSON field names that are protobuf-camelCase
-			// already; try snake_case too via lookup-by-json-name.
-			fd = desc.Fields().ByJSONName(name)
+	reflected := message.ProtoReflect()
+	descriptor := reflected.Descriptor()
+	changed := false
+	for _, name := range fields {
+		field := descriptor.Fields().ByName(protoreflect.Name(name))
+		if field == nil {
+			field = descriptor.Fields().ByJSONName(name)
 		}
-		if fd == nil {
-			// Field absent on this proto type — skip (defensive; this lets a
-			// single call cover multiple proto types where only some have the
-			// field, e.g. shared redactor for multiple Issue* responses).
-			continue
-		}
-		if mr.Has(fd) {
-			mr.Clear(fd)
-			cleared = true
+		if field != nil && reflected.Has(field) {
+			reflected.Clear(field)
+			changed = true
 		}
 	}
-	if !cleared {
-		// Nothing to write back.
-		return false, nil
+	if !changed {
+		return nil, nil
 	}
 
-	// 4. Re-marshal + UPDATE.
-	newData, err := proto.Marshal(msg)
+	updated, err := proto.Marshal(message)
 	if err != nil {
-		return false, fmt.Errorf("ops redact: re-marshal: %w", err)
+		return nil, errors.New("ops redact: cannot encode redacted protobuf response")
 	}
-	updateSQL := fmt.Sprintf(
-		`UPDATE %s SET response_data = $2 WHERE id = $1`, table)
-	if _, err := r.pool.Exec(ctx, updateSQL, opID, newData); err != nil {
-		return false, fmt.Errorf("ops redact UPDATE: %w", err)
+	if updated == nil {
+		updated = []byte{}
 	}
-	return true, nil
+	return updated, nil
 }

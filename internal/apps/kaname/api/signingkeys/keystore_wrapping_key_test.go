@@ -50,7 +50,6 @@ func keystoreWrappedWith(t *testing.T, store *memStore, keyByte byte, logBuf *by
 		RotationLead:  time.Minute,
 		HandoverLimit: time.Minute,
 		StrandedAfter: 2 * time.Minute,
-		Clock:         fixedClock(time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)),
 		Logger:        logger,
 	}, store, store, wrapper)
 	require.NoError(t, err)
@@ -125,6 +124,16 @@ func TestEnsureSigningKeyAcceptsTheSameWrappingKey(t *testing.T) {
 	mat, err := second.ActiveSigningKey(ctx)
 	require.NoError(t, err)
 	require.Contains(t, string(mat.PrivateKeyPEM), "PRIVATE KEY")
+}
+
+func TestEnsureSigningKeyDoesNotPublishWhenTheActiveReadFails(t *testing.T) {
+	store := newMemStore()
+	store.activeErr = errors.New("signing key storage unavailable")
+	ks := keystoreWrappedWith(t, store, 7, nil)
+
+	require.ErrorIs(t, ks.EnsureSigningKey(context.Background()), store.activeErr)
+	require.Empty(t, store.rows)
+	require.Zero(t, ks.Stats().Generated)
 }
 
 // TestEnsureSigningKeyBootstrapsAnEmptyKeystore — пустая ключница заводит

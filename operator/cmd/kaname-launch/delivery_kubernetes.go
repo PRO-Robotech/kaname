@@ -58,11 +58,12 @@ type deliveryInstallation struct {
 		RestartToken string
 	}
 	Status struct {
-		DeliveryGeneration   string
-		DeliveryDatabase     string
-		DeliveryBaseRevision string
-		DeliveryHandoff      *deliveryhandoff.Handoff
-		DeliveryActivation   *deliveryhandoff.Decision
+		DeliveryGeneration         string
+		DeliveryDatabase           string
+		DeliveryBaseRevision       string
+		DeliveryHandoff            *deliveryhandoff.Handoff
+		DeliveryActivation         *deliveryhandoff.Decision
+		PreviousProcessesChallenge string
 	}
 }
 
@@ -138,7 +139,9 @@ func (k deliveryKubernetes) installation(ctx context.Context, b deliveryhandoff.
 	current := found && m.Name == b.Installation && m.UID == b.InstallationUID && m.DeletionTimestamp == nil &&
 		m.Generation == b.InstallationGeneration && deliveryhandoff.RestartHash(installation.Spec.RestartToken) == b.RestartHash &&
 		status.DeliveryHandoff != nil && *status.DeliveryHandoff == b.Handoff && status.DeliveryBaseRevision == b.BaseRevision &&
-		status.DeliveryGeneration == a.generation && status.DeliveryDatabase == a.database
+		status.DeliveryGeneration == a.generation && status.DeliveryDatabase == a.database &&
+		b.PreviousProcessesConfirmed(status.PreviousProcessesChallenge,
+			m.Annotations[deliveryhandoff.PreviousProcessesAnnotation], a.generation, a.database)
 	return installation, current, err
 }
 
@@ -168,51 +171,63 @@ func (k deliveryKubernetes) unchanged(ctx context.Context, path string, observed
 		m.ResourceVersion == observed.ResourceVersion, err
 }
 
-func (k deliveryKubernetes) verify(ctx context.Context, b deliveryhandoff.Binding, a deliveryApproval, request deliveryhandoff.Request) (bool, error) {
+func (k deliveryKubernetes) verify(ctx context.Context, b deliveryhandoff.Binding, a deliveryApproval, request deliveryhandoff.Request) ([]string, error) {
+	// The launcher knows from PostgreSQL whether this approval needs owner
+	// confirmation. An earlier template cannot opt out of that requirement.
+	if a.reviewPending != (b.PreviousProcessesChallenge != "") {
+		return nil, nil
+	}
 	if _, current, err := k.installation(ctx, b, a); err != nil || !current {
-		return false, err
+		return nil, err
 	}
 	if current, err := k.deployment(ctx, b); err != nil || !current {
-		return false, err
+		return nil, err
 	}
 	challenge, err := json.Marshal(request)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	patch, err := json.Marshal(map[string]any{"data": map[string]string{deliveryhandoff.RequestKey: string(challenge)}})
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	path := namespacedDeliveryObject("/api/v1", b.Namespace, "configmaps", b.RequestName())
 	if found, err := k.request(ctx, http.MethodPatch, path, patch, nil); err != nil || !found {
-		return false, err
+		return nil, err
 	}
 	decision, err := k.awaitDecision(ctx, b, a, request)
 	if err != nil || decision == nil || !decision.Approved() {
-		return false, err
+		return nil, err
 	}
 	if !slices.ContainsFunc(decision.Pods, func(pod deliveryhandoff.ObjectVersion) bool {
 		return pod.Name == request.PodName && pod.UID == request.PodUID
 	}) {
-		return false, nil
+		return nil, nil
 	}
 	for _, set := range decision.ReplicaSets {
 		path := namespacedDeliveryObject("/apis/apps/v1", b.Namespace, "replicasets", set.Name)
 		if ok, err := k.unchanged(ctx, path, set); err != nil || !ok {
-			return false, err
+			return nil, err
 		}
 	}
 	for _, pod := range decision.Pods {
 		path := namespacedDeliveryObject("/api/v1", b.Namespace, "pods", pod.Name)
 		if ok, err := k.unchanged(ctx, path, pod); err != nil || !ok {
-			return false, err
+			return nil, err
 		}
+	}
+	if current, err := k.deployment(ctx, b); err != nil || !current {
+		return nil, err
 	}
 	installation, current, err := k.installation(ctx, b, a)
 	if err != nil || !current || !reflect.DeepEqual(installation.Status.DeliveryActivation, decision) {
-		return false, err
+		return nil, err
 	}
-	return k.deployment(ctx, b)
+	approved := make([]string, len(decision.Pods))
+	for index, pod := range decision.Pods {
+		approved[index] = pod.UID
+	}
+	return approved, nil
 }
 
 func (k deliveryKubernetes) awaitDecision(ctx context.Context, b deliveryhandoff.Binding, a deliveryApproval, request deliveryhandoff.Request) (*deliveryhandoff.Decision, error) {
@@ -234,25 +249,25 @@ func (k deliveryKubernetes) awaitDecision(ctx context.Context, b deliveryhandoff
 	}
 }
 
-func verifyDeliveryActivation(ctx context.Context, a deliveryApproval) (bool, error) {
+func verifyDeliveryActivation(ctx context.Context, a deliveryApproval) ([]string, error) {
 	var binding deliveryhandoff.Binding
 	if err := json.Unmarshal([]byte(os.Getenv(deliveryhandoff.BindingEnv)), &binding); err != nil ||
 		binding.Installation == "" || binding.Namespace == "" || binding.InstallationUID == "" || binding.Revision == "" ||
 		binding.InstallationGeneration <= 0 || binding.DeploymentGeneration <= 0 || binding.DeploymentUID == "" {
-		return false, nil
+		return nil, nil
 	}
 	request := deliveryhandoff.Request{
 		PodName: os.Getenv(deliveryhandoff.PodNameEnv), PodUID: os.Getenv(deliveryhandoff.PodUIDEnv), Revision: binding.Revision,
 	}
 	if request.PodName == "" || request.PodUID == "" {
-		return false, nil
+		return nil, nil
 	}
 	var nonce [16]byte
 	_, _ = rand.Read(nonce[:])
 	request.Nonce = fmt.Sprintf("%x", nonce)
 	kubernetes, err := openDeliveryKubernetes()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer kubernetes.client.CloseIdleConnections()
 	return kubernetes.verify(ctx, binding, a, request)

@@ -11,7 +11,7 @@ WITH expected(signature,digest,result,args,definer,volatility,exported,language)
   '23c8020929595f34a44eff5d93a9935f78a7b036b531f50f8e839cb272e0610e','boolean',
   ARRAY['p_model','p_catalog','p_projector','p_revision','p_digest'],false,'s',false,'sql'),
  ('kaname._authority_user_unblock_enrollment_storage_v1()',
-  '33675067f6b8fecb096fb55af225885df42a47c0d1d5b79e24bfa757712a711a','boolean',
+  '13c8b1d1e91a763f39d1123f9c141693e0da5c4e5237ce0c74b05885716de2bb','boolean',
   NULL::text[],false,'s',false,'sql'),
  ('kaname._authority_user_unblock_full_profile_v1(text,text,text,bigint,text)',
   '383b128332bf2d028ab33e3931fb6fe9ae5c25c9a631b93aa2cf6294c0b62ef5','boolean',

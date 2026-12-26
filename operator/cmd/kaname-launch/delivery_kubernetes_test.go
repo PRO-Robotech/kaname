@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,8 +27,16 @@ func TestDeliveryKubernetesRechecksDecidedHandoff(t *testing.T) {
 		name          string
 		change        string
 		want, wantErr bool
+		review        bool
 	}{
 		{name: "fresh activation", want: true},
+		{name: "confirmed response review", review: true, want: true},
+		{name: "previous template has no response review challenge", review: true, change: "old template"},
+		{name: "owner has not confirmed", review: true, change: "no proof"},
+		{name: "owner confirmation changed", review: true, change: "wrong proof"},
+		{name: "owner confirmation was withdrawn after the decision", review: true, change: "late revoke"},
+		{name: "published response review token changed", review: true, change: "other challenge"},
+		{name: "challenge does not authorize a different database", review: true, change: "database changed"},
 		{name: "different installation", change: "installation UID"},
 		{name: "installation generation changed", change: "installation generation"},
 		{name: "restart after request", change: "restart"},
@@ -52,7 +61,13 @@ func TestDeliveryKubernetesRechecksDecidedHandoff(t *testing.T) {
 				Namespace: "kaname", Installation: "account", InstallationUID: "installation",
 				BaseRevision: "base", RestartHash: deliveryhandoff.RestartHash("before"), Revision: "approved",
 			}
-			approval := deliveryApproval{generation: testDeliveryGeneration, database: strings.Repeat("2", 64)}
+			approval := deliveryApproval{generation: testDeliveryGeneration, database: strings.Repeat("2", 64), reviewPending: tc.review}
+			if tc.review && tc.change != "old template" {
+				binding.PreviousProcessesChallenge = binding.NewPreviousProcessesChallenge(approval.generation, approval.database)
+			}
+			if tc.change == "database changed" {
+				approval.database = strings.Repeat("3", 64)
+			}
 			request := deliveryhandoff.Request{
 				Nonce: strings.Repeat("a", 32), PodName: "initializer", PodUID: "initializer-uid", Revision: binding.Revision,
 			}
@@ -64,7 +79,7 @@ func TestDeliveryKubernetesRechecksDecidedHandoff(t *testing.T) {
 				},
 				ReplicaSets: []deliveryhandoff.ObjectVersion{{Name: "owned", UID: "set", ResourceVersion: "12"}},
 			}
-			challenged := false
+			challenged, decisionExamined := false, false
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer test-token" {
 					t.Error("request did not carry the initializer token")
@@ -81,6 +96,12 @@ func TestDeliveryKubernetesRechecksDecidedHandoff(t *testing.T) {
 						Name: binding.Installation, UID: binding.InstallationUID, Generation: binding.InstallationGeneration,
 					}}
 					installation.Spec.RestartToken = "before"
+					if binding.PreviousProcessesChallenge != "" {
+						installation.Status.PreviousProcessesChallenge = binding.PreviousProcessesChallenge
+						installation.Metadata.Annotations = map[string]string{
+							deliveryhandoff.PreviousProcessesAnnotation: binding.PreviousProcessesChallenge,
+						}
+					}
 					switch tc.change {
 					case "installation UID":
 						installation.Metadata.UID = "other"
@@ -90,6 +111,16 @@ func TestDeliveryKubernetesRechecksDecidedHandoff(t *testing.T) {
 						if challenged {
 							installation.Spec.RestartToken = "after"
 						}
+					case "no proof":
+						delete(installation.Metadata.Annotations, deliveryhandoff.PreviousProcessesAnnotation)
+					case "wrong proof":
+						installation.Metadata.Annotations[deliveryhandoff.PreviousProcessesAnnotation] = "earlier-proof"
+					case "late revoke":
+						if decisionExamined {
+							delete(installation.Metadata.Annotations, deliveryhandoff.PreviousProcessesAnnotation)
+						}
+					case "other challenge":
+						installation.Status.PreviousProcessesChallenge = "another-challenge"
 					}
 					installation.Status.DeliveryBaseRevision = binding.BaseRevision
 					installation.Status.DeliveryDatabase, installation.Status.DeliveryGeneration = approval.database, approval.generation
@@ -160,6 +191,7 @@ func TestDeliveryKubernetesRechecksDecidedHandoff(t *testing.T) {
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"metadata": version})
 				case "/api/v1/namespaces/kaname/pods/initializer":
+					decisionExamined = true
 					if tc.change == "initializer" {
 						w.WriteHeader(http.StatusNotFound)
 						return
@@ -179,8 +211,21 @@ func TestDeliveryKubernetesRechecksDecidedHandoff(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			got, err := api.verify(ctx, binding, approval, request)
-			if got != tc.want || (err != nil) != tc.wantErr {
+			if (len(got) > 0) != tc.want || (err != nil) != tc.wantErr {
 				t.Fatalf("activation=%v error=%v, want activation=%v error present=%v", got, err, tc.want, tc.wantErr)
+			}
+			switch tc.change {
+			case "old template", "no proof", "wrong proof", "other challenge", "database changed":
+				if challenged {
+					t.Fatal("a stale or unconfirmed approval must not request activation")
+				}
+			case "late revoke":
+				if !decisionExamined {
+					t.Fatal("the test must revoke proof only after an approved decision has been examined")
+				}
+			}
+			if tc.want && !slices.Equal(got, []string{"source-uid", request.PodUID}) {
+				t.Fatalf("only the freshly verified physical Pod UIDs may authorize sessions, got %v", got)
 			}
 		})
 	}

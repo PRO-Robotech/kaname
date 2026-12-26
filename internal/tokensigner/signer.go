@@ -25,11 +25,9 @@
 // расхождения часов недетерминированы, а детерминизм входа — условие того,
 // чтобы проба вообще могла упасть предсказуемо.
 //
-// `iat` сравнивается с отсечкой отзыва (`tokenrevocation`), а отсечку ставит
-// общий для всех реплик источник — первичная база (kaname#589). Поэтому и `iat`
-// ставит он, а не часы процесса реплики: иначе граница правила была бы
-// расхождением часов двух реплик. Источник сетевой и может не ответить — это
-// отказ выпуска ([ErrClockUnavailable]), а не подпись часами процесса.
+// `iat` сравнивается с отсечкой отзыва (`tokenrevocation`), которую ставит
+// первичная база. В работе службы тот же оператор БД читает текущий ключ
+// и момент для `iat`. После ожидания отсечки снимок читается целиком заново.
 package tokensigner
 
 import (
@@ -110,6 +108,19 @@ type KeyProvider interface {
 	ActiveSigningKey(ctx context.Context) (SigningMaterial, error)
 }
 
+// SigningSnapshot связывает текущий ключ с моментом, когда его выбрало хранилище.
+type SigningSnapshot struct {
+	Material SigningMaterial
+	TakenAt  time.Time
+}
+
+// KeySnapshotProvider читает ключ и время в одном снимке хранилища и проверяет
+// статус подписавшего ключа перед возвратом результата.
+type KeySnapshotProvider interface {
+	ActiveSigningSnapshot(ctx context.Context) (SigningSnapshot, error)
+	CheckSigningKey(ctx context.Context, kid domain.KeyID) error
+}
+
 // Confirmation — привязка токена к ключу владельца.
 //
 // Значение берётся из ПРЕДЪЯВЛЕННОГО при выдаче материала — отпечатка ключа
@@ -182,15 +193,24 @@ type Config struct {
 	MaxTokenTTL time.Duration
 }
 
-// Signer — подписант.
-type Signer struct {
-	cfg  Config
-	keys KeyProvider
+// SnapshotConfig настраивает выпуск по снимку ключа. IssueTimeout ограничивает
+// всю операцию, включая ожидание секунды после отсечки и подпись.
+type SnapshotConfig struct {
+	Issuer       string
+	MaxTokenTTL  time.Duration
+	IssueTimeout time.Duration
 }
 
-// New строит подписанта. Неполная настройка — ОТКАЗ ПОСТРОЕНИЯ, а не
-// умолчание: подписант, собранный наполовину, выпускал бы токены, которые
-// проверяющий обязан отвергнуть, — и узналось бы это на первом запросе.
+// Signer — подписант.
+type Signer struct {
+	issuer       string
+	maxTokenTTL  time.Duration
+	issueTimeout time.Duration
+	read         func(context.Context) (SigningSnapshot, error)
+	check        func(context.Context, domain.KeyID) error
+}
+
+// New строит подписанта для отдельно поданных ключа и часов.
 func New(cfg Config, keys KeyProvider) (*Signer, error) {
 	switch {
 	case cfg.Issuer == "":
@@ -202,25 +222,70 @@ func New(cfg Config, keys KeyProvider) (*Signer, error) {
 	case keys == nil:
 		return nil, fmt.Errorf("tokensigner: key provider is required")
 	}
-	return &Signer{cfg: cfg, keys: keys}, nil
+	return &Signer{issuer: cfg.Issuer, maxTokenTTL: cfg.MaxTokenTTL, read: func(ctx context.Context) (SigningSnapshot, error) {
+		mat, err := keys.ActiveSigningKey(ctx)
+		if err != nil {
+			return SigningSnapshot{}, fmt.Errorf("%w: %w", ErrNoSigningKey, err)
+		}
+		at, err := cfg.Clock.Now(ctx)
+		if err != nil {
+			return SigningSnapshot{}, fmt.Errorf("%w: %w", ErrClockUnavailable, err)
+		}
+		return SigningSnapshot{Material: mat, TakenAt: at}, nil
+	}}, nil
+}
+
+// NewFromKeySnapshot строит подписанта сервиса. Момент выпуска берётся из
+// того же снимка, что и ключ, и использовать просроченную попытку нельзя.
+func NewFromKeySnapshot(cfg SnapshotConfig, keys KeySnapshotProvider) (*Signer, error) {
+	switch {
+	case cfg.Issuer == "":
+		return nil, fmt.Errorf("tokensigner: issuer is required")
+	case cfg.MaxTokenTTL <= 0:
+		return nil, fmt.Errorf("tokensigner: max token lifetime must be declared as a positive number")
+	case cfg.IssueTimeout <= 0:
+		return nil, fmt.Errorf("tokensigner: issue timeout must be positive")
+	case keys == nil:
+		return nil, fmt.Errorf("tokensigner: key snapshot provider is required")
+	}
+	return &Signer{
+		issuer: cfg.Issuer, maxTokenTTL: cfg.MaxTokenTTL, issueTimeout: cfg.IssueTimeout,
+		read: func(ctx context.Context) (SigningSnapshot, error) {
+			snapshot, err := keys.ActiveSigningSnapshot(ctx)
+			if err != nil {
+				return SigningSnapshot{}, fmt.Errorf("%w: %w", ErrNoSigningKey, err)
+			}
+			return snapshot, nil
+		},
+		check: keys.CheckSigningKey,
+	}, nil
 }
 
 // MaxTokenTTL возвращает объявленный потолок срока. Читается арифметикой
 // отсрочки снятия ключа — она берёт слагаемое отсюда, а не из своей копии.
-func (s *Signer) MaxTokenTTL() time.Duration { return s.cfg.MaxTokenTTL }
+func (s *Signer) MaxTokenTTL() time.Duration { return s.maxTokenTTL }
 
 // Issuer возвращает объявленного издателя.
-func (s *Signer) Issuer() string { return s.cfg.Issuer }
+func (s *Signer) Issuer() string { return s.issuer }
 
 // Sign выпускает токен подписывающим ключом ключницы.
 func (s *Signer) Sign(ctx context.Context, req Request) (Token, error) {
-	if err := validate(req, s.cfg.MaxTokenTTL); err != nil {
+	if err := validate(req, s.maxTokenTTL); err != nil {
 		return Token{}, err
 	}
-	mat, err := s.keys.ActiveSigningKey(ctx)
-	if err != nil {
-		return Token{}, fmt.Errorf("%w: %w", ErrNoSigningKey, err)
+	var deadline time.Time
+	if s.issueTimeout > 0 {
+		deadline = time.Now().Add(s.issueTimeout)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
 	}
+	snapshot, err := s.issueSnapshot(ctx, req.IssuedAfter)
+	if err != nil {
+		return Token{}, err
+	}
+	mat := snapshot.Material
+	now := snapshot.TakenAt.Truncate(time.Second)
 	method, err := signingMethod(mat.Algorithm)
 	if err != nil {
 		return Token{}, err
@@ -230,10 +295,6 @@ func (s *Signer) Sign(ctx context.Context, req Request) (Token, error) {
 		return Token{}, err
 	}
 
-	now, err := s.issueMoment(ctx, req.IssuedAfter)
-	if err != nil {
-		return Token{}, err
-	}
 	exp := now.Add(req.TTL)
 	if !req.NotAfter.IsZero() && exp.After(req.NotAfter) {
 		exp = req.NotAfter.UTC()
@@ -256,7 +317,7 @@ func (s *Signer) Sign(ctx context.Context, req Request) (Token, error) {
 	for k, v := range req.Claims {
 		claims[k] = v
 	}
-	claims["iss"] = s.cfg.Issuer
+	claims["iss"] = s.issuer
 	claims["sub"] = req.Subject
 	claims["aud"] = req.Audience
 	claims["iat"] = now.Unix()
@@ -278,13 +339,36 @@ func (s *Signer) Sign(ctx context.Context, req Request) (Token, error) {
 	tok.Header["kid"] = string(mat.KID)
 	tok.Header["typ"] = req.TokenType
 
+	if err := checkSigningDeadline(ctx, deadline); err != nil {
+		return Token{}, err
+	}
 	raw, err := tok.SignedString(key)
 	if err != nil {
 		// Причина не пересказывается наружу: наружу уходит опознавательное
 		// слово, подробность — вызывающему в журнал.
 		return Token{}, fmt.Errorf("tokensigner: sign: %w", err)
 	}
+	if err := checkSigningDeadline(ctx, deadline); err != nil {
+		return Token{}, err
+	}
+	if s.check != nil {
+		if err := s.check(ctx, mat.KID); err != nil {
+			return Token{}, fmt.Errorf("%w: %w", ErrNoSigningKey, err)
+		}
+		if err := checkSigningDeadline(ctx, deadline); err != nil {
+			return Token{}, err
+		}
+	}
 	return Token{Token: raw, KID: mat.KID, JTI: jti, IssuedAt: now, ExpiresAt: exp}, nil
+}
+
+func checkSigningDeadline(ctx context.Context, deadline time.Time) error {
+	// Монотонная составляющая ограничивает задержку, даже когда таймер
+	// контекста ещё не обработан после приостановки процесса.
+	if !deadline.IsZero() && time.Until(deadline) <= 0 {
+		return fmt.Errorf("%w: signing window elapsed: %w", ErrClockUnavailable, context.DeadlineExceeded)
+	}
+	return ctx.Err()
 }
 
 func validate(req Request, ceiling time.Duration) error {
@@ -355,53 +439,47 @@ func parsePrivateKey(alg domain.SigningAlgorithm, pemBytes []byte) (any, error) 
 	}
 }
 
-// issueMoment — момент выпуска в целых секундах из источника, строго позже
-// after, когда оно названо ([Request.IssuedAfter]).
-//
-// Секунда момента источника не позже after — ожидание до первой целой секунды
-// после after (не дольше [cutoffWaitCeiling]) и второе чтение источника; оно
-// тоже не позже — отказ. Ожидание обрывает контекст вызова.
-func (s *Signer) issueMoment(ctx context.Context, after time.Time) (time.Time, error) {
-	at, err := s.readClock(ctx)
+// issueSnapshot берёт ключ для секунды выпуска строго позже отсечки. После
+// ожидания перечитывается и ключ: сосед мог успеть передать подпись.
+func (s *Signer) issueSnapshot(ctx context.Context, after time.Time) (SigningSnapshot, error) {
+	snapshot, err := s.readSnapshot(ctx)
 	if err != nil {
-		return time.Time{}, err
+		return SigningSnapshot{}, err
 	}
-	now := at.Truncate(time.Second)
-	if after.IsZero() || now.After(after) {
-		return now, nil
+	if after.IsZero() || snapshot.TakenAt.Truncate(time.Second).After(after) {
+		return snapshot, nil
 	}
-	wait := after.Truncate(time.Second).Add(time.Second).Sub(at)
+	wait := after.Truncate(time.Second).Add(time.Second).Sub(snapshot.TakenAt)
 	if wait > cutoffWaitCeiling {
-		return time.Time{}, fmt.Errorf("%w: cutoff %s is %s ahead of the issue moment %s",
-			ErrIssueMomentNotAfterCutoff, after.UTC().Format(time.RFC3339Nano), wait, at.Format(time.RFC3339Nano))
+		return SigningSnapshot{}, fmt.Errorf("%w: cutoff %s is %s ahead of the issue moment %s",
+			ErrIssueMomentNotAfterCutoff, after.UTC().Format(time.RFC3339Nano), wait, snapshot.TakenAt.Format(time.RFC3339Nano))
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return time.Time{}, fmt.Errorf("%w: waiting for the second after the cutoff: %w", ErrIssueMomentNotAfterCutoff, ctx.Err())
+		return SigningSnapshot{}, fmt.Errorf("%w: waiting for the second after the cutoff: %w", ErrIssueMomentNotAfterCutoff, ctx.Err())
 	case <-timer.C:
 	}
-	at, err = s.readClock(ctx)
+	snapshot, err = s.readSnapshot(ctx)
 	if err != nil {
-		return time.Time{}, err
+		return SigningSnapshot{}, err
 	}
-	now = at.Truncate(time.Second)
-	if !now.After(after) {
-		return time.Time{}, fmt.Errorf("%w: the source moment %s is still not after the cutoff %s",
-			ErrIssueMomentNotAfterCutoff, at.Format(time.RFC3339Nano), after.UTC().Format(time.RFC3339Nano))
+	if !snapshot.TakenAt.Truncate(time.Second).After(after) {
+		return SigningSnapshot{}, fmt.Errorf("%w: the source moment %s is still not after the cutoff %s",
+			ErrIssueMomentNotAfterCutoff, snapshot.TakenAt.Format(time.RFC3339Nano), after.UTC().Format(time.RFC3339Nano))
 	}
-	return now, nil
+	return snapshot, nil
 }
 
-// readClock — момент источника; не ответил либо ответил нулём — отказ выпуска.
-func (s *Signer) readClock(ctx context.Context) (time.Time, error) {
-	at, err := s.cfg.Clock.Now(ctx)
+func (s *Signer) readSnapshot(ctx context.Context) (SigningSnapshot, error) {
+	snapshot, err := s.read(ctx)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("%w: %w", ErrClockUnavailable, err)
+		return SigningSnapshot{}, err
 	}
-	if at.IsZero() {
-		return time.Time{}, fmt.Errorf("%w: zero moment", ErrClockUnavailable)
+	if snapshot.TakenAt.IsZero() {
+		return SigningSnapshot{}, fmt.Errorf("%w: zero moment", ErrClockUnavailable)
 	}
-	return at.UTC(), nil
+	snapshot.TakenAt = snapshot.TakenAt.UTC()
+	return snapshot, nil
 }

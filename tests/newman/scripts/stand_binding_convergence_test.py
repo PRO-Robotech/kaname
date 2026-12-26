@@ -88,6 +88,15 @@ class CensusTests(unittest.TestCase):
             with self.subTest(component=component), self.assertRaisesRegex(gate.VerificationError, "54000"):
                 gate.check_history("\n".join([STARTUP, warning, census()]), BASELINE)
 
+    def test_history_rejects_terminal_unblock_reservation_conflict(self):
+        for message in ("signed user unblock unavailable", "signed user unblock conflict",
+                        "signed user unblock reservation contention"):
+            row = {"msg": message, "stage": "effect_reservation", "sqlstate": "55P03"}
+            with self.assertRaisesRegex(gate.VerificationError, "55P03"):
+                gate.check_history("\n".join([STARTUP, json.dumps(row), census()]), BASELINE)
+            for override in ({"msg": "other writer"}, {"sqlstate": "other"}, {"stage": "other"}):
+                gate.check_history("\n".join([STARTUP, json.dumps(row | override), census()]), BASELINE)
+
     def test_history_rejects_pass_failure_before_binding_scan(self):
         failure = json.dumps(dict(component="p8_backfill", level="ERROR", msg=gate.PASS_FAILED,
                                   err=SERIALIZATION_FAILURE))

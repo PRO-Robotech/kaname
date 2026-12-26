@@ -9,6 +9,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -31,8 +32,22 @@ var deliveryUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 var deliveryDatabaseHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type deliveryEvidence struct {
-	State string `json:"deliveryState"`
+	State                 string `json:"deliveryState"`
+	ResponseReviewPending *bool  `json:"responseReviewPending,omitempty"`
 	deliveryApproval
+}
+
+func (e deliveryEvidence) needsReview() bool {
+	return ptr.Deref(e.ResponseReviewPending, false)
+}
+
+func (e deliveryEvidence) needsHandoff() bool {
+	return e.State == "pending" || (e.State == "leased" && e.needsReview())
+}
+
+func (e deliveryEvidence) matchesHandoff(approval deliveryApproval, handoff DeliveryHandoff) bool {
+	return e.needsHandoff() && e.deliveryApproval == approval &&
+		e.needsReview() == (handoff.PreviousProcessesChallenge != "")
 }
 
 type deliveryApproval struct {
@@ -136,6 +151,7 @@ func (s *InstallationStatus) clearDeliveryHandoff() {
 
 func (s *InstallationStatus) clearDeliveryApproval() {
 	s.clearDeliveryHandoff()
+	s.PreviousProcessesChallenge = ""
 	s.DeliveryBaseRevision, s.DeliveryRefresh = "", ""
 }
 
@@ -148,7 +164,7 @@ func deliveryRefreshRevision(base, refresh string) string {
 }
 
 func (s *InstallationStatus) settleDelivery(deployment *appsv1.Deployment, base string) {
-	s.DeliveryReceipt = ""
+	s.DeliveryReceipt, s.PreviousProcessesChallenge = "", ""
 	if s.DeliveryBaseRevision == base && s.DeliveryRefresh != "" &&
 		deployment.Spec.Template.Annotations[revisionAnnotation] == deliveryRefreshRevision(base, s.DeliveryRefresh) {
 		// The refresh template has no approval. Preserve it across a
@@ -169,6 +185,9 @@ func (s *installationRun) planDelivery(ctx context.Context, deployment *appsv1.D
 			if err != nil || applied {
 				return err
 			}
+		}
+		if s.status.DeliveryHandoff != nil {
+			s.status.PreviousProcessesChallenge = ""
 		}
 		s.status.clearDeliveryHandoff()
 		if s.status.DeliveryRefresh != "" {
@@ -225,6 +244,11 @@ func (s *installationRun) planDeliveryHandoff(ctx context.Context, deployment *a
 		if err != nil || !ready {
 			return false, err
 		}
+	} else if handoff.PreviousProcessesChallenge != "" {
+		current, err := s.currentDeliveryHandoff(ctx, binding, approval)
+		if err != nil || !current {
+			return false, err
+		}
 	}
 	approval.render(deployment, binding)
 	deployment.UID = current.UID
@@ -234,7 +258,8 @@ func (s *installationRun) planDeliveryHandoff(ctx context.Context, deployment *a
 
 func (s *installationRun) verifyDeliveryHandoff(ctx context.Context, deployment *appsv1.Deployment, approval deliveryApproval, handoff DeliveryHandoff) (bool, error) {
 	pods, err := s.workloadPods(ctx, deployment, handoff.SourceRevision)
-	if err != nil || len(pods) != int(s.i.replicas()) || deliveryPodCohort(pods) != handoff.SourcePods {
+	if err != nil || len(pods) != int(s.i.replicas()) ||
+		deliveryPodCohort(pods, handoff.PreviousProcessesChallenge != "") != handoff.SourcePods {
 		return false, err
 	}
 	image, err := deployedImage(pods, s.i.replicas())
@@ -243,7 +268,7 @@ func (s *installationRun) verifyDeliveryHandoff(ctx context.Context, deployment 
 	}
 	for index := range pods {
 		result, ok := podDeliveryEvidence(&pods[index], image)
-		if !ok || result.State != "pending" || result.deliveryApproval != approval {
+		if !ok || !result.matchesHandoff(approval, handoff) {
 			return false, nil
 		}
 	}
@@ -251,17 +276,28 @@ func (s *installationRun) verifyDeliveryHandoff(ctx context.Context, deployment 
 	if err != nil || !drained {
 		return false, err
 	}
-	// Approval is durable, but a decision made before another installation
-	// update must not be carried into the new desired configuration.
+	return s.currentDeliveryHandoff(ctx, s.deliveryBinding(s.status.DeliveryBaseRevision, handoff), approval)
+}
+
+func (s *installationRun) currentDeliveryHandoff(ctx context.Context, binding deliveryhandoff.Binding, approval deliveryApproval) (bool, error) {
+	// Read past the reconcile snapshot: changing the owner confirmation has
+	// no effect on the Installation generation.
 	latest := &KanameInstallation{}
 	if err := s.Reader.Get(ctx, client.ObjectKeyFromObject(s.i), latest); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	return latest.UID == s.i.UID && latest.DeletionTimestamp.IsZero() && latest.Generation == handoff.InstallationGeneration &&
-		latest.Spec.RestartToken == s.i.Spec.RestartToken &&
-		latest.Status.DeliveryHandoff != nil && *latest.Status.DeliveryHandoff == handoff &&
-		latest.Status.DeliveryBaseRevision == s.status.DeliveryBaseRevision && latest.Status.DeliveryGeneration == approval.Generation &&
-		latest.Status.DeliveryDatabase == approval.Database, nil
+	status := latest.Status
+	return matchesDeliveryInstallation(latest, binding) &&
+		status.DeliveryHandoff != nil && *status.DeliveryHandoff == binding.Handoff &&
+		status.DeliveryBaseRevision == binding.BaseRevision && status.DeliveryGeneration == approval.Generation &&
+		status.DeliveryDatabase == approval.Database &&
+		binding.PreviousProcessesConfirmed(status.PreviousProcessesChallenge,
+			latest.Annotations[deliveryhandoff.PreviousProcessesAnnotation], approval.Generation, approval.Database), nil
+}
+
+func matchesDeliveryInstallation(i *KanameInstallation, b deliveryhandoff.Binding) bool {
+	return string(i.UID) == b.InstallationUID && i.DeletionTimestamp.IsZero() && i.Generation == b.InstallationGeneration &&
+		deliveryhandoff.RestartHash(i.Spec.RestartToken) == b.RestartHash
 }
 
 func podDeliveryEvidence(pod *corev1.Pod, image string) (deliveryEvidence, bool) {
@@ -275,7 +311,7 @@ func podDeliveryEvidence(pod *corev1.Pod, image string) (deliveryEvidence, bool)
 	}
 	switch evidence.State {
 	case "legacy":
-		if evidence.deliveryApproval != (deliveryApproval{}) {
+		if evidence.deliveryApproval != (deliveryApproval{}) || evidence.ResponseReviewPending != nil {
 			return deliveryEvidence{}, false
 		}
 	case "pending", "paused", "leased":
@@ -313,7 +349,7 @@ func deliveryPodsDrained(current, all []corev1.Pod) bool {
 	return true
 }
 
-func deliveryPodCohort(pods []corev1.Pod) string {
+func deliveryPodCohort(pods []corev1.Pod, review bool) string {
 	ids := make([]string, len(pods))
 	for index := range pods {
 		ids[index] = string(pods[index].UID)
@@ -322,6 +358,9 @@ func deliveryPodCohort(pods []corev1.Pod) string {
 		}
 	}
 	slices.Sort(ids)
+	if review {
+		return fullHash(ids)
+	}
 	return shortHash(ids)
 }
 
@@ -350,7 +389,11 @@ func (s *installationRun) deliveryWorkloadsDrained(ctx context.Context, pods []c
 func deliveryEvidenceRefresh(evidence []deliveryEvidence) string {
 	bindings := make(map[string]struct{})
 	for _, result := range evidence {
-		bindings[result.State+"/"+result.Generation+"/"+result.Database] = struct{}{}
+		binding := result.State + "/" + result.Generation + "/" + result.Database
+		if result.ResponseReviewPending != nil {
+			binding += "/" + strconv.FormatBool(*result.ResponseReviewPending)
+		}
+		bindings[binding] = struct{}{}
 	}
 	return shortHash(slices.Sorted(maps.Keys(bindings)))
 }
@@ -361,12 +404,14 @@ func (s *installationRun) observeDelivery(ctx context.Context, deployment *appsv
 		return reason, message, nil
 	}
 	if len(pods) == 0 || len(pods) != int(s.i.replicas()) {
+		s.status.PreviousProcessesChallenge = ""
 		return wait("DeliveryEvidencePending", "Waiting for all current replicas to report the delivery protocol")
 	}
 	results := make([]deliveryEvidence, 0, len(pods))
 	for index := range pods {
 		result, ok := podDeliveryEvidence(&pods[index], image)
 		if !ok {
+			s.status.PreviousProcessesChallenge = ""
 			return wait("DeliveryEvidencePending", "Waiting for valid delivery protocol results from all current replicas")
 		}
 		results = append(results, result)
@@ -374,10 +419,11 @@ func (s *installationRun) observeDelivery(ctx context.Context, deployment *appsv
 	evidence := results[0]
 	if slices.ContainsFunc(results[1:], func(result deliveryEvidence) bool {
 		return result.State != evidence.State || result.Generation != evidence.Generation ||
-			(evidence.State == "pending" && result.Database != evidence.Database)
+			!ptr.Equal(result.ResponseReviewPending, evidence.ResponseReviewPending) ||
+			(evidence.needsHandoff() && result.Database != evidence.Database)
 	}) {
 		s.status.clearDeliveryHandoff()
-		s.status.DeliveryReceipt = ""
+		s.status.DeliveryReceipt, s.status.PreviousProcessesChallenge = "", ""
 		// An init result never changes in a running Pod. Reissue the
 		// unapproved template once for this set of database identities.
 		s.status.DeliveryBaseRevision, s.status.DeliveryRefresh = base, deliveryEvidenceRefresh(results)
@@ -385,6 +431,61 @@ func (s *installationRun) observeDelivery(ctx context.Context, deployment *appsv
 			return wait("DeliveryPaused", "A current replica reports that mail and audit delivery are paused in PostgreSQL")
 		}
 		return wait("DeliveryEvidencePending", "Waiting for consistent delivery protocol results from all current replicas")
+	}
+	if evidence.needsHandoff() {
+		s.status.DeliveryReceipt = ""
+		// All current pods have initialized and still need a handoff. A decision
+		// that was not consumed cannot keep this rollout waiting indefinitely.
+		s.status.clearDeliveryHandoff()
+		if evidence.State == "leased" {
+			s.condition("DeliveryReady", true, "LeasedDelivery", "Mail and audit continue using leased delivery")
+			wait = func(reason, message string) (string, string, error) { return reason, message, nil }
+		}
+		if s.i.UID == "" || s.i.Generation <= 0 || deployment.UID == "" || deployment.Generation <= 0 ||
+			deployment.Spec.Template.Annotations[revisionAnnotation] == "" {
+			s.status.PreviousProcessesChallenge = ""
+			return wait("DeliveryEvidencePending", "Waiting for a current Deployment revision")
+		}
+		drained, err := s.deliveryWorkloadsDrained(ctx, pods)
+		if err != nil {
+			s.status.PreviousProcessesChallenge = ""
+			wait("DeliveryEvidencePending", "Could not verify that the previous API processes have exited")
+			return "", "", err
+		}
+		if !drained {
+			s.status.PreviousProcessesChallenge = ""
+			if evidence.needsReview() {
+				return wait("DeliveryDraining", "Waiting for all previous API Pods to exit before enabling response cleanup")
+			}
+			return wait("DeliveryDraining", "Waiting for all previous API Pods to exit before enabling leased delivery")
+		}
+		handoff := DeliveryHandoff{
+			InstallationGeneration: s.i.Generation,
+			DeploymentUID:          string(deployment.UID),
+			DeploymentGeneration:   deployment.Generation,
+			SourceRevision:         deployment.Spec.Template.Annotations[revisionAnnotation],
+			SourcePods:             deliveryPodCohort(pods, evidence.needsReview()),
+		}
+		s.status.DeliveryBaseRevision = base
+		if evidence.needsReview() {
+			challenge, err := s.confirmPreviousProcesses(ctx, s.deliveryBinding(base, handoff), evidence.deliveryApproval)
+			if err != nil {
+				return "", "", err
+			}
+			if challenge == "" {
+				return wait("PreviousProcessesUnconfirmed", "Waiting for the owner to confirm that previous API processes and external executors have stopped or been isolated")
+			}
+			handoff.PreviousProcessesChallenge = challenge
+		} else {
+			s.status.PreviousProcessesChallenge = ""
+		}
+		// Persist the approval before rendering a Deployment that can act on it.
+		s.status.DeliveryGeneration, s.status.DeliveryDatabase = evidence.Generation, evidence.Database
+		s.status.DeliveryHandoff = &handoff
+		if evidence.needsReview() {
+			return wait("DeliveryHandoff", "All previous API Pods have exited. Checking the approval for response cleanup")
+		}
+		return wait("DeliveryHandoff", "All previous API Pods have exited. Initializing the approved delivery generation")
 	}
 	switch evidence.State {
 	case "legacy":
@@ -399,33 +500,25 @@ func (s *installationRun) observeDelivery(ctx context.Context, deployment *appsv
 	case "paused":
 		s.status.settleDelivery(deployment, base)
 		return wait("DeliveryPaused", "Mail and audit delivery are paused in PostgreSQL")
-	case "pending":
-		s.status.DeliveryReceipt = ""
-		// All current pods have initialized and still report pending. A handoff
-		// that was not consumed cannot keep this rollout waiting indefinitely.
-		s.status.clearDeliveryHandoff()
-		if s.i.Generation <= 0 || deployment.UID == "" || deployment.Generation <= 0 || deployment.Spec.Template.Annotations[revisionAnnotation] == "" {
-			return wait("DeliveryEvidencePending", "Waiting for a current Deployment revision")
-		}
-		drained, err := s.deliveryWorkloadsDrained(ctx, pods)
-		if err != nil {
-			s.condition("DeliveryReady", false, "DeliveryEvidencePending", "Could not verify that the previous delivery processes have exited")
-			return "", "", err
-		}
-		if !drained {
-			return wait("DeliveryDraining", "Waiting for all previous API Pods to exit before enabling leased delivery")
-		}
-		// Persist the approval before rendering a Deployment that can act on it.
-		s.status.DeliveryBaseRevision = base
-		s.status.DeliveryGeneration, s.status.DeliveryDatabase = evidence.Generation, evidence.Database
-		s.status.DeliveryHandoff = &DeliveryHandoff{
-			InstallationGeneration: s.i.Generation,
-			DeploymentUID:          string(deployment.UID),
-			DeploymentGeneration:   deployment.Generation,
-			SourceRevision:         deployment.Spec.Template.Annotations[revisionAnnotation],
-			SourcePods:             deliveryPodCohort(pods),
-		}
-		return wait("DeliveryHandoff", "All previous API Pods have exited. Initializing the approved delivery generation")
 	}
 	return "", "", nil
+}
+
+func (s *installationRun) confirmPreviousProcesses(ctx context.Context, binding deliveryhandoff.Binding, approval deliveryApproval) (string, error) {
+	challenge := s.status.PreviousProcessesChallenge
+	if !binding.MatchesPreviousProcessesChallenge(challenge, approval.Generation, approval.Database) {
+		s.status.PreviousProcessesChallenge = binding.NewPreviousProcessesChallenge(approval.Generation, approval.Database)
+		return "", nil
+	}
+
+	latest := &KanameInstallation{}
+	if err := s.Reader.Get(ctx, client.ObjectKeyFromObject(s.i), latest); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	if !matchesDeliveryInstallation(latest, binding) || latest.Status.DeliveryBaseRevision != binding.BaseRevision ||
+		latest.Status.PreviousProcessesChallenge != challenge ||
+		latest.Annotations[deliveryhandoff.PreviousProcessesAnnotation] != challenge {
+		return "", nil
+	}
+	return challenge, nil
 }

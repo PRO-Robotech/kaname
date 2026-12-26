@@ -166,6 +166,12 @@ func ridReadWholeDeliveryWithRawTx(t *testing.T, ctx context.Context, tx pgx.Tx,
 			}
 			if table == "operations" {
 				out.operationSQLRows = append(out.operationSQLRows, append([]byte(nil), raw...))
+				row := rid09DecodePrimaryRow(t, raw)
+				_, valid := ridOperationSweepState(row)
+				require.True(t, valid, "operation response check must match its retained response")
+				var err error
+				raw, err = json.Marshal(ridOperationComparisonRow(row))
+				require.NoError(t, err)
 			}
 			sum := sha256.Sum256(raw)
 			entry.Rows = append(entry.Rows, hex.EncodeToString(sum[:]))
