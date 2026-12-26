@@ -249,13 +249,13 @@ assert_api_deployment() {
 }
 
 assert_api_pods() {
-  local image=$1 replicas=$2 pods=$3 reported_image=$4 expected_revision=${5:-$revision} pod
-  jq -e --arg image "$image" --argjson replicas "$replicas" --arg profile "$scenario" --arg reported_image "$reported_image" '
+  local image=$1 replicas=$2 pods=$3 reported_image=$4 expected_revision=${5:-$revision} installation_name=${6:-kaname} pod
+  jq -e --arg image "$image" --argjson replicas "$replicas" --arg profile "$scenario" --arg reported_image "$reported_image" --arg installation "$installation_name" '
     def require($check; $message): if $check then . else error($message) end;
     def read_only_mount($name): any(.volumeMounts[]?; .name == $name and .readOnly == true);
     def no_migration_mount: all(.volumeMounts[]?; .name != "migration-database");
     def has_authn_marker: .metadata.labels["install.kaname.cloud/instance"] as $uid |
-      any(.spec.volumes[]?; .name == "authn-ready" and .secret.secretName == "kaname-authn" and
+      any(.spec.volumes[]?; .name == "authn-ready" and .secret.secretName == ($installation + "-authn") and
         .secret.items == [{key:("ready-" + $uid),path:"ready"}]);
     .items |
     require(length == $replicas; "Expected \($replicas) current API Pods, found \(length)") |
@@ -273,7 +273,7 @@ assert_api_pods() {
       require(all("db-check", "initialize-db"; . as $name |
         any($pod.status.initContainerStatuses[]?; .name == $name and .imageID == $image_id));
         "A database init container reports a different image ID from Kaname") |
-      require(.spec.serviceAccountName == "kaname-api" and .spec.automountServiceAccountToken == false and
+      require(.spec.serviceAccountName == ($installation + "-api") and .spec.automountServiceAccountToken == false and
         any(.spec.volumes[]?; .name == "db-check" and .emptyDir.medium == "Memory") and
         (if $profile == "external-csi" or $profile == "own" then all(.spec.volumes[]?; .name != "authn-ready") else has_authn_marker end);
         "A current API Pod has unexpected service account or database check volumes") |
@@ -426,11 +426,11 @@ deploy() {
 }
 
 wait_current_installation() {
-  local uid=$1 generation current attempt
-  generation=$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.generation}')
+  local uid=$1 name=${2:-kaname} generation current attempt
+  generation=$(kn get "kanameinstallation/$name" -o 'jsonpath={.metadata.generation}')
   for ((attempt=0; attempt<120; attempt++)); do
     assert_no_installation_jobs "$uid"
-    current=$(kn get kanameinstallation/kaname -o json)
+    current=$(kn get "kanameinstallation/$name" -o json)
     if jq -e --arg uid "$uid" --argjson generation "$generation" '
       .metadata.uid == $uid and .metadata.generation == $generation and .status.observedGeneration == $generation and
       any(.status.conditions[]; .type == "Ready" and .status == "True" and .observedGeneration == $generation)
@@ -602,6 +602,7 @@ source "$fixtures/pg-preflight.sh"
 source "$fixtures/pg-lock.sh"
 source "$fixtures/pg-ha.sh"
 source "$fixtures/pg-mixed.sh"
+source "$fixtures/pg-legacy.sh"
 source "$fixtures/pg-ref.sh"
 source "$fixtures/pg-restore.sh"
 source "$fixtures/pg-rebind.sh"
@@ -641,8 +642,9 @@ case "${1:-}" in
     ;;
   lifecycle) verify_lifecycle ;;
   mixed-version) pg_verify_mixed_version ;;
+  legacy-upgrade) pg_verify_legacy_upgrade ;;
   tls) verify_tls_lifecycle ;;
   diagnostics) diagnostics ;;
   manifest) installation ;;
-  *) echo "Usage: $0 install|deploy|assert|bundle|test|binding-distribution|lifecycle|mixed-version|tls|diagnostics|manifest" >&2; exit 2 ;;
+  *) echo "Usage: $0 install|deploy|assert|bundle|test|binding-distribution|lifecycle|mixed-version|legacy-upgrade|tls|diagnostics|manifest" >&2; exit 2 ;;
 esac
