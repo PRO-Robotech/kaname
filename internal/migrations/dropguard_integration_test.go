@@ -46,7 +46,7 @@ import (
 )
 
 // dropsExpected — храповик: сколько снятий объявлено в цепи службы.
-const dropsExpected = 3
+const dropsExpected = 5
 
 func TestIntegration_IamDropsAreMeasured(t *testing.T) {
 	rep := dropguardtest.Run(t, dropguardtest.Options{
@@ -59,6 +59,8 @@ func TestIntegration_IamDropsAreMeasured(t *testing.T) {
 		// of subject consent (kaname#404). The third statement is inside
 		// the anchor rewrite function. Its session-local marker is absent
 		// throughout migration on a fresh install (kaname#1061).
+		// The fourth and fifth statements clean up transaction-local
+		// registration and rejection markers in runtime functions (#1282).
 		DropsExpected: dropsExpected,
 	})
 

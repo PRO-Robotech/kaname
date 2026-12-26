@@ -1753,6 +1753,10 @@ jobs:
             grep -Fq -- "--- PASS: TestBindingRejectionLocksetCancelAcrossAudit/$scenario (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          log="$RUNNER_TEMP/kaname-dropguard.log"
+          go test -count=1 -timeout=5m -v ./internal/migrations -run '^TestIntegration_IamDropsAreMeasured$' | tee "$log"
+          grep -Fq -- '--- PASS: TestIntegration_IamDropsAreMeasured (' "$log"
+          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 
       # На короткой половине запускаем управляемое пересечение записи и
       # пересчёта. Число случайных конфликтов в живом Kind зависит от нагрузки.

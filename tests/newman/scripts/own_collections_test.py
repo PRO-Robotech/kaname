@@ -68,6 +68,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "TestRegistrationOwnerBindingRightsBeforeWorker/$profile (" in registration["run"]
     assert "for scenario in expires-during-target-wait revoked-before-signed-entry" in registration["run"]
     assert "TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait/$scenario (" in registration["run"]
+    assert "go test -count=1 -timeout=5m -v ./internal/migrations -run '^TestIntegration_IamDropsAreMeasured$'" in registration["run"]
+    assert "--- PASS: TestIntegration_IamDropsAreMeasured (" in registration["run"]
     for name in ("TestBindingRejectionLocksetCancelAcrossAudit",
                  "TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait",
                  "TestRegistrationOwnerBindingRightsBeforeWorker",
