@@ -67,7 +67,8 @@ DELETE FROM kaname.provider_compensation_outbox
         WHERE sent_at IS NOT NULL
           AND sent_at < now() - make_interval(secs => $1)
         ORDER BY id
-        LIMIT $2)`
+        LIMIT $2
+        FOR UPDATE SKIP LOCKED)`
 
 // ProviderCompensationSweeper — уборщик доставленных строк очереди компенсаций.
 type ProviderCompensationSweeper struct {
@@ -83,10 +84,9 @@ func NewProviderCompensationSweeper(pool *pgxpool.Pool) *ProviderCompensationSwe
 // уборщика реестра (`retention.SweepFunc`): момент времени входом не приходит,
 // часы у предиката — БАЗЫ, те же, которыми дренаж ставит `sent_at`.
 //
-// Возвращает число снятых строк и признак «партия ушла полной». Признак — не
-// удобство: без него проход не отличает «убрал всё, что было» от «упёрся в
-// партию», и уборка со скоростью одна партия за тик не догоняла бы внешний темп
-// НИКОГДА, оставаясь зелёной по всякой проверке «вызвался ли».
+// Возвращает число снятых строк и признак «партия ушла полной». Полная партия
+// позволяет сразу взять следующую. Занятые строки пропускаются, их уборщик
+// проверит заново при очередном проходе.
 func (s *ProviderCompensationSweeper) SweepDeliveredCompensations(
 	ctx context.Context, grace time.Duration, batch int,
 ) (int64, bool, error) {

@@ -128,6 +128,12 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert 'for phase in historic-mail-220000 historic-audit-230000 current-fence' in delivery["run"]
     assert '--- PASS: TestLeasedAuditRollbackProtectsOutstandingAttempts/$phase (' in delivery["run"]
     commands = delivery["run"].replace("\\\n", " ").splitlines()
+    [subjects] = [line for line in commands if line.startswith("for subject in ")]
+    assert subjects.split()[3:] == [
+        "login_failures", "user_login_methods", "access_key_challenges", "access_key_login_challenges",
+        "access_key_step_up_challenges", "email_verification_codes", "email_change_codes", "source_request_windows",
+        "provider_compensation_outbox;", "do"]
+    assert '--- PASS: TestIndependentRetentionSweepSkipsLockedAndRecoversAfterRollback/$subject (' in delivery["run"]
     for group, names in {
         "./cmd/migrator rollback": (
             "TestDeliveryRollbackCLIProtectsTheWholeRequestedRange", "TestRollbackAboveTheBaselineStillWorks",
@@ -136,7 +142,17 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
             "TestDeliveryProtocolFreshRuntimeAccess", "TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip",
             "TestLeasedAuditReleasesPoolAndDistributesEvents", "TestLeasedAuditClaimContinuesAfterStaleSnapshot",
             "TestLeasedInviteMailClaimContinuesAfterStaleSnapshot", "TestLeasedAuditRejectsStaleResultsAndReplaysByEventID",
-            "TestLeasedAuditRetryIsolationAndAtomicRollback", "TestLeasedAuditRollbackProtectsOutstandingAttempts"),
+            "TestLeasedAuditRetryIsolationAndAtomicRollback", "TestLeasedAuditRollbackProtectsOutstandingAttempts",
+            "TestIndependentRetentionSweepSkipsLockedAndRecoversAfterRollback",
+            "TestAccessKeyChallengeSweep_RegistryGraceKeepsTheStatesDistinguishable",
+            "TestAccessKeyStepUpRepo_SweepRemovesOnlyUnservable",
+            "TestUnservableVerificationCodesSweepKeepsWhatThePaceStillCounts",
+            "TestExpiredBearerLettersAreSweptEvenUndelivered", "TestHumanSessionRepo_F3_49_SweepRemovesUnservableRowsOnly",
+            "TestProviderCompensation_DeliveredRowsAreSweptAndTheRestAreNot",
+            "TestProviderCompensation_SweepReportsAFullBatch", "TestProviderCompensation_SweepRejectsANonPositiveBatch",
+            "TestSecondFactor_SweepTakesOnlyExpiredPending"),
+        "./internal/apps/kaname/retention thresholds": (
+            "TestRegistryThresholdsAreTheReadersPredicate", "TestRegistryThresholdsFollowPolicyRatherThanACopy"),
         "./internal/repo/kaname/pg/invite_mail_outbox fifo": (
             "TestInviteMailEmitOrdersAllKindsBeforeAllocatingID",
             "TestInviteMailEmitCancellationAndRollbackReleaseRecipient",

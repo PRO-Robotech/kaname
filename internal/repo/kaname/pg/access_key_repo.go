@@ -213,7 +213,9 @@ func (r *AccessKeyRepo) SweepUnservableChallenges(ctx context.Context, grace tim
 		       SELECT ctid FROM access_key_challenges
 		        WHERE (expires_at <= now() - $1::interval)
 		           OR (consumed_at IS NOT NULL AND consumed_at <= now() - $1::interval)
-		        LIMIT $2)`, grace, batch)
+		        ORDER BY expires_at, challenge
+		        LIMIT $2
+		        FOR UPDATE SKIP LOCKED)`, grace, batch)
 	if err != nil {
 		return 0, false, mapErr(err, "AccessKey.SweepChallenges", "")
 	}

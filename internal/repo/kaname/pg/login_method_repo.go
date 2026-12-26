@@ -598,7 +598,9 @@ func (r *LoginMethodRepo) SweepExpiredEnrollments(ctx context.Context, window ti
 	       WHERE ctid IN (
 	         SELECT ctid FROM ` + loginMethodsTable + `
 	          WHERE kind = $1 AND state = 'pending' AND created_at < now() - $2::interval
-	          LIMIT $3)`
+	          ORDER BY user_id
+	          LIMIT $3
+	          FOR UPDATE SKIP LOCKED)`
 	tag, err := r.pool.Exec(ctx, q, string(domain.LoginMethodTOTP), window, batch)
 	if err != nil {
 		return 0, false, mapErr(err, "LoginMethod.SweepExpiredEnrollments", "")

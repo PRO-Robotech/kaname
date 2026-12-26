@@ -1847,7 +1847,7 @@ jobs:
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 
-      - name: распределённая доставка аудита и почты на PostgreSQL 16
+      - name: распределённая доставка аудита и почты, фоновая очистка на PostgreSQL 16
         if: matrix.half == 'entry'
         timeout-minutes: 12
         env:
@@ -1876,7 +1876,24 @@ jobs:
             TestLeasedInviteMailClaimContinuesAfterStaleSnapshot \
             TestLeasedAuditRejectsStaleResultsAndReplaysByEventID \
             TestLeasedAuditRetryIsolationAndAtomicRollback \
-            TestLeasedAuditRollbackProtectsOutstandingAttempts
+            TestLeasedAuditRollbackProtectsOutstandingAttempts \
+            TestIndependentRetentionSweepSkipsLockedAndRecoversAfterRollback \
+            TestAccessKeyChallengeSweep_RegistryGraceKeepsTheStatesDistinguishable \
+            TestAccessKeyStepUpRepo_SweepRemovesOnlyUnservable \
+            TestUnservableVerificationCodesSweepKeepsWhatThePaceStillCounts \
+            TestExpiredBearerLettersAreSweptEvenUndelivered \
+            TestHumanSessionRepo_F3_49_SweepRemovesUnservableRowsOnly \
+            TestProviderCompensation_DeliveredRowsAreSweptAndTheRestAreNot \
+            TestProviderCompensation_SweepReportsAFullBatch \
+            TestProviderCompensation_SweepRejectsANonPositiveBatch \
+            TestSecondFactor_SweepTakesOnlyExpiredPending
+          for subject in login_failures user_login_methods access_key_challenges access_key_login_challenges \
+              access_key_step_up_challenges email_verification_codes email_change_codes source_request_windows \
+              provider_compensation_outbox; do
+            grep -Fq -- "--- PASS: TestIndependentRetentionSweepSkipsLockedAndRecoversAfterRollback/$subject (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
+          done
+          verify_delivery ./internal/apps/kaname/retention thresholds \
+            TestRegistryThresholdsAreTheReadersPredicate TestRegistryThresholdsFollowPolicyRatherThanACopy
           for phase in stale-success stale-failure expired generation token cancelled lost-reply; do
             grep -Fq -- "--- PASS: TestLeasedAuditRejectsStaleResultsAndReplaysByEventID/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
           done

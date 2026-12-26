@@ -295,7 +295,9 @@ func (r *HumanSessionRepo) SweepUnservableEmailChangeCodes(ctx context.Context, 
 		       SELECT ctid FROM email_change_codes
 		        WHERE issued_at <= now() - $1::interval
 		          AND (expires_at <= now() OR consumed_at IS NOT NULL OR superseded_at IS NOT NULL)
-		        LIMIT $2)`, grace, batch)
+		        ORDER BY issued_at, id
+		        LIMIT $2
+		        FOR UPDATE SKIP LOCKED)`, grace, batch)
 	if err != nil {
 		return 0, false, mapErr(err, "EmailChangeCodes.Sweep", "")
 	}

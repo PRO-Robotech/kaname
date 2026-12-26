@@ -460,7 +460,11 @@ func (r *HumanSessionRepo) SweepAgedFailures(ctx context.Context, grace time.Dur
 	tag, err := r.pool.Exec(ctx, `
 		DELETE FROM login_failures
 		 WHERE ctid IN (
-		       SELECT ctid FROM login_failures WHERE failed_at <= now() - $1::interval LIMIT $2)`,
+		       SELECT ctid FROM login_failures
+		        WHERE failed_at <= now() - $1::interval
+		        ORDER BY failed_at, ctid
+		        LIMIT $2
+		        FOR UPDATE SKIP LOCKED)`,
 		grace, batch)
 	if err != nil {
 		return 0, false, mapErr(err, "LoginFailures.Sweep", "")
