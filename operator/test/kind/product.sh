@@ -249,7 +249,7 @@ assert_api_deployment() {
 }
 
 assert_api_pods() {
-  local image=$1 replicas=$2 pods=$3 reported_image=$4 pod
+  local image=$1 replicas=$2 pods=$3 reported_image=$4 expected_revision=${5:-$revision} pod
   jq -e --arg image "$image" --argjson replicas "$replicas" --arg profile "$scenario" --arg reported_image "$reported_image" '
     def require($check; $message): if $check then . else error($message) end;
     def read_only_mount($name): any(.volumeMounts[]?; .name == $name and .readOnly == true);
@@ -297,7 +297,7 @@ assert_api_pods() {
         read_only_mount("database") and read_only_mount("role-writer"))) |
     require(.; "A current API Pod has unexpected init order, image references, commands or mounts")' <<< "$pods" >/dev/null || return
   for pod in $(jq -r '.items[].metadata.name' <<< "$pods"); do
-    if [[ $(kn exec "$pod" -c kaname -- cat /etc/kacho/image-revision) != "$revision" ]]; then
+    if [[ $(kn exec "$pod" -c kaname -- cat /etc/kacho/image-revision) != "$expected_revision" ]]; then
       echo 'A current API container did not report the expected build revision' >&2
       return 1
     fi
@@ -601,6 +601,7 @@ source "$fixtures/pg-credentials.sh"
 source "$fixtures/pg-preflight.sh"
 source "$fixtures/pg-lock.sh"
 source "$fixtures/pg-ha.sh"
+source "$fixtures/pg-mixed.sh"
 source "$fixtures/pg-ref.sh"
 source "$fixtures/pg-restore.sh"
 source "$fixtures/pg-rebind.sh"
@@ -639,8 +640,9 @@ case "${1:-}" in
     esac
     ;;
   lifecycle) verify_lifecycle ;;
+  mixed-version) pg_verify_mixed_version ;;
   tls) verify_tls_lifecycle ;;
   diagnostics) diagnostics ;;
   manifest) installation ;;
-  *) echo "Usage: $0 install|deploy|assert|bundle|test|binding-distribution|lifecycle|tls|diagnostics|manifest" >&2; exit 2 ;;
+  *) echo "Usage: $0 install|deploy|assert|bundle|test|binding-distribution|lifecycle|mixed-version|tls|diagnostics|manifest" >&2; exit 2 ;;
 esac

@@ -237,6 +237,11 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 		return phaseFailure("Rollout", err)
 	}
 	deployment := workloads.deployment(config)
+	baseRevision := deployment.Spec.Template.Annotations[revisionAnnotation]
+	if err := s.planDelivery(ctx, deployment, baseRevision); err != nil {
+		s.condition("DeliveryReady", false, "DeliveryEvidencePending", "Could not verify the current Deployment revision")
+		return phaseFailure("Delivery", err)
+	}
 	revision := deployment.Spec.Template.Annotations[revisionAnnotation]
 	migrationRevision := shortHash(deployment.Spec.Template.Spec.InitContainers, database.Runtime, database.Migrator, database.RoleWriter, i.Spec.RestartToken)
 	resources := []client.Object{config, workloads.service("api", publicListeners), workloads.service("internal", internalListeners), deployment}
@@ -252,11 +257,13 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 		return phaseFailure("Rollout", err)
 	}
 	if phase, reason, message, err := s.observeInitialization(ctx, pods, database.RuntimeRole, generateKeys); phase != "" {
+		s.condition("DeliveryReady", false, "DeliveryEvidencePending", "Waiting for database initialization in all current replicas")
 		return phase, reason, message, err
 	}
 	s.status.MigrationRevision = migrationRevision
 	s.condition("MigrationsReady", true, "Migrated", "Database initialization completed in the current Pods")
 	if !deploymentReady(deployment, i.replicas()) {
+		s.condition("DeliveryReady", false, "DeliveryEvidencePending", "Waiting for all replicas of the current Deployment generation")
 		return "Rollout", "RolloutPending", "Waiting for all replicas of the current Deployment generation", nil
 	}
 	actualImage, err := deployedImage(pods, i.replicas())
@@ -264,7 +271,13 @@ func (s *installationRun) sync(ctx context.Context) (string, string, string, err
 		return phaseFailure("Rollout", err)
 	}
 	if actualImage == "" {
+		s.condition("DeliveryReady", false, "DeliveryEvidencePending", "Waiting for an identical image in all current replicas")
 		return "Rollout", "ImagePending", "Waiting for the image digest reported by each ready Pod", nil
+	}
+	if reason, message, err := s.observeDelivery(ctx, deployment, baseRevision, pods, actualImage); err != nil {
+		return phaseFailure("Delivery", err)
+	} else if reason != "" {
+		return "Delivery", reason, message, nil
 	}
 	s.status.Image = actualImage
 	s.status.KanameVersion = s.ReleaseVersion
@@ -569,18 +582,26 @@ func (s *installationRun) activeLegacyMigration(ctx context.Context) (string, er
 	return "", nil
 }
 
-func (s *installationRun) workloadPods(ctx context.Context, deployment *appsv1.Deployment, revision string) ([]corev1.Pod, error) {
+func (s *installationRun) listWorkloadPods(ctx context.Context) ([]corev1.Pod, error) {
 	pods := &corev1.PodList{}
 	if err := s.Reader.List(ctx, pods, client.InNamespace(s.i.Namespace), client.MatchingLabels{
 		instanceLabel: string(s.i.UID), workloadLabel: "api",
 	}); err != nil {
 		return nil, err
 	}
+	return pods.Items, nil
+}
+
+func (s *installationRun) workloadPods(ctx context.Context, deployment *appsv1.Deployment, revision string) ([]corev1.Pod, error) {
+	pods, err := s.listWorkloadPods(ctx)
+	if err != nil {
+		return nil, err
+	}
 	// A successful db-check can authorize initial key generation. Only use
 	// results from the current Deployment's ReplicaSets, never labels alone.
 	replicaSets := make(map[string]*appsv1.ReplicaSet)
 	var current []corev1.Pod
-	for _, pod := range pods.Items {
+	for _, pod := range pods {
 		if !pod.DeletionTimestamp.IsZero() || pod.Annotations[revisionAnnotation] != revision ||
 			pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
 			continue

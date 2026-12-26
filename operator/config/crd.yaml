@@ -535,6 +535,18 @@ spec:
                   type: string
                 migrationRevision:
                   type: string
+                deliveryGeneration:
+                  type: string
+                  pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                deliveryDatabase:
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
+                deliveryBaseRevision:
+                  type: string
+                deliveryRefresh:
+                  type: string
+                deliveryReceipt:
+                  type: string
                 inventory:
                   type: array
                   items:

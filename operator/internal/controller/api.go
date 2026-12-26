@@ -214,18 +214,23 @@ type ManagedIssuer struct {
 }
 
 type InstallationStatus struct {
-	ObservedGeneration int64              `json:"observedGeneration,omitempty"`
-	Phase              string             `json:"phase,omitempty"`
-	KanameVersion      string             `json:"kanameVersion,omitempty"`
-	Image              string             `json:"image,omitempty"`
-	DatabaseEndpoint   string             `json:"databaseEndpoint,omitempty"`
-	ReadyReplicas      int32              `json:"readyReplicas"`
-	DesiredReplicas    int32              `json:"desiredReplicas"`
-	Endpoint           string             `json:"endpoint,omitempty"`
-	RegistryEndpoint   string             `json:"registryEndpoint,omitempty"`
-	MigrationRevision  string             `json:"migrationRevision,omitempty"`
-	Inventory          []InventoryItem    `json:"inventory,omitempty"`
-	Conditions         []metav1.Condition `json:"conditions,omitempty"`
+	ObservedGeneration   int64              `json:"observedGeneration,omitempty"`
+	Phase                string             `json:"phase,omitempty"`
+	KanameVersion        string             `json:"kanameVersion,omitempty"`
+	Image                string             `json:"image,omitempty"`
+	DatabaseEndpoint     string             `json:"databaseEndpoint,omitempty"`
+	ReadyReplicas        int32              `json:"readyReplicas"`
+	DesiredReplicas      int32              `json:"desiredReplicas"`
+	Endpoint             string             `json:"endpoint,omitempty"`
+	RegistryEndpoint     string             `json:"registryEndpoint,omitempty"`
+	MigrationRevision    string             `json:"migrationRevision,omitempty"`
+	DeliveryGeneration   string             `json:"deliveryGeneration,omitempty"`
+	DeliveryDatabase     string             `json:"deliveryDatabase,omitempty"`
+	DeliveryBaseRevision string             `json:"deliveryBaseRevision,omitempty"`
+	DeliveryRefresh      string             `json:"deliveryRefresh,omitempty"`
+	DeliveryReceipt      string             `json:"deliveryReceipt,omitempty"`
+	Inventory            []InventoryItem    `json:"inventory,omitempty"`
+	Conditions           []metav1.Condition `json:"conditions,omitempty"`
 }
 
 type InventoryItem struct {

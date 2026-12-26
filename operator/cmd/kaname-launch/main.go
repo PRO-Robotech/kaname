@@ -177,6 +177,9 @@ func initialize(ctx context.Context, roleFile string) error {
 		if err := runMigrator(ctx, ownerDSN, "", "kaname-migrator up", "up"); err != nil {
 			return err
 		}
+		if err := preflightDeliveryProtocol(ctx, ownerDSN); err != nil {
+			return err
+		}
 		if err := grantVersionReader(ctx, ownerDSN, runtimeRole); err != nil {
 			return err
 		}
@@ -212,6 +215,11 @@ func withInitializationLock(ctx context.Context, lock *pgx.Conn, initialize func
 		return cause
 	}
 	if err != nil {
+		return err
+	}
+	// The monitor has stopped. Use the session still holding INIT for the
+	// delivery transition so losing the lock also loses the ability to write it.
+	if err := finishDeliveryProtocol(ctx, lock); err != nil {
 		return err
 	}
 	var released bool
