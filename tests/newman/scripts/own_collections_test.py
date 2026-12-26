@@ -243,6 +243,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert 'bash .github/scripts/operator-response-review-postgres.sh | tee "$log"' in review["run"]
     assert '--- PASS: TestManagedResponseReviewPostgreSQL (' in review["run"]
     assert '--- PASS: TestSigningKey_UpgradeWaitsForLegacyIssuanceAfterActiveRead/legacy-lookup-paused-across-up (' in review["run"]
+    assert "for surface in grpc rest grpc_drained rest_drained; do" in review["run"]
+    assert '--- PASS: TestOperationTarget_OwnerBothPublicTransports/self_delete_$surface (' in review["run"]
     assert 'for phase in cancel-code-exchange deadline-refresh compromise-before-return; do' in review["run"]
     assert '--- PASS: TestSigningKey_AbortedAccessIssuanceHasNoCommittedRecord/$phase (' in review["run"]
     assert 'for window in key_read JWT_serialization; do' in review["run"]
@@ -299,6 +301,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
             "TestSweepStrandedSecrets_ReconcilesLostCommitReply",
             "TestOpsResponseRedactor_ConcurrentFieldEditsPreserveBothRedactions",
             "TestOperationTarget_CredentialDelivery",
+            "TestOperationTarget_OwnerBothPublicTransports",
             "TestIntegration_IC01_02_03_SecretIsShownOnceAndStoredAsItsVerifier"),
         "./cmd/kaname credentials": (
             "TestIntegration_IC12_BackstopSweepsAClientSecretStrandedInAnOperationRow",
