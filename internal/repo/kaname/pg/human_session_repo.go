@@ -687,9 +687,10 @@ func (w *humanSessionWriter) holdPersonAgainstEnrollment(ctx context.Context, us
 // `FOR SHARE` конфликтует с замком писателя нескольких сессий
 // (`lockPersonForSessionSetSQL`, `FOR NO KEY UPDATE`) и с удалением личности
 // (`FOR UPDATE`): принудительный выход, пришедший внутрь открытой выдачи,
-// ждёт её фиксации и снимает выданное, а выдача, пришедшая к стоящему выходу,
-// ждёт его фиксации и читает его отсечку. С ключевым замком (`FOR KEY SHARE`:
-// открытие транзакции выхода, проверки внешних ключей, выдача кода) он
+// ждёт её фиксации и снимает выданное не позже своей отсечки. Выдача,
+// пришедшая к стоящему выходу, ждёт его фиксации и читает его отсечку.
+// С ключевым замком (`FOR KEY SHARE`: открытие транзакции выхода,
+// проверки внешних ключей, выдача кода) он
 // совместим, и сам с собой тоже — захват одного входа не ждёт захвата
 // другого входа того же человека. Сила та же и по той же причине, что у выдачи
 // кода против снятия сессии (`lockSessionOfCeremonySQL`).
@@ -879,22 +880,22 @@ func (w *humanSessionWriter) EndSession(ctx context.Context, id domain.HumanSess
 	return true, nil
 }
 
-// endSessionsOfSQL — ОДНА операция снятия живых записей личности на всё дерево.
+// endSessionsOfSQL — снятие всех незакрытых записей личности при смене
+// пароля, снятии второго фактора и восстановлении.
 //
-// Выписана константой, потому что вызывающих у неё ДВА: полоса входа (смена
-// пароля, снятие второго фактора, завершение восстановления) и
-// административный принудительный выход (`ForceLogoutWriter`, kaname#340). Оба
-// исполняют её ТРАНЗАКЦИЕЙ писателя сессии, через `EndOtherSessions`. Две копии
-// одного оператора разошлись бы молча — и разошлись бы та, которую правили
-// последней, — а расхождение здесь означает «по одной полосе человек выведен,
-// по другой нет».
-//
-// `keep` пустой снимает ВСЕ живые записи: пустая строка не равна ни одному
-// идентификатору, поэтому исключать ей нечего. Это не подставное значение, а
-// то же поведение, каким им уже пользуется завершение восстановления.
+// Пустой keep снимает все незакрытые записи: пустая строка не равна ни
+// одному идентификатору. Так завершение восстановления снимает все сессии.
 const endSessionsOfSQL = `
 		UPDATE human_sessions SET ended_at = $3, ended_reason = $4
 		 WHERE user_id = $1 AND id <> $2 AND ended_at IS NULL
+		 RETURNING id`
+
+// endSessionsThroughCutoffSQL — незакрытые записи личности, выданные не
+// позже отсечки. Пока принудительный выход ждёт замка личности, может
+// зафиксироваться вход, чей момент позже этой отсечки.
+const endSessionsThroughCutoffSQL = `
+		UPDATE human_sessions SET ended_at = $3, ended_reason = $4
+		 WHERE user_id = $1 AND id <> $2 AND ended_at IS NULL AND authenticated_at <= $3
 		 RETURNING id`
 
 // endLiveSessionsOfSQL — та же операция над ЖИВЫМИ записями: срок позже момента
@@ -919,9 +920,10 @@ type sessionEndKind int
 
 const (
 	// endUnendedExcept — все не снятые записи личности, кроме keep (истёкшие —
-	// тоже): смена пароля, снятие фактора, восстановление, подтверждение
-	// адреса, принудительный выход.
+	// тоже): смена пароля, снятие фактора, восстановление, подтверждение адреса.
 	endUnendedExcept sessionEndKind = iota + 1
+	// endThroughCutoff — не снятые записи с моментом входа не позже at.
+	endThroughCutoff
 	// endLiveExcept — все ЖИВЫЕ на at записи личности, кроме keep: «все, кроме
 	// текущей» (kaname#634).
 	endLiveExcept
@@ -950,11 +952,14 @@ type sessionEndSet struct {
 // вызывающий. Транзакция, открытая `SessionSetWriter` или уже снимавшая записи
 // той же личности, её уже держит, и повторного оператора нет.
 func (w *humanSessionWriter) EndOtherSessions(ctx context.Context, userID domain.UserID, keep domain.HumanSessionID, at time.Time, reason string) (int, error) {
-	if err := w.holdPersonForSessionSet(ctx, userID); err != nil {
+	return w.endOtherSessions(ctx, sessionEndSet{kind: endUnendedExcept, userID: userID, keep: keep, at: at}, reason)
+}
+
+func (w *humanSessionWriter) endOtherSessions(ctx context.Context, set sessionEndSet, reason string) (int, error) {
+	if err := w.holdPersonForSessionSet(ctx, set.userID); err != nil {
 		return 0, err
 	}
-	ended, err := endSessionsAndRevokeWhatTheyHold(ctx, w.tx,
-		sessionEndSet{kind: endUnendedExcept, userID: userID, keep: keep, at: at}, reason)
+	ended, err := endSessionsAndRevokeWhatTheyHold(ctx, w.tx, set, reason)
 	return len(ended), err
 }
 
@@ -1036,8 +1041,8 @@ func (w *humanSessionWriter) SessionLive(ctx context.Context, userID domain.User
 // Теперь отзыв делает КАЖДЫЙ снимающий метод. Их было три: снятие одной
 // записи, снятие прочих записей личности и снятие всех её записей на пуле.
 // Третий снят (kaname#340): административный выход снимает записи транзакцией
-// писателя, вместе с отсечкой и записью события, то есть вторым методом с
-// пустым `keep`. Держит это гейт
+// писателя, вместе с отсечкой и записью события. Его набор ограничен
+// временем входа. Держит это гейт
 // дерева `TestSessionEndingWritersRevokeWhatTheSessionHolds` — до него у пары
 // «снятие сессии / отзыв семейства» не было ни одного прибора, в отличие от
 // пары записей отсечки.
@@ -1053,7 +1058,7 @@ func (w *humanSessionWriter) SessionLive(ctx context.Context, userID domain.User
 // вернул бы уже снятые строки вперемешку с теми, что сняли до нас, — и отозвал
 // бы выданное в чужих сессиях.
 //
-// # ФОРМ НАБОРА ТРИ, ДВЕРЬ ОДНА (kaname#634)
+// # ФОРМЫ НАБОРА (kaname#634)
 //
 // Свои сессии снимают «все живые, кроме текущей» и «ровно выбранную, если она
 // живая и своя». Это другие ПРЕДИКАТЫ набора, а не другое действие, и операторы
@@ -1080,6 +1085,8 @@ func endSessionsAndRevokeWhatTheyHold(ctx context.Context, tx pgx.Tx, set sessio
 	switch set.kind {
 	case endUnendedExcept:
 		rows, err = tx.Query(ctx, endSessionsOfSQL, userID, string(set.keep), set.at, reason)
+	case endThroughCutoff:
+		rows, err = tx.Query(ctx, endSessionsThroughCutoffSQL, userID, string(set.keep), set.at, reason)
 	case endLiveExcept:
 		rows, err = tx.Query(ctx, endLiveSessionsOfSQL, userID, string(set.keep), set.at, reason)
 	case endLiveTarget:
@@ -1110,16 +1117,16 @@ func endSessionsAndRevokeWhatTheyHold(ctx context.Context, tx pgx.Tx, set sessio
 	return ended, nil
 }
 
+type forceLogoutSessionWriter struct{ *humanSessionWriter }
+
+func (w *forceLogoutSessionWriter) EndOtherSessions(ctx context.Context, userID domain.UserID, keep domain.HumanSessionID, at time.Time, reason string) (int, error) {
+	return w.endOtherSessions(ctx, sessionEndSet{kind: endThroughCutoff, userID: userID, keep: keep, at: at}, reason)
+}
+
 // ForceLogoutWriter — транзакция записи для административного принудительного
-// выхода на посадке `own` (kaname#340): снятие ВСЕХ живых записей личности
-// (`EndOtherSessions` с пустым `keep`), отсечка и запись события — одним
-// коммитом.
-//
-// Это ТОТ ЖЕ писатель, что у полосы входа, а не отдельный путь: прежде снятие
-// шло своей транзакцией на пуле ПОСЛЕ транзакции отсечки, и запись события,
-// положенная транзакцией отсечки, ложилась до снятия — числа снятых она нести
-// не могла. Порядок операторов внутри транзакции задаёт вызывающий: снятие,
-// отсечка, событие.
+// выхода на посадке `own` (kaname#340). Та же транзакция снимает сессии с
+// моментом входа не позже отсечки, отзывает их семейства, обновляет отсечки
+// и пишет событие с фактическим числом снятых записей.
 //
 // # СТРОКА ЛИЧНОСТИ БЕРЁТСЯ ПЕРВОЙ, ДО ЛЮБОЙ СТРОКИ СЕССИИ
 //
@@ -1189,7 +1196,7 @@ func (r *HumanSessionRepo) ForceLogoutWriter(ctx context.Context, subject domain
 		_ = w.tx.Rollback(ctx)
 		return nil, err
 	}
-	return w, nil
+	return &forceLogoutSessionWriter{humanSessionWriter: w}, nil
 }
 
 // RotateBearer — новый дайджест, сдвиг момента последнего предъявления; момент

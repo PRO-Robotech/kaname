@@ -1,0 +1,16 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// The internal Kind listener has no reflection. Supply grpcurl with the
+// projection of google.rpc.PreconditionFailure needed to unpack Status.details.
+// This test descriptor is never linked into the API or generated SDKs.
+syntax = "proto3";
+package google.rpc;
+
+message PreconditionFailure {
+  message Violation {
+    string type = 1;
+    string subject = 2;
+  }
+  repeated Violation violations = 1;
+}

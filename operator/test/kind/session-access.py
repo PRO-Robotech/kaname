@@ -232,6 +232,11 @@ def person(pods, env, mailbox, email):
 
 
 def supervisor(pods, env):
+    bearer, _ = supervisor_login(pods, env)
+    return bearer
+
+
+def supervisor_login(pods, env):
     b, c, d = pods
     email, password, secret = (env.get(k) for k in (
         "cloudSupervisorEmail", "cloudSupervisorPassword", "cloudSupervisorTotpSecret"))
@@ -256,7 +261,7 @@ def supervisor(pods, env):
             and identity.get("userId") == claims.get("sub") and str(claims.get("acr")) == "2",
             "AA-07 did not authenticate a fresh level-two platform operator")
     c.record("platform operator identity", 200)
-    return bearer
+    return bearer, session
 
 
 def check_suspension(pods, bearer, account, suspended, revision):

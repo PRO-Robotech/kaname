@@ -132,10 +132,10 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert len(checks) == 1
     check = checks[0]
     assert "if" not in check and not check.get("continue-on-error")
-    assert check["run"].splitlines()[-1] == (
-        '"$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pytest -q -p no:cacheprovider '
-        "tests/newman/scripts/own_collections_test.py"
-    )
+    assert check["run"].splitlines()[-2:] == [
+        '"$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pytest -q -p no:cacheprovider \\',
+        "  tests/newman/scripts/own_collections_test.py tests/newman/scripts/binding_session_test.py",
+    ]
     kind = jobs("kaname-operator-e2e.yml")
     assert set(kind) == {"build", "kubernetes"}
     assert kind["build"]["if"] == "${{ !inputs.images_ready }}"
@@ -180,6 +180,28 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "--- PASS: TestIntegration_IamDropsAreMeasured (" in registration["run"]
     assert 'go test -count=1 -timeout=5m -v ./cmd/kaname -run "^($pattern)$"' in registration["run"]
     assert '--- PASS: $probe (' in registration["run"]
+    boundary = registration["run"].split("boundary=(", 1)[1]
+    for name in ("TestForceLogoutRespectsLoginMomentAcrossTheSessionLock",
+                 "TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry",
+                 "TestIntegration_ForceLogoutRevokesTheMintedTokenAtPresentation",
+                 "TestIntegration_ConcurrentForceLogoutsEndEachSessionOnce",
+                 "TestForceLogout_GatewayRequiresLevelTwoBeforeWriting",
+                 "TestIntegration_ForceLogoutWhoseTeardownOutlivesTheRequestStillRecordsThePartialOutcome",
+                 "TestIntegration_ForceLogoutWhoseRequestEndsOnTheCutoffAfterTheTeardownStillRecordsThePartialOutcome",
+                 "TestIntegration_ForceLogoutWhoseTeardownFailsKeepsTheCutoffAndRecordsTheFailure",
+                 "TestIntegration_ForceLogoutWhoseRequestExpiresWhileTheOperationIsMarkedDoneStillCompletesIt",
+                 "TestSessionEndingWritersRevokeWhatTheSessionHolds",
+                 "TestEveryMomentComparedWithTheCutoffComesFromTheSharedClock",
+                 "TestSigningSnapshotCensusInjection",
+                 "TestSigningSnapshotPreservesDatabaseIssueMoment"):
+        assert name in boundary.split(")", 1)[0].split()
+    assert 'echo "${boundary[*]}"' in boundary
+    assert "go test -count=1 -timeout=4m -v ./internal/apps/kaname/api/internal_iam ./internal/check" in boundary
+    assert './internal/revocationpolicy ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"' in boundary
+    assert 'for name in "${boundary[@]}"' in boundary and '--- PASS: $name (' in boundary
+    assert "for scenario in zero older-and-equal" in boundary
+    assert "TestForceLogoutRespectsLoginMomentAcrossTheSessionLock/$scenario (" in boundary
+    assert "if grep -Fq -- '--- SKIP:'" in boundary
     for probe in ("TestReplicaReadinessRejectsUnknownMigration",
                   "TestPublishedOrphanScopeSweepRefreshesWriterGeneration",
                   "TestMaintenancePollChecksMarkersBeforeNextFullInterval",
@@ -737,12 +759,30 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "recovery.validate_evidence(self.recovery_evidence)" in driver
     assert "receipt.recovery_evidence = scenario.after(pod, pods[1], pods[2])" in driver
     assert "scenario.before," in driver
+    assert 'force_logout = load_sibling("session-force-logout")' in driver
+    assert driver.index("evidence = access.run(") < driver.index('receipt.begin("force_logout")') < driver.index(
+        "receipt.force_logout_evidence = force_logout.run(peers, env, mailbox, installation)")
+    assert '"internal": 9091' in driver
+    force_logout = (ROOT / "operator/test/kind/session-force-logout.py").read_text()
+    assert 'METHOD = "kaname.cloud.iam.v1.InternalIAMService/ForceLogout"' in force_logout
+    assert 'for lower_acr in ("", "1"):' in force_logout
+    assert force_logout.index("force_logout(c, operator, operator_session, target, test_acr=lower_acr)") < force_logout.index(
+        "identifier, actor = force_logout(c, operator, operator_session, target)")
+    assert "require_peer_receipt(receipt, identifier)" in force_logout
+    assert 'operator_session = journey.current(' in force_logout
+    assert '"step_up_denials": 2' in driver
+    assert '"session-step-up.proto"' in force_logout and "require_step_up(process)" in force_logout
+    assert (ROOT / "operator/test/kind/session-step-up.proto").is_file()
+    [tools] = [step for step in steps if "for tool in kind helm kubectl docker openssl newman jq python3 grpcurl;" in step.get("run", "")]
+    assert steps.index(tools) < steps.index(session) and not tools.get("if") and not tools.get("continue-on-error")
     journey = (ROOT / "operator/test/kind/session-journey.py").read_text()
     assert journey.index("prepare_recovery(a, b, c)") < journey.index("delete(a)") < journey.index("d = replace(a)")
     [logs] = [s for s in steps if s.get("with", {}).get("name") == "own-landing-logs-${{ matrix.half }}"]
     [evidence] = [s for s in steps if s.get("with", {}).get("name") == "kaname-active-active-session-${{ github.sha }}"]
     assert evidence["if"] == "matrix.half == 'entry'" and not evidence.get("continue-on-error")
     assert evidence["with"]["if-no-files-found"] == "error"
+    assert evidence["with"]["path"] == "${{ runner.temp }}/kaname-active-active-session.json"
+    assert session["run"].rstrip().endswith('> "$RUNNER_TEMP/kaname-active-active-session.json"')
     assert steps.index(seed) < steps.index(entry) < steps.index(logs) < steps.index(session) < steps.index(evidence)
 
 

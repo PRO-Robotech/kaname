@@ -36,7 +36,9 @@ package revocationpolicy_test
 //     аутентификации (он поставлен общим источником при выдаче);
 //   - чтение памяти первой аутентификации (`….FirstAuthentication(…)`) — тот
 //     же сохранённый момент; правило `domain.CutoffBelowFirstAuthentication`
-//     производное своего довода, как `.Add`, и судится по нему (kaname#669).
+//     производное своего довода, как `.Add`, и судится по нему (kaname#669);
+//   - для `iat` поле снимка ключа прослеживается до читателя подписанта,
+//     который получает момент от порта часов или в одном снимке с ключом.
 //
 // Всё прочее — находка с координатой: `time.Now()`, поле часов процесса без
 // доводов (`uc.now()`, `d.Now()`), непрослеживаемое выражение.
@@ -310,6 +312,9 @@ func judge(pf *pkgFiles, fn *ast.FuncDecl, e ast.Expr, depth int) (string, strin
 	case *ast.Ident:
 		return judgeIdent(pf, fn, x.Name, depth)
 	case *ast.SelectorExpr:
+		if x.Sel.Name == "TakenAt" && isSigningSnapshotMethod(pf, fn) {
+			return judgeSigningSnapshot(pf, fn, x.X, 0)
+		}
 		// Поле значения, построенного в этой же функции литералом записи:
 		// `marker.RevokeBefore`, где `marker` — `&m`, а `m` — литерал с
 		// судимым полем. Судится значение поля в литерале.

@@ -38,10 +38,11 @@ journey = load_sibling("session-journey")
 access = load_sibling("session-access")
 registration = load_sibling("registration-barrier")
 recovery = load_sibling("session-recovery")
+force_logout = load_sibling("session-force-logout")
 
 import seed_login_lane as login_lane  # noqa: E402
 
-LISTENERS = {"lane": 9100, "issuance": 9096, "rest": 9098, "jwks": 9097}
+LISTENERS = {"internal": 9091, "lane": 9100, "issuance": 9096, "rest": 9098, "jwks": 9097}
 POD_UID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SHA = re.compile(r"[0-9a-f]{40}")
 PHASES = {
@@ -58,6 +59,7 @@ PHASES = {
     "federated_assertion": (15, {"B2", "C", "A2"}),
     "aa07_identities": (28, access.PODS),
     "aa07_operator": (7, access.PODS),
+    "force_logout": (80, access.PODS),
 }
 REPLACEMENTS = (("A", "A2"), ("B", "B2"))
 HTTP_STATUSES = {200, 302, 400, 401, 403, 404, 409}
@@ -69,6 +71,7 @@ PHASE_OUTCOMES = {
     "federated_assertion": {200: 9, 401: 6},
     "aa07_identities": {200: 18, 302: 2, 400: 2, 401: 4, 403: 2},
     "aa07_operator": {200: 6, 302: 1},
+    "force_logout": {200: 53, 302: 5, 400: 4, 401: 16, 403: 2},
 }
 
 
@@ -81,6 +84,7 @@ class Receipt:
         self.access_evidence = None
         self.registration_evidence = None
         self.recovery_evidence = None
+        self.force_logout_evidence = None
 
     def begin(self, phase):
         journey.require(phase in PHASES and phase not in self.observations, "Invalid report phase")
@@ -101,6 +105,13 @@ class Receipt:
     def finish(self):
         registration.validate_evidence(self.registration_evidence)
         recovery.validate_evidence(self.recovery_evidence)
+        expected_force_logout = {
+            "step_up_denials": 2,
+            "writer": "C", "operation_reader": "A2", "audit_events": 1, "ended_sessions": 2, "later_sessions": 1,
+        }
+        journey.require(self.force_logout_evidence == expected_force_logout
+                        and all(type(self.force_logout_evidence[key]) is type(value)
+                                for key, value in expected_force_logout.items()), "Incomplete ForceLogout evidence")
         journey.require(SHA.fullmatch(self.revision) and tuple(self.observations) == tuple(PHASES)
                         and tuple(self.replacements) == REPLACEMENTS and self.access_evidence is not None,
                         "Incomplete session report")
@@ -122,7 +133,7 @@ class Receipt:
         return {"schema": 1, "revision": self.revision, "replicas": 3, "restored_replicas": 1,
                 "replacements": [{"removed": old, "replacement": new} for old, new in self.replacements],
                 "phases": phases, "access": self.access_evidence.finish(), "registration": self.registration_evidence,
-                "recovery": self.recovery_evidence}
+                "recovery": self.recovery_evidence, "force_logout": self.force_logout_evidence}
 
 
 def stop_forward(process):
@@ -313,7 +324,10 @@ def run(installation, environment):
                 return pod
 
             def check_access(peers, account, owner, owner_id):
-                return access.run(peers, env, mailbox, installation, receipt.begin, account, owner, owner_id)
+                evidence = access.run(peers, env, mailbox, installation, receipt.begin, account, owner, owner_id)
+                receipt.begin("force_logout")
+                receipt.force_logout_evidence = force_logout.run(peers, env, mailbox, installation)
+                return evidence
 
             receipt.access_evidence = journey.run(
                 pods, env, mailbox, lambda pod: delete_source(installation, pod), replacement,

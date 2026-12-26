@@ -1776,6 +1776,30 @@ jobs:
             grep -Fq -- "--- PASS: $probe (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          boundary=(TestForceLogoutRespectsLoginMomentAcrossTheSessionLock
+                    TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry
+                    TestIntegration_ForceLogoutRevokesTheMintedTokenAtPresentation
+                    TestIntegration_ConcurrentForceLogoutsEndEachSessionOnce
+                    TestForceLogout_GatewayRequiresLevelTwoBeforeWriting
+                    TestIntegration_ForceLogoutWhoseTeardownOutlivesTheRequestStillRecordsThePartialOutcome
+                    TestIntegration_ForceLogoutWhoseRequestEndsOnTheCutoffAfterTheTeardownStillRecordsThePartialOutcome
+                    TestIntegration_ForceLogoutWhoseTeardownFailsKeepsTheCutoffAndRecordsTheFailure
+                    TestIntegration_ForceLogoutWhoseRequestExpiresWhileTheOperationIsMarkedDoneStillCompletesIt
+                    TestSessionEndingWritersRevokeWhatTheSessionHolds
+                    TestEveryMomentComparedWithTheCutoffComesFromTheSharedClock
+                    TestSigningSnapshotCensusInjection
+                    TestSigningSnapshotPreservesDatabaseIssueMoment)
+          pattern=$(IFS='|'; echo "${boundary[*]}")
+          log="$RUNNER_TEMP/kaname-entry-login-boundary.log"
+          go test -count=1 -timeout=4m -v ./internal/apps/kaname/api/internal_iam ./internal/check \
+            ./internal/revocationpolicy ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"
+          for name in "${boundary[@]}"; do
+            grep -Fq -- "--- PASS: $name (" "$log"
+          done
+          for scenario in zero older-and-equal; do
+            grep -Fq -- "--- PASS: TestForceLogoutRespectsLoginMomentAcrossTheSessionLock/$scenario (" "$log"
+          done
+          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
           REGISTRATION
           left_pid=$!
           timeout --kill-after=10s 12m bash -eo pipefail <<'LOCKS' &

@@ -121,9 +121,8 @@ const eventSessionForceLogout = "iam.session.force_logout"
 // не их сумма: транзакция, ждущая по очереди нескольких держателей, может ждать
 // кратно дольше `lockWait`.
 //
-// Реализуется `*repo/kaname/pg.HumanSessionRepo` — ТОЙ ЖЕ транзакцией записи,
-// которой снимает свои записи полоса входа. Два писателя одной таблицы зовут один
-// оператор (`endSessionsOfSQL`).
+// Реализуется `*repo/kaname/pg.HumanSessionRepo`. Снятие и отзыв семейств
+// используют общий механизм писателя сессий, с отбором по моменту входа.
 type OwnSessions interface {
 	ForceLogoutWriter(ctx context.Context, subject domain.UserID, lockWait time.Duration) (OwnSessionsWriter, error)
 }
@@ -132,8 +131,9 @@ type OwnSessions interface {
 // снятие наших записей, отсечка, запись события. Вызывающий обязан Commit либо
 // Rollback.
 type OwnSessionsWriter interface {
-	// EndOtherSessions снимает живые записи личности, кроме keep, и отзывает
-	// выданное в них; пустой keep снимает ВСЕ. Отвечает числом снятых.
+	// EndOtherSessions снимает незакрытые записи личности с моментом входа
+	// не позже at, кроме keep, и отзывает выданное в них. Пустой keep
+	// ничего не исключает из этого набора. Отвечает числом снятых.
 	EndOtherSessions(ctx context.Context, userID domain.UserID, keep domain.HumanSessionID, at time.Time, reason string) (int, error)
 	// UpsertCutoff — обе записи отсечки субъекта одной дверью.
 	UpsertCutoff(ctx context.Context, u domain.UserTokenRevocation, revokedBy domain.UserID) error
@@ -208,8 +208,9 @@ func (h *Handler) requireSystemAdmin(ctx context.Context) error {
 	return authzguard.RequireClusterAdmin(ctx, h.adminCheck)
 }
 
-// ForceLogout — end the target's own login sessions and record a user-level
-// revoke-all cutoff, with the audit event carrying the teardown's outcome.
+// ForceLogout records a user-level revoke-all cutoff and ends the target's
+// own login sessions authenticated at or before it. The audit event carries
+// the teardown's outcome.
 //
 // We set revoke_before = the shared clock's moment (kaname#589): a reader of
 // the cutoff refuses any token whose

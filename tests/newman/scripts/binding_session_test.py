@@ -4,6 +4,7 @@
 
 """Check AA-07 and AA-08 topology, API outcomes and evidence."""
 
+from contextlib import ExitStack
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 from itertools import cycle
@@ -11,6 +12,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 sys.dont_write_bytecode = True
@@ -20,6 +22,11 @@ active = module_from_spec(spec)
 spec.loader.exec_module(active)
 journey = active.journey
 access = active.access
+force_logout = active.force_logout
+FORCE_LOGOUT_EVIDENCE = {
+    "step_up_denials": 2,
+    "writer": "C", "operation_reader": "A2", "audit_events": 1, "ended_sessions": 2, "later_sessions": 1,
+}
 
 
 def reply(step, status, body=None, cookies=()):
@@ -64,6 +71,7 @@ class ReceiptTest(unittest.TestCase):
         evidence.ttl_cleanup_pending = True
         receipt.access_evidence = evidence
         receipt.recovery_evidence = active.recovery.expected_evidence()
+        receipt.force_logout_evidence = FORCE_LOGOUT_EVIDENCE.copy()
         receipt.registration_evidence = {
             "schema": 1, "pods": ["A", "B"], "registered_http": [200, 200],
             "simultaneous_commit_waiters": 2, "visible_before_release": 0, "queued_writer": True,
@@ -77,7 +85,13 @@ class ReceiptTest(unittest.TestCase):
     def test_public_report_contains_only_approved_fields(self):
         report = self.complete().finish()
         self.assertEqual(set(report), {"schema", "revision", "replicas", "restored_replicas", "phases",
-                                       "replacements", "access", "registration", "recovery"})
+                                       "replacements", "access", "registration", "recovery", "force_logout"})
+        self.assertEqual(report["force_logout"], FORCE_LOGOUT_EVIDENCE)
+        self.assertEqual(len(report["phases"]), 14)
+        phase = report["phases"][-1]
+        self.assertEqual(phase["phase"], "force_logout")
+        self.assertEqual({status: sum(row["count"] for row in phase["requests"] if row["http"] == status)
+                          for status in (200, 302, 400, 401, 403)}, {200: 53, 302: 5, 400: 4, 401: 16, 403: 2})
         active.registration.validate_evidence(report["registration"])
         active.recovery.validate_evidence(report["recovery"])
         self.assertEqual(report["replacements"], [{"removed": "A", "replacement": "A2"},
@@ -142,6 +156,24 @@ class ReceiptTest(unittest.TestCase):
             with self.subTest(phase=phase), self.assertRaises(journey.Failed):
                 receipt.finish()
 
+    def test_force_logout_requires_complete_phase_and_evidence(self):
+        for evidence in (None, {}, {**FORCE_LOGOUT_EVIDENCE, "ended_sessions": 0},
+                         {**FORCE_LOGOUT_EVIDENCE, "step_up_denials": 1},
+                         {**FORCE_LOGOUT_EVIDENCE, "audit_events": True},
+                         {**FORCE_LOGOUT_EVIDENCE, "unexpected_id": "private"}):
+            receipt = self.complete()
+            receipt.force_logout_evidence = evidence
+            with self.subTest(evidence=evidence), self.assertRaisesRegex(journey.Failed, "Incomplete ForceLogout"):
+                receipt.finish()
+        for skip in (True, False):
+            receipt = self.complete()
+            if skip:
+                receipt.observations.pop("force_logout")
+            else:
+                receipt.observations["force_logout"].clear()
+            with self.subTest(skipped_phase=skip), self.assertRaises(journey.Failed):
+                receipt.finish()
+
 
     def test_requires_concurrent_commits_and_cleanup(self):
         for field, value in (("simultaneous_commit_waiters", 1), ("fixture_removed", False)):
@@ -167,6 +199,182 @@ class ReceiptTest(unittest.TestCase):
         receipt.access_evidence.checkpoints["two_sources"].pop("B2")
         with self.assertRaises(journey.Failed):
             receipt.finish()
+
+
+class ForceLogoutTest(unittest.TestCase):
+    actor, target, neighbor = ("usr" + value * 17 for value in "abc")
+
+    def operation(self):
+        return {"id": "iopfixture", "done": True, "principalType": "user", "principalId": self.actor,
+                "metadata": {"@type": force_logout.TYPE_PREFIX + "ForceLogoutMetadata", "userId": self.target},
+                "response": {"@type": force_logout.TYPE_PREFIX + "ForceLogoutResult", "revokedCount": 1}}
+
+    def test_operation_requires_exact_actor_target_and_result(self):
+        operation = self.operation()
+        self.assertEqual(force_logout.operation_id(operation, self.actor, self.target), operation["id"])
+        for mutation in ({"done": False}, {"principalId": self.neighbor}, {"error": {"code": 7}},
+                         {"metadata": {**operation["metadata"], "userId": self.neighbor}},
+                         *({"response": {**operation["response"], "revokedCount": value}} for value in (0, True))):
+            with self.subTest(mutation=mutation), self.assertRaises(journey.Failed):
+                force_logout.operation_id({**operation, **mutation}, self.actor, self.target)
+        with self.assertRaises(journey.Failed):
+            force_logout.operation_id({}, self.actor, self.target)
+
+    def test_password_login_refuses_another_user_with_a_successful_response(self):
+        issued = reply("password login", 200, {"user": {"id": self.neighbor},
+                                             "session": {"emailVerified": True, "assuranceLevel": "1"}},
+                       ["kaname_session=private; Path=/"])
+        with patch.object(journey, "form"), patch.object(journey, "submit", return_value=issued):
+            with self.assertRaisesRegex(journey.Failed, "did not authenticate the expected person"):
+                force_logout.password_login(None, None, "synthetic", "private", self.target)
+
+    def public_receipt(self):
+        return {"id": self.operation()["id"], "description": "", "createdAt": None, "createdBy": "",
+                "modifiedAt": None, "done": True, "metadata": None, "principalType": "", "principalId": "",
+                "principalDisplayName": "", "response": {"@type": "type.googleapis.com/google.protobuf.Empty",
+                                                         "value": {}}}
+
+    def test_peer_returns_only_the_matching_public_receipt(self):
+        receipt = self.public_receipt()
+        force_logout.require_peer_receipt(receipt, receipt["id"])
+        for mutation in ({"id": "other"}, {"done": 1}, {"error": {"code": 7}}, {"principalId": self.actor},
+                         {"response": self.operation()["response"]}, self.operation()):
+            with self.subTest(mutation=mutation), self.assertRaisesRegex(journey.Failed, "public receipt"):
+                force_logout.require_peer_receipt({**receipt, **mutation}, receipt["id"])
+
+    def step_up(self):
+        return {"code": 7, "message": "permission denied", "details": [{
+            "@type": "type.googleapis.com/google.rpc.PreconditionFailure",
+            "violations": [{"type": "authz.step_up", "subject": "acr_values:2"}],
+        }]}
+
+    def test_step_up_requires_the_specific_grpc_denial(self):
+        def reply_for_control(**overrides):
+            args = dict(returncode=71, stdout="", stderr=json.dumps(self.step_up()))
+            return SimpleNamespace(**{**args, **overrides})
+        force_logout.require_step_up(reply_for_control())
+        weak = self.step_up()
+        weak["details"][0]["violations"][0]["subject"] = "acr_values:1"
+        for control in ({"returncode": 0}, {"stdout": "{}"}, {"stderr": "transport"},
+                        {"stderr": json.dumps({**self.step_up(), "code": 16})},
+                        {"stderr": json.dumps({**self.step_up(), "details": []})},
+                        {"stderr": json.dumps(weak)}):
+            with self.subTest(control=control), self.assertRaisesRegex(journey.Failed, "level-two step-up"):
+                force_logout.require_step_up(reply_for_control(**control))
+
+    def run_scenario(self, *, old_bearer_retained=False, neighbor_replaced=False, snapshot_changes=None,
+                     denied_changes=None):
+        operation = self.operation()
+        old_bearers = {"first-access", "second-access"}
+        target_project = {"id": "target-project", "accountId": "target-account"}
+        neighbor_project = {"id": "neighbor-project", "accountId": "neighbor-account"}
+        session_ids = {cookie: "hss-" + value * 17
+                       for cookie, value in zip(("first", "second", "neighbor", "fresh"), "1234", strict=True)}
+        revoked = False
+
+        def project_or_operation(alias, method, path, bearer):
+            self.assertEqual(method, "GET")
+            if path == "/operations/" + operation["id"]:
+                self.assertEqual((alias, bearer), ("A2", "operator-access"))
+                return 200, self.public_receipt()
+            project = neighbor_project if bearer == "neighbor-access" else target_project
+            self.assertEqual(path, access.PROJECTS + "/" + project["id"])
+            if revoked and bearer in old_bearers and not old_bearer_retained:
+                return 401, {"code": 16}
+            return 200, project
+
+        def sessions(_pod, step, method, path, *, cookies):
+            self.assertEqual((method, path), ("GET", journey.SESSIONS))
+            cookie = cookies[journey.SESSION_COOKIE]
+            if revoked and cookie in {"first", "second"}:
+                return reply(step, 401, {"code": 16})
+            if cookie == "operator-cookie":
+                return reply(step, 200, {"sessions": [{"id": "hss-" + "5" * 17, "current": True}]})
+            session = session_ids["fresh" if revoked and cookie == "neighbor" and neighbor_replaced else cookie]
+            return reply(step, 200, {"sessions": [{"id": session, "current": True}]})
+
+        assurances = []
+
+        def grpc(args, *, input, **_kwargs):
+            nonlocal revoked
+            self.assertEqual(args[-2:], ["localhost:9091", force_logout.METHOD])
+            self.assertIn(f"x-kacho-principal-id: {self.actor}", args)
+            self.assertIn("x-kacho-token-session-id: hss-" + "5" * 17, args)
+            self.assertIn("x-kacho-token-jti: test-issuance", args)
+            self.assertIn("-format-error", args)
+            self.assertIn("session-step-up.proto", args)
+            self.assertEqual(json.loads(input), {"userId": self.target})
+            assurances.append([arg for arg in args if arg.startswith("x-kacho-token-acr:")])
+            if len(assurances) <= 2:
+                self.assertEqual(assurances[-1], [] if len(assurances) == 1 else ["x-kacho-token-acr: 1"])
+                return SimpleNamespace(returncode=71, stdout="", stderr=json.dumps(self.step_up()))
+            self.assertEqual(assurances[-1], ["x-kacho-token-acr: 2"])
+            revoked = True
+            return SimpleNamespace(returncode=0, stdout=json.dumps(operation))
+
+        class PodFixture:
+            def __init__(self, alias):
+                self.alias = self.name = self.uid = alias
+                self.pki = Path("synthetic-cert")
+                self.front = SimpleNamespace(json=lambda *args: project_or_operation(alias, *args))
+                self.record = Mock()
+
+            def instance_id(self):
+                return self.uid
+
+            def port(self, listener):
+                if listener == "internal":
+                    return 9091
+
+        pods = tuple(PodFixture(alias) for alias in ("B2", "C", "A2"))
+        initial = {"operations": 0, "cutoffs": 0, "minted_cutoffs": 0, "matching_cutoffs": 0, "events": 0, "matching_events": 0,
+                   "target_live": 2, "old_live": 2, "target_ended": 0, "old_ended": 0, "target_after_cutoff": 0,
+                   "fresh_live": 0, "neighbor_live": 1, "same_neighbor_live": 1, "matching_operations": 0}
+        final = {"operations": 1, "cutoffs": 1, "minted_cutoffs": 1, "matching_cutoffs": 1, "events": 1, "matching_events": 1,
+                 "target_live": 1, "old_live": 0, "target_ended": 2, "old_ended": 2, "target_after_cutoff": 1,
+                 "fresh_live": 1, "neighbor_live": 1, "same_neighbor_live": 1, "matching_operations": 1,
+                 **(snapshot_changes or {})}
+        after_denied = {**initial, **(denied_changes or {})}
+        installation = SimpleNamespace(query=Mock(side_effect=[initial, initial, after_denied, final]),
+                                       ready=lambda _count: {pod.name: pod.uid for pod in pods})
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(journey, "register_and_verify",
+                                             side_effect=[(self.target, "first"), (self.neighbor, "neighbor")]))
+            stack.enter_context(patch.object(journey, "lane", side_effect=sessions))
+            stack.enter_context(patch.object(journey, "refresh",
+                                             return_value=reply("old refresh", 400, {"error": "invalid_grant"})))
+            stack.enter_context(patch.object(journey, "read_identity"))
+            stack.enter_context(patch.object(journey, "token_claims", side_effect=lambda bearer: {
+                "sub": self.actor if bearer == "operator-access" else self.target,
+                "kaname_principal_type": "user", "acr": "2", "jti": "test-issuance",
+            }))
+            stack.enter_context(patch.object(access, "supervisor_login", return_value=("operator-access", "operator-cookie")))
+            stack.enter_context(patch.object(force_logout, "password_login", side_effect=["second", "fresh"]))
+            stack.enter_context(patch.object(force_logout, "credentials", side_effect=lambda _a, _b, _env, cookie:
+                                             (cookie + "-access", cookie + "-refresh")))
+            stack.enter_context(patch.object(force_logout, "personal_project",
+                                             side_effect=[target_project, neighbor_project]))
+            stack.enter_context(patch.object(force_logout.time, "sleep"))
+            stack.enter_context(patch.object(force_logout.subprocess, "run", side_effect=grpc))
+            evidence = force_logout.run(pods, {}, None, installation)
+        self.assertEqual(installation.query.call_count, 4)
+        self.assertEqual(len(assurances), 3)
+        self.assertTrue(all(session in installation.query.call_args.args[0] for session in session_ids.values()))
+        return evidence
+
+    def test_requires_the_cutoff_on_the_original_sessions_and_keeps_the_neighbor(self):
+        self.assertEqual(self.run_scenario(), FORCE_LOGOUT_EVIDENCE)
+        for changes in ({"operations": 1}, {"cutoffs": 1}, {"events": 1}, {"old_live": 1}):
+            with self.subTest(denied=changes), self.assertRaisesRegex(journey.Failed, "Denied ForceLogout changed"):
+                self.run_scenario(denied_changes=changes)
+        with self.assertRaisesRegex(journey.Failed, "did not refuse the previous token"):
+            self.run_scenario(old_bearer_retained=True)
+        with self.assertRaisesRegex(journey.Failed, "did not identify the same single current session"):
+            self.run_scenario(neighbor_replaced=True)
+        for changes in ({"matching_cutoffs": 0}, {"matching_events": 0}, {"old_ended": 1},
+                        {"fresh_live": 0}, {"same_neighbor_live": 0}, {"matching_operations": 0}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(journey.Failed, "exact session effects"):
+                self.run_scenario(snapshot_changes=changes)
 
 
 class AccessTest(unittest.TestCase):
