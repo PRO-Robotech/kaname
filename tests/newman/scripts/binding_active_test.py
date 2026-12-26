@@ -7,6 +7,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[3] / "operator" / "test" / "kind" / "binding-active.py"
 SPEC = importlib.util.spec_from_file_location("binding_active", SCRIPT)
@@ -57,6 +58,25 @@ class BindingActiveTest(unittest.TestCase):
         self.assertAlmostEqual(report["five_vs_three_speedup"], 5/3)
         self.assertEqual(report["duration_seconds"], 900)
         self.assertTrue(all(isinstance(value, (int, float)) or key == "scale" for key, value in report.items()))
+
+    def test_generation_check_waits_for_json_true_on_the_same_inventory(self):
+        site = object.__new__(active.Installation)
+        inventory = {"acb" + "a" * 17: 19}
+        site.query = mock.Mock(side_effect=[inventory, False, True])
+        site.confirm_registrations = mock.Mock(return_value={"invalid": 0})
+        site.ready = lambda replicas: replicas == 1
+        with mock.patch.object(active.time, "sleep") as sleep:
+            self.assertEqual(site.complete(self.load), {"invalid": 0, "inventory": 1})
+        sleep.assert_called_once_with(4)
+        first, second = site.query.call_args_list[1:]
+        self.assertEqual(first, second)
+        self.assertIn("SELECT to_json(", first.args[0])
+        self.assertIn("',19)", first.args[0])
+        for malformed in ("f", "t", "false", 1, None):
+            site.query = mock.Mock(side_effect=[inventory, malformed])
+            with self.assertRaisesRegex(active.Failed, "convergence result"):
+                site.complete(self.load)
+        site.confirm_registrations.assert_called_once_with(self.load)
 
     def test_registration_receipts_bind_one_person_to_one_slot_and_lane(self):
         site = object.__new__(active.Installation)

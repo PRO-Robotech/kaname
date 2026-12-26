@@ -431,9 +431,9 @@ class Installation:
         values = ",".join(f"('{i}',{v})" for i, v in snapshot.items())
 
         def drained():
-            return self.query(f"""
+            ready = self.query(f"""
               WITH snapshot(id,generation) AS (VALUES {values})
-              SELECT count(*)={len(snapshot)} AND bool_and(w.completed>=s.generation
+              SELECT to_json(count(*)={len(snapshot)} AND bool_and(w.completed>=s.generation
                   AND w.failures=0 AND w.pass_result IS DISTINCT FROM 'failed'
                   AND NOT EXISTS(SELECT FROM kaname.binding_reconcile_event e
                         WHERE e.binding_id=s.id AND e.generation<=s.generation AND NOT e.reconciled)
@@ -443,9 +443,11 @@ class Installation:
                                     OR (a.generation>s.generation AND EXISTS (
                                         SELECT FROM kaname.binding_reconcile_completion d
                                         WHERE d.binding_id=s.id AND d.outcome='deferred'
-                                        AND s.generation BETWEEN d.first_generation AND d.generation)))))
+                                        AND s.generation BETWEEN d.first_generation AND d.generation))))))
                 FROM snapshot s JOIN kaname.binding_reconcile_work w ON w.binding_id=s.id;
             """)
+            expect(type(ready) is bool, "Invalid final binding convergence result")
+            return ready
 
         wait_for("all queued generations on the remaining replica", 1200, drained, 4)
         expect(self.ready(1), "The single API replica did not remain ready through convergence")
