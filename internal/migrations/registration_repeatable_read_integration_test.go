@@ -25,14 +25,21 @@ func registrationRRDB(t *testing.T) (context.Context, *pgx.Conn, *pgx.Conn, *pgx
 
 func registrationRRDBAt(t *testing.T, target string) (context.Context, *pgx.Conn, *pgx.Conn, *pgx.Conn) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	t.Cleanup(cancel)
+	// The first pgtest request starts PostgreSQL and builds the template.
+	// It cannot observe the connection context. Bound it by the package
+	// timeout and start the scenario's clock once the database is available.
+	start := time.Now()
 	var dsn string
 	if target == "" {
 		dsn = pgtest.NewDB(t)
 	} else {
-		// Историческая схема требует отдельного наката до точной версии.
 		dsn = pgtest.NewEmptyDB(t)
+	}
+	t.Logf("registration database fixture ready in %s", time.Since(start))
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	t.Cleanup(cancel)
+	if target != "" {
+		// The explicit historical migration is part of the scenario.
 		runner, err := migratorrun.New(migratorrun.Config{Service: "kaname", Dialect: "postgres", DSN: dsn, FS: migrations.FS, MigrationsDir: "."})
 		require.NoError(t, err)
 		require.NoError(t, runner.Up(ctx, target))
