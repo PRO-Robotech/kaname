@@ -596,11 +596,12 @@ func (*CreateIdentityProviderRequest_Oidc) isCreateIdentityProviderRequest_Confi
 func (*CreateIdentityProviderRequest_Saml) isCreateIdentityProviderRequest_Config() {}
 
 type ListIdentityProvidersRequest struct {
-	state         protoimpl.MessageState   `protogen:"open.v1"`
-	AccountId     string                   `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	Purpose       IdentityProvider_Purpose `protobuf:"varint,2,opt,name=purpose,proto3,enum=kaname.cloud.iam.v1.IdentityProvider_Purpose" json:"purpose,omitempty"`
-	PageSize      int32                    `protobuf:"varint,3,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	PageToken     string                   `protobuf:"bytes,4,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	state     protoimpl.MessageState   `protogen:"open.v1"`
+	AccountId string                   `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	Purpose   IdentityProvider_Purpose `protobuf:"varint,2,opt,name=purpose,proto3,enum=kaname.cloud.iam.v1.IdentityProvider_Purpose" json:"purpose,omitempty"`
+	// Maximum number of identity providers per page. 0 selects the platform default (50), max 200.
+	PageSize      int32  `protobuf:"varint,3,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	PageToken     string `protobuf:"bytes,4,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/grant_delegation"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/identity_provider"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/identityquota"
 	interactiveclient "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/interactive_client"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
@@ -895,6 +896,7 @@ func catalogGrantDeclarations(t *testing.T, inventory catalogGrantInventory) []c
 	owners = append(owners, grant_delegation.GrantDeclarations()...)
 	owners = append(owners, group.GrantDeclarations()...)
 	owners = append(owners, humansession.GrantDeclarations()...)
+	owners = append(owners, identity_provider.GrantDeclarations()...)
 	owners = append(owners, identityquota.GrantDeclarations()...)
 	owners = append(owners, interactiveclient.GrantDeclarations()...)
 	owners = append(owners, internal_iam.GrantDeclarations()...)

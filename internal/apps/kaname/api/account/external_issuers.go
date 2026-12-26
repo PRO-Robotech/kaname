@@ -30,6 +30,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/refusaldomain"
 	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -782,7 +783,7 @@ func externalIssuerSessionNotFreshError() error {
 	st := status.New(codes.PermissionDenied, "re-authentication required: present a credential again")
 	detailed, err := st.WithDetails(&errdetails.ErrorInfo{
 		Reason: "SESSION_NOT_FRESH",
-		Domain: "kaname.cloud.iam.v1",
+		Domain: refusaldomain.For(refusaldomain.ServiceIAM),
 	})
 	if err != nil {
 		return st.Err()

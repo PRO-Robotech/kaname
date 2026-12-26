@@ -431,7 +431,7 @@ SELECT id, account_id, name, purpose, issuer,
 	iss.State = workloadfed.IssuerState(stateStr)
 	iss.LastTestResult = unmarshalTestSummaryJSON(lastTestRaw)
 
-	return r.hydrateIdentityProviderDetails(ctx, iss)
+	return r.enrichIdentityProviderDetails(ctx, iss)
 }
 
 // ListIdentityProviders returns a deterministic page of account-scoped
@@ -525,7 +525,7 @@ SELECT id, account_id, name, purpose, issuer,
 
 	out := make([]workloadfed.ExternalIssuerDetails, 0, len(issuers))
 	for _, iss := range issuers {
-		det, herr := r.hydrateIdentityProviderDetails(ctx, iss)
+		det, herr := r.enrichIdentityProviderDetails(ctx, iss)
 		if herr != nil {
 			return nil, "", herr
 		}
@@ -534,7 +534,7 @@ SELECT id, account_id, name, purpose, issuer,
 	return out, nextToken, nil
 }
 
-func (r *WorkloadFederationRepo) hydrateIdentityProviderDetails(
+func (r *WorkloadFederationRepo) enrichIdentityProviderDetails(
 	ctx context.Context,
 	iss workloadfed.ExternalIssuer,
 ) (workloadfed.ExternalIssuerDetails, error) {
