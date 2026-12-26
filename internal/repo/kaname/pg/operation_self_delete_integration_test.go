@@ -86,21 +86,23 @@ func checkSelfDeleteReply(t *testing.T, rest, drain bool) {
 	var gone bool
 	require.NoError(t, pool.QueryRow(ctx, "SELECT NOT EXISTS (SELECT FROM kaname.users WHERE id=$1)", person).Scan(&gone))
 	require.True(t, gone)
-	// The warm cache accepts this token at the door, but the live session is gone.
+	// Deleting the person ended both families. A cached cutoff decision
+	// must not admit either token to the operation lookup, even on the
+	// reader that just authenticated Delete.
 	client := operationpb.NewOperationServiceClient(conn)
-	get := &operationpb.GetOperationRequest{OperationId: reply.Id}
-	_, err = client.Get(gc, get)
-	require.Equal(t, codes.NotFound, status.Code(err))
-	require.Equal(t, "operation "+reply.Id+" not found", status.Convert(err).Message())
-	rec := httptest.NewRecorder()
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/operations/"+reply.Id, nil)
-	request.Header.Set("Authorization", bearer)
-	front.ServeHTTP(rec, request)
-	require.Equal(t, http.StatusNotFound, rec.Code)
-	require.JSONEq(t, `{"code":5,"message":"operation `+reply.Id+` not found","details":[]}`, rec.Body.String())
-	// A token never presented to this reader must hit the revocation check.
-	cold := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+l.second.at.Token))
-	_, err = client.Get(cold, get)
-	require.Equal(t, codes.Unauthenticated, status.Code(err))
-	require.Equal(t, "credential is not accepted", status.Convert(err).Message())
+	for _, token := range []string{bearer, "Bearer " + l.second.at.Token} {
+		caller := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", token))
+		for _, id := range []string{reply.Id, "op-missing"} {
+			result, err := client.Get(caller, &operationpb.GetOperationRequest{OperationId: id})
+			require.Nil(t, result)
+			require.Equal(t, codes.Unauthenticated, status.Code(err))
+			require.Equal(t, "credential is not accepted", status.Convert(err).Message())
+			rec := httptest.NewRecorder()
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/operations/"+id, nil)
+			request.Header.Set("Authorization", token)
+			front.ServeHTTP(rec, request)
+			require.Equal(t, http.StatusUnauthorized, rec.Code)
+			require.JSONEq(t, `{"code":16,"message":"credential is not accepted","details":[]}`, rec.Body.String())
+		}
+	}
 }

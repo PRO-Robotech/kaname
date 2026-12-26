@@ -1980,7 +1980,11 @@ jobs:
             TestSweepStrandedSecrets_ReconcilesLostCommitReply \
             TestOpsResponseRedactor_ConcurrentFieldEditsPreserveBothRedactions \
             TestOperationTarget_CredentialDelivery \
+            TestOperationTarget_OwnerBothPublicTransports \
             TestIntegration_IC01_02_03_SecretIsShownOnceAndStoredAsItsVerifier
+          for surface in grpc rest grpc_drained rest_drained; do
+            grep -Fq -- "--- PASS: TestOperationTarget_OwnerBothPublicTransports/self_delete_$surface (" "$RUNNER_TEMP/kaname-delivery-review.log"
+          done
           verify_delivery ./cmd/kaname credentials \
             TestIntegration_IC12_BackstopSweepsAClientSecretStrandedInAnOperationRow \
             TestBAT1_73_EverySecretBearingOperationResponseFieldIsInTheSweeperLedger \
