@@ -31,6 +31,7 @@ const (
 	invitationDeliveryVersion     = 20261227063000
 	registrationOrderVersion      = 20261227064500
 	registrationCarrierVersion    = 20261227065000
+	bearerLetterRetentionVersion  = 20261227065500
 )
 
 // The delivery fence rejects every other backend. Read the baseline and
@@ -138,6 +139,7 @@ type deliveryRollbackStep struct {
 }
 
 var deliveryRollbackSteps = []deliveryRollbackStep{
+	{bearerLetterRetentionVersion, "20261227065500_bearer_letter_retention.sql", []string{"invite_mail_outbox"}},
 	{registrationCarrierVersion, "20261227065000_registration_carrier.sql", nil},
 	{registrationOrderVersion, "20261227064500_registration_order.sql", nil},
 	{invitationDeliveryVersion, "20261227063000_invitation_delivery.sql", nil},
@@ -216,6 +218,7 @@ func (f deliveryRollbackFS) Open(name string) (fs.File, error) {
 	var versions []string
 	var tables []string
 	var removeFence bool
+	var letterGuard []byte
 	for _, step := range deliveryRollbackSteps[first:] {
 		if step.version <= oldest {
 			break
@@ -230,6 +233,25 @@ func (f deliveryRollbackFS) Open(name string) (fs.File, error) {
 		}
 		version := fmt.Sprint(step.version)
 		down := body[sections.DownBody:]
+		if step.version == bearerLetterRetentionVersion {
+			// Move the same lock and debt check ahead of every Down in the
+			// group. A non-bearer delivery can survive this particular cut.
+			cut := bytes.Index(down, []byte("ALTER TRIGGER bearer_letter_retention "))
+			if cut < 0 || !bytes.Contains(down[:cut], []byte("DO $retention$")) ||
+				!bytes.Contains(down[:cut], []byte("IN ACCESS EXCLUSIVE MODE NOWAIT")) {
+				return nil, fmt.Errorf("%s: missing bearer letter preflight", step.file)
+			}
+			letterGuard, down = down[:cut], down[cut:]
+		}
+		if step.version == 20261226220000 {
+			// A new CLI can also start from an intermediate rollback where
+			// only the compatibility guard survived the earlier downgrade.
+			bodies.WriteString(`
+DROP TRIGGER IF EXISTS bearer_letter_retention_legacy ON kaname.invite_mail_outbox;
+DROP FUNCTION IF EXISTS kaname.guard_bearer_letter_retention_v1();
+DROP FUNCTION IF EXISTS kaname.bearer_letter_deadline_v1(text,jsonb,text,timestamptz);
+`)
+		}
 		if step.version == bindingVerificationVersion {
 			// The original drain requires a fresh transaction. Move it to
 			// the front of the combined request and verify its complete lock
@@ -265,6 +287,7 @@ func (f deliveryRollbackFS) Open(name string) (fs.File, error) {
 	result.Write(head)
 	f.writeDeliveryRollbackPreflight(&result, oldest, predecessor, versions, tables, removeFence,
 		deliveryRollbackSteps[first].version)
+	result.Write(letterGuard)
 	result.Write(bodies.Bytes())
 	return &migrationSourceFile{Reader: bytes.NewReader(result.Bytes()), info: migrationSourceInfo{FileInfo: info, size: int64(result.Len())}}, nil
 }
@@ -337,7 +360,8 @@ $delivery_authority$;
 `)
 		w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
 		w.WriteString("SET LOCAL lock_timeout = '1s';\n")
-	} else if (latest >= registrationCarrierVersion && oldest < registrationCarrierVersion) ||
+	} else if (latest >= bearerLetterRetentionVersion && oldest < bearerLetterRetentionVersion) ||
+		(latest >= registrationCarrierVersion && oldest < registrationCarrierVersion) ||
 		(latest >= registrationOrderVersion && oldest < registrationOrderVersion) ||
 		(latest >= invitationDeliveryVersion && oldest < invitationDeliveryVersion) ||
 		(latest >= userUnblockReservationVersion && oldest < userUnblockReservationVersion) {

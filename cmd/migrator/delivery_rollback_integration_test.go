@@ -421,6 +421,39 @@ HAVING count(*)=2`).Scan(&body))
 		require.Equal(t, initial, snapshot())
 		require.Equal(t, carrierBody, carryBody())
 	})
+	t.Run("retention-blocks-downgrade-before-any-DDL", func(t *testing.T) {
+		require.NoError(t, cli("up", "--target", "20261227065500"))
+		retention := initial
+		retention.version = bearerLetterRetentionVersion
+		require.Equal(t, retention, snapshot())
+		exec(`INSERT INTO kaname.invite_mail_outbox(id,event_type,resource_id,payload) VALUES
+			(953,'mail.recovery.send','rollback-letter',
+			 jsonb_build_object('to','test@example.invalid','code','synthetic',
+			 'code_expires_at',clock_timestamp()+interval '1 hour'))`)
+		for _, args := range [][]string{{"down"}, {"down", "--target", invitationHead}} {
+			err := cli(args...)
+			requireSQLState(err, "55000")
+			require.ErrorContains(t, err, "outstanding bearer letters")
+			require.Equal(t, retention, snapshot())
+			require.Equal(t, carrierBody, carryBody())
+			require.Zero(t, exec("DELETE FROM kaname.invite_mail_outbox WHERE id=953"))
+		}
+		require.EqualValues(t, 1, exec(`UPDATE kaname.invite_mail_outbox SET
+			payload=jsonb_set(payload,'{code_expires_at}',to_jsonb(clock_timestamp()-interval '1 hour')) WHERE id=953`))
+		require.EqualValues(t, 1, exec("DELETE FROM kaname.invite_mail_outbox WHERE id=953"))
+		require.NoError(t, cli("down"))
+		require.Equal(t, initial, snapshot())
+		// Even after a clean rollback the older product writes absolute
+		// recovery deadlines and runs its minutes-only sweep on startup.
+		exec(`INSERT INTO kaname.invite_mail_outbox(id,event_type,resource_id,payload)
+			VALUES (954,'mail.recovery.send','after-down',jsonb_build_object(
+				'to','after-down@example.invalid','code','synthetic','code_expires_at',now()+interval '1 hour'))`)
+		require.Zero(t, exec(`DELETE FROM kaname.invite_mail_outbox WHERE id=954
+			AND created_at+make_interval(mins=>coalesce((payload->>'code_valid_minutes')::int,0))<=now()`))
+		require.EqualValues(t, 1, exec(`UPDATE kaname.invite_mail_outbox SET
+			payload=jsonb_set(payload,'{code_expires_at}',to_jsonb(now()-interval '1 hour')) WHERE id=954`))
+		require.EqualValues(t, 1, exec("DELETE FROM kaname.invite_mail_outbox WHERE id=954"))
+	})
 	require.NoError(t, cli("down", "--target", invitationHead))
 	initial.version = invitationDeliveryVersion
 	require.Equal(t, initial, snapshot())
@@ -756,7 +789,7 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	})
 	require.NoError(t, cli("up"))
 	initial.generation, initial.leased = paused.generation, false
-	initial.version = registrationCarrierVersion
+	initial.version = bearerLetterRetentionVersion
 	require.Equal(t, initial, snapshot(), "reapplying the fence preserves the owner-controlled pause")
 	require.Equal(t, invitation, personalCatalog())
 	require.Equal(t, sentReceipts, receipts())
