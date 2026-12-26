@@ -2,6 +2,8 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+# shellcheck disable=SC2154 # The isolated product scenario supplies the Kind context.
+
 pg_ha_cluster_ready() {
   local cluster_uid=$1 workers=$2 old_primary=$3 current primary pods primary_uid replicas wal
   current=$(kn --request-timeout=10s get cluster.postgresql.cnpg.io/kaname-pg -o json) || return
@@ -137,13 +139,69 @@ pg_verify_reader_rejected() {
   stamp 'Verified db-check rejected a real CNPG standby over TLS before migrations and key generation'
 }
 
+pg_ha_promoted() {
+  local old_primary=$1 primary
+  primary=$(kn --request-timeout=10s get cluster.postgresql.cnpg.io/kaname-pg -o json |
+    jq -er --arg old "$old_primary" 'select(.status.currentPrimary == .status.targetPrimary) |
+      .status.currentPrimary | select(test("^kaname-pg-[0-9]+$") and . != $old)') || return
+  kn --request-timeout=10s get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=kaname-pg-rw -o json |
+    jq -e --arg primary "$primary" '[.items[].endpoints[]? | select(.conditions.ready == true) | .targetRef.name] == [$primary]' \
+      >/dev/null || return
+  test "$(pg_admin 'SELECT NOT pg_is_in_recovery() AND NOT current_setting('"'transaction_read_only'"')::boolean' "$primary")" = t || return
+  printf '%s\n' "$primary"
+}
+
+pg_ha_fixture_sql() {
+  pg_admin "$2" "$1"
+}
+
+pg_ha_registration_baseline() {
+  local index
+  for index in 0 1; do
+    kill -0 "${load_pids[index]}" 2>/dev/null || return
+    [[ -f $work/pg-ha-load-$index.jsonl ]] || return 1
+    jq -se --argjson index "$index" '
+      ([.[] | select(.outcome=="registered")] | length >= 2) and
+      ($index != 0 or any(.[]; .outcome=="unknown_before"))' "$work/pg-ha-load-$index.jsonl" >/dev/null || return
+  done
+}
+
+pg_ha_fault_requests_started() {
+  [[ -f $work/pg-ha-sent-0 && -f $work/pg-ha-sent-1 ]]
+}
+
+pg_ha_cleanup() {
+  local status=$1 pid
+  trap - EXIT
+  for pid in "${load_pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  cleanup_forwards
+  for pid in "${load_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+  if ((status != 0)); then pg_ha_diagnostics >&2; fi
+  exit "$status"
+}
+
+pg_ha_check_registrations() {
+  local run=$1 primary=$2 evidence result
+  evidence=$(python3 -B "$fixtures/pg-ha-load.py" evidence "$work" "$run") || return
+  # Addresses, response IDs and timestamps stay private. The evidence program
+  # and this gate restrict interpolation to validated synthetic ASCII JSON.
+  [[ $evidence != *"'"* ]] || return 1
+  result=$(pg_admin "
+    SET kind_aa.requests='$evidence';
+    $(cat "$fixtures/pg-active-load.sql")" "$primary") || return
+  jq -e '.verified and .acknowledged >= 8' <<< "$result" >/dev/null || return
+  stamp "Verified registration effects by unique address after CNPG failover: $result"
+}
+
 pg_verify_ha() (
   [[ ${profile:-} = cnpg-ha ]] || exit 2
   assert_kind_context
-  trap 'if (($? != 0)); then pg_ha_diagnostics >&2; fi' EXIT
+  # shellcheck disable=SC2034 # forward and cleanup_forwards use this local array.
+  local -a forwards=() load_pids=() api_pods=()
+  trap 'pg_ha_cleanup "$?"' EXIT
 
   local uid current cluster_uid workers pods api primary primary_uid volumes probe
-  local recovered new_primary
+  local recovered new_primary run index pending remaining deadline deleting_at promoted_at
   uid=$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')
   current=$(kn get cluster.postgresql.cnpg.io/kaname-pg -o json)
   cluster_uid=$(jq -er --arg uid "$uid" '
@@ -179,19 +237,54 @@ pg_verify_ha() (
   pg_ha_write "CREATE TABLE $probe (marker text PRIMARY KEY); INSERT INTO $probe VALUES ('before');" "$primary"
   pg_wait 75 'the committed marker on both replicas' pg_ha_read_replicas "$probe" before "$primary" "$pods"
 
+  run=$(openssl rand -hex 6)
+  pg_active_register_fixtures "$run"
+  rm -f -- "$work/pg-ha-fault" "$work/pg-ha-recovered" "$work/pg-ha-deleting" "$work/pg-ha-sent-0" "$work/pg-ha-sent-1"
+  mapfile -t api_pods < <(jq -er '.items[].metadata.name' <<< "$api")
+  for index in 0 1; do
+    forward "pod/${api_pods[index]}" 9100
+    python3 -B "$fixtures/pg-ha-load.py" load "$work" "$run" --port "$forward_port" --worker "$index" &
+    load_pids+=("$!")
+  done
+  pg_wait 75 'at least two successful HTTPS writes on each Kaname API pod' pg_ha_registration_baseline
+  pg_wait 30 'abandoned work on the current PostgreSQL writer' pg_active_stage "$run" 360 "$primary"
+  pending=$(pg_active_pending pg_ha_fixture_sql "$primary")
+  stamp 'Verified concurrent product writes and three unacknowledged leases on the old primary'
+
   test "$(kn --request-timeout=10s get cluster.postgresql.cnpg.io/kaname-pg -o 'jsonpath={.status.currentPrimary}')" = "$primary"
   test "$(kn --request-timeout=10s get "pod/$primary" -o 'jsonpath={.metadata.uid}')" = "$primary_uid"
+  date +%s%N > "$work/pg-ha-fault.tmp"
+  mv -- "$work/pg-ha-fault.tmp" "$work/pg-ha-fault"
+  pg_wait 20 'registration requests through both API pods at failover' pg_ha_fault_requests_started
+  deleting_at=$(date +%s%N)
+  printf '%s\n' "$deleting_at" > "$work/pg-ha-deleting.tmp"
+  mv -- "$work/pg-ha-deleting.tmp" "$work/pg-ha-deleting"
   # Direct deletion simulates loss of the primary Pod. Its PDB blocks voluntary eviction.
   stamp "Deleting the current CNPG primary Pod $primary to trigger failover"
   kn --request-timeout=15s delete "pod/$primary" --grace-period=30 --wait=false
-  recovered=$(pg_wait 270 'a new writer with two streaming quorum replicas' pg_ha_cluster_ready "$cluster_uid" "$workers" "$primary")
-  new_primary=$(jq -er '.items[] | select(.metadata.labels["cnpg.io/instanceRole"] == "primary") | .metadata.name' <<< "$recovered")
+  deadline=$((SECONDS + 270))
+  new_primary=$(pg_wait 270 'a different PostgreSQL primary serving the read-write endpoint' pg_ha_promoted "$primary")
+  promoted_at=$(date +%s%N)
+  stamp "The new read-write endpoint accepted connections after $(((promoted_at - deleting_at) / 1000000))ms"
+  remaining=$((deadline - SECONDS))
+  ((remaining > 0))
+  recovered=$(pg_wait "$remaining" 'the promoted writer with two streaming quorum replicas' pg_ha_cluster_ready "$cluster_uid" "$workers" "$primary")
+  test "$(jq -er '.items[] | select(.metadata.labels["cnpg.io/instanceRole"] == "primary") | .metadata.name' <<< "$recovered")" = "$new_primary"
+  date +%s%N > "$work/pg-ha-recovered.tmp"
+  mv -- "$work/pg-ha-recovered.tmp" "$work/pg-ha-recovered"
   jq -e --arg old "$primary" --arg old_uid "$primary_uid" --arg new "$new_primary" --argjson before "$pods" '
     any(.items[]; .metadata.name == $old and .metadata.uid != $old_uid) and
     any(.items[]; .metadata.name == $new and
       (.metadata.uid as $new_uid | any($before.items[]; .metadata.uid == $new_uid)))
   ' <<< "$recovered" >/dev/null
   test "$(pg_ha_storage "$cluster_uid")" = "$volumes"
+  test "$(pg_active_pending pg_ha_fixture_sql "$new_primary")" = "$pending"
+  pg_active_resume pg_ha_fixture_sql "$new_primary"
+  pg_wait 180 'new attempts, exact event ACK and expiry audit on the promoted writer' \
+    pg_active_recovered pg_ha_fixture_sql "$new_primary"
+  for index in 0 1; do wait "${load_pids[index]}"; done
+  load_pids=()
+  pg_ha_check_registrations "$run" "$new_primary"
   test "$(pg_admin "SELECT marker FROM $probe;" "$new_primary")" = before
   pg_ha_write "INSERT INTO $probe VALUES ('after');" "$new_primary"
   pg_wait 75 'the pre- and post-failover markers on both replicas' pg_ha_read_replicas "$probe" after,before "$new_primary" "$recovered"
@@ -200,6 +293,7 @@ pg_verify_ha() (
   assert_provenance
   pg_wait 60 'the restored disruption budgets' pg_ha_budgets_ready "$uid" "$cluster_uid"
   product_tests edge-only
+  pg_active_recovered pg_ha_fixture_sql "$new_primary"
   pg_admin "DROP TABLE $probe;" "$new_primary"
-  stamp "Verified CNPG failover $primary -> $new_primary, recovery on the original PVCs, both writes and product access over HTTPS"
+  stamp "Verified CNPG failover $primary -> $new_primary, recovery on the original PVCs, queued work and expiry, confirmed and uncertain HTTPS registrations"
 )

@@ -4,6 +4,9 @@
 # Sourced by product.sh. Only the disposable Kind fixtures allow local postgres.
 # shellcheck disable=SC2154
 
+# shellcheck source=operator/test/kind/pg-active.sh
+source "$fixtures/pg-active.sh"
+
 pg_wait() {
   local seconds=$1 description=$2 deadline
   shift 2
@@ -88,8 +91,8 @@ pg_verify_database() {
   pg_verify_binding_convergence "$uid"
 }
 
-# Ready does not cover background reconciliation. Only the replica holding
-# the singleton lock reports its census. Never print raw application logs.
+# Ready does not cover background reconciliation. Inspect the census of the
+# current API revision across replicas. Never print raw application logs.
 pg_binding_census() {
   local uid=$1 pods pod
   pods=$(api_pods_for_current_revision "$uid" | jq -er --argjson replicas "$api_replicas" '
@@ -142,6 +145,8 @@ pg_verify_logins() (
   trap 'kn delete pod/"$name" --wait=false --ignore-not-found >/dev/null' EXIT
   kn wait --for=condition=Ready "pod/$name" --timeout=150s
   for role in runtime role_writer; do
+    # Resolve the role, mounted files and PG variables inside the SQL pod.
+    # shellcheck disable=SC2016
     kn exec -i "$name" -- sh -ec '
       case "$1" in runtime) dir=/run/kaname/postgres ;; role_writer) dir=/run/kaname/role-writer ;; esac
       export PGHOST=$KANAME_PG_HOST PGPORT=$KANAME_PG_PORT PGDATABASE=$KANAME_PG_DATABASE
@@ -163,6 +168,18 @@ BEGIN
     OR NOT (SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid())
     OR pg_has_role('kaname_migrator', 'SET') THEN
     RAISE EXCEPTION 'Unexpected application role or database grants';
+  END IF;
+  IF session_user = 'kaname_role_writer' THEN
+    IF kaname.authority_role_gen1_installation_required_v1() IS DISTINCT FROM true
+       OR NOT has_function_privilege(current_user,
+           'kaname._authority_role_gen1_apply_v1(jsonb,jsonb,oid,text,timestamptz)', 'EXECUTE')
+       OR kaname.authority_project_create_gen1_ready_v1('kaname_runtime'::regrole, 'kaname_runtime') IS DISTINCT FROM true
+       OR has_any_column_privilege(current_user, 'kaname.projects', 'INSERT') THEN
+      RAISE EXCEPTION 'The restricted Gen1 project creator is not ready';
+    END IF;
+  ELSIF NOT has_table_privilege(current_user, 'kaname.authority_project_create_executor', 'SELECT')
+     OR has_function_privilege(current_user, 'kaname.authority_project_create_gen1_ready_v1(oid,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'The runtime role has incorrect project creation privileges';
   END IF;
   BEGIN
     CREATE TABLE kaname.ci_persistent (n int);

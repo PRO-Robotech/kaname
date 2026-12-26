@@ -63,6 +63,12 @@ pg_record_external() {
     INSERT INTO kind_restore_fixture.marker VALUES (true, '$revision')
       ON CONFLICT (singleton) DO UPDATE SET value = EXCLUDED.value;
     COMMIT;" >/dev/null
+  local run
+  run=$(openssl rand -hex 6)
+  pg_active_register_fixtures "$run"
+  pg_wait 45 'abandoned work on the source database' pg_active_stage "$run" 3600
+  pg_active_pending pg_admin > "$work/pg-external-pending"
+  pg_active_quota_seed
   pg_restore_source_resources > "$work/pg-external-resources"
   pg_admin "$(pg_restore_state_sql)" > "$work/pg-external-state"
   pg_admin "$(pg_restore_identity_sql)" > "$work/pg-external-identity"
@@ -77,6 +83,14 @@ pg_record_external() {
 
 pg_restore_compare_source() {
   pg_restore_source_resources | diff -u "$work/pg-external-resources" - || return
+  pg_active_pending pg_admin | cmp -s "$work/pg-external-pending" - || {
+    printf 'Abandoned work or fixture audit changed on the retained source PostgreSQL\n' >&2
+    return 1
+  }
+  pg_admin "$(pg_active_quota_sql)" | cmp -s "$work/pg-external-quota" - || {
+    printf 'The retained source OAuth quota window changed\n' >&2
+    return 1
+  }
   pg_admin "$(pg_restore_state_sql)" | cmp -s "$work/pg-external-state" - || {
     printf 'Source PostgreSQL state changed during recovery\n' >&2
     return 1
@@ -323,6 +337,9 @@ pg_restore_verify_application() (
   # shellcheck disable=SC2034 # forward and cleanup_forwards use this array.
   forwards=()
   trap cleanup_forwards EXIT
+  pg_active_pending pg_restore_sql "$database" | cmp -s "$work/pg-external-pending" -
+  pg_active_quota_recovered "$database"
+  stamp "$method restore preserved three pending leases, their exact keys, registration audit and the OAuth proof window"
   installation | jq --arg name "$name" --arg database "$database" '
     .metadata.name = $name | .spec.replicas = 1 |
     .spec.postgres.database = $database | .spec.postgres.endpoint.port = 6433
@@ -349,6 +366,7 @@ pg_restore_verify_application() (
   assert_no_installation_jobs "$uid"
   stamp "$method restore reached KeyRecoveryRequired and blocked application startup and replacement keys"
 
+  pg_active_resume pg_restore_sql "$database"
   kn patch "$resource" --type=json --patch '[{"op":"replace","path":"/spec/access/encryptionKeys/source",
     "value":{"secret":{"name":"kaname-authn"}}}]'
   kn wait --for=condition=Ready "$resource" --timeout=180s
@@ -376,6 +394,8 @@ pg_restore_verify_application() (
       .metadata.name')
   assert_no_installation_jobs "$uid"
   pg_restore_protected_session "$name"
+  pg_wait 180 "$method restore reconciliation and binding expiry" pg_active_recovered pg_restore_sql "$database"
+  stamp "$method restore recovered abandoned application work, acknowledged the original delivery and revoked the expired grant exactly once"
   censuses=$(pg_wait 360 "$method restore binding reconciliation" pg_restore_binding_census "$pod")
   if ! jq -se 'length > 0 and all(.[];
     .level == "INFO" and .bindings_examined > 0 and .chunks > 0 and
@@ -390,6 +410,8 @@ pg_restore_verify_application() (
     FROM pg_stat_activity JOIN pg_stat_ssl USING (pid)
     WHERE datname = current_database() AND usename IN ('kaname_runtime', 'kaname_role_writer')")" = t
   kn delete "$resource" --timeout=2m
+  pg_active_recovered pg_restore_sql "$database"
+  pg_active_quota_recovered "$database"
   pg_restore_assert_state "$database"
   pg_restore_compare_source
 )
