@@ -1,0 +1,229 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/PRO-Robotech/corelib/migratorcli"
+	"github.com/PRO-Robotech/kaname/internal/migrations"
+)
+
+const (
+	deliveryProtocolVersion = 20261226215000
+	deliveryFenceVersion    = 20261227010000
+)
+
+// Goose and both lineage checks read the ledger before the transactional
+// Down. Bound those reads too, including when another session holds the
+// ledger in ACCESS EXCLUSIVE mode. Keep the single resolved DSN source.
+func rollbackDSN(dsn string) (string, error) {
+	if !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
+		return dsn + " lock_timeout=1s", nil
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", errors.New("invalid PostgreSQL rollback connection URL")
+	}
+	params, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return "", errors.New("invalid PostgreSQL rollback connection parameters")
+	}
+	limit := params.Get("lock_timeout")
+	if strings.Trim(limit, "0123456789") == "" {
+		limit += "ms"
+	}
+	if duration, err := time.ParseDuration(limit); err == nil && duration > 0 && duration <= time.Second {
+		return dsn, nil
+	}
+	params.Set("lock_timeout", "1s")
+	u.RawQuery = params.Encode()
+	return u.String(), nil
+}
+
+type deliveryRollbackStep struct {
+	version int64
+	file    string
+	tables  []string
+}
+
+var deliveryRollbackSteps = []deliveryRollbackStep{
+	{20261227020000, "20261227020000_recovery_address_generation.sql", []string{"recovery_dispatch", "users"}},
+	{deliveryFenceVersion, "20261227010000_delivery_fence.sql", []string{
+		"delivery_protocol", "audit_outbox", "audit_delivery", "invite_mail_outbox", "invite_mail_delivery",
+	}},
+	{20261227000000, "20261227000000_recovery_dispatch.sql", []string{"recovery_dispatch"}},
+	{20261226230000, "20261226230000_audit_delivery.sql", []string{
+		"delivery_protocol", "audit_outbox", "audit_delivery", "invite_mail_outbox", "invite_mail_delivery",
+	}},
+	{20261226220000, "20261226220000_invite_mail_delivery.sql", []string{
+		"delivery_protocol", "invite_mail_outbox", "invite_mail_delivery",
+	}},
+	{deliveryProtocolVersion, "20261226215000_delivery_protocol.sql", []string{"delivery_protocol"}},
+}
+
+var deliveryRollbackTables = []struct {
+	name string
+	debt string
+}{
+	{"delivery_protocol", ""},
+	{"audit_outbox", ""},
+	{"audit_delivery", "resolve outstanding audit attempts before rollback"},
+	{"invite_mail_outbox", ""},
+	{"invite_mail_delivery", "resolve pending mail delivery stamps before rollback"},
+	{"recovery_dispatch", "drain recovery requests before rollback"},
+	{"users", ""},
+}
+
+// Goose commits each SQL migration separately. For these dependent delivery
+// migrations, present the requested suffix as one transactional Down so that
+// the preflight, original DDL and ledger updates use the same locks and commit.
+// The FS overlay is used only by down and leaves earlier migrations to Goose.
+type deliveryRollbackFS struct {
+	fs.FS
+	target                 int64
+	single                 bool
+	deliveryWorkersStopped bool
+}
+
+func deliveryRollbackSource(source fs.FS, target string, deliveryWorkersStopped bool) (fs.FS, error) {
+	var version int64
+	if target != "" {
+		var err error
+		version, err = migratorcli.ParseTargetVersion(target)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return deliveryRollbackFS{FS: source, target: version, single: target == "", deliveryWorkersStopped: deliveryWorkersStopped}, nil
+}
+
+func (f deliveryRollbackFS) Open(name string) (fs.File, error) {
+	first := slices.IndexFunc(deliveryRollbackSteps, func(step deliveryRollbackStep) bool { return step.file == name })
+	if first < 0 || (!f.single && deliveryRollbackSteps[first].version <= f.target) {
+		return f.FS.Open(name)
+	}
+	oldest := deliveryRollbackSteps[first].version - 1
+	if !f.single {
+		oldest = max(f.target, deliveryProtocolVersion-1)
+	}
+
+	var bodies bytes.Buffer
+	var head []byte
+	var versions []string
+	var tables []string
+	var removeFence bool
+	for _, step := range deliveryRollbackSteps[first:] {
+		if step.version <= oldest {
+			break
+		}
+		body, err := fs.ReadFile(f.FS, step.file)
+		if err != nil {
+			return nil, err
+		}
+		sections, ok := migrations.LocateMigrationSections(body)
+		if !ok || !transactionalDeliveryMigration(body) {
+			return nil, fmt.Errorf("%s: expected one transactional Goose Up and Down", step.file)
+		}
+		version := fmt.Sprint(step.version)
+		bodies.Write(body[sections.DownBody:])
+		bodies.WriteByte('\n')
+		if len(versions) == 0 {
+			head = body[:sections.DownBody]
+		} else {
+			// Match Goose's PostgreSQL Down ledger operation for each extra step.
+			fmt.Fprintf(&bodies, "\nDELETE FROM goose_db_version WHERE version_id=%s;\n", version)
+		}
+		versions = append(versions, version)
+		tables = append(tables, step.tables...)
+		removeFence = removeFence || step.version == deliveryFenceVersion
+	}
+	info, err := fs.Stat(f.FS, name)
+	if err != nil {
+		return nil, err
+	}
+	var result bytes.Buffer
+	result.Write(head)
+	f.writeDeliveryRollbackPreflight(&result, oldest, versions, tables, removeFence)
+	result.Write(bodies.Bytes())
+	return &migrationSourceFile{Reader: bytes.NewReader(result.Bytes()), info: migrationSourceInfo{FileInfo: info, size: int64(result.Len())}}, nil
+}
+
+func transactionalDeliveryMigration(body []byte) bool {
+	for line := range bytes.Lines(body) {
+		comment, ok := strings.CutPrefix(strings.TrimSpace(string(line)), "--")
+		if !ok {
+			continue
+		}
+		_, command, ok := strings.Cut(comment, "+goose")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(command)) {
+		case "up", "down", "statementbegin", "statementend":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, oldest int64, versions, affected []string, removeFence bool) {
+	// An exclusive ledger lock permits status reads and rejects competing writes.
+	// Verify the actual history under the lock before running the generated plan.
+	w.WriteString("SET TRANSACTION ISOLATION LEVEL READ COMMITTED;\n")
+	// NOWAIT covers the listed relations. PostgreSQL also locks dependent
+	// objects during DDL, including the sequence owned by recovery_dispatch.
+	w.WriteString("SET LOCAL lock_timeout = '1s';\n")
+	w.WriteString("LOCK TABLE goose_db_version IN EXCLUSIVE MODE NOWAIT;\n")
+	var locks []string
+	for _, table := range deliveryRollbackTables {
+		if slices.Contains(affected, table.name) {
+			locks = append(locks, "kaname."+table.name)
+		}
+	}
+	fmt.Fprintf(w, "LOCK TABLE %s IN ACCESS EXCLUSIVE MODE NOWAIT;\n", strings.Join(locks, ", "))
+	w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")
+	fmt.Fprintf(w, `DO $delivery_rollback$
+BEGIN
+    IF (SELECT array_agg(version_id ORDER BY version_id DESC)
+        FROM (SELECT DISTINCT ON (version_id) version_id, is_applied FROM goose_db_version
+              WHERE version_id > %d ORDER BY version_id, id DESC) AS latest
+        WHERE is_applied) IS DISTINCT FROM ARRAY[%s]::bigint[] THEN
+        RAISE EXCEPTION 'delivery rollback requires the expected migration history; inspect status before retrying'
+            USING ERRCODE='55000';
+    END IF;
+`, oldest, strings.Join(versions, ","))
+	for _, table := range deliveryRollbackTables {
+		if table.debt != "" && slices.Contains(affected, table.name) {
+			fmt.Fprintf(w, "    IF EXISTS (SELECT FROM kaname.%s) THEN\n        RAISE EXCEPTION '%s' USING ERRCODE='55000';\n    END IF;\n", table.name, table.debt)
+		}
+	}
+	if removeFence {
+		w.WriteString(`    PERFORM pg_catalog.pg_stat_clear_snapshot();
+    IF EXISTS (SELECT FROM pg_catalog.pg_stat_activity
+               WHERE datname=pg_catalog.current_database() AND pid<>pg_catalog.pg_backend_pid()
+                 AND (backend_type='client backend' OR backend_type IS NULL)) THEN
+        RAISE EXCEPTION 'close the other database client connections before removing the delivery fence'
+            USING ERRCODE='55000';
+    END IF;
+`)
+		// A disconnected worker might still be in transport. The schema owner
+		// must keep every delivery generation stopped through the change.
+		if !f.deliveryWorkersStopped {
+			w.WriteString(`    RAISE EXCEPTION 'stop all delivery workers and reconcile external attempts, then pass --confirm-delivery-workers-stopped'
+        USING ERRCODE='55000';
+`)
+		}
+	}
+	w.WriteString("END\n$delivery_rollback$;\n")
+	w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
+}

@@ -80,8 +80,9 @@ var dsnExtraSources = []string{"kaname config (KANAME_CONFIG_PATH)"}
 
 // rootOptions — shared параметры всех subcommand'ов, накапливаются persistent-флагами.
 type rootOptions struct {
-	dialect string
-	dsn     string
+	dialect  string
+	dsn      string
+	rollback bool
 }
 
 // Коды выхода — то, ЧЕМ накатчик называет класс своего отказа читателю-машине.
@@ -222,6 +223,7 @@ func newUpCmd(opts *rootOptions, migrationsFS fs.FS) *cobra.Command {
 
 func newDownCmd(opts *rootOptions, migrationsFS fs.FS) *cobra.Command {
 	var target string
+	var deliveryWorkersStopped bool
 	cmd := &cobra.Command{
 		Use: "down",
 		// Лишний позиционный аргумент — отказ, а не молчаливый накат: у cobra
@@ -235,16 +237,22 @@ func newDownCmd(opts *rootOptions, migrationsFS fs.FS) *cobra.Command {
 			// который снёс бы свод, отвергается ДО открытия базы: иначе оператор
 			// ждал бы её две минуты ради ответа, известного заранее, — а на
 			// достижимой базе снос успел бы начаться. Разбор — baseline_rollback.go.
+			down := *opts
+			down.rollback = true
 			if err := refuseRollbackOfTheBaseline(
-				cmd.Context(), migrationsFS, target, headVersionFrom(opts, migrationsFS),
+				cmd.Context(), migrationsFS, target, headVersionFrom(&down, migrationsFS),
 			); err != nil {
 				return err
 			}
-			source, err := registrationMigrationSource(cmd.Context(), opts, migrationsFS, target, true)
+			source, err := registrationMigrationSource(cmd.Context(), &down, migrationsFS, target, true)
 			if err != nil {
 				return err
 			}
-			r, err := buildRunner(opts, source)
+			source, err = deliveryRollbackSource(source, target, deliveryWorkersStopped)
+			if err != nil {
+				return err
+			}
+			r, err := buildRunner(&down, source)
 			if err != nil {
 				return err
 			}
@@ -252,6 +260,8 @@ func newDownCmd(opts *rootOptions, migrationsFS fs.FS) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&target, "target", "", "rollback down to this version (inclusive); default — one step back")
+	cmd.Flags().BoolVar(&deliveryWorkersStopped, "confirm-delivery-workers-stopped", false,
+		"Confirm all delivery generations have stopped, cannot reconnect during rollback, and external attempts have been reconciled; required to remove the delivery fence")
 	return cmd
 }
 
@@ -407,5 +417,8 @@ func validatedMigrationDSN(opts *rootOptions) (string, error) {
 			"the database would never converge; set --dsn, ENV %s, or the chart's db.host", envDSN)
 	}
 
+	if opts.rollback {
+		return rollbackDSN(dsn)
+	}
 	return dsn, nil
 }

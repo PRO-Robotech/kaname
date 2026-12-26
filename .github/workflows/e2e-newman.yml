@@ -1863,6 +1863,11 @@ jobs:
             done
             if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
           }
+          verify_delivery ./cmd/migrator rollback \
+            TestDeliveryRollbackCLIProtectsTheWholeRequestedRange \
+            TestRollbackAboveTheBaselineStillWorks \
+            TestRollbackBelowTheBaselineIsRefusedWhileACredentialIsInFlight \
+            TestIORIHistoryBootstrapResumesAsDatabaseOwner
           verify_delivery ./internal/repo/kaname/pg ownership \
             TestDeliveryProtocolFreshRuntimeAccess \
             TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip \

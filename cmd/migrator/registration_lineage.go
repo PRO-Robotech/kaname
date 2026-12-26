@@ -31,20 +31,20 @@ type registrationHistoryFS struct {
 	writer bool
 }
 
-type registrationMigrationFile struct {
+type migrationSourceFile struct {
 	*bytes.Reader
 	info fs.FileInfo
 }
 
-type registrationMigrationInfo struct {
+type migrationSourceInfo struct {
 	fs.FileInfo
 	size int64
 }
 
-func (i registrationMigrationInfo) Size() int64 { return i.size }
+func (i migrationSourceInfo) Size() int64 { return i.size }
 
-func (f *registrationMigrationFile) Close() error               { return nil }
-func (f *registrationMigrationFile) Stat() (fs.FileInfo, error) { return f.info, nil }
+func (f *migrationSourceFile) Close() error               { return nil }
+func (f *migrationSourceFile) Stat() (fs.FileInfo, error) { return f.info, nil }
 
 func (f registrationHistoryFS) Open(name string) (fs.File, error) {
 	if name == creatorMigration {
@@ -75,7 +75,7 @@ func (f registrationHistoryFS) Open(name string) (fs.File, error) {
 		body = append(body, data[:offsets.DownBody]...)
 		body = append(body, guard...)
 		body = append(body, data[offsets.DownBody:]...)
-		return &registrationMigrationFile{Reader: bytes.NewReader(body), info: registrationMigrationInfo{FileInfo: info, size: int64(len(body))}}, nil
+		return &migrationSourceFile{Reader: bytes.NewReader(body), info: migrationSourceInfo{FileInfo: info, size: int64(len(body))}}, nil
 	}
 	return f.FS.Open(name)
 }

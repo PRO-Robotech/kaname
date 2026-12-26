@@ -129,6 +129,9 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert '--- PASS: TestLeasedAuditRollbackProtectsOutstandingAttempts/$phase (' in delivery["run"]
     commands = delivery["run"].replace("\\\n", " ").splitlines()
     for group, names in {
+        "./cmd/migrator rollback": (
+            "TestDeliveryRollbackCLIProtectsTheWholeRequestedRange", "TestRollbackAboveTheBaselineStillWorks",
+            "TestRollbackBelowTheBaselineIsRefusedWhileACredentialIsInFlight", "TestIORIHistoryBootstrapResumesAsDatabaseOwner"),
         "./internal/repo/kaname/pg ownership": (
             "TestDeliveryProtocolFreshRuntimeAccess", "TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip",
             "TestLeasedAuditReleasesPoolAndDistributesEvents", "TestLeasedAuditRejectsStaleResultsAndReplaysByEventID",
