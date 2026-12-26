@@ -89,6 +89,21 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert 'go test -count=1 -timeout=12m -v ./internal/repo/kaname/pg -run "^($pattern)$"' in locks["run"]
     assert """grep -Fc -- '--- PASS: TestGrantLockOrderCensusPairsDoNotDeadlock/' "$log")" = 36""" in locks["run"]
     assert "'--- SKIP:'" in locks["run"] and '--- PASS: $name (' in locks["run"]
+    for witness in ("for migration in _native_batch_registration_points.sql _binding_verification_delta.sql; do",
+                    "for direction in older-routine-in-updated-schema newer-routine-in-previous-schema; do",
+                    "'_authority_full_contract_storage_v3()'", "'_authority_metadata_user_exports_v1(oid,boolean)'",
+                    "'authority_metadata_user_install_v1(regrole,regrole,boolean)'",
+                    'grep -Fq -- "--- PASS: TestUserMetadataGen1RequiresCoherentManifestVersion/$migration/$direction/kaname.$routine (" "$log"'):
+        assert witness in locks["run"]
+    callbacks = locks["run"].split("callbacks=(", 1)[1]
+    assert callbacks.split(")", 1)[0].split() == [
+        "TestRegistrationRepeatableRead_CatalogGateHasNoSemanticEffects",
+        "TestPermanentProjectCommand_InstalledTriggerGraphIsClosed",
+        "TestPermanentProjectCommand_TriggerCallGraphLexicalCensus",
+    ]
+    assert 'go test -count=1 -timeout=3m -v ./internal/migrations ./internal/apps/kaname/api/access_binding -run "^($pattern)$"' in callbacks
+    assert '${callbacks[*]}' in callbacks and 'for name in "${callbacks[@]}"' in callbacks
+    assert "'--- SKIP:'" in callbacks and '--- PASS: $name (' in callbacks
     for name in ("TestGrantLockOrderCensusPairsDoNotDeadlock",
                  "TestUserMetadataGen1RequiresCoherentManifestVersion",
                  "TestUserMetadataGen1SignedOperations",
@@ -615,7 +630,16 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
 ])
 def test_kind_requires_each_checked_transition_once(profile, action, required):
     sha = "a" * 40
-    records = [f"2026-12-26T09:20:00Z [{profile} {sha}] {name} revision={sha} checked=1\n" for name in required]
+    records = []
+    methods = ("physical", "logical", "fresh-cluster-logical") if profile == "external" else (None,)
+    for method in methods:
+        for name in required:
+            detail = "checked=1"
+            if method:
+                detail = f"method={method}"
+                if name.startswith("K07"):
+                    detail += " new_role_oids=" + ("true" if method == "fresh-cluster-logical" else "false")
+            records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] {name} revision={sha} {detail}\n")
 
     def check(content):
         completed = subprocess.run(
@@ -631,6 +655,15 @@ def test_kind_requires_each_checked_transition_once(profile, action, required):
         assert not check("".join(line for line in records if line != record))
         assert not check("".join(records) + record)
     assert not check("".join(records).replace(f"revision={sha}", "revision=" + "b" * 40))
+    if profile == "external":
+        complete = "".join(records)
+        for mutation in ("", "method=unknown", "method=physical", "method=logical method=physical"):
+            assert not check(complete.replace("method=logical", mutation, 1))
+        assert not check(complete.replace("method=fresh-cluster-logical", "method=logical"))
+        assert not check(complete.replace("new_role_oids=true", "new_role_oids=false"))
+        assert not check(complete.replace("new_role_oids=false", "new_role_oids=true", 1))
+        assert not check(complete.replace("new_role_oids=true", ""))
+        assert not check(complete.replace("new_role_oids=true", "new_role_oids=true new_role_oids=false"))
 
 
 def test_every_kind_job_compares_image_ids_with_the_same_docker_store(own_job):

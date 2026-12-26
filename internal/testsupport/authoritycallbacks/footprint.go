@@ -32,8 +32,9 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 }) {
 	t.Helper()
 	for _, f := range []struct{ name, digest, volatility string }{
-		// Fresh registration retains every ROOT invalidation in the commit trigger.
-		{"authority_binding_epoch_changed", "b42bb4ce0973ff35afd604b4e84c574bc5974f869876f9d285de2dc360ad1d29", "v"},
+		// In addition to ROOT invalidation the trigger records verified email
+		// transitions from the actual OLD and NEW rows in the same transaction.
+		{"authority_binding_epoch_changed", "72735b93407019d0de1de3eb333f73ca1f8b196c1c2e4d1e515ed2b13d62cffa", "v"},
 		{"authority_binding_epoch_scope", "ae4b14d1640a4473eb8852512b1722b6439a178b2f1fde5fdc76dcc637e2fb30", "s"},
 		{"authority_binding_mutation_scopes", "520582c7dca0731080b562c1f7dcc948391f722bf6779e7b64c7e30898518fd5", "s"},
 		{"authority_group_member_row_scopes", "892302f4e4f38e2c9c016749bd6a10cadbcfa01d98ea19214500f9d6105ae6de", "s"},
@@ -193,7 +194,7 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"authority_native_delete_batch_read_v4", "authority_native_delete_batch_read_v4()", "79e71a95aac2ded09885f8c65165ad8ac169ef3b7f09bbda82a11ce1baec80f9", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_native_delete_batch_begin_v4", "_authority_native_delete_batch_begin_v4()", "d5f062e5543ded46945e843444184aed9f958ee776d63413095cc98c0ad5bd10", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_native_delete_batch_end_v4", "_authority_native_delete_batch_end_v4()", "3b8173b76b57f85ae4f73287e25b6e143a40c72a13d1423bf6ee218fa04d65fa", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_native_delete_batch_graph_v4", "_authority_native_delete_batch_graph_v4()", "7b70a67aa67a72d2bf2a1136bf0477cda6239ef79b6ace61e4b2e6d8f3f841e6", "plpgsql", "s", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_native_delete_batch_graph_v4", "_authority_native_delete_batch_graph_v4()", "7b734f886c2532f91cdf8b971fa0f89b8399582037c363f9cc0e4a27e225c12a", "plpgsql", "s", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_native_write_weights_v4", "_authority_native_write_weights_v4(jsonb)", "907111b7e806c46a660311a6a97fcc2ab2f86ea0430260fb501306f0e2ef522e", "plpgsql", "s", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_native_write_closure_v4", "_authority_native_write_closure_v4()", "a6da6a23e1899bf23d71ba4c5969f66cdfe15a4038fb9a89223df803b74c0e14", "plpgsql", "s", "search_path=pg_catalog,pg_temp", true},
 		{"authority_native_write_arm_v4", "authority_native_write_arm_v4(uuid)", "ec1e1600c2673f4d02947f7dca7b4a719abc794a91d0045bad38fc2c642e5638", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},

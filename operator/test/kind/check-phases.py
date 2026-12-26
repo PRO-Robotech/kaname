@@ -29,12 +29,16 @@ PHASES = {
     ),
 }
 
+RESTORES = ("physical", "logical", "fresh-cluster-logical")
+
 
 def main():
     profile, revision = os.environ["KANAME_KIND_PROFILE"], os.environ["GITHUB_SHA"]
     if not re.fullmatch("[0-9a-f]{40}", revision):
         raise SystemExit("Invalid Kind revision")
     required = PHASES[profile, sys.argv[1]]
+    methods = RESTORES if profile == "external" else (None,)
+    transitions = Counter((phase, method) for phase in required for method in methods)
     seen = Counter()
     unexpected = 0
     # Forward the runner output without a duplicate log on disk.
@@ -45,11 +49,25 @@ def main():
         match = marker.match(line)
         if match:
             phase = expected.get(match[1])
-            if phase:
-                seen[phase] += 1
-            else:
+            if not phase:
                 unexpected += 1
-    if unexpected or seen != Counter(required):
+                continue
+            method = None
+            if profile == "external":
+                fields = line[match.end():].split()
+                names = [field[7:] for field in fields if field.startswith(b"method=")]
+                if len(names) != 1 or names[0] not in {m.encode() for m in RESTORES}:
+                    unexpected += 1
+                    continue
+                method = names[0].decode("ascii")
+                if phase == "K07 Kind external signing restore":
+                    oids = [value for value in fields if value.startswith(b"new_role_oids=")]
+                    changed = method == "fresh-cluster-logical"
+                    if oids != [b"new_role_oids=true" if changed else b"new_role_oids=false"]:
+                        unexpected += 1
+                        continue
+            seen[phase, method] += 1
+    if unexpected or seen != transitions:
         raise SystemExit(f"Kind phase observations differ for {profile}: {dict(seen)}, unexpected={unexpected}")
 
 

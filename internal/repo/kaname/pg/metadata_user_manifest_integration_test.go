@@ -14,7 +14,16 @@ import (
 )
 
 func TestUserMetadataGen1RequiresCoherentManifestVersion(t *testing.T) {
-	stage, previous := historicalMigrationStage(t, "_native_batch_registration_points.sql")
+	for _, suffix := range []string{"_native_batch_registration_points.sql", "_binding_verification_delta.sql"} {
+		t.Run(suffix, func(t *testing.T) {
+			requireCoherentMetadataTransition(t, suffix)
+		})
+	}
+}
+
+func requireCoherentMetadataTransition(t *testing.T, suffix string) {
+	t.Helper()
+	stage, previous := historicalMigrationStage(t, suffix)
 	previousStage := migrationStage{source: stage.source, version: previous}
 	r := writerProtocolRig(t, previousStage)
 	provider := historicalMigrationProvider(t, r, previousStage)

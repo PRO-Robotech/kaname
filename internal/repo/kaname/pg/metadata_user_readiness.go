@@ -63,7 +63,12 @@ WITH root AS (
          'ecfb0f361c29e046b6dc0472874656af78921fc126bfb6f1c809d92389a4b3d8'),
         ('d934137c5f2f0564ea49ac6675f03f836a37d5b91ed43ffd1b9713c863591b18',
          'c68fdf34206ccdcc2875d159264459bcb9871ea11efd1ff65e03b5bdfb8a787b',
-         'dddbb3462043fe00c4ad222bc41bb0cbe62ab7a707be9acd1674dadd6647dce1')
+         'dddbb3462043fe00c4ad222bc41bb0cbe62ab7a707be9acd1674dadd6647dce1'),
+        -- The verification journal changes the epoch trigger and all
+        -- transitive callers pinned to it in 20261227060000.
+        ('8906313f49b66750a797df74f08676f2b0c3307f8494902182f508300f055c7f',
+         '47f5860eaac817fdae9cde190c33f680d4239ac170109957833b5dac67d2e96a',
+         'bd9492ca918e9e00bf79ef8576150ee96776b0c0b42740e6297d77f79d68e78f')
     ) AS manifest(storage_digest, exports_digest, install_digest)
       ON pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=manifest.storage_digest
     WHERE p.oid=pg_catalog.to_regprocedure('kaname._authority_full_contract_storage_v3()')

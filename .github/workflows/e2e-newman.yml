@@ -1796,6 +1796,24 @@ jobs:
             grep -Fq -- "--- PASS: $name (" "$log"
           done
           test "$(grep -Fc -- '--- PASS: TestGrantLockOrderCensusPairsDoNotDeadlock/' "$log")" = 36
+          for migration in _native_batch_registration_points.sql _binding_verification_delta.sql; do
+            for direction in older-routine-in-updated-schema newer-routine-in-previous-schema; do
+              for routine in '_authority_full_contract_storage_v3()' '_authority_metadata_user_exports_v1(oid,boolean)' \
+                'authority_metadata_user_install_v1(regrole,regrole,boolean)'; do
+                grep -Fq -- "--- PASS: TestUserMetadataGen1RequiresCoherentManifestVersion/$migration/$direction/kaname.$routine (" "$log"
+              done
+            done
+          done
+          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          callbacks=(TestRegistrationRepeatableRead_CatalogGateHasNoSemanticEffects
+                     TestPermanentProjectCommand_InstalledTriggerGraphIsClosed
+                     TestPermanentProjectCommand_TriggerCallGraphLexicalCensus)
+          pattern=$(IFS='|'; echo "${callbacks[*]}")
+          log="$RUNNER_TEMP/kaname-callbacks.log"
+          go test -count=1 -timeout=3m -v ./internal/migrations ./internal/apps/kaname/api/access_binding -run "^($pattern)$" | tee "$log"
+          for name in "${callbacks[@]}"; do
+            grep -Fq -- "--- PASS: $name (" "$log"
+          done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 
       - name: восстановление после потери реплики и переключение доставки на PostgreSQL 16
