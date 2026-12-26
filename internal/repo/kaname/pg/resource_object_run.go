@@ -175,7 +175,7 @@ func (r *ResourceDecisionRunner) runResourceObjectOnce(ctx context.Context, conn
 			return nil, err
 		}
 		active = nil
-		return nil, ctx.Err()
+		return nil, recordEmptyObjectAttempt(ctx, conn, typ, id)
 	}
 	footprint := newResourceFootprint()
 	footprint.global = prepared.generation.requiresGlobal

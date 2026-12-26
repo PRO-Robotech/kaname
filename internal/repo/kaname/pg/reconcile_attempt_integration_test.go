@@ -53,6 +53,69 @@ func TestReconcileAttemptsRecoverWithoutNotify(t *testing.T) {
 	require.Equal(t, 1, stageCount(t, r, binding))
 }
 
+func TestReconcileAttemptEmptyObjectReceipt(t *testing.T) {
+	f := newResourcePublicFixtureWithRegistrationGrant(t, 1)
+	r := f.r
+	ctx := r.ctx
+	const id = "empty-resource-attempt"
+	_, err := r.admin.Exec(ctx, `UPDATE kaname.resource_reconcile_outbox SET sent_at=clock_timestamp() WHERE sent_at IS NULL`)
+	require.NoError(t, err)
+	insert := func() int64 {
+		t.Helper()
+		var event int64
+		require.NoError(t, r.admin.QueryRow(ctx, `INSERT INTO kaname.resource_reconcile_outbox
+			(object_type,object_id,event_type) VALUES ('vpc.network',$1,'mirror.upsert') RETURNING id`, id).Scan(&event))
+		return event
+	}
+	first := insert()
+	a := kanamepg.NewBindingWorkQueue(r.runtime, "before")
+	b := kanamepg.NewBindingWorkQueue(r.runtime, "after")
+	claim, err := a.ClaimReconcileAttempt(ctx, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, first, claim.Event.ID)
+	expire := func() {
+		t.Helper()
+		_, err := r.admin.Exec(ctx, `UPDATE kaname.resource_reconcile_attempt SET lease_until=clock_timestamp()-interval '1 second' WHERE event_id=$1`, first)
+		require.NoError(t, err)
+	}
+	expire()
+	owner, err := b.ClaimReconcileAttempt(ctx, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, first, owner.Event.ID)
+	apply := func(c seed.ReconcileAttempt) error {
+		return f.engine.ReconcileObject(seed.WithReconcileAttempt(ctx, c), c.Event.ObjectType, c.Event.ObjectID)
+	}
+	require.ErrorIs(t, apply(claim), seed.ErrReconcileAttemptLost)
+	require.NoError(t, apply(owner))
+	// The earlier receipt and its eventual ACK must not cover the next
+	// notification, even for the very same absent coordinate.
+	next := insert()
+	expire()
+	recovered, err := a.ClaimReconcileAttempt(ctx, time.Minute)
+	require.NoError(t, err)
+	require.True(t, recovered.ObjectApplied)
+	require.Equal(t, first, recovered.Event.ID)
+	_, err = a.FinishReconcileAttempt(ctx, recovered, nil, false)
+	require.NoError(t, err)
+	var pending bool
+	require.NoError(t, r.admin.QueryRow(ctx, `SELECT sent_at IS NULL FROM kaname.resource_reconcile_outbox WHERE id=$1`, next).Scan(&pending))
+	require.True(t, pending)
+	adapter := kanamepg.NewReconcileAdapter(r.runtime, rolePolicyCatalog(t, r))
+	worker := seed.NewReconcileWorker(f.engine, adapter, seed.ReconcileWorkerConfig{
+		Work: b, InitialSweepViaConvergence: true, DrainInterval: 20 * time.Millisecond, SweepInterval: time.Hour,
+	})
+	run, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- worker.Run(run) }()
+	t.Cleanup(func() { cancel(); assertWorkerStopped(t, done) })
+	require.Eventually(t, func() bool {
+		var sent bool
+		return r.admin.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(sent_at IS NOT NULL AND attempt_count=0)
+			AND NOT EXISTS(SELECT FROM kaname.resource_reconcile_attempt WHERE event_id IN ($1,$2))
+			FROM kaname.resource_reconcile_outbox WHERE id IN ($1,$2)`, first, next).Scan(&sent) == nil && sent
+	}, 10*time.Second, 25*time.Millisecond)
+}
+
 func TestReconcileAttemptsShareAndRecover(t *testing.T) {
 	r := writerProtocolRig(t)
 	ctx := r.ctx

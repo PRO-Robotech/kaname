@@ -122,6 +122,19 @@ func guardObjectAttempt(ctx context.Context, tx pgx.Tx, typ, id string, complete
 	return eventAttemptFence(ctx, tx, a, complete)
 }
 
+// The closed, read-only RR census in emptySnapshot is the linearization
+// point for absence. There is no IAM mutation to commit. A later producer
+// must publish its own event with its changes. Record only this delivery,
+// on the same connection after RR has ended, without consuming that event.
+func recordEmptyObjectAttempt(ctx context.Context, conn *pgx.Conn, typ, id string) error {
+	if _, queued := seed.ReconcileAttemptFromContext(ctx); !queued || ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		return guardObjectAttempt(ctx, tx, typ, id, true)
+	})
+}
+
 func guardExpiryAttempt(ctx context.Context, tx pgx.Tx, id domain.AccessBindingID) error {
 	a, ok := seed.ReconcileAttemptFromContext(ctx)
 	if !ok {
