@@ -61,6 +61,18 @@ func preflightDeliveryProtocol(ctx context.Context, ownerDSN string) error {
 	return err
 }
 
+func migrateWithDeliveryPreflight(preflight, migrate func() error) error {
+	// An incompatible image may not change a database that already uses this
+	// protocol. Recheck afterwards because this migration can install it.
+	if err := preflight(); err != nil {
+		return err
+	}
+	if err := migrate(); err != nil {
+		return err
+	}
+	return preflight()
+}
+
 const readDeliveryProtocol = `SELECT p.generation::text, p.leased, p.pending, d.datname, d.oid, p.tableoid, p.xmin::text,
 	pg_catalog.pg_postmaster_start_time(), COALESCE(pg_catalog.inet_server_addr()::text,''),
 	COALESCE(pg_catalog.inet_server_port(),0)
@@ -69,7 +81,7 @@ const readDeliveryProtocol = `SELECT p.generation::text, p.leased, p.pending, d.
 
 const activateDeliveryProtocol = `UPDATE ONLY kaname.delivery_protocol SET leased=true,pending=false
 	WHERE singleton AND pending AND NOT leased AND generation=$1::uuid AND tableoid=$2::oid AND xmin=$3::text::xid
-	RETURNING generation::text, leased, pending`
+	RETURNING generation::text, leased, pending, xmin::text`
 
 type deliveryApproval struct {
 	generation string
@@ -106,7 +118,7 @@ func deliveryProtocolResult(ctx context.Context, db deliveryProtocolDB, marker s
 	if pending && generation == approved.generation && fingerprint == approved.database {
 		// The session cannot move to another PostgreSQL process. Check the
 		// relation and row identities for a concurrent restore or owner change.
-		err := db.QueryRow(ctx, activateDeliveryProtocol, approved.generation, tableOID, rowVersion).Scan(&generation, &leased, &pending)
+		err := db.QueryRow(ctx, activateDeliveryProtocol, approved.generation, tableOID, rowVersion).Scan(&generation, &leased, &pending, &rowVersion)
 		if errors.Is(err, pgx.ErrNoRows) {
 			// An owner can pause delivery after initialization read the row.
 			// Report the new state without retrying the transition.
@@ -115,6 +127,7 @@ func deliveryProtocolResult(ctx context.Context, db deliveryProtocolDB, marker s
 		if err != nil {
 			return deliveryProtocolEvidence{}, authorityDatabaseError("activate the approved delivery generation", err)
 		}
+		fingerprint = deliveryDatabaseFingerprint(database, databaseOID, tableOID, rowVersion, postmaster, host, port)
 	}
 	state := "paused"
 	if leased {

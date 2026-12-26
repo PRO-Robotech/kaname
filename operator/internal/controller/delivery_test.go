@@ -4,7 +4,9 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,10 +14,14 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 const testDeliveryGeneration = "251901bc-e3a6-4ae6-b9db-92987205e61f"
@@ -31,6 +37,9 @@ func deliveryTestPod(name, state string, approval deliveryApproval) corev1.Pod {
 			Labels: map[string]string{instanceLabel: "installation", workloadLabel: "api"}},
 		Status: corev1.PodStatus{
 			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "kaname", ImageID: testDeliveryImage, Ready: true},
+			},
 			InitContainerStatuses: []corev1.ContainerStatus{
 				{Name: databaseCheckName, ImageID: testDeliveryImage, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}},
 				{Name: databaseInitName, ImageID: testDeliveryImage, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: string(message)}}},
@@ -40,12 +49,258 @@ func deliveryTestPod(name, state string, approval deliveryApproval) corev1.Pod {
 }
 
 func testDeliveryDeployment(s *installationRun, image string) *appsv1.Deployment {
+	s.i.Generation = 1
 	w := newOwnWorkload()
 	w.i, w.image = s.i, image
 	deployment := w.deployment(&corev1.ConfigMap{})
 	deployment.UID = "deployment"
+	deployment.Generation = 1
 	deployment.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(s.i, groupVersion.WithKind("KanameInstallation"))}
 	return deployment
+}
+
+func deliveryDesiredTemplate(deployment *appsv1.Deployment) *appsv1.Deployment {
+	desired := deployment.DeepCopy()
+	desired.TypeMeta = metav1.TypeMeta{APIVersion: appsv1.SchemeGroupVersion.String(), Kind: "Deployment"}
+	desired.ObjectMeta = metav1.ObjectMeta{Name: deployment.Name, Namespace: deployment.Namespace}
+	desired.Status = appsv1.DeploymentStatus{}
+	return desired
+}
+
+func deliveryTestReplicaSet(deployment *appsv1.Deployment, name, revision string, replicas int32) *appsv1.ReplicaSet {
+	return &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: deployment.Namespace, UID: types.UID(name), Generation: 1,
+			Labels:          maps.Clone(deployment.Spec.Template.Labels),
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(deployment, appsv1.SchemeGroupVersion.WithKind("Deployment"))},
+		},
+		Spec: appsv1.ReplicaSetSpec{
+			Replicas: ptr.To(replicas),
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{revisionAnnotation: revision}}},
+		},
+		Status: appsv1.ReplicaSetStatus{ObservedGeneration: 1},
+	}
+}
+
+func deliveryHandoffFixture(t *testing.T) (*installationRun, *appsv1.Deployment) {
+	t.Helper()
+	s := testRun()
+	deployment := testDeliveryDeployment(s, testDeliveryImage)
+	base := deployment.Spec.Template.Annotations[revisionAnnotation]
+	deployment.Status = appsv1.DeploymentStatus{
+		ObservedGeneration: deployment.Generation, Replicas: 2, ReadyReplicas: 2, AvailableReplicas: 2, UpdatedReplicas: 2,
+	}
+	current := deliveryTestReplicaSet(deployment, "current", base, 2)
+	current.Status.Replicas = 2
+	archived := deliveryTestReplicaSet(deployment, "archived", "previous-revision", 0)
+	first := deliveryTestPod("first", "pending", testDeliveryApproval)
+	second := deliveryTestPod("second", "pending", testDeliveryApproval)
+	for _, pod := range []*corev1.Pod{&first, &second} {
+		pod.Annotations = map[string]string{revisionAnnotation: base}
+		pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(current, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}
+	}
+	scheme := runtime.NewScheme()
+	AddToScheme(scheme)
+	for _, install := range []func(*runtime.Scheme) error{appsv1.AddToScheme, corev1.AddToScheme} {
+		if err := install(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&KanameInstallation{}, &appsv1.Deployment{}).
+		WithObjects(s.i, deployment, current, archived, &first, &second).Build()
+	s.Reconciler = &Reconciler{Client: c, Reader: c}
+	s = restartDeliveryController(t, s)
+	if err := s.Reader.Get(t.Context(), client.ObjectKeyFromObject(deployment), deployment); err != nil {
+		t.Fatal(err)
+	}
+	pods, err := s.workloadPods(t.Context(), deployment, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason, _, err := s.observeDelivery(t.Context(), deployment, base, pods, testDeliveryImage)
+	if err != nil || reason != "DeliveryHandoff" || s.status.DeliveryHandoff == nil {
+		t.Fatalf("persisting the handoff requires the observed Pod cohort: reason=%q error=%v", reason, err)
+	}
+	if err := s.writeStatus(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return s, deployment
+}
+
+func restartDeliveryController(t *testing.T, previous *installationRun) *installationRun {
+	t.Helper()
+	i := &KanameInstallation{}
+	if err := previous.Reader.Get(t.Context(), client.ObjectKeyFromObject(previous.i), i); err != nil {
+		t.Fatal(err)
+	}
+	return &installationRun{Reconciler: previous.Reconciler, i: i, status: i.Status, desired: make(map[string]bool)}
+}
+
+func TestDeliveryApprovalAppliesOnceAcrossControllerRestarts(t *testing.T) {
+	observed, deployment := deliveryHandoffFixture(t)
+	s := restartDeliveryController(t, observed)
+	base := deployment.Spec.Template.Annotations[revisionAnnotation]
+	desired := deliveryDesiredTemplate(deployment)
+	if err := s.planDelivery(t.Context(), desired, base); err != nil {
+		t.Fatal(err)
+	}
+	if desired.UID != deployment.UID || desired.ResourceVersion != deployment.ResourceVersion || desired.ResourceVersion == "" {
+		t.Fatal("approval must carry the verified Deployment identity and resource version")
+	}
+	if err := s.apply(t.Context(), desired); err != nil {
+		t.Fatal(err)
+	}
+	approved := &appsv1.Deployment{}
+	if err := s.Reader.Get(t.Context(), client.ObjectKeyFromObject(deployment), approved); err != nil {
+		t.Fatal(err)
+	}
+	if approval, ok := deliveryTemplateApproval(approved, base); !ok || approval != testDeliveryApproval {
+		t.Fatal("applying the approval did not write the observed transition")
+	}
+	// The fake API does not advance Deployment generation on a spec change.
+	approved.Generation = deployment.Generation + 1
+	if err := s.Update(t.Context(), approved); err != nil {
+		t.Fatal(err)
+	}
+	// A fresh controller process can retain the existing approved rollout while
+	// its first Pod initializes. It need not drain the source Pods a second time.
+	restarted := restartDeliveryController(t, s)
+	next := deliveryDesiredTemplate(deployment)
+	if err := restarted.planDelivery(t.Context(), next, base); err != nil {
+		t.Fatal(err)
+	}
+	if next.ResourceVersion != approved.ResourceVersion || !reflect.DeepEqual(next.Spec.Template, approved.Spec.Template) {
+		t.Fatal("a restart must preserve only the exact rollout that received approval")
+	}
+}
+
+func TestDeliveryApprovalRechecksTheObservedWorkload(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*testing.T, *installationRun, *appsv1.Deployment)
+	}{
+		{name: "old pod reappeared", change: func(t *testing.T, s *installationRun, _ *appsv1.Deployment) {
+			pod := deliveryTestPod("previous", "legacy", deliveryApproval{})
+			pod.ResourceVersion = ""
+			if err := s.Create(t.Context(), &pod); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "old ReplicaSet restored before its Pod", change: func(t *testing.T, s *installationRun, deployment *appsv1.Deployment) {
+			if err := s.Create(t.Context(), deliveryTestReplicaSet(deployment, "scaled", "old-revision", 1)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "source Pod was replaced", change: func(t *testing.T, s *installationRun, deployment *appsv1.Deployment) {
+			pod := &corev1.Pod{}
+			if err := s.Reader.Get(t.Context(), client.ObjectKey{Namespace: deployment.Namespace, Name: "first"}, pod); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Delete(t.Context(), pod); err != nil {
+				t.Fatal(err)
+			}
+			pod.UID, pod.ResourceVersion = "replacement-pod", ""
+			if err := s.Create(t.Context(), pod); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "deployment recreated", change: func(t *testing.T, s *installationRun, deployment *appsv1.Deployment) {
+			replacement := deployment.DeepCopy()
+			if err := s.Delete(t.Context(), replacement); err != nil {
+				t.Fatal(err)
+			}
+			replacement.UID, replacement.ResourceVersion = "replacement-deployment", ""
+			if err := s.Create(t.Context(), replacement); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "deployment generation changed", change: func(t *testing.T, s *installationRun, deployment *appsv1.Deployment) {
+			changed := deployment.DeepCopy()
+			changed.Generation++
+			if err := s.Update(t.Context(), changed); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "installation advanced while reconciling", change: func(t *testing.T, s *installationRun, _ *appsv1.Deployment) {
+			latest := s.i.DeepCopyObject().(*KanameInstallation)
+			latest.Generation++
+			latest.Spec.Image = "another-image"
+			if err := s.Update(t.Context(), latest); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous, deployment := deliveryHandoffFixture(t)
+			s := restartDeliveryController(t, previous)
+			tc.change(t, s, deployment)
+			desired := deliveryDesiredTemplate(deployment)
+			base := desired.Spec.Template.Annotations[revisionAnnotation]
+			if err := s.planDelivery(t.Context(), desired, base); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := deliveryTemplateApproval(desired, base); ok || s.status.DeliveryHandoff != nil ||
+				s.status.DeliveryGeneration != "" || desired.ResourceVersion != "" {
+				t.Fatal("an approval must not survive altered handoff evidence")
+			}
+		})
+	}
+}
+
+type deliveryApplyRace struct {
+	client.Client
+	change func()
+}
+
+func (c *deliveryApplyRace) Patch(ctx context.Context, object client.Object, patch client.Patch, options ...client.PatchOption) error {
+	if _, ok := object.(*appsv1.Deployment); ok && patch.Type() == types.StrategicMergePatchType {
+		c.change()
+	}
+	return c.Client.Patch(ctx, object, patch, options...)
+}
+
+func TestDeliveryApprovalCannotPatchAChangedOrMissingDeployment(t *testing.T) {
+	for _, removed := range []bool{false, true} {
+		name := "changed after GET"
+		if removed {
+			name = "deleted after GET"
+		}
+		t.Run(name, func(t *testing.T) {
+			previous, deployment := deliveryHandoffFixture(t)
+			s := restartDeliveryController(t, previous)
+			desired := deliveryDesiredTemplate(deployment)
+			base := desired.Spec.Template.Annotations[revisionAnnotation]
+			if err := s.planDelivery(t.Context(), desired, base); err != nil {
+				t.Fatal(err)
+			}
+			underlying := s.Client
+			s.Reconciler = &Reconciler{Reader: s.Reader, Client: &deliveryApplyRace{Client: underlying, change: func() {
+				var err error
+				if removed {
+					err = underlying.Delete(t.Context(), deployment)
+				} else {
+					deployment.Spec.Template.Annotations[revisionAnnotation] = "concurrent-revision"
+					err = underlying.Update(t.Context(), deployment)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}}}
+			err := s.apply(t.Context(), desired)
+			current := &appsv1.Deployment{}
+			readErr := s.Reader.Get(t.Context(), client.ObjectKeyFromObject(deployment), current)
+			if removed {
+				if !apierrors.IsNotFound(err) || !apierrors.IsNotFound(readErr) {
+					t.Fatalf("approved patch must not create a replacement: patch=%v read=%v", err, readErr)
+				}
+			} else if !apierrors.IsConflict(err) || readErr != nil || current.Spec.Template.Annotations[revisionAnnotation] != "concurrent-revision" {
+				t.Fatalf("approved patch must not overwrite a concurrent rollout: patch=%v read=%v", err, readErr)
+			}
+			if _, ok := deliveryTemplateApproval(current, base); ok {
+				t.Fatal("the rejected patch forwarded its approval")
+			}
+		})
+	}
 }
 
 func TestDeliveryApprovalRequiresAllCurrentPodsAndNoPriorPods(t *testing.T) {
@@ -83,6 +338,9 @@ func TestDeliveryApprovalRequiresAllCurrentPodsAndNoPriorPods(t *testing.T) {
 		{name: "current Pod is not ready", reason: "DeliveryEvidencePending", change: func(pod *corev1.Pod, _ *[]client.Object) {
 			pod.Status.Conditions[0].Status = corev1.ConditionFalse
 		}},
+		{name: "missing termination message", reason: "DeliveryEvidencePending", change: func(pod *corev1.Pod, _ *[]client.Object) {
+			pod.Status.InitContainerStatuses[1].State.Terminated.Message = ""
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			first := deliveryTestPod("first", "pending", testDeliveryApproval)
@@ -96,7 +354,8 @@ func TestDeliveryApprovalRequiresAllCurrentPodsAndNoPriorPods(t *testing.T) {
 			base := deployment.Spec.Template.Annotations[revisionAnnotation]
 			reason, _, err := s.observeDelivery(t.Context(), deployment, base, []corev1.Pod{first, second}, testDeliveryImage)
 			if err != nil || reason != tc.reason || s.status.DeliveryGeneration != tc.approval ||
-				(tc.approval != "" && (s.status.DeliveryDatabase != testDeliveryApproval.Database || s.status.DeliveryBaseRevision != base)) {
+				(tc.approval != "" && (s.status.DeliveryDatabase != testDeliveryApproval.Database || s.status.DeliveryBaseRevision != base ||
+					s.status.DeliveryHandoff == nil || s.status.DeliveryHandoff.DeploymentUID != string(deployment.UID))) {
 				t.Fatalf("unexpected delivery approval or outcome: reason=%q error=%v", reason, err)
 			}
 			if meta.IsStatusConditionTrue(s.status.Conditions, "DeliveryReady") {
@@ -142,10 +401,10 @@ func TestDeliveryFreshRecoveryAndMaintenanceDoNotApproveNewRollout(t *testing.T)
 }
 
 func TestDeliveryApprovalOnlyChangesTheInitializationTemplate(t *testing.T) {
-	s := testRun()
-	fresh := testDeliveryDeployment(s, testDeliveryImage)
+	s, observed := deliveryHandoffFixture(t)
+	fresh := deliveryDesiredTemplate(observed)
 	base := fresh.Spec.Template.Annotations[revisionAnnotation]
-	s.status.DeliveryGeneration, s.status.DeliveryDatabase, s.status.DeliveryBaseRevision = testDeliveryGeneration, testDeliveryApproval.Database, base
+	s = restartDeliveryController(t, s)
 	approved := fresh.DeepCopy()
 	if err := s.planDelivery(t.Context(), approved, base); err != nil {
 		t.Fatal(err)
@@ -174,7 +433,8 @@ func TestDeliveryApprovalOnlyChangesTheInitializationTemplate(t *testing.T) {
 	if err := s.planDelivery(t.Context(), rollback, rollback.Spec.Template.Annotations[revisionAnnotation]); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(rollback.Spec.Template, wantRollback.Spec.Template) || s.status.DeliveryGeneration != "" || s.status.DeliveryDatabase != "" {
+	if !reflect.DeepEqual(rollback.Spec.Template, wantRollback.Spec.Template) || s.status.DeliveryGeneration != "" || s.status.DeliveryDatabase != "" ||
+		s.status.DeliveryHandoff != nil {
 		t.Fatal("a new image revision must drop the outstanding approval")
 	}
 }
@@ -185,9 +445,7 @@ func TestDeliveryApprovalConsumedWithoutAnotherRollout(t *testing.T) {
 	base := fresh.Spec.Template.Annotations[revisionAnnotation]
 	s.status.DeliveryGeneration, s.status.DeliveryDatabase, s.status.DeliveryBaseRevision = testDeliveryGeneration, testDeliveryApproval.Database, base
 	approved := fresh.DeepCopy()
-	if err := s.planDelivery(t.Context(), approved, base); err != nil {
-		t.Fatal(err)
-	}
+	testDeliveryApproval.render(approved, base)
 	if err := s.Create(t.Context(), approved); err != nil {
 		t.Fatal(err)
 	}
@@ -242,11 +500,9 @@ func TestDeliveryRequiresDrainBeforeReplacingAnApproval(t *testing.T) {
 	previous := testDeliveryDeployment(s, testDeliveryImage)
 	base := previous.Spec.Template.Annotations[revisionAnnotation]
 	s.status.DeliveryGeneration, s.status.DeliveryDatabase, s.status.DeliveryBaseRevision = testDeliveryGeneration, testDeliveryApproval.Database, base
-	if err := s.planDelivery(t.Context(), previous, base); err != nil {
-		t.Fatal(err)
-	}
+	testDeliveryApproval.render(previous, base)
 	reason, _, err := s.observeDelivery(t.Context(), previous, base, []corev1.Pod{first, second}, testDeliveryImage)
-	if err != nil || reason != "DeliveryDraining" || s.status.DeliveryGeneration != "" || s.status.DeliveryDatabase != "" {
+	if err != nil || reason != "DeliveryDraining" || s.status.DeliveryGeneration != "" || s.status.DeliveryDatabase != "" || s.status.DeliveryHandoff != nil {
 		t.Fatalf("a database replacement must retire the old approval and repeat the drain check: reason=%q error=%v", reason, err)
 	}
 	unapproved := testDeliveryDeployment(s, testDeliveryImage)
@@ -307,10 +563,41 @@ func TestMixedPendingDeliveryRefreshesOncePerDatabaseChange(t *testing.T) {
 	})
 	nextFirst := deliveryTestPod("first", "pending", nextDeliveryApproval)
 	next := testRun(&nextFirst, &second)
+	next.i.Generation = s.i.Generation
 	next.status = s.status
 	reason, _, err = next.observeDelivery(t.Context(), refreshed, base, []corev1.Pod{nextFirst, second}, testDeliveryImage)
 	if err != nil || reason != "DeliveryHandoff" || next.status.DeliveryGeneration != testDeliveryGeneration ||
 		next.status.DeliveryDatabase != nextDeliveryApproval.Database {
 		t.Fatalf("consistent evidence should approve the new database only after the drain check: reason=%q error=%v", reason, err)
+	}
+}
+
+func TestMixedDeliveryResultsRefreshAfterPauseOrRestore(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, reason string
+		binding             deliveryApproval
+	}{
+		{name: "owner paused during replacement", state: "paused", reason: "DeliveryPaused", binding: nextDeliveryApproval},
+		{name: "restored leased generation", state: "leased", reason: "DeliveryEvidencePending", binding: deliveryApproval{
+			Generation: "bbcd6bbd-c3eb-4ec7-bf20-0d21496a22f6", Database: nextDeliveryApproval.Database,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := deliveryTestPod("first", "leased", testDeliveryApproval)
+			second := deliveryTestPod("second", tc.state, tc.binding)
+			s := testRun(&first, &second)
+			fresh := testDeliveryDeployment(s, testDeliveryImage)
+			base := fresh.Spec.Template.Annotations[revisionAnnotation]
+			reason, _, err := s.observeDelivery(t.Context(), fresh, base, []corev1.Pod{first, second}, testDeliveryImage)
+			if err != nil || reason != tc.reason || s.status.DeliveryRefresh == "" || s.status.DeliveryHandoff != nil {
+				t.Fatalf("mixed init evidence needs an unapproved refresh: reason=%q error=%v", reason, err)
+			}
+			if err := s.planDelivery(t.Context(), fresh, base); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := deliveryTemplateApproval(fresh, base); ok || fresh.Spec.Template.Annotations[revisionAnnotation] == base {
+				t.Fatal("refresh must replace stale evidence without authorizing delivery")
+			}
+		})
 	}
 }

@@ -173,11 +173,13 @@ func initialize(ctx context.Context, roleFile string) error {
 	}
 
 	err = withInitializationLock(ctx, lock, func(ctx context.Context) error {
-		fmt.Println("Applying Kaname schema migrations")
-		if err := runMigrator(ctx, ownerDSN, "", "kaname-migrator up", "up"); err != nil {
-			return err
-		}
-		if err := preflightDeliveryProtocol(ctx, ownerDSN); err != nil {
+		if err := migrateWithDeliveryPreflight(
+			func() error { return preflightDeliveryProtocol(ctx, ownerDSN) },
+			func() error {
+				fmt.Println("Applying Kaname schema migrations")
+				return runMigrator(ctx, ownerDSN, "", "kaname-migrator up", "up")
+			},
+		); err != nil {
 			return err
 		}
 		if err := grantVersionReader(ctx, ownerDSN, runtimeRole); err != nil {

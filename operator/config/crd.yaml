@@ -547,6 +547,27 @@ spec:
                   type: string
                 deliveryReceipt:
                   type: string
+                deliveryHandoff:
+                  type: object
+                  required: [installationGeneration, deploymentUID, deploymentGeneration, sourceRevision, sourcePods]
+                  properties:
+                    installationGeneration:
+                      type: integer
+                      format: int64
+                      minimum: 1
+                    deploymentUID:
+                      type: string
+                      minLength: 1
+                    deploymentGeneration:
+                      type: integer
+                      format: int64
+                      minimum: 1
+                    sourceRevision:
+                      type: string
+                      minLength: 1
+                    sourcePods:
+                      type: string
+                      pattern: '^[0-9a-f]{12}$'
                 inventory:
                   type: array
                   items:

@@ -63,7 +63,7 @@ func (r *Reconciler) ensure(ctx context.Context, i *KanameInstallation, desired 
 	current := &unstructured.Unstructured{}
 	current.SetGroupVersionKind(desired.GetObjectKind().GroupVersionKind())
 	if err := r.Reader.Get(ctx, key, current); err != nil {
-		if apierrors.IsNotFound(err) {
+		if apierrors.IsNotFound(err) && desired.GetResourceVersion() == "" {
 			return r.Create(ctx, desired, fieldManager)
 		}
 		return err
@@ -73,6 +73,18 @@ func (r *Reconciler) ensure(ctx context.Context, i *KanameInstallation, desired 
 	}
 	if !current.GetDeletionTimestamp().IsZero() {
 		return errors.New("resource is being deleted")
+	}
+	if expected := desired.GetResourceVersion(); expected != "" {
+		// An approval may only modify the object that was read before verifying
+		// the Pods. A regular apply patch can create an object that disappeared.
+		if desired.GetUID() != current.GetUID() {
+			return fmt.Errorf("%s %s: %w", current.GetKind(), current.GetName(), errResourceConflict)
+		}
+		data, err := json.Marshal(desired)
+		if err != nil {
+			return err
+		}
+		return r.Patch(ctx, desired, client.RawPatch(types.StrategicMergePatchType, data), fieldManager)
 	}
 
 	// Transfer the Update fields recorded by the race-safe first Create to the

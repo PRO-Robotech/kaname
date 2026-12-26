@@ -229,8 +229,17 @@ type InstallationStatus struct {
 	DeliveryBaseRevision string             `json:"deliveryBaseRevision,omitempty"`
 	DeliveryRefresh      string             `json:"deliveryRefresh,omitempty"`
 	DeliveryReceipt      string             `json:"deliveryReceipt,omitempty"`
+	DeliveryHandoff      *DeliveryHandoff   `json:"deliveryHandoff,omitempty"`
 	Inventory            []InventoryItem    `json:"inventory,omitempty"`
 	Conditions           []metav1.Condition `json:"conditions,omitempty"`
+}
+
+type DeliveryHandoff struct {
+	InstallationGeneration int64  `json:"installationGeneration"`
+	DeploymentUID          string `json:"deploymentUID"`
+	DeploymentGeneration   int64  `json:"deploymentGeneration"`
+	SourceRevision         string `json:"sourceRevision"`
+	SourcePods             string `json:"sourcePods"`
 }
 
 type InventoryItem struct {
@@ -284,6 +293,7 @@ func (i *KanameInstallation) DeepCopyObject() runtime.Object {
 	}
 	copy.Status.Conditions = slices.Clone(i.Status.Conditions)
 	copy.Status.Inventory = slices.Clone(i.Status.Inventory)
+	copy.Status.DeliveryHandoff = cloneRef(i.Status.DeliveryHandoff)
 	return &copy
 }
 

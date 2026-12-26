@@ -34,7 +34,7 @@ rules:
     verbs: [get, list, watch, create, patch, update, delete]
   - apiGroups: [apps]
     resources: [replicasets]
-    verbs: [get]
+    verbs: [get, list]
   # Earlier operator versions tracked Jobs in the installation inventory.
   - apiGroups: [batch]
     resources: [jobs]
