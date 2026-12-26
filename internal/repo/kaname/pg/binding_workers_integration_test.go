@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"testing"
 	"time"
 
@@ -237,6 +238,40 @@ func TestBindingWorkersActiveActive(t *testing.T) {
 	require.Equal(t, inventory, result.BindingsReconciled)
 	require.Zero(t, result.BindingsFailed)
 	require.Zero(t, result.BindingsDeferred)
+	var observed, measured, recovered int
+	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT count(*),
+		count(*) FILTER(WHERE jsonb_array_length(attempts)>0 AND
+			(attempts->-1->>'lock_wait_ns')::bigint>0 AND
+			(attempts->-1->>'lock_hold_ns')::bigint >= (attempts->-1->>'apply_ns')::bigint AND
+			(attempts->-1->>'apply_ns')::bigint>0 AND pool_capacity>=pool_in_use AND pool_wait_ns>=0),
+		count(*) FILTER(WHERE recovered AND attempts='[]'::jsonb)
+		FROM kaname.binding_reconcile_observation WHERE binding_id IN ($1,$2,$3)
+			AND outcome='converged'`, bindings[0], bindings[1], bindings[2]).Scan(&observed, &measured, &recovered))
+	require.Equal(t, 3, observed, "a cancelled or lost claim is not an ACK")
+	require.Equal(t, 2, measured, "both live workers recorded the actual transaction")
+	require.Equal(t, 1, recovered, "a receipt replay must not fabricate a second lock duration")
+	// Exercise the same aggregate query as Kind, including a replay after
+	// lost ACK. The replay contributes a queue observation but no new lock.
+	query, err := os.ReadFile("../../../../operator/test/kind/binding-observations.sql")
+	require.NoError(t, err)
+	var totals struct {
+		Confirmed  int `json:"confirmed"`
+		Unmatched  int `json:"unmatched"`
+		Incomplete int `json:"incomplete"`
+		Recovered  int `json:"recovered_receipts"`
+		Timings    map[string]struct {
+			Count int `json:"count"`
+		} `json:"timings"`
+	}
+	require.NoError(t, r.runtime.QueryRow(ctx, string(query), int64(0), time.Now().Add(time.Minute).UnixNano()).Scan(&totals))
+	require.Equal(t, inventory, totals.Confirmed)
+	require.Zero(t, totals.Unmatched)
+	require.Zero(t, totals.Incomplete)
+	require.Equal(t, 1, totals.Recovered)
+	require.Equal(t, inventory, totals.Timings["queue_ms"].Count)
+	for _, phase := range []string{"lock_wait_ms", "lock_hold_ms", "apply_ms", "attempt_ms"} {
+		require.GreaterOrEqual(t, totals.Timings[phase].Count, measured, phase)
+	}
 	for pod, id := range held {
 		receipt, err := readBindingWorkerReceipt(r, id)
 		require.NoError(t, err)

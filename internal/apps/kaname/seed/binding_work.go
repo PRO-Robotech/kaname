@@ -36,6 +36,24 @@ type BindingClaim struct {
 	// Applied is filled only when the previous owner committed this exact
 	// generation but lost its connection or stopped before acknowledging it.
 	Applied string
+	// Owned exclusively by the apply callback until it returns. Renewal
+	// needs only the immutable receipt fields, and never reads this slice.
+	Observation *BindingObservation
+}
+
+// Timing samples contain no tenant, subject or request data. An omitted
+// interval means that the attempt never entered the corresponding phase.
+type BindingObservation struct {
+	Attempts []BindingAttemptTiming `json:"attempts"`
+}
+
+type BindingAttemptTiming struct {
+	Path     string        `json:"path"`
+	Conflict string        `json:"conflict,omitempty"`
+	Elapsed  time.Duration `json:"elapsed_ns"`
+	LockWait time.Duration `json:"lock_wait_ns,omitempty"`
+	LockHold time.Duration `json:"lock_hold_ns,omitempty"`
+	Apply    time.Duration `json:"apply_ns,omitempty"`
 }
 
 type bindingClaimKey struct{}
@@ -88,6 +106,7 @@ func (w *ReconcileWorker) consumeBindings(ctx context.Context) {
 }
 
 func (w *ReconcileWorker) applyClaim(ctx context.Context, claim BindingClaim) {
+	claim.Observation = &BindingObservation{Attempts: make([]BindingAttemptTiming, 0, 1)}
 	if claim.Applied != "" {
 		w.acknowledgeClaim(ctx, claim, claim.Applied, nil, 0)
 		return

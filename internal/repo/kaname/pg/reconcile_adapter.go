@@ -64,6 +64,8 @@ func NewReconcileAdapter(pool *pgxpool.Pool, cat catalog.Source) *ReconcileAdapt
 // WithTx runs fn inside a single writer-tx (reconcile.TxRunner). Commit on
 // success, rollback on error/panic.
 func (a *ReconcileAdapter) WithTx(ctx context.Context, fn func(ctx context.Context, s reconcile.ReconcileStore) error) (err error) {
+	timing := newBindingTimer(ctx, "legacy")
+	defer func() { timing.finish(err) }()
 	tx, err := a.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("reconcile: begin tx: %w", err)
@@ -83,10 +85,14 @@ func (a *ReconcileAdapter) WithTx(ctx context.Context, fn func(ctx context.Conte
 	// Свежий unsigned entry получает shared root до protocol row и D, затем
 	// выдаёт owner-квитанцию аудита до callback и его row/advisory locks.
 	// Отсутствие ABI/EXECUTE и strict завершают вход без вызова callback.
-	if _, err := tx.Exec(ctx, `SELECT kaname.authority_reconcile_enter_v3()`); err != nil {
+	timing.waitForFence(false)
+	_, err = tx.Exec(ctx, `SELECT kaname.authority_reconcile_enter_v3()`)
+	timing.fenceAcquired(err)
+	if err != nil {
 		return fmt.Errorf("reconcile: admit writer transaction: %w", err)
 	}
 	store := &legacyForwardStore{liveMemberStore: liveMemberStore{&reconcileStore{tx: tx, cat: a.cat.Facts()}}}
+	timing.applying()
 	if err := fn(ctx, store); err != nil {
 		return err
 	}
@@ -100,6 +106,7 @@ func (a *ReconcileAdapter) WithTx(ctx context.Context, fn func(ctx context.Conte
 		return fmt.Errorf("reconcile: commit: %w", err)
 	}
 	committed = true
+	timing.released()
 	if store.deferred {
 		return kaname.ErrAccountReconcileSuspended
 	}

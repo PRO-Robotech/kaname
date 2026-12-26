@@ -211,7 +211,9 @@ func (s *bindingStage) close() {
 	_ = c.Close(ctx)
 }
 
-func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, conflict *bindingSnapshotConflict) error {
+func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, conflict *bindingSnapshotConflict) (result error) {
+	timing := newBindingTimer(ctx, "snapshot")
+	defer func() { timing.finish(result) }()
 	// Queue BEFORE acquiring a pool connection. The turn covers one snapshot
 	// and its checked apply, never the wait between attempts or the whole pass.
 	if weight := mode.maintenanceWeight(conflict); weight > 0 {
@@ -271,7 +273,9 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if err != nil {
 		return err
 	}
+	timing.waitForFence(stage.global)
 	w, err := p.owner.repo.coordinatedAuthorityWriterWithBegin(ctx, in, "participant", stage.conn.BeginTx)
+	timing.fenceAcquired(err)
 	if err != nil {
 		return err
 	}
@@ -279,6 +283,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_ = w.Rollback(cleanup)
+		timing.released()
 	}()
 	// The owner can advance a queued direct project snapshot across sealed
 	// fresh registrations, while retaining their missing work for follow-on.
@@ -349,6 +354,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 			return reconcileAdmission(err)
 		}
 	}
+	timing.applying()
 	batchedRejections, err := stage.sequence.applyRejectionBatch(ctx, w.tx)
 	if err != nil {
 		return err
@@ -407,6 +413,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if err = w.Commit(ctx); err != nil {
 		return err
 	}
+	timing.released()
 	if recorder != nil {
 		recorder.ObserveBindingMaterialization(stage.objects, stage.tuples)
 	}

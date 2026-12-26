@@ -103,6 +103,10 @@ func (q *BindingWorkQueue) ScheduleSelectors(ctx context.Context, interval time.
 // delivery and every member of the most recently published census.
 func pruneBindingHistory(ctx context.Context, tx pgx.Tx) error {
 	for _, cleanup := range []string{
+		`DELETE FROM kaname.binding_reconcile_observation WHERE ctid IN (
+		    SELECT ctid FROM kaname.binding_reconcile_observation
+		    WHERE finished_at<statement_timestamp()-interval '2 hours'
+		    ORDER BY finished_at LIMIT 4096 FOR UPDATE SKIP LOCKED)`,
 		`DELETE FROM kaname.binding_expiry_attempt WHERE ctid IN (
 		    SELECT a.ctid FROM kaname.binding_expiry_attempt a
 		    WHERE (a.lease_until IS NULL OR a.lease_until<=statement_timestamp())
@@ -237,11 +241,13 @@ func (q *BindingWorkQueue) AcknowledgeBinding(ctx context.Context, c seed.Bindin
 	// Resolve an ambiguous COMMIT before treating a lost response as a failure.
 	// Lock first so the result cannot race a still-committing application.
 	var resolved string
+	stat := q.pool.Stat()
 	err := q.pool.QueryRow(ctx, `WITH receipt AS MATERIALIZED (
         SELECT CASE WHEN applied_generation=$3 THEN applied_result ELSE $5::text END AS outcome,
-               lease_until AS owned_until
+               lease_until AS owned_until,holder AS worker,queued_at AS enqueued
         FROM kaname.binding_reconcile_work
-        WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_generation=$3 FOR UPDATE)
+        WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_generation=$3 FOR UPDATE),
+      finished AS (
       UPDATE kaname.binding_reconcile_work w SET
         lease_token=NULL,lease_until=NULL,lease_generation=NULL,holder=NULL,
         completed=CASE WHEN outcome='failed' THEN completed ELSE $3 END,
@@ -255,7 +261,19 @@ func (q *BindingWorkQueue) AcknowledgeBinding(ctx context.Context, c seed.Bindin
         pass_result=CASE WHEN pass_id::text=$4 AND (outcome<>'failed' OR pass_attempts>0) THEN outcome ELSE pass_result END
       FROM receipt
       WHERE binding_id=$1 AND lease_token=$2::uuid AND lease_generation=$3 AND receipt.owned_until>clock_timestamp()
-        AND completed<$3 AND requested>=$3 RETURNING outcome`, string(c.ID), c.Token, c.Generation, c.Pass, outcome).Scan(&resolved)
+        AND completed<$3 AND requested>=$3
+      RETURNING outcome,w.claimed_at,receipt.worker,receipt.enqueued),
+      observed AS (
+        INSERT INTO kaname.binding_reconcile_observation
+          (binding_id,generation,worker,claimed_at,queued_at,outcome,recovered,attempts,
+           pool_in_use,pool_capacity,pool_waits,pool_wait_ns,pool_cancelled)
+        SELECT $1,$3,worker,claimed_at,enqueued,outcome,$7::boolean OR outcome<>$5,
+               $6::jsonb->'attempts',$8,$9,$10,$11,$12
+        FROM finished WHERE $6::jsonb IS NOT NULL
+      )
+      SELECT outcome FROM finished`, string(c.ID), c.Token, c.Generation, c.Pass, outcome,
+		c.Observation, c.Applied != "", stat.AcquiredConns(), stat.MaxConns(), stat.EmptyAcquireCount(),
+		stat.EmptyAcquireWaitTime().Nanoseconds(), stat.CanceledAcquireCount()).Scan(&resolved)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
