@@ -1,7 +1,10 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+from concurrent.futures import Future
+from contextlib import redirect_stderr
 import copy
+import io
 import json
 from pathlib import Path
 import runpy
@@ -87,11 +90,17 @@ class WaitEvidenceTest(unittest.TestCase):
         ]
         self.snapshot = {
             "visible": 0,
-            "interposed": [],
+            "admissions": [self.admission(row) for row in self.arrivals],
+            "blocking_writers": [],
             "queued_writer": True,
             "waits": copy.deepcopy(self.arrivals),
             "duplicates": [{"pid": 103, "source": self.pod_ips[1]}],
         }
+
+    @staticmethod
+    def admission(registration, blockers=()):
+        return {"registration": copy.deepcopy(registration), "granted": not blockers,
+                "blockers": list(blockers) if blockers else None}
 
     def test_requires_a_simultaneous_sample(self):
         self.assertTrue(barrier["observed_waits"](self.snapshot, self.arrivals, True))
@@ -108,22 +117,86 @@ class WaitEvidenceTest(unittest.TestCase):
     def test_reports_an_exclusive_writer_that_queues_between_either_order_of_admissions(self):
         self.snapshot["duplicates"] = []
         for first, second in (self.arrivals, self.arrivals[::-1]):
-            with self.subTest(first=first["slot"]), self.assertRaisesRegex(Failed, "between the two shared admissions"):
-                self.snapshot["waits"] = [first]
-                self.snapshot["interposed"] = [second]
-                barrier["observed_waits"](self.snapshot, self.arrivals, False)
+            for at_commit in (False, True):
+                with self.subTest(first=first["slot"], at_commit=at_commit), \
+                        self.assertRaisesRegex(Failed, "between the two shared admissions"):
+                    self.snapshot["waits"] = [first] if at_commit else []
+                    self.snapshot["admissions"] = [self.admission(second, [201])]
+                    if not at_commit:
+                        self.snapshot["admissions"].append(self.admission(first))
+                    self.snapshot["blocking_writers"] = [{"pid": 201, "blockers": [first["pid"]]}]
+                    barrier["observed_waits"](self.snapshot, self.arrivals, False)
 
-    def test_checks_for_an_exclusive_writer_when_both_address_waiters_are_observed(self):
+    def test_both_registrations_pass_a_preexisting_writer_then_prove_the_controlled_writer_and_duplicate(self):
         site = Mock()
         fixture = barrier["CommitBarrier"](site, self.pod_ips)
-        site.query.return_value = {"arrivals": self.arrivals[:1], "writer_waiting": True}
-        self.assertFalse(fixture.arrived([], 10))
-        site.query.return_value["arrivals"] = self.arrivals
-        with self.assertRaisesRegex(Failed, "already queued"):
-            fixture.arrived([], 10)
-        site.query.return_value["writer_waiting"] = False
-        self.assertEqual(fixture.arrived([], 10), self.arrivals)
-        self.assertEqual(site.query.call_args.kwargs["deadline"], 10)
+        before_writer_finishes = dict(
+            self.snapshot, queued_writer=False, waits=[], duplicates=[],
+            admissions=[self.admission(row, [201]) for row in self.arrivals],
+            blocking_writers=[{"pid": 201, "blockers": [202]}],
+        )
+        without_controlled_writer = dict(self.snapshot, queued_writer=False, duplicates=[])
+        site.query.side_effect = [
+            {"arrivals": self.arrivals[:1], "writer_waiting": True},
+            {"arrivals": self.arrivals, "writer_waiting": True},
+            before_writer_finishes,
+            without_controlled_writer,
+            without_controlled_writer,
+            dict(without_controlled_writer, queued_writer=True),
+            self.snapshot,
+        ]
+        requests = [Future(), Future()]
+        writer = Future()
+        trace = io.StringIO()
+        with redirect_stderr(trace):
+            self.assertFalse(fixture.arrived(requests, 10))
+            self.assertEqual(trace.getvalue(), "")
+            arrivals = fixture.arrived(requests, 10)
+        self.assertEqual(arrivals, self.arrivals)
+        self.assertEqual(trace.getvalue(), "An exclusive authority writer was queued before both registrations "
+                                          "requested shared admission\n")
+        self.assertFalse(fixture.commits_wait(requests, arrivals, 10, expect_duplicate=False))
+        self.assertTrue(fixture.commits_wait(requests, arrivals, 10, expect_duplicate=False))
+        self.assertFalse(fixture.commits_wait(requests, arrivals, 10, expect_duplicate=False, writer=writer))
+        self.assertTrue(fixture.commits_wait(requests, arrivals, 10, expect_duplicate=False, writer=writer))
+        self.assertTrue(fixture.commits_wait((*requests, Future()), arrivals, 10,
+                                             expect_duplicate=True, writer=writer))
+        self.assertTrue(all(call.kwargs["deadline"] == 10 for call in site.query.call_args_list))
+
+    def test_address_gate_requires_two_original_transactions_and_a_boolean_writer_sample(self):
+        site = Mock()
+        fixture = barrier["CommitBarrier"](site, self.pod_ips)
+        for key, value in (("pid", self.arrivals[0]["pid"]), ("xact_start", None), ("slot", 1)):
+            with self.subTest(key=key), self.assertRaisesRegex(Failed, "two distinct registration transactions"):
+                arrivals = [self.arrivals[0], dict(self.arrivals[1], **{key: value})]
+                site.query.return_value = {"arrivals": arrivals, "writer_waiting": True}
+                fixture.arrived([], 10)
+        for value in (None, 0, 1, "false"):
+            with self.subTest(value=value), self.assertRaisesRegex(Failed, "Invalid authority writer observation"):
+                site.query.return_value = {"arrivals": self.arrivals, "writer_waiting": value}
+                fixture.arrived([], 10)
+        site.query.return_value = {"arrivals": self.arrivals, "writer_waiting": False}
+        with redirect_stderr(io.StringIO()) as trace:
+            self.assertEqual(fixture.arrived([], 10), self.arrivals)
+        self.assertEqual(trace.getvalue(), "")
+
+    def test_checks_admission_identity_before_evaluating_a_wait_chain(self):
+        self.snapshot["waits"] = []
+        for blockers in ((), [201]):
+            for field, value in (("source", self.pod_ips[0]), ("pid", 101), ("slot", 1), ("xact_start", "restarted")):
+                with self.subTest(blockers=blockers, field=field), self.assertRaisesRegex(Failed, "changed after"):
+                    changed = dict(self.arrivals[1], **{field: value})
+                    self.snapshot["admissions"] = [self.admission(self.arrivals[0]), self.admission(changed, blockers)]
+                    barrier["observed_waits"](self.snapshot, self.arrivals, False)
+
+    def test_requires_both_edges_of_the_interposed_writer_chain(self):
+        first, second = self.arrivals
+        self.snapshot["waits"] = []
+        self.snapshot["admissions"] = [self.admission(first), self.admission(second, [201])]
+        for writer in ({"pid": 201, "blockers": [202]}, {"pid": 202, "blockers": [first["pid"]]}):
+            with self.subTest(writer=writer):
+                self.snapshot["blocking_writers"] = [writer]
+                self.assertFalse(barrier["observed_waits"](self.snapshot, self.arrivals, False))
 
     def test_rejects_incorrect_duplicate_waiter(self):
         for field, value in (("source", self.pod_ips[0]), ("pid", 102)):

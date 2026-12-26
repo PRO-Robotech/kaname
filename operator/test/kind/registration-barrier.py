@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import sys
 import time
 
 CSRF = "/iam/v1/auth/csrf"
@@ -275,8 +276,12 @@ class CommitBarrier:
         require([row["slot"] for row in arrivals] == [1, 2] and arrivals[0]["pid"] != arrivals[1]["pid"]
                 and all(row["xact_start"] for row in arrivals),
                 "The address arrivals did not identify two distinct registration transactions")
-        require(snapshot["writer_waiting"] is False,
-                "An exclusive authority writer was already queued when both registrations reached the address gate")
+        require(type(snapshot["writer_waiting"]) is bool, "Invalid authority writer observation at the address gate")
+        # Neither registration has requested the root. A writer already in
+        # that queue precedes both and can proceed while the COMMIT slots stay closed.
+        if snapshot["writer_waiting"]:
+            print("An exclusive authority writer was queued before both registrations requested shared admission",
+                  file=sys.stderr)
         return arrivals
 
     @staticmethod
@@ -315,9 +320,11 @@ class CommitBarrier:
                     AND a.usename = 'kaname_runtime' AND a.wait_event_type = 'Lock' AND a.wait_event = 'advisory'
                     AND lower(trim(a.query)) = 'commit'
                     AND EXISTS (SELECT FROM roots r WHERE r.pid=w.pid AND r.mode='ShareLock' AND r.granted)
-            ), admissions AS (
-                SELECT e.slot, address.pid, host(a.client_addr) AS source, a.xact_start,
-                       pg_blocking_pids(address.pid) AS blockers
+            ), admissions AS MATERIALIZED (
+                SELECT e.slot, r.granted,
+                       jsonb_build_object('slot', e.slot, 'pid', address.pid, 'source', host(a.client_addr),
+                                          'xact_start', a.xact_start) AS registration,
+                       CASE WHEN NOT r.granted THEN pg_blocking_pids(address.pid) END AS blockers
                 FROM (VALUES (1, hashtext('email:{a}')), (2, hashtext('email:{b}'))) e(slot,key)
                 JOIN pg_locks address ON address.objid=(e.key::bigint & 4294967295)::oid
                 JOIN pg_stat_activity a USING (pid)
@@ -325,7 +332,7 @@ class CommitBarrier:
                 WHERE address.locktype='advisory' AND address.database=a.datid AND a.datname=current_database()
                     AND address.classid=1262569343 AND address.objsubid=2
                     AND address.mode='ExclusiveLock' AND address.granted AND a.usename='kaname_runtime'
-                    AND r.mode='ShareLock' AND NOT r.granted
+                    AND r.mode='ShareLock'
             ), duplicates AS (
                 SELECT w.pid, host(a.client_addr) AS source
                 FROM pg_locks w JOIN pg_stat_activity a USING (pid)
@@ -343,13 +350,13 @@ class CommitBarrier:
                     AND a.usename = 'kaname_runtime' AND a.wait_event_type = 'Lock' AND a.wait_event = 'advisory'
             )
             SELECT jsonb_build_object(
-                'interposed', coalesce((
-                    SELECT jsonb_agg(to_jsonb(a) - 'blockers' ORDER BY a.slot)
-                    FROM admissions a
-                    WHERE EXISTS (
-                        SELECT FROM roots w JOIN waits c ON c.pid = ANY(pg_blocking_pids(w.pid))
-                        WHERE w.mode='ExclusiveLock' AND NOT w.granted AND w.pid = ANY(a.blockers)
-                            AND c.slot <> a.slot)
+                'admissions', coalesce((
+                    SELECT jsonb_agg(to_jsonb(a) - 'slot' ORDER BY a.slot) FROM admissions a
+                ), '[]'::jsonb),
+                'blocking_writers', coalesce((
+                    SELECT jsonb_agg(jsonb_build_object('pid', w.pid, 'blockers', pg_blocking_pids(w.pid)))
+                    FROM roots w WHERE w.mode='ExclusiveLock' AND NOT w.granted
+                        AND EXISTS (SELECT FROM admissions a WHERE w.pid = ANY(a.blockers))
                 ), '[]'::jsonb),
                 'queued_writer', EXISTS (
                     SELECT FROM roots w JOIN pg_stat_activity a USING (pid)
@@ -388,15 +395,24 @@ class CommitBarrier:
 def observed_waits(snapshot, arrivals, expect_duplicate):
     require(snapshot["visible"] == 0, "Registration became visible before its Kind commit barrier was released")
     waits, duplicates = snapshot["waits"], snapshot["duplicates"]
-    require(len(waits) <= 2 and len(duplicates) <= 1, "Unexpected waiters at the Kind registration barrier")
-    for row in (*waits, *snapshot["interposed"]):
+    admissions = snapshot["admissions"]
+    require(len(waits) <= 2 and len(admissions) <= 2 and len(duplicates) <= 1,
+            "Unexpected waiters at the Kind registration barrier")
+    for row in (*waits, *(a["registration"] for a in admissions)):
         require(row["slot"] in (1, 2) and row == arrivals[row["slot"] - 1],
                 "The registration transaction or Pod changed after the Kind address gate")
-    if snapshot["interposed"]:
-        raise RegistrationBarrierFailed(
-            "An exclusive authority writer queued between the two shared admissions: "
-            "one registration is at COMMIT and the other waits behind the writer"
-        )
+    granted = {row["pid"] for row in waits}
+    granted.update(a["registration"]["pid"] for a in admissions if a["granted"])
+    writer_blockers = {row["pid"]: row["blockers"] for row in snapshot["blocking_writers"]}
+    for admission in admissions:
+        if admission["granted"]:
+            continue
+        peers = granted - {admission["registration"]["pid"]}
+        if any(peers.intersection(writer_blockers.get(pid, ())) for pid in admission["blockers"]):
+            raise RegistrationBarrierFailed(
+                "An exclusive authority writer queued between the two shared admissions: "
+                "one registration holds the shared root and the other waits behind the writer"
+            )
     if len(waits) != 2:
         return False
     pids = {row["pid"] for row in waits}
