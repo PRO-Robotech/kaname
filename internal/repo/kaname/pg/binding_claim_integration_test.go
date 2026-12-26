@@ -162,6 +162,15 @@ func TestBindingClaimFencesApplication(t *testing.T) {
 			require.NoError(t, b.RequestBinding(ctx, id, 3))
 			_, err = r.admin.Exec(ctx, "UPDATE kaname.binding_reconcile_work SET lease_until=clock_timestamp()-interval '1 second' WHERE binding_id=$1", id)
 			require.NoError(t, err)
+			// The old consumer did not set lease_generation. In particular a
+			// takeover must not treat the failed owner's generation as its own.
+			legacy, err := r.runtime.Exec(ctx, `UPDATE kaname.binding_reconcile_work w SET
+				lease_token=gen_random_uuid(), holder='pre-receipt', claimed_at=clock_timestamp(),
+				recoveries=w.recoveries+(w.lease_token IS NOT NULL)::int,
+				lease_until=clock_timestamp()+interval '1 minute'
+				WHERE binding_id=$1 AND lease_until<=statement_timestamp()`, id)
+			require.NoError(t, err)
+			require.Zero(t, legacy.RowsAffected())
 			recovered, err := b.ClaimBinding(ctx, time.Minute)
 			require.NoError(t, err)
 			require.Equal(t, next.Generation, recovered.Generation)

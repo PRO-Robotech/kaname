@@ -58,6 +58,17 @@ class BindingActiveTest(unittest.TestCase):
         self.assertEqual(report["duration_seconds"], 900)
         self.assertTrue(all(isinstance(value, (int, float)) or key == "scale" for key, value in report.items()))
 
+    def test_cohort_advances_even_when_prior_generations_are_busy(self):
+        site = object.__new__(active.Installation)
+        statements = []
+        site.query = statements.append
+        site.enqueue("('sample')")
+        self.assertEqual(len(statements), 1)
+        self.assertNotIn("WHERE NOT EXISTS", statements[0])
+        self.assertIn("requested=w.requested+1", statements[0])
+        self.assertIn("ELSE w.queued_at", statements[0])
+        self.assertNotIn("lease_token=", statements[0])
+
     def test_busy_worker_recovery_after_the_window_is_rejected(self):
         self.recovery["finished"] = self.start + 900
         with self.assertRaisesRegex(active.Failed, "during traffic"):

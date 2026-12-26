@@ -76,7 +76,11 @@ func (q *BindingWorkQueue) ScheduleSelectors(ctx context.Context, interval time.
 		if _, err = tx.Exec(ctx, `INSERT INTO kaname.binding_reconcile_work AS w(binding_id)
             SELECT b.id FROM kaname.access_bindings b WHERE b.status='ACTIVE'
                AND EXISTS(SELECT FROM kaname.role_rule_selectors r WHERE r.role_id=b.role_id)
-            ORDER BY b.id
+            UNION
+            SELECT e.binding_id FROM kaname.binding_reconcile_event e
+              JOIN kaname.binding_reconcile_work pending ON pending.binding_id=e.binding_id
+              WHERE NOT e.reconciled AND e.generation<=pending.completed
+            ORDER BY 1
             ON CONFLICT(binding_id) DO UPDATE SET requested=w.requested+1,
                 queued_at=statement_timestamp(),available_at=statement_timestamp()
             WHERE w.completed=w.requested`); err != nil {
@@ -274,7 +278,9 @@ func (q *BindingWorkQueue) StartBindingPass(ctx context.Context, trigger string,
 			return nil
 		}
 		if recent && trigger == "periodic" {
-			p = seed.BindingPass{}
+			// A peer may have published the report and lost its reply.
+			// Rediscover that report without another census or another
+			// publication. Startup still requests an explicit fresh check.
 			return nil
 		}
 		if err := tx.QueryRow(ctx, `UPDATE kaname.binding_reconcile_schedule SET pass_id=gen_random_uuid(),

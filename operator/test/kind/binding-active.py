@@ -86,13 +86,14 @@ def simultaneous_workers(rows):
 
 
 class Installation:
-    def __init__(self):
+    def __init__(self, *, require_binding_load=True):
         self.work = Path(os.environ["KANAME_KIND_WORKDIR"])
         cluster = os.environ["KANAME_KIND_CLUSTER"]
         config = Path(os.environ["KUBECONFIG"])
         expect(re.fullmatch(r"kaname-[a-z0-9]+(?:-[a-z0-9]+)*", cluster) and config == self.work / "kubeconfig"
                and self.work.is_absolute() and not self.work.is_symlink() and not config.is_symlink()
-               and os.environ["KANAME_KIND_PROFILE"] == "own" and os.environ.get("KANAME_BINDING_LOAD") == "true",
+               and os.environ["KANAME_KIND_PROFILE"] == "own"
+               and (not require_binding_load or os.environ.get("KANAME_BINDING_LOAD") == "true"),
                "Expected an isolated own Kind installation with binding load enabled")
         self.kubectl = ["kubectl", "--context", "kind-" + cluster, "--kubeconfig", str(config), "-n", "kaname"]
         server = self.k("config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}")
@@ -213,18 +214,17 @@ class Installation:
 
     def enqueue(self, values):
         # Only the runner requests new generations. All claims, processing,
-        # publication and acknowledgements are performed by Kaname.
+        # publication and acknowledgements are performed by Kaname. Never
+        # require simultaneous idleness of the entire cohort. A claim in
+        # progress owns an older generation and cannot satisfy this request.
         return self.query(f"""
             WITH cohort(id) AS (VALUES {values}), jobs AS (
               INSERT INTO kaname.binding_reconcile_work AS w(binding_id,available_at)
               SELECT id,statement_timestamp()-interval '1 hour' FROM cohort
-              WHERE NOT EXISTS(
-                SELECT FROM kaname.binding_reconcile_work w JOIN cohort c ON c.id=w.binding_id
-                WHERE w.completed<>w.requested OR w.lease_token IS NOT NULL
-                   OR (w.pass_id IS NOT NULL AND w.pass_result IS NULL))
               ORDER BY id
               ON CONFLICT (binding_id) DO UPDATE SET requested=w.requested+1,
-                queued_at=statement_timestamp(),available_at=excluded.available_at
+                queued_at=CASE WHEN w.completed=w.requested THEN statement_timestamp() ELSE w.queued_at END,
+                available_at=least(w.available_at,excluded.available_at)
               RETURNING binding_id,requested,successes
             )
             SELECT json_object_agg(binding_id,json_build_array(requested,successes)) FROM jobs;
@@ -250,7 +250,7 @@ class Installation:
         rates, overlaps, workers = [], [], set()
         # One complete warm-up with the same workload at every topology.
         for iteration in range(4):
-            jobs = wait_for("available account bindings", 300, lambda: self.enqueue(values))
+            jobs = self.enqueue(values)
             expect(set(jobs) == set(ids) and all(type(n) is int and n >= 0 for pair in jobs.values() for n in pair),
                    "Incomplete account cohort")
             jobs_sql = ",".join(f"('{i}',{generation},{successes})" for i, (generation, successes) in jobs.items())
@@ -318,10 +318,14 @@ class Installation:
                 finally:
                     process.stdin.close()  # ROLLBACK on EOF
                     process.wait(timeout=20)
+        requested = False
+
         def busy_claim():
+            nonlocal requested
             row = interrupt_one()
-            if row is None:
+            if row is None and not requested:
                 self.enqueue(values)
+                requested = True
             return row
 
         row = wait_for("a live binding claim", 120, busy_claim, 0.15)
@@ -367,7 +371,9 @@ class Installation:
         raise Failed("The CNPG observations did not reach the scheduled end of registration load")
 
     def complete(self, load):
-        # The watermark covers active bindings and all outstanding work.
+        # The watermark also includes completed-but-deferred events. An
+        # inactive or deleted binding must receive a terminal receipt even
+        # when the final active census can no longer enumerate that binding.
         # Periodic requeues advance counters without erasing those generations.
         snapshot = self.query("""
           SELECT json_object_agg(id,generation) FROM (
@@ -375,6 +381,9 @@ class Installation:
               LEFT JOIN kaname.binding_reconcile_work w ON b.id=w.binding_id WHERE b.status='ACTIVE'
             UNION
             SELECT binding_id,requested FROM kaname.binding_reconcile_work WHERE completed<requested
+            UNION
+            SELECT e.binding_id,w.requested FROM kaname.binding_reconcile_event e
+              LEFT JOIN kaname.binding_reconcile_work w ON w.binding_id=e.binding_id WHERE NOT e.reconciled
           ) AS requested;
         """)
         expect(snapshot and all(BINDING.fullmatch(k) and type(v) is int and v > 0 for k,v in snapshot.items()),
@@ -386,9 +395,15 @@ class Installation:
               WITH snapshot(id,generation) AS (VALUES {values})
               SELECT count(*)={len(snapshot)} AND bool_and(w.completed>=s.generation
                   AND w.failures=0 AND w.pass_result IS DISTINCT FROM 'failed'
+                  AND NOT EXISTS(SELECT FROM kaname.binding_reconcile_event e
+                        WHERE e.binding_id=s.id AND e.generation<=s.generation AND NOT e.reconciled)
                   AND EXISTS(SELECT FROM kaname.binding_reconcile_completion a
                              WHERE a.binding_id=s.id AND a.outcome='converged'
-                               AND s.generation BETWEEN a.first_generation AND a.generation))
+                               AND (s.generation BETWEEN a.first_generation AND a.generation
+                                    OR (a.generation>s.generation AND EXISTS (
+                                        SELECT FROM kaname.binding_reconcile_completion d
+                                        WHERE d.binding_id=s.id AND d.outcome='deferred'
+                                        AND s.generation BETWEEN d.first_generation AND d.generation)))))
                 FROM snapshot s JOIN kaname.binding_reconcile_work w ON w.binding_id=s.id;
             """)
 

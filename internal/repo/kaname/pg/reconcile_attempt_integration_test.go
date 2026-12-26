@@ -151,6 +151,7 @@ func TestReconcileAttemptsShareAndRecover(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, legacy)
 	require.ErrorContains(t, adapter.MarkReconcileEventSent(ctx, firstID), "55P03")
+	require.ErrorContains(t, adapter.DeferReconcileEvent(ctx, firstID), "55P03")
 	owned, err := a.RenewReconcileAttempt(ctx, first, time.Minute)
 	require.NoError(t, err)
 	require.True(t, owned)

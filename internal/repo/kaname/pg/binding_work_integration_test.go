@@ -152,7 +152,12 @@ func TestBindingWorkActiveActive(t *testing.T) {
 	require.True(t, done)
 	require.True(t, census.Executed)
 	require.Equal(t, pass.Size, census.BindingsReconciled)
-	duplicate, done, err := b.ReadBindingPass(ctx, pass)
+	// Replacement after the publisher committed but lost its response.
+	// It has no knowledge of the previous in-memory pass identifier.
+	recent, err := b.StartBindingPass(ctx, "periodic", time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, pass.ID, recent.ID)
+	duplicate, done, err := b.ReadBindingPass(ctx, recent)
 	require.NoError(t, err)
 	require.True(t, done)
 	require.False(t, duplicate.Executed)
@@ -209,4 +214,26 @@ func TestBindingCompletionCoversOnlyCommittedRange(t *testing.T) {
 	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT array_agg(event_id) FROM kaname.binding_reconcile_event
 	    WHERE binding_id='coalesced' AND NOT reconciled`).Scan(&outstanding))
 	require.Equal(t, []int64{9}, outstanding)
+	// The carrier no longer exists. P8's ACTIVE inventory cannot discover
+	// it, but the remaining delivery must still get a terminal no-op.
+	require.NoError(t, q.ScheduleSelectors(ctx, time.Minute))
+	var terminal seed.BindingClaim
+	for {
+		current, err := q.ClaimBinding(ctx, time.Minute)
+		require.NoError(t, err)
+		require.NotEmpty(t, current.ID)
+		if current.ID == claim.ID {
+			terminal = current
+			break
+		}
+	}
+	require.Equal(t, next.Generation+1, terminal.Generation)
+	require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(seed.WithBindingClaim(ctx, terminal), terminal.ID))
+	ok, err = q.FinishBinding(ctx, terminal, seed.BindingConvergeOutcomeConverged)
+	require.NoError(t, err)
+	require.True(t, ok)
+	var allDone bool
+	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT count(*)=4 AND bool_and(reconciled)
+		FROM kaname.binding_reconcile_event WHERE binding_id='coalesced'`).Scan(&allDone))
+	require.True(t, allDone)
 }
