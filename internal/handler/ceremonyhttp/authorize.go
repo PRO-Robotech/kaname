@@ -17,7 +17,6 @@ import (
 
 	ceremonyapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/oauth_ceremony"
 	"github.com/PRO-Robotech/kaname/internal/domain"
-	"github.com/PRO-Robotech/kaname/internal/exchangepace"
 	"github.com/PRO-Robotech/kaname/internal/handler/loginlanehttp"
 	"github.com/PRO-Robotech/kaname/internal/handler/methodrefusal"
 )
@@ -46,6 +45,12 @@ var singleValued = []string{
 	"code_challenge", "code_challenge_method", "acr_values", "response_mode",
 }
 
+// AuthorizePace is the quota charged for every GET reaching authorization.
+type AuthorizePace interface {
+	ReserveContext(context.Context, string) (func(), time.Duration, bool, error)
+	PerSecond() int
+}
+
 // AuthorizeConfig — зависимости эндпоинта авторизации. Все обязательны.
 type AuthorizeConfig struct {
 	// UseCase — выдача кода: доверие цели, решения домена и сроки вызовов
@@ -55,7 +60,7 @@ type AuthorizeConfig struct {
 	Logger  *slog.Logger
 	// Pace — запросов авторизации в секунду на источник (П4), ведро в одну
 	// секунду темпа. Тратит его всякий запрос, прошедший проверку метода.
-	Pace *exchangepace.Pace
+	Pace AuthorizePace
 	// InFlightCeiling — потолок одновременных запросов авторизации на процесс
 	// (П5). Свой, отдельный от потолка токен-эндпоинта: поток обменов не
 	// отнимает мест у навигаций людей, и наоборот.
@@ -107,7 +112,14 @@ func (a *Authorize) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// под П5 не занимает. Обе оси — до справочника клиентов и хранилища сессий:
 	// бережётся именно обращение к ним. Цель ещё не доверена, поэтому отказ —
 	// прямо, без перенаправления.
-	if _, after, ok := a.cfg.Pace.Reserve(a.cfg.Source(r)); !ok {
+	_, after, ok, err := a.cfg.Pace.ReserveContext(ctx, a.cfg.Source(r))
+	if err != nil {
+		a.cfg.Census.count(OutcomeAuthorizeUnavailable)
+		a.cfg.Logger.ErrorContext(ctx, "authorization quota unavailable", slog.Any("err", err))
+		writeRetryText(w, http.StatusServiceUnavailable, time.Second, unavailableRefusal)
+		return
+	}
+	if !ok {
 		a.cfg.Census.count(OutcomeAuthorizeSourcePaceExceeded)
 		writeRetryText(w, http.StatusTooManyRequests, after, tooManyRefusal)
 		return

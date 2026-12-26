@@ -466,7 +466,7 @@ func TestTokenLaneReportsTheClientProofRefusal(t *testing.T) {
 			t.Fatal(err)
 		}
 		rec := httptest.NewRecorder()
-		return rec, lane.ServeGrant(rec, req, form.Get("grant_type"))
+		return rec, lane.ServeGrant(rec, req, form.Get("grant_type"), nil)
 	}
 	code := url.Values{"grant_type": {"authorization_code"}, "code": {"c"}, "redirect_uri": {knownTarget},
 		"code_verifier": {strings.Repeat("v", 43)}}

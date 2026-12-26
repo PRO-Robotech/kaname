@@ -34,6 +34,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/handler/clienttokenhttp"
 	"github.com/PRO-Robotech/kaname/internal/issuingsource"
+	"github.com/PRO-Robotech/kaname/internal/oauthquota"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/tokensigner"
 )
@@ -67,6 +68,7 @@ func buildClientTokenEndpoint(
 	logger *slog.Logger,
 	ceremony *ceremonySurface,
 	source *issuingsource.Rule,
+	quotas *oauthquota.Store,
 ) (*clienttokenhttp.Handler, error) {
 	if !cfg.AuthN.ClientToken.Enabled {
 		return nil, nil
@@ -101,7 +103,9 @@ func buildClientTokenEndpoint(
 	// пулом. Одинаковость ответа полос держат строка и запрос к ней (тип адаптера),
 	// предел на вызов (та же обёртка и тот же credentialLanePeerTimeout) и
 	// правило вердикта (`revocationpolicy`), а не общий экземпляр.
-	return clienttokenwire.FromPool(pool, clientTokenBuildConfig(cfg, signer.Issuer(), logger, ceremonyLane, source.TokenPoint), signer, claims)
+	build := clientTokenBuildConfig(cfg, signer.Issuer(), logger, ceremonyLane, source.TokenPoint)
+	build.Quotas = quotas
+	return clienttokenwire.FromPool(pool, build, signer, claims)
 }
 
 // clientTokenBuildConfig — перевод настройки в вход сборки эндпоинта.

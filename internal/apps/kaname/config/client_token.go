@@ -59,17 +59,16 @@ type ClientTokenConfig struct {
 	// потолка», поэтому объявляется числом и проверяется стражем.
 	BodyCeiling int64 `mapstructure:"body-ceiling"`
 	// ExchangesPerClientPerSec — темп обменов в секунду на идентификатор
-	// клиента, НА ПРОЦЕСС (kaname#315). Судится по заявленному идентификатору
-	// до обращения к реестру; тратят его только принятые предъявления. Запас —
-	// одна секунда темпа. Несколько реплик дают клиенту до «темп × число
-	// реплик»: величина объявляется в расчёте на реплику.
+	// клиента (kaname#315). Судится по заявленному идентификатору до
+	// обращения к реестру; тратят его только принятые предъявления. Запас —
+	// одна секунда темпа, общий для производственных реплик.
 	ExchangesPerClientPerSec int `mapstructure:"exchanges-per-client-per-sec"`
 	// InFlightCeiling — потолок одновременных обменов, НА ПРОЦЕСС (kaname#315),
 	// все четыре вида выдачи (ось П1). Обмен сверх потолка отвергается до
 	// проверки ответом 503, а не ждёт места.
 	InFlightCeiling int `mapstructure:"in-flight-ceiling"`
 	// FailedProofsPerSource и FailedProofWindow — ось П3: неудавшихся
-	// доказательств клиента за скользящее окно на источник, НА ПРОЦЕСС. Считается
+	// доказательств клиента за общее скользящее окно на источник. Считается
 	// отказ доказательства клиента, а не всякий отказ обмена (приёмка
 	// ceremony-pace-is-named-by-number.md, Р5); источник — по правилу адреса
 	// поверхности выдачи (Р7). Превышение — 429 со сроком до момента, когда в
@@ -77,7 +76,7 @@ type ClientTokenConfig struct {
 	FailedProofsPerSource int           `mapstructure:"failed-proofs-per-source"`
 	FailedProofWindow     time.Duration `mapstructure:"failed-proof-window"`
 	// AuthorizePerSourcePerSec — ось П4: запросов авторизации в секунду на
-	// источник, НА ПРОЦЕСС. Нужна собранной церемонии ([AuthNConfig.CeremonyAssembled]).
+	// источник, общий для производственных реплик. Нужна собранной церемонии.
 	AuthorizePerSourcePerSec int `mapstructure:"authorize-per-source-per-sec"`
 	// AuthorizeInFlightCeiling — ось П5: потолок одновременных запросов
 	// авторизации, НА ПРОЦЕСС, свой — не общий с потолком обменов. Нужна
@@ -110,7 +109,7 @@ func (a AuthNConfig) ValidateCeremonyPace() error {
 	if c.AuthorizePerSourcePerSec <= 0 {
 		errs = multierr.Append(errs, fmt.Errorf(
 			"authn.client-token.authorize-per-source-per-sec must be declared as a positive number of "+
-				"authorization requests per second per source, per replica, while the own ceremony is on "+
+				"authorization requests per second per source while the own ceremony is on "+
 				"(got %d) — zero means «no pace»", c.AuthorizePerSourcePerSec))
 	}
 	if c.AuthorizeInFlightCeiling <= 0 {
@@ -250,7 +249,7 @@ func (c ClientTokenConfig) Validate(signing TokenSigningConfig, hostListenAddres
 	if c.ExchangesPerClientPerSec <= 0 {
 		errs = multierr.Append(errs, fmt.Errorf(
 			"authn.client-token.exchanges-per-client-per-sec must be declared as a positive number "+
-				"of exchanges per second per client identifier, per replica (got %d) — zero means «no pace»",
+				"of exchanges per second per client identifier (got %d) — zero means «no pace»",
 			c.ExchangesPerClientPerSec))
 	}
 	if c.InFlightCeiling <= 0 {
@@ -264,7 +263,7 @@ func (c ClientTokenConfig) Validate(signing TokenSigningConfig, hostListenAddres
 	if c.FailedProofsPerSource <= 0 {
 		errs = multierr.Append(errs, fmt.Errorf(
 			"authn.client-token.failed-proofs-per-source must be declared as a positive number of failed "+
-				"client proofs per source within the window, per replica (got %d) — zero means «no limit»",
+				"client proofs per source within the window (got %d) — zero means «no limit»",
 			c.FailedProofsPerSource))
 	}
 	if c.FailedProofWindow <= 0 {

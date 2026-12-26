@@ -240,3 +240,25 @@ func TestDiscovery(t *testing.T) {
 		t.Errorf("метаданные без адресов точек собраны")
 	}
 }
+
+type unavailableAuthorizeQuota struct{}
+
+func (unavailableAuthorizeQuota) ReserveContext(context.Context, string) (func(), time.Duration, bool, error) {
+	return nil, 0, false, errors.New("quota store unavailable")
+}
+
+func (unavailableAuthorizeQuota) PerSecond() int { return 10 }
+
+func TestAuthorizeSharedQuotaUnavailable(t *testing.T) {
+	a, engine, authority, census := newTestAuthorize(t, directory{})
+	a.cfg.Pace = unavailableAuthorizeQuota{}
+	rec := authorizeGet(a, url.Values{"client_id": {knownClient}, "redirect_uri": {knownTarget}})
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" ||
+		rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Location") != "" ||
+		rec.Body.String() != unavailableRefusal {
+		t.Fatalf("unexpected quota response: %d %v %q", rec.Code, rec.Header(), rec.Body.String())
+	}
+	if engine.calls != 0 || authority.calls.Load() != 0 || census.Read()[string(OutcomeAuthorizeUnavailable)] != 1 {
+		t.Fatal("quota unavailability must stop authorization and record the service failure")
+	}
+}

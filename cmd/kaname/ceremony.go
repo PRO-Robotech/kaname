@@ -50,6 +50,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/exchangepace"
 	"github.com/PRO-Robotech/kaname/internal/handler/ceremonyhttp"
 	"github.com/PRO-Robotech/kaname/internal/issuingsource"
+	"github.com/PRO-Robotech/kaname/internal/oauthquota"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/revocationpolicy"
 	"github.com/PRO-Robotech/kaname/internal/tokensigner"
@@ -139,6 +140,7 @@ func buildCeremonySurface(
 	secretCheckCost time.Duration,
 	share ceremonyport.ShareObserver,
 	source *issuingsource.Rule,
+	quotas *oauthquota.Store,
 	logger *slog.Logger,
 ) (*ceremonySurface, error) {
 	// Условие сборки — ТОТ ЖЕ предикат, что у стражей величин точки
@@ -256,7 +258,7 @@ func buildCeremonySurface(
 		return nil, fmt.Errorf("ceremony: %w", err)
 	}
 	census := ceremonyhttp.NewCensus()
-	authorizeCfg, err := ceremonyAuthorizePace(cfg, source, time.Now)
+	authorizeCfg, err := ceremonyAuthorizePace(cfg, source, time.Now, quotas)
 	if err != nil {
 		return nil, fmt.Errorf("ceremony: %w", err)
 	}
@@ -330,11 +332,17 @@ func ceremonyExchange(cfg oauthceremony.Config, ports oauthceremony.Ports, units
 // Отделено от сборки церемонии затем, чтобы переход «настройка → сборка» судился
 // без базы: величина, которую страж требует, а корень не передаёт, оставляла бы
 // обе стороны зелёными по своим пробам.
-func ceremonyAuthorizePace(cfg config.Config, source *issuingsource.Rule, now func() time.Time) (ceremonyhttp.AuthorizeConfig, error) {
+func ceremonyAuthorizePace(cfg config.Config, source *issuingsource.Rule, now func() time.Time, quotas *oauthquota.Store) (ceremonyhttp.AuthorizeConfig, error) {
 	if source == nil {
 		return ceremonyhttp.AuthorizeConfig{}, errors.New("authorize pace: the source address rule is not wired")
 	}
-	pace, err := exchangepace.New(cfg.AuthN.ClientToken.AuthorizePerSourcePerSec, now)
+	var pace ceremonyhttp.AuthorizePace
+	var err error
+	if quotas == nil {
+		pace, err = exchangepace.New(cfg.AuthN.ClientToken.AuthorizePerSourcePerSec, now)
+	} else {
+		pace, err = quotas.AuthorizePace(cfg.AuthN.ClientToken.AuthorizePerSourcePerSec)
+	}
 	if err != nil {
 		return ceremonyhttp.AuthorizeConfig{}, fmt.Errorf("authorize pace per source: %w", err)
 	}

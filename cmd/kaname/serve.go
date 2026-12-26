@@ -55,6 +55,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/handler/tokenintrospecthttp"
 	"github.com/PRO-Robotech/kaname/internal/issuingsource"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
+	"github.com/PRO-Robotech/kaname/internal/oauthquota"
 	"github.com/PRO-Robotech/kaname/internal/observability/metrics"
 	"github.com/PRO-Robotech/kaname/internal/presentedcred"
 	"github.com/PRO-Robotech/kaname/internal/refusaldomain"
@@ -1768,15 +1769,25 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		//
 		// Адрес источника осей темпа — то же правило issuingSource, что у
 		// докерной полосы выше: одно на все точки поверхности.
+		var quotas *oauthquota.Store
+		if cfg.AuthN.Mode.IsProduction() && cfg.AuthN.CeremonyAssembled() {
+			quotas, err = oauthquota.Open(ctx, pool, credentialLanePeerTimeout, logger)
+			if err != nil {
+				return startupFailureAt(fmt.Errorf("open shared OAuth quotas: %w", err))
+			}
+		}
 		ceremony, cerr := buildCeremonySurface(pool, cfg, tokenSigner,
 			ceremonyKeySource(signingKeystore), lane.secretChecker(), lane.secretCheckCost(),
-			metricsReg.LoginLaneRecorder(), issuingSource, logger)
+			metricsReg.LoginLaneRecorder(), issuingSource, quotas, logger)
 		if cerr != nil {
 			return startupFailureAt(fmt.Errorf("ceremony: %w", cerr))
 		}
-		clientTokenHandler, cterr := buildClientTokenEndpoint(pool, cfg, tokenSigner, logger, ceremony, issuingSource)
+		clientTokenHandler, cterr := buildClientTokenEndpoint(pool, cfg, tokenSigner, logger, ceremony, issuingSource, quotas)
 		if cterr != nil {
 			return startupFailureAt(fmt.Errorf("client token endpoint: %w", cterr))
+		}
+		if quotas != nil {
+			go quotas.RunCleanup(ctx)
 		}
 		if clientTokenHandler != nil {
 			mux.Handle(clienttokenhttp.TokenPath, clientTokenHandler)

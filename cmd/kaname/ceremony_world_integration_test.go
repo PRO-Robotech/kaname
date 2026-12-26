@@ -657,11 +657,11 @@ func (w *ceremonyWorld) buildSurface() {
 	checker := ceremonySecretChecker(w)
 	lane := &loginLane{verifier: checker, envelope: ceremonySecretEnvelope(w, checker)}
 	ceremony, err := buildCeremonySurface(w.pool, cfg, signer, ceremonyPublished{w: w}, lane.secretChecker(), lane.secretCheckCost(),
-		metrics.NewRegistry().LoginLaneRecorder(), source, logger)
+		metrics.NewRegistry().LoginLaneRecorder(), source, nil, logger)
 	if err != nil || ceremony == nil {
 		w.fixture("сборка церемонии: собрана %v, ошибка %v", ceremony != nil, err)
 	}
-	clientTokenHandler, err := buildClientTokenEndpoint(w.pool, cfg, signer, logger, ceremony, source)
+	clientTokenHandler, err := buildClientTokenEndpoint(w.pool, cfg, signer, logger, ceremony, source, nil)
 	if err != nil || clientTokenHandler == nil {
 		w.fixture("сборка токен-эндпоинта: обработчик %v, ошибка %v", clientTokenHandler != nil, err)
 	}

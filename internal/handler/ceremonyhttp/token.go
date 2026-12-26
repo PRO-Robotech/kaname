@@ -67,10 +67,9 @@ var laneSingleValued = []string{
 
 // ServeGrant обслуживает вид выдачи grant по разобранной форме запроса.
 //
-// Возвращает эндпоинту, отвергнуто ли доказательство клиента (`invalid_client`):
-// этот отказ засчитывает ось П3 эндпоинта, прочие — нет (приёмка
-// ceremony-pace-is-named-by-number.md, Р5).
-func (l *TokenLane) ServeGrant(w http.ResponseWriter, r *http.Request, grant string) clienttokenhttp.LaneVerdict {
+// Records a rejected client proof before responding with invalid_client
+// (axis P3). Other outcomes do not affect the failed-proof window.
+func (l *TokenLane) ServeGrant(w http.ResponseWriter, r *http.Request, grant string, recordRefusal func() bool) clienttokenhttp.LaneVerdict {
 	ctx := r.Context()
 	form := r.PostForm
 	for _, name := range laneSingleValued {
@@ -100,7 +99,7 @@ func (l *TokenLane) ServeGrant(w http.ResponseWriter, r *http.Request, grant str
 		id, idErr := url.QueryUnescape(user)
 		secret, secretErr := url.QueryUnescape(pass)
 		if idErr != nil || secretErr != nil || id == "" || (req.ClientID != "" && req.ClientID != id) {
-			return l.refuseClient(r, w, id, "the Basic credentials are malformed or name another client than the form")
+			return l.refuseClient(r, w, id, "the Basic credentials are malformed or name another client than the form", recordRefusal)
 		}
 		req.ClientID, req.ClientSecret, req.AuthMethod = id, secret, oauthceremony.ClientAuthBasic
 	} else if form.Has("client_secret") {
@@ -116,7 +115,7 @@ func (l *TokenLane) ServeGrant(w http.ResponseWriter, r *http.Request, grant str
 			slog.String("client", req.ClientID), slog.Any("err", err))
 	}
 	if err != nil {
-		return l.refuseExchange(r, w, req.ClientID, err)
+		return l.refuseExchange(r, w, req.ClientID, err, recordRefusal)
 	}
 
 	outcome := OutcomeExchangeCodeExchanged
@@ -143,7 +142,7 @@ func (l *TokenLane) ServeGrant(w http.ResponseWriter, r *http.Request, grant str
 
 // refuseExchange переводит отказ церемонии в ответ полосы по словарю RFC 6749
 // §5.2. Случай церемонии — в счётчик и журнал; наружу — только слово словаря.
-func (l *TokenLane) refuseExchange(r *http.Request, w http.ResponseWriter, clientID string, err error) clienttokenhttp.LaneVerdict {
+func (l *TokenLane) refuseExchange(r *http.Request, w http.ResponseWriter, clientID string, err error, recordRefusal func() bool) clienttokenhttp.LaneVerdict {
 	code := oauthceremony.CodeOf(err)
 	switch wire := code.WireCode(); {
 	case errors.Is(err, domain.ErrVerifierAtCapacity):
@@ -173,7 +172,7 @@ func (l *TokenLane) refuseExchange(r *http.Request, w http.ResponseWriter, clien
 		l.refuse(r, w, http.StatusBadRequest, "invalid_grant", OutcomeExchangeGrantRefused, clientID,
 			"the family of the grant was revoked during the operation")
 	case wire == "invalid_client":
-		return l.refuseClient(r, w, clientID, code.String())
+		return l.refuseClient(r, w, clientID, code.String(), recordRefusal)
 	case wire == "invalid_grant":
 		l.refuse(r, w, http.StatusBadRequest, "invalid_grant", OutcomeExchangeGrantRefused, clientID, code.String())
 	case code.HTTPStatus() >= http.StatusInternalServerError || code == oauthceremony.CodeUnspecified:
@@ -204,7 +203,11 @@ func (l *TokenLane) refuseExchange(r *http.Request, w http.ResponseWriter, clien
 //
 // Это ЕДИНСТВЕННЫЙ путь отказа доказательства клиента, и он же — единственный,
 // что сообщает эндпоинту [clienttokenhttp.LaneProofRefused].
-func (l *TokenLane) refuseClient(r *http.Request, w http.ResponseWriter, clientID, why string) clienttokenhttp.LaneVerdict {
+func (l *TokenLane) refuseClient(r *http.Request, w http.ResponseWriter, clientID, why string, recordRefusal func() bool) clienttokenhttp.LaneVerdict {
+	if recordRefusal != nil && !recordRefusal() {
+		l.census.count(OutcomeExchangeUnavailable)
+		return clienttokenhttp.LaneProofRefused
+	}
 	w.Header().Set("WWW-Authenticate", `Basic realm="token"`)
 	l.refuse(r, w, http.StatusUnauthorized, "invalid_client", OutcomeExchangeClientRefused, clientID, why)
 	return clienttokenhttp.LaneProofRefused

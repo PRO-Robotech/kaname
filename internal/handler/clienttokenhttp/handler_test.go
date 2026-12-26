@@ -417,7 +417,8 @@ func TestF2_33_EveryAuthenticationRefusalLooksIdenticalAndEachHasItsOwnCounter(t
 			clientassertion.OutcomeUnsupportedGrantType,
 			clientassertion.OutcomeInFlightCeilingReached,
 			clientassertion.OutcomeClientPaceExceeded,
-			clientassertion.OutcomeSourceFailuresExceeded:
+			clientassertion.OutcomeSourceFailuresExceeded,
+			clientassertion.OutcomeQuotaUnavailable:
 			// Эти решаются ДО того, как клиент разрешён по реестру, и им
 			// положены свои стандартные коды — их проверяют пробы выше,
 			// pace_test.go и ceremony_pace_test.go (три отказа по темпу,
@@ -528,4 +529,74 @@ func errorCode(t *testing.T, body []byte) string {
 	s, _ := m["error"].(string)
 	require.NotEmpty(t, s, fmt.Sprintf("ответ обязан нести опознавательное слово: %s", body))
 	return s
+}
+
+type quotaProofWindow struct {
+	admitErr  error
+	recordErr error
+	records   int
+}
+
+func (p *quotaProofWindow) AdmitContext(context.Context, string) (time.Duration, bool, error) {
+	return 0, p.admitErr == nil, p.admitErr
+}
+
+func (p *quotaProofWindow) RecordContext(context.Context, string) error {
+	p.records++
+	return p.recordErr
+}
+
+func TestTokenSharedQuotaAvailability(t *testing.T) {
+	unavailable := errors.New("quota store unavailable")
+	for _, tc := range []struct {
+		name          string
+		form          url.Values
+		verifyOutcome clientassertion.Outcome
+		admitErr      error
+		recordErr     error
+		wantStatus    int
+		wantCode      string
+		wantRecords   int
+	}{
+		{name: "admission unavailable", form: goodForm(), admitErr: unavailable,
+			wantStatus: 503, wantCode: "temporarily_unavailable"},
+		{name: "client pace unavailable", form: goodForm(), verifyOutcome: clientassertion.OutcomeQuotaUnavailable,
+			wantStatus: 503, wantCode: "temporarily_unavailable"},
+		{name: "assertion refusal couldn't be recorded", form: goodForm(), verifyOutcome: clientassertion.OutcomeSignatureMismatch,
+			recordErr: unavailable, wantRecords: 1, wantStatus: 503, wantCode: "temporarily_unavailable"},
+		{name: "ceremony refusal couldn't be recorded", form: url.Values{"grant_type": {"authorization_code"}},
+			recordErr: unavailable, wantRecords: 1, wantStatus: 503, wantCode: "temporarily_unavailable"},
+		{name: "assertion refusal recorded", form: goodForm(), verifyOutcome: clientassertion.OutcomeSignatureMismatch,
+			wantRecords: 1, wantStatus: 401, wantCode: "invalid_client"},
+		{name: "ceremony refusal recorded", form: url.Values{"grant_type": {"authorization_code"}},
+			wantRecords: 1, wantStatus: 401, wantCode: "invalid_client"},
+		{name: "exchange accepted", form: goodForm(), wantStatus: 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proofs := &quotaProofWindow{admitErr: tc.admitErr, recordErr: tc.recordErr}
+			verifier := &stubVerifier{outcome: tc.verifyOutcome}
+			issuer := &stubIssuer{}
+			h, err := clienttokenhttp.NewHandler(clienttokenhttp.Config{
+				BodyCeiling: testBodyCeiling, InFlightCeiling: testInFlightCeiling, FailedProofs: proofs,
+				Source: peerHost, Logger: slog.New(slog.DiscardHandler), Ceremony: &ceremonyLane{},
+			}, verifier, issuer)
+			require.NoError(t, err)
+			rec := (stand{h: h, verifier: verifier, issuer: issuer}).post(t, tc.form)
+			require.Equal(t, tc.wantRecords, proofs.records)
+			require.Equal(t, tc.wantStatus, rec.Code)
+			if tc.wantStatus == 200 {
+				require.Contains(t, rec.Body.String(), `"access_token":"tok"`)
+				requireOnlyCounter(t, h, clientassertion.OutcomeAccepted, 1)
+				return
+			}
+			require.Equal(t, tc.wantCode, errorCode(t, rec.Body.Bytes()))
+			if tc.wantStatus == 503 {
+				require.Equal(t, "1", rec.Header().Get("Retry-After"))
+				requireOnlyCounter(t, h, clientassertion.OutcomeQuotaUnavailable, 1)
+			}
+			if tc.admitErr != nil {
+				require.Empty(t, verifier.seenRaw, "unavailable admission must stop before proof verification")
+			}
+		})
+	}
 }

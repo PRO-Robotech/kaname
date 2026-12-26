@@ -42,13 +42,12 @@
 // таблица занята ключами на пределе, — новый отказ не засчитывается, пока место
 // не освободит окно.
 //
-// # Величины — на процесс
-//
-// Окно живёт в памяти процесса: за балансировщиком из N реплик источнику
-// достаётся до N пределов. Величина объявляется в расчёте на реплику.
+// Window — локальная реализация. Производственный OAuth-эндпоинт использует
+// общее окно PostgreSQL (internal/oauthquota).
 package failurewindow
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -119,6 +118,18 @@ func newWindow(limit int, window time.Duration, now func() time.Time, budget int
 	}
 	return &Window{limit: limit, window: window, now: now, keys: make(map[string][]time.Time),
 		budget: budget, sweepAt: minSweepSize, sweptAt: now()}, nil
+}
+
+// AdmitContext implements the same quota contract as the PostgreSQL window.
+func (w *Window) AdmitContext(_ context.Context, key string) (time.Duration, bool, error) {
+	wait, ok := w.Admit(key)
+	return wait, ok, nil
+}
+
+// RecordContext records a completed proof outcome in process memory.
+func (w *Window) RecordContext(_ context.Context, key string) error {
+	w.Record(key)
+	return nil
 }
 
 // Admit отвечает, допущен ли ключ по счёту, набранному к этому моменту.

@@ -53,7 +53,7 @@ func TestKNPACE02_TokenEndpointTakesItsPaceFromTheSettings(t *testing.T) {
 // KN-PACE-02, точка авторизации: П4 и П5 берутся из настройки.
 func TestKNPACE02_AuthorizeEndpointTakesItsPaceFromTheSettings(t *testing.T) {
 	rule := issuingsource.New(grpcsrv.NewTrustDomain("kacho.cloud"), moduleidentity.Roster{})
-	got, err := ceremonyAuthorizePace(ceremonyPaceConfig(), rule, time.Now)
+	got, err := ceremonyAuthorizePace(ceremonyPaceConfig(), rule, time.Now, nil)
 	if err != nil {
 		t.Fatalf("сборка осей точки авторизации: %v", err)
 	}

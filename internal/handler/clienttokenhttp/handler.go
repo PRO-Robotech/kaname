@@ -79,7 +79,6 @@ import (
 	"github.com/PRO-Robotech/corelib/tokenpolicy"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/client_token"
 	"github.com/PRO-Robotech/kaname/internal/clientassertion"
-	"github.com/PRO-Robotech/kaname/internal/failurewindow"
 	"github.com/PRO-Robotech/kaname/internal/handler/methodrefusal"
 	"github.com/PRO-Robotech/kaname/internal/tokensigner"
 )
@@ -124,13 +123,13 @@ type Issuer interface {
 type CeremonyLane interface {
 	// Grants — виды выдачи, которые обслуживает полоса.
 	Grants() []string
-	// ServeGrant отвечает на запрос вида grant.
-	ServeGrant(w http.ResponseWriter, r *http.Request, grant string) LaneVerdict
+	// ServeGrant records a failed proof before writing its refusal. A false
+	// result means recordRefusal already wrote an availability response.
+	ServeGrant(w http.ResponseWriter, r *http.Request, grant string, recordRefusal func() bool) LaneVerdict
 }
 
-// LaneVerdict — что полоса церемонии сообщает эндпоинту о доказательстве
-// клиента. Судит по нему ось П3: засчитывается отказ доказательства клиента, а
-// не всякий отказ обмена (приёмка Р5).
+// LaneVerdict describes whether the ceremony lane rejected the client proof.
+// A completed proof refusal is counted against axis P3 (acceptance R5).
 type LaneVerdict uint8
 
 const (
@@ -141,6 +140,12 @@ const (
 	// LaneProofRefused — отвергнуто доказательство клиента: `invalid_client`.
 	LaneProofRefused
 )
+
+// FailedProofWindow counts completed client proof failures by source.
+type FailedProofWindow interface {
+	AdmitContext(context.Context, string) (time.Duration, bool, error)
+	RecordContext(context.Context, string) error
+}
 
 // Config — настройка эндпоинта.
 type Config struct {
@@ -167,7 +172,7 @@ type Config struct {
 	Ceremony CeremonyLane
 	// FailedProofs — окно отказов доказательства клиента на источник (П3).
 	// ОБЯЗАТЕЛЬНО: эндпоинт без него не решал бы П3 ни разу.
-	FailedProofs *failurewindow.Window
+	FailedProofs FailedProofWindow
 	// Source — адрес источника запроса по правилу Р7 (`issuingsource`).
 	// ОБЯЗАТЕЛЕН: ключ П3.
 	Source func(*http.Request) string
@@ -317,7 +322,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// (3а) П3 — отказы доказательства клиента с этого источника. Раньше
 	// потолка: источник, исчерпавший П3, места под потолком не занимает.
 	source := h.cfg.Source(r)
-	if after, ok := h.cfg.FailedProofs.Admit(source); !ok {
+	after, ok, err := h.cfg.FailedProofs.AdmitContext(r.Context(), source)
+	if err != nil {
+		h.refuseQuota(w, r, err)
+		return
+	}
+	if !ok {
 		h.count(clientassertion.OutcomeSourceFailuresExceeded)
 		writeRetryLater(w, after)
 		return
@@ -336,11 +346,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if ceremonyGrant {
-		// Полосы церемонии: доказательство клиента, обмен и счёт исходов — у
-		// полосы; об отказе доказательства она сообщает, и П3 его засчитывает.
-		if h.cfg.Ceremony.ServeGrant(w, r, grantType) == LaneProofRefused {
-			h.cfg.FailedProofs.Record(source)
-		}
+		h.cfg.Ceremony.ServeGrant(w, r, grantType, func() bool {
+			return h.recordFailedProof(w, r, source)
+		})
 		return
 	}
 
@@ -370,10 +378,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeRetryLater(w, res.RetryAfter)
 			return
 		}
-		h.refuse(r, res.Outcome, err)
-		if countsAgainstSource(res.Outcome) {
-			h.cfg.FailedProofs.Record(source)
+		if res.Outcome == clientassertion.OutcomeQuotaUnavailable {
+			h.refuseQuota(w, r, err)
+			return
 		}
+		if countsAgainstSource(res.Outcome) && !h.recordFailedProof(w, r, source) {
+			return
+		}
+		h.refuse(r, res.Outcome, err)
 		writeJSON(w, http.StatusUnauthorized, errorBody(res.PresenterResponse()))
 		return
 	}
@@ -443,6 +455,19 @@ func (h *Handler) authenticate(r *http.Request, grantType string) (clientasserti
 		}
 		return h.verifier.Verify(r.Context(), typeValues[0], assertionValues[0])
 	}
+}
+
+func (h *Handler) recordFailedProof(w http.ResponseWriter, r *http.Request, source string) bool {
+	if err := h.cfg.FailedProofs.RecordContext(r.Context(), source); err != nil {
+		h.refuseQuota(w, r, err)
+		return false
+	}
+	return true
+}
+
+func (h *Handler) refuseQuota(w http.ResponseWriter, r *http.Request, err error) {
+	h.refuse(r, clientassertion.OutcomeQuotaUnavailable, err)
+	writeCapacityTaken(w)
 }
 
 // countsAgainstSource — засчитывается ли отказ проверяющего в П3 (приёмка Р5).

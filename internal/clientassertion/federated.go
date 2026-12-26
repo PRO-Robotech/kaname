@@ -91,7 +91,7 @@ func (v *Verifier) VerifyFederated(ctx context.Context, raw string) (Result, err
 
 	// (4а) Темп ЗАЯВЛЕННОЙ пары — до перечня доверия (kaname#315): тот же довод,
 	// что на полосе клиента.
-	return v.paced(paceKeyFederated(issuer, subject), func() (Result, error) {
+	return v.paced(ctx, paceKeyFederated(issuer, subject), func() (Result, error) {
 		return v.verifyTrusted(ctx, raw, alg, issuer, subject, claims)
 	})
 }

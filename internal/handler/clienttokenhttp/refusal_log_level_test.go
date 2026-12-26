@@ -30,6 +30,7 @@ func TestRefusal_OneRecordOfTheDeclaredLevelPerOutcome(t *testing.T) {
 	ourSide := map[clientassertion.Outcome]bool{
 		clientassertion.OutcomeRegistryUnavailable:    true,
 		clientassertion.OutcomeReplayStoreUnavailable: true,
+		clientassertion.OutcomeQuotaUnavailable:       true,
 		clientassertion.OutcomeRevocationCheckFailed:  true,
 		clientassertion.OutcomeIssuanceFailed:         true,
 	}
@@ -78,7 +79,11 @@ func TestRefusal_OneRecordOfTheDeclaredLevelPerOutcome(t *testing.T) {
 			require.NoError(t, err)
 			s := stand{h: h, verifier: v, issuer: i}
 			rec := s.post(t, goodForm())
-			require.Equal(t, 401, rec.Code, "исход %s обязан быть отказом аутентификации", o)
+			status := 401
+			if o == clientassertion.OutcomeQuotaUnavailable {
+				status = 503
+			}
+			require.Equal(t, status, rec.Code, "ответ для исхода %s", o)
 
 			var lines []string
 			for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {

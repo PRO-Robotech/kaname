@@ -85,7 +85,7 @@ func post(t *testing.T, lane *TokenLane, form url.Values, basic []string) *httpt
 		t.Fatalf("разбор формы: %v", err)
 	}
 	rec := httptest.NewRecorder()
-	lane.ServeGrant(rec, req, form.Get("grant_type"))
+	lane.ServeGrant(rec, req, form.Get("grant_type"), nil)
 	return rec
 }
 

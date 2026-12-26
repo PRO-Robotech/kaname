@@ -179,7 +179,7 @@ func (l *ceremonyLane) Grants() []string {
 	return []string{"authorization_code", "refresh_token"}
 }
 
-func (l *ceremonyLane) ServeGrant(w http.ResponseWriter, r *http.Request, grant string) clienttokenhttp.LaneVerdict {
+func (l *ceremonyLane) ServeGrant(w http.ResponseWriter, r *http.Request, grant string, recordRefusal func() bool) clienttokenhttp.LaneVerdict {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.calls++
@@ -187,6 +187,9 @@ func (l *ceremonyLane) ServeGrant(w http.ResponseWriter, r *http.Request, grant 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	if r.PostForm.Get("client_id") != "C" || r.PostForm.Get("client_secret") != "s" {
+		if !recordRefusal() {
+			return clienttokenhttp.LaneProofRefused
+		}
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = io.WriteString(w, `{"error":"invalid_client"}`)
 		return clienttokenhttp.LaneProofRefused

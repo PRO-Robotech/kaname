@@ -37,14 +37,12 @@
 // уборки идёт, когда таблица удвоилась с прошлого прохода либо горизонт
 // прошёл, поэтому в таблице живут только обменивавшиеся за последний горизонт.
 //
-// # Величина — на процесс
-//
-// Ведро живёт в памяти процесса. Несколько реплик за балансировщиком дают
-// клиенту до «темп × число реплик»: величина объявляется в расчёте на реплику,
-// и это сказано в описании ручки.
+// Pace — локальная реализация. Производственные OAuth-эндпоинты используют
+// общее ведро PostgreSQL (internal/oauthquota).
 package exchangepace
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sync"
@@ -95,6 +93,13 @@ func New(perSec int, now func() time.Time) (*Pace, error) {
 		sweepAt:  minSweepSize,
 		sweptAt:  now(),
 	}, nil
+}
+
+// ReserveContext implements the same quota contract as the PostgreSQL
+// limiter. Local budgeting performs no blocking I/O.
+func (p *Pace) ReserveContext(_ context.Context, key string) (func(), time.Duration, bool, error) {
+	refund, wait, ok := p.Reserve(key)
+	return refund, wait, ok, nil
 }
 
 // Reserve списывает один обмен по ключу.

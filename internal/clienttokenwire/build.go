@@ -42,6 +42,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/exchangepace"
 	"github.com/PRO-Robotech/kaname/internal/failurewindow"
 	"github.com/PRO-Robotech/kaname/internal/handler/clienttokenhttp"
+	"github.com/PRO-Robotech/kaname/internal/oauthquota"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/revocationpolicy"
 )
@@ -83,15 +84,18 @@ type BuildConfig struct {
 	// вешает горутину навсегда, и горутины копятся до исчерпания процесса —
 	// то есть отказ приходит не туда, где причина.
 	PeerTimeout time.Duration
+	// Quotas binds the endpoint to PostgreSQL in production. Local fixtures
+	// can omit it and supply an in-process clock.
+	Quotas *oauthquota.Store
 	// ExchangesPerClientPerSec — темп обменов в секунду на идентификатор
-	// клиента, на процесс (kaname#315). Судится проверяющим по заявленному
+	// клиента (kaname#315). Судится проверяющим по заявленному
 	// идентификатору ДО реестра; тратят его только принятые предъявления.
 	ExchangesPerClientPerSec int
 	// InFlightCeiling — потолок одновременных обменов на процесс, все четыре
 	// вида выдачи (П1, kaname#315).
 	InFlightCeiling int
 	// FailedProofsPerSource и FailedProofWindow — ось П3: неудавшихся
-	// доказательств клиента за скользящее окно на источник, на процесс.
+	// доказательств клиента за скользящее окно на источник.
 	FailedProofsPerSource int
 	FailedProofWindow     time.Duration
 	// Source — адрес источника запроса по правилу Р7 (`issuingsource`): ключ
@@ -117,7 +121,7 @@ func New(
 	if err != nil {
 		return nil, err
 	}
-	failedProofs, err := failurewindow.New(cfg.FailedProofsPerSource, cfg.FailedProofWindow, cfg.Clock)
+	failedProofs, err := failedProofWindow(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -180,12 +184,18 @@ func Prepare(cfg BuildConfig, clients clientassertion.ClientResolver,
 
 	// Темп строится ЗДЕСЬ, одним экземпляром на эндпоинт: обе полосы
 	// проверяющего списывают из него, и второй экземпляр удвоил бы темп.
-	pace, err := exchangepace.New(cfg.ExchangesPerClientPerSec, cfg.Clock)
+	var pace clientassertion.ExchangePace
+	var err error
+	if cfg.Quotas == nil {
+		pace, err = exchangepace.New(cfg.ExchangesPerClientPerSec, cfg.Clock)
+	} else {
+		pace, err = cfg.Quotas.ClientPace(cfg.ExchangesPerClientPerSec)
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("clienttokenwire: pace: %w", err)
 	}
 	// Окно П3 — тоже одно на эндпоинт: его делят все четыре вида выдачи.
-	_, err = failurewindow.New(cfg.FailedProofsPerSource, cfg.FailedProofWindow, cfg.Clock)
+	_, err = failedProofWindow(cfg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("clienttokenwire: failed-proof window per source: %w", err)
 	}
@@ -226,6 +236,13 @@ func Prepare(cfg BuildConfig, clients clientassertion.ClientResolver,
 	}
 
 	return verifier, issue, nil
+}
+
+func failedProofWindow(cfg BuildConfig) (clienttokenhttp.FailedProofWindow, error) {
+	if cfg.Quotas != nil {
+		return cfg.Quotas.FailedProofs(cfg.FailedProofsPerSource, cfg.FailedProofWindow)
+	}
+	return failurewindow.New(cfg.FailedProofsPerSource, cfg.FailedProofWindow, cfg.Clock)
 }
 
 // FromPool собирает эндпоинт от пула: реестр, способный к утверждению,

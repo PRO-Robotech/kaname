@@ -125,6 +125,8 @@ const (
 	// аутентификации держится для исходов, наступающих ПОСЛЕ обращения к
 	// реестру, а этот наступает до него.
 	OutcomeClientPaceExceeded Outcome = "client-pace-exceeded"
+	// OutcomeQuotaUnavailable means the endpoint could not check or record a shared limit.
+	OutcomeQuotaUnavailable Outcome = "quota-unavailable"
 
 	// Исходы ниже производит НЕ проверяющий, а эндпоинт и выдача. Они живут в
 	// этом же закрытом словаре намеренно: перечень исходов есть перечень
@@ -215,6 +217,7 @@ func Outcomes() []Outcome {
 		OutcomeRegistryUnavailable,
 		OutcomeReplayStoreUnavailable,
 		OutcomeClientPaceExceeded,
+		OutcomeQuotaUnavailable,
 		OutcomeMethodNotAllowed,
 		OutcomeBodyAboveCeiling,
 		OutcomeMalformedRequest,
@@ -243,7 +246,7 @@ func Outcomes() []Outcome {
 // предъявителя, пока его не назовут здесь.
 func OurSide(o Outcome) bool {
 	switch o {
-	case OutcomeRegistryUnavailable, OutcomeReplayStoreUnavailable,
+	case OutcomeRegistryUnavailable, OutcomeReplayStoreUnavailable, OutcomeQuotaUnavailable,
 		OutcomeRevocationCheckFailed, OutcomeIssuanceFailed:
 		return true
 	}
@@ -351,7 +354,7 @@ type ReplayGuard interface {
 // только принятые предъявления, и назвавший чужой идентификатор без его ключа
 // чужой темп не расходует.
 type ExchangePace interface {
-	Reserve(key string) (refund func(), retryAfter time.Duration, ok bool)
+	ReserveContext(ctx context.Context, key string) (refund func(), retryAfter time.Duration, ok bool, err error)
 }
 
 // Verifier — проверяющий утверждение клиента.
@@ -486,7 +489,7 @@ func (v *Verifier) Verify(ctx context.Context, assertionType, raw string) (Resul
 	// (7а) Темп ЗАЯВЛЕННОГО идентификатора — до реестра (kaname#315). Всё, что
 	// ниже, обращается к хранилищам и сверяет подпись; темп стоит перед этим,
 	// потому что бережёт именно это.
-	return v.paced(paceKeyClient(issuer), func() (Result, error) {
+	return v.paced(ctx, paceKeyClient(issuer), func() (Result, error) {
 		return v.verifyRegistered(ctx, raw, alg, issuer, claims)
 	})
 }
@@ -562,8 +565,11 @@ func (v *Verifier) verifyRegistered(
 //
 // Исход отказа по темпу не зависит от того, есть ли идентификатор в реестре:
 // реестр на этом шаге ещё не спрошен.
-func (v *Verifier) paced(key string, rest func() (Result, error)) (Result, error) {
-	refund, wait, ok := v.pace.Reserve(key)
+func (v *Verifier) paced(ctx context.Context, key string, rest func() (Result, error)) (Result, error) {
+	refund, wait, ok, err := v.pace.ReserveContext(ctx, key)
+	if err != nil {
+		return refuse(OutcomeQuotaUnavailable, "exchange quota: %v", err)
+	}
 	if !ok {
 		res, err := refuse(OutcomeClientPaceExceeded, "exchange pace of the claimed identifier is exhausted")
 		res.RetryAfter = wait
