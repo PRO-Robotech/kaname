@@ -2,6 +2,14 @@
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
 SET LOCAL ROLE kaname_migrator;
+-- Changing the fixture binding deadline participates in the Gen1 writer
+-- protocol. Enter before any DDL or DML and keep the effective role until commit.
+DO $entry$
+BEGIN
+    PERFORM kaname.authority_installation_enter_v2('binding');
+END;
+$entry$;
+
 CREATE SCHEMA kind_aa_fixture;
 CREATE TABLE kind_aa_fixture.target (
     purpose text PRIMARY KEY,
@@ -15,7 +23,6 @@ CREATE TABLE kind_aa_fixture.target (
     recoveries bigint,
     event_id bigint
 );
-RESET ROLE;
 
 -- These grants and their audit were created by the real login-lane API.
 -- Reserve only work for those isolated objects. The fixture never records a
@@ -85,7 +92,6 @@ BEGIN
 END;
 $fixture$;
 
-SET LOCAL ROLE kaname_migrator;
 CREATE VIEW kind_aa_fixture.pending AS
 SELECT jsonb_build_object(
     'work', (SELECT jsonb_build_object('binding',w.binding_id,'completed',w.completed,'lease',w.lease_token,
@@ -160,4 +166,3 @@ SELECT
             FROM kaname.audit_outbox a WHERE a.event_type='iam.access_binding.revoked'
             AND a.event_payload->>'binding_id'=f.binding_id)
     ) AS verified;
-RESET ROLE;
