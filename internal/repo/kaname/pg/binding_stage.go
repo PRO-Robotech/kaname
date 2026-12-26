@@ -231,7 +231,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	// The completed snapshot includes the SQL owner's verification of the full
 	// program. A global sweep with an empty program has no rows to apply. Local
 	// mirror programs can still initialize policy epochs during writer admission.
-	if mode == bindingStageSweep && stage.global && stage.sequence != nil && !stage.hasCommands {
+	if mode == bindingStageSweep && stage.global && stage.sequence != nil && !stage.hasCommands && !stage.sequence.registrationDeltaReady {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -280,6 +280,12 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		defer cancel()
 		_ = w.Rollback(cleanup)
 	}()
+	// The owner can advance a queued direct project snapshot across sealed
+	// fresh registrations, while retaining their missing work for follow-on.
+	encoded, err = stage.sequence.rebaseRegistrationDelta(ctx, w.tx, encoded)
+	if err != nil {
+		return err
+	}
 	// Epoch locks закрывают legacy source writes даже в prepared/compatibility.
 	// Время решения берётся ПОСЛЕ их ожидания, не из snapshot либо начала TX.
 	at, err := lockBindingStageEpoch(ctx, w.tx, accounts, encoded)

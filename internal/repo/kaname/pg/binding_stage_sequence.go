@@ -24,12 +24,14 @@ type bindingSequenceCoordinate struct {
 	Commands []reconcile.BindingCommand `json:"commands"`
 }
 type bindingSequenceCapture struct {
-	parents                *resourceParentCapture
-	binding                domain.AccessBindingID
-	converge               bool
-	coordinates            []bindingSequenceCoordinate
-	rejectionBatchCapable  bool
-	rejectionBatchPrepared bool
+	parents                  *resourceParentCapture
+	binding                  domain.AccessBindingID
+	converge                 bool
+	coordinates              []bindingSequenceCoordinate
+	rejectionBatchCapable    bool
+	rejectionBatchPrepared   bool
+	registrationDeltaCapable bool
+	registrationDeltaReady   bool
 }
 
 func (s *bindingSequenceCapture) captureCarrier(ctx context.Context) error {
@@ -43,7 +45,10 @@ func (s *bindingSequenceCapture) captureCarrier(ctx context.Context) error {
 		return err
 	}
 	if b := out.bindings[string(s.binding)]; b.Scope == domain.ScopeProject && b.ResourceType == "project" {
-		return s.findRejectionBatchCapability(ctx)
+		if err := s.findRejectionBatchCapability(ctx); err != nil {
+			return err
+		}
+		return s.findRegistrationDeltaCapability(ctx)
 	}
 	return nil
 }
@@ -121,7 +126,16 @@ func (s *bindingSequenceCapture) verifySnapshot(ctx context.Context, accounts []
 		return err
 	}
 	var rows, reads int
-	if err = s.parents.tx.QueryRow(ctx, `SELECT logical_rows,logical_reads FROM kaname.authority_binding_stage_sequence_capture_v3($1::jsonb,$2::text[],$3::jsonb,$4,$5)`, payload, accounts, encoded, s.parents.source.budget.RemainingRows(), s.parents.source.budget.RemainingReads()).Scan(&rows, &reads); err != nil {
+	budget := s.parents.source.budget
+	if s.registrationDeltaCapable && accounts == nil {
+		err = s.parents.tx.QueryRow(ctx, `SELECT logical_rows,logical_reads,delta_ready
+    FROM kaname.authority_binding_stage_capture_delta_v1($1::jsonb,$2::text[],$3::jsonb,$4,$5)`,
+			payload, accounts, encoded, budget.RemainingRows(), budget.RemainingReads()).Scan(&rows, &reads, &s.registrationDeltaReady)
+	} else {
+		err = s.parents.tx.QueryRow(ctx, `SELECT logical_rows,logical_reads FROM kaname.authority_binding_stage_sequence_capture_v3($1::jsonb,$2::text[],$3::jsonb,$4,$5)`,
+			payload, accounts, encoded, budget.RemainingRows(), budget.RemainingReads()).Scan(&rows, &reads)
+	}
+	if err != nil {
 		return err
 	}
 	if err = chargeNativePolicyBudget(s.parents.source.budget, rows, reads); err != nil {
