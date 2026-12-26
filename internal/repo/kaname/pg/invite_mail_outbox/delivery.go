@@ -45,7 +45,12 @@ const (
 
 var ErrDeliveryClaimLost = errors.New("invite mail: delivery claim is no longer current")
 
+// ErrDeliveryClaimContended means the selection budget ended as a candidate became unavailable.
+var ErrDeliveryClaimContended = errors.New("invite mail: claim candidate became unavailable")
+
 const DeliveryPartitionColumn = "resource_id"
+
+const maxClaimSelections = 4
 
 type DeliveryQueue struct {
 	pool        *pgxpool.Pool
@@ -80,6 +85,18 @@ const deliveryCandidateSQL = `
 // Claim commits before handing any mail to the transport. The protocol row
 // locks a transition only for this database transaction, never for SMTP.
 func (q *DeliveryQueue) Claim(ctx context.Context, lease time.Duration, domain string) (*DeliveryClaim, error) {
+	for range maxClaimSelections {
+		claim, err := q.claimCandidate(ctx, lease, domain)
+		if !errors.Is(err, ErrDeliveryClaimContended) {
+			return claim, err
+		}
+		// A concurrent claim committed after the selection snapshot. Start a
+		// fresh transaction so the previous recipient's row stays unlocked.
+	}
+	return nil, ErrDeliveryClaimContended
+}
+
+func (q *DeliveryQueue) claimCandidate(ctx context.Context, lease time.Duration, domain string) (*DeliveryClaim, error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -114,7 +131,7 @@ func (q *DeliveryQueue) Claim(ctx context.Context, lease time.Duration, domain s
 		RETURNING message_key::text,message_domain,message_date,lease_token::text`, claim.ID, domain, lease.Seconds()).
 		Scan(&claim.MessageKey, &claim.MessageDomain, &claim.MessageDate, &claim.Token)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return nil, ErrDeliveryClaimContended
 	}
 	if err != nil {
 		return nil, err

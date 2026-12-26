@@ -48,37 +48,51 @@ func (w *Worker) poll(ctx context.Context) {
 	tick := time.NewTicker(w.config.PollInterval)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		if w.DeliverOne(ctx) {
+		moved, contended := w.deliverOne(ctx)
+		if moved {
 			continue
+		}
+		wake := tick.C
+		if contended {
+			wake = time.After(claimContentionDelay)
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-wake:
 		}
 	}
 }
 
 const (
-	databaseTimeout = 2 * time.Second
-	redriveDelay    = 5 * time.Minute
+	databaseTimeout      = 2 * time.Second
+	claimContentionDelay = 25 * time.Millisecond
+	redriveDelay         = 5 * time.Minute
 )
 
 // DeliverOne attempts one ready intent. The timeout starts before claim to
 // keep a delayed worker's SMTP deadline strictly inside its database lease.
 func (w *Worker) DeliverOne(ctx context.Context) bool {
+	moved, _ := w.deliverOne(ctx)
+	return moved
+}
+
+func (w *Worker) deliverOne(ctx context.Context) (moved, contended bool) {
 	start := time.Now()
 	claimCtx, stopClaim := context.WithTimeout(ctx, databaseTimeout)
 	claim, err := w.queue.Claim(claimCtx, w.config.ApplyTimeout+2*databaseTimeout, w.domain)
 	stopClaim()
+	if errors.Is(err, invite_mail_outbox.ErrDeliveryClaimContended) {
+		return false, true
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			w.logger.WarnContext(ctx, "invite mail claim failed", slog.Any("err", err))
 		}
-		return false
+		return false, false
 	}
 	if claim == nil {
-		return false
+		return false, false
 	}
 
 	applyCtx, stopApply := context.WithDeadline(ctx, start.Add(w.config.ApplyTimeout))
@@ -88,7 +102,7 @@ func (w *Worker) DeliverOne(ctx context.Context) bool {
 	defer stopAck()
 	if err := w.queue.Finish(ackCtx, *claim, outcome, delay); err != nil {
 		w.logger.WarnContext(ackCtx, "invite mail outcome could not be recorded", slog.Int64("id", claim.ID), slog.Any("err", err))
-		return false
+		return false, false
 	}
 	if outcome == invite_mail_outbox.DeliveryObsolete {
 		w.logger.InfoContext(ackCtx, "recovery mail skipped because its code is no longer usable", slog.Int64("id", claim.ID))
@@ -96,7 +110,7 @@ func (w *Worker) DeliverOne(ctx context.Context) bool {
 		w.logger.WarnContext(ackCtx, "invite mail delivery deferred", slog.Int64("id", claim.ID),
 			slog.Int("attempt", claim.Attempts), slog.Duration("retry_after", delay), slog.Bool("terminal", outcome == invite_mail_outbox.DeliveryInvalid))
 	}
-	return true
+	return true, false
 }
 
 func (w *Worker) applyClaim(ctx context.Context, claim invite_mail_outbox.DeliveryClaim) (invite_mail_outbox.DeliveryOutcome, time.Duration) {

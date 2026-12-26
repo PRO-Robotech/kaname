@@ -20,7 +20,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var ErrClaimLost = errors.New("audit: claim is no longer current")
+var (
+	ErrClaimLost      = errors.New("audit: claim is no longer current")
+	errClaimContended = errors.New("audit: claim candidate already leased")
+)
+
+const (
+	maxClaimSelections   = 4
+	claimContentionDelay = 25 * time.Millisecond
+)
 
 type Worker struct {
 	pool *pgxpool.Pool
@@ -38,17 +46,20 @@ func New(pool *pgxpool.Pool, sink audit.Sink, logger *slog.Logger) (*Worker, err
 func (w *Worker) Run(ctx context.Context) error {
 	for ctx.Err() == nil {
 		moved, err := w.DeliverOne(ctx)
-		if err != nil && ctx.Err() == nil {
+		delay := 5 * time.Second
+		switch {
+		case errors.Is(err, errClaimContended):
+			delay = claimContentionDelay
+		case err != nil && ctx.Err() == nil:
 			// Do not log event payloads, SQL parameters or raw sink errors.
 			w.log.Warn("audit delivery interrupted", "claim_lost", errors.Is(err, ErrClaimLost))
-		}
-		if moved && err == nil {
+		case moved && err == nil:
 			continue
 		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(5 * time.Second):
+		case <-time.After(delay):
 		}
 	}
 	return nil
@@ -96,12 +107,30 @@ func (w *Worker) DeliverOne(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// claim handles an append-only stream. See commutativeDrainExempt in
-// internal/check/drain_order_declared_test.go for the ordering contract.
-// Lock protocol → event → attempt. A new snapshot after the gate and the
-// conflict predicate on the attempt protect a concurrent lease takeover.
-// Marking the local generation requires the database's legacy fence.
 func (w *Worker) claim(ctx context.Context) (*attempt, error) {
+	for range maxClaimSelections {
+		a, err := w.claimCandidate(ctx)
+		switch {
+		case err == nil:
+			return a, nil
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil, nil
+		case errors.Is(err, errClaimContended):
+			// A peer can commit its lease between the selection snapshot and
+			// the row lock. Re-select after releasing every lock on that event.
+			continue
+		default:
+			return nil, fmt.Errorf("claim audit delivery: %w", err)
+		}
+	}
+	return nil, errClaimContended
+}
+
+// Lock protocol → event → attempt. Selecting the event and reserving the
+// attempt together keeps the source lock brief when the lease is already live.
+// See commutativeDrainExempt in internal/check/drain_order_declared_test.go
+// for the ordering contract of this append-only stream.
+func (w *Worker) claimCandidate(ctx context.Context) (*attempt, error) {
 	var a attempt
 	err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `WITH protocol AS MATERIALIZED (
@@ -110,30 +139,35 @@ func (w *Worker) claim(ctx context.Context) (*attempt, error) {
 			return err
 		}
 		err := tx.QueryRow(ctx, `
-            SELECT a.id,a.event_type,a.created_at,a.attempts,a.next_attempt_at,a.last_error,
-                to_jsonb(a)-ARRAY['id','event_type','created_at','status','attempts','next_attempt_at','sent_at','last_error']
-            FROM kaname.audit_outbox a
-            WHERE a.sent_at IS NULL AND a.status='pending' AND a.next_attempt_at<=statement_timestamp()
-              AND NOT EXISTS (SELECT FROM kaname.audit_delivery d
-                  WHERE d.event_id=a.id AND d.lease_until>statement_timestamp())
-            ORDER BY a.created_at,a.id LIMIT 1 FOR UPDATE OF a SKIP LOCKED`).
-			Scan(&a.record.ID, &a.record.EventType, &a.record.CreatedAt, &a.attempts, &a.due, &a.lastError, &a.fields)
+			WITH candidate AS MATERIALIZED (
+				SELECT a.id,a.event_type,a.created_at,a.attempts,a.next_attempt_at,a.last_error,
+					to_jsonb(a)-ARRAY['id','event_type','created_at','status','attempts','next_attempt_at','sent_at','last_error'] AS fields
+				FROM kaname.audit_outbox a
+				WHERE a.sent_at IS NULL AND a.status='pending' AND a.next_attempt_at<=statement_timestamp()
+				  AND NOT EXISTS (SELECT FROM kaname.audit_delivery d
+					  WHERE d.event_id=a.id AND d.lease_until>statement_timestamp())
+				ORDER BY a.created_at,a.id LIMIT 1 FOR UPDATE OF a SKIP LOCKED
+			), claimed AS (
+				INSERT INTO kaname.audit_delivery AS d(event_id,generation,lease_token,lease_until)
+				SELECT id,$1,gen_random_uuid(),clock_timestamp()+interval '30 seconds' FROM candidate
+				ON CONFLICT(event_id) DO UPDATE SET generation=excluded.generation,
+					lease_token=excluded.lease_token,lease_until=excluded.lease_until
+				WHERE d.lease_until<=clock_timestamp()
+				RETURNING event_id,lease_token::text
+			)
+			SELECT c.id,c.event_type,c.created_at,c.attempts,c.next_attempt_at,c.last_error,c.fields,coalesce(d.lease_token,'')
+			FROM candidate c LEFT JOIN claimed d ON d.event_id=c.id`, a.generation).
+			Scan(&a.record.ID, &a.record.EventType, &a.record.CreatedAt, &a.attempts, &a.due, &a.lastError, &a.fields, &a.token)
 		if err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `
-            INSERT INTO kaname.audit_delivery AS d(event_id,generation,lease_token,lease_until)
-            VALUES ($1,$2,gen_random_uuid(),clock_timestamp()+interval '30 seconds')
-            ON CONFLICT(event_id) DO UPDATE SET generation=excluded.generation,
-                lease_token=excluded.lease_token,lease_until=excluded.lease_until
-            WHERE d.lease_until<=clock_timestamp()
-            RETURNING lease_token::text`, a.record.ID, a.generation).Scan(&a.token)
+		if a.token == "" {
+			return errClaimContended
+		}
+		return nil
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
 	if err != nil {
-		return nil, fmt.Errorf("claim audit delivery: %w", err)
+		return nil, err
 	}
 	return &a, nil
 }

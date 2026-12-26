@@ -1872,6 +1872,8 @@ jobs:
             TestDeliveryProtocolFreshRuntimeAccess \
             TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip \
             TestLeasedAuditReleasesPoolAndDistributesEvents \
+            TestLeasedAuditClaimContinuesAfterStaleSnapshot \
+            TestLeasedInviteMailClaimContinuesAfterStaleSnapshot \
             TestLeasedAuditRejectsStaleResultsAndReplaysByEventID \
             TestLeasedAuditRetryIsolationAndAtomicRollback \
             TestLeasedAuditRollbackProtectsOutstandingAttempts
