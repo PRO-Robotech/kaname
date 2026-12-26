@@ -32,13 +32,52 @@ def own_job():
     return workflow["jobs"]["chart-own"]
 
 
+def required_active_active_report_upload(job):
+    name = "kaname-active-active-${{ github.sha }}"
+    uploads = [step for step in job["steps"] if step.get("with", {}).get("name") == name]
+    assert len(uploads) == 1
+    upload = uploads[0]
+    assert upload["if"] == "matrix.half == 'keys'" and not upload.get("continue-on-error")
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["path"] == "${{ runner.temp }}/kaname-active-active.json"
+    assert upload["with"]["if-no-files-found"] == "error"
+    return upload
+
+
+@pytest.mark.parametrize("gate", [False, "matrix.half == 'keys' && false"])
+def test_active_active_rejects_disabled_report_publication(own_job, gate):
+    mutated = deepcopy(own_job)
+    required_active_active_report_upload(mutated)["if"] = gate
+    with pytest.raises(AssertionError):
+        required_active_active_report_upload(mutated)
+
+
 def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     def jobs(name):
         return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())["jobs"]
 
     parent = jobs("e2e-newman.yml")
+    image_job = parent["operator-images"]
+    assert image_job["uses"] == "./.github/workflows/kaname-operator-images.yml"
+    assert image_job["needs"] == ["changes"]
+    assert image_job["if"] == (
+        "${{ !cancelled() && (inputs.operator_only || (needs.changes.result == 'success' && "
+        "(needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), "
+        "'operator-images')))) }}"
+    )
     assert parent["operator-kind"]["with"]["images_ready"] is True
-    assert set(jobs("kaname-operator-images.yml")) == {"build"}
+    build_jobs = jobs("kaname-operator-images.yml")
+    assert set(build_jobs) == {"build"}
+    build = build_jobs["build"]
+    assert "if" not in build and "strategy" not in build
+    checks = [step for step in build["steps"] if step.get("id") == "active-active-workflow-tests"]
+    assert len(checks) == 1
+    check = checks[0]
+    assert "if" not in check and not check.get("continue-on-error")
+    assert check["run"].splitlines()[-1] == (
+        '"$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pytest -q -p no:cacheprovider '
+        "tests/newman/scripts/own_collections_test.py"
+    )
     kind = jobs("kaname-operator-e2e.yml")
     assert set(kind) == {"build", "kubernetes"}
     assert kind["build"]["if"] == "${{ !inputs.images_ready }}"
@@ -515,6 +554,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                      "TestBindingWorkEventPreservesFailureCooldown", "TestBindingWorkPassPreservesFailureCooldown",
                      "TestBindingDependentProgressAfterRetryExhaustion",
                      "TestBindingTimerRecordsOnlyAllowlistedErrorCategories", "TestBindingFailureObservationCategories",
+                     "TestBindingObservationEvidenceIntegrity",
                      "TestBindingStageCleanupWriter", "TestBindingStageCleanupSavepoint"):
         assert expected in postgres["run"].split("pattern=", 1)[0].split()
     assert "for pass in sweep converge" in postgres["run"]
@@ -545,20 +585,50 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "'--- SKIP:'" in postgres["run"]
     assert '--- PASS: $name (' in postgres["run"]
     load = required("operator/test/kind/product.sh binding-distribution")
-    assert load["run"].splitlines()[0] == "operator/test/kind/product.sh binding-distribution"
-    assert "python3 -B .github/scripts/active-active-report.py" in load["run"]
+    assert load["run"].splitlines() == [
+        "operator/test/kind/product.sh binding-distribution",
+        "python3 -B .github/scripts/active-active-report.py \\",
+        '  "$KANAME_KIND_WORKDIR/binding-results.json" "$RUNNER_TEMP/kaname-active-active.json"',
+    ]
     assert 'public_quotas(checkout, read("binding-quota.json"))' in (ROOT / ".github/scripts/active-active-report.py").read_text()
     distribution = (ROOT / "operator/test/kind/binding-distribution.sh").read_text()
+    assert distribution.index("binding_active start-census || exit 1") < distribution.index(
+        "binding_scale 3 || exit 1") < distribution.index("binding_clients_start || exit 1") < distribution.index(
+        "binding_active verify || exit 1")
+    assert "binding_active stop-census || status=1" in distribution
+    active = (ROOT / "operator/test/kind/binding-active.py").read_text()
+    assert active.index('tooling("window-check").check(site)') < active.index('tooling("window").install(site)')
+    assert 'tooling("window").cleanup(site)' in active and 'tooling("window").collect(' in active
+    publisher = (ROOT / ".github/scripts/active-active-report.py").read_text()
+    assert "report.update(checked_evidence(read, metrics, rates, database, checkout))" in publisher
+    assert 'cohort.check_baseline(baseline, read("binding-original-28.json")' in publisher
+    assert 'cohort.link_baseline(baseline, measurements)' in publisher
+    assert 'interrupt.run(' in active
     for command in ("binding_quota_start", "binding_quota_signal before-replacement",
                     "binding_quota_signal after-replacement", "binding_quota_finish"):
         assert command in distribution
     history = required(".github/scripts/stand-operator.sh verify-binding-history")
-    [upload] = [s for s in steps if s.get("with", {}).get("name") == "kaname-active-active-${{ github.sha }}"]
-    assert upload["if"] == "matrix.half == 'keys'" and not upload.get("continue-on-error")
-    assert upload["with"]["if-no-files-found"] == "error"
+    upload = required_active_active_report_upload(own_job)
     assert steps.index(postgres) < steps.index(history) < steps.index(load) < steps.index(upload)
     fixture = (ROOT / ".github/scripts/stand-operator.sh").read_text()
-    assert fixture.index("seed_stored_value.py") < fixture.index('python3 -B "$ROOT/operator/test/kind/binding-baseline.py"') < fixture.index("seed_mail_pace.py")
+    assert fixture.index("seed_stored_value.py") < fixture.index('python3 -B "$ROOT/operator/test/kind/binding-baseline.py"') < fixture.index(
+        "measure_binding_throughput", fixture.index("seed_stored_value.py")) < fixture.index("seed_mail_pace.py")
+    assert "product binding-throughput" in fixture
+    assert 'history=(--early-history-workdir "$WORK")' in fixture
+    measured, window = distribution.split("binding_distribution() (", 1)
+    assert measured.index("binding_throughput() (") < measured.index("for count in 1 3 5; do") < measured.index(
+        'binding_active benchmark "$count" || exit 1') < measured.index("binding_scale 1 || exit 1")
+    assert measured.count('binding_history_follow "$census" || exit 1') == 2
+    assert measured.index("binding_scale 1 || exit 1") < measured.index("binding_history_finish || exit 1")
+    replacement_probe = '  binding_probe_pods --replacement "${replacement_pods[@]}" > "$work/binding-probe-replacement.json" || exit 1'
+    assert window.splitlines().count(replacement_probe) == 1
+    assert window.index('replacement=$(binding_active interrupt) || exit 1') < window.index(replacement_probe) < window.index(
+        'binding_quota_signal after-replacement || exit 1') < window.index("binding_clients_wait")
+    assert 'options+=(--revoked-binding-state "$binding_private/selector.json")' in measured
+    assert '> "$work/binding-delete.json" || return 1' in measured
+    assert window.index("binding_clients_wait") < window.index(
+        'binding_start_rights "$environment" delete || exit 1') < window.index("binding_scale 1 || exit 1")
+    assert "--deleted-binding-state" in distribution and "drain.before_scale(site, deleted_binding=" in active
     [seed] = [s for s in steps if ".github/scripts/stand-operator.sh seed-stored-value" in s.get("run", "")]
     assert not seed.get("if") and not seed.get("continue-on-error")
     entry = required("python3 -B operator/test/kind/binding-baseline.py --entry", "entry")

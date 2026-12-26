@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -52,4 +53,148 @@ func TestBindingFailureObservationCategories(t *testing.T) {
 	require.Equal(t, map[string]int{"global": 1, "snapshot": 1, "accounts": 0, "legacy": 0, "missing": 1, "other": 1}, totals.Failures.Paths)
 	require.Equal(t, map[string]int{"snapshot": 1, "scope": 0, "clock": 0, "40001": 0, "40P01": 0, "54000": 1, "55P03": 0, "57014": 0,
 		"42501": 0, "22023": 0, "23505": 0, "deadline": 0, "missing": 1, "other": 1}, totals.Failures.Reasons)
+}
+
+// Read the same SQL as the 900-second Kind run. Use one fixed window so
+// fixture isolation does not depend on when the test runner executes.
+func TestBindingObservationEvidenceIntegrity(t *testing.T) {
+	r := writerProtocolRig(t)
+	query, err := os.ReadFile("../../../../operator/test/kind/binding-observations.sql")
+	require.NoError(t, err)
+	claimed := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
+	insertCompletion := func(t *testing.T, tx pgx.Tx) {
+		t.Helper()
+		_, err := tx.Exec(r.ctx, `
+			INSERT INTO kaname.binding_reconcile_completion
+				(binding_id,first_generation,generation,outcome,worker,claimed_at,completed_at,recoveries)
+			VALUES ('test-evidence',1,1,'converged','test-worker',$1,$1::timestamptz+interval '1 second',0)`, claimed)
+		require.NoError(t, err)
+	}
+	insertObservation := func(t *testing.T, tx pgx.Tx, outcome, attempts string, recovered bool) {
+		t.Helper()
+		_, err := tx.Exec(r.ctx, `
+			INSERT INTO kaname.binding_reconcile_observation
+				(binding_id,generation,worker,claimed_at,finished_at,queued_at,outcome,recovered,attempts,
+				pool_in_use,pool_capacity,pool_waits,pool_wait_ns,pool_cancelled)
+			VALUES ('test-evidence',1,'test-worker',$1,$1::timestamptz+interval '3 seconds',$1,$2,$3,$4,1,10,0,0,0)`,
+			claimed, outcome, recovered, attempts)
+		require.NoError(t, err)
+	}
+	type report struct {
+		Ack        int `json:"acknowledgements"`
+		Confirmed  int `json:"confirmed"`
+		Unmatched  int `json:"unmatched"`
+		Incomplete int `json:"incomplete"`
+	}
+	type evidence struct {
+		report
+		Failures struct {
+			Failed  int            `json:"failed"`
+			Reasons map[string]int `json:"by_reason"`
+			Paths   map[string]int `json:"by_path"`
+		} `json:"failure_observations"`
+		Conflicts map[string]int `json:"conflicts"`
+	}
+	read := func(t *testing.T, tx pgx.Tx) evidence {
+		t.Helper()
+		var totals evidence
+		require.NoError(t, tx.QueryRow(r.ctx, string(query), claimed.UnixNano(),
+			claimed.Add(2*time.Second).UnixNano()).Scan(&totals))
+		return totals
+	}
+	const applied = `[{"path":"accounts","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"apply_ns":30}]`
+	for _, tc := range []struct {
+		name, attempts             string
+		recovered, incomplete      bool
+		failureReason, failurePath string
+		conflicts                  []string
+	}{
+		{name: "applied", attempts: applied},
+		{name: "snapshot-only", attempts: `[{"path":"snapshot","elapsed_ns":100}]`},
+		{name: "locked-no-op", attempts: `[{"path":"global","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"skipped_apply":true}]`},
+		{name: "snapshot-and-admission-conflicts", conflicts: []string{"snapshot", "40001", "40P01"}, attempts: `[
+			{"path":"snapshot","conflict":"snapshot","elapsed_ns":90},
+			{"path":"accounts","conflict":"40001","elapsed_ns":90,"lock_wait_ns":20},
+			{"path":"accounts","conflict":"40P01","elapsed_ns":90,"lock_wait_ns":20},
+			{"path":"global","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"apply_ns":30}]`},
+		{name: "legacy-applied", attempts: `[{"path":"legacy","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"apply_ns":30}]`},
+		{name: "replayed", attempts: `[]`, recovered: true},
+		{name: "recovered-after-failed-response", recovered: true, attempts: `[
+			{"path":"accounts","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"apply_ns":30,"failure":"other"}]`},
+		{name: "recovered-after-capacity-error", recovered: true, failureReason: "54000", failurePath: "global", attempts: `[
+			{"path":"global","elapsed_ns":100,"lock_wait_ns":20,"failure":"54000"}]`},
+		{name: "capacity-error-before-success", recovered: true, incomplete: true, failureReason: "54000", failurePath: "global", attempts: `[
+			{"path":"global","elapsed_ns":100,"lock_wait_ns":20,"failure":"54000"},
+			{"path":"accounts","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"apply_ns":30}]`},
+		{name: "recovered-with-terminal-serialization-conflict", recovered: true, failureReason: "40001", failurePath: "accounts",
+			conflicts: []string{"40001"}, attempts: `[{"path":"accounts","elapsed_ns":90,"lock_wait_ns":20,"conflict":"40001"}]`},
+		{name: "recovered-with-terminal-deadlock", recovered: true, failureReason: "40P01", failurePath: "global",
+			conflicts: []string{"40P01"}, attempts: `[{"path":"global","elapsed_ns":90,"lock_wait_ns":20,"conflict":"40P01"}]`},
+		{name: "no-lock-or-apply", attempts: `[{"path":"accounts","elapsed_ns":100}]`, incomplete: true},
+		{name: "no-wait", attempts: `[{"path":"accounts","elapsed_ns":100,"lock_hold_ns":50,"apply_ns":30}]`, incomplete: true},
+		{name: "no-hold", attempts: `[{"path":"global","elapsed_ns":100,"lock_wait_ns":20,"apply_ns":30}]`, incomplete: true},
+		{name: "no-apply", attempts: `[{"path":"accounts","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50}]`, incomplete: true},
+		{name: "legacy-no-apply", attempts: `[{"path":"legacy","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50}]`, incomplete: true},
+		{name: "fake-no-op-marker", attempts: `[{"path":"global","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"skipped_apply":"true"}]`, incomplete: true},
+		{name: "no-op-with-apply", attempts: `[{"path":"global","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"apply_ns":30,"skipped_apply":true}]`, incomplete: true},
+		{name: "wait-and-hold-exceed-elapsed", attempts: `[{"path":"accounts","elapsed_ns":100,"lock_wait_ns":90,"lock_hold_ns":50,"apply_ns":30}]`, incomplete: true},
+		{name: "malformed-duration", attempts: `[{"path":"accounts","elapsed_ns":"invalid","lock_wait_ns":20,"lock_hold_ns":50,"apply_ns":30}]`, incomplete: true},
+		{name: "terminal-conflict", attempts: `[{"path":"snapshot","conflict":"snapshot","elapsed_ns":100}]`, incomplete: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := r.admin.Begin(r.ctx)
+			require.NoError(t, err)
+			defer tx.Rollback(r.ctx)
+			insertCompletion(t, tx)
+			insertObservation(t, tx, "converged", tc.attempts, tc.recovered)
+			expected := report{Ack: 1, Confirmed: 1}
+			if tc.incomplete {
+				expected.Incomplete = 1
+			}
+			totals := read(t, tx)
+			require.Equal(t, expected, totals.report)
+			if tc.failureReason == "" {
+				require.Zero(t, totals.Failures.Failed)
+			} else {
+				require.Equal(t, 1, totals.Failures.Failed)
+				require.Equal(t, 1, totals.Failures.Reasons[tc.failureReason])
+				require.Equal(t, 1, totals.Failures.Paths[tc.failurePath])
+			}
+			for _, conflict := range tc.conflicts {
+				require.Equal(t, 1, totals.Conflicts[conflict])
+			}
+		})
+	}
+
+	t.Run("duplicate-observations", func(t *testing.T) {
+		tx, err := r.admin.Begin(r.ctx)
+		require.NoError(t, err)
+		defer tx.Rollback(r.ctx)
+		insertCompletion(t, tx)
+		insertObservation(t, tx, "converged", applied, false)
+		insertObservation(t, tx, "converged", applied, false)
+		require.Equal(t, report{Ack: 2, Unmatched: 2}, read(t, tx).report)
+	})
+	t.Run("outcome-mismatch", func(t *testing.T) {
+		tx, err := r.admin.Begin(r.ctx)
+		require.NoError(t, err)
+		defer tx.Rollback(r.ctx)
+		insertCompletion(t, tx)
+		insertObservation(t, tx, "deferred", applied, false)
+		require.Equal(t, report{Ack: 1, Unmatched: 1}, read(t, tx).report)
+	})
+	t.Run("post-commit-lookalike", func(t *testing.T) {
+		tx, err := r.admin.Begin(r.ctx)
+		require.NoError(t, err)
+		defer tx.Rollback(r.ctx)
+		insertCompletion(t, tx)
+		require.NoError(t, tx.Commit(r.ctx))
+
+		other, err := r.admin.Begin(r.ctx)
+		require.NoError(t, err)
+		defer other.Rollback(r.ctx)
+		require.Equal(t, report{Ack: 1, Unmatched: 1}, read(t, other).report, "completion with no observation")
+		insertObservation(t, other, "converged", applied, false)
+		require.Equal(t, report{Ack: 1, Unmatched: 1}, read(t, other).report, "an observation added after commit cannot attest the ACK")
+	})
 }

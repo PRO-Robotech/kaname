@@ -597,13 +597,17 @@ case "${1:-}" in
     trap - EXIT
     ;;
   deploy) deploy ;;
-  binding-distribution)
+  binding-distribution|binding-throughput)
     [[ $scenario = own && ${KANAME_BINDING_LOAD:-} = true ]]
     assert_kind_context
     test "$(pg_admin "SELECT current_setting('max_connections')::int = 128
       AND current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int
        - current_setting('reserved_connections')::int >= 114;")" = t
-    binding_distribution "$repo/tests/newman/environments/local.postman_environment.json"
+    if [[ $1 = binding-throughput ]]; then
+      binding_throughput "$repo/tests/newman/environments/local.postman_environment.json"
+    else
+      binding_distribution "$repo/tests/newman/environments/local.postman_environment.json"
+    fi
     ;;
   assert) assert_kind_context; assert_provenance ;;
   bundle) assert_kind_context; public_bundle ;;
@@ -628,5 +632,5 @@ case "${1:-}" in
   tls) verify_tls_lifecycle ;;
   diagnostics) diagnostics ;;
   manifest) installation ;;
-  *) echo "Usage: $0 install|deploy|assert|bundle|test|binding-distribution|lifecycle|mixed-version|legacy-upgrade|invitation-upgrade|tls|diagnostics|manifest" >&2; exit 2 ;;
+  *) echo "Usage: $0 install|deploy|assert|bundle|test|binding-distribution|binding-throughput|lifecycle|mixed-version|legacy-upgrade|invitation-upgrade|tls|diagnostics|manifest" >&2; exit 2 ;;
 esac

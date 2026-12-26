@@ -7,9 +7,11 @@ import contextlib
 from importlib.util import module_from_spec, spec_from_file_location
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -47,6 +49,7 @@ def census(**overrides):
 
 STARTUP = census(trigger="startup", time="2026-12-24T02:30:03Z", started_at="2026-12-24T02:30:00Z",
                  bindings_examined=14, bindings_reconciled=14)
+BOOT = json.dumps({"msg": "boot security posture"})
 
 
 def snapshot_value(at=BASELINE_TIME, active=ACTIVE, fingerprint=BASELINE.fingerprint):
@@ -87,6 +90,20 @@ class CensusTests(unittest.TestCase):
             warning = json.dumps({"component": component, "err": "binding source reads exceeded (SQLSTATE 54000)"})
             with self.subTest(component=component), self.assertRaisesRegex(gate.VerificationError, "54000"):
                 gate.check_history("\n".join([STARTUP, warning, census()]), BASELINE)
+
+    def test_startup_needs_a_complete_successful_census(self):
+        for invalid in (
+            {"bindings_examined": 0, "bindings_reconciled": 0},
+            {"bindings_reconciled": ACTIVE - 1},
+            {"bindings_failed": 1},
+            {"bindings_deferred": 1},
+            {"chunks": 0},
+            {"started_at": AFTER_TIME},
+        ):
+            with self.subTest(invalid=invalid):
+                startup = census(trigger="startup", time=BASELINE_TIME, started_at="2026-12-24T02:30:00Z")
+                with self.assertRaisesRegex(gate.VerificationError, "начальный проход"):
+                    gate.check_history(json.dumps(json.loads(startup) | invalid), BASELINE)
 
     def test_history_rejects_terminal_unblock_reservation_conflict(self):
         for message in ("signed user unblock unavailable", "signed user unblock conflict",
@@ -269,6 +286,185 @@ class StandTests(unittest.TestCase):
             with self.assertRaises(gate.VerificationError) as failure:
                 gate.kubectl("kind-kaname-own-entry", "чтение журнала API", "logs", "api-pod")
         self.assertNotIn(private, str(failure.exception))
+
+
+class EarlyHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(TemporaryDirectory()))
+        self.archive = self.work / "binding-early-history"
+        self.archive.mkdir()
+        self.pods = [f"kaname-api-early-{index}" for index in range(7)]
+        self.uids = {name: f"12345678-1234-1234-1234-{index:012d}" for index, name in enumerate(self.pods)}
+        self.current = self.pods[-1]
+        self.process = json.dumps({"metadata": {"uid": self.uids[self.current]}, "status": {
+            "containerStatuses": [PROCESS["status"]["containerStatuses"][0] | {"restartCount": 0}],
+        }})
+        cohorts = self.pods[:1], self.pods[1:4], self.pods[1:6], [self.current]
+        for (old, count), members in zip(gate.EARLY_STAGES, cohorts, strict=True):
+            (self.work / f"binding-early-ready-{old}-{count}.json").write_text(
+                json.dumps({pod: self.uids[pod] for pod in members}), encoding="utf-8")
+        for index, name in enumerate(self.pods[:-1]):
+            history = BOOT + "\n" + STARTUP if index == 0 else BOOT
+            (self.archive / f"{name}.log").write_text(history, encoding="utf-8")
+        (self.archive / "complete").write_text("\n".join(self.pods[:-1]), encoding="utf-8")
+
+    def run_history(self, live=None, *, first_process=None):
+        steps = [first_process or self.process, snapshot_value(active=77), BOOT + "\n" + (live or census()), self.process]
+        with patch.object(gate, "kubectl", side_effect=steps) as runner, contextlib.redirect_stdout(StringIO()) as out:
+            gate.verify("kind-kaname-own-keys", self.current, "kaname-pg-1", True, self.work)
+        return [call.args[2] for call in runner.call_args_list], out.getvalue()
+
+    def test_uses_the_initial_startup_even_when_the_live_pod_did_not_run_one(self):
+        calls, output = self.run_history()
+        self.assertEqual(calls, ["get", "exec", "logs", "get"])
+        self.assertIn("ранних реплик — 6", output)
+        self.assertNotIn(self.pods[0], output)
+
+    def test_rejects_terminal_errors_on_a_removed_pod(self):
+        private = "private-early-log-payload"
+        for component, message, reason in (
+            ("rsab_reconciler", SWEEP_BINDING_FAILED, "rsab_reconciler"),
+            ("p8_backfill", gate.CENSUS_FAILED, "p8_backfill"),
+        ):
+            with self.subTest(component=component):
+                retired = self.archive / f"{self.pods[2]}.log"
+                failure = json.dumps({"component": component, "msg": message, "err": private})
+                retired.write_text(BOOT + "\n" + failure, encoding="utf-8")
+                with self.assertRaisesRegex(gate.VerificationError, reason) as failure:
+                    self.run_history()
+                self.assertNotIn(private, str(failure.exception))
+
+    def test_a_later_startup_cannot_replace_the_initial_startup(self):
+        (self.archive / f"{self.pods[0]}.log").write_text(BOOT + "\n" + census(), encoding="utf-8")
+        with self.assertRaisesRegex(gate.VerificationError, "начальный проход"):
+            self.run_history(live=STARTUP)
+
+    def test_rejects_missing_repeated_or_empty_pod_history(self):
+        complete = self.archive / "complete"
+        archived = self.pods[:-1]
+        for names in (archived[:-1], archived + [archived[0]], archived[:-1] + [self.current]):
+            with self.subTest(names=names):
+                complete.write_text("\n".join(names), encoding="utf-8")
+                with self.assertRaisesRegex(gate.VerificationError, "не все реплики"):
+                    self.run_history()
+        complete.write_text("\n".join(archived), encoding="utf-8")
+        missing = self.archive / f"{archived[-1]}.log"
+        missing.unlink()
+        with self.assertRaisesRegex(gate.VerificationError, "не удалось прочитать"):
+            self.run_history()
+        missing.touch()
+        with self.assertRaisesRegex(gate.VerificationError, "журнал ранней реплики пуст"):
+            self.run_history()
+        missing.write_text(census(), encoding="utf-8")
+        with self.assertRaisesRegex(gate.VerificationError, "не содержит запись запуска"):
+            self.run_history()
+
+    def test_rejects_a_different_or_restarted_live_replica(self):
+        first = json.loads(self.process)
+        first["status"]["containerStatuses"][0]["restartCount"] = 1
+        with self.assertRaisesRegex(gate.VerificationError, "готовый процесс"):
+            self.run_history(first_process=json.dumps(first))
+        first["status"]["containerStatuses"][0]["restartCount"] = 0
+        first["metadata"]["uid"] = self.uids[self.pods[1]]
+        with self.assertRaisesRegex(gate.VerificationError, "не совпал с репликой"):
+            self.run_history(first_process=json.dumps(first))
+
+
+class ProcessLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(TemporaryDirectory()))
+        fake = self.work / "kubectl"
+        fake.write_text(r"""#!/usr/bin/env bash
+set -euo pipefail
+while (($#)); do
+  case "$1" in
+    port-forward)
+      printf '%s\n' "$$" > "$MOCK_WORK/forward-pid"
+      printf 'Forwarding from 127.0.0.1:31234 -> 9098\n'
+      exec sleep 20
+      ;;
+    get) cat "$MOCK_WORK/pods.json"; exit ;;
+    logs)
+      pod=$2
+      printf 'booted\n'
+      while [[ ! -e $MOCK_WORK/retire-$pod ]]; do sleep 0.05; done
+      printf 'terminal receipt\n'
+      exit "$(cat "$MOCK_WORK/retire-$pod")"
+      ;;
+  esac
+  shift
+done
+exit 2
+""", encoding="utf-8")
+        fake.chmod(0o700)
+        self.environment = os.environ | {
+            "MOCK_WORK": str(self.work), "MOCK_FIXTURES": str(ROOT / "operator/test/kind"),
+            "PATH": str(self.work) + os.pathsep + os.environ["PATH"],
+        }
+
+    def run_functions(self, script):
+        setup = """
+set -euo pipefail
+work=$MOCK_WORK
+fixtures=$MOCK_FIXTURES
+cluster=kaname-synthetic
+config=$work/fake
+k() { kubectl --context "kind-$cluster" --kubeconfig "$config" "$@"; }
+kn() { k -n kaname "$@"; }
+source "$fixtures/binding-distribution.sh"
+"""
+        return subprocess.run(["bash", "-c", setup + script], env=self.environment, text=True, capture_output=True,
+                              timeout=8, check=False)
+
+    def test_forward_cleanup_stops_kubectl_and_ignores_a_foreign_process(self):
+        result = self.run_functions(r"""
+declare -A binding_forwards=()
+trap 'if [[ -s $work/forward-pid ]]; then kill "$(cat "$work/forward-pid")" 2>/dev/null || true; fi
+  if [[ -n ${foreign:-} ]]; then kill "$foreign" 2>/dev/null || true; fi' EXIT
+binding_distribution_forward service/synthetic 9098
+[[ $binding_port = 31234 ]]
+pid=$(cat "$work/forward-pid")
+sleep 20 > "$work/foreign.log" &
+foreign=$!
+: > "$work/unrelated.log"
+binding_forwards[$foreign]=$work/unrelated.log
+binding_close_forwards
+if kill -0 "$pid" 2>/dev/null; then exit 9; fi
+kill -0 "$foreign" 2>/dev/null
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_archive_stream_runs_until_rollout_and_requires_a_clean_exit(self):
+        pod = "kaname-api-early-synthetic"
+        uid = "12345678-1234-1234-1234-123456789123"
+        (self.work / "ready.json").write_text(json.dumps({pod: uid}), encoding="utf-8")
+        (self.work / "pods.json").write_text(json.dumps({"items": [{
+            "metadata": {"name": pod, "uid": uid},
+            "status": {"containerStatuses": [{"name": "kaname", "ready": True, "restartCount": 0}]},
+        }]}), encoding="utf-8")
+        for code in (0, 7):
+            with self.subTest(code=code):
+                (self.work / "status").write_text(f"{code}\n", encoding="ascii")
+                result = self.run_functions(r"""
+declare -A binding_history_pids=()
+declare -a binding_pods=(kaname-api-early-synthetic)
+binding_history=$(mktemp -d "$work/archive.XXXXXXXX")
+trap 'binding_history_stop' EXIT
+rm -f "$work/retire-kaname-api-early-synthetic"
+binding_history_follow "$work/ready.json"
+binding_pods=(kaname-api-early-replacement)
+cp "$work/status" "$work/exit-code"
+mv "$work/exit-code" "$work/retire-kaname-api-early-synthetic"
+if binding_history_finish; then
+  test -s "$binding_history/complete"
+  grep -qx 'terminal receipt' "$binding_history/kaname-api-early-synthetic.log"
+else
+  test ! -e "$binding_history/complete"
+  exit 7
+fi
+""")
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertNotIn("terminal receipt", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

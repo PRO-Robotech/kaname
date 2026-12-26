@@ -238,16 +238,21 @@ func TestBindingWorkersActiveActive(t *testing.T) {
 	require.Equal(t, inventory, result.BindingsReconciled)
 	require.Zero(t, result.BindingsFailed)
 	require.Zero(t, result.BindingsDeferred)
-	var observed, measured, recovered int
+	var observed, matching, measured, recovered int
 	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT count(*),
+		count(*) FILTER(WHERE EXISTS (
+			SELECT FROM kaname.binding_reconcile_completion c
+			WHERE (c.binding_id,c.generation,c.worker,c.claimed_at,c.outcome)
+				=(o.binding_id,o.generation,o.worker,o.claimed_at,o.outcome) AND c.xmin=o.xmin)),
 		count(*) FILTER(WHERE jsonb_array_length(attempts)>0 AND
 			(attempts->-1->>'lock_wait_ns')::bigint>0 AND
 			(attempts->-1->>'lock_hold_ns')::bigint >= (attempts->-1->>'apply_ns')::bigint AND
 			(attempts->-1->>'apply_ns')::bigint>0 AND pool_capacity>=pool_in_use AND pool_wait_ns>=0),
 		count(*) FILTER(WHERE recovered AND attempts='[]'::jsonb)
-		FROM kaname.binding_reconcile_observation WHERE binding_id IN ($1,$2,$3)
-			AND outcome='converged'`, bindings[0], bindings[1], bindings[2]).Scan(&observed, &measured, &recovered))
+		FROM kaname.binding_reconcile_observation o WHERE binding_id IN ($1,$2,$3)
+			AND outcome='converged'`, bindings[0], bindings[1], bindings[2]).Scan(&observed, &matching, &measured, &recovered))
 	require.Equal(t, 3, observed, "a cancelled or lost claim is not an ACK")
+	require.Equal(t, observed, matching, "each observation and completion are committed by the same ACK")
 	require.Equal(t, 2, measured, "both live workers recorded the actual transaction")
 	require.Equal(t, 1, recovered, "a receipt replay must not fabricate a second lock duration")
 	// Exercise the same aggregate query as Kind, including a replay after

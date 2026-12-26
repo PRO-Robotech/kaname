@@ -65,6 +65,12 @@ func (b *bindingTimer) applying() {
 	}
 }
 
+func (b *bindingTimer) skipApply() {
+	if b != nil {
+		b.sample.SkippedApply = true
+	}
+}
+
 func (b *bindingTimer) released() {
 	if b == nil || b.held.IsZero() {
 		return
@@ -83,6 +89,9 @@ func (b *bindingTimer) finish(err error) {
 	}
 	b.released()
 	b.sample.Elapsed = time.Since(b.started)
+	if err != nil {
+		b.sample.SkippedApply = false
+	}
 	switch state := bindingAttemptState(err); state {
 	case "snapshot", "scope", "clock", "40001", "40P01":
 		b.sample.Conflict = state

@@ -12,15 +12,22 @@ binding_active() {
   python3 -B "$fixtures/binding-active.py" "$@"
 }
 
+binding_process_live() {
+  local pid=$1 log=$2
+  [[ "$log" -ef "/proc/$pid/fd/1" ]] && kill -0 "$pid" 2>/dev/null
+}
+
 binding_distribution_forward() {
   local target=$1 remote=$2 check pid log
   log=$(mktemp "$work/binding-forward.XXXXXXXX") || return 1
-  kn port-forward --address 127.0.0.1 "$target" ":$remote" > "$log" 2>&1 &
+  kubectl --context "kind-$cluster" --kubeconfig "$config" -n kaname \
+    port-forward --address 127.0.0.1 "$target" ":$remote" > "$log" 2>&1 &
   pid=$!
-  binding_forwards+=("$pid")
+  binding_forwards[$pid]=$log
   for ((check=0; check<60; check++)); do
     binding_port=$(awk '/^Forwarding from 127\.0\.0\.1:[0-9]+ -> [0-9]+$/ {sub(/^.*:/, ""); print $1; exit}' "$log")
-    if [[ $binding_port =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then return 0; fi
+    if [[ $binding_port =~ ^[0-9]+$ ]] && binding_process_live "$pid" "$log"; then return 0; fi
+    kill -0 "$pid" 2>/dev/null || break
     sleep 0.2
   done
   printf 'Could not establish the dedicated Kind port forward.\n' >&2
@@ -29,14 +36,27 @@ binding_distribution_forward() {
 
 binding_close_forwards() {
   local pid
-  for pid in "${binding_forwards[@]}"; do kill "$pid" 2>/dev/null || true; done
-  for pid in "${binding_forwards[@]}"; do wait "$pid" 2>/dev/null || true; done
+  local -a reap=()
+  for pid in "${!binding_forwards[@]}"; do
+    if binding_process_live "$pid" "${binding_forwards[$pid]}"; then
+      kill "$pid" 2>/dev/null || true
+      reap+=("$pid")
+    elif ! kill -0 "$pid" 2>/dev/null; then
+      reap+=("$pid")
+    fi
+  done
+  for pid in "${reap[@]}"; do wait "$pid" 2>/dev/null || true; done
   binding_forwards=()
 }
 
 binding_probe_pods() {
   local pod lane token
-  local -a rests=()
+  local -a rests=() options=()
+  if [[ $1 = --replacement ]]; then
+    shift
+    [[ $# = 3 ]] || return 1
+    options+=(--revoked-binding-state "$binding_private/selector.json")
+  fi
   for pod in "$@"; do
     [[ $pod =~ ^kaname-api-[a-z0-9]+-[a-z0-9]+$ ]] || return 1
     binding_distribution_forward "pod/$pod" 9098 || return 1
@@ -48,17 +68,24 @@ binding_probe_pods() {
   binding_distribution_forward "pod/${2:-$1}" 9096 || return 1
   token=$binding_port
   python3 -B "$fixtures/binding-rights.py" --environment "$environment" --pki "$pki" \
-    --probe-pods "$lane" "$token" "${rests[@]}" || return 1
+    --probe-pods "$lane" "$token" "${rests[@]}" "${options[@]}" || return 1
   binding_close_forwards
 }
 
 binding_scale() {
-  local count=$1 current_pods
-  current_pods=$(binding_active scale "$binding_replicas" "$count") || return 1
+  local count=$1 current_pods previous=$binding_replicas
+  local -a options=()
+  if [[ $previous = 3 && $count = 1 ]]; then
+    options+=(--deleted-binding-state "$binding_private/selector.json")
+  fi
+  current_pods=$(binding_active scale "$binding_replicas" "$count" "${options[@]}") || return 1
   binding_replicas=$count
   mapfile -t binding_pods <<< "$current_pods"
   [[ ${#binding_pods[@]} = "$count" ]] || return 1
-  binding_probe_pods "${binding_pods[@]}" || return 1
+  local prefix=binding
+  if [[ ${KANAME_BINDING_MEASUREMENT:-} = throughput ]]; then prefix=binding-early; fi
+  binding_probe_pods "${binding_pods[@]}" > "$work/$prefix-probe-$previous-$count.json" || return 1
+  binding_active confirm-pods "$previous" "$count" "${binding_pods[@]}" || return 1
   binding_stages+=("$count")
   stamp "Confirmed $count ready API replicas and their HTTPS endpoints"
 }
@@ -72,17 +99,24 @@ binding_distribution_cleanup() {
   binding_close_forwards
   binding_quota_stop
   binding_clients_stop || status=1
+  if ((binding_census)); then
+    binding_active stop-census || status=1
+  fi
   if ((binding_needs_restore)); then
     binding_active restore > /dev/null || status=1
   fi
   for pid in "$binding_observer" "$binding_rights"; do
     if [[ -n $pid ]]; then wait "$pid" 2>/dev/null || true; fi
   done
+  if [[ -n $binding_private ]]; then
+    rm -f -- "$binding_private/selector.json" || status=1
+    rmdir -- "$binding_private" || status=1
+  fi
   exit "$status"
 }
 
 binding_start_rights() {
-  local environment=$1 pod mailbox port
+  local environment=$1 mode=${2:-observe} pod mailbox port
   local -a routes=()
   [[ ${#binding_pods[@]} = 3 ]] || return 1
   binding_distribution_forward service/kaname-ci-mail 8025 || return 1; mailbox=$binding_port
@@ -92,8 +126,18 @@ binding_start_rights() {
       routes+=("$binding_port")
     done
   done
+  if [[ $mode = delete ]]; then
+    python3 -B "$fixtures/binding-rights.py" --environment "$environment" --pki "$pki" \
+      --replicas "$mailbox" "${routes[@]}" --delete-binding-state "$binding_private/selector.json" \
+      > "$work/binding-delete.json" || return 1
+    jq -es 'length == 1 and .[0].deleted_bindings == 1 and .[0].revoked_replicas == 3' \
+      "$work/binding-delete.json" > /dev/null || return 1
+    binding_close_forwards
+    return 0
+  fi
   python3 -B "$fixtures/binding-rights.py" --environment "$environment" --pki "$pki" \
     --replicas "$mailbox" "${routes[@]}" --ready-file "$work/binding-rights-ready" \
+    --binding-state "$binding_private/selector.json" \
     --load-start-file "$work/binding-start" > "$work/binding-rights.json" &
   binding_rights=$!
   local deadline=$((SECONDS + 180))
@@ -103,28 +147,144 @@ binding_start_rights() {
   done
 }
 
-binding_distribution() (
-  local environment=$1 pki="$work/binding-pki"
-  local binding_replicas=1 binding_needs_restore=0 binding_port binding_observer='' binding_rights=''
-  local binding_quota_pid='' binding_quota_control='' replacement count phase client_status=0
-  local -a binding_forwards=() binding_pods=() binding_stages=() replacement_pods=()
-  [[ $scenario = own && ${KANAME_BINDING_LOAD:-} = true && -f $environment ]] || exit 1
-  assert_kind_context || exit 1
-  [[ -s $work/binding-run-id ]] || exit 1
-  mkdir -p -- "$pki" || exit 1
-  public_bundle > "$pki/ca.crt" || exit 1
-  kn get secret/kaname-ci-edge-client -o 'jsonpath={.data.tls\.crt}' | base64 -d > "$pki/edge.crt" || exit 1
-  kn get secret/kaname-ci-edge-client -o 'jsonpath={.data.tls\.key}' | base64 -d > "$pki/edge.key" || exit 1
-  [[ -s $pki/ca.crt && -s $pki/edge.crt && -s $pki/edge.key ]] || exit 1
+binding_setup() {
+  [[ $scenario = own && ${KANAME_BINDING_LOAD:-} = true && -f $environment ]] || return 1
+  assert_kind_context || return 1
+  [[ -s $work/binding-run-id ]] || return 1
+  mkdir -p -- "$pki" || return 1
+  public_bundle > "$pki/ca.crt" || return 1
+  kn get secret/kaname-ci-edge-client -o 'jsonpath={.data.tls\.crt}' | base64 -d > "$pki/edge.crt" || return 1
+  kn get secret/kaname-ci-edge-client -o 'jsonpath={.data.tls\.key}' | base64 -d > "$pki/edge.key" || return 1
+  [[ -s $pki/ca.crt && -s $pki/edge.crt && -s $pki/edge.key ]] || return 1
   if ! openssl x509 -noout -checkend 0 -in "$pki/edge.crt" > /dev/null; then
     printf 'The isolated Kind edge client certificate has expired.\n' >&2
-    exit 1
+    return 1
   fi
+}
+
+binding_history_live() {
+  binding_process_live "${binding_history_pids[$1]}" "$binding_history/$1.log"
+}
+
+binding_history_follow() {
+  local census=$1 pod deadline
+  # The observer owns the entire process history, so a previous container
+  # under the same Pod UID is also a missing interval.
+  if ! kn --request-timeout=15s get pods -l install.kaname.cloud/workload=api -o json |
+    jq -e --slurpfile ready "$census" '
+      [.items[] | .metadata as $pod | select($ready[0][$pod.name] != null)
+        | select($pod.uid == $ready[0][$pod.name] and $pod.deletionTimestamp == null
+          and any(.status.containerStatuses[]?; .name == "kaname" and .ready and .restartCount == 0))]
+      | length == ($ready[0] | length)' >/dev/null; then
+    printf 'An early API replica changed before its full history was confirmed.\n' >&2
+    return 1
+  fi
+  deadline=$((SECONDS + 20))
+  for pod in "${binding_pods[@]}"; do
+    if [[ -z ${binding_history_pids[$pod]:-} ]]; then
+      # Keep reading through rollout. The Pod log API cannot read removed pods.
+      kubectl --context "kind-$cluster" --kubeconfig "$config" -n kaname \
+        logs "$pod" -c kaname --follow --tail=-1 > "$binding_history/$pod.log" 2> "$binding_history/$pod.stderr" &
+      binding_history_pids[$pod]=$!
+    fi
+  done
+  for pod in "${binding_pods[@]}"; do
+    while [[ ! -s $binding_history/$pod.log ]] && kill -0 "${binding_history_pids[$pod]}" 2>/dev/null &&
+      ((SECONDS < deadline)); do
+      sleep 0.2
+    done
+    if [[ ! -s $binding_history/$pod.log ]] || ! binding_history_live "$pod"; then
+      printf 'Could not follow the full early API history.\n' >&2
+      return 1
+    fi
+  done
+}
+
+binding_history_finish() {
+  local survivor=${binding_pods[0]} pod pid rc deadline=$((SECONDS + 20))
+  for pod in "${!binding_history_pids[@]}"; do
+    pid=${binding_history_pids[$pod]}
+    if [[ $pod = "$survivor" ]]; then
+      # The live log after Newman covers this process as well.
+      binding_history_live "$pod" && kill "$pid" 2>/dev/null || return 1
+      rc=0
+      wait "$pid" || rc=$?
+      ((rc == 0 || rc == 143)) || return 1
+    else
+      while binding_history_live "$pod" && ((SECONDS < deadline)); do sleep 0.2; done
+      if kill -0 "$pid" 2>/dev/null || ! wait "$pid"; then
+        printf 'The log stream of an early API replica did not close cleanly.\n' >&2
+        return 1
+      fi
+    fi
+  done
+  printf '%s\n' "${!binding_history_pids[@]}" > "$binding_history/complete" || return 1
+  binding_history_pids=()
+}
+
+binding_history_stop() {
+  local pod pid
+  for pod in "${!binding_history_pids[@]}"; do
+    pid=${binding_history_pids[$pod]}
+    if binding_history_live "$pod"; then
+      kill "$pid" 2>/dev/null || true
+    elif kill -0 "$pid" 2>/dev/null; then
+      continue
+    fi
+    wait "$pid" 2>/dev/null || true
+  done
+}
+
+# Measure a fixed population immediately after both original P8 passes.
+# The later quota and continuous registration phase scales independently.
+binding_throughput() (
+  local environment=$1 pki="$work/binding-pki" count previous census binding_port
+  local binding_history="$work/binding-early-history"
+  local binding_replicas=1 binding_needs_restore=0
+  local -a binding_pods=() binding_stages=()
+  local -A binding_forwards=() binding_history_pids=()
+  export KANAME_BINDING_MEASUREMENT=throughput
+  binding_setup || exit 1
+  mkdir -m 700 -- "$binding_history" || exit 1
+  trap 'status=$?; trap - EXIT INT TERM; binding_close_forwards;
+    binding_history_stop;
+    if ((binding_needs_restore)); then binding_active restore >/dev/null || status=1; fi
+    exit "$status"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  for count in 1 3 5; do
+    if ((count > 1)); then binding_needs_restore=1; fi
+    previous=$binding_replicas
+    binding_scale "$count" || exit 1
+    census="$work/binding-early-ready-$previous-$count.json"
+    binding_history_follow "$census" || exit 1
+    binding_active benchmark "$count" || exit 1
+    binding_history_follow "$census" || exit 1
+  done
+  binding_scale 1 || exit 1
+  binding_needs_restore=0
+  binding_history_finish || exit 1
+)
+
+binding_distribution() (
+  unset KANAME_BINDING_MEASUREMENT
+  local binding_private=''
+  local environment=$1 pki="$work/binding-pki"
+  local binding_replicas=1 binding_needs_restore=0 binding_census=0 binding_port binding_observer='' binding_rights=''
+  local binding_quota_pid='' binding_quota_control='' replacement count phase client_status=0
+  local -a binding_pods=() binding_stages=() replacement_pods=()
+  local -A binding_forwards=()
+  binding_setup || exit 1
+  for count in 1 3 5; do
+    [[ -s $work/binding-trials-$count.json && -s $work/binding-rate-$count.json ]] || exit 1
+  done
   rm -f -- "$work/binding-start" "$work/binding-rights-ready" "$work/binding-results.json" \
-    "$work/binding-load.json" "$work/binding-queue.json" "$work/binding-diagnostics.json" || exit 1
+    "$work/binding-load.json" "$work/binding-queue.json" "$work/binding-diagnostics.json" \
+    "$work/binding-probe-replacement.json" "$work/binding-delete.json" || exit 1
   trap 'binding_distribution_cleanup "$?"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  binding_private=$(mktemp -d /tmp/kaname-binding-fixture.XXXXXXXX) || exit 1
   binding_quota_start || exit 1
   for count in 1 3 5; do
     if ((count > 1)); then binding_needs_restore=1; fi
@@ -135,8 +295,9 @@ binding_distribution() (
       5) phase=five ;;
     esac
     binding_quota_signal "$phase" && binding_quota_wait "$phase" || exit 1
-    binding_active benchmark "$count" || exit 1
   done
+  binding_census=1
+  binding_active start-census || exit 1
   binding_scale 3 || exit 1
   binding_quota_signal before-replacement || exit 1
   binding_clients_prepare || exit 1
@@ -153,7 +314,7 @@ binding_distribution() (
   replacement=$(binding_active interrupt) || exit 1
   mapfile -t replacement_pods <<< "$replacement"
   [[ ${#replacement_pods[@]} = 3 ]] || exit 1
-  binding_probe_pods "${replacement_pods[@]}" || exit 1
+  binding_probe_pods --replacement "${replacement_pods[@]}" > "$work/binding-probe-replacement.json" || exit 1
   binding_quota_signal after-replacement || exit 1
   # A gap is a failed run. Still collect the last queue sample before the
   # cleanup trap stops observers, so that the failed window is diagnosable.
@@ -162,6 +323,8 @@ binding_distribution() (
   binding_observer=
   ((client_status == 0)) || exit "$client_status"
   binding_quota_wait after-replacement || exit 1
+  binding_pods=("${replacement_pods[@]}")
+  binding_start_rights "$environment" delete || exit 1
   binding_scale 1 || exit 1
   binding_needs_restore=0
   binding_quota_signal restored && binding_quota_wait restored && binding_quota_finish || exit 1

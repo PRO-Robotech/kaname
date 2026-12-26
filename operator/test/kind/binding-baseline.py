@@ -111,6 +111,27 @@ def verified(counts, minimum):
     return counts if counts["passes"] >= minimum else None
 
 
+def freeze_original(site, sql, result):
+    # Bind the two witnessed P8 passes and the exact benchmark inputs to
+    # one PostgreSQL snapshot. Only the aggregate result is printed.
+    cohort = active.tooling("cohort")
+    _, run = invitation_slots(site.work)
+    snapshot = site.query(f"""
+        SELECT json_build_object(
+          'receipt',({sql.strip().removesuffix(';')}),
+          'at_us',(extract(epoch FROM statement_timestamp())*1e6)::bigint,
+          'population',{cohort.population_sql()},'invitations',{cohort.invitation_sql(run)},
+          'authority',(kaname.authority_binding_epoch_read(ARRAY[]::text[])->>'')::bigint)
+    """)
+    receipt = verified(snapshot.pop("receipt"), 2)
+    active.expect(receipt, "The original P8 census is no longer complete")
+    result.update(receipt)
+    snapshot.update(run=run, installation=site.uid, revision=os.environ["GITHUB_SHA"], passes=receipt["passes"])
+    cohort.check_baseline(snapshot, result, installation=site.uid, revision=os.environ["GITHUB_SHA"],
+                          plan=active.read(site.work / "binding-invitations.json"))
+    active.write(site.work / "binding-population.json", snapshot)
+
+
 def check_receipt_controls(site, sql):
     # Inject faults in the read-only CTEs of the same query. The live source,
     # receipts and their retention timestamps stay untouched.
@@ -145,6 +166,7 @@ def run(entry):
         active.expect(final == {**expected, "owners": 4, "foreign": 12, "rejected_with_audit": 12},
                       "Missing personal grant, cross-account denial or audit")
         result.update(final)
+        freeze_original(site, sql, result)
     check_receipt_controls(site, sql)
     active.expect(site.ready(1), "The initial topology changed during the P8 check")
     active.write(site.work / f"binding-original-{size}.json", result)

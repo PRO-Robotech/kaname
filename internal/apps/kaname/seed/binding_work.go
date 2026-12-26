@@ -48,13 +48,14 @@ type BindingObservation struct {
 }
 
 type BindingAttemptTiming struct {
-	Path     string        `json:"path"`
-	Conflict string        `json:"conflict,omitempty"`
-	Failure  string        `json:"failure,omitempty"` // Fixed category for errors outside the conflict allowlist.
-	Elapsed  time.Duration `json:"elapsed_ns"`
-	LockWait time.Duration `json:"lock_wait_ns,omitempty"`
-	LockHold time.Duration `json:"lock_hold_ns,omitempty"`
-	Apply    time.Duration `json:"apply_ns,omitempty"`
+	Path         string        `json:"path"`
+	Conflict     string        `json:"conflict,omitempty"`
+	Failure      string        `json:"failure,omitempty"` // Fixed category for errors outside the conflict allowlist.
+	Elapsed      time.Duration `json:"elapsed_ns"`
+	LockWait     time.Duration `json:"lock_wait_ns,omitempty"`
+	LockHold     time.Duration `json:"lock_hold_ns,omitempty"`
+	Apply        time.Duration `json:"apply_ns,omitempty"`
+	SkippedApply bool          `json:"skipped_apply,omitempty"` // The locked binding was inactive or expired.
 }
 
 type bindingClaimKey struct{}

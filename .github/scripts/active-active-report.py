@@ -92,8 +92,8 @@ def rejection_message(error, database, metrics):
 
 
 def check_database(data, metrics):
-    required = DB_COUNTS | {"timings", "conflicts", "connections", "pool_wait_ms_observed"}
-    require(set(data) in (required, required | {"failure_observations"})
+    required = DB_COUNTS | {"timings", "conflicts", "connections", "pool_wait_ms_observed", "failure_observations"}
+    require(set(data) == required
             and all(count(data[key]) for key in DB_COUNTS) and number(data["pool_wait_ms_observed"]),
             "Missing or unexpected database measurements")
     ack = data["acknowledgements"]
@@ -124,11 +124,10 @@ def check_database(data, metrics):
             and series["apply_ms"]["max"] <= series["lock_hold_ms"]["max"] <= series["attempt_ms"]["max"]
             and series["lock_wait_ms"]["max"] <= series["attempt_ms"]["max"],
             "Incomplete timing coverage")
-    if "failure_observations" in data:
-        observations = data["failure_observations"]
-        require(valid_failure_observations(observations), "Invalid failure observation counters")
-        require(observations["failed"] == observations["deferred"] == 0,
-                "Failure observation counters disagree with confirmed receipts")
+    observations = data["failure_observations"]
+    require(valid_failure_observations(observations), "Invalid failure observation counters")
+    require(observations["failed"] == observations["deferred"] == 0,
+            "Failure observation counters disagree with confirmed receipts")
 
 
 def public_report(sha, checkout, metrics, load, benchmarks, database):
@@ -213,6 +212,101 @@ def public_quotas(checkout, document):
         raise EvidenceRejected("Incomplete quota artifact") from exc
 
 
+def binding_tool(name):
+    path = Path(__file__).resolve().parents[2] / "operator/test/kind" / f"binding-{name}.py"
+    spec = importlib.util.spec_from_file_location(f"binding_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def checked_rights_probe(probe, expected_counts, earliest, message, *, before=None):
+    require(type(probe) is dict
+            and set(probe) == expected_counts.keys() | {"started_at_unix_ns", "checked_at_unix_ns"}
+            and all(type(value) is int for value in probe.values())
+            and all(probe[key] == value for key, value in expected_counts.items())
+            and earliest <= probe["started_at_unix_ns"] <= probe["checked_at_unix_ns"]
+            and (before is None or probe["checked_at_unix_ns"] < before), message)
+    return {key: probe[key] for key in expected_counts}
+
+
+def checked_evidence(read, metrics, rates, database, checkout):
+    """Recompute the rates, cross-check all five stages and export counts only."""
+    cohort, trial = binding_tool("cohort"), binding_tool("trial")
+    window, drain = binding_tool("window"), binding_tool("drain")
+    measurements = [read(f"binding-trials-{n}.json") for n in (1, 3, 5)]
+    installation = read("binding-early-installation-1-1.json")
+    try:
+        baseline = read("binding-population.json")
+        cohort.check_baseline(baseline, read("binding-original-28.json"), installation=installation,
+                              revision=checkout, plan=read("binding-invitations.json"))
+        details = cohort.comparison(measurements, trial.validate_trial_diagnostics)
+        cohort.link_baseline(baseline, measurements)
+    except (ValueError, trial.TrialDiagnosticsError) as exc:
+        raise EvidenceRejected("Incomplete performance measurements") from exc
+    for name in ("cohort", "one_per_second", "three_per_second", "five_per_second",
+                 "speedup", "five_vs_one_speedup", "five_vs_three_speedup"):
+        require(metrics[name] == details[name], "Performance summary disagrees with database receipts")
+    for size, raw, reported in zip((1, 3, 5), measurements, rates, strict=True):
+        proof = details["topologies"][str(size)]
+        require(raw["ids"] == reported["ids"]
+                and all(count(reported[name]) for name in ("replicas", "bindings", "workers", "concurrent"))
+                and number(reported["median_per_second"]) and all(number(rate) for rate in reported["rates"])
+                and all(reported[name] == proof[name] for name in
+                ("replicas", "bindings", "workers", "concurrent", "rates", "median_per_second")),
+                "Trial results disagree with their summaries")
+    require(type(installation) is str and window.UID.fullmatch(installation),
+            "Missing installation identity for the measured workload")
+
+    def verify_stages(prefix, scale):
+        counts = []
+        for index, (old, new) in enumerate(zip((1, *scale[:-1]), scale, strict=True)):
+            stage = f"{old}-{new}"
+            ready = read(f"{prefix}-ready-{stage}.json")
+            served = read(f"{prefix}-served-{stage}.json")
+            probe = read(f"{prefix}-probe-{stage}.json")
+            require(read(f"{prefix}-installation-{stage}.json") == installation,
+                    "Workload used a different installation")
+            require(type(ready) is dict and len(ready) == new and served == ready
+                    and all(window.POD.fullmatch(pod) and type(uid) is str and window.UID.fullmatch(uid)
+                            for pod, uid in ready.items()) and len(set(ready.values())) == new
+                    and type(probe) is dict and probe == {"authorized_replicas": new}
+                    and type(probe["authorized_replicas"]) is int,
+                    "Missing or inconsistent authenticated API probes")
+            if prefix == "binding-early" and index < 3:
+                require(set(measurements[index]["pods"]) == set(ready), "Measured workers differ from authenticated pods")
+            if (old, new) == (5, 3):
+                require(ready == read("binding-window-topology.json")["initial_pods"],
+                        "The initial window topology changed after authentication")
+            counts.append({"replicas": new, "ready": len(ready), "authorized": probe["authorized_replicas"]})
+        return counts
+
+    early = verify_stages("binding-early", (1, 3, 5, 1))
+    counts = verify_stages("binding", SCALE)
+    drained = drain.validate_public(read("binding-drained.json"))
+    require(drained["initial_pairs"] == metrics["drained"], "Drain disagrees with the frozen inventory")
+    observed = window.validate(read("binding-window.json"), metrics, database)
+    load = read("binding-load.json")
+    start, end = window.bounds(load)
+    ready = start + observed["replacement"]["ready_offset_ns"]
+    replacement_rights = checked_rights_probe(
+        read("binding-probe-replacement.json"), {"authorized_replicas": 3, "revoked_replicas": 3}, ready,
+        "Incomplete or inconsistent access evidence after pod replacement", before=end)
+    deletion_rights = checked_rights_probe(
+        read("binding-delete.json"), {"deleted_bindings": 1, "revoked_replicas": 3}, end,
+        "Incomplete or inconsistent access evidence after binding deletion")
+    for interval in observed["queue"]["intervals"]:
+        first = start + interval["first_offset_ns"]
+        last = start + interval["last_offset_ns"]
+        require(interval["fresh_registrations"] == sum(
+            first < row["post_started_at_unix_ns"] <= row["response_received_at_unix_ns"] < last
+            for row in load["registrations"] if row["invited"] is False
+        ), "Queue interval disagrees with confirmed registration times")
+    return {"topologies": details["topologies"], "saturation": details["saturation"],
+            "authenticated": counts, "throughput_authenticated": early, "window": observed, "drain": drained,
+            "rights_rechecks": {"after_replacement": replacement_rights, "after_deletion": deletion_rights}}
+
+
 def main(source, destination):
     def read(name):
         return json.loads((source.parent / name).read_text(encoding="utf-8"))
@@ -222,8 +316,9 @@ def main(source, destination):
         checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
         database = read("binding-diagnostics.json")
         metrics = read(source.name)
-        report = public_report(os.environ["GITHUB_SHA"], checkout, metrics, read("binding-load.json"),
-                               [read(f"binding-rate-{n}.json") for n in (1, 3, 5)], database)
+        rates = [read(f"binding-rate-{n}.json") for n in (1, 3, 5)]
+        report = public_report(os.environ["GITHUB_SHA"], checkout, metrics, read("binding-load.json"), rates, database)
+        report.update(checked_evidence(read, metrics, rates, database, checkout))
         report["oauth_quotas"] = public_quotas(checkout, read("binding-quota.json"))
         with destination.open("x", encoding="utf-8") as out:
             json.dump(report, out, allow_nan=False, sort_keys=True)

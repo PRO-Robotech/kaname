@@ -7,6 +7,7 @@ import argparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -26,6 +27,9 @@ PASS_FAILED = "сводящий проход по выдачам не испол
 SWEEP_BINDING_FAILED = "reconcile sweep: reconcile binding failed"
 USER_REGISTERED = "iam.user.registered"
 USER_EMAIL_VERIFIED = "iam.user.email_verified"
+EARLY_STAGES = ((1, 1), (1, 3), (3, 5), (5, 1))
+POD_NAME = re.compile(r"kaname-api-[a-z0-9]+-[a-z0-9]+")
+POD_UID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 # Match the population of ListActiveBindingIDsChunk in the production adapter.
 # clock_timestamp() timestamps the snapshot result after reading the population.
@@ -99,12 +103,14 @@ def snapshot(context, pg_pod):
     return Snapshot(timestamp(row.get("time")), active, fingerprint)
 
 
-def api_process(context, api_pod):
+def api_process(context, api_pod, *, unrestarted=False):
     raw = kubectl(context, "чтение состояния API", "get", "pod", api_pod, "-o", "json")
     pod = parse_object(raw, "состояние пода API")
     uid = pod.get("metadata", {}).get("uid")
     containers = [status for status in pod.get("status", {}).get("containerStatuses", []) if status.get("name") == "kaname"]
-    if len(containers) != 1 or not uid or not containers[0].get("containerID") or containers[0].get("ready") is not True:
+    if (len(containers) != 1 or not uid or not containers[0].get("containerID")
+            or containers[0].get("ready") is not True
+            or unrestarted and containers[0].get("restartCount") != 0):
         raise VerificationError("не найден один готовый процесс Kaname для сверки")
     return uid, containers[0]["containerID"]
 
@@ -119,6 +125,19 @@ def reconciliation_events(log):
             continue
         if isinstance(row, dict) and row.get("component") in ("p8_backfill", "rsab_reconciler"):
             yield row
+
+
+def has_boot_posture(log):
+    for line in log.splitlines():
+        if "boot security posture" not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict) and row.get("msg") == "boot security posture":
+            return True
+    return False
 
 
 def check_history(log, baseline):
@@ -147,9 +166,16 @@ def check_history(log, baseline):
             # The census reports the cause of only the first failed binding.
             if message in (CENSUS_FAILED, PASS_FAILED):
                 raise VerificationError("в полном журнале API обнаружен неуспешный проход p8_backfill")
-            if (message == CENSUS and row.get("trigger") == "startup" and
-                    timestamp(row.get("time")) <= baseline.sampled_at):
-                startup = True
+            if message == CENSUS and row.get("trigger") == "startup":
+                examined, reconciled, failed, deferred, chunks = (
+                    row.get(key) for key in ("bindings_examined", "bindings_reconciled",
+                                              "bindings_failed", "bindings_deferred", "chunks")
+                )
+                if (row.get("level") != "INFO" or "err" in row or row.get("failed_bindings") not in (None, [])
+                        or not all(type(value) is int for value in (examined, reconciled, failed, deferred, chunks))
+                        or examined != reconciled or examined <= 0 or failed or deferred or chunks <= 0):
+                    raise VerificationError("начальный проход не подтвердил успешную перепись")
+                startup |= timestamp(row.get("started_at")) <= timestamp(row.get("time")) <= baseline.sampled_at
         elif message == "binding claim cleanup unconfirmed":
             raise VerificationError("у rsab_reconciler не подтверждён откат попытки")
         elif message == SWEEP_BINDING_FAILED:
@@ -237,23 +263,67 @@ def find_census(log, baseline):
     return None
 
 
-def verify_history(context, api_pod, process, before):
+def early_history(work, api_pod, process, before):
+    historical_pods = {}
+    initial = None
+    try:
+        for old, count in EARLY_STAGES:
+            pods = json.loads((work / f"binding-early-ready-{old}-{count}.json").read_text(encoding="utf-8"))
+            if (type(pods) is not dict or len(pods) != count or len(set(pods.values())) != count
+                    or not all(POD_NAME.fullmatch(name) and isinstance(uid, str) and POD_UID.fullmatch(uid)
+                               for name, uid in pods.items())):
+                raise VerificationError("неполный состав реплик раннего замера")
+            if (old, count) == EARLY_STAGES[-1]:
+                if pods != {api_pod: process[0]}:
+                    raise VerificationError("Newman не совпал с репликой после раннего замера")
+                if historical_pods.get(api_pod, process[0]) != process[0]:
+                    raise VerificationError("идентификатор ранней реплики изменился")
+            else:
+                for name, uid in pods.items():
+                    if historical_pods.setdefault(name, uid) != uid:
+                        raise VerificationError("идентификатор ранней реплики изменился")
+                if initial is None:
+                    initial = next(iter(pods))
+        archive = work / "binding-early-history"
+        completed = (archive / "complete").read_text(encoding="utf-8").splitlines()
+        if len(completed) != len(historical_pods) or set(completed) != set(historical_pods):
+            raise VerificationError("журналы раннего замера покрывают не все реплики")
+        logs = {pod: (archive / (pod + ".log")).read_text(encoding="utf-8") for pod in historical_pods}
+    except (OSError, ValueError, TypeError):
+        raise VerificationError("не удалось прочитать частный журнал раннего замера") from None
+    if any(not log.strip() for log in logs.values()):
+        raise VerificationError("журнал ранней реплики пуст")
+    if not all(has_boot_posture(log) for log in logs.values()):
+        raise VerificationError("журнал ранней реплики не содержит запись запуска")
+    check_history(logs[initial], before)
+    return list(logs.values())
+
+
+def verify_history(context, api_pod, process, before, history_work=None):
+    archives = early_history(history_work, api_pod, process, before) if history_work is not None else []
     history = kubectl(context, "чтение полного журнала API", "logs", api_pod, "-c", "kaname")
+    if not history.strip():
+        raise VerificationError("журнал действующей реплики пуст")
+    if archives and not has_boot_posture(history):
+        raise VerificationError("журнал действующей реплики не содержит запись запуска")
+    history = "\n".join([*archives, history])
     registrations, confirmations = registration_overlap_counts(history)
     print(f"Число завершённых во время успешных периодических проходов регистраций — {registrations}, "
           f"подтверждений адреса — {confirmations}.", flush=True)
     check_history(history, before)
-    if api_process(context, api_pod) != process:
+    if api_process(context, api_pod, unrestarted=history_work is not None) != process:
         raise VerificationError("процесс Kaname сменился за время сверки")
+    if archives:
+        print(f"Проверены сохранённые журналы ранних реплик — {len(archives)}.")
     print("Журнал содержит стартовый проход и подтверждает отсутствие отказов p8_backfill, "
           "ошибок SQLSTATE 54000 и отказов обхода rsab_reconciler.")
 
 
-def verify(context, api_pod, pg_pod, history_only=False):
-    process = api_process(context, api_pod)
+def verify(context, api_pod, pg_pod, history_only=False, history_work=None):
+    process = api_process(context, api_pod, unrestarted=history_work is not None)
     before = snapshot(context, pg_pod)
     if history_only:
-        verify_history(context, api_pod, process, before)
+        verify_history(context, api_pod, process, before, history_work)
         return
     if before.active < MIN_ACTIVE:
         raise VerificationError(f"после Newman активных выдач {before.active}, требуется не менее {MIN_ACTIVE}")
@@ -287,9 +357,12 @@ def main():
     parser.add_argument("--api-pod", required=True)
     parser.add_argument("--pg-pod", required=True)
     parser.add_argument("--history-only", action="store_true")
+    parser.add_argument("--early-history-workdir", type=Path)
     args = parser.parse_args()
+    if args.early_history_workdir is not None and not args.history_only:
+        parser.error("--early-history-workdir requires --history-only")
     try:
-        verify(args.context, args.api_pod, args.pg_pod, args.history_only)
+        verify(args.context, args.api_pod, args.pg_pod, args.history_only, args.early_history_workdir)
     except VerificationError as error:
         print(f"Проверка фоновой сверки не прошла. {error}", file=sys.stderr)
         return 1

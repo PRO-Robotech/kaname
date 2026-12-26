@@ -4,15 +4,98 @@
 
 """Rejection cases for the Kind active-active evidence gate."""
 
+from copy import deepcopy
 import importlib.util
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
+
+import binding_drain_test
 
 SCRIPT = Path(__file__).resolve().parents[3] / "operator" / "test" / "kind" / "binding-active.py"
 SPEC = importlib.util.spec_from_file_location("binding_active", SCRIPT)
 active = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(active)
+
+
+class BindingWaitTest(unittest.TestCase):
+    def test_wait_for_accepts_only_a_response_before_the_deadline(self):
+        for elapsed in (89.75, 90, 91):
+            with self.subTest(elapsed=elapsed), mock.patch.object(active.time, "monotonic", return_value=100) as clock:
+                def respond():
+                    clock.return_value += elapsed
+                    return mock.sentinel.ready
+
+                check = mock.Mock(side_effect=respond)
+                if elapsed < 90:
+                    self.assertIs(active.wait_for("readiness", 90, check), mock.sentinel.ready)
+                else:
+                    with self.assertRaisesRegex(active.Failed, "Timeout waiting for readiness"):
+                        active.wait_for("readiness", 90, check)
+                check.assert_called_once_with()
+
+    def test_wait_for_caps_sleep_and_does_not_check_at_the_deadline(self):
+        with (mock.patch.object(active.time, "monotonic", return_value=100) as clock,
+              mock.patch.object(active.time, "sleep") as sleep):
+            def advance(seconds):
+                clock.return_value += seconds
+
+            def respond():
+                advance(89.75)
+                return False
+
+            check = mock.Mock(side_effect=respond)
+            sleep.side_effect = advance
+            with self.assertRaisesRegex(active.Failed, "Timeout waiting for readiness"):
+                active.wait_for("readiness", 90, check)
+            check.assert_called_once_with()
+            sleep.assert_called_once_with(0.25)
+
+
+class BindingAdmissionTest(unittest.TestCase):
+    def test_late_database_answer_cannot_release_a_cohort(self):
+        site = object.__new__(active.Installation)
+        site.work = Path("/unused")
+        site.uid = "synthetic-installation"
+        site.wait_ready = mock.Mock(return_value={"kaname-api-a-b": "synthetic-pod"})
+        site._db = ["kubectl", "exec", "PGOPTIONS=-c statement_timeout=15000", "psql"]
+        checker, trial = active.tooling("cohort"), active.tooling("trial")
+        ids = [f"acb{i:017d}" for i in range(12)]
+
+        with (mock.patch.dict(active.os.environ, {"GITHUB_SHA": "synthetic-sha"}),
+              mock.patch.object(active, "tooling", side_effect={"cohort": checker, "trial": trial}.__getitem__),
+              mock.patch.object(active, "read", side_effect=[ids, {}, {}, {}]),
+              mock.patch.object(active, "write") as write,
+              mock.patch.object(checker, "check_baseline"),
+              mock.patch.object(checker, "enqueue_trial") as enqueue,
+              mock.patch.object(trial, "TrialDiagnostics") as diagnostics,
+              mock.patch.object(active.time, "monotonic", return_value=100) as clock,
+              mock.patch.object(active.time, "sleep") as sleep,
+              mock.patch.object(active.subprocess, "run") as run):
+            def respond(command, **kwargs):
+                if run.call_count == 1:
+                    self.assertEqual(kwargs["timeout"], 25)
+                    self.assertIn("PGOPTIONS=-c statement_timeout=15000", command)
+                    return mock.Mock(stdout="false", returncode=0)
+                self.assertEqual(kwargs["timeout"], 0.75)
+                self.assertIn("PGOPTIONS=-c statement_timeout=750", command)
+                clock.return_value = 191
+                return mock.Mock(stdout="true", returncode=0)
+
+            def resume_after_delay(_):
+                clock.return_value = 189.25
+
+            run.side_effect = respond
+            sleep.side_effect = resume_after_delay
+            with self.assertRaisesRegex(active.Failed, "Timeout waiting for a comparable scheduled sweep boundary"):
+                site.benchmark(3)
+            self.assertEqual(run.call_count, 2)
+            sleep.assert_called_once_with(1)
+            diagnostics.return_value.__enter__.return_value.start.assert_not_called()
+            enqueue.assert_not_called()
+            write.assert_not_called()
 
 
 class BindingActiveTest(unittest.TestCase):
@@ -59,23 +142,65 @@ class BindingActiveTest(unittest.TestCase):
         self.assertEqual(report["duration_seconds"], 900)
         self.assertTrue(all(isinstance(value, (int, float)) or key == "scale" for key, value in report.items()))
 
+    def test_final_scale_requires_the_confirmed_private_deletion_coordinates(self):
+        drain = active.tooling("drain")
+        coordinates = {"binding_id": binding_drain_test.B, "project_id": binding_drain_test.PROBE_PROJECT,
+                       "reader_id": binding_drain_test.PROBE_READER}
+        with TemporaryDirectory() as work:
+            path = Path(work) / "deletion"
+            path.write_text(json.dumps({"binding_id": coordinates["binding_id"]}), encoding="utf-8")
+            path.chmod(0o600)
+            site = mock.Mock(work=Path(work))
+            site.scale.return_value = {binding_drain_test.POD: binding_drain_test.POD_UID}
+            argv = ["binding-active.py", "scale", "3", "1", "--deleted-binding-state", str(path)]
+            with (mock.patch.object(active.sys, "argv", argv),
+                  mock.patch.dict(active.os.environ, {"KANAME_BINDING_MEASUREMENT": ""}),
+                  mock.patch.object(active, "Installation", return_value=site),
+                  mock.patch.object(active, "tooling", return_value=drain),
+                  mock.patch.object(active, "write"), mock.patch("builtins.print"),
+                  mock.patch.object(drain, "before_scale", return_value=mock.sentinel.marker) as before,
+                  mock.patch.object(drain, "capture") as capture,
+                  mock.patch.object(drain, "clock_ns", return_value=10)):
+                with self.assertRaisesRegex(drain.DrainRejected, "handoff is incomplete"):
+                    active.main()
+                site.scale.assert_not_called()
+                before.assert_not_called()
+                path.write_text(json.dumps(coordinates), encoding="utf-8")
+                active.main()
+            before.assert_called_once_with(site, deleted_binding=coordinates["binding_id"],
+                                           project_id=coordinates["project_id"], reader_id=coordinates["reader_id"])
+            site.scale.assert_called_once_with(3, 1)
+            capture.assert_called_once_with(site, 10, site.scale.return_value, mock.sentinel.marker)
+
     def test_generation_check_waits_for_json_true_on_the_same_inventory(self):
         site = object.__new__(active.Installation)
-        inventory = {"acb" + "a" * 17: 19}
-        site.query = mock.Mock(side_effect=[inventory, False, True])
+        drain = active.tooling("drain")
+        fixture = binding_drain_test.BindingDrainTest()
+        fixture.setUp()
+        fixture.add_deletion()
+        snapshot, completed = fixture.snapshot, fixture.observation
+        inventory, events = drain.validate_snapshot(snapshot)
+        pending = deepcopy(completed)
+        pending["deletion"]["outbox"][1][-1] = None
+        pending["deletion"]["delete_attempt"] = True
+        site.query = mock.Mock(side_effect=[pending, completed])
         site.confirm_registrations = mock.Mock(return_value={"invalid": 0})
-        site.ready = lambda replicas: replicas == 1
-        with mock.patch.object(active.time, "sleep") as sleep:
-            self.assertEqual(site.complete(self.load), {"invalid": 0, "inventory": 1})
-        sleep.assert_called_once_with(4)
-        first, second = site.query.call_args_list[1:]
-        self.assertEqual(first, second)
-        self.assertIn("SELECT to_json(", first.args[0])
-        self.assertIn("',19)", first.args[0])
-        for malformed in ("f", "t", "false", 1, None):
-            site.query = mock.Mock(side_effect=[inventory, malformed])
-            with self.assertRaisesRegex(active.Failed, "convergence result"):
-                site.complete(self.load)
+        with TemporaryDirectory() as work, mock.patch.object(active, "tooling", return_value=drain), \
+                mock.patch.object(drain, "clock_ns", return_value=snapshot["capture_ns"] + 1), \
+                mock.patch.object(drain, "load_snapshot", return_value=(snapshot, inventory, events)), \
+                mock.patch.object(drain, "verify_stage"), mock.patch.object(active.time, "sleep") as sleep:
+            site.work = Path(work)
+            self.assertEqual(site.complete(self.load), {"invalid": 0, "inventory": len(inventory)})
+            sleep.assert_called_once_with(4)
+            first, second = site.query.call_args_list
+            self.assertEqual(first, second)
+            self.assertIn("BEGIN READ ONLY", first.args[0])
+            self.assertIn("',3::bigint)", first.args[0])
+            for malformed in ("f", "t", "false", 1, None):
+                site.query = mock.Mock(return_value=dict(completed,
+                    work=[[*completed["work"][0], malformed, True], completed["work"][1]]))
+                with self.assertRaisesRegex(drain.DrainRejected, "invalid drain work row"):
+                    site.complete(self.load)
         site.confirm_registrations.assert_called_once_with(self.load)
 
     def test_registration_receipts_bind_one_person_to_one_slot_and_lane(self):

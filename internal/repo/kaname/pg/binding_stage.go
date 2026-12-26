@@ -364,6 +364,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	w.fence.decisionAt = at.UTC()
 	store.decisionAt = at.UTC()
 	if current.Status != domain.AccessBindingStatusActive || (current.ExpiresAt != nil && !current.ExpiresAt.After(at)) {
+		timing.skipApply()
 		return nil
 	}
 	// An event queued while the account was active does not authorize

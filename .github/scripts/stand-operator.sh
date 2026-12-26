@@ -37,6 +37,14 @@ forward_port() {
 	}' "$1"
 }
 
+forward_current_port() {
+	local pid log="$FORWARDS/$1.log" pidf="$FORWARDS/$1.pid"
+	[[ -s "$pidf" ]] || return 1
+	pid=$(cat "$pidf") || return
+	forward_alive "$pid" "$log" || return 1
+	forward_port "$log"
+}
+
 stop_forward() {
 	local pidf="$1" pid log="${1%.pid}.log"
 	[[ -f "$pidf" ]] || return 0
@@ -47,27 +55,33 @@ stop_forward() {
 
 # Subsequent seeds must retain the endpoints already recorded in Newman.
 forward() {
-	local tag="$1" target="$2" remote="$3" mode="${4:-start}"
-	local pid i log="$FORWARDS/$tag.log" pidf="$FORWARDS/$tag.pid"
+	local tag="$1" target="$2" remote="$3" mode="${4:-start}" local_port="${5:-}"
+	local pid old_pid="" i=0 log="$FORWARDS/$tag.log" pidf="$FORWARDS/$tag.pid"
 	FORWARD_PORT=""
-	if [[ -s "$pidf" ]]; then
-		pid=$(cat "$pidf")
-		if forward_alive "$pid" "$log"; then
-			FORWARD_PORT=$(forward_port "$log")
-			if [[ -n "$FORWARD_PORT" ]]; then return 0; fi
-		fi
+	if [[ -z "$local_port" ]]; then
+		FORWARD_PORT=$(forward_current_port "$tag") || FORWARD_PORT=""
+		if [[ -n "$FORWARD_PORT" ]]; then return 0; fi
+	elif [[ -s "$pidf" ]]; then
+		old_pid=$(cat "$pidf")
 	fi
 	[[ "$mode" = start ]] || unmet "переадресация $tag остановилась, нужен повторный посев"
 	stop_forward "$pidf"
+	# A fixed port must be released by the previous process before rebinding.
+	for ((; i<60; i++)); do
+		forward_alive "$old_pid" "$log" || break
+		sleep 0.5
+	done
+	((i < 60)) || unmet "переадресация $tag не освободила localhost:$local_port"
 	: > "$log"
 	# Bind IPv4 and IPv6 localhost where available. TLS uses the localhost DNS SAN.
 	nohup kubectl --kubeconfig "$KUBECONFIG" --context "kind-$CLUSTER" -n kaname \
-		port-forward --address localhost "$target" ":$remote" >> "$log" 2>&1 < /dev/null &
+		port-forward --address localhost "$target" "$local_port:$remote" >> "$log" 2>&1 < /dev/null &
 	pid=$!
 	printf '%s\n' "$pid" > "$pidf"
-	for ((i=0; i<60; i++)); do
+	for ((; i<60; i++)); do
 		FORWARD_PORT=$(forward_port "$log")
-		if [[ -n "$FORWARD_PORT" ]] && forward_alive "$pid" "$log"; then
+		if [[ -n "$FORWARD_PORT" && ( -z "$local_port" || "$FORWARD_PORT" = "$local_port" ) ]] &&
+			forward_alive "$pid" "$log"; then
 			printf 'Переадресация %s доступна на localhost:%s\n' "$tag" "$FORWARD_PORT"
 			return 0
 		fi
@@ -84,7 +98,7 @@ service_forward() {
 	remote=$(jq -er --arg port "$port_name" '.spec.ports[] | select(.name == $port) | .port' <<< "$spec") ||
 		fail "у службы $service нет порта $port_name"
 	[[ "$remote" =~ ^[0-9]+$ ]] || fail "ожидался один порт $port_name службы $service"
-	forward "$tag" "service/$service" "$remote" "${4:-start}"
+	forward "$tag" "service/$service" "$remote" "${4:-start}" "${5:-}"
 }
 
 lane_and_mailbox() {
@@ -126,7 +140,7 @@ metrics_forward() {
 		.ports[] | select(.name == "metrics") | .containerPort' <<< "$API_JSON") ||
 		fail "у контейнера Kaname нет порта metrics"
 	[[ "$remote" =~ ^[0-9]+$ ]] || fail "ожидался один порт metrics"
-	forward metrics "pod/$API_POD" "$remote"
+	forward metrics "pod/$API_POD" "$remote" start "${1:-}"
 	METRICS_URL="https://localhost:$FORWARD_PORT"
 }
 
@@ -233,6 +247,24 @@ seed_key_person_with() {
 		--issuance-url "$ISSUANCE_URL" --own-url "$OWN_URL" --fixture-plan "$plan"
 }
 
+measure_binding_throughput() {
+	local tag
+	local -A ports=()
+	for tag in login-lane registry-token http-rest grpc-internal metrics; do
+		ports[$tag]=$(forward_current_port "$tag") && [[ -n "${ports[$tag]}" ]] ||
+			unmet "не определён действующий локальный порт $tag"
+	done
+	product binding-throughput
+	# Scaling can replace every API Pod behind the endpoints already written to Newman.
+	select_api_pod
+	read_process_config
+	service_forward login-lane kaname-internal http-login-lane start "${ports[login-lane]}"
+	service_forward registry-token kaname-api registry-token start "${ports[registry-token]}"
+	service_forward http-rest kaname-api http-rest start "${ports[http-rest]}"
+	service_forward grpc-internal kaname-internal grpc-internal start "${ports[grpc-internal]}"
+	metrics_forward "${ports[metrics]}"
+}
+
 seed_stored_value() {
 	local store_exec plan="$WORK/passwordless-fixtures.json"
 	[[ -s "$plan" ]] || unmet "план подготовленных личностей Kind недоступен"
@@ -252,6 +284,7 @@ seed_stored_value() {
 	# registers a fifth, changing the exact population of regression kaname#1262.
 	if [[ ${KANAME_BINDING_LOAD:-false} = true ]]; then
 		python3 -B "$ROOT/operator/test/kind/binding-baseline.py"
+		measure_binding_throughput
 	fi
 	python3 "$FIXTURES/seed_mail_pace.py" \
 		--base-url "$LANE_URL" --pki "$EDGE_DIR" --mailbox-url "$MAILBOX_URL" --metrics-url "$METRICS_URL" \
@@ -323,6 +356,14 @@ verify_binding_convergence() {
 	select_pg_primary
 	python3 "$SCRIPT_DIR/stand-binding-convergence.py" --context "kind-$CLUSTER" \
 		--api-pod "$API_POD" --pg-pod "$PG_POD" "$@"
+}
+
+verify_binding_history() {
+	local -a history=()
+	if [[ ${KANAME_BINDING_LOAD:-false} = true ]]; then
+		history=(--early-history-workdir "$WORK")
+	fi
+	verify_binding_convergence --history-only "${history[@]}"
 }
 
 self_test() (
@@ -399,7 +440,7 @@ mkdir -p -- "$FORWARDS"
 case "$1" in
 	assert) assert_posture ;;
 	verify-binding-convergence) verify_binding_convergence ;;
-	verify-binding-history) verify_binding_convergence --history-only ;;
+	verify-binding-history) verify_binding_history ;;
 	seed-login-lane) seed_login_lane ;;
 	seed-ceremony) seed_ceremony ;;
 	seed-stored-value) seed_stored_value ;;

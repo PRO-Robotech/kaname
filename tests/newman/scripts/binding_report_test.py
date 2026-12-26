@@ -29,6 +29,7 @@ class ReportTest(unittest.TestCase):
                      "end_at_unix_ns": 900_000_000_000, "planned_slots": 450,
                      "counts": {"registered": 450}, "registered_after_window": 0}
         self.database = dict(acknowledgements=20, confirmed=20, unmatched=0, distinct_receipts=20,
+                             failure_observations=self.failure_observations(0, 0),
                              recovered_receipts=1, attempts=21, retries=2, incomplete=0, workers=4,
                              pool_capacity=10, pool_max_in_use=8, pool_waits_observed=13,
                              pool_wait_ms_observed=4.3, pool_cancellations_observed=1,
@@ -81,8 +82,12 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(public["head_sha"], self.sha)
         self.assertEqual(public["registrations"]["completed_in_window"], 450)
         self.assertEqual(public["database"]["timings"]["lock_wait_ms"]["count"], 20)
-        self.database["failure_observations"] = self.failure_observations(0, 0)
-        self.assertEqual(self.run_report(), public)
+        self.assertNotIn("failure_observations", public["database"])
+
+    def test_no_ack_substitutes_for_missing_failure_counts(self):
+        del self.database["failure_observations"]
+        with self.assertRaisesRegex(ValueError, "Missing or unexpected database measurements"):
+            self.run_report()
 
     def test_failed_and_deferred_receipts_are_reported_and_rejected(self):
         self.database.update(confirmed=18, unmatched=1, distinct_receipts=19,

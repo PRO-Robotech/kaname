@@ -5,12 +5,15 @@
 """Observe an existing selector binding grant and withdraw project access on Kind."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.client import HTTPException
 import json
+import os
 import re
 import secrets
 import ssl
+import stat
 import sys
 import time
 from pathlib import Path
@@ -29,6 +32,7 @@ PROJECTS = "/iam/v1/projects"
 ROLES = "/iam/v1/roles"
 BINDINGS = "/iam/v1/accessBindings"
 READER_LABEL = "ci-binding-reader"
+DENIED = {(403, 7), (404, 5)}
 
 
 class CheckFailed(Exception):
@@ -163,14 +167,9 @@ def who_am_i(front, bearer, user_id, email):
     return row
 
 
-def token_for(front, lane, mailbox, env, email, level):
-    stage = "registration and email verification"
+def session_bearer(front, env, session, user, level):
+    stage = "OAuth authorization"
     try:
-        session, user = ceremony.new_human(lane, mailbox, email, secrets.token_urlsafe(24))
-        if level == "2":
-            stage = "second-factor enrollment"
-            session = ceremony.level2_session(lane, session)
-        stage = "OAuth authorization"
         client, secret, redirect = (env[key] for key in ("oauthClientId", "oauthClientSecret", "oauthRedirectUri"))
         code, verifier = ceremony.authorize(front, client, redirect, session)
         stage = "OAuth exchange"
@@ -182,6 +181,24 @@ def token_for(front, lane, mailbox, env, email, level):
     if (str(claims.get("acr")) != level or claims.get("sub") != user
             or claims.get("kaname_principal_type") != "user"):
         raise CheckFailed(f"The ceremony did not issue the expected level-{level} user token")
+    return token
+
+
+def token_for(front, lane, mailbox, env, email, level, credentials=None):
+    stage = "registration and email verification"
+    password = secrets.token_urlsafe(24)
+    try:
+        session, user = ceremony.new_human(lane, mailbox, email, password)
+        if level == "2":
+            stage = "second-factor enrollment"
+            session, totp_secret = ceremony.enroll_second_factor(lane, session)
+            if credentials is not None:
+                credentials.update(password=password, totp_secret=totp_secret)
+        elif credentials is not None:
+            credentials["reader_password"] = password
+    except ceremony.FINDINGS + (Unmet, OSError, ValueError, HTTPException):
+        raise CheckFailed(f"Synthetic level-{level} user failed during {stage}") from None
+    token = session_bearer(front, env, session, user, level)
     return token, user, who_am_i(front, token, user, email)
 
 
@@ -189,7 +206,7 @@ def project_allowed(front, path, reader, project, timeout=10):
     code, doc = front.json("GET", path, reader, timeout=timeout)
     if code == 200 and doc.get("id") == project["id"] and doc.get("accountId") == project["accountId"]:
         return True
-    if (code, doc.get("code")) in {(403, 7), (404, 5)}:
+    if (code, doc.get("code")) in DENIED and "id" not in doc and "accountId" not in doc:
         return False
     raise CheckFailed(f"Authorization probe at Project.Get returned an unexpected HTTP {code} response")
 
@@ -211,9 +228,23 @@ def transition(front, owner, reader, project, label, allowed, timeout, peers=())
 
     phase = "Allow" if allowed else "Deny"
     replicas = (front, *peers)
-    while not all(project_allowed(replica, path, reader, project, remaining(deadline, phase)) == allowed
-                  for replica in replicas):
-        time.sleep(POLL_SECONDS)
+
+    def can_read(replica):
+        return project_allowed(replica, path, reader, project, remaining(deadline, phase))
+
+    if allowed:
+        while not all(can_read(replica) for replica in replicas):
+            time.sleep(POLL_SECONDS)
+    else:
+        # Project.Get evaluates the committed project label in PostgreSQL.
+        # Selector materialization is asynchronous and cannot extend the grant.
+        with ThreadPoolExecutor(max_workers=len(replicas)) as probes:
+            first_reads = tuple(probes.map(can_read, replicas))
+        if any(first_reads):
+            replica = 1 + first_reads.index(True)
+            raise CheckFailed(
+                f"First Project.Get after the completed withdrawal returned stale access on replica {replica}"
+            )
     observed_at = time.time_ns()
     latency_ms = round((time.monotonic() - started_mono) * 1000, 3)
     remaining(deadline, phase)
@@ -246,17 +277,24 @@ def check_binding(front, owner, binding, materialized, timeout):
         time.sleep(POLL_SECONDS)
 
 
-def run(front, lane, mailbox, env, timeout, before_change=lambda: None, peers=()):
-    suffix = secrets.token_hex(6)
-    owner, user, identity = token_for(front, lane, mailbox, env, f"rights-owner-{suffix}@kaname.example.test", "2")
-    reader_mail = f"rights-reader-{suffix}@kaname.example.test"
-    reader, reader_id, _ = token_for(front, lane, mailbox, env, reader_mail, "1")
+def owned_account(identity):
     accounts = [row.get("accountId") for row in identity.get("accounts", [])
                 if "owner" in row.get("roles", [])]
-    if (reader_id == user or len(accounts) != 1 or not isinstance(accounts[0], str)
-            or not re.fullmatch(r"acc[a-z0-9]+", accounts[0])):
-        raise CheckFailed("Expected two distinct users and one account owned by the grantor")
-    account = accounts[0]
+    if len(accounts) != 1 or not isinstance(accounts[0], str) or not re.fullmatch(r"acc[a-z0-9]+", accounts[0]):
+        raise CheckFailed("Expected one personal account owned by the synthetic grantor")
+    return accounts[0]
+
+
+def run(front, lane, mailbox, env, timeout, before_change=lambda: None, peers=(), binding_state=None):
+    suffix = secrets.token_hex(6)
+    credentials = {} if binding_state is not None else None
+    owner, user, identity = token_for(front, lane, mailbox, env, f"rights-owner-{suffix}@kaname.example.test", "2",
+                                      credentials=credentials)
+    reader_mail = f"rights-reader-{suffix}@kaname.example.test"
+    reader, reader_id, _ = token_for(front, lane, mailbox, env, reader_mail, "1", credentials=credentials)
+    if reader_id == user:
+        raise CheckFailed("Expected distinct users for the synthetic grantor and recipient")
+    account = owned_account(identity)
     project_name = "rights-" + suffix
     project = create(front, "projects", owner, {
         "accountId": account, "name": project_name, "labels": {READER_LABEL: "off"},
@@ -323,7 +361,160 @@ def run(front, lane, mailbox, env, timeout, before_change=lambda: None, peers=()
         who_am_i(peer, reader, reader_id, reader_mail)
         if project_allowed(peer, project_path, reader, project) or project_allowed(peer, control_path, reader, control):
             raise CheckFailed("A replica returned access after the confirmed withdrawal")
+    if binding_state is not None:
+        write_binding_state(binding_state, binding["id"], project["id"], reader_id, suffix, credentials)
     return {"allow": allow, "deny": deny}
+
+
+def resource_id(value, prefix):
+    return isinstance(value, str) and re.fullmatch(prefix + r"[a-z0-9]{17}", value) is not None
+
+
+def open_binding_state(path, flags):
+    """Open only a private, regular stand file without following a symlink."""
+    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(parent)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise CheckFailed("The binding handoff requires a private directory")
+        fd = os.open(path.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=parent)
+    finally:
+        os.close(parent)
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+        os.close(fd)
+        raise CheckFailed("The binding handoff requires a private regular file")
+    return fd
+
+
+HANDOFF_SECRETS = {"password", "totp_secret", "reader_password"}
+
+
+def write_binding_state(path, binding_id, project_id, reader_id, suffix, credentials):
+    if (not resource_id(binding_id, "acb") or not resource_id(project_id, "prj") or not resource_id(reader_id, "usr")
+            or not credentials or set(credentials) != HANDOFF_SECRETS):
+        raise CheckFailed("The synthetic binding handoff is incomplete")
+    with os.fdopen(open_binding_state(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY), "w", encoding="utf-8") as state:
+        json.dump({"binding_id": binding_id, "project_id": project_id, "reader_id": reader_id,
+                   "owner_suffix": suffix, **credentials}, state)
+
+
+def read_binding_state(path, *, consume=False):
+    flags, mode = (os.O_RDWR, "r+") if consume else (os.O_RDONLY, "r")
+    with os.fdopen(open_binding_state(path, flags), mode, encoding="utf-8") as stream:
+        state = json.load(stream)
+        if not isinstance(state, dict) or not resource_id(state.get("binding_id"), "acb"):
+            raise CheckFailed("The binding handoff did not identify the synthetic grant")
+        if consume:
+            # Scrub both credentials before deletion. Only a verified Deny publishes the final handoff.
+            stream.seek(0)
+            json.dump({"binding_id": state["binding_id"]}, stream)
+            stream.truncate()
+    if (set(state) != {"binding_id", "project_id", "reader_id", "owner_suffix"} | HANDOFF_SECRETS
+            or not resource_id(state["project_id"], "prj") or not resource_id(state["reader_id"], "usr")
+            or not isinstance(state["owner_suffix"], str) or not re.fullmatch(r"[0-9a-f]{12}", state["owner_suffix"])
+            or not all(isinstance(state[key], str) and state[key] for key in HANDOFF_SECRETS)):
+        raise CheckFailed("The synthetic owner credentials are missing or already consumed")
+    return state
+
+
+def consume_binding_state(path):
+    return read_binding_state(path, consume=True)
+
+
+def verify_withdrawal(replicas, lane, env, state, deadline):
+    """A fresh session for the original reader must be valid and denied on every route."""
+    email = f"rights-reader-{state['owner_suffix']}@kaname.example.test"
+    try:
+        session, user = ceremony.human_session(lane, email, state.pop("reader_password"))
+    except ceremony.FINDINGS + (Unmet, OSError, ValueError, HTTPException):
+        raise CheckFailed("Could not authenticate the original synthetic reader") from None
+    if user != state["reader_id"]:
+        raise CheckFailed("The new reader session belongs to a different user")
+    reader = session_bearer(replicas[0], env, session, user, "1")
+    denied = 0
+    for replica in replicas:
+        who_am_i(replica, reader, user, email)
+        status, row = replica.json("GET", f"{PROJECTS}/{state['project_id']}", reader,
+                                   timeout=remaining(deadline, "the original reader's Deny"))
+        if (status, row.get("code")) not in DENIED or "id" in row or "accountId" in row:
+            raise CheckFailed(f"A ready replica did not preserve the original reader's Deny (HTTP {status})")
+        denied += 1
+    return denied
+
+
+def authenticate_binding_owner(front, lane, env, state):
+    email = f"rights-owner-{state['owner_suffix']}@kaname.example.test"
+    password, secret = state.pop("password"), state.pop("totp_secret")
+    try:
+        session, user = ceremony.human_session(lane, email, password)
+        csrf, form = ceremony.form_token(lane, "step-up", {"kaname_session": session})
+        step = ceremony.TOTP_STEP_S
+        left = step - time.time() % step
+        if left < 2:
+            time.sleep(left + 0.1)
+        code = ceremony.totp(secret, int(time.time()) // step)
+        status, headers, raw = lane.ask("POST", "/iam/v1/auth/step-up",
+                                        cookies={"kaname_session": session, "kaname_form": form},
+                                        body={"csrfToken": csrf, "method": "totp", "code": code})
+        raised = ceremony.cookie_value(headers, "kaname_session")
+        if status != 200 or not raised or raised == session:
+            raise CheckFailed("The synthetic owner could not complete the second-factor sign-in")
+        proof = json.loads(raw).get("session", {})
+        if proof.get("assuranceLevel") != "2" or proof.get("emailVerified") is not True:
+            raise CheckFailed("The synthetic owner sign-in did not confirm assurance and email verification")
+    except ceremony.FINDINGS + (Unmet, OSError, ValueError, HTTPException):
+        raise CheckFailed("Could not authenticate the synthetic owner for deletion") from None
+    bearer = session_bearer(front, env, raised, user, "2")
+    return bearer, user, owned_account(who_am_i(front, bearer, user, email))
+
+
+def delete_binding(front, lane, env, state, timeout, peers=(), binding_state=None):
+    started = time.time_ns()
+    owner, user, account = authenticate_binding_owner(front, lane, env, state)
+    deadline = time.monotonic() + timeout
+    binding_id, suffix = state["binding_id"], state["owner_suffix"]
+    path = f"{BINDINGS}/{binding_id}"
+    row = get(front, path, owner, remaining(deadline, "the active selector binding"))
+    if (row.get("id") != binding_id or row.get("scopeType") != "iam.account" or row.get("scopeId") != account
+            or row.get("status") != "ACTIVE" or row.get("grantedByUserId") != user
+            or row.get("subjects") != [{"type": "SUBJECT_TYPE_USER", "id": state["reader_id"]}]
+            or row.get("deletionProtection") not in (None, False) or row.get("materializedAt")):
+        raise CheckFailed("The active binding did not match the synthetic grantor and measured withdrawal")
+    role_id = row.get("roleId")
+    resources = row.get("target", {}).get("resources", {}).get("resources", [])
+    if (not resource_id(role_id, "rol") or len(resources) != 1 or resources[0].get("type") != "iam.project"
+            or resources[0].get("id") != state["project_id"]):
+        raise CheckFailed("The active binding did not identify the measured selector role and project")
+    project_id = resources[0]["id"]
+    role = get(front, f"{ROLES}/{role_id}", owner, remaining(deadline, "the measured selector role"))
+    project = get(front, f"{PROJECTS}/{project_id}", owner, remaining(deadline, "the measured project"))
+    if (role.get("id") != role_id or role.get("name") != "rights_" + suffix
+            or project.get("id") != project_id or project.get("name") != "rights-" + suffix
+            or project.get("accountId") != account or project.get("labels") != {READER_LABEL: "off"}):
+        raise CheckFailed("The active binding differed from the grant measured in this run")
+
+    _, reply = operation(front, "DELETE", path, owner, None, deadline)
+    if reply.get("@type") != "type.googleapis.com/google.protobuf.Empty":
+        raise CheckFailed("Binding deletion did not return the expected successful response")
+    for replica in (front, *peers):
+        status, result = replica.json("GET", path, owner, timeout=remaining(deadline, "binding disappearance"))
+        if (status, result.get("code")) not in DENIED or "id" in result:
+            raise CheckFailed(f"A ready replica did not confirm binding disappearance (HTTP {status})")
+        if not project_allowed(replica, f"{PROJECTS}/{project_id}", owner, project,
+                               remaining(deadline, "the surviving project")):
+            raise CheckFailed("The owner lost access to the project after deleting the binding")
+    revoked = verify_withdrawal((front, *peers), lane, env, state, deadline)
+    if binding_state is not None:
+        with os.fdopen(open_binding_state(binding_state, os.O_RDWR), "r+", encoding="utf-8") as handoff:
+            if json.load(handoff) != {"binding_id": binding_id}:
+                raise CheckFailed("The selector deletion handoff was replaced")
+            handoff.seek(0)
+            json.dump({"binding_id": binding_id, "project_id": project_id, "reader_id": state["reader_id"]}, handoff)
+            handoff.truncate()
+    return {"deleted_bindings": 1, "revoked_replicas": revoked,
+            "started_at_unix_ns": started, "checked_at_unix_ns": time.time_ns()}
 
 
 class AlternatingLane:
@@ -376,7 +567,9 @@ def environment(path, ports=None):
     return env
 
 
-def probe_pods(env, pki, rest_ports):
+def probe_pods(env, pki, rest_ports, revoked_state=None, timeout=60):
+    started = time.time_ns()
+    deadline = time.monotonic() + timeout
     if any(not 0 < port < 65536 for port in rest_ports) or len(set(rest_ports)) != len(rest_ports):
         raise CheckFailed("Expected distinct local REST forwards for the live replicas")
     email, password, expected_id = (env[key] for key in ("loginLaneEmail", "loginLanePassword", "ceremonyUserId"))
@@ -395,13 +588,17 @@ def probe_pods(env, pki, rest_ports):
         raise CheckFailed("Could not authenticate the ordinary human fixture on a ready API replica") from None
     if user != expected_id:
         raise CheckFailed("The OAuth principal did not match the established ordinary fixture")
-    for port in rest_ports:
-        front = PublicFront(f"https://localhost:{port}", issuer, ca)
+    replicas = [first, *(PublicFront(f"https://localhost:{port}", issuer, ca) for port in rest_ports[1:])]
+    for front in replicas:
         status, _ = front.json("GET", "/iam/v1/me", "")
         if status != 401:
             raise CheckFailed(f"A ready API replica returned HTTP {status} to the anonymous probe")
         who_am_i(front, bearer, user, email)
-    return {"authorized_replicas": len(rest_ports)}
+    result = {"authorized_replicas": len(rest_ports)}
+    if revoked_state is not None:
+        revoked = verify_withdrawal(replicas, lane, env, read_binding_state(revoked_state), deadline)
+        result.update(revoked_replicas=revoked, started_at_unix_ns=started, checked_at_unix_ns=time.time_ns())
+    return result
 
 
 def wait_for_load(ready_file, start_file):
@@ -427,32 +624,45 @@ def main():
     forwards = parser.add_mutually_exclusive_group()
     forwards.add_argument("--ports", type=int, nargs=4, metavar=("LANE", "MAIL", "TOKEN", "REST"),
                           help="fresh loopback forwards, in lieu of the endpoints from Newman")
-    forwards.add_argument("--replicas", type=int, nargs=10, metavar="PORT",
-                          help="mailbox, then three distinct (lane, issuer, REST) forwards per API pod")
+    forwards.add_argument("--replicas", type=int, nargs="+", metavar="PORT",
+                          help="mailbox, then (lane, issuer, REST) forwards for each API pod")
     forwards.add_argument("--probe-pods", type=int, nargs="+", metavar="PORT",
                           help="verify WhoAmI on each pod, using lane and token ports followed by pod REST ports")
     parser.add_argument("--ready-file", type=Path, help="signal that the grant fixture is ready")
     parser.add_argument("--load-start-file", type=Path, help="wait for the registration schedule before issuing changes")
+    state = parser.add_mutually_exclusive_group()
+    state.add_argument("--binding-state", type=Path, help="private handoff for hard deletion of the measured binding")
+    state.add_argument("--revoked-binding-state", type=Path, help="confirm the original reader's Deny after replacement")
+    state.add_argument("--delete-binding-state", type=Path, help="delete the measured binding via fresh --replicas ports")
     args = parser.parse_args()
     if bool(args.ready_file) != bool(args.load_start_file):
         parser.error("--ready-file and --load-start-file must be provided together")
-    if args.probe_pods is not None and (len(args.probe_pods) < 3 or args.ready_file):
+    if args.probe_pods is not None and (len(args.probe_pods) < 3 or args.ready_file or args.binding_state):
         parser.error("--probe-pods requires lane and token ports and at least one REST port")
+    if args.revoked_binding_state is not None and (not args.probe_pods or len(set(args.probe_pods)) != 5
+                                                   or len(args.probe_pods) != 5):
+        parser.error("--revoked-binding-state requires three distinct pod routes, a lane and an issuer")
+    if args.delete_binding_state is not None and (not args.replicas or args.ready_file):
+        parser.error("--delete-binding-state requires fresh --replicas ports and no load scheduling")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     try:
+        deletion = consume_binding_state(args.delete_binding_state) if args.delete_binding_state is not None else None
         if args.probe_pods:
             lane, issuer, *rest = args.probe_pods
             env = environment(args.environment, {"loginLaneBaseUrl": lane, "iamRegistryTokenBaseUrl": issuer})
-            print(json.dumps(probe_pods(env, args.pki, rest)), flush=True)
+            print(json.dumps(probe_pods(env, args.pki, rest, args.revoked_binding_state, args.timeout)), flush=True)
             return 0
         names = ("loginLaneBaseUrl", "standMailboxUrl", "iamRegistryTokenBaseUrl", "ownRestBaseUrl")
         ports = dict(zip(names, args.ports, strict=True)) if args.ports else None
         if args.replicas:
-            if len(set(args.replicas)) != 10 or not all(0 < port < 65536 for port in args.replicas):
-                raise CheckFailed("Every pod listener must have a distinct loopback forward")
+            count = len(args.replicas)
+            if count not in ((4, 10) if deletion else (10,)) or len(set(args.replicas)) != count or not all(
+                    0 < port < 65536 for port in args.replicas):
+                raise CheckFailed("Expected distinct loopback forwards for the mailbox and each required pod listener")
             mail, *routes = args.replicas
-            ports = dict(zip(names, (routes[0], mail, routes[4], routes[2]), strict=True))
+            issuer = routes[4] if count == 10 else routes[1]
+            ports = dict(zip(names, (routes[0], mail, issuer, routes[2]), strict=True))
         env = environment(args.environment, ports)
 
         def before_change():
@@ -460,14 +670,19 @@ def main():
                 wait_for_load(args.ready_file, args.load_start_file)
 
         front = PublicFront(env["ownRestBaseUrl"], env["iamRegistryTokenBaseUrl"], args.pki / "ca.crt")
-        if args.replicas:
+        if args.replicas and len(routes) == 9:
             urls = [f"https://localhost:{port}" for port in routes]
             lane = AlternatingLane([LaneHttp(url, args.pki) for url in urls[::3]])
             front = ExchangeFront(urls[2], urls[4], urls[7], args.pki / "ca.crt")
             peers = tuple(PublicFront(urls[i], urls[4], args.pki / "ca.crt") for i in (5, 8))
         else:
             lane, peers = LaneHttp(env["loginLaneBaseUrl"], args.pki), ()
-        result = run(front, lane, Mailbox(env["standMailboxUrl"]), env, args.timeout, before_change, peers)
+        if deletion is not None:
+            result = delete_binding(front, lane, env, deletion, args.timeout, peers,
+                                    binding_state=args.delete_binding_state)
+        else:
+            result = run(front, lane, Mailbox(env["standMailboxUrl"]), env, args.timeout, before_change, peers,
+                         args.binding_state)
     except CheckFailed as error:
         print(f"Binding rights check failed: {error}", file=sys.stderr)
         return 1

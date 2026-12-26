@@ -28,6 +28,12 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Test the Active-Active workflow wiring
+        id: active-active-workflow-tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/own-workflow-tests"
+          "$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pip install --quiet pytest==9.1.1 pyyaml==6.0.3
+          "$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pytest -q -p no:cacheprovider tests/newman/scripts/own_collections_test.py
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
         with:
           go-version-file: operator/go.mod

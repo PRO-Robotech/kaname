@@ -1,0 +1,426 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Exercise AA-11 evidence publication across the private Kind artifacts."""
+
+from copy import deepcopy
+import importlib.util
+import json
+import os
+from pathlib import Path
+from statistics import median
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+import binding_cohort_test
+import binding_drain_test
+import binding_quota_test
+import binding_report_test
+import binding_window_test
+
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / ".github/scripts/active-active-report.py"
+SPEC = importlib.util.spec_from_file_location("report", SCRIPT)
+report = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(report)
+
+RESULTS = "binding-results.json"
+LOAD = "binding-load.json"
+DATABASE = "binding-diagnostics.json"
+WINDOW = "binding-window.json"
+DRAIN = "binding-drained.json"
+REPLACEMENT_PROBE = "binding-probe-replacement.json"
+DELETE_PROBE = "binding-delete.json"
+SIZES = (1, 3, 5)
+STAGES = ("1-1", "1-3", "3-5", "5-3", "3-1")
+DURATIONS = ((600_000, 800_000, 700_000), (400_000, 300_000, 500_000), (200_000, 300_000, 100_000))
+
+
+def drained_inventory(pods, cohort_size):
+    fixture = binding_drain_test.BindingDrainTest()
+    fixture.setUp()
+    fixture.add_deletion()
+    pod, uid = next(iter(pods.items()))
+    fixture.snapshot["pod"] = [pod, uid]
+    for receipt in fixture.observation["receipts"]:
+        if receipt[4] == binding_drain_test.POD:
+            receipt[4] = pod
+
+    binding = binding_drain_test.C
+    extra = cohort_size - len(fixture.snapshot["pairs"])
+    fixture.snapshot["pairs"].extend([binding, n, "active", True] for n in range(1, extra + 1))
+    fixture.observation["work"].append([binding, extra, extra, 0, "converged", "active", True, True])
+    now = binding_drain_test.AT
+    fixture.observation["receipts"].append([binding, 1, extra, "converged", pod, now + 2, now + 12, "53", 1, 1])
+    return fixture.reconcile() | {"snapshot_delay_ns": 1, "elapsed_ns": 22, "budget_seconds": 1200}
+
+
+class BindingEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        baseline = binding_report_test.ReportTest()
+        baseline.setUp()
+        window = binding_window_test.BindingWindowTest()
+        window.setUp()
+        start = window.start
+        load = baseline.load | {
+            "start_at_unix_ns": start,
+            "end_at_unix_ns": window.end,
+            "registrations": [row | {
+                "post_started_at_unix_ns": start + row["post_started_at_unix_ns"],
+                "response_received_at_unix_ns": start + row["response_received_at_unix_ns"],
+            } for row in baseline.rows],
+        }
+        window.load = load
+        window.metrics["fresh"] = baseline.metrics["fresh"]
+
+        trials = binding_cohort_test.evidence(DURATIONS)
+        cohort_size = len(trials[0]["ids"])
+        for row in window.census["acks"]:
+            if row["binding"] in trials[0]["ids"]:
+                row["binding"] = "acb" + "f" + row["binding"][4:]
+        initial = window.topology["initial_pods"]
+        one = {window.pods[0]: window.uids[0]}
+        five = initial | {f"kaname-api-check-pod{i}": f"{i:08x}-0000-0000-0000-000000000000" for i in (4, 5)}
+        window_data = window.summarize()
+        drained = drained_inventory(one, cohort_size)
+
+        metrics = baseline.metrics | window.metrics | {"cohort": cohort_size, "drained": drained["initial_pairs"]}
+        database = baseline.database | window.database
+        confirmed = database["confirmed"]
+        database.update(acknowledgements=confirmed, attempts=confirmed + 1)
+        database["connections"]["samples"] = metrics["samples"]
+        for phase, count in zip(("queue_ms", "attempt_ms", "lock_wait_ms", "lock_hold_ms", "apply_ms"),
+                                (confirmed, confirmed + 1, confirmed, confirmed - 1, confirmed - 2), strict=True):
+            database["timings"][phase]["count"] = count
+        database["failure_observations"] = baseline.failure_observations(0, 0)
+        self.replacement_ready = start + window_data["replacement"]["ready_offset_ns"]
+        self.artifacts = {
+            RESULTS: metrics, LOAD: load, DATABASE: database, WINDOW: window_data, DRAIN: drained,
+            "binding-window-topology.json": window.topology,
+            REPLACEMENT_PROBE: {
+                "authorized_replicas": 3, "revoked_replicas": 3,
+                "started_at_unix_ns": self.replacement_ready, "checked_at_unix_ns": self.replacement_ready + 5,
+            },
+            DELETE_PROBE: {
+                "deleted_bindings": 1, "revoked_replicas": 3,
+                "started_at_unix_ns": window.end, "checked_at_unix_ns": window.end + 11,
+            },
+        }
+        self.checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        first = trials[0]["warmup"]
+        run, cohort = binding_cohort_test.RUN, binding_cohort_test.cohort
+        self.artifacts["binding-population.json"] = {
+            "run": run, "installation": next(iter(one.values())), "revision": self.checkout, "passes": 2,
+            "at_us": first["enqueued_us"] - 1, "population": list(first["population"]),
+            "authority": first["initial_revision"], "invitations": first["invitations"],
+        }
+        self.artifacts["binding-original-28.json"] = dict(
+            cohort.EXPECTED_FIXTURE, passes=2, valid=2, distinct_starts=2, overlap=False)
+        self.artifacts["binding-invitations.json"] = cohort.invitation_plan(run)
+
+        for stage, pods in zip(STAGES, (one, initial, five, initial, one), strict=True):
+            self.artifacts[f"binding-installation-{stage}.json"] = next(iter(one.values()))
+            self.artifacts[f"binding-ready-{stage}.json"] = dict(pods)
+            self.artifacts[f"binding-served-{stage}.json"] = dict(pods)
+            self.artifacts[f"binding-probe-{stage}.json"] = {"authorized_replicas": len(pods)}
+        for stage, pods in zip(("1-1", "1-3", "3-5", "5-1"), (one, initial, five, one), strict=True):
+            self.artifacts[f"binding-early-installation-{stage}.json"] = next(iter(one.values()))
+            self.artifacts[f"binding-early-ready-{stage}.json"] = dict(pods)
+            self.artifacts[f"binding-early-served-{stage}.json"] = dict(pods)
+            self.artifacts[f"binding-early-probe-{stage}.json"] = {"authorized_replicas": len(pods)}
+        for size, raw, durations, pods, name in zip(SIZES, trials, DURATIONS, (one, initial, five),
+                                                    ("one", "three", "five"), strict=True):
+            # Keep the fixture receipts and authenticated probes on the same pods.
+            names = dict(zip(sorted(raw["pods"]), sorted(pods), strict=True))
+            raw["pods"] = [names[pod] for pod in raw["pods"]]
+            for batch in (raw["warmup"], *raw["trials"]):
+                for receipt in batch["receipts"]:
+                    receipt["worker"] = names[receipt["worker"]]
+
+            rates = [1_000_000 * cohort_size / duration for duration in durations]
+            metrics[f"{name}_per_second"] = median(rates)
+            self.artifacts[f"binding-trials-{size}.json"] = raw
+            self.artifacts[f"binding-rate-{size}.json"] = {
+                "ids": raw["ids"].copy(), "replicas": size, "workers": size, "concurrent": size,
+                "bindings": cohort_size, "rates": rates, "median_per_second": median(rates),
+            }
+        one_rate, three_rate, five_rate = (metrics[f"{n}_per_second"] for n in ("one", "three", "five"))
+        metrics.update(speedup=three_rate / one_rate, five_vs_one_speedup=five_rate / one_rate,
+                       five_vs_three_speedup=five_rate / three_rate)
+
+        self.private_values = (
+            window.binding, str(start), window.census["reports"][0]["fingerprint"],
+            str(self.replacement_ready), str(self.replacement_ready + 5), str(window.end), str(window.end + 11),
+            *five, *five.values(), window.pods[3], window.uids[3],
+            trials[0]["ids"][0], trials[0]["fixture"][0][2], trials[0]["fixture"][0][3],
+            "private-label", load["registrations"][0]["user_id"], binding_drain_test.C,
+        )
+
+    def checked(self, artifacts):
+        rates = [artifacts[f"binding-rate-{size}.json"] for size in SIZES]
+        return report.checked_evidence(artifacts.__getitem__, artifacts[RESULTS], rates, artifacts[DATABASE], self.checkout)
+
+    def changed(self, name, path, value):
+        artifact = deepcopy(self.artifacts[name])
+        section = artifact
+        for field in path[:-1]:
+            section = section[field]
+        section[path[-1]] = value
+        return self.artifacts | {name: artifact}
+
+    def run_publisher(self, artifacts):
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        quota = binding_quota_test.quota.report(sha, binding_quota_test.good_phases(), 2)
+        with TemporaryDirectory() as folder:
+            workspace = Path(folder)
+            for name, value in (artifacts | {"binding-quota.json": quota}).items():
+                (workspace / name).write_text(json.dumps(value), encoding="utf-8")
+            output = workspace / "public.json"
+            process = subprocess.run(
+                [sys.executable, "-B", SCRIPT, workspace / RESULTS, output],
+                cwd=ROOT, env=os.environ | {"GITHUB_SHA": sha}, capture_output=True, text=True, check=False,
+            )
+            return sha, process, output.read_text(encoding="utf-8") if output.exists() else None
+
+    def test_reference_census_and_plan_bind_every_warmup_and_repetition(self):
+        baseline = "binding-population.json"
+        trial = "binding-trials-5.json"
+        for name, path, value in (
+            (baseline, ("population", 22), "acb" + "e" * 17),
+            (baseline, ("at_us",), self.artifacts[trial]["warmup"]["enqueued_us"]),
+            (baseline, ("authority",), 9001),
+            (baseline, ("installation",), "11111111-1111-1111-1111-111111111111"),
+            (baseline, ("revision",), "a" * 40),
+            ("binding-original-28.json", ("valid",), 1),
+            ("binding-original-28.json", ("invitations",), 419),
+            ("binding-original-28.json", ("overlap",), True),
+            ("binding-invitations.json", ("1",), "usr" + "1" * 17),
+            (trial, ("warmup", "invitations"), "a" * 64),
+            (trial, ("trials", 2, "initial_invitations"), "b" * 64),
+        ):
+            with self.subTest(name=name, path=path), self.assertRaisesRegex(ValueError, "Incomplete performance"):
+                self.checked(self.changed(name, path, value))
+        cohort = binding_cohort_test.cohort
+        sample = deepcopy(self.artifacts[trial])
+        sample["ids"] = sample["ids"][:10]
+        with self.assertRaisesRegex(ValueError, "twelve"):
+            cohort.link_baseline(self.artifacts[baseline], [sample])
+        sample = deepcopy(self.artifacts[trial])
+        for batch in (sample["warmup"], *sample["trials"]):
+            batch["invitations"] = batch["initial_invitations"] = "f" * 64
+        with self.assertRaisesRegex(ValueError, "original P8"):
+            cohort.link_baseline(self.artifacts[baseline], [sample])
+
+    def test_checked_evidence_recomputes_all_five_stages(self):
+        published = self.checked(self.artifacts)
+        self.assertEqual(set(published), {"topologies", "saturation", "authenticated", "throughput_authenticated",
+                                          "window", "drain", "rights_rechecks"})
+        self.assertEqual(published["throughput_authenticated"], [
+            {"replicas": n, "ready": n, "authorized": n} for n in (1, 3, 5, 1)
+        ])
+        self.assertEqual(published["authenticated"], [
+            {"replicas": n, "ready": n, "authorized": n} for n in (1, 3, 5, 3, 1)
+        ])
+        for n in SIZES:
+            with self.subTest(replicas=n):
+                topology = published["topologies"][str(n)]
+                self.assertEqual(topology["rates"], self.artifacts[f"binding-rate-{n}.json"]["rates"])
+                self.assertEqual(topology["warmup_trials"], 1)
+                self.assertEqual(len(topology["trials"]), 3)
+                cohort_size = self.artifacts[RESULTS]["cohort"]
+                self.assertEqual(sum(topology["per_replica"]), 3 * cohort_size)
+                self.assertEqual(topology["trials"][0]["work"]["phases"]["queue_ns"]["count"], cohort_size)
+        self.assertEqual(published["window"]["p8"]["completed_passes"][0]["exact_generation_pairs"], 1)
+        self.assertEqual(published["window"]["replacement"]["useful_acks"], self.artifacts[DATABASE]["confirmed"])
+        self.assertEqual(published["drain"]["closed_pairs"], self.artifacts[RESULTS]["drained"])
+        self.assertEqual(published["drain"]["deferred_pairs"], 1)
+        self.assertEqual(published["rights_rechecks"], {
+            "after_replacement": {"authorized_replicas": 3, "revoked_replicas": 3},
+            "after_deletion": {"deleted_bindings": 1, "revoked_replicas": 3},
+        })
+
+    def test_main_writes_anonymous_report_for_real_checkout(self):
+        sha, process, output = self.run_publisher(self.artifacts)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual((process.stdout, process.stderr), ("", ""))
+        self.assertIsNotNone(output)
+        public = json.loads(output)
+        self.assertEqual(public["head_sha"], sha)
+        self.assertEqual(public["measurements"], self.artifacts[RESULTS])
+        self.assertEqual(public["registrations"]["completed_in_window"], 450)
+        self.assertEqual(public["oauth_quotas"]["revision"], sha)
+        self.assertNotIn("failure_observations", public["database"])
+        self.assertNotIn("started_at_unix_ns", output)
+        self.assertNotIn("checked_at_unix_ns", output)
+        for section, details in self.checked(self.artifacts).items():
+            self.assertEqual(public[section], details)
+        for private in self.private_values:
+            self.assertNotIn(private, output)
+
+    def test_rejects_inconsistent_public_counts_and_trial_rate_summaries(self):
+        rate = self.artifacts["binding-rate-3.json"]["rates"]
+        cases = (
+            (RESULTS, ("three_per_second",), 40, "Performance summary"),
+            ("binding-rate-3.json", ("rates",), list(reversed(rate)), "Trial results disagree"),
+            (RESULTS, ("root_revision_increase",), 500, "Window evidence disagrees"),
+            (RESULTS, ("drained",), 13, "Drain disagrees"),
+            (DATABASE, ("workers",), 3, "database receipt diagnostics"),
+            (DRAIN, ("closed_pairs",), 11, "public drain reconciliation"),
+        )
+        for name, path, value, reason in cases:
+            with self.subTest(artifact=name, path=path), self.assertRaisesRegex(ValueError, reason):
+                self.checked(self.changed(name, path, value))
+        for field in ("replicas", "workers", "concurrent"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.checked(self.changed("binding-rate-1.json", (field,), True))
+
+    def test_rejects_window_registration_count_transferred_between_intervals(self):
+        intervals = deepcopy(self.artifacts[WINDOW]["queue"]["intervals"])
+        intervals[0]["fresh_registrations"] -= 1
+        intervals[1]["fresh_registrations"] += 1
+        self.assertGreater(intervals[0]["fresh_registrations"], 0)
+        with self.assertRaises(ValueError):
+            self.checked(self.changed(WINDOW, ("queue", "intervals"), intervals))
+
+    def test_rejects_missing_phase_artifacts_and_unmeasured_intervals(self):
+        for stage in STAGES:
+            with self.subTest(stage=stage), self.assertRaises(KeyError):
+                missing = self.artifacts.copy()
+                del missing[f"binding-probe-{stage}.json"]
+                self.checked(missing)
+        intervals = self.artifacts[WINDOW]["queue"]["intervals"]
+        with self.assertRaisesRegex(ValueError, "Missing 90-second queue intervals"):
+            self.checked(self.changed(WINDOW, ("queue", "intervals"), intervals[:-1]))
+        with self.assertRaisesRegex(ValueError, "Incomplete or failed full P8 evidence"):
+            self.checked(self.changed(WINDOW, ("p8", "completed_passes"), []))
+
+    def test_rights_probe_requires_exact_counts_and_time_bounds(self):
+        end = self.artifacts[LOAD]["end_at_unix_ns"]
+        equal = self.checked(self.changed(REPLACEMENT_PROBE, ("checked_at_unix_ns",), self.replacement_ready))
+        last = self.checked(self.changed(REPLACEMENT_PROBE, ("checked_at_unix_ns",), end - 1))
+        self.assertEqual(equal["rights_rechecks"], last["rights_rechecks"])
+        for name, key, value in (
+            (REPLACEMENT_PROBE, "authorized_replicas", 2),
+            (REPLACEMENT_PROBE, "authorized_replicas", 3.0),
+            (REPLACEMENT_PROBE, "revoked_replicas", 2),
+            (REPLACEMENT_PROBE, "started_at_unix_ns", self.replacement_ready - 1),
+            (REPLACEMENT_PROBE, "checked_at_unix_ns", self.replacement_ready - 1),
+            (REPLACEMENT_PROBE, "checked_at_unix_ns", str(self.replacement_ready + 5)),
+            (REPLACEMENT_PROBE, "checked_at_unix_ns", end),
+            (DELETE_PROBE, "deleted_bindings", True),
+            (DELETE_PROBE, "deleted_bindings", 0),
+            (DELETE_PROBE, "revoked_replicas", 2),
+            (DELETE_PROBE, "revoked_replicas", 3.0),
+            (DELETE_PROBE, "started_at_unix_ns", end - 1),
+            (DELETE_PROBE, "started_at_unix_ns", end + 12),
+            (DELETE_PROBE, "checked_at_unix_ns", float(end + 500)),
+        ):
+            with self.subTest(name=name, key=key, value=value), self.assertRaisesRegex(
+                ValueError, "Incomplete or inconsistent access evidence"
+            ):
+                self.checked(self.changed(name, (key,), value))
+
+    def test_main_rejects_missing_substituted_or_mistimed_rights_probes(self):
+        end = self.artifacts[LOAD]["end_at_unix_ns"]
+        private = "private-rights-probe-credential"
+        for name, phase, replacement in (
+            (REPLACEMENT_PROBE, None, None),
+            (DELETE_PROBE, None, None),
+            (REPLACEMENT_PROBE, "pod replacement", self.artifacts["binding-probe-1-3.json"]),
+            (DELETE_PROBE, "binding deletion", self.artifacts[REPLACEMENT_PROBE]),
+            (REPLACEMENT_PROBE, "pod replacement", self.artifacts[REPLACEMENT_PROBE] | {"token": private}),
+            (DELETE_PROBE, "binding deletion", self.artifacts[DELETE_PROBE] | {"token": private}),
+            (REPLACEMENT_PROBE, "pod replacement", self.artifacts[REPLACEMENT_PROBE] | {"checked_at_unix_ns": end}),
+            (DELETE_PROBE, "binding deletion", self.artifacts[DELETE_PROBE] | {"started_at_unix_ns": end - 1}),
+        ):
+            with self.subTest(name=name, phase=phase, replacement=replacement):
+                artifacts = self.artifacts.copy()
+                if replacement is None:
+                    del artifacts[name]
+                else:
+                    artifacts[name] = replacement
+                _, process, output = self.run_publisher(artifacts)
+                self.assertEqual(process.returncode, 1)
+                self.assertIsNone(output)
+                self.assertEqual(process.stdout, "")
+                message, counts = process.stderr.splitlines()
+                reason = (f"Incomplete or inconsistent access evidence after {phase}" if phase is not None
+                          else "Missing, malformed or inconsistent evidence")
+                self.assertEqual(message, f"Active-active evidence rejected: {reason}")
+                self.assertEqual(json.loads(counts)["confirmed"], self.artifacts[DATABASE]["confirmed"])
+                for value in (*self.private_values, str(end - 1), private, name, "Traceback"):
+                    self.assertNotIn(value, process.stderr)
+
+    def test_rejects_pod_proofs_for_a_different_pod_or_uid(self):
+        with self.assertRaisesRegex(ValueError, "different installation"):
+            self.checked(self.artifacts | {"binding-installation-1-1.json": "20000000-0000-0000-0000-000000000005"})
+        ready = self.artifacts["binding-early-ready-3-5.json"].copy()
+        uid = ready.pop(next(iter(ready)))
+        ready["kaname-api-private-unmeasured"] = uid
+        with self.assertRaisesRegex(ValueError, "Measured workers differ"):
+            self.checked(self.artifacts | {"binding-early-ready-3-5.json": ready, "binding-early-served-3-5.json": ready})
+
+        ready = self.artifacts["binding-ready-5-3.json"].copy()
+        ready[next(iter(ready))] = "10000000-0000-0000-0000-000000000004"
+        with self.assertRaisesRegex(ValueError, "initial window topology changed"):
+            self.checked(self.artifacts | {"binding-ready-5-3.json": ready, "binding-served-5-3.json": ready})
+        with self.assertRaisesRegex(ValueError, "authenticated API probes"):
+            self.checked(self.artifacts | {"binding-served-3-1.json": {}})
+        with self.assertRaisesRegex(ValueError, "authenticated API probes"):
+            self.checked(self.changed("binding-probe-1-1.json", ("authorized_replicas",), True))
+
+    def test_rejects_duplicate_missing_or_skipped_receipts_and_measurements(self):
+        name = "binding-trials-3.json"
+        trials = self.artifacts[name]["trials"]
+        receipts = trials[0]["receipts"]
+        cases = (
+            self.changed(name, ("trials", 0, "receipts"), [receipts[1], *receipts[1:]]),
+            self.changed(name, ("trials", 0, "receipts"), receipts[1:]),
+            self.changed(name, ("trials", 0, "receipts", 0, "first"), receipts[0]["target"] + 1),
+            self.changed(name, ("trials",), trials[:-1]),
+            self.changed(name, ("trials", 0, "resources", "pools"), []),
+        )
+        for kind, artifacts in zip(("duplicate receipt", "missing receipt", "skipped generation",
+                                    "missing repeat", "missing pool observations"), cases, strict=True):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "Incomplete performance measurements"):
+                self.checked(artifacts)
+        for field in ("missing_pairs", "duplicate_pairs"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "public drain reconciliation"):
+                self.checked(self.changed(DRAIN, (field,), 1))
+
+    def test_main_rejects_missing_or_private_evidence_without_writing_an_artifact(self):
+        private = "private-unpublished-credential"
+        malformed_worker = self.artifacts[WINDOW]["replacement"]["workers"][0] | {"token": private}
+        database = deepcopy(self.artifacts[DATABASE])
+        del database["timings"]["lock_hold_ms"]
+        without_failures = self.artifacts[DATABASE].copy()
+        del without_failures["failure_observations"]
+        missing = self.artifacts.copy()
+        del missing["binding-served-3-1.json"]
+        bad_worker = self.changed(WINDOW, ("replacement", "workers", 0), malformed_worker)
+        with self.assertRaisesRegex(ValueError, "anonymous pod contribution"):
+            self.checked(bad_worker)
+        for artifacts, reason in (
+            (bad_worker, "Missing, malformed or inconsistent evidence"),
+            (self.artifacts | {DATABASE: database}, "Missing latency measurements"),
+            (self.artifacts | {DATABASE: without_failures}, "Missing or unexpected database measurements"),
+            (missing, "Missing, malformed or inconsistent evidence"),
+        ):
+            with self.subTest(reason=reason):
+                _, process, output = self.run_publisher(artifacts)
+                self.assertEqual(process.returncode, 1)
+                self.assertIsNone(output)
+                self.assertEqual(process.stdout, "")
+                message, counts = process.stderr.splitlines()
+                self.assertTrue(message.startswith("Active-active evidence rejected: "))
+                self.assertIn(reason, message)
+                self.assertEqual(json.loads(counts)["confirmed"], self.artifacts[DATABASE]["confirmed"])
+                for value in (*self.private_values, private, "binding-served-3-1.json", "Traceback"):
+                    self.assertNotIn(value, process.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

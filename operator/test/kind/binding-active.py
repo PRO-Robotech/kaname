@@ -5,6 +5,7 @@
 """Exercise the production queue in the isolated own Kind installation."""
 
 import argparse
+import importlib.util
 from collections import Counter
 import json
 import math
@@ -42,6 +43,13 @@ PERSONAL_CENSUS = """
 INVALID_GRANT = "bindings<>1 OR direct<>1 OR member<>1 OR total<>2"
 
 
+def tooling(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"binding-{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class Failed(Exception):
     pass
 
@@ -62,14 +70,19 @@ def read(path):
 
 
 def wait_for(description, timeout, check, poll=1):
-    deadline = time.monotonic() + timeout
-    while True:
-        value = check()
+    return wait_until(description, time.monotonic() + timeout, lambda _: check(), poll)
+
+
+def wait_until(description, deadline, check, poll=1):
+    while time.monotonic() < deadline:
+        value = check(deadline)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         if value:
             return value
-        if time.monotonic() >= deadline:
-            raise Failed("Timeout waiting for " + description)
-        time.sleep(poll)
+        time.sleep(min(poll, remaining))
+    raise Failed("Timeout waiting for " + description)
 
 
 def ready_condition(document, kind, generation=None):
@@ -244,21 +257,17 @@ class Installation:
         """)
 
     def enqueue(self, values):
-        # Only the runner requests new generations. All claims, processing,
-        # publication and acknowledgements are performed by Kaname. Never
-        # require simultaneous idleness of the entire cohort. A claim in
-        # progress owns an older generation and cannot satisfy this request.
         return self.query(f"""
-            WITH cohort(id) AS (VALUES {values}), jobs AS (
-              INSERT INTO kaname.binding_reconcile_work AS w(binding_id,available_at)
-              SELECT id,statement_timestamp()-interval '1 hour' FROM cohort
-              ORDER BY id
-              ON CONFLICT (binding_id) DO UPDATE SET requested=w.requested+1,
-                queued_at=CASE WHEN w.completed=w.requested THEN statement_timestamp() ELSE w.queued_at END,
-                available_at=least(w.available_at,excluded.available_at)
-              RETURNING binding_id,requested,successes
-            )
-            SELECT json_object_agg(binding_id,json_build_array(requested,successes)) FROM jobs;
+            {tooling("interrupt").enqueue_jobs_sql(values)}
+            SELECT json_build_object(
+                'jobs',json_object_agg(binding_id,json_build_array(requested,successes,recoveries,completed)),
+                'enqueued_us',(extract(epoch FROM statement_timestamp())*1e6)::bigint,
+                'initial_revision',(kaname.authority_binding_epoch_read(ARRAY[]::text[])->>'')::bigint,
+                'initial_pending',(SELECT count(*) FROM kaname.binding_reconcile_work WHERE completed<requested),
+                'initial_population',{tooling("cohort").population_sql()},
+                'active_passes',(SELECT count(*) FROM kaname.binding_reconcile_schedule
+                                  WHERE pass_id IS NOT NULL AND finished_at IS NULL),
+                'initial_fixture',{tooling("cohort").fixture_sql(values)}) FROM jobs;
         """)
 
     def benchmark(self, replicas):
@@ -272,39 +281,82 @@ class Installation:
                   JOIN kaname.users u ON u.id=a.owner_user_id AND u.id=b.subject_id
                   WHERE b.resource_type='account' AND b.status='ACTIVE'
                   AND b.role_id='rol'||substr(md5('owner'),1,17)
-                  AND u.email NOT LIKE 'binding-inviter-%' ORDER BY a.id,b.id LIMIT 24
+                  AND a.name LIKE 'personal-cloud-%'
+                  AND u.email NOT LIKE 'binding-inviter-%' ORDER BY a.id,b.id LIMIT 12
                 ) owners;
             """)
+            expect(len(ids) == 12, "The initial twelve independent account owners are missing")
             write(cohort, ids)
         ids = read(cohort)
         values = cohort_values(ids)
+        checker = tooling("cohort")
+        trial = tooling("trial")
+        baseline = read(self.work / "binding-population.json")
+        checker.check_baseline(baseline, read(self.work / "binding-original-28.json"),
+                               installation=self.uid, revision=os.environ["GITHUB_SHA"],
+                               plan=read(self.work / "binding-invitations.json"))
         rates, overlaps, workers = [], [], set()
-        # One complete warm-up with the same workload at every topology.
-        for iteration in range(4):
-            jobs = self.enqueue(values)
-            expect(set(jobs) == set(ids) and all(type(n) is int and n >= 0 for pair in jobs.values() for n in pair),
-                   "Incomplete account cohort")
-            jobs_sql = ",".join(f"('{i}',{generation},{successes})" for i, (generation, successes) in jobs.items())
+        evidence = {"replicas": replicas, "ids": ids, "pods": sorted(pods), "trials": []}
+        history = {}
+        try:
+            with trial.TrialDiagnostics(self, pods) as observer:
+                for iteration in range(4):
+                    # Admission precedes the single enqueue. Never filter or
+                    # replace an observation once this cohort was published.
+                    wait_until("a comparable scheduled sweep boundary", time.monotonic() + 90,
+                               lambda deadline: checker.ready_for_trial(self, deadline=deadline))
+                    if iteration:
+                        observer.start()
+                    batch = checker.enqueue_trial(self, values)
+                    if iteration:
+                        evidence["trials"].append(batch)
+                    else:
+                        evidence["warmup"] = batch
+                    write(self.work / f"binding-trials-{replicas}.json", evidence)
+                    expect(isinstance(batch, dict) and isinstance(batch.get("jobs"), dict),
+                           "The scheduled background changed at cohort submission")
+                    jobs = batch["jobs"]
+                    expect(set(jobs) == set(ids) and all(len(row) == 4 and
+                           all(type(n) is int and n >= 0 for n in row) for row in jobs.values()),
+                           "Incomplete account cohort")
+                    jobs_sql = ",".join(f"('{i}',{row[0]})" for i, row in jobs.items())
 
-            def observations():
-                return self.query(f"""
-                    SELECT (SELECT json_agg(json_build_object('worker',a.worker,
-                           'claimed',extract(epoch FROM a.claimed_at),
-                           'finished',extract(epoch FROM a.completed_at)))
-                    FROM kaname.binding_reconcile_completion a JOIN (VALUES {jobs_sql}) g(id,generation,prior_successes)
-                      ON g.id=a.binding_id AND g.generation BETWEEN a.first_generation AND a.generation
-                    HAVING count(*)={len(ids)} AND bool_and(a.outcome='converged' AND a.completed_at>=a.claimed_at));
-                """)
+                    def observations():
+                        return self.query(f"""
+                            SELECT (extract(epoch FROM max(a.completed_at))*1e6)::bigint
+                            FROM kaname.binding_reconcile_completion a JOIN (VALUES {jobs_sql}) g(id,generation)
+                              ON g.id=a.binding_id AND g.generation BETWEEN a.first_generation AND a.generation
+                            HAVING count(*)={len(ids)} AND count(DISTINCT a.binding_id)={len(ids)}
+                               AND bool_and(a.outcome='converged' AND a.completed_at>a.claimed_at);
+                        """)
 
-            rows = wait_for("successful completion of the same cohort", 300, observations, 0.35)
-            elapsed = max(row["finished"] for row in rows) - min(row["claimed"] for row in rows)
-            expect(0 < elapsed < 300 and all(0 < row["claimed"] < row["finished"] for row in rows),
-                   "Invalid database timing for the benchmark")
-            if iteration == 0:
-                continue
-            workers.update(row["worker"] for row in rows)
-            overlaps.append(simultaneous_workers(rows))
-            rates.append(len(ids) / elapsed)
+                    end = wait_for("successful completion of the same cohort", 300, observations, 0.35)
+                    batch.update(checker.capture(self, values, jobs_sql, batch["enqueued_us"], end))
+                    write(self.work / f"binding-trials-{replicas}.json", evidence)
+                    if iteration:
+                        batch["resources"] = observer.finish(batch["enqueued_us"] / 1e6, end / 1e6)
+                    else:
+                        evidence["fixture"] = batch["initial_fixture"]
+                    write(self.work / f"binding-trials-{replicas}.json", evidence)
+                    summary, latest, _, _ = checker.summarize(
+                        batch, ids, sorted(pods), history, trial.validate_trial_diagnostics if iteration else None)
+                    expect(latest == end, "The measured receipt boundary changed")
+                    checker.link_baseline(baseline, [evidence])
+                    print(json.dumps({"replicas": replicas, "iteration": iteration, "warmup": iteration == 0,
+                                      "confirmed": summary["confirmed"], "concurrent": summary["concurrent"],
+                                      "per_second": summary["per_second"],
+                                      "enqueue_to_ack_per_second": summary["enqueue_to_ack_per_second"]},
+                                     sort_keys=True), flush=True)
+                    if iteration:
+                        workers.update(row["worker"] for row in batch["receipts"])
+                        overlaps.append(summary["concurrent"])
+                        rates.append(summary["per_second"])
+                    expect(checker.aligned_fixture(batch["initial_fixture"], ids) == evidence["fixture"]
+                           == checker.aligned_fixture(batch["fixture"], ids),
+                           "The measured owner binding fixture changed")
+        except trial.TrialDiagnosticsError as exc:
+            raise Failed("Incomplete trial resource observations") from exc
+        write(self.work / f"binding-trials-{replicas}.json", evidence)
         expect(self.ready(replicas) == pods and workers == set(pods),
                "Not all ready replicas completed measured work")
         expect(max(overlaps) == replicas, "The benchmark did not show all replicas working concurrently")
@@ -316,71 +368,24 @@ class Installation:
         print(json.dumps(result, sort_keys=True), flush=True)
 
     def interrupt(self):
-        # Stop the occupied process before it can publish the selected claim.
         # The separate PostgreSQL test controls the exact COMMIT/ACK boundary.
         pods = self.wait_ready(3)
         values = cohort_values(read(self.work / "binding-cohort.json"))
-
-        def interrupt_one():
-            with subprocess.Popen(self.database_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, text=True) as process:
-                try:
-                    process.stdin.write("""
-                        BEGIN;
-                        SET LOCAL idle_in_transaction_session_timeout='15s';
-                        SET LOCAL statement_timeout='5s';
-                        SELECT coalesce((SELECT json_build_object('pod',holder,'binding',binding_id,
-                            'recoveries',recoveries,'generation',lease_generation)
-                          FROM kaname.binding_reconcile_work
-                          WHERE lease_until>clock_timestamp()+interval '6 seconds' AND completed<lease_generation
-                            AND applied_generation IS DISTINCT FROM lease_generation
-                          ORDER BY claimed_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED),'null'::json);
-                    """.strip() + "\n")
-                    process.stdin.flush()
-                    row = json.loads(process.stdout.readline())
-                    if row is None:
-                        return None
-                    expect(row["pod"] in pods and BINDING.fullmatch(row["binding"])
-                           and type(row["generation"]) is int and row["generation"] > 0, "Unexpected claim owner")
-                    row["started"] = time.time()
-                    self.k("delete", "pod/" + row["pod"], "--grace-period=1", "--wait=false")
-                    time.sleep(3)
-                    return row
-                finally:
-                    process.stdin.close()  # ROLLBACK on EOF
-                    process.wait(timeout=20)
-        requested = False
-
-        def busy_claim():
-            nonlocal requested
-            row = interrupt_one()
-            if row is None and not requested:
-                self.enqueue(values)
-                requested = True
-            return row
-
-        row = wait_for("a live binding claim", 120, busy_claim, 0.15)
-
-        def recovered():
-            observed = self.query(f"""
-                SELECT json_build_object('count',recoveries,'generation',generation,'worker',worker,
-                    'finished',extract(epoch FROM completed_at))
-                FROM kaname.binding_reconcile_completion WHERE binding_id='{row["binding"]}'
-                  AND generation={row["generation"]} AND outcome='converged';
-            """)
-            if (observed and observed["count"] > row["recoveries"] and observed["generation"] == row["generation"]
-                    and observed["worker"] != row["pod"]
-                    and POD.fullmatch(observed["worker"] or "")):
-                return observed
-            return None
-
-        replay = wait_for("replay and ACK by a different pod", 300, recovered, 0.5)
-        replacement = self.wait_ready(3)
-        expect(row["pod"] not in replacement and len(set(pods.items()) & set(replacement.items())) == 2
-               and replay["worker"] in replacement, "Expected only the busy pod to change")
-        result = {"started": row["started"], "recovery_seconds": replay["finished"] - row["started"],
-                  "finished": time.time(), "recovered": True, "claimed_generation": row["generation"],
-                  "completed_generation": replay["generation"]}
+        start = int((self.work / "binding-start").read_text(encoding="ascii").strip())
+        interrupt = tooling("interrupt")
+        try:
+            row, replay, replacement, ready_at_ns = interrupt.run(
+                self, pods, values, start * NS, (start + DURATION) * NS)
+        except interrupt.InterruptFailed as error:
+            raise Failed(str(error)) from error
+        started = row["delete_started_at_ns"]
+        result = {"started": started / NS, "recovery_seconds": (replay["completed_at_ns"] - started) / NS,
+                  "finished": ready_at_ns / NS, "recovered": True, "claimed_generation": row["generation"],
+                  "completed_generation": replay["generation"], "before": pods, "after": replacement,
+                  "lost": row["pod"], "binding": row["binding"], "prior_recoveries": row["recoveries"],
+                  "ready_at_ns": ready_at_ns, **{key: row[key] for key in (
+                      "claimed_at_ns", "selected_at_ns", "lease_until_ns",
+                      "delete_started_at_ns", "delete_returned_at_ns")}}
         write(self.work / "binding-recovery.json", result)
         return replacement
 
@@ -389,6 +394,9 @@ class Installation:
         delay = start - time.time()
         expect(-10 < delay < 60, "Registration load start is outside the expected schedule")
         time.sleep(max(0, delay))
+        initial = self.ready(3)
+        expect(initial, "Missing ready endpoints at the beginning of the window")
+        topology = {"initial_pods": initial, "initial_ready_at_ns": time.time_ns()}
         deadline = time.monotonic() + DURATION + 15
         while time.monotonic() < deadline:
             sample = self.sample(start)
@@ -396,6 +404,9 @@ class Installation:
                 print(json.dumps(sample, sort_keys=True), flush=True)
             samples.append(sample)
             if sample["at"] >= start + DURATION:
+                topology.update(final_pods=self.ready(3), final_ready_at_ns=time.time_ns())
+                expect(topology["final_pods"], "Missing ready endpoints at the end of the window")
+                write(self.work / "binding-window-topology.json", topology)
                 write(self.work / "binding-queue.json", samples)
                 return
             time.sleep(2)
@@ -421,48 +432,12 @@ class Installation:
         return measurements
 
     def complete(self, load):
-        # The watermark also includes completed-but-deferred events. An
-        # inactive or deleted binding must receive a terminal receipt even
-        # when the final active census can no longer enumerate that binding.
-        # Periodic requeues advance counters without erasing those generations.
-        snapshot = self.query("""
-          SELECT json_object_agg(id,generation) FROM (
-            SELECT b.id,coalesce(w.requested,1) generation FROM kaname.access_bindings b
-              LEFT JOIN kaname.binding_reconcile_work w ON b.id=w.binding_id WHERE b.status='ACTIVE'
-            UNION
-            SELECT binding_id,requested FROM kaname.binding_reconcile_work WHERE completed<requested
-            UNION
-            SELECT e.binding_id,w.requested FROM kaname.binding_reconcile_event e
-              LEFT JOIN kaname.binding_reconcile_work w ON w.binding_id=e.binding_id WHERE NOT e.reconciled
-          ) AS requested;
-        """)
-        expect(snapshot and all(BINDING.fullmatch(k) and type(v) is int and v > 0 for k,v in snapshot.items()),
-               "Invalid final binding inventory")
-        values = ",".join(f"('{i}',{v})" for i, v in snapshot.items())
-
-        def drained():
-            ready = self.query(f"""
-              WITH snapshot(id,generation) AS (VALUES {values})
-              SELECT to_json(count(*)={len(snapshot)} AND bool_and(w.completed>=s.generation
-                  AND w.failures=0 AND w.pass_result IS DISTINCT FROM 'failed'
-                  AND NOT EXISTS(SELECT FROM kaname.binding_reconcile_event e
-                        WHERE e.binding_id=s.id AND e.generation<=s.generation AND NOT e.reconciled)
-                  AND EXISTS(SELECT FROM kaname.binding_reconcile_completion a
-                             WHERE a.binding_id=s.id AND a.outcome='converged'
-                               AND (s.generation BETWEEN a.first_generation AND a.generation
-                                    OR (a.generation>s.generation AND EXISTS (
-                                        SELECT FROM kaname.binding_reconcile_completion d
-                                        WHERE d.binding_id=s.id AND d.outcome='deferred'
-                                        AND s.generation BETWEEN d.first_generation AND d.generation))))))
-                FROM snapshot s JOIN kaname.binding_reconcile_work w ON w.binding_id=s.id;
-            """)
-            expect(type(ready) is bool, "Invalid final binding convergence result")
-            return ready
-
-        wait_for("all queued generations on the remaining replica", 1200, drained, 4)
-        expect(self.ready(1), "The single API replica did not remain ready through convergence")
+        # The immutable inventory and deadline originate at scale-down,
+        # including the time consumed by the final API and quota probes.
+        drain = tooling("drain").finish(self)
+        write(self.work / "binding-drained.json", drain)
         result = self.confirm_registrations(load)
-        result["inventory"] = len(snapshot)
+        result["inventory"] = drain["closed_pairs"]
         return result
 
     def confirm_registrations(self, load):
@@ -609,18 +584,53 @@ def main():
     scale = commands.add_parser("scale")
     scale.add_argument("from_count", type=int, choices=(1, 3, 5))
     scale.add_argument("to_count", type=int, choices=(1, 3, 5))
+    scale.add_argument("--deleted-binding-state", type=Path)
+    probe = commands.add_parser("confirm-pods")
+    probe.add_argument("previous", type=int, choices=(1, 3, 5))
+    probe.add_argument("count", type=int, choices=(1, 3, 5))
+    probe.add_argument("pods", nargs="+")
     benchmark = commands.add_parser("benchmark")
     benchmark.add_argument("replicas", type=int, choices=(1, 3, 5))
     observe = commands.add_parser("observe")
     observe.add_argument("start", type=int)
-    for command in ("interrupt", "verify", "restore"):
+    for command in ("interrupt", "verify", "restore", "start-census", "stop-census"):
         commands.add_parser(command)
     request = args.parse_args()
     site = Installation()
+    throughput = os.environ.get("KANAME_BINDING_MEASUREMENT") == "throughput"
+    prefix = "binding-early" if throughput else "binding"
     if request.action == "scale":
-        print("\n".join(sorted(site.scale(request.from_count, request.to_count))))
+        old, new = request.from_count, request.to_count
+        if not throughput and (old, new) == (3, 1):
+            drain = tooling("drain")
+            expect(request.deleted_binding_state is not None, "Missing selector deletion handoff")
+            deletion = drain.read_deletion_handoff(request.deleted_binding_state)
+            before = drain.before_scale(site, deleted_binding=deletion["binding_id"],
+                                        project_id=deletion["project_id"], reader_id=deletion["reader_id"])
+            pods = site.scale(old, new)
+            drain.capture(site, drain.clock_ns(), pods, before)
+        else:
+            pods = site.scale(old, new)
+        write(site.work / f"{prefix}-ready-{old}-{new}.json", pods)
+        write(site.work / f"{prefix}-installation-{old}-{new}.json", site.uid)
+        print("\n".join(sorted(pods)))
+    elif request.action == "confirm-pods":
+        stage = f"{request.previous}-{request.count}"
+        pods = read(site.work / f"{prefix}-ready-{stage}.json")
+        probe = read(site.work / f"{prefix}-probe-{stage}.json")
+        expect(read(site.work / f"{prefix}-installation-{stage}.json") == site.uid
+               and request.pods == sorted(pods) and site.ready(request.count) == pods
+               and type(probe.get("authorized_replicas")) is int and probe == {"authorized_replicas": request.count},
+               "The authenticated API probes did not cover the same ready pod identities")
+        write(site.work / f"{prefix}-served-{stage}.json", pods)
     elif request.action == "benchmark":
+        expect(throughput, "Benchmark must use the initial, fixed population")
         site.benchmark(request.replicas)
+    elif request.action == "start-census":
+        tooling("window-check").check(site)
+        tooling("window").install(site)
+    elif request.action == "stop-census":
+        tooling("window").cleanup(site)
     elif request.action == "observe":
         site.observe(request.start)
     elif request.action == "interrupt":
@@ -637,6 +647,9 @@ def main():
                           samples,
                           [read(site.work / f"binding-rate-{n}.json") for n in (1, 3, 5)],
                           read(site.work / "binding-scale.json"), site.complete(load))
+        window = tooling("window").collect(site, load, samples, read(site.work / "binding-recovery.json"),
+                                           read(site.work / "binding-window-topology.json"))
+        write(site.work / "binding-window.json", window)
         write(site.work / "binding-diagnostics.json", site.diagnostics(load, samples))
         write(site.work / "binding-results.json", result)
         print(json.dumps(result, sort_keys=True))

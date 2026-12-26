@@ -2320,6 +2320,7 @@ jobs:
                  TestBindingStageCleanupWriter TestBindingStageCleanupSavepoint
                  TestBindingStageSurvivesReplicaStartup TestBindingStageForeignSelectorAppendInvalidatesLocalScope
                  TestBindingTimerRecordsOnlyAllowlistedErrorCategories TestBindingFailureObservationCategories
+                 TestBindingObservationEvidenceIntegrity
                  TestBindingOriginalProjectPopulation
                  TestRoleGen1EnrolledWriterPublicCreateUpdate
                  TestBindingClaimFencesApplication TestBindingClaimMigrationRoundTrip
