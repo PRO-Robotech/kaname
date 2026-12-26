@@ -1718,6 +1718,9 @@ jobs:
           KANAME_REQUIRE_INTEGRATION: '1'
         run: |
           python3 -B -m unittest discover -s tests/newman/scripts -p 'binding_*_test.py'
+          go test -short -count=1 -v ./cmd/kaname -run '^TestActiveActiveInventoryCoversRuntimeWiring$' \
+            | tee "$RUNNER_TEMP/kaname-active-active-inventory.log"
+          grep -Fq -- '--- PASS: TestActiveActiveInventoryCoversRuntimeWiring (' "$RUNNER_TEMP/kaname-active-active-inventory.log"
           cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive
                  TestBindingClaimFencesApplication TestBindingClaimMigrationRoundTrip
                  TestBindingCreationWaitsForBothPasses TestBindingCreationReceiptMatchesExactCompletedWorkerEvent

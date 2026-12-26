@@ -8,7 +8,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 [Эпик #1282](https://github.com/PRO-Robotech/kaname/issues/1282) ·
 [Распределённые привязки #1262](https://github.com/PRO-Robotech/kaname/issues/1262) ·
 [Ветка 1282](https://github.com/PRO-Robotech/kaname/tree/1282) ·
-[Промт цели](active-active-goal.md) · [Правила проекта](../../../agent.md)
+[Промт цели](active-active-goal.md) · [Правила проекта](../../../agent.md) ·
+[Карта конкурентных путей](active-active-inventory.md)
 
 ## Как пользоваться документом
 

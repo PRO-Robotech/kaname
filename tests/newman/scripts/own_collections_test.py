@@ -59,6 +59,12 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     postgres = required("TestBindingWorkersActiveActive")
     assert postgres["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "TestBindingInventoryProjectWithPendingUsers" in postgres["run"]
+    for name in ("TestActiveActiveInventoryCoversRuntimeWiring", "TestBindingCompletionCoversOnlyCommittedRange",
+                 "TestReconcileAttemptsShareAndRecover", "TestReconcileAttemptsRecoverWithoutNotify",
+                 "TestExpiryAttemptsShareAndFenceWithdrawal", "TestReconcileAttemptsMigrationRoundTrip"):
+        assert name in postgres["run"]
+    assert "'--- SKIP:'" in postgres["run"]
+    assert '--- PASS: $name (' in postgres["run"]
     load = required("operator/test/kind/product.sh binding-distribution")
     assert load["run"].splitlines()[0] == "operator/test/kind/product.sh binding-distribution"
     assert "python3 -B .github/scripts/active-active-report.py" in load["run"]
