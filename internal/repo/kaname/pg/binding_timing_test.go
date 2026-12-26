@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/target_members"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
@@ -48,6 +50,11 @@ func TestBindingTimerPartitionsStagedAttempt(t *testing.T) {
 					}
 					if tc.apply {
 						timer.applying()
+						timer.markApply(applyReadCommands)
+						timer.executingCommands(true)
+						timer.markApply(applyReceipt)
+						timer.markApply(applyCommit)
+						timer.released()
 					} else if tc.err == nil {
 						timer.skipApply()
 					}
@@ -65,6 +72,15 @@ func TestBindingTimerPartitionsStagedAttempt(t *testing.T) {
 			require.Len(t, observation.Attempts, 1)
 			sample := observation.Attempts[0]
 			require.Equal(t, tc.path, sample.Path)
+			var applied time.Duration
+			if tc.apply {
+				require.NotNil(t, sample.Apply)
+				applied = *sample.Apply
+			} else {
+				require.Nil(t, sample.Apply)
+				require.Nil(t, sample.ApplyPhases)
+				require.Zero(t, sample.ApplyReached)
+			}
 			encoded, err := json.Marshal(sample.Staged)
 			require.NoError(t, err)
 			var durations map[string]time.Duration
@@ -84,9 +100,215 @@ func TestBindingTimerPartitionsStagedAttempt(t *testing.T) {
 				require.GreaterOrEqual(t, duration, time.Duration(0))
 				total += duration
 			}
-			require.Equal(t, sample.Elapsed, total+sample.LockWait+sample.Apply)
+			require.Equal(t, sample.Elapsed, total+sample.LockWait+applied)
 			require.Equal(t, sample.LockHold, durations["epoch_guard_ns"]+durations["writer_prepare_ns"]+
-				durations["pre_apply_rollback_ns"]+sample.Apply)
+				durations["pre_apply_rollback_ns"]+applied)
+		})
+	}
+}
+
+func TestBindingTimerPartitionsApplyAttempt(t *testing.T) {
+	type step struct {
+		phase bindingApplyPhase
+		ns    time.Duration
+	}
+	for _, tc := range []struct {
+		name              string
+		steps             []step
+		err, rollbackErr  error
+		conflict, failure string
+		want              map[string]time.Duration
+		reached           uint8
+	}{
+		{
+			name: "paged commit",
+			steps: []step{{applyRejections, 2}, {applyReadCommands, 3}, {applyExecuteCommands, 5},
+				{applyReadCommands, 7}, {applyExecuteCommands, 11}, {applyReceipt, 13}, {applyCommit, 17}},
+			want: map[string]time.Duration{"rejections_ns": 2, "read_commands_ns": 10,
+				"execute_commands_ns": 16, "receipt_ns": 13, "commit_ns": 17},
+			reached: 31,
+		},
+		{
+			name: "empty command list",
+			steps: []step{{applyRejections, 2}, {applyReadCommands, 3}, {applyExecuteCommands, 0},
+				{applyReadCommands, 5}, {applyExecuteCommands, 0}, {applyReceipt, 7}, {applyCommit, 11}},
+			want: map[string]time.Duration{"rejections_ns": 2, "read_commands_ns": 8,
+				"execute_commands_ns": 0, "receipt_ns": 7, "commit_ns": 11},
+			reached: 31,
+		},
+		{
+			name:  "rejections fail",
+			steps: []step{{applyRejections, 2}, {applyRollback, 3}},
+			err:   errors.New("rejections failed"), failure: "other",
+			want:    map[string]time.Duration{"rejections_ns": 2, "rollback_ns": 3},
+			reached: 33,
+		},
+		{
+			name:  "first page read fails",
+			steps: []step{{applyRejections, 2}, {applyReadCommands, 3}, {applyRollback, 5}},
+			err:   errors.New("read failed"), failure: "other",
+			want:    map[string]time.Duration{"rejections_ns": 2, "read_commands_ns": 3, "rollback_ns": 5},
+			reached: 35,
+		},
+		{
+			name: "later page read fails",
+			steps: []step{{applyRejections, 2}, {applyReadCommands, 3}, {applyExecuteCommands, 5},
+				{applyReadCommands, 7}, {applyRollback, 11}},
+			err: errors.New("read failed"), failure: "other",
+			want: map[string]time.Duration{"rejections_ns": 2, "read_commands_ns": 10,
+				"execute_commands_ns": 5, "rollback_ns": 11},
+			reached: 39,
+		},
+		{
+			name: "later page read fails after empty page",
+			steps: []step{{applyRejections, 2}, {applyReadCommands, 3}, {applyExecuteCommands, 0},
+				{applyReadCommands, 7}, {applyRollback, 11}},
+			err: errors.New("read failed"), failure: "other",
+			want: map[string]time.Duration{"rejections_ns": 2, "read_commands_ns": 10,
+				"execute_commands_ns": 0, "rollback_ns": 11},
+			reached: 39,
+		},
+		{
+			name:  "command fails",
+			steps: []step{{applyRejections, 2}, {applyReadCommands, 3}, {applyExecuteCommands, 5}, {applyRollback, 7}},
+			err:   errors.New("command failed"), failure: "other",
+			want: map[string]time.Duration{"rejections_ns": 2, "read_commands_ns": 3,
+				"execute_commands_ns": 5, "rollback_ns": 7},
+			reached: 39,
+		},
+		{
+			name: "receipt and rollback fail",
+			steps: []step{{applyRejections, 2}, {applyReadCommands, 3}, {applyExecuteCommands, 0},
+				{applyReceipt, 5}, {applyRollback, 7}},
+			err: errors.New("receipt failed"), rollbackErr: errors.New("rollback unconfirmed"), failure: "cleanup",
+			want: map[string]time.Duration{"rejections_ns": 2, "read_commands_ns": 3,
+				"execute_commands_ns": 0, "receipt_ns": 5, "rollback_ns": 7},
+			reached: 47,
+		},
+		{
+			name: "commit fails and rollback finds it closed",
+			steps: []step{{applyRejections, 2}, {applyReadCommands, 3}, {applyExecuteCommands, 5},
+				{applyReceipt, 7}, {applyCommit, 11}, {applyRollback, 13}},
+			err: &pgconn.PgError{Code: "40001"}, rollbackErr: pgx.ErrTxClosed, conflict: "40001",
+			want: map[string]time.Duration{"rejections_ns": 2, "read_commands_ns": 3,
+				"execute_commands_ns": 5, "receipt_ns": 7, "commit_ns": 11, "rollback_ns": 13},
+			reached: 63,
+		},
+		{
+			name: "committed with deferred commands",
+			steps: []step{{applyRejections, 2}, {applyReadCommands, 3}, {applyExecuteCommands, 5},
+				{applyReceipt, 7}, {applyCommit, 11}},
+			err: kaname.ErrAccountReconcileSuspended, failure: "other",
+			want: map[string]time.Duration{"rejections_ns": 2, "read_commands_ns": 3,
+				"execute_commands_ns": 5, "receipt_ns": 7, "commit_ns": 11},
+			reached: 31,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				observation := &seed.BindingObservation{}
+				ctx := seed.WithBindingClaim(t.Context(), seed.BindingClaim{Observation: observation})
+				timer := newBindingTimer(ctx, "snapshot")
+				timer.waitForFence(false)
+				timer.fenceAcquired(nil)
+				timer.applying()
+				err := tc.err
+				var elapsed time.Duration
+				for _, step := range tc.steps {
+					switch step.phase {
+					case applyExecuteCommands:
+						timer.executingCommands(step.ns > 0)
+					case applyRollback:
+						timer.rollingBack()
+						err = preparedEntryFailure(err, tc.rollbackErr)
+					default:
+						timer.markApply(step.phase)
+					}
+					time.Sleep(step.ns)
+					elapsed += step.ns
+				}
+				timer.released()
+				// A successful COMMIT releases the lock before deferred cleanup.
+				timer.rollingBack()
+				time.Sleep(17 * time.Nanosecond)
+				timer.released()
+				timer.finish(err)
+
+				require.Len(t, observation.Attempts, 1)
+				sample := observation.Attempts[0]
+				require.Equal(t, tc.conflict, sample.Conflict)
+				require.Equal(t, tc.failure, sample.Failure)
+				encoded, marshalErr := json.Marshal(sample)
+				require.NoError(t, marshalErr)
+				var payload struct {
+					Apply   time.Duration              `json:"apply_ns"`
+					Phases  map[string]time.Duration   `json:"apply_phases"`
+					Reached uint8                      `json:"apply_reached"`
+					Staged  map[string]json.RawMessage `json:"staged"`
+				}
+				require.NoError(t, json.Unmarshal(encoded, &payload))
+				require.Equal(t, tc.want, payload.Phases)
+				require.Equal(t, tc.reached, payload.Reached)
+				require.NotContains(t, payload.Staged, "apply_phases")
+				require.NotContains(t, payload.Staged, "apply_reached")
+				var total time.Duration
+				for _, duration := range payload.Phases {
+					total += duration
+				}
+				require.Equal(t, elapsed, payload.Apply)
+				require.Equal(t, payload.Apply, total)
+			})
+		})
+	}
+}
+
+func TestBindingTimerDistinguishesLegacyAndZeroApply(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		ns         time.Duration
+	}{
+		{name: "legacy measured", path: "legacy", ns: 3},
+		{name: "legacy zero", path: "legacy"},
+		{name: "staged zero", path: "snapshot"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				observation := &seed.BindingObservation{}
+				ctx := seed.WithBindingClaim(t.Context(), seed.BindingClaim{Observation: observation})
+				timer := newBindingTimer(ctx, tc.path)
+				timer.waitForFence(false)
+				timer.fenceAcquired(nil)
+				timer.applying()
+				if tc.path == "snapshot" {
+					timer.markApply(applyReadCommands)
+					timer.executingCommands(false)
+					timer.markApply(applyReceipt)
+					timer.markApply(applyCommit)
+				}
+				time.Sleep(tc.ns)
+				timer.released()
+				timer.finish(nil)
+
+				require.Len(t, observation.Attempts, 1)
+				encoded, err := json.Marshal(observation.Attempts[0])
+				require.NoError(t, err)
+				var payload map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(encoded, &payload))
+				if tc.path == "snapshot" {
+					require.Equal(t, "0", string(payload["apply_ns"]))
+					require.Equal(t, "31", string(payload["apply_reached"]))
+					require.JSONEq(t, `{"rejections_ns":0,"read_commands_ns":0,"execute_commands_ns":0,"receipt_ns":0,"commit_ns":0}`,
+						string(payload["apply_phases"]))
+				} else {
+					require.NotContains(t, payload, "apply_phases")
+					require.NotContains(t, payload, "apply_reached")
+					if tc.ns == 0 {
+						require.NotContains(t, payload, "apply_ns")
+					} else {
+						require.Equal(t, "3", string(payload["apply_ns"]))
+					}
+				}
+			})
 		})
 	}
 }

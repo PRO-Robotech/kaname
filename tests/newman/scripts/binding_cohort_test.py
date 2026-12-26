@@ -98,7 +98,9 @@ def batch(ids, state, pods, duration, ordinal, *, warmup, pressure=False):
         jobs[binding] = [requested, ordinal, 0, ordinal]
         completed_jobs[binding] = [requested, requested, ordinal + 1, 0]
         attempt = {"path": "accounts", "elapsed_ns": 4_000, "lock_wait_ns": 1_000,
-                   "lock_hold_ns": 2_000, "apply_ns": 500,
+                   "lock_hold_ns": 2_000, "apply_ns": 500, "apply_reached": 31,
+                   "apply_phases": {"rejections_ns": 100, "read_commands_ns": 150,
+                                    "execute_commands_ns": 0, "receipt_ns": 100, "commit_ns": 150},
                    "staged": dict.fromkeys(cohort.STAGED_WRITER_REQUIRED, 50) | {
                        "rr_capture_ns": 400, "epoch_guard_ns": 1_000, "writer_prepare_ns": 500,
                    }}
@@ -128,6 +130,14 @@ def batch(ids, state, pods, duration, ordinal, *, warmup, pressure=False):
     if not warmup:
         result["resources"] = resources(len(pods), submitted, last_ack, pressure=pressure)
     return result
+
+
+def set_apply(attempt, phases):
+    change = sum(phases.values()) - attempt["apply_ns"]
+    for key in ("elapsed_ns", "lock_hold_ns", "apply_ns"):
+        attempt[key] += change
+    attempt["apply_phases"] = phases
+    attempt["apply_reached"] = sum(cohort.APPLY_PHASE_BITS[phase] for phase in phases)
 
 
 def evidence(durations=((600_000, 800_000, 700_000), (400_000, 300_000, 500_000), (200_000, 300_000, 100_000))):
@@ -211,6 +221,14 @@ class BindingCohortTest(unittest.TestCase):
         self.assertEqual(first["work"]["conflicts"]["scope"], 1)
         self.assertEqual(first["work"]["staged_phases"]["rr_capture_ns"]["sum"], 4900)
         self.assertIsNone(first["work"]["staged_phases"]["pre_apply_rollback_ns"])
+        apply = first["work"]["apply_phases"]
+        self.assertEqual(apply["execute_commands_ns"],
+                         {"count": COHORT_SIZE, "max": 0, "sum": 0, "p50": 0, "p95": 0, "p99": 0})
+        self.assertIsNone(apply["rollback_ns"])
+        self.assertEqual(sum(phase["sum"] for phase in apply.values() if phase is not None),
+                         first["work"]["phases"]["apply_ns"]["sum"])
+        self.assertEqual(first["finishing_attempt"]["apply_phases_ns"]["execute_commands_ns"], 0)
+        self.assertNotIn("rollback_ns", first["finishing_attempt"]["apply_phases_ns"])
         self.assertEqual(first["worker_occupancy_ns"], {"busy": 1_194_000_000,
                                                         "capacity_from_first_claim": 1_200_000_000,
                                                         "capacity_from_enqueue": 1_245_000_000,
@@ -218,7 +236,7 @@ class BindingCohortTest(unittest.TestCase):
         public = json.dumps(result, allow_nan=False)
         for private in ("kaname-api", "private-", "acb0000", "acc0000", "usr0000",
                         cohort.OWNER, str(EPOCH_US), "77777777-7777", "a" * 64, "c" * 64,
-                        '"jobs"', '"receipts"', '"fixture"'):
+                        '"jobs"', '"receipts"', '"fixture"', '"apply_reached"'):
             self.assertNotIn(private, public)
 
     def test_plateau_reports_pressure_and_unsampled_evidence(self):
@@ -333,6 +351,155 @@ class BindingCohortTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     cohort.comparison(inputs, trial.validate_trial_diagnostics)
 
+    def test_rejects_missing_invalid_and_unbalanced_apply_timings(self):
+        mutations = {
+            "missing breakdown": lambda a: a.pop("apply_phases"),
+            "missing reachability mask": lambda a: a.pop("apply_reached"),
+            "null breakdown": lambda a: a.update(apply_phases=None),
+            "array breakdown": lambda a: a.update(apply_phases=[]),
+            "missing measured zero": lambda a: a["apply_phases"].pop("execute_commands_ns"),
+            "unknown phase": lambda a: a["apply_phases"].update(private_timing=0),
+            "boolean phase": lambda a: a["apply_phases"].update(execute_commands_ns=False),
+            "non-integer phase": lambda a: a["apply_phases"].update(execute_commands_ns=0.0),
+            "negative phase": lambda a: a["apply_phases"].update(execute_commands_ns=-1),
+            "overflowing phase": lambda a: a["apply_phases"].update(execute_commands_ns=2**63),
+            "wrong sum": lambda a: a["apply_phases"].update(execute_commands_ns=1),
+            "rollback after success": lambda a: set_apply(a, a["apply_phases"] | {"rollback_ns": 0}),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "apply"):
+                inputs = evidence()
+                attempt = inputs[2]["trials"][1]["receipts"][1]["attempts"][-1]
+                mutate(attempt)
+                cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
+    def test_rejects_malformed_or_mismatched_apply_reachability_mask(self):
+        for mask in (True, 31.0, "31", None, -1, 0, 27, 31 | 32, 31 | 64):
+            with self.subTest(mask=mask), self.assertRaisesRegex(ValueError, "reachability mask"):
+                inputs = evidence()
+                inputs[2]["trials"][0]["receipts"][1]["attempts"][-1]["apply_reached"] = mask
+                cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
+    def test_rejects_removing_a_measured_zero_from_a_conflicted_apply(self):
+        for missing in ("execute_commands_ns", "rollback_ns"):
+            with self.subTest(missing=missing):
+                inputs = evidence()
+                attempts = inputs[2]["trials"][0]["receipts"][-1]["attempts"]
+                retry = deepcopy(attempts[-1]) | {"conflict": "40001"}
+                set_apply(retry, {"rejections_ns": 100, "read_commands_ns": 50,
+                                  "execute_commands_ns": 0, "rollback_ns": 0})
+                self.assertEqual(retry["apply_reached"], 39)
+                attempts.insert(0, retry)
+                cohort.comparison(inputs, trial.validate_trial_diagnostics)
+                del retry["apply_phases"][missing]
+                with self.assertRaisesRegex(ValueError, "reachability mask"):
+                    cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
+    def test_rejects_apply_breakdown_when_application_was_never_entered(self):
+        inputs = evidence()
+        row = inputs[2]["trials"][0]["receipts"][0]
+        row["attempts"][0].update(apply_phases=dict.fromkeys(cohort.APPLY_STEPS, 0), apply_reached=31)
+        with self.assertRaisesRegex(ValueError, "invalid apply timing"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        del row["attempts"][0]["apply_phases"]
+        del row["attempts"][0]["apply_reached"]
+        skipped = row["attempts"][-1]
+        skipped["staged"]["pre_apply_rollback_ns"] = skipped.pop("apply_ns")
+        skipped["skipped_apply"] = True
+        with self.assertRaisesRegex(ValueError, "invalid apply timing"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        del skipped["apply_phases"]
+        del skipped["apply_reached"]
+        with self.assertRaisesRegex(ValueError, "no terminal accounts apply"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        skipped["apply_ns"] = 0
+        with self.assertRaisesRegex(ValueError, "invalid inactive binding"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
+    def test_legacy_apply_is_not_a_comparable_measurement(self):
+        inputs = evidence()
+        attempts = inputs[2]["trials"][0]["receipts"][0]["attempts"]
+        legacy = {"path": "legacy", "elapsed_ns": 4000, "lock_wait_ns": 1000,
+                  "lock_hold_ns": 2000, "apply_ns": 500, "conflict": "40001"}
+        attempts.insert(0, legacy)
+        with self.assertRaisesRegex(ValueError, "missing measured apply phases"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        set_apply(legacy, {"rejections_ns": 400, "rollback_ns": 100})
+        with self.assertRaisesRegex(ValueError, "invalid apply timing"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
+    def test_conflicted_apply_requires_reached_prefix_and_rollback(self):
+        good = (
+            {"rejections_ns": 100, "rollback_ns": 0},
+            {"rejections_ns": 100, "read_commands_ns": 50, "rollback_ns": 70},
+            {"rejections_ns": 100, "read_commands_ns": 50, "execute_commands_ns": 0,
+             "receipt_ns": 30, "commit_ns": 90, "rollback_ns": 70},
+        )
+        bad = (
+            {"rollback_ns": 50},
+            {"rejections_ns": 100, "execute_commands_ns": 0, "rollback_ns": 50},
+            {"rejections_ns": 100, "read_commands_ns": 50, "execute_commands_ns": 0,
+             "commit_ns": 50, "rollback_ns": 70},
+            dict.fromkeys(cohort.APPLY_STEPS, 100),
+        )
+        for phases in (*good, *bad, None):
+            with self.subTest(phases=phases):
+                inputs = evidence()
+                attempts = inputs[2]["trials"][0]["receipts"][-1]["attempts"]
+                retry = deepcopy(attempts[-1]) | {"conflict": "40001"}
+                attempts.insert(0, retry)
+                if phases is None:
+                    retry.pop("apply_phases")
+                    retry.pop("apply_reached")
+                else:
+                    set_apply(retry, phases)
+                if phases in good:
+                    result = cohort.comparison(inputs, trial.validate_trial_diagnostics)
+                    measured = result["topologies"]["5"]["trials"][0]
+                    self.assertEqual(measured["work"]["apply_phases"]["rollback_ns"]["sum"], phases["rollback_ns"])
+                    self.assertEqual(measured["work"]["apply_phases"]["rollback_ns"]["count"], 1)
+                else:
+                    with self.assertRaisesRegex(ValueError, "apply"):
+                        cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
+    def test_old_apply_receipts_are_readable_in_warmups(self):
+        inputs = evidence()
+        for row in inputs[2]["warmup"]["receipts"]:
+            row["attempts"][-1].pop("apply_phases")
+            row["attempts"][-1].pop("apply_reached")
+        result = cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        warmup = result["topologies"]["5"]["warmup"]
+        self.assertTrue(all(phase is None for phase in warmup["work"]["apply_phases"].values()))
+        for key in ("finishing_claim_attempts", "finishing_attempt"):
+            self.assertEqual(warmup[key]["apply_phases_ns"], {})
+            self.assertEqual(warmup[key]["unmeasured_apply_ns"], warmup[key]["apply_ns"])
+        # Old receipts have an absent field. A malformed new field is
+        # still invalid in a warmup.
+        inputs[2]["warmup"]["receipts"][0]["attempts"][-1]["apply_phases"] = {}
+        with self.assertRaisesRegex(ValueError, "apply"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
+    def test_zero_total_apply_has_complete_measured_phases(self):
+        inputs = evidence()
+        attempt = inputs[2]["trials"][0]["receipts"][-1]["attempts"][-1]
+        phases = dict.fromkeys(cohort.APPLY_STEPS, 0)
+        set_apply(attempt, phases)
+        result = cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        measured = result["topologies"]["5"]["trials"][0]
+        self.assertEqual(measured["work"]["phases"]["apply_ns"]["count"], COHORT_SIZE)
+        self.assertEqual(measured["work"]["phases"]["apply_ns"]["sum"], (COHORT_SIZE - 1) * 500)
+        self.assertEqual(measured["finishing_attempt"]["apply_phases_ns"], phases)
+        self.assertEqual(measured["finishing_attempt"]["apply_ns"], 0)
+        self.assertEqual(measured["finishing_attempt"]["unmeasured_apply_ns"], 0)
+        attempt["staged"]["pre_apply_rollback_ns"] = 0
+        with self.assertRaisesRegex(ValueError, "staged writer phases"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        del attempt["staged"]["pre_apply_rollback_ns"]
+        del attempt["apply_phases"]
+        del attempt["apply_reached"]
+        with self.assertRaisesRegex(ValueError, "missing measured apply phases"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
     def test_finishing_breakdowns_follow_each_median_boundary_and_exact_ack(self):
         inputs = evidence()
         # Reorder the median at five only for the enqueue boundary.
@@ -340,8 +507,13 @@ class BindingCohortTest(unittest.TestCase):
         for index, batch in enumerate(inputs[2]["trials"], 1):
             tail = batch["receipts"][-1]
             terminal = tail["attempts"][-1]
+            retry = deepcopy(terminal) | {"conflict": "40001"}
+            set_apply(retry, {"rejections_ns": 20 * index, "rollback_ns": 30 * index})
             terminal["elapsed_ns"] += 1000 * index
             terminal["staged"]["primary_acquire_ns"] += 1000 * index
+            phases = terminal["apply_phases"] | {"rejections_ns": 100 + 100 * index, "commit_ns": 150 + 200 * index}
+            set_apply(terminal, phases)
+            tail["attempts"].insert(0, retry)
             tail["attempts"].insert(0, {"path": "snapshot", "elapsed_ns": 250, "conflict": "scope",
                                       "staged": {"before_primary_acquire_ns": 250}})
         comparison = cohort.comparison(inputs, trial.validate_trial_diagnostics)
@@ -353,18 +525,34 @@ class BindingCohortTest(unittest.TestCase):
                 all_attempts = path["finishing_claim_attempt_change_ns"]
                 terminal = path["finishing_attempt_change_ns"]
                 self.assertEqual(terminal["outside_writer_lock_ns"]["primary_acquire_ns"], 1000 * selected)
-                self.assertEqual(all_attempts["outside_writer_lock_ns"]["before_primary_acquire_ns"], 250)
+                self.assertEqual(all_attempts["outside_writer_lock_ns"]["before_primary_acquire_ns"], 300)
                 self.assertEqual(terminal["outside_writer_lock_ns"]["before_primary_acquire_ns"], 0)
                 self.assertEqual(sum(all_attempts["outside_writer_lock_ns"].values()),
                                  path["phase_change_ns"]["outside_writer_lock"])
+                self.assertEqual(all_attempts["apply_phases_ns"]["rejections_ns"], 120 * selected)
+                self.assertEqual(all_attempts["apply_phases_ns"]["rollback_ns"], 30 * selected)
+                self.assertEqual(terminal["apply_phases_ns"]["rejections_ns"], 100 * selected)
+                self.assertEqual(terminal["apply_phases_ns"]["commit_ns"], 200 * selected)
+                self.assertNotIn("rollback_ns", terminal["apply_phases_ns"])
+                self.assertEqual(sum(all_attempts["apply_phases_ns"].values()), path["phase_change_ns"]["apply"])
+                self.assertEqual(sum(terminal["apply_phases_ns"].values()), terminal["apply_ns"])
+                for size, trial_key in (("3", "three_trial"), ("5", "five_trial")):
+                    row = comparison["topologies"][size]["trials"][path[trial_key] - 1]
+                    for key in ("finishing_claim_attempts", "finishing_attempt"):
+                        breakdown = row[key]
+                        self.assertEqual(sum(breakdown["apply_phases_ns"].values()), breakdown["apply_ns"])
+                        self.assertEqual(breakdown["apply_phases_ns"]["execute_commands_ns"], 0)
         inputs[2]["trials"][0]["receipts"][-1]["last"] += 1
         with self.assertRaisesRegex(ValueError, "merged"):
             cohort.comparison(inputs, trial.validate_trial_diagnostics)
 
     def test_every_owner_ack_requires_a_fresh_terminal_accounts_apply(self):
         def skipped(row):
-            row["attempts"][-1].pop("apply_ns")
-            row["attempts"][-1]["skipped_apply"] = True
+            attempt = row["attempts"][-1]
+            attempt["staged"]["pre_apply_rollback_ns"] = attempt.pop("apply_ns")
+            attempt.pop("apply_phases")
+            attempt.pop("apply_reached")
+            attempt["skipped_apply"] = True
 
         changes = {
             "successful snapshot only": lambda r: r.update(attempts=[{"path": "snapshot", "elapsed_ns": 200}]),

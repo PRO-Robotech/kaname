@@ -26,6 +26,10 @@ type bindingTimer struct {
 	stagePhase                      bindingStagePhase
 	stageDurations                  [stagePhaseCount]time.Duration
 	staged                          seed.BindingStageTiming
+	applyPhaseStarted               time.Time
+	applyPhase                      bindingApplyPhase
+	applyDurations                  [applyPhaseCount]time.Duration
+	applyPhases                     seed.BindingApplyTiming
 }
 
 type bindingStagePhase uint8
@@ -50,6 +54,20 @@ const (
 	stageSpoolClose
 	stageAfterSpoolClose
 	stagePhaseCount
+)
+
+type bindingApplyPhase uint8
+
+const (
+	applyPause bindingApplyPhase = iota
+	// The remaining phase ordinals minus one are their bits in apply_reached.
+	applyRejections
+	applyReadCommands
+	applyExecuteCommands
+	applyReceipt
+	applyCommit
+	applyRollback
+	applyPhaseCount
 )
 
 func newBindingTimer(ctx context.Context, path string) *bindingTimer {
@@ -155,6 +173,59 @@ func (b *bindingTimer) applying() {
 	if b != nil {
 		b.apply = time.Now()
 		b.advanceStage(b.apply, stagePause)
+		if b.sample.Staged != nil {
+			b.advanceApply(b.apply, applyRejections)
+		}
+	}
+}
+
+func (b *bindingTimer) markApply(next bindingApplyPhase) {
+	if b != nil && b.applyPhase != next {
+		b.advanceApply(time.Now(), next)
+	}
+}
+
+// Contiguous boundaries put the full apply interval into its reached phases.
+// Command reads and executions alternate and accumulate across all pages.
+func (b *bindingTimer) advanceApply(now time.Time, next bindingApplyPhase) {
+	if b.applyPhase != applyPause {
+		b.applyDurations[b.applyPhase] += now.Sub(b.applyPhaseStarted)
+	}
+	b.applyPhase, b.applyPhaseStarted = next, now
+	if next != applyPause {
+		b.reachApply(next)
+	}
+}
+
+func (b *bindingTimer) reachApply(phase bindingApplyPhase) {
+	b.sample.ApplyReached |= 1 << (phase - 1)
+	duration := &b.applyDurations[phase]
+	switch phase {
+	case applyRejections:
+		b.applyPhases.Rejections = duration
+	case applyReadCommands:
+		b.applyPhases.ReadCommands = duration
+	case applyExecuteCommands:
+		b.applyPhases.ExecuteCommands = duration
+	case applyReceipt:
+		b.applyPhases.Receipt = duration
+	case applyCommit:
+		b.applyPhases.Commit = duration
+	case applyRollback:
+		b.applyPhases.Rollback = duration
+	}
+}
+
+func (b *bindingTimer) executingCommands(hasCommands bool) {
+	if b == nil {
+		return
+	}
+	if hasCommands {
+		b.markApply(applyExecuteCommands)
+	} else {
+		// A successfully read page with nothing to execute records a measured
+		// zero without assigning any of the surrounding read time to execution.
+		b.reachApply(applyExecuteCommands)
 	}
 }
 
@@ -175,15 +246,27 @@ func (b *bindingTimer) released() {
 func (b *bindingTimer) releaseAt(now time.Time) {
 	b.sample.LockHold = now.Sub(b.held)
 	if !b.apply.IsZero() {
-		b.sample.Apply = now.Sub(b.apply)
+		duration := now.Sub(b.apply)
+		if b.sample.Staged != nil {
+			b.advanceApply(now, applyPause)
+			b.sample.Apply = &duration
+			b.sample.ApplyPhases = &b.applyPhases
+		} else if duration > 0 {
+			b.sample.Apply = &duration
+		}
 	}
 	b.held = time.Time{}
 	b.advanceStage(now, stageAfterWriter)
 }
 
 func (b *bindingTimer) rollingBack() {
-	if b != nil && !b.held.IsZero() && b.apply.IsZero() {
+	if b == nil || b.held.IsZero() {
+		return
+	}
+	if b.apply.IsZero() {
 		b.markStage(stagePreApplyRollback)
+	} else {
+		b.markApply(applyRollback)
 	}
 }
 

@@ -392,6 +392,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	for phase := 0; phase < 2; phase++ {
 		var after int64
 		for {
+			timing.markApply(applyReadCommands)
 			rows, e := w.tx.Query(ctx, `SELECT seq,body FROM pg_temp.kaname_binding_stage WHERE phase=$1 AND seq>$2 ORDER BY seq LIMIT $3`, phase, after, bindingStagePage)
 			if e != nil {
 				return e
@@ -422,6 +423,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 			if e != nil {
 				return e
 			}
+			timing.executingCommands(len(commands) > 0)
 			for _, command := range commands {
 				if e = applyBindingCommand(ctx, &preparedBindingStageStore{reconcileStore: store, at: at.UTC()}, command); e != nil {
 					return e
@@ -435,9 +437,11 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if err = ctx.Err(); err != nil {
 		return err
 	}
+	timing.markApply(applyReceipt)
 	if err = recordBindingApplication(ctx, w.tx, id, len(deferred) > 0); err != nil {
 		return err
 	}
+	timing.markApply(applyCommit)
 	if err = w.Commit(ctx); err != nil {
 		return err
 	}

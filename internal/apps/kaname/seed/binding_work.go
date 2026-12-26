@@ -56,9 +56,22 @@ type BindingAttemptTiming struct {
 	Elapsed      time.Duration       `json:"elapsed_ns"`
 	LockWait     time.Duration       `json:"lock_wait_ns,omitempty"`
 	LockHold     time.Duration       `json:"lock_hold_ns,omitempty"`
-	Apply        time.Duration       `json:"apply_ns,omitempty"`
+	Apply        *time.Duration      `json:"apply_ns,omitempty"`
 	SkippedApply bool                `json:"skipped_apply,omitempty"` // The locked binding was inactive or expired.
 	Staged       *BindingStageTiming `json:"staged,omitempty"`
+	ApplyPhases  *BindingApplyTiming `json:"apply_phases,omitempty"`
+	ApplyReached uint8               `json:"apply_reached,omitempty"` // Bit per reached apply phase, including measured zero.
+}
+
+// BindingApplyTiming partitions Apply on the staged path. A nil duration
+// means the phase was never entered. Reading and executing can span many pages.
+type BindingApplyTiming struct {
+	Rejections      *time.Duration `json:"rejections_ns,omitempty"`
+	ReadCommands    *time.Duration `json:"read_commands_ns,omitempty"`
+	ExecuteCommands *time.Duration `json:"execute_commands_ns,omitempty"`
+	Receipt         *time.Duration `json:"receipt_ns,omitempty"`
+	Commit          *time.Duration `json:"commit_ns,omitempty"`
+	Rollback        *time.Duration `json:"rollback_ns,omitempty"`
 }
 
 // BindingStageTiming partitions the staged path around the existing lock wait

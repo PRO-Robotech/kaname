@@ -38,6 +38,9 @@ OUTSIDE_WRITER_PHASES = ("before_primary_acquire_ns", "primary_acquire_ns", "bef
 BEFORE_APPLY_PHASES = ("epoch_guard_ns", "writer_prepare_ns", "pre_apply_rollback_ns")
 STAGED_PHASES = (*OUTSIDE_WRITER_PHASES, *BEFORE_APPLY_PHASES)
 STAGED_WRITER_REQUIRED = set(OUTSIDE_WRITER_PHASES) - {"rr_command_spool_ns"}
+APPLY_STEPS = ("rejections_ns", "read_commands_ns", "execute_commands_ns", "receipt_ns", "commit_ns")
+APPLY_PHASES = (*APPLY_STEPS, "rollback_ns")
+APPLY_PHASE_BITS = {phase: 1 << index for index, phase in enumerate(APPLY_PHASES)}
 PATHS = ("accounts", "global", "legacy", "snapshot")
 CONFLICTS = ("snapshot", "scope", "clock", "40001", "40P01")
 POOL_COUNTERS = ("waits", "wait_ns", "cancelled")
@@ -362,11 +365,12 @@ def staged_timing(attempt, elapsed, waiting, held, applied):
             and ("rr_spool_setup_ns" in reached or "rr_capture_ns" not in reached)
             and ("rr_capture_ns" in reached or not {"rr_verify_ns", "rr_command_spool_ns"} & reached),
             "incomplete staged snapshot phases")
+    applying = "apply_ns" in attempt
     require((STAGED_WRITER_REQUIRED <= reached if waiting else "after_writer_ns" not in reached)
             and (("epoch_guard_ns" in reached) == bool(held))
-            and ("writer_prepare_ns" in reached if applied or attempt.get("skipped_apply")
+            and ("writer_prepare_ns" in reached if applying or attempt.get("skipped_apply")
                  else "writer_prepare_ns" not in reached or held)
-            and (("pre_apply_rollback_ns" in reached) == bool(held and not applied)),
+            and (("pre_apply_rollback_ns" in reached) == bool(held and not applying)),
             "missing or inconsistent staged writer phases")
     require(sum(stages.values()) + waiting + applied == elapsed
             and sum(stages.get(name, 0) for name in BEFORE_APPLY_PHASES) + applied == held,
@@ -374,9 +378,35 @@ def staged_timing(attempt, elapsed, waiting, held, applied):
     return stages
 
 
-def attempt_timing(attempt, metrics, paths, conflicts):
+def apply_timing(attempt, applied, *, measured):
+    applying = "apply_ns" in attempt
+    has_phases = "apply_phases" in attempt
+    require(has_phases == ("apply_reached" in attempt), "missing apply phases or reachability mask")
+    if not has_phases:
+        require(not (applying and (measured or applied == 0)), "missing measured apply phases")
+        return {}
+    phases = attempt["apply_phases"]
+    require(attempt["path"] in ("accounts", "global") and applying
+            and type(phases) is dict and set(phases) <= set(APPLY_PHASES)
+            and all(natural(ns) for ns in phases.values()), "invalid apply timing")
+    mask = attempt["apply_reached"]
+    require(type(mask) is int and mask == sum(APPLY_PHASE_BITS[phase] for phase in phases),
+            "apply reachability mask disagrees with measured phases")
+    reached = set(phases)
+    forward = reached - {"rollback_ns"}
+    if "conflict" in attempt:
+        require(forward and forward == set(APPLY_STEPS[:len(forward)]) and "rollback_ns" in reached,
+                "incomplete conflicted apply phases")
+    else:
+        require(reached == set(APPLY_STEPS), "incomplete or inconsistent successful apply phases")
+    require(sum(phases.values()) == applied, "apply phase sum disagrees with apply duration")
+    return phases
+
+
+def attempt_timing(attempt, metrics, paths, conflicts, *, measured):
     require(type(attempt) is dict and {"path", "elapsed_ns"} <= set(attempt)
-            and set(attempt) <= {"path", "conflict", "skipped_apply", "staged", *PHASES[1:]},
+            and set(attempt) <= {"path", "conflict", "skipped_apply", "staged", "apply_phases", "apply_reached",
+                                 *PHASES[1:]},
             "invalid or failed processing attempt")
     path, elapsed = attempt["path"], attempt["elapsed_ns"]
     require(path in PATHS and natural(elapsed, 1), "invalid processing path or time")
@@ -387,28 +417,32 @@ def attempt_timing(attempt, metrics, paths, conflicts):
         conflicts[kind] += 1
     for name in ("lock_wait_ns", "lock_hold_ns", "apply_ns"):
         if name in attempt:
-            require(natural(attempt[name], 1) and attempt[name] <= elapsed, "invalid phase duration")
+            require(natural(attempt[name], 0 if name == "apply_ns" else 1) and attempt[name] <= elapsed,
+                    "invalid phase duration")
             metrics[name].append(attempt[name])
     held, waiting, applied = (attempt.get(name, 0) for name in ("lock_hold_ns", "lock_wait_ns", "apply_ns"))
-    require((not held or waiting > 0) and waiting + held <= elapsed and applied <= held,
+    applying = "apply_ns" in attempt
+    require((not held or waiting > 0) and waiting + held <= elapsed and applied <= held and (not applying or held),
             "inconsistent lock and application intervals")
     if "skipped_apply" in attempt:
         require(attempt["skipped_apply"] is True and path in ("accounts", "global")
-                and held and not applied and "conflict" not in attempt,
+                and held and not applying and "conflict" not in attempt,
                 "invalid inactive binding observation")
     if path == "snapshot":
-        require(not (waiting or held or applied), "snapshot recorded writer phases")
+        require(not (waiting or held or applying), "snapshot recorded writer phases")
     else:
-        require((path == "legacy" or waiting) and (path != "legacy" or not held or applied)
-                and ("conflict" in attempt or (held and (applied or attempt.get("skipped_apply")))),
+        require((path == "legacy" or waiting) and (path != "legacy" or not held or applying)
+                and ("conflict" in attempt or (held and (applying or attempt.get("skipped_apply")))),
                 "missing processing phase")
     for name, ns in staged_timing(attempt, elapsed, waiting, held, applied).items():
+        metrics[name].append(ns)
+    for name, ns in apply_timing(attempt, applied, measured=measured).items():
         metrics[name].append(ns)
     metrics["elapsed_ns"].append(elapsed)
     return elapsed
 
 
-def timings(receipts, pods):
+def timings(receipts, pods, *, measured):
     metrics, workers = defaultdict(list), defaultdict(list)
     paths, conflicts = Counter(dict.fromkeys(PATHS, 0)), Counter(dict.fromkeys(CONFLICTS, 0))
     retries = recovered = 0
@@ -423,7 +457,7 @@ def timings(receipts, pods):
         retries += max(len(attempts) - 1, 0)
         metrics["queue_ns"].append((row["claimed_us"] - row["queued_us"]) * 1000)
         workers[row["worker"]].append(row)
-        elapsed = sum(attempt_timing(attempt, metrics, paths, conflicts) for attempt in attempts)
+        elapsed = sum(attempt_timing(attempt, metrics, paths, conflicts, measured=measured) for attempt in attempts)
         terminal = attempts[-1]
         require(all("conflict" in attempt for attempt in attempts[:-1])
                 and terminal["path"] == "accounts" and "conflict" not in terminal
@@ -440,6 +474,7 @@ def timings(receipts, pods):
     per_pod = [{key: lower_bound(workers[pod], key) for key in POOL_COUNTERS} for pod in pods]
     return {"phases": {name: sample(metrics[name]) for name in PHASES}, "attempts_by_path": dict(paths),
             "staged_phases": {name: sample(metrics[name]) if metrics[name] else None for name in STAGED_PHASES},
+            "apply_phases": {name: sample(metrics[name]) if metrics[name] else None for name in APPLY_PHASES},
             "conflicts": dict(conflicts), "retries": retries, "recovered": recovered,
             "pool_ack_lower_bounds": {key: sum(row[key] for row in per_pod) for key in POOL_COUNTERS},
             "pool_ack_max_in_use": max(row["pool_in_use"] for row in receipts)}, per_pod
@@ -503,7 +538,8 @@ def comparable_background(batch, submitted, last):
 def attempt_breakdown(attempts):
     outside = dict.fromkeys((*OUTSIDE_WRITER_PHASES, "legacy_ns"), 0)
     before_apply = dict.fromkeys((*BEFORE_APPLY_PHASES, "legacy_ns"), 0)
-    elapsed = waiting = held = applying = 0
+    apply_phases = Counter()
+    elapsed = waiting = held = applying = unmeasured = 0
     for attempt in attempts:
         duration = attempt["elapsed_ns"]
         wait, hold, apply = (attempt.get(name, 0) for name in ("lock_wait_ns", "lock_hold_ns", "apply_ns"))
@@ -511,6 +547,11 @@ def attempt_breakdown(attempts):
         waiting += wait
         held += hold
         applying += apply
+        phases = attempt.get("apply_phases")
+        if phases is None:
+            unmeasured += apply
+        else:
+            apply_phases.update(phases)
         staged = attempt.get("staged")
         if staged is None:
             outside["legacy_ns"] += duration - wait - hold
@@ -519,10 +560,12 @@ def attempt_breakdown(attempts):
         for group in (outside, before_apply):
             for name in group:
                 group[name] += staged.get(name, 0)
-    require(sum(outside.values()) == elapsed - waiting - held and sum(before_apply.values()) == held - applying,
+    require(sum(outside.values()) == elapsed - waiting - held and sum(before_apply.values()) == held - applying
+            and sum(apply_phases.values()) + unmeasured == applying,
             "finishing attempt breakdown disagrees with its writer phases")
     return {"elapsed_ns": elapsed, "lock_wait_ns": waiting, "lock_hold_ns": held, "apply_ns": applying,
-            "outside_writer_lock_ns": outside, "before_apply_ns": before_apply}
+            "outside_writer_lock_ns": outside, "before_apply_ns": before_apply,
+            "apply_phases_ns": dict(apply_phases), "unmeasured_apply_ns": unmeasured}
 
 
 def finishing_path(receipts, submitted, first):
@@ -595,7 +638,9 @@ def summarize(batch, ids, pods, history, validate_resources=None):
     last = previous
     require(last - submitted < MAX_TRIAL_US, "invalid ACK duration")
     comparable_background(batch, submitted, last)
-    work, pool_bounds = timings(rows, pods)
+    # The resource validator identifies measured repeats. A warmup may
+    # contain old-format apply receipts during a rolling upgrade.
+    work, pool_bounds = timings(rows, pods, measured=validate_resources is not None)
     path, breakdown, terminal = finishing_path(rows, submitted, first)
     occupancy = {"busy": worker_busy_us * 1000,
                  "capacity_from_first_claim": len(pods) * (last - first) * 1000,
@@ -724,18 +769,24 @@ def compare_finishing_paths(topologies, duration):
 
     def breakdown_delta(name):
         old, new = base_row[name], scaled_row[name]
-        return {key: ({phase: new[key][phase] - ns for phase, ns in value.items()}
+        # A phase that only one receipt reached contributes zero to the
+        # other receipt's sum, and stays absent from its own breakdown.
+        return {key: ({phase: new[key].get(phase, 0) - value.get(phase, 0) for phase in value | new[key]}
                       if isinstance(value, dict) else new[key] - value)
                 for key, value in old.items()}
 
     attempt_change = breakdown_delta("finishing_claim_attempts")
+    terminal_change = breakdown_delta("finishing_attempt")
     require(sum(attempt_change["outside_writer_lock_ns"].values()) == delta["outside_writer_lock"]
-            and sum(attempt_change["before_apply_ns"].values()) == delta["other_lock_hold"],
+            and sum(attempt_change["before_apply_ns"].values()) == delta["other_lock_hold"]
+            and attempt_change["apply_ns"] == delta["apply"]
+            and all(sum(change["apply_phases_ns"].values()) + change["unmeasured_apply_ns"] == change["apply_ns"]
+                    for change in (attempt_change, terminal_change)),
             "finishing trial phase changes disagree with its path")
     return {"one_trial": medians["1"][0], "three_trial": three, "five_trial": five,
             "change_ns": sum(delta.values()), "phase_change_ns": delta,
             "finishing_claim_attempt_change_ns": attempt_change,
-            "finishing_attempt_change_ns": breakdown_delta("finishing_attempt"),
+            "finishing_attempt_change_ns": terminal_change,
             "median_worker_occupancy_ns": {size: row["worker_occupancy_ns"] for size, (_, _, row) in medians.items()},
             "longer_phases": sorted(k for k, v in delta.items() if v > 1000 and k != "rounding_adjustment")}
 

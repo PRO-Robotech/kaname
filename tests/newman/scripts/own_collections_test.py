@@ -667,6 +667,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                      "TestBindingWorkEventPreservesFailureCooldown", "TestBindingWorkPassPreservesFailureCooldown",
                      "TestBindingDependentProgressAfterRetryExhaustion",
                      "TestBindingTimerRecordsOnlyAllowlistedErrorCategories", "TestBindingFailureObservationCategories",
+                     "TestBindingTimerPartitionsStagedAttempt", "TestBindingTimerPartitionsApplyAttempt",
+                     "TestBindingTimerDistinguishesLegacyAndZeroApply",
                      "TestBindingObservationEvidenceIntegrity",
                      "TestBindingStageCleanupWriter", "TestBindingStageCleanupSavepoint"):
         assert expected in pg_cases

@@ -63,12 +63,12 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 	query, err := os.ReadFile("../../../../operator/test/kind/binding-observations.sql")
 	require.NoError(t, err)
 	claimed := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
-	insertCompletion := func(t *testing.T, tx pgx.Tx) {
+	insertCompletion := func(t *testing.T, tx pgx.Tx, outcome string) {
 		t.Helper()
 		_, err := tx.Exec(r.ctx, `
 			INSERT INTO kaname.binding_reconcile_completion
 				(binding_id,first_generation,generation,outcome,worker,claimed_at,completed_at,recoveries)
-			VALUES ('test-evidence',1,1,'converged','test-worker',$1,$1::timestamptz+interval '1 second',0)`, claimed)
+			VALUES ('test-evidence',1,1,$2,'test-worker',$1,$1::timestamptz+interval '1 second',0)`, claimed, outcome)
 		require.NoError(t, err)
 	}
 	insertObservation := func(t *testing.T, tx pgx.Tx, outcome, attempts string, recovered bool) {
@@ -77,7 +77,9 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 			INSERT INTO kaname.binding_reconcile_observation
 				(binding_id,generation,worker,claimed_at,finished_at,queued_at,outcome,recovered,attempts,
 				pool_in_use,pool_capacity,pool_waits,pool_wait_ns,pool_cancelled)
-			VALUES ('test-evidence',1,'test-worker',$1,$1::timestamptz+interval '3 seconds',$1,$2,$3,$4,1,10,0,0,0)`,
+			VALUES ('test-evidence',1,'test-worker',$1,
+				$1::timestamptz+CASE WHEN $2='failed' THEN interval '1 second' ELSE interval '3 seconds' END,
+				$1,$2,$3,$4,1,10,0,0,0)`,
 			claimed, outcome, recovered, attempts)
 		require.NoError(t, err)
 	}
@@ -113,6 +115,8 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 	const stagedApply = `{"path":"accounts","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"apply_ns":30,` +
 		`"staged":{` + writerStages + `,"epoch_guard_ns":8,"writer_prepare_ns":12}}`
 	const stagedApplied = `[` + stagedApply + `]`
+	const stagedNoop = `{"path":"global","elapsed_ns":80,"lock_wait_ns":20,"lock_hold_ns":30,"skipped_apply":true,` +
+		`"staged":{` + writerStages + `,"epoch_guard_ns":8,"writer_prepare_ns":12,"pre_apply_rollback_ns":10}}`
 	for _, tc := range []struct {
 		name, attempts             string
 		recovered, incomplete      bool
@@ -126,8 +130,7 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 		{name: "staged-command-spool", attempts: strings.Replace(strings.Replace(stagedApplied,
 			`"elapsed_ns":100`, `"elapsed_ns":105`, 1), `"rr_capture_ns":7`, `"rr_capture_ns":7,"rr_command_spool_ns":5`, 1)},
 		{name: "staged-missing-binding", attempts: `[{"path":"snapshot","elapsed_ns":25,"staged":{` + snapshotRead + `,` + snapshotFinish + `}}]`},
-		{name: "staged-locked-no-op", attempts: `[{"path":"global","elapsed_ns":80,"lock_wait_ns":20,"lock_hold_ns":30,"skipped_apply":true,` +
-			`"staged":{` + writerStages + `,"epoch_guard_ns":8,"writer_prepare_ns":12,"pre_apply_rollback_ns":10}}]`},
+		{name: "staged-locked-no-op", attempts: `[` + stagedNoop + `]`},
 		{name: "staged-retries-before-apply", conflicts: []string{"snapshot", "scope", "clock"}, attempts: `[
 			{"path":"snapshot","elapsed_ns":29,"conflict":"snapshot","staged":{` + snapshotStages + `}},
 			{"path":"accounts","elapsed_ns":50,"lock_wait_ns":20,"conflict":"scope","staged":{` + writerStages + `}},
@@ -182,7 +185,7 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 			tx, err := r.admin.Begin(r.ctx)
 			require.NoError(t, err)
 			defer tx.Rollback(r.ctx)
-			insertCompletion(t, tx)
+			insertCompletion(t, tx, "converged")
 			insertObservation(t, tx, "converged", tc.attempts, tc.recovered)
 			expected := report{Ack: 1, Confirmed: 1}
 			if tc.incomplete {
@@ -203,11 +206,131 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 		})
 	}
 
+	t.Run("apply-phases", func(t *testing.T) {
+		const committed = `{"rejections_ns":1,"read_commands_ns":6,"execute_commands_ns":0,"receipt_ns":9,"commit_ns":14}`
+		const commitRollback = `{"rejections_ns":1,"read_commands_ns":6,"execute_commands_ns":0,"receipt_ns":9,"commit_ns":13,"rollback_ns":1}`
+		const zeroCommit = `{"rejections_ns":0,"read_commands_ns":0,"execute_commands_ns":0,"receipt_ns":0,"commit_ns":0}`
+		const laterReadRollback = `{"rejections_ns":1,"read_commands_ns":28,"execute_commands_ns":0,"rollback_ns":1}`
+		const oldConflict = `{"path":"accounts","elapsed_ns":90,"lock_wait_ns":20,"conflict":"scope"}`
+		stagedFailed := `{"failure":"other",` + stagedApply[1:]
+		stagedConflict := `{"conflict":"40001",` + stagedApply[1:]
+		stagedZero := strings.NewReplacer(`"elapsed_ns":100`, `"elapsed_ns":70`,
+			`"lock_hold_ns":50`, `"lock_hold_ns":20`, `"apply_ns":30`, `"apply_ns":0`).Replace(stagedApply)
+		withoutStage := strings.Trim(applied, "[]")
+		for _, tc := range []struct {
+			name, attempt, phases, reached, outcome      string
+			recovered, previous, incomplete, omitReached bool
+		}{
+			{name: "successful-empty-execution", phases: committed},
+			{name: "mixed-with-old-conflict", phases: committed, previous: true},
+			{name: "successful-zero-apply", attempt: stagedZero, phases: zeroCommit},
+			{name: "zero-apply-on-failure", attempt: `{"failure":"other",` + stagedZero[1:], outcome: "failed", reached: "33",
+				phases: `{"rejections_ns":0,"rollback_ns":0}`},
+			{name: "historical-zero-apply", attempt: stagedZero, incomplete: true},
+			{name: "failure-in-rejections", attempt: stagedFailed, outcome: "failed", reached: "33",
+				phases: `{"rejections_ns":29,"rollback_ns":1}`},
+			{name: "failure-in-first-read", attempt: stagedFailed, outcome: "failed", reached: "35",
+				phases: `{"rejections_ns":1,"read_commands_ns":28,"rollback_ns":1}`},
+			{name: "failure-in-execution-or-later-read", attempt: stagedFailed, outcome: "failed", reached: "39",
+				phases: `{"rejections_ns":1,"read_commands_ns":6,"execute_commands_ns":22,"rollback_ns":1}`},
+			{name: "failure-after-empty-execution", attempt: stagedFailed, outcome: "failed", reached: "39",
+				phases: laterReadRollback},
+			{name: "omitted-empty-execution-before-rollback", attempt: stagedFailed, outcome: "failed", reached: "39",
+				phases: strings.Replace(laterReadRollback, `"execute_commands_ns":0,`, "", 1), incomplete: true},
+			{name: "failure-in-receipt", attempt: stagedFailed, outcome: "failed", reached: "47",
+				phases: `{"rejections_ns":1,"read_commands_ns":6,"execute_commands_ns":0,"receipt_ns":22,"rollback_ns":1}`},
+			{name: "commit-failure-and-rollback", attempt: stagedConflict, outcome: "failed", reached: "63", phases: commitRollback},
+			{name: "recovered-commit-response", attempt: stagedFailed, recovered: true, reached: "63", phases: commitRollback},
+			{name: "deferred-after-commit", attempt: stagedFailed, outcome: "deferred", phases: committed},
+			{name: "without-apply", attempt: stagedNoop, phases: committed, incomplete: true},
+			{name: "without-staged", attempt: withoutStage, phases: committed, incomplete: true},
+			{name: "legacy", attempt: strings.Replace(withoutStage, "accounts", "legacy", 1), phases: committed, incomplete: true},
+			{name: "legacy-zero-apply", attempt: strings.NewReplacer("accounts", "legacy", `"apply_ns":30`, `"apply_ns":0`).
+				Replace(withoutStage), incomplete: true},
+			{name: "without-mask", phases: committed, omitReached: true, incomplete: true},
+			{name: "mask-without-phases", reached: "31", incomplete: true},
+			{name: "null-mask", phases: committed, reached: "null", incomplete: true},
+			{name: "string-mask", phases: committed, reached: `"31"`, incomplete: true},
+			{name: "fractional-mask", phases: committed, reached: "31.0", incomplete: true},
+			{name: "wrong-mask", phases: committed, reached: "63", incomplete: true},
+			{name: "unknown-mask-bit", phases: committed, reached: "95", incomplete: true},
+			{name: "null", phases: `null`, incomplete: true},
+			{name: "array", phases: `["rejections_ns",30]`, incomplete: true},
+			{name: "empty-object", phases: `{}`, incomplete: true},
+			{name: "undeclared-phase", phases: strings.TrimSuffix(committed, "}") + `,"extra_ns":0}`, incomplete: true},
+			{name: "string-time", phases: strings.Replace(committed, `"read_commands_ns":6`, `"read_commands_ns":"6"`, 1), incomplete: true},
+			{name: "fractional-time", phases: strings.Replace(committed, `"read_commands_ns":6`, `"read_commands_ns":6.0`, 1), incomplete: true},
+			{name: "null-time", phases: strings.Replace(committed, `"execute_commands_ns":0`, `"execute_commands_ns":null`, 1), incomplete: true},
+			{name: "negative-time", phases: strings.Replace(committed, `"execute_commands_ns":0,"receipt_ns":9`,
+				`"execute_commands_ns":-1,"receipt_ns":10`, 1), incomplete: true},
+			{name: "overflow-time", phases: strings.Replace(committed, `"execute_commands_ns":0`,
+				`"execute_commands_ns":9223372036854775808`, 1), incomplete: true},
+			{name: "wrong-sum", phases: strings.Replace(committed, `"commit_ns":14`, `"commit_ns":13`, 1), incomplete: true},
+			{name: "missing-rejections", phases: `{"read_commands_ns":7,"execute_commands_ns":0,"receipt_ns":9,"commit_ns":14}`,
+				reached: "30", incomplete: true},
+			{name: "missing-read", phases: `{"rejections_ns":7,"execute_commands_ns":0,"receipt_ns":9,"commit_ns":14}`,
+				reached: "29", incomplete: true},
+			{name: "missing-zero-execution", phases: strings.Replace(committed, `"execute_commands_ns":0,`, "", 1),
+				reached: "27", incomplete: true},
+			{name: "missing-receipt", phases: `{"rejections_ns":1,"read_commands_ns":6,"execute_commands_ns":0,"commit_ns":23}`,
+				reached: "23", incomplete: true},
+			{name: "missing-commit-on-success", phases: `{"rejections_ns":1,"read_commands_ns":6,"execute_commands_ns":0,"receipt_ns":23}`,
+				reached: "15", incomplete: true},
+			{name: "no-rollback-after-commit-failure", attempt: stagedFailed, outcome: "failed", phases: committed, incomplete: true},
+			{name: "rollback-on-success", phases: commitRollback, reached: "63", incomplete: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tx, err := r.admin.Begin(r.ctx)
+				require.NoError(t, err)
+				defer tx.Rollback(r.ctx)
+				outcome := tc.outcome
+				if outcome == "" {
+					outcome = "converged"
+				}
+				attempt := tc.attempt
+				if attempt == "" {
+					attempt = stagedApply
+				}
+				attempt = strings.TrimSuffix(attempt, "}")
+				if tc.phases != "" {
+					attempt += `,"apply_phases":` + tc.phases
+				}
+				reached := tc.reached
+				if reached == "" && tc.phases != "" && !tc.omitReached {
+					reached = "31"
+				}
+				if reached != "" {
+					attempt += `,"apply_reached":` + reached
+				}
+				attempt += "}"
+				if tc.previous {
+					attempt = oldConflict + "," + attempt
+				}
+				// Failed observations have no durable completion row.
+				if outcome != "failed" {
+					insertCompletion(t, tx, outcome)
+				}
+				insertObservation(t, tx, outcome, "["+attempt+"]", tc.recovered)
+				expected := report{Ack: 1}
+				switch outcome {
+				case "converged":
+					expected.Confirmed = 1
+				case "failed":
+					expected.Unmatched = 1
+				}
+				if tc.incomplete {
+					expected.Incomplete = 1
+				}
+				require.Equal(t, expected, read(t, tx).report)
+			})
+		}
+	})
+
 	t.Run("duplicate-observations", func(t *testing.T) {
 		tx, err := r.admin.Begin(r.ctx)
 		require.NoError(t, err)
 		defer tx.Rollback(r.ctx)
-		insertCompletion(t, tx)
+		insertCompletion(t, tx, "converged")
 		insertObservation(t, tx, "converged", applied, false)
 		insertObservation(t, tx, "converged", applied, false)
 		require.Equal(t, report{Ack: 2, Unmatched: 2}, read(t, tx).report)
@@ -216,7 +339,7 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 		tx, err := r.admin.Begin(r.ctx)
 		require.NoError(t, err)
 		defer tx.Rollback(r.ctx)
-		insertCompletion(t, tx)
+		insertCompletion(t, tx, "converged")
 		insertObservation(t, tx, "deferred", applied, false)
 		require.Equal(t, report{Ack: 1, Unmatched: 1}, read(t, tx).report)
 	})
@@ -224,7 +347,7 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 		tx, err := r.admin.Begin(r.ctx)
 		require.NoError(t, err)
 		defer tx.Rollback(r.ctx)
-		insertCompletion(t, tx)
+		insertCompletion(t, tx, "converged")
 		require.NoError(t, tx.Commit(r.ctx))
 
 		other, err := r.admin.Begin(r.ctx)

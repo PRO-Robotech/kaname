@@ -22,18 +22,19 @@ WITH period AS (
     WHERE coalesce(c.completed_at,o.finished_at)>=p.start_at AND coalesce(c.completed_at,o.finished_at)<p.end_at
 ), attempt_values AS (
     SELECT entry,entry->>'path' AS path,entry->>'conflict' AS conflict,entry->>'failure' AS failure,
-           entry->'staged' AS staged,
+           entry->'staged' AS staged,entry->'apply_phases' AS apply_phases,
            CASE WHEN jsonb_typeof(entry->'elapsed_ns')='number' THEN (entry->>'elapsed_ns')::numeric END AS elapsed,
            CASE WHEN jsonb_typeof(entry->'lock_wait_ns')='number' THEN (entry->>'lock_wait_ns')::numeric END AS waited,
            CASE WHEN jsonb_typeof(entry->'lock_hold_ns')='number' THEN (entry->>'lock_hold_ns')::numeric END AS held,
            CASE WHEN jsonb_typeof(entry->'apply_ns')='number' THEN (entry->>'apply_ns')::numeric END AS applied,
+           CASE WHEN jsonb_typeof(entry->'apply_reached')='number' THEN (entry->>'apply_reached')::numeric END AS apply_reached,
            attempt_no=jsonb_array_length(o.attempts) AS terminal,o.outcome,o.recovered
     FROM observations o CROSS JOIN LATERAL jsonb_array_elements(o.attempts) WITH ORDINALITY a(entry,attempt_no)
 ), attempts AS MATERIALIZED (
     SELECT *,(
         CASE WHEN jsonb_typeof(entry)='object' THEN
-            entry - ARRAY['path','conflict','failure','elapsed_ns','lock_wait_ns','lock_hold_ns','apply_ns','skipped_apply','staged']
-                = '{}'::jsonb
+            entry - ARRAY['path','conflict','failure','elapsed_ns','lock_wait_ns','lock_hold_ns',
+                          'apply_ns','skipped_apply','staged','apply_phases','apply_reached'] = '{}'::jsonb
         ELSE false END
         AND path IN ('accounts','global','legacy','snapshot')
         AND elapsed BETWEEN 1 AND 9223372036854775807 AND elapsed=trunc(elapsed)
@@ -42,7 +43,8 @@ WITH period AS (
         AND NOT (entry ? 'conflict' AND entry ? 'failure')
         AND (NOT entry ? 'lock_wait_ns' OR waited BETWEEN 1 AND elapsed AND waited=trunc(waited))
         AND (NOT entry ? 'lock_hold_ns' OR waited>0 AND held BETWEEN 1 AND elapsed-waited AND held=trunc(held))
-        AND (NOT entry ? 'apply_ns' OR applied BETWEEN 1 AND held AND applied=trunc(applied))
+        AND (NOT entry ? 'apply_ns' OR applied<=held AND applied=trunc(applied)
+             AND (applied>=1 OR applied=0 AND entry ?& ARRAY['apply_phases','apply_reached']))
         -- Old receipts have no staged data. When present, check the same
         -- reached phases and duration partitions as the controlled cohort.
         AND CASE WHEN staged IS NULL THEN true
@@ -78,6 +80,30 @@ WITH period AS (
                            FROM (SELECT key,CASE WHEN jsonb_typeof(value)='number' THEN value::numeric END AS ns
                                  FROM jsonb_each(staged)) durations)
                  END
+        -- Old attempts can omit both fields. The independent reached mask
+        -- catches an omitted phase even when its duration was zero.
+        AND CASE WHEN NOT entry ?| ARRAY['apply_phases','apply_reached'] THEN true
+                 WHEN jsonb_typeof(apply_phases) IS DISTINCT FROM 'object' OR staged IS NULL
+                      OR apply_reached IS NULL OR apply_reached NOT BETWEEN 1 AND 63 OR scale(apply_reached)<>0
+                      OR path NOT IN ('accounts','global') OR applied IS NULL OR scale(applied)<>0 THEN false
+                 ELSE apply_phases ? 'rejections_ns'
+                      AND (NOT apply_phases ? 'execute_commands_ns' OR apply_phases ? 'read_commands_ns')
+                      AND (NOT apply_phases ? 'receipt_ns' OR apply_phases ? 'execute_commands_ns')
+                      AND (NOT apply_phases ? 'commit_ns' OR apply_phases ? 'receipt_ns')
+                      AND CASE WHEN apply_phases ? 'rollback_ns' THEN entry ?| ARRAY['conflict','failure']
+                               ELSE apply_phases ? 'commit_ns'
+                                    -- Deferred commands can be reported after a successful COMMIT.
+                                    AND (NOT entry ?| ARRAY['conflict','failure']
+                                         OR terminal AND outcome='deferred' AND failure='other') END
+                      AND (SELECT count(*)=count(ns) AND count(*)=count(phase_bit)
+                                  AND bool_and(ns BETWEEN 0 AND 9223372036854775807 AND scale(ns)=0)
+                                  AND sum(ns)=applied AND bit_or(phase_bit)=apply_reached
+                           FROM (SELECT CASE WHEN jsonb_typeof(value)='number' THEN value::numeric END AS ns,
+                                        CASE key WHEN 'rejections_ns' THEN 1 WHEN 'read_commands_ns' THEN 2
+                                                 WHEN 'execute_commands_ns' THEN 4 WHEN 'receipt_ns' THEN 8
+                                                 WHEN 'commit_ns' THEN 16 WHEN 'rollback_ns' THEN 32 END AS phase_bit
+                                 FROM jsonb_each(apply_phases)) durations)
+                 END
         -- Stage names accounts/global are assigned just before writer
         -- admission. A snapshot alone never reaches that point.
         AND (path<>'snapshot' OR NOT entry ?| ARRAY['lock_wait_ns','lock_hold_ns','apply_ns'])
@@ -88,7 +114,7 @@ WITH period AS (
         AND (NOT entry ? 'skipped_apply' OR entry->'skipped_apply'='true'::jsonb
              AND path IN ('accounts','global') AND held>0 AND NOT entry ?| ARRAY['apply_ns','conflict','failure'])
         AND (entry ?| ARRAY['conflict','failure'] OR path='snapshot'
-             OR held>0 AND (applied>0 OR entry->'skipped_apply'='true'::jsonb))
+             OR held>0 AND (applied IS NOT NULL OR entry->'skipped_apply'='true'::jsonb))
         AND (terminal OR entry ? 'conflict')
         AND (outcome<>'converged' OR recovered OR NOT terminal OR NOT entry ?| ARRAY['conflict','failure'])
     ) IS TRUE AS complete
