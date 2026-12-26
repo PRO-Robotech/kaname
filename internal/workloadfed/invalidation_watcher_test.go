@@ -86,9 +86,50 @@ func TestInvalidationWatcher_MonotonicGapAndFailClosed(t *testing.T) {
 		t.Fatalf("gap handling failed: n=%d err=%v gaps=%d flushes=%d", n, err, gaps, flushes)
 	}
 
-	// 4. Feed outage triggers fail-closed flush.
+	// 4. Feed outage triggers fail-closed flush when OnFeedError is nil.
 	feed.err = errors.New("pg down")
 	if _, err := w.PollOnce(context.Background()); err == nil || flushes != 3 {
 		t.Fatalf("feed error should trigger fail-closed flush: err=%v flushes=%d", err, flushes)
+	}
+}
+
+func TestInvalidationWatcher_OnFeedErrorPreservesHumanCacheWhileFlushingRevocations(t *testing.T) {
+	now := time.Now().UTC()
+	feed := &fakeInvalidationFeed{
+		events: []InvalidationEvent{
+			{Seq: 1, EventID: "evt_0000000000000000000011", Kind: InvalidationProviderDisabled, AccountID: "acc_1", ObjectID: "wip_1", ObjectRevision: 2, CommittedAt: now},
+		},
+	}
+
+	var flushes int
+	var feedErrs int
+	w := NewInvalidationWatcher(InvalidationWatcherConfig{
+		Feed: feed,
+		OnFlushAll: func() {
+			flushes++
+		},
+		OnFeedError: func(_ error) {
+			feedErrs++
+		},
+	})
+
+	// Committed revocation STILL triggers OnFlushAll (stop-exchange continuity).
+	if n, err := w.PollOnce(context.Background()); err != nil || n != 1 || flushes != 1 || feedErrs != 0 {
+		t.Fatalf("committed revocation must flush: n=%d err=%v flushes=%d feedErrs=%d", n, err, flushes, feedErrs)
+	}
+
+	// Temporary DB outage notifies OnFeedError without wiping unrelated human ceremony cache.
+	feed.err = errors.New("temporary pg outage")
+	if _, err := w.PollOnce(context.Background()); err == nil || flushes != 1 || feedErrs != 1 {
+		t.Fatalf("feed error should route to OnFeedError without calling OnFlushAll: err=%v flushes=%d feedErrs=%d", err, flushes, feedErrs)
+	}
+
+	// Recovery with a sequence gap STILL flushes fail-closed.
+	feed.err = nil
+	feed.events = append(feed.events, InvalidationEvent{
+		Seq: 4, EventID: "evt_0000000000000000000014", Kind: InvalidationKeyRevoked, AccountID: "acc_1", ObjectID: "wip_1", ObjectRevision: 3, CommittedAt: now,
+	})
+	if n, err := w.PollOnce(context.Background()); err != nil || n != 1 || flushes != 2 {
+		t.Fatalf("recovery with gap must flush: n=%d err=%v flushes=%d", n, err, flushes)
 	}
 }

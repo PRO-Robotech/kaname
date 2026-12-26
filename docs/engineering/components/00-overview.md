@@ -213,6 +213,7 @@ errors/              # sentinel + WrapPgErr.
 | Listener  | Сервис                          | Назначение                                             |
 |-----------|---------------------------------|--------------------------------------------------------|
 | `:9090`   | `AccountService`                | CRUD Account                                            |
+| `:9090`   | `IdentityProviderService`       | Внешние провайдеры идентичности аккаунта (`WORKLOAD` / `HUMAN_LOGIN`, kaname#1185) |
 | `:9090`   | `ProjectService`                | CRUD Project + Move                                     |
 | `:9090`   | `UserService`                   | read/CRUD User (mirror)                                 |
 | `:9090`   | `ServiceAccountService`         | CRUD ServiceAccount                                     |

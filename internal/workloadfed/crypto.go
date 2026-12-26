@@ -139,6 +139,29 @@ type PinnedKeyDigestItem struct {
 	NotAfter         string `json:"not_after,omitempty"`
 }
 
+// PinnedKeyDigestItemsFromKeys extracts canonical digest items from a set of
+// parsed IssuerKeys for PINNED workload policies (kaname#1185, ADR-0008).
+func PinnedKeyDigestItemsFromKeys(keys []IssuerKey) []PinnedKeyDigestItem {
+	if len(keys) == 0 {
+		return nil
+	}
+	items := make([]PinnedKeyDigestItem, 0, len(keys))
+	for _, k := range keys {
+		item := PinnedKeyDigestItem{
+			ThumbprintSHA256: k.ThumbprintSHA256,
+			Algorithm:        k.Algorithm,
+		}
+		if k.NotBefore != nil {
+			item.NotBefore = k.NotBefore.UTC().Format(time.RFC3339Nano)
+		}
+		if k.NotAfter != nil {
+			item.NotAfter = k.NotAfter.UTC().Format(time.RFC3339Nano)
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
 // PolicyDigestInput contains the canonical trust boundary fields hashed into policyDigest.
 type PolicyDigestInput struct {
 	Issuer                   string
@@ -146,6 +169,8 @@ type PolicyDigestInput struct {
 	AssertionAudience        string
 	TrustMode                TrustMode
 	SourceConfig             map[string]any
+	TransportTrust           []TransportTrustDigestItem
+	VerificationProfileID    string
 	AllowedAlgorithms        []string
 	MaxJWTLifetimeSeconds    int
 	MaxAccessTokenTTLSeconds int
@@ -176,6 +201,20 @@ func ComputePolicyDigest(in PolicyDigestInput) (string, error) {
 		}
 		return pinned[i].NotAfter < pinned[j].NotAfter
 	})
+	var trustItems []TransportTrustDigestItem
+	if len(in.TransportTrust) > 0 {
+		trustItems = make([]TransportTrustDigestItem, 0, len(in.TransportTrust))
+		for _, item := range in.TransportTrust {
+			thumbs := append([]string(nil), item.CACertificateThumbprintsSHA256...)
+			sort.Strings(thumbs)
+			trustItems = append(trustItems, TransportTrustDigestItem{
+				Origin:                         item.Origin,
+				Mode:                           item.Mode,
+				CACertificateThumbprintsSHA256: thumbs,
+			})
+		}
+		sort.Slice(trustItems, func(i, j int) bool { return trustItems[i].Origin < trustItems[j].Origin })
+	}
 	var notAfterStr string
 	if in.NotAfter != nil {
 		notAfterStr = in.NotAfter.UTC().Format(time.RFC3339Nano)
@@ -189,17 +228,19 @@ func ComputePolicyDigest(in PolicyDigestInput) (string, error) {
 		claimRules = map[string]any{}
 	}
 	payload := struct {
-		AllowedAlgorithms        []string              `json:"allowed_algorithms"`
-		AssertionAudience        string                `json:"assertion_audience"`
-		ClaimRules               map[string]any        `json:"claim_rules"`
-		Issuer                   string                `json:"issuer"`
-		MaxAccessTokenTTLSeconds int                   `json:"max_access_token_ttl_seconds"`
-		MaxJWTLifetimeSeconds    int                   `json:"max_jwt_lifetime_seconds"`
-		NotAfter                 string                `json:"not_after,omitempty"`
-		PinnedKeys               []PinnedKeyDigestItem `json:"pinned_keys,omitempty"`
-		Profile                  Profile               `json:"profile"`
-		SourceConfig             map[string]any        `json:"source_config"`
-		TrustMode                TrustMode             `json:"trust_mode"`
+		AllowedAlgorithms        []string                   `json:"allowed_algorithms"`
+		AssertionAudience        string                     `json:"assertion_audience"`
+		ClaimRules               map[string]any             `json:"claim_rules"`
+		Issuer                   string                     `json:"issuer"`
+		MaxAccessTokenTTLSeconds int                        `json:"max_access_token_ttl_seconds"`
+		MaxJWTLifetimeSeconds    int                        `json:"max_jwt_lifetime_seconds"`
+		NotAfter                 string                     `json:"not_after,omitempty"`
+		PinnedKeys               []PinnedKeyDigestItem      `json:"pinned_keys,omitempty"`
+		Profile                  Profile                    `json:"profile"`
+		SourceConfig             map[string]any             `json:"source_config"`
+		TransportTrust           []TransportTrustDigestItem `json:"transport_trust,omitempty"`
+		TrustMode                TrustMode                  `json:"trust_mode"`
+		VerificationProfileID    string                     `json:"verification_profile_id,omitempty"`
 	}{
 		AllowedAlgorithms:        algs,
 		AssertionAudience:        in.AssertionAudience,
@@ -211,7 +252,9 @@ func ComputePolicyDigest(in PolicyDigestInput) (string, error) {
 		PinnedKeys:               pinned,
 		Profile:                  in.Profile,
 		SourceConfig:             srcCfg,
+		TransportTrust:           trustItems,
 		TrustMode:                in.TrustMode,
+		VerificationProfileID:    strings.TrimSpace(in.VerificationProfileID),
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

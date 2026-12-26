@@ -167,6 +167,8 @@ type OIDCSyncStore interface {
 type OIDCSyncConfig struct {
 	Store           OIDCSyncStore
 	HTTPClient      *http.Client
+	DialContext     func(ctx context.Context, network, addr string) (net.Conn, error)
+	RequestTimeout  time.Duration
 	FreshnessWindow time.Duration
 	Actor           string
 	Clock           func() time.Time
@@ -194,8 +196,18 @@ type OIDCSyncStatus struct {
 }
 
 type policyETagKey struct {
+	accountID     string
 	providerID    string
 	policyVersion int64
+	policyDigest  string
+}
+
+type originClientKey struct {
+	accountID     string
+	providerID    string
+	policyVersion int64
+	policyDigest  string
+	origin        string
 }
 
 type cachedETag struct {
@@ -204,18 +216,22 @@ type cachedETag struct {
 }
 
 // OIDCSyncer synchronizes active OIDC_JWKS policies over pinned HTTPS channels
-// without ever blocking or performing outbound calls on the token exchange path.
+// with isolated per-(scope, trustVersion, origin) HTTP clients and caches,
+// without ever performing outbound calls on the token exchange path.
 type OIDCSyncer struct {
 	store           OIDCSyncStore
-	client          *http.Client
+	fallbackClient  *http.Client
+	dialContext     func(ctx context.Context, network, addr string) (net.Conn, error)
+	requestTimeout  time.Duration
 	freshnessWindow time.Duration
 	actor           string
 	clock           func() time.Time
 	logger          *slog.Logger
 
-	mu     sync.RWMutex
-	etags  map[policyETagKey]cachedETag
-	status map[policyETagKey]OIDCSyncStatus
+	mu      sync.RWMutex
+	clients map[originClientKey]*http.Client
+	etags   map[policyETagKey]cachedETag
+	status  map[policyETagKey]OIDCSyncStatus
 }
 
 // NewOIDCSyncer constructs an SSRF-hardened OIDC_JWKS background synchronizer.
@@ -223,16 +239,20 @@ func NewOIDCSyncer(cfg OIDCSyncConfig) (*OIDCSyncer, error) {
 	if cfg.Store == nil {
 		return nil, fmt.Errorf("%w: OIDC sync store is required", ErrInvalidArgument)
 	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = NewSSRFHardenedHTTPClient(10*time.Second, nil)
-	} else {
-		// Always enforce redirect refusal even when a custom client is supplied.
-		cloned := *client
+	var fallback *http.Client
+	if cfg.HTTPClient != nil {
+		// Legacy/test fallback client used only when no explicit TransportTrust
+		// origin policy requires a dedicated per-origin TLS pool. Always enforce
+		// redirect refusal.
+		cloned := *cfg.HTTPClient
 		cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
 			return ErrRedirectForbidden
 		}
-		client = &cloned
+		fallback = &cloned
+	}
+	reqTimeout := cfg.RequestTimeout
+	if reqTimeout <= 0 {
+		reqTimeout = 10 * time.Second
 	}
 	window := cfg.FreshnessWindow
 	if window <= 0 {
@@ -252,11 +272,14 @@ func NewOIDCSyncer(cfg OIDCSyncConfig) (*OIDCSyncer, error) {
 	}
 	return &OIDCSyncer{
 		store:           cfg.Store,
-		client:          client,
+		fallbackClient:  fallback,
+		dialContext:     cfg.DialContext,
+		requestTimeout:  reqTimeout,
 		freshnessWindow: window,
 		actor:           actor,
 		clock:           clock,
 		logger:          logger,
+		clients:         make(map[originClientKey]*http.Client),
 		etags:           make(map[policyETagKey]cachedETag),
 		status:          make(map[policyETagKey]OIDCSyncStatus),
 	}, nil
@@ -279,15 +302,82 @@ func (s *OIDCSyncer) SyncOnce(ctx context.Context) ([]OIDCSyncOutcome, error) {
 func (s *OIDCSyncer) Status(providerID string, policyVersion int64) (OIDCSyncStatus, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	st, ok := s.status[policyETagKey{providerID: providerID, policyVersion: policyVersion}]
-	return st, ok
+	for k, st := range s.status {
+		if k.providerID == providerID && k.policyVersion == policyVersion {
+			return st, true
+		}
+	}
+	return OIDCSyncStatus{}, false
+}
+
+// EvictScope closes and removes cached HTTP clients and ETag entries for a
+// provider or policy version when trust changes or the provider is disabled.
+func (s *OIDCSyncer) EvictScope(accountID, providerID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, cl := range s.clients {
+		if k.accountID == accountID && k.providerID == providerID {
+			if tr, ok := cl.Transport.(*http.Transport); ok {
+				tr.CloseIdleConnections()
+			}
+			delete(s.clients, k)
+		}
+	}
+	for k := range s.etags {
+		if k.accountID == accountID && k.providerID == providerID {
+			delete(s.etags, k)
+		}
+	}
+}
+
+func (s *OIDCSyncer) clientForOrigin(target OIDCPolicyTarget, originPolicy TransportTrustOrigin) (*http.Client, error) {
+	// If a unit test supplied a custom HTTPClient AND the origin uses SYSTEM mode
+	// without custom CA certs and without an explicit DialContext, reuse the
+	// cloned test client so existing unit tests stay compatible.
+	if s.fallbackClient != nil && originPolicy.Mode == TransportTrustSystem && s.dialContext == nil && len(target.TransportTrust.Origins) == 0 {
+		return s.fallbackClient, nil
+	}
+	ck := originClientKey{
+		accountID:     target.AccountID,
+		providerID:    target.ProviderID,
+		policyVersion: target.PolicyVersion,
+		policyDigest:  target.PolicyDigest,
+		origin:        originPolicy.Origin,
+	}
+	s.mu.RLock()
+	if existing, ok := s.clients[ck]; ok {
+		s.mu.RUnlock()
+		return existing, nil
+	}
+	s.mu.RUnlock()
+
+	cl, err := BuildOriginHTTPClient(originPolicy, s.requestTimeout, s.dialContext)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	if existing, ok := s.clients[ck]; ok {
+		s.mu.Unlock()
+		if tr, ok := cl.Transport.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
+		return existing, nil
+	}
+	s.clients[ck] = cl
+	s.mu.Unlock()
+	return cl, nil
 }
 
 // SyncPolicy synchronizes one OIDC_JWKS policy target. On any error, the prior
 // snapshot and its stale_after deadline are preserved untouched.
 func (s *OIDCSyncer) SyncPolicy(ctx context.Context, target OIDCPolicyTarget) OIDCSyncOutcome {
 	now := s.clock().UTC()
-	key := policyETagKey{providerID: target.ProviderID, policyVersion: target.PolicyVersion}
+	key := policyETagKey{
+		accountID:     target.AccountID,
+		providerID:    target.ProviderID,
+		policyVersion: target.PolicyVersion,
+		policyDigest:  target.PolicyDigest,
+	}
 	out := OIDCSyncOutcome{
 		ProviderID:    target.ProviderID,
 		PolicyVersion: target.PolicyVersion,
@@ -311,8 +401,25 @@ func (s *OIDCSyncer) SyncPolicy(ctx context.Context, target OIDCPolicyTarget) OI
 		return fail(err)
 	}
 
+	effectiveTrust := target.TransportTrust
+	if len(effectiveTrust.Origins) == 0 {
+		effectiveTrust, err = NormalizeTransportTrust(TransportTrust{}, discoveryURL.String(), true)
+		if err != nil {
+			return fail(err)
+		}
+	}
+
+	discOrigin, err := effectiveTrust.OriginPolicy(discoveryURL.String())
+	if err != nil {
+		return fail(fmt.Errorf("oidc discovery transport trust: %w", err))
+	}
+	discClient, err := s.clientForOrigin(target, discOrigin)
+	if err != nil {
+		return fail(fmt.Errorf("oidc discovery client: %w", err))
+	}
+
 	// Step 1: fetch and strictly verify OIDC discovery document.
-	discBody, _, statusCode, err := s.fetchBounded(ctx, discoveryURL.String(), "")
+	discBody, _, statusCode, err := fetchBoundedWithClient(ctx, discClient, discoveryURL.String(), "")
 	if err != nil {
 		return fail(fmt.Errorf("oidc discovery fetch: %w", err))
 	}
@@ -335,8 +442,27 @@ func (s *OIDCSyncer) SyncPolicy(ctx context.Context, target OIDCPolicyTarget) OI
 	if err != nil {
 		return fail(fmt.Errorf("invalid discovery jwks_uri: %w", err))
 	}
-	if !allowedHosts[strings.ToLower(parsedJWKS.Hostname())] {
+	jwksOrigin, err := effectiveTrust.OriginPolicy(parsedJWKS.String())
+	if err != nil {
+		// Backward-compat: when target carried no explicit TransportTrust but
+		// explicitly allowlisted a separate jwks host in source_config, preserve
+		// SYSTEM trust for that host only when no explicit TransportTrust was set.
+		if len(target.TransportTrust.Origins) == 0 && allowedHosts[strings.ToLower(parsedJWKS.Hostname())] {
+			originStr, oerr := OriginOfURL(parsedJWKS.String())
+			if oerr != nil {
+				return fail(fmt.Errorf("invalid jwks origin: %w", oerr))
+			}
+			jwksOrigin = TransportTrustOrigin{Origin: originStr, Mode: TransportTrustSystem}
+		} else {
+			return fail(fmt.Errorf("oidc jwks transport trust: %w", err))
+		}
+	}
+	if !allowedHosts[strings.ToLower(parsedJWKS.Hostname())] && len(target.TransportTrust.Origins) == 0 {
 		return fail(fmt.Errorf("%w: jwks_uri host is outside pinned host allowlist", ErrUnsafeDestination))
+	}
+	jwksClient, err := s.clientForOrigin(target, jwksOrigin)
+	if err != nil {
+		return fail(fmt.Errorf("oidc jwks client: %w", err))
 	}
 
 	// Step 2: fetch JWKS using conditional ETag when confirming the active generation.
@@ -349,7 +475,7 @@ func (s *OIDCSyncer) SyncPolicy(ctx context.Context, target OIDCPolicyTarget) OI
 		s.mu.RUnlock()
 	}
 
-	jwksBody, respETag, jwksStatus, err := s.fetchBounded(ctx, parsedJWKS.String(), ifNoneMatch)
+	jwksBody, respETag, jwksStatus, err := fetchBoundedWithClient(ctx, jwksClient, parsedJWKS.String(), ifNoneMatch)
 	if err != nil {
 		return fail(fmt.Errorf("oidc jwks fetch: %w", err))
 	}
@@ -425,7 +551,141 @@ func (s *OIDCSyncer) SyncPolicy(ctx context.Context, target OIDCPolicyTarget) OI
 	return out
 }
 
-func (s *OIDCSyncer) fetchBounded(ctx context.Context, rawURL, ifNoneMatch string) ([]byte, string, int, error) {
+// ProbeOIDCEndpoint performs an isolated diagnostic probe for IdentityProvider.Test,
+// separating TLS verification, discovery metadata validation, and JWKS key parsing
+// without mutating snapshots or creating sessions (kaname#1185, ADR-0008).
+func ProbeOIDCEndpoint(
+	ctx context.Context,
+	issuer, discoveryURL string,
+	allowedAlgs []string,
+	trust TransportTrust,
+	dialContext func(ctx context.Context, network, addr string) (net.Conn, error),
+) (tlsOut, metaOut, keysOut CheckOutcome) {
+	if strings.TrimSpace(discoveryURL) == "" {
+		discoveryURL = strings.TrimRight(strings.TrimSpace(issuer), "/") + "/.well-known/openid-configuration"
+	}
+	discURL, err := validatePinnedHTTPSURL(discoveryURL)
+	if err != nil {
+		tlsOut = CheckOutcome{Status: "FAILED", Code: "INVALID_DISCOVERY_URL", Message: err.Error()}
+		metaOut = CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+		keysOut = CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+		return tlsOut, metaOut, keysOut
+	}
+	effectiveTrust := trust
+	if len(effectiveTrust.Origins) == 0 {
+		effectiveTrust, err = NormalizeTransportTrust(TransportTrust{}, discURL.String(), true)
+		if err != nil {
+			tlsOut = CheckOutcome{Status: "FAILED", Code: "INVALID_TRANSPORT_TRUST", Message: err.Error()}
+			metaOut = CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+			keysOut = CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+			return tlsOut, metaOut, keysOut
+		}
+	}
+	discOrigin, err := effectiveTrust.OriginPolicy(discURL.String())
+	if err != nil {
+		tlsOut = CheckOutcome{Status: "FAILED", Code: "ORIGIN_NOT_APPROVED", Message: err.Error()}
+		metaOut = CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+		keysOut = CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+		return tlsOut, metaOut, keysOut
+	}
+	discClient, err := BuildOriginHTTPClient(discOrigin, 10*time.Second, dialContext)
+	if err != nil {
+		tlsOut = CheckOutcome{Status: "FAILED", Code: "TLS_CONFIG_ERROR", Message: err.Error(), Origin: discOrigin.Origin}
+		metaOut = CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+		keysOut = CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+		return tlsOut, metaOut, keysOut
+	}
+	if tr, ok := discClient.Transport.(*http.Transport); ok {
+		defer tr.CloseIdleConnections()
+	}
+
+	discBody, _, statusCode, err := fetchBoundedWithClient(ctx, discClient, discURL.String(), "")
+	if err != nil {
+		tlsOut = CheckOutcome{
+			Status:                      "FAILED",
+			Code:                        "TLS_OR_NETWORK_ERROR",
+			Message:                     err.Error(),
+			Origin:                      discOrigin.Origin,
+			VerifiedCAThumbprintsSHA256: discOrigin.CACertificateThumbprintsSHA256,
+		}
+		metaOut = CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+		keysOut = CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
+		return tlsOut, metaOut, keysOut
+	}
+	tlsOut = CheckOutcome{
+		Status:                      "PASSED",
+		Code:                        "TLS_VERIFIED",
+		Origin:                      discOrigin.Origin,
+		VerifiedCAThumbprintsSHA256: discOrigin.CACertificateThumbprintsSHA256,
+	}
+	if statusCode != http.StatusOK {
+		metaOut = CheckOutcome{Status: "FAILED", Code: "DISCOVERY_HTTP_ERROR", Message: fmt.Sprintf("HTTP %d", statusCode), Origin: discOrigin.Origin}
+		keysOut = CheckOutcome{Status: "SKIPPED", Code: "METADATA_FAILED"}
+		return tlsOut, metaOut, keysOut
+	}
+	discObj, dup, err := decodeStrictJSONObject(discBody, MaxJSONDepth)
+	if err != nil || dup {
+		metaOut = CheckOutcome{Status: "FAILED", Code: "DISCOVERY_JSON_INVALID", Message: fmt.Sprintf("invalid discovery JSON: %v", err), Origin: discOrigin.Origin}
+		keysOut = CheckOutcome{Status: "SKIPPED", Code: "METADATA_FAILED"}
+		return tlsOut, metaOut, keysOut
+	}
+	docIssuer, _ := discObj["issuer"].(string)
+	if docIssuer != issuer {
+		metaOut = CheckOutcome{Status: "FAILED", Code: "ISSUER_MISMATCH", Message: "discovery issuer does not match registered issuer", Origin: discOrigin.Origin}
+		keysOut = CheckOutcome{Status: "SKIPPED", Code: "METADATA_FAILED"}
+		return tlsOut, metaOut, keysOut
+	}
+	jwksURI, _ := discObj["jwks_uri"].(string)
+	parsedJWKS, err := validatePinnedHTTPSURL(jwksURI)
+	if err != nil {
+		metaOut = CheckOutcome{Status: "FAILED", Code: "INVALID_JWKS_URI", Message: err.Error(), Origin: discOrigin.Origin}
+		keysOut = CheckOutcome{Status: "SKIPPED", Code: "METADATA_FAILED"}
+		return tlsOut, metaOut, keysOut
+	}
+	metaOut = CheckOutcome{Status: "PASSED", Code: "METADATA_VERIFIED", Origin: discOrigin.Origin}
+
+	jwksOrigin, err := effectiveTrust.OriginPolicy(parsedJWKS.String())
+	if err != nil {
+		keysOut = CheckOutcome{Status: "FAILED", Code: "JWKS_ORIGIN_NOT_APPROVED", Message: err.Error()}
+		return tlsOut, metaOut, keysOut
+	}
+	jwksClient, err := BuildOriginHTTPClient(jwksOrigin, 10*time.Second, dialContext)
+	if err != nil {
+		keysOut = CheckOutcome{Status: "FAILED", Code: "JWKS_TLS_CONFIG_ERROR", Message: err.Error(), Origin: jwksOrigin.Origin}
+		return tlsOut, metaOut, keysOut
+	}
+	if tr, ok := jwksClient.Transport.(*http.Transport); ok {
+		defer tr.CloseIdleConnections()
+	}
+	jwksBody, _, jwksStatus, err := fetchBoundedWithClient(ctx, jwksClient, parsedJWKS.String(), "")
+	if err != nil {
+		keysOut = CheckOutcome{Status: "FAILED", Code: "JWKS_FETCH_ERROR", Message: err.Error(), Origin: jwksOrigin.Origin}
+		return tlsOut, metaOut, keysOut
+	}
+	if jwksStatus != http.StatusOK {
+		keysOut = CheckOutcome{Status: "FAILED", Code: "JWKS_HTTP_ERROR", Message: fmt.Sprintf("HTTP %d", jwksStatus), Origin: jwksOrigin.Origin}
+		return tlsOut, metaOut, keysOut
+	}
+	algs := allowedAlgs
+	if len(algs) == 0 {
+		algs = []string{"RS256", "ES256", "EdDSA"}
+	}
+	keys, err := ParseJWKSet(jwksBody, algs)
+	if err != nil {
+		keysOut = CheckOutcome{Status: "FAILED", Code: "JWKS_PARSE_ERROR", Message: err.Error(), Origin: jwksOrigin.Origin}
+		return tlsOut, metaOut, keysOut
+	}
+	keysOut = CheckOutcome{
+		Status:                      "PASSED",
+		Code:                        "KEYS_VERIFIED",
+		Origin:                      jwksOrigin.Origin,
+		VerifiedCAThumbprintsSHA256: jwksOrigin.CACertificateThumbprintsSHA256,
+		KeyCount:                    len(keys),
+	}
+	return tlsOut, metaOut, keysOut
+}
+
+func fetchBoundedWithClient(ctx context.Context, client *http.Client, rawURL, ifNoneMatch string) ([]byte, string, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", 0, err
@@ -434,7 +694,7 @@ func (s *OIDCSyncer) fetchBounded(ctx context.Context, rawURL, ifNoneMatch strin
 	if ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", ifNoneMatch)
 	}
-	resp, err := s.client.Do(req) // #nosec G704 -- URL проверен validateSafeHTTPSURL, транспорт использует SafeDialContext без редиректов
+	resp, err := client.Do(req) // #nosec G704 -- URL проверен validatePinnedHTTPSURL и transportTrust.OriginPolicy, транспорт без редиректов с проверкой SafeIPAllowed
 	if err != nil {
 		return nil, "", 0, err
 	}

@@ -23,7 +23,12 @@ type InvalidationWatcherConfig struct {
 	OnInvalidate func(ev InvalidationEvent)
 	OnGap        func(expectedSeq, actualSeq int64)
 	OnFlushAll   func()
-	Logger       *slog.Logger
+	// OnFeedError, when non-nil, handles feed poll errors without calling
+	// OnFlushAll (for deployments where presentedcred already bypasses positive
+	// caching for service_account tokens and only human ceremony tokens reside
+	// in the local cache). When nil, poll errors fall back to OnFlushAll.
+	OnFeedError func(err error)
+	Logger      *slog.Logger
 }
 
 // InvalidationWatcherStats exposes non-secret convergence telemetry.
@@ -46,6 +51,7 @@ type InvalidationWatcher struct {
 	onInvalidate func(ev InvalidationEvent)
 	onGap        func(expectedSeq, actualSeq int64)
 	onFlushAll   func()
+	onFeedError  func(err error)
 	logger       *slog.Logger
 
 	mu               sync.Mutex
@@ -79,6 +85,7 @@ func NewInvalidationWatcher(cfg InvalidationWatcherConfig) *InvalidationWatcher 
 		onInvalidate: cfg.OnInvalidate,
 		onGap:        cfg.OnGap,
 		onFlushAll:   cfg.OnFlushAll,
+		onFeedError:  cfg.OnFeedError,
 		logger:       logger,
 		objectRev:    make(map[string]int64),
 	}
@@ -108,9 +115,13 @@ func (w *InvalidationWatcher) PollOnce(ctx context.Context) (int, error) {
 	if err != nil {
 		w.mu.Lock()
 		w.errorsTotal++
-		w.flushesTriggered++
+		if w.onFeedError == nil {
+			w.flushesTriggered++
+		}
 		w.mu.Unlock()
-		if w.onFlushAll != nil {
+		if w.onFeedError != nil {
+			w.onFeedError(err)
+		} else if w.onFlushAll != nil {
 			w.onFlushAll()
 		}
 		return 0, err
