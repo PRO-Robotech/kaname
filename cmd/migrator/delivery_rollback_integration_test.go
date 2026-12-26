@@ -171,6 +171,10 @@ func TestDeliveryRollbackCLIProtectsTheWholeRequestedRange(t *testing.T) {
     (SELECT pg_get_functiondef('kaname.guard_signing_retirement_v1()'::regprocedure)),
     (SELECT pg_get_functiondef('kaname._authority_user_unblock_effect_reserve_v1(uuid,text,text)'::regprocedure)),
     (SELECT pg_get_functiondef('kaname._authority_user_unblock_enrollment_storage_v1()'::regprocedure)),
+    (SELECT pg_get_functiondef('kaname.authority_binding_epoch_changed()'::regprocedure)),
+    (SELECT to_regclass('kaname_reconcile.binding_verification_delta')::oid),
+    (SELECT to_regprocedure('kaname.authority_binding_local_epoch_lock_v3(text[],jsonb,bigint,uuid,integer,integer)')::oid),
+    (SELECT to_regprocedure('kaname.authority_binding_stage_rebase_publication_v2(text,text[],jsonb,bigint,uuid,integer,integer)')::oid),
     (SELECT jsonb_agg(jsonb_build_array(pg_get_triggerdef(t.oid),t.tgenabled) ORDER BY t.oid)
         FROM pg_trigger t WHERE t.tgrelid='kaname.token_signing_keys'::regclass),
     (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.attnum) FROM pg_attribute a
@@ -243,8 +247,8 @@ COMMIT;`)
 	ageRetirement()
 	require.NoError(t, plainDown())
 	require.Equal(t, keysOnly, snapshot())
-	require.NoError(t, cli("up"))
-	initial.version = 20261227050000
+	require.NoError(t, cli("up", "--target", "20261227050000"))
+	initial.version = userUnblockReservationVersion
 	require.Equal(t, initial, snapshot())
 	withOwner(func(conn *pgx.Conn) {
 		var preserved bool
@@ -255,7 +259,7 @@ COMMIT;`)
 	ageRetirement()
 	intact = reviewSnapshot()
 
-	t.Run("unblock-authority-barrier-refuses-entire-request", func(t *testing.T) {
+	checkAuthority := func(t *testing.T) {
 		withOwner(func(conn *pgx.Conn) {
 			tx, err := conn.Begin(ctx)
 			require.NoError(t, err)
@@ -277,12 +281,27 @@ LOCK TABLE kaname.operations IN ROW EXCLUSIVE MODE`)
 					var busy *pgconn.PgError
 					require.ErrorAs(t, err, &busy)
 					require.Equal(t, "55P03", busy.Code)
-					require.Equal(t, "user unblock authority protocol is busy", busy.Message)
+					require.Equal(t, "rollback authority protocol is busy", busy.Message)
 					require.Equal(t, initial, snapshot())
 					require.Equal(t, intact, reviewSnapshot())
 				})
 			}
 		})
+	}
+	t.Run("unblock-authority-barrier-refuses-entire-request", checkAuthority)
+	require.NoError(t, cli("up"))
+	initial.version = bindingVerificationVersion
+	require.Equal(t, initial, snapshot())
+	intact = reviewSnapshot()
+	t.Run("verification-authority-barrier-refuses-entire-request", checkAuthority)
+	// An unavailable journal cannot leave either cut half-applied.
+	withOwner(func(conn *pgx.Conn) {
+		tx, err := conn.Begin(ctx)
+		require.NoError(t, err)
+		defer tx.Rollback(context.Background())
+		_, err = tx.Exec(ctx, "LOCK TABLE kaname_reconcile.binding_verification_delta IN ACCESS SHARE MODE")
+		require.NoError(t, err)
+		requireUnchanged(plainDown(), "55P03")
 	})
 
 	withOwner(func(conn *pgx.Conn) {

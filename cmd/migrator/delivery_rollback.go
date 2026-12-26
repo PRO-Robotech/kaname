@@ -22,6 +22,7 @@ const (
 	deliveryProtocolVersion       = 20261226215000
 	deliveryFenceVersion          = 20261227010000
 	userUnblockReservationVersion = 20261227050000
+	bindingVerificationVersion    = 20261227060000
 )
 
 // Goose and both lineage checks read the ledger before the transactional
@@ -58,6 +59,9 @@ type deliveryRollbackStep struct {
 }
 
 var deliveryRollbackSteps = []deliveryRollbackStep{
+	// The verification journal must survive if a later delivery preflight
+	// refuses the same request. Both cuts drain authority before the ledger.
+	{bindingVerificationVersion, "20261227060000_binding_verification_delta.sql", nil},
 	// A targeted rollback past the reservation change must not revert its
 	// two catalog pins before the delivery and key preflights have passed.
 	{userUnblockReservationVersion, "20261227050000_user_unblock_effect_reservation.sql", nil},
@@ -143,7 +147,19 @@ func (f deliveryRollbackFS) Open(name string) (fs.File, error) {
 			return nil, fmt.Errorf("%s: expected one transactional Goose Up and Down", step.file)
 		}
 		version := fmt.Sprint(step.version)
-		bodies.Write(body[sections.DownBody:])
+		down := body[sections.DownBody:]
+		if step.version == bindingVerificationVersion {
+			// The original drain requires a fresh transaction. Move it to
+			// the front of the combined request and verify its complete lock
+			// set here, immediately before the original catalog checks.
+			remainder, ok := bytes.CutPrefix(bytes.TrimLeft(down, " \r\t\n"), []byte("SELECT kaname.authority_protocol_drain();\n"))
+			if !ok || len(versions) != 0 {
+				return nil, fmt.Errorf("%s: expected initial authority drain", step.file)
+			}
+			bodies.WriteString("SELECT kaname.authority_protocol_require_drain();\n")
+			down = remainder
+		}
+		bodies.Write(down)
 		bodies.WriteByte('\n')
 		if len(versions) == 0 {
 			head = body[:sections.DownBody]
@@ -162,7 +178,7 @@ func (f deliveryRollbackFS) Open(name string) (fs.File, error) {
 	var result bytes.Buffer
 	result.Write(head)
 	f.writeDeliveryRollbackPreflight(&result, oldest, versions, tables, removeFence,
-		deliveryRollbackSteps[first].version == userUnblockReservationVersion)
+		deliveryRollbackSteps[first].version)
 	result.Write(bodies.Bytes())
 	return &migrationSourceFile{Reader: bytes.NewReader(result.Bytes()), info: migrationSourceInfo{FileInfo: info, size: int64(result.Len())}}, nil
 }
@@ -186,21 +202,40 @@ func transactionalDeliveryMigration(body []byte) bool {
 	return true
 }
 
-func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, oldest int64, versions, affected []string, removeFence, revertUnblockReservation bool) {
+func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, oldest int64, versions, affected []string, removeFence bool, latest int64) {
 	// An exclusive ledger lock permits status reads and rejects competing writes.
 	// Verify the actual history under the lock before running the generated plan.
 	w.WriteString("SET TRANSACTION ISOLATION LEVEL READ COMMITTED;\n")
 	// NOWAIT covers the listed relations. PostgreSQL also locks dependent
 	// objects during DDL, including the sequence owned by recovery_dispatch.
 	w.WriteString("SET LOCAL lock_timeout = '1s';\n")
-	// The unblock writers enter authority before they take effect relation locks.
+	// Binding and unblock writers enter authority before taking relation locks.
 	// Follow that order for the whole group, including the locks taken by preflight.
-	if revertUnblockReservation {
+	if latest == bindingVerificationVersion {
+		// Reject an already occupied barrier promptly without taking a lock
+		// before drain(). Only drain() establishes ownership, including if a
+		// writer raced this observation. Restore the shorter DDL timeout.
+		w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")
+		w.WriteString(`DO $delivery_authority$
+BEGIN
+    IF EXISTS (SELECT FROM pg_catalog.pg_locks
+        WHERE locktype='advisory' AND granted AND classid=1262569283 AND objid=0 AND objsubid=2
+          AND database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())
+          AND pid IS DISTINCT FROM pg_catalog.pg_backend_pid()) THEN
+        RAISE EXCEPTION 'rollback authority protocol is busy' USING ERRCODE='55P03';
+    END IF;
+    PERFORM kaname.authority_protocol_drain();
+END
+$delivery_authority$;
+`)
+		w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
+		w.WriteString("SET LOCAL lock_timeout = '1s';\n")
+	} else if latest == userUnblockReservationVersion {
 		w.WriteString(migrations.SectionMarkerStem + "StatementBegin\n")
 		w.WriteString(`DO $delivery_authority$
 BEGIN
     IF NOT pg_catalog.pg_try_advisory_xact_lock(1262569283, 0) THEN
-        RAISE EXCEPTION 'user unblock authority protocol is busy' USING ERRCODE='55P03';
+        RAISE EXCEPTION 'rollback authority protocol is busy' USING ERRCODE='55P03';
     END IF;
 END
 $delivery_authority$;
