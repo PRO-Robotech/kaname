@@ -1773,6 +1773,19 @@ jobs:
             grep -Fq -- "--- PASS: $probe (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          grants=(TestGrantLockOrderCensusPairsDoNotDeadlock
+                  TestNativeBatchRegistrationPointsFullMigrationRoundTrip
+                  TestNativeDeleteBatchRejectsRegistrationPointDrift
+                  TestNativeForwardWriteBatchPreservesRowwiseMetadataAndBoundsInsertWork
+                  TestReconcileNativeDelete_PublicExpiry)
+          pattern=$(IFS='|'; echo "${grants[*]}")
+          log="$RUNNER_TEMP/kaname-grant-locks.log"
+          go test -count=1 -timeout=12m -v ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"
+          for name in "${grants[@]}"; do
+            grep -Fq -- "--- PASS: $name (" "$log"
+          done
+          test "$(grep -Fc -- '--- PASS: TestGrantLockOrderCensusPairsDoNotDeadlock/' "$log")" = 36
+          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 
       # На короткой половине запускаем управляемое пересечение записи и
       # пересчёта. Число случайных конфликтов в живом Kind зависит от нагрузки.

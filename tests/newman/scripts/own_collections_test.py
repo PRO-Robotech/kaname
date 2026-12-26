@@ -77,6 +77,14 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                   "TestMaintenancePollChecksMarkersBeforeNextFullInterval",
                   "TestMaintenancePollStopsCleanlyDuringPass"):
         assert probe in registration["run"].split("probes=(", 1)[1].split(")", 1)[0].split()
+    assert 'go test -count=1 -timeout=12m -v ./internal/repo/kaname/pg -run "^($pattern)$"' in registration["run"]
+    assert """grep -Fc -- '--- PASS: TestGrantLockOrderCensusPairsDoNotDeadlock/' "$log")" = 36""" in registration["run"]
+    for name in ("TestGrantLockOrderCensusPairsDoNotDeadlock",
+                 "TestNativeBatchRegistrationPointsFullMigrationRoundTrip",
+                 "TestNativeDeleteBatchRejectsRegistrationPointDrift",
+                 "TestNativeForwardWriteBatchPreservesRowwiseMetadataAndBoundsInsertWork",
+                 "TestReconcileNativeDelete_PublicExpiry"):
+        assert name in registration["run"].split("grants=(", 1)[1].split(")", 1)[0].split()
     for name in ("TestBindingRejectionLocksetCancelAcrossAudit",
                  "TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait",
                  "TestChargePolicyEpochLockSharedBudget",
