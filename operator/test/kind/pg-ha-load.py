@@ -15,6 +15,8 @@ import time
 registration = runpy.run_path(str(Path(__file__).with_name("binding-registrations.py")))
 PublicEdge = registration["PublicEdge"]
 FORM_COOKIE = registration["FORM_COOKIE"]
+RECOVERY_FORM = "/iam/v1/auth/csrf?form=recovery"
+RECOVERY = "/iam/v1/auth/recovery"
 
 
 class ProbeError(Exception):
@@ -87,6 +89,29 @@ def seed(client, run):
         result = register(client, address)
         if result["outcome"] != "registered":
             raise ProbeError(f"Fixture registration failed during {purpose}: {result['outcome']}")
+
+
+def request_recovery(client, address):
+    status, headers, body, _, _ = client.ask("GET", RECOVERY_FORM)
+    cookie = registration["secure_cookie"](headers, FORM_COOKIE)
+    token = registration["response_json"](body).get("csrfToken")
+    if status != 200 or not cookie or not isinstance(token, str) or not token:
+        raise ProbeError("Recovery CSRF request did not issue a token and form cookie")
+    status, headers, body, _, _ = client.ask(
+        "POST", RECOVERY, {"email": address, "csrfToken": token}, cookie
+    )
+    document = registration["response_json"](body)
+    step = document.get("nextStep")
+    if (status != 200 or headers.get_all("Set-Cookie") or set(document) != {"nextStep"}
+            or not isinstance(step, str) or not step.strip()):
+        raise ProbeError("Recovery POST did not return HTTP 200 with only nextStep and no Set-Cookie")
+    return body
+
+
+def recovery(client, run, *, pair, purpose="queue"):
+    known = request_recovery(client, f"aa-{run}-{purpose}@kaname.example.test")
+    if pair and request_recovery(client, f"aa-{run}-unknown@kaname.example.test") != known:
+        raise ProbeError("The known and unknown recovery POST replies differed")
 
 
 def load(client, work, run, worker):
@@ -174,7 +199,9 @@ def evidence(work, run):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("seed", "load", "evidence"))
+    parser.add_argument(
+        "mode", choices=("seed", "load", "evidence", "recovery-pair", "recovery-fresh", "recovery-ready")
+    )
     parser.add_argument("work", type=Path)
     parser.add_argument("run")
     parser.add_argument("--port", type=int)
@@ -191,12 +218,17 @@ def main():
             evidence(args.work, args.run)
         elif args.mode == "seed":
             seed(DirectLane(args.work, args.port, None), args.run)
+        elif args.mode.startswith("recovery-"):
+            client = DirectLane(args.work, args.port, None)
+            purpose = "expiry" if args.mode == "recovery-ready" else "queue"
+            recovery(client, args.run, pair=args.mode == "recovery-pair", purpose=purpose)
         else:
             load(DirectLane(args.work, args.port, args.worker), args.work, args.run, args.worker)
     except ProbeError as error:
         raise SystemExit(str(error)) from None
     except (KeyError, OSError, TypeError, ValueError, http.client.HTTPException):
-        raise SystemExit("Kind PostgreSQL probe produced incomplete or invalid registration evidence") from None
+        lane = "recovery" if args.mode.startswith("recovery-") else "registration"
+        raise SystemExit(f"Kind PostgreSQL probe produced incomplete or invalid {lane} evidence") from None
 
 
 if __name__ == "__main__":

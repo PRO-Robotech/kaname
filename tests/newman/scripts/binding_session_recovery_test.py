@@ -58,6 +58,16 @@ class AnonymousReplyTest(unittest.TestCase):
             with self.subTest(reply=reply), self.assertRaises(recovery.Failed):
                 recovery.refused(reply, 16, 401, "Replay")
 
+    def test_unread_recovery_posts_send_body_without_reading_an_acknowledgement(self):
+        pod = SimpleNamespace(lane=SimpleNamespace(base="https://localhost:1234", ctx=object()))
+        with patch.object(recovery, "HTTPSConnection") as transport:
+            connection = transport.return_value
+            with recovery.wire_request(pod, "2001:db8::1", "POST", recovery.RECOVERY, fields={"email": "fixture"}):
+                connection.request.assert_called_once()
+                connection.close.assert_not_called()
+            connection.getresponse.assert_not_called()
+            connection.close.assert_called_once()
+
 
 class MailboxTest(unittest.TestCase):
     def test_same_transport_message_is_one_obligation_with_the_same_deadline(self):
@@ -86,6 +96,7 @@ class EvidenceTest(unittest.TestCase):
                 recovery.validate_evidence(variant)
         for area, key, bad in (("handoff", "source", "B"), ("handoff", "replacement_codes", True),
                                ("handoff", "replay_http", 200), ("pairs", "unexpected", {}),
+                               ("discarded_response", "durable_requests", 0),
                                ("recipient_window", "prior_code_preserved", False),
                                ("source_window", "extra_admissions", 1)):
             variant = deepcopy(evidence)

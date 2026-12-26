@@ -4,6 +4,9 @@
 
 # shellcheck disable=SC2154 # Sourced by product.sh, which defines the test context.
 
+# shellcheck source=operator/test/kind/pg-recovery.sh
+source "$fixtures/pg-recovery.sh"
+
 pg_restore_source_resources() {
   k -n kaname-external-db get deployment/postgres service/postgres --no-headers \
     -o 'custom-columns=KIND:.kind,NAME:.metadata.name,UID:.metadata.uid' || return
@@ -45,6 +48,7 @@ SELECT jsonb_build_object(
   'database', d.oid,
   'authority', 'kaname.authority_semantic_identity'::regclass::oid,
   'bindings', 'kaname.access_bindings'::regclass::oid,
+  'recovery', 'kaname.recovery_dispatch'::regclass::oid,
   'migrations', 'public.goose_db_version'::regclass::oid,
   'marker', 'kind_restore_fixture.marker'::regclass::oid
 )
@@ -69,6 +73,11 @@ pg_record_external() {
   pg_wait 45 'abandoned work on the source database' pg_active_stage "$run" 3600
   pg_active_pending pg_admin > "$work/pg-external-pending"
   pg_active_quota_seed
+  pg_recovery_verify_external_logins kaname 5432
+  pg_recovery_stage "$run" kaname-internal pg_admin
+  (umask 077; printf '%s\n' "$run" > "$work/pg-external-run")
+  pg_recovery_snapshot pg_admin > "$work/pg-external-recovery"
+  stamp 'S28 durably captured the matching known and unknown HTTP recovery requests on the source'
   pg_restore_source_resources > "$work/pg-external-resources"
   pg_admin "$(pg_restore_state_sql)" > "$work/pg-external-state"
   pg_admin "$(pg_restore_identity_sql)" > "$work/pg-external-identity"
@@ -85,6 +94,10 @@ pg_restore_compare_source() {
   pg_restore_source_resources | diff -u "$work/pg-external-resources" - || return
   pg_active_pending pg_admin | cmp -s "$work/pg-external-pending" - || {
     printf 'Abandoned work or fixture audit changed on the retained source PostgreSQL\n' >&2
+    return 1
+  }
+  pg_recovery_snapshot pg_admin | cmp -s "$work/pg-external-recovery" - || {
+    printf 'S28 recovery queue or effects changed on the retained source PostgreSQL\n' >&2
     return 1
   }
   pg_admin "$(pg_active_quota_sql)" | cmp -s "$work/pg-external-quota" - || {
@@ -332,13 +345,18 @@ pg_restore_binding_census() {
 }
 
 pg_restore_verify_application() (
-  local database=$1 method=$2 name=$3 resource="kanameinstallation/$3"
-  local current uid generated deployment_revision pod censuses
+  local database=$1 method=$2 name=$3 resource="kanameinstallation/$3" require_expired=${4:-false}
+  local current uid generated deployment_revision pod censuses run expected_recovery
   # shellcheck disable=SC2034 # forward and cleanup_forwards use this array.
   forwards=()
   trap cleanup_forwards EXIT
   pg_active_pending pg_restore_sql "$database" | cmp -s "$work/pg-external-pending" -
   pg_active_quota_recovered "$database"
+  pg_recovery_verify_external_logins "$database" 55432
+  pg_recovery_snapshot pg_restore_sql "$database" | cmp -s "$work/pg-external-recovery" -
+  stamp "$method restore preserved all fields of the two original S28 recovery requests"
+  IFS= read -r run < "$work/pg-external-run"
+  IFS= read -r expected_recovery < "$work/pg-external-recovery"
   stamp "$method restore preserved three pending leases, their exact keys, registration audit and the OAuth proof window"
   installation | jq --arg name "$name" --arg database "$database" '
     .metadata.name = $name | .spec.replicas = 1 |
@@ -393,6 +411,12 @@ pg_restore_verify_application() (
         any(.status.containerStatuses[]?; .name == "kaname" and .ready)) |
       .metadata.name')
   assert_no_installation_jobs "$uid"
+  if [[ $require_expired = false ]]; then
+    PG_RECOVERY_EXPECTED_FINGERPRINT="$expected_recovery" \
+      pg_recovery_resume "$run" "pod/$pod" pg_restore_sql "$database"
+  else
+    pg_recovery_ready_control "$run" "pod/$pod" pg_restore_sql "$database"
+  fi
   pg_restore_protected_session "$name"
   pg_wait 180 "$method restore reconciliation and binding expiry" pg_active_recovered pg_restore_sql "$database"
   stamp "$method restore recovered abandoned application work, acknowledged the original delivery and revoked the expired grant exactly once"
@@ -405,6 +429,10 @@ pg_restore_verify_application() (
     return 1
   fi
   stamp "$method restore binding reconciliation: $(jq -sc . <<< "$censuses")"
+  if [[ $require_expired = true ]]; then
+    PG_RECOVERY_EXPECTED_FINGERPRINT="$expected_recovery" PG_RECOVERY_REQUIRE_EXPIRED=true \
+      pg_recovery_resume "$run" "pod/$pod" pg_restore_sql "$database"
+  fi
   test "$(pg_restore_sql "$database" "
     SELECT count(DISTINCT usename) = 2 AND bool_and(ssl)
     FROM pg_stat_activity JOIN pg_stat_ssl USING (pid)
@@ -458,7 +486,7 @@ pg_verify_restore() {
   pg_restore_verify_function_acls "$database"
   pg_restore_assert_isolation "$database"
   stamp 'Logical pg_dump/pg_restore into the fresh cluster preserved PostgreSQL owners, grants, data and migration history'
-  pg_restore_verify_application "$database" 'Fresh-cluster logical' "kaname-rebound-$suffix"
+  pg_restore_verify_application "$database" 'Fresh-cluster logical' "kaname-rebound-$suffix" true
 
   k -n kaname-external-db exec deployment/postgres -c postgres -- \
     pg_ctl -D /tmp/kaname-pg-fresh -m fast -w stop

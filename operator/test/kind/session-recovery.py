@@ -3,6 +3,7 @@
 
 """S28 recovery admission and delivery through the existing Kind pod handoff."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from http.client import HTTPSConnection
@@ -45,6 +46,7 @@ def expected_evidence():
         "recipient_window": {"charged": RECIPIENT_LIMIT, "extra_letters": 0, "prior_code_preserved": True},
         "no_late_issuance": ["address_moved", "expired", "registered_after_admission"],
         "rolled_back_admission": {"http": 503, "durable_requests": 0},
+        "discarded_response": {"durable_requests": 1, "mail_obligations": 1, "recipient_charges": 1},
         "handoff": {"source": "A", "replacement": "A2", "pending_before_and_after_deletion": 1,
                     "replacement_codes": 1, "mail_obligations": 1, "recipient_charges": 1,
                     "mail_deadline_matches": True, "completion_http": 200, "replay_http": 401},
@@ -129,7 +131,8 @@ def recovery_letters(letters):
     return list(by_message.values())
 
 
-def ask(pod, source, method, path, *, fields=None, cookies=None):
+@contextmanager
+def wire_request(pod, source, method, path, *, fields=None, cookies=None):
     # Use the same trusted edge TLS context as the other Kind journeys. Bind the
     # synthetic source to each request so quota tests can run across pods.
     lane = pod.lane
@@ -144,12 +147,17 @@ def ask(pod, source, method, path, *, fields=None, cookies=None):
         headers["Cookie"] = "; ".join(f"{key}={value}" for key, value in cookies.items())
     try:
         connection.request(method, path, data, headers)
+        yield connection
+    finally:
+        connection.close()
+
+
+def ask(pod, source, method, path, *, fields=None, cookies=None):
+    with wire_request(pod, source, method, path, fields=fields, cookies=cookies) as connection:
         with connection.getresponse() as reply:
             body = reply.read(65537)
             require(len(body) <= 65536, "Recovery fixture received an oversized response")
             return reply.status, reply.headers.get_all("Set-Cookie", []), body
-    finally:
-        connection.close()
 
 
 def form(pod, source, verb, bearer=None):
@@ -340,7 +348,8 @@ class Scenario:
         self.no_letters(unknown_address)
         return person, initial, self.letter(person, initial), known
 
-    def source_window(self, a, b, c, person):
+    def source_window(self, a, b, c):
+        person = self.register("source-target", a, c, verify=False)
         source = self.source()
         challenge = form(a, source, "recovery")
         unknown = self.address("source-fill")
@@ -355,10 +364,10 @@ class Scenario:
         known = self.requested(b, c, person.address, source)
         unknown = self.requested(c, a, unknown_address, source)
         self.pair("source_full", known, unknown)
-        require(self.source_requests(source) == SOURCE_LIMIT and self.state("blind")["admitted"] == baseline + SOURCE_LIMIT
-                and self.state("handoff")["admitted"] == 1,
+        require(self.source_requests(source) == SOURCE_LIMIT and self.state("blind")["admitted"] == baseline + SOURCE_LIMIT,
                 "A full recovery source window admitted extra work")
-        self.no_letters(unknown_address)
+        self.no_effect("source-target", 0, bound=0)
+        self.no_letters(person.address, unknown_address)
         self.evidence["source_window"] = {"charged": SOURCE_LIMIT, "extra_admissions": 0}
 
     def source_requests(self, source):
@@ -462,6 +471,26 @@ class Scenario:
                 "A rolled-back recovery admission changed durable work or code")
         self.evidence["rolled_back_admission"] = {"http": 503, "durable_requests": 0}
 
+    def discard_response(self, a, b):
+        person = self.register("discarded", b, a)
+        self.mode("discarded", "hold")
+        source = self.source()
+        cookies, token = form(b, source, "recovery")
+        with wire_request(a, source, "POST", RECOVERY, cookies=cookies,
+                          fields={"csrfToken": token, "email": person.address}):
+            # Prove the admission committed on a separate connection, then
+            # close the client without reading the HTTP status or body.
+            await_observation("durable recovery with an unread HTTP response",
+                              lambda: self.state("discarded")["admitted"] == 1)
+            self.held("discarded", 1, mail=0)
+        self.release("discarded")
+        issued = self.drained("discarded", 1)
+        require(issued["mail"] == issued["recipient_charged"] == 1,
+                "Discarding the recovery response duplicated or lost its effect")
+        self.letter(person, issued)
+        self.evidence["discarded_response"] = {"durable_requests": 1, "mail_obligations": issued["mail"],
+                                               "recipient_charges": issued["recipient_charged"]}
+
     def held(self, label, admitted, *, mail, bound=1):
         row = self.state(label)
         require(row["admitted"] == admitted and row["bound"] == bound and row["pending"] == row["held"] == 1
@@ -484,13 +513,14 @@ class Scenario:
     def before(self, a, b, c):
         require([pod.alias for pod in (a, b, c)] == ["A", "B", "C"] and self.installed,
                 "Recovery fixture did not start on the expected three replicas")
-        person, initial, old_code, baseline = self.ordinary_pair(a, b, c)
-        self.source_window(a, b, c, person)
+        self.source_window(a, b, c)
         self.recipient_window(a, b, c)
         self.address_change(a, b, c)
         self.late_registration(a, b, c)
         self.expired(a, b, c)
         self.evidence["no_late_issuance"] = ["address_moved", "expired", "registered_after_admission"]
+        self.discard_response(a, b)
+        person, initial, old_code, baseline = self.ordinary_pair(a, b, c)
         self.rolled_back(a, b, person, initial)
 
         unverified = self.register("unverified", c, b, verify=False)

@@ -176,7 +176,7 @@ pg_verify_mixed_version() (
   assert_provenance
   public_bundle > "$work/pki/ca.crt"
   local uid previous_sha previous_image previous_id current_id before run pending old_pod new_pod
-  local delivery_generation='' first_current_revision
+  local delivery_generation='' first_current_revision recovery_before endpoint
   local init_holder auth_holder next_holder artifact="${RUNNER_TEMP:?}/kaname-previous-product"
   local -a pair mixed_lock_pids=()
   mapfile -t pair < "$artifact/pair.txt"
@@ -207,6 +207,9 @@ pg_verify_mixed_version() (
   pg_active_register_fixtures "$run"
   pg_wait 30 'pending work from the previous release' pg_active_stage "$run" 900
   pending=$(pg_active_pending pg_admin)
+  endpoint=$(pg_mixed_ready_pod "$uid" "$previous_image" | jq -er '.items[0].metadata.name')
+  pg_recovery_stage "$run" "pod/$endpoint" pg_admin
+  recovery_before=$(pg_recovery_snapshot pg_admin)
   if [[ -f $repo/internal/migrations/20261226215000_delivery_protocol.sql ]]; then
     # Both images know the same schema. Stage the legacy handoff state in the
     # disposable database to exercise the operator's retirement and approval.
@@ -249,6 +252,7 @@ pg_verify_mixed_version() (
   assert_no_installation_jobs "$uid"
   pg_mixed_api "$old_pod"
   pg_mixed_api "$new_pod"
+  test "$(pg_recovery_snapshot pg_admin)" = "$recovery_before"
   pg_mixed_recovery "$pending"
   pg_mixed_ready_pair "$uid" "$previous_image" "$product_image"
   if [[ -n $delivery_generation ]]; then
@@ -265,17 +269,30 @@ pg_verify_mixed_version() (
     stamp 'Delivery stayed pending during mixed readiness and activated in the approved initialization rollout after the previous Pods exited'
   fi
   pg_active_recovered pg_admin
+  test "$(pg_recovery_snapshot pg_admin)" = "$recovery_before"
+  endpoint=$(pg_mixed_ready_pod "$uid" "$product_image" | jq -er '.items[0].metadata.name')
+  pg_recovery_resume "$run" "pod/$endpoint" pg_admin
+  pg_recovery_cleanup pg_admin
+  stamp 'The current release consumed the previous release recovery requests after its last pod exited'
   pg_admin 'SET ROLE kaname_migrator; ALTER SCHEMA kind_aa_fixture RENAME TO kind_aa_fixture_upgrade;' >/dev/null
 
   run=$(openssl rand -hex 6)
   pg_active_register_fixtures "$run"
   pg_wait 30 'pending current work before rollback' pg_active_stage "$run" 900
   pending=$(pg_active_pending pg_admin)
+  endpoint=$(pg_mixed_ready_pod "$uid" "$product_image" | jq -er '.items[0].metadata.name')
+  pg_recovery_stage "$run" "pod/$endpoint" pg_admin
+  recovery_before=$(pg_recovery_snapshot pg_admin)
   kn patch kanameinstallation/kaname --type=merge --patch "$(jq -cn --arg image "$previous_image" '{spec:{image:$image}}')"
   pg_mixed_rollout "$uid" "$previous_image" "$previous_sha" "$previous_id"
   pg_wait 75 'the current API pods to shut down after rollback' pg_mixed_image_retired "$uid" "$product_image"
   pg_mixed_api "$(pg_mixed_ready_pod "$uid" "$previous_image")"
   pg_mixed_recovery "$pending"
+  test "$(pg_recovery_snapshot pg_admin)" = "$recovery_before"
+  endpoint=$(pg_mixed_ready_pod "$uid" "$previous_image" | jq -er '.items[0].metadata.name')
+  pg_recovery_resume "$run" "pod/$endpoint" pg_admin
+  pg_recovery_cleanup pg_admin
+  stamp 'The previous release consumed the current release recovery requests after rollback'
   pg_verify_logins
   test "$(pg_mixed_database_identity)" = "$before"
   if [[ -n $delivery_generation ]]; then pg_mixed_delivery_leased "$delivery_generation" false; fi

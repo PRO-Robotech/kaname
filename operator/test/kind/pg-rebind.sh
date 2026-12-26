@@ -54,12 +54,14 @@ pg_restore_worker_grants() {
     WITH public_work(name) AS (VALUES ('binding_reconcile_work'), ('binding_reconcile_event'),
         ('binding_reconcile_completion'), ('binding_reconcile_census'), ('binding_reconcile_report'),
         ('resource_reconcile_attempt'), ('binding_expiry_attempt'), ('oauth_quota_pace'),
-        ('oauth_quota_failed_proofs'), ('binding_reconcile_observation'))
-    SELECT count(*)=10 AND bool_and(c.relowner='kaname_migrator'::regrole
+        ('oauth_quota_failed_proofs'), ('binding_reconcile_observation'),
+        ('recovery_dispatch'), ('audit_delivery'), ('invite_mail_delivery'))
+    SELECT count(*)=13 AND bool_and(c.relowner='kaname_migrator'::regrole
         AND NOT EXISTS(SELECT FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) AS p(privilege)
             WHERE (w.name<>'binding_reconcile_observation' OR p.privilege<>'UPDATE')
               AND NOT has_table_privilege('kaname_runtime',c.oid,p.privilege))
-        AND NOT has_table_privilege('kaname_role_writer',c.oid,'SELECT,INSERT,UPDATE,DELETE'))
+        AND NOT has_table_privilege('kaname_runtime',c.oid,'TRUNCATE')
+        AND NOT has_table_privilege('kaname_role_writer',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE'))
         AND NOT has_table_privilege('kaname_runtime','kaname.authority_oauth_quota_key','SELECT,INSERT,UPDATE,DELETE')
         AND NOT has_table_privilege('kaname_runtime','kaname_reconcile.binding_registration_delta','SELECT,INSERT,UPDATE,DELETE')
         AND NOT has_table_privilege('kaname_role_writer','kaname_reconcile.binding_registration_delta','SELECT,INSERT,UPDATE,DELETE')
