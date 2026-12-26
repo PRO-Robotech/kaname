@@ -202,12 +202,13 @@ SELECT i.account_id, i.issuer, i.state,
 	return out, nil
 }
 
-// ListActiveOIDCPolicies returns all non-expired OIDC_JWKS policies on
-// PENDING_KEYS or ACTIVE external issuers for background synchronization.
+// ListActiveOIDCPolicies returns all non-expired OIDC_JWKS WORKLOAD policies on
+// PENDING_KEYS or ACTIVE identity providers for background synchronization.
 func (r *WorkloadFederationRepo) ListActiveOIDCPolicies(ctx context.Context) ([]workloadfed.OIDCPolicyTarget, error) {
 	const q = `
 SELECT i.id, i.account_id, i.issuer,
-       p.version, p.source_config, p.allowed_algorithms, p.active_generation,
+       p.version, p.digest, p.source_config, p.transport_trust,
+       p.allowed_algorithms, p.active_generation,
        s.checksum_sha256, s.stale_after
   FROM kaname.external_issuers i
   JOIN kaname.external_issuer_policies p ON p.provider_id = i.id
@@ -215,7 +216,8 @@ SELECT i.id, i.account_id, i.issuer,
     ON s.provider_id = p.provider_id
    AND s.policy_version = p.version
    AND s.generation = p.active_generation
- WHERE i.state IN ('PENDING_KEYS', 'ACTIVE')
+ WHERE i.purpose = 'WORKLOAD'
+   AND i.state IN ('PENDING_KEYS', 'ACTIVE')
    AND (i.not_after IS NULL OR i.not_after > now())
    AND p.trust_mode = 'OIDC_JWKS'
    AND (p.not_after IS NULL OR p.not_after > now())
@@ -229,11 +231,12 @@ SELECT i.id, i.account_id, i.issuer,
 	var out []workloadfed.OIDCPolicyTarget
 	for rows.Next() {
 		var t workloadfed.OIDCPolicyTarget
-		var srcRaw []byte
+		var srcRaw, trustRaw []byte
 		var checksum *string
 		if err := rows.Scan(
 			&t.ProviderID, &t.AccountID, &t.Issuer,
-			&t.PolicyVersion, &srcRaw, &t.AllowedAlgs, &t.ActiveGeneration,
+			&t.PolicyVersion, &t.PolicyDigest, &srcRaw, &trustRaw,
+			&t.AllowedAlgs, &t.ActiveGeneration,
 			&checksum, &t.StaleAfter,
 		); err != nil {
 			return nil, wrapPgErr(err, "ExternalIssuerPolicy", "oidc_scan")
@@ -244,6 +247,7 @@ SELECT i.id, i.account_id, i.issuer,
 				return nil, fmt.Errorf("workloadfed: decode source_config: %w", err)
 			}
 		}
+		t.TransportTrust = unmarshalTransportTrustJSON(trustRaw)
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -330,17 +334,21 @@ func (r *WorkloadFederationRepo) ListExternalIssuers(
 	var err error
 	if strings.TrimSpace(providerID) != "" {
 		rows, err = r.pool.Query(ctx, `
-SELECT id, account_id, name, issuer, profile, assertion_audience, state,
-       not_after, etag, object_revision, disabled_at, retired_at, created_at, updated_at
+SELECT id, account_id, name, purpose, issuer, profile, assertion_audience,
+       transport_trust, verification_profile_id, state,
+       not_after, etag, object_revision, config_revision, trust_epoch,
+       disabled_at, retired_at, created_at, updated_at
   FROM kaname.external_issuers
- WHERE account_id = $1 AND id = $2
+ WHERE account_id = $1 AND purpose = 'WORKLOAD' AND id = $2
  ORDER BY id ASC`, accountID, providerID)
 	} else {
 		rows, err = r.pool.Query(ctx, `
-SELECT id, account_id, name, issuer, profile, assertion_audience, state,
-       not_after, etag, object_revision, disabled_at, retired_at, created_at, updated_at
+SELECT id, account_id, name, purpose, issuer, profile, assertion_audience,
+       transport_trust, verification_profile_id, state,
+       not_after, etag, object_revision, config_revision, trust_epoch,
+       disabled_at, retired_at, created_at, updated_at
   FROM kaname.external_issuers
- WHERE account_id = $1 AND id > $2
+ WHERE account_id = $1 AND purpose = 'WORKLOAD' AND id > $2
  ORDER BY id ASC
  LIMIT $3`, accountID, pageToken, pageSize+1)
 	}
@@ -352,17 +360,21 @@ SELECT id, account_id, name, issuer, profile, assertion_audience, state,
 	var issuers []workloadfed.ExternalIssuer
 	for rows.Next() {
 		var iss workloadfed.ExternalIssuer
-		var profStr, stateStr string
+		var purposeStr, profStr, stateStr string
+		var trustRaw []byte
 		if err := rows.Scan(
-			&iss.ID, &iss.AccountID, &iss.Name, &iss.Issuer, &profStr,
-			&iss.AssertionAudience, &stateStr, &iss.NotAfter, &iss.ETag,
-			&iss.ObjectRevision, &iss.DisabledAt, &iss.RetiredAt,
+			&iss.ID, &iss.AccountID, &iss.Name, &purposeStr, &iss.Issuer, &profStr,
+			&iss.AssertionAudience, &trustRaw, &iss.VerificationProfileID, &stateStr,
+			&iss.NotAfter, &iss.ETag, &iss.ObjectRevision, &iss.ConfigRevision,
+			&iss.TrustEpoch, &iss.DisabledAt, &iss.RetiredAt,
 			&iss.CreatedAt, &iss.UpdatedAt,
 		); err != nil {
 			return nil, "", wrapPgErr(err, "ExternalIssuer", accountID)
 		}
+		iss.Purpose = workloadfed.Purpose(purposeStr)
 		iss.Profile = workloadfed.Profile(profStr)
 		iss.State = workloadfed.IssuerState(stateStr)
+		iss.TransportTrust = unmarshalTransportTrustJSON(trustRaw)
 		issuers = append(issuers, iss)
 	}
 	if err := rows.Err(); err != nil {
@@ -509,7 +521,7 @@ func createIssuerWithInitialKeysTx(
 	if issuer.AssertionAudience == "" && issuer.AccountID != "" {
 		issuer.AssertionAudience = "https://iam.kaname.internal/workload-federation/" + issuer.AccountID + "/" + issuer.ID
 	}
-	createdIssuer, createdPolicy, err := createIssuerWithPolicyTx(ctx, tx, issuer, policy, actor)
+	createdIssuer, createdPolicy, err := createIssuerWithPolicyAndKeysTx(ctx, tx, issuer, policy, initialKeys, actor)
 	if err != nil {
 		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, err
 	}
@@ -551,7 +563,7 @@ func (r *WorkloadFederationRepo) PreparePolicyWithETag(
 	var outPolicy workloadfed.IssuerPolicy
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var txErr error
-		outIssuer, outPolicy, txErr = preparePolicyWithETagTx(ctx, tx, policy, expectedETag, initialKeys, actor)
+		outIssuer, outPolicy, txErr = preparePolicyWithETagTx(ctx, tx, policy, expectedETag, initialKeys, actor, false)
 		return txErr
 	})
 	return outIssuer, outPolicy, err
@@ -564,6 +576,7 @@ func preparePolicyWithETagTx(
 	expectedETag string,
 	initialKeys []workloadfed.IssuerKey,
 	actor string,
+	fromLegacyAccountAPI bool,
 ) (workloadfed.ExternalIssuer, workloadfed.IssuerPolicy, error) {
 	if policy.ProviderID == "" || policy.AccountID == "" || !policy.TrustMode.Valid() || actor == "" {
 		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, workloadfed.ErrInvalidArgument
@@ -579,16 +592,20 @@ func preparePolicyWithETagTx(
 
 	var outIssuer workloadfed.ExternalIssuer
 	var outPolicy workloadfed.IssuerPolicy
-	var profStr, stateStr string
+	var purposeStr, profStr, stateStr string
+	var curTrustRaw []byte
 	err = tx.QueryRow(ctx, `
-SELECT id, account_id, name, issuer, profile, assertion_audience, state,
-       not_after, etag, object_revision, disabled_at, retired_at, created_at, updated_at
+SELECT id, account_id, name, purpose, issuer, COALESCE(profile, ''), COALESCE(assertion_audience, ''),
+       transport_trust, verification_profile_id, state,
+       not_after, etag, object_revision, config_revision, trust_epoch,
+       disabled_at, retired_at, created_at, updated_at
   FROM kaname.external_issuers
  WHERE id = $1 AND account_id = $2
    FOR UPDATE`, policy.ProviderID, policy.AccountID).Scan(
-		&outIssuer.ID, &outIssuer.AccountID, &outIssuer.Name, &outIssuer.Issuer,
-		&profStr, &outIssuer.AssertionAudience, &stateStr, &outIssuer.NotAfter,
-		&outIssuer.ETag, &outIssuer.ObjectRevision, &outIssuer.DisabledAt,
+		&outIssuer.ID, &outIssuer.AccountID, &outIssuer.Name, &purposeStr, &outIssuer.Issuer,
+		&profStr, &outIssuer.AssertionAudience, &curTrustRaw, &outIssuer.VerificationProfileID,
+		&stateStr, &outIssuer.NotAfter, &outIssuer.ETag, &outIssuer.ObjectRevision,
+		&outIssuer.ConfigRevision, &outIssuer.TrustEpoch, &outIssuer.DisabledAt,
 		&outIssuer.RetiredAt, &outIssuer.CreatedAt, &outIssuer.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -597,13 +614,27 @@ SELECT id, account_id, name, issuer, profile, assertion_audience, state,
 	if err != nil {
 		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, wrapPgErr(err, "ExternalIssuer", policy.ProviderID)
 	}
+	outIssuer.Purpose = workloadfed.Purpose(purposeStr)
+	if outIssuer.Purpose != workloadfed.PurposeWorkload {
+		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, workloadfed.ErrPurposeMismatch
+	}
 	outIssuer.Profile = workloadfed.Profile(profStr)
 	outIssuer.State = workloadfed.IssuerState(stateStr)
+	outIssuer.TransportTrust = unmarshalTransportTrustJSON(curTrustRaw)
 	if expectedETag != "" && outIssuer.ETag != expectedETag {
 		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, workloadfed.ErrETagMismatch
 	}
 	if outIssuer.State == workloadfed.IssuerStateDisabled || outIssuer.State == workloadfed.IssuerStateRetired {
 		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, workloadfed.ErrChainInactive
+	}
+	if fromLegacyAccountAPI {
+		// Prevent silent loss of newer policy fields when writing via legacy Account.Update (kaname#1185 §1).
+		if outIssuer.TransportTrust.HasCustomCA() && len(policy.TransportTrust.Origins) == 0 {
+			return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, workloadfed.ErrLegacyFieldLoss
+		}
+		if outIssuer.VerificationProfileID != "" && strings.TrimSpace(policy.VerificationProfileID) == "" {
+			return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, workloadfed.ErrLegacyFieldLoss
+		}
 	}
 
 	if policy.Version <= 0 {
@@ -622,6 +653,24 @@ SELECT COALESCE(MAX(version), 0)
 	if policy.MaxAccessTokenTTLSeconds == 0 {
 		policy.MaxAccessTokenTTLSeconds = int(workloadfed.MaxWorkloadAccessTokenTTL.Seconds())
 	}
+	allowTrust := policy.TrustMode == workloadfed.TrustModeOIDCJWKS
+	normTrust, err := workloadfed.NormalizeTransportTrust(policy.TransportTrust, defaultOIDCOriginURL(outIssuer.Issuer, policy.SourceConfig), allowTrust)
+	if err != nil {
+		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, err
+	}
+	policy.TransportTrust = normTrust
+	trustJSON, err := marshalTransportTrustJSON(normTrust)
+	if err != nil {
+		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, err
+	}
+
+	var pinnedDigest []workloadfed.PinnedKeyDigestItem
+	if policy.TrustMode == workloadfed.TrustModePinned {
+		pinnedDigest, err = canonicalizePinnedKeysForDigest(initialKeys)
+		if err != nil {
+			return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, err
+		}
+	}
 	if policy.Digest == "" {
 		d, derr := workloadfed.ComputePolicyDigest(workloadfed.PolicyDigestInput{
 			Issuer:                   outIssuer.Issuer,
@@ -629,11 +678,14 @@ SELECT COALESCE(MAX(version), 0)
 			AssertionAudience:        outIssuer.AssertionAudience,
 			TrustMode:                policy.TrustMode,
 			SourceConfig:             policy.SourceConfig,
+			TransportTrust:           normTrust.DigestItems(),
+			VerificationProfileID:    policy.VerificationProfileID,
 			AllowedAlgorithms:        policy.AllowedAlgorithms,
 			MaxJWTLifetimeSeconds:    policy.MaxJWTLifetimeSeconds,
 			MaxAccessTokenTTLSeconds: policy.MaxAccessTokenTTLSeconds,
 			ClaimRules:               policy.ClaimRules,
 			NotAfter:                 policy.NotAfter,
+			PinnedKeys:               pinnedDigest,
 		})
 		if derr != nil {
 			return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, derr
@@ -644,17 +696,17 @@ SELECT COALESCE(MAX(version), 0)
 	var modeStr string
 	if err := tx.QueryRow(ctx, `
 INSERT INTO kaname.external_issuer_policies (
-    provider_id, version, account_id, digest, trust_mode, source_config,
-    allowed_algorithms, max_jwt_lifetime_seconds, max_access_token_ttl_seconds,
-    claim_rules, not_after
-) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::text[], $8, $9, $10::jsonb, $11)
+    provider_id, version, account_id, provider_purpose, digest, trust_mode,
+    source_config, transport_trust, verification_profile_id, allowed_algorithms,
+    max_jwt_lifetime_seconds, max_access_token_ttl_seconds, claim_rules, not_after
+) VALUES ($1, $2, $3, 'WORKLOAD', $4, $5, $6::jsonb, $7::jsonb, $8, $9::text[], $10, $11, $12::jsonb, $13)
 RETURNING provider_id, version, account_id, digest, trust_mode, allowed_algorithms,
           max_jwt_lifetime_seconds, max_access_token_ttl_seconds, not_after,
           active_generation, created_at`,
 		policy.ProviderID, policy.Version, policy.AccountID, policy.Digest,
-		string(policy.TrustMode), srcJSON, policy.AllowedAlgorithms,
-		policy.MaxJWTLifetimeSeconds, policy.MaxAccessTokenTTLSeconds,
-		rulesJSON, policy.NotAfter,
+		string(policy.TrustMode), srcJSON, trustJSON, policy.VerificationProfileID,
+		policy.AllowedAlgorithms, policy.MaxJWTLifetimeSeconds,
+		policy.MaxAccessTokenTTLSeconds, rulesJSON, policy.NotAfter,
 	).Scan(
 		&outPolicy.ProviderID, &outPolicy.Version, &outPolicy.AccountID, &outPolicy.Digest,
 		&modeStr, &outPolicy.AllowedAlgorithms, &outPolicy.MaxJWTLifetimeSeconds,
@@ -665,25 +717,38 @@ RETURNING provider_id, version, account_id, digest, trust_mode, allowed_algorith
 	}
 	outPolicy.TrustMode = workloadfed.TrustMode(modeStr)
 	outPolicy.SourceConfig = policy.SourceConfig
+	outPolicy.TransportTrust = normTrust
+	outPolicy.VerificationProfileID = policy.VerificationProfileID
 	outPolicy.ClaimRules = policy.ClaimRules
 
 	newRev := outIssuer.ObjectRevision + 1
 	newETag := fmt.Sprintf("v%d", newRev)
 	if err := tx.QueryRow(ctx, `
 UPDATE kaname.external_issuers
-   SET object_revision = $1, etag = $2, updated_at = now()
- WHERE id = $3
-RETURNING updated_at`, newRev, newETag, outIssuer.ID).Scan(&outIssuer.UpdatedAt); err != nil {
+   SET object_revision = $1,
+       config_revision = config_revision + 1,
+       trust_epoch = trust_epoch + 1,
+       etag = $2,
+       transport_trust = $3::jsonb,
+       verification_profile_id = CASE WHEN $4 <> '' THEN $4 ELSE verification_profile_id END,
+       updated_at = now()
+ WHERE id = $5
+RETURNING config_revision, trust_epoch, updated_at`, newRev, newETag, trustJSON, policy.VerificationProfileID, outIssuer.ID).Scan(&outIssuer.ConfigRevision, &outIssuer.TrustEpoch, &outIssuer.UpdatedAt); err != nil {
 		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, wrapPgErr(err, "ExternalIssuer", outIssuer.ID)
 	}
 	outIssuer.ObjectRevision = newRev
 	outIssuer.ETag = newETag
+	outIssuer.TransportTrust = normTrust
+	if policy.VerificationProfileID != "" {
+		outIssuer.VerificationProfileID = policy.VerificationProfileID
+	}
 
 	if err := insertAuditEventTx(ctx, tx, service.AuditEvent{
 		EventType:       "iam.workload_federation.policy_prepared",
 		TenantAccountID: outPolicy.AccountID,
 		Payload: map[string]any{
 			"actor":          actor,
+			"purpose":        string(outIssuer.Purpose),
 			"provider_id":    outPolicy.ProviderID,
 			"policy_version": outPolicy.Version,
 			"policy_digest":  outPolicy.Digest,
@@ -749,23 +814,27 @@ func revokeIssuerKeyWithETagTx(
 
 	var outIssuer workloadfed.ExternalIssuer
 	var outRev workloadfed.KeyRevocation
-	var profStr, stateStr string
+	var purposeStr, profStr, stateStr string
 	err := tx.QueryRow(ctx, `
-SELECT id, account_id, name, issuer, profile, assertion_audience, state,
-       not_after, etag, object_revision, disabled_at, retired_at, created_at, updated_at
+SELECT id, account_id, name, purpose, issuer, COALESCE(profile, ''), COALESCE(assertion_audience, ''), state,
+       not_after, etag, object_revision, config_revision, trust_epoch, disabled_at, retired_at, created_at, updated_at
   FROM kaname.external_issuers
  WHERE id = $1 AND account_id = $2
    FOR UPDATE`, providerID, accountID).Scan(
-		&outIssuer.ID, &outIssuer.AccountID, &outIssuer.Name, &outIssuer.Issuer,
+		&outIssuer.ID, &outIssuer.AccountID, &outIssuer.Name, &purposeStr, &outIssuer.Issuer,
 		&profStr, &outIssuer.AssertionAudience, &stateStr, &outIssuer.NotAfter,
-		&outIssuer.ETag, &outIssuer.ObjectRevision, &outIssuer.DisabledAt,
-		&outIssuer.RetiredAt, &outIssuer.CreatedAt, &outIssuer.UpdatedAt,
+		&outIssuer.ETag, &outIssuer.ObjectRevision, &outIssuer.ConfigRevision, &outIssuer.TrustEpoch,
+		&outIssuer.DisabledAt, &outIssuer.RetiredAt, &outIssuer.CreatedAt, &outIssuer.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return workloadfed.ExternalIssuer{}, workloadfed.KeyRevocation{}, workloadfed.ErrUnknownProvider
 	}
 	if err != nil {
 		return workloadfed.ExternalIssuer{}, workloadfed.KeyRevocation{}, wrapPgErr(err, "ExternalIssuer", providerID)
+	}
+	outIssuer.Purpose = workloadfed.Purpose(purposeStr)
+	if outIssuer.Purpose != workloadfed.PurposeWorkload {
+		return workloadfed.ExternalIssuer{}, workloadfed.KeyRevocation{}, workloadfed.ErrPurposeMismatch
 	}
 	outIssuer.Profile = workloadfed.Profile(profStr)
 	outIssuer.State = workloadfed.IssuerState(stateStr)
@@ -832,7 +901,7 @@ func (r *WorkloadFederationRepo) DisableIssuerWithETag(
 	var out workloadfed.ExternalIssuer
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var txErr error
-		out, txErr = disableIssuerWithETagTx(ctx, tx, providerID, accountID, expectedETag, actor)
+		out, txErr = disableIssuerWithETagTx(ctx, tx, providerID, accountID, expectedETag, actor, false)
 		return txErr
 	})
 	return out, err
@@ -842,28 +911,33 @@ func disableIssuerWithETagTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	providerID, accountID, expectedETag, actor string,
+	fromLegacyAccountAPI bool,
 ) (workloadfed.ExternalIssuer, error) {
 	if providerID == "" || accountID == "" || actor == "" {
 		return workloadfed.ExternalIssuer{}, workloadfed.ErrInvalidArgument
 	}
 	var out workloadfed.ExternalIssuer
-	var profStr, stateStr string
+	var purposeStr, profStr, stateStr string
 	err := tx.QueryRow(ctx, `
-SELECT id, account_id, name, issuer, profile, assertion_audience, state,
-       not_after, etag, object_revision, disabled_at, retired_at, created_at, updated_at
+SELECT id, account_id, name, purpose, issuer, COALESCE(profile, ''), COALESCE(assertion_audience, ''), state,
+       not_after, etag, object_revision, config_revision, trust_epoch, disabled_at, retired_at, created_at, updated_at
   FROM kaname.external_issuers
  WHERE id = $1 AND account_id = $2
    FOR UPDATE`, providerID, accountID).Scan(
-		&out.ID, &out.AccountID, &out.Name, &out.Issuer,
+		&out.ID, &out.AccountID, &out.Name, &purposeStr, &out.Issuer,
 		&profStr, &out.AssertionAudience, &stateStr, &out.NotAfter,
-		&out.ETag, &out.ObjectRevision, &out.DisabledAt,
-		&out.RetiredAt, &out.CreatedAt, &out.UpdatedAt,
+		&out.ETag, &out.ObjectRevision, &out.ConfigRevision, &out.TrustEpoch,
+		&out.DisabledAt, &out.RetiredAt, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return workloadfed.ExternalIssuer{}, workloadfed.ErrUnknownProvider
 	}
 	if err != nil {
 		return workloadfed.ExternalIssuer{}, wrapPgErr(err, "ExternalIssuer", providerID)
+	}
+	out.Purpose = workloadfed.Purpose(purposeStr)
+	if fromLegacyAccountAPI && out.Purpose != workloadfed.PurposeWorkload {
+		return workloadfed.ExternalIssuer{}, workloadfed.ErrPurposeMismatch
 	}
 	out.Profile = workloadfed.Profile(profStr)
 	out.State = workloadfed.IssuerState(stateStr)
@@ -876,31 +950,41 @@ SELECT id, account_id, name, issuer, profile, assertion_audience, state,
 
 	newRev := out.ObjectRevision + 1
 	newETag := fmt.Sprintf("v%d", newRev)
+	newEpoch := out.TrustEpoch
+	if out.Purpose == workloadfed.PurposeHumanLogin {
+		newEpoch++
+	}
 	if err := tx.QueryRow(ctx, `
 UPDATE kaname.external_issuers
    SET state = 'DISABLED',
        disabled_at = COALESCE(disabled_at, now()),
        object_revision = $1,
        etag = $2,
+       trust_epoch = $3,
        updated_at = now()
- WHERE id = $3
-RETURNING disabled_at, updated_at`, newRev, newETag, providerID).Scan(&out.DisabledAt, &out.UpdatedAt); err != nil {
+ WHERE id = $4
+RETURNING disabled_at, updated_at`, newRev, newETag, newEpoch, providerID).Scan(&out.DisabledAt, &out.UpdatedAt); err != nil {
 		return workloadfed.ExternalIssuer{}, wrapPgErr(err, "ExternalIssuer", providerID)
 	}
 	out.State = workloadfed.IssuerStateDisabled
 	out.ObjectRevision = newRev
 	out.ETag = newETag
+	out.TrustEpoch = newEpoch
 
-	if err := insertInvalidationEventTx(ctx, tx, workloadfed.InvalidationProviderDisabled, accountID, providerID, newRev); err != nil {
-		return workloadfed.ExternalIssuer{}, err
+	if out.Purpose == workloadfed.PurposeWorkload {
+		if err := insertInvalidationEventTx(ctx, tx, workloadfed.InvalidationProviderDisabled, accountID, providerID, newRev); err != nil {
+			return workloadfed.ExternalIssuer{}, err
+		}
 	}
 	if err := insertAuditEventTx(ctx, tx, service.AuditEvent{
 		EventType:       "iam.workload_federation.issuer_disabled",
 		TenantAccountID: accountID,
 		Payload: map[string]any{
 			"actor":           actor,
+			"purpose":         string(out.Purpose),
 			"provider_id":     providerID,
 			"object_revision": newRev,
+			"trust_epoch":     newEpoch,
 		},
 	}); err != nil {
 		return workloadfed.ExternalIssuer{}, err
@@ -917,7 +1001,7 @@ func (r *WorkloadFederationRepo) RetireIssuerWithETag(
 	var out workloadfed.ExternalIssuer
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var txErr error
-		out, txErr = retireIssuerWithETagTx(ctx, tx, providerID, accountID, expectedETag, actor)
+		out, txErr = retireIssuerWithETagTx(ctx, tx, providerID, accountID, expectedETag, actor, false)
 		return txErr
 	})
 	return out, err
@@ -927,22 +1011,23 @@ func retireIssuerWithETagTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	providerID, accountID, expectedETag, actor string,
+	fromLegacyAccountAPI bool,
 ) (workloadfed.ExternalIssuer, error) {
 	if providerID == "" || accountID == "" || actor == "" {
 		return workloadfed.ExternalIssuer{}, workloadfed.ErrInvalidArgument
 	}
 	var out workloadfed.ExternalIssuer
-	var profStr, stateStr string
+	var purposeStr, profStr, stateStr string
 	err := tx.QueryRow(ctx, `
-SELECT id, account_id, name, issuer, profile, assertion_audience, state,
-       not_after, etag, object_revision, disabled_at, retired_at, created_at, updated_at
+SELECT id, account_id, name, purpose, issuer, COALESCE(profile, ''), COALESCE(assertion_audience, ''), state,
+       not_after, etag, object_revision, config_revision, trust_epoch, disabled_at, retired_at, created_at, updated_at
   FROM kaname.external_issuers
  WHERE id = $1 AND account_id = $2
    FOR UPDATE`, providerID, accountID).Scan(
-		&out.ID, &out.AccountID, &out.Name, &out.Issuer,
+		&out.ID, &out.AccountID, &out.Name, &purposeStr, &out.Issuer,
 		&profStr, &out.AssertionAudience, &stateStr, &out.NotAfter,
-		&out.ETag, &out.ObjectRevision, &out.DisabledAt,
-		&out.RetiredAt, &out.CreatedAt, &out.UpdatedAt,
+		&out.ETag, &out.ObjectRevision, &out.ConfigRevision, &out.TrustEpoch,
+		&out.DisabledAt, &out.RetiredAt, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return workloadfed.ExternalIssuer{}, workloadfed.ErrUnknownProvider
@@ -950,25 +1035,37 @@ SELECT id, account_id, name, issuer, profile, assertion_audience, state,
 	if err != nil {
 		return workloadfed.ExternalIssuer{}, wrapPgErr(err, "ExternalIssuer", providerID)
 	}
+	out.Purpose = workloadfed.Purpose(purposeStr)
+	if fromLegacyAccountAPI && out.Purpose != workloadfed.PurposeWorkload {
+		return workloadfed.ExternalIssuer{}, workloadfed.ErrPurposeMismatch
+	}
 	out.Profile = workloadfed.Profile(profStr)
 	out.State = workloadfed.IssuerState(stateStr)
 	if expectedETag != "" && out.ETag != expectedETag {
 		return workloadfed.ExternalIssuer{}, workloadfed.ErrETagMismatch
 	}
-	if out.State != workloadfed.IssuerStateDisabled {
-		return workloadfed.ExternalIssuer{}, workloadfed.ErrRetirePrecondition
-	}
-
-	var hasBindings bool
-	if err := tx.QueryRow(ctx, `
+	switch out.Purpose {
+	case workloadfed.PurposeWorkload:
+		if out.State != workloadfed.IssuerStateDisabled {
+			return workloadfed.ExternalIssuer{}, workloadfed.ErrRetirePrecondition
+		}
+		var hasBindings bool
+		if err := tx.QueryRow(ctx, `
 SELECT EXISTS (
     SELECT 1 FROM kaname.federated_subject_bindings
      WHERE provider_id = $1
 )`, providerID).Scan(&hasBindings); err != nil {
-		return workloadfed.ExternalIssuer{}, wrapPgErr(err, "FederatedSubjectBinding", providerID)
-	}
-	if hasBindings {
-		return workloadfed.ExternalIssuer{}, workloadfed.ErrRetirePrecondition
+			return workloadfed.ExternalIssuer{}, wrapPgErr(err, "FederatedSubjectBinding", providerID)
+		}
+		if hasBindings {
+			return workloadfed.ExternalIssuer{}, workloadfed.ErrRetirePrecondition
+		}
+	case workloadfed.PurposeHumanLogin:
+		if out.State != workloadfed.IssuerStateDisabled && out.State != workloadfed.IssuerStateDraft {
+			return workloadfed.ExternalIssuer{}, workloadfed.ErrRetirePrecondition
+		}
+	default:
+		return workloadfed.ExternalIssuer{}, workloadfed.ErrPurposeMismatch
 	}
 
 	newRev := out.ObjectRevision + 1
@@ -993,6 +1090,7 @@ RETURNING retired_at, updated_at`, newRev, newETag, providerID).Scan(&out.Retire
 		TenantAccountID: accountID,
 		Payload: map[string]any{
 			"actor":           actor,
+			"purpose":         string(out.Purpose),
 			"provider_id":     providerID,
 			"object_revision": newRev,
 		},

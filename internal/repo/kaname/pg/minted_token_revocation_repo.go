@@ -271,6 +271,7 @@ SELECT EXISTS (
        AND sa.account_id = i.account_id
      WHERE i.id = $1
        AND i.account_id = $6
+       AND i.purpose = 'WORKLOAD'
        AND i.state = 'ACTIVE'
        AND (i.not_after IS NULL OR clock_timestamp() < i.not_after)
        AND (p.not_after IS NULL OR clock_timestamp() < p.not_after)

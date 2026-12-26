@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -144,6 +145,7 @@ func buildExternalIssuerCommandRequest(
 		req.Issuer = workloadfed.ExternalIssuer{
 			AccountID: accountID,
 			Name:      c.GetName(),
+			Purpose:   workloadfed.PurposeWorkload,
 			Issuer:    c.GetIssuer(),
 			Profile:   prof,
 			NotAfter:  protoTimestampPtr(c.GetNotAfter()),
@@ -277,6 +279,9 @@ func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, 
 	if principal.Type != "user" {
 		return nil, authzguard.PermissionDenied()
 	}
+	if err := u.checkExternalIssuerFreshness(ctx, principal.ID); err != nil {
+		return nil, mapWorkloadFedErr(err)
+	}
 
 	rd, err := u.repo.Reader(ctx)
 	if err != nil {
@@ -288,14 +293,25 @@ func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, 
 		return nil, shared.MapRepoErr(err)
 	}
 
-	// Only Account owner or cluster system_admin may mutate external issuers
-	// (delegated editor/admin are intentionally refused per 01-account-issuers.md).
-	if !authzguard.IsSelf(ctx, "user", string(current.OwnerUserID)) {
+	// Only Account owner (with active Account.Update) or cluster system_admin
+	// may mutate WORKLOAD external issuers (delegated editor/admin are refused
+	// per kaname#1185 and 01-account-issuers.md).
+	subject := "user:" + principal.ID
+	isOwner := authzguard.IsSelf(ctx, "user", string(current.OwnerUserID))
+	if !isOwner {
 		admin, azErr := authzguard.IsClusterAdminE(ctx, u.relations)
 		if azErr != nil {
 			return nil, authzguard.AuthzBackendUnavailable()
 		}
 		if !admin {
+			return nil, authzguard.PermissionDenied()
+		}
+	} else if u.relations != nil {
+		canUpdate, azErr := authzguard.AllowsVerb(ctx, u.relations, "v_update", "account", string(in.ID))
+		if azErr != nil {
+			return nil, authzguard.AuthzBackendUnavailable()
+		}
+		if !canUpdate {
 			return nil, authzguard.PermissionDenied()
 		}
 	}
@@ -308,6 +324,31 @@ func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, 
 	cmdReq, err := buildExternalIssuerCommandRequest(string(in.ID), actor, in.ExternalIssuerChange)
 	if err != nil {
 		return nil, mapWorkloadFedErr(err)
+	}
+	cmdReq.FromLegacyAccountAPI = true
+	cmdReq.RequireOwnerOrSuperAdmin = true
+	cmdReq.VerifyAuthorityInTx = func(txCtx context.Context, isAccountOwner bool) error {
+		if u.relations == nil {
+			if isAccountOwner {
+				return nil
+			}
+			return workloadfed.ErrAuthorityLost
+		}
+		if isAccountOwner {
+			canUpdate, azErr := authzguard.AllowsVerb(txCtx, u.relations, "v_update", "account", string(in.ID))
+			if azErr == nil && canUpdate {
+				return nil
+			}
+			return workloadfed.ErrAuthorityLost
+		}
+		admin, azErr := authzguard.SubjectIsClusterAdminPlainE(txCtx, u.relations, subject)
+		if azErr != nil || !admin {
+			return workloadfed.ErrAuthorityLost
+		}
+		return nil
+	}
+	cmdReq.VerifyFreshnessInTx = func(txCtx context.Context) error {
+		return u.checkExternalIssuerFreshness(txCtx, principal.ID)
 	}
 
 	if idempotencyKey != "" {
@@ -715,24 +756,71 @@ func externalIssuersToPb(items []workloadfed.ExternalIssuerDetails, nextToken st
 	}
 }
 
+func (u *UpdateAccountUseCase) checkExternalIssuerFreshness(ctx context.Context, userID string) error {
+	if u.freshness == nil {
+		return nil
+	}
+	window := u.freshnessWindow
+	if window <= 0 {
+		window = 15 * time.Minute
+	}
+	nowFn := u.nowFn
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	at, found, err := u.freshness.LastPresentedAt(ctx, domain.UserID(userID))
+	if err != nil {
+		return status.Error(codes.Unavailable, "freshness check unavailable")
+	}
+	if !found || nowFn().UTC().Sub(at) > window {
+		return workloadfed.ErrSessionNotFresh
+	}
+	return nil
+}
+
+func externalIssuerSessionNotFreshError() error {
+	st := status.New(codes.PermissionDenied, "re-authentication required: present a credential again")
+	detailed, err := st.WithDetails(&errdetails.ErrorInfo{
+		Reason: "SESSION_NOT_FRESH",
+		Domain: "kaname.cloud.iam.v1",
+	})
+	if err != nil {
+		return st.Err()
+	}
+	return detailed.Err()
+}
+
 func mapWorkloadFedErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, workloadfed.ErrSessionNotFresh):
+		return externalIssuerSessionNotFreshError()
+	case errors.Is(err, workloadfed.ErrAuthorityLost):
+		return authzguard.PermissionDenied()
 	case errors.Is(err, workloadfed.ErrIdempotencyConflict):
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, workloadfed.ErrETagMismatch), errors.Is(err, workloadfed.ErrGenerationConflict):
 		return status.Error(codes.Aborted, err.Error())
-	case errors.Is(err, workloadfed.ErrRetirePrecondition),
+	case errors.Is(err, workloadfed.ErrPurposeMismatch),
+		errors.Is(err, workloadfed.ErrHumanLoginDisabled),
+		errors.Is(err, workloadfed.ErrLegacyFieldLoss),
+		errors.Is(err, workloadfed.ErrRetirePrecondition),
 		errors.Is(err, workloadfed.ErrChainInactive),
 		errors.Is(err, workloadfed.ErrKeyMaterialRevoked),
 		errors.Is(err, workloadfed.ErrKeyMaterialConflict):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, workloadfed.ErrUnknownProvider), errors.Is(err, workloadfed.ErrUnknownKey):
 		return status.Error(codes.NotFound, err.Error())
-	case errors.Is(err, workloadfed.ErrInvalidArgument), errors.Is(err, workloadfed.ErrAccountMismatch):
+	case errors.Is(err, workloadfed.ErrInvalidArgument),
+		errors.Is(err, workloadfed.ErrAccountMismatch),
+		errors.Is(err, workloadfed.ErrTransportTrustInvalid),
+		errors.Is(err, workloadfed.ErrTransportTrustOriginDenied):
 		return status.Error(codes.InvalidArgument, err.Error())
 	default:
+		if _, ok := status.FromError(err); ok {
+			return err
+		}
 		return shared.MapRepoErr(err)
 	}
 }

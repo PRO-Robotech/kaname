@@ -250,7 +250,8 @@ func mapProviderRefErr(ctx context.Context, u *IssueSAKeyUseCase, err error) err
 		errors.Is(err, workloadfed.ErrInvalidProfileClaims),
 		errors.Is(err, workloadfed.ErrInvalidArgument):
 		return status.Error(codes.InvalidArgument, err.Error())
-	case errors.Is(err, workloadfed.ErrChainInactive):
+	case errors.Is(err, workloadfed.ErrChainInactive),
+		errors.Is(err, workloadfed.ErrPurposeMismatch):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, workloadfed.ErrUnknownProvider),
 		errors.Is(err, workloadfed.ErrUnknownBinding):

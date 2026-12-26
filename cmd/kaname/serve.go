@@ -2150,20 +2150,27 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			admission.report(admissionCtx, logger)
 			return nil
 		},
-		// Р4 invalidation watcher: активен только при включённой полосе RFC 8693
-		// workload token-exchange; сбрасывает кэш положительных вердиктов
-		// presentedcred при любом событии отзыва федерации или разрыве последовательности.
-		// При выключенной полосе наблюдатель не стартует, чтобы не сбрасывать кэш
-		// человеческих токенов при временной недоступности БД (authz-failclosed).
+		// Р4 invalidation watcher: работает ВСЕГДА (включая остановку новых обменов
+		// WorkloadFederationExchangeEnabled=false), чтобы проверка и отзыв ранее
+		// выданных токенов федерации продолжали сходиться без разрыва (kaname#1186,
+		// ADR-0008). При временной недоступности БД OnFeedError не очищает локальный
+		// кэш человеческих церемоний (authz-failclosed), т.к. presentedcred обходит
+		// положительный кэш для токенов service_account и проверяет их напрямую
+		// fail-closed через tokenrevocation.
 		func() error {
-			if presentedReader == nil || !cfg.AuthN.ClientToken.WorkloadFederationExchangeEnabled {
+			if presentedReader == nil {
 				return nil
 			}
+			watcherLog := logger.With(slog.String("component", "workload_federation_invalidation_watcher"))
 			watcher := workloadfed.NewInvalidationWatcher(workloadfed.InvalidationWatcherConfig{
 				Feed:         kanamepg.NewWorkloadFederationRepo(pool),
 				PollInterval: 250 * time.Millisecond,
 				OnFlushAll:   presentedReader.InvalidateAll,
-				Logger:       logger.With(slog.String("component", "workload_federation_invalidation_watcher")),
+				OnFeedError: func(err error) {
+					watcherLog.Warn("workload federation invalidation feed temporarily unreachable (SA tokens remain fail-closed via revocation store)",
+						slog.String("err", err.Error()))
+				},
+				Logger: watcherLog,
 			})
 			watcher.Run(taskCtx)
 			return nil

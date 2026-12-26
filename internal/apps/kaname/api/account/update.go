@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"google.golang.org/protobuf/types/known/anypb"
 
@@ -99,20 +100,39 @@ type UpdateAccountUseCase struct {
 	// A LABEL change flips iam-direct selector membership, so the object must be
 	// re-materialized; nil-safe, the co-committed reconcile event + periodic sweep
 	// remain the backstop.
-	reconciler  ObjectReconciler
-	workloadFed ExternalIssuerStore
-	logger      *slog.Logger
+	reconciler      ObjectReconciler
+	workloadFed     ExternalIssuerStore
+	freshness       Freshness
+	freshnessWindow time.Duration
+	nowFn           func() time.Time
+	logger          *slog.Logger
+}
+
+// Freshness reports the latest interactive credential presentation timestamp for
+// ACR2 step-up freshness enforcement on privileged trust commands (kaname#1185).
+type Freshness interface {
+	LastPresentedAt(ctx context.Context, userID domain.UserID) (time.Time, bool, error)
 }
 
 // NewUpdateAccountUseCase.
 func NewUpdateAccountUseCase(r Repo, opsRepo operations.Repo) *UpdateAccountUseCase {
-	return &UpdateAccountUseCase{repo: r, opsRepo: opsRepo}
+	return &UpdateAccountUseCase{repo: r, opsRepo: opsRepo, nowFn: time.Now}
 }
 
 // WithWorkloadFederation wires the R4 external issuer store used by privileged
 // Account.Update external_issuer_change commands.
 func (u *UpdateAccountUseCase) WithWorkloadFederation(store ExternalIssuerStore) *UpdateAccountUseCase {
 	u.workloadFed = store
+	return u
+}
+
+// WithFreshness wires human-session freshness verification for privileged
+// external_issuer_change compatibility commands (kaname#1185, ADR-0008).
+func (u *UpdateAccountUseCase) WithFreshness(f Freshness, window time.Duration) *UpdateAccountUseCase {
+	u.freshness = f
+	if window > 0 {
+		u.freshnessWindow = window
+	}
 	return u
 }
 

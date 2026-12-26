@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"log/slog"
@@ -29,6 +30,7 @@ import (
 	grantdelegationapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/grant_delegation"
 	groupapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
+	identityproviderapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/identity_provider"
 	identityquotaapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/identityquota"
 	interactiveclientapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/interactive_client"
 	internaliamapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
@@ -52,6 +54,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 	"github.com/PRO-Robotech/kaname/internal/observability/metrics"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
@@ -75,8 +78,9 @@ type services struct {
 	accessKeyHandler *access_keys.Handler
 	// humanSessionHandler — InternalHumanSessionService.Resolve (Ф3). Ставится
 	// корнем ПОСЛЕ сборки: полоса входа строится отдельно, на каждом старте.
-	humanSessionHandler *humansession.Handler
-	accountHandler      *accountapp.Handler
+	humanSessionHandler     *humansession.Handler
+	accountHandler          *accountapp.Handler
+	identityProviderHandler *identityproviderapp.Handler
 	// Те же Update UC, которые уже переданы публичным handlers.
 	// Эти же семь UC уже переданы actual public handlers.
 	accountCreate                *accountapp.CreateAccountUseCase
@@ -394,6 +398,23 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	}
 
 	workloadFedRepo := kanamepg.NewWorkloadFederationRepo(pool)
+	humanFreshness := kanamepg.NewHumanSessionFreshness(pool)
+	loginMethods := kanamepg.NewLoginMethodRepo(pool)
+
+	// IdentityProviderService — единый ресурс провайдеров идентичности уровня
+	// аккаунта (purpose=WORKLOAD | HUMAN_LOGIN, kaname#1185, kaname#1186, kaname#1194, ADR-0008).
+	// Браузерный runtime входа HUMAN_LOGIN (kaname#1194) намеренно выключен (:enable fail-closed).
+	identityProviderHandler := identityproviderapp.NewHandler(identityproviderapp.Config{
+		Store:                    workloadFedRepo,
+		Accounts:                 accountOwnerReader{repo: kanameRepo},
+		OpsRepo:                  opsRepo,
+		Relations:                relationStore,
+		Freshness:                humanFreshness,
+		FreshnessWindow:          cfg.AuthN.SelfServiceFreshness,
+		WebAuthn:                 loginMethods,
+		PublicBaseURL:            cfg.AuthN.TokenSigning.Issuer,
+		HumanLoginRuntimeEnabled: false,
+	})
 
 	// AccountService.
 	accountCreate := accountapp.NewCreateAccountUseCase(kanameRepo, opsRepo).
@@ -411,7 +432,8 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		// сверки, поэтому задержка отзыва равнялась глубине очереди сверки FIFO —
 		// измерено 7м30с в очереди плюс 65с обхода до исчезновения кортежа.
 		WithObjectReconciler(rsabReconciler).
-		WithWorkloadFederation(workloadFedRepo)
+		WithWorkloadFederation(workloadFedRepo).
+		WithFreshness(humanFreshness, cfg.AuthN.SelfServiceFreshness)
 	accountDelete := accountapp.NewDeleteAccountUseCase(kanameRepo, opsRepo).
 		WithWorkloadFederation(workloadFedRepo)
 	accountGet := accountapp.NewGetAccountUseCase(views).
@@ -1105,6 +1127,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	return &services{
 		subscriptionDoor:             relationStore,
 		accountHandler:               accountHandler,
+		identityProviderHandler:      identityProviderHandler,
 		accountCreate:                accountCreate,
 		accountDelete:                accountDelete,
 		projectCreate:                projectCreate,
@@ -1422,4 +1445,21 @@ func inviteMailRateLimit(cfg config.Config) outboxtypes.InviteMailRateLimit {
 		MaxPerWindow: cfg.Invite.MailRateLimit.MaxPerWindow,
 		Window:       cfg.Invite.MailRateLimit.Window,
 	}
+}
+
+type accountOwnerReader struct {
+	repo kanamerepo.Repository
+}
+
+func (a accountOwnerReader) GetAccountOwner(ctx context.Context, accountID domain.AccountID) (domain.UserID, error) {
+	rd, err := a.repo.Reader(ctx)
+	if err != nil {
+		return "", err
+	}
+	acct, err := rd.Accounts().Get(ctx, accountID)
+	_ = rd.Rollback(ctx)
+	if err != nil {
+		return "", err
+	}
+	return acct.OwnerUserID, nil
 }

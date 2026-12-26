@@ -258,6 +258,7 @@ func TestAccountExternalIssuer_AuthZStepUpETagLifecycleAndDeleteGuard(t *testing
 	fga.allow("user:"+authzEditorID, "editor", "account:"+authzAcctID)
 	fga.allow("user:"+authzEditorID, "admin", "account:"+authzAcctID)
 	fga.allow("user:"+authzOwnerID, "v_get", "account:"+authzAcctID)
+	fga.allow("user:"+authzOwnerID, "v_update", "account:"+authzAcctID)
 	const sysAdminID = "usr0000000000000sadm"
 	fga.allow("user:"+sysAdminID, "system_admin", "cluster:"+domain.ClusterSingletonID)
 
@@ -479,6 +480,7 @@ func (r *failingMarkDoneOpsRepo) MarkDone(ctx context.Context, id string, resp *
 
 func TestAccountExternalIssuer_OperationCreatedBeforeMutateAndMarkDoneErrorsChecked(t *testing.T) {
 	fga := newStubFGA()
+	fga.allow("user:"+authzOwnerID, "v_update", "account:"+authzAcctID)
 	acctRepo := &authzAcctRepo{ownerUserID: authzOwnerID}
 	ops := &failingMarkDoneOpsRepo{fakeOpsRepo: newFakeOpsRepo()}
 	wfStore := newFakeExternalIssuerStore()

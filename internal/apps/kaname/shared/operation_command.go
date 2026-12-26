@@ -111,6 +111,20 @@ func OperationCommandAtAdmission(ctx context.Context, metadata *anypb.Any) (Oper
 		return point("iam.account", m.AccountId)
 	case *iamv1.RevokeGrantDelegationMetadata:
 		return point("iam.account", m.AccountId)
+	case *iamv1.CreateIdentityProviderMetadata:
+		return point("iam.account", m.AccountId)
+	case *iamv1.PrepareIdentityProviderPolicyMetadata:
+		return point("iam.account", m.AccountId)
+	case *iamv1.RevokeIdentityProviderKeyMetadata:
+		return point("iam.account", m.AccountId)
+	case *iamv1.UpdateIdentityProviderConfigMetadata:
+		return point("iam.account", m.AccountId)
+	case *iamv1.EnableIdentityProviderMetadata:
+		return point("iam.account", m.AccountId)
+	case *iamv1.DisableIdentityProviderMetadata:
+		return point("iam.account", m.AccountId)
+	case *iamv1.RetireIdentityProviderMetadata:
+		return point("iam.account", m.AccountId)
 	case *iamv1.ResendInviteMetadata:
 		return point("iam.account", m.AccountId)
 	case *iamv1.RemoveUserFromAccountMetadata:

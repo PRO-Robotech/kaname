@@ -196,17 +196,20 @@ func (p *SAKeyIssueWriter) IssueProviderRefSAKey(
 	if spec.ProviderID == "" || spec.PolicyVersion < 1 || spec.PolicyDigest == "" || spec.Subject == "" {
 		return zero, workloadfed.ErrInvalidArgument
 	}
-	// Validate profile constraints against the target issuer's profile before
-	// entering the protected write transaction.
+	// Validate purpose == WORKLOAD and profile constraints against the target
+	// provider before entering the protected write transaction (ADR-0008).
 	if p.login.shared != nil && p.login.shared.master != nil {
-		var profileStr string
+		var purposeStr, profileStr string
 		err := p.login.shared.master.QueryRow(ctx, `
-SELECT profile FROM kaname.external_issuers WHERE id = $1`, spec.ProviderID).Scan(&profileStr)
+SELECT purpose, COALESCE(profile, '') FROM kaname.external_issuers WHERE id = $1`, spec.ProviderID).Scan(&purposeStr, &profileStr)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return zero, workloadfed.ErrUnknownProvider
 		}
 		if err != nil {
 			return zero, wrapPgErr(err, "ExternalIssuer", spec.ProviderID)
+		}
+		if workloadfed.Purpose(purposeStr) != workloadfed.PurposeWorkload {
+			return zero, workloadfed.ErrPurposeMismatch
 		}
 		if err := spec.Constraints.ValidateForProfile(workloadfed.Profile(profileStr)); err != nil {
 			return zero, err
@@ -538,6 +541,8 @@ func saKeyIssueError(err error, row domain.ServiceAccountOAuthClient) error {
 			return workloadfed.ErrUnknownProvider
 		case "sa_key_provider_ref_account_mismatch":
 			return workloadfed.ErrAccountMismatch
+		case "sa_key_provider_ref_purpose_mismatch":
+			return workloadfed.ErrPurposeMismatch
 		case "sa_key_provider_ref_chain_inactive", "sa_key_provider_ref_policy_not_ready":
 			return workloadfed.ErrChainInactive
 		case "sa_key_provider_ref_digest_mismatch":
@@ -577,7 +582,7 @@ SELECT current_user=session_user AND EXISTS(
     AND p.proargmodes IS NULL AND p.proallargtypes IS NULL
     AND p.pronargdefaults=0 AND p.provariadic=0 AND p.prosupport=0
     AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp'] AND p.prosqlbody IS NULL AND p.probin IS NULL
-    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='12d28e171e7e58be1240517a5f553696131d5d492f549864255e69e016a4e909'
+    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='cc8811def1f89d40e6f4d3652fd27f15a8f3b802d78ec786a0893707083942ad'
     AND has_function_privilege(p.oid,'EXECUTE')
     AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc a WHERE a.pronamespace=n.oid AND a.proname=p.proname AND a.oid<>p.oid)
     AND NOT EXISTS(SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a

@@ -61,6 +61,58 @@ func (r *WorkloadFederationRepo) ExecuteExternalIssuerCommandAtomic(
 	}
 
 	err = pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		// Protected-write re-verification on primary PG (kaname#1185, ADR-0008):
+		// lock the owning account and verify active status, owner/super_admin
+		// authority, and ACR2/WebAuthn freshness before committing any trust mutation.
+		var ownerUserID string
+		var accountActive bool
+		qAcct := tx.QueryRow(ctx, `
+SELECT a.owner_user_id,
+       EXISTS (SELECT 1 FROM kaname.active_account_ids aa WHERE aa.account_id = a.id)
+  FROM kaname.accounts a
+ WHERE a.id = $1
+   FOR SHARE`, req.AccountID).Scan(&ownerUserID, &accountActive)
+		if errors.Is(qAcct, pgx.ErrNoRows) || !accountActive {
+			return workloadfed.ErrAuthorityLost
+		}
+		if qAcct != nil {
+			return wrapPgErr(qAcct, "Account", req.AccountID)
+		}
+		if req.RequireOwnerOnly || req.RequireOwnerOrSuperAdmin {
+			var actorActive bool
+			qActor := tx.QueryRow(ctx, `
+SELECT u.invite_status = 'ACTIVE'
+  FROM kaname.users u
+ WHERE u.id = $1
+   FOR SHARE`, req.ActorUserID).Scan(&actorActive)
+			if errors.Is(qActor, pgx.ErrNoRows) || !actorActive {
+				return workloadfed.ErrAuthorityLost
+			}
+			if qActor != nil {
+				return wrapPgErr(qActor, "User", req.ActorUserID)
+			}
+		}
+		isOwner := ownerUserID == req.ActorUserID
+		if req.RequireOwnerOnly {
+			if !isOwner {
+				return workloadfed.ErrAuthorityLost
+			}
+		} else if req.RequireOwnerOrSuperAdmin {
+			if !isOwner && req.VerifyAuthorityInTx == nil {
+				return workloadfed.ErrAuthorityLost
+			}
+			if req.VerifyAuthorityInTx != nil {
+				if aerr := req.VerifyAuthorityInTx(ctx, isOwner); aerr != nil {
+					return workloadfed.ErrAuthorityLost
+				}
+			}
+		}
+		if req.VerifyFreshnessInTx != nil {
+			if ferr := req.VerifyFreshnessInTx(ctx); ferr != nil {
+				return ferr
+			}
+		}
+
 		if req.HasIdempotencyKey {
 			lockScope := req.AccountID + ":" + req.ActorUserID
 			keyHex := hex.EncodeToString(req.RequestKey[:])
@@ -88,30 +140,55 @@ SELECT operation_id, request_digest
 
 		switch req.Kind {
 		case workloadfed.CommandCreateIssuer:
-			iss, pol, cerr := createIssuerWithInitialKeysTx(ctx, tx, req.Issuer, req.Policy, req.InitialKeys, req.ActorUserID)
-			if cerr != nil {
-				return cerr
-			}
-			outcome = workloadfed.ExternalIssuerCommandOutcome{
-				ProviderID:        iss.ID,
-				State:             iss.State,
-				ETag:              iss.ETag,
-				ObjectRevision:    iss.ObjectRevision,
-				AssertionAudience: iss.AssertionAudience,
-				PolicyVersion:     pol.Version,
-				PolicyDigest:      pol.Digest,
+			if req.Issuer.Purpose == workloadfed.PurposeHumanLogin {
+				iss, cerr := createHumanLoginProviderTx(ctx, tx, req.Issuer, req.ActorUserID)
+				if cerr != nil {
+					return cerr
+				}
+				outcome = workloadfed.ExternalIssuerCommandOutcome{
+					ProviderID:     iss.ID,
+					AccountID:      iss.AccountID,
+					Purpose:        iss.Purpose,
+					State:          iss.State,
+					ETag:           iss.ETag,
+					ObjectRevision: iss.ObjectRevision,
+					ConfigRevision: iss.ConfigRevision,
+					TrustEpoch:     iss.TrustEpoch,
+				}
+			} else {
+				iss, pol, cerr := createIssuerWithInitialKeysTx(ctx, tx, req.Issuer, req.Policy, req.InitialKeys, req.ActorUserID)
+				if cerr != nil {
+					return cerr
+				}
+				outcome = workloadfed.ExternalIssuerCommandOutcome{
+					ProviderID:        iss.ID,
+					AccountID:         iss.AccountID,
+					Purpose:           iss.Purpose,
+					State:             iss.State,
+					ETag:              iss.ETag,
+					ObjectRevision:    iss.ObjectRevision,
+					ConfigRevision:    iss.ConfigRevision,
+					TrustEpoch:        iss.TrustEpoch,
+					AssertionAudience: iss.AssertionAudience,
+					PolicyVersion:     pol.Version,
+					PolicyDigest:      pol.Digest,
+				}
 			}
 
 		case workloadfed.CommandPreparePolicy:
-			iss, pol, perr := preparePolicyWithETagTx(ctx, tx, req.Policy, req.ExpectedETag, req.InitialKeys, req.ActorUserID)
+			iss, pol, perr := preparePolicyWithETagTx(ctx, tx, req.Policy, req.ExpectedETag, req.InitialKeys, req.ActorUserID, req.FromLegacyAccountAPI)
 			if perr != nil {
 				return perr
 			}
 			outcome = workloadfed.ExternalIssuerCommandOutcome{
 				ProviderID:        iss.ID,
+				AccountID:         iss.AccountID,
+				Purpose:           iss.Purpose,
 				State:             iss.State,
 				ETag:              iss.ETag,
 				ObjectRevision:    iss.ObjectRevision,
+				ConfigRevision:    iss.ConfigRevision,
+				TrustEpoch:        iss.TrustEpoch,
 				AssertionAudience: iss.AssertionAudience,
 				PolicyVersion:     pol.Version,
 				PolicyDigest:      pol.Digest,
@@ -126,36 +203,80 @@ SELECT operation_id, request_digest
 			}
 			outcome = workloadfed.ExternalIssuerCommandOutcome{
 				ProviderID:        iss.ID,
+				AccountID:         iss.AccountID,
+				Purpose:           iss.Purpose,
 				State:             iss.State,
 				ETag:              iss.ETag,
 				ObjectRevision:    iss.ObjectRevision,
+				ConfigRevision:    iss.ConfigRevision,
+				TrustEpoch:        iss.TrustEpoch,
 				AssertionAudience: iss.AssertionAudience,
 				RevokedKeyID:      rev.KeyID,
 			}
 
+		case workloadfed.CommandUpdateConfig:
+			iss, uerr := updateHumanLoginConfigTx(ctx, tx, req.Issuer, req.ExpectedETag, req.ActorUserID)
+			if uerr != nil {
+				return uerr
+			}
+			outcome = workloadfed.ExternalIssuerCommandOutcome{
+				ProviderID:     iss.ID,
+				AccountID:      iss.AccountID,
+				Purpose:        iss.Purpose,
+				State:          iss.State,
+				ETag:           iss.ETag,
+				ObjectRevision: iss.ObjectRevision,
+				ConfigRevision: iss.ConfigRevision,
+				TrustEpoch:     iss.TrustEpoch,
+			}
+
+		case workloadfed.CommandEnableIssuer:
+			iss, eerr := enableHumanLoginProviderTx(ctx, tx, req.ProviderID, req.AccountID, req.ExpectedETag, req.ActorUserID, req.HumanLoginRuntimeEnabled)
+			if eerr != nil {
+				return eerr
+			}
+			outcome = workloadfed.ExternalIssuerCommandOutcome{
+				ProviderID:     iss.ID,
+				AccountID:      iss.AccountID,
+				Purpose:        iss.Purpose,
+				State:          iss.State,
+				ETag:           iss.ETag,
+				ObjectRevision: iss.ObjectRevision,
+				ConfigRevision: iss.ConfigRevision,
+				TrustEpoch:     iss.TrustEpoch,
+			}
+
 		case workloadfed.CommandDisableIssuer:
-			iss, derr := disableIssuerWithETagTx(ctx, tx, req.ProviderID, req.AccountID, req.ExpectedETag, req.ActorUserID)
+			iss, derr := disableIssuerWithETagTx(ctx, tx, req.ProviderID, req.AccountID, req.ExpectedETag, req.ActorUserID, req.FromLegacyAccountAPI)
 			if derr != nil {
 				return derr
 			}
 			outcome = workloadfed.ExternalIssuerCommandOutcome{
 				ProviderID:        iss.ID,
+				AccountID:         iss.AccountID,
+				Purpose:           iss.Purpose,
 				State:             iss.State,
 				ETag:              iss.ETag,
 				ObjectRevision:    iss.ObjectRevision,
+				ConfigRevision:    iss.ConfigRevision,
+				TrustEpoch:        iss.TrustEpoch,
 				AssertionAudience: iss.AssertionAudience,
 			}
 
 		case workloadfed.CommandRetireIssuer:
-			iss, rerr := retireIssuerWithETagTx(ctx, tx, req.ProviderID, req.AccountID, req.ExpectedETag, req.ActorUserID)
+			iss, rerr := retireIssuerWithETagTx(ctx, tx, req.ProviderID, req.AccountID, req.ExpectedETag, req.ActorUserID, req.FromLegacyAccountAPI)
 			if rerr != nil {
 				return rerr
 			}
 			outcome = workloadfed.ExternalIssuerCommandOutcome{
 				ProviderID:        iss.ID,
+				AccountID:         iss.AccountID,
+				Purpose:           iss.Purpose,
 				State:             iss.State,
 				ETag:              iss.ETag,
 				ObjectRevision:    iss.ObjectRevision,
+				ConfigRevision:    iss.ConfigRevision,
+				TrustEpoch:        iss.TrustEpoch,
 				AssertionAudience: iss.AssertionAudience,
 			}
 
