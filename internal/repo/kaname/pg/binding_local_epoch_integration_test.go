@@ -38,6 +38,11 @@ type bindingLocalEpochFixture struct {
 
 func newBindingLocalEpochFixture(t *testing.T, includeAbsent bool, seedSources ...func(protocolRig)) bindingLocalEpochFixture {
 	t.Helper()
+	return bindingLocalEpochFixtureAt(t, nil, includeAbsent, seedSources...)
+}
+
+func bindingLocalEpochFixtureAt(t *testing.T, stages []migrationStage, includeAbsent bool, seedSources ...func(protocolRig)) bindingLocalEpochFixture {
+	t.Helper()
 	var f bindingLocalEpochFixture
 	world, seat, _ := personalBootstrapTestRig(t, "active", false, func(r protocolRig, _ *kanamepg.Repository) {
 		f.own = stageSeedGroups(t, r, r.a, 1, "local-epoch-own")[0]
@@ -57,7 +62,7 @@ func newBindingLocalEpochFixture(t *testing.T, includeAbsent bool, seedSources .
             WHERE b.id=$1 ORDER BY s.rule_fp LIMIT 1`, f.id, f.absent)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
-	})
+	}, stages...)
 	world.r = bindingFunctionalRequestRig(t, world.r, context.WithoutCancel(world.r.ctx))
 	world.ctx = world.r.ctx
 	f.sevenCRUDPublicWorld = world
@@ -177,6 +182,33 @@ func TestBindingLocalEpochAllowsIndependentRegistrationBeforeApply(t *testing.T)
 	require.Equal(t, ordinaryBefore+1, afterOrdinary)
 }
 
+func TestBindingLocalEpochAcceptsRegistrationAtFirstLock(t *testing.T) {
+	f := newBindingLocalEpochFixture(t, false)
+	queue, claim := f.claim(t)
+	barrier, result := f.pausedSweep(t, seed.WithBindingClaim(f.r.ctx, claim), "FROM kaname.authority_binding_local_epoch_lock_v")
+	shared, ordinary := f.revisions(t)
+	registrar, _, _ := admissionRegistrar(t, f.r, regStore{inner: f.store})
+	call, cancel := context.WithTimeout(f.r.ctx, 8*time.Second)
+	out, err := registrar.Execute(call, registration.Input{
+		Email: "before-guard@example.invalid", Password: "correct-horse-battery-staple-9",
+	})
+	cancel()
+	require.NoError(t, err)
+	require.False(t, out.Invited)
+	requirePersonalBootstrapRegistration(t, f.sevenCRUDPublicWorld, out)
+	after, unchanged := f.revisions(t)
+	require.Greater(t, after, shared)
+	require.Equal(t, ordinary, unchanged)
+	close(barrier.release)
+	require.NoError(t, <-result)
+	require.EqualValues(t, 1, barrier.stages.Load(), "a disjoint registration in the apply gap must not discard the snapshot")
+	f.checkGroup(t, f.own, true)
+	f.checkGroup(t, f.foreign, false)
+	ack, err := queue.FinishBinding(f.r.ctx, claim, seed.BindingConvergeOutcomeConverged)
+	require.NoError(t, err)
+	require.True(t, ack)
+}
+
 func TestBindingLocalEpochProtectsAbsentRegistrationDependency(t *testing.T) {
 	f := newBindingLocalEpochFixture(t, true)
 	_, claim := f.claim(t)
@@ -282,12 +314,21 @@ func TestBindingLocalEpochPreservesLegacyApplyProtocol(t *testing.T) {
 }
 
 func TestBindingLocalEpochDowngradeBetweenSnapshotAndApply(t *testing.T) {
-	f := newBindingLocalEpochFixture(t, false)
+	checkBindingEpochDowngrade(t, "_binding_local_epoch_guard.sql")
+}
+
+func TestBindingLocalEpochDowngradeRebaseBetweenSnapshotAndApply(t *testing.T) {
+	checkBindingEpochDowngrade(t, "_binding_local_epoch_rebase.sql")
+}
+
+func checkBindingEpochDowngrade(t *testing.T, suffix string) {
+	t.Helper()
+	stage, _ := historicalMigrationStage(t, suffix)
+	f := bindingLocalEpochFixtureAt(t, []migrationStage{stage}, false)
 	queue, claim := f.claim(t)
 	barrier, result := f.pausedSweep(t, seed.WithBindingClaim(f.r.ctx, claim), "SELECT kaname.authority_protocol_enter")
 	stageAssertBeforeEntry(t, f.r, barrier)
 
-	stage, _ := historicalMigrationStage(t, "_binding_local_epoch_guard.sql")
 	db := stdlib.OpenDB(*f.r.admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	provider := stagedMigrationProvider(t, db, migrations.FS)

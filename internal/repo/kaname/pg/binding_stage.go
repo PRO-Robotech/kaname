@@ -294,19 +294,22 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if err != nil {
 		return err
 	}
-	localEpochGuard, err := stage.sequence.useLocalEpochGuard(ctx, w.tx, accounts)
+	epochMode, err := stage.sequence.localEpochGuard(ctx, w.tx, accounts)
 	if err != nil {
 		return err
 	}
 	lockEpoch := lockBindingStageEpoch
 	prepare := stage.sequence.prepare
-	if localEpochGuard {
-		lockEpoch = stage.sequence.lockLocalBindingEpoch
-		prepare = stage.sequence.prepareLocalBindingEpoch
-	}
 	// Epoch locks закрывают legacy source writes даже в prepared/compatibility.
 	// Время решения берётся ПОСЛЕ их ожидания, не из snapshot либо начала TX.
-	at, err := lockEpoch(ctx, w.tx, accounts, encoded)
+	var at time.Time
+	if epochMode != legacyEpochs {
+		lockEpoch = stage.sequence.lockLocalBindingEpoch
+		prepare = stage.sequence.prepareLocalBindingEpoch
+		at, encoded, err = stage.sequence.acquireLocalBindingEpoch(ctx, w.tx, accounts, encoded, epochMode)
+	} else {
+		at, err = lockEpoch(ctx, w.tx, accounts, encoded)
+	}
 	if err != nil {
 		return err
 	}

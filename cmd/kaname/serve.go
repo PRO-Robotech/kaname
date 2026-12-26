@@ -2452,7 +2452,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if err != nil {
 		return startupFailureAt(fmt.Errorf("binding worker identity: %w", err))
 	}
-	bindingWork := kanamepg.NewBindingWorkQueue(pool, hostname)
+	bindingWork := kanamepg.NewBindingWorkQueue(pool, hostname).ForRelease(buildRevision)
 	reconcileWorker := seed.NewReconcileWorker(reconcileEngine, reconcileAdapter, seed.ReconcileWorkerConfig{
 		Work:                       bindingWork,
 		BindingTimeout:             convergeWindows.BindingTimeout,

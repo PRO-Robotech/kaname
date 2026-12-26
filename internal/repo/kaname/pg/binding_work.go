@@ -17,12 +17,21 @@ import (
 
 // Only a fresh claim token identifies the owner. The pod name is diagnostic.
 type BindingWorkQueue struct {
-	pool   *pgxpool.Pool
-	worker string
+	pool    *pgxpool.Pool
+	worker  string
+	release string
 }
 
 func NewBindingWorkQueue(pool *pgxpool.Pool, worker string) *BindingWorkQueue {
 	return &BindingWorkQueue{pool: pool, worker: worker}
+}
+
+// ForRelease lets a product replica reuse the recent, witnessed startup of
+// another instance of the same build. A caller without a build stamp still
+// requests an explicit fresh startup pass.
+func (q BindingWorkQueue) ForRelease(revision string) *BindingWorkQueue {
+	q.release = revision
+	return &q
 }
 
 var _ seed.BindingWork = (*BindingWorkQueue)(nil)
@@ -282,16 +291,24 @@ func (q *BindingWorkQueue) AcknowledgeBinding(ctx context.Context, c seed.Bindin
 	return resolved, err
 }
 
+// Include the pass itself so an older planner cannot accidentally inherit
+// the provenance of a previous report. Restoring a database or changing its
+// primary also requires a fresh startup, even with exactly the same image.
+const bindingPassOrigin = `jsonb_build_array(pass_id,$2::text,
+    (SELECT oid::bigint FROM pg_catalog.pg_database WHERE datname=current_database()),
+    extract(epoch FROM pg_catalog.pg_postmaster_start_time()))`
+
 // A single statement fixes a finite inventory even as registrations arrive.
 // Any observer can join after a restart.
 func (q *BindingWorkQueue) StartBindingPass(ctx context.Context, trigger string, interval time.Duration) (p seed.BindingPass, err error) {
 	err = pgx.BeginFunc(ctx, q.pool, func(tx pgx.Tx) error {
-		var active, recent bool
+		var active, recent, originSupported, sameOrigin bool
 		if err := tx.QueryRow(ctx, `SELECT coalesce(pass_id::text,''),coalesce(started_at,'epoch'),coalesce(trigger_name,''),size,
             pass_id IS NOT NULL AND finished_at IS NULL,
-            coalesce(started_at>clock_timestamp()-$1::interval,false)
-            FROM kaname.binding_reconcile_schedule WHERE kind='converge' FOR UPDATE`, interval-interval/20).
-			Scan(&p.ID, &p.Started, &p.Trigger, &p.Size, &active, &recent); err != nil {
+            coalesce(started_at>clock_timestamp()-$1::interval,false),
+            to_jsonb(s) ? 'pass_origin',coalesce(to_jsonb(s)->'pass_origin'=`+bindingPassOrigin+`,false)
+            FROM kaname.binding_reconcile_schedule s WHERE kind='converge' FOR UPDATE`, interval-interval/20, q.release).
+			Scan(&p.ID, &p.Started, &p.Trigger, &p.Size, &active, &recent, &originSupported, &sameOrigin); err != nil {
 			return err
 		}
 		if active {
@@ -300,8 +317,21 @@ func (q *BindingWorkQueue) StartBindingPass(ctx context.Context, trigger string,
 		if recent && trigger == "periodic" {
 			// A peer may have published the report and lost its reply.
 			// Rediscover that report without another census or another
-			// publication. Startup still requests an explicit fresh check.
+			// publication.
 			return nil
+		}
+		if recent && trigger == "startup" && q.release != "" && sameOrigin && p.Size > 0 {
+			// Read the report in a new statement after the row lock. A
+			// publisher may have committed while this planner was waiting.
+			var reusable bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM kaname.binding_reconcile_report
+			    WHERE pass_id=$1 AND expected=$2 AND examined=$2 AND witnessed=$2
+			      AND converged=$2 AND failed=0 AND deferred=0)`, p.ID, p.Size).Scan(&reusable); err != nil {
+				return err
+			}
+			if reusable {
+				return nil
+			}
 		}
 		if err := tx.QueryRow(ctx, `UPDATE kaname.binding_reconcile_schedule SET pass_id=gen_random_uuid(),
             started_at=clock_timestamp(),trigger_name=$1,finished_at=NULL
@@ -318,6 +348,11 @@ func (q *BindingWorkQueue) StartBindingPass(ctx context.Context, trigger string,
 			return err
 		}
 		p.Size = int(tag.RowsAffected())
+		if originSupported {
+			_, err = tx.Exec(ctx, `UPDATE kaname.binding_reconcile_schedule
+			    SET size=$1,pass_origin=`+bindingPassOrigin+` WHERE kind='converge'`, p.Size, q.release)
+			return err
+		}
 		_, err = tx.Exec(ctx, `UPDATE kaname.binding_reconcile_schedule SET size=$1 WHERE kind='converge'`, p.Size)
 		return err
 	})

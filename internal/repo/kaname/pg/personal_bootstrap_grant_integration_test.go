@@ -584,9 +584,9 @@ func requireRejectedInviteMember(t *testing.T, r protocolRig, binding domain.Acc
 	require.Zero(t, ledgerRowsOn(t, r.ctx, r.runtime, binding, "iam_user:"+string(user)))
 }
 
-func personalBootstrapTestRig(t *testing.T, phase string, carrier bool, prepare func(protocolRig, *kanamepg.Repository)) (sevenCRUDPublicWorld, *kanamepg.Repository, *pgxpool.Pool) {
+func personalBootstrapTestRig(t *testing.T, phase string, carrier bool, prepare func(protocolRig, *kanamepg.Repository), stage ...migrationStage) (sevenCRUDPublicWorld, *kanamepg.Repository, *pgxpool.Pool) {
 	t.Helper()
-	r, owner := writerProtocolRigBeforePreparation(t)
+	r, owner := writerProtocolRigBeforePreparation(t, stage...)
 	// Personal bootstrap consumes both persisted built-in role projections.
 	// Run the same selector and verb producers as service startup.
 	var halves catalog.Halves

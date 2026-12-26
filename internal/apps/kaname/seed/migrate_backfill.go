@@ -4,7 +4,7 @@
 package seed
 
 // migrate_backfill.go — RBAC explicit-model migrate-step (part of
-// expand→migrate→contract). The singleton single-shot backfill that
+// expand→migrate→contract). The backfill
 // re-materializes the explicit per-object FGA tuples for EVERY active binding
 // BEFORE the contract step removes the FGA cascade.
 //
@@ -20,16 +20,14 @@ package seed
 //     migration could not see) is still covered. Idempotent via the active-grant
 //     partial-UNIQUE.
 //
-//   BackfillRunner.RunOnce — the reconcile-backfill SWEEP. Under a PROCESS-WIDE
-//     singleton SESSION advisory lock (pg_advisory_lock — even at N replicas
-//     exactly ONE process executes the sweep; the others skip), it lists every ACTIVE binding
-//     in bounded CHUNKS (not one monster tx) and reconciles each through the
-//     SAME single materialization path (the reconciler). Each binding reconcile
-//     opens its OWN writer-tx and takes its OWN per-binding xact-lock, so the
-//     materialization is idempotent and commutative with live forward-mat.
+//   BackfillRunner.RunOnce — the product asks BindingWork for one finite
+//     census shared by all workers. Each binding has a generation and a
+//     separate writer transaction. Any replica can observe the published
+//     result. The session lock and chunked listing are only for compatibility
+//     with callers that do not supply BindingWork.
 //
 // Clean Architecture: the runner depends only on the ReconcileEngine surface +
-// the narrow BackfillStore port (singleton-lock + chunked binding listing),
+// the BindingWork and legacy BackfillStore ports,
 // implemented by the pg BackfillAdapter. No pgx here except the raw SQL helper
 // BackfillOwnerBindings which is a composition-root data-migration utility.
 
@@ -546,8 +544,8 @@ type BackfillConfig struct {
 type BackfillResult struct {
 	// BindingFingerprint identifies the sorted IDs of a distributed census.
 	BindingFingerprint string
-	// Executed reports whether THIS RunOnce acquired the singleton lock and ran the
-	// sweep (false ⇒ another process was the executor).
+	// Executed is true for the observer that published this shared report
+	// or the caller that ran the legacy sweep. Other observers can read it.
 	Executed bool
 	// BindingsExamined — выдач, до которых проход дошёл.
 	BindingsExamined int
@@ -564,8 +562,7 @@ type BackfillResult struct {
 	FailedBindings []domain.AccessBindingID
 }
 
-// BackfillRunner — сводящий проход по всем действующим выдачам под
-// замком-одиночкой.
+// BackfillRunner организует сверку конечного набора действующих выдач.
 type BackfillRunner struct {
 	work           BindingWork
 	interval       time.Duration
