@@ -138,7 +138,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
             "TestLeasedAuditRetryIsolationAndAtomicRollback", "TestLeasedAuditRollbackProtectsOutstandingAttempts"),
         "./internal/repo/kaname/pg/invite_mail_outbox fifo": (
             "TestInviteMailEmitOrdersAllKindsBeforeAllocatingID",
-            "TestInviteMailEmitCancellationAndRollbackReleaseRecipient"),
+            "TestInviteMailEmitCancellationAndRollbackReleaseRecipient",
+            "TestTerminalInviteMailArchiveAllowsGuardedRollback"),
         "./internal/clients mail": (
             "TestLeasedRecoveryMailKeepsDeadlineAndMessageIDAcrossWorkers",
             "TestLeasedRecoveryMailSkipsExpiredRetryAndLetsSuccessorAdvance",

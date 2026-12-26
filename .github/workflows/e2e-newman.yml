@@ -1881,9 +1881,14 @@ jobs:
           for phase in historic-mail-220000 historic-audit-230000 current-fence; do
             grep -Fq -- "--- PASS: TestLeasedAuditRollbackProtectsOutstandingAttempts/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
           done
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
           verify_delivery ./internal/repo/kaname/pg/invite_mail_outbox fifo \
             TestInviteMailEmitOrdersAllKindsBeforeAllocatingID \
-            TestInviteMailEmitCancellationAndRollbackReleaseRecipient
+            TestInviteMailEmitCancellationAndRollbackReleaseRecipient \
+            TestTerminalInviteMailArchiveAllowsGuardedRollback
           verify_delivery ./internal/clients mail \
             TestLeasedRecoveryMailKeepsDeadlineAndMessageIDAcrossWorkers \
             TestLeasedRecoveryMailSkipsExpiredRetryAndLetsSuccessorAdvance \

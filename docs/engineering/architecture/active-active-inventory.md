@@ -296,6 +296,15 @@ ORDER BY n.nspname, c.relname, i.indexrelid::regclass::text;
 вне группы выполняются отдельными шагами Goose.
 [Проверка CLI на PostgreSQL](../../../cmd/migrator/delivery_rollback_integration_test.go).
 
+Для терминального письма без действующей попытки используется
+[порядок сверки с получателем](../../../deploy/sql/archive-terminal-invite-mail.md).
+[Команда владельца](../../../deploy/sql/archive-terminal-invite-mail.sql)
+требует ручной паузы с проверенным UUID, сверяет ID и штамп, сохраняет
+решение в закрытой схеме и снимает обе строки одной транзакцией. Отправка
+не имитируется. При потере ответа повтор с теми же данными сверяет архив.
+При резервировании учитывается отдельная схема архива.
+[Проверки на PostgreSQL](../../../internal/repo/kaname/pg/invite_mail_outbox/terminal_archive_integration_test.go).
+
 [Поколение адреса](../../../internal/migrations/20261227020000_recovery_address_generation.sql)
 меняется в транзакции смены почты, включая возврат к прежнему адресу. До первой
 смены сохранённые запросы совместимы с пустым поколением. Чтение цели
