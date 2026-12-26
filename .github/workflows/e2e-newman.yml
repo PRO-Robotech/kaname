@@ -2239,6 +2239,36 @@ jobs:
             grep -Fq -- "--- PASS: TestSelectorVerbsQueue_$name (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          # Keep the migration-heavy registration cases in the existing
+          # registration step, with all the per-case checks and time limits.
+          registration_cases=(
+                 TestParallelHumanRegistrationIndependentApply TestParallelHumanRegistrationSameAddress
+                 TestParallelHumanRegistrationWaitsBeforeQueuedGlobal TestParallelHumanRegistrationOrderTransition
+                 TestParallelHumanRegistrationAfterWinnerCommitAbort
+                 TestParallelHumanRegistrationOverlapsIndependentAccountWriter
+                 TestParallelHumanRegistrationRechecksConcurrentInviteRemoval
+                 TestParallelHumanRegistrationRefusesMissingSourceGuard
+                 TestParallelHumanRegistrationMigrationRoundTrip TestParallelHumanRegistrationPreservesPreviousClient
+                 TestParallelHumanRegistrationDoesNotGrantGlobalAdmission TestParallelHumanRegistrationAcrossSchemaChange)
+          log="$RUNNER_TEMP/kaname-parallel-registration.log"
+          go test -count=1 -timeout=6m -v ./internal/repo/kaname/pg -run '^TestParallelHumanRegistration' | tee "$log"
+          for name in "${registration_cases[@]}"; do
+            grep -Fq -- "--- PASS: $name (" "$log"
+          done
+          for profile in gen1-enrolled full; do
+            grep -Fq -- "--- PASS: TestParallelHumanRegistrationIndependentApply/$profile (" "$log"
+            grep -Fq -- "--- PASS: TestParallelHumanRegistrationWaitsBeforeQueuedGlobal/$profile (" "$log"
+          done
+          for pair in old-new new-old old-old new-new queued-before-root live-participant-after-down incomplete unexpected-grant unexpected-behavior; do
+            grep -Fq -- "--- PASS: TestParallelHumanRegistrationOrderTransition/$pair (" "$log"
+          done
+          for phase in cancel-before-commit deferred-40001; do
+            grep -Fq -- "--- PASS: TestParallelHumanRegistrationAfterWinnerCommitAbort/$phase (" "$log"
+          done
+          for version in 20261227060000 current; do
+            grep -Fq -- "--- PASS: TestParallelHumanRegistrationPreservesPreviousClient/$version (" "$log"
+          done
+          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 
       - name: распределение заданий и защита от потерь в PostgreSQL 16
         if: matrix.half == 'keys'
@@ -2270,14 +2300,6 @@ jobs:
                  TestReconcileAttemptsShareAndRecover TestReconcileAttemptsRecoverWithoutNotify
                  TestReconcileAttemptEmptyObjectReceipt
                  TestExpiryAttemptsShareAndFenceWithdrawal TestReconcileAttemptsMigrationRoundTrip
-                 TestParallelHumanRegistrationIndependentApply TestParallelHumanRegistrationSameAddress
-                 TestParallelHumanRegistrationWaitsBeforeQueuedGlobal TestParallelHumanRegistrationOrderTransition
-                 TestParallelHumanRegistrationAfterWinnerCommitAbort
-                 TestParallelHumanRegistrationOverlapsIndependentAccountWriter
-                 TestParallelHumanRegistrationRechecksConcurrentInviteRemoval
-                 TestParallelHumanRegistrationRefusesMissingSourceGuard
-                 TestParallelHumanRegistrationMigrationRoundTrip TestParallelHumanRegistrationPreservesPreviousClient
-                 TestParallelHumanRegistrationDoesNotGrantGlobalAdmission TestParallelHumanRegistrationAcrossSchemaChange
                  TestBindingRegistrationDeltaLeavesFreshCensusForNextGeneration TestBindingRegistrationDeltaMigrationRoundTrip
                  TestBindingRegistrationDeltaKeepsAccountWorkIndependent TestBindingScopedRegistrationDeltaMigrationRoundTrip
                  TestBindingRegistrationDeltaKeepsGlobalAccountWorkIndependent TestBindingRegistrationDeltaKeepsAccountMirrorIndependent
@@ -2307,19 +2329,6 @@ jobs:
           for mode in staged legacy; do
             grep -Fq -- "--- PASS: TestBindingClaimFencesApplication/$mode (" "$log"
             grep -Fq -- "--- PASS: TestExpiryAttemptsShareAndFenceWithdrawal/$mode (" "$log"
-          done
-          for profile in gen1-enrolled full; do
-            grep -Fq -- "--- PASS: TestParallelHumanRegistrationIndependentApply/$profile (" "$log"
-            grep -Fq -- "--- PASS: TestParallelHumanRegistrationWaitsBeforeQueuedGlobal/$profile (" "$log"
-          done
-          for pair in old-new new-old old-old new-new queued-before-root live-participant-after-down incomplete unexpected-grant unexpected-behavior; do
-            grep -Fq -- "--- PASS: TestParallelHumanRegistrationOrderTransition/$pair (" "$log"
-          done
-          for phase in cancel-before-commit deferred-40001; do
-            grep -Fq -- "--- PASS: TestParallelHumanRegistrationAfterWinnerCommitAbort/$phase (" "$log"
-          done
-          for version in 20261227060000 current; do
-            grep -Fq -- "--- PASS: TestParallelHumanRegistrationPreservesPreviousClient/$version (" "$log"
           done
           for count in 1 3 5; do
             grep -Fq -- "--- PASS: TestOAuthQuotaActiveActive/replicas=$count (" "$log"

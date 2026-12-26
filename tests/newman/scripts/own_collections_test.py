@@ -459,7 +459,29 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "BusyRoleDoesNotHoldAdmission", "LostBackendRollsBackProjectionAndReceipt",
                  "UpgradeKeepsPendingAndGrantsRuntime"):
         assert name in verbs["run"]
+    parallel = required("TestParallelHumanRegistrationIndependentApply")
+    assert parallel == verbs and parallel["timeout-minutes"] == 12
+    assert "go test -count=1 -timeout=6m -v ./internal/repo/kaname/pg -run '^TestParallelHumanRegistration'" in parallel["run"]
+    assert 'for name in "${registration_cases[@]}"' in parallel["run"]
+    for name in ("TestParallelHumanRegistrationIndependentApply",
+                 "TestParallelHumanRegistrationSameAddress", "TestParallelHumanRegistrationAcrossSchemaChange",
+                 "TestParallelHumanRegistrationWaitsBeforeQueuedGlobal", "TestParallelHumanRegistrationOrderTransition",
+                 "TestParallelHumanRegistrationAfterWinnerCommitAbort",
+                 "for phase in cancel-before-commit deferred-40001", "TestParallelHumanRegistrationAfterWinnerCommitAbort/$phase (",
+                 "TestParallelHumanRegistrationWaitsBeforeQueuedGlobal/$profile (",
+                 "for pair in old-new new-old old-old new-new queued-before-root live-participant-after-down",
+                 "TestParallelHumanRegistrationOrderTransition/$pair (",
+                 "TestParallelHumanRegistrationOverlapsIndependentAccountWriter",
+                 "TestParallelHumanRegistrationRechecksConcurrentInviteRemoval",
+                 "TestParallelHumanRegistrationMigrationRoundTrip", "TestParallelHumanRegistrationPreservesPreviousClient",
+                 "TestParallelHumanRegistrationDoesNotGrantGlobalAdmission", "TestParallelHumanRegistrationRefusesMissingSourceGuard",
+                 "for profile in gen1-enrolled full",
+                 "TestParallelHumanRegistrationIndependentApply/$profile (",
+                 "TestParallelHumanRegistrationPreservesPreviousClient/$version ("):
+        assert name in parallel["run"]
     postgres = required("TestBindingWorkersActiveActive")
+    assert postgres["timeout-minutes"] == 15 and "-timeout=14m" in postgres["run"]
+    assert "TestParallelHumanRegistration" not in postgres["run"]
     assert postgres["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "TestBindingInventoryProjectWithPendingUsers" in postgres["run"]
     assert "TestBindingOriginalProjectPopulation" in postgres["run"].split("pattern=", 1)[0].split()
@@ -488,21 +510,10 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "TestBindingRegistrationDeltaKeepsProjectMirrorIndependent", "TestBindingScopedRegistrationDeltaMigrationRoundTrip",
                  "TestBindingMirrorLocalityFullRegistrationInvalidatesPreparedFootprint", "TestBindingMirrorPolicyEpochWaitPrecedesFinalClock",
                  "TestReconcileAttemptsShareAndRecover", "TestReconcileAttemptsRecoverWithoutNotify",
-                 "TestReconcileAttemptEmptyObjectReceipt", "TestParallelHumanRegistrationIndependentApply",
-                 "TestParallelHumanRegistrationSameAddress", "TestParallelHumanRegistrationAcrossSchemaChange",
-                 "TestParallelHumanRegistrationWaitsBeforeQueuedGlobal", "TestParallelHumanRegistrationOrderTransition",
-                 "TestParallelHumanRegistrationAfterWinnerCommitAbort",
-                 "for phase in cancel-before-commit deferred-40001", "TestParallelHumanRegistrationAfterWinnerCommitAbort/$phase (",
-                 "TestParallelHumanRegistrationWaitsBeforeQueuedGlobal/$profile (",
-                 "for pair in old-new new-old old-old new-new queued-before-root live-participant-after-down",
-                 "TestParallelHumanRegistrationOrderTransition/$pair (",
-                 "TestParallelHumanRegistrationOverlapsIndependentAccountWriter",
-                 "TestParallelHumanRegistrationRechecksConcurrentInviteRemoval",
-                 "TestParallelHumanRegistrationMigrationRoundTrip", "TestParallelHumanRegistrationPreservesPreviousClient",
-                 "TestParallelHumanRegistrationDoesNotGrantGlobalAdmission", "TestParallelHumanRegistrationRefusesMissingSourceGuard",
+                 "TestReconcileAttemptEmptyObjectReceipt",
                  "TestBindingRegistrationDeltaLeavesFreshCensusForNextGeneration", "TestBindingRegistrationDeltaMigrationRoundTrip",
                  "TestOAuthQuotaActiveActive", "TestOAuthQuotaMigrationAndRuntime", "TestOAuthQuotaRefundAndCleanup",
-                 "TestOAuthQuotaCancellationAndRecovery", "for profile in gen1-enrolled full", "for count in 1 3 5",
+                 "TestOAuthQuotaCancellationAndRecovery", "for count in 1 3 5",
                  "TestExpiryAttemptsShareAndFenceWithdrawal", "TestReconcileAttemptsMigrationRoundTrip"):
         assert name in postgres["run"]
     assert "'--- SKIP:'" in postgres["run"]
