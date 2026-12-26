@@ -7,6 +7,10 @@ on:
         description: The caller has already produced and uploaded the images for this SHA
         type: boolean
         default: false
+      own_invitation_postgres:
+        description: Run the chart-own invitation checks against PostgreSQL in external-csi
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -41,6 +45,7 @@ jobs:
       KANAME_KIND_CLUSTER: kaname-ci-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        id: checkout-source
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -159,3 +164,25 @@ jobs:
       - name: Delete isolated Kubernetes
         if: ${{ always() && env.KUBECONFIG != '' }}
         run: operator/test/kind/platform.sh delete "$KANAME_KIND_CLUSTER" "$KUBECONFIG"
+      # These Docker tests have their own PostgreSQL. Running them after Kind cleanup
+      # keeps their result independent of the infrastructure tests.
+      - name: Set up Go for the invitation PostgreSQL tests
+        id: invitation-go
+        if: ${{ !cancelled() && inputs.own_invitation_postgres && matrix.profile == 'external-csi' && steps.checkout-source.outcome == 'success' }}
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Preload PostgreSQL 16 and Ryuk for the invitation tests
+        id: invitation-images
+        if: ${{ !cancelled() && steps.invitation-go.outcome == 'success' }}
+        run: |
+          bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0
+          df -h "$RUNNER_TEMP"
+      - name: Verify invitation activation during mail and audit delivery on PostgreSQL 16
+        id: invitation-delivery-pg
+        if: ${{ !cancelled() && steps.invitation-images.outcome == 'success' }}
+        timeout-minutes: 20
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+        run: bash .github/scripts/stand-invitation-postgres.sh

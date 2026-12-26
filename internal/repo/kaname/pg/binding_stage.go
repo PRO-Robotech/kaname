@@ -107,10 +107,11 @@ const (
 	bindingStageSweep
 )
 
-// The two periodic workers normally run concurrently. Only a rejected global
-// snapshot needs a turn without a competing publication from the other worker
-// on this replica. Registrations and other replicas can still commit at any time.
-const bindingMaintenanceSlots = 2
+// The two consumers share these slots across regular work and full passes.
+// Every distributed claim uses one slot even when retrying. Waiting for
+// the sibling's slot would stall an independent lease on the same pod.
+// Legacy unqueued sweep/convergence loops still share a retry turn.
+const bindingMaintenanceSlots = seed.BindingConsumerSlots
 
 func (mode bindingStageMode) background() bool {
 	return mode == bindingStageSweep || mode == bindingStageConverge
@@ -120,11 +121,11 @@ func (mode bindingStageMode) retryingGlobalSnapshot(conflict *bindingSnapshotCon
 	return mode.background() && conflict != nil && conflict.accounts == nil
 }
 
-func (mode bindingStageMode) maintenanceWeight(conflict *bindingSnapshotConflict) int64 {
+func (mode bindingStageMode) maintenanceWeight(ctx context.Context, conflict *bindingSnapshotConflict) int64 {
 	if !mode.background() {
 		return 0
 	}
-	if mode.retryingGlobalSnapshot(conflict) {
+	if _, claimed := seed.BindingClaimFromContext(ctx); !claimed && mode.retryingGlobalSnapshot(conflict) {
 		return bindingMaintenanceSlots
 	}
 	return 1
@@ -223,7 +224,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	defer func() { timing.finish(result) }()
 	// Queue BEFORE acquiring a pool connection. The turn covers one snapshot
 	// and its checked apply, never the wait between attempts or the whole pass.
-	if weight := mode.maintenanceWeight(conflict); weight > 0 {
+	if weight := mode.maintenanceWeight(ctx, conflict); weight > 0 {
 		if err := p.maintenance.Acquire(ctx, weight); err != nil {
 			return err
 		}

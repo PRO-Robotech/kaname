@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -202,7 +204,7 @@ func (r *BackfillRunner) runDistributed(ctx context.Context, trigger string) (Ba
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		res, done, err := r.work.ReadBindingPass(ctx, pass)
+		res, done, err := r.readBindingPass(ctx, pass)
 		if err != nil {
 			return BackfillResult{}, err
 		}
@@ -232,4 +234,31 @@ func (r *BackfillRunner) runDistributed(ctx context.Context, trigger string) (Ba
 		case <-tick.C:
 		}
 	}
+}
+
+func (r *BackfillRunner) readBindingPass(ctx context.Context, pass BindingPass) (BackfillResult, bool, error) {
+	res, done, err := r.work.ReadBindingPass(ctx, pass)
+	if err == nil || ctx.Err() != nil || !bindingPassReplyLost(err) {
+		return res, done, err
+	}
+
+	// The observer can lose its connection after committing publication.
+	// Read the same pass once before returning to scheduling. Its CAS
+	// distinguishes a replay from an execution and preserves the census.
+	res, done, readErr := r.work.ReadBindingPass(ctx, pass)
+	if readErr != nil {
+		return BackfillResult{}, false, errors.Join(err, readErr)
+	}
+	if !done {
+		return BackfillResult{}, false, err
+	}
+	return res, true, nil
+}
+
+func bindingPassReplyLost(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var socket *net.OpError
+	return errors.As(err, &socket) && (socket.Op == "read" || socket.Op == "write") && !socket.Timeout()
 }

@@ -33,15 +33,13 @@ type bindingWorkerGate struct {
 	targets map[domain.AccessBindingID]bool
 	entered chan<- bindingWorkerAttempt
 	release <-chan struct{}
-	paused  bool
 }
 
 func (e *bindingWorkerGate) ConvergeBinding(ctx context.Context, id domain.AccessBindingID) error {
 	err := e.Reconciler.ConvergeBinding(ctx, id)
-	if e.paused || !e.targets[id] {
+	if !e.targets[id] {
 		return err
 	}
-	e.paused = true
 	// Stop after the real writer has committed and before the worker acknowledges
 	// its claim. A replay of this work must not emit another copy of the grant.
 	e.entered <- bindingWorkerAttempt{pod: e.pod, id: id, err: err}
@@ -141,10 +139,18 @@ func TestBindingWorkersActiveActive(t *testing.T) {
 	initial := stageSeedGroups(t, r, r.a, 1, "blue")[0]
 	replacement := stageSeedGroups(t, r, r.a, 1, "red")[0]
 	foreign := stageSeedGroups(t, r, r.b, 1, "blue")[0]
-	bindings := []domain.AccessBindingID{
-		stageBinding(t, r, r.a, true),
-		stageBinding(t, r, r.a, true),
-		stageBinding(t, r, r.b, true),
+	const replicas = 3
+	const slots = 2
+	require.Equal(t, slots, seed.BindingConsumerSlots)
+	// Stop every consumer between the real commit and ACK. One pod may
+	// own two distinct attempts, including when both need a takeover.
+	bindings := make([]domain.AccessBindingID, replicas*slots)
+	for i := range bindings {
+		account := r.a
+		if i == len(bindings)-1 {
+			account = r.b
+		}
+		bindings[i] = stageBinding(t, r, account, true)
 	}
 	targets := make(map[domain.AccessBindingID]bool, len(bindings))
 	subjects := make(map[domain.AccessBindingID]string, len(bindings))
@@ -168,8 +174,8 @@ func TestBindingWorkersActiveActive(t *testing.T) {
 	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT count(*) FROM kaname.access_bindings WHERE status='ACTIVE'`).Scan(&inventory))
 	entered := make(chan bindingWorkerAttempt, len(bindings))
 	release := make(chan struct{})
-	workers := make(map[string]*runningBindingWorker, len(bindings))
-	for i := range bindings {
+	workers := make(map[string]*runningBindingWorker, replicas)
+	for i := range replicas {
 		pod := fmt.Sprintf("binding-worker-%d", i)
 		workers[pod] = startBindingWorker(t, r, &bindingWorkerGate{
 			Reconciler: bindingStageEngine(t, r, nil), pod: pod, targets: targets, entered: entered, release: release,
@@ -188,15 +194,18 @@ func TestBindingWorkersActiveActive(t *testing.T) {
 		observerResult <- err
 	}()
 
-	held := make(map[string]domain.AccessBindingID, len(bindings))
+	held := make(map[domain.AccessBindingID]string, len(bindings))
+	counts := make(map[string]int, replicas)
 	var pass string
 	journal := make(map[domain.AccessBindingID][]int64, len(bindings))
 	for range bindings {
 		select {
 		case got := <-entered:
 			require.NoError(t, got.err)
-			require.NotContains(t, held, got.pod)
-			held[got.pod] = got.id
+			require.Contains(t, workers, got.pod)
+			require.NotContains(t, held, got.id)
+			held[got.id] = got.pod
+			counts[got.pod]++
 			row, err := readBindingWorkerReceipt(r, got.id)
 			require.NoError(t, err)
 			require.Equal(t, got.pod, row.holder)
@@ -209,10 +218,13 @@ func TestBindingWorkersActiveActive(t *testing.T) {
 			journal[got.id] = bindingWorkerJournal(t, r, subjects[got.id])
 			require.NotEmpty(t, journal[got.id], "the permission was written before cancellation")
 		case err := <-observerResult:
-			t.Fatalf("the initial P8 observer exited before three independent claims: %v", err)
+			t.Fatalf("the initial P8 observer exited before all six claims: %v", err)
 		case <-ctx.Done():
-			t.Fatal("all three consumers must independently materialize work from the same pass")
+			t.Fatal("all three replicas must independently materialize two items from the same pass")
 		}
+	}
+	for pod := range workers {
+		require.Equal(t, slots, counts[pod], "concurrent claims on %s", pod)
 	}
 
 	first.cancel()
@@ -223,12 +235,15 @@ func TestBindingWorkersActiveActive(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the original pass observer did not cancel")
 	}
-	abandoned := held["binding-worker-0"]
-	before, err := readBindingWorkerReceipt(r, abandoned)
-	require.NoError(t, err)
-	require.Equal(t, "binding-worker-0", before.holder)
-	require.Less(t, before.completed, before.requested)
-	require.Empty(t, before.result)
+	for id, pod := range held {
+		if pod == "binding-worker-0" {
+			before, err := readBindingWorkerReceipt(r, id)
+			require.NoError(t, err)
+			require.Equal(t, pod, before.holder)
+			require.Less(t, before.completed, before.requested)
+			require.Empty(t, before.result)
+		}
+	}
 
 	close(release)
 	result, err := runPass(workers["binding-worker-1"], ctx)
@@ -251,12 +266,12 @@ func TestBindingWorkersActiveActive(t *testing.T) {
 			attempts->-1->'staged' ?& ARRAY['primary_acquire_ns','rr_spool_setup_ns','rr_capture_ns','rr_verify_ns',
 				'before_writer_admission_ns','epoch_guard_ns','writer_prepare_ns','spool_hijack_ns','spool_close_ns']),
 		count(*) FILTER(WHERE recovered AND attempts='[]'::jsonb)
-		FROM kaname.binding_reconcile_observation o WHERE binding_id IN ($1,$2,$3)
-			AND outcome='converged'`, bindings[0], bindings[1], bindings[2]).Scan(&observed, &matching, &measured, &recovered))
-	require.Equal(t, 3, observed, "a cancelled or lost claim is not an ACK")
+		FROM kaname.binding_reconcile_observation o WHERE binding_id=ANY($1::text[])
+			AND outcome='converged'`, bindings).Scan(&observed, &matching, &measured, &recovered))
+	require.Equal(t, len(bindings), observed, "a cancelled or lost claim is not an ACK")
 	require.Equal(t, observed, matching, "each observation and completion are committed by the same ACK")
-	require.Equal(t, 2, measured, "both live workers recorded the actual transaction")
-	require.Equal(t, 1, recovered, "a receipt replay must not fabricate a second lock duration")
+	require.Equal(t, len(bindings)-slots, measured, "both live replicas recorded both transactions")
+	require.Equal(t, slots, recovered, "a receipt replay must not fabricate a second lock duration")
 	// Exercise the same aggregate query as Kind, including a replay after
 	// lost ACK. The replay contributes a queue observation but no new lock.
 	query, err := os.ReadFile("../../../../operator/test/kind/binding-observations.sql")
@@ -274,19 +289,19 @@ func TestBindingWorkersActiveActive(t *testing.T) {
 	require.Equal(t, inventory, totals.Confirmed)
 	require.Zero(t, totals.Unmatched)
 	require.Zero(t, totals.Incomplete)
-	require.Equal(t, 1, totals.Recovered)
+	require.Equal(t, slots, totals.Recovered)
 	require.Equal(t, inventory, totals.Timings["queue_ms"].Count)
 	for _, phase := range []string{"lock_wait_ms", "lock_hold_ms", "apply_ms", "attempt_ms"} {
 		require.GreaterOrEqual(t, totals.Timings[phase].Count, measured, phase)
 	}
-	for pod, id := range held {
+	for id, pod := range held {
 		receipt, err := readBindingWorkerReceipt(r, id)
 		require.NoError(t, err)
 		require.Equal(t, pass, receipt.pass, "the new observer must finish the interrupted pass")
 		require.Equal(t, receipt.requested, receipt.completed)
 		require.EqualValues(t, 1, receipt.successes)
 		require.Equal(t, seed.BindingConvergeOutcomeConverged, receipt.result)
-		if id == abandoned {
+		if pod == "binding-worker-0" {
 			require.NotEqual(t, pod, receipt.pod)
 			require.Contains(t, []string{"binding-worker-1", "binding-worker-2"}, receipt.pod)
 			require.EqualValues(t, 1, receipt.retries)
@@ -321,7 +336,7 @@ func TestBindingWorkersActiveActive(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, awaitOperation(t, ctx, ops, op.ID).Error)
 	}
-	for _, id := range bindings[:2] {
+	for _, id := range bindings[:len(bindings)-1] {
 		require.True(t, ledgerHasTuple(t, ctx, r.runtime, id, "user:"+subjects[id], "v_get", "iam_group:"+initial))
 		require.False(t, ledgerHasTuple(t, ctx, r.runtime, id, "user:"+subjects[id], "v_get", "iam_group:"+replacement))
 	}
@@ -338,4 +353,10 @@ func TestBindingWorkersActiveActive(t *testing.T) {
 		}
 	}, 20*time.Second, 100*time.Millisecond)
 	assertGrants(replacement)
+	// A subsequent successful attempt clears the live failure counter.
+	// Both phases must have succeeded without exhausting a single claim.
+	var failed int
+	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT count(*) FROM kaname.binding_reconcile_observation
+		WHERE outcome='failed'`).Scan(&failed))
+	require.Zero(t, failed, "a later sweep must not hide an exhausted worker")
 }

@@ -191,18 +191,39 @@ def background_sql():
     """
 
 
+ADMISSION_CHECKS = {
+    "p8_report": "b.p8_converged AND b.p8_started_us>0 AND b.p8_finished_us>b.p8_started_us"
+                 " AND b.p8_finished_us<=b.at_us",
+    "sweep_clock": "b.sweep_us BETWEEN 1 AND b.at_us",
+    "sweep_margin": f"b.at_us+{RELEASE_MARGIN_US}<=b.sweep_us+{SWEEP_PERIOD_US}",
+    "p8_margin": f"b.at_us+{RELEASE_MARGIN_US}<=b.p8_started_us+{P8_PERIOD_US}",
+    **{key: f"b.{key}=0" for key in BACKGROUND_QUEUES},
+}
+
+
 def admission_sql():
-    empty = " AND ".join(f"b.{key}=0" for key in BACKGROUND_QUEUES)
-    return f"""b.p8_converged AND b.p8_started_us>0 AND b.p8_finished_us>b.p8_started_us
-        AND b.p8_finished_us<=b.at_us AND b.sweep_us BETWEEN 1 AND b.at_us
-        AND b.at_us+{RELEASE_MARGIN_US}<=least(b.sweep_us+{SWEEP_PERIOD_US}, b.p8_started_us+{P8_PERIOD_US})
-        AND {empty}"""
+    return " AND ".join(f"({clause})" for clause in ADMISSION_CHECKS.values())
 
 
-def ready_for_trial(site, *, deadline):
+def ready_for_trial(site, *, deadline, refusals=None):
     """Admit a trial near a settled sweep and after the last proven P8."""
-    return site.query(f"SELECT to_json({admission_sql()}) FROM ({background_sql()}) b;",
-                      deadline=deadline) is True
+    # Compute all reasons in the same statement as admission. Polling again
+    # for diagnostics could observe a different sweep and consume the budget.
+    reasons = ", ".join(f"'{name}', ({clause}) IS NOT TRUE" for name, clause in ADMISSION_CHECKS.items())
+    response = site.query(f"""SELECT CASE WHEN {admission_sql()} THEN 'true'::json
+        ELSE json_build_object({reasons}) END FROM ({background_sql()}) b;""", deadline=deadline)
+    if response is True:
+        return True
+    if refusals is not None:
+        refusals["samples"] += 1
+        if (type(response) is dict and response.keys() == ADMISSION_CHECKS.keys()
+                and all(type(value) is bool for value in response.values()) and any(response.values())):
+            refusals.update(name for name, blocked in response.items() if blocked)
+            if not response["sweep_margin"] and response["binding_pending"]:
+                refusals["binding_pending_with_sweep_margin"] += 1
+        else:
+            refusals["missing_or_invalid"] += 1
+    return False
 
 
 def outside_work_sql(values):

@@ -1,0 +1,216 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package seed
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/reconcile_outbox"
+	"github.com/stretchr/testify/require"
+)
+
+type bindingConsumerAck struct {
+	id         domain.AccessBindingID
+	generation int64
+	token      string
+	outcome    string
+}
+
+type bindingConsumerAttemptFinish struct {
+	attempt ReconcileAttempt
+	cause   error
+	pending bool
+}
+
+type bindingConsumerProbe struct {
+	BindingWork
+	*fakeNotifyEngine
+
+	pending  chan BindingClaim
+	outbox   chan ReconcileAttempt
+	expiry   chan ReconcileAttempt
+	finished chan bindingConsumerAttemptFinish
+	acked    chan bindingConsumerAck
+	sweeps   atomic.Int32
+
+	started  chan BindingClaim
+	canceled chan domain.AccessBindingID
+	release  map[domain.AccessBindingID]chan struct{}
+}
+
+func (p *bindingConsumerProbe) ClaimBinding(context.Context, time.Duration) (BindingClaim, error) {
+	select {
+	case claim := <-p.pending:
+		return claim, nil
+	default:
+		return BindingClaim{}, nil
+	}
+}
+
+func (p *bindingConsumerProbe) AcknowledgeBinding(_ context.Context, claim BindingClaim, outcome string) (string, error) {
+	p.acked <- bindingConsumerAck{claim.ID, claim.Generation, claim.Token, outcome}
+	return outcome, nil
+}
+
+func (p *bindingConsumerProbe) ScheduleSelectors(context.Context, time.Duration) error {
+	p.sweeps.Add(1)
+	return nil
+}
+
+func (p *bindingConsumerProbe) ClaimReconcileAttempt(context.Context, time.Duration) (ReconcileAttempt, error) {
+	select {
+	case attempt := <-p.outbox:
+		return attempt, nil
+	default:
+		return ReconcileAttempt{}, nil
+	}
+}
+
+func (p *bindingConsumerProbe) ClaimExpiryAttempt(context.Context, time.Duration) (ReconcileAttempt, error) {
+	select {
+	case attempt := <-p.expiry:
+		return attempt, nil
+	default:
+		return ReconcileAttempt{}, nil
+	}
+}
+
+func (p *bindingConsumerProbe) FinishReconcileAttempt(_ context.Context, attempt ReconcileAttempt, cause error, pending bool) (int, error) {
+	p.finished <- bindingConsumerAttemptFinish{attempt, cause, pending}
+	return 0, nil
+}
+
+func (p *bindingConsumerProbe) SweepBinding(ctx context.Context, id domain.AccessBindingID) error {
+	claim, _ := BindingClaimFromContext(ctx)
+	p.started <- claim
+	release := p.release[id]
+	select {
+	case <-release:
+		return nil
+	case <-ctx.Done():
+		p.canceled <- id
+		// Keep the callback in cleanup after cancellation until the test
+		// releases it. Run must join each consumer before returning.
+		<-release
+		return ctx.Err()
+	}
+}
+
+func (p *bindingConsumerProbe) ConvergeBinding(ctx context.Context, id domain.AccessBindingID) error {
+	return p.SweepBinding(ctx, id)
+}
+
+func TestReconcileWorkerDistributedBindingConsumers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		claims := []BindingClaim{
+			{ID: "acb-stalled", Generation: 1, Token: "lease-stalled"},
+			{ID: "acb-pass", Generation: 2, Token: "lease-pass", Pass: "p8"},
+			{ID: "acb-next", Generation: 3, Token: "lease-next"},
+			{ID: "acb-shutdown", Generation: 4, Token: "lease-shutdown"},
+		}
+		probe := &bindingConsumerProbe{
+			fakeNotifyEngine: &fakeNotifyEngine{expired: make(chan domain.AccessBindingID, 2)},
+			pending:          make(chan BindingClaim, len(claims)),
+			outbox:           make(chan ReconcileAttempt, 1),
+			expiry:           make(chan ReconcileAttempt, 1),
+			finished:         make(chan bindingConsumerAttemptFinish, 2),
+			acked:            make(chan bindingConsumerAck, len(claims)),
+			started:          make(chan BindingClaim, len(claims)),
+			canceled:         make(chan domain.AccessBindingID, len(claims)),
+			release:          make(map[domain.AccessBindingID]chan struct{}, len(claims)),
+		}
+		unblock := make(map[domain.AccessBindingID]func(), len(claims))
+		for _, claim := range claims {
+			probe.pending <- claim
+			release := make(chan struct{})
+			probe.release[claim.ID] = release
+			unblock[claim.ID] = sync.OnceFunc(func() { close(release) })
+		}
+
+		notifyOutbox := make(chan struct{})
+		const sweepInterval = time.Second
+		worker := NewReconcileWorker(probe, nil, ReconcileWorkerConfig{
+			Work:           probe,
+			BindingTimeout: time.Hour,
+			SweepInterval:  sweepInterval,
+			DrainInterval:  time.Hour,
+			Notify:         sweepNotifyWatcher{firstBinding: notifyOutbox, delivered: make(chan struct{})},
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer func() {
+			cancel()
+			for _, release := range unblock {
+				release()
+			}
+		}()
+		done := make(chan error, 1)
+		go func() { done <- worker.Run(ctx) }()
+
+		synctest.Wait()
+		require.Len(t, probe.started, 2, "two independent bindings must enter apply on one replica")
+		require.ElementsMatch(t, []domain.AccessBindingID{claims[0].ID, claims[1].ID},
+			[]domain.AccessBindingID{(<-probe.started).ID, (<-probe.started).ID})
+		require.Len(t, probe.pending, 2, "the third binding must stay unleased while both consumers are occupied")
+		require.Empty(t, probe.acked)
+		require.EqualValues(t, 1, probe.sweeps.Load(), "one scheduler runs on startup")
+
+		outbox := ReconcileAttempt{
+			Event: reconcile_outbox.Event{ID: 7, ObjectType: "compute.instance", ObjectID: "instance-notified", EventType: reconcile_outbox.EventUpsert},
+			Token: "lease-outbox",
+		}
+		expiry := ReconcileAttempt{Expiry: "acb-expired", Token: "lease-expiry"}
+		probe.outbox <- outbox
+		probe.expiry <- expiry
+		close(notifyOutbox)
+		synctest.Wait()
+		require.Equal(t, []string{"compute.instance:instance-notified"}, probe.objects)
+		require.Len(t, probe.finished, 1, "outbox receipt must finish while both bindings wait")
+		require.Equal(t, bindingConsumerAttemptFinish{attempt: outbox}, <-probe.finished)
+
+		// Advance only the synctest clock to drive the periodic expiry and sweep.
+		<-time.After(sweepInterval)
+		synctest.Wait()
+		require.Len(t, probe.expired, 1)
+		require.Equal(t, expiry.Expiry, <-probe.expired)
+		require.Len(t, probe.finished, 1, "expiry receipt must finish while both bindings wait")
+		require.Equal(t, bindingConsumerAttemptFinish{attempt: expiry}, <-probe.finished)
+		require.EqualValues(t, 2, probe.sweeps.Load(), "one scheduler runs per tick")
+		require.Len(t, probe.pending, 2, "the third binding stays unleased across background progress")
+
+		for i := 1; i <= 2; i++ {
+			claim := claims[i]
+			unblock[claim.ID]()
+			synctest.Wait()
+			require.Len(t, probe.acked, 1, "independent binding must finish while the first is stalled")
+			require.Equal(t, bindingConsumerAck{claim.ID, claim.Generation, claim.Token, BindingConvergeOutcomeConverged}, <-probe.acked)
+			require.Len(t, probe.started, 1)
+			require.Equal(t, claims[i+1].ID, (<-probe.started).ID)
+		}
+
+		cancel()
+		synctest.Wait()
+		require.Len(t, probe.canceled, 2)
+		require.ElementsMatch(t, []domain.AccessBindingID{claims[0].ID, claims[3].ID},
+			[]domain.AccessBindingID{<-probe.canceled, <-probe.canceled})
+		require.Empty(t, done, "Run must wait for both canceled consumers to clean up")
+
+		unblock[claims[0].ID]()
+		synctest.Wait()
+		require.Empty(t, done, "Run must still wait for the second canceled consumer")
+		require.Empty(t, probe.acked, "canceled work must not be acknowledged")
+
+		unblock[claims[3].ID]()
+		synctest.Wait()
+		require.Len(t, done, 1, "Run must return once both consumers stop")
+		require.NoError(t, <-done)
+		require.Empty(t, probe.acked, "neither canceled claim may be acknowledged")
+		require.Empty(t, probe.started)
+	})
+}

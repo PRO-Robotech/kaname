@@ -38,9 +38,10 @@ var _ seed.BindingWork = (*BindingWorkQueue)(nil)
 
 // A new generation can join pending work during a cooldown. Retain the time
 // set by the failed acknowledgement, including its place in the ready queue
-// once that time has passed.
-const bindingEnqueueAvailableAt = `CASE WHEN w.completed<w.requested AND w.failures>0
-        THEN w.available_at ELSE least(w.available_at,statement_timestamp()) END`
+// once that time has passed. A new request after completion must not
+// inherit an old deadline and jump ahead of an already waiting job.
+const bindingEnqueueAvailableAt = `CASE WHEN w.completed=w.requested THEN statement_timestamp()
+        WHEN w.failures>0 THEN w.available_at ELSE least(w.available_at,statement_timestamp()) END`
 
 func (q *BindingWorkQueue) RequestBinding(ctx context.Context, id domain.AccessBindingID, event int64) error {
 	// Event IDs are allocated before commit. Even a smaller ID may be new,
@@ -162,34 +163,119 @@ func pruneBindingHistory(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func (q *BindingWorkQueue) ClaimBinding(ctx context.Context, lease time.Duration) (seed.BindingClaim, error) {
-	var c seed.BindingClaim
-	err := q.pool.QueryRow(ctx, `WITH candidate AS (
-        SELECT binding_id FROM kaname.binding_reconcile_work
-         WHERE completed<requested AND available_at<=statement_timestamp()
-         AND (lease_until IS NULL OR lease_until<=statement_timestamp())
-         ORDER BY available_at,queued_at,binding_id
-         LIMIT 1 FOR UPDATE SKIP LOCKED)
-        UPDATE kaname.binding_reconcile_work w SET
+// Non-anchor and nested group selectors read a ledger that even a local
+// group publication can invalidate. Prefer separate turns for those jobs.
+// This is a scheduling hint. It does not prove that the snapshot can be
+// reused. The authority writer still validates the actual dependencies.
+const bindingGroupScopeSQL = `SELECT bool_or(s.arm<>'anchor' OR s.container_type IS NOT NULL) AS wide
+    FROM kaname.access_bindings b
+    JOIN kaname.role_rule_selectors s ON s.role_id=b.role_id
+    WHERE b.id=w.binding_id AND b.status='ACTIVE'
+      AND (w.lease_generation IS NULL OR w.applied_generation IS DISTINCT FROM w.lease_generation)
+    HAVING bool_or(s.object_types @> ARRAY['iam.group']::text[])
+        OR EXISTS (SELECT FROM kaname.access_binding_target_members m
+                    WHERE m.binding_id=w.binding_id AND m.object_type='iam.group')`
+
+// Lock only the oldest *unlocked* runnable row before consulting selectors.
+// An uncommitted enqueue cannot block the next account. A busy census
+// yields to jobs outside the group ledger, including receipt recovery.
+// Both queries keep the original due index and skip locked queue rows.
+const bindingDueSQL = `SELECT w.* FROM kaname.binding_reconcile_work w
+    WHERE w.completed<w.requested AND w.available_at<=statement_timestamp()
+      AND (w.lease_until IS NULL OR w.lease_until<=statement_timestamp())`
+const bindingDueOrderSQL = ` ORDER BY w.available_at,w.queued_at,w.binding_id
+    LIMIT 1 FOR UPDATE OF w SKIP LOCKED`
+
+const bindingCandidateSQL = `WITH head AS MATERIALIZED (` + bindingDueSQL + bindingDueOrderSQL + `)
+    SELECT w.binding_id,g.wide,CASE
+        WHEN g.wide IS NULL THEN true
+        WHEN g.wide THEN pg_try_advisory_xact_lock(hashtextextended('kaname.binding_reconcile_work/iam.group',0))
+        ELSE pg_try_advisory_xact_lock_shared(hashtextextended('kaname.binding_reconcile_work/iam.group',0))
+    END FROM head w LEFT JOIN LATERAL (` + bindingGroupScopeSQL + `) g ON true`
+
+const bindingUnrelatedSQL = `SELECT binding_id FROM (` + bindingDueSQL + `
+    AND w.binding_id<>$1 AND (` + bindingGroupScopeSQL + `) IS NULL` + bindingDueOrderSQL + `) other`
+
+// The try-lock covers the handoff only. Read active leases in a new READ
+// COMMITTED statement. A published receipt stops competing before its ACK.
+// A wide selector looks for any unpublished job using the group ledger.
+const bindingActivePeerSQL = `w.completed<w.requested AND w.lease_until>statement_timestamp()
+      AND w.applied_generation IS DISTINCT FROM w.lease_generation`
+
+const bindingAnyGroupPeerSQL = `SELECT EXISTS (
+    SELECT FROM kaname.binding_reconcile_work w
+    WHERE ` + bindingActivePeerSQL + ` AND (` + bindingGroupScopeSQL + `) IS NOT NULL)`
+
+// In the usual anchor-only case a negative lookup should not visit every
+// pending binding. Drive it from the smaller set of non-anchor roles and
+// probe the queue by primary key. A role can read groups on a different
+// rule from the one which makes the census wide.
+const bindingWidePeerSQL = `WITH wide_roles AS MATERIALIZED (
+    SELECT DISTINCT role_id FROM kaname.role_rule_selectors
+    WHERE arm<>'anchor' OR container_type IS NOT NULL
+)
+SELECT EXISTS (
+    SELECT FROM wide_roles r
+    CROSS JOIN LATERAL (
+        SELECT b.id FROM kaname.access_bindings b
+        WHERE b.role_id=r.role_id AND b.status='ACTIVE' OFFSET 0
+    ) binding
+    WHERE (SELECT (` + bindingGroupScopeSQL + `) IS TRUE
+           FROM kaname.binding_reconcile_work w
+           WHERE w.binding_id=binding.id AND ` + bindingActivePeerSQL + `))`
+
+const bindingLeaseSQL = `UPDATE kaname.binding_reconcile_work w SET
            lease_token=gen_random_uuid(),
            lease_generation=CASE WHEN w.lease_token IS NOT NULL AND w.lease_generation>w.completed
                                  THEN w.lease_generation ELSE w.requested END,
            holder=$1,claimed_at=clock_timestamp(),
            recoveries=w.recoveries+(w.lease_token IS NOT NULL)::int,
            lease_until=clock_timestamp()+$2::interval
-        FROM candidate WHERE candidate.binding_id=w.binding_id
+        WHERE w.binding_id=$3 AND w.completed<w.requested AND w.available_at<=statement_timestamp()
+          AND (w.lease_until IS NULL OR w.lease_until<=statement_timestamp())
         RETURNING w.binding_id,w.lease_generation,w.lease_token::text,
           CASE WHEN w.pass_result IS NULL AND w.pass_id IS NOT NULL AND
                (w.lease_generation=w.requested OR EXISTS (
                     SELECT FROM kaname.binding_reconcile_census c WHERE c.pass_id=w.pass_id
                     AND c.binding_id=w.binding_id AND c.generation<=w.lease_generation))
                THEN w.pass_id::text ELSE '' END,
-          CASE WHEN w.applied_generation=w.lease_generation THEN w.applied_result ELSE '' END`,
-		q.worker, lease).Scan(&c.ID, &c.Generation, &c.Token, &c.Pass, &c.Applied)
+          CASE WHEN w.applied_generation=w.lease_generation THEN w.applied_result ELSE '' END`
+
+func (q *BindingWorkQueue) ClaimBinding(ctx context.Context, lease time.Duration) (seed.BindingClaim, error) {
+	var c seed.BindingClaim
+	err := pgx.BeginTxFunc(ctx, q.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		var candidate string
+		var wide *bool
+		var admitted bool
+		if err := tx.QueryRow(ctx, bindingCandidateSQL).Scan(&candidate, &wide, &admitted); err != nil {
+			return err
+		}
+		if admitted && wide != nil {
+			peers := bindingWidePeerSQL
+			if *wide {
+				peers = bindingAnyGroupPeerSQL
+			}
+			var busy bool
+			if err := tx.QueryRow(ctx, peers).Scan(&busy); err != nil {
+				return err
+			}
+			admitted = !busy
+		}
+		if !admitted {
+			if err := tx.QueryRow(ctx, bindingUnrelatedSQL, candidate).Scan(&candidate); err != nil {
+				return err
+			}
+		}
+		return tx.QueryRow(ctx, bindingLeaseSQL, q.worker, lease, candidate).
+			Scan(&c.ID, &c.Generation, &c.Token, &c.Pass, &c.Applied)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return seed.BindingClaim{}, nil
 	}
-	return c, err
+	if err != nil {
+		return seed.BindingClaim{}, err
+	}
+	return c, nil
 }
 
 func (q *BindingWorkQueue) RenewBinding(ctx context.Context, c seed.BindingClaim, lease time.Duration) (bool, error) {
@@ -366,16 +452,31 @@ func (q *BindingWorkQueue) StartBindingPass(ctx context.Context, trigger string,
 }
 
 func (q *BindingWorkQueue) ReadBindingPass(ctx context.Context, p seed.BindingPass) (res seed.BackfillResult, done bool, err error) {
-	// Any observer may finish. Exactly one publishes the census.
-	var current bool
+	// The work index can find one candidate without scanning the census.
+	// Fast-return only for a known pending member of this active pass. All
+	// decisions to publish or read a result still use the full census.
+	var current, pending bool
 	var failed []string
-	err = q.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM kaname.binding_reconcile_schedule WHERE kind='converge'
-         AND pass_id=$1::uuid AND finished_at IS NULL),count(*),
+	err = q.pool.QueryRow(ctx, `WITH active AS MATERIALIZED (
+         SELECT size FROM kaname.binding_reconcile_schedule
+         WHERE kind='converge' AND pass_id=$1::uuid AND finished_at IS NULL
+       ), pending AS MATERIALIZED (
+         SELECT EXISTS(
+           SELECT FROM active
+           CROSS JOIN LATERAL (
+             SELECT binding_id FROM kaname.binding_reconcile_work
+             WHERE pass_id=$1::uuid AND pass_result IS NULL LIMIT 1
+           ) w
+           JOIN kaname.binding_reconcile_census c ON c.pass_id=$1::uuid AND c.binding_id=w.binding_id
+           WHERE active.size=$2 AND active.size>0 AND c.result IS NULL
+         ) AS found
+       )
+       SELECT EXISTS(SELECT FROM active),(SELECT found FROM pending),count(*),
          count(*) FILTER (WHERE result='converged'),count(*) FILTER (WHERE result='deferred'),
          coalesce(array_agg(binding_id ORDER BY binding_id) FILTER (WHERE result='failed'),ARRAY[]::text[])
-         FROM kaname.binding_reconcile_census WHERE pass_id=$1::uuid`, p.ID).
-		Scan(&current, &res.BindingsExamined, &res.BindingsReconciled, &res.BindingsDeferred, &failed)
-	if err != nil {
+       FROM kaname.binding_reconcile_census WHERE pass_id=$1::uuid AND NOT (SELECT found FROM pending)`, p.ID, p.Size).
+		Scan(&current, &pending, &res.BindingsExamined, &res.BindingsReconciled, &res.BindingsDeferred, &failed)
+	if err != nil || pending {
 		return seed.BackfillResult{}, false, err
 	}
 	if res.BindingsExamined != p.Size {

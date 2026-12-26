@@ -254,7 +254,7 @@ measure_binding_throughput() {
 		ports[$tag]=$(forward_current_port "$tag") && [[ -n "${ports[$tag]}" ]] ||
 			unmet "не определён действующий локальный порт $tag"
 	done
-	product binding-throughput
+	product binding-throughput || exit 76
 	# Scaling can replace every API Pod behind the endpoints already written to Newman.
 	select_api_pod
 	read_process_config
@@ -283,7 +283,7 @@ seed_stored_value() {
 	# Four fresh users now own four projects. The mail fixture below
 	# registers a fifth, changing the exact population of regression kaname#1262.
 	if [[ ${KANAME_BINDING_LOAD:-false} = true ]]; then
-		python3 -B "$ROOT/operator/test/kind/binding-baseline.py"
+		python3 -B "$ROOT/operator/test/kind/binding-baseline.py" || exit 76
 		measure_binding_throughput
 	fi
 	python3 "$FIXTURES/seed_mail_pace.py" \

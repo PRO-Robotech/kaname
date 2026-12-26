@@ -4,6 +4,7 @@
 
 """Test AA-11 recomputation against private cohort and resource evidence."""
 
+from collections import Counter
 from copy import deepcopy
 import importlib.util
 import json
@@ -153,6 +154,26 @@ class BindingCohortTest(unittest.TestCase):
                 site.query.return_value = response
                 self.assertIs(cohort.ready_for_trial(site, deadline=190), response is True)
                 site.query.assert_called_once_with(mock.ANY, deadline=190)
+
+    def test_admission_counts_every_blocker_in_one_query_without_identifiers(self):
+        site = mock.Mock()
+        clear = dict.fromkeys(cohort.ADMISSION_CHECKS, False)
+        site.query.side_effect = [
+            clear | {"binding_pending": True, "binding_claims": True},
+            clear | {"binding_pending": True, "sweep_margin": True},
+            clear | {"p8_report": True, "selector_pending": True},
+            clear | {"private-field": "private-value"}, None, True,
+        ]
+        refusals = Counter()
+        result = [cohort.ready_for_trial(site, deadline=190, refusals=refusals) for _ in range(6)]
+        self.assertEqual(result, [False] * 5 + [True])
+        self.assertEqual(site.query.call_count, 6)
+        self.assertEqual(refusals, {"samples": 5, "binding_pending": 2, "binding_claims": 1,
+                                    "binding_pending_with_sweep_margin": 1, "sweep_margin": 1,
+                                    "p8_report": 1, "selector_pending": 1, "missing_or_invalid": 2})
+        for call in site.query.call_args_list:
+            self.assertEqual(call.kwargs, {"deadline": 190})
+            self.assertIn(cohort.admission_sql(), call.args[0])
 
     def test_recomputes_nine_trials_and_redacts_private_values(self):
         inputs = evidence()

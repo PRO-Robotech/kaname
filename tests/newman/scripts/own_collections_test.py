@@ -624,14 +624,30 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "TestParallelHumanRegistration" not in postgres["run"]
     assert postgres["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "TestBindingInventoryProjectWithPendingUsers" in postgres["run"]
-    assert "TestBindingOriginalProjectPopulation" in postgres["run"].split("pattern=", 1)[0].split()
+    cadence = postgres["run"].split("cadence=(", 1)[1].split("cases=(", 1)[0]
+    for expected in ("TestReconcileWorkerDistributedBindingConsumers", "TestSharedBindingCadenceSurvivesReplacement",
+                     "TestSharedBindingCadenceUsesLastStartWhenFasterReplicaLeaves", "TestBindingPassReadChecksPublicationAfterLostReply",
+                     "TestSharedBindingCadenceDoesNotAccumulatePassesWhileObserversWait",
+                     "TestSharedBindingCadenceRetriesInfrastructureFailures", "TestSharedBindingCadenceKeepsDeadlineAfterFailedReport",
+                     "TestSharedBindingCadenceObservesAnOverduePass", "TestConvergeLoop_RepeatsThePassWithoutRestart"):
+        assert expected in cadence.split(")", 1)[0].split()
+    assert 'echo "${cadence[*]}"' in cadence
+    assert './internal/apps/kaname/seed -run "^($seed_pattern)$"' in cadence
+    assert 'for name in "${cadence[@]}"' in cadence and '--- PASS: $name (' in cadence
+    assert "if grep -Fq -- '--- SKIP:'" in cadence
+    pg_cases = postgres["run"].split("cases=(", 1)[1].split(")", 1)[0].split()
+    assert "TestBindingOriginalProjectPopulation" in pg_cases
     for expected in ("TestBindingStageSurvivesReplicaStartup", "TestBindingStageForeignSelectorAppendInvalidatesLocalScope",
+                     "TestBindingStageRetryLimits", "TestBindingStageClaimRetryUsesOneSlot", "TestBindingStageRetryWaitsWithoutConnection",
+                     "TestBindingWorkersIndependentSnapshots", "TestBindingGroupClaimOrder", "TestBindingGroupPublicationProgress",
+                     "TestBindingPassPollingUsesIndexedPendingMember",
+                     "TestBindingPassScheduleReusesPrimaryDeadlineAcrossReplicas", "TestBindingPassScheduleReadDoesNotWaitForPlanner",
                      "TestBindingWorkEventPreservesFailureCooldown", "TestBindingWorkPassPreservesFailureCooldown",
                      "TestBindingDependentProgressAfterRetryExhaustion",
                      "TestBindingTimerRecordsOnlyAllowlistedErrorCategories", "TestBindingFailureObservationCategories",
                      "TestBindingObservationEvidenceIntegrity",
                      "TestBindingStageCleanupWriter", "TestBindingStageCleanupSavepoint"):
-        assert expected in postgres["run"].split("pattern=", 1)[0].split()
+        assert expected in pg_cases
     assert "for pass in sweep converge" in postgres["run"]
     assert "--- PASS: TestBindingOriginalProjectPopulation/$pass (" in postgres["run"]
     for name in ("TestActiveActiveInventoryCoversRuntimeWiring", "TestBindingCompletionCoversOnlyCommittedRange",
@@ -706,6 +722,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "--deleted-binding-state" in distribution and "drain.before_scale(site, deleted_binding=" in active
     [seed] = [s for s in steps if ".github/scripts/stand-operator.sh seed-stored-value" in s.get("run", "")]
     assert not seed.get("if") and not seed.get("continue-on-error")
+    assert 'binding-baseline.py" || exit 76' in fixture and "product binding-throughput || exit 76" in fixture
+    assert "76)" in seed["run"] and "Сверка и скорость пересчёта привязок" in seed["run"]
     entry = required("python3 -B operator/test/kind/binding-baseline.py --entry", "entry")
     assert entry["run"].splitlines() == [".github/scripts/stand-operator.sh verify-binding-convergence",
                                          "python3 -B operator/test/kind/binding-baseline.py --entry"]
@@ -843,14 +861,87 @@ def test_role_outputs_reject_partial_ci(own_job, change):
         required_role_output_step(job)
 
 
-def required_invitation_step(job):
-    matches = [s for s in job["steps"] if s.get("id") == "invitation-delivery-pg"]
-    assert len(matches) == 1
-    step = matches[0]
-    assert step.get("if") == "matrix.half == 'entry'"
-    assert not step.get("continue-on-error")
-    assert step["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
-    body = step["run"].strip().splitlines()
+INVITATION_SCRIPT = ".github/scripts/stand-invitation-postgres.sh"
+INVITATION_STEP = "invitation-delivery-pg"
+
+
+@pytest.fixture(scope="module")
+def invitation_workflows():
+    workflows = ROOT / ".github/workflows"
+    return tuple(yaml.safe_load((workflows / name).read_text())
+                 for name in ("e2e-newman.yml", "kaname-operator-e2e.yml"))
+
+
+def required_invitation_routes(newman, operator):
+    jobs = newman["jobs"]
+    own = jobs["chart-own"]
+    caller = jobs["operator-kind"]
+    selected = "contains(fromJSON(needs.changes.outputs.jobs || '[]'), '{}')"
+    full = "needs.changes.outputs.full == 'true'"
+    dispatch = "inputs.operator_only"
+    for job, name in ((own, "chart-own"), (caller, "operator-kind")):
+        assert job["needs"] == ["changes", "operator-images"]
+        assert job["if"] == (
+            "${{ !cancelled() && needs.operator-images.result == 'success' && ("
+            f"{dispatch} || (needs.changes.result == 'success' && ({full} || {selected.format(name)}))) }}}}"
+        )
+    assert caller["uses"] == "./.github/workflows/kaname-operator-e2e.yml"
+    assert caller["with"]["own_invitation_postgres"] == (
+        f"${{{{ {dispatch} || {full} || {selected.format('chart-own')} }}}}"
+    )
+    events = operator.get("on", operator.get(True))
+    call_input = events["workflow_call"]["inputs"]["own_invitation_postgres"]
+    assert call_input["type"] == "boolean" and call_input["default"] is False
+    assert not events["workflow_dispatch"]
+
+    kind = operator["jobs"]["kubernetes"]
+    assert kind["if"] == "${{ !cancelled() && (inputs.images_ready || needs.build.result == 'success') }}"
+    assert kind["timeout-minutes"] == 80
+    steps = kind["steps"]
+    invitation_steps = []
+    for job in (own, kind):
+        matches = [step for step in job["steps"] if step.get("id") == INVITATION_STEP
+                   or INVITATION_SCRIPT in step.get("run", "")]
+        assert len(matches) == 1
+        [step] = matches
+        assert step["id"] == INVITATION_STEP
+        assert step["run"] == f"bash {INVITATION_SCRIPT}"
+        assert step["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
+        assert step["timeout-minutes"] == 20 and not step.get("continue-on-error")
+        invitation_steps.append(step)
+
+    fallback, receiver = invitation_steps
+    assert fallback["if"] == (
+        "${{ matrix.half == 'entry' && !inputs.operator_only && needs.changes.outputs.full != 'true' && "
+        "!contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'operator-kind') }}"
+    )
+    [registration] = [step for step in own["steps"] if step.get("id") == "registration-and-locks"]
+    assert own["steps"].index(registration) < own["steps"].index(fallback)
+
+    [checkout] = [step for step in steps if step.get("id") == "checkout-source"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["ref"] == "${{ github.sha }}" and not checkout.get("if")
+    [go] = [step for step in steps if step.get("id") == "invitation-go"]
+    assert go["if"] == (
+        "${{ !cancelled() && inputs.own_invitation_postgres && matrix.profile == 'external-csi' && "
+        "steps.checkout-source.outcome == 'success' }}"
+    )
+    assert go["uses"].startswith("actions/setup-go@")
+    assert go["with"] == {"go-version-file": "go.mod", "cache": False}
+    [images] = [step for step in steps if step.get("id") == "invitation-images"]
+    assert images["if"] == "${{ !cancelled() && steps.invitation-go.outcome == 'success' }}"
+    assert images["run"].splitlines()[0] == (
+        "bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0"
+    )
+    [cleanup] = [step for step in steps if "operator/test/kind/platform.sh delete" in step.get("run", "")]
+    assert receiver["if"] == "${{ !cancelled() && steps.invitation-images.outcome == 'success' }}"
+    assert all(not step.get("continue-on-error") for step in (checkout, go, images))
+    assert steps.index(cleanup) < steps.index(go) < steps.index(images) < steps.index(receiver)
+    return fallback, receiver, go, images
+
+
+def required_invitation_program(program):
+    body = program.split("\n\n", 1)[1].strip().splitlines()
     assert body[:3] == ["set -euo pipefail", "umask 077",
                         "python3 -B -m unittest discover -s tests/newman/scripts -p invitation_cases_test.py"]
     assert body[-4:] == [
@@ -859,18 +950,19 @@ def required_invitation_step(job):
         'go test -count=1 -timeout=17m -json ./internal/repo/kaname/pg -run "$pattern" |',
         '  python3 tests/newman/scripts/invitation_cases.py',
     ]
-    assert 'go test -count=1 -timeout=3m -v "$pkg" -run "^($pattern)$" >"$log" 2>&1' in step["run"]
+    assert 'go test -count=1 -timeout=3m -v "$pkg" -run "^($pattern)$" >"$log" 2>&1' in program
+    assert 'grep -Fq -- "--- PASS: $name (" "$log"' in program and "'--- SKIP:'" in program
     assert any("TestHumanAdmissionCeremonyChainRejectsBypasses TestPersonalBootstrapDeadlineRequiresClockAndRollback" in line
                for line in body if line.startswith("check_unit ./internal/repo/kaname/pg "))
     assert any("TestAdmissionUseCasesPreserveTerminalOutcome TestRecovery_A458_InvalidInvitationRollsTheClaimBackAndKeepsTheCode TestConfirmVerificationQueuesInvitedOwnerBeforeCommit" in line
                for line in body if line.startswith("check_unit ./internal/apps/kaname/api/humansession "))
-    assert "check_unit ./cmd/kaname TestHookLaneLeavesReconciliationToTheQueue" in step["run"]
-    assert "TestAsyncHookLaneGateRejectsReintroducedReconciliation TestQueuedBindingSizeWiringRejectsAMuteWorker" in step["run"]
-    return step
+    assert "check_unit ./cmd/kaname TestHookLaneLeavesReconciliationToTheQueue" in program
+    assert "TestAsyncHookLaneGateRejectsReintroducedReconciliation TestQueuedBindingSizeWiringRejectsAMuteWorker" in program
 
 
-def test_invitation_delivery_uses_original_jobs(own_job):
-    required_invitation_step(own_job)
+def test_invitation_delivery_uses_original_jobs(invitation_workflows):
+    required_invitation_routes(*invitation_workflows)
+    required_invitation_program((ROOT / INVITATION_SCRIPT).read_text())
     workflows = ROOT / ".github/workflows"
     build = yaml.safe_load((workflows / "kaname-operator-images.yml").read_text())
     steps = build["jobs"]["build"]["steps"]
@@ -879,7 +971,7 @@ def test_invitation_delivery_uses_original_jobs(own_job):
     for name in ("port-forward-test.sh", "pg-invitation-test.sh", "invitation-image-test.sh", "previous-image.sh build invitation"):
         [step] = [s for s in steps if f"bash operator/test/kind/{name}" in s.get("run", "").splitlines()]
         assert not step.get("if") and not step.get("continue-on-error")
-    kind = yaml.safe_load((workflows / "kaname-operator-e2e.yml").read_text())
+    _, kind = invitation_workflows
     [transition] = [s for s in kind["jobs"]["kubernetes"]["steps"]
                     if "operator/test/kind/product.sh invitation-upgrade" in s.get("run", "")]
     assert transition["env"]["KANAME_INVITATION_PRODUCT_SHA"] == sha
@@ -890,24 +982,37 @@ def test_invitation_delivery_uses_original_jobs(own_job):
     ]
 
 
-@pytest.mark.parametrize("change", ["disabled", "continue", "gone", "no-pipefail", "wrong-filter", "no-report"])
-def test_invitation_wiring_rejects_incomplete_runs(own_job, change):
-    job = deepcopy(own_job)
-    step = required_invitation_step(job)
-    if change == "disabled":
-        step["if"] += " && false"
-    elif change == "continue":
-        step["continue-on-error"] = True
-    elif change == "gone":
-        job["steps"].remove(step)
-    elif change == "no-pipefail":
-        step["run"] = step["run"].replace("set -euo pipefail", "true")
-    elif change == "wrong-filter":
-        step["run"] = step["run"].replace(' -run "$pattern"', " -run '^TestNonexistent$'")
-    else:
-        step["run"] = step["run"].replace("  python3 tests/newman/scripts/invitation_cases.py", "  cat")
+@pytest.mark.parametrize("target, key, value", [
+    ("fallback", "if", "${{ false }}"),
+    ("fallback", "if", "matrix.half == 'entry'"),
+    ("fallback", "run", "true"),
+    ("receiver", "if", "${{ false }}"),
+    ("receiver", "continue-on-error", True),
+    ("receiver", "env", {"KANAME_REQUIRE_INTEGRATION": "0"}),
+    ("go", "if", "${{ inputs.own_invitation_postgres }}"),
+    ("go", "with", {"go-version-file": "operator/go.mod", "cache": False}),
+    ("images", "run", "true"),
+    ("caller", "own_invitation_postgres", False),
+])
+def test_invitation_wiring_rejects_incomplete_runs(invitation_workflows, target, key, value):
+    newman, operator = deepcopy(invitation_workflows)
+    fallback, receiver, go, images = required_invitation_routes(newman, operator)
+    targets = dict(fallback=fallback, receiver=receiver, go=go, images=images,
+                   caller=newman["jobs"]["operator-kind"]["with"])
+    targets[target][key] = value
     with pytest.raises(AssertionError):
-        required_invitation_step(job)
+        required_invitation_routes(newman, operator)
+
+
+@pytest.mark.parametrize("old, new", [
+    ("set -euo pipefail", "true"),
+    (' -run "$pattern"', " -run '^TestNonexistent$'"),
+    ("  python3 tests/newman/scripts/invitation_cases.py", "  cat"),
+])
+def test_invitation_program_rejects_incomplete_runs(old, new):
+    program = (ROOT / INVITATION_SCRIPT).read_text()
+    with pytest.raises(AssertionError):
+        required_invitation_program(program.replace(old, new))
 
 
 def required_binding_verification_step(job):

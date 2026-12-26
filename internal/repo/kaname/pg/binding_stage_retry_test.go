@@ -8,6 +8,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/semaphore"
 )
@@ -23,10 +24,25 @@ func TestBindingStageRetryLimits(t *testing.T) {
 			} else if conflict == global {
 				limit, weight = 4, 2
 			}
-			require.Equal(t, weight, mode.maintenanceWeight(conflict))
+			require.Equal(t, weight, mode.maintenanceWeight(t.Context(), conflict))
+			claimed := seed.WithBindingClaim(t.Context(), seed.BindingClaim{ID: "current"})
+			require.Equal(t, min(weight, 1), mode.maintenanceWeight(claimed, conflict))
 			require.True(t, mode.canAttempt(limit-1, conflict))
 			require.False(t, mode.canAttempt(limit, conflict))
 		}
+	}
+}
+
+func TestBindingStageClaimRetryUsesOneSlot(t *testing.T) {
+	ctx := seed.WithBindingClaim(t.Context(), seed.BindingClaim{ID: "current"})
+	for _, mode := range []bindingStageMode{bindingStageSweep, bindingStageConverge} {
+		slots := semaphore.NewWeighted(bindingMaintenanceSlots)
+		require.True(t, slots.TryAcquire(1), "independent snapshot is paused")
+		weight := mode.maintenanceWeight(ctx, &bindingSnapshotConflict{})
+		require.True(t, slots.TryAcquire(weight), "the retry must make progress before its sibling releases")
+		require.False(t, slots.TryAcquire(1), "a third attempt cannot enter")
+		slots.Release(weight)
+		slots.Release(1)
 	}
 }
 

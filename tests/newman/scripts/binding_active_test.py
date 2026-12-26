@@ -89,8 +89,9 @@ class BindingAdmissionTest(unittest.TestCase):
 
             run.side_effect = respond
             sleep.side_effect = resume_after_delay
-            with self.assertRaisesRegex(active.Failed, "Timeout waiting for a comparable scheduled sweep boundary"):
+            with self.assertRaisesRegex(active.Failed, "Timeout waiting for a comparable scheduled sweep boundary") as failure:
                 site.benchmark(3)
+            self.assertIn('replicas=3, iteration=0, blocked={"missing_or_invalid":1,"samples":1}', str(failure.exception))
             self.assertEqual(run.call_count, 2)
             sleep.assert_called_once_with(1)
             diagnostics.return_value.__enter__.return_value.start.assert_not_called()

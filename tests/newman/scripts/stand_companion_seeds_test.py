@@ -56,8 +56,10 @@ select_pg_primary() { PG_POD=postgres; }
 read_process_config() { :; }
 metrics_forward() { :; }
 access_keys_settings() { :; }
-measure_binding_throughput() {
-    printf '%s\n' binding-throughput
+forward_current_port() { echo 32000; }
+service_forward() { :; }
+product() {
+    printf '%s\n' "$1"
     [[ "$FAILED" != binding-throughput ]] || return 75
 }
 python3() {
@@ -68,6 +70,7 @@ python3() {
 }
 """
     body = "\n".join((stub, shell_function(script, "seed_key_person_with"),
+                       shell_function(script, "measure_binding_throughput"),
                        shell_function(script, "seed_stored_value"), "seed_stored_value"))
     result = subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body],
@@ -78,7 +81,8 @@ python3() {
     measurement = ("binding-baseline.py", "binding-throughput") if load else ()
     seeds = ("seed_stored_value.py", *measurement, *SEEDS)
     expected = seeds[:seeds.index(failed) + 1] if failed else seeds
-    assert result.returncode == (75 if failed else 0), result.stdout + result.stderr
+    expected_code = 76 if failed in measurement else 75 if failed else 0
+    assert result.returncode == expected_code, result.stdout + result.stderr
     assert result.stdout.splitlines() == list(expected)
 
 

@@ -147,6 +147,11 @@ func NewReconcileWorker(engine ReconcileEngine, queue ReconcileQueue, cfg Reconc
 	}
 }
 
+// BindingConsumerSlots bounds both the leases held on this replica and
+// independent background snapshots. An expensive binding must not stall the
+// rest of the queue. Each consumer claims only when its previous turn is over.
+const BindingConsumerSlots = 2
+
 // Run drives the worker until ctx is cancelled. Returns nil on clean shutdown.
 //
 // Term enforcement runs on its OWN goroutine (runExpiry), not in this loop. See
@@ -162,8 +167,10 @@ func (w *ReconcileWorker) Run(ctx context.Context) error {
 			return errors.New("binding queue requires a full convergence engine")
 		}
 		w.distributed = engine
-		wg.Add(2)
-		go func() { defer wg.Done(); w.consumeBindings(ctx) }()
+		wg.Add(BindingConsumerSlots + 1)
+		for range BindingConsumerSlots {
+			go func() { defer wg.Done(); w.consumeBindings(ctx) }()
+		}
 		go func() {
 			defer wg.Done()
 			ticker := time.NewTicker(w.sweepIvl)

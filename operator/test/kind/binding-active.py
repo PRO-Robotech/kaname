@@ -303,8 +303,13 @@ class Installation:
                 for iteration in range(4):
                     # Admission precedes the single enqueue. Never filter or
                     # replace an observation once this cohort was published.
-                    wait_until("a comparable scheduled sweep boundary", time.monotonic() + 90,
-                               lambda deadline: checker.ready_for_trial(self, deadline=deadline))
+                    refusals = Counter()
+                    try:
+                        wait_until("a comparable scheduled sweep boundary", time.monotonic() + 90,
+                                   lambda deadline: checker.ready_for_trial(self, deadline=deadline, refusals=refusals))
+                    except Failed as exc:
+                        summary = json.dumps(dict(refusals), sort_keys=True, separators=(",", ":"))
+                        raise Failed(f"{exc} (replicas={replicas}, iteration={iteration}, blocked={summary})") from exc
                     if iteration:
                         observer.start()
                     batch = checker.enqueue_trial(self, values)

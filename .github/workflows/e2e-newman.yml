@@ -1873,37 +1873,15 @@ jobs:
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 
+      # Если operator-kind выбран, приглашения проверяются в external-csi.
+      # При выборе только chart-own те же сценарии выполняет entry.
       - name: Активация приглашения при доставке почты и аудита на PostgreSQL 16
         id: invitation-delivery-pg
-        if: matrix.half == 'entry'
+        if: ${{ matrix.half == 'entry' && !inputs.operator_only && needs.changes.outputs.full != 'true' && !contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'operator-kind') }}
         timeout-minutes: 20
         env:
           KANAME_REQUIRE_INTEGRATION: '1'
-        run: |
-          set -euo pipefail
-          umask 077
-          python3 -B -m unittest discover -s tests/newman/scripts -p invitation_cases_test.py
-          check_unit() {
-            local pkg=$1 name pattern log
-            shift
-            log=$(mktemp "$RUNNER_TEMP/kaname-invitation.XXXXXXXX")
-            pattern=$(IFS='|'; echo "$*")
-            go test -count=1 -timeout=3m -v "$pkg" -run "^($pattern)$" >"$log" 2>&1
-            for name in "$@"; do
-              grep -Fq -- "--- PASS: $name (" "$log"
-            done
-            if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
-          }
-          check_unit ./internal/apps/kaname/api/humansession TestAdmissionUseCasesPreserveTerminalOutcome TestRecovery_A458_InvalidInvitationRollsTheClaimBackAndKeepsTheCode TestConfirmVerificationQueuesInvitedOwnerBeforeCommit
-          check_unit ./cmd/kaname TestHookLaneLeavesReconciliationToTheQueue TestQueuedBindingReconciliationMeasuresMaterialization \
-            TestHookLaneGateRedsOnItsOwnBuild TestHookLaneGateRedsUnderARenamedAlias \
-            TestHookLaneGateStaysSilentOnLegalTwins TestHookLaneGateNoticesAMissingParameter \
-            TestAsyncHookLaneGateRejectsReintroducedReconciliation TestQueuedBindingSizeWiringRejectsAMuteWorker
-          check_unit ./internal/repo/kaname/pg TestHumanAdmissionCeremonyChainRejectsBypasses TestPersonalBootstrapDeadlineRequiresClockAndRollback
-          pattern=$(python3 tests/newman/scripts/invitation_cases.py --pattern)
-          test -n "$pattern"
-          go test -count=1 -timeout=17m -json ./internal/repo/kaname/pg -run "$pattern" |
-            python3 tests/newman/scripts/invitation_cases.py
+        run: bash .github/scripts/stand-invitation-postgres.sh
 
       - name: разблокировка пользователя, выдача токенов и обновление обработчиков в PostgreSQL 16
         id: unblock-and-tokens
@@ -2358,7 +2336,23 @@ jobs:
           go test -short -count=1 -v ./cmd/kaname -run '^TestActiveActiveInventoryCoversRuntimeWiring$' \
             | tee "$RUNNER_TEMP/kaname-active-active-inventory.log"
           grep -Fq -- '--- PASS: TestActiveActiveInventoryCoversRuntimeWiring (' "$RUNNER_TEMP/kaname-active-active-inventory.log"
+          cadence=(TestReconcileWorkerDistributedBindingConsumers TestSharedBindingCadenceSurvivesReplacement
+                   TestSharedBindingCadenceUsesLastStartWhenFasterReplicaLeaves TestBindingPassReadChecksPublicationAfterLostReply
+                   TestSharedBindingCadenceDoesNotAccumulatePassesWhileObserversWait
+                   TestSharedBindingCadenceRetriesInfrastructureFailures TestSharedBindingCadenceKeepsDeadlineAfterFailedReport
+                   TestSharedBindingCadenceObservesAnOverduePass TestConvergeLoop_RepeatsThePassWithoutRestart)
+          seed_pattern=$(IFS='|'; echo "${cadence[*]}")
+          seed_log="$RUNNER_TEMP/kaname-binding-consumers.log"
+          go test -short -count=1 -v ./internal/apps/kaname/seed -run "^($seed_pattern)$" | tee "$seed_log"
+          for name in "${cadence[@]}"; do
+            grep -Fq -- "--- PASS: $name (" "$seed_log"
+          done
+          if grep -Fq -- '--- SKIP:' "$seed_log"; then exit 1; fi
           cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive TestBindingStartupSharesRecentCensus
+                 TestBindingStageRetryLimits TestBindingStageClaimRetryUsesOneSlot TestBindingStageRetryWaitsWithoutConnection
+                 TestBindingWorkersIndependentSnapshots TestBindingGroupClaimOrder TestBindingGroupPublicationProgress
+                 TestBindingPassPollingUsesIndexedPendingMember
+                 TestBindingPassScheduleReusesPrimaryDeadlineAcrossReplicas TestBindingPassScheduleReadDoesNotWaitForPlanner
                  TestBindingWorkEventPreservesFailureCooldown TestBindingWorkPassPreservesFailureCooldown
                  TestBindingDependentProgressAfterRetryExhaustion
                  TestBindingStageCleanupWriter TestBindingStageCleanupSavepoint
@@ -2684,6 +2678,9 @@ jobs:
           .github/scripts/stand-operator.sh seed-stored-value || rc=$?
           case "$rc" in
             0) echo "условие создано: storedValueAEmail, storedValueAPassword, storedValueBEmail, storedValueBPassword записаны" ;;
+            76)
+              echo "::error title=Сверка и скорость пересчёта привязок::После подготовки обоих форматов не прошла проверка P8 или замер на 1, 3 и 5 репликах."
+              exit 1 ;;
             75)
               echo "::error title=УСЛОВИЕ НЕ СОЗДАНО::полоса, база стенда либо построитель значений недоступны — вердикта о продукте нет"
               exit 1 ;;
@@ -3560,6 +3557,7 @@ jobs:
     uses: ./.github/workflows/kaname-operator-e2e.yml
     with:
       images_ready: true
+      own_invitation_postgres: ${{ inputs.operator_only || needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'chart-own') }}
 
   # ── ВЕРДИКТ СТВОЛА ──────────────────────────────────────────────────────────
   #

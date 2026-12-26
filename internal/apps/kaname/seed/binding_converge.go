@@ -37,6 +37,7 @@ package seed
 import (
 	"context"
 	"log/slog"
+	"math/rand/v2"
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -125,13 +126,65 @@ func (r *BackfillRunner) logCensus(ctx context.Context, res BackfillResult, err 
 	r.logger.InfoContext(ctx, "перепись сводящего прохода по выдачам", attrs...)
 }
 
-// RunEvery повторяет сводящий проход каждые interval, пока ctx не отменён.
-// Перепись каждого исполненного прохода печатает RunOnce; здесь — только отказ
-// самого прохода до обхода (замок-одиночка не взят).
+// bindingPassSchedule reads the shared cadence without reserving a pass.
+type bindingPassSchedule interface {
+	BindingPassDelay(context.Context, time.Duration) (time.Duration, error)
+}
+
+// RunEvery repeats convergence until ctx is cancelled. RunOnce has already
+// attempted startup in the product wiring, possibly reusing a peer's pass.
 func (r *BackfillRunner) RunEvery(ctx context.Context, interval time.Duration) {
+	if schedule, ok := r.work.(bindingPassSchedule); ok && interval > 0 {
+		r.convergeOnSharedSchedule(ctx, interval, schedule)
+		return
+	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	r.convergeOn(ctx, tick.C)
+}
+
+func (r *BackfillRunner) convergeOnSharedSchedule(ctx context.Context, interval time.Duration, schedule bindingPassSchedule) {
+	// Spread replica wakeups within the existing 5% admission window, by
+	// at most one worker poll. The row lock still decides who starts a pass.
+	advance := rand.N(min(bindingPoll, interval/20) + 1)
+	admission := r.interval - r.interval/20
+	cadence := max(interval-advance, admission)
+	retry := min(interval, 5*time.Second+advance)
+	for ctx.Err() == nil {
+		delay, err := schedule.BindingPassDelay(ctx, cadence)
+		if err != nil {
+			if ctx.Err() == nil {
+				r.logger.ErrorContext(ctx, "не удалось прочитать расписание сводящего прохода по выдачам",
+					slog.Any("err", err))
+			}
+			delay = retry
+		}
+		if delay > 0 {
+			// Read again on wakeup: a startup or another version may have
+			// advanced the shared schedule while this replica was asleep.
+			if !waitBindingPass(ctx, delay) {
+				return
+			}
+			continue
+		}
+		res, err := r.runPeriodic(ctx)
+		// A report with failed bindings still sets the next shared deadline.
+		// Back off only when planning or observing the pass itself failed.
+		if err != nil && res.BindingsFailed == 0 && !waitBindingPass(ctx, retry) {
+			return
+		}
+	}
+}
+
+func waitBindingPass(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // convergeOn — цикл повтора над источником тактов (проба подаёт такты сама).
@@ -141,11 +194,16 @@ func (r *BackfillRunner) convergeOn(ctx context.Context, ticks <-chan time.Time)
 		case <-ctx.Done():
 			return
 		case <-ticks:
-			res, err := r.runOnce(ctx, bindingConvergePeriodic)
-			if err != nil && !res.Executed && ctx.Err() == nil {
-				r.logger.ErrorContext(ctx, "сводящий проход по выдачам не исполнен — повторит следующий такт",
-					slog.Any("err", err))
-			}
+			r.runPeriodic(ctx)
 		}
 	}
+}
+
+func (r *BackfillRunner) runPeriodic(ctx context.Context) (BackfillResult, error) {
+	res, err := r.runOnce(ctx, bindingConvergePeriodic)
+	if err != nil && !res.Executed && res.BindingsFailed == 0 && ctx.Err() == nil {
+		r.logger.ErrorContext(ctx, "сводящий проход по выдачам не исполнен — повторит следующий такт",
+			slog.Any("err", err))
+	}
+	return res, err
 }
