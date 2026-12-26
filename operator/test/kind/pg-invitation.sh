@@ -15,7 +15,7 @@ pg_invitation_installation_name() {
 }
 
 pg_invitation_admin() {
-  timeout 25s kubectl --context "kind-$cluster" --kubeconfig "$config" -n kaname exec "$invitation_primary" -c postgres -- \
+  timeout "${invitation_sql_timeout:-25s}" kubectl --context "kind-$cluster" --kubeconfig "$config" -n kaname exec "$invitation_primary" -c postgres -- \
     env PGOPTIONS='-c statement_timeout=15000' psql -XqAtw -v ON_ERROR_STOP=1 -U postgres -d kaname -c "$1"
 }
 
@@ -219,6 +219,7 @@ pg_invitation_migrator_pod() {
       ($s.initContainers[] | select(.name=="initialize-db")) as $i |
       {apiVersion:"v1",kind:"Pod",metadata:{name:$name,namespace:"kaname"},
         spec:{restartPolicy:"Never",activeDeadlineSeconds:900,terminationGracePeriodSeconds:5,automountServiceAccountToken:false,
+          enableServiceLinks:false,
           securityContext:$s.securityContext,
           volumes:[$s.volumes[] | select(.name=="migration-database" or .name=="trust")],
           containers:[$i | .name="migrator" | .image=$image | .command=["sleep","900"] | del(.args) |
@@ -308,6 +309,28 @@ pg_invitation_commit_waiting() {
   [[ $(pg_invitation_commit_waiter 'a.pid') =~ ^[0-9]+$ ]]
 }
 
+# Budget within the 100s COMMIT lock timeout and the 120s migrator timeout.
+# Detection takes at most 20s plus one poll and a 5s query. The three SQL
+# checks overlap the two probes (six 3s reads and four 8s HTTP calls).
+# Cancellation gets its own 5s query, even after an observation fails.
+pg_invitation_observe_commit() (
+  local invitation_sql_timeout=5s reader failed=0 observed cancelled
+  kn() {
+    timeout 3s kubectl --context "kind-$cluster" --kubeconfig "$config" -n kaname "$@"
+  }
+  pg_wait 20 'the 191 migrator blocked in COMMIT after its ledger insert' pg_invitation_commit_waiting || return
+  {
+    observed=$(pg_invitation_history) && [[ $observed == "$previous_history" ]] &&
+      observed=$(pg_invitation_catalog pg_invitation_admin) && [[ $observed == "$previous_catalog" ]] &&
+      observed=$(pg_invitation_debt) && [[ $observed == "$debt" ]]
+  } &
+  reader=$!
+  pg_invitation_probe_old 200 || failed=1
+  wait "$reader" || failed=1
+  cancelled=$(pg_invitation_commit_waiter 'pg_cancel_backend(a.pid)') || return
+  [[ $cancelled == t && $failed == 0 ]]
+)
+
 pg_invitation_prepare_tls() {
   local installation_name=$1 pki=$2
   mkdir -p "$pki"
@@ -351,6 +374,7 @@ from urllib.parse import parse_qs, urlencode
 fixtures, pki, run, owner_port, lane_port, issuance_port, rest_port, mailbox_url = sys.argv[1:]
 pki = Path(pki)
 runpy.run_path(str(Path(fixtures) / "owner-session.py"))
+import seed_ceremony as ceremony
 import seed_login_lane as login_lane
 
 EdgeConnection = runpy.run_path(str(Path(fixtures) / "binding-registrations.py"))["EdgeConnection"]
@@ -392,25 +416,35 @@ def request(port, method, path, bearer=None, document=None, form=None, session=N
 
 def rest(method, path, bearer, stage, document=None):
     status, _, body = request(rest_port, method, path, bearer=bearer, document=document)
-    require(status == 200, stage)
+    if status != 200:
+        try:
+            error = json.loads(body)
+        except (ValueError, UnicodeError):
+            error = None
+        code = error.get("code") if isinstance(error, dict) else None
+        suffix = f", RPC {code}" if type(code) is int else ""
+        raise Failed(f"{stage} ({method}, HTTP {status}{suffix})")
     result = json.loads(body)
-    require(isinstance(result, dict), stage)
+    require(isinstance(result, dict), f"{stage} response shape")
     return result
 
 
 def operation(path, bearer, document, stage):
     started = rest("POST", path, bearer, stage, document)
     operation_id = started.get("id", "")
-    require(re.fullmatch(r"iop[a-z0-9]+", operation_id), stage)
+    require(isinstance(operation_id, str) and re.fullmatch(r"iop[a-z0-9]+", operation_id), f"{stage} operation ID")
     end = time.monotonic() + 20
     while time.monotonic() < end:
         result = rest("GET", "/operations/" + operation_id, bearer, stage)
-        require(result.get("id") == operation_id, stage)
+        require(result.get("id") == operation_id and type(result.get("done")) is bool, f"{stage} operation receipt")
         if result.get("done") is True:
-            require(result.get("error") is None and isinstance(result.get("response"), dict), stage)
+            error = result.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+            suffix = f" (RPC {code})" if type(code) is int else ""
+            require(error is None and isinstance(result.get("response"), dict), f"{stage} terminal result{suffix}")
             return
         time.sleep(0.25)
-    raise Failed(stage)
+    raise Failed(f"{stage} completion timeout")
 
 
 def b64(data):
@@ -440,7 +474,7 @@ def access_token(session):
     return token
 
 
-def sign_up(port, email, expected_user=None):
+def sign_up(port, email, expected_user=None, *, inviter=False):
     lane = login_lane.LaneHttp(f"https://localhost:{port}", pki)
     password = "A1!" + secrets.token_urlsafe(24)
     token, ctx = login_lane.form_token(lane, "register")
@@ -462,7 +496,16 @@ def sign_up(port, email, expected_user=None):
                 login_lane.confirm(lane, carrier, code)
                 session = login_lane.login(lane, email, password)
                 require(session and session["verified"], "verified password login")
-                return user, access_token(session["bearer"])
+                # Membership.Create requires ACR 2. Keep the invitee at the
+                # ordinary verified level for the independent Project.Create.
+                identity = session["bearer"]
+                if inviter:
+                    identity = ceremony.level2_session(lane, identity)
+                bearer = access_token(identity)
+                claims = ceremony.token_claims(bearer)
+                require(claims.get("sub") == user and str(claims.get("acr")) == ("2" if inviter else "1"),
+                        "OAuth identity and assurance")
+                return user, bearer
         time.sleep(1)
     raise Failed("verification mail acceptance")
 
@@ -487,7 +530,7 @@ try:
     invitee_email = f"kind-invite-{run}-join@kaname.example.test"
     # Distinct synthetic IPs also exercise the two ordinary registration paths.
     login_lane.SOURCE = "203.0.113.71"
-    owner, author_bearer = sign_up(owner_port, owner_email)
+    owner, author_bearer = sign_up(owner_port, owner_email, inviter=True)
     account = personal_account(author_bearer, owner)
     operation("/iam/v1/memberships", author_bearer, {"accountId": account, "email": invitee_email}, "membership invitation")
 
@@ -517,7 +560,7 @@ try:
             and re.fullmatch(r"prj[a-z0-9]{17}", projects[0].get("id", "")), "created project")
 except Failed as error:
     raise SystemExit(f"Invitation journey failed at {error}") from None
-except (KeyError, TypeError, ValueError, OSError, HTTPException, login_lane.Finding, login_lane.Unmet):
+except ceremony.FINDINGS + (KeyError, TypeError, ValueError, OSError, HTTPException, login_lane.Unmet):
     raise SystemExit("Invitation journey failed to obtain an authenticated product response") from None
 PYTHON
 )
@@ -575,6 +618,7 @@ pg_verify_invitation_upgrade() (
   invitation_primary='' invitation_dir='' invitation_tool_pod=''
   invitation_up_pid='' invitation_barrier_active=false
   trap pg_invitation_cleanup EXIT
+  trap 'printf "Invitation transition failed at line %d after %ds\n" "$LINENO" "$SECONDS" >&2' ERR
   umask 077
   invitation_dir=$(mktemp -d "$work/pg-invitation.XXXXXXXX")
   current_versions=$(pg_invitation_versions "$revision")
@@ -618,12 +662,7 @@ pg_verify_invitation_upgrade() (
   pg_wait 20 'the I04 commit barrier' pg_invitation_lock_state commit "$pg_invitation_commit_key" "$pg_lock_namespace" true
   pg_invitation_migrate up "$pg_invitation_after" 120s &
   invitation_up_pid=$!
-  pg_wait 35 'the 191 migrator blocked in COMMIT after its ledger insert' pg_invitation_commit_waiting
-  pg_invitation_probe_old 200
-  test "$(pg_invitation_history)" = "$previous_history"
-  test "$(pg_invitation_catalog pg_invitation_admin)" = "$previous_catalog"
-  test "$(pg_invitation_debt)" = "$debt"
-  test "$(pg_invitation_commit_waiter 'pg_cancel_backend(a.pid)')" = t
+  pg_invitation_observe_commit
   if wait "$invitation_up_pid"; then
     printf 'Invitation Up succeeded after its COMMIT was canceled\n' >&2
     return 1

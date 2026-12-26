@@ -57,6 +57,36 @@ expect_failure pg_invitation_probe_old 200
 ready_second=503
 pg_invitation_probe_old 503
 
+# Read the ledger, catalog and delivery obligations while the original pods
+# are probed. A failed observation must still cancel the exact pending COMMIT.
+(
+  marker=$(mktemp)
+  trap 'rm -f -- "$marker"' EXIT
+  previous_history=history previous_catalog=catalog debt=debt
+  pg_wait() { [[ $3 == pg_invitation_commit_waiting && $fault != missing ]]; }
+  pg_invitation_commit_waiter() {
+    [[ $1 == 'pg_cancel_backend(a.pid)' ]] || return 1
+    printf 'cancel\n' >> "$marker"
+    if [[ $fault == refused ]]; then echo f; else echo t; fi
+    [[ $fault != disconnect ]]
+  }
+  observation() {
+    if [[ $fault == "$1" ]]; then echo changed; else echo "$1"; fi
+    [[ $fault != "error-$1" ]]
+  }
+  pg_invitation_history() { observation history; }
+  pg_invitation_catalog() { [[ $1 == pg_invitation_admin ]] && observation catalog; }
+  pg_invitation_debt() { observation debt; }
+  for fault in none missing history catalog debt error-history error-catalog error-debt first second refused disconnect; do
+    : > "$marker"
+    ready_first=200 ready_second=200
+    if [[ $fault == first ]]; then ready_first=503; fi
+    if [[ $fault == second ]]; then ready_second=503; fi
+    if [[ $fault == none ]]; then pg_invitation_observe_commit; else expect_failure pg_invitation_observe_commit; fi
+    if [[ $fault == missing ]]; then test ! -s "$marker"; else test "$(cat "$marker")" = cancel; fi
+  done
+)
+
 kn() { printf '%s\n' "$kn_reply"; }
 kn_reply='{"items":[{"endpoints":[{"targetRef":{"name":"api","uid":"observed"},"conditions":{"ready":true}}]}]}'
 pg_invitation_endpoint observed true
