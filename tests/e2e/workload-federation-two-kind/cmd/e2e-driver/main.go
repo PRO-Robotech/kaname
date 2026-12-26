@@ -172,6 +172,10 @@ type e2eReport struct {
 	AccountGetActiveBindingsA   int64 `json:"account_get_active_bindings_a"`
 	AccountGetActiveBindingsB   int64 `json:"account_get_active_bindings_b"`
 
+	IdentityProviderContract identityProviderContractReport `json:"identity_provider_contract"`
+	Config1SharedSA          sharedSAConfigReport           `json:"config1_shared_sa"`
+	Config2TwoSAs            twoSASameAccountReport         `json:"config2_two_sas_same_account"`
+
 	ProjectMatrix []matrixRow `json:"project_matrix"`
 
 	LiveRoleFlip struct {
@@ -422,14 +426,17 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	}
 	log.Printf("  ok: prjA=%s saA=%s (read-only), prjB=%s saB=%s (read+update)", prjA, saA, prjB, saB)
 
-	// Step 4: Register External Issuers kind-a (Account A) and kind-b (Account B) via Account.Update + verify Wave 4 idempotency & cross-tenant isolation.
-	log.Printf("[step 4] Registering External Issuers kind-a & kind-b (plus idempotency & isolation checks)...")
-	issuerA, opIDA1, err := createManagedPushIssuer(ctx, kc, ownerA.ACR2Token, ownerA.AccountID, "kind-a", issA, "kind-a-src", "idem-create-kind-a")
+	// Step 4: Register WORKLOAD IdentityProviders kind-a (Account A) and kind-b (Account B) via NEW /iam/v1/identityProviders
+	// + verify idempotency, conflict 409, purpose filtering, HUMAN_LOGIN step-up, cross-tenant refusal, and Account.Get/Update compat!
+	log.Printf("[step 4] Registering WORKLOAD IdentityProviders kind-a & kind-b via /iam/v1/identityProviders (plus compat & isolation checks)...")
+	issuerA, opIDA1, err := createWorkloadIdentityProvider(ctx, kc, ownerA.ACR2Token, ownerA.AccountID, "kind-a", issA, "kind-a-src", "idem-create-kind-a")
 	if err != nil {
-		return rep, fmt.Errorf("create issuer kind-a: %w", err)
+		return rep, fmt.Errorf("create IdentityProvider kind-a: %w", err)
 	}
+	rep.IdentityProviderContract.RegisteredViaNewAPI = true
+	rep.IdentityProviderContract.PurposeWorkloadVerified = true
 	// Idempotent replay with same key + same body -> MUST return exact same Operation ID!
-	_, opIDA2, err := createManagedPushIssuer(ctx, kc, ownerA.ACR2Token, ownerA.AccountID, "kind-a", issA, "kind-a-src", "idem-create-kind-a")
+	_, opIDA2, err := createWorkloadIdentityProvider(ctx, kc, ownerA.ACR2Token, ownerA.AccountID, "kind-a", issA, "kind-a-src", "idem-create-kind-a")
 	if err != nil {
 		return rep, fmt.Errorf("idempotent replay kind-a: %w", err)
 	}
@@ -438,8 +445,8 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 		return rep, fmt.Errorf("idempotency replay returned different operation ids: %s vs %s", opIDA1, opIDA2)
 	}
 	// Conflicting body with same idempotency key -> MUST return 409 ALREADY_EXISTS!
-	conflictCode, _, err := kc.doJSON(ctx, kc.publicHTTP, http.MethodPatch, kc.publicURL+"/iam/v1/accounts/"+ownerA.AccountID, ownerA.ACR2Token, nil,
-		buildCreateIssuerBody("kind-a-mutated", issA, "kind-a-src", "idem-create-kind-a"), nil)
+	conflictCode, _, err := kc.doJSON(ctx, kc.publicHTTP, http.MethodPost, kc.publicURL+"/iam/v1/identityProviders", ownerA.ACR2Token, nil,
+		buildCreateWorkloadIDPBody(ownerA.AccountID, "kind-a-mutated", issA, "kind-a-src", "idem-create-kind-a"), nil)
 	if err != nil {
 		return rep, err
 	}
@@ -448,9 +455,9 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 		return rep, fmt.Errorf("expected 409 on idempotency conflict, got %d", conflictCode)
 	}
 
-	issuerB, _, err := createManagedPushIssuer(ctx, kc, ownerB.ACR2Token, ownerB.AccountID, "kind-b", issB, "kind-b-src", "idem-create-kind-b")
+	issuerB, _, err := createWorkloadIdentityProvider(ctx, kc, ownerB.ACR2Token, ownerB.AccountID, "kind-b", issB, "kind-b-src", "idem-create-kind-b")
 	if err != nil {
-		return rep, fmt.Errorf("create issuer kind-b: %w", err)
+		return rep, fmt.Errorf("create IdentityProvider kind-b: %w", err)
 	}
 	rep.ProviderAID, rep.ProviderBID = issuerA.ProviderID, issuerB.ProviderID
 	rep.AudienceA, rep.AudienceB = issuerA.AssertionAudience, issuerB.AssertionAudience
@@ -469,7 +476,10 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	if !rep.CrossTenantIssuerReadDenied {
 		return rep, fmt.Errorf("owner B reading Account A external issuers should be denied, got HTTP %d", crossCode)
 	}
-	log.Printf("  ok: providerA=%s audA=%s, providerB=%s audB=%s", issuerA.ProviderID, issuerA.AssertionAudience, issuerB.ProviderID, issuerB.AssertionAudience)
+	if err := verifyAccountCompatAndHumanStepUp(ctx, kc, ownerA, ownerB, issuerA, issA, &rep.IdentityProviderContract); err != nil {
+		return rep, fmt.Errorf("IdentityProvider / Account compat checks: %w", err)
+	}
+	log.Printf("  ok: providerA=%s audA=%s, providerB=%s audB=%s (new API + Account compat verified)", issuerA.ProviderID, issuerA.AssertionAudience, issuerB.ProviderID, issuerB.AssertionAudience)
 
 	// Step 5: Prepare namespace, CA ConfigMap, and KSAs in both kind clusters to pin real KSA UIDs.
 	log.Printf("[step 5] Preparing namespace r4, CA ConfigMap, and ServiceAccounts in kind-a and kind-b...")
@@ -498,11 +508,16 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	if err != nil {
 		return rep, err
 	}
+	uidANameOnly, err := cfg.kubeA.ensureServiceAccount(ctx, e2eNamespace, "recreate-nameonly")
+	if err != nil {
+		return rep, err
+	}
 	uidBProbe, err := cfg.kubeB.ensureServiceAccount(ctx, e2eNamespace, "probe")
 	if err != nil {
 		return rep, err
 	}
 	rep.NegativeChecks.RecreatedOldUID = uidARecreate
+	rep.IdentityProviderContract.NameOnlyOldUID = uidANameOnly
 
 	// Step 6: Wave 4 readiness gate — SAKey.Issue BEFORE publishing JWKS MUST fail with FAILED_PRECONDITION!
 	log.Printf("[step 6] Verifying Wave 4 policy readiness gate (SAKey.Issue BEFORE keyset publish -> FAILED_PRECONDITION)...")
@@ -528,6 +543,13 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 		return rep, fmt.Errorf("publish kind-b JWKS: %w", err)
 	}
 	rep.ManagedPushGenA, rep.ManagedPushGenB = genA, genB
+	if err := testIdentityProviderEndpoint(ctx, kc, ownerA.ACR2Token, issuerA.ProviderID); err != nil {
+		return rep, fmt.Errorf("IdentityProvider.Test kind-a: %w", err)
+	}
+	if err := testIdentityProviderEndpoint(ctx, kc, ownerB.ACR2Token, issuerB.ProviderID); err != nil {
+		return rep, fmt.Errorf("IdentityProvider.Test kind-b: %w", err)
+	}
+	rep.IdentityProviderContract.TestEndpointVerified = true
 
 	keyAProbe, err := issueProviderRefSAKey(ctx, kc, ownerA.ACR2Token, saA, issuerA, e2eNamespace, "probe", uidAProbe)
 	if err != nil {
@@ -538,6 +560,9 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	}
 	if _, err := issueProviderRefSAKey(ctx, kc, ownerA.ACR2Token, saA, issuerA, e2eNamespace, "recreate-test", uidARecreate); err != nil {
 		return rep, fmt.Errorf("issue key kind-a/recreate-test: %w", err)
+	}
+	if _, err := issueProviderRefSAKey(ctx, kc, ownerA.ACR2Token, saA, issuerA, e2eNamespace, "recreate-nameonly", ""); err != nil {
+		return rep, fmt.Errorf("issue key kind-a/recreate-nameonly (name-only mode): %w", err)
 	}
 	if _, err := issueProviderRefSAKey(ctx, kc, ownerB.ACR2Token, saB, issuerB, e2eNamespace, "probe", uidBProbe); err != nil {
 		return rep, fmt.Errorf("issue key kind-b/probe: %w", err)
@@ -552,8 +577,8 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	if err != nil {
 		return rep, err
 	}
-	if rep.AccountGetActiveBindingsA != 3 || rep.AccountGetActiveBindingsB != 1 {
-		return rep, fmt.Errorf("unexpected active_bindings_count: A=%d (want 3), B=%d (want 1)", rep.AccountGetActiveBindingsA, rep.AccountGetActiveBindingsB)
+	if rep.AccountGetActiveBindingsA != 4 || rep.AccountGetActiveBindingsB != 1 {
+		return rep, fmt.Errorf("unexpected active_bindings_count: A=%d (want 4), B=%d (want 1)", rep.AccountGetActiveBindingsA, rep.AccountGetActiveBindingsB)
 	}
 	log.Printf("  ok: JWKS published (genA=%d genB=%d), SAKeys issued (activeBindings A=%d B=%d)", genA, genB, rep.AccountGetActiveBindingsA, rep.AccountGetActiveBindingsB)
 
@@ -584,14 +609,28 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	})
 	log.Printf("  ok: v1 active — kind-a/probe sha=%s jti=%s; kind-b/probe sha=%s jti=%s", metaAv1.SHA256Prefix, exchAv1.JTI, metaBv1.SHA256Prefix, exchBv1.JTI)
 
-	// Step 9: 4-row ProjectService.Get/Update matrix + matching InternalIAMService.Check!
-	log.Printf("[step 9] Executing 4-row ProjectService.Get/Update matrix + InternalIAMService.Check...")
-	matrix, err := runProjectMatrix(ctx, kc, cfg.kubeA, cfg.kubeB, saA, saB, prjA, prjB)
+	// Step 9: 4-row ProjectService.Get/Update matrix + independent owner control reads + matching InternalIAMService.Check!
+	log.Printf("[step 9] Executing 4-row ProjectService.Get/Update matrix (Config 3: two accounts) + independent owner control reads + InternalIAMService.Check...")
+	matrix, err := runProjectMatrix(ctx, kc, cfg.kubeA, cfg.kubeB, ownerA.ACR2Token, ownerB.ACR2Token, saA, saB, prjA, prjB)
 	if err != nil {
 		return rep, err
 	}
 	rep.ProjectMatrix = matrix
-	log.Printf("  ok: all 4 ProjectService matrix rows & 8 InternalIAMService.Check verdicts matched")
+	log.Printf("  ok: all 4 ProjectService matrix rows, owner control reads, & 8 InternalIAMService.Check verdicts matched")
+
+	// Step 9b: Config 1 (One Account + Shared SA + 2 links, identical iss & sub=r4:probe)
+	// and Config 2 (One Account + 2 SAs with distinct roles on same Project, identical iss & sub=r4:probe)!
+	log.Printf("[step 9b] Executing Config 1 (1 Account + Shared SA + 2 links) and Config 2 (1 Account + 2 SAs on same Project)...")
+	c1Rep, err := runSharedSAConfig1(ctx, kc, ownerA, cfg.kubeA, cfg.kubeB, issA, issB, jwksA, jwksB, roleAReader, roleAUpdater, uidAProbe, uidBProbe)
+	if err != nil {
+		return rep, fmt.Errorf("Config 1 (Shared SA): %w", err)
+	}
+	rep.Config1SharedSA = c1Rep
+	c2Rep, err := runTwoSAsSameAccountConfig2(ctx, kc, ownerA, cfg.kubeA, cfg.kubeB, issA, issB, jwksA, jwksB, roleAReader, roleAUpdater, uidAProbe, uidBProbe)
+	if err != nil {
+		return rep, fmt.Errorf("Config 2 (Two SAs same Account): %w", err)
+	}
+	rep.Config2TwoSAs = c2Rep
 
 	// Step 10: Live permission flip on the EXACT SAME active token (no re-exchange!),
 	// measuring bounded convergence for both InternalIAMService.Check and direct ProjectService.Update.
@@ -743,7 +782,21 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 		return rep, fmt.Errorf("arm SIEM failure failed: code=%d err=%v", failCode, err)
 	}
 
-	// Ensure kind-a/probe holds a freshly exchanged active token well before its exp.
+	// Refresh ownerA ACR2 session if close to the 15-minute SelfServiceFreshness window
+	// after waiting for two real kubelet projected-token rotations.
+	if time.Since(ownerA.IssuedAt) > 8*time.Minute {
+		log.Printf("  refreshing ownerA ACR2 session before final targeted revoke (age=%s)...", time.Since(ownerA.IssuedAt).Round(time.Second))
+		if err := kc.refreshOwnerACR2(ctx, &ownerA, clientID, clientSecret, interactiveRedirectURI); err != nil {
+			return rep, fmt.Errorf("refresh ownerA ACR2 session: %w", err)
+		}
+	}
+
+	// Ensure kind-a/probe holds a freshly exchanged active token well before its exp,
+	// and snapshot its pre-revoke projected JWT in Pod RAM so we verify BOTH old and fresh
+	// projected JWTs are denied after SAKey.Revoke.
+	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/snapshot-projected", nil, nil); err != nil {
+		return rep, fmt.Errorf("snapshot projected JWT kind-a/probe: %w", err)
+	}
 	_, preRevokeExch, err := exchangeAndAssertProjectGet(ctx, cfg.kubeA, "probe", saA, issuerA.ProviderID, prjA)
 	if err != nil {
 		return rep, fmt.Errorf("pre-revoke exchange kind-a/probe: %w", err)
@@ -794,12 +847,21 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 		return rep, fmt.Errorf("revocation commit-to-denial latency %dms exceeded 5000ms SLA", latencyMs)
 	}
 
-	// Fresh exchange from revoked kind-a/probe MUST fail.
+	// BOTH old (pre-revoke snapshotted) projected JWT AND fresh projected JWT from revoked kind-a/probe MUST fail!
+	var revokedOldExch probeExchangeResp
+	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/exchange-snapshot", nil, &revokedOldExch); err != nil {
+		return rep, err
+	}
+	rep.IdentityProviderContract.RevokedOldProjectedDenied = (revokedOldExch.HTTPStatus == http.StatusBadRequest || revokedOldExch.HTTPStatus == http.StatusUnauthorized)
+	if !rep.IdentityProviderContract.RevokedOldProjectedDenied {
+		return rep, fmt.Errorf("expected revoked binding OLD projected JWT denial, got HTTP %d", revokedOldExch.HTTPStatus)
+	}
 	var revokedExch probeExchangeResp
 	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/exchange", map[string]any{"store": false}, &revokedExch); err != nil {
 		return rep, err
 	}
 	rep.TargetedRevocation.FreshExchangeDenied = (revokedExch.HTTPStatus == http.StatusBadRequest || revokedExch.HTTPStatus == http.StatusUnauthorized)
+	rep.IdentityProviderContract.RevokedFreshProjectedDenied = rep.TargetedRevocation.FreshExchangeDenied
 	if !rep.TargetedRevocation.FreshExchangeDenied {
 		return rep, fmt.Errorf("expected revoked binding fresh exchange denial, got HTTP %d", revokedExch.HTTPStatus)
 	}
@@ -1261,6 +1323,7 @@ func deployAllPodsParallel(ctx context.Context, kubeA, kubeB kubeCluster, audA, 
 		{kubeA, "unbound", "unbound", audA},
 		{kubeA, "cross-aud", "probe", audB},
 		{kubeA, "recreate-test", "recreate-test", audA},
+		{kubeA, "recreate-nameonly", "recreate-nameonly", audA},
 		{kubeB, "probe", "probe", audB},
 		{kubeB, "cross-aud", "probe", audA},
 	}
@@ -1302,27 +1365,32 @@ func exchangeAndAssertProjectGet(ctx context.Context, k kubeCluster, podName, ex
 	return meta, exch, nil
 }
 
-func runProjectMatrix(ctx context.Context, kc *kanameClients, kubeA, kubeB kubeCluster, saA, saB, prjA, prjB string) ([]matrixRow, error) {
+func runProjectMatrix(ctx context.Context, kc *kanameClients, kubeA, kubeB kubeCluster, ownerATok, ownerBTok, saA, saB, prjA, prjB string) ([]matrixRow, error) {
 	type cell struct {
 		caller     string
 		k          kubeCluster
 		saID       string
 		targetName string
 		projectID  string
+		ownerTok   string
 		wantGet    int
 		wantUpd    int
 		wantChkGet bool
 		wantChkUpd bool
 	}
 	cells := []cell{
-		{"kind-a/probe (SA A)", kubeA, saA, "Project A", prjA, http.StatusOK, http.StatusForbidden, true, false},
-		{"kind-a/probe (SA A)", kubeA, saA, "Project B", prjB, http.StatusForbidden, http.StatusForbidden, false, false},
-		{"kind-b/probe (SA B)", kubeB, saB, "Project A", prjA, http.StatusForbidden, http.StatusForbidden, false, false},
-		{"kind-b/probe (SA B)", kubeB, saB, "Project B", prjB, http.StatusOK, http.StatusOK, true, true},
+		{"kind-a/probe (SA A)", kubeA, saA, "Project A", prjA, ownerATok, http.StatusOK, http.StatusForbidden, true, false},
+		{"kind-a/probe (SA A)", kubeA, saA, "Project B", prjB, ownerBTok, http.StatusForbidden, http.StatusForbidden, false, false},
+		{"kind-b/probe (SA B)", kubeB, saB, "Project A", prjA, ownerATok, http.StatusForbidden, http.StatusForbidden, false, false},
+		{"kind-b/probe (SA B)", kubeB, saB, "Project B", prjB, ownerBTok, http.StatusOK, http.StatusOK, true, true},
 	}
 
 	rows := make([]matrixRow, 0, len(cells))
 	for _, c := range cells {
+		ownerDescBefore, err := getProjectDescriptionAsOwner(ctx, kc, c.ownerTok, c.projectID)
+		if err != nil {
+			return nil, fmt.Errorf("owner control pre-read %s: %w", c.targetName, err)
+		}
 		var getResp probeProjectGetResp
 		if err := c.k.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-get", map[string]any{"project_id": c.projectID}, &getResp); err != nil {
 			return nil, err
@@ -1351,7 +1419,7 @@ func runProjectMatrix(ctx context.Context, kc *kanameClients, kubeA, kubeB kubeC
 				return nil, fmt.Errorf("matrix %s -> %s Update: expected deny (403/404), got %d", c.caller, c.targetName, updResp.HTTPStatus)
 			}
 		}
-		mutationNote := "no_mutation"
+		mutationNote := "owner_control_read_unchanged"
 		if c.wantUpd == http.StatusOK {
 			if !updResp.OperationDone || updResp.OperationError != 0 {
 				return nil, fmt.Errorf("matrix %s -> %s Update op incomplete/failed: %+v", c.caller, c.targetName, updResp)
@@ -1364,6 +1432,15 @@ func runProjectMatrix(ctx context.Context, kc *kanameClients, kubeA, kubeB kubeC
 				return nil, fmt.Errorf("matrix %s -> %s Update readback mismatch: got %q want %q", c.caller, c.targetName, verifyGet.Description, desc)
 			}
 			mutationNote = "op=" + updResp.OperationID + " readback=matched"
+		} else {
+			ownerDescAfter, err := getProjectDescriptionAsOwner(ctx, kc, c.ownerTok, c.projectID)
+			if err != nil {
+				return nil, fmt.Errorf("owner control post-read %s: %w", c.targetName, err)
+			}
+			if ownerDescAfter != ownerDescBefore {
+				return nil, fmt.Errorf("matrix %s -> %s forbidden Update mutated description: before=%q after=%q",
+					c.caller, c.targetName, ownerDescBefore, ownerDescAfter)
+			}
 		}
 		chkGet, err := kc.internalCheck(ctx, "service_account:"+c.saID, "v_get", "project:"+c.projectID)
 		if err != nil {
@@ -1594,6 +1671,51 @@ func runNegativeAndResilienceChecks(ctx context.Context, kc *kanameClients, kube
 	rep.NegativeChecks.RecreatedKSARejected = (afterRecreate.HTTPStatus == http.StatusBadRequest || afterRecreate.HTTPStatus == http.StatusUnauthorized)
 	if !rep.NegativeChecks.RecreatedKSARejected {
 		return fmt.Errorf("recreated KSA should be rejected, got HTTP %d", afterRecreate.HTTPStatus)
+	}
+
+	// 4b. Name-only KSA recreation (serviceAccountUid == ""): recreated KSA with identical name
+	// gets a new UID and MUST SUCCEED in explicit name-only mode (kaname#1186)!
+	var beforeNameOnly probeExchangeResp
+	if err := kubeA.probeCall(ctx, e2eNamespace, "recreate-nameonly", http.MethodPost, "/exchange", map[string]any{"store": false}, &beforeNameOnly); err != nil {
+		return err
+	}
+	if beforeNameOnly.HTTPStatus != http.StatusOK {
+		return fmt.Errorf("recreate-nameonly initial exchange failed: HTTP %d", beforeNameOnly.HTTPStatus)
+	}
+	if _, err := kubeA.kubectl(ctx, "", "-n", e2eNamespace, "delete", "pod", "recreate-nameonly", "--force", "--grace-period=0"); err != nil {
+		return err
+	}
+	if _, err := kubeA.kubectl(ctx, "", "-n", e2eNamespace, "delete", "sa", "recreate-nameonly"); err != nil {
+		return err
+	}
+	newNameOnlyUID, err := kubeA.ensureServiceAccount(ctx, e2eNamespace, "recreate-nameonly")
+	if err != nil {
+		return err
+	}
+	rep.IdentityProviderContract.NameOnlyNewUID = newNameOnlyUID
+	if newNameOnlyUID == rep.IdentityProviderContract.NameOnlyOldUID {
+		return errors.New("recreated name-only KSA unexpectedly had identical UID")
+	}
+	if err := kubeA.deployProbePod(ctx, e2eNamespace, "recreate-nameonly", "recreate-nameonly", audA, projectedTokenExpSeconds); err != nil {
+		return err
+	}
+	if _, _, err := exchangeAndAssertProjectGet(ctx, kubeA, "recreate-nameonly", saA, rep.ProviderAID, prjA); err != nil {
+		return fmt.Errorf("recreated name-only KSA should succeed with new UID, got error: %w", err)
+	}
+	rep.IdentityProviderContract.NameOnlyKSARecreateAllowed = true
+
+	// 4c. Strict raw HTTP RFC 8693 contract without SDK from BOTH kind-a/probe and kind-b/probe!
+	if err := kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/test-rfc8693-contract", nil, &rep.IdentityProviderContract.RFC8693KindA); err != nil {
+		return fmt.Errorf("RFC 8693 HTTP contract check on kind-a: %w", err)
+	}
+	if !rep.IdentityProviderContract.RFC8693KindA.Passed {
+		return fmt.Errorf("RFC 8693 HTTP contract failed on kind-a: %+v", rep.IdentityProviderContract.RFC8693KindA)
+	}
+	if err := kubeB.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/test-rfc8693-contract", nil, &rep.IdentityProviderContract.RFC8693KindB); err != nil {
+		return fmt.Errorf("RFC 8693 HTTP contract check on kind-b: %w", err)
+	}
+	if !rep.IdentityProviderContract.RFC8693KindB.Passed {
+		return fmt.Errorf("RFC 8693 HTTP contract failed on kind-b: %+v", rep.IdentityProviderContract.RFC8693KindB)
 	}
 
 	// 5. Pod delete + recreate without static secrets (control Pod on kind-a).
@@ -1926,7 +2048,27 @@ func renderMarkdownReport(r *e2eReport) string {
 		r.KindAOIDCIssuer, r.KindBOIDCIssuer, r.IdenticalIssuer, r.DisjointClusterKeys)
 	fmt.Fprintf(&b, "- **Cluster JWKs:** `kind-a=%v`, `kind-b=%v`\n\n", r.KindAKeyThumbprints, r.KindBKeyThumbprints)
 
-	fmt.Fprintf(&b, "## ProjectService Matrix + InternalIAMService.Check\n\n")
+	fmt.Fprintf(&b, "## Unified IdentityProviderService & RFC 8693 HTTP Contract\n\n")
+	fmt.Fprintf(&b, "- Registered via `POST /iam/v1/identityProviders` (`purpose=WORKLOAD`): `%v`, `List(purpose=WORKLOAD)`: `%v`, `:test`: `%v`\n",
+		r.IdentityProviderContract.RegisteredViaNewAPI, r.IdentityProviderContract.ListFilterVerified, r.IdentityProviderContract.TestEndpointVerified)
+	fmt.Fprintf(&b, "- Backward compat `Account.Get`: `%v`, `Account.Update` unified store: `%v`, `HUMAN_LOGIN` ACR2 step-up refused: `%v`, cross-tenant `Get` denied: `%v`\n",
+		r.IdentityProviderContract.AccountCompatGetMatched, r.IdentityProviderContract.AccountCompatUpdateUnified,
+		r.IdentityProviderContract.HumanLoginStepUpRefused, r.IdentityProviderContract.CrossTenantIDPGetDenied)
+	fmt.Fprintf(&b, "- KSA recreate modes: UID-pinned rejected=`%v` (`%s` -> `%s`), name-only allowed=`%v` (`%s` -> `%s`)\n",
+		r.NegativeChecks.RecreatedKSARejected, r.NegativeChecks.RecreatedOldUID, r.NegativeChecks.RecreatedNewUID,
+		r.IdentityProviderContract.NameOnlyKSARecreateAllowed, r.IdentityProviderContract.NameOnlyOldUID, r.IdentityProviderContract.NameOnlyNewUID)
+	fmt.Fprintf(&b, "- Raw HTTP RFC 8693 contract without SDK: `kind-a` passed=`%v` (`Cache-Control=%s`, `token_type=%s`, `issued_token_type=%s`), `kind-b` passed=`%v`\n",
+		r.IdentityProviderContract.RFC8693KindA.Passed, r.IdentityProviderContract.RFC8693KindA.CacheControl,
+		r.IdentityProviderContract.RFC8693KindA.TokenType, r.IdentityProviderContract.RFC8693KindA.IssuedTokenType,
+		r.IdentityProviderContract.RFC8693KindB.Passed)
+	fmt.Fprintf(&b, "- Config 1 (1 Account + Shared SA + 2 links, identical `iss`/`sub`): passed=`%v` (distinctAud=`%v`, grantBoth=`%v`, revokeBoth=`%v`, revokeLinkAPreservedB=`%v`, disableProvAPreservedB=`%v`)\n",
+		r.Config1SharedSA.Passed, r.Config1SharedSA.DistinctAudiences, r.Config1SharedSA.GrantRolePropagatedBoth,
+		r.Config1SharedSA.RevokeRolePropagatedBoth, r.Config1SharedSA.RevokeLinkAPreservedB, r.Config1SharedSA.DisableProviderAPreservedB)
+	fmt.Fprintf(&b, "- Config 2 (1 Account + 2 SAs on same Project, identical `iss`/`sub`): passed=`%v` (RO `Get=%d`/`Update=%d` ownerUnchanged=`%v`, RW `Get=%d`/`Update=%d` readbackOK=`%v`)\n\n",
+		r.Config2TwoSAs.Passed, r.Config2TwoSAs.ROGetStatus, r.Config2TwoSAs.ROUpdateStatus, r.Config2TwoSAs.OwnerControlUnchangedRO,
+		r.Config2TwoSAs.RWGetStatus, r.Config2TwoSAs.RWUpdateStatus, r.Config2TwoSAs.RWMutationReadbackOK)
+
+	fmt.Fprintf(&b, "## ProjectService Matrix (Config 3: Two Accounts) + InternalIAMService.Check\n\n")
 	fmt.Fprintf(&b, "| Caller | Target | Get | Update | Check `v_get` | Check `v_update` | Mutation Proof |\n")
 	fmt.Fprintf(&b, "| --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, row := range r.ProjectMatrix {
@@ -1959,8 +2101,9 @@ func renderMarkdownReport(r *e2eReport) string {
 
 	fmt.Fprintf(&b, "\n## Targeted Revocation & Positive Controls\n\n")
 	fmt.Fprintf(&b, "- Revoked key: `%s`, active JTI: `%s`\n", r.TargetedRevocation.RevokedKeyID, r.TargetedRevocation.ActiveJTIBeforeRevoke)
-	fmt.Fprintf(&b, "- Commit-to-denial latency: **`%dms`** (HTTP `%d`, fresh exchange denied=`%v`)\n",
-		r.TargetedRevocation.CommitToDenyMs, r.TargetedRevocation.ActiveTokenHTTPStatus, r.TargetedRevocation.FreshExchangeDenied)
+	fmt.Fprintf(&b, "- Commit-to-denial latency: **`%dms`** (HTTP `%d`, old projected JWT denied=`%v`, fresh projected JWT denied=`%v`)\n",
+		r.TargetedRevocation.CommitToDenyMs, r.TargetedRevocation.ActiveTokenHTTPStatus,
+		r.IdentityProviderContract.RevokedOldProjectedDenied, r.TargetedRevocation.FreshExchangeDenied)
 	fmt.Fprintf(&b, "- Positive controls: sibling binding on same SA (`kind-a/control`)=`%v`, `kind-b/probe`=`%v`\n\n",
 		r.TargetedRevocation.ControlSiblingAllowed, r.TargetedRevocation.KindBProbeAllowed)
 

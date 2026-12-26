@@ -55,6 +55,8 @@ type probeState struct {
 	activeJTI         string
 	activeSub         string
 	activeExp         int64
+	snapshotProjJWT   string
+	snapshotProjHash  string
 }
 
 type tokenMetaResp struct {
@@ -233,7 +235,10 @@ func runServe() error {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("/token-meta", st.handleTokenMeta)
+	mux.HandleFunc("/snapshot-projected", st.handleSnapshotProjected)
 	mux.HandleFunc("/exchange", st.handleExchange)
+	mux.HandleFunc("/exchange-snapshot", st.handleExchangeSnapshot)
+	mux.HandleFunc("/test-rfc8693-contract", st.handleRFC8693Contract)
 	mux.HandleFunc("/project-get", st.handleProjectGet)
 	mux.HandleFunc("/project-update", st.handleProjectUpdate)
 	mux.HandleFunc("/test-untrusted-tls", st.handleTransportNegative)
@@ -614,6 +619,251 @@ func (s *probeState) handleTransportNegative(w http.ResponseWriter, r *http.Requ
 		Rejected:   false,
 		HTTPStatus: resp.StatusCode,
 	})
+}
+
+func (s *probeState) handleSnapshotProjected(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	tok, prefix, err := s.readProjectedToken()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.mu.Lock()
+	s.snapshotProjJWT = tok
+	s.snapshotProjHash = prefix
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"sha256_prefix": prefix,
+	})
+}
+
+func (s *probeState) handleExchangeSnapshot(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	s.mu.RLock()
+	projJWT := s.snapshotProjJWT
+	projPrefix := s.snapshotProjHash
+	s.mu.RUnlock()
+	if projJWT == "" {
+		writeJSON(w, http.StatusPreconditionFailed, map[string]string{"error": "no snapshot projected token in memory"})
+		return
+	}
+	form := url.Values{
+		"grant_type":         {rfc8693GrantExchange},
+		"subject_token_type": {rfc8693SubjectJWT},
+		"subject_token":      {projJWT},
+		"audience":           {s.audience},
+	}
+	httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.issuanceURL+"/iam/v1/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	httpResp, err := s.client.Do(httpReq) // #nosec G704 -- E2E-зонд проверяет отказ по старому projected JWT после отзыва
+	if err != nil {
+		writeJSON(w, http.StatusOK, exchangeResp{HTTPStatus: 0, ErrorCode: "transport_error", ProjectedSHA256: projPrefix})
+		return
+	}
+	defer httpResp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(httpResp.Body, 1<<20))
+	var errDoc struct {
+		Error            string `json:"error"`
+		ErrorDescription string `json:"error_description"`
+	}
+	_ = json.Unmarshal(raw, &errDoc)
+	writeJSON(w, http.StatusOK, exchangeResp{
+		HTTPStatus:       httpResp.StatusCode,
+		ErrorCode:        errDoc.Error,
+		ErrorDescription: errDoc.ErrorDescription,
+		ProjectedSHA256:  projPrefix,
+	})
+}
+
+type rfc8693ContractResp struct {
+	Passed                   bool   `json:"passed"`
+	PositiveHTTPStatus       int    `json:"positive_http_status"`
+	CacheControl             string `json:"cache_control"`
+	Pragma                   string `json:"pragma"`
+	TokenType                string `json:"token_type"`
+	IssuedTokenType          string `json:"issued_token_type"`
+	ExpiresIn                int    `json:"expires_in"`
+	UnsupportedGrantStatus   int    `json:"unsupported_grant_status"`
+	UnsupportedGrantError    string `json:"unsupported_grant_error"`
+	AssertionSmuggleStatus   int    `json:"assertion_smuggle_status"`
+	AssertionSmuggleError    string `json:"assertion_smuggle_error"`
+	ForbiddenParamStatus     int    `json:"forbidden_param_status"`
+	ForbiddenParamError      string `json:"forbidden_param_error"`
+	InvalidTargetStatus      int    `json:"invalid_target_status"`
+	InvalidTargetError       string `json:"invalid_target_error"`
+	QueryParamSmuggleStatus  int    `json:"query_param_smuggle_status"`
+	QueryParamSmuggleError   string `json:"query_param_smuggle_error"`
+	DiscoveryAdvertisesGrant bool   `json:"discovery_advertises_grant"`
+	FailureDetail            string `json:"failure_detail,omitempty"`
+}
+
+func (s *probeState) handleRFC8693Contract(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	projJWT, _, err := s.readProjectedToken()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	endpoint := s.issuanceURL + "/iam/v1/token"
+	postForm := func(targetURL string, form url.Values) (int, http.Header, []byte, error) {
+		req, rerr := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL, strings.NewReader(form.Encode()))
+		if rerr != nil {
+			return 0, nil, nil, rerr
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, derr := s.client.Do(req) // #nosec G704 -- E2E-зонд проверяет HTTP-контракт RFC 8693 стенда Kaname без редиректов
+		if derr != nil {
+			return 0, nil, nil, derr
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return resp.StatusCode, resp.Header, body, nil
+	}
+	parseErrCode := func(raw []byte) string {
+		var d struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &d)
+		return d.Error
+	}
+
+	var out rfc8693ContractResp
+
+	// 1. Discovery advertises token-exchange grant when enabled.
+	if discReq, derr := http.NewRequestWithContext(r.Context(), http.MethodGet, s.issuanceURL+"/.well-known/oauth-authorization-server", nil); derr == nil {
+		if discResp, cerr := s.client.Do(discReq); cerr == nil { // #nosec G704 -- E2E-зонд читает OAuth discovery стенда Kaname
+			discBody, _ := io.ReadAll(io.LimitReader(discResp.Body, 1<<20))
+			_ = discResp.Body.Close()
+			var discDoc struct {
+				GrantTypesSupported []string `json:"grant_types_supported"`
+			}
+			if json.Unmarshal(discBody, &discDoc) == nil {
+				for _, gt := range discDoc.GrantTypesSupported {
+					if gt == rfc8693GrantExchange {
+						out.DiscoveryAdvertisesGrant = true
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Positive raw HTTP RFC 8693 exchange (headers + exact JSON contract, zero SDK).
+	posCode, posHdr, posRaw, err := postForm(endpoint, url.Values{
+		"grant_type":           {rfc8693GrantExchange},
+		"subject_token_type":   {rfc8693SubjectJWT},
+		"subject_token":        {projJWT},
+		"requested_token_type": {"urn:ietf:params:oauth:token-type:access_token"},
+		"audience":             {s.audience},
+	})
+	if err != nil {
+		out.FailureDetail = "positive exchange transport error"
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	out.PositiveHTTPStatus = posCode
+	out.CacheControl = posHdr.Get("Cache-Control")
+	out.Pragma = posHdr.Get("Pragma")
+	var posDoc struct {
+		AccessToken     string `json:"access_token"`
+		IssuedTokenType string `json:"issued_token_type"`
+		TokenType       string `json:"token_type"`
+		ExpiresIn       int    `json:"expires_in"`
+	}
+	_ = json.Unmarshal(posRaw, &posDoc)
+	out.TokenType = posDoc.TokenType
+	out.IssuedTokenType = posDoc.IssuedTokenType
+	out.ExpiresIn = posDoc.ExpiresIn
+
+	// 3. Unsupported grant_type -> 400 unsupported_grant_type.
+	c1, _, r1, err := postForm(endpoint, url.Values{
+		"grant_type":         {"urn:example:unsupported"},
+		"subject_token_type": {rfc8693SubjectJWT},
+		"subject_token":      {projJWT},
+	})
+	if err == nil {
+		out.UnsupportedGrantStatus = c1
+		out.UnsupportedGrantError = parseErrCode(r1)
+	}
+
+	// 4. assertion instead of subject_token -> 400 invalid_request.
+	c2, _, r2, err := postForm(endpoint, url.Values{
+		"grant_type":         {rfc8693GrantExchange},
+		"subject_token_type": {rfc8693SubjectJWT},
+		"assertion":          {projJWT},
+		"audience":           {s.audience},
+	})
+	if err == nil {
+		out.AssertionSmuggleStatus = c2
+		out.AssertionSmuggleError = parseErrCode(r2)
+	}
+
+	// 5. Forbidden RFC 8693 parameters (actor_token / scope) -> 400 invalid_request.
+	c3, _, r3, err := postForm(endpoint, url.Values{
+		"grant_type":         {rfc8693GrantExchange},
+		"subject_token_type": {rfc8693SubjectJWT},
+		"subject_token":      {projJWT},
+		"audience":           {s.audience},
+		"scope":              {"admin"},
+	})
+	if err == nil {
+		out.ForbiddenParamStatus = c3
+		out.ForbiddenParamError = parseErrCode(r3)
+	}
+
+	// 6. Disallowed output audience -> 400 invalid_target.
+	c4, _, r4, err := postForm(endpoint, url.Values{
+		"grant_type":         {rfc8693GrantExchange},
+		"subject_token_type": {rfc8693SubjectJWT},
+		"subject_token":      {projJWT},
+		"audience":           {"https://disallowed-target.example.invalid"},
+	})
+	if err == nil {
+		out.InvalidTargetStatus = c4
+		out.InvalidTargetError = parseErrCode(r4)
+	}
+
+	// 7. Query parameter smuggling -> 400 invalid_request.
+	c5, _, r5, err := postForm(endpoint+"?audience="+url.QueryEscape(s.audience), url.Values{
+		"grant_type":         {rfc8693GrantExchange},
+		"subject_token_type": {rfc8693SubjectJWT},
+		"subject_token":      {projJWT},
+	})
+	if err == nil {
+		out.QueryParamSmuggleStatus = c5
+		out.QueryParamSmuggleError = parseErrCode(r5)
+	}
+
+	out.Passed = out.DiscoveryAdvertisesGrant &&
+		out.PositiveHTTPStatus == http.StatusOK &&
+		strings.Contains(strings.ToLower(out.CacheControl), "no-store") &&
+		strings.Contains(strings.ToLower(out.Pragma), "no-cache") &&
+		out.TokenType == "Bearer" &&
+		out.IssuedTokenType == "urn:ietf:params:oauth:token-type:access_token" &&
+		out.ExpiresIn > 0 && out.ExpiresIn <= 300 &&
+		posDoc.AccessToken != "" &&
+		out.UnsupportedGrantStatus == http.StatusBadRequest && out.UnsupportedGrantError == "unsupported_grant_type" &&
+		out.AssertionSmuggleStatus == http.StatusBadRequest && out.AssertionSmuggleError == "invalid_request" &&
+		out.ForbiddenParamStatus == http.StatusBadRequest && out.ForbiddenParamError == "invalid_request" &&
+		out.InvalidTargetStatus == http.StatusBadRequest && out.InvalidTargetError == "invalid_target" &&
+		out.QueryParamSmuggleStatus == http.StatusBadRequest && out.QueryParamSmuggleError == "invalid_request"
+	if !out.Passed {
+		out.FailureDetail = "one or more RFC 8693 HTTP contract assertions failed"
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func parseJWTClaims(rawJWT string) (map[string]any, error) {

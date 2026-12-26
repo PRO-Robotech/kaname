@@ -82,6 +82,7 @@ func TestIntegration_Wave4AccountUpdateIdempotencyAndGetVisibility(t *testing.T)
 
 	rels := staticRelationChecker{
 		"user:" + string(ownerID) + "#v_get@account:" + string(acc.ID):            true,
+		"user:" + string(ownerID) + "#v_update@account:" + string(acc.ID):         true,
 		"user:" + string(viewerID) + "#v_get@account:" + string(acc.ID):           true,
 		"user:" + string(ownerID) + "#v_list@iam_service_account:" + string(sa1):  true,
 		"user:" + string(ownerID) + "#v_list@iam_service_account:" + string(sa2):  true,

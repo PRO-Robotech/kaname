@@ -279,10 +279,13 @@ func (c *kanameClients) laneCall(ctx context.Context, method, path string, body 
 }
 
 type verifiedHumanOwner struct {
-	Email     string
-	UserID    string
-	AccountID string
-	ACR2Token string
+	Email      string
+	Password   string
+	TOTPSecret string
+	UserID     string
+	AccountID  string
+	ACR2Token  string
+	IssuedAt   time.Time
 }
 
 // registerVerifiedACR2Owner creates a real human account owner via Login Lane
@@ -507,11 +510,117 @@ func (c *kanameClients) registerVerifiedACR2Owner(
 	}
 
 	return verifiedHumanOwner{
-		Email:     email,
-		UserID:    meDoc.UserID,
-		AccountID: accountID,
-		ACR2Token: tokDoc.AccessToken,
+		Email:      email,
+		Password:   passphrase,
+		TOTPSecret: enrollDoc.Secret,
+		UserID:     meDoc.UserID,
+		AccountID:  accountID,
+		ACR2Token:  tokDoc.AccessToken,
+		IssuedAt:   time.Now().UTC(),
 	}, nil
+}
+
+// refreshOwnerACR2 performs a fresh Login Lane password + TOTP login and PKCE
+// exchange so protected trust-control commands remain inside Kaname's 15m
+// SelfServiceFreshness window even after long kubelet rotation waits.
+func (c *kanameClients) refreshOwnerACR2(
+	ctx context.Context,
+	owner *verifiedHumanOwner,
+	clientID, clientSecret, redirectURI string,
+) error {
+	loginCSRF, err := c.laneCall(ctx, http.MethodGet, "/iam/v1/auth/csrf?form=login", nil, nil)
+	if err != nil || loginCSRF.Status != http.StatusOK {
+		return fmt.Errorf("refresh login csrf failed: status=%d err=%v", loginCSRF.Status, err)
+	}
+	var csrfDoc struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	_ = json.Unmarshal(loginCSRF.Body, &csrfDoc)
+	totpCode, err := computeTOTP(owner.TOTPSecret, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("refresh compute TOTP: %w", err)
+	}
+	type secondFactorBody struct {
+		Method string `json:"method"`
+		Code   string `json:"code"`
+	}
+	type loginRefreshBody struct {
+		Email        string           `json:"email"`
+		Password     string           `json:"password"`
+		CSRFToken    string           `json:"csrfToken"`
+		SecondFactor secondFactorBody `json:"secondFactor"`
+	}
+	loginResp, err := c.laneCall(ctx, http.MethodPost, "/iam/v1/auth/login", loginRefreshBody{
+		Email:        owner.Email,
+		Password:     owner.Password,
+		CSRFToken:    csrfDoc.CSRFToken,
+		SecondFactor: secondFactorBody{Method: "totp", Code: totpCode},
+	}, map[string]string{"kaname_form": loginCSRF.Cookies["kaname_form"]})
+	if err != nil || loginResp.Status != http.StatusOK {
+		return fmt.Errorf("refresh login with TOTP failed: status=%d body=%s err=%v", loginResp.Status, truncateMsg(loginResp.Body), err)
+	}
+	acr2Sess := loginResp.Cookies["kaname_session"]
+	if acr2Sess == "" {
+		return errors.New("refresh login did not issue kaname_session cookie")
+	}
+
+	verifier := randomToken(32)
+	state := randomToken(24)
+	chalSum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(chalSum[:])
+	q := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {clientID},
+		"redirect_uri":          {redirectURI},
+		"scope":                 {"openid"},
+		"state":                 {state},
+		"code_challenge_method": {"S256"},
+		"code_challenge":        {challenge},
+	}
+	authReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.issuanceURL+"/iam/v1/authorize?"+q.Encode(), nil)
+	authReq.Header.Set("Cookie", "kaname_session="+acr2Sess)
+	authResp, err := c.publicHTTP.Do(authReq) // #nosec G704 -- E2E-драйвер обновляет свежую ACR2-сессию на стенде
+	if err != nil {
+		return fmt.Errorf("refresh authorize failed: %w", err)
+	}
+	_, _ = io.Copy(io.Discard, authResp.Body)
+	_ = authResp.Body.Close()
+	if authResp.StatusCode != http.StatusFound {
+		return fmt.Errorf("refresh authorize expected 302, got %d", authResp.StatusCode)
+	}
+	loc, err := url.Parse(authResp.Header.Get("Location"))
+	if err != nil || loc.Query().Get("code") == "" || loc.Query().Get("state") != state {
+		return errors.New("refresh authorize redirect missing code or state mismatch")
+	}
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {loc.Query().Get("code")},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+	}
+	tokReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, c.issuanceURL+"/iam/v1/token", strings.NewReader(form.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	basic := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(clientID) + ":" + url.QueryEscape(clientSecret)))
+	tokReq.Header.Set("Authorization", "Basic "+basic)
+	tokResp, err := c.publicHTTP.Do(tokReq) // #nosec G704 -- E2E-драйвер обменивает PKCE-код на свежий ACR2 токен
+	if err != nil {
+		return fmt.Errorf("refresh token exchange failed: %w", err)
+	}
+	tokRaw, _ := io.ReadAll(io.LimitReader(tokResp.Body, 1<<20))
+	_ = tokResp.Body.Close()
+	if tokResp.StatusCode != http.StatusOK {
+		return fmt.Errorf("refresh token exchange HTTP %d", tokResp.StatusCode)
+	}
+	var tokDoc struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(tokRaw, &tokDoc)
+	if tokDoc.AccessToken == "" {
+		return errors.New("refresh token exchange returned empty access_token")
+	}
+	owner.ACR2Token = tokDoc.AccessToken
+	owner.IssuedAt = time.Now().UTC()
+	return nil
 }
 
 func (c *kanameClients) internalCheck(ctx context.Context, subjectID, relation, object string) (bool, error) {
