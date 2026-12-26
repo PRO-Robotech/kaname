@@ -24,9 +24,17 @@ BEGIN
         (1,'kaname._authority_parallel_registration_protocol_v1(text,text[],jsonb,text,text,text,text,integer,text,integer)',
          '_authority_parallel_registration_protocol_v2',
          '8a510e136d82b572ae05058a78615376074b45a8d1f469c0e98b57d463b58d82',
-         'f1c8e7fb2be57fcbacf74c641f0d4d70c4a04f65d6ad6db065ef7d89afde4b3d',
+         '57797caa78b38f24dfc7a4674569bd6eacd4d5427cc61ffd2cad67828b583b55',
          $before$ PERFORM pg_advisory_xact_lock_shared(1262569283,0);$before$,
-         $after$ -- Wait for a conflicting registration before joining the shared root.
+         $after$ -- Rollback must see entrants that are still in the identity queue.
+ -- This shared key never serializes two registration writers.
+ IF NOT pg_try_advisory_xact_lock_shared(1262569344,0) THEN
+  RAISE EXCEPTION 'registration protocol is changing' USING ERRCODE='55P03';
+ END IF;
+ IF to_regprocedure('kaname.authority_parallel_registration_enter_v2(text,text,text,text,text,text,integer)') IS NULL THEN
+  RAISE EXCEPTION 'registration protocol was removed' USING ERRCODE='42883';
+ END IF;
+ -- Wait for a conflicting registration before joining the shared root.
  -- The old key set remains later in the transaction for v1 callers.
  FOR k IN SELECT DISTINCT hashtext(v) FROM unnest(p_identity) v ORDER BY 1 LOOP
   PERFORM pg_advisory_xact_lock(1262569343,k);
@@ -84,7 +92,8 @@ GRANT EXECUTE ON FUNCTION kaname.authority_parallel_registration_enter_v2(text,t
 -- +goose StatementBegin
 DO $registration_order_down$
 BEGIN
-    IF NOT pg_catalog.pg_try_advisory_xact_lock(1262569283,0) THEN
+    IF NOT pg_catalog.pg_try_advisory_xact_lock(1262569344,0)
+        OR NOT pg_catalog.pg_try_advisory_xact_lock(1262569283,0) THEN
         RAISE EXCEPTION 'registration authority is busy' USING ERRCODE='55P03';
     END IF;
 END
