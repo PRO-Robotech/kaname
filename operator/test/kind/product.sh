@@ -584,6 +584,7 @@ source "$fixtures/pg-ha.sh"
 source "$fixtures/pg-mixed.sh"
 source "$fixtures/pg-legacy.sh"
 source "$fixtures/pg-invitation.sh"
+source "$fixtures/pg-role-outputs.sh"
 source "$fixtures/pg-ref.sh"
 source "$fixtures/pg-restore.sh"
 source "$fixtures/pg-rebind.sh"
@@ -629,8 +630,9 @@ case "${1:-}" in
   mixed-version) pg_verify_mixed_version ;;
   legacy-upgrade) pg_verify_legacy_upgrade ;;
   invitation-upgrade) pg_verify_invitation_upgrade ;;
+  role-output-upgrade) pg_verify_role_output_upgrade ;;
   tls) verify_tls_lifecycle ;;
   diagnostics) diagnostics ;;
   manifest) installation ;;
-  *) echo "Usage: $0 install|deploy|assert|bundle|test|binding-distribution|binding-throughput|lifecycle|mixed-version|legacy-upgrade|invitation-upgrade|tls|diagnostics|manifest" >&2; exit 2 ;;
+  *) echo "Usage: $0 install|deploy|assert|bundle|test|binding-distribution|binding-throughput|lifecycle|mixed-version|legacy-upgrade|invitation-upgrade|role-output-upgrade|tls|diagnostics|manifest" >&2; exit 2 ;;
 esac

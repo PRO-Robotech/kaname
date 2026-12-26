@@ -61,11 +61,20 @@ func TestRoleGen1InitialOwnAccessLabelsRequireExactApply(t *testing.T) {
 
 	id := checkInitialRoleAccessLabels(t, ctx, r, handler, ops, "gen1_initial_role_team", "team", codes.OK, diagnostic.snapshot)
 	checkInitialRoleAccessLabels(t, ctx, r, handler, ops, "gen1_initial_role_unissued", "unissued", codes.PermissionDenied, diagnostic.snapshot)
-	t.Run("prepared_update", func(t *testing.T) {
-		checkRoleOwnAccessLabelsUpdate(t, ctx, r, handler, ops, id, diagnostic.snapshot)
-	})
+	whileDelivering := func(t *testing.T, role string) {
+		t.Helper()
+		peer, err := r.admin.Begin(r.ctx)
+		require.NoError(t, err)
+		roleFinalCleanup(t, peer)
+		_, err = peer.Exec(r.ctx, "LOCK TABLE ONLY kaname.audit_outbox, ONLY kaname.resource_reconcile_outbox IN ROW EXCLUSIVE MODE")
+		require.NoError(t, err)
+		checkRoleOwnAccessLabelsUpdate(t, ctx, r, handler, ops, role, diagnostic.snapshot, true)
+		require.NoError(t, peer.Rollback(r.ctx))
+	}
+	t.Run("prepared_update", func(t *testing.T) { whileDelivering(t, id) })
 	require.NoError(t, owner.ActivateAuthorityBundle(r.ctx, r.bundle))
-	checkInitialRoleAccessLabels(t, ctx, r, handler, ops, "gen1_initial_role_active", "team", codes.OK, diagnostic.snapshot)
+	active := checkInitialRoleAccessLabels(t, ctx, r, handler, ops, "gen1_initial_role_active", "team", codes.OK, diagnostic.snapshot)
+	t.Run("active_update", func(t *testing.T) { whileDelivering(t, active) })
 }
 
 func TestRoleFullInitialOwnAccessLabelsRequireExactApply(t *testing.T) {
@@ -80,7 +89,7 @@ func TestRoleFullInitialOwnAccessLabelsRequireExactApply(t *testing.T) {
 	id := checkInitialRoleAccessLabels(t, ctx, r, handler, ops, "full_initial_role_team", "team", codes.OK, diagnostic.snapshot)
 	checkInitialRoleAccessLabels(t, ctx, r, handler, ops, "full_initial_role_unissued", "unissued", codes.PermissionDenied, diagnostic.snapshot)
 	t.Run("update", func(t *testing.T) {
-		checkRoleOwnAccessLabelsUpdate(t, ctx, r, handler, ops, id, diagnostic.snapshot)
+		checkRoleOwnAccessLabelsUpdate(t, ctx, r, handler, ops, id, diagnostic.snapshot, false)
 	})
 }
 
@@ -121,7 +130,7 @@ func checkInitialRoleAccessLabels(t *testing.T, ctx context.Context, r protocolR
 }
 
 func checkRoleOwnAccessLabelsUpdate(t *testing.T, ctx context.Context, r protocolRig, handler *roleapp.Handler,
-	ops operations.Repo, id string, diagnostic func() string) {
+	ops operations.Repo, id string, diagnostic func() string, checkReservation bool) {
 	t.Helper()
 	type roleState struct {
 		version, description, labels, protected string
@@ -149,23 +158,46 @@ func checkRoleOwnAccessLabelsUpdate(t *testing.T, ctx context.Context, r protoco
 		require.NotNil(t, done.Error)
 		require.EqualValues(t, want, done.Error.Code, "%s: %s", done.Error.Message, diagnostic())
 	}
+	sequence := func() int64 {
+		t.Helper()
+		var last int64
+		require.NoError(t, r.admin.QueryRow(r.ctx, "SELECT last_value FROM kaname.resource_reconcile_outbox_id_seq").Scan(&last))
+		return last
+	}
 	start := read(t)
+	var before int64
+	if checkReservation {
+		before = sequence()
+	}
 	update(t, &iamv1.UpdateRoleRequest{
 		AccessLabels: map[string]string{"team": "protected"}, ResourceVersion: start.version,
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"accessLabels"}},
 	}, codes.OK)
 	require.Equal(t, start, read(t))
+	if checkReservation {
+		// The table prewait takes one nextval to hold RowExclusiveLock
+		// through the decision. There must be no second (event) ID.
+		require.Equal(t, before+1, sequence(), "prewait only on unchanged access labels")
+	}
 	update(t, &iamv1.UpdateRoleRequest{
 		Description: "ignored protected body", AccessLabels: map[string]string{"unissued": "protected"},
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"description"}},
 	}, codes.OK)
 	unchangedMap := read(t)
 	require.Equal(t, start.protected, unchangedMap.protected)
+	if checkReservation {
+		require.Equal(t, start.audits+1, unchangedMap.audits)
+		require.Equal(t, start.reconciles, unchangedMap.reconciles)
+		require.Equal(t, before+2, sequence(), "one prewait per transaction, no event reservation")
+	}
 	update(t, &iamv1.UpdateRoleRequest{
 		Labels: map[string]string{"team": "ordinary-replacement"}, AccessLabels: map[string]string{"unissued": "protected"},
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels", "accessLabels"}},
 	}, codes.PermissionDenied)
 	require.Equal(t, unchangedMap, read(t))
+	if checkReservation {
+		before = sequence() // authorization may reject before the table prewait
+	}
 	update(t, &iamv1.UpdateRoleRequest{
 		Labels: map[string]string{"team": "ordinary-replacement"}, AccessLabels: map[string]string{"team": "changed"},
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels", "accessLabels"}},
@@ -176,8 +208,16 @@ func checkRoleOwnAccessLabelsUpdate(t *testing.T, ctx context.Context, r protoco
 	require.JSONEq(t, `{"team":"changed"}`, replaced.protected)
 	require.Equal(t, unchangedMap.audits+1, replaced.audits)
 	require.Equal(t, unchangedMap.reconciles+1, replaced.reconciles)
+	if checkReservation {
+		require.Equal(t, before+2, sequence(), "one prewait and exactly one event")
+	}
 	update(t, &iamv1.UpdateRoleRequest{UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"access_labels"}}}, codes.OK)
 	cleared := read(t)
 	require.JSONEq(t, `{}`, cleared.protected)
 	require.Equal(t, replaced.labels, cleared.labels)
+	if checkReservation {
+		require.Equal(t, replaced.audits+1, cleared.audits)
+		require.Equal(t, replaced.reconciles+1, cleared.reconciles)
+		require.Equal(t, before+4, sequence())
+	}
 }

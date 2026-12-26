@@ -4,6 +4,7 @@
 package pg_test
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -17,28 +18,28 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
-// The test harness runs the private owner calls in the actual enrolled
-// session. Its sole output is the checked reservation. Production exposes
-// none of these preparation functions to either login.
-func TestRoleGen1EnrolledRowReservation(t *testing.T) {
-	r, owner := writerProtocolRigBeforePreparation(t)
-	prj := kac127SeedProject(t, r.ctx, r.admin, r.a, "gen1-role")
-	old := seedCustomRole(t, r.ctx, owner, domain.AccountID(r.a), "role_gen1_old")
-	pool, login, _ := roleActorFiniteLogin(t, r)
-	const args = "(jsonb,jsonb,jsonb,jsonb,text,text,text,jsonb,jsonb,jsonb,oid,text)"
+// The fixture runs private owner commands from the actual enrolled session.
+// Apply is optional so the SQL reservation can be tested independently of the public authorization path.
+func installRoleGen1RowProbe(t *testing.T, r protocolRig, login string) {
+	t.Helper()
+	const args = "(jsonb,jsonb,jsonb,jsonb,text,text,text,jsonb,jsonb,jsonb,oid,text,text,boolean,bigint)"
 	_, err := r.admin.Exec(r.ctx, `CREATE SCHEMA role_gen1_probe;
 GRANT USAGE ON SCHEMA role_gen1_probe TO `+pgx.Identifier{login}.Sanitize()+`;
 CREATE FUNCTION role_gen1_probe.held(
 actor jsonb, req jsonb, physical jsonb, scope_image jsonb, model text, catalog text, projector text,
-population jsonb, epochs jsonb, binding_epochs jsonb, runtime oid, login text)
+population jsonb, epochs jsonb, binding_epochs jsonb, runtime oid, login text, audit_id text, apply_role boolean, test_gate bigint)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $test$
 DECLARE entered timestamptz; final timestamptz; program jsonb;
 BEGIN
     entered:=kaname._authority_role_gen1_prepare_v1(actor,req,physical,model,catalog,projector,population,runtime,login);
     PERFORM kaname._authority_role_gen1_hold_row_v1(actor,req,scope_image,binding_epochs,epochs,runtime,login);
+    IF test_gate IS NOT NULL THEN
+        PERFORM pg_advisory_xact_lock(test_gate);
+    END IF;
     IF EXISTS(SELECT FROM unnest(ARRAY['kaname.role_rule_selectors'::regclass,'kaname.role_verb'::regclass,
           'kaname.authority_policy_carrier_pending'::regclass,'kaname.access_binding_emitted_tuples'::regclass,
           'kaname.resource_reconcile_outbox_id_seq'::regclass]) expected(rel)
@@ -46,7 +47,7 @@ BEGIN
            AND l.locktype='relation' AND l.relation=expected.rel AND l.mode='RowExclusiveLock')) THEN
         RAISE EXCEPTION 'Gen1 role table and sequence prewait incomplete';
     END IF;
-    PERFORM kaname._authority_role_gen1_effects_v1(req,actor,runtime,login,'evt_0000000000000000000001',100000,4096);
+    PERFORM kaname._authority_role_gen1_effects_v1(req,actor,runtime,login,audit_id,100000,4096);
     program:=kaname._authority_sequence_store_v3();
     IF program#>>'{frozen,kind}' IS DISTINCT FROM 'role.gen1.mutation'
       OR program#>>'{frozen,mode}' IS DISTINCT FROM 'authorize'
@@ -88,7 +89,10 @@ BEGIN
         kaname._authority_sequence_store_v3()->'selected' IS DISTINCT FROM 'null'::jsonb THEN
         RAISE EXCEPTION 'Gen1 role final selection differs from exact ordinary effect';
     END IF;
-    RETURN program->'row';
+    IF apply_role THEN
+        PERFORM kaname._authority_role_gen1_apply_v1(actor,req,runtime,login,final);
+    END IF;
+    RETURN program;
 END;
 $test$;
 REVOKE ALL ON FUNCTION role_gen1_probe.held`+args+` FROM PUBLIC;
@@ -114,47 +118,86 @@ GRANT EXECUTE ON FUNCTION role_gen1_probe.held`+args+` TO `+pgx.Identifier{login
 			AND NOT has_function_privilege($2,$3,'EXECUTE')`, r.role, login, "kaname."+fn).Scan(&closed))
 		require.True(t, closed)
 	}
+}
+
+const roleGen1ProbeAuditID = "evt_0000000000000000000001"
+
+type roleGen1ProbeCommand struct {
+	request, physical, scope, population, epochs, bindingEpochs json.RawMessage
+}
+
+func captureRoleGen1Probe(t *testing.T, r protocolRig, old domain.Role, createID, project string) roleGen1ProbeCommand {
+	t.Helper()
+	var c roleGen1ProbeCommand
+	var name, id, acct, version string
+	var mask []string
+	create := createID != ""
+	if create {
+		name, id, mask = "role_gen1_"+createID, createID, []string{}
+	} else {
+		name, id, acct, mask = string(old.Name), string(old.ID), string(old.AccountID), []string{"labels"}
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT xmin::text,jsonb_build_array(xmin::text,ctid::text,to_jsonb(t))
+			FROM ONLY kaname.roles t WHERE id=$1`, id).Scan(&version, &c.physical))
+	}
+	role := map[string]any{"id": id, "name": name, "account_id": acct, "project_id": project, "description": "",
+		"rules": []any{}, "permissions": []string{}, "labels": map[string]string{"project": "review"}}
+	if create {
+		role["rules"] = []map[string]any{{"module": "iam", "resources": []string{"group"}, "verbs": []string{"get"}}}
+		role["permissions"] = []string{"iam.group.*.get"}
+	}
+	req, err := json.Marshal(map[string]any{"create": create, "rules": create, "retier": false, "role": role, "mask": mask, "version": version})
+	require.NoError(t, err)
+	c.request = req
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname._authority_role_gen1_scope_v1($1::jsonb->'role',false),
+		jsonb_build_object('generation',p.generation,'count',p.row_count,'revision',p.revision_sum),kaname.authority_policy_epoch_read(ARRAY['*']),kaname.authority_binding_epoch_read(NULL::text[])
+		FROM kaname.authority_policy_population_read(100000) p`, req).Scan(&c.scope, &c.population, &c.epochs, &c.bindingEpochs))
+	return c
+}
+
+type roleGen1ProbeResult struct {
+	Row     json.RawMessage `json:"row"`
+	Outputs struct {
+		Audit     *struct{ ID string } `json:"audit_row"`
+		Reconcile *struct{ ID int64 }  `json:"reconcile_row"`
+	} `json:"outputs"`
+}
+
+func runRoleGen1RowProbe(ctx context.Context, tx pgx.Tx, r protocolRig, c roleGen1ProbeCommand, auditID string, apply bool, gate *int64) (roleGen1ProbeResult, error) {
+	var result roleGen1ProbeResult
+	var program json.RawMessage
+	id := r.bundle.Identity()
+	err := tx.QueryRow(ctx, `SELECT role_gen1_probe.held('{"type":"user","id":"usr_role_test"}',
+		$1::jsonb,$2::jsonb,$3::jsonb,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::text::regrole::oid,$10::text,$11,$12,$13)`,
+		c.request, c.physical, c.scope, id.ModelID, id.CatalogID, id.ProjectorVersion, c.population, c.epochs, c.bindingEpochs,
+		r.role, auditID, apply, gate).Scan(&program)
+	if err != nil {
+		return result, err
+	}
+	err = json.Unmarshal(program, &result)
+	return result, err
+}
+
+func beginRoleGen1Probe(t *testing.T, ctx context.Context, pool *pgxpool.Pool) pgx.Tx {
+	t.Helper()
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	require.NoError(t, err)
+	lifecycleRollback(t, tx)
+	return tx
+}
+
+func TestRoleGen1EnrolledRowReservation(t *testing.T) {
+	r, owner := writerProtocolRigBeforePreparation(t)
+	prj := kac127SeedProject(t, r.ctx, r.admin, r.a, "gen1-role")
+	old := seedCustomRole(t, r.ctx, owner, domain.AccountID(r.a), "role_gen1_old")
+	pool, login, _ := roleActorFiniteLogin(t, r)
+	installRoleGen1RowProbe(t, r, login)
 	require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
-	type command struct {
-		request, physical, scope, population, epochs, bindingEpochs json.RawMessage
-	}
-	capture := func(create bool) command {
+	run := func(t *testing.T, c roleGen1ProbeCommand) (json.RawMessage, error) {
 		t.Helper()
-		var c command
-		var name, id, acct, project, version string
-		var mask []string
-		if create {
-			name, id, project, mask = "role_gen1_created", "rol_gen1_new--------", prj, []string{}
-		} else {
-			name, id, acct, mask = string(old.Name), string(old.ID), string(old.AccountID), []string{"labels"}
-			require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT xmin::text,jsonb_build_array(xmin::text,ctid::text,to_jsonb(t))
-				FROM ONLY kaname.roles t WHERE id=$1`, id).Scan(&version, &c.physical))
-		}
-		role := map[string]any{"id": id, "name": name, "account_id": acct, "project_id": project, "description": "",
-			"rules": []any{}, "permissions": []string{}, "labels": map[string]string{"project": "review"}}
-		if create {
-			role["rules"] = []map[string]any{{"module": "iam", "resources": []string{"group"}, "verbs": []string{"get"}}}
-			role["permissions"] = []string{"iam.group.*.get"}
-		}
-		req, err := json.Marshal(map[string]any{"create": create, "rules": create, "retier": false, "role": role, "mask": mask, "version": version})
-		require.NoError(t, err)
-		c.request = req
-		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname._authority_role_gen1_scope_v1($1::jsonb->'role',false),
-			jsonb_build_object('generation',p.generation,'count',p.row_count,'revision',p.revision_sum),kaname.authority_policy_epoch_read(ARRAY['*']),kaname.authority_binding_epoch_read(NULL::text[])
-			FROM kaname.authority_policy_population_read(100000) p`, req).Scan(&c.scope, &c.population, &c.epochs, &c.bindingEpochs))
-		return c
-	}
-	run := func(c command) (json.RawMessage, error) {
-		t.Helper()
-		tx, err := pool.Begin(r.ctx)
-		require.NoError(t, err)
+		tx := beginRoleGen1Probe(t, r.ctx, pool)
 		defer func() { _ = tx.Rollback(r.ctx) }()
-		var row json.RawMessage
-		id := r.bundle.Identity()
-		err = tx.QueryRow(r.ctx, `SELECT role_gen1_probe.held('{"type":"user","id":"usr_role_test"}',
-			$1::jsonb,$2::jsonb,$3::jsonb,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::text::regrole::oid,$10::text)`,
-			c.request, c.physical, c.scope, id.ModelID, id.CatalogID, id.ProjectorVersion, c.population, c.epochs, c.bindingEpochs, r.role).Scan(&row)
-		return row, err
+		result, err := runRoleGen1RowProbe(r.ctx, tx, r, c, roleGen1ProbeAuditID, false, nil)
+		return result.Row, err
 	}
 	for _, phase := range []string{"prepared", "active"} {
 		if phase == "active" {
@@ -162,8 +205,12 @@ GRANT EXECUTE ON FUNCTION role_gen1_probe.held`+args+` TO `+pgx.Identifier{login
 		}
 		t.Run(phase, func(t *testing.T) {
 			for _, create := range []bool{true, false} {
-				c := capture(create)
-				b, err := run(c)
+				var createID, project string
+				if create {
+					createID, project = "rol_gen1_new--------", prj
+				}
+				c := captureRoleGen1Probe(t, r, old, createID, project)
+				b, err := run(t, c)
 				require.NoError(t, err)
 				var row struct {
 					Old   json.RawMessage `json:"old"`
@@ -187,7 +234,7 @@ GRANT EXECUTE ON FUNCTION role_gen1_probe.held`+args+` TO `+pgx.Identifier{login
 					require.NoError(t, err)
 					mismatch.request, err = json.Marshal(forged)
 					require.NoError(t, err)
-					_, err = run(mismatch)
+					_, err = run(t, mismatch)
 					var mismatchErr *pgconn.PgError
 					require.ErrorAs(t, err, &mismatchErr)
 					require.Equal(t, "42501", mismatchErr.Code)
@@ -208,7 +255,7 @@ GRANT EXECUTE ON FUNCTION role_gen1_probe.held`+args+` TO `+pgx.Identifier{login
 					require.NoError(t, err)
 					unchanged.request, err = json.Marshal(request)
 					require.NoError(t, err)
-					_, err = run(unchanged)
+					_, err = run(t, unchanged)
 					require.NoError(t, err)
 					stale := c
 					var staleRequest map[string]any
@@ -216,7 +263,7 @@ GRANT EXECUTE ON FUNCTION role_gen1_probe.held`+args+` TO `+pgx.Identifier{login
 					staleRequest["version"] = "0"
 					stale.request, err = json.Marshal(staleRequest)
 					require.NoError(t, err)
-					_, err = run(stale)
+					_, err = run(t, stale)
 					var casErr *pgconn.PgError
 					require.ErrorAs(t, err, &casErr)
 					require.Equal(t, "P0001", casErr.Code)
@@ -224,12 +271,12 @@ GRANT EXECUTE ON FUNCTION role_gen1_probe.held`+args+` TO `+pgx.Identifier{login
 				}
 				stale := c
 				stale.bindingEpochs = json.RawMessage(`{}`)
-				_, err = run(stale)
+				_, err = run(t, stale)
 				var bindingErr *pgconn.PgError
 				require.ErrorAs(t, err, &bindingErr)
 				require.Equal(t, "40001", bindingErr.Code)
 				c.scope = json.RawMessage(`{"account":null,"project":null}`)
-				_, err = run(c)
+				_, err = run(t, c)
 				var pgErr *pgconn.PgError
 				require.ErrorAs(t, err, &pgErr)
 				require.Equal(t, "40001", pgErr.Code)
@@ -398,32 +445,82 @@ func TestRoleGen1EnrolledAtomicCreateUpdate(t *testing.T) {
 				require.Equal(t, []string{"iam.group:" + want}, got)
 				require.Equal(t, []string{want}, refs)
 			}
+			reconcileSequence := func() int64 {
+				t.Helper()
+				var state int64
+				require.NoError(t, r.admin.QueryRow(ctx, `SELECT last_value FROM kaname.resource_reconcile_outbox_id_seq`).Scan(&state))
+				return state
+			}
 			_, err := kanamepg.ProbeRoleGen1Apply(declarerCtx(r.ctx, world.member), seat, r.bundle, runtime, r.role, create)
 			require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
 			check(0, 0, 0)
+			before := reconcileSequence()
 			created, err := kanamepg.ProbeRoleGen1Apply(ctx, seat, r.bundle, runtime, r.role, create)
 			require.NoError(t, err)
 			require.Equal(t, id, created.ID)
 			check(1, 1, 1)
+			require.Equal(t, before+2, reconcileSequence())
 			verbs("get")
-			update := kaname.RoleMutationRequest{Role: created, Update: true, UpdateMask: []string{"description", "labels"}, ExpectedVersion: version()}
+			changed := func(fields string) {
+				t.Helper()
+				var actual string
+				require.NoError(t, r.admin.QueryRow(ctx, `SELECT (event_payload->'changed_fields')::text
+					FROM ONLY kaname.audit_outbox WHERE event_payload->>'resource_id'=$1 AND event_type='iam.role.updated'
+					ORDER BY created_at DESC LIMIT 1`, id).Scan(&actual))
+				require.JSONEq(t, fields, actual)
+			}
+			before = reconcileSequence()
+			update := kaname.RoleMutationRequest{Role: created, Update: true, UpdateMask: []string{"description"}, ExpectedVersion: version()}
 			update.Role.Description = "verified"
+			described, err := kanamepg.ProbeRoleGen1Apply(ctx, seat, r.bundle, runtime, r.role, update)
+			require.NoError(t, err)
+			require.Equal(t, update.Role.Description, described.Description)
+			changed(`["description"]`)
+			check(2, 1, 1)
+			require.Equal(t, before+1, reconcileSequence())
+
+			before = reconcileSequence()
+			update = kaname.RoleMutationRequest{Role: described, Update: true, UpdateMask: []string{"labels"}, ExpectedVersion: version()}
 			update.Role.Labels = domain.Labels{"stage": domain.LabelVal(phase)}
 			updated, err := kanamepg.ProbeRoleGen1Apply(ctx, seat, r.bundle, runtime, r.role, update)
 			require.NoError(t, err)
-			require.Equal(t, update.Role.Description, updated.Description)
 			require.Equal(t, update.Role.Labels, updated.Labels)
-			check(2, 2, 1)
+			changed(`["labels"]`)
+			check(3, 2, 1)
+			require.Equal(t, before+2, reconcileSequence())
 			_, err = kanamepg.ProbeRoleGen1Apply(ctx, seat, r.bundle, runtime, r.role, update)
 			require.ErrorIs(t, err, iamerr.ErrFailedPrecondition)
-			check(2, 2, 1)
+			check(3, 2, 1)
+
+			before = reconcileSequence()
 			update = kaname.RoleMutationRequest{Role: updated, Rules: true, Update: true, UpdateMask: []string{"rules"}, ExpectedVersion: version()}
 			update.Role.Rules = domain.Rules{{Module: "iam", Resources: []string{"group"}, Verbs: []string{"list"}}}
 			edited, err := kanamepg.ProbeRoleGen1Apply(ctx, seat, r.bundle, runtime, r.role, update)
 			require.NoError(t, err)
 			require.Equal(t, update.Role.Rules, edited.Rules)
 			verbs("list")
-			check(3, 2, 1)
+			changed(`["rules"]`)
+			check(4, 2, 1)
+			require.Equal(t, before+1, reconcileSequence())
+
+			before = reconcileSequence()
+			update.Role = edited
+			update.ExpectedVersion = version()
+			edited, err = kanamepg.ProbeRoleGen1Apply(ctx, seat, r.bundle, runtime, r.role, update)
+			require.NoError(t, err)
+			require.Equal(t, update.Role.Rules, edited.Rules)
+			verbs("list")
+			changed(`["rules"]`)
+			check(5, 2, 1)
+			require.Equal(t, before+1, reconcileSequence())
+
+			before = reconcileSequence()
+			unchanged := kaname.RoleMutationRequest{Role: edited, Update: true, UpdateMask: []string{"labels"}, ExpectedVersion: version()}
+			noOp, err := kanamepg.ProbeRoleGen1Apply(ctx, seat, r.bundle, runtime, r.role, unchanged)
+			require.NoError(t, err)
+			require.Equal(t, edited.Labels, noOp.Labels)
+			check(5, 2, 1)
+			require.Equal(t, before+1, reconcileSequence())
 			// Simulate legacy bindings pending their first tuple reconciliation.
 			// Use the signed fixture participant in both phases. The expired
 			// binding has a valid lifetime entirely before the decision clock.
@@ -449,7 +546,7 @@ func TestRoleGen1EnrolledAtomicCreateUpdate(t *testing.T) {
 			_, err = kanamepg.ProbeRoleGen1Apply(ctx, seat, r.bundle, runtime, r.role, update)
 			require.NoError(t, err)
 			verbs("get")
-			check(4, 2, 1)
+			check(6, 2, 1)
 			for bindingID, capability := range map[string]int{pendingID: 1, expiredID: 0} {
 				var ledger, fga, fact, got int
 				require.NoError(t, r.admin.QueryRow(ctx, `SELECT

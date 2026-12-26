@@ -14,6 +14,7 @@ INVITATION_ROLLOUT = "I04 Kind cnpg invitation rollout"
 INVITATION_DOWN_UP = "I04 Kind cnpg invitation down-up"
 INVITATION_RESTORE = "I05 Kind external invitation restore"
 INVITATION_UPGRADE = (INVITATION_ROLLBACK, INVITATION_ROLLOUT, INVITATION_DOWN_UP)
+ROLE_OUTPUT_UPGRADE = "I04 Kind cnpg role output rollout"
 
 PHASES = {
     ("cnpg", "test"): (),
@@ -33,6 +34,7 @@ PHASES = {
         "R07 Kind compatible response review",
     ),
     ("cnpg", "invitation-upgrade"): INVITATION_UPGRADE,
+    ("cnpg", "role-output-upgrade"): (ROLE_OUTPUT_UPGRADE,),
     ("cnpg", "legacy-upgrade"): (
         "K07 Kind cnpg signing legacy",
         "R01 Kind legacy response review",
@@ -43,10 +45,12 @@ RESTORES = ("physical", "logical", "fresh-cluster-logical")
 INVITATION_PREVIOUS = b"previous=02ccd5962df76ed0f7eb0f361ff7cef507199eea"
 INVITATION_CARRIER = b"20261227065000"
 INVITATION_RETENTION = b"20261227065500"
+INVITATION_ROLE_OUTPUT = b"20261227065600"
 INVITATION_SCHEMAS = {
     INVITATION_CARRIER: (b"193", b"35"),
     INVITATION_RETENTION: (b"194", b"36"),
-    b"20261227070000": (b"195", b"37"),
+    INVITATION_ROLE_OUTPUT: (b"195", b"37"),
+    b"20261227070000": (b"196", b"38"),
 }
 INVITATION_FIELDS = {
     INVITATION_ROLLBACK: (
@@ -67,9 +71,15 @@ INVITATION_FIELDS = {
     ),
     INVITATION_RESTORE: (
         b"method=fresh-cluster-logical", b"new_role_oids=true", b"activation=true", b"project_create=true",
-        b"source_unchanged=true",
+        b"source_unchanged=true", b"role_output_acl=true",
     ),
 }
+ROLE_OUTPUT_FIELDS = (
+    b"previous=ee5a48e2b9587b1365a5b15260df8d1362811109", b"transition=194,195,194,195",
+    b"pre_commit_ready=200", b"canceled_ready=200", b"committed_ready=503", b"committed_live=200",
+    b"committed_endpoint=false", b"restored_ready=200", b"same_process=true", b"mixed_ready=2", b"busy=55P03",
+    b"role_create=true", b"role_update=true", b"peer_read=true", b"catalog_ledger_debt_preserved=true",
+)
 
 
 def invitation_fields(phase, schema=None):
@@ -78,12 +88,16 @@ def invitation_fields(phase, schema=None):
         total, span = INVITATION_SCHEMAS[schema]
         if schema != INVITATION_CARRIER:
             fields += (b"retention_version=" + INVITATION_RETENTION,)
+        if schema >= INVITATION_ROLE_OUTPUT:
+            fields += (b"role_output_version=" + INVITATION_ROLE_OUTPUT,)
         return fields + (b"schema_version=" + schema, b"migrations=" + total, b"suite_migrations=" + span)
     if phase == INVITATION_DOWN_UP:
         total, _ = INVITATION_SCHEMAS[schema]
         counts = [str(count).encode() for count in range(190, int(total) + 1)]
         if schema != INVITATION_CARRIER:
             fields += (b"retention_restored=true", b"legacy_retention_live_recovery=preserved")
+        if schema >= INVITATION_ROLE_OUTPUT:
+            fields += (b"role_output_restored=true",)
         return fields + (
             b"schema_version=" + schema, b"migrations=" + b",".join(counts),
             b"down_migrations=" + b",".join(reversed(counts)),
@@ -114,7 +128,9 @@ def main():
         raise SystemExit("Invalid Kind revision")
     action = sys.argv[1]
     required = PHASES[profile, action]
-    schema = invitation_head(revision) if action == "invitation-upgrade" else None
+    schema = invitation_head(revision) if action in ("invitation-upgrade", "role-output-upgrade") else None
+    if action == "role-output-upgrade" and schema < INVITATION_ROLE_OUTPUT:
+        raise SystemExit("The role output upgrade requires migration 20261227065600")
     transitions = Counter((phase, method) for phase in required for method in expected_methods(profile, phase))
     seen = Counter()
     invitation_phases = []
@@ -133,6 +149,10 @@ def main():
             fields = line[match.end():].split()
             if phase in INVITATION_FIELDS:
                 if Counter(fields) != Counter(invitation_fields(phase, schema)):
+                    unexpected += 1
+                    continue
+            if phase == ROLE_OUTPUT_UPGRADE:
+                if Counter(fields) != Counter(ROLE_OUTPUT_FIELDS + (b"schema_version=" + schema,)):
                     unexpected += 1
                     continue
             method = None

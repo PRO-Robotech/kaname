@@ -52,6 +52,64 @@ def test_active_active_rejects_disabled_report_publication(own_job, gate):
         required_active_active_report_upload(mutated)
 
 
+PAIRED_PG = {
+    "registration-and-locks": ("REGISTRATION", 12, "LOCKS"),
+    "unblock-and-tokens": ("UNBLOCK", 10, "TOKENS"),
+}
+
+
+def paired_postgres_step(step):
+    first, minutes, second = PAIRED_PG[step["id"]]
+    assert step["if"] == "matrix.half == 'entry'" and not step.get("continue-on-error")
+    assert step["env"]["KANAME_REQUIRE_INTEGRATION"] == "1" and step["timeout-minutes"] == 12
+    program = step["run"]
+    prefix = "set -euo pipefail\n"
+    preload = ""
+    if first == "REGISTRATION":
+        preload = "bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0\n"
+    prefix += preload + f"timeout --kill-after=10s {minutes}m bash -eo pipefail <<'{first}' &\n"
+    middle = f"\n{first}\nleft_pid=$!\ntimeout --kill-after=10s 12m bash -eo pipefail <<'{second}' &\n"
+    suffix = f"\n{second}\n" + r"""right_pid=$!
+left=0
+right=0
+wait "$left_pid" || left=$?
+wait "$right_pid" || right=$?
+printf 'PostgreSQL checks completed with exit codes %s and %s\n' "$left" "$right"
+test "$left" -eq 0
+test "$right" -eq 0
+"""
+    assert program.startswith(prefix) and program.endswith(suffix)
+    assert program.count(middle) == 1
+    left, right = program[len(prefix):-len(suffix)].split(middle)
+    for end, part in ((first, left), (second, right)):
+        assert end not in part.splitlines() and "go test " in part
+    return preload, left, right
+
+
+@pytest.mark.parametrize("pair", PAIRED_PG)
+def test_entry_waits_for_each_postgres_result(own_job, pair):
+    [step] = [s for s in own_job["steps"] if s.get("id") == pair]
+    preload, left, right = paired_postgres_step(step)
+    test = step["run"]
+    if preload:
+        test = test.replace(preload, "")
+    for failed in ("left", "right", "neither"):
+        def participant(name):
+            command = "false | cat" if failed == name else "true"
+            return f"echo {name}; {command}; echo {name}-done"
+
+        script = test.replace(left, participant("left")).replace(right, participant("right"))
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=5)
+        assert (result.returncode == 0) == (failed == "neither")
+        for name in ("left", "right"):
+            assert name in result.stdout.splitlines()
+            assert (name + "-done" in result.stdout.splitlines()) == (failed != name)
+    for token in ('wait "$left_pid"', 'wait "$right_pid"', 'test "$left" -eq 0', 'test "$right" -eq 0',
+                  "bash -eo pipefail", "left_pid=$!", "right_pid=$!"):
+        with pytest.raises(AssertionError):
+            paired_postgres_step(dict(step, run=step["run"].replace(token, "true")))
+
+
 def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     def jobs(name):
         return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())["jobs"]
@@ -84,7 +142,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert kind["kubernetes"]["strategy"]["matrix"] == {
         "profile": ["cnpg", "cnpg-ha", "external", "external-csi"]
     }
-    for command in ("test", "mixed-version", "legacy-upgrade", "invitation-upgrade"):
+    for command in ("test", "mixed-version", "legacy-upgrade", "invitation-upgrade", "role-output-upgrade"):
         call = f"operator/test/kind/product.sh {command} | python3 -u operator/test/kind/check-phases.py {command}"
         [step] = [s for s in kind["kubernetes"]["steps"] if call in s.get("run", "")]
         assert step["run"].strip().splitlines()[-2:] == ["set -o pipefail", call]
@@ -100,6 +158,10 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         [step] = [s for s in steps if needle in s.get("run", "")]
         assert step["if"] == f"matrix.half == '{half}'"
         assert not step.get("continue-on-error")
+        if step.get("id") in PAIRED_PG:
+            preload, left, right = paired_postgres_step(step)
+            [part] = [body for body in (preload + left, right) if needle in body]
+            return dict(step, run=part)
         return step
 
     registration = required("TestBindingRejectionLocksetBudgetBoundary", "entry")
@@ -285,6 +347,13 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "carrier-authority-barrier-refuses-entire-request/one-step",
         "carrier-authority-barrier-refuses-entire-request/grouped",
         "carrier-plain-down-restores-predecessor",
+        "role-output/authority/one-step",
+        "role-output/authority/grouped",
+        "role-output/live-delivery",
+        "role-output/unapplied-predecessor",
+        "role-output/plain-down-up",
+        "late-refusal-keeps-verification-and-lease/role-output-late-refusal",
+        "retention-blocks-downgrade-before-any-DDL",
         "invitation-plain-down-refuses-missing-predecessor",
         "invitation-plain-down-refuses-unapplied-predecessor",
         "invitation-targeted-down-refuses-missing-predecessor",
@@ -512,7 +581,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "TestFullSevenCRUDServiceAccountDeleteOAuthRestrictPublic"):
         assert name in registration["run"].split("pattern=", 1)[0]
     verbs = required("TestSelectorVerbsQueue_$name")
-    assert steps.index(registration) < steps.index(verbs)
+    [registration_step] = [s for s in steps if s.get("id") == registration["id"]]
+    assert steps.index(registration_step) < steps.index(verbs)
     assert verbs["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "./internal/apps/kaname/seed ./internal/repo/kaname/pg" in verbs["run"]
     assert "-run '^TestSelectorVerbs'" in verbs["run"] and "'--- SKIP:'" in verbs["run"]
@@ -696,6 +766,83 @@ BINDING_VERIFICATION_CASES = {
 }
 
 
+def required_role_output_step(job):
+    matches = [s for s in job["steps"] if s.get("id") == "role-output-pg"]
+    assert len(matches) == 1
+    step = matches[0]
+    assert step.get("if") == "matrix.half == 'entry'"
+    assert not step.get("continue-on-error")
+    assert step["env"].get("KANAME_REQUIRE_INTEGRATION") == "1"
+    assert step["run"].strip().splitlines() == [
+        "set -euo pipefail", "umask 077",
+        'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
+        "python3 -B -m unittest discover -s tests/newman/scripts -p role_output_cases_test.py",
+        "pattern=$(python3 -B tests/newman/scripts/role_output_cases.py --pattern)",
+        'test -n "$pattern"',
+        'go test -count=1 -timeout=9m -json ./internal/repo/kaname/pg -run "$pattern" |',
+        '  python3 -B tests/newman/scripts/role_output_cases.py --expected-sha "$GITHUB_SHA" '
+        '--checkout-sha "$(git rev-parse HEAD)"',
+    ]
+    return step
+
+
+def test_role_outputs_use_real_images_in_existing_jobs(own_job):
+    required_role_output_step(own_job)
+    workflows = ROOT / ".github/workflows"
+    images = yaml.safe_load((workflows / "kaname-operator-images.yml").read_text())
+    steps = images["jobs"]["build"]["steps"]
+    sha = "ee5a48e2b9587b1365a5b15260df8d1362811109"
+    assert images["env"]["KANAME_ROLE_OUTPUT_PRODUCT_SHA"] == sha
+    [build] = [s for s in steps if s.get("run") == "bash operator/test/kind/previous-image.sh build role-output"]
+    assert not build.get("if") and not build.get("continue-on-error")
+    kind = yaml.safe_load((workflows / "kaname-operator-e2e.yml").read_text())
+    jobs = kind["jobs"]["kubernetes"]["steps"]
+    marker = "kaname-role-output-product-${{ github.sha }}"
+    [upload] = [s for s in steps if s.get("with", {}).get("name") == marker]
+    [download] = [s for s in jobs if s.get("with", {}).get("name") == marker]
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert "if" not in upload and not upload.get("continue-on-error")
+    assert download["uses"].startswith("actions/download-artifact@")
+    assert download["if"] == "matrix.profile == 'cnpg'" and not download.get("continue-on-error")
+    [transition] = [s for s in jobs if "operator/test/kind/product.sh role-output-upgrade" in s.get("run", "")]
+    assert steps.index(build) < steps.index(upload) and jobs.index(download) < jobs.index(transition)
+    assert transition["env"]["KANAME_ROLE_OUTPUT_PRODUCT_SHA"] == sha
+    assert transition["run"].splitlines()[:3] == [
+        "bash operator/test/kind/previous-image.sh load role-output",
+        'export KANAME_ROLE_OUTPUT_PRODUCT_IMAGE="kaname:$KANAME_ROLE_OUTPUT_PRODUCT_SHA"',
+        'kind load docker-image --name "$KANAME_KIND_CLUSTER" "$KANAME_ROLE_OUTPUT_PRODUCT_IMAGE"',
+    ]
+
+
+@pytest.mark.parametrize("change", ["missing", "disabled", "continued", "wrong-half", "wrong-sha",
+                                    "no-go", "wrong-filter", "no-report", "no-pipefail", "short"])
+def test_role_outputs_reject_partial_ci(own_job, change):
+    job = deepcopy(own_job)
+    step = required_role_output_step(job)
+    if change == "missing":
+        job["steps"].remove(step)
+    elif change == "disabled":
+        step["if"] += " && false"
+    elif change == "continued":
+        step["continue-on-error"] = True
+    elif change == "wrong-half":
+        step["if"] = "matrix.half == 'keys'"
+    elif change == "short":
+        step["env"].pop("KANAME_REQUIRE_INTEGRATION")
+    else:
+        old, new = {
+            "wrong-sha": ("$GITHUB_SHA", "a" * 40),
+            "no-go": ("go test", "echo go test"),
+            "wrong-filter": ('-run "$pattern"', "-run '^TestAbsent$'"),
+            "no-report": ("  python3 -B tests/newman/scripts/role_output_cases.py", "  cat"),
+            "no-pipefail": ("set -euo pipefail", "true"),
+        }[change]
+        step["run"] = step["run"].replace(old, new)
+    with pytest.raises(AssertionError):
+        required_role_output_step(job)
+
+
 def required_invitation_step(job):
     matches = [s for s in job["steps"] if s.get("id") == "invitation-delivery-pg"]
     assert len(matches) == 1
@@ -859,7 +1006,7 @@ def test_kind_requires_each_checked_transition_once(profile, action, required):
             records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] {name} revision={sha} {detail}\n")
     if profile == "external":
         records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] I05 Kind external invitation restore revision={sha} "
-                       "method=fresh-cluster-logical new_role_oids=true activation=true project_create=true source_unchanged=true\n")
+                       "method=fresh-cluster-logical new_role_oids=true activation=true project_create=true source_unchanged=true role_output_acl=true\n")
 
     def check(content):
         completed = subprocess.run(
@@ -882,6 +1029,8 @@ def test_kind_requires_each_checked_transition_once(profile, action, required):
         assert not check(complete.replace("method=fresh-cluster-logical", "method=logical"))
         assert not check(complete.replace("new_role_oids=true", "new_role_oids=false"))
         assert not check(complete.replace("new_role_oids=false", "new_role_oids=true", 1))
+        assert not check(complete.replace(" role_output_acl=true", ""))
+        assert not check(complete.replace("role_output_acl=true", "role_output_acl=false"))
         assert not check(complete.replace("new_role_oids=true", ""))
         assert not check(complete.replace("new_role_oids=true", "new_role_oids=true new_role_oids=false"))
 

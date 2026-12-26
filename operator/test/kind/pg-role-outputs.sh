@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# shellcheck disable=SC2154 # product.sh and pg-invitation.sh supply the isolated Kind context.
+# shellcheck disable=SC2034 # The shared migration, readiness and cleanup helpers read the scenario's local state.
+
+readonly pg_role_output_previous=ee5a48e2b9587b1365a5b15260df8d1362811109
+
+pg_role_output_installation_preserved() {
+  local history=$1 role_outputs=$2
+  pg_invitation_preserved "$history" "$current_catalog" "$registration" "$carrier" current "$role_outputs" &&
+    test "$(pg_invitation_identity)" = "$identity"
+}
+
+pg_role_output_original_login() (
+  local pod=$1 email=$2 run=$3 legacy_mailbox active
+  local -a forwards=()
+  trap cleanup_forwards EXIT
+  forward kaname-ci-mail 8025 || return
+  legacy_mailbox="http://127.0.0.1:$forward_port"
+  pg_signing_seed_client pg_invitation_admin "$run" || return
+  pg_signing_http register "$pod" "$pod" '' "$pg_invitation_name" "$invitation_dir" \
+    "$invitation_dir/pki" "$run" "$email" "$legacy_mailbox" pg_invitation_admin || return
+  pg_wait 45 'the original user verification email' pg_legacy_mail_received "$email" 1 || return
+  active=$(pg_signing_active pg_invitation_admin) || return
+  pg_signing_http previous "$pod" "$pod" "$active" "$pg_invitation_name" "$invitation_dir" \
+    "$invitation_dir/pki" "$run" "$email" "$legacy_mailbox" pg_invitation_admin
+)
+
+pg_role_output_original_get() {
+  local port=$1 path=$2 status host=kaname.example.test response="$invitation_dir/original-response.json"
+  # Pass the OAuth bearer through curl's private stdin, outside command arguments and logs.
+  status=$(jq -er '
+    .token | strings | select(test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$")) |
+    "header = \"Authorization: Bearer \(.)\""
+  ' "$invitation_dir/k07-issue.json" |
+    curl --disable --config - --silent --show-error --max-time 10 \
+      --cacert "$invitation_dir/pki/ca.crt" --noproxy "$host" \
+      --resolve "$host:$port:127.0.0.1" --header 'Accept: application/json' \
+      --output "$response" --write-out '%{http_code}' "https://$host:$port$path") || return
+  [[ $status == 200 ]] || return
+  jq -ce 'objects' "$response"
+}
+
+pg_role_output_original_resource() {
+  local port=$1 email=$2 requester user account resource
+  requester=$(pg_role_output_original_get "$port" /iam/v1/me |
+    jq -ce --arg email "$email" '
+      select(.email == $email and (.userId | test("^usr[a-z0-9]{17}$")) and .subject == ("user:" + .userId)) |
+      [.accounts[] | select((.roles | index("owner")) != null) | .accountId] as $owned |
+      select(($owned | length) == 1 and ($owned[0] | test("^acc[a-z0-9]{17}$"))) |
+      {userId, account: $owned[0]}') || return
+  account=$(jq -er '.account' <<< "$requester") || return
+  user=$(jq -er '.userId' <<< "$requester") || return
+  resource=$(pg_role_output_original_get "$port" "/iam/v1/accounts/$account" |
+    jq -ce --arg account "$account" --arg user "$user" '
+      select(.id == $account and .ownerUserId == $user and (.name | strings | length > 0)) |
+      {id,name,ownerUserId}') || return
+  jq -nc --argjson requester "$requester" --argjson resource "$resource" '{requester:$requester,resource:$resource}'
+}
+
+pg_verify_role_output_upgrade() (
+  [[ $scenario == cnpg ]]
+  assert_kind_context
+  local old_sha=${KANAME_ROLE_OUTPUT_PRODUCT_SHA:?} old_image=${KANAME_ROLE_OUTPUT_PRODUCT_IMAGE:?}
+  [[ $old_sha == "$pg_role_output_previous" && $old_sha != "$revision" && $old_image == "kaname:$old_sha" ]]
+  local versions retained_versions role_output_versions schema migration="${pg_invitation_role_output}_role_output_reservation"
+  versions=$(pg_invitation_versions "$revision")
+  pg_invitation_verify_versions "$versions"
+  schema=${versions##*$'\n'}
+  (( schema >= pg_invitation_role_output ))
+  retained_versions=$(head -n 194 <<< "$versions")
+  role_output_versions=$(head -n 195 <<< "$versions")
+
+  local previous_history previous_catalog current_catalog registration carrier identity debt
+  local after_history after_catalog latest_history reapplied_catalog reapplied_history
+  local old_id new_id mixed_old mixed_new old_peer new_peer old_process new_process old_port new_port
+  local original_email original_resource pod port
+  local -a invitation_old_pods invitation_old_processes invitation_old_ports original_rest_ports=()
+  # shellcheck disable=SC2034 # forward and cleanup_forwards use the local array.
+  local -a forwards=()
+  invitation_lock_pids=()
+  invitation_run=$(openssl rand -hex 6)
+  pg_invitation_name=$(pg_invitation_installation_name "$invitation_run")
+  invitation_primary='' invitation_dir='' invitation_tool_pod=''
+  invitation_up_pid='' invitation_barrier_active=false
+  trap pg_invitation_cleanup EXIT
+  trap 'printf "Role output transition failed at line %d after %ds\n" "$LINENO" "$SECONDS" >&2' ERR
+  invitation_dir=$(mktemp -d "$work/pg-role-outputs.XXXXXXXX")
+
+  pg_invitation_create_installation "$old_image" "$old_sha"
+  old_id=$(kn get "kanameinstallation/$pg_invitation_name" -o 'jsonpath={.status.image}')
+  pg_invitation_applied "$retained_versions"
+  previous_history=$(pg_invitation_history)
+  previous_catalog=$(pg_invitation_role_output_catalog pg_invitation_admin)
+  pg_invitation_role_output_catalog_matches "$pg_invitation_retention" <<< "$previous_catalog"
+  current_catalog=$(pg_invitation_catalog pg_invitation_admin)
+  registration=$(pg_invitation_registration_catalog pg_invitation_admin)
+  carrier=$(pg_invitation_carrier_catalog pg_invitation_admin)
+  identity=$(pg_invitation_identity)
+  pg_invitation_seed_debt
+  debt=$(pg_invitation_debt)
+  pg_invitation_prepare_tls "$pg_invitation_name" "$invitation_dir/pki"
+
+  pg_invitation_capture_old "$old_image"
+  pg_wait 25 'the original 194 replicas serving on 065500' pg_invitation_probe_old 200
+  original_email="kind-role-$invitation_run-original@kaname.example.test"
+  pg_role_output_original_login "${invitation_old_pods[0]}" "$original_email" "$invitation_run"
+  for pod in "${invitation_old_pods[@]}"; do
+    forward "pod/$pod" 9098
+    original_rest_ports+=("$forward_port")
+  done
+  original_resource=$(pg_role_output_original_resource "${original_rest_ports[0]}" "$original_email")
+  test "$(pg_role_output_original_resource "${original_rest_ports[1]}" "$original_email")" = "$original_resource"
+  pg_invitation_probe_old 200
+
+  invitation_tool_pod="$pg_invitation_name-migrator"
+  pg_invitation_migrator_pod
+  pg_invitation_lock_start up-init "$pg_lock_key" "$pg_lock_namespace"
+  pg_wait 20 'the INIT barrier for the exact role output transition' pg_invitation_lock_state up-init "$pg_lock_key" "$pg_lock_namespace" true
+  invitation_barrier_active=true
+  pg_invitation_commit_barrier_install "$pg_invitation_role_output"
+  pg_invitation_lock_start commit "$pg_invitation_commit_key" "$pg_lock_namespace"
+  pg_wait 20 'the role output COMMIT barrier' pg_invitation_lock_state commit "$pg_invitation_commit_key" "$pg_lock_namespace" true
+  pg_invitation_migrate up "$pg_invitation_role_output" 120s &
+  invitation_up_pid=$!
+  pg_invitation_observe_commit "$pg_invitation_role_output" pg_invitation_role_output_catalog
+  if wait "$invitation_up_pid"; then
+    printf 'Role output Up committed after its COMMIT was canceled\n' >&2
+    return 1
+  fi
+  invitation_up_pid=''
+  pg_invitation_up_canceled "$invitation_dir/up.log" "$migration"
+  pg_invitation_lock_state commit "$pg_invitation_commit_key" "$pg_lock_namespace" true
+  pg_invitation_probe_old 200
+  pg_role_output_installation_preserved "$previous_history" "$previous_catalog"
+  pg_invitation_release commit
+  pg_invitation_commit_barrier_remove
+  invitation_barrier_active=false
+
+  pg_invitation_migrate up "$pg_invitation_role_output" 120s
+  pg_invitation_applied "$role_output_versions"
+  after_history=$(pg_invitation_history)
+  after_catalog=$(pg_invitation_role_output_catalog pg_invitation_admin)
+  pg_invitation_role_output_catalog_matches "$pg_invitation_role_output" <<< "$after_catalog"
+  test "$(jq -c --argjson version "$pg_invitation_retention" 'map(select(.version_id <= $version))' <<< "$after_history")" = "$previous_history"
+  test "$(jq -cS '._authority_role_gen1_outputs_v1 | del(.body)' <<< "$after_catalog")" = \
+    "$(jq -cS '._authority_role_gen1_outputs_v1 | del(.body)' <<< "$previous_catalog")"
+  pg_wait 35 'both unchanged 194 processes live but withdrawn on 065600' pg_invitation_probe_old 503
+  pg_role_output_installation_preserved "$after_history" "$after_catalog"
+
+  # Retain the same two old processes throughout the first downgrade and show
+  # that their endpoints return as soon as their supported schema is restored.
+  pg_invitation_migrate down "$pg_invitation_retention" 20s
+  pg_invitation_applied "$retained_versions"
+  pg_role_output_installation_preserved "$previous_history" "$previous_catalog"
+  pg_wait 35 'both unchanged 194 processes serving again on 065500' pg_invitation_probe_old 200
+  for port in "${original_rest_ports[@]}"; do
+    test "$(pg_role_output_original_resource "$port" "$original_email")" = "$original_resource"
+  done
+  pg_invitation_probe_old 200
+  stamp 'Both original replicas served the same authenticated account after the role output rollback'
+  rm -f -- "$invitation_dir/k07-issue.json"
+
+  pg_invitation_migrate up "$pg_invitation_role_output" 120s
+  pg_invitation_applied "$role_output_versions"
+  reapplied_history=$(pg_invitation_history)
+  reapplied_catalog=$(pg_invitation_role_output_catalog pg_invitation_admin)
+  pg_invitation_role_output_reapplied "$reapplied_catalog" "$after_catalog"
+  test "$(jq -c --argjson version "$pg_invitation_retention" 'map(select(.version_id <= $version))' <<< "$reapplied_history")" = "$previous_history"
+  pg_role_output_installation_preserved "$reapplied_history" "$reapplied_catalog"
+  pg_wait 35 'both 194 processes withdrawing again after repeat Up' pg_invitation_probe_old 503
+  pg_invitation_patch_image "$product_image"
+  pg_wait 90 'the candidate initializer held at INIT after repeat Up' pg_invitation_initializer "$product_image" "$pg_lock_key" false
+  pg_invitation_release up-init
+  pg_invitation_rollout "$product_image" "$revision"
+  new_id=$(kn get "kanameinstallation/$pg_invitation_name" -o 'jsonpath={.status.image}')
+  [[ -n $old_id && -n $new_id && $old_id != "$new_id" ]]
+  pg_wait 75 'the 194 replicas retiring after the candidate rollout' pg_mixed_image_retired "$invitation_uid" "$old_image"
+  pg_invitation_applied "$versions"
+  latest_history=$(pg_invitation_history)
+  test "$(jq -c --argjson version "$pg_invitation_role_output" 'map(select(.version_id <= $version))' <<< "$latest_history")" = "$reapplied_history"
+  pg_role_output_installation_preserved "$latest_history" "$reapplied_catalog"
+  pg_invitation_lock_start init "$pg_lock_key" "$pg_lock_namespace"
+  pg_wait 20 'the INIT barrier for the candidate rollback' pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
+  kn patch "kanameinstallation/$pg_invitation_name" --type=merge -p '{"spec":{"restartToken":"role-output-before-down"}}' >/dev/null
+  pg_wait 90 'the candidate initializer held for rollback' pg_invitation_initializer "$product_image" "$pg_lock_key" false
+  if [[ $schema == "$pg_invitation_operation" ]]; then
+    pg_invitation_down_step "${pg_invitation_operation}_operation_execution" "$pg_invitation_role_output" \
+      "$latest_history" "$registration" "$carrier" "$pg_invitation_retention" current "$reapplied_catalog"
+    pg_invitation_applied "$role_output_versions"
+    pg_role_output_installation_preserved "$reapplied_history" "$reapplied_catalog"
+  fi
+  pg_invitation_down_step "$migration" "$pg_invitation_retention" \
+    "$reapplied_history" "$registration" "$carrier" "$pg_invitation_retention" current "$reapplied_catalog"
+  pg_invitation_applied "$retained_versions"
+  pg_role_output_installation_preserved "$previous_history" "$previous_catalog"
+
+  pg_invitation_lock_start return-auth "$pg_mixed_authority_key" "$pg_lock_namespace"
+  pg_wait 20 'the AUTH barrier for the 194 return' pg_invitation_lock_state return-auth "$pg_mixed_authority_key" "$pg_lock_namespace" true
+  pg_invitation_patch_image "$old_image"
+  pg_wait 90 'only the returning 194 initializer waiting for INIT' pg_invitation_return_waiting "$old_image"
+  pg_invitation_release init
+  pg_wait 90 'the 194 initializer holding INIT while waiting for AUTH' pg_invitation_initializer "$old_image" "$pg_mixed_authority_key" false
+  pg_invitation_lock_start next-init "$pg_lock_key" "$pg_lock_namespace"
+  pg_wait 20 'the next INIT barrier for the mixed role output pair' pg_invitation_lock_state next-init "$pg_lock_key" "$pg_lock_namespace" false
+  pg_invitation_release return-auth
+  pg_wait 90 'both real builds serving together on 065500' pg_mixed_ready_pair "$invitation_uid" "$old_image" "$product_image"
+  pg_wait 90 'the second 194 initializer kept behind the mixed pair' pg_invitation_initializer "$old_image" "$pg_lock_key" false
+  mixed_old=$(pg_mixed_ready_pod "$invitation_uid" "$old_image")
+  mixed_new=$(pg_mixed_ready_pod "$invitation_uid" "$product_image")
+  pg_mixed_assert_pods "$old_image" 1 "$mixed_old" "$old_id" "$old_sha" "$pg_invitation_name"
+  pg_mixed_assert_pods "$product_image" 1 "$mixed_new" "$new_id" "$revision" "$pg_invitation_name"
+  old_peer=$(jq -er '.items[0].metadata.name' <<< "$mixed_old")
+  new_peer=$(jq -er '.items[0].metadata.name' <<< "$mixed_new")
+  old_process=$(pg_invitation_process "$old_peer")
+  new_process=$(pg_invitation_process "$new_peer")
+  forward "pod/$old_peer" 9095; old_port=$forward_port
+  forward "pod/$new_peer" 9095; new_port=$forward_port
+  pg_invitation_probe "$old_peer" "$old_process" "$old_port" 200
+  pg_invitation_probe "$new_peer" "$new_process" "$new_port" 200
+  pg_invitation_lock_state next-init "$pg_lock_key" "$pg_lock_namespace" true
+  pg_invitation_applied "$retained_versions"
+  pg_invitation_journey "$old_peer" "$new_peer" "$invitation_dir/pki" pg_invitation_admin current role-output
+  pg_invitation_applied "$retained_versions"
+  pg_invitation_lock_state next-init "$pg_lock_key" "$pg_lock_namespace" true
+  pg_invitation_probe "$old_peer" "$old_process" "$old_port" 200
+  pg_invitation_probe "$new_peer" "$new_process" "$new_port" 200
+  pg_role_output_installation_preserved "$previous_history" "$previous_catalog"
+  pg_invitation_release next-init
+  pg_invitation_rollout "$old_image" "$old_sha"
+  pg_wait 75 'the candidate retiring after the 194 return' pg_mixed_image_retired "$invitation_uid" "$product_image"
+
+  pg_invitation_patch_image "$product_image"
+  pg_invitation_rollout "$product_image" "$revision"
+  pg_wait 75 'the old build retiring after the final reapplication' pg_mixed_image_retired "$invitation_uid" "$old_image"
+  pg_invitation_applied "$versions"
+  latest_history=$(pg_invitation_history)
+  reapplied_catalog=$(pg_invitation_role_output_catalog pg_invitation_admin)
+  pg_invitation_role_output_reapplied "$reapplied_catalog" "$after_catalog"
+  test "$(jq -c --argjson version "$pg_invitation_retention" 'map(select(.version_id <= $version))' <<< "$latest_history")" = "$previous_history"
+  pg_role_output_installation_preserved "$latest_history" "$reapplied_catalog"
+  # A newly queued role can occupy authority during reconciliation. Exercise
+  # the current schema after the final Up, outside the controlled Down.
+  new_peer=$(pg_mixed_ready_pod "$invitation_uid" "$product_image" | jq -er '.items[0].metadata.name')
+  pg_invitation_journey "$new_peer" "$new_peer" "$invitation_dir/pki" pg_invitation_admin current role-output
+  pg_invitation_applied "$versions"
+  assert_no_installation_jobs "$invitation_uid"
+  kn delete "kanameinstallation/$pg_invitation_name" --timeout=2m >/dev/null
+  stamp "I04 Kind cnpg role output rollout revision=$revision previous=$old_sha schema_version=$schema transition=194,195,194,195 pre_commit_ready=200 canceled_ready=200 committed_ready=503 committed_live=200 committed_endpoint=false restored_ready=200 same_process=true mixed_ready=2 busy=55P03 role_create=true role_update=true peer_read=true catalog_ledger_debt_preserved=true"
+)

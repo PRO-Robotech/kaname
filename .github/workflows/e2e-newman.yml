@@ -1694,13 +1694,16 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: регистрация, отзыв, аудит и фоновая очистка в PostgreSQL 16
+      - name: регистрация, отзыв, аудит, очистка и порядок блокировок в PostgreSQL 16
+        id: registration-and-locks
         if: matrix.half == 'entry'
         timeout-minutes: 12
         env:
           KANAME_REQUIRE_INTEGRATION: '1'
         run: |
+          set -euo pipefail
           bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0
+          timeout --kill-after=10s 12m bash -eo pipefail <<'REGISTRATION' &
           cases=(TestBindingRejectionLocksetBudgetBoundary
                  TestBindingRejectionLocksetCancelAcrossAudit
                  TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait
@@ -1773,13 +1776,9 @@ jobs:
             grep -Fq -- "--- PASS: $probe (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
-
-      - name: порядок блокировок и совместимость писателей PostgreSQL
-        if: matrix.half == 'entry'
-        timeout-minutes: 12
-        env:
-          KANAME_REQUIRE_INTEGRATION: '1'
-        run: |
+          REGISTRATION
+          left_pid=$!
+          timeout --kill-after=10s 12m bash -eo pipefail <<'LOCKS' &
           grants=(TestGrantLockOrderCensusPairsDoNotDeadlock
                   TestUserMetadataGen1RequiresCoherentManifestVersion
                   TestUserMetadataGen1SignedOperations
@@ -1815,6 +1814,15 @@ jobs:
             grep -Fq -- "--- PASS: $name (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          LOCKS
+          right_pid=$!
+          left=0
+          right=0
+          wait "$left_pid" || left=$?
+          wait "$right_pid" || right=$?
+          printf 'PostgreSQL checks completed with exit codes %s and %s\n' "$left" "$right"
+          test "$left" -eq 0
+          test "$right" -eq 0
 
       - name: восстановление после потери реплики и переключение доставки на PostgreSQL 16
         if: matrix.half == 'entry'
@@ -1897,12 +1905,15 @@ jobs:
           go test -count=1 -timeout=17m -json ./internal/repo/kaname/pg -run "$pattern" |
             python3 tests/newman/scripts/invitation_cases.py
 
-      - name: разблокировка пользователя при конкурирующих операциях в PostgreSQL 16
+      - name: разблокировка пользователя, выдача токенов и обновление обработчиков в PostgreSQL 16
+        id: unblock-and-tokens
         if: matrix.half == 'entry'
-        timeout-minutes: 10
+        timeout-minutes: 12
         env:
           KANAME_REQUIRE_INTEGRATION: '1'
         run: |
+          set -euo pipefail
+          timeout --kill-after=10s 10m bash -eo pipefail <<'UNBLOCK' &
           log="$RUNNER_TEMP/kaname-unblock-pg.log"
           cases=(TestLoginVerifierStaysInsideTheSchema
                  TestUserUnblockFullSignedEffectSQL
@@ -1978,13 +1989,9 @@ jobs:
             grep -Fq -- "--- PASS: $name (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
-
-      - name: выдача токенов, сохранность ответов и обновление обработчиков на PostgreSQL 16
-        if: matrix.half == 'entry'
-        timeout-minutes: 12
-        env:
-          KANAME_REQUIRE_INTEGRATION: '1'
-        run: |
+          UNBLOCK
+          left_pid=$!
+          timeout --kill-after=10s 12m bash -eo pipefail <<'TOKENS' &
           verify_delivery() {
             local package=$1 log="$RUNNER_TEMP/kaname-delivery-$2.log" pattern name
             shift 2
@@ -2057,6 +2064,15 @@ jobs:
           bash .github/scripts/operator-response-review-postgres.sh | tee "$log"
           grep -Fq -- '--- PASS: TestManagedResponseReviewPostgreSQL (' "$log"
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          TOKENS
+          right_pid=$!
+          left=0
+          right=0
+          wait "$left_pid" || left=$?
+          wait "$right_pid" || right=$?
+          printf 'PostgreSQL checks completed with exit codes %s and %s\n' "$left" "$right"
+          test "$left" -eq 0
+          test "$right" -eq 0
 
       - name: доставка аудита и почты, ротация ключей и очистка на PostgreSQL 16
         if: matrix.half == 'entry'
@@ -2108,6 +2124,13 @@ jobs:
                                carrier-authority-barrier-refuses-entire-request/one-step
                                carrier-authority-barrier-refuses-entire-request/grouped
                                carrier-plain-down-restores-predecessor
+                               role-output/authority/one-step
+                               role-output/authority/grouped
+                               role-output/live-delivery
+                               role-output/unapplied-predecessor
+                               role-output/plain-down-up
+                               late-refusal-keeps-verification-and-lease/role-output-late-refusal
+                               retention-blocks-downgrade-before-any-DDL
                                invitation-plain-down-refuses-missing-predecessor
                                invitation-plain-down-refuses-unapplied-predecessor
                                invitation-targeted-down-refuses-missing-predecessor
@@ -2302,6 +2325,22 @@ jobs:
             grep -Fq -- "--- PASS: TestParallelHumanRegistrationPreservesPreviousClient/$version (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+
+      - name: создание и изменение роли при занятой очереди в PostgreSQL 16
+        id: role-output-pg
+        if: matrix.half == 'entry'
+        timeout-minutes: 10
+        env:
+          KANAME_REQUIRE_INTEGRATION: '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B -m unittest discover -s tests/newman/scripts -p role_output_cases_test.py
+          pattern=$(python3 -B tests/newman/scripts/role_output_cases.py --pattern)
+          test -n "$pattern"
+          go test -count=1 -timeout=9m -json ./internal/repo/kaname/pg -run "$pattern" |
+            python3 -B tests/newman/scripts/role_output_cases.py --expected-sha "$GITHUB_SHA" --checkout-sha "$(git rev-parse HEAD)"
 
       - name: распределение заданий и защита от потерь в PostgreSQL 16
         if: matrix.half == 'keys'

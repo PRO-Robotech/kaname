@@ -97,6 +97,14 @@ compare_legacy_migrations() {
 compare_migrations() {
   local old=$1 current=$2
   test -s "$old" && test -s "$current" || return
+  if [[ $mode == role-output ]]; then
+    if [[ $(wc -l < "$old") == 194 && $(wc -l < "$current") -ge 195 ]] &&
+      verify_invitation_suffix "$current" && head -n 194 "$current" | cmp -s "$old" -; then
+      return 0
+    fi
+    printf 'Role output upgrade requires the exact 194-file prefix and its immediate successor.\n' >&2
+    return 1
+  fi
   if [[ $mode == invitation ]]; then
     # Unlike the legacy image, this predecessor already carries the
     # acceptance headers. Require an exact ordered prefix, including blobs.
@@ -104,7 +112,7 @@ compare_migrations() {
       head -n 190 "$current" | cmp -s "$old" -; then
       return 0
     fi
-    printf 'Expected the exact 190-file predecessor, immutable 063000, 064500 and 065000 migrations, then optional 065500 and 070000 in order.\n' >&2
+    printf 'Expected the exact 190-file predecessor, immutable 063000, 064500 and 065000 migrations, then 065500, 065600 and 070000 without gaps when present.\n' >&2
     return 1
   fi
   if [[ $mode == legacy ]]; then
@@ -118,8 +126,8 @@ compare_migrations() {
   fi
 }
 
-# Preserve the published suffix byte for byte. Operation execution, if present,
-# must follow bearer-letter retention.
+# Preserve the published suffix byte for byte and require each later version
+# to follow its exact predecessor.
 verify_invitation_suffix() {
   awk -F '\t' '
     NR==190 && $2!="20261227060000_binding_verification_delta.sql" {exit 1}
@@ -130,9 +138,11 @@ verify_invitation_suffix() {
     NR==193 && ($1!="100644 blob 41bd46ba2734348e6823e0f33e4c5f2f62c1863e" ||
                 $2!="20261227065000_registration_carrier.sql") {exit 1}
     NR>=194 && ($1 !~ /^100644 blob [0-9a-f]+$/ || length($1)!=52 || NF!=2) {exit 1}
-    NR==194 && $2!="20261227065500_bearer_letter_retention.sql" {exit 1}
-    NR==195 && $2!="20261227070000_operation_execution.sql" {exit 1}
-    END {if (NR<193 || NR>195) exit 1}
+    NR==194 && ($1!="100644 blob 2732906497332dcc49a7d488ae2a2a191ebec52c" ||
+                $2!="20261227065500_bearer_letter_retention.sql") {exit 1}
+    NR==195 && $2!="20261227065600_role_output_reservation.sql" {exit 1}
+    NR==196 && $2!="20261227070000_operation_execution.sql" {exit 1}
+    END {if (NR<193 || NR>196) exit 1}
   ' "$1"
 }
 
@@ -169,6 +179,8 @@ load_previous() {
     ${pair[1]} != "$GITHUB_SHA" && ${pair[2]} =~ ^sha256:[a-f0-9]{64}$ ]]
   if [[ $mode == invitation ]]; then
     test "${pair[1]}" = "${KANAME_INVITATION_PRODUCT_SHA:?}"
+  elif [[ $mode == role-output ]]; then
+    test "${pair[1]}" = "${KANAME_ROLE_OUTPUT_PRODUCT_SHA:?}"
   fi
   test -s "$artifact/migrations.txt"
   migration_manifest . "$GITHUB_SHA" | cmp -s "$artifact/migrations.txt" -
@@ -190,6 +202,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
         compatible) readonly name=kaname-previous-product ;;
         legacy) readonly name=kaname-legacy-product ;;
         invitation) readonly name=kaname-invitation-product ;;
+        role-output) readonly name=kaname-role-output-product ;;
         *) exit 2 ;;
       esac
       readonly artifact="${RUNNER_TEMP:?}/$name"
@@ -198,6 +211,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
         build:compatible) build_previous ".kind-previous-product" "${KANAME_PREVIOUS_PRODUCT_SHA:?}" ;;
         build:legacy) build_previous ".kind-legacy-product" "${KANAME_LEGACY_PRODUCT_SHA:?}" ;;
         build:invitation) build_previous ".kind-invitation-product" "${KANAME_INVITATION_PRODUCT_SHA:?}" ;;
+        build:role-output) build_previous ".kind-role-output-product" "${KANAME_ROLE_OUTPUT_PRODUCT_SHA:?}" ;;
         load:*) load_previous ;;
       esac
       ;;

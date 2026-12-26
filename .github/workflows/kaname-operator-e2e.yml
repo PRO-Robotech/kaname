@@ -121,6 +121,23 @@ jobs:
           kind load docker-image --name "$KANAME_KIND_CLUSTER" "$KANAME_INVITATION_PRODUCT_IMAGE"
           set -o pipefail
           operator/test/kind/product.sh invitation-upgrade | python3 -u operator/test/kind/check-phases.py invitation-upgrade
+      - name: Download the role output predecessor
+        if: matrix.profile == 'cnpg'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: kaname-role-output-product-${{ github.sha }}
+          path: ${{ runner.temp }}/kaname-role-output-product/
+      - name: Verify readiness across the role output migration
+        if: matrix.profile == 'cnpg'
+        timeout-minutes: 15
+        env:
+          KANAME_ROLE_OUTPUT_PRODUCT_SHA: ee5a48e2b9587b1365a5b15260df8d1362811109
+        run: |
+          bash operator/test/kind/previous-image.sh load role-output
+          export KANAME_ROLE_OUTPUT_PRODUCT_IMAGE="kaname:$KANAME_ROLE_OUTPUT_PRODUCT_SHA"
+          kind load docker-image --name "$KANAME_KIND_CLUSTER" "$KANAME_ROLE_OUTPUT_PRODUCT_IMAGE"
+          set -o pipefail
+          operator/test/kind/product.sh role-output-upgrade | python3 -u operator/test/kind/check-phases.py role-output-upgrade
       - name: Deployment snapshots
         if: ${{ failure() }}
         run: operator/test/kind/product.sh diagnostics

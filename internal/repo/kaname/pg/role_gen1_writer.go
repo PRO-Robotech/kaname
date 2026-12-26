@@ -130,7 +130,40 @@ SELECT EXISTS(SELECT FROM authority_owner o JOIN pg_catalog.pg_proc p ON p.prona
               AND col.attname IN ('id','account_id','project_id','cluster_id','is_system','owner_module',
                   'name','description','rules','permissions','labels','access_labels','updated_at') ORDER BY col.attnum))`
 
-const roleGen1FacadeCatalogSQL = `, expected(signature,digest,result,returns_set) AS (VALUES
+// Startup and owner enrollment must see one complete queue protocol in a
+// single catalog snapshot. Older installations have only the output function.
+// The helper is never granted to a runtime or executor LOGIN.
+const roleGen1OutputCatalogSQL = `, output_contract AS (
+    SELECT p.oid, p.prorettype, encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') AS digest
+    FROM pg_catalog.pg_proc p JOIN authority_owner o ON p.pronamespace=o.namespace AND p.proowner=o.owner
+    JOIN pg_catalog.pg_language l ON p.prolang=l.oid AND l.lanname='plpgsql'
+    WHERE p.proname IN ('_authority_role_gen1_outputs_v1','_authority_output_guards_v1')
+      AND p.prokind='f' AND p.provolatile='v' AND p.proparallel='u'
+      AND NOT (p.prosecdef OR p.proretset OR p.proisstrict OR p.proleakproof)
+      AND p.pronargdefaults=0 AND p.provariadic=0 AND p.proargmodes IS NULL AND p.proallargtypes IS NULL
+      AND p.proargnames=CASE WHEN p.proname='_authority_output_guards_v1'
+            THEN ARRAY['p_audit','p_reconcile'] ELSE ARRAY['p_request','p_actor','p_audit','p_old','p_new'] END
+      AND p.prosupport=0 AND p.procost=100 AND p.prorows=0 AND p.probin IS NULL AND p.prosqlbody IS NULL
+      AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+      AND EXISTS (SELECT FROM pg_catalog.aclexplode(p.proacl) acl WHERE acl.grantee=p.proowner
+                  AND acl.grantor=p.proowner AND acl.privilege_type='EXECUTE')
+      AND NOT EXISTS (
+        SELECT FROM pg_catalog.aclexplode(p.proacl) acl WHERE acl.grantee<>p.proowner)
+), output_ready AS (
+    SELECT 1 FROM output_contract f
+    LEFT JOIN output_contract g ON g.oid=pg_catalog.to_regprocedure('kaname._authority_output_guards_v1(boolean,boolean)')
+      AND g.prorettype='void'::regtype
+    WHERE f.oid=pg_catalog.to_regprocedure('kaname._authority_role_gen1_outputs_v1(jsonb,jsonb,text,jsonb,jsonb)')
+      AND f.prorettype='jsonb'::regtype
+      AND (SELECT count(*) FROM pg_catalog.pg_proc p JOIN authority_owner o ON p.pronamespace=o.namespace
+           WHERE p.proname IN ('_authority_role_gen1_outputs_v1','_authority_output_guards_v1')) =
+          CASE WHEN g.oid IS NULL THEN 1 ELSE 2 END
+      AND ((g.oid IS NULL AND f.digest='f50577f0f351a25f3d536b985f4d70eadd77bdbdda293d8646f955e2a3127529')
+        OR (g.digest='667f7e7ca687b9f8300b969777492dace5d9b6edd56c3d08322e001f7298a001'
+            AND f.digest='a0cfea3aae85be5492c9f48a3c99fd24229cdf9fc3a77aae1ef0132c7724a3ee'))
+)`
+
+const roleGen1FacadeCatalogSQL = roleGen1OutputCatalogSQL + `, expected(signature,digest,result,returns_set) AS (VALUES
     ('kaname._authority_role_gen1_fence_v1(jsonb,jsonb,jsonb,jsonb,jsonb,jsonb,jsonb,text,text,text,oid,text,text,integer,integer,jsonb)',
      'c5e8dfe2ea632717d6d38122ef042df5d8b933e6bf160944697c774ae312b0ac','record',true),
     ('kaname._authority_role_gen1_decision_clock_v1(jsonb,jsonb,oid,text,timestamptz,integer)',
@@ -154,7 +187,7 @@ const roleGen1FacadeCatalogSQL = `, expected(signature,digest,result,returns_set
         WHERE a.grantee<>p.proowner AND (a.grantee IS DISTINCT FROM e_acl.oid OR a.grantor<>p.proowner
           OR a.privilege_type<>'EXECUTE' OR a.is_grantable))
 )
-SELECT (SELECT count(*) FROM verified)=(SELECT count(*) FROM expected)`
+SELECT EXISTS(SELECT FROM output_ready) AND (SELECT count(*) FROM verified)=(SELECT count(*) FROM expected)`
 
 const roleGen1EnrollmentSQL = roleGen1OwnerSQL + `, executor(oid,require_grant) AS (VALUES (session_user::regrole::oid,true))` +
 	roleGen1FacadeCatalogSQL + ` AND current_user=session_user AND kaname.authority_role_actor_pair_ready_v1($1,$2)

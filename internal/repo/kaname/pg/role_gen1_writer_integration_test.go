@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 )
 
@@ -104,6 +105,52 @@ VALUES('rol_gen1_raw_rejected',$1,'gen1_raw_rejected','[]',
 		if phase == "active" {
 			require.NoError(t, owner.ActivateAuthorityBundle(r.ctx, r.bundle))
 		}
+		t.Run(phase+"-queue-writers", func(t *testing.T) {
+			// Delivery and reconcile ACKs keep these modes until COMMIT.
+			// Hold the writer until the final result, including every retry.
+			for _, queue := range []string{"audit_outbox", "resource_reconcile_outbox"} {
+				t.Run(queue, func(t *testing.T) {
+					blocker, err := r.admin.Begin(r.ctx)
+					require.NoError(t, err)
+					roleFinalCleanup(t, blocker)
+					_, err = blocker.Exec(r.ctx, "LOCK TABLE ONLY kaname."+queue+" IN ROW EXCLUSIVE MODE")
+					require.NoError(t, err)
+					request := &iamv1.CreateRoleRequest{AccountId: r.a, Name: "queue_" + phase + "_" + queue,
+						Rules: []*iamv1.Rule{{Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"}}}}
+					op, err := handler.Create(ownerCtx, request)
+					require.NoError(t, err)
+					done := roleFinalAwaitOperation(t, world, op.GetId())
+					require.Nil(t, done.Error, "terminal RPC %d under %s", done.Error.GetCode(), queue)
+					var md iamv1.CreateRoleMetadata
+					require.NoError(t, op.GetMetadata().UnmarshalTo(&md))
+					require.Equal(t, op.GetId(), done.ID)
+					version := requireRoleQueueEffects(t, world, md.RoleId, request.Name, 1)
+					patch := &iamv1.UpdateRoleRequest{RoleId: md.RoleId,
+						Labels:     map[string]string{"stage": "changed"},
+						UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels"}}}
+					updated, err := handler.Update(ownerCtx, patch)
+					require.NoError(t, err)
+					change := roleFinalAwaitOperation(t, world, updated.GetId())
+					require.Nil(t, change.Error, "terminal RPC %d at label update under %s", change.Error.GetCode(), queue)
+					require.NotEqual(t, op.GetId(), change.ID)
+					require.Equal(t, updated.GetId(), change.ID)
+					after := requireRoleQueueEffects(t, world, md.RoleId, request.Name, 2)
+					require.NotEqual(t, version, after)
+					_, err = handler.Update(ownerCtx, &iamv1.UpdateRoleRequest{RoleId: md.RoleId,
+						ResourceVersion: version, Rules: request.Rules,
+						UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"rules"}}})
+					require.Equal(t, codes.FailedPrecondition, status.Code(err))
+					require.Equal(t, after, requireRoleQueueEffects(t, world, md.RoleId, request.Name, 2))
+					denied, err := handler.Update(memberCtx, patch)
+					require.NoError(t, err)
+					refusal := roleFinalAwaitOperation(t, world, denied.GetId())
+					require.NotNil(t, refusal.Error)
+					require.EqualValues(t, codes.PermissionDenied, refusal.Error.Code)
+					require.Equal(t, after, requireRoleQueueEffects(t, world, md.RoleId, request.Name, 2))
+					require.NoError(t, blocker.Rollback(r.ctx))
+				})
+			}
+		})
 		t.Run(phase, func(t *testing.T) {
 			request := &iamv1.CreateRoleRequest{AccountId: r.a, Name: "gen1_public_" + phase,
 				Rules: []*iamv1.Rule{{Module: "iam", Resources: []string{"group"}, Verbs: []string{"get"}}}}
@@ -168,4 +215,38 @@ FROM ONLY kaname.roles WHERE id=$1`, md.GetRoleId()).Scan(&description, &verbs, 
 		require.NoError(t, err)
 		require.Empty(t, page, "a different author cannot see the creator's operation")
 	})
+}
+
+func requireRoleQueueEffects(t *testing.T, w delegationUCWorld, id, name string, count int) string {
+	t.Helper()
+	var version string
+	var exact bool
+	require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `
+WITH audits AS (SELECT * FROM ONLY kaname.audit_outbox WHERE event_payload->>'resource_id'=$1),
+     queued AS (SELECT * FROM ONLY kaname.resource_reconcile_outbox WHERE object_type='iam.role' AND object_id=$1)
+SELECT xmin::text,
+       account_id=$2 AND name=$3
+   AND labels=CASE WHEN $5::int=1 THEN '{}'::jsonb ELSE '{"stage":"changed"}'::jsonb END
+   AND (SELECT count(*)=$5 AND count(DISTINCT id)=$5 AND
+       count(*) FILTER(WHERE event_type='iam.role.created' AND event_payload->>'name'=$3)=1 AND
+       count(*) FILTER(WHERE event_type='iam.role.updated' AND event_payload->'changed_fields'='["labels"]'::jsonb)=$5-1
+       AND count(*) FILTER(WHERE tenant_account_id=$2 AND event_payload->>'actor'=$4)=$5 FROM audits)
+   AND (SELECT count(*)=$5 AND count(DISTINCT id)=$5 AND bool_and(event_type='mirror.upsert') FROM queued)
+   AND (SELECT count(*)=1 AND bool_and(rule_fp=$6 AND live AND arm='anchor'
+          AND object_types=ARRAY['iam.project'] AND verbs_by_type='{"iam.project":["get"]}'::jsonb
+          AND resource_names='{}' AND match_labels='{}' AND match_access_labels='{}'
+          AND NOT created_by_subject AND container_type IS NULL AND container_arm IS NULL
+          AND container_resource_names='{}' AND container_match_labels='{}' AND container_match_access_labels='{}')
+          FROM ONLY kaname.role_rule_selectors WHERE role_id=$1)
+   AND (SELECT count(*)=1 AND bool_and(object_type='iam.project' AND verb='get')
+          FROM ONLY kaname.role_verb WHERE role_id=$1)
+   AND (SELECT count(*)=1 AND bool_and(module='iam' AND resource='project' AND verb='get')
+          FROM ONLY kaname.role_rule_ref WHERE role_id=$1)
+   AND NOT EXISTS (SELECT FROM ONLY kaname.role_create_binding_rule WHERE role_id=$1)
+   AND NOT EXISTS (SELECT FROM ONLY kaname.role_bind_role_rule WHERE role_id=$1)
+   AND NOT EXISTS (SELECT FROM ONLY kaname.role_selector_verbs_pending WHERE role_id=$1)
+FROM ONLY kaname.roles WHERE id=$1`, id, w.r.a, name, w.owner, count,
+		domain.Rule{Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"}}.Fingerprint()).Scan(&version, &exact))
+	require.True(t, exact, "role, actor, projections and both event streams must agree")
+	return version
 }

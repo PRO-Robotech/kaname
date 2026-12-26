@@ -460,6 +460,19 @@ pg_restore_verify_application() (
   pg_restore_protected_session "$name"
   if [[ $method == 'Fresh-cluster logical' ]]; then
     pg_invitation_catalog pg_invitation_restore_admin | pg_invitation_catalog_matches "$pg_invitation_after"
+    # Resolve owners and effective privileges against the new cluster.
+    # Checking the catalog at the source would miss grants bound to old OIDs.
+    pg_invitation_role_output_catalog pg_invitation_restore_admin |
+      pg_invitation_role_output_catalog_matches "$pg_invitation_role_output"
+    test "$(pg_restore_sql "$database" "
+      SELECT count(*)=2 AND bool_and(
+        p.proowner='kaname_migrator'::regrole AND
+        has_function_privilege('kaname_migrator',p.oid,'EXECUTE') AND
+        NOT has_function_privilege('kaname_runtime',p.oid,'EXECUTE') AND
+        NOT has_function_privilege('kaname_role_writer',p.oid,'EXECUTE'))
+      FROM pg_catalog.pg_proc p WHERE p.oid IN (
+        'kaname._authority_role_gen1_outputs_v1(jsonb,jsonb,text,jsonb,jsonb)'::regprocedure,
+        'kaname._authority_output_guards_v1(boolean,boolean)'::regprocedure)")" = t
     pg_invitation_prepare_tls "$name" "$work/pki-invitation-restore"
     pg_invitation_journey "$pod" "$pod" "$work/pki-invitation-restore" pg_invitation_restore_admin
   fi
@@ -497,7 +510,7 @@ pg_restore_verify_application() (
   if [[ $require_expired == true ]]; then new_oids=true; fi
   stamp "K07 Kind external signing restore revision=$revision method=${response_method// /-} active=1 retired=2 observed=1 preserved_observation=1 early_removal_rows=0 new_role_oids=$new_oids duration_s=$((SECONDS-signing_started))"
   if [[ $method == 'Fresh-cluster logical' ]]; then
-    stamp "I05 Kind external invitation restore revision=$revision method=fresh-cluster-logical new_role_oids=true activation=true project_create=true source_unchanged=true"
+    stamp "I05 Kind external invitation restore revision=$revision method=fresh-cluster-logical new_role_oids=true activation=true project_create=true source_unchanged=true role_output_acl=true"
   fi
   stamp "R07 Kind external response review revision=$revision method=${response_method// /-} before=checked:1,review:1,pending:1 after=checked:2,review:1,pending:0 unchanged=2 source_unchanged=true owner_and_permissions=true"
 )
