@@ -32,13 +32,14 @@ class BindingActiveTest(unittest.TestCase):
                               "latency_ms": 5}
                        for name, offset in [("allow", 20), ("deny", 21)]}
         self.recovery = {"recovered": True, "started": self.start + 22, "finished": self.start + 40,
-                         "recovery_seconds": 16}
+                         "recovery_seconds": 16, "claimed_generation": 10, "completed_generation": 10}
         self.samples = [{"at": self.start + offset, "root_revision": offset // 30, "completed": offset,
                          "active": 100, "pending": 10, "oldest": 25, "busy": 3, "failed_pass": 0,
-                         "pass_started": self.start + 100 if offset >= 100 else None,
-                         "pass_finished": self.start + 200 if offset >= 200 else None}
+                         "pass": {"started": self.start + 100, "finished": self.start + 200, "expected": 100,
+                                  "examined": 100, "converged": 100, "witnessed": 100} if offset >= 200 else None}
                         for offset in range(0, 901, 2)]
-        self.benchmarks = [{"replicas": n, "bindings": 14, "workers": n, "concurrent": n, "median_per_second": n * 2}
+        self.benchmarks = [{"replicas": n, "bindings": 14, "workers": n, "concurrent": n, "median_per_second": n * 2,
+                            "ids": [f"acb{i:017d}" for i in range(14)], "rates": [n, n * 2, n * 3]}
                            for n in [1, 3, 5]]
         self.stages = [1, 3, 5, 3, 1]
         self.drained = {"registrations": 450, "personal": 30, "invited": 420, "invalid": 0, "inventory": 200}
@@ -71,7 +72,8 @@ class BindingActiveTest(unittest.TestCase):
 
     def test_preexisting_reconcile_pass_is_rejected(self):
         for entry in self.samples:
-            entry["pass_started"] = self.start - 1
+            if entry["pass"]:
+                entry["pass"]["started"] = self.start - 1
         with self.assertRaisesRegex(active.Failed, "No full pass started and completed"):
             self.evaluate()
 
@@ -80,6 +82,37 @@ class BindingActiveTest(unittest.TestCase):
         with self.assertRaisesRegex(active.Failed, "personal grants"):
             self.evaluate()
 
+    def test_zero_or_unwitnessed_census_cannot_pass(self):
+        for entry in self.samples:
+            if entry["pass"]:
+                entry["pass"]["witnessed"] = 0
+        with self.assertRaisesRegex(active.Failed, "No full pass"):
+            self.evaluate()
+        for entry in self.samples:
+            if entry["pass"]:
+                entry["pass"].update(examined=0, converged=0, expected=0)
+        with self.assertRaisesRegex(active.Failed, "No full pass"):
+            self.evaluate()
+
+    def test_empty_drain_and_later_generation_cannot_prove_recovery(self):
+        self.drained["inventory"] = 0
+        with self.assertRaisesRegex(active.Failed, "final inventory"):
+            self.evaluate()
+        self.drained["inventory"] = 200
+        self.recovery["completed_generation"] += 1
+        with self.assertRaisesRegex(active.Failed, "during traffic"):
+            self.evaluate()
+
+    def test_cohort_and_raw_rates_are_mandatory(self):
+        last = self.benchmarks[-1]
+        for field, value in (("ids", [f"acb{i:017d}" for i in range(1, 15)]), ("rates", []),
+                             ("rates", [1, 1, 1]), ("rates", [10, 10, float("nan")])):
+            with self.subTest(field=field):
+                old, last[field] = last[field], value
+                with self.assertRaisesRegex(active.Failed, "Benchmarks"):
+                    self.evaluate()
+                last[field] = old
+
     def test_partial_five_replica_run_is_rejected(self):
         self.benchmarks[-1]["workers"] = 4
         with self.assertRaisesRegex(active.Failed, "all API replicas"):
@@ -87,6 +120,7 @@ class BindingActiveTest(unittest.TestCase):
 
     def test_five_replica_throughput_must_exceed_single(self):
         self.benchmarks[-1]["median_per_second"] = 2
+        self.benchmarks[-1]["rates"] = [1, 2, 3]
         with self.assertRaisesRegex(active.Failed, "did not improve measured throughput"):
             self.evaluate()
 

@@ -39,6 +39,7 @@ def census(**overrides):
         "component": "p8_backfill", "trigger": "periodic", "msg": gate.CENSUS, "level": "INFO",
         "time": PASS_END, "started_at": PASS_START, "chunks": 1, "failed_bindings": None,
         "bindings_examined": ACTIVE, "bindings_reconciled": ACTIVE, "bindings_failed": 0, "bindings_deferred": 0,
+        "bindings_fingerprint": BASELINE.fingerprint,
     }
     row.update(overrides)
     return json.dumps(row)
@@ -148,6 +149,7 @@ class CensusTests(unittest.TestCase):
     def test_rejects_incomplete_or_invalid_evidence(self):
         for overrides in (
             {"bindings_examined": 0, "bindings_reconciled": 0},
+            {"bindings_fingerprint": None}, {"bindings_fingerprint": "b" * 64},
             {"bindings_examined": 137, "bindings_reconciled": 137},
             {"bindings_examined": 139, "bindings_reconciled": 139},
             {"bindings_reconciled": 76, "bindings_failed": 62, "msg": gate.CENSUS_FAILED, "level": "ERROR"},

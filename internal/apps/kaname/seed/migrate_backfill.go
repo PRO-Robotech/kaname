@@ -544,6 +544,8 @@ type BackfillConfig struct {
 
 // BackfillResult — перепись одного прохода.
 type BackfillResult struct {
+	// BindingFingerprint identifies the sorted IDs of a distributed census.
+	BindingFingerprint string
 	// Executed reports whether THIS RunOnce acquired the singleton lock and ran the
 	// sweep (false ⇒ another process was the executor).
 	Executed bool

@@ -35,6 +35,10 @@ func TestBindingClaimMigrationRoundTrip(t *testing.T) {
 	up, err := provider.UpByOne(ctx)
 	require.NoError(t, err)
 	require.EqualValues(t, version, up.Source.Version)
+	const history = 20261226040000
+	up, err = provider.UpByOne(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, history, up.Source.Version)
 	q := kanamepg.NewBindingWorkQueue(admin, "newer")
 	empty, err := q.ClaimBinding(ctx, time.Minute)
 	require.NoError(t, err)
@@ -47,8 +51,12 @@ func TestBindingClaimMigrationRoundTrip(t *testing.T) {
 	require.EqualValues(t, "outstanding", claimed.ID)
 	require.EqualValues(t, 3, claimed.Generation)
 	require.Empty(t, claimed.Applied)
-	_, err = provider.Down(ctx)
+	down, err = provider.Down(ctx)
 	require.NoError(t, err)
+	require.EqualValues(t, history, down.Source.Version)
+	down, err = provider.Down(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, version, down.Source.Version)
 	var intact bool
 	require.NoError(t, admin.QueryRow(ctx, `SELECT requested=3 AND completed=1 AND holder='newer'
 	    AND lease_token=$1::uuid FROM kaname.binding_reconcile_work WHERE binding_id='outstanding'`, claimed.Token).Scan(&intact))
@@ -136,9 +144,9 @@ func TestBindingClaimFencesApplication(t *testing.T) {
 			require.NotEmpty(t, journal)
 			// Simulate the client losing its COMMIT response. Database evidence
 			// prevails over the caller's transport error, including for P8.
-			ok, err = b.FinishBinding(ctx, second, seed.BindingConvergeOutcomeFailed)
+			actual, err := b.AcknowledgeBinding(ctx, second, seed.BindingConvergeOutcomeFailed)
 			require.NoError(t, err)
-			require.True(t, ok)
+			require.Equal(t, seed.BindingConvergeOutcomeConverged, actual)
 			receipt, err := readBindingWorkerReceipt(r, id)
 			require.NoError(t, err)
 			require.Equal(t, second.Generation, receipt.completed)
@@ -149,6 +157,9 @@ func TestBindingClaimFencesApplication(t *testing.T) {
 			require.Equal(t, receipt.requested, next.Generation)
 			require.Empty(t, next.Applied, "earlier receipt cannot count toward the next generation")
 			require.NoError(t, engine.ConvergeBinding(seed.WithBindingClaim(ctx, next), id))
+			// A fresh request arriving between COMMIT and takeover must not
+			// displace the unacknowledged receipt, or be closed by that receipt.
+			require.NoError(t, b.RequestBinding(ctx, id, 3))
 			_, err = r.admin.Exec(ctx, "UPDATE kaname.binding_reconcile_work SET lease_until=clock_timestamp()-interval '1 second' WHERE binding_id=$1", id)
 			require.NoError(t, err)
 			recovered, err := b.ClaimBinding(ctx, time.Minute)
@@ -158,6 +169,14 @@ func TestBindingClaimFencesApplication(t *testing.T) {
 			ok, err = b.FinishBinding(ctx, recovered, recovered.Applied)
 			require.NoError(t, err)
 			require.True(t, ok)
+			latest, err := a.ClaimBinding(ctx, time.Minute)
+			require.NoError(t, err)
+			require.Equal(t, next.Generation+1, latest.Generation)
+			require.Empty(t, latest.Applied)
+			var acknowledged []int64
+			require.NoError(t, r.runtime.QueryRow(ctx, `SELECT array_agg(generation ORDER BY generation)
+				FROM kaname.binding_reconcile_completion WHERE binding_id=$1 AND outcome='converged'`, id).Scan(&acknowledged))
+			require.Equal(t, []int64{second.Generation, next.Generation}, acknowledged)
 			require.Equal(t, journal, bindingWorkerJournal(t, r, uid))
 			assertBindingWorkerGrant(t, r, id, uid, group, group)
 		})

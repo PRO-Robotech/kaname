@@ -208,7 +208,8 @@ def find_census(log, baseline):
         examined, reconciled, failed, deferred, chunks = counters
         if (message != CENSUS or row.get("level") != "INFO" or "err" in row or
                 row.get("failed_bindings") not in (None, []) or chunks == 0 or failed or deferred or
-                examined != baseline.active or reconciled != baseline.active):
+                examined != baseline.active or reconciled != baseline.active or
+                row.get("bindings_fingerprint") != baseline.fingerprint):
             raise VerificationError(
                 f"полный проход не подтвердился: в базе {baseline.active}, проверено {examined}, "
                 f"сведено {reconciled}, отказов {failed}, отложено {deferred}, страниц {chunks}"

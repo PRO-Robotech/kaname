@@ -7,6 +7,7 @@
 import argparse
 from collections import Counter
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -187,8 +188,9 @@ class Installation:
             self.k("patch", INSTALLATION, "--type=json", "--patch", patch)
         return self.wait_ready(count)
 
-    def sample(self):
-        return self.query("""
+    def sample(self, start):
+        expect(type(start) is int and start > 0, "Invalid registration start time")
+        return self.query(f"""
             SELECT json_build_object(
               'at',extract(epoch FROM statement_timestamp()),
               'root_revision',(kaname.authority_binding_epoch_read(ARRAY[]::text[])->>'')::bigint,
@@ -199,9 +201,13 @@ class Installation:
               'busy',count(DISTINCT holder) FILTER (WHERE lease_until>statement_timestamp()),
               'completed',coalesce(sum(successes),0),
               'failures',coalesce(max(failures),0),
-              'failed_pass',count(*) FILTER (WHERE pass_result='failed'),
-              'pass_started',(SELECT extract(epoch FROM started_at) FROM kaname.binding_reconcile_schedule WHERE kind='converge'),
-              'pass_finished',(SELECT extract(epoch FROM finished_at) FROM kaname.binding_reconcile_schedule WHERE kind='converge')
+              'failed_pass',(SELECT count(*) FROM kaname.binding_reconcile_report WHERE finished_at>=to_timestamp({start})
+                AND (failed<>0 OR deferred<>0 OR expected=0 OR examined<>expected OR converged<>expected OR witnessed<>expected)),
+              'pass',(SELECT json_build_object('started',extract(epoch FROM started_at),
+                  'finished',extract(epoch FROM finished_at),'expected',expected,'examined',examined,
+                  'converged',converged,'witnessed',witnessed)
+                FROM kaname.binding_reconcile_report WHERE started_at>=to_timestamp({start})
+                ORDER BY finished_at DESC LIMIT 1)
             ) FROM kaname.binding_reconcile_work;
         """)
 
@@ -250,13 +256,12 @@ class Installation:
 
             def observations():
                 return self.query(f"""
-                    SELECT (SELECT json_agg(json_build_object('worker',w.last_worker,
-                           'claimed',extract(epoch FROM w.claimed_at),
-                           'finished',extract(epoch FROM w.last_success_at)))
-                    FROM kaname.binding_reconcile_work w JOIN (VALUES {jobs_sql}) g(id,generation,prior_successes)
-                      ON g.id=w.binding_id
-                    HAVING count(*)={len(ids)} AND bool_and(w.completed>=g.generation AND w.failures=0
-                         AND w.successes>g.prior_successes AND w.last_success_at>=w.claimed_at));
+                    SELECT (SELECT json_agg(json_build_object('worker',a.worker,
+                           'claimed',extract(epoch FROM a.claimed_at),
+                           'finished',extract(epoch FROM a.completed_at)))
+                    FROM kaname.binding_reconcile_completion a JOIN (VALUES {jobs_sql}) g(id,generation,prior_successes)
+                      ON g.id=a.binding_id AND g.generation BETWEEN a.first_generation AND a.generation
+                    HAVING count(*)={len(ids)} AND bool_and(a.outcome='converged' AND a.completed_at>=a.claimed_at));
                 """)
 
             rows = wait_for("successful completion of the same cohort", 300, observations, 0.35)
@@ -277,9 +282,8 @@ class Installation:
         print(json.dumps(result, sort_keys=True), flush=True)
 
     def interrupt(self):
-        # Briefly hold only the acknowledgement row. This makes the crash at
-        # the apply/ACK boundary reproducible without holding any IAM locks,
-        # modifying grants, or shortening the application's lease.
+        # Stop the occupied process before it can publish the selected claim.
+        # The separate PostgreSQL test controls the exact COMMIT/ACK boundary.
         pods = self.wait_ready(3)
         values = cohort_values(read(self.work / "binding-cohort.json"))
 
@@ -292,16 +296,18 @@ class Installation:
                         SET LOCAL idle_in_transaction_session_timeout='15s';
                         SET LOCAL statement_timeout='5s';
                         SELECT coalesce((SELECT json_build_object('pod',holder,'binding',binding_id,
-                            'recoveries',recoveries,'requested',requested,'successes',successes)
+                            'recoveries',recoveries,'generation',lease_generation)
                           FROM kaname.binding_reconcile_work
-                          WHERE lease_until>clock_timestamp()+interval '6 seconds' AND completed<requested
+                          WHERE lease_until>clock_timestamp()+interval '6 seconds' AND completed<lease_generation
+                            AND applied_generation IS DISTINCT FROM lease_generation
                           ORDER BY claimed_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED),'null'::json);
                     """.strip() + "\n")
                     process.stdin.flush()
                     row = json.loads(process.stdout.readline())
                     if row is None:
                         return None
-                    expect(row["pod"] in pods and BINDING.fullmatch(row["binding"]), "Unexpected claim owner")
+                    expect(row["pod"] in pods and BINDING.fullmatch(row["binding"])
+                           and type(row["generation"]) is int and row["generation"] > 0, "Unexpected claim owner")
                     row["started"] = time.time()
                     self.k("delete", "pod/" + row["pod"], "--grace-period=1", "--wait=false")
                     time.sleep(3)
@@ -319,12 +325,13 @@ class Installation:
 
         def recovered():
             observed = self.query(f"""
-                SELECT json_build_object('count',recoveries, 'generation',completed,'worker',last_worker,
-                    'successes',successes,'finished',extract(epoch FROM last_success_at))
-                FROM kaname.binding_reconcile_work WHERE binding_id='{row["binding"]}';
+                SELECT json_build_object('count',recoveries,'generation',generation,'worker',worker,
+                    'finished',extract(epoch FROM completed_at))
+                FROM kaname.binding_reconcile_completion WHERE binding_id='{row["binding"]}'
+                  AND generation={row["generation"]} AND outcome='converged';
             """)
-            if (observed["count"] > row["recoveries"] and observed["generation"] >= row["requested"]
-                    and observed["successes"] > row["successes"] and observed["worker"] != row["pod"]
+            if (observed and observed["count"] > row["recoveries"] and observed["generation"] == row["generation"]
+                    and observed["worker"] != row["pod"]
                     and POD.fullmatch(observed["worker"] or "")):
                 return observed
             return None
@@ -334,7 +341,8 @@ class Installation:
         expect(row["pod"] not in replacement and len(set(pods.items()) & set(replacement.items())) == 2
                and replay["worker"] in replacement, "Expected only the busy pod to change")
         result = {"started": row["started"], "recovery_seconds": replay["finished"] - row["started"],
-                  "finished": time.time(), "recovered": True}
+                  "finished": time.time(), "recovered": True, "claimed_generation": row["generation"],
+                  "completed_generation": replay["generation"]}
         write(self.work / "binding-recovery.json", result)
         return replacement
 
@@ -345,7 +353,7 @@ class Installation:
         time.sleep(max(0, delay))
         deadline = time.monotonic() + DURATION + 15
         while time.monotonic() < deadline:
-            sample = self.sample()
+            sample = self.sample(start)
             if len(samples) % 20 == 0:
                 print(json.dumps(sample, sort_keys=True), flush=True)
             samples.append(sample)
@@ -374,7 +382,10 @@ class Installation:
             return self.query(f"""
               WITH snapshot(id,generation) AS (VALUES {values})
               SELECT count(*)={len(snapshot)} AND bool_and(w.completed>=s.generation
-                  AND w.last_success_at IS NOT NULL AND w.failures=0 AND w.pass_result IS DISTINCT FROM 'failed')
+                  AND w.failures=0 AND w.pass_result IS DISTINCT FROM 'failed'
+                  AND EXISTS(SELECT FROM kaname.binding_reconcile_completion a
+                             WHERE a.binding_id=s.id AND a.outcome='converged'
+                               AND s.generation BETWEEN a.first_generation AND a.generation))
                 FROM snapshot s JOIN kaname.binding_reconcile_work w ON w.binding_id=s.id;
             """)
 
@@ -437,7 +448,8 @@ def evaluate(load, rights, recovery, samples, benchmarks, stages, drained):
                <= phase["observed_at_unix_ns"] < end and 0 < phase["latency_ms"] < 60_000,
                "Access change was not observed during registration traffic")
         previous = phase["observed_at_unix_ns"]
-    expect(recovery["recovered"] and start/NS < recovery["started"] < recovery["finished"] < end/NS
+    expect(recovery["recovered"] is True and 0 < recovery["claimed_generation"] == recovery["completed_generation"]
+           and start/NS < recovery["started"] < recovery["finished"] < end/NS
            and 0 < recovery["recovery_seconds"] <= 300,
            "Busy worker replacement was not proven during traffic")
     expect(len(samples) >= 150 and 0 <= samples[0]["at"] - start/NS < 15 and 0 <= samples[-1]["at"] - end/NS < 15
@@ -448,8 +460,9 @@ def evaluate(load, rights, recovery, samples, benchmarks, stages, drained):
     stable = [s for s in usable if not recovery["started"] <= s["at"] <= recovery["finished"]]
     expect(completed > 0 and max(s["busy"] for s in stable) == 3,
            "Three concurrent consumers were not observed in the load window")
-    expect(any(s["pass_started"] and s["pass_finished"]
-               and start/NS < s["pass_started"] <= s["pass_finished"] <= s["at"] for s in usable),
+    expect(any(p and start/NS < p["started"] <= p["finished"] <= s["at"]
+               and 0 < p["expected"] == p["examined"] == p["converged"] == p["witnessed"]
+               for s in usable for p in [s["pass"]]),
            "No full pass started and completed during continued registration traffic")
     # Invited signups build traffic but do not necessarily alter the root
     # revision. Each 90s slice needs fresh registrations, revision advances,
@@ -467,9 +480,16 @@ def evaluate(load, rights, recovery, samples, benchmarks, stages, drained):
     expect(oldest <= 600 and all(s["pending"] <= s["active"] + 5 and not s["failed_pass"] for s in samples),
            f"Queue exceeded its bound or a full pass failed, oldest={oldest:.1f}s")
     expect(stages == list(SCALE), "The installation did not confirm the requested scale sequence")
-    expect(len({bench["bindings"] for bench in benchmarks}) == 1 and all(
+    expect(len(benchmarks) == 3, "Missing topology benchmarks")
+    ids = benchmarks[0]["ids"]
+    cohort_values(ids)
+    expect(type(drained["inventory"]) is int and drained["inventory"] >= len(ids), "Empty or incomplete final inventory")
+    expect(all(
         bench["replicas"] == bench["workers"] == bench["concurrent"] == size
-        and bench["median_per_second"] > 0 for bench, size in zip(benchmarks, (1, 3, 5), strict=True)),
+        and bench["ids"] == ids and len(ids) == bench["bindings"] and len(bench["rates"]) >= 3
+        and all(type(rate) in (int, float) and math.isfinite(rate) and rate > 0 for rate in bench["rates"])
+        and bench["median_per_second"] == median(bench["rates"])
+        for bench, size in zip(benchmarks, (1, 3, 5), strict=True)),
         "Benchmarks must cover the same cohort and all API replicas")
     solo, trio, five = (bench["median_per_second"] for bench in benchmarks)
     ratio = trio / solo

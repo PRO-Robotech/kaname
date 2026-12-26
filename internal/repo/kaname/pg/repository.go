@@ -112,13 +112,16 @@ func (r *Repository) ReaderFromPrimary(ctx context.Context) (kaname.Reader, erro
 	return &readTx{tx: tx}, nil
 }
 
-// BindingCreationReconcileSent reads the exact co-committed event on the primary.
+// A distributed consumer can finish the object pass before the binding pass.
+// The forward shortcut requires both effects for the exact create event.
 func (r *Repository) BindingCreationReconcileSent(ctx context.Context, bindingID domain.AccessBindingID, eventID int64) (bool, error) {
 	var sent bool
 	err := r.master.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM kaname.resource_reconcile_outbox
-		WHERE id = $1 AND object_type = 'iam.accessBinding' AND object_id = $2
-		  AND event_type = $3 AND sent_at IS NOT NULL
+		SELECT 1 FROM kaname.resource_reconcile_outbox o
+		WHERE o.id = $1 AND o.object_type = 'iam.accessBinding' AND o.object_id = $2
+		  AND o.event_type = $3 AND o.sent_at IS NOT NULL
+		  AND NOT EXISTS(SELECT FROM kaname.binding_reconcile_event e WHERE e.binding_id=o.object_id
+		      AND e.event_id=o.id AND NOT e.reconciled)
 	)`, eventID, bindingID, reconcile_outbox.EventUpsert).Scan(&sent)
 	return sent, err
 }

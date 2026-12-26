@@ -22,7 +22,7 @@ type BindingWork interface {
 	RequestBinding(context.Context, domain.AccessBindingID, int64) error
 	ClaimBinding(context.Context, time.Duration) (BindingClaim, error)
 	RenewBinding(context.Context, BindingClaim, time.Duration) (bool, error)
-	FinishBinding(context.Context, BindingClaim, string) (bool, error)
+	AcknowledgeBinding(context.Context, BindingClaim, string) (string, error)
 	StartBindingPass(context.Context, string, time.Duration) (BindingPass, error)
 	ReadBindingPass(context.Context, BindingPass) (BackfillResult, bool, error)
 }
@@ -139,15 +139,15 @@ func (w *ReconcileWorker) applyClaim(ctx context.Context, claim BindingClaim) {
 func (w *ReconcileWorker) acknowledgeClaim(ctx context.Context, claim BindingClaim, outcome string, err error, elapsed time.Duration) {
 	ack, stop := context.WithTimeout(ctx, bindingLease/3)
 	defer stop()
-	owned, finishErr := w.work.FinishBinding(ack, claim, outcome)
-	if finishErr != nil || !owned {
+	resolved, finishErr := w.work.AcknowledgeBinding(ack, claim, outcome)
+	if finishErr != nil || resolved == "" {
 		w.logger.WarnContext(ctx, "binding queue claim no longer confirmed", slog.Any("err", finishErr))
 		return
 	}
-	if outcome == BindingConvergeOutcomeFailed {
+	if resolved == BindingConvergeOutcomeFailed {
 		w.logger.WarnContext(ctx, "reconcile sweep: reconcile binding failed", slog.String("binding_id", string(claim.ID)), slog.Any("err", err))
 	} else {
-		w.logger.DebugContext(ctx, "binding claim finished", slog.Duration("duration", elapsed), slog.String("outcome", outcome), slog.Bool("recovered", claim.Applied != ""))
+		w.logger.DebugContext(ctx, "binding claim finished", slog.Duration("duration", elapsed), slog.String("outcome", resolved), slog.Bool("recovered", claim.Applied != "" || resolved != outcome))
 	}
 }
 

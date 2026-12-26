@@ -11,8 +11,42 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/reconcile_outbox"
 	"github.com/stretchr/testify/require"
 )
+
+func TestBindingCreationWaitsForBothPasses(t *testing.T) {
+	r := writerProtocolRig(t)
+	id := stageBinding(t, r, r.a, true)
+	tx, err := r.runtime.Begin(r.ctx)
+	require.NoError(t, err)
+	lifecycleRollback(t, tx)
+	event, err := reconcile_outbox.EmitTxWithID(r.ctx, tx, reconcile_outbox.EventUpsert, "iam.accessBinding", string(id))
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(r.ctx))
+	q := kanamepg.NewBindingWorkQueue(r.runtime, "consumer")
+	require.NoError(t, q.RequestBinding(r.ctx, id, event))
+	sent := func(expect bool) {
+		t.Helper()
+		got, err := r.repo.BindingCreationReconcileSent(r.ctx, id, event)
+		require.NoError(t, err)
+		require.Equal(t, expect, got)
+	}
+	sent(false)
+	adapter := kanamepg.NewReconcileAdapter(r.runtime, rolePolicyCatalog(t, r))
+	require.NoError(t, adapter.MarkReconcileEventSent(r.ctx, event))
+	sent(false)
+	job, err := q.ClaimBinding(r.ctx, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, id, job.ID)
+	sent(false)
+	require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(seed.WithBindingClaim(r.ctx, job), id))
+	sent(false)
+	ok, err := q.FinishBinding(r.ctx, job, seed.BindingConvergeOutcomeConverged)
+	require.NoError(t, err)
+	require.True(t, ok)
+	sent(true)
+}
 
 func TestBindingWorkActiveActive(t *testing.T) {
 	r := writerProtocolRig(t)
@@ -39,6 +73,7 @@ func TestBindingWorkActiveActive(t *testing.T) {
 	require.Equal(t, domain.AccessBindingID("a"), first.ID)
 	require.NoError(t, b.RequestBinding(ctx, "a", 5))
 	require.NoError(t, c.RequestBinding(ctx, "a", 3)) // committed out of order
+	require.NoError(t, a.RequestBinding(ctx, "a", 5)) // delayed replay after a different event
 	require.Empty(t, claim(c).ID)
 	finish(a, first, true)
 	next := claim(b)
@@ -90,7 +125,18 @@ func TestBindingWorkActiveActive(t *testing.T) {
 	joined, err := c.StartBindingPass(ctx, "periodic", time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, pass.ID, joined.ID)
-	finish(a, old, true)
+	_, err = r.admin.Exec(ctx, "UPDATE kaname.binding_reconcile_work SET lease_until=clock_timestamp()-interval '1 second' WHERE binding_id=$1", id)
+	require.NoError(t, err)
+	// Take over a pre-pass generation after a new census has been scheduled.
+	// Force its position only, leaving the production generation logic intact.
+	_, err = r.admin.Exec(ctx, "UPDATE kaname.binding_reconcile_work SET available_at=statement_timestamp()-interval '1 hour' WHERE binding_id=$1", id)
+	require.NoError(t, err)
+	reclaimed := claim(b)
+	require.Equal(t, old.ID, reclaimed.ID)
+	require.Equal(t, old.Generation, reclaimed.Generation)
+	require.Empty(t, reclaimed.Pass)
+	finish(a, old, false)
+	finish(b, reclaimed, true)
 	_, done, err := c.ReadBindingPass(ctx, pass)
 	require.NoError(t, err)
 	require.False(t, done)
@@ -109,7 +155,52 @@ func TestBindingWorkActiveActive(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, done)
 	require.False(t, duplicate.Executed)
+	require.Equal(t, pass.Size, duplicate.BindingsReconciled)
 	require.NoError(t, a.ScheduleSelectors(ctx, 30*time.Second))
 	require.NoError(t, c.ScheduleSelectors(ctx, 30*time.Second))
 	require.NotEmpty(t, claim(b).ID)
+	subsequent, err := a.StartBindingPass(ctx, "startup", time.Minute)
+	require.NoError(t, err)
+	require.NotEqual(t, pass.ID, subsequent.ID)
+	replayed, done, err := b.ReadBindingPass(ctx, pass)
+	require.NoError(t, err)
+	require.True(t, done)
+	require.Equal(t, duplicate, replayed, "a lost report is recoverable after queue rows have been reused")
+	var witnessed int
+	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT count(*) FROM kaname.binding_reconcile_census c
+		JOIN kaname.binding_reconcile_completion a ON a.binding_id=c.binding_id AND a.generation=c.observed_generation
+		WHERE c.pass_id=$1 AND c.generation<=a.generation AND c.result=a.outcome`, pass.ID).Scan(&witnessed))
+	require.Equal(t, pass.Size, witnessed)
+}
+
+func TestBindingCompletionCoversOnlyCommittedRange(t *testing.T) {
+	r := writerProtocolRig(t)
+	q := kanamepg.NewBindingWorkQueue(r.runtime, "consumer")
+	ctx := r.ctx
+	for _, event := range []int64{8, 6, 8, 7} {
+		require.NoError(t, q.RequestBinding(ctx, "coalesced", event))
+	}
+	claim, err := q.ClaimBinding(ctx, time.Minute)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, claim.Generation)
+	require.NoError(t, q.RequestBinding(ctx, claim.ID, 9))
+	ok, err := q.FinishBinding(ctx, claim, seed.BindingConvergeOutcomeConverged)
+	require.NoError(t, err)
+	require.True(t, ok)
+	next, err := q.ClaimBinding(ctx, time.Minute)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, next.Generation)
+	ok, err = q.FinishBinding(ctx, next, seed.BindingConvergeOutcomeDeferred)
+	require.NoError(t, err)
+	require.True(t, ok)
+	var successful []int64
+	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT array_agg(g ORDER BY g)
+	    FROM kaname.binding_reconcile_completion a,
+	         LATERAL generate_series(a.first_generation,a.generation) g
+	    WHERE a.binding_id='coalesced' AND a.outcome='converged'`).Scan(&successful))
+	require.Equal(t, []int64{1, 2, 3}, successful)
+	var outstanding []int64
+	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT array_agg(event_id) FROM kaname.binding_reconcile_event
+	    WHERE binding_id='coalesced' AND NOT reconciled`).Scan(&outstanding))
+	require.Equal(t, []int64{9}, outstanding)
 }

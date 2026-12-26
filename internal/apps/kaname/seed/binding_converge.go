@@ -113,6 +113,9 @@ func (r *BackfillRunner) logCensus(ctx context.Context, res BackfillResult, err 
 		slog.Int("chunks", res.Chunks),
 		slog.Any("failed_bindings", shown),
 	}
+	if res.BindingFingerprint != "" {
+		attrs = append(attrs, slog.String("bindings_fingerprint", res.BindingFingerprint))
+	}
 	if err != nil {
 		r.logger.ErrorContext(ctx, "перепись сводящего прохода по выдачам: свёл не все — "+
 			"отказавшие повторит следующий такт",

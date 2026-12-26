@@ -1720,6 +1720,8 @@ jobs:
           python3 -B -m unittest discover -s tests/newman/scripts -p 'binding_*_test.py'
           cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive
                  TestBindingClaimFencesApplication TestBindingClaimMigrationRoundTrip
+                 TestBindingCreationWaitsForBothPasses TestBindingCreationReceiptMatchesExactCompletedWorkerEvent
+                 TestBindingCompletionCoversOnlyCommittedRange
                  TestBindingInventoryProjectWithPendingUsers TestBindingInventoryMigrationRoundTrip)
           pattern=$(IFS='|'; echo "${cases[*]}")
           log="$RUNNER_TEMP/kaname-active-active-pg.log"
