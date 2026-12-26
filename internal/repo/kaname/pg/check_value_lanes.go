@@ -335,8 +335,7 @@ var checkValueLanes = map[string]*checkTableLanes{
 		service: []string{"accounts_name_check"},
 	},
 	// Журнал аудита — событие пишет служба.
-	"audit_outbox":   nil,
-	"audit_delivery": nil,
+	"audit_outbox": nil,
 	// Сохранённый bundle, его фаза и режим записи выводятся службой из принятой
 	// модели и каталога. Их контрольные значения не являются полями запроса.
 	"authority_bundle_handoff":         nil,
