@@ -36,7 +36,8 @@ type bindingRegistrationDeltaTrace struct {
 type bindingDeltaTraceStatement struct{}
 
 func (c *bindingRegistrationDeltaTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_capture_delta_v1(") {
+	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_capture_delta_v1(") ||
+		strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_capture_scoped_delta_v1(") {
 		c.censuses.Add(1)
 	}
 	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_rebase_delta_v1(") {
