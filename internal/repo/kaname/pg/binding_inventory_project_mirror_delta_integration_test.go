@@ -71,7 +71,7 @@ func TestBindingRegistrationDeltaKeepsProjectMirrorIndependent(t *testing.T) {
 	ack, err := queue.FinishBinding(r.ctx, claim, seed.BindingConvergeOutcomeConverged)
 	require.NoError(t, err)
 	require.True(t, ack)
-	follow, err := queue.ClaimBinding(r.ctx, time.Minute)
+	follow, err := claimDeltaTarget(t, r, queue, binding, time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, binding, follow.ID)
 	require.Equal(t, claim.Generation+1, follow.Generation)

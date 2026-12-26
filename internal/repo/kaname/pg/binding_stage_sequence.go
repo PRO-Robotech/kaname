@@ -29,7 +29,7 @@ type bindingSequenceCapture struct {
 	converge                     bool
 	coordinates                  []bindingSequenceCoordinate
 	rejectionBatchCapable        bool
-	rejectionBatchPrepared       bool
+	rejectionBatchRows           int
 	registrationDeltaCapable     bool
 	registrationDeltaScoped      bool
 	registrationDeltaReady       bool

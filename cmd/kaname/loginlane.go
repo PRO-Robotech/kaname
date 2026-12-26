@@ -598,7 +598,7 @@ func buildLoginLane(ctx context.Context, cfg config.Config, modules moduleidenti
 	registerUC, err := registration.NewRegisterUseCase(registration.Deps{
 		RequirePreparedWrite: cfg.AuthorityProtocol.Participant(),
 		Store:                registrationStore{inner: registrationPG}, Rule: rule, Hasher: hasher, Lane: regLane,
-		TTL: login.SessionTTL, Observer: rec, Reconciler: ownerReconcilerOrNone(reconciler),
+		TTL: login.SessionTTL, Observer: rec,
 		Letter: letterPace, Sources: sessions, SourcePace: sourcePace, Now: time.Now, Logger: logger,
 		CutoffClock: sharedClock,
 	})
@@ -865,7 +865,7 @@ func (s emailChangeStore) EmailChangeWriter(ctx context.Context, userID domain.U
 // ownerReconcilerOrNone — nil указателя НЕ становится ненулевым интерфейсом:
 // глагол читает «реконсайлера нет» по nil интерфейса и оставляет
 // материализацию уборке по намерениям.
-func ownerReconcilerOrNone(r *reconcileapp.Reconciler) registration.OwnerBindingReconciler {
+func ownerReconcilerOrNone(r *reconcileapp.Reconciler) humansession.OwnerBindingReconciler {
 	if r == nil {
 		return nil
 	}

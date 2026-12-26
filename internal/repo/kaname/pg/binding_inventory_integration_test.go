@@ -127,12 +127,13 @@ FROM invitation`, lastInvited, r.b)
 	proposal := append([]byte(nil), trace.payload...)
 	rrRows, rrReads := trace.beforeRRRows, trace.beforeRRReads
 	captures, prepares := trace.captureCalls, trace.prepareCalls
-	batchCaptures, batchApplies := trace.captures, trace.applies
+	batchCaptures, batchApplies, statementApplies := trace.captures, trace.applies, trace.statementApplies
 	trace.mu.Unlock()
 	require.Equal(t, 3, captures)
 	require.Equal(t, 2, prepares)
 	require.Equal(t, 2, batchCaptures)
 	require.Equal(t, 1, batchApplies)
+	require.Equal(t, 1, statementApplies, "current schema must execute the verified statement batch")
 	require.Greater(t, rrReads, 3000, "the runtime reads the inventory by page")
 	t.Logf("signed project inventory: %d pending users, %d foreign projects, owner capture starts with %d of 4096 reads", pending, foreignProjects, rrReads)
 
@@ -146,6 +147,10 @@ FROM invitation`, lastInvited, r.b)
 	require.False(t, directAccess)
 	_, err = r.runtime.Exec(r.ctx, `SELECT kaname.authority_binding_stage_apply_rejections_v1($1,100000,4096)`, binding)
 	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "42501", pgErr.Code)
+	require.Contains(t, pgErr.Message, "authority transaction attestation required")
+	_, err = r.runtime.Exec(r.ctx, `SELECT kaname.authority_binding_stage_apply_rejections_v2($1,100000,4096)`, binding)
 	require.ErrorAs(t, err, &pgErr)
 	require.Equal(t, "42501", pgErr.Code)
 	require.Contains(t, pgErr.Message, "authority transaction attestation required")

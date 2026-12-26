@@ -21,13 +21,10 @@ package pg_test
 //     производит КРАЙ (bounded client-retry, `api-conventions.md`), не служба —
 //     служба производит различимость: намерение в очереди при закоммиченной
 //     сессии;
-//   - Ф4-22: после доставки (тот же реконсайлер, что у пути запроса) доступ
-//     к своему проекту материализован — положительный контроль.
+//   - Ф4-22: после доставки фоновым исполнителем доступ к своему проекту
+//     материализован — положительный контроль.
 //
-// Реконсайлер здесь НЕ провязан в глагол намеренно: так окно «до доставки»
-// наблюдаемо, а не схлопывается синхронной материализацией. В композиционном
-// корне он провязан, и окно короче, — но окна не исключает ничто (уборка по
-// намерениям — at-least-once).
+// Исполнитель стартует после проверки сессии и зафиксированной очереди.
 //
 // Run: `make test` (Docker). Skipped under -short.
 
@@ -76,7 +73,7 @@ func TestRegistrationMaterialization_F4_20_22_SessionIsValidBeforeDelivery(t *te
 	ctx := context.Background()
 	pool, err := coredb.NewPool(ctx, setupTestDB(t))
 	require.NoError(t, err)
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 
 	hasher, err := passwordverify.NewHasher(passwordverify.Declared{Format: domain.PasswordHashFormatArgon2id,
 		Params: map[domain.PasswordHashCostParam]uint32{
@@ -92,7 +89,6 @@ func TestRegistrationMaterialization_F4_20_22_SessionIsValidBeforeDelivery(t *te
 		TTL: 24 * time.Hour, Now: time.Now, Logger: slog.New(slog.DiscardHandler),
 		Letter:  humansession.VerificationPace{CodeTTL: 30 * time.Minute, Attempts: 5, Interval: time.Minute, Limit: 5, Window: 24 * time.Hour},
 		Sources: kanamepg.NewHumanSessionRepo(pool), SourcePace: humansession.SourcePace{Limit: 10000, Window: time.Hour},
-		// Реконсайлер НЕ провязан: окно до доставки наблюдаемо.
 	})
 	require.NoError(t, err)
 
@@ -128,11 +124,15 @@ func TestRegistrationMaterialization_F4_20_22_SessionIsValidBeforeDelivery(t *te
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT count(*) FROM kaname.access_bindings WHERE id = $1 AND revoked_at IS NULL`, string(ownerBID)).Scan(&reconcileEvents))
 	require.Equal(t, 1, reconcileEvents, "собственническая выдача закоммичена — материализовать есть что")
+	var requested, completed int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT requested,completed FROM kaname.binding_reconcile_work WHERE binding_id=$1`, ownerBID).Scan(&requested, &completed))
+	require.Equal(t, 1, requested)
+	require.Zero(t, completed)
 
-	// Ф4-22: после доставки — тем же реконсайлером, что у пути запроса, —
-	// доступ к своему проекту материализован: действие проходит.
-	rec, _ := newReconciler(pool)
-	require.NoError(t, rec.ReconcileBinding(ctx, ownerBID))
+	// Ф4-22: фоновый исполнитель применяет и подтверждает первое поколение.
+	rec, adapter := newReconciler(pool)
+	startRegistrationBindingWorker(t, ctx, pool, rec, adapter, "legacy-registration-worker")
+	waitForRegistrationBindingWork(t, ctx, pool, ownerBID, "legacy-registration-worker")
 	require.True(t, ledgerHasTuple(t, ctx, pool, ownerBID, ownerUser, "v_get", "project:"+prjID),
 		"после доставки доступ к своему проекту материализован")
 	require.True(t, ledgerHasTuple(t, ctx, pool, ownerBID, ownerUser, "admin", "project:"+prjID))

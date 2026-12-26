@@ -11,7 +11,8 @@ package registration
 //	форма (поля) → правило пароля (Ф1-32, ДО транзакции) → ХЕШ (всегда до
 //	транзакции: занятый и свободный адрес стоят одинаково — Р7) → ОДНА
 //	транзакция: зеркало → строка адреса → строка сессии → фиксация (потолок
-//	темпа решается триггером на фиксации — Р5) → пост-коммитная материализация
+//	темпа решается триггером на фиксации — Р5) → выдача сессии клиенту.
+//	Сверка новой привязки владельца ставится в очередь в той же транзакции.
 //
 // Занятость адреса судит ключ базы внутри транзакции, а не проверка перед ней
 // (ban #10): две одновременные регистрации дают ровно одно `ACTIVE` (Ф1-62).
@@ -76,8 +77,8 @@ type Output struct {
 	Invited bool
 }
 
-// Deps — зависимости глагола; все обязательны, кроме наблюдателя, журнала и
-// материализации.
+// Deps — зависимости глагола; наблюдатель, журнал и часы процесса могут
+// использовать значения по умолчанию.
 type Deps struct {
 	// RequirePreparedWrite запрещает сборку full режима без callback capability.
 	RequirePreparedWrite bool
@@ -87,7 +88,6 @@ type Deps struct {
 	Lane                 Lane
 	TTL                  time.Duration
 	Observer             Observer
-	Reconciler           OwnerBindingReconciler
 	// Letter — пять величин подтверждения адреса (kaname#456, Р7, Р9): письмо
 	// подтверждения ставится той же транзакцией, что заводит человека.
 	Letter humansession.VerificationPace
@@ -112,7 +112,6 @@ type RegisterUseCase struct {
 	lane       Lane
 	ttl        time.Duration
 	observer   Observer
-	reconciler OwnerBindingReconciler
 	letter     humansession.VerificationPace
 	sources    humansession.SourcePacer
 	sourcePace humansession.SourcePace
@@ -169,7 +168,7 @@ func NewRegisterUseCase(d Deps) (*RegisterUseCase, error) {
 	}
 	return &RegisterUseCase{
 		store: d.Store, rule: d.Rule, hasher: d.Hasher, lane: d.Lane, ttl: d.TTL,
-		observer: d.Observer, reconciler: d.Reconciler, letter: d.Letter, sources: d.Sources,
+		observer: d.Observer, letter: d.Letter, sources: d.Sources,
 		sourcePace: d.SourcePace, now: d.Now, clock: d.CutoffClock, logger: d.Logger,
 	}, nil
 }
@@ -305,6 +304,9 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (Output, error
 				return err
 			}
 		}
+		if mirror.OwnerBindingID != "" {
+			return w.EnqueueOwnerBindingReconcile(ctx, mirror.OwnerBindingID)
+		}
 		return nil
 	})
 	if err != nil {
@@ -316,14 +318,6 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (Output, error
 		return Output{}, outcome
 	}
 
-	// (5) Пост-коммитная материализация — не гейтит исход (Р2, ban #9):
-	// намерения уже лежат в очереди той же транзакцией, уборка доберёт.
-	if uc.reconciler != nil && mirror.OwnerBindingID != "" {
-		if rerr := uc.reconciler.ReconcileBinding(ctx, mirror.OwnerBindingID); rerr != nil {
-			uc.logger.Error("registration: owner-binding reconcile failed (sweep will retry)",
-				"account_id", string(mirror.AccountID), "binding_id", string(mirror.OwnerBindingID), "err", rerr.Error())
-		}
-	}
 	outcome := OutcomeIssued
 	if mirror.Invited {
 		outcome = OutcomeIssuedInvited

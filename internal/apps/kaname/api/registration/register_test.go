@@ -66,6 +66,7 @@ type unitWriter struct {
 	humansession.Writer // не зовётся сверх названных ниже — nil-паника выдаст неучтённый вызов
 	store               *unitStore
 	committed, rolled   bool
+	bindings            []domain.AccessBindingID
 	sessions            []domain.HumanSession
 	audits              []outboxtypes.AuditEvent
 	methods             []domain.LoginMethod
@@ -95,10 +96,13 @@ func (w *unitWriter) Mirror(_ context.Context, in registration.MirrorInput) (reg
 	if w.store.mirrorErr != nil {
 		return registration.MirrorResult{}, w.store.mirrorErr
 	}
-	return registration.MirrorResult{User: domain.User{
-		ID: "usr-1", AccountID: "acc-1", ExternalID: in.ExternalID, Email: in.Email,
-		DisplayName: "Ann", InviteStatus: domain.InviteStatusActive,
-	}}, nil
+	return registration.MirrorResult{
+		User: domain.User{
+			ID: "usr-1", AccountID: "acc-1", ExternalID: in.ExternalID, Email: in.Email,
+			DisplayName: "Ann", InviteStatus: domain.InviteStatusActive,
+		},
+		OwnerBindingID: "acb-owner",
+	}, nil
 }
 
 func (w *unitWriter) InsertLoginMethod(_ context.Context, m domain.LoginMethod) error {
@@ -107,6 +111,12 @@ func (w *unitWriter) InsertLoginMethod(_ context.Context, m domain.LoginMethod) 
 		return w.store.methodErr
 	}
 	w.methods = append(w.methods, m)
+	return nil
+}
+
+func (w *unitWriter) EnqueueOwnerBindingReconcile(_ context.Context, id domain.AccessBindingID) error {
+	w.store.rec.record("owner-binding-work")
+	w.bindings = append(w.bindings, id)
 	return nil
 }
 
@@ -231,7 +241,7 @@ func TestRegister_F4_01_ThreeConsequencesInOneWriterInDeclaredOrder(t *testing.T
 	out, err := u.register(t, "Ann@Example.Invalid")
 	require.NoError(t, err)
 	require.Equal(t, []string{"hash", "writer", "mirror", "login-method", "session", "first-auth",
-		"audit:" + registration.AuditUserRegistered, "letter-supersede", "letter-code", "letter-mail", "commit", "rollback"}, u.rec.steps,
+		"audit:" + registration.AuditUserRegistered, "letter-supersede", "letter-code", "letter-mail", "owner-binding-work", "commit", "rollback"}, u.rec.steps,
 		"хеш до транзакции; один writer; зеркало → адрес → сессия → письмо подтверждения (kaname#456, Р9); откат после фиксации — no-op")
 	require.Len(t, u.store.writers, 1)
 	w := u.store.writers[0]

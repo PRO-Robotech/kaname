@@ -22,6 +22,7 @@ type bindingRejectionTrace struct {
 	prepared          chan struct{}
 	proceed           chan struct{}
 	captures, applies int
+	statementApplies  int
 }
 
 type bindingRejectionCaptureKey struct{}
@@ -38,8 +39,12 @@ func (t *bindingRejectionTrace) TraceQueryStart(ctx context.Context, conn *pgx.C
 		t.captures++
 		return context.WithValue(ctx, bindingRejectionCaptureKey{}, true)
 	}
-	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_apply_rejections_v1(") {
+	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_apply_rejections_v1(") ||
+		strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_apply_rejections_v2(") {
 		t.applies++
+	}
+	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_apply_rejections_v2(") {
+		t.statementApplies++
 	}
 	return ctx
 }

@@ -30,12 +30,38 @@ type bindingRegistrationDeltaTrace struct {
 	prepares       atomic.Int32
 	rebases        atomic.Int32
 	refusedRebases atomic.Int32
+	rejectionABI   atomic.Int32
 	t              *testing.T
 }
 
 type bindingDeltaTraceStatement struct{}
 
+// A registration also submits one independent owner binding. Hold just those
+// rows during selection, as another consumer would, so publishing them cannot
+// change the epochs under test. The transaction never modifies or ACKs them.
+func claimDeltaTarget(t *testing.T, r protocolRig, queue *kanamepg.BindingWorkQueue,
+	id domain.AccessBindingID, lease time.Duration) (seed.BindingClaim, error) {
+	t.Helper()
+	tx, err := r.admin.Begin(r.ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(r.ctx) }()
+	_, err = tx.Exec(r.ctx, `SELECT w.binding_id FROM kaname.binding_reconcile_work w
+        JOIN kaname.access_bindings b ON b.id=w.binding_id
+        JOIN kaname.accounts a ON a.id=b.resource_id AND a.owner_user_id=b.subject_id
+        WHERE w.binding_id<>$1 AND b.resource_type='account' AND b.role_id=$2
+          AND w.requested=1 AND w.completed=0 AND w.lease_token IS NULL
+        ORDER BY w.binding_id FOR UPDATE OF w`, id, domain.OwnerRoleID)
+	require.NoError(t, err)
+	return queue.ClaimBinding(r.ctx, lease)
+}
+
 func (c *bindingRegistrationDeltaTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_apply_rejections_v1(") {
+		c.rejectionABI.Store(1)
+	}
+	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_apply_rejections_v2(") {
+		c.rejectionABI.Store(2)
+	}
 	if strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_capture_delta_v1(") ||
 		strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_capture_scoped_delta_v1(") {
 		c.censuses.Add(1)
@@ -133,7 +159,7 @@ func TestBindingRegistrationDeltaLeavesFreshCensusForNextGeneration(t *testing.T
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT revision FROM kaname.authority_binding_epoch WHERE scope=''`).Scan(&startRevision))
 	queue := kanamepg.NewBindingWorkQueue(r.runtime, "registration-delta")
 	require.NoError(t, queue.RequestBinding(r.ctx, id, 1))
-	claim, err := queue.ClaimBinding(r.ctx, time.Minute)
+	claim, err := claimDeltaTarget(t, r, queue, id, time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, id, claim.ID)
 
@@ -160,7 +186,7 @@ func TestBindingRegistrationDeltaLeavesFreshCensusForNextGeneration(t *testing.T
 	ok, err := queue.FinishBinding(r.ctx, claim, seed.BindingConvergeOutcomeConverged)
 	require.NoError(t, err)
 	require.True(t, ok)
-	follow, err := queue.ClaimBinding(r.ctx, time.Minute)
+	follow, err := claimDeltaTarget(t, r, queue, id, time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, id, follow.ID)
 	require.Greater(t, follow.Generation, claim.Generation)
@@ -184,7 +210,7 @@ func TestBindingRegistrationDeltaLeavesFreshCensusForNextGeneration(t *testing.T
 	t.Run("ordinary write to a fresh scope invalidates the census", func(t *testing.T) {
 		r = bindingFunctionalRequestRig(t, r, context.WithoutCancel(r.ctx))
 		require.NoError(t, queue.RequestBinding(r.ctx, id, follow.Generation+1))
-		work, err := queue.ClaimBinding(r.ctx, time.Minute)
+		work, err := claimDeltaTarget(t, r, queue, id, time.Minute)
 		require.NoError(t, err)
 		require.Equal(t, id, work.ID)
 		trace, resume := pauseBindingDeltaSweep(t, r, work)
@@ -221,7 +247,7 @@ func TestBindingRegistrationDeltaLeavesFreshCensusForNextGeneration(t *testing.T
 		require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT completed FROM kaname.binding_reconcile_work WHERE binding_id=$1`, id).Scan(&completed))
 		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT revision FROM kaname.authority_binding_epoch WHERE scope=''`).Scan(&before))
 		require.NoError(t, queue.RequestBinding(r.ctx, id, completed+1))
-		work, err := queue.ClaimBinding(r.ctx, time.Minute)
+		work, err := claimDeltaTarget(t, r, queue, id, time.Minute)
 		require.NoError(t, err)
 		require.Equal(t, id, work.ID)
 		trace, resume := pauseBindingDeltaSweep(t, r, work)
@@ -274,4 +300,55 @@ func TestBindingRegistrationDeltaMigrationRoundTrip(t *testing.T) {
 	require.True(t, history)
 	require.NoError(t, admin.QueryRow(ctx, epoch).Scan(&after))
 	require.Equal(t, before, after)
+}
+
+// Each direction crosses the RR/RC boundary of a paused project publication.
+// The command must select the installed ABI and preserve all rejection effects.
+func TestBindingRejectionLocksetRollsAcrossPublication(t *testing.T) {
+	stage, _ := historicalMigrationStage(t, "_binding_rejection_lockset.sql")
+	r := writerProtocolRig(t, stage)
+	a := seedBindingPublicationTarget(t, r, r.a, "roll_a", "project")
+	b := seedBindingPublicationTarget(t, r, r.b, "roll_b", "project")
+	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+	r = bindingFunctionalRequestRig(t, r, context.WithoutCancel(r.ctx))
+	provider := historicalMigrationProvider(t, r, stage)
+	queue := kanamepg.NewBindingWorkQueue(r.runtime, "rejection-migration")
+	for i, pair := range [][2]bindingPublicationTarget{{a, b}, {b, a}} {
+		target, foreign := pair[0], pair[1]
+		require.NoError(t, queue.RequestBinding(r.ctx, target.binding, 1))
+		claim, err := queue.ClaimBinding(r.ctx, time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, target.binding, claim.ID)
+		trace, resume := pauseBindingDeltaSweep(t, r, claim)
+		stageAssertBeforeEntry(t, r, trace.stageQueryBarrier)
+		if i == 0 {
+			down, err := provider.Down(r.ctx)
+			require.NoError(t, err)
+			require.Equal(t, stage.version, down.Source.Version)
+		} else {
+			up, err := provider.UpByOne(r.ctx)
+			require.NoError(t, err)
+			require.Equal(t, stage.version, up.Source.Version)
+		}
+		var valid, installed bool
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname._authority_full_contract_storage_v3(),
+            to_regprocedure('kaname.authority_binding_stage_apply_rejections_v2(text,integer,integer)') IS NOT NULL`).Scan(&valid, &installed))
+		require.True(t, valid)
+		require.Equal(t, i == 1, installed)
+		resume()
+		require.EqualValues(t, i+1, trace.rejectionABI.Load())
+		require.EqualValues(t, 1, trace.censuses.Load())
+		ack, err := queue.FinishBinding(r.ctx, claim, seed.BindingConvergeOutcomeConverged)
+		require.NoError(t, err)
+		require.True(t, ack)
+		require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, "user:"+target.user, "v_get", "project:"+string(target.project)))
+		require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, "user:"+target.user, "v_get", "project:"+string(foreign.project)))
+		members, audits := bindingRejectionEffects(t, r, target.binding)
+		require.NotEmpty(t, members)
+		require.NotEmpty(t, audits)
+		require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(r.ctx, target.binding))
+		again, repeated := bindingRejectionEffects(t, r, target.binding)
+		require.ElementsMatch(t, members, again)
+		require.ElementsMatch(t, audits, repeated)
+	}
 }

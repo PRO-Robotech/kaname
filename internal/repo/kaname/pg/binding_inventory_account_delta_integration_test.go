@@ -139,7 +139,7 @@ func checkBindingAccountRegistrationDelta(t *testing.T, r protocolRig, registrat
 	var generation int64
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT coalesce((SELECT requested FROM kaname.binding_reconcile_work WHERE binding_id=$1),0)`, id).Scan(&generation))
 	require.NoError(t, queue.RequestBinding(r.ctx, id, generation+1))
-	claim, err := queue.ClaimBinding(r.ctx, time.Minute)
+	claim, err := claimDeltaTarget(t, r, queue, id, time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, id, claim.ID)
 	trace := &bindingAccountDeltaRace{beforeEntry: make(chan chan struct{})}

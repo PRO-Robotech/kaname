@@ -174,6 +174,10 @@ func (w *timingWriter) Mirror(context.Context, registration.MirrorInput) (regist
 
 func (w *timingWriter) InsertLoginMethod(context.Context, domain.LoginMethod) error { return nil }
 
+func (w *timingWriter) EnqueueOwnerBindingReconcile(context.Context, domain.AccessBindingID) error {
+	return nil
+}
+
 func (w *timingWriter) InsertSession(context.Context, domain.HumanSession, domain.BearerDigest) error {
 	return nil
 }

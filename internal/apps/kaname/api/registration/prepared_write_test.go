@@ -37,9 +37,7 @@ type replayRegistrationWriter struct {
 
 func (w replayRegistrationWriter) Mirror(ctx context.Context, in registration.MirrorInput) (registration.MirrorResult, error) {
 	w.store.inputs = append(w.store.inputs, in)
-	out, err := w.Writer.Mirror(ctx, in)
-	out.OwnerBindingID = "binding-once"
-	return out, err
+	return w.Writer.Mirror(ctx, in)
 }
 func (s *replayRegistrationStore) RunRegistrationWrite(ctx context.Context, body func(context.Context, registration.Writer) error) error {
 	for attempt := 0; attempt < 2; attempt++ {
@@ -62,15 +60,11 @@ func (s *replayRegistrationStore) RunRegistrationWrite(ctx context.Context, body
 	return nil
 }
 
-type registrationOnceEffects struct{ charges, reconciles int }
+type registrationPacer struct{ charges int }
 
-func (e *registrationOnceEffects) ChargeSource(context.Context, humansession.SourceLane, string, time.Time, humansession.SourcePace) (bool, error) {
+func (e *registrationPacer) ChargeSource(context.Context, humansession.SourceLane, string, time.Time, humansession.SourcePace) (bool, error) {
 	e.charges++
 	return true, nil
-}
-func (e *registrationOnceEffects) ReconcileBinding(context.Context, domain.AccessBindingID) error {
-	e.reconciles++
-	return nil
 }
 
 func TestPreparedRegistrationKeepsMaterialsAndPublishesOnce(t *testing.T) {
@@ -83,15 +77,15 @@ func TestPreparedRegistrationKeepsMaterialsAndPublishesOnce(t *testing.T) {
 	lane, ok := registration.LaneByName(registration.LanePassword)
 	require.True(t, ok)
 	obs := &unitObserver{}
-	effects := &registrationOnceEffects{}
+	pacer := &registrationPacer{}
 	clockReads := 0
 	uc, err := registration.NewRegisterUseCase(registration.Deps{
 		RequirePreparedWrite: true, Store: store, Rule: rule,
 		Hasher: &recordingHasher{rec: rec, inner: inner}, Lane: lane,
-		TTL: 24 * time.Hour, Observer: obs, Reconciler: effects,
+		TTL: 24 * time.Hour, Observer: obs,
 		Now: func() time.Time { return unitBase }, Logger: slog.New(slog.DiscardHandler),
 		CutoffClock: momentclock.Func(func() time.Time { clockReads++; return unitBase }),
-		Letter:      unitLetterPace, Sources: effects, SourcePace: unitSourcePace,
+		Letter:      unitLetterPace, Sources: pacer, SourcePace: unitSourcePace,
 	})
 	require.NoError(t, err)
 	out, err := uc.Execute(context.Background(), registration.Input{Email: "once@example.invalid", Password: goodPassword, Source: "203.0.113.7"})
@@ -103,11 +97,15 @@ func TestPreparedRegistrationKeepsMaterialsAndPublishesOnce(t *testing.T) {
 	require.Equal(t, first.sessions, second.sessions)
 	require.Equal(t, first.codes, second.codes)
 	require.Equal(t, first.letters, second.letters)
+	require.Equal(t, []domain.AccessBindingID{"acb-owner"}, first.bindings)
+	require.Equal(t, first.bindings, second.bindings)
+	require.True(t, first.rolled)
+	require.False(t, first.committed)
+	require.True(t, second.committed)
 	require.Equal(t, second.sessions[0].ID, out.View.Session.ID)
 	require.Equal(t, 1, obs.seen[registration.OutcomeIssued])
 	require.Len(t, obs.seen, 1, "откаченная попытка не публикует наблюдение")
-	require.Equal(t, 1, effects.charges)
-	require.Equal(t, 1, effects.reconciles)
+	require.Equal(t, 1, pacer.charges)
 	require.Equal(t, 1, clockReads)
 	hashes := 0
 	for _, step := range rec.steps {

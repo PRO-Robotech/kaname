@@ -148,6 +148,14 @@ func (w *RegistrationWriter) MirrorWriter() kaname.Writer {
 	return &personalBootstrapMirror{writeTx: w.mirror, attempt: w.personal}
 }
 
+// EnqueueOwnerBindingReconcile records generation one for the binding created
+// by this registration. A worker can claim it as soon as the whole transaction
+// commits, including when the request or the registering replica goes away.
+func (w *RegistrationWriter) EnqueueOwnerBindingReconcile(ctx context.Context, id domain.AccessBindingID) error {
+	_, err := w.tx.Exec(ctx, `INSERT INTO kaname.binding_reconcile_work (binding_id) VALUES ($1)`, string(id))
+	return err
+}
+
 // Commit — фиксация ОДНОЙ транзакции; отказы, приходящие на фиксации
 // (отложенные ограничения и триггеры), переводит мост корневого писателя.
 func (w *RegistrationWriter) Commit(ctx context.Context) error {

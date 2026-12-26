@@ -56,24 +56,16 @@ type Writer interface {
 	// InsertLoginMethod — строка способа входа человека (Ф2 П1) в этой же
 	// транзакции. ALREADY_EXISTS — способ этого вида у человека уже есть.
 	InsertLoginMethod(ctx context.Context, m domain.LoginMethod) error
+
+	// EnqueueOwnerBindingReconcile ставит первое поколение сверки новой
+	// привязки владельца в той же транзакции, что создаёт эту привязку.
+	EnqueueOwnerBindingReconcile(ctx context.Context, bindingID domain.AccessBindingID) error
 }
 
 // PasswordJudge — правило пароля Ф3 (одно на три полосы, Ф1-32…38):
 // регистрация зовёт его и своего не заводит.
 type PasswordJudge interface {
 	Judge(ctx context.Context, email, password string) error
-}
-
-// OwnerBindingReconciler — пост-коммитная материализация собственнической
-// выдачи заведённого личного аккаунта: глаголы на сам аккаунт и прямая
-// материализация владельца по его содержимому. Реализация —
-// reconcile.Reconciler, тот же единственный путь, что у Account.Create. В
-// плоской модели прав указатели иерархии доступа не дают, поэтому без неё
-// новый человек получает 403 на содержимом собственного аккаунта до прохода
-// уборки. nil-safe: без неё материализует периодическая уборка по намерениям,
-// лежащим в очереди той же транзакцией.
-type OwnerBindingReconciler interface {
-	ReconcileBinding(ctx context.Context, bindingID domain.AccessBindingID) error
 }
 
 // Outcome — исход регистрации по причине. Перечень закрыт: вызывающий видит

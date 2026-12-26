@@ -956,7 +956,7 @@ var lmInviteLockPins = []lmRoutinePin{
 	{"kaname.authority_invite_phase_snapshot()", "1b843d8cf476609e0c61f0b392b9ff953a90049374f5f6368f67101423e9aba6", "sql", "s", "TABLE(phase text, enforcement text, protocol_version integer, model_id text, catalog_id text, projector_version text)", true, true},
 	{"kaname.authority_protocol_attestation()", "1ee855ce4f4484bb5b23917c4aceabdc6ecb7ee15392268ce7ef12a19bcb7dfa", "plpgsql", "v", "jsonb", true, false},
 	{"kaname._authority_protocol_attestation_v1_body()", "2c6a618c91d3b7fff8a5e23734d8d7815d6c38cb9b82adacd2e472202584fc54", "plpgsql", "v", "jsonb", true, false},
-	{"kaname._authority_protocol_snapshot_v3()", "f994c63975e86be78b2854a4f51aed55e615ad2c380b0f58fc1e0390662fc30a", "plpgsql", "v", "TABLE(proof jsonb, compatibility_shared boolean, compatibility_exclusive boolean, population_oid oid, population_shared boolean, population_row_exclusive boolean, population_extra_shared boolean, population_extra_row_exclusive boolean)", true, false},
+	{"kaname._authority_protocol_snapshot_v3()", "a1f39c6c400e2ca659d5f49dc6bd329f97d5b51b74be36fe1bd41811af070b49", "plpgsql", "v", "TABLE(proof jsonb, compatibility_shared boolean, compatibility_exclusive boolean, population_oid oid, population_shared boolean, population_row_exclusive boolean, population_extra_shared boolean, population_extra_row_exclusive boolean)", true, false},
 	{"kaname._authority_compare_legacy_write_allowed_v2()", "03256f78ee7927bdaf33de3e3253638159353d55866f315ab0517f5e3f0ecbcc", "plpgsql", "v", "void", true, false},
 }
 
