@@ -46,7 +46,7 @@ pg_signing_snapshot() {
     'state',state,'created',extract(epoch FROM created_at),'not_after',extract(epoch FROM not_after),
     'activated',extract(epoch FROM activated_at),'retired',extract(epoch FROM retired_at),
     'seen',extract(epoch FROM retirement_seen_at),'xid',retirement_xid::text,
-    'removed',extract(epoch FROM removed_at),'alg',algorithm,'public',encode(sha256(convert_to(public_key_pem,'UTF8')),'hex'))
+    'removed',extract(epoch FROM removed_at),'alg',algorithm,'public',encode(sha256(convert_to(public_key_pem,'UTF8')),'hex')))
     FROM kaname.token_signing_keys WHERE kid=ANY(string_to_array('$kids',','));"
 }
 
@@ -350,9 +350,10 @@ try:
     status, headers, _ = request(host, issuance, 'GET', '/iam/v1/authorize?' + query,
                                  {'Cookie': f"kaname_session={session['bearer']}"})
     url, _, args = headers.get('Location', '').partition('?')
-    fields = parse_qs(args)
-    require(status == 302 and url == redirect and set(fields) == {'code', 'state'} and
-            fields['state'] == [state] and len(fields['code']) == 1)
+    fields = parse_qs(args, keep_blank_values=True, strict_parsing=True)
+    require(status == 302 and url == redirect and '#' not in args and
+            set(fields) == {'code', 'state', 'scope'} and fields['scope'] == ['openid'] and
+            fields['state'] == [state] and len(fields['code']) == 1 and bool(fields['code'][0]))
     status, _, body = request(host, issuance, 'POST', '/iam/v1/token', fields={
         'grant_type': 'authorization_code', 'client_id': client, 'code': fields['code'][0],
         'code_verifier': verifier, 'redirect_uri': redirect,

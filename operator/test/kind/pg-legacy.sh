@@ -241,6 +241,37 @@ pg_legacy_mail_deferred() {
     .hold and .refusedWhileHeld > $initial' >/dev/null
 }
 
+# Isolate the retry after the legacy relay really refused this letter.
+# Otherwise the two minute-boundary sweeps can exhaust the sender's retry
+# cycle before the interrupted send that this handoff is meant to exercise.
+# SKIP LOCKED leaves other mail available. No delivery data is rewritten.
+pg_legacy_hold_retry() {
+  kn exec "$legacy_primary" -c postgres -- env "PGAPPNAME=$legacy_retry" \
+    PGOPTIONS='-c statement_timeout=360000' psql -XqAtw -v ON_ERROR_STOP=1 -U postgres -d kaname \
+    -c "BEGIN;
+        SELECT 1/count(*) FROM (SELECT id FROM kaname.invite_mail_outbox
+          WHERE id=$carry_mail AND event_type='mail.verification.send'
+            AND sent_at IS NULL AND attempt_count BETWEEN 1 AND 7 FOR UPDATE) m;" \
+    -c 'SELECT pg_sleep(330);' >/dev/null 2>&1 &
+  legacy_retry_pid=$!
+}
+
+pg_legacy_retry_held() {
+  test "$(pg_legacy_admin "SELECT count(*)=1 FROM pg_stat_activity a JOIN pg_locks l USING(pid)
+    WHERE a.datname=current_database() AND a.application_name='$legacy_retry'
+      AND a.usename='postgres' AND a.client_addr IS NULL AND a.wait_event='PgSleep'
+      AND l.database=a.datid AND l.relation='kaname.invite_mail_outbox'::regclass
+      AND l.mode='RowShareLock' AND l.granted;")" = t
+}
+
+pg_legacy_release_retry() {
+  test "$(pg_legacy_admin "SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity
+    WHERE datname=current_database() AND application_name='$legacy_retry'
+      AND usename='postgres' AND client_addr IS NULL;")" = t || return
+  wait "$legacy_retry_pid" || true
+  legacy_retry_pid=''
+}
+
 pg_legacy_delay_carry_audit() {
   # Defer only the scheduling timestamp of this genuinely produced event.
   # The application supplies the event ID and payload through its usual transaction.
@@ -535,6 +566,9 @@ pg_legacy_confirm_isolation() {
 
 pg_legacy_cleanup() {
   rm -f -- "$legacy_dir/k07-issue.json"
+  if [[ -n $legacy_retry_pid ]]; then
+    pg_legacy_release_retry 2>/dev/null || kill "$legacy_retry_pid" 2>/dev/null || true
+  fi
   if [[ -n $response_hold_pid ]]; then
     pg_legacy_review_release 2>/dev/null || kill "$response_hold_pid" 2>/dev/null || true
   fi
@@ -557,18 +591,23 @@ pg_verify_legacy_upgrade() (
   [[ $scenario == cnpg ]]
   assert_kind_context
   local artifact="${RUNNER_TEMP:?}/kaname-legacy-product"
-  # shellcheck disable=SC2034 # forward and cleanup_forwards use this local array.
-  local -a pair forwards=()
+  local -a pair
   mapfile -t pair < "$artifact/pair.txt"
   [[ ${#pair[@]} == 3 && ${pair[0]} == "$revision" && ${pair[1]} == "$pg_legacy_sha" && ${pair[1]} != "$revision" ]]
   test "$(wc -l < "$artifact/previous-migrations.txt")" = 180
-  local legacy_image="kaname:${pair[1]}" legacy_uid legacy_primary legacy_dir legacy_auth
-  local legacy_mailbox='' legacy_lock_pid='' legacy_old_pod='' legacy_carry legacy_carry_audit legacy_ips
-  local response_hold_pid='' response_hold_app='' response_completed
+  local legacy_image="kaname:${pair[1]}" legacy_uid legacy_carry legacy_carry_audit legacy_ips response_completed
+  # With redirected output Bash can unwind function locals before EXIT
+  # after a failed command substitution. Keep cleanup state in this subshell.
+  # shellcheck disable=SC2034 # forward and cleanup_forwards share this array.
+  forwards=()
+  legacy_primary='' legacy_dir='' legacy_auth=''
+  legacy_mailbox='' legacy_lock_pid='' legacy_old_pod=''
+  legacy_retry='' legacy_retry_pid=''
+  response_hold_pid='' response_hold_app=''
   local signing_old signing_peer signing_pending signing_before signing_first signing_start signing_new
   local uncertain uncertain_mail uncertain_audit lost_before paused_generation
   local old_ready_port old_image_id new_image_id database_before run baseline pending generation snapshot sample initial_refusals
-  local carry_mail pending_mail pending_audit carry_stamp pending_stamp worker new_pod pending_revision pending_pods
+  local carry_mail carry_attempts pending_mail pending_audit carry_stamp pending_stamp worker new_pod pending_revision pending_pods
   test "$(docker image inspect --format '{{.Id}}' "$legacy_image")" = "${pair[2]}"
   test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$legacy_image")" = "${pair[1]}"
   kind load docker-image --name "$cluster" "$legacy_image"
@@ -601,6 +640,7 @@ pg_verify_legacy_upgrade() (
   legacy_carry="aa-legacy-$run-carry@kaname.example.test"
   pending="aa-legacy-$run-pending@kaname.example.test"
   legacy_auth="kaname-ci-legacy-$run-auth"
+  legacy_retry="kaname-ci-legacy-$run-retry"
   pg_signing_seed_client pg_legacy_admin "$run"
   pg_signing_legacy_http register "$legacy_old_pod" "$legacy_old_pod" ''
   pg_wait 75 'legacy SMTP acceptance and audit receipt' pg_legacy_delivered "$baseline" "$legacy_image"
@@ -615,6 +655,9 @@ pg_verify_legacy_upgrade() (
   legacy_carry_audit=$(jq -er '.audit | select(test("^evt_[A-Za-z0-9]+$"))' <<< "$snapshot")
   carry_mail=$(jq -er '.mail | select(type=="number")' <<< "$snapshot")
   [[ $carry_mail =~ ^[0-9]+$ ]]
+  pg_legacy_hold_retry
+  pg_wait 10 'the single refused legacy letter to be locked' pg_legacy_retry_held
+  carry_attempts=$(pg_legacy_snapshot "$legacy_carry" | jq -er '.mailAttempts | select(. >= 1 and . <= 7)')
   pg_legacy_mail_received "$legacy_carry" 0
   forward "pod/$legacy_old_pod" 9095
   old_ready_port=$forward_port
@@ -675,6 +718,10 @@ pg_verify_legacy_upgrade() (
   wait "$legacy_lock_pid" || true
   legacy_lock_pid=''
   pg_wait 120 'the current rollout and retained terminating legacy Pod' pg_legacy_terminated_and_draining
+  pg_wait 25 'legacy processes to disconnect before releasing the refused letter' pg_legacy_review_sessions_gone
+  pg_legacy_retry_held
+  pg_legacy_release_retry
+  test "$(pg_legacy_snapshot "$legacy_carry" | jq -er '.mailAttempts')" = "$carry_attempts"
   new_image_id=$(pg_legacy_rollout "$product_image" "$revision")
   [[ $new_image_id != "$old_image_id" ]]
   pending_revision=$(kn get "deploy/$pg_legacy_name-api" -o json | jq -er '
@@ -697,6 +744,7 @@ pg_verify_legacy_upgrade() (
   # and a responsive relay, while the previous terminal Pod is still recorded.
   for sample in 1 2 3; do
     pg_legacy_queued "$legacy_carry"
+    test "$(pg_legacy_snapshot "$legacy_carry" | jq -er '.mailAttempts')" = "$carry_attempts"
     pg_legacy_queued "$pending"
     if [[ $sample != 3 ]]; then sleep 2; fi
   done
