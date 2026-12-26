@@ -36,6 +36,12 @@ func (q BindingWorkQueue) ForRelease(revision string) *BindingWorkQueue {
 
 var _ seed.BindingWork = (*BindingWorkQueue)(nil)
 
+// A new generation can join pending work during a cooldown. Retain the time
+// set by the failed acknowledgement, including its place in the ready queue
+// once that time has passed.
+const bindingEnqueueAvailableAt = `CASE WHEN w.completed<w.requested AND w.failures>0
+        THEN w.available_at ELSE least(w.available_at,statement_timestamp()) END`
+
 func (q *BindingWorkQueue) RequestBinding(ctx context.Context, id domain.AccessBindingID, event int64) error {
 	// Event IDs are allocated before commit. Even a smaller ID may be new,
 	// while the same event may arrive again after a different one.
@@ -51,7 +57,7 @@ func (q *BindingWorkQueue) RequestBinding(ctx context.Context, id domain.AccessB
       ON CONFLICT(binding_id) DO UPDATE SET
         requested=w.requested+1,last_event=excluded.last_event,
         queued_at=CASE WHEN w.completed=w.requested THEN statement_timestamp() ELSE w.queued_at END,
-        available_at=least(w.available_at,statement_timestamp())
+        available_at=`+bindingEnqueueAvailableAt+`
       RETURNING requested`, string(id), event).Scan(&generation)
 		if err != nil {
 			return err
@@ -343,7 +349,7 @@ func (q *BindingWorkQueue) StartBindingPass(ctx context.Context, trigger string,
             ON CONFLICT (binding_id) DO UPDATE SET
                 requested=w.requested+1,pass_id=excluded.pass_id,pass_result=NULL,pass_attempts=0,
                 queued_at=CASE WHEN w.completed=w.requested THEN statement_timestamp() ELSE w.queued_at END,
-                available_at=least(statement_timestamp(),w.available_at)`, p.ID)
+                available_at=`+bindingEnqueueAvailableAt, p.ID)
 		if err != nil {
 			return err
 		}

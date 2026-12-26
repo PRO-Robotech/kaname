@@ -2257,6 +2257,8 @@ jobs:
             | tee "$RUNNER_TEMP/kaname-active-active-inventory.log"
           grep -Fq -- '--- PASS: TestActiveActiveInventoryCoversRuntimeWiring (' "$RUNNER_TEMP/kaname-active-active-inventory.log"
           cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive TestBindingStartupSharesRecentCensus
+                 TestBindingWorkEventPreservesFailureCooldown TestBindingWorkPassPreservesFailureCooldown
+                 TestBindingDependentProgressAfterRetryExhaustion
                  TestBindingStageCleanupWriter TestBindingStageCleanupSavepoint
                  TestBindingStageSurvivesReplicaStartup TestBindingStageForeignSelectorAppendInvalidatesLocalScope
                  TestBindingTimerRecordsOnlyAllowlistedErrorCategories TestBindingFailureObservationCategories
