@@ -50,9 +50,9 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert own_job["env"]["KANAME_BINDING_LOAD"] == "${{ matrix.half == 'keys' && 'true' || 'false' }}"
     steps = own_job["steps"]
 
-    def required(needle):
+    def required(needle, half="keys"):
         [step] = [s for s in steps if needle in s.get("run", "")]
-        assert step["if"] == "matrix.half == 'keys'"
+        assert step["if"] == f"matrix.half == '{half}'"
         assert not step.get("continue-on-error")
         return step
 
@@ -60,6 +60,16 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert postgres["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "TestBindingInventoryProjectWithPendingUsers" in postgres["run"]
     for name in ("TestActiveActiveInventoryCoversRuntimeWiring", "TestBindingCompletionCoversOnlyCommittedRange",
+                 "TestActiveActiveFamilyRevocationAtWarmReader", "TestFamilyVerdictHasOneReaderAndEverySurfaceAsksTheRule",
+                 "TestRoleGen1EnrolledWriterPublicCreateUpdate/verified-creation-history",
+                 "TestOAuthQuotaCapacityBoundsSharedPoolWait", "TestOAuthQuotaCapacityPreservesIndependentKeysAndSettlements",
+                 "TestBindingDeltaRestagesAfterMigrationRollback", "TestBindingDeltaPreservesUndefinedDependencyError",
+                 "TestBindingPublicationDeltaKeepsIndependentProjectCensuses", "TestBindingPublicationDeltaCombinesRegistrationsAndPublications",
+                 "TestBindingPublicationDeltaRefusesMissingEpochRecord", "TestBindingPublicationDeltaRefusesChangedSharedGroupFootprint",
+                 "TestBindingObservationsUpgradeGrants", "TestBindingRegistrationDeltaKeepsAccountWorkIndependent",
+                 "TestBindingRegistrationDeltaKeepsGlobalAccountWorkIndependent", "TestBindingRegistrationDeltaKeepsAccountMirrorIndependent",
+                 "TestBindingRegistrationDeltaKeepsProjectMirrorIndependent", "TestBindingScopedRegistrationDeltaMigrationRoundTrip",
+                 "TestBindingMirrorLocalityFullRegistrationInvalidatesPreparedFootprint", "TestBindingMirrorPolicyEpochWaitPrecedesFinalClock",
                  "TestReconcileAttemptsShareAndRecover", "TestReconcileAttemptsRecoverWithoutNotify",
                  "TestReconcileAttemptEmptyObjectReceipt", "TestParallelHumanRegistrationIndependentApply",
                  "TestParallelHumanRegistrationSameAddress", "TestParallelHumanRegistrationAcrossSchemaChange",
@@ -82,6 +92,20 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert upload["if"] == "matrix.half == 'keys'" and not upload.get("continue-on-error")
     assert upload["with"]["if-no-files-found"] == "error"
     assert steps.index(postgres) < steps.index(history) < steps.index(load) < steps.index(upload)
+    fixture = (ROOT / ".github/scripts/stand-operator.sh").read_text()
+    assert fixture.index("seed_stored_value.py") < fixture.index('python3 -B "$ROOT/operator/test/kind/binding-baseline.py"') < fixture.index("seed_mail_pace.py")
+    [seed] = [s for s in steps if ".github/scripts/stand-operator.sh seed-stored-value" in s.get("run", "")]
+    assert not seed.get("if") and not seed.get("continue-on-error")
+    entry = required("python3 -B operator/test/kind/binding-baseline.py --entry", "entry")
+    assert entry["run"].splitlines() == [".github/scripts/stand-operator.sh verify-binding-convergence",
+                                         "python3 -B operator/test/kind/binding-baseline.py --entry"]
+    session = required("python3 -B operator/test/kind/session-active.py", "entry")
+    assert session["run"].startswith("python3 -B operator/test/kind/session-active.py ")
+    [logs] = [s for s in steps if s.get("with", {}).get("name") == "own-landing-logs-${{ matrix.half }}"]
+    [evidence] = [s for s in steps if s.get("with", {}).get("name") == "kaname-active-active-session-${{ github.sha }}"]
+    assert evidence["if"] == "matrix.half == 'entry'" and not evidence.get("continue-on-error")
+    assert evidence["with"]["if-no-files-found"] == "error"
+    assert steps.index(seed) < steps.index(entry) < steps.index(logs) < steps.index(session) < steps.index(evidence)
 
 
 def test_every_kind_job_compares_image_ids_with_the_same_docker_store(own_job):

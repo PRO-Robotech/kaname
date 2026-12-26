@@ -1718,13 +1718,19 @@ jobs:
           KANAME_REQUIRE_INTEGRATION: '1'
         run: |
           python3 -B -m unittest discover -s tests/newman/scripts -p 'binding_*_test.py'
+          go test -short -count=1 -v ./internal/presentedcred ./internal/tokenrevocation \
+            | tee "$RUNNER_TEMP/kaname-revocation.log"
+          grep -Fq -- '--- PASS: TestActiveActiveFamilyRevocationAtWarmReader (' "$RUNNER_TEMP/kaname-revocation.log"
+          go test -short -count=1 -v ./internal/check -run '^TestFamilyVerdictHasOneReaderAndEverySurfaceAsksTheRule$' \
+            | tee "$RUNNER_TEMP/kaname-family-verdict.log"
+          grep -Fq -- '--- PASS: TestFamilyVerdictHasOneReaderAndEverySurfaceAsksTheRule (' "$RUNNER_TEMP/kaname-family-verdict.log"
           go test -short -count=1 -v ./cmd/kaname -run '^TestActiveActiveInventoryCoversRuntimeWiring$' \
             | tee "$RUNNER_TEMP/kaname-active-active-inventory.log"
           grep -Fq -- '--- PASS: TestActiveActiveInventoryCoversRuntimeWiring (' "$RUNNER_TEMP/kaname-active-active-inventory.log"
-          cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive
+          cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive TestRoleGen1EnrolledWriterPublicCreateUpdate
                  TestBindingClaimFencesApplication TestBindingClaimMigrationRoundTrip
                  TestBindingCreationWaitsForBothPasses TestBindingCreationReceiptMatchesExactCompletedWorkerEvent
-                 TestBindingCompletionCoversOnlyCommittedRange
+                 TestBindingCompletionCoversOnlyCommittedRange TestBindingObservationsUpgradeGrants
                  TestReconcileAttemptsShareAndRecover TestReconcileAttemptsRecoverWithoutNotify
                  TestReconcileAttemptEmptyObjectReceipt
                  TestExpiryAttemptsShareAndFenceWithdrawal TestReconcileAttemptsMigrationRoundTrip
@@ -1735,8 +1741,19 @@ jobs:
                  TestParallelHumanRegistrationMigrationRoundTrip TestParallelHumanRegistrationPreservesPreviousClient
                  TestParallelHumanRegistrationDoesNotGrantGlobalAdmission TestParallelHumanRegistrationAcrossSchemaChange
                  TestBindingRegistrationDeltaLeavesFreshCensusForNextGeneration TestBindingRegistrationDeltaMigrationRoundTrip
+                 TestBindingRegistrationDeltaKeepsAccountWorkIndependent TestBindingScopedRegistrationDeltaMigrationRoundTrip
+                 TestBindingRegistrationDeltaKeepsGlobalAccountWorkIndependent TestBindingRegistrationDeltaKeepsAccountMirrorIndependent
+                 TestBindingRegistrationDeltaKeepsProjectMirrorIndependent
+                 TestBindingMirrorLocalityFullRegistrationInvalidatesPreparedFootprint TestBindingMirrorPolicyEpochWaitPrecedesFinalClock
+                 TestBindingDeltaRestagesAfterMigrationRollback TestBindingDeltaPreservesUndefinedDependencyError
+                 TestBindingPublicationDeltaKeepsIndependentProjectCensuses TestBindingPublicationDeltaCombinesRegistrationsAndPublications
+                 TestBindingPublicationDeltaRefusesMissingEpochRecord TestBindingPublicationDeltaRefusesChangedSharedGroupFootprint
+                 TestBindingLocalEpochAllowsIndependentRegistrationBeforeApply TestBindingLocalEpochProtectsAbsentRegistrationDependency
+                 TestBindingLocalEpochRestagesOrdinaryPermissionChange TestBindingLocalEpochPreservesLegacyApplyProtocol
+                 TestBindingLocalEpochDowngradeBetweenSnapshotAndApply
                  TestOAuthQuotaActiveActive TestOAuthQuotaRefundAndCleanup
                  TestOAuthQuotaCancellationAndRecovery TestOAuthQuotaMigrationAndRuntime
+                 TestOAuthQuotaCapacityBoundsSharedPoolWait TestOAuthQuotaCapacityPreservesIndependentKeysAndSettlements
                  TestBindingInventoryProjectWithPendingUsers TestBindingInventoryMigrationRoundTrip)
           pattern=$(IFS='|'; echo "${cases[*]}")
           log="$RUNNER_TEMP/kaname-active-active-pg.log"
@@ -1744,6 +1761,7 @@ jobs:
           for name in "${cases[@]}"; do
             grep -Fq -- "--- PASS: $name (" "$log"
           done
+          grep -Fq -- '--- PASS: TestRoleGen1EnrolledWriterPublicCreateUpdate/verified-creation-history (' "$log"
           for mode in staged legacy; do
             grep -Fq -- "--- PASS: TestBindingClaimFencesApplication/$mode (" "$log"
             grep -Fq -- "--- PASS: TestExpiryAttemptsShareAndFenceWithdrawal/$mode (" "$log"
@@ -1945,7 +1963,8 @@ jobs:
       # значение в хранилище, а не вход: вход переписал бы формат A (Р5). Люди
       # свежие на каждый посев, поэтому посев стоит перед прогоном набора.
       - name: условие создано — значения форматов A и B положены посевом
-        timeout-minutes: 15
+        # keys also checks two real five-minute P8 periods before seeding mail.
+        timeout-minutes: ${{ matrix.half == 'keys' && 28 || 15 }}
         run: |
           rc=0
           .github/scripts/stand-operator.sh seed-stored-value || rc=$?
@@ -2047,7 +2066,9 @@ jobs:
       - name: периодический проход свёл все выдачи после Newman (own entry)
         if: matrix.half == 'entry'
         timeout-minutes: 36
-        run: .github/scripts/stand-operator.sh verify-binding-convergence
+        run: |
+          .github/scripts/stand-operator.sh verify-binding-convergence
+          python3 -B operator/test/kind/binding-baseline.py --entry
 
       - name: история обоих фоновых проходов за весь прогон (own keys)
         if: matrix.half == 'keys'
@@ -2158,6 +2179,21 @@ jobs:
           if-no-files-found: error
 
       # Preserve the original pod logs before scaling replaces the Deployment.
+      - name: смена реплики между шагами входа, восстановления и отзыва сессии
+        if: matrix.half == 'entry'
+        timeout-minutes: 15
+        run: |
+          python3 -B operator/test/kind/session-active.py \
+            --environment tests/newman/environments/local.postman_environment.json > "$RUNNER_TEMP/kaname-active-active-session.json"
+
+      - name: обезличенные результаты смены реплик
+        if: matrix.half == 'entry'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: kaname-active-active-session-${{ github.sha }}
+          path: ${{ runner.temp }}/kaname-active-active-session.json
+          if-no-files-found: error
+
       - name: active-active — регистрации, выдача, отзыв и потеря занятой реплики
         if: matrix.half == 'keys'
         timeout-minutes: 60

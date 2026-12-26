@@ -248,6 +248,11 @@ seed_stored_value() {
 	metrics_forward
 	python3 "$FIXTURES/seed_stored_value.py" \
 		--base-url "$LANE_URL" --pki "$EDGE_DIR" --store-exec "$store_exec"
+	# Four fresh users now own four projects. The mail fixture below
+	# registers a fifth, changing the exact population of regression #1262.
+	if [[ ${KANAME_BINDING_LOAD:-false} = true ]]; then
+		python3 -B "$ROOT/operator/test/kind/binding-baseline.py"
+	fi
 	python3 "$FIXTURES/seed_mail_pace.py" \
 		--base-url "$LANE_URL" --pki "$EDGE_DIR" --mailbox-url "$MAILBOX_URL" --metrics-url "$METRICS_URL" \
 		--config-file "$PROCESS_CONFIG" --store-exec "$store_exec"
