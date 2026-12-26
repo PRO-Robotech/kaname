@@ -32,6 +32,7 @@ const (
 	registrationOrderVersion      = 20261227064500
 	registrationCarrierVersion    = 20261227065000
 	bearerLetterRetentionVersion  = 20261227065500
+	roleOutputReservationVersion  = 20261227065600
 )
 
 // The delivery fence rejects every other backend. Read the baseline and
@@ -139,6 +140,7 @@ type deliveryRollbackStep struct {
 }
 
 var deliveryRollbackSteps = []deliveryRollbackStep{
+	{roleOutputReservationVersion, "20261227065600_role_output_reservation.sql", nil},
 	{bearerLetterRetentionVersion, "20261227065500_bearer_letter_retention.sql", []string{"invite_mail_outbox"}},
 	{registrationCarrierVersion, "20261227065000_registration_carrier.sql", nil},
 	{registrationOrderVersion, "20261227064500_registration_order.sql", nil},
@@ -360,7 +362,8 @@ $delivery_authority$;
 `)
 		w.WriteString(migrations.SectionMarkerStem + "StatementEnd\n")
 		w.WriteString("SET LOCAL lock_timeout = '1s';\n")
-	} else if (latest >= bearerLetterRetentionVersion && oldest < bearerLetterRetentionVersion) ||
+	} else if (latest >= roleOutputReservationVersion && oldest < roleOutputReservationVersion) ||
+		(latest >= bearerLetterRetentionVersion && oldest < bearerLetterRetentionVersion) ||
 		(latest >= registrationCarrierVersion && oldest < registrationCarrierVersion) ||
 		(latest >= registrationOrderVersion && oldest < registrationOrderVersion) ||
 		(latest >= invitationDeliveryVersion && oldest < invitationDeliveryVersion) ||
