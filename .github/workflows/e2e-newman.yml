@@ -1726,7 +1726,17 @@ jobs:
                  TestBindingCreationWaitsForBothPasses TestBindingCreationReceiptMatchesExactCompletedWorkerEvent
                  TestBindingCompletionCoversOnlyCommittedRange
                  TestReconcileAttemptsShareAndRecover TestReconcileAttemptsRecoverWithoutNotify
+                 TestReconcileAttemptEmptyObjectReceipt
                  TestExpiryAttemptsShareAndFenceWithdrawal TestReconcileAttemptsMigrationRoundTrip
+                 TestParallelHumanRegistrationIndependentApply TestParallelHumanRegistrationSameAddress
+                 TestParallelHumanRegistrationOverlapsIndependentAccountWriter
+                 TestParallelHumanRegistrationRechecksConcurrentInviteRemoval
+                 TestParallelHumanRegistrationRefusesMissingSourceGuard
+                 TestParallelHumanRegistrationMigrationRoundTrip TestParallelHumanRegistrationPreservesPreviousClient
+                 TestParallelHumanRegistrationDoesNotGrantGlobalAdmission TestParallelHumanRegistrationAcrossSchemaChange
+                 TestBindingRegistrationDeltaLeavesFreshCensusForNextGeneration TestBindingRegistrationDeltaMigrationRoundTrip
+                 TestOAuthQuotaActiveActive TestOAuthQuotaRefundAndCleanup
+                 TestOAuthQuotaCancellationAndRecovery TestOAuthQuotaMigrationAndRuntime
                  TestBindingInventoryProjectWithPendingUsers TestBindingInventoryMigrationRoundTrip)
           pattern=$(IFS='|'; echo "${cases[*]}")
           log="$RUNNER_TEMP/kaname-active-active-pg.log"
@@ -1737,6 +1747,12 @@ jobs:
           for mode in staged legacy; do
             grep -Fq -- "--- PASS: TestBindingClaimFencesApplication/$mode (" "$log"
             grep -Fq -- "--- PASS: TestExpiryAttemptsShareAndFenceWithdrawal/$mode (" "$log"
+          done
+          for profile in gen1-enrolled full; do
+            grep -Fq -- "--- PASS: TestParallelHumanRegistrationIndependentApply/$profile (" "$log"
+          done
+          for count in 1 3 5; do
+            grep -Fq -- "--- PASS: TestOAuthQuotaActiveActive/replicas=$count (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 

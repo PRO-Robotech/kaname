@@ -61,6 +61,15 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "TestBindingInventoryProjectWithPendingUsers" in postgres["run"]
     for name in ("TestActiveActiveInventoryCoversRuntimeWiring", "TestBindingCompletionCoversOnlyCommittedRange",
                  "TestReconcileAttemptsShareAndRecover", "TestReconcileAttemptsRecoverWithoutNotify",
+                 "TestReconcileAttemptEmptyObjectReceipt", "TestParallelHumanRegistrationIndependentApply",
+                 "TestParallelHumanRegistrationSameAddress", "TestParallelHumanRegistrationAcrossSchemaChange",
+                 "TestParallelHumanRegistrationOverlapsIndependentAccountWriter",
+                 "TestParallelHumanRegistrationRechecksConcurrentInviteRemoval",
+                 "TestParallelHumanRegistrationMigrationRoundTrip", "TestParallelHumanRegistrationPreservesPreviousClient",
+                 "TestParallelHumanRegistrationDoesNotGrantGlobalAdmission", "TestParallelHumanRegistrationRefusesMissingSourceGuard",
+                 "TestBindingRegistrationDeltaLeavesFreshCensusForNextGeneration", "TestBindingRegistrationDeltaMigrationRoundTrip",
+                 "TestOAuthQuotaActiveActive", "TestOAuthQuotaMigrationAndRuntime", "TestOAuthQuotaRefundAndCleanup",
+                 "TestOAuthQuotaCancellationAndRecovery", "for profile in gen1-enrolled full", "for count in 1 3 5",
                  "TestExpiryAttemptsShareAndFenceWithdrawal", "TestReconcileAttemptsMigrationRoundTrip"):
         assert name in postgres["run"]
     assert "'--- SKIP:'" in postgres["run"]
