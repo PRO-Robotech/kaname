@@ -27,6 +27,20 @@ USER = re.compile(r"usr[a-z0-9]{17}")
 RUN = re.compile(r"[0-9a-f]{12}")
 NS = 1_000_000_000
 
+# The same effective project right has two independent sources. Check
+# both without deduplicating a repeated effect from the same source.
+PERSONAL_CENSUS = """
+    SELECT g.subject,count(DISTINCT binding) AS bindings,
+           count(*) FILTER(WHERE t.object='project:'||g.project AND t.source='binding') AS direct,
+           count(*) FILTER(WHERE t.object='project:'||g.project AND t.source='member'
+               AND t.member_object_type='iam.project' AND t.member_object_id=g.project) AS member,
+           count(t.binding_id) AS total
+    FROM grants g LEFT JOIN kaname.access_binding_emitted_tuples t ON t.binding_id=g.binding
+        AND t.fga_user='user:'||g.subject AND t.relation='admin' AND t.object LIKE 'project:%'
+    GROUP BY g.subject
+"""
+INVALID_GRANT = "bindings<>1 OR direct<>1 OR member<>1 OR total<>2"
+
 
 class Failed(Exception):
     pass
@@ -195,6 +209,13 @@ class Installation:
             SELECT json_build_object(
               'at',extract(epoch FROM statement_timestamp()),
               'root_revision',(kaname.authority_binding_epoch_read(ARRAY[]::text[])->>'')::bigint,
+              'connections',(SELECT json_build_object(
+                  'open',count(*),'active',count(*) FILTER(WHERE state='active'),
+                  'waiting',count(*) FILTER(WHERE wait_event_type='Lock'),
+                  'available_slots',current_setting('max_connections')::int
+                      -current_setting('superuser_reserved_connections')::int-current_setting('reserved_connections')::int)
+                FROM pg_stat_activity WHERE datname=current_database()
+                  AND usename IN ('kaname_runtime','kaname_role_writer','kaname_migrator')),
               'active',(SELECT count(*) FROM kaname.access_bindings WHERE status='ACTIVE'),
               'pending',count(*) FILTER (WHERE completed<requested),
               'oldest',coalesce(extract(epoch FROM statement_timestamp()-min(queued_at)
@@ -370,6 +391,25 @@ class Installation:
             time.sleep(2)
         raise Failed("The CNPG observations did not reach the scheduled end of registration load")
 
+    def diagnostics(self, load, samples):
+        start, end = load["start_at_unix_ns"], load["end_at_unix_ns"]
+        expect(type(start) is int and type(end) is int and 0 < start < end < 2**63
+               and end - start == DURATION * NS, "Invalid database observation window")
+        sql = Path(__file__).with_name("binding-observations.sql").read_text(encoding="utf8")
+        measurements = self.query(sql.replace("$1", str(start)).replace("$2", str(end)))
+        connections = [s["connections"] for s in samples]
+        expect(len(connections) >= 150 and all(
+            set(c) == {"open", "active", "waiting", "available_slots"}
+            and all(type(n) is int for n in c.values())
+            and 0 <= c["waiting"] <= c["active"] <= c["open"] <= c["available_slots"]
+            and c["open"] > 0 and c["available_slots"] == connections[0]["available_slots"]
+            for c in connections), "Incomplete or inconsistent database connection samples")
+        measurements["connections"] = {
+            "samples": len(connections), "available_slots": connections[0]["available_slots"],
+            **{f"max_{name}": max(c[name] for c in connections) for name in ("open", "active", "waiting")},
+        }
+        return measurements
+
     def complete(self, load):
         # The watermark also includes completed-but-deferred events. An
         # inactive or deleted binding must receive a terminal receipt even
@@ -433,15 +473,10 @@ class Installation:
                     AND b.resource_type='project' AND b.role_id='rol21232f297a57a5a74' AND b.status='ACTIVE'
                 WHERE NOT r.invited AND r.owner_user_id=r.subject AND b.resource_id=r.project
             ), census AS (
-                SELECT g.subject,count(DISTINCT binding) AS bindings,
-                    count(*) FILTER(WHERE t.object='project:'||g.project) AS own,
-                    count(*) FILTER(WHERE t.object<>'project:'||g.project) AS foreign_grants
-                FROM grants g LEFT JOIN kaname.access_binding_emitted_tuples t ON t.binding_id=g.binding
-                    AND t.fga_user='user:'||g.subject AND t.relation='admin' AND t.object LIKE 'project:%'
-                GROUP BY g.subject
+                {PERSONAL_CENSUS}
             )
             SELECT json_build_object('personal',count(*),
-                'invalid',count(*) FILTER(WHERE bindings<>1 OR own<>1 OR foreign_grants<>0),
+                'invalid',count(*) FILTER(WHERE {INVALID_GRANT}),
                 'registrations',(SELECT count(*) FROM registered),
                 'invited',(SELECT count(*) FROM registered WHERE invited AND subject<>owner_user_id))
             FROM census;
@@ -561,10 +596,12 @@ def main():
     else:
         expect(site.ready(1), "Did not return to one replica")
         load = read(site.work / "binding-load.json")
+        samples = read(site.work / "binding-queue.json")
         result = evaluate(load, read(site.work / "binding-rights.json"), read(site.work / "binding-recovery.json"),
-                          read(site.work / "binding-queue.json"),
+                          samples,
                           [read(site.work / f"binding-rate-{n}.json") for n in (1, 3, 5)],
                           read(site.work / "binding-scale.json"), site.complete(load))
+        write(site.work / "binding-diagnostics.json", site.diagnostics(load, samples))
         write(site.work / "binding-results.json", result)
         print(json.dumps(result, sort_keys=True))
 

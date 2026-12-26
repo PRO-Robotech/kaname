@@ -24,6 +24,11 @@ MEASUREMENTS = {
     "five_per_second", "speedup", "five_vs_one_speedup", "five_vs_three_speedup",
 }
 SCALE = [1, 3, 5, 3, 1]
+OUTCOMES = {"registered", "rate_limited", "retry_after", "transient_http", "transport_error", "late_slot"}
+PHASES = {"queue_ms", "attempt_ms", "lock_wait_ms", "lock_hold_ms", "apply_ms"}
+DB_COUNTS = {"acknowledgements", "confirmed", "distinct_receipts", "unmatched", "recovered_receipts",
+             "attempts", "retries", "incomplete", "workers", "pool_max_in_use", "pool_capacity",
+             "pool_waits_observed", "pool_cancellations_observed"}
 
 
 def require(condition, message):
@@ -42,7 +47,45 @@ def summary(values):
             **{f"p{p}": ordered[math.ceil(len(ordered) * p / 100) - 1] for p in (50, 95, 99)}}
 
 
-def public_report(sha, checkout, metrics, load, benchmarks):
+def count(value):
+    return type(value) is int and value >= 0
+
+
+def check_database(data, metrics):
+    require(set(data) == DB_COUNTS | {"timings", "conflicts", "connections", "pool_wait_ms_observed"}
+            and all(count(data[key]) for key in DB_COUNTS) and number(data["pool_wait_ms_observed"]),
+            "Missing or unexpected database measurements")
+    ack = data["acknowledgements"]
+    require(ack == data["confirmed"] == data["distinct_receipts"] >= metrics["completed_during_load"] > 0
+            and data["unmatched"] == data["incomplete"] == 0 and data["recovered_receipts"] <= ack
+            and ack - data["recovered_receipts"] <= data["attempts"] - data["retries"] <= ack
+            and 3 <= data["workers"] <= ack, "Database receipts do not cover the measured workload")
+    conflicts = data["conflicts"]
+    require(set(conflicts) == {"snapshot", "scope", "clock", "40001", "40P01"}
+            and all(count(n) for n in conflicts.values()) and sum(conflicts.values()) <= data["attempts"],
+            "Invalid or missing conflict counters")
+    connections = data["connections"]
+    require(set(connections) == {"samples", "max_open", "max_active", "max_waiting", "available_slots"}
+            and all(count(n) for n in connections.values()) and connections["samples"] == metrics["samples"]
+            and connections["available_slots"] >= 114
+            and connections["max_waiting"] <= connections["max_active"] <= connections["max_open"]
+            and 0 < connections["max_open"] <= connections["available_slots"]
+            and data["pool_max_in_use"] <= data["pool_capacity"] == 10, "Invalid connection budget")
+    series = data["timings"]
+    require(set(series) == PHASES, "Missing latency measurements")
+    for phase in series.values():
+        require(set(phase) == {"count", "p50", "p95", "p99", "max"} and count(phase["count"])
+                and phase["count"] > 0 and all(number(v) for v in phase.values())
+                and phase["p50"] <= phase["p95"] <= phase["p99"] <= phase["max"],
+                "Invalid timing distribution")
+    require(series["queue_ms"]["count"] == ack and series["attempt_ms"]["count"] == data["attempts"]
+            >= series["lock_wait_ms"]["count"] >= series["lock_hold_ms"]["count"] >= series["apply_ms"]["count"]
+            and series["apply_ms"]["max"] <= series["lock_hold_ms"]["max"] <= series["attempt_ms"]["max"]
+            and series["lock_wait_ms"]["max"] <= series["attempt_ms"]["max"],
+            "Incomplete timing coverage")
+
+
+def public_report(sha, checkout, metrics, load, benchmarks, database):
     require(re.fullmatch("[a-f0-9]{40}", sha) and sha == checkout, "Unexpected checkout")
     require(set(metrics) == COUNTS | MEASUREMENTS | {"scale"}, "Unknown or missing measurement")
     require(metrics["scale"] == SCALE and all(type(n) is int for n in metrics["scale"]), "Unexpected topology")
@@ -60,6 +103,14 @@ def public_report(sha, checkout, metrics, load, benchmarks):
     require(load["passed"] is True and type(start) is int and type(end) is int
             and (end - start) / 1e9 == metrics["duration_seconds"], "Inconsistent measurement window")
     rows = load["registrations"]
+    counts = load["counts"]
+    require(count(load["planned_slots"]) and load["planned_slots"] == 450
+            and set(counts) <= OUTCOMES and all(count(v) for v in counts.values())
+            and sum(counts.values()) == load["planned_slots"] and count(load["registered_after_window"])
+            and counts["registered"] == len(rows) + load["registered_after_window"]
+            and all(count(row["slot"]) and row["slot"] < load["planned_slots"]
+                    and row["invited"] is (row["slot"] % 15 != 0) for row in rows),
+            "Missing attempts or inconsistent registration outcomes")
     require(len(rows) == metrics["fresh"] + metrics["invited"]
             and sum(row["invited"] is True for row in rows) == metrics["invited"]
             and sum(row["invited"] is False for row in rows) == metrics["fresh"]
@@ -92,8 +143,12 @@ def public_report(sha, checkout, metrics, load, benchmarks):
     require(three > one and five > one and metrics["speedup"] == three / one
             and metrics["five_vs_one_speedup"] == five / one and metrics["five_vs_three_speedup"] == five / three,
             "Scaling benefit is missing or inconsistent")
+    check_database(database, metrics)
     return {"head_sha": sha, "measurements": metrics, "registration_latency_ms": summary(latency),
-            "cohort_trials_per_second": trials}
+            "cohort_trials_per_second": trials, "database": database,
+            "registrations": {"planned_slots": load["planned_slots"], "completed_in_window": len(rows),
+                              "completed_after_window": load["registered_after_window"],
+                              "outcomes": {key: counts.get(key, 0) for key in OUTCOMES}}}
 
 
 def main(source, destination):
@@ -102,7 +157,7 @@ def main(source, destination):
 
     checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     report = public_report(os.environ["GITHUB_SHA"], checkout, read(source.name), read("binding-load.json"),
-                           [read(f"binding-rate-{n}.json") for n in (1, 3, 5)])
+                           [read(f"binding-rate-{n}.json") for n in (1, 3, 5)], read("binding-diagnostics.json"))
     with destination.open("x", encoding="utf-8") as out:
         json.dump(report, out, allow_nan=False, sort_keys=True)
         out.write("\n")

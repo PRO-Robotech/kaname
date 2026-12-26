@@ -60,7 +60,7 @@ binding_client_pods() {
           volumeMounts:[{name:"workload",mountPath:"/app",readOnly:true},
                         {name:"public-ca",mountPath:"/trust",readOnly:true}]}],
         volumes:[{name:"workload",configMap:{name:$name}},
-                 {name:"public-ca",configMap:{name:"kaname-trust-bundle",items:[{key:"ca.crt",path:"ca.crt"}]}}]
+                 {name:"public-ca",secret:{secretName:"kaname-trust-bundle",items:[{key:"ca.crt",path:"ca.crt"}]}}]
       }
     }]}'
 }

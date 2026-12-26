@@ -24,7 +24,18 @@ class ReportTest(unittest.TestCase):
                       "response_received_at_unix_ns": 2_000_000_000 * slot + 100_000_000}
                      for slot in range(450)]
         self.load = {"registrations": self.rows, "passed": True, "start_at_unix_ns": 0,
-                     "end_at_unix_ns": 900_000_000_000}
+                     "end_at_unix_ns": 900_000_000_000, "planned_slots": 450,
+                     "counts": {"registered": 450}, "registered_after_window": 0}
+        self.database = dict(acknowledgements=20, confirmed=20, unmatched=0, distinct_receipts=20,
+                             recovered_receipts=1, attempts=21, retries=2, incomplete=0, workers=4,
+                             pool_capacity=10, pool_max_in_use=8, pool_waits_observed=13,
+                             pool_wait_ms_observed=4.3, pool_cancellations_observed=1,
+                             conflicts={"snapshot": 1, "scope": 0, "clock": 0, "40001": 1, "40P01": 0},
+                             connections=dict(samples=400, available_slots=125, max_active=19,
+                                              max_waiting=3, max_open=35),
+                             timings={k: dict(count=n, p50=1, p95=2, p99=4, max=5) for k, n in (
+                                 ("queue_ms", 20), ("attempt_ms", 21), ("lock_wait_ms", 20),
+                                 ("lock_hold_ms", 19), ("apply_ms", 18))})
         ids = [f"private-binding-{index}" for index in range(14)]
         self.benches = [dict(replicas=n, workers=n, concurrent=n, bindings=14, rates=[n, n / 2, n * 2], ids=ids)
                         for n in (1, 3, 5)]
@@ -36,7 +47,7 @@ class ReportTest(unittest.TestCase):
                             speedup=3, five_vs_one_speedup=5, five_vs_three_speedup=5 / 3)
 
     def run_report(self):
-        return report.public_report(self.sha, "a" * 40, self.metrics, self.load, self.benches)
+        return report.public_report(self.sha, "a" * 40, self.metrics, self.load, self.benches, self.database)
 
     def test_independent_timing_and_only_aggregates(self):
         public = self.run_report()
@@ -44,6 +55,37 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(public["registration_latency_ms"], dict(count=450, max=100, p50=100, p95=100, p99=100))
         self.assertEqual(public["cohort_trials_per_second"]["5"], [5, 2.5, 10])
         self.assertEqual(public["head_sha"], self.sha)
+        self.assertEqual(public["registrations"]["completed_in_window"], 450)
+        self.assertEqual(public["database"]["timings"]["lock_wait_ms"]["count"], 20)
+
+    def test_missing_generation_phase_wait_or_sample_is_rejected(self):
+        for section, key, bad in (
+                (self.database, "incomplete", 1), (self.database, "confirmed", 19),
+                (self.database, "distinct_receipts", 19), (self.database, "unmatched", 1),
+                (self.database, "workers", 2), (self.database, "pool_wait_ms_observed", float("nan")),
+                (self.database["conflicts"], "scope", "private"), (self.database["connections"], "samples", 399),
+                (self.database["connections"], "available_slots", 113),
+                (self.database["timings"]["apply_ms"], "max", 6),
+                (self.database["timings"]["queue_ms"], "count", 19),
+                (self.database["timings"]["lock_wait_ms"], "p95", 9),
+                (self.database["timings"]["attempt_ms"], "count", 20),
+                (self.load, "counts", {"registered": 449, "invalid_csrf": 1}),
+                (self.load, "counts", {"registered": 449}), (self.load, "planned_slots", 451),
+                (self.load, "registered_after_window", 1)):
+            with self.subTest(key=key, bad=bad):
+                before, section[key] = section[key], bad
+                with self.assertRaises(ValueError):
+                    self.run_report()
+                section[key] = before
+        for section in (self.database, self.database["connections"], self.database["timings"],
+                        self.database["timings"]["queue_ms"], self.database["conflicts"], self.load["counts"]):
+            section["private-id"] = 0
+            with self.assertRaises(ValueError):
+                self.run_report()
+            del section["private-id"]
+        del self.database["timings"]["apply_ms"]
+        with self.assertRaises(ValueError):
+            self.run_report()
 
     def test_mismatch_on_each_window_boundary_or_a_duplicate_is_rejected(self):
         for index, key, value in ((120, "post_started_at_unix_ns", 236_000_000_000),
@@ -67,7 +109,8 @@ class ReportTest(unittest.TestCase):
                            ("allow_ms", "ok"), ("rights_replicas", 2), ("scale", [1, 3, 1]), ("samples", 0), ("speedup", 4),
                            ("max_commit_gap_bound_seconds", 5), ("max_oldest_seconds", 601)):
             with self.subTest(key=key), self.assertRaises(ValueError):
-                report.public_report(self.sha, self.sha, dict(self.metrics, **{key: value}), self.load, self.benches)
+                report.public_report(self.sha, self.sha, dict(self.metrics, **{key: value}), self.load,
+                                     self.benches, self.database)
         self.sha = "b" * 40
         with self.assertRaises(ValueError):
             self.run_report()
@@ -77,7 +120,7 @@ class ReportTest(unittest.TestCase):
                      dict(rates=[5, 5, "private"]), dict(rates=[6, 7, 8]), dict(ids=list(range(14)))):
             with self.subTest(item=item), self.assertRaises(ValueError):
                 report.public_report(self.sha, self.sha, self.metrics, self.load,
-                                     [*self.benches[:2], {**self.benches[2], **item}])
+                                     [*self.benches[:2], {**self.benches[2], **item}], self.database)
 
 
 if __name__ == "__main__":

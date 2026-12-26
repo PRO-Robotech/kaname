@@ -10,6 +10,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 import json
 from pathlib import Path
 import ssl
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -69,6 +70,18 @@ def load_reports():
 
 
 class PublicEdgeTests(unittest.TestCase):
+    def test_clients_mount_only_public_ca_from_the_same_secret_as_own(self):
+        result = subprocess.run(["bash", "-euc", "source operator/test/kind/binding-clients.sh; "
+                                 "binding_client_name=fixture; binding_client_pods"], cwd=ROOT,
+                                text=True, capture_output=True, check=True)
+        clients = json.loads(result.stdout)["items"]
+        self.assertEqual(len(clients), PLAN.worker_count)
+        for client in clients:
+            volumes = client["spec"]["volumes"]
+            self.assertEqual([v for v in volumes if v["name"] == "public-ca"],
+                             [{"name": "public-ca", "secret": {"secretName": "kaname-trust-bundle",
+                               "items": [{"key": "ca.crt", "path": "ca.crt"}]}}])
+
     def setUp(self):
         self.edge = load.PublicEdge(f"https://{load.EDGE_NAME}", load.EDGE_DNS, None, timeout=4)
 

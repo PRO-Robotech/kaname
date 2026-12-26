@@ -69,6 +69,22 @@ class BindingActiveTest(unittest.TestCase):
         self.assertIn("ELSE w.queued_at", statements[0])
         self.assertNotIn("lease_token=", statements[0])
 
+    def test_diagnostics_requires_a_bounded_window_and_connection_samples(self):
+        site = object.__new__(active.Installation)
+        statements = []
+        site.query = lambda sql: statements.append(sql) or {}
+        samples = [{"connections": dict(open=27, active=10, waiting=1, available_slots=125)} for _ in range(151)]
+        result = site.diagnostics(self.load, samples)
+        self.assertIn("kaname.binding_reconcile_observation", statements[0])
+        self.assertNotIn("$1", statements[0])
+        self.assertEqual(result["connections"]["samples"], 151)
+        samples[7]["connections"]["waiting"] = 11
+        with self.assertRaisesRegex(active.Failed, "connection samples"):
+            site.diagnostics(self.load, samples)
+        with self.assertRaisesRegex(active.Failed, "observation window"):
+            site.diagnostics({**self.load, "start_at_unix_ns": "0"}, samples)
+        self.assertEqual(len(statements), 2)
+
     def test_busy_worker_recovery_after_the_window_is_rejected(self):
         self.recovery["finished"] = self.start + 900
         with self.assertRaisesRegex(active.Failed, "during traffic"):
