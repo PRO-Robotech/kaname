@@ -30,11 +30,17 @@ const (
 	cleanupBatch             = 512
 )
 
+// ErrAdmissionCapacity means a quota check could not enter the local database
+// queue. No quota decision or accounting has taken place.
+var ErrAdmissionCapacity = errors.New("OAuth quota admission capacity reached")
+
 type Store struct {
 	pool    *pgxpool.Pool
 	secret  []byte
 	timeout time.Duration
 	logger  *slog.Logger
+
+	admissionSlots chan struct{}
 
 	mu      sync.Mutex
 	writers map[[sha256.Size]byte]*keyWriter
@@ -77,10 +83,29 @@ func Open(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration, logger
 	if len(secret) != sha256.Size {
 		return nil, errors.New("OAuth quota requires writable storage and its digest key")
 	}
+	// Failed-proof admission and authorize pace precede the HTTP in-flight
+	// ceilings. Bound their combined wait for the pool, leaving up to two
+	// connections for later request work, including proof records and refunds.
+	// Where the pool allows it, two independent keys can make progress.
+	poolWidth := int(pool.Config().MaxConns)
+	admissionWidth := min(poolWidth, max(2, poolWidth-2))
 	return &Store{
 		pool: pool, secret: secret, timeout: timeout, logger: logger,
-		writers: make(map[[sha256.Size]byte]*keyWriter),
+		admissionSlots: make(chan struct{}, admissionWidth),
+		writers:        make(map[[sha256.Size]byte]*keyWriter),
 	}, nil
+}
+
+func (s *Store) acquireAdmission(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case s.admissionSlots <- struct{}{}:
+		return func() { <-s.admissionSlots }, nil
+	default:
+		return nil, ErrAdmissionCapacity
+	}
 }
 
 func (s *Store) digest(axis int16, key string) [sha256.Size]byte {
@@ -174,6 +199,16 @@ func (p *Pace) ReserveContext(ctx context.Context, key string) (func(), time.Dur
 	}
 	defer release()
 
+	if p.axis == authorizeAxis {
+		// Wait for same-key writers outside the admission gate. A blocked
+		// source holds a single database slot while other sources proceed.
+		releaseAdmission, err := p.store.acquireAdmission(op)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		defer releaseAdmission()
+	}
+
 	var micros int64
 	var generation pgtype.UUID
 	err = p.store.pool.QueryRow(op, `
@@ -226,11 +261,17 @@ func (s *Store) FailedProofs(limit int, window time.Duration) (*FailedProofs, er
 // AdmitContext reads the latest committed outcomes. An already admitted
 // request can report an outcome later, including while the source is blocked.
 func (f *FailedProofs) AdmitContext(ctx context.Context, key string) (time.Duration, bool, error) {
-	digest := f.store.digest(failedProofAxis, key)
 	ctx, cancel := context.WithTimeout(ctx, f.store.timeout)
 	defer cancel()
+	release, err := f.store.acquireAdmission(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	defer release()
+
+	digest := f.store.digest(failedProofAxis, key)
 	var micros int64
-	err := f.store.pool.QueryRow(ctx, `
+	err = f.store.pool.QueryRow(ctx, `
 		SELECT coalesce((
 			SELECT greatest(0, ceil(extract(epoch FROM
 				((failures[cardinality(failures) - $2::integer + 1] + $3::interval) - clock_timestamp())) * 1000000))::bigint
