@@ -1,0 +1,132 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-postgresql.md
+  sha256: b1e2b6c58f0e13b48f16896b107d850d13314daec5d1e52d0a9f8df87c71be09
+  revision: 5
+  static_status: DRAFT
+  static_status_note: >-
+    Статическая форма сохранена. Вердикт рецензента относится только к
+    указанному отпечатку. Состояние внешнего события указано отдельно.
+  base_commit: 32576d263a8e8afc27ee04186c9decd10e5d9fce
+  content_commit: none
+  branch: '1282'
+  task: 'kaname#1282'
+  related_tasks: ['kaname#1262', 'kaname#1200', 'kaname#458']
+  round: 5
+  round_scope: >-
+    Независимая проверка редакции требований, включая остатки R4-B1/R4-B2,
+    сохранность закрытых замечаний четырёх кругов и основания обеих
+    перспективных миграций.
+  predecessor_record: >-
+    docs/changes/kn-1282/reviews/acceptance/7c366043dd1d17e0ae37bd99791d7ce3f3b8a76477a7e43cc4f65cf65eb3a65d.yaml
+  predecessor_commit: 32576d263a8e8afc27ee04186c9decd10e5d9fce
+  fingerprint_predicate: >-
+    sha256sum docs/engineering/acceptance/active-active-postgresql.md в
+    /tmp/kaname-operator-main-01a2a017 совпал с subject.sha256.
+  measurement_revisions: >-
+    База документа 32576d263a8e8afc27ee04186c9decd10e5d9fce, локальный
+    origin/main 10a7c3c12d7d315ae6b1999ae96b097f432c3e3d. Правило kaname#458
+    прочитано на точном отпечатке 79e0f15ac71d91257e4238a793011b7bc29fe318b806743ef3cef046ff436604.
+    Предложение delivery_fence прочитано отдельно из /tmp/kaname-aa10-delivery-fence.patch,
+    SHA-256 071fa6907ce99f746f40a33da650a5f595b56477e766103192e05846937a8616.
+
+verdict: APPROVED
+verdict_note: >-
+  R4-B1 и R4-B2 закрыты. Текущая редакция задаёт достижимые посевы,
+  проверяемые положительные и отрицательные исходы и раздельные границы
+  публичного приёма, фиксации работы в PostgreSQL и внешней доставки.
+  Основания существующих и планируемых изменений схемы прослеживаются.
+publication_mode: >-
+  Локальная запись рецензента. Внешнее событие имеет статус not_performed,
+  статус санкции определяется отдельно по правилам проекта.
+reviewer_role: acceptance-reviewer
+reviewer: независимый субагент Codex
+reviewed_at: '2026-12-26T07:44:01+03:00'
+
+blocking: []
+
+closed_from_previous:
+  - id: R4-B1
+    result: closed
+    predicate: >-
+      active-active-postgresql.md:319–339,341–357. S29 различает 11f85319450cc1cf8231a2a40008a89f33550221
+      до аренд, 0f3e9ec062e88d8aca7f5b27f970369ae2452835 с арендами и
+      текущую защиту. В первом дереве нет delivery_protocol, invite_mail_delivery
+      и audit_delivery. Во втором они есть, delivery_fence отсутствует.
+      Для Gen1 и FULL обязательны обе очереди, исходные pending и leased,
+      реальный захват каждого применимого прежнего пути и запрет нового
+      внешнего эффекта после перехода. Отдельно проверяются долг,
+      действительный и старый ACK, пределы признака протокола на том же
+      физическом соединении после COMMIT/ROLLBACK и отсутствие повышения
+      SQL-прав. Down отделяет блокировку, незавершённую попытку и
+      успешное снятие защиты через паузу и новое поколение.
+    note: >-
+      Полнота исполнения трёх версий и обеих очередей проверяется при
+      приёмке на конечном SHA реализации.
+
+  - id: R4-B2
+    result: closed
+    predicate: >-
+      active-active-postgresql.md:280,283–317. Р2 и §7 kaname#458,
+      unverified-address-passes-to-the-mailbox-owner.md:215–238,751–758,
+      дополняют Ф5. Для неподтверждённого адреса ACTIVE с паролем и без
+      пароля годен, PENDING годен только с паролем, BLOCKED негоден в
+      обоих случаях. Для подтверждённого сохраняется правило Ф5, а выдача
+      не снимает запрет входа. Ранее использованное чтение Ф5 без дельты
+      kaname#458 уточнено. В локальной записи на точный отпечаток Р2
+      указан APPROVED и выполненное внешнее событие. Пары
+      recovery_way_in_usecase_test.go:35–92 подтверждают смысл положительных
+      и отрицательных случаев. В S28 пригодность проверяется при приёме
+      и повторно под блокировкой перед выпуском, отдельно для владельца,
+      адреса, статуса, подтверждения, пароля и срока от первоначального
+      приёма. Переход негодного запроса в годный исключён. Публичный
+      ответ и SQL-эффект имеют раздельные наблюдения.
+
+non_blocking:
+  - id: N1
+    kind: FORMAT
+    note: >-
+      S29 называет промежуточную версию 20261227000000, а условия её
+      снятия лежат в S28. При чтении полного маршрута отката это два
+      последовательных шага, которые S23 может указывать совместно.
+
+checks:
+  - id: prior_rounds
+    result: pass
+    evidence: >-
+      Все четыре прежние записи просмотрены на базе редакции. Сохранены
+      отдельные посевы для новых личных регистраций и существующего
+      аккаунта, порядок выдачи номера письма, полный граф обеих
+      нативных таблиц, раздельные профили восстановления, чистый
+      старт и полный Up, происхождение P8, квоты, ручная пауза и
+      отрицательные контроли отчёта.
+  - id: migration_census
+    result: pass
+    evidence: >-
+      git diff --diff-filter=A --name-only origin/main...32576d26 -- 'internal/migrations/*.sql'
+      даёт 25 SQL. Таблица 364–375 содержит те же 25 версий и отдельно
+      называет 20261227000000 recovery_dispatch и 20261227010000 delivery_fence.
+      S25–S27 относятся ко всему набору. В редакции 29 основных ID и три
+      уточняющих сценария.
+  - id: constructibility
+    result: pass_by_named_fixtures
+    evidence: >-
+      Названы входы, роли, фиксированные исторические версии, управляемые
+      барьеры и пары отказа. Для насыщенного профиля
+      TestBindingOriginalProjectPopulation независимо строит 683 координаты
+      и 1206 ключей источников, а binding-baseline.py ведёт отдельные
+      когорты 138/28. Для новых путей конструкция опирается на актуальную
+      матрицу восстановления, воспроизводимые исторические режимы и
+      существующие механизмы наблюдения Pg/Kind.
+  - id: implementation_execution
+    result: not_executed
+    evidence: >-
+      Проверялась постановка. Новые именованные пробы, испытание стенда,
+      артефакты и CI проверяются отдельно на конечной реализации.
+
+event_body: acceptance-reviewer · APPROVED · b1e2b6c58f0e13b48f16896b107d850d13314daec5d1e52d0a9f8df87c71be09
+event:
+  status: not_performed
+  published: false
