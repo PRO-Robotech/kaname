@@ -28,6 +28,7 @@ package pg_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -59,6 +60,10 @@ type orphanFixture struct {
 }
 
 func setupOrphanScope(t *testing.T, ctx context.Context, pool *pgxpool.Pool, suffix string) orphanFixture {
+	return setupOrphanScopeWithExtra(t, ctx, pool, suffix, 0)
+}
+
+func setupOrphanScopeWithExtra(t *testing.T, ctx context.Context, pool *pgxpool.Pool, suffix string, extra int) orphanFixture {
 	t.Helper()
 	repo := kanamepg.New(pool, nil)
 
@@ -99,6 +104,14 @@ func setupOrphanScope(t *testing.T, ctx context.Context, pool *pgxpool.Pool, suf
 		{User: subject, Relation: deadRels[1], Object: objDead},
 	}))
 	require.NoError(t, w.Commit(ctx))
+
+	for i := range extra {
+		u := mustSeedUser(t, ctx, pool, fmt.Sprintf("orph-%d-%s", i, suffix))
+		insertAB(t, ctx, repo, domain.AccessBinding{
+			SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(u),
+			RoleID: sysViewer, ResourceType: "project", ResourceID: string(dead.ID),
+		})
+	}
 
 	// Историческое состояние: строка проекта снята БЕЗ дренажа выдач.
 	_, err = pool.Exec(ctx, `DELETE FROM kaname.projects WHERE id = $1`, string(dead.ID))

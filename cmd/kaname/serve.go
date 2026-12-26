@@ -2532,8 +2532,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// висячими были 145 выдач из 193, и любой правдоподобный порог отказал бы
 	// ровно там, где уборка и нужна. Радиус одного старта ограничен потолком
 	// прогона, каждая область оставляет событие аудита.
-	orphanScopeSweeper := seed.NewOrphanScopeSweeper(kanameRepo, kanamepg.NewOrphanScopeAdapter(pool).ForRelease(buildRevision),
-		seed.OrphanScopeConfig{Logger: logger.With(slog.String("component", "orphan_scope_sweep"))})
+	orphanScopeLogger := logger.With(slog.String("component", "orphan_scope_sweep"))
+	orphanScopeSweeper := newOrphanScopeSweeper(kanameRepo, kanamepg.NewOrphanScopeAdapter(pool).ForRelease(buildRevision),
+		seed.OrphanScopeConfig{Logger: orphanScopeLogger}, publication)
 	// Проход по строкам зеркала, оставшимся БЕЗ РОДИТЕЛЯ (`kacho#2051`).
 	//
 	// Провязан РЯДОМ с уборкой висячих областей и по тем же причинам: обе читают
@@ -2566,25 +2567,35 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// поднимала бы тревогу одинаково там, где арендатор получает отказ, и там,
 	// где перестаёт работать наша собственная проверка (kacho#1821).
 	ruleRefReseed := metricsReg.NewRuleRefReseedRecorder()
-	runMaintenance := func(startupCtx context.Context) error {
-		if err := startupCtx.Err(); err != nil {
+	runMaintenance := func(maintenanceCtx context.Context, atStartup bool) error {
+		if err := maintenanceCtx.Err(); err != nil {
 			return err
 		}
-		if ores, oerr := orphanScopeSweeper.RunOnce(startupCtx); oerr != nil {
-			logger.Warn("orphan-scope sweep failed (scheduled for retry)",
-				slog.Any("err", oerr),
-				slog.Int("scopes_revoked", ores.ScopesRevoked),
-				slog.Int("bindings_revoked", ores.BindingsRevoked))
+		if atStartup {
+			if ores, oerr := orphanScopeSweeper.RunOnce(maintenanceCtx); oerr != nil && maintenanceCtx.Err() == nil {
+				orphanScopeLogger.Warn("orphan-scope sweep failed (scheduled for retry)",
+					slog.Any("err", oerr),
+					slog.Int("scopes_revoked", ores.ScopesRevoked),
+					slog.Int("bindings_revoked", ores.BindingsRevoked))
+			}
+		} else if planned, count, err := orphanScopeSweeper.Plan(maintenanceCtx); err != nil {
+			if maintenanceCtx.Err() == nil {
+				orphanScopeLogger.Warn("orphan-scope census failed (scheduled for retry)", slog.Any("err", err))
+			}
+		} else if planned {
+			orphanScopeLogger.Info("orphan-scope census complete", slog.Int("scopes_scheduled", count))
 		}
 		// Перепись прохода по зеркалу печатается НА ЛЮБОМ исходе, включая чистый:
 		// «сирот ноль» обязано быть отличимо от «проход не состоялся», а строки
 		// журнала у этих двух случаев иначе одинаковы — их нет.
-		if err := startupCtx.Err(); err != nil {
+		if err := maintenanceCtx.Err(); err != nil {
 			return err
 		}
-		if mres, merr := orphanMirrorSweeper.RunOnce(startupCtx); merr != nil {
-			logger.Warn("orphan-mirror sweep failed (scheduled for retry)",
-				slog.Any("err", merr), slog.String("census", mres.Census()))
+		if mres, merr := orphanMirrorSweeper.RunOnce(maintenanceCtx); merr != nil {
+			if maintenanceCtx.Err() == nil {
+				logger.Warn("orphan-mirror sweep failed (scheduled for retry)",
+					slog.Any("err", merr), slog.String("census", mres.Census()))
+			}
 		} else if mres.Executed {
 			logger.Info("orphan-mirror sweep: "+mres.Census(),
 				slog.Int("left_to_owner", len(mres.LeftToOwner)))
@@ -2593,22 +2604,27 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		// включая чистый, и на чистом дереве проход ПРОХОДИТ, а не падает:
 		// проверка, падающая на достижении своей цели, толкает держать сироту
 		// ради зелёного.
-		if err := startupCtx.Err(); err != nil {
+		if err := maintenanceCtx.Err(); err != nil {
 			return err
 		}
-		if dres, derr := danglingProjectMirrorSweeper.RunOnce(startupCtx); derr != nil {
-			logger.Warn("dangling-project-mirror sweep failed (scheduled for retry)",
-				slog.Any("err", derr), slog.String("census", dres.Census()))
+		if dres, derr := danglingProjectMirrorSweeper.RunOnce(maintenanceCtx); derr != nil {
+			if maintenanceCtx.Err() == nil {
+				logger.Warn("dangling-project-mirror sweep failed (scheduled for retry)",
+					slog.Any("err", derr), slog.String("census", dres.Census()))
+			}
 		} else if dres.Executed {
 			logger.Info("dangling-project-mirror sweep: "+dres.Census(),
 				slog.Int("named", len(dres.Named)), slog.Bool("truncated", dres.Truncated))
 		}
-		return startupCtx.Err()
+		return maintenanceCtx.Err()
 	}
+	startupMaintenanceDone := make(chan struct{})
 	startupSeedTask := func(startupCtx context.Context) error {
 		defer close(startupSeedDone)
-		if err := runMaintenance(startupCtx); err != nil {
-			return err
+		maintenanceErr := runMaintenance(startupCtx, true)
+		close(startupMaintenanceDone)
+		if maintenanceErr != nil {
+			return maintenanceErr
 		}
 		// Разность зеркала и живого каталога — ЧИТАЕТСЯ, а не чинится
 		// (kacho#1828). Держателем может быть только чтение: ключ на
@@ -2881,22 +2897,15 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		return nil
 	}, func() error {
 		select {
-		case <-startupSeedDone:
+		case <-startupMaintenanceDone:
 		case <-taskCtx.Done():
 			return nil
 		}
-		tick := time.NewTicker(5 * time.Minute)
+		tick := time.NewTicker(maintenancePollInterval(buildRevision))
 		defer tick.Stop()
-		for {
-			select {
-			case <-taskCtx.Done():
-				return nil
-			case <-tick.C:
-				if err := runMaintenance(taskCtx); err != nil {
-					return err
-				}
-			}
-		}
+		return pollMaintenance(taskCtx, triggerShutdown, tick.C, func(ctx context.Context) error {
+			return runMaintenance(ctx, false)
+		})
 	})
 
 	// Пересчёт ОЧЕРЕДИ глаголов правил (kaname#878) — своя задача, а не шаг

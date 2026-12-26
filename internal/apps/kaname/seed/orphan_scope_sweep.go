@@ -32,7 +32,7 @@ package seed
 // разовом ремонте данных становится неисправимой на месте.
 //
 // Поэтому уборка живёт на стороне Go и зовёт ТОТ ЖЕ путь, что и `Project.Delete`:
-// `shared.RevokeBindingsInScope` → `Writer.EmitFGARelationDelete`.
+// `shared.RevokeOrphanBindingBatch` → `Writer.EmitFGARelationDelete`.
 //
 // ─────────────────────────────────────────────────────────────────────────────
 // ЧТО УБОРКА СУДИТ, А ЧТО НЕ БЕРЁТСЯ СУДИТЬ
@@ -83,8 +83,10 @@ type OrphanScopeClaim struct {
 	OrphanScope
 	Generation string
 	Token      string
+	Failures   int
 }
 
+var ErrOrphanBindingBusy = errors.New("orphan-scope sweep: binding in use")
 var ErrOrphanScopeClaimLost = errors.New("orphan-scope sweep: claim no longer current")
 
 type OrphanScopeStore interface {
@@ -108,7 +110,7 @@ type OrphanScopeConfig struct {
 type OrphanScopeResult struct {
 	// Executed — выполнила ли эта реплика перепись или обработку.
 	Executed bool
-	// ScopesInspected — сколько областей прогон рассмотрел.
+	// ScopesInspected — сколько порций рассмотрено, включая продолжения.
 	ScopesInspected int
 	// ScopesRevoked — по скольким областям выдачи сняты.
 	ScopesRevoked int
@@ -144,13 +146,18 @@ func NewOrphanScopeSweeper(repo kanamerepo.Repository, store OrphanScopeStore, c
 	return &OrphanScopeSweeper{repo: repo, store: store, maxScopes: maxScopes, logger: logger}
 }
 
-// RunOnce publishes a bounded census and drains available scopes. A replica
-// joining an existing pass can immediately process work from that pass.
+// Plan runs independently from retries and from the startup drain.
+func (s *OrphanScopeSweeper) Plan(ctx context.Context) (bool, int, error) {
+	return s.store.PlanOrphanScopes(ctx, s.maxScopes)
+}
+
+// RunOnce publishes a bounded census and processes at most eight pages.
+// Other replicas and the periodic consumer may continue the same work.
 func (s *OrphanScopeSweeper) RunOnce(ctx context.Context) (OrphanScopeResult, error) {
-	planned, count, planErr := s.store.PlanOrphanScopes(ctx, s.maxScopes)
-	res, drainErr := s.drain(ctx)
+	planned, count, planErr := s.Plan(ctx)
+	res, drainErr := s.drain(ctx, min(8, s.maxScopes))
 	res.Executed = planned || res.ScopesInspected > 0
-	res.Truncated = count >= s.maxScopes
+	res.Truncated = res.Truncated || count >= s.maxScopes
 	if res.Executed {
 		s.logger.InfoContext(ctx, "orphan-scope sweep complete",
 			slog.Int("scopes_scheduled", count), slog.Int("scopes_inspected", res.ScopesInspected),
@@ -170,18 +177,18 @@ func (s *OrphanScopeSweeper) RunPending(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if _, err := s.drain(ctx); err != nil && ctx.Err() == nil {
+			if _, err := s.drain(ctx, s.maxScopes); err != nil && ctx.Err() == nil {
 				s.logger.WarnContext(ctx, "orphan-scope retry failed", slog.Any("err", err))
 			}
 		}
 	}
 }
 
-func (s *OrphanScopeSweeper) drain(ctx context.Context) (OrphanScopeResult, error) {
+func (s *OrphanScopeSweeper) drain(ctx context.Context, maxPages int) (OrphanScopeResult, error) {
 	var res OrphanScopeResult
 	var failures int
 	var firstErr error
-	for res.ScopesInspected < s.maxScopes {
+	for res.ScopesInspected < maxPages {
 		claim, err := s.store.ClaimOrphanScope(ctx)
 		if err != nil {
 			return res, errors.Join(firstErr, err)
@@ -191,7 +198,7 @@ func (s *OrphanScopeSweeper) drain(ctx context.Context) (OrphanScopeResult, erro
 		}
 		res.ScopesInspected++
 		sc := claim.OrphanScope
-		bindings, tuples, skipped, rerr := s.revokeScope(ctx, *claim)
+		batch, rerr := s.revokeScope(ctx, *claim)
 		switch {
 		case rerr != nil:
 			if ctx.Err() != nil {
@@ -206,22 +213,30 @@ func (s *OrphanScopeSweeper) drain(ctx context.Context) (OrphanScopeResult, erro
 				slog.String("resource_type", string(sc.ResourceType)),
 				slog.String("resource_id", sc.ResourceID),
 				slog.Any("err", rerr))
-		case skipped:
+		case batch.skipped:
 			res.ScopesSkipped++
 		default:
-			res.ScopesRevoked++
-			res.BindingsRevoked += bindings
-			res.TuplesRetracted += tuples
+			if !batch.more {
+				res.ScopesRevoked++
+			}
+			res.BindingsRevoked += batch.bindings
+			res.TuplesRetracted += batch.tuples
 		}
 	}
 
+	res.Truncated = res.ScopesInspected == maxPages
 	if failures > 0 {
 		return res, fmt.Errorf("orphan-scope sweep: %d scope(s) failed, first: %w", failures, firstErr)
 	}
 	return res, nil
 }
 
-// revokeScope снимает выдачи ОДНОЙ висячей области в одной транзакции.
+type orphanBatch struct {
+	bindings, tuples int
+	more, skipped    bool
+}
+
+// revokeScope снимает одну порцию выдач уже удалённой области.
 //
 // Перепроверка отсутствия строки-владельца идёт ВНУТРИ той же транзакции, что и
 // дренаж, а не по результату переписи снаружи: перепись читает другой снимок, и
@@ -229,31 +244,38 @@ func (s *OrphanScopeSweeper) drain(ctx context.Context) (OrphanScopeResult, erro
 // нечем (идентификаторы не переиспользуются, поэтому «была висячей» — свойство
 // монотонное), но правильность здесь держится оператором базы, а не рассуждением
 // о том, чего не бывает.
-func (s *OrphanScopeSweeper) revokeScope(ctx context.Context, claim OrphanScopeClaim) (bindings, tuples int, skipped bool, err error) {
+func (s *OrphanScopeSweeper) revokeScope(ctx context.Context, claim OrphanScopeClaim) (orphanBatch, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var batch orphanBatch
 	sc := claim.OrphanScope
-	noun, ok := orphanScopeNoun(sc.ResourceType)
-	if !ok {
+	if sc.ResourceType != "project" && sc.ResourceType != "account" {
 		// Вид, чьего владельца iam не читает, до переписи дойти не может; если
 		// дошёл — это расхождение переписи с уборкой, и молчать о нём нельзя.
-		return 0, 0, false, fmt.Errorf("orphan-scope sweep: refusing to judge scope type %q — iam does not own its rows",
+		return orphanBatch{}, fmt.Errorf("orphan-scope sweep: refusing to judge scope type %q — iam does not own its rows",
 			sc.ResourceType)
 	}
 	terr := shared.DoWithInstallationWriteTxVoid(ctx, s.repo, kanamerepo.AuthorityBinding, func(ctx context.Context, w kanamerepo.Writer) error {
 		finisher, ok := w.(interface {
-			CompleteOrphanScope(context.Context, OrphanScopeClaim) error
+			shared.OrphanBindingWriter
+			BoundOrphanScopeWait(context.Context) error
+			CompleteOrphanScope(context.Context, OrphanScopeClaim, bool) error
 		})
 		if !ok {
 			return errors.New("orphan-scope sweep: missing transaction claim check")
+		}
+		if err := finisher.BoundOrphanScopeWait(ctx); err != nil {
+			return err
 		}
 		alive, aerr := orphanScopeStillAlive(ctx, w, sc)
 		if aerr != nil {
 			return aerr
 		}
 		if alive {
-			skipped = true
-			return finisher.CompleteOrphanScope(ctx, claim)
+			batch.skipped = true
+			return finisher.CompleteOrphanScope(ctx, claim, false)
 		}
-		fgaDeletes, revoked, rerr := shared.RevokeBindingsInScope(ctx, w, sc.ResourceType, sc.ResourceID, noun)
+		fgaDeletes, revoked, more, rerr := shared.RevokeOrphanBindingBatch(ctx, finisher, sc.ResourceType, sc.ResourceID, claim.Failures)
 		if rerr != nil {
 			return rerr
 		}
@@ -263,15 +285,19 @@ func (s *OrphanScopeSweeper) revokeScope(ctx context.Context, claim OrphanScopeC
 		// проделанной работе по ведомости значило бы объявить такую уборку
 		// несостоявшейся — ровно там, где она и нужна.
 		if revoked == 0 {
-			skipped = true
-			return finisher.CompleteOrphanScope(ctx, claim)
+			batch.skipped = true
+			return finisher.CompleteOrphanScope(ctx, claim, false)
 		}
-		bindings, tuples = revoked, len(fgaDeletes)
+		batch.bindings, batch.tuples, batch.more = revoked, len(fgaDeletes), more
 		if ferr := w.EmitFGARelationDelete(ctx, fgaDeletes); ferr != nil {
 			return ferr
 		}
+		event := AuditEventOrphanScopeRevoked
+		if more {
+			event = "iam.access_binding.orphan_batch_revoked"
+		}
 		if err := w.EmitAuditEvent(ctx, outboxtypes.AuditEvent{
-			EventType: AuditEventOrphanScopeRevoked,
+			EventType: event,
 			Payload: map[string]any{
 				// Учётки-инициатора у уборки нет by construction: она идёт на старте
 				// процесса, а не по чьему-то запросу. Пустая строка тут — факт, а не
@@ -280,33 +306,20 @@ func (s *OrphanScopeSweeper) revokeScope(ctx context.Context, claim OrphanScopeC
 				"reason":        "scope row absent in iam database (orphan access bindings, issue #810)",
 				"resource_type": string(sc.ResourceType),
 				"resource_id":   sc.ResourceID,
-				"tuples":        tuples,
+				"tuples":        batch.tuples,
+				"bindings":      batch.bindings,
+				"generation":    claim.Generation,
+				"batch":         claim.Token,
 			},
 		}); err != nil {
 			return err
 		}
-		return finisher.CompleteOrphanScope(ctx, claim)
+		return finisher.CompleteOrphanScope(ctx, claim, batch.more)
 	})
 	if terr != nil {
-		return 0, 0, false, terr
+		return orphanBatch{}, terr
 	}
-	if skipped {
-		return 0, 0, true, nil
-	}
-	return bindings, tuples, false, nil
-}
-
-// orphanScopeNoun — отображаемое существительное области для контрактного текста
-// отказа дренажа. Оно же — перечень видов, которые уборка вправе судить.
-func orphanScopeNoun(rt domain.ResourceType) (string, bool) {
-	switch rt {
-	case domain.ResourceType("project"):
-		return "Project", true
-	case domain.ResourceType("account"):
-		return "Account", true
-	default:
-		return "", false
-	}
+	return batch, nil
 }
 
 // orphanScopeStillAlive — жива ли строка-владелец области в ЭТОЙ транзакции.

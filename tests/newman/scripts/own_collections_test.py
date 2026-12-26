@@ -70,8 +70,19 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait/$scenario (" in registration["run"]
     assert "go test -count=1 -timeout=5m -v ./internal/migrations -run '^TestIntegration_IamDropsAreMeasured$'" in registration["run"]
     assert "--- PASS: TestIntegration_IamDropsAreMeasured (" in registration["run"]
+    assert 'go test -count=1 -timeout=5m -v ./cmd/kaname -run "^($pattern)$"' in registration["run"]
+    assert '--- PASS: $probe (' in registration["run"]
+    for probe in ("TestReplicaReadinessRejectsUnknownMigration",
+                  "TestPublishedOrphanScopeSweepRefreshesWriterGeneration",
+                  "TestMaintenancePollChecksMarkersBeforeNextFullInterval",
+                  "TestMaintenancePollStopsCleanlyDuringPass"):
+        assert probe in registration["run"].split("probes=(", 1)[1].split(")", 1)[0].split()
     for name in ("TestBindingRejectionLocksetCancelAcrossAudit",
                  "TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait",
+                 "TestChargePolicyEpochLockSharedBudget",
+                 "TestGen1ServiceAccountDeleteRestagesChangedPopulation",
+                 "TestGroupAdditionRetriesWithReservedFullPolicyCensus",
+                 "TestServiceAccountCreationRetriesWithReservedFullPolicyCensus",
                  "TestRegistrationOwnerBindingRightsBeforeWorker",
                  "TestOrphanScope_01_RevokesDeadScope_LeavesLiveScopeIntact",
                  "TestOrphanScope_02_Idempotent",
@@ -79,6 +90,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "TestInstallationOrphanSweepPreparedStrict",
                  "TestIntegration_CheckLedgerCoversTheLiveSchema",
                  "TestOrphanScopeDistributedRecovery",
+                 "TestOrphanScopeBusyBindingYieldsAndResumesPages",
                  "TestStartupSweepUpgradeWithPendingWork",
                  "TestStartupMirrorCensusCancellationAndIndependentKeys",
                  "TestStartupMirrorCensusCountAndListShareSnapshot",

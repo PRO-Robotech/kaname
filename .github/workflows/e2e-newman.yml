@@ -1704,6 +1704,10 @@ jobs:
           cases=(TestBindingRejectionLocksetBudgetBoundary
                  TestBindingRejectionLocksetCancelAcrossAudit
                  TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait
+                 TestChargePolicyEpochLockSharedBudget
+                 TestGen1ServiceAccountDeleteRestagesChangedPopulation
+                 TestGroupAdditionRetriesWithReservedFullPolicyCensus
+                 TestServiceAccountCreationRetriesWithReservedFullPolicyCensus
                  TestRegistrationOwnerBindingRightsBeforeWorker
                  TestOrphanScope_01_RevokesDeadScope_LeavesLiveScopeIntact
                  TestOrphanScope_02_Idempotent
@@ -1711,6 +1715,7 @@ jobs:
                  TestInstallationOrphanSweepPreparedStrict
                  TestIntegration_CheckLedgerCoversTheLiveSchema
                  TestOrphanScopeDistributedRecovery
+                 TestOrphanScopeBusyBindingYieldsAndResumesPages
                  TestStartupSweepUpgradeWithPendingWork
                  TestStartupMirrorCensusCancellationAndIndependentKeys
                  TestStartupMirrorCensusCountAndListShareSnapshot
@@ -1756,6 +1761,17 @@ jobs:
           log="$RUNNER_TEMP/kaname-dropguard.log"
           go test -count=1 -timeout=5m -v ./internal/migrations -run '^TestIntegration_IamDropsAreMeasured$' | tee "$log"
           grep -Fq -- '--- PASS: TestIntegration_IamDropsAreMeasured (' "$log"
+          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          probes=(TestReplicaReadinessRejectsUnknownMigration
+                  TestPublishedOrphanScopeSweepRefreshesWriterGeneration
+                  TestMaintenancePollChecksMarkersBeforeNextFullInterval
+                  TestMaintenancePollStopsCleanlyDuringPass)
+          pattern=$(IFS='|'; echo "${probes[*]}")
+          log="$RUNNER_TEMP/kaname-entry-readiness.log"
+          go test -count=1 -timeout=5m -v ./cmd/kaname -run "^($pattern)$" | tee "$log"
+          for probe in "${probes[@]}"; do
+            grep -Fq -- "--- PASS: $probe (" "$log"
+          done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 
       # На короткой половине запускаем управляемое пересечение записи и

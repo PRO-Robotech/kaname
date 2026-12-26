@@ -126,49 +126,84 @@ func RevokeBindingsInScope(
 				ScopeBindingRevokeMaxPasses*ScopeBindingRevokePageSize,
 				lowerASCII(displayNoun))
 		}
-		bindings, _, err := w.AccessBindings().ListByScope(
-			ctx, resourceType, resourceID,
-			abrepo.PageFilter{PageSize: ScopeBindingRevokePageSize},
-		)
+		deletes, count, _, err := revokeScopePage(ctx, w, resourceType, resourceID, ScopeBindingRevokePageSize, w.AdvisoryXactLock)
 		if err != nil {
-			return nil, 0, mapPreparedBodyError(ctx, err)
+			return nil, 0, err
 		}
-		if len(bindings) == 0 {
+		if count == 0 {
 			break
 		}
-		sort.Slice(bindings, func(i, j int) bool { return bindings[i].ID < bindings[j].ID })
-		for _, b := range bindings {
-			// Замки снятия до чтения ведомости — см. шапку файла.
-			if lerr := w.AdvisoryXactLock(ctx, string(b.ID)); lerr != nil {
-				return nil, 0, mapPreparedBodyError(ctx, lerr)
-			}
-			if _, gerr := w.AccessBindingsW().GetForDeactivation(ctx, b.ID); gerr != nil {
-				return nil, 0, mapPreparedBodyError(ctx, gerr)
-			}
-			stored, serr := w.AccessBindings().SelectEmittedTuples(ctx, b.ID)
-			if serr != nil {
-				return nil, 0, mapPreparedBodyError(ctx, serr)
-			}
-			for _, tp := range stored {
-				fgaDeletes = append(fgaDeletes, outboxtypes.RelationTuple{
-					User: tp.User, Relation: tp.Relation, Object: tp.Object,
-				})
-			}
-			if derr := w.AccessBindingsW().Delete(ctx, b.ID); derr != nil {
-				return nil, 0, mapPreparedBodyError(ctx, derr)
-			}
-			// Отзыв того, что на ОБЪЕКТЕ выдачи материализовали ДРУГИЕ выдачи
-			// (собственническая `*.*` области над iam.accessBinding), — событием
-			// снятия в той же транзакции, дословно как `AccessBinding.Delete`.
-			// Ведомость выше снимает лишь выпущенное САМОЙ выдачей; без события
-			// право на объект выдачи переживало её (kaname#665).
-			if rerr := w.EmitReconcileEvent(ctx, ReconcileEventDelete, "iam.accessBinding", string(b.ID)); rerr != nil {
-				return nil, 0, mapPreparedBodyError(ctx, rerr)
-			}
-			revoked++
-		}
+		fgaDeletes = append(fgaDeletes, deletes...)
+		revoked += count
 	}
 	return fgaDeletes, revoked, nil
+}
+
+// OrphanBindingBatchSize bounds the write transaction for an already absent
+// scope. A live scope must still be drained atomically before its deletion.
+const OrphanBindingBatchSize = 8
+
+type OrphanBindingWriter interface {
+	kanamerepo.Writer
+	TryOrphanBindingLock(context.Context, string) error
+}
+
+// RevokeOrphanBindingBatch shares the removal protocol with live deletes but
+// yields busy bindings and leaves the continuation to the durable queue.
+func RevokeOrphanBindingBatch(ctx context.Context, w OrphanBindingWriter, resourceType domain.ResourceType, resourceID string,
+	failures int,
+) ([]outboxtypes.RelationTuple, int, bool, error) {
+	// Isolate a single grant after repeated failures instead of extending
+	// the transaction deadline. A committed page restores normal width.
+	size := int32(OrphanBindingBatchSize)
+	if failures >= 3 {
+		size = 1
+	}
+	return revokeScopePage(ctx, w, resourceType, resourceID, size, w.TryOrphanBindingLock)
+}
+
+func revokeScopePage(ctx context.Context, w kanamerepo.Writer, resourceType domain.ResourceType, resourceID string,
+	size int32, lock func(context.Context, string) error,
+) ([]outboxtypes.RelationTuple, int, bool, error) {
+	var fgaDeletes []outboxtypes.RelationTuple
+	bindings, next, err := w.AccessBindings().ListByScope(
+		ctx, resourceType, resourceID,
+		abrepo.PageFilter{PageSize: size},
+	)
+	if err != nil {
+		return nil, 0, false, mapPreparedBodyError(ctx, err)
+	}
+	sort.Slice(bindings, func(i, j int) bool { return bindings[i].ID < bindings[j].ID })
+	for _, b := range bindings {
+		// Замки снятия до чтения ведомости — см. шапку файла.
+		if lerr := lock(ctx, string(b.ID)); lerr != nil {
+			return nil, 0, false, mapPreparedBodyError(ctx, lerr)
+		}
+		if _, gerr := w.AccessBindingsW().GetForDeactivation(ctx, b.ID); gerr != nil {
+			return nil, 0, false, mapPreparedBodyError(ctx, gerr)
+		}
+		stored, serr := w.AccessBindings().SelectEmittedTuples(ctx, b.ID)
+		if serr != nil {
+			return nil, 0, false, mapPreparedBodyError(ctx, serr)
+		}
+		for _, tp := range stored {
+			fgaDeletes = append(fgaDeletes, outboxtypes.RelationTuple{
+				User: tp.User, Relation: tp.Relation, Object: tp.Object,
+			})
+		}
+		if derr := w.AccessBindingsW().Delete(ctx, b.ID); derr != nil {
+			return nil, 0, false, mapPreparedBodyError(ctx, derr)
+		}
+		// Отзыв того, что на ОБЪЕКТЕ выдачи материализовали ДРУГИЕ выдачи
+		// (собственническая `*.*` области над iam.accessBinding), — событием
+		// снятия в той же транзакции, дословно как `AccessBinding.Delete`.
+		// Ведомость выше снимает лишь выпущенное САМОЙ выдачей; без события
+		// право на объект выдачи переживало её (kaname#665).
+		if rerr := w.EmitReconcileEvent(ctx, ReconcileEventDelete, "iam.accessBinding", string(b.ID)); rerr != nil {
+			return nil, 0, false, mapPreparedBodyError(ctx, rerr)
+		}
+	}
+	return fgaDeletes, len(bindings), next != "", nil
 }
 
 // lowerASCII опускает первую букву существительного для хвоста сообщения

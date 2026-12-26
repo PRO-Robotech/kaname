@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -163,6 +164,107 @@ func TestOrphanScopeDistributedRecovery(t *testing.T) {
 		check(id, 0)
 	}
 	for _, p := range []*pgxpool.Pool{one.runtime, two.runtime, three.runtime} {
+		authorityWaitReleased(t, p)
+	}
+}
+
+func TestOrphanScopeBusyBindingYieldsAndResumesPages(t *testing.T) {
+	r := writerProtocolRig(t)
+	const size = shared.OrphanBindingBatchSize
+	busy := setupOrphanScopeWithExtra(t, r.ctx, r.admin, "busy", 2*size)
+	other := setupOrphanScope(t, r.ctx, r.admin, "free")
+	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+	one, two := identityLifecycleSingle(t, r), identityLifecycleSingle(t, r)
+	queue := kanamepg.NewOrphanScopeAdapter(one.runtime).ForRelease("pages")
+	peer := kanamepg.NewOrphanScopeAdapter(two.runtime).ForRelease("pages")
+	once := seed.OrphanScopeConfig{MaxScopesPerRun: 1}
+	first := seed.NewOrphanScopeSweeper(one.repo, queue, once)
+	second := seed.NewOrphanScopeSweeper(two.repo, peer, once)
+	ctx, cancel := context.WithTimeout(r.ctx, 25*time.Second)
+	defer cancel()
+	ran, n, err := queue.PlanOrphanScopes(ctx, 2)
+	require.NoError(t, err)
+	require.True(t, ran)
+	require.Equal(t, 2, n)
+	ready := func() {
+		t.Helper()
+		tag, err := r.admin.Exec(ctx, `UPDATE kaname.orphan_scope_work SET available_at=clock_timestamp()-interval '1 minute'
+			WHERE resource_id=$1 AND lease_token IS NULL`, string(busy.dead))
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+	}
+	check := func(left, pages, completed int) {
+		t.Helper()
+		var remaining, batches, finals, bindings, distinctBatches, generations int
+		require.NoError(t, r.admin.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM kaname.access_bindings WHERE resource_type='project' AND resource_id=$1),
+			count(*) FILTER (WHERE event_type='iam.access_binding.orphan_batch_revoked'),
+			count(*) FILTER (WHERE event_type=$2), coalesce(sum((event_payload->>'bindings')::int),0),
+			count(DISTINCT event_payload->>'batch'), count(DISTINCT event_payload->>'generation')
+			FROM kaname.audit_outbox WHERE event_payload->>'resource_id'=$1
+			AND event_type IN ('iam.access_binding.orphan_batch_revoked',$2)`, string(busy.dead), seed.AuditEventOrphanScopeRevoked).
+			Scan(&remaining, &batches, &finals, &bindings, &distinctBatches, &generations))
+		require.Equal(t, left, remaining)
+		require.Equal(t, pages, batches)
+		require.Equal(t, completed, finals)
+		require.Equal(t, 2*size+1-left, bindings)
+		require.Equal(t, pages+completed, distinctBatches)
+		require.Equal(t, min(1, pages+completed), generations)
+		require.Equal(t, 1, bindingRowCount(t, ctx, r.admin, busy.bLive))
+	}
+	for i, lock := range []string{
+		`SELECT pg_advisory_xact_lock(hashtext($1))`,
+		`SELECT id FROM kaname.access_bindings WHERE id=$1 FOR KEY SHARE`,
+	} {
+		ready()
+		frozen, err := r.admin.Begin(ctx)
+		require.NoError(t, err)
+		defer frozen.Rollback(context.Background())
+		tag, err := frozen.Exec(ctx, lock, string(busy.bDead))
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+		// The blocked binding may sort after other members of this page.
+		// No partial revocation, audit or outbox can escape its rollback.
+		window, stop := context.WithTimeout(ctx, 1500*time.Millisecond)
+		result, err := first.RunOnce(window)
+		require.Error(t, err)
+		require.NoError(t, window.Err())
+		stop()
+		require.Zero(t, result.BindingsRevoked)
+		authorityWaitReleased(t, one.runtime)
+		check(2*size+1, 0, 0)
+		require.Zero(t, countFGAOutbox(t, ctx, r.admin, "fga.tuple.delete", busy.objDead))
+		if i == 0 {
+			// The key is still held. Another replica must commit an unrelated
+			// real withdrawal through the same installation authority.
+			result, err = second.RunOnce(ctx)
+			require.NoError(t, err)
+			require.Equal(t, 1, result.ScopesRevoked)
+			require.Zero(t, bindingRowCount(t, ctx, r.admin, other.bDead))
+			require.Equal(t, 1, countFGAOutbox(t, ctx, r.admin, "fga.tuple.delete", other.objDead))
+		}
+		require.NoError(t, frozen.Rollback(ctx))
+	}
+	// A further transient failure reduces the next attempt to one grant.
+	// The subsequent worker must regain full batch size after progress.
+	tag, err := r.admin.Exec(ctx, `UPDATE kaname.orphan_scope_work SET failures=failures+1
+		WHERE resource_id=$1 AND failures=2`, string(busy.dead))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	ready()
+	for i, worker := range []*seed.OrphanScopeSweeper{second, first, second} {
+		result, err := worker.RunOnce(ctx)
+		require.NoError(t, err)
+		require.Equal(t, []int{1, size, size}[i], result.BindingsRevoked)
+		final := i / 2
+		require.Equal(t, final, result.ScopesRevoked)
+		check((2-i)*size, min(i+1, 2), final)
+	}
+	claim, err := queue.ClaimOrphanScope(ctx)
+	require.NoError(t, err)
+	require.Nil(t, claim)
+	require.Equal(t, 1, countFGAOutbox(t, ctx, r.admin, "fga.tuple.delete", busy.objDead))
+	for _, p := range []*pgxpool.Pool{one.runtime, two.runtime} {
 		authorityWaitReleased(t, p)
 	}
 }

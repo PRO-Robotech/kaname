@@ -7,7 +7,7 @@ package pg
 //
 // Ведёт общую очередь и перепроверку областей, чьей
 // строки-владельца в базе iam нет. Снятие выдач сюда не попадает by construction:
-// оно идёт через `shared.RevokeBindingsInScope` → `Writer.EmitFGARelationDelete`,
+// оно идёт через `shared.RevokeOrphanBindingBatch` → `Writer.EmitFGARelationDelete`,
 // то есть тем же путём, что и `Project.Delete`. Второй экземпляр этой логики —
 // хоть на Go, хоть на SQL — разошёлся бы с первым молча.
 
@@ -17,12 +17,33 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
+
+// Bound all waits inside the installation writer, including a row held by a
+// forwarder without an advisory lock. Respect a stricter connection policy.
+func (w *installationWriteTx) BoundOrphanScopeWait(ctx context.Context) error {
+	_, err := w.tx.Exec(ctx, `SELECT set_config('lock_timeout',
+		(SELECT least(coalesce(nullif(setting::int,0),50),50)::text
+		 FROM pg_settings WHERE name='lock_timeout'),true)`)
+	return err
+}
+
+// Use the existing binding lock namespace. A busy binding yields the
+// entire batch before any further work or attempt to lock its queue row.
+func (w *installationWriteTx) TryOrphanBindingLock(ctx context.Context, id string) error {
+	var acquired bool
+	if err := w.tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtext($1))`, id).Scan(&acquired); err != nil {
+		return err
+	}
+	if !acquired {
+		return seed.ErrOrphanBindingBusy
+	}
+	return nil
+}
 
 // BindingScopeExists доступен только уборке в пишущей транзакции установки.
 // Проверяем тот же физический источник, что и при переписи.
@@ -72,7 +93,7 @@ func (a OrphanScopeAdapter) ForRelease(revision string) *OrphanScopeAdapter {
 // ресурса нет. `cluster` таблицы-владельца не имеет вовсе, а межсервисный вид
 // принадлежит чужому владельцу, и объявить его отсутствующим по своей базе
 // нельзя. Перечень закрыт ЗДЕСЬ и продублирован разбором в `seed`
-// (`orphanScopeNoun`), который отказывает на неизвестном виде вслух: перепись и
+// (`revokeScope`), который отказывает на неизвестном виде вслух: перепись и
 // уборка обязаны сходиться, а расхождение обязано быть слышно.
 //
 // Порядок детерминирован (тип, затем идентификатор), чтобы потолок прогона
@@ -129,8 +150,8 @@ func (a *OrphanScopeAdapter) ClaimOrphanScope(ctx context.Context) (*seed.Orphan
 	UPDATE kaname.orphan_scope_work w SET lease_token=gen_random_uuid(),
 		available_at=clock_timestamp()+interval '30 seconds'
 	FROM candidate c WHERE (w.resource_type,w.resource_id)=(c.resource_type,c.resource_id)
-	RETURNING w.resource_type,w.resource_id,w.generation::text,w.lease_token::text`).
-		Scan(&claim.ResourceType, &claim.ResourceID, &claim.Generation, &claim.Token)
+	RETURNING w.resource_type,w.resource_id,w.generation::text,w.lease_token::text,w.failures`).
+		Scan(&claim.ResourceType, &claim.ResourceID, &claim.Generation, &claim.Token, &claim.Failures)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -160,14 +181,23 @@ func (a *OrphanScopeAdapter) DeferOrphanScope(ctx context.Context, claim seed.Or
 
 // This is the final write of the installation transaction. Check the lease
 // after waiting for the row. A stale claim rolls back grants, audit and outbox.
-func (w *installationWriteTx) CompleteOrphanScope(ctx context.Context, claim seed.OrphanScopeClaim) error {
+func (w *installationWriteTx) CompleteOrphanScope(ctx context.Context, claim seed.OrphanScopeClaim, more bool) error {
 	args := []any{claim.ResourceType, claim.ResourceID, claim.Generation, claim.Token}
 	const target = ` FROM kaname.orphan_scope_work WHERE resource_type=$1 AND resource_id=$2
 		AND generation=$3::uuid AND lease_token=$4::uuid`
-	if _, err := w.tx.Exec(ctx, `SELECT 1`+target+` FOR UPDATE`, args...); err != nil {
+	if _, err := w.tx.Exec(ctx, `SELECT 1`+target+` FOR UPDATE NOWAIT`, args...); err != nil {
 		return err
 	}
-	tag, err := w.tx.Exec(ctx, `DELETE`+target+` AND available_at>clock_timestamp()`, args...)
+	finish := `DELETE` + target
+	if more {
+		// A completed page goes to the back of the ready queue. Its token
+		// can no longer apply work or defer the next page, even after a
+		// lost reply to COMMIT.
+		finish = `UPDATE kaname.orphan_scope_work SET failures=0,lease_token=NULL,
+			available_at=clock_timestamp() WHERE resource_type=$1 AND resource_id=$2
+			AND generation=$3::uuid AND lease_token=$4::uuid`
+	}
+	tag, err := w.tx.Exec(ctx, finish+` AND available_at>clock_timestamp()`, args...)
 	if err != nil {
 		return err
 	}
