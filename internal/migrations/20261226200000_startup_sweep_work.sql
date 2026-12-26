@@ -58,7 +58,8 @@ $work$;
 
 -- +goose Down
 SET LOCAL lock_timeout = '10s';
-LOCK TABLE kaname.orphan_scope_work IN ACCESS EXCLUSIVE MODE;
+-- Match the planner's schedule → work order even when it is still running.
+LOCK TABLE kaname.startup_sweep_schedule, kaname.orphan_scope_work IN ACCESS EXCLUSIVE MODE;
 -- +goose StatementBegin
 DO $pending$
 BEGIN
