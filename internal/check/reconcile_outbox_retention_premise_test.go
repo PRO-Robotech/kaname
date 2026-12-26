@@ -18,7 +18,7 @@ package check
 // (`internal/check/drain_order_declared_test.go`), а не здесь. Поэтому её
 // уборщик проще — он снимает доставленную строку по возрасту и ничего не щадит.
 //
-// Это законно ровно пока верна ПРЕДПОСЫЛКА: над очередями iam нет ни одного
+// Это законно ровно пока верна ПРЕДПОСЫЛКА: над очередью сверки нет
 // оживителя отравленных строк. «Сегодня оживителя нет» — факт о дереве, а не
 // свойство замысла, и он вправе перестать быть верным. Предпосылку и стережёт
 // этот гейт.
@@ -39,6 +39,8 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -51,8 +53,7 @@ import (
 const reconcileOutboxTable = "resource_reconcile_outbox"
 
 // redriveConstructors — конструкторы оживителя отравленных строк из общей
-// библиотеки очередей. Гейт судит МЕСТО ПОСТРОЕНИЯ, а не вызов прохода: имя
-// таблицы называется здесь, в конфигурации, и только здесь его видно.
+// библиотеки очередей. Гейт читает имя таблицы из конфигурации конструктора.
 var redriveConstructors = map[string]bool{"New": true, "NewRedriveOnly": true}
 
 // TestReconcileOutboxRetentionPremiseHolds — ни один оживитель отравленных строк
@@ -107,17 +108,8 @@ func TestReconcileOutboxRetentionPremiseHolds(t *testing.T) {
 	if filesRead == 0 {
 		t.Fatalf("обход пуст: в индексе %s ноль прод-файлов Go — вердикт беспредметен", iamTreeRel)
 	}
-	// Разбор обязан УМЕТЬ узнавать оживителя. Ноль мест построения означал бы,
-	// что признак разъехался с кодом, — и молчание гейта означало бы слепоту, а
-	// не отсутствие предмета. Законный близнец в дереве есть: оживитель очереди
-	// писем.
-	if len(sites) == 0 {
-		t.Fatal("мест построения оживителя не найдено ни одного — признак разъехался с кодом. " +
-			"В дереве службы такой оживитель ЕСТЬ (очередь писем), значит ноль здесь означает слепоту")
-	}
-	if len(overOthers) == 0 {
-		t.Fatal("законный близнец не найден: оживитель над СОСЕДНЕЙ очередью обязан быть виден разбору " +
-			"и обязан молчать — без него «над очередью сверки ноль» ничего не доказывает")
+	if !hasInviteMailRedrive(sites) {
+		t.Fatal("разбор должен видеть возврат отравленных строк соседней очереди kaname.invite_mail_outbox")
 	}
 
 	if len(overThisQueue) != 0 {
@@ -138,18 +130,26 @@ func TestReconcileOutboxRetentionPremiseHolds(t *testing.T) {
 	}
 }
 
-// redriveSite — одно место построения оживителя и таблица, которую оно назвало.
+// redriveSite — точка возврата отравленных строк и имя её таблицы.
 type redriveSite struct {
 	where string
 	table string
 }
 
-// redriveSitesOfTree — разбор мест построения оживителя по прод-дереву.
+func hasInviteMailRedrive(sites []redriveSite) bool {
+	for _, site := range sites {
+		if site.table == "kaname.invite_mail_outbox" || site.table == "clients.InviteMailTable" {
+			return true
+		}
+	}
+	return false
+}
+
+// redriveSitesOfTree — разбор возврата отравленных строк по прод-дереву.
 //
-// Таблица берётся из поля `Table` конфигурации построения. Значение бывает
-// литералом либо ИМЕНЕМ КОНСТАНТЫ (`clients.InviteMailTable`) — обе формы
-// законны и обе распознаются: форма, о которой разбор не знает, дала бы не
-// красное и не зелёное, а молчание.
+// Таблица берётся из поля `Table` конструктора общей библиотеки либо из
+// исполняемого `UPDATE`, сбрасывающего счётчик попыток. Новый обработчик почты
+// возвращает строку к первой попытке серии внутри транзакции получения.
 func redriveSitesOfTree(root string, files []string) ([]redriveSite, int, error) {
 	fset := token.NewFileSet()
 	var out []redriveSite
@@ -173,23 +173,57 @@ func redriveSitesOfTree(root string, files []string) ([]redriveSite, int, error)
 			if !ok {
 				return true
 			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || !redriveConstructors[sel.Sel.Name] {
-				return true
+			if table, ok := redriveTableOf(call); ok {
+				out = append(out, redriveSite{
+					where: rel + ":" + strconv.Itoa(fset.Position(call.Pos()).Line),
+					table: table,
+				})
 			}
-			pkg, ok := sel.X.(*ast.Ident)
-			if !ok || pkg.Name != "reconciler" {
-				return true
-			}
-			out = append(out, redriveSite{
-				where: rel + ":" + fset.Position(call.Pos()).String()[strings.LastIndex(
-					fset.Position(call.Pos()).String(), ":")+1:],
-				table: tableArgOf(call),
-			})
 			return true
 		})
 	}
 	return out, read, nil
+}
+
+// These UPDATE shapes cover a direct reset and a new series after the attempt
+// cap. An increment or text mentioning an UPDATE does not requeue a row.
+var redriveResetSQL = regexp.MustCompile(`(?is)^\s*UPDATE\s+(?:ONLY\s+)?([a-z_][\w.]*)\s+(?:AS\s+[a-z_]\w*\s+)?` +
+	`SET\s+attempt_count\s*=\s*(?:0|` +
+	`CASE\s+WHEN\s+attempt_count\s*>=\s*\$\d+\s+THEN\s+1\s+ELSE\s+attempt_count\s*\+\s*1\s+END)\s*` +
+	`(?:[,;]|WHERE\b|RETURNING\b|$)`)
+
+func redriveTableOf(call *ast.CallExpr) (string, bool) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return "", false
+	}
+	if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "reconciler" && redriveConstructors[sel.Sel.Name] {
+		return tableArgOf(call), true
+	}
+	switch sel.Sel.Name {
+	case "Exec", "Query", "QueryRow", "ExecContext", "QueryContext", "QueryRowContext":
+	default:
+		return "", false
+	}
+	if len(call.Args) == 0 {
+		return "", false
+	}
+	query, ok := call.Args[0].(*ast.BasicLit)
+	if !ok && len(call.Args) > 1 {
+		// pgx and database/sql's *Context methods take the context first.
+		query, ok = call.Args[1].(*ast.BasicLit)
+	}
+	if !ok || query.Kind != token.STRING {
+		return "", false
+	}
+	sql, err := strconv.Unquote(query.Value)
+	if err != nil {
+		return "", false
+	}
+	if match := redriveResetSQL.FindStringSubmatch(sql); match != nil {
+		return strings.ToLower(match[1]), true
+	}
+	return "", false
 }
 
 // tableArgOf — значение поля `Table` в конфигурации построения; пустая строка,

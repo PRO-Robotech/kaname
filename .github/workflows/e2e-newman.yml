@@ -1648,7 +1648,7 @@ jobs:
 
   # Одна сборка на ревизию для обеих половин own и четырёх профилей оператора.
   operator-images:
-    needs: changes
+    needs: [changes]
     if: ${{ !cancelled() && (inputs.operator_only || (needs.changes.result == 'success' && (needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'operator-images')))) }}
     uses: ./.github/workflows/kaname-operator-images.yml
 
@@ -1824,6 +1824,9 @@ jobs:
           for phase in stale-success stale-failure expired generation token cancelled lost-reply; do
             grep -Fq -- "--- PASS: TestLeasedAuditRejectsStaleResultsAndReplaysByEventID/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
           done
+          verify_delivery ./internal/repo/kaname/pg/invite_mail_outbox fifo \
+            TestInviteMailEmitOrdersAllKindsBeforeAllocatingID \
+            TestInviteMailEmitCancellationAndRollbackReleaseRecipient
           verify_delivery ./internal/clients mail \
             TestLeasedInviteMailHandoffAndClaimRecovery \
             TestLeasedInviteMailSenderDoesNotHoldConnection \

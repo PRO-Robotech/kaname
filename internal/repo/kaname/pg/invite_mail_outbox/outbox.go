@@ -98,10 +98,7 @@ func EmitTx(ctx context.Context, tx pgx.Tx, userID, accountID, to, loginURL stri
 	if loginURL != "" {
 		payload["login_url"] = loginURL
 	}
-	if err := outbox.Emit(ctx, tx, Table, kind, userID, EventSend, payload); err != nil {
-		return fmt.Errorf("invite_mail_outbox: emit %s: %w", EventSend, err)
-	}
-	return nil
+	return emit(ctx, tx, kind, userID, EventSend, payload)
 }
 
 // EmitRecoveryTx кладёт намерение отправить письмо восстановления на
@@ -138,10 +135,7 @@ func EmitRecoveryTx(ctx context.Context, tx pgx.Tx, userID, accountID, to, code 
 		"code":               code,
 		"code_valid_minutes": minutes,
 	}
-	if err := outbox.Emit(ctx, tx, Table, recoveryKind, userID, EventRecoverySend, payload); err != nil {
-		return fmt.Errorf("invite_mail_outbox: emit %s: %w", EventRecoverySend, err)
-	}
-	return nil
+	return emit(ctx, tx, recoveryKind, userID, EventRecoverySend, payload)
 }
 
 // EmitVerificationTx кладёт намерение отправить письмо подтверждения адреса на
@@ -179,10 +173,7 @@ func EmitVerificationTx(ctx context.Context, tx pgx.Tx, userID, accountID, to, c
 		"code":               code,
 		"code_valid_minutes": minutes,
 	}
-	if err := outbox.Emit(ctx, tx, Table, verificationKind, userID, EventVerificationSend, payload); err != nil {
-		return fmt.Errorf("invite_mail_outbox: emit %s: %w", EventVerificationSend, err)
-	}
-	return nil
+	return emit(ctx, tx, verificationKind, userID, EventVerificationSend, payload)
 }
 
 // EmitEmailChangeTx кладёт намерение отправить письмо с кодом смены адреса на
@@ -219,10 +210,7 @@ func EmitEmailChangeTx(ctx context.Context, tx pgx.Tx, userID, accountID, to, co
 		"code":               code,
 		"code_valid_minutes": minutes,
 	}
-	if err := outbox.Emit(ctx, tx, Table, emailChangeKind, userID, EventEmailChangeSend, payload); err != nil {
-		return fmt.Errorf("invite_mail_outbox: emit %s: %w", EventEmailChangeSend, err)
-	}
-	return nil
+	return emit(ctx, tx, emailChangeKind, userID, EventEmailChangeSend, payload)
 }
 
 // EmitEmailChangedTx кладёт намерение уведомить ПРЕЖНИЙ адрес о смене на
@@ -250,8 +238,20 @@ func EmitEmailChangedTx(ctx context.Context, tx pgx.Tx, userID, accountID, to st
 		"user_id":    userID,
 		"changed_at": changedAt.UTC().Truncate(time.Second).Format(time.RFC3339),
 	}
-	if err := outbox.Emit(ctx, tx, Table, emailChangedKind, userID, EventEmailChangedSend, payload); err != nil {
-		return fmt.Errorf("invite_mail_outbox: emit %s: %w", EventEmailChangedSend, err)
+	return emit(ctx, tx, emailChangedKind, userID, EventEmailChangedSend, payload)
+}
+
+// Take the recipient's transaction lock before INSERT assigns the queue id.
+// This makes id order agree with commit order within that recipient even when
+// independent APIs (such as invitation resend and recovery) share the queue.
+// Each write transaction produces mail for one user id, including address
+// changes where the transport address differs. Delivery does not take this lock.
+func emit(ctx context.Context, tx pgx.Tx, kind, userID, eventType string, payload map[string]any) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('kaname.invite_mail_outbox:' || $1::text, 0))`, userID); err != nil {
+		return fmt.Errorf("invite_mail_outbox: emit %s: lock recipient order: %w", eventType, err)
+	}
+	if err := outbox.Emit(ctx, tx, Table, kind, userID, eventType, payload); err != nil {
+		return fmt.Errorf("invite_mail_outbox: emit %s: %w", eventType, err)
 	}
 	return nil
 }
