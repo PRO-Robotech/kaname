@@ -1710,6 +1710,15 @@ jobs:
           for pass in converge sweep; do
             grep -Fq -- "--- PASS: TestBindingStageConvergesAfterConcurrentRegistrations/$pass " "$log"
           done
+          log="$RUNNER_TEMP/kaname-selector-verbs.log"
+          go test -count=1 -timeout=4m -v ./internal/apps/kaname/seed ./internal/repo/kaname/pg \
+            -run '^TestSelectorVerbs' | tee "$log"
+          for name in ReplicasClaimDistinctRolesAndRecover ReenqueueFencesOldAttempt \
+            RecoversCommittedAttemptWithLostReply RechecksRoleAfterProjection BusyRoleDoesNotHoldAdmission \
+            LostBackendRollsBackProjectionAndReceipt UpgradeKeepsPendingAndGrantsRuntime; do
+            grep -Fq -- "--- PASS: TestSelectorVerbsQueue_$name (" "$log"
+          done
+          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 
       - name: распределение заданий и защита от потерь в PostgreSQL 16
         if: matrix.half == 'keys'
@@ -1727,7 +1736,8 @@ jobs:
           go test -short -count=1 -v ./cmd/kaname -run '^TestActiveActiveInventoryCoversRuntimeWiring$' \
             | tee "$RUNNER_TEMP/kaname-active-active-inventory.log"
           grep -Fq -- '--- PASS: TestActiveActiveInventoryCoversRuntimeWiring (' "$RUNNER_TEMP/kaname-active-active-inventory.log"
-          cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive TestRoleGen1EnrolledWriterPublicCreateUpdate
+          cases=(TestBindingWorkActiveActive TestBindingWorkersActiveActive TestBindingStartupSharesRecentCensus
+                 TestRoleGen1EnrolledWriterPublicCreateUpdate
                  TestBindingClaimFencesApplication TestBindingClaimMigrationRoundTrip
                  TestBindingCreationWaitsForBothPasses TestBindingCreationReceiptMatchesExactCompletedWorkerEvent
                  TestBindingCompletionCoversOnlyCommittedRange TestBindingObservationsUpgradeGrants
@@ -1749,8 +1759,9 @@ jobs:
                  TestBindingPublicationDeltaKeepsIndependentProjectCensuses TestBindingPublicationDeltaCombinesRegistrationsAndPublications
                  TestBindingPublicationDeltaRefusesMissingEpochRecord TestBindingPublicationDeltaRefusesChangedSharedGroupFootprint
                  TestBindingLocalEpochAllowsIndependentRegistrationBeforeApply TestBindingLocalEpochProtectsAbsentRegistrationDependency
+                 TestBindingLocalEpochAcceptsRegistrationAtFirstLock
                  TestBindingLocalEpochRestagesOrdinaryPermissionChange TestBindingLocalEpochPreservesLegacyApplyProtocol
-                 TestBindingLocalEpochDowngradeBetweenSnapshotAndApply
+                 TestBindingLocalEpochDowngradeBetweenSnapshotAndApply TestBindingLocalEpochDowngradeRebaseBetweenSnapshotAndApply
                  TestOAuthQuotaActiveActive TestOAuthQuotaRefundAndCleanup
                  TestOAuthQuotaCancellationAndRecovery TestOAuthQuotaMigrationAndRuntime
                  TestOAuthQuotaCapacityBoundsSharedPoolWait TestOAuthQuotaCapacityPreservesIndependentKeysAndSettlements

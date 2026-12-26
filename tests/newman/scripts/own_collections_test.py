@@ -56,10 +56,24 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         assert not step.get("continue-on-error")
         return step
 
+    verbs = required("TestSelectorVerbsQueue_$name")
+    assert verbs["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
+    assert "./internal/apps/kaname/seed ./internal/repo/kaname/pg" in verbs["run"]
+    assert "-run '^TestSelectorVerbs'" in verbs["run"] and "'--- SKIP:'" in verbs["run"]
+    for name in ("ReplicasClaimDistinctRolesAndRecover", "ReenqueueFencesOldAttempt",
+                 "RecoversCommittedAttemptWithLostReply", "RechecksRoleAfterProjection",
+                 "BusyRoleDoesNotHoldAdmission", "LostBackendRollsBackProjectionAndReceipt",
+                 "UpgradeKeepsPendingAndGrantsRuntime"):
+        assert name in verbs["run"]
     postgres = required("TestBindingWorkersActiveActive")
     assert postgres["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "TestBindingInventoryProjectWithPendingUsers" in postgres["run"]
     for name in ("TestActiveActiveInventoryCoversRuntimeWiring", "TestBindingCompletionCoversOnlyCommittedRange",
+                 "TestBindingStartupSharesRecentCensus", "TestBindingLocalEpochAcceptsRegistrationAtFirstLock",
+                 "TestBindingLocalEpochDowngradeRebaseBetweenSnapshotAndApply",
+                 "TestBindingLocalEpochDowngradeBetweenSnapshotAndApply", "TestBindingLocalEpochRestagesOrdinaryPermissionChange",
+                 "TestBindingLocalEpochAllowsIndependentRegistrationBeforeApply", "TestBindingLocalEpochProtectsAbsentRegistrationDependency",
+                 "TestBindingLocalEpochPreservesLegacyApplyProtocol",
                  "TestActiveActiveFamilyRevocationAtWarmReader", "TestFamilyVerdictHasOneReaderAndEverySurfaceAsksTheRule",
                  "TestRoleGen1EnrolledWriterPublicCreateUpdate/verified-creation-history",
                  "TestOAuthQuotaCapacityBoundsSharedPoolWait", "TestOAuthQuotaCapacityPreservesIndependentKeysAndSettlements",
