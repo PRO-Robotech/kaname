@@ -1,0 +1,397 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg_test
+
+import (
+	"context"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/pgtest"
+	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/reconcile_outbox"
+	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// S26 starts at the last migration shipped by 65c18ba. Both installations
+// are owned by an actual migrator LOGIN from their first Up.
+func TestActiveActiveUpgradeFromCommonAncestor(t *testing.T) {
+	first, previous := historicalMigrationStage(t, "_logical_restore_function_privileges.sql")
+	require.EqualValues(t, 20261221161000, previous, "last migration on 65c18ba")
+	require.EqualValues(t, 20261224020000, first.version)
+	controlDSN := pgtest.NewEmptyDB(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	control, err := pgx.Connect(ctx, controlDSN)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, control.Close(context.Background())) })
+	migrator := activeActiveUpgradeCreateLogin(t, ctx, control, "migrator")
+	runtime := activeActiveUpgradeCreateLogin(t, ctx, control, "runtime")
+	roleWriter := activeActiveUpgradeCreateLogin(t, ctx, control, "role_writer")
+	var pgVersion int
+	require.NoError(t, control.QueryRow(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&pgVersion))
+	require.Equal(t, 16, pgVersion/10000)
+
+	// Database cleanup in this subtest precedes the parent cleanup of its LOGINs.
+	t.Run("populated-and-fresh", func(t *testing.T) {
+		upgraded, upgrade := activeActiveUpgradeDatabase(t, ctx, control, migrator, runtime, first)
+		fresh, install := activeActiveUpgradeDatabase(t, ctx, control, migrator, runtime, first)
+		var versions []int64
+		for _, source := range upgrade.ListSources() {
+			versions = append(versions, source.Version)
+		}
+		ancestorResults, err := upgrade.UpTo(ctx, previous)
+		require.NoError(t, err)
+		require.NotEmpty(t, ancestorResults)
+		ancestor, added := versions[:len(ancestorResults)], versions[len(ancestorResults):]
+		require.GreaterOrEqual(t, len(added), 25)
+		require.Equal(t, first.version, added[0])
+		activeActiveUpgradeApplied(t, ancestor, ancestorResults)
+		activeActiveUpgradeHistory(t, upgraded.admin, ctx, ancestor)
+		upgraded = activeActiveUpgradePrepare(t, upgraded, roleWriter.name, true)
+		fixture := activeActiveUpgradeSeed(t, upgraded)
+		before := fixture.snapshot(t, upgraded)
+		fixture.requireRead(t, upgraded, codes.OK)
+
+		migrated, err := upgrade.Up(ctx)
+		require.NoError(t, err)
+		activeActiveUpgradeApplied(t, added, migrated)
+		activeActiveUpgradeHistory(t, upgraded.admin, ctx, versions)
+		require.Equal(t, before, fixture.snapshot(t, upgraded), "upgrade must preserve each prior fact")
+		fixture.requireRead(t, upgraded, codes.OK)
+		pending := deliveryProtocolRead(t, ctx, upgraded.admin)
+		require.True(t, pending.pending)
+		require.False(t, pending.leased)
+		requireDeliveryProtocolRuntimeAccess(t, upgraded, pending)
+
+		installed, err := install.Up(ctx)
+		require.NoError(t, err)
+		activeActiveUpgradeApplied(t, versions, installed)
+		activeActiveUpgradeHistory(t, fresh.admin, ctx, versions)
+		fresh = activeActiveUpgradePrepare(t, fresh, roleWriter.name, false)
+		clean := deliveryProtocolRead(t, ctx, fresh.admin)
+		require.True(t, clean.leased)
+		require.False(t, clean.pending)
+		requireDeliveryProtocolRuntimeAccess(t, fresh, clean)
+
+		// Re-apply the installed role grants before comparing with a fresh setup.
+		// The preceding runtime checks used the privileges left by Up itself.
+		upgraded = activeActiveUpgradePrepare(t, upgraded, roleWriter.name, false)
+		wantSchema := activeActiveUpgradeSchema(t, fresh)
+		activeActiveUpgradeEqualSchema(t, wantSchema, activeActiveUpgradeSchema(t, upgraded))
+		for _, current := range []struct {
+			rig      protocolRig
+			provider *goose.Provider
+		}{{upgraded, upgrade}, {fresh, install}} {
+			rerun, err := current.provider.Up(ctx)
+			require.NoError(t, err)
+			require.Empty(t, rerun, "an installed migration must not run twice")
+			activeActiveUpgradeHistory(t, current.rig.admin, ctx, versions)
+			activeActiveUpgradeEqualSchema(t, wantSchema, activeActiveUpgradeSchema(t, current.rig))
+		}
+		require.Equal(t, before, fixture.snapshot(t, upgraded), "a repeat Up must preserve each prior fact")
+		require.Equal(t, pending, deliveryProtocolRead(t, ctx, upgraded.admin))
+		require.Equal(t, clean, deliveryProtocolRead(t, ctx, fresh.admin))
+
+		fixture.resumeAndRevoke(t, upgraded)
+		t.Logf("PostgreSQL %d.%d: %d migrations from %d through %d, %d final schema entries", pgVersion/10000, pgVersion%10000, len(added), first.version, added[len(added)-1], len(wantSchema))
+	})
+}
+
+type activeActiveUpgradeLogin struct{ name, password string }
+
+func activeActiveUpgradeCreateLogin(t *testing.T, ctx context.Context, control *pgx.Conn, purpose string) activeActiveUpgradeLogin {
+	t.Helper()
+	login := activeActiveUpgradeLogin{name: "aa_s26_" + purpose + "_" + ids.NewID("rol"), password: ids.NewID("pwd")}
+	quoted := pgx.Identifier{login.name}.Sanitize()
+	_, err := control.Exec(ctx, "CREATE ROLE "+quoted+" LOGIN PASSWORD '"+login.password+"' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := control.Exec(cleanup, "DROP ROLE "+quoted)
+		require.NoError(t, err)
+	})
+	return login
+}
+
+func activeActiveUpgradeDatabase(t *testing.T, ctx context.Context, control *pgx.Conn,
+	migrator, runtime activeActiveUpgradeLogin, stage migrationStage,
+) (protocolRig, *goose.Provider) {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(pgtest.NewEmptyDB(t))
+	require.NoError(t, err)
+	_, err = control.Exec(ctx, "ALTER DATABASE "+pgx.Identifier{cfg.ConnConfig.Database}.Sanitize()+" OWNER TO "+pgx.Identifier{migrator.name}.Sanitize())
+	require.NoError(t, err)
+	connect := func(login activeActiveUpgradeLogin, owner bool) *pgxpool.Pool {
+		t.Helper()
+		config := cfg.Copy()
+		config.ConnConfig.User, config.ConnConfig.Password = login.name, login.password
+		pool, err := pgxpool.NewWithConfig(ctx, config)
+		require.NoError(t, err)
+		t.Cleanup(pool.Close)
+		var valid, ownsDatabase bool
+		require.NoError(t, pool.QueryRow(ctx, `SELECT session_user=$1 AND current_user=session_user AND rolcanlogin
+			AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit),
+			d.datdba=r.oid FROM pg_roles r CROSS JOIN pg_database d
+			WHERE r.rolname=session_user AND d.datname=current_database()`, login.name).Scan(&valid, &ownsDatabase))
+		require.True(t, valid, "expected the configured LOGIN without elevated role attributes")
+		require.Equal(t, owner, ownsDatabase)
+		return pool
+	}
+	owner, application := connect(migrator, true), connect(runtime, false)
+	db := stdlib.OpenDB(*owner.Config().ConnConfig)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	provider := stagedMigrationProvider(t, db, stage.source)
+	return protocolRig{ctx: ctx, admin: owner, runtime: application, repo: kanamepg.New(application, nil), role: runtime.name}, provider
+}
+
+func activeActiveUpgradePrepare(t *testing.T, r protocolRig, roleWriter string, ancestor bool) protocolRig {
+	t.Helper()
+	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
+	owner := lifecycleOwner(r)
+	if ancestor {
+		// Use the same preparation as the historical writer protocol fixture.
+		_, err := r.admin.Exec(r.ctx, `SELECT kaname.authority_protocol_grant_runtime($1::regrole)`, r.role)
+		require.NoError(t, err)
+		require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
+	} else {
+		_, err := owner.BootstrapMetadataAuthority(r.ctx, r.bundle, r.role)
+		require.NoError(t, err)
+	}
+	_, err := r.admin.Exec(r.ctx, `SELECT kaname.authority_role_actor_login_configure_v1($1::regrole,$2::regrole)`, r.role, roleWriter)
+	require.NoError(t, err)
+	return r
+}
+
+func activeActiveUpgradeApplied(t *testing.T, want []int64, applied []*goose.MigrationResult) {
+	t.Helper()
+	var got []int64
+	for _, m := range applied {
+		require.Equal(t, "up", m.Direction)
+		require.NoError(t, m.Error)
+		got = append(got, m.Source.Version)
+	}
+	require.Equal(t, want, got, "migration catalog application order")
+}
+
+func activeActiveUpgradeHistory(t *testing.T, owner *pgxpool.Pool, ctx context.Context, want []int64) {
+	t.Helper()
+	rows, err := owner.Query(ctx, `SELECT version_id, is_applied FROM public.goose_db_version ORDER BY id`)
+	require.NoError(t, err)
+	defer rows.Close()
+	var got []int64
+	for rows.Next() {
+		var version int64
+		var applied bool
+		require.NoError(t, rows.Scan(&version, &applied))
+		require.True(t, applied, "unexpected Down record for migration %d", version)
+		got = append(got, version)
+	}
+	require.NoError(t, rows.Err())
+	require.Equal(t, append([]int64{0}, want...), got, "one Up entry for every catalog version")
+}
+
+type activeActiveUpgradeFixture struct {
+	project                domain.Project
+	binding                domain.AccessBindingID
+	owner, member, invitee string
+	event                  int64
+}
+
+func activeActiveUpgradeSeed(t *testing.T, r protocolRig) activeActiveUpgradeFixture {
+	t.Helper()
+	owner, account := kac127SeedUserAndAccount(t, r.ctx, r.admin, "s26-owner")
+	member := seedMemberUser(t, r.ctx, r.admin, account, "s26-member")
+	_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, member)
+	require.NoError(t, err)
+	const email = "s26-pending@example.invalid"
+	invitee := string(seedInviteRenewalTarget(t, r, email, time.Now().Add(time.Hour), owner, account))
+	seedClusterAdmin(t, r.ctx, r.admin, domain.UserID(owner))
+	w, err := lifecycleOwner(r).Writer(r.ctx)
+	require.NoError(t, err)
+	defer policyFixtureRollback(w)
+	project, err := w.ProjectsW().Insert(r.ctx, domain.Project{
+		ID: domain.ProjectID(ids.NewID(domain.PrefixProject)), AccountID: domain.AccountID(account),
+		Name: "s26-project", Labels: domain.Labels{"team": "s26"},
+	})
+	require.NoError(t, err)
+	tuples := []service.RelationTuple{{User: "user:" + owner, Relation: "system_admin", Object: "cluster:" + domain.ClusterSingletonID}}
+	for _, fact := range project.StructuralFacts() {
+		tuples = append(tuples, service.RelationTuple{User: fact.User, Relation: fact.Relation, Object: fact.Object})
+	}
+	require.NoError(t, w.EmitFGARelationWrite(r.ctx, tuples))
+	queued, err := w.EmitInviteMail(r.ctx, outboxtypes.InviteMailIntent{UserID: invitee, AccountID: account, To: email,
+		Limit: outboxtypes.InviteMailRateLimit{MaxPerWindow: 1, Window: time.Hour}})
+	require.NoError(t, err)
+	require.True(t, queued)
+	require.NoError(t, w.EmitAuditEvent(r.ctx, service.AuditEvent{EventType: "iam.project.created", TenantAccountID: account,
+		Payload: map[string]any{"resource_id": project.ID, "actor": owner}}))
+	require.NoError(t, w.EmitReconcileEvent(r.ctx, reconcile_outbox.EventUpsert, "iam.project", string(project.ID)))
+	require.NoError(t, w.Commit(r.ctx))
+	fixture := activeActiveUpgradeFixture{project: project, owner: owner, member: member, invitee: invitee}
+	fixture.requireRead(t, r, codes.NotFound)
+	fixture.binding = groupLifecycleBinding(t, r, account, member, "s26_reader", domain.Rule{
+		Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"}, MatchLabels: map[string]string{"team": "s26"},
+	})
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT id FROM kaname.resource_reconcile_outbox
+		WHERE (object_type,object_id,event_type)=('iam.project',$1,$2) AND sent_at IS NULL`, project.ID, reconcile_outbox.EventUpsert).Scan(&fixture.event))
+	catalog := rolePolicyCatalog(t, r)
+	engine := reconcile.New(kanamepg.NewReconcileAdapter(r.admin, catalog), slog.Default(), catalog)
+	require.NoError(t, engine.ReconcileObjectForward(r.ctx, "iam.project", string(project.ID)))
+	require.True(t, ledgerHasTuple(t, r.ctx, r.admin, fixture.binding, "user:"+member, "v_get", "project:"+string(project.ID)))
+	return fixture
+}
+
+func (f activeActiveUpgradeFixture) requireRead(t *testing.T, r protocolRig, want codes.Code) {
+	t.Helper()
+	read := projectapp.NewGetProjectUseCase(r.repo).WithRelationStore(delegationNativeDoor{r: r})
+	project, err := read.Execute(declarerCtx(r.ctx, f.member), f.project.ID)
+	require.Equal(t, want, status.Code(err), "project read as the same ordinary participant: %v", err)
+	if want == codes.OK {
+		require.Equal(t, f.project, project)
+	}
+}
+
+func (f activeActiveUpgradeFixture) snapshot(t *testing.T, r protocolRig) string {
+	t.Helper()
+	var counts []int64
+	var snapshot string
+	require.NoError(t, r.admin.QueryRow(r.ctx, `WITH
+		project AS (SELECT * FROM kaname.projects WHERE id=$1),
+		binding AS (SELECT * FROM kaname.access_bindings WHERE id=$2 AND status='ACTIVE'),
+		invite AS (SELECT id,account_id,external_id,email,display_name,created_at,invite_status,invited_by,invite_expires_at,labels,email_verified_at
+			FROM kaname.users WHERE id=$3 AND invite_status='PENDING'),
+		membership AS (SELECT * FROM kaname.memberships WHERE user_id=$3 AND account_id=$4 AND state='PENDING'),
+		mail AS (SELECT * FROM kaname.invite_mail_outbox WHERE resource_id=$3),
+		event AS (SELECT * FROM kaname.resource_reconcile_outbox WHERE object_type='iam.project' AND object_id=$1 AND event_type=$5),
+		audit AS (SELECT * FROM kaname.audit_outbox WHERE event_type='iam.project.created' AND event_payload->>'resource_id'=$1),
+		grant_tuple AS (SELECT * FROM kaname.access_binding_emitted_tuples
+			WHERE binding_id=$2 AND object='project:'||$1 AND relation='v_get' AND fga_user=$6)
+	SELECT ARRAY[(SELECT count(*) FROM project), (SELECT count(*) FROM binding), (SELECT count(*) FROM invite),
+		(SELECT count(*) FROM membership), (SELECT count(*) FROM mail), (SELECT count(*) FROM event WHERE id=$7 AND sent_at IS NULL),
+		(SELECT count(*) FROM audit WHERE status='pending'), (SELECT count(*) FROM grant_tuple)],
+		encode(sha256(convert_to(jsonb_build_array((SELECT to_jsonb(p) FROM project p), (SELECT to_jsonb(b) FROM binding b),
+			(SELECT to_jsonb(u) FROM invite u), (SELECT to_jsonb(m) FROM membership m), (SELECT to_jsonb(o) FROM mail o),
+			(SELECT to_jsonb(e) FROM event e), (SELECT to_jsonb(a) FROM audit a), (SELECT to_jsonb(g) FROM grant_tuple g))::text,'UTF8')),'hex')`,
+		f.project.ID, f.binding, f.invitee, f.project.AccountID, reconcile_outbox.EventUpsert, "user:"+f.member, f.event).Scan(&counts, &snapshot))
+	require.Equal(t, []int64{1, 1, 1, 1, 1, 1, 1, 1}, counts, "one project, grant, invitation, membership, mail, pending event, audit and read tuple")
+	return snapshot
+}
+
+func (f activeActiveUpgradeFixture) resumeAndRevoke(t *testing.T, r protocolRig) {
+	t.Helper()
+	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+	queue := kanamepg.NewBindingWorkQueue(r.runtime, "s26-upgraded")
+	attempt, err := queue.ClaimReconcileAttempt(r.ctx, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, reconcile_outbox.Event{ID: f.event, ObjectType: "iam.project", ObjectID: string(f.project.ID), EventType: reconcile_outbox.EventUpsert}, attempt.Event)
+	require.NotEmpty(t, attempt.Token)
+	resource, err := kanamepg.NewResourceObjectParticipant(r.ctx, r.repo, r.bundle)
+	require.NoError(t, err)
+	engine, err := resource.NewObjectReconciler(slog.Default())
+	require.NoError(t, err)
+	require.NoError(t, engine.ReconcileObject(seed.WithReconcileAttempt(r.ctx, attempt), attempt.Event.ObjectType, attempt.Event.ObjectID))
+	failures, err := queue.FinishReconcileAttempt(r.ctx, attempt, nil, false)
+	require.NoError(t, err)
+	require.Zero(t, failures)
+	_, err = queue.FinishReconcileAttempt(r.ctx, attempt, nil, false)
+	require.ErrorIs(t, err, seed.ErrReconcileAttemptLost)
+	var completed bool
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT sent_at IS NOT NULL AND attempt_count=0
+		AND NOT EXISTS (SELECT FROM kaname.resource_reconcile_attempt WHERE event_id=$1)
+		FROM kaname.resource_reconcile_outbox WHERE id=$1`, f.event).Scan(&completed))
+	require.True(t, completed)
+	f.requireRead(t, r, codes.OK)
+
+	ops := operations.NewRepo(r.runtime, "kaname")
+	revoke := bindingapp.NewRevokeAccessBindingUseCase(r.repo, ops).
+		WithBindingWithdrawal(withdrawalParticipant(t, r, nil)).WithRelationStore(delegationNativeDoor{r: r}, slog.Default())
+	op, err := revoke.Execute(declarerCtx(r.ctx, f.owner), f.binding)
+	require.NoError(t, err)
+	require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
+	require.Equal(t, domain.AccessBindingStatusRevoked, bindingRow(t, r, f.binding).Status)
+	var projectPreserved bool
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT EXISTS(SELECT FROM kaname.projects WHERE (id,account_id,name)=($1,$2,$3))`,
+		f.project.ID, f.project.AccountID, f.project.Name).Scan(&projectPreserved))
+	require.True(t, projectPreserved, "revocation preserves the same project")
+	require.True(t, ledgerHasTuple(t, r.ctx, r.admin, f.binding, "user:"+f.member, "v_get", "project:"+string(f.project.ID)),
+		"soft revocation preserves the original emission record")
+	f.requireRead(t, r, codes.NotFound)
+}
+
+type activeActiveUpgradeSchemaEntry struct{ name, definition string }
+
+// Inspect the catalogs through the owner connection independently of goose.
+// The fingerprints compare definitions using names instead of database-local OIDs.
+func activeActiveUpgradeSchema(t *testing.T, r protocolRig) []activeActiveUpgradeSchemaEntry {
+	t.Helper()
+	rows, err := r.admin.Query(r.ctx, `WITH namespaces AS (
+		SELECT * FROM pg_namespace WHERE nspname='public' OR nspname='kaname' OR left(nspname,7)='kaname_'
+	), relations AS (
+		SELECT c.*,format('%I.%I',n.nspname,c.relname) AS qualified
+		FROM pg_class c JOIN namespaces n ON n.oid=c.relnamespace
+	), definitions(name, definition) AS (
+		SELECT 'schema '||nspname, jsonb_build_array(pg_get_userbyid(nspowner),
+			ARRAY(SELECT a::text FROM unnest(coalesce(nspacl,acldefault('n',nspowner))) a ORDER BY 1)) FROM namespaces
+		UNION ALL
+		SELECT 'relation '||qualified, jsonb_build_array(relkind,pg_get_userbyid(relowner),relpersistence,relrowsecurity,relforcerowsecurity,
+			ARRAY(SELECT a::text FROM unnest(coalesce(relacl,acldefault(CASE WHEN relkind='S' THEN 's'::"char" ELSE 'r'::"char" END,relowner))) a ORDER BY 1),
+			CASE WHEN relkind IN ('i','I') THEN pg_get_indexdef(oid) WHEN relkind IN ('v','m') THEN pg_get_viewdef(oid) END) FROM relations
+		UNION ALL
+		SELECT 'column '||r.qualified||'.'||quote_ident(a.attname), jsonb_build_array(a.attnum,format_type(a.atttypid,a.atttypmod),
+			a.attnotnull,a.attidentity,a.attgenerated,pg_get_expr(d.adbin,d.adrelid),ARRAY(SELECT g::text FROM unnest(a.attacl) g ORDER BY 1))
+		FROM pg_attribute a JOIN relations r ON r.oid=a.attrelid LEFT JOIN pg_attrdef d ON (d.adrelid,d.adnum)=(a.attrelid,a.attnum)
+		WHERE a.attnum>0 AND NOT a.attisdropped AND r.relkind NOT IN ('i','I')
+		UNION ALL
+		SELECT 'function '||format('%I.%I(%s)',n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)),
+			jsonb_build_array(pg_get_userbyid(p.proowner),pg_get_functiondef(p.oid),
+				ARRAY(SELECT a::text FROM unnest(coalesce(p.proacl,acldefault('f',p.proowner))) a ORDER BY 1))
+		FROM pg_proc p JOIN namespaces n ON n.oid=p.pronamespace WHERE p.prokind<>'a'
+		UNION ALL
+		SELECT 'constraint '||r.qualified||'.'||quote_ident(c.conname),jsonb_build_array(pg_get_constraintdef(c.oid),c.convalidated)
+		FROM pg_constraint c JOIN relations r ON r.oid=c.conrelid
+		UNION ALL
+		SELECT 'trigger '||r.qualified||'.'||quote_ident(g.tgname),jsonb_build_array(pg_get_triggerdef(g.oid),g.tgenabled)
+		FROM pg_trigger g JOIN relations r ON r.oid=g.tgrelid WHERE NOT g.tgisinternal
+		UNION ALL
+		SELECT 'sequence '||r.qualified, jsonb_build_array(s.seqstart,s.seqincrement,s.seqmin,s.seqmax,s.seqcache,s.seqcycle)
+		FROM pg_sequence s JOIN relations r ON r.oid=s.seqrelid
+	) SELECT name,encode(sha256(convert_to(definition::text,'UTF8')),'hex') FROM definitions ORDER BY name COLLATE "C"`)
+	require.NoError(t, err)
+	defer rows.Close()
+	var objects []activeActiveUpgradeSchemaEntry
+	for rows.Next() {
+		var entry activeActiveUpgradeSchemaEntry
+		require.NoError(t, rows.Scan(&entry.name, &entry.definition))
+		objects = append(objects, entry)
+	}
+	require.NoError(t, rows.Err())
+	require.NotEmpty(t, objects)
+	return objects
+}
+
+func activeActiveUpgradeEqualSchema(t *testing.T, want, got []activeActiveUpgradeSchemaEntry) {
+	t.Helper()
+	require.Len(t, got, len(want))
+	for i := range want {
+		require.Equal(t, want[i], got[i], "schema definition, ownership and ACL for %s", want[i].name)
+	}
+}

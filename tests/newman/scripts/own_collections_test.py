@@ -104,6 +104,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "TestRecoveryDispatchEligibilityAfterWait", "TestRecoveryDispatchRequestTiming",
         "TestRecoveryDispatchBoundsPoolWait", "TestRecoveryDispatchExpiryAtDeferredRelease",
         "TestRecoveryDispatchAddressGeneration",
+        "TestActiveActiveUpgradeFromCommonAncestor", "TestRecoveryCodes_F5_09_MailIntentIsAtomicWithTheCodeRow",
         "TestRecoveryDispatchCommitBoundaryAndSourceWindow", "TestRecoveryDispatchMigrationAndRuntime",
         "TestRecoveryDispatchSurvivesReplicaLoss", "TestRecoveryDispatchCancellationAndIsolation",
         "TestRecoveryDispatchPollsWithoutWakeup"]
@@ -113,6 +114,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "for creation in fresh upgrade", "TestRecoveryDispatchMigrationAndRuntime/$creation/$mode (",
                  "for variant in normal verified eligible unknown", "TestRecoveryDispatchRequestTiming/$variant (",
                  "TestRecoveryDispatchMigrationAndRuntime/$creation/FULL/address-generation (",
+                 "--- PASS: TestActiveActiveUpgradeFromCommonAncestor/populated-and-fresh (",
+                 "28 migrations from 20261224020000 through 20261227020000, [1-9][0-9]* final schema entries",
                  "for status in ACTIVE PENDING BLOCKED", "for password in true false",
                  "TestRecoveryDispatchEligibilityAfterWait/$status/password=$password ("):
         assert part in program
