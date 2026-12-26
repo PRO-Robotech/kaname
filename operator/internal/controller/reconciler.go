@@ -458,13 +458,25 @@ func (s *installationRun) ensureDatabase(ctx context.Context, plan databasePlan)
 			}
 		}
 	}
-	for _, object := range plan.Objects {
-		if err := s.ensure(ctx, s.i, object, true); err != nil {
+	// Submit all independent roles in this pass. The Database depends on all
+	// of them, so wait for each current generation before reconciling it.
+	rolesReady := true
+	for _, role := range plan.Roles {
+		if err := s.ensure(ctx, s.i, role, true); err != nil {
 			return false, "DatabaseObjectsPending", err
 		}
-		if !databaseObjectReady(object.(*unstructured.Unstructured)) {
-			return false, "DatabaseObjectsPending", nil
+		if !databaseObjectReady(role) {
+			rolesReady = false
 		}
+	}
+	if !rolesReady {
+		return false, "DatabaseObjectsPending", nil
+	}
+	if err := s.ensure(ctx, s.i, plan.DatabaseObject, true); err != nil {
+		return false, "DatabaseObjectsPending", err
+	}
+	if !databaseObjectReady(plan.DatabaseObject) {
+		return false, "DatabaseObjectsPending", nil
 	}
 	return true, "CNPGReady", nil
 }

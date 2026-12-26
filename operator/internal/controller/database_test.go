@@ -35,15 +35,15 @@ func TestPlanNewCloudNativePG(t *testing.T) {
 		"serverCASecret": "trust", "serverTLSSecret": "pg-server",
 		"clientCASecret": "trust", "replicationTLSSecret": "pg-replication",
 	}, "spec", "certificates")
-	if len(plan.Objects) != 4 || plan.RuntimeRole != "kaname_runtime" || plan.RoleWriterRole != "kaname_role_writer" {
+	if len(plan.Roles) != 3 || plan.DatabaseObject == nil || plan.RuntimeRole != "kaname_runtime" || plan.RoleWriterRole != "kaname_role_writer" {
 		t.Fatalf("unexpected database role or objects: %+v", plan)
 	}
-	migrator := plan.Objects[0].(*unstructured.Unstructured)
-	runtime := plan.Objects[1].(*unstructured.Unstructured)
-	roleWriter := plan.Objects[2].(*unstructured.Unstructured)
-	database := plan.Objects[3].(*unstructured.Unstructured)
+	migrator := plan.Roles[0]
+	runtime := plan.Roles[1]
+	roleWriter := plan.Roles[2]
+	database := plan.DatabaseObject
 	if migrator.GetKind() != "DatabaseRole" || runtime.GetKind() != "DatabaseRole" || roleWriter.GetKind() != "DatabaseRole" || database.GetKind() != "Database" {
-		t.Fatal("expected to reconcile all three roles before the database")
+		t.Fatal("expected three DatabaseRole resources and a Database resource")
 	}
 	if plan.Migrator.Source.Secret.Name != "iam-pg-app" || plan.Runtime.Source.Secret.Name != "iam-pg-runtime-password" ||
 		plan.RoleWriter.Source.Secret.Name != "iam-pg-role-writer-password" {
@@ -155,13 +155,14 @@ func TestPlanExistingCloudNativePG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Cluster != nil || plan.ClusterName != "shared" || plan.Host != "shared-rw.kaname.svc" || len(plan.Objects) != 4 {
+	if plan.Cluster != nil || plan.ClusterName != "shared" || plan.Host != "shared-rw.kaname.svc" || len(plan.Roles) != 3 || plan.DatabaseObject == nil {
 		t.Fatalf("unexpected plan for existing cluster: %+v", plan)
 	}
-	for _, object := range plan.Objects {
-		assertCNPGField(t, object.(*unstructured.Unstructured), "shared", "spec", "cluster", "name")
+	for _, role := range plan.Roles {
+		assertCNPGField(t, role, "shared", "spec", "cluster", "name")
 	}
-	migrator := plan.Objects[0].(*unstructured.Unstructured)
+	assertCNPGField(t, plan.DatabaseObject, "shared", "spec", "cluster", "name")
+	migrator := plan.Roles[0]
 	assertCNPGField(t, migrator, "generate", "spec", "password", "mode")
 	assertCNPGField(t, migrator, "iam-pg-migrator-password", "spec", "password", "secret")
 	if plan.Migrator.Source.Secret.Name != "iam-pg-migrator-password" {
@@ -189,7 +190,7 @@ func TestPlanExternalPostgresUsesIndependentSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Cluster != nil || plan.ClusterName != "" || len(plan.Objects) != 0 || plan.RuntimeRole != "" || plan.RoleWriterRole != "" {
+	if plan.Cluster != nil || plan.ClusterName != "" || len(plan.Roles) != 0 || plan.DatabaseObject != nil || plan.RuntimeRole != "" || plan.RoleWriterRole != "" {
 		t.Fatalf("external provider must only plan its connection: %+v", plan)
 	}
 	if !reflect.DeepEqual(plan.Runtime, runtime) || !reflect.DeepEqual(plan.Migrator, migrator) || !reflect.DeepEqual(plan.RoleWriter, roleWriter) {

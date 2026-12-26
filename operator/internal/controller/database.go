@@ -38,7 +38,8 @@ func minimumManagedConnections(replicas int32) int64 {
 
 type databasePlan struct {
 	Cluster        client.Object
-	Objects        []client.Object
+	Roles          []*unstructured.Unstructured
+	DatabaseObject *unstructured.Unstructured
 	ClusterName    string
 	Host           string
 	Port           int32
@@ -108,12 +109,12 @@ func planDatabase(i *KanameInstallation, bundleSecret, serverSecret, replication
 	plan.Runtime = databaseSecret(runtimeSecret)
 	plan.Migrator = databaseSecret(migratorSecret)
 	plan.RoleWriter = databaseSecret(roleWriterSecret)
-	plan.Objects = []client.Object{
+	plan.Roles = []*unstructured.Unstructured{
 		newCNPGRole(i, migratorObject, plan.ClusterName, migratorRole, migratorRolePassword),
 		newCNPGRole(i, runtimeObject, plan.ClusterName, plan.RuntimeRole, runtimeSecret),
 		newCNPGRole(i, roleWriterObject, plan.ClusterName, plan.RoleWriterRole, roleWriterSecret),
-		newCNPGDatabase(i, plan.ClusterName),
 	}
+	plan.DatabaseObject = newCNPGDatabase(i, plan.ClusterName)
 	return plan, nil
 }
 
