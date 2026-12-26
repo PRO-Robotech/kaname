@@ -64,6 +64,8 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 	if !directOwner {
 		return errors.New("authority setup requires the migration owner's distinct PostgreSQL login")
 	}
+	enrollment := []string{"--gen1", "--image-only", "--runtime-role", runtimeRole,
+		"--executor-role", executorRole, "--executor-dsn-from-env", authorityExecutorDSNEnv}
 	complete, err := readAuthorityCompletion(ctx, owner, runtimeRole, executorRole, verifier)
 	if err != nil {
 		return err
@@ -77,14 +79,10 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 			if err := runAuthorityCommand(ctx, ownerDSN, "", "verify", "--image-only"); err != nil {
 				return err
 			}
-			// Older installations staged the seed without enrolling Project.Create.
-			// The outer INIT lock serializes the upgrade. Never replace an existing
-			// seat or reinstate a revoked grant on this path.
-			if !complete.projectEnrolled {
-				if err := installProjectAuthority(ctx, owner, runtimeRole, executorRole); err != nil {
-					return err
-				}
-				return verifyProjectAuthority(ctx, executorDSN, runtimeRole)
+			// Pre-upgrade installations may have staged the module seed without
+			// enabling the signed project and role writers. INIT serializes Pods.
+			if err := complete.enrollMissingWriters(ctx, ownerDSN, executorDSN, enrollment); err != nil {
+				return err
 			}
 			fmt.Println("Reusing verified Kaname Gen1 authority preparation")
 			return nil
@@ -111,15 +109,13 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 		}
 	}
 
-	enrollment := []string{"--gen1", "--image-only", "--runtime-role", runtimeRole,
-		"--executor-role", executorRole, "--executor-dsn-from-env", authorityExecutorDSNEnv}
 	if err := runAuthorityCommand(ctx, ownerDSN, executorDSN, "enroll-credential-writers", enrollment...); err != nil {
 		return err
 	}
 	if err := installGen1Authority(ctx, owner, runtimeRole, executorRole); err != nil {
 		return err
 	}
-	if err := verifyProjectAuthority(ctx, executorDSN, runtimeRole); err != nil {
+	if err := (authorityCompletion{}).enrollMissingWriters(ctx, ownerDSN, executorDSN, enrollment); err != nil {
 		return err
 	}
 	if err := runAuthorityCommand(ctx, ownerDSN, executorDSN, "enroll-user-unblock", enrollment...); err != nil {
@@ -141,7 +137,7 @@ func prepareAuthority(ctx context.Context, ownerDSN, executorDSN, runtimeRole, e
 type authorityCompletion struct {
 	runtimeOID, executorOID       uint32
 	modelID, catalogID, projector string
-	projectEnrolled               bool
+	projectEnrolled, roleEnrolled bool
 }
 
 type authorityCompletionReader interface {
@@ -153,7 +149,8 @@ type authorityCompletionReader interface {
 // installation. Kaname startup still checks the exact embedded seed document.
 func readAuthorityCompletion(ctx context.Context, owner authorityCompletionReader, runtimeRole, executorRole, verifier string) (*authorityCompletion, error) {
 	const query = `SELECT runtime.oid, executor.oid, bundle.model_id, bundle.catalog_id, bundle.projector_version,
-			EXISTS (SELECT FROM ONLY kaname.authority_project_create_executor)
+			EXISTS (SELECT FROM ONLY kaname.authority_project_create_executor),
+			kaname.authority_role_gen1_installation_required_v1()
 		FROM ONLY kaname.authority_role_actor_login AS pair
 		JOIN pg_catalog.pg_roles AS runtime ON (runtime.oid, runtime.rolname)=(pair.runtime_oid, pair.runtime_name)
 		JOIN pg_catalog.pg_roles AS executor ON (executor.oid, executor.rolname)=(pair.role_oid, pair.role_name)
@@ -183,7 +180,8 @@ func readAuthorityCompletion(ctx context.Context, owner authorityCompletionReade
 				'kaname.authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text)', 'EXECUTE')`
 	var found authorityCompletion
 	err := owner.QueryRow(ctx, query, runtimeRole, executorRole, verifier).
-		Scan(&found.runtimeOID, &found.executorOID, &found.modelID, &found.catalogID, &found.projector, &found.projectEnrolled)
+		Scan(&found.runtimeOID, &found.executorOID, &found.modelID, &found.catalogID, &found.projector,
+			&found.projectEnrolled, &found.roleEnrolled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -231,7 +229,28 @@ func authorityNeedsActivation(phase string) (bool, error) {
 	}
 }
 
-const projectInstallSQL = `SELECT kaname.authority_project_create_gen1_install_v1($1::text::regrole, $2::text::regrole)`
+// Each product command checks the exact Gen1 bundle, role pair and writer
+// dependencies under the owner barrier, then verifies the executor login.
+// A failed second enrollment can resume after the committed first one.
+func (c authorityCompletion) missingWriters() []string {
+	var actions []string
+	if !c.projectEnrolled {
+		actions = append(actions, "enroll-project-create-gen1")
+	}
+	if !c.roleEnrolled {
+		actions = append(actions, "enroll-role-gen1")
+	}
+	return actions
+}
+
+func (c authorityCompletion) enrollMissingWriters(ctx context.Context, ownerDSN, executorDSN string, enrollment []string) error {
+	for _, action := range c.missingWriters() {
+		if err := runAuthorityCommand(ctx, ownerDSN, executorDSN, action, enrollment...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func requireProjectAuthority(ctx context.Context, executor authorityCompletionReader, runtimeRole string) error {
 	var ready bool
@@ -243,34 +262,6 @@ func requireProjectAuthority(ctx context.Context, executor authorityCompletionRe
 	}
 	if !ready {
 		return errors.New("Gen1 project creator does not match the enrolled role pair")
-	}
-	return nil
-}
-
-func verifyProjectAuthority(ctx context.Context, dsn, runtimeRole string) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	executor, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		return errors.New("could not connect as the Gen1 project creator")
-	}
-	defer executor.Close(ctx)
-	return requireProjectAuthority(ctx, executor, runtimeRole)
-}
-
-func installProjectAuthority(ctx context.Context, owner *pgx.Conn, runtimeRole, executorRole string) error {
-	err := pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT kaname.authority_protocol_drain()`); err != nil {
-			return err
-		}
-		// Recheck under the same barrier used by every enrollment.
-		_, err := tx.Exec(ctx, projectInstallSQL+` WHERE NOT EXISTS
-			(SELECT FROM ONLY kaname.authority_project_create_executor)`,
-			pgx.Identifier{runtimeRole}.Sanitize(), pgx.Identifier{executorRole}.Sanitize())
-		return err
-	})
-	if err != nil {
-		return authorityDatabaseError("enroll the Gen1 project creator on upgrade", err)
 	}
 	return nil
 }
@@ -287,18 +278,12 @@ func installGen1Authority(ctx context.Context, owner *pgx.Conn, runtimeRole, exe
 				return err
 			}
 		}
-		for _, query := range []string{
-			`SELECT kaname.authority_account_create_install_v1($1::text::regrole, $2::text::regrole)`,
-			projectInstallSQL,
-		} {
-			if _, err := tx.Exec(ctx, query, pgx.Identifier{runtimeRole}.Sanitize(), pgx.Identifier{executorRole}.Sanitize()); err != nil {
-				return err
-			}
-		}
-		return nil
+		_, err := tx.Exec(ctx, `SELECT kaname.authority_account_create_install_v1($1::text::regrole, $2::text::regrole)`,
+			pgx.Identifier{runtimeRole}.Sanitize(), pgx.Identifier{executorRole}.Sanitize())
+		return err
 	})
 	if err != nil {
-		return authorityDatabaseError("install the Gen1 binding, group, account and project authority", err)
+		return authorityDatabaseError("install the Gen1 binding, group and account authority", err)
 	}
 	return nil
 }

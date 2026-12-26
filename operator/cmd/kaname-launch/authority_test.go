@@ -85,7 +85,7 @@ func TestNoAuthorityCompletionResumesPreparation(t *testing.T) {
 }
 
 func TestAuthorityCompletionUsesEnrolledRolesAndVerifier(t *testing.T) {
-	verified := authorityCompletion{runtimeOID: 1001, executorOID: 1002, modelID: "model", catalogID: "catalog", projector: "projector", projectEnrolled: true}
+	verified := authorityCompletion{runtimeOID: 1001, executorOID: 1002, modelID: "model", catalogID: "catalog", projector: "projector", projectEnrolled: true, roleEnrolled: true}
 	verifier := strings.Repeat("e", 64)
 	reader := authorityTestReader(func(_ context.Context, _ string, args ...any) pgx.Row {
 		if !slices.Equal(args, []any{"runtime", "executor", verifier}) {
@@ -94,7 +94,7 @@ func TestAuthorityCompletionUsesEnrolledRolesAndVerifier(t *testing.T) {
 		return authorityTestRow(func(destinations ...any) error {
 			*destinations[0].(*uint32), *destinations[1].(*uint32) = verified.runtimeOID, verified.executorOID
 			*destinations[2].(*string), *destinations[3].(*string), *destinations[4].(*string) = verified.modelID, verified.catalogID, verified.projector
-			*destinations[5].(*bool) = verified.projectEnrolled
+			*destinations[5].(*bool), *destinations[6].(*bool) = verified.projectEnrolled, verified.roleEnrolled
 			return nil
 		})
 	})
@@ -129,5 +129,21 @@ func TestAuthorityCompletionReadFailureStopsPreparation(t *testing.T) {
 	completed, err := readAuthorityCompletion(t.Context(), reader, "runtime", "executor", "")
 	if completed != nil || err == nil || strings.Contains(err.Error(), "private database diagnostic") {
 		t.Fatalf("receipt read failure should stop safely, got %+v and %v", completed, err)
+	}
+}
+
+func TestUpgradeEnrollsOnlyMissingGen1Writers(t *testing.T) {
+	for _, tc := range []struct {
+		complete authorityCompletion
+		actions  []string
+	}{
+		{authorityCompletion{}, []string{"enroll-project-create-gen1", "enroll-role-gen1"}},
+		{authorityCompletion{projectEnrolled: true}, []string{"enroll-role-gen1"}},
+		{authorityCompletion{roleEnrolled: true}, []string{"enroll-project-create-gen1"}},
+		{authorityCompletion{projectEnrolled: true, roleEnrolled: true}, nil},
+	} {
+		if got := tc.complete.missingWriters(); !slices.Equal(got, tc.actions) {
+			t.Fatalf("upgrade actions %q, want %q", got, tc.actions)
+		}
 	}
 }
