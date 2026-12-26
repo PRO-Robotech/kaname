@@ -51,11 +51,11 @@ func policyRetry(err error) bool {
 }
 
 func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWriteRequest) (kaname.SemanticAuthorityWriter, error) {
-	return p.openPolicyWriterWithFinalCheck(ctx, in, nil)
+	return p.openPolicyWriterWithProtection(ctx, in, p.protectPolicyPlan)
 }
 
-func (p *GrantPolicyWriters) openPolicyWriterWithFinalCheck(ctx context.Context, in policyWriteRequest,
-	finalCheck func(context.Context, *authorityWriteTx, *policyPlan) error) (kaname.SemanticAuthorityWriter, error) {
+func (p *GrantPolicyWriters) openPolicyWriterWithProtection(ctx context.Context, in policyWriteRequest,
+	protect func(context.Context, *authorityWriteTx, *policyPlan) error) (kaname.SemanticAuthorityWriter, error) {
 	if p == nil || p.repo == nil {
 		return nil, kaname.ErrInvalidAuthorityFencePlan
 	}
@@ -127,7 +127,7 @@ func (p *GrantPolicyWriters) openPolicyWriterWithFinalCheck(ctx context.Context,
 		}
 		if e == nil {
 			in.groupNative.recordAdmissionStage("hold-policy")
-			e = p.protectPolicyPlan(ctx, w, plan)
+			e = protect(ctx, w, plan)
 		}
 		var groupStage *groupAdditionStage
 		if e == nil && p.repo.fullContract != nil && in.groupNative != nil && !in.groupNative.admissionOnly {
@@ -142,9 +142,6 @@ func (p *GrantPolicyWriters) openPolicyWriterWithFinalCheck(ctx context.Context,
 		}
 		if e == nil && in.groupNative != nil {
 			e = w.requireActiveGroup(ctx, in.groupNative.member.GroupID, plan.nativeBudget)
-		}
-		if e == nil && finalCheck != nil {
-			e = finalCheck(ctx, w, plan)
 		}
 		if e != nil {
 			if cleanup := policyRollback(ctx, tx); cleanup != nil {

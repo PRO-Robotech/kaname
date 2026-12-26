@@ -531,13 +531,14 @@ func (p *GrantPolicyWriters) protectPolicyPlan(ctx context.Context, w *authority
 	return p.protectPolicyPlanAt(ctx, w, plan, policyPlanOrdinaryRead)
 }
 
-func (p *GrantPolicyWriters) protectPolicyPlanAt(ctx context.Context, w *authorityWriteTx, plan *policyPlan, point policyPlanReadPoint) error {
+// Both policy protectors read the exact keys before and after taking the same locks.
+func (p *GrantPolicyWriters) chargePolicyEpochLock(w *authorityWriteTx, plan *policyPlan) ([]string, error) {
 	if p == nil || w == nil || plan == nil || len(plan.epochs) == 0 {
-		return kaname.ErrInvalidAuthorityFencePlan
+		return nil, kaname.ErrInvalidAuthorityFencePlan
 	}
 	want := plan.intent(p.bundle).Plan
 	if w.fence.mode != want.Mode || !slices.Equal(w.fence.accounts, want.Accounts) {
-		return kaname.ErrAuthorityClassificationChanged
+		return nil, kaname.ErrAuthorityClassificationChanged
 	}
 	writes := []string{}
 	if !plan.global {
@@ -547,15 +548,18 @@ func (p *GrantPolicyWriters) protectPolicyPlanAt(ctx context.Context, w *authori
 		slices.Sort(writes)
 	}
 	if plan.population == nil || w.population == nil || *plan.population != *w.population || !plan.population.valid() || plan.nativeBudget == nil {
-		return kaname.ErrSourceUnconfirmed
+		return nil, kaname.ErrSourceUnconfirmed
 	}
 	var guards map[string]json.RawMessage
 	if json.Unmarshal(plan.epochs, &guards) != nil || len(guards) == 0 || len(guards) > policyDiscoveryGuards {
-		return kaname.ErrSourceUnconfirmed
+		return nil, kaname.ErrSourceUnconfirmed
 	}
-	// SQL читает exact keys до locks, запирает их и повторно читает после.
-	// Все три bounded прохода входят в бюджет до отдельного population scan.
-	if err := chargeNativePolicyBudget(plan.nativeBudget, 3*len(guards), 1); err != nil {
+	return writes, chargeNativePolicyBudget(plan.nativeBudget, 3*len(guards), 1)
+}
+
+func (p *GrantPolicyWriters) protectPolicyPlanAt(ctx context.Context, w *authorityWriteTx, plan *policyPlan, point policyPlanReadPoint) error {
+	writes, err := p.chargePolicyEpochLock(w, plan)
+	if err != nil {
 		return err
 	}
 	remaining := plan.nativeBudget.RemainingRows()

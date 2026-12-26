@@ -37,21 +37,29 @@ func (p *GrantPolicyWriters) ServiceAccountDeleteWriter(ctx context.Context, id 
 		mutationSubjects: []domain.Subject{{Type: domain.SubjectTypeServiceAccount, ID: domain.SubjectID(id)}},
 		nativeQuestions:  questions,
 	}
-	return p.openPolicyWriterWithFinalCheck(ctx, request, func(ctx context.Context, w *authorityWriteTx, plan *policyPlan) error {
+	return p.openPolicyWriterWithProtection(ctx, request, func(ctx context.Context, w *authorityWriteTx, plan *policyPlan) error {
+		writes, err := p.chargePolicyEpochLock(w, plan)
+		if err != nil {
+			return err
+		}
+		// Hold the exact epochs before waiting for the legacy target row. The
+		// target lock needs no policy decision, so finalize the population after it.
+		if _, err := w.tx.Exec(ctx, `SELECT kaname.authority_policy_epoch_lock_for_write($1::jsonb,$2::text[])`, []byte(plan.epochs), writes); err != nil {
+			return err
+		}
 		if err := chargeNativePolicyBudget(plan.nativeBudget, 1, 1); err != nil {
 			return err
 		}
 		var account domain.AccountID
-		err := w.tx.QueryRow(ctx, `SELECT account_id FROM ONLY kaname.service_accounts WHERE id=$1 FOR UPDATE`, target).Scan(&account)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return iamerr.Wrapf(iamerr.ErrNotFound, "ServiceAccount %s not found", id)
+		targetErr := w.tx.QueryRow(ctx, `SELECT account_id FROM ONLY kaname.service_accounts WHERE id=$1 FOR UPDATE`, target).Scan(&account)
+		if targetErr != nil && !errors.Is(targetErr, pgx.ErrNoRows) {
+			return targetErr
 		}
-		if err != nil {
-			return err
-		}
-		// Refresh the protected decision after waiting for the target row.
 		if err := p.protectPolicyPlan(ctx, w, plan); err != nil {
 			return err
+		}
+		if errors.Is(targetErr, pgx.ErrNoRows) {
+			return iamerr.Wrapf(iamerr.ErrNotFound, "ServiceAccount %s not found", id)
 		}
 		semantic := newSemanticAuthorityWriter(w, p.bundle)
 		cost, err := semantic.AdmitSourceActor(ctx, actor)
