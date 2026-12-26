@@ -6,8 +6,10 @@ package pg_test
 import (
 	"testing"
 
+	"github.com/PRO-Robotech/corelib/operations"
 	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	roleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/role"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -140,4 +142,30 @@ FROM ONLY kaname.roles WHERE id=$1`, md.GetRoleId()).Scan(&description, &verbs, 
 			require.Equal(t, 2, audits)
 		})
 	}
+	t.Run("verified-creation-history", func(t *testing.T) {
+		caller := globalOperationLogin(t, r.ctx, r.admin, r.runtime, world.owner, "ar301")
+		other := globalOperationLogin(t, r.ctx, r.admin, r.runtime, world.member, "ar302")
+		ops, err := kanamepg.NewOperationRepo(r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(r.runtime, "kaname")))
+		require.NoError(t, err)
+		public := roleapp.NewHandler(roleapp.NewCreateRoleUseCase(r.repo, ops, world.source),
+			roleapp.NewUpdateRoleUseCase(r.repo, ops, world.source), nil, nil, nil).WithRoleMutationCommand(command)
+		operation, err := public.Create(caller, &iamv1.CreateRoleRequest{
+			AccountId: r.a, Name: "gen1_role_history",
+			Rules: []*iamv1.Rule{{Module: "iam", Resources: []string{"group"}, Verbs: []string{"get"}}},
+		})
+		require.NoError(t, err)
+		completed := awaitOperation(t, r.ctx, ops, operation.GetId())
+		require.Nil(t, completed.Error)
+		var md iamv1.CreateRoleMetadata
+		require.NoError(t, completed.Metadata.UnmarshalTo(&md))
+		list := shared.NewResourceOperationsUseCase(ops, "iam.role", &operationListCheck{})
+		page, _, err := list.Execute(caller, md.RoleId, 1, "")
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		require.Equal(t, operation.GetId(), page[0].ID)
+		require.Equal(t, "Create", shared.HistoryOperationToProto(&page[0]).GetDescription())
+		page, _, err = list.Execute(other, md.RoleId, 1, "")
+		require.NoError(t, err)
+		require.Empty(t, page, "a different author cannot see the creator's operation")
+	})
 }

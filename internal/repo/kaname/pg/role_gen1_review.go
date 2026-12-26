@@ -100,6 +100,14 @@ func (e *enrolledRoleMutations) review(ctx context.Context, conn *pgxpool.Conn, 
 		return time.Time{}, kaname.ErrSourceUnconfirmed
 	}
 	budget := plan.nativeBudget
+	if s.request.Create {
+		// The creation marker belongs to the RC transaction that inserts
+		// this role. Reattach it on every fresh attempt, before computing
+		// the remaining signed budget and taking the final decision clock.
+		if err := prepareOperationCreation(ctx, tx, budget); err != nil {
+			return time.Time{}, err
+		}
+	}
 	// The fixed table/sequence footprint, physical role/scope, epoch and
 	// enrollment reads precede the separately metered FULL effect compiler.
 	if err := chargeNativePolicyBudget(budget, 48+binding.Count, 48); err != nil {
