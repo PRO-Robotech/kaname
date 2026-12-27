@@ -1,0 +1,203 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-binding-invite-confirmation.md
+  sha256: f95f516cf1000eb25715d3ea28c2ff986bf8e1b8b9674bba13a3bb4f0c6f4048
+  revision: 1
+  static_status: DRAFT
+  static_status_note: >-
+    Форма DRAFT в шапке сохранена. Запись относится только к указанному SHA-256.
+  base_commit: 8d71e74a9ea3458b721ddc2ba543c3706df6f26e
+  content_commit: 4932c2f5b1fd135182d10e8955e6b04ea5fa7b9a
+  branch: "1282"
+  checkout: detached
+  task: PRO-Robotech/kaname#1287
+  related_tasks: [PRO-Robotech/kaname#1262, PRO-Robotech/kaname#1282]
+  lines: 109
+  round: 1
+  predecessor_record: null
+  publication_mode: courier_of_agent_verdict
+  fingerprint_predicate: >-
+    sha256sum документа и git show HEAD:документ | sha256sum совпали с указанным SHA-256.
+    git rev-parse HEAD вернул 8d71e74a9ea3458b721ddc2ba543c3706df6f26e.
+  round_scope: >-
+    Независимая статическая проверка незакрытой приёмки на дереве с существующей
+    реализацией и пробами. Предмет ревью ограничен договорённостями и проверяемыми
+    результатами редакции 1.
+
+verdict: CHANGES_REQUESTED
+reviewer_role: acceptance-reviewer
+reviewer_agent: /root/aa56_review_invite
+reviewed_at: '2026-12-27T20:26:19Z'
+verdict_note: >-
+  Пять блокирующих замечаний к наблюдаемым исходам, покрытию, контрольным парам,
+  держателям и критериям зачёта. Они установлены чтением документа и названных проб
+  на ревизии предмета.
+
+blocking:
+  - id: B1
+    kind: FORMAT
+    where: '«Что проверить», I01 и I03, строки 73–75'
+    note: >-
+      I01 перечисляет действия без полного ожидаемого результата. Например, из
+      «занятой позиции» нельзя решить, должна ли активация завершиться при нуле
+      записей истории. I03 не задаёт исход одиночного подтверждения при занятом
+      журнале и не различает здесь подтверждение адреса ACTIVE и активацию PENDING.
+    predicate: >-
+      В TestBindingInviteConfirmationProducer проверяются ACTIVE и ноль строк при
+      занятом журнале, одна строка после подтверждения, ноль после отката и одна
+      после повтора (binding_invite_confirmation_producer_integration_test.go,
+      строки 127–197). В testActiveConfirmationDuringJournalMaintenance проверяется
+      обычное подтверждение и одно применение v4 до снятия блокировки
+      (binding_project_invite_confirmation_integration_test.go, строки 43–82).
+    fix: >-
+      Дать подслучаям вход, границу транзакции и наблюдаемый результат. Для I01 указать
+      состояние пользователя и членства, число строк истории и исход Down/Up.
+      Для I03 отдельно назвать ветку подтверждения и исход при удерживаемой блокировке.
+      На границе 41/35 указать успешное применение, а при уменьшении каждого лимита
+      на единицу — SQLSTATE 54000, отсутствие применения и подтверждения поколения.
+
+  - id: B2
+    kind: COVERAGE
+    where: '«Контракт хранения и применения», пп. 1 и 3, I05 и I07, строки 35–52, 77, 80'
+    note: >-
+      В контракте отдельно названы восстановление доступа и появление входящей
+      связи на ранее отсутствовавшей координате. Ни один сценарий не задаёт эти
+      входы явно. Изменение существующей привязки и общий текст «пересечение
+      зависимостей» не требуют построить ранее отсутствовавшую зависимость.
+    predicate: >-
+      AA-04 в active-active.md, строки 106–118, требует менять по одной зависимости,
+      включая появление отсутствовавшей строки. Перечень входов
+      TestBindingProjectInviteConfirmationV4/invite_activation приведён в
+      tests/newman/scripts/invitation_cases.py, строки 204–211. Два названных входа
+      в этом перечне не выделены.
+    fix: >-
+      Назвать для каждой границы свой Given и держатель. Для восстановления доступа
+      прямо проверить, что действие не засчитывается как независимая активация.
+      Для входящей связи зафиксировать её отсутствие при чтении и появление до
+      применения. В обоих случаях зафиксировать результат первого расчёта и
+      подтверждение работы по свежему снимку.
+
+  - id: B3
+    kind: TWIN
+    where: '«Что проверить», I02, I05 и I07, строки 74, 77, 80'
+    note: >-
+      Отрицания для пересечения с домашней областью, смены привязки, пропуска
+      истории и потери владения не связаны с положительными случаями с одной
+      изменённой предпосылкой. Успешный повтор и завершение другим исполнителем
+      проверяют восстановление после отказа.
+    predicate: >-
+      I02 сравнивает версии на независимой активации. I05 и I07 не фиксируют,
+      какая предпосылка меняется относительно успешного v4. Существующие контрольные
+      точки видны в binding_project_invite_confirmation_integration_test.go,
+      строки 312–375 и 407–447, включая read/apply-барьер, наличие истории и
+      наблюдение поколения.
+    fix: >-
+      Привязать каждый отказ к успешному v4 на том же пути. Менять только одну
+      предпосылку в каждой паре — пересечение с областью, изменение привязки,
+      наличие записи или владение. Для пересчёта указать число чтений и применений,
+      состояние заявки до повтора и результат после него. Для владения отдельно
+      назвать границы до применения и до COMMIT, а также результат ACK.
+
+  - id: B4
+    kind: PRODUCER
+    where: '«Что проверить», I02–I07 и «Что подтверждает I06», строки 74–103'
+    note: >-
+      Для строк I02–I07 нет полной связи исхода с именованной пробой и источником
+      результата. В I06 не названы четыре координаты из API и проверка, связывающая
+      именно их с записью подтверждения. По тексту также нельзя выбрать допустимый
+      API-отказ и установить, какая новая квитанция подтверждает v4 после активации.
+    predicate: >-
+      Список PostgreSQL-проб содержит tests/newman/scripts/invitation_cases.py,
+      строки 201–213. operator/test/kind/pg-invitation.sh, строки 1168–1184,
+      1242–1252 и 1284–1331, связывает живые ответы и семь ключей.
+      operator/test/kind/binding-rights.py, строки 35 и 205–211, различает
+      допустимый предметный отказ и ошибку запроса. operator/test/kind/pg-restore.sh,
+      строки 508–515, отдельно запрашивает новое подтверждение v4.
+    fix: >-
+      Дать отображение ID сценария на существующие пробы, их фикстуры и
+      наблюдаемые результаты. Для I06 сослаться на восстановленную фикстуру C07,
+      указать успешное завершение Operation приглашения и назвать четыре
+      координаты API — пользователь, личный аккаунт, его проект и членство.
+      Привязать к ним проверку обеих привязок и исходной области в SQL, ответ
+      Project.Get для обоих участников и квитанцию нового поколения с версией v4.
+
+  - id: B5
+    kind: DoD
+    where: '«Что подтверждает I06», строки 100–109'
+    note: >-
+      Требование SHA, полных результатов и отсутствия пропусков не перечисляет,
+      какие результаты обязательны для всего #1287. Зелёный шаг Kind сам по себе
+      не показывает, что выполнены и смешанное обновление, и восстановление,
+      и проход после активации, а сводка PostgreSQL не задаёт состав пройденных кейсов.
+    predicate: >-
+      AA-12 перечисляет действующие профили (active-active.md, строки 290–309).
+      В e2e-newman.yml список подслучаев производителя задан на строках 2652–2653.
+      kaname-operator-e2e.yml, строки 171–188, отдельно запускает PostgreSQL-профиль
+      приглашения в external-csi. pg-mixed.sh, строки 308–382, и pg-restore.sh,
+      строки 508–529, дают разные свидетельства Kind.
+    fix: >-
+      Добавить критерий зачёта по именам существующих шагов, тестов и подслучаев.
+      На одном SHA требовать исходы для всех I01–I07, включая I06a, и отдельно
+      результаты cnpg и external, наблюдаемое завершение P8 и очереди по ID и
+      поколениям, а также ревью критичных изменений. Указать, какой отчёт
+      подтверждает каждый пункт и какое отсутствие результата блокирует зачёт.
+
+remarks_non_blocking:
+  - id: N1
+    kind: SCOPE
+    note: >-
+      Ссылка на AA-04–AA-07 и AA-11–AA-12 даёт опору. Указать границу #1287
+      внутри этих профилей и сослаться на отдельные проверки смены адреса,
+      групп и непрерывной регистрации, уже названные в конце документа.
+
+summary:
+  scenarios_total: 8
+  scenario_ids: [I01, I02, I03, I04, I05, I06, I06a, I07]
+  blocking: 5
+  blocking_kinds: [FORMAT, COVERAGE, TWIN, PRODUCER, DoD]
+  producer_gaps: [I02, I03, I04, I05, I06, I06a, I07]
+  constructibility: >-
+    Статически найдены существующие фикстуры в TestBindingInviteConfirmationProducer,
+    TestBindingProjectInviteConfirmationV3/V4, TestBindingProjectServiceInviteConfirmationV4
+    и сценариях Kind pg-mixed.sh и pg-restore.sh. Собственный посев 0 из 8 сценариев.
+    Динамическая проверка всех восьми сценариев вне разрешённого объёма ревью.
+  runtime_executed: 0
+  fixture_seeded: 0
+
+route_signs:
+  proto: false
+  schema: true
+  public_rpc: true
+  ui: false
+  new_domain: false
+  security_surface: true
+  note: >-
+    Сценарии охватывают миграцию, действующие публичные RPC и результат проверки прав.
+    Объём ревью — функциональные критерии документа.
+
+effective_approval:
+  issued: false
+  ban1_lifted: false
+  reason: Вердикт первого круга CHANGES_REQUESTED.
+
+event_body: "acceptance-reviewer · CHANGES_REQUESTED · sha256 f95f516cf1000eb25715d3ea28c2ff986bf8e1b8b9674bba13a3bb4f0c6f4048"
+event:
+  type: issue_comment
+  target: PRO-Robotech/kaname#1287
+  status: not_performed
+  published: false
+  subject_sha256: f95f516cf1000eb25715d3ea28c2ff986bf8e1b8b9674bba13a3bb4f0c6f4048
+  subject_revision_commit: 4932c2f5b1fd135182d10e8955e6b04ea5fa7b9a
+  verdict: CHANGES_REQUESTED
+  publication_mode: courier_of_agent_verdict
+
+attribution:
+  reviewer_kind: codex_agent
+  assigned_agent: acceptance-reviewer
+  publishing_actor: null
+  publication_mode: courier_of_agent_verdict
+  personal_review_by_publishing_actor_claimed: false
+  history_is_appended_not_rewritten: true
+  prior_records_untouched: []

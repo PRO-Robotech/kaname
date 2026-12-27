@@ -1,0 +1,176 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-binding-account-certificate.md
+  sha256: 8ab0d59f0f08a8e506d119693f1276c97087aba815f47601418e974ced8cabae
+  revision: 1
+  static_status: null
+  static_status_note: В шапке указана редакция 1. Вердикт хранится в этой отдельной записи.
+  base_commit: 8d71e74a9ea3458b721ddc2ba543c3706df6f26e
+  content_commit: 64936e8723225a797301cc0526579aa44793c6c1
+  branch: '1282'
+  task: https://github.com/PRO-Robotech/kaname/issues/1285
+  related_tasks:
+    - https://github.com/PRO-Robotech/kaname/issues/1262
+    - https://github.com/PRO-Robotech/kaname/issues/1282
+  round: 1
+  predecessor_record: null
+  lines: 92
+  fingerprint_predicate: sha256sum docs/engineering/acceptance/active-active-binding-account-certificate.md
+
+verdict: CHANGES_REQUESTED
+reviewer_role: acceptance-reviewer
+reviewed_at: '2026-12-27T20:25:30Z'
+publication_mode: courier_of_agent_verdict
+scope_of_review: >-
+  Полная редакция на указанном отпечатке. Обязательства #1285 сверены с локальным
+  контрактом AA и исходниками проверок на detached HEAD кандидата. Это ревью
+  содержания приёмки на стадии испытаний уже написанной реализации.
+premise_check:
+  verdict: confirmed
+  evidence: >-
+    git rev-parse HEAD и sha256sum дали указанные ревизию и отпечаток.
+    git show HEAD:<путь документа> и git show <content_commit>:<путь документа>
+    дают тот же отпечаток. Записи на него в локальной истории ревью нет.
+
+blocking_count: 5
+blocking_kinds_distinct: [FORMAT, COVERAGE, PRODUCER, TWIN, DoD]
+blocking:
+  - id: B1
+    kind: FORMAT
+    claim: >-
+      В разделе «Проверки на PostgreSQL 16» три пункта перечня.
+      Пункт 2 объединяет пять разных групп проверок в одном предложении.
+      У редакции нет стабильных ID, явных «Дано / Когда / Тогда» и связки
+      каждого исхода с держателем. Для последней страницы, строгой области
+      и проекта под нагрузкой текст допускает разные критерии прохождения.
+    predicate: >-
+      active-active-binding-account-certificate.md:33–48,58–62.
+      Кандидат уже содержит TestBindingStageActualEntryPointsCoverLastPageAndStrict,
+      TestBindingMirrorLocalityFullCurrentRetainedAndDeleted,
+      TestBindingOriginalProjectPopulation и TestBindingAccountUserCoordinatePages.
+      Выборка и счётчики исходной популяции заданы в
+      internal/repo/kaname/pg/binding_original_population_integration_test.go:39–114.
+    fix: >-
+      Развернуть перечень в сценарии с ID, данным посевом, действием, ожидаемыми
+      кодом, составом ID и результатом там, где они применимы. Для каждого ID
+      указать конкретную пробу или подпробу и пункт AA. Для 420 приглашений
+      сослаться на исходный масштаб, прежнюю границу чтений и проверяемый итог
+      для проектной привязки.
+
+  - id: B2
+    kind: COVERAGE
+    claim: >-
+      §«Когда применим общий результат» обещает общий результат для подходящих
+      координат и прежний порядок для снятой роли, пустого набора и отсутствующего
+      корня. Названная проба четырёх фаз подаёт ровно одну корневую координату
+      живой роли. Редакция не указывает сценарии, различающие повторное
+      использование в нескольких координатах и возврат к прежней проверке.
+    predicate: >-
+      active-active-binding-account-certificate.md:15–31,35–40.
+      В internal/repo/kaname/pg/binding_account_certificate_integration_test.go:103–143
+      len(input.Coordinates) равен 1. Условия применения заданы в
+      internal/migrations/20261227065930_binding_account_certificate.sql:33–40.
+    fix: >-
+      Назвать достижимый посев для корня и нескольких координат в одном снимке.
+      Сравнить конкретные проекции и результат каждой координаты с независимым
+      ожидаемым набором, а повторное использование подтвердить счётчиком
+      проверок каталога. Связать перечисленные варианты прежнего порядка и
+      сохранение лимита полного индекса 64 МиБ с отдельными ожидаемыми исходами
+      и существующими либо новыми держателями.
+
+  - id: B3
+    kind: PRODUCER
+    claim: >-
+      Редакция относит «фактические права» к проверке четырёх фаз. Эта проба
+      сравнивает идентичность SQL-функции, возможность её исполнения и записи
+      участников и выданных отношений. В самой пробе отсутствует наблюдение
+      решения штатного потребителя прав.
+    predicate: >-
+      active-active-binding-account-certificate.md:35–40.
+      internal/repo/kaname/pg/binding_account_certificate_integration_test.go:57–70,146–160
+      читает pg_proc, access_binding_target_members и access_binding_emitted_tuples.
+      Пример наблюдения через рабочий механизм проверки прав находится в
+      internal/repo/kaname/pg/binding_stage_integration_test.go:118–137.
+    fix: >-
+      Связать заявленный результат прав с конкретным штатным запросом от
+      получателя, объектом и решением в каждой фазе. Отдельно назвать SQL-проверку
+      материализации и её собственный ожидаемый результат.
+
+  - id: B4
+    kind: TWIN
+    claim: >-
+      Раздел совмещает отказ миграции при несовпадении определений и отказ
+      готовности при неизвестной комбинации манифеста. Для второго отсутствуют
+      точные версии, вход проверяющего и положительная пара с тем же состоянием.
+      Из приведённой ссылки нельзя установить, какая проверка выдаёт каждый исход.
+    predicate: >-
+      active-active-binding-account-certificate.md:44–48.
+      В cmd/migrator/delivery_rollback_integration_test.go:622–689 есть отдельные
+      отказы 55000 и 2BP01, сравнение снимков и успешные варианты команд.
+      internal/repo/kaname/pg/metadata_user_readiness.go:41–80,185–215
+      задаёт отдельную проверку готовности и согласованные тройки определений.
+    fix: >-
+      Указать версии перед 065930 и после неё, штатный вызов готовности и его
+      ожидаемый результат для обоих поддерживаемых состояний. Для неподдерживаемой
+      комбинации указать один изменённый факт, тот же вызов и наблюдаемый отказ.
+      Дать отдельные ID для откатов, SQLSTATE и снимков до и после. Для каждой
+      команды связать отрицательный случай с успешной парой.
+
+  - id: B5
+    kind: DoD
+    claim: >-
+      Ссылка на AA-11 задаёт общий опыт. Она не связывает решение по #1285
+      с конкретными проверками, обязательными результатами и отчётом ревизии.
+      Числа по EXPLAIN и вызовам каталога не имеют воспроизводимого источника
+      в самой редакции. В таблице поставки для #1285 при насыщении требуется
+      обоснование причины контрольным опытом.
+    predicate: >-
+      active-active-binding-account-certificate.md:64–92.
+      active-active.md §«Сопоставимость измерений в keys» и §«Поставка готовых частей»
+      задают сохранение всех повторов, обе границы до ACK, сравнения 3/1 и 5/1,
+      отчёт 5/3 и подтверждение причины насыщения.
+      operator/test/kind/product.sh:583 подключает binding-distribution.sh.
+      operator/test/kind/binding-distribution.sh:255–280 строит файлы повторов
+      и скорости для 1, 3 и 5 реплик.
+    fix: >-
+      Добавить DoD из ID PostgreSQL-сценариев и текущих Kind-проверок.
+      Закрепить ожидаемые результаты AA-11, привязку отчёта к SHA и условие
+      признания неполного либо несопоставимого замера недействительным.
+      Для насыщения назвать контроль, который меняет проверяемую причину
+      при той же нагрузке, и предикат подтверждения. Для заявленных локальных
+      чисел указать ревизию, фиксированный посев, команды и источник счётчиков.
+      Локальные измерения оставить диагностикой в составе полного опыта AA-11.
+
+accepted_parts: >-
+  В коде проб есть полезные пары для переноса в сценарии. В
+  binding_verification_budget_integration_test.go:52–61 тот же вход успешно
+  проходит с точными бюджетами и получает 54000 при уменьшении каждого
+  бюджета на единицу по отдельности. В
+  binding_coordinate_user_integration_test.go:105–125 страницы проверяются
+  по прежнему запросу и независимо заданному упорядоченному набору ID.
+  Обе ссылки относятся к internal/repo/kaname/pg на subject.base_commit.
+
+constructibility:
+  seeded: 0
+  named_fixtures: 5
+  not_performed: 5
+  detail: >-
+    Статически прочитаны фикстуры исторического PostgreSQL для четырёх фаз,
+    страниц пользователей, 259 групп для последней страницы, исходной
+    популяции 420 приглашений и CLI-отката. Все пять групп оставлены без
+    прогона по границам задания. Сценарии с общим результатом для нескольких
+    координат и проверкой неизвестного манифеста ещё требуют явного посева.
+
+event:
+  type: none
+  status: not_performed
+  published: false
+event_body: "acceptance-reviewer · CHANGES_REQUESTED · sha256 8ab0d59f0f08a8e506d119693f1276c97087aba815f47601418e974ced8cabae"
+attribution:
+  reviewer_kind: codex_subagent
+  assigned_agent: acceptance-reviewer
+  publishing_actor: null
+  personal_review_by_publishing_actor_claimed: false
+  history_is_appended_not_rewritten: true
