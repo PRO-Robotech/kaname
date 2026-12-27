@@ -22,9 +22,10 @@ package check
 //     файле; любое иное упоминание (установка, чтение, обрывок склейки) —
 //     находка с координатой. Склейка из нескольких литералов не прячет
 //     писателя: обрывок с именем колонки без снятия сам является находкой;
-//   - в миграциях — перенос и единственное доказанное чтение в резервировании
-//     подписанного Unblock. Для чтения проверяется точное тело декларации Up и
-//     отсутствие других упоминаний во всей миграции.
+//   - в миграциях — перенос и два доказанных чтения в отдельных Up.
+//     Для Unblock проверяется точное тело декларации. Для подтверждения
+//     приглашения сверяется полная миграция с чтением старого образа строки.
+//     Каждая миграция чтения называет колонку ровно один раз.
 //
 // Файлы проб не судятся: `*_test.go` и оснастка проб `internal/testsupport/`
 // (отбор `ShippedGoFile`, предпосылку держит `ProbeToolingImports`) — фикстура
@@ -35,6 +36,7 @@ package check
 // зелёное: «писателей ноль» неотличимо от «колонки нет».
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -127,12 +129,14 @@ func RecoveryPathMarkWriters(goFiles map[string]string, sqlFS fs.FS, decl Recove
 			if e.Name() == decl.MigrationFile {
 				transferPresent = true
 			}
-		} else if e.Name() != migrations.RegistryDeliveryFile {
+		} else if e.Name() != migrations.RegistryDeliveryFile && e.Name() != inviteConfirmationReadFile {
 			continue
 		}
 		switch {
 		case e.Name() == decl.MigrationFile:
 		case e.Name() == migrations.RegistryDeliveryFile && recoveryPathMarkRegistryRead(src, column):
+			c.SQLReaders = append(c.SQLReaders, e.Name())
+		case e.Name() == inviteConfirmationReadFile && recoveryPathMarkInviteRead(src, column):
 			c.SQLReaders = append(c.SQLReaders, e.Name())
 		default:
 			c.Findings = append(c.Findings, fmt.Sprintf("%s: миграция должна назвать отметку только в переносе %s либо в единственном доказанном чтении Up", e.Name(), decl.MigrationFile))
@@ -150,6 +154,24 @@ func RecoveryPathMarkWriters(goFiles map[string]string, sqlFS fs.FS, decl Recove
 	}
 	sort.Strings(c.Findings)
 	return c, nil
+}
+
+const inviteConfirmationReadFile = "20261227065900_binding_invite_confirmation_delta.sql"
+
+// The AFTER UPDATE capture reads the old transition row as JSON. An open
+// recovery path disqualifies the invitation delta. Pin both sections of the
+// reviewed migration, including the trigger definition and its source checks.
+func recoveryPathMarkInviteRead(src, column string) bool {
+	const digest = "5d6eaecbfe3666a4b6c5c938566c5ede489665ceb36440f5a0c9a6b70fa75dec"
+	if fmt.Sprintf("%x", sha256.Sum256([]byte(src))) != digest || strings.Count(sqlFoldASCII(src), column) != 1 {
+		return false
+	}
+	offsets, ok := migrations.LocateMigrationSections([]byte(src))
+	if !ok {
+		return false
+	}
+	up := src[offsets.UpBody:offsets.DownDirective]
+	return strings.Contains(up, "OR before_user->>'"+column+"' IS NOT NULL")
 }
 
 // The exact owner-controlled reserve body first validates the held user and

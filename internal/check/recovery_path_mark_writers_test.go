@@ -137,6 +137,49 @@ func TestRecoveryPathMarkInjection_EveryDefectIsFound(t *testing.T) {
 	}
 }
 
+func TestRecoveryPathMarkInvitationReadOnly(t *testing.T) {
+	t.Parallel()
+	const name = "20261227065900_binding_invite_confirmation_delta.sql"
+	body, err := migrations.FS.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(body)
+	const read = "OR before_user->>'recovery_path_opened_at' IS NOT NULL"
+	if strings.Count(source, read) != 1 {
+		t.Fatal("invitation capture must check the previous row once")
+	}
+	for _, tc := range []struct {
+		label, file, sql string
+		accepted         bool
+	}{
+		{"reviewed", name, source, true},
+		{"unrelated migration", "20261227065901_unrelated.sql", source, false},
+		{"different row", name, strings.Replace(source, read, strings.Replace(read, "before_user", "after_user", 1), 1), false},
+		{"different condition", name, strings.Replace(source, read, "OR false", 1), false},
+		{"extra reference", name, source + "\nSELECT recovery_path_opened_at FROM kaname.users;\n", false},
+		{"changed migration", name, source + "\nSELECT 1;\n", false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			c, err := check.RecoveryPathMarkWriters(map[string]string{recoveryPathMark.ClearerFile: rpClearer},
+				rpMigrations(map[string]string{tc.file: tc.sql}), recoveryPathMark)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(c.Clearers) != 1 {
+				t.Fatalf("unexpected clearers: %v", c.Clearers)
+			}
+			if tc.accepted {
+				if len(c.Findings) != 0 || len(c.SQLReaders) != 1 || c.SQLReaders[0] != name {
+					t.Fatalf("expected the reviewed read: %+v", c)
+				}
+			} else if len(c.SQLReaders) != 0 || len(c.Findings) != 1 || !strings.Contains(c.Findings[0], tc.file) {
+				t.Fatalf("expected a finding in %s: %+v", tc.file, c)
+			}
+		})
+	}
+}
+
 func TestRecoveryPathMarkInjection_RegistryReadOnly(t *testing.T) {
 	t.Parallel()
 	src, err := migrations.FS.ReadFile(migrations.RegistryDeliveryFile)
