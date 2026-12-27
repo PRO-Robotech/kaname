@@ -1,5 +1,6 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Приёмка: docs/engineering/acceptance/workload-federation-r4.md
 -- PRO-Robotech/kaname#1186, PRO-Robotech/kaname#1199
 
 -- +goose Up
