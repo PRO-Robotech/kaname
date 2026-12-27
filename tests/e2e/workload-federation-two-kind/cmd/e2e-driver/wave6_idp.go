@@ -38,20 +38,23 @@ type probeRFC8693ContractResp struct {
 }
 
 type sharedSAConfigReport struct {
-	ProjectID                  string `json:"project_id"`
-	SharedSAID                 string `json:"shared_sa_id"`
-	ProviderAID                string `json:"provider_a_id"`
-	ProviderBID                string `json:"provider_b_id"`
-	DistinctAudiences          bool   `json:"distinct_audiences"`
-	InitialReadBothOK          bool   `json:"initial_read_both_ok"`
-	InitialWriteBothDenied     bool   `json:"initial_write_both_denied"`
-	OwnerControlReadUnchanged  bool   `json:"owner_control_read_unchanged"`
-	GrantRolePropagatedBoth    bool   `json:"grant_role_propagated_both"`
-	RevokeRolePropagatedBoth   bool   `json:"revoke_role_propagated_both"`
-	RevokeLinkADeniedA         bool   `json:"revoke_link_a_denied_a"`
-	RevokeLinkAPreservedB      bool   `json:"revoke_link_a_preserved_b"`
-	DisableProviderAPreservedB bool   `json:"disable_provider_a_preserved_b"`
-	Passed                     bool   `json:"passed"`
+	ProjectID                         string `json:"project_id"`
+	SharedSAID                        string `json:"shared_sa_id"`
+	ProviderAID                       string `json:"provider_a_id"`
+	ProviderBID                       string `json:"provider_b_id"`
+	DistinctAudiences                 bool   `json:"distinct_audiences"`
+	InitialReadBothOK                 bool   `json:"initial_read_both_ok"`
+	InitialWriteBothDenied            bool   `json:"initial_write_both_denied"`
+	OwnerControlReadUnchanged         bool   `json:"owner_control_read_unchanged"`
+	GrantRolePropagatedBoth           bool   `json:"grant_role_propagated_both"`
+	RevokeRolePropagatedBoth          bool   `json:"revoke_role_propagated_both"`
+	RevokeLinkADeniedA                bool   `json:"revoke_link_a_denied_a"`
+	RevokeLinkAPreservedB             bool   `json:"revoke_link_a_preserved_b"`
+	RebindLinkASucceededBeforeDisable bool   `json:"rebind_link_a_succeeded_before_disable"`
+	DisableProviderADeniedActiveA     bool   `json:"disable_provider_a_denied_active_a"`
+	DisableProviderADeniedFreshA      bool   `json:"disable_provider_a_denied_fresh_a"`
+	DisableProviderAPreservedB        bool   `json:"disable_provider_a_preserved_b"`
+	Passed                            bool   `json:"passed"`
 }
 
 type twoSASameAccountReport struct {
@@ -506,11 +509,11 @@ func runSharedSAConfig1(
 	}
 	rep.GrantRolePropagatedBoth = true
 
-	// Revoke updater role -> BOTH return to 403!
+	// Revoke updater role -> BOTH return to sustained 403 within strict 5s revoke SLA!
 	if err := deleteAccessBinding(ctx, kc, ownerA.ACR2Token, updBindID); err != nil {
 		return rep, err
 	}
-	if _, err := waitForRoleFlipConvergence(ctx, roleFlipConvergenceTimeout, roleFlipPollInterval, false, exchA.JTI,
+	if _, err := waitForRoleFlipConvergence(ctx, roleRevokeConvergenceTimeout, roleFlipPollInterval, false, exchA.JTI,
 		func(c context.Context) (bool, error) {
 			return kc.internalCheck(c, "service_account:"+saID, "v_update", "project:"+prjID)
 		},
@@ -521,7 +524,7 @@ func runSharedSAConfig1(
 		}); err != nil {
 		return rep, fmt.Errorf("config 1 revoke convergence on kind-a: %w", err)
 	}
-	if _, err := waitForRoleFlipConvergence(ctx, roleFlipConvergenceTimeout, roleFlipPollInterval, false, exchB.JTI,
+	if _, err := waitForRoleFlipConvergence(ctx, roleRevokeConvergenceTimeout, roleFlipPollInterval, false, exchB.JTI,
 		func(c context.Context) (bool, error) {
 			return kc.internalCheck(c, "service_account:"+saID, "v_update", "project:"+prjID)
 		},
@@ -564,10 +567,25 @@ func runSharedSAConfig1(
 	}
 	rep.RevokeLinkAPreservedB = true
 
-	// Re-bind link A and then disable providerA while active links exist -> providerB in SAME account stays ACTIVE!
+	// Re-bind link A, prove kind-a succeeds BEFORE Disable(providerA) with a fresh projected JWT
+	// past the subject reassignment fence, then disable providerA and prove kind-a active token
+	// AND fresh exchange fail while providerB in SAME account stays ACTIVE!
 	if _, err := issueProviderRefSAKeyNamed(ctx, kc, ownerA.ACR2Token, saID, "c1-link-a-rebound", provA, e2eNamespace, "probe", uidAProbe); err != nil {
 		return rep, err
 	}
+	time.Sleep(1200 * time.Millisecond)
+	const reboundPodName = "c1-shared-rebound"
+	if err := kubeA.deployProbePod(ctx, e2eNamespace, reboundPodName, "probe", provA.AssertionAudience, projectedTokenExpSeconds); err != nil {
+		return rep, fmt.Errorf("config 1 deploy rebound pod on kind-a: %w", err)
+	}
+	defer func() {
+		_, _ = kubeA.kubectl(context.Background(), "", "-n", e2eNamespace, "delete", "pod", reboundPodName, "--force", "--grace-period=0")
+	}()
+	if _, _, err := exchangeAndAssertProjectGet(ctx, kubeA, reboundPodName, saID, provA.ProviderID, prjID); err != nil {
+		return rep, fmt.Errorf("config 1 kind-a rebound link MUST succeed BEFORE Disable(providerA): %w", err)
+	}
+	rep.RebindLinkASucceededBeforeDisable = true
+
 	gotA, err := getIdentityProviderView(ctx, kc, ownerA.ACR2Token, provA.ProviderID)
 	if err != nil {
 		return rep, err
@@ -575,12 +593,36 @@ func runSharedSAConfig1(
 	if err := disableIdentityProvider(ctx, kc, ownerA.ACR2Token, provA.ProviderID, gotA.ETag, "e2e-c1-disable-a"); err != nil {
 		return rep, fmt.Errorf("config 1 disable providerA: %w", err)
 	}
+	disableDeadline := time.Now().Add(roleRevokeConvergenceTimeout)
+	for time.Now().Before(disableDeadline) {
+		var g probeProjectGetResp
+		if err := kubeA.probeCall(ctx, e2eNamespace, reboundPodName, http.MethodPost, "/project-get", map[string]any{"project_id": prjID}, &g); err != nil {
+			return rep, err
+		}
+		if g.HTTPStatus == http.StatusUnauthorized || g.HTTPStatus == http.StatusForbidden {
+			rep.DisableProviderADeniedActiveA = true
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !rep.DisableProviderADeniedActiveA {
+		return rep, errors.New("config 1: kind-a active token was NOT denied within 5s after Disable(providerA)")
+	}
+	var postDisableExch probeExchangeResp
+	if err := kubeA.probeCall(ctx, e2eNamespace, reboundPodName, http.MethodPost, "/exchange", map[string]any{"store": false}, &postDisableExch); err != nil {
+		return rep, err
+	}
+	rep.DisableProviderADeniedFreshA = (postDisableExch.HTTPStatus == http.StatusBadRequest || postDisableExch.HTTPStatus == http.StatusUnauthorized)
+	if !rep.DisableProviderADeniedFreshA {
+		return rep, fmt.Errorf("config 1: kind-a fresh exchange after Disable(providerA) expected 400/401, got HTTP %d", postDisableExch.HTTPStatus)
+	}
+
 	if _, _, err := exchangeAndAssertProjectGet(ctx, kubeB, "c1-shared", saID, provB.ProviderID, prjID); err != nil {
 		return rep, fmt.Errorf("config 1 kind-b failed after disabling providerA: %w", err)
 	}
 	rep.DisableProviderAPreservedB = true
 	rep.Passed = true
-	log.Printf("  ok: Config 1 (1 Account + Shared SA + 2 links, identical iss/sub) passed completely")
+	log.Printf("  ok: Config 1 (1 Account + Shared SA + 2 links, identical iss/sub, rebound pre/post Disable(providerA)) passed completely")
 	return rep, nil
 }
 

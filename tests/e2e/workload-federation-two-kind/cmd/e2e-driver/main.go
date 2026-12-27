@@ -30,13 +30,14 @@ import (
 )
 
 const (
-	e2eNamespace               = "r4"
-	projectedTokenExpSeconds   = 600 // Kubernetes minimum projected token TTL (rotates ~80% = ~480s).
-	kanameAudience             = "https://kaname.local"
-	publisherSPIFFE            = "spiffe://kaname.local/ns/kaname/sa/kaname"
-	interactiveRedirectURI     = "https://api.kacho.local/auth/callback"
-	roleFlipConvergenceTimeout = 15 * time.Second
-	roleFlipPollInterval       = 150 * time.Millisecond
+	e2eNamespace                 = "r4"
+	projectedTokenExpSeconds     = 600 // Kubernetes minimum projected token TTL (rotates ~80% = ~480s).
+	kanameAudience               = "https://kaname.local"
+	publisherSPIFFE              = "spiffe://kaname.local/ns/kaname/sa/kaname"
+	interactiveRedirectURI       = "https://api.kacho.local/auth/callback"
+	roleFlipConvergenceTimeout   = 15 * time.Second
+	roleRevokeConvergenceTimeout = 5 * time.Second
+	roleFlipPollInterval         = 150 * time.Millisecond
 )
 
 var (
@@ -179,25 +180,28 @@ type e2eReport struct {
 	ProjectMatrix []matrixRow `json:"project_matrix"`
 
 	LiveRoleFlip struct {
-		SameActiveJTI            string                `json:"same_active_jti"`
-		ConvergenceTimeoutMs     int64                 `json:"convergence_timeout_ms"`
-		BeforeGrantCheckAllowed  bool                  `json:"before_grant_check_allowed"`
-		BeforeGrantStatus        int                   `json:"before_grant_status"`
-		BeforeGrantDescUnchanged bool                  `json:"before_grant_desc_unchanged"`
-		GrantConvergenceMs       int64                 `json:"grant_convergence_ms"`
-		GrantAttempts            int                   `json:"grant_attempts"`
-		GrantObservations        []roleFlipObservation `json:"grant_observations"`
-		AfterGrantCheckAllowed   bool                  `json:"after_grant_check_allowed"`
-		AfterGrantStatus         int                   `json:"after_grant_status"`
-		AfterGrantDescRead       string                `json:"after_grant_desc_readback"`
-		RevokeConvergenceMs      int64                 `json:"revoke_convergence_ms"`
-		RevokeAttempts           int                   `json:"revoke_attempts"`
-		RevokeObservations       []roleFlipObservation `json:"revoke_observations"`
-		AfterDeleteCheckAllowed  bool                  `json:"after_delete_check_allowed"`
-		AfterDeleteStatus        int                   `json:"after_delete_status"`
-		AfterDeleteDescUnchanged bool                  `json:"after_delete_desc_unchanged"`
-		ReadStillAllowed         bool                  `json:"read_still_allowed"`
-		KindBUnaffected          bool                  `json:"kind_b_unaffected"`
+		SameActiveJTI              string                `json:"same_active_jti"`
+		ConvergenceTimeoutMs       int64                 `json:"convergence_timeout_ms"`
+		RevokeTimeoutMs            int64                 `json:"revoke_timeout_ms"`
+		BeforeGrantCheckAllowed    bool                  `json:"before_grant_check_allowed"`
+		BeforeGrantStatus          int                   `json:"before_grant_status"`
+		BeforeGrantDescUnchanged   bool                  `json:"before_grant_desc_unchanged"`
+		GrantConvergenceMs         int64                 `json:"grant_convergence_ms"`
+		GrantAttempts              int                   `json:"grant_attempts"`
+		GrantObservations          []roleFlipObservation `json:"grant_observations"`
+		AfterGrantCheckAllowed     bool                  `json:"after_grant_check_allowed"`
+		AfterGrantStatus           int                   `json:"after_grant_status"`
+		AfterGrantDescRead         string                `json:"after_grant_desc_readback"`
+		RevokeConvergenceMs        int64                 `json:"revoke_convergence_ms"`
+		RevokeCheckDeniedMs        int64                 `json:"revoke_check_denied_ms"`
+		RevokeDirectUpdateDeniedMs int64                 `json:"revoke_direct_update_denied_ms"`
+		RevokeAttempts             int                   `json:"revoke_attempts"`
+		RevokeObservations         []roleFlipObservation `json:"revoke_observations"`
+		AfterDeleteCheckAllowed    bool                  `json:"after_delete_check_allowed"`
+		AfterDeleteStatus          int                   `json:"after_delete_status"`
+		AfterDeleteDescUnchanged   bool                  `json:"after_delete_desc_unchanged"`
+		ReadStillAllowed           bool                  `json:"read_still_allowed"`
+		KindBUnaffected            bool                  `json:"kind_b_unaffected"`
 	} `json:"live_role_flip"`
 
 	NegativeChecks struct {
@@ -218,29 +222,36 @@ type e2eReport struct {
 	RotationsKindB []rotationSample `json:"rotations_kind_b"`
 
 	TargetedRevocation struct {
-		RevokedKeyID          string `json:"revoked_key_id"`
-		ActiveJTIBeforeRevoke string `json:"active_jti_before_revoke"`
-		RevokeCommittedAt     string `json:"revoke_committed_at"`
-		DeniedAt              string `json:"denied_at"`
-		CommitToDenyMs        int64  `json:"commit_to_deny_ms"`
-		ActiveTokenHTTPStatus int    `json:"active_token_http_status"`
-		FreshExchangeDenied   bool   `json:"fresh_exchange_denied"`
-		ControlSiblingAllowed bool   `json:"control_sibling_same_sa_allowed"`
-		KindBProbeAllowed     bool   `json:"kind_b_probe_allowed"`
+		RevokedKeyID                   string `json:"revoked_key_id"`
+		ActiveJTIBeforeRevoke          string `json:"active_jti_before_revoke"`
+		PreRevokeProjectedSHA256       string `json:"pre_revoke_projected_sha256_prefix"`
+		PreRevokeProjectedIAT          int64  `json:"pre_revoke_projected_iat"`
+		PostRevokeFreshProjectedSHA256 string `json:"post_revoke_fresh_projected_sha256_prefix"`
+		PostRevokeFreshProjectedIAT    int64  `json:"post_revoke_fresh_projected_iat"`
+		RevokeCommittedAt              string `json:"revoke_committed_at"`
+		DeniedAt                       string `json:"denied_at"`
+		CommitToDenyMs                 int64  `json:"commit_to_deny_ms"`
+		ActiveTokenHTTPStatus          int    `json:"active_token_http_status"`
+		FreshExchangeDenied            bool   `json:"fresh_exchange_denied"`
+		ControlSiblingAllowed          bool   `json:"control_sibling_same_sa_allowed"`
+		KindBProbeAllowed              bool   `json:"kind_b_probe_allowed"`
 	} `json:"targeted_revocation"`
 
 	SIEMDelivery struct {
-		UniqueEventsDelivered  int      `json:"unique_events_delivered"`
-		Injected503Count       int      `json:"injected_503_count"`
-		RawSecretMatches       int      `json:"raw_secret_matches"`
-		ObservedEventTypes     []string `json:"observed_event_types"`
-		AccountAEventCount     int      `json:"account_a_event_count"`
-		AccountBEventCount     int      `json:"account_b_event_count"`
-		PGOutboxTotal          int      `json:"pg_outbox_total"`
-		PGSIEMSent             int      `json:"pg_siem_sent"`
-		PGSIEMPending          int      `json:"pg_siem_pending"`
-		PGInvalidReceiptErrors int      `json:"pg_invalid_receipt_errors"`
-		PGVerifiedEventIDs     int      `json:"pg_verified_event_ids"`
+		UniqueEventsDelivered   int      `json:"unique_events_delivered"`
+		WALRowsPersisted        int      `json:"wal_rows_persisted"`
+		LogicalDuplicates       int      `json:"logical_duplicates"`
+		Injected503Count        int      `json:"injected_503_count"`
+		RawSecretMatches        int      `json:"raw_secret_matches"`
+		ObservedEventTypes      []string `json:"observed_event_types"`
+		AccountAEventCount      int      `json:"account_a_event_count"`
+		AccountBEventCount      int      `json:"account_b_event_count"`
+		PGOutboxTotal           int      `json:"pg_outbox_total"`
+		PGSIEMSent              int      `json:"pg_siem_sent"`
+		PGSIEMPending           int      `json:"pg_siem_pending"`
+		PGInvalidReceiptErrors  int      `json:"pg_invalid_receipt_errors"`
+		PGVerifiedEventIDs      int      `json:"pg_verified_event_ids"`
+		PGVerifiedDurableFields int      `json:"pg_verified_durable_receipt_fields"`
 	} `json:"siem_delivery"`
 
 	ReportSecretMatches int    `json:"report_secret_matches"`
@@ -634,10 +645,11 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 
 	// Step 10: Live permission flip on the EXACT SAME active token (no re-exchange!),
 	// measuring bounded convergence for both InternalIAMService.Check and direct ProjectService.Update.
-	log.Printf("[step 10] Executing live permission flip (DENY -> ALLOW -> DENY) on exact same active token %s (timeout=%s)...",
-		exchAv1.JTI, roleFlipConvergenceTimeout)
+	log.Printf("[step 10] Executing live permission flip (DENY -> ALLOW -> DENY) on exact same active token %s (grant_timeout=%s, revoke_timeout=%s)...",
+		exchAv1.JTI, roleFlipConvergenceTimeout, roleRevokeConvergenceTimeout)
 	rep.LiveRoleFlip.SameActiveJTI = exchAv1.JTI
 	rep.LiveRoleFlip.ConvergenceTimeoutMs = roleFlipConvergenceTimeout.Milliseconds()
+	rep.LiveRoleFlip.RevokeTimeoutMs = roleRevokeConvergenceTimeout.Milliseconds()
 
 	var readBefore probeProjectGetResp
 	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-get", map[string]any{"project_id": prjA}, &readBefore); err != nil {
@@ -715,7 +727,7 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	}
 	revokeRes, err := waitForRoleFlipConvergence(
 		ctx,
-		roleFlipConvergenceTimeout,
+		roleRevokeConvergenceTimeout,
 		roleFlipPollInterval,
 		false,
 		exchAv1.JTI,
@@ -731,20 +743,36 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	)
 	if err != nil {
 		rep.LiveRoleFlip.RevokeObservations = revokeRes.Observations
-		return rep, fmt.Errorf("role flip after delete did not converge: %w", err)
+		return rep, fmt.Errorf("role flip after delete did not converge within %s: %w", roleRevokeConvergenceTimeout, err)
 	}
 	rep.LiveRoleFlip.RevokeConvergenceMs = revokeRes.ElapsedMs
+	rep.LiveRoleFlip.RevokeCheckDeniedMs = revokeRes.CheckDeniedElapsedMs
+	rep.LiveRoleFlip.RevokeDirectUpdateDeniedMs = revokeRes.DirectUpdateDeniedElapsedMs
 	rep.LiveRoleFlip.RevokeAttempts = revokeRes.Attempts
 	rep.LiveRoleFlip.RevokeObservations = revokeRes.Observations
 	rep.LiveRoleFlip.AfterDeleteCheckAllowed = revokeRes.CheckAllowed
 	rep.LiveRoleFlip.AfterDeleteStatus = revokeRes.UpdateResp.HTTPStatus
 
+	// Explicit post-sustained-denial control check: issue a direct Update with a distinct marker
+	// and confirm with an independent read that the denied Update did not mutate the project.
+	var readBeforePostDeny probeProjectGetResp
+	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-get", map[string]any{"project_id": prjA}, &readBeforePostDeny); err != nil {
+		return rep, err
+	}
+	var postDenyUpd probeProjectUpdateResp
+	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-update",
+		map[string]any{"project_id": prjA, "description": "must-fail-after-sustained-deny"}, &postDenyUpd); err != nil {
+		return rep, err
+	}
+	if postDenyUpd.HTTPStatus != http.StatusForbidden || postDenyUpd.ActiveJTI != exchAv1.JTI {
+		return rep, fmt.Errorf("post-sustained-denial Update expected 403 on same JTI, got %+v", postDenyUpd)
+	}
 	var readStillOK probeProjectGetResp
 	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-get", map[string]any{"project_id": prjA}, &readStillOK); err != nil {
 		return rep, err
 	}
 	rep.LiveRoleFlip.ReadStillAllowed = (readStillOK.HTTPStatus == http.StatusOK && readStillOK.ActiveJTI == exchAv1.JTI)
-	rep.LiveRoleFlip.AfterDeleteDescUnchanged = (readStillOK.Description == "flipped-live-with-same-token")
+	rep.LiveRoleFlip.AfterDeleteDescUnchanged = (readStillOK.Description == readBeforePostDeny.Description && readStillOK.Description != "must-fail-after-sustained-deny")
 	var kindBStillOK probeProjectGetResp
 	if err := cfg.kubeB.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-get", map[string]any{"project_id": prjB}, &kindBStillOK); err != nil {
 		return rep, err
@@ -754,8 +782,8 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 		return rep, fmt.Errorf("role flip post-delete controls failed: readStillAllowed=%v desc=%q kindB=%v",
 			rep.LiveRoleFlip.ReadStillAllowed, readStillOK.Description, rep.LiveRoleFlip.KindBUnaffected)
 	}
-	log.Printf("  ok: live role flip 403 -> 200 (converged in %dms, %d attempt(s), readback verified) -> 403 (converged in %dms, %d attempt(s)) on identical active JTI %s",
-		grantRes.ElapsedMs, grantRes.Attempts, revokeRes.ElapsedMs, revokeRes.Attempts, exchAv1.JTI)
+	log.Printf("  ok: live role flip 403 -> 200 (converged in %dms, %d attempt(s), readback verified) -> sustained 403 (check=%dms direct_update=%dms sustained=%dms, %d attempt(s)) on identical active JTI %s",
+		grantRes.ElapsedMs, grantRes.Attempts, revokeRes.CheckDeniedElapsedMs, revokeRes.DirectUpdateDeniedElapsedMs, revokeRes.ElapsedMs, revokeRes.Attempts, exchAv1.JTI)
 
 	// Step 11: Negative, isolation, transport, replay-retry, recreated-KSA, and Pod-restart checks!
 	log.Printf("[step 11] Running cross-cluster, unbound KSA, TLS/redirect, replay-retry, recreated-KSA, and Pod-restart checks...")
@@ -792,8 +820,13 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	}
 
 	// Ensure kind-a/probe holds a freshly exchanged active token well before its exp,
-	// and snapshot its pre-revoke projected JWT in Pod RAM so we verify BOTH old and fresh
-	// projected JWTs are denied after SAKey.Revoke.
+	// record its pre-revoke projected JWT metadata (iat, sha256 prefix), and snapshot
+	// the pre-revoke projected JWT in Pod RAM so we verify BOTH old and genuinely fresh
+	// post-revoke projected JWTs (from a brand-new Pod with iat >= tRevokeCommit) fail!
+	var preRevokeMeta probeTokenMeta
+	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodGet, "/token-meta", nil, &preRevokeMeta); err != nil {
+		return rep, fmt.Errorf("read pre-revoke token-meta kind-a/probe: %w", err)
+	}
 	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/snapshot-projected", nil, nil); err != nil {
 		return rep, fmt.Errorf("snapshot projected JWT kind-a/probe: %w", err)
 	}
@@ -803,6 +836,8 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	}
 	rep.TargetedRevocation.RevokedKeyID = keyAProbe
 	rep.TargetedRevocation.ActiveJTIBeforeRevoke = preRevokeExch.JTI
+	rep.TargetedRevocation.PreRevokeProjectedSHA256 = preRevokeMeta.SHA256Prefix
+	rep.TargetedRevocation.PreRevokeProjectedIAT = preRevokeMeta.IAT
 
 	// Perform real SAKey.Revoke via Owner A ACR2!
 	var revokeOp apiOperation
@@ -847,7 +882,7 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 		return rep, fmt.Errorf("revocation commit-to-denial latency %dms exceeded 5000ms SLA", latencyMs)
 	}
 
-	// BOTH old (pre-revoke snapshotted) projected JWT AND fresh projected JWT from revoked kind-a/probe MUST fail!
+	// 1) Old (pre-revoke snapshotted) projected JWT from kind-a/probe MUST fail!
 	var revokedOldExch probeExchangeResp
 	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/exchange-snapshot", nil, &revokedOldExch); err != nil {
 		return rep, err
@@ -856,14 +891,42 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	if !rep.IdentityProviderContract.RevokedOldProjectedDenied {
 		return rep, fmt.Errorf("expected revoked binding OLD projected JWT denial, got HTTP %d", revokedOldExch.HTTPStatus)
 	}
+
+	// 2) Brand-new Pod using the same revoked KSA receives a genuinely FRESH projected JWT
+	// minted AFTER tRevokeCommit (fresh.iat >= tRevokeCommit.Unix(), distinct SHA-256) and MUST fail!
+	if sleepLeft := time.Until(tRevokeCommit.Add(1100 * time.Millisecond)); sleepLeft > 0 {
+		time.Sleep(sleepLeft)
+	}
+	const postRevokePodName = "probe-post-revoke"
+	if err := cfg.kubeA.deployProbePod(ctx, e2eNamespace, postRevokePodName, "probe", issuerA.AssertionAudience, projectedTokenExpSeconds); err != nil {
+		return rep, fmt.Errorf("deploy fresh post-revoke pod: %w", err)
+	}
+	defer func() {
+		_, _ = cfg.kubeA.kubectl(context.Background(), "", "-n", e2eNamespace, "delete", "pod", postRevokePodName, "--force", "--grace-period=0")
+	}()
+	var freshMeta probeTokenMeta
+	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, postRevokePodName, http.MethodGet, "/token-meta", nil, &freshMeta); err != nil {
+		return rep, fmt.Errorf("read fresh post-revoke token-meta: %w", err)
+	}
+	if freshMeta.SHA256Prefix == "" || freshMeta.SHA256Prefix == preRevokeMeta.SHA256Prefix {
+		return rep, fmt.Errorf("post-revoke pod did not receive a distinct fresh projected JWT (pre=%s fresh=%s)",
+			preRevokeMeta.SHA256Prefix, freshMeta.SHA256Prefix)
+	}
+	if freshMeta.IAT < tRevokeCommit.Unix() {
+		return rep, fmt.Errorf("post-revoke pod projected JWT iat=%d is older than revoke commit %d",
+			freshMeta.IAT, tRevokeCommit.Unix())
+	}
+	rep.TargetedRevocation.PostRevokeFreshProjectedSHA256 = freshMeta.SHA256Prefix
+	rep.TargetedRevocation.PostRevokeFreshProjectedIAT = freshMeta.IAT
+
 	var revokedExch probeExchangeResp
-	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/exchange", map[string]any{"store": false}, &revokedExch); err != nil {
+	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, postRevokePodName, http.MethodPost, "/exchange", map[string]any{"store": false}, &revokedExch); err != nil {
 		return rep, err
 	}
 	rep.TargetedRevocation.FreshExchangeDenied = (revokedExch.HTTPStatus == http.StatusBadRequest || revokedExch.HTTPStatus == http.StatusUnauthorized)
 	rep.IdentityProviderContract.RevokedFreshProjectedDenied = rep.TargetedRevocation.FreshExchangeDenied
 	if !rep.TargetedRevocation.FreshExchangeDenied {
-		return rep, fmt.Errorf("expected revoked binding fresh exchange denial, got HTTP %d", revokedExch.HTTPStatus)
+		return rep, fmt.Errorf("expected revoked binding fresh post-revoke JWT exchange denial, got HTTP %d", revokedExch.HTTPStatus)
 	}
 
 	// Positive controls: sibling binding on SAME SA A (kind-a/control) AND kind-b/probe MUST STILL SUCCEED!
@@ -1470,11 +1533,13 @@ func runProjectMatrix(ctx context.Context, kc *kanameClients, kubeA, kubeB kubeC
 }
 
 type roleFlipConvergenceResult struct {
-	ElapsedMs    int64
-	Attempts     int
-	CheckAllowed bool
-	UpdateResp   probeProjectUpdateResp
-	Observations []roleFlipObservation
+	ElapsedMs                   int64
+	CheckDeniedElapsedMs        int64
+	DirectUpdateDeniedElapsedMs int64
+	Attempts                    int
+	CheckAllowed                bool
+	UpdateResp                  probeProjectUpdateResp
+	Observations                []roleFlipObservation
 }
 
 func waitForRoleFlipConvergence(
@@ -1487,7 +1552,11 @@ func waitForRoleFlipConvergence(
 	updateFn func(context.Context) (probeProjectUpdateResp, error),
 ) (roleFlipConvergenceResult, error) {
 	if timeout <= 0 {
-		timeout = roleFlipConvergenceTimeout
+		if wantAllowed {
+			timeout = roleFlipConvergenceTimeout
+		} else {
+			timeout = roleRevokeConvergenceTimeout
+		}
 	}
 	if pollInterval <= 0 {
 		pollInterval = roleFlipPollInterval
@@ -1496,11 +1565,14 @@ func waitForRoleFlipConvergence(
 	deadline := started.Add(timeout)
 
 	var (
-		attempts     int
-		lastCheck    bool
-		lastResp     probeProjectUpdateResp
-		hadUpdate    bool
-		observations []roleFlipObservation
+		attempts             int
+		lastCheck            bool
+		lastResp             probeProjectUpdateResp
+		hadUpdate            bool
+		observations         []roleFlipObservation
+		firstCheckDeniedMs   int64 = -1
+		firstUpdateDeniedMs  int64 = -1
+		consecutiveSustained int
 	)
 	for {
 		attempts++
@@ -1509,45 +1581,38 @@ func waitForRoleFlipConvergence(
 			return roleFlipConvergenceResult{Attempts: attempts, Observations: observations}, fmt.Errorf("InternalIAMService.Check attempt %d: %w", attempts, err)
 		}
 		lastCheck = chkAllowed
+		checkElapsed := max(time.Since(started).Milliseconds(), int64(0))
 		obs := roleFlipObservation{
 			Attempt:      attempts,
-			ElapsedMs:    max(time.Since(started).Milliseconds(), int64(0)),
+			ElapsedMs:    checkElapsed,
 			CheckAllowed: chkAllowed,
 		}
 
-		// On revoke (wantAllowed=false), only probe ProjectService.Update once Check
-		// already reports false so a transient positive window cannot mutate state.
-		if wantAllowed || !chkAllowed {
-			updResp, err := updateFn(ctx)
-			if err != nil {
-				observations = append(observations, obs)
-				return roleFlipConvergenceResult{Attempts: attempts, Observations: observations}, fmt.Errorf("ProjectService.Update attempt %d: %w", attempts, err)
-			}
-			hadUpdate = true
-			lastResp = updResp
-			obs.UpdateCalled = true
-			obs.HTTPStatus = updResp.HTTPStatus
-			obs.OperationDone = updResp.OperationDone
-			obs.OperationError = updResp.OperationError
-			obs.ActiveJTI = updResp.ActiveJTI
-			obs.ElapsedMs = max(time.Since(started).Milliseconds(), int64(0))
+		// Probe direct ProjectService.Update independently on EVERY attempt (both grant
+		// AND revoke) so direct API lag behind Check is measured rather than masked.
+		updResp, err := updateFn(ctx)
+		if err != nil {
 			observations = append(observations, obs)
+			return roleFlipConvergenceResult{Attempts: attempts, Observations: observations}, fmt.Errorf("ProjectService.Update attempt %d: %w", attempts, err)
+		}
+		hadUpdate = true
+		lastResp = updResp
+		updateElapsed := max(time.Since(started).Milliseconds(), int64(0))
+		obs.UpdateCalled = true
+		obs.HTTPStatus = updResp.HTTPStatus
+		obs.OperationDone = updResp.OperationDone
+		obs.OperationError = updResp.OperationError
+		obs.ActiveJTI = updResp.ActiveJTI
+		obs.ElapsedMs = updateElapsed
+		observations = append(observations, obs)
 
-			if updResp.ActiveJTI != expectedJTI {
-				return roleFlipConvergenceResult{Attempts: attempts, Observations: observations}, fmt.Errorf("role flip active JTI changed unexpectedly on attempt %d: got %q want %q",
-					attempts, updResp.ActiveJTI, expectedJTI)
-			}
+		if updResp.ActiveJTI != expectedJTI {
+			return roleFlipConvergenceResult{Attempts: attempts, Observations: observations}, fmt.Errorf("role flip active JTI changed unexpectedly on attempt %d: got %q want %q",
+				attempts, updResp.ActiveJTI, expectedJTI)
+		}
 
-			if wantAllowed && chkAllowed && updResp.HTTPStatus == http.StatusOK && updResp.OperationDone && updResp.OperationError == 0 {
-				return roleFlipConvergenceResult{
-					ElapsedMs:    obs.ElapsedMs,
-					Attempts:     attempts,
-					CheckAllowed: chkAllowed,
-					UpdateResp:   updResp,
-					Observations: observations,
-				}, nil
-			}
-			if !wantAllowed && !chkAllowed && updResp.HTTPStatus == http.StatusForbidden {
+		if wantAllowed {
+			if chkAllowed && updResp.HTTPStatus == http.StatusOK && updResp.OperationDone && updResp.OperationError == 0 {
 				return roleFlipConvergenceResult{
 					ElapsedMs:    obs.ElapsedMs,
 					Attempts:     attempts,
@@ -1557,7 +1622,36 @@ func waitForRoleFlipConvergence(
 				}, nil
 			}
 		} else {
-			observations = append(observations, obs)
+			if !chkAllowed {
+				if firstCheckDeniedMs < 0 {
+					firstCheckDeniedMs = checkElapsed
+				}
+			} else {
+				firstCheckDeniedMs = -1
+			}
+			if updResp.HTTPStatus == http.StatusForbidden {
+				if firstUpdateDeniedMs < 0 {
+					firstUpdateDeniedMs = updateElapsed
+				}
+			} else {
+				firstUpdateDeniedMs = -1
+			}
+			if !chkAllowed && updResp.HTTPStatus == http.StatusForbidden {
+				consecutiveSustained++
+				if consecutiveSustained >= 2 {
+					return roleFlipConvergenceResult{
+						ElapsedMs:                   obs.ElapsedMs,
+						CheckDeniedElapsedMs:        firstCheckDeniedMs,
+						DirectUpdateDeniedElapsedMs: firstUpdateDeniedMs,
+						Attempts:                    attempts,
+						CheckAllowed:                chkAllowed,
+						UpdateResp:                  updResp,
+						Observations:                observations,
+					}, nil
+				}
+			} else {
+				consecutiveSustained = 0
+			}
 		}
 
 		remaining := time.Until(deadline)
@@ -1799,10 +1893,20 @@ func waitClusterRotations(ctx context.Context, k kubeCluster, saID, providerID, 
 }
 
 type pgSIEMRow struct {
-	EventID   string
-	Status    string
-	HasSentAt bool
-	LastError string
+	EventID         string
+	Status          string
+	HasSentAt       bool
+	ReceiptID       string
+	ReceiptStream   string
+	ReceiptChecksum string
+	LastError       string
+}
+
+type expectedSIEMEvent struct {
+	EventID        string
+	ReceiptID      string
+	Stream         string
+	ChecksumSHA256 string
 }
 
 type pgSIEMSummary struct {
@@ -1812,50 +1916,64 @@ type pgSIEMSummary struct {
 	InvalidReceiptErrors int
 	NonEmptyErrors       int
 	VerifiedExpectedIDs  int
+	VerifiedReceipts     int
 }
 
-func evaluateSIEMOutboxSnapshot(expectedIDs []string, rows []pgSIEMRow) (pgSIEMSummary, error) {
+func evaluateSIEMOutboxSnapshot(expected []expectedSIEMEvent, rows []pgSIEMRow) (pgSIEMSummary, error) {
 	var sum pgSIEMSummary
 	sum.OutboxTotal = len(rows)
-	sentSet := make(map[string]struct{}, len(rows))
+	sentByID := make(map[string]pgSIEMRow, len(rows))
 	for _, r := range rows {
-		if strings.Contains(r.LastError, "invalid_receipt_timestamp") {
+		if strings.Contains(r.LastError, "invalid_receipt") || strings.Contains(r.LastError, "receipt_checksum_mismatch") || strings.Contains(r.LastError, "missing_receipt") || strings.Contains(r.LastError, "incomplete_durable_receipt") {
 			sum.InvalidReceiptErrors++
 		}
 		if strings.TrimSpace(r.LastError) != "" {
 			sum.NonEmptyErrors++
 		}
-		if r.Status == "sent" && r.HasSentAt && strings.TrimSpace(r.LastError) == "" {
+		if r.Status == "sent" && r.HasSentAt &&
+			strings.TrimSpace(r.ReceiptID) != "" &&
+			strings.TrimSpace(r.ReceiptStream) != "" &&
+			strings.TrimSpace(r.ReceiptChecksum) != "" &&
+			strings.TrimSpace(r.LastError) == "" {
 			sum.Sent++
-			sentSet[r.EventID] = struct{}{}
+			sentByID[r.EventID] = r
 		} else {
 			sum.Pending++
 		}
 	}
 
-	if len(expectedIDs) == 0 {
+	if len(expected) == 0 {
 		return sum, errors.New("no expected SIEM event_ids received by sink")
 	}
 	if sum.OutboxTotal == 0 {
 		return sum, errors.New("PostgreSQL kaname.audit_outbox is empty")
 	}
 
-	seenExpected := make(map[string]struct{}, len(expectedIDs))
+	seenExpected := make(map[string]struct{}, len(expected))
 	var missing []string
-	for _, id := range expectedIDs {
-		if _, dup := seenExpected[id]; dup {
+	var mismatched []string
+	for _, ev := range expected {
+		if _, dup := seenExpected[ev.EventID]; dup {
 			continue
 		}
-		seenExpected[id] = struct{}{}
-		if _, ok := sentSet[id]; ok {
-			sum.VerifiedExpectedIDs++
-		} else {
-			missing = append(missing, id)
+		seenExpected[ev.EventID] = struct{}{}
+		row, ok := sentByID[ev.EventID]
+		if !ok {
+			missing = append(missing, ev.EventID)
+			continue
 		}
+		sum.VerifiedExpectedIDs++
+		if (ev.ReceiptID != "" && row.ReceiptID != ev.ReceiptID) ||
+			(ev.Stream != "" && row.ReceiptStream != ev.Stream) ||
+			(ev.ChecksumSHA256 != "" && row.ReceiptChecksum != ev.ChecksumSHA256) {
+			mismatched = append(mismatched, ev.EventID)
+			continue
+		}
+		sum.VerifiedReceipts++
 	}
 
 	if sum.InvalidReceiptErrors > 0 {
-		return sum, fmt.Errorf("PostgreSQL SIEM delivery recorded %d invalid_receipt_timestamp error(s) (sent=%d pending=%d total=%d)",
+		return sum, fmt.Errorf("PostgreSQL SIEM delivery recorded %d invalid_receipt error(s) (sent=%d pending=%d total=%d)",
 			sum.InvalidReceiptErrors, sum.Sent, sum.Pending, sum.OutboxTotal)
 	}
 	if sum.NonEmptyErrors > 0 {
@@ -1863,16 +1981,20 @@ func evaluateSIEMOutboxSnapshot(expectedIDs []string, rows []pgSIEMRow) (pgSIEMS
 			sum.NonEmptyErrors, sum.Sent, sum.Pending, sum.OutboxTotal)
 	}
 	if sum.Pending > 0 || sum.Sent != sum.OutboxTotal {
-		return sum, fmt.Errorf("PostgreSQL SIEM delivery queue not drained: total=%d sent=%d pending=%d",
+		return sum, fmt.Errorf("PostgreSQL SIEM delivery queue not drained or missing durable receipt fields: total=%d sent=%d pending=%d",
 			sum.OutboxTotal, sum.Sent, sum.Pending)
 	}
 	if len(missing) > 0 {
 		return sum, fmt.Errorf("PostgreSQL SIEM delivery missing persisted sent receipt for %d expected event_id(s), first=%s",
 			len(missing), missing[0])
 	}
-	if sum.VerifiedExpectedIDs != sum.OutboxTotal {
-		return sum, fmt.Errorf("PostgreSQL outbox count (%d) does not match verified sink unique event_ids (%d)",
-			sum.OutboxTotal, sum.VerifiedExpectedIDs)
+	if len(mismatched) > 0 {
+		return sum, fmt.Errorf("PostgreSQL SIEM delivery receipt_id/stream/checksum mismatch for %d event_id(s), first=%s",
+			len(mismatched), mismatched[0])
+	}
+	if sum.VerifiedExpectedIDs != sum.OutboxTotal || sum.VerifiedReceipts != sum.OutboxTotal {
+		return sum, fmt.Errorf("PostgreSQL outbox count (%d) does not match verified sink unique event_ids (%d) / durable receipts (%d)",
+			sum.OutboxTotal, sum.VerifiedExpectedIDs, sum.VerifiedReceipts)
 	}
 	return sum, nil
 }
@@ -1882,6 +2004,9 @@ func queryPGSIEMOutbox(ctx context.Context, pool *pgxpool.Pool, sinkName string)
 SELECT o.id,
        COALESCE(d.status, 'missing') AS status,
        d.sent_at IS NOT NULL AS has_sent_at,
+       COALESCE(d.receipt_id, '') AS receipt_id,
+       COALESCE(d.receipt_stream, '') AS receipt_stream,
+       COALESCE(d.receipt_checksum, '') AS receipt_checksum,
        COALESCE(d.last_error, '') AS last_error
   FROM kaname.audit_outbox o
   LEFT JOIN kaname.audit_outbox_sink_deliveries d
@@ -1895,7 +2020,7 @@ SELECT o.id,
 	var out []pgSIEMRow
 	for rows.Next() {
 		var r pgSIEMRow
-		if err := rows.Scan(&r.EventID, &r.Status, &r.HasSentAt, &r.LastError); err != nil {
+		if err := rows.Scan(&r.EventID, &r.Status, &r.HasSentAt, &r.ReceiptID, &r.ReceiptStream, &r.ReceiptChecksum, &r.LastError); err != nil {
 			return nil, fmt.Errorf("scan audit_outbox_sink_deliveries row: %w", err)
 		}
 		out = append(out, r)
@@ -1904,6 +2029,15 @@ SELECT o.id,
 		return nil, fmt.Errorf("iterate audit_outbox_sink_deliveries rows: %w", err)
 	}
 	return out, nil
+}
+
+type sinkStatsEvent struct {
+	EventID         string `json:"event_id"`
+	EventType       string `json:"event_type"`
+	TenantAccountID string `json:"tenant_account_id"`
+	ReceiptID       string `json:"receipt_id"`
+	Stream          string `json:"stream"`
+	ChecksumSHA256  string `json:"checksum_sha256"`
 }
 
 func verifySIEMDelivery(ctx context.Context, kc *kanameClients, pgDSN, accountA, accountB string, rep *e2eReport) error {
@@ -1915,15 +2049,13 @@ func verifySIEMDelivery(ctx context.Context, kc *kanameClients, pgDSN, accountA,
 
 	deadline := time.Now().Add(45 * time.Second)
 	var stats struct {
-		UniqueEvents     int `json:"unique_events"`
-		BatchesOK        int `json:"batches_ok"`
-		Failed503Count   int `json:"failed_503_count"`
-		RawSecretMatches int `json:"raw_secret_matches"`
-		Events           []struct {
-			EventID         string `json:"event_id"`
-			EventType       string `json:"event_type"`
-			TenantAccountID string `json:"tenant_account_id"`
-		} `json:"events"`
+		UniqueEvents      int              `json:"unique_events"`
+		WALRowsPersisted  int              `json:"wal_rows_persisted"`
+		LogicalDuplicates int              `json:"logical_duplicates"`
+		BatchesOK         int              `json:"batches_ok"`
+		Failed503Count    int              `json:"failed_503_count"`
+		RawSecretMatches  int              `json:"raw_secret_matches"`
+		Events            []sinkStatsEvent `json:"events"`
 	}
 	var pgSummary pgSIEMSummary
 	var lastPGErr error
@@ -1934,11 +2066,16 @@ func verifySIEMDelivery(ctx context.Context, kc *kanameClients, pgDSN, accountA,
 			if qErr != nil {
 				lastPGErr = qErr
 			} else {
-				expectedIDs := make([]string, 0, len(stats.Events))
+				expectedEvents := make([]expectedSIEMEvent, 0, len(stats.Events))
 				for _, ev := range stats.Events {
-					expectedIDs = append(expectedIDs, ev.EventID)
+					expectedEvents = append(expectedEvents, expectedSIEMEvent{
+						EventID:        ev.EventID,
+						ReceiptID:      ev.ReceiptID,
+						Stream:         ev.Stream,
+						ChecksumSHA256: ev.ChecksumSHA256,
+					})
 				}
-				pgSummary, lastPGErr = evaluateSIEMOutboxSnapshot(expectedIDs, pgRows)
+				pgSummary, lastPGErr = evaluateSIEMOutboxSnapshot(expectedEvents, pgRows)
 				if lastPGErr == nil {
 					break
 				}
@@ -1948,6 +2085,10 @@ func verifySIEMDelivery(ctx context.Context, kc *kanameClients, pgDSN, accountA,
 	}
 	if stats.RawSecretMatches != 0 {
 		return fmt.Errorf("SIEM raw payload secret scan detected %d violation(s)", stats.RawSecretMatches)
+	}
+	if stats.LogicalDuplicates != 0 {
+		return fmt.Errorf("SIEM persistent WAL recorded %d logical duplicate(s) (wal_rows=%d unique=%d)",
+			stats.LogicalDuplicates, stats.WALRowsPersisted, stats.UniqueEvents)
 	}
 	if stats.Failed503Count < 1 {
 		return errors.New("injected SIEM 503 transient failure was not exercised by Kaname shipper")
@@ -1975,6 +2116,8 @@ func verifySIEMDelivery(ctx context.Context, kc *kanameClients, pgDSN, accountA,
 	}
 	slices.Sort(types)
 	rep.SIEMDelivery.UniqueEventsDelivered = stats.UniqueEvents
+	rep.SIEMDelivery.WALRowsPersisted = stats.WALRowsPersisted
+	rep.SIEMDelivery.LogicalDuplicates = stats.LogicalDuplicates
 	rep.SIEMDelivery.Injected503Count = stats.Failed503Count
 	rep.SIEMDelivery.RawSecretMatches = stats.RawSecretMatches
 	rep.SIEMDelivery.ObservedEventTypes = types
@@ -1985,21 +2128,18 @@ func verifySIEMDelivery(ctx context.Context, kc *kanameClients, pgDSN, accountA,
 	rep.SIEMDelivery.PGSIEMPending = pgSummary.Pending
 	rep.SIEMDelivery.PGInvalidReceiptErrors = pgSummary.InvalidReceiptErrors
 	rep.SIEMDelivery.PGVerifiedEventIDs = pgSummary.VerifiedExpectedIDs
+	rep.SIEMDelivery.PGVerifiedDurableFields = pgSummary.VerifiedReceipts
 
 	if countA == 0 || countB == 0 || !hasRevokeAuditEvent(stats.Events) {
 		return fmt.Errorf("SIEM audit chain incomplete: total=%d A=%d B=%d types=%v", stats.UniqueEvents, countA, countB, types)
 	}
-	log.Printf("  ok: SIEM delivered %d unique events (A=%d B=%d, recovered from %d injected 503s, PG outbox=%d sent=%d pending=%d invalid_rcpt=%d, 0 secret hits)",
-		stats.UniqueEvents, countA, countB, stats.Failed503Count,
-		pgSummary.OutboxTotal, pgSummary.Sent, pgSummary.Pending, pgSummary.InvalidReceiptErrors)
+	log.Printf("  ok: SIEM delivered %d unique events (wal=%d dupes=%d, A=%d B=%d, recovered from %d injected 503s, PG outbox=%d sent=%d pending=%d verified_receipts=%d invalid_rcpt=%d, 0 secret hits)",
+		stats.UniqueEvents, stats.WALRowsPersisted, stats.LogicalDuplicates, countA, countB, stats.Failed503Count,
+		pgSummary.OutboxTotal, pgSummary.Sent, pgSummary.Pending, pgSummary.VerifiedReceipts, pgSummary.InvalidReceiptErrors)
 	return nil
 }
 
-func hasRevokeAuditEvent(events []struct {
-	EventID         string `json:"event_id"`
-	EventType       string `json:"event_type"`
-	TenantAccountID string `json:"tenant_account_id"`
-}) bool {
+func hasRevokeAuditEvent(events []sinkStatsEvent) bool {
 	for _, ev := range events {
 		lower := strings.ToLower(ev.EventType)
 		if strings.Contains(lower, "revoke") || strings.Contains(lower, "sa_key") {
@@ -2061,9 +2201,11 @@ func renderMarkdownReport(r *e2eReport) string {
 		r.IdentityProviderContract.RFC8693KindA.Passed, r.IdentityProviderContract.RFC8693KindA.CacheControl,
 		r.IdentityProviderContract.RFC8693KindA.TokenType, r.IdentityProviderContract.RFC8693KindA.IssuedTokenType,
 		r.IdentityProviderContract.RFC8693KindB.Passed)
-	fmt.Fprintf(&b, "- Config 1 (1 Account + Shared SA + 2 links, identical `iss`/`sub`): passed=`%v` (distinctAud=`%v`, grantBoth=`%v`, revokeBoth=`%v`, revokeLinkAPreservedB=`%v`, disableProvAPreservedB=`%v`)\n",
+	fmt.Fprintf(&b, "- Config 1 (1 Account + Shared SA + 2 links, identical `iss`/`sub`): passed=`%v` (distinctAud=`%v`, grantBoth=`%v`, revokeBoth=`%v`, revokeLinkAPreservedB=`%v`, rebindASucceededBeforeDisable=`%v`, disableProvADeniedActiveA=`%v`, disableProvADeniedFreshA=`%v`, disableProvAPreservedB=`%v`)\n",
 		r.Config1SharedSA.Passed, r.Config1SharedSA.DistinctAudiences, r.Config1SharedSA.GrantRolePropagatedBoth,
-		r.Config1SharedSA.RevokeRolePropagatedBoth, r.Config1SharedSA.RevokeLinkAPreservedB, r.Config1SharedSA.DisableProviderAPreservedB)
+		r.Config1SharedSA.RevokeRolePropagatedBoth, r.Config1SharedSA.RevokeLinkAPreservedB,
+		r.Config1SharedSA.RebindLinkASucceededBeforeDisable, r.Config1SharedSA.DisableProviderADeniedActiveA,
+		r.Config1SharedSA.DisableProviderADeniedFreshA, r.Config1SharedSA.DisableProviderAPreservedB)
 	fmt.Fprintf(&b, "- Config 2 (1 Account + 2 SAs on same Project, identical `iss`/`sub`): passed=`%v` (RO `Get=%d`/`Update=%d` ownerUnchanged=`%v`, RW `Get=%d`/`Update=%d` readbackOK=`%v`)\n\n",
 		r.Config2TwoSAs.Passed, r.Config2TwoSAs.ROGetStatus, r.Config2TwoSAs.ROUpdateStatus, r.Config2TwoSAs.OwnerControlUnchangedRO,
 		r.Config2TwoSAs.RWGetStatus, r.Config2TwoSAs.RWUpdateStatus, r.Config2TwoSAs.RWMutationReadbackOK)
@@ -2078,13 +2220,16 @@ func renderMarkdownReport(r *e2eReport) string {
 	}
 
 	fmt.Fprintf(&b, "\n## Live Permission Flip (Same Active Token)\n\n")
-	fmt.Fprintf(&b, "- Active JTI: `%s` (convergence deadline: `%dms`)\n", r.LiveRoleFlip.SameActiveJTI, r.LiveRoleFlip.ConvergenceTimeoutMs)
+	fmt.Fprintf(&b, "- Active JTI: `%s` (grant deadline: `%dms`, revoke SLA: `%dms`)\n",
+		r.LiveRoleFlip.SameActiveJTI, r.LiveRoleFlip.ConvergenceTimeoutMs, r.LiveRoleFlip.RevokeTimeoutMs)
 	fmt.Fprintf(&b, "- Before grant: `Check=%v`, `Project.Update=%d`, unchanged readback=`%v`\n",
 		r.LiveRoleFlip.BeforeGrantCheckAllowed, r.LiveRoleFlip.BeforeGrantStatus, r.LiveRoleFlip.BeforeGrantDescUnchanged)
 	fmt.Fprintf(&b, "- After grant: `Check=%v`, `Project.Update=%d`, converged in **`%dms`** (`%d` attempt(s), observations=`%d`), readback=`%s`\n",
 		r.LiveRoleFlip.AfterGrantCheckAllowed, r.LiveRoleFlip.AfterGrantStatus, r.LiveRoleFlip.GrantConvergenceMs, r.LiveRoleFlip.GrantAttempts, len(r.LiveRoleFlip.GrantObservations), r.LiveRoleFlip.AfterGrantDescRead)
-	fmt.Fprintf(&b, "- After delete: `Check=%v`, `Project.Update=%d`, converged in **`%dms`** (`%d` attempt(s), observations=`%d`), unchanged readback=`%v`\n",
-		r.LiveRoleFlip.AfterDeleteCheckAllowed, r.LiveRoleFlip.AfterDeleteStatus, r.LiveRoleFlip.RevokeConvergenceMs, r.LiveRoleFlip.RevokeAttempts, len(r.LiveRoleFlip.RevokeObservations), r.LiveRoleFlip.AfterDeleteDescUnchanged)
+	fmt.Fprintf(&b, "- After delete: `Check=%v`, `Project.Update=%d`, independent check denied in **`%dms`**, direct Update denied in **`%dms`**, sustained denial in **`%dms`** (`%d` attempt(s), observations=`%d`), unchanged readback=`%v`\n",
+		r.LiveRoleFlip.AfterDeleteCheckAllowed, r.LiveRoleFlip.AfterDeleteStatus,
+		r.LiveRoleFlip.RevokeCheckDeniedMs, r.LiveRoleFlip.RevokeDirectUpdateDeniedMs,
+		r.LiveRoleFlip.RevokeConvergenceMs, r.LiveRoleFlip.RevokeAttempts, len(r.LiveRoleFlip.RevokeObservations), r.LiveRoleFlip.AfterDeleteDescUnchanged)
 	fmt.Fprintf(&b, "- Read still allowed: `%v`; `kind-b` unaffected: `%v`\n\n", r.LiveRoleFlip.ReadStillAllowed, r.LiveRoleFlip.KindBUnaffected)
 
 	fmt.Fprintf(&b, "## Real Kubelet Projected Token Rotations\n\n")
@@ -2101,18 +2246,21 @@ func renderMarkdownReport(r *e2eReport) string {
 
 	fmt.Fprintf(&b, "\n## Targeted Revocation & Positive Controls\n\n")
 	fmt.Fprintf(&b, "- Revoked key: `%s`, active JTI: `%s`\n", r.TargetedRevocation.RevokedKeyID, r.TargetedRevocation.ActiveJTIBeforeRevoke)
-	fmt.Fprintf(&b, "- Commit-to-denial latency: **`%dms`** (HTTP `%d`, old projected JWT denied=`%v`, fresh projected JWT denied=`%v`)\n",
-		r.TargetedRevocation.CommitToDenyMs, r.TargetedRevocation.ActiveTokenHTTPStatus,
-		r.IdentityProviderContract.RevokedOldProjectedDenied, r.TargetedRevocation.FreshExchangeDenied)
+	fmt.Fprintf(&b, "- Projected JWT proof: pre-revoke `sha=%s` (`iat=%d`) denied=`%v`; brand-new post-revoke Pod `sha=%s` (`iat=%d`) denied=`%v`\n",
+		r.TargetedRevocation.PreRevokeProjectedSHA256, r.TargetedRevocation.PreRevokeProjectedIAT, r.IdentityProviderContract.RevokedOldProjectedDenied,
+		r.TargetedRevocation.PostRevokeFreshProjectedSHA256, r.TargetedRevocation.PostRevokeFreshProjectedIAT, r.TargetedRevocation.FreshExchangeDenied)
+	fmt.Fprintf(&b, "- Commit-to-denial latency: **`%dms`** (HTTP `%d`)\n",
+		r.TargetedRevocation.CommitToDenyMs, r.TargetedRevocation.ActiveTokenHTTPStatus)
 	fmt.Fprintf(&b, "- Positive controls: sibling binding on same SA (`kind-a/control`)=`%v`, `kind-b/probe`=`%v`\n\n",
 		r.TargetedRevocation.ControlSiblingAllowed, r.TargetedRevocation.KindBProbeAllowed)
 
 	fmt.Fprintf(&b, "## Decoupled E05 SIEM Delivery & Secret Hygiene\n\n")
-	fmt.Fprintf(&b, "- Delivered unique events: `%d` (Account A=`%d`, Account B=`%d`, injected 503 retries=`%d`)\n",
-		r.SIEMDelivery.UniqueEventsDelivered, r.SIEMDelivery.AccountAEventCount, r.SIEMDelivery.AccountBEventCount, r.SIEMDelivery.Injected503Count)
-	fmt.Fprintf(&b, "- Authoritative PostgreSQL `audit_outbox_sink_deliveries` (`siem`): total=`%d`, sent=`%d`, pending=`%d`, invalid_receipt_errors=`%d`, verified_event_ids=`%d`\n",
+	fmt.Fprintf(&b, "- Delivered unique events: `%d` (WAL rows=`%d`, computed logical duplicates=`%d`, Account A=`%d`, Account B=`%d`, injected 503 retries=`%d`)\n",
+		r.SIEMDelivery.UniqueEventsDelivered, r.SIEMDelivery.WALRowsPersisted, r.SIEMDelivery.LogicalDuplicates,
+		r.SIEMDelivery.AccountAEventCount, r.SIEMDelivery.AccountBEventCount, r.SIEMDelivery.Injected503Count)
+	fmt.Fprintf(&b, "- Authoritative PostgreSQL `audit_outbox_sink_deliveries` (`siem`): total=`%d`, sent=`%d`, pending=`%d`, invalid_receipt_errors=`%d`, verified_event_ids=`%d`, verified_durable_receipts=`%d`\n",
 		r.SIEMDelivery.PGOutboxTotal, r.SIEMDelivery.PGSIEMSent, r.SIEMDelivery.PGSIEMPending,
-		r.SIEMDelivery.PGInvalidReceiptErrors, r.SIEMDelivery.PGVerifiedEventIDs)
+		r.SIEMDelivery.PGInvalidReceiptErrors, r.SIEMDelivery.PGVerifiedEventIDs, r.SIEMDelivery.PGVerifiedDurableFields)
 	fmt.Fprintf(&b, "- Secret matches in SIEM payloads: `%d`; in reports: `%d`\n",
 		r.SIEMDelivery.RawSecretMatches, r.ReportSecretMatches)
 	return b.String()

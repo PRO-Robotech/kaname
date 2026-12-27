@@ -258,13 +258,14 @@ KANAME_STAND_EXECUTOR_DSN="$EXECUTOR_DSN" run_migrator authority-bundle enroll-m
 MIGRATOR_DSN="$OWNER_DSN" run_migrator authority-bundle stage-module-seed --full --image-only
 say "FULL signed authority bundle enrolled and verified."
 
-say "Starting e2e-sink (SMTP TLS + HTTPS SIEM + redirect/TLS traps) on kind network..."
+say "Starting e2e-sink (SMTP TLS + persistent fsync WAL HTTPS SIEM + redirect/TLS traps) on kind network..."
+mkdir -p "$RUN/sink-state"
 docker run -d --name "$SINK_CONTAINER" --network kind \
   --network-alias kaname-r4-sink --network-alias sink.e2e.internal \
   -p 127.0.0.1::18080 \
-  -v "$BIN:/bin-kaname:ro" -v "$PKI:/pki:ro" \
+  -v "$BIN:/bin-kaname:ro" -v "$PKI:/pki:ro" -v "$RUN/sink-state:/state" \
   --entrypoint "" "$ALPINE_IMAGE" \
-  /bin-kaname/e2e-sink --cert /pki/srv.crt --key /pki/srv.key >/dev/null
+  /bin-kaname/e2e-sink --cert /pki/srv.crt --key /pki/srv.key --state-dir /state >/dev/null
 
 SINK_PORT="$(docker port "$SINK_CONTAINER" 18080/tcp | head -n 1 | awk -F: '{print $NF}')"
 [ -n "$SINK_PORT" ] || die "failed to resolve mapped port for e2e-sink"
