@@ -33,6 +33,8 @@ const (
 	registrationCarrierVersion    = 20261227065000
 	bearerLetterRetentionVersion  = 20261227065500
 	roleOutputReservationVersion  = 20261227065600
+	bindingPublicationFullVersion = 20261227065630
+	bindingAccountCreateVersion   = 20261227065800
 )
 
 // The delivery fence rejects every other backend. Read the baseline and
@@ -140,6 +142,8 @@ type deliveryRollbackStep struct {
 }
 
 var deliveryRollbackSteps = []deliveryRollbackStep{
+	{bindingAccountCreateVersion, "20261227065800_binding_account_create_delta.sql", nil},
+	{bindingPublicationFullVersion, "20261227065630_binding_publication_full.sql", nil},
 	{roleOutputReservationVersion, "20261227065600_role_output_reservation.sql", nil},
 	{bearerLetterRetentionVersion, "20261227065500_bearer_letter_retention.sql", []string{"invite_mail_outbox"}},
 	{registrationCarrierVersion, "20261227065000_registration_carrier.sql", nil},
@@ -219,7 +223,7 @@ func (f deliveryRollbackFS) Open(name string) (fs.File, error) {
 	var head []byte
 	var versions []string
 	var tables []string
-	var removeFence bool
+	var removeFence, drainAuthority bool
 	var letterGuard []byte
 	for _, step := range deliveryRollbackSteps[first:] {
 		if step.version <= oldest {
@@ -254,7 +258,8 @@ DROP FUNCTION IF EXISTS kaname.guard_bearer_letter_retention_v1();
 DROP FUNCTION IF EXISTS kaname.bearer_letter_deadline_v1(text,jsonb,text,timestamptz);
 `)
 		}
-		if step.version == bindingVerificationVersion {
+		switch step.version {
+		case bindingVerificationVersion, bindingPublicationFullVersion, bindingAccountCreateVersion:
 			// The original drain requires a fresh transaction. Move it to
 			// the front of the combined request and verify its complete lock
 			// set here, immediately before the original catalog checks.
@@ -264,6 +269,7 @@ DROP FUNCTION IF EXISTS kaname.bearer_letter_deadline_v1(text,jsonb,text,timesta
 			}
 			bodies.WriteString("SELECT kaname.authority_protocol_require_drain();\n")
 			down = remainder
+			drainAuthority = true
 		}
 		bodies.Write(down)
 		bodies.WriteByte('\n')
@@ -287,7 +293,7 @@ DROP FUNCTION IF EXISTS kaname.bearer_letter_deadline_v1(text,jsonb,text,timesta
 	}
 	var result bytes.Buffer
 	result.Write(head)
-	f.writeDeliveryRollbackPreflight(&result, oldest, predecessor, versions, tables, removeFence,
+	f.writeDeliveryRollbackPreflight(&result, oldest, predecessor, versions, tables, removeFence, drainAuthority,
 		deliveryRollbackSteps[first].version)
 	result.Write(letterGuard)
 	result.Write(bodies.Bytes())
@@ -333,7 +339,7 @@ func transactionalDeliveryMigration(body []byte) bool {
 	return true
 }
 
-func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, oldest, predecessor int64, versions, affected []string, removeFence bool, latest int64) {
+func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, oldest, predecessor int64, versions, affected []string, removeFence, drainAuthority bool, latest int64) {
 	// An exclusive ledger lock permits status reads and rejects competing writes.
 	// Verify the actual history under the lock, including the head that must
 	// remain applied after the generated plan.
@@ -343,7 +349,7 @@ func (f deliveryRollbackFS) writeDeliveryRollbackPreflight(w *bytes.Buffer, olde
 	w.WriteString("SET LOCAL lock_timeout = '1s';\n")
 	// Invitation, binding and unblock writers enter authority before relation locks.
 	// Follow that order for the whole group, including the locks taken by preflight.
-	if latest >= bindingVerificationVersion && oldest < bindingVerificationVersion {
+	if drainAuthority {
 		// Reject an already occupied barrier promptly without taking a lock
 		// before drain(). Only drain() establishes ownership, including if a
 		// writer raced this observation. Restore the shorter DDL timeout.

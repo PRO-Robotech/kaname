@@ -238,7 +238,10 @@ FROM pg_proc p WHERE p.oid IN (
     (SELECT jsonb_agg(jsonb_build_array(r.xmin::text,to_jsonb(r)) ORDER BY r.id) FROM kaname.recovery_dispatch r),
     (SELECT jsonb_agg(to_jsonb(f) ORDER BY f.oid) FROM pg_proc f
         WHERE f.pronamespace='kaname'::regnamespace
-          AND f.proname IN ('_authority_role_gen1_outputs_v1','_authority_output_guards_v1')),
+          AND f.proname IN ('_authority_role_gen1_outputs_v1','_authority_output_guards_v1',
+                            '_authority_binding_record_publication_delta_v1',
+                            'authority_binding_stage_rebase_publication_v3')),
+    (SELECT to_regclass('kaname_reconcile.binding_account_create_delta')::oid),
     (SELECT pg_get_functiondef('kaname.guard_signing_retirement_v1()'::regprocedure)),
     (SELECT pg_get_functiondef('kaname._authority_user_unblock_effect_reserve_v1(uuid,text,text)'::regprocedure)),
     (SELECT pg_get_functiondef('kaname._authority_user_unblock_enrollment_storage_v1()'::regprocedure)),
@@ -471,6 +474,8 @@ INSERT INTO kaname.invite_mail_delivery (mail_id,lease_token,lease_until)
 VALUES (952,gen_random_uuid(),now()+interval '1 hour');
 COMMIT;`)
 	const roleHead = "20261227065600"
+	const bindingFullHead = "20261227065630"
+	const bindingAccountHead = "20261227065800"
 	t.Run("role-output", func(t *testing.T) {
 		require.NoError(t, cli("up", "--target", roleHead))
 		initial.version = roleOutputReservationVersion
@@ -516,6 +521,44 @@ COMMIT;`)
 			require.Equal(t, sentReceipts, receipts())
 			require.Equal(t, debt, lease())
 		})
+		require.NoError(t, cli("down", "--target", invitationHead))
+		initial.version = invitationDeliveryVersion
+		require.Equal(t, initial, snapshot())
+	})
+	t.Run("binding-suffix", func(t *testing.T) {
+		require.NoError(t, cli("up", "--target", bindingFullHead))
+		initial.version = bindingPublicationFullVersion
+		intact = reviewSnapshot()
+		t.Run("publication-authority", checkAuthority)
+
+		require.NoError(t, cli("up", "--target", bindingAccountHead))
+		initial.version = bindingAccountCreateVersion
+		intact = reviewSnapshot()
+		t.Run("account-authority", checkAuthority)
+		t.Run("unapplied-predecessor", func(t *testing.T) {
+			exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261227065630,false)")
+			defer exec("DELETE FROM goose_db_version WHERE version_id=20261227065630 AND NOT is_applied")
+			before := reviewSnapshot()
+			err := plainDown()
+			requireSQLState(err, "55000")
+			require.ErrorContains(t, err, "expected migration history")
+			require.Equal(t, initial, snapshot())
+			require.Equal(t, before, reviewSnapshot())
+		})
+		t.Run("late-refusal-keeps-both-migrations", func(t *testing.T) {
+			exec("CREATE VIEW kaname.rollback_binding_view AS SELECT 1 FROM kaname_reconcile.binding_verification_delta")
+			defer exec("DROP VIEW kaname.rollback_binding_view")
+			requireUnchanged(cli("down", "--target", "20261227050000"), "2BP01")
+		})
+		require.NoError(t, plainDown())
+		require.EqualValues(t, bindingPublicationFullVersion, snapshot().version)
+		require.NoError(t, plainDown())
+		require.EqualValues(t, roleOutputReservationVersion, snapshot().version)
+		require.NoError(t, cli("up", "--target", bindingAccountHead))
+		require.Equal(t, initial, snapshot())
+		// The target is between files and keeps the exact preceding version.
+		require.NoError(t, cli("down", "--target", "20261227065615"))
+		require.EqualValues(t, roleOutputReservationVersion, snapshot().version)
 		require.NoError(t, cli("down", "--target", invitationHead))
 		initial.version = invitationDeliveryVersion
 		require.Equal(t, initial, snapshot())
@@ -853,7 +896,7 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	})
 	require.NoError(t, cli("up"))
 	initial.generation, initial.leased = paused.generation, false
-	initial.version = roleOutputReservationVersion
+	initial.version = bindingAccountCreateVersion
 	require.Equal(t, initial, snapshot(), "reapplying the fence preserves the owner-controlled pause")
 	require.Equal(t, invitation, personalCatalog())
 	require.Equal(t, sentReceipts, receipts())
@@ -889,7 +932,7 @@ SET retirement_seen_at=clock_timestamp() WHERE kid='rollback-key'`))
 	// rollback before the second starts executing the captured SQL.
 	stale, err := deliveryRollbackSource(migrations.FS, beforeProtocol, true)
 	require.NoError(t, err)
-	script, err := fs.ReadFile(stale, deliveryRollbackSteps[0].file)
+	script, err := fs.ReadFile(stale, "20261227065800_binding_account_create_delta.sql")
 	require.NoError(t, err)
 	parts, ok := migrations.LocateMigrationSections(script)
 	require.True(t, ok)

@@ -4,7 +4,7 @@
 
 """Test AA-11 recomputation against private cohort and resource evidence."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from copy import deepcopy
 import importlib.util
 import json
@@ -388,6 +388,25 @@ class BindingCohortTest(unittest.TestCase):
             del final[key]
             with self.subTest(phase=key), self.assertRaises(ValueError):
                 cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
+    def test_project_verifier_requires_a_known_version_and_global_writer(self):
+        def validate(path, version):
+            attempt = evidence()[2]["trials"][1]["receipts"][1]["attempts"][-1]
+            attempt.update(path=path, project_verifier=version)
+            # An AA-11 account cohort must still reject a global terminal ACK.
+            cohort.attempt_timing(attempt, defaultdict(list), Counter(), Counter(), measured=True)
+
+        for version in ("v2", "v3"):
+            validate("global", version)
+            inputs = evidence()
+            attempt = inputs[2]["trials"][1]["receipts"][1]["attempts"][-1]
+            attempt.update(path="global", project_verifier=version)
+            with self.assertRaisesRegex(ValueError, "owner ACK has no terminal accounts apply"):
+                cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        for path, version in (("accounts", "v3"), ("global", "v1"), ("global", None),
+                              ("global", 3), ("global", {}), ("global", "unknown")):
+            with self.subTest(path=path, version=version), self.assertRaisesRegex(ValueError, "invalid project verifier"):
+                validate(path, version)
 
     def test_rejects_missing_invalid_and_unbalanced_staged_timings(self):
         mutations = {

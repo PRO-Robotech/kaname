@@ -133,7 +133,7 @@ func verificationLeaseLost(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "40001" && pgErr.ConstraintName == "kaname_binding_verification_lease_v1"
 }
 
-func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx pgx.Tx, epochs []byte) ([]byte, error) {
+func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx pgx.Tx, epochs []byte, timing *bindingTimer) ([]byte, error) {
 	if s == nil || !s.registrationDeltaReady {
 		return epochs, nil
 	}
@@ -146,10 +146,12 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 	}
 	budget := s.parents.source.budget
 	var refreshed []byte
+	var verifier string
 	var rows, reads int
 	var err error
 	switch {
 	case s.verificationDeltaReady:
+		verifier = "v2"
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingVerificationRebase, func(run pgx.Tx) error {
 			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
     FROM kaname.authority_binding_stage_rebase_publication_v2($1,$2::text[],$3::jsonb,$4,$5::uuid,$6,$7)`,
@@ -194,6 +196,9 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 	}
 	if err = chargeNativePolicyBudget(budget, rows, reads); err != nil {
 		return nil, err
+	}
+	if timing != nil && !s.registrationDeltaAccount && s.registrationDeltaAccounts == nil && timing.sample.Path == "global" {
+		timing.sample.ProjectVerifier = verifier
 	}
 	return refreshed, nil
 }

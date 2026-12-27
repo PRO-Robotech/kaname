@@ -701,6 +701,7 @@ func TestBindingVerificationMigrationErrors(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, target.binding, claim.ID)
 	baseline := bindingVerificationPreserved(t, r, claim)
+	claim.Observation = &seed.BindingObservation{}
 	const entry = "SELECT kaname.authority_protocol_enter_typed_v"
 
 	if !t.Run("missing-internal-function", func(t *testing.T) {
@@ -749,10 +750,27 @@ func TestBindingVerificationMigrationErrors(t *testing.T) {
 		return
 	}
 
+	require.Len(t, claim.Observation.Attempts, 2)
+	for _, failed := range claim.Observation.Attempts {
+		require.Empty(t, failed.ProjectVerifier, "a failed invocation cannot certify a reader")
+	}
+	claim.Observation = &seed.BindingObservation{}
 	retry := startBindingVerificationSweep(t, r, claim, false, false, "")
 	require.NoError(t, <-retry.result)
+	expected := "v2"
+	require.Len(t, claim.Observation.Attempts, 1)
+	require.Equal(t, expected, claim.Observation.Attempts[0].ProjectVerifier)
 	require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, claim.ID, "user:"+target.user, "v_get", "project:"+string(target.project)))
 	ack, err := queue.FinishBinding(r.ctx, claim, seed.BindingConvergeOutcomeConverged)
 	require.NoError(t, err)
 	require.True(t, ack)
+	var observed string
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT o.attempts->-1->>'project_verifier'
+		FROM kaname.binding_reconcile_observation o
+		JOIN kaname.binding_reconcile_completion c USING (binding_id,generation,worker,claimed_at)
+		WHERE o.binding_id=$1 AND o.generation=$2 AND o.xmin=c.xmin
+		  AND o.outcome=c.outcome AND c.outcome='converged' AND NOT o.recovered
+		  AND o.attempts->-1->>'path'='global' AND o.attempts->-1->'apply_phases' ? 'commit_ns'`,
+		claim.ID, claim.Generation).Scan(&observed))
+	require.Equal(t, expected, observed)
 }

@@ -173,6 +173,12 @@ func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id
 		if last == nil || preparedCleanupFailed(last) || errors.Is(last, seed.ErrBindingClaimLost) {
 			return last
 		}
+		// A continuation can lose its lease when it is reserved or at
+		// the deferred COMMIT check. Both abort the transaction. An old
+		// owner must not start a second census after either rejection.
+		if _, queued := seed.BindingClaimFromContext(ctx); queued && bindingContinuationLeaseLost(last) {
+			return errors.Join(seed.ErrBindingClaimLost, last)
+		}
 		// A verified capability change during rollback can also invalidate
 		// the snapshot. An unclassified SQL error stays terminal.
 		conflict = nil
@@ -184,6 +190,18 @@ func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id
 		}
 	}
 	return fmt.Errorf("binding stage retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
+}
+
+// The published v1 functions predate the verification lease constraint.
+// Match only their two literal RAISEs. Ordinary serialization failures,
+// snapshot changes and deadlocks continue through the existing retry path.
+func bindingContinuationLeaseLost(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "40001" || pgErr.ConstraintName != "" {
+		return false
+	}
+	return pgErr.Message == "binding continuation lost its lease" ||
+		pgErr.Message == "binding continuation lost its lease or receipt"
 }
 
 type bindingStage struct {
@@ -300,7 +318,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	// Rebase only over committed changes covered by the owner's proof.
 	// The local guard protects the named accounts and possible new matches
 	// through the subsequent prepare and apply.
-	encoded, err = stage.sequence.rebaseRegistrationDelta(ctx, w.tx, encoded)
+	encoded, err = stage.sequence.rebaseRegistrationDelta(ctx, w.tx, encoded, timing)
 	if err != nil {
 		return err
 	}
