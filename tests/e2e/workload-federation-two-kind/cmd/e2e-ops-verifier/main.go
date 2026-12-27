@@ -281,12 +281,12 @@ func startStreamEdgeServer(clients *opsClients, replicaJWKSURL string, recheckIn
 			return
 		}
 		tok := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-		check := func() (introspectResult, error) {
-			ctx, cancel := context.WithTimeout(r.Context(), e03ProbeTimeout)
+		check := func(timeout time.Duration) (introspectResult, error) {
+			ctx, cancel := context.WithTimeout(r.Context(), timeout)
 			defer cancel()
 			return clients.introspect(ctx, replicaJWKSURL, tok)
 		}
-		res, err := check()
+		res, err := check(e03ProbeTimeout)
 		if err != nil || res.HTTPStatus != http.StatusOK {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -320,7 +320,8 @@ func startStreamEdgeServer(clients *opsClients, replicaJWKSURL string, recheckIn
 				return
 			case <-ticker.C:
 				if !edge.introspectErr.Load() {
-					current, err := check()
+					// A stalled recheck must not extend an existing lease.
+					current, err := check(min(time.Second, time.Until(freshUntil)))
 					if err == nil && current.HTTPStatus == http.StatusOK {
 						if !current.Active {
 							emit("closed", "revoked")

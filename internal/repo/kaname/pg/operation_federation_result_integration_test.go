@@ -5,8 +5,10 @@ package pg_test
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -18,10 +20,123 @@ import (
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
+
+func TestOperationTarget_ConcurrentFederationCommandsAdmitOneOperation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration: PostgreSQL")
+	}
+	ctx, pool := catalogPool(t)
+	logins := twoOperationLogins(t, pool)
+	writer, cancel := context.WithTimeout(logins.presented(t, logins.first), 20*time.Second)
+	defer cancel()
+	ops, err := pg.NewOperationRepo(pool, operations.NewRepo(pool, "kaname"))
+	require.NoError(t, err)
+	store := pg.NewWorkloadFederationRepo(pool)
+	accountID, actor := string(logins.a), logins.first.ctx.UserID
+	native := operationFor(t, writer, &iamv1.CreateIdentityProviderMetadata{AccountId: accountID, Purpose: iamv1.IdentityProvider_WORKLOAD})
+	legacy := operationFor(t, writer, &iamv1.UpdateAccountMetadata{AccountId: accountID})
+	command := workloadfed.ExternalIssuerCommandRequest{
+		Kind: workloadfed.CommandCreateIssuer, AccountID: accountID, ActorUserID: actor,
+		HasIdempotencyKey: true, RequestKey: [32]byte{1}, RequireOwnerOrSuperAdmin: true,
+		Issuer: workloadfed.ExternalIssuer{AccountID: accountID, Name: "concurrent-probe", Issuer: "https://concurrent.example.test", Purpose: workloadfed.PurposeWorkload, Profile: workloadfed.ProfileKubernetes},
+		Policy: workloadfed.IssuerPolicy{TrustMode: workloadfed.TrustModeManagedPush, AllowedAlgorithms: []string{"RS256"}, SourceConfig: map[string]any{"source_ref": "concurrent-probe"}},
+	}
+	command.RequestDigest, err = workloadfed.ComputeCommandDigest(command)
+	require.NoError(t, err)
+	nativeRequest, legacyRequest := command, command
+	nativeRequest.OperationID, legacyRequest.OperationID = native.ID, legacy.ID
+	legacyRequest.FromLegacyAccountAPI = true
+	require.NoError(t, shared.PrepareFederationOperation(writer, ops, store, &nativeRequest, native))
+	require.NoError(t, shared.PrepareFederationOperation(writer, ops, store, &legacyRequest, legacy))
+	require.NotNil(t, nativeRequest.AdmitOperation)
+	require.NotNil(t, legacyRequest.AdmitOperation)
+	admitted := make(chan struct{})
+	proceed := make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	defer release()
+	admit := nativeRequest.AdmitOperation
+	nativeRequest.AdmitOperation = func(txCtx context.Context) error {
+		if err := admit(txCtx); err != nil {
+			return err
+		}
+		close(admitted)
+		select {
+		case <-proceed:
+			return nil
+		case <-txCtx.Done():
+			return txCtx.Err()
+		}
+	}
+	var responses atomic.Int32
+	build := func(out workloadfed.ExternalIssuerCommandOutcome) (string, []byte, error) {
+		responses.Add(1)
+		packed, err := anypb.New(&iamv1.IdentityProvider{Id: out.ProviderID, AccountId: out.AccountID})
+		return packed.GetTypeUrl(), packed.GetValue(), err
+	}
+	type result struct {
+		outcome    workloadfed.ExternalIssuerCommandOutcome
+		existingID string
+		err        error
+	}
+	execute := func(req workloadfed.ExternalIssuerCommandRequest, done chan<- result) {
+		out, existing, err := store.ExecuteExternalIssuerCommandAtomic(writer, req, build)
+		done <- result{out, existing, err}
+	}
+	first, second := make(chan result, 1), make(chan result, 1)
+	go execute(nativeRequest, first)
+	select {
+	case <-admitted:
+	case failed := <-first:
+		t.Fatalf("first admission failed before the concurrent request: %v", failed.err)
+	case <-writer.Done():
+		t.Fatal(writer.Err())
+	}
+	go execute(legacyRequest, second)
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
+ AND wait_event_type='Lock' AND wait_event='advisory' AND query LIKE '%pg_advisory_xact_lock%')`).Scan(&waiting)
+		return err == nil && waiting
+	}, 5*time.Second, 20*time.Millisecond, "both commands must overlap under the same key lock")
+	release()
+	created, replayed := <-first, <-second
+	require.NoError(t, created.err)
+	require.NotEmpty(t, created.outcome.ProviderID)
+	require.Empty(t, created.existingID)
+	require.NoError(t, replayed.err)
+	require.Equal(t, native.ID, replayed.existingID)
+	require.EqualValues(t, 1, responses.Load())
+	var operationCount, admissionCount, issuerCount, eventCount int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT
+ (SELECT count(*) FROM kaname.operations WHERE id IN ($1,$2)),
+ (SELECT count(*) FROM kaname.operation_admissions WHERE operation_id IN ($1,$2)),
+ (SELECT count(*) FROM kaname.external_issuers WHERE account_id=$3 AND name='concurrent-probe'),
+ (SELECT count(*) FROM kaname.audit_outbox WHERE tenant_account_id=$3 AND event_type='iam.workload_federation.issuer_created')`,
+		native.ID, legacy.ID, accountID).Scan(&operationCount, &admissionCount, &issuerCount, &eventCount))
+	require.Equal(t, []int{1, 1, 1, 1}, []int{operationCount, admissionCount, issuerCount, eventCount})
+
+	refused := operationFor(t, writer, &iamv1.DisableIdentityProviderMetadata{AccountId: accountID, ProviderId: created.outcome.ProviderID, Purpose: iamv1.IdentityProvider_WORKLOAD})
+	rejected := workloadfed.ExternalIssuerCommandRequest{
+		Kind: workloadfed.CommandDisableIssuer, AccountID: accountID, ActorUserID: actor, OperationID: refused.ID,
+		ProviderID: created.outcome.ProviderID, ExpectedETag: "v0", HasIdempotencyKey: true, RequestKey: [32]byte{2}, RequireOwnerOrSuperAdmin: true,
+	}
+	rejected.RequestDigest, err = workloadfed.ComputeCommandDigest(rejected)
+	require.NoError(t, err)
+	require.NoError(t, shared.PrepareFederationOperation(writer, ops, store, &rejected, refused))
+	_, _, err = store.ExecuteExternalIssuerCommandAtomic(writer, rejected, build)
+	require.ErrorIs(t, err, workloadfed.ErrETagMismatch)
+	require.NoError(t, ops.MarkError(writer, refused.ID, status.New(codes.Aborted, err.Error()).Proto()))
+	terminal, err := ops.Get(writer, refused.ID)
+	require.NoError(t, err)
+	require.True(t, terminal.Done)
+	require.Equal(t, int32(codes.Aborted), terminal.Error.GetCode())
+}
 
 type federationAccountReply struct {
 	iamv1.UnimplementedAccountServiceServer

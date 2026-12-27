@@ -71,6 +71,20 @@ func OperationReplyUnary(repo operations.Repo) grpc.UnaryServerInterceptor {
 
 type federationMutationViewKey struct{}
 
+// PrepareFederationOperation keeps ordinary repositories on their existing
+// path. The PostgreSQL pair admits a new operation after the key lookup.
+func PrepareFederationOperation(ctx context.Context, repo operations.Repo, store any, req *workloadfed.ExternalIssuerCommandRequest, op operations.Operation) error {
+	if txStore, ok := store.(interface{ SupportsFederationOperationAdmission() bool }); ok && txStore.SupportsFederationOperationAdmission() {
+		if admission, ok := repo.(interface {
+			AdmitFederationOperation(context.Context, operations.Operation) error
+		}); ok {
+			req.AdmitOperation = func(txCtx context.Context) error { return admission.AdmitFederationOperation(txCtx, op) }
+			return nil
+		}
+	}
+	return repo.Create(ctx, op)
+}
+
 type FederationOperationView struct {
 	Account bool
 	KeyID   string

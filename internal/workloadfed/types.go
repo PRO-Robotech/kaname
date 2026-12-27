@@ -550,6 +550,7 @@ type ExternalIssuerCommandRequest struct {
 	RequestDigest           [32]byte
 	LegacyRequestDigest     [32]byte
 	PreviousCanonicalDigest [32]byte
+	AdmitOperation          func(context.Context) error
 
 	// Protected-write re-verification flags enforced inside the primary PG tx
 	// after acquiring row locks (kaname#1185, ADR-0008).

@@ -451,7 +451,7 @@ func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(ctx, op); err != nil {
+	if err := shared.PrepareFederationOperation(ctx, u.opsRepo, atomicStore, &cmdReq, op); err != nil {
 		return nil, err
 	}
 	cmdReq.OperationID = op.ID
@@ -482,7 +482,9 @@ func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, 
 		}
 		if existingOpID != "" {
 			// A concurrent identical request won the idempotency lock first.
-			_ = u.opsRepo.MarkError(ctx, op.ID, status.New(codes.Aborted, "superseded by concurrent idempotent operation").Proto())
+			if cmdReq.AdmitOperation == nil {
+				_ = u.opsRepo.MarkError(ctx, op.ID, status.New(codes.Aborted, "superseded by concurrent idempotent operation").Proto())
+			}
 			existingOp, gerr := u.opsRepo.Get(ctx, existingOpID)
 			if gerr != nil {
 				return nil, status.Error(codes.Unavailable, "failed to load idempotent operation")

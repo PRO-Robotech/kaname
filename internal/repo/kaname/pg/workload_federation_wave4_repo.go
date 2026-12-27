@@ -41,6 +41,8 @@ SELECT operation_id, request_digest
 	return operationID, requestDigest, true, nil
 }
 
+func (r *WorkloadFederationRepo) SupportsFederationOperationAdmission() bool { return true }
+
 // ExecuteExternalIssuerCommandAtomic executes an external_issuer_change command,
 // writes its audit/invalidation events, marks the pre-created Operation done in
 // kaname.operations, and persists the optional idempotency record in ONE atomic
@@ -59,7 +61,7 @@ func (r *WorkloadFederationRepo) ExecuteExternalIssuerCommandAtomic(
 		return outcome, "", workloadfed.ErrInvalidArgument
 	}
 
-	err = pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	verifyAuthority := func(tx pgx.Tx) error {
 		// Protected-write re-verification on primary PG (kaname#1185, ADR-0008):
 		// lock the owning account and verify active status, owner/super_admin
 		// authority, and ACR2/WebAuthn freshness before committing any trust mutation.
@@ -111,35 +113,9 @@ SELECT u.invite_status = 'ACTIVE'
 				return ferr
 			}
 		}
-
-		if req.HasIdempotencyKey {
-			lockScope := req.AccountID + ":" + req.ActorUserID
-			keyHex := hex.EncodeToString(req.RequestKey[:])
-			if _, lerr := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, lockScope, keyHex); lerr != nil {
-				return wrapPgErr(lerr, "ExternalIssuerCommandIdempotency", req.AccountID)
-			}
-			var savedOpID string
-			var savedDigest []byte
-			var savedLegacySurface bool
-			qerr := tx.QueryRow(ctx, `
-SELECT i.operation_id, i.request_digest,
-       o.metadata_type = 'type.googleapis.com/kaname.cloud.iam.v1.UpdateAccountMetadata'
-  FROM kaname.external_issuer_command_idempotency i
-  JOIN kaname.operations o ON o.id = i.operation_id
- WHERE i.account_id = $1 AND i.actor_user_id = $2 AND i.request_key = $3
-   FOR UPDATE OF i`, req.AccountID, req.ActorUserID, req.RequestKey[:]).Scan(&savedOpID, &savedDigest, &savedLegacySurface)
-			switch {
-			case qerr == nil:
-				if len(savedDigest) != len(req.RequestDigest) || !req.MatchesRequestDigest([32]byte(savedDigest), savedLegacySurface == req.FromLegacyAccountAPI) {
-					return workloadfed.ErrIdempotencyConflict
-				}
-				existingOpID = savedOpID
-				return nil
-			case !errors.Is(qerr, pgx.ErrNoRows):
-				return wrapPgErr(qerr, "ExternalIssuerCommandIdempotency", req.AccountID)
-			}
-		}
-
+		return nil
+	}
+	apply := func(tx pgx.Tx) error {
 		switch req.Kind {
 		case workloadfed.CommandCreateIssuer:
 			if req.Issuer.Purpose == workloadfed.PurposeHumanLogin {
@@ -316,6 +292,66 @@ INSERT INTO kaname.external_issuer_command_idempotency (
 			}
 		}
 		return nil
+	}
+
+	var mutationErr error
+	err = pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if req.AdmitOperation == nil {
+			if err := verifyAuthority(tx); err != nil {
+				return err
+			}
+		}
+		if req.HasIdempotencyKey {
+			lockScope := req.AccountID + ":" + req.ActorUserID
+			keyHex := hex.EncodeToString(req.RequestKey[:])
+			if _, lerr := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, lockScope, keyHex); lerr != nil {
+				return wrapPgErr(lerr, "ExternalIssuerCommandIdempotency", req.AccountID)
+			}
+			var savedOpID string
+			var savedDigest []byte
+			var savedLegacySurface bool
+			qerr := tx.QueryRow(ctx, `
+SELECT i.operation_id, i.request_digest,
+       o.metadata_type = 'type.googleapis.com/kaname.cloud.iam.v1.UpdateAccountMetadata'
+  FROM kaname.external_issuer_command_idempotency i
+  JOIN kaname.operations o ON o.id = i.operation_id
+ WHERE i.account_id = $1 AND i.actor_user_id = $2 AND i.request_key = $3
+   FOR UPDATE OF i`, req.AccountID, req.ActorUserID, req.RequestKey[:]).Scan(&savedOpID, &savedDigest, &savedLegacySurface)
+			switch {
+			case qerr == nil:
+				if req.AdmitOperation != nil {
+					if err := verifyAuthority(tx); err != nil {
+						return err
+					}
+				}
+				if len(savedDigest) != len(req.RequestDigest) || !req.MatchesRequestDigest([32]byte(savedDigest), savedLegacySurface == req.FromLegacyAccountAPI) {
+					return workloadfed.ErrIdempotencyConflict
+				}
+				existingOpID = savedOpID
+				return nil
+			case !errors.Is(qerr, pgx.ErrNoRows):
+				return wrapPgErr(qerr, "ExternalIssuerCommandIdempotency", req.AccountID)
+			}
+		}
+
+		if req.AdmitOperation == nil {
+			return apply(tx)
+		}
+		if err := req.AdmitOperation(context.WithValue(ctx, federationAdmissionTransaction{}, tx)); err != nil {
+			return err
+		}
+		// Roll back the write and audit on failure while keeping the admitted
+		// operation available for the API's existing terminal error receipt.
+		mutationErr = pgx.BeginFunc(ctx, tx, func(writeTx pgx.Tx) error {
+			if err := verifyAuthority(writeTx); err != nil {
+				return err
+			}
+			return apply(writeTx)
+		})
+		return nil
 	})
+	if err == nil {
+		err = mutationErr
+	}
 	return outcome, existingOpID, err
 }

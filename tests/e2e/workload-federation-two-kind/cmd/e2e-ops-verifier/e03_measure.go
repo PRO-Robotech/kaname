@@ -17,7 +17,9 @@ import (
 )
 
 const (
-	e03ProbeTimeout   = time.Second
+	// Budget an individual HTTP round trip up to the acceptance limit. The
+	// sample still starts at commit and includes the entire time spent waiting.
+	e03ProbeTimeout   = e03SLALimit
 	e03SampleWindow   = 8 * time.Second
 	e03ProbeInterval  = 50 * time.Millisecond
 	e03ExpiryLeadTime = 500 * time.Millisecond
