@@ -57,17 +57,25 @@ def test_factor_reset_checks_the_same_user_after_access_key_reset():
 
 def required_active_active_report_upload(job, report="kaname-active-active"):
     name = report + "-${{ github.sha }}"
+    condition = "matrix.half == 'keys'"
+    if report == "kaname-active-active":
+        name = ("${{ steps.active_active.outputs.report == 'performance-failed' && "
+                "'kaname-active-active-performance-failed' || 'kaname-active-active' }}-${{ github.sha }}")
+        condition += (" && ((success() && steps.active_active.outputs.report == 'passed') || "
+                      "(failure() && steps.active_active.outcome == 'failure' && "
+                      "steps.active_active.outputs.report == 'performance-failed'))")
     uploads = [step for step in job["steps"] if step.get("with", {}).get("name") == name]
     assert len(uploads) == 1
     upload = uploads[0]
-    assert upload["if"] == "matrix.half == 'keys'" and not upload.get("continue-on-error")
+    assert " ".join(str(upload["if"]).split()) == condition and not upload.get("continue-on-error")
     assert upload["uses"].startswith("actions/upload-artifact@")
     assert upload["with"]["path"] == "${{ runner.temp }}/" + report + ".json"
     assert upload["with"]["if-no-files-found"] == "error"
     return upload
 
 
-@pytest.mark.parametrize("gate", [False, "matrix.half == 'keys' && false", "unsafe-path", "optional", "ignore-error"])
+@pytest.mark.parametrize("gate", [False, "matrix.half == 'keys' && false", "matrix.half == 'keys' && always()",
+                                  "unsafe-path", "optional", "ignore-error"])
 @pytest.mark.parametrize("report", ["kaname-active-active", "kaname-binding-throughput"])
 def test_active_active_rejects_disabled_report_publication(own_job, gate, report):
     mutated = deepcopy(own_job)
@@ -82,6 +90,40 @@ def test_active_active_rejects_disabled_report_publication(own_job, gate, report
         upload["if"] = gate
     with pytest.raises(AssertionError):
         required_active_active_report_upload(mutated, report)
+
+
+@pytest.mark.parametrize("distribution, publisher, status, published", [
+    (0, 0, 0, "report=passed\n"),
+    (0, 3, 3, "report=performance-failed\n"),
+    (0, 1, 1, ""),
+    (3, 0, 3, ""),
+])
+def test_window_publication_step_marks_only_a_verified_report(own_job, tmp_path, distribution, publisher,
+                                                       status, published):
+    [step] = [s for s in own_job["steps"] if s.get("id") == "active_active"]
+    assert step["if"] == "matrix.half == 'keys'" and not step.get("continue-on-error")
+    output = tmp_path / "step-output"
+    program = r'''
+function operator/test/kind/product.sh() {
+  [[ $KANAME_BINDING_COLLECT_PERFORMANCE_DIAGNOSTICS == true && $* == binding-distribution ]] || return 7
+  return "$DISTRIBUTION_EXIT"
+}
+function python3() {
+  [[ $# == 5 && $1 == -B && $2 == .github/scripts/active-active-report.py && $3 == --performance-diagnostics &&
+     $4 == "$KANAME_KIND_WORKDIR/binding-results.json" && $5 == "$RUNNER_TEMP/kaname-active-active.json" ]] || return 8
+  echo publisher-called
+  return "$PUBLISHER_EXIT"
+}
+'''
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", program + step["run"]], capture_output=True, text=True, timeout=5,
+        env=os.environ | {"GITHUB_OUTPUT": str(output), "DISTRIBUTION_EXIT": str(distribution),
+                          "PUBLISHER_EXIT": str(publisher), "KANAME_KIND_WORKDIR": str(tmp_path / "work"),
+                          "RUNNER_TEMP": str(tmp_path)},
+    )
+    assert result.returncode == status, result.stderr
+    assert result.stdout == ("" if distribution else "publisher-called\n")
+    assert (output.read_text() if output.exists() else "") == published
 
 
 PAIRED_PG = {
@@ -827,16 +869,15 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "'--- SKIP:'" in postgres["run"]
     assert '--- PASS: $name (' in postgres["run"]
     load = required("operator/test/kind/product.sh binding-distribution")
-    assert load["run"].splitlines() == [
-        "operator/test/kind/product.sh binding-distribution",
-        "python3 -B .github/scripts/active-active-report.py \\",
-        '  "$KANAME_KIND_WORKDIR/binding-results.json" "$RUNNER_TEMP/kaname-active-active.json"',
-    ]
+    assert load["id"] == "active_active" and load["timeout-minutes"] == 60
     assert 'public_quotas(checkout, read("binding-quota.json"))' in (ROOT / ".github/scripts/active-active-report.py").read_text()
     distribution = (ROOT / "operator/test/kind/binding-distribution.sh").read_text()
     assert distribution.index("binding_active start-census || exit 1") < distribution.index(
-        "binding_scale 3 || exit 1") < distribution.index("binding_clients_start || exit 1") < distribution.index(
-        "binding_active verify || exit 1")
+        "binding_scale 3 || exit 1") < distribution.index("binding_clients_start || exit 1")
+    quota_finished = distribution.index("binding_quota_wait restored && binding_quota_finish || exit 1")
+    assert distribution.index("binding_clients_start || exit 1") < quota_finished
+    for verification in ("binding_active verify || exit 1", "binding_active verify --collect-performance-diagnostics || exit 1"):
+        assert quota_finished < distribution.index(verification)
     assert "binding_active stop-census || status=1" in distribution
     active = (ROOT / "operator/test/kind/binding-active.py").read_text()
     assert active.index('tooling("window-check").check(site)') < active.index('tooling("window").install(site)')

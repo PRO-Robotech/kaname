@@ -586,6 +586,14 @@ class Installation:
 
 
 def evaluate(load, rights, recovery, samples, benchmarks, stages, drained):
+    measurements = _window_measurements(load, rights, recovery, samples, benchmarks, stages, drained)
+    ratio, five_ratio = measurements["speedup"], measurements["five_vs_one_speedup"]
+    expect(ratio > 1 and five_ratio > 1,
+           f"Adding workers did not improve measured throughput, three={ratio:.3f}, five={five_ratio:.3f}")
+    return measurements
+
+
+def _window_measurements(load, rights, recovery, samples, benchmarks, stages, drained):
     start, end = load["start_at_unix_ns"], load["end_at_unix_ns"]
     expect(load["passed"] and end - start == DURATION * NS and 0 < load["max_commit_gap_upper_bound_ns"] < 5 * NS,
            "Registration window is incomplete")
@@ -647,8 +655,6 @@ def evaluate(load, rights, recovery, samples, benchmarks, stages, drained):
     solo, trio, five = (bench["median_per_second"] for bench in benchmarks)
     ratio = trio / solo
     five_ratio = five / solo
-    expect(ratio > 1 and five_ratio > 1,
-           f"Adding workers did not improve measured throughput, three={ratio:.3f}, five={five_ratio:.3f}")
     # Only aggregate numbers are exported. No worker credentials, user ids,
     # raw logs, URLs or responses leave the isolated runner.
     return {
@@ -682,7 +688,10 @@ def main():
     benchmark.add_argument("replicas", type=int, choices=(1, 3, 5))
     observe = commands.add_parser("observe")
     observe.add_argument("start", type=int)
-    for command in ("interrupt", "verify", "restore", "start-census", "stop-census"):
+    verify = commands.add_parser("verify")
+    verify.add_argument("--collect-performance-diagnostics", action="store_true",
+                        help="collect private window evidence before the public AA-11 growth verdict")
+    for command in ("interrupt", "restore", "start-census", "stop-census"):
         commands.add_parser(command)
     request = args.parse_args()
     site = Installation()
@@ -732,10 +741,11 @@ def main():
         expect(site.ready(1), "Did not return to one replica")
         load = read(site.work / "binding-load.json")
         samples = read(site.work / "binding-queue.json")
-        result = evaluate(load, read(site.work / "binding-rights.json"), read(site.work / "binding-recovery.json"),
-                          samples,
-                          [read(site.work / f"binding-rate-{n}.json") for n in (1, 3, 5)],
-                          read(site.work / "binding-scale.json"), site.complete(load))
+        # The public reporter checks both growth boundaries after the window evidence is collected.
+        evaluator = _window_measurements if request.collect_performance_diagnostics else evaluate
+        result = evaluator(load, read(site.work / "binding-rights.json"), read(site.work / "binding-recovery.json"),
+                           samples, [read(site.work / f"binding-rate-{n}.json") for n in (1, 3, 5)],
+                           read(site.work / "binding-scale.json"), site.complete(load))
         window = tooling("window").collect(site, load, samples, read(site.work / "binding-recovery.json"),
                                            read(site.work / "binding-window-topology.json"))
         write(site.work / "binding-window.json", window)

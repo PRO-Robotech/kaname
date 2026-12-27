@@ -338,6 +338,45 @@ class BindingActiveTest(unittest.TestCase):
         self.assertEqual(report["duration_seconds"], 900)
         self.assertTrue(all(isinstance(value, (int, float)) or key == "scale" for key, value in report.items()))
 
+    def test_verify_collects_a_slow_window_only_with_the_diagnostic_flag(self):
+        self.benchmarks[1].update(rates=[1, 1, 1], median_per_second=1)
+        site = mock.Mock(work=Path("/unused"))
+        site.complete.return_value = self.drained
+        census = mock.Mock()
+        documents = {"binding-load.json": self.load, "binding-queue.json": self.samples,
+                     "binding-rights.json": self.rights, "binding-recovery.json": self.recovery,
+                     "binding-scale.json": self.stages, "binding-window-topology.json": {}}
+        documents.update({f"binding-rate-{bench['replicas']}.json": bench for bench in self.benchmarks})
+        args = ["binding-active.py", "verify"]
+        with (mock.patch.object(active.sys, "argv", args),
+              mock.patch.object(active, "Installation", return_value=site),
+              mock.patch.object(active, "read", side_effect=lambda path: documents[path.name]),
+              mock.patch.object(active, "tooling", return_value=census),
+              mock.patch.object(active, "write") as write, mock.patch("builtins.print")):
+            with self.assertRaisesRegex(active.Failed, "did not improve measured throughput"):
+                self.evaluate()
+            with self.assertRaisesRegex(active.Failed, "did not improve measured throughput"):
+                active.main()
+            write.assert_not_called()
+            census.collect.assert_not_called()
+
+            args.append("--collect-performance-diagnostics")
+            active.main()
+            census.collect.assert_called_once_with(site, self.load, self.samples, self.recovery, {})
+            site.diagnostics.assert_called_once_with(self.load, self.samples)
+            internal = {call.args[0].name: call.args[1] for call in write.call_args_list}
+            self.assertEqual(set(internal), {"binding-window.json", "binding-diagnostics.json", "binding-results.json"})
+            self.assertEqual(internal["binding-results.json"]["scale"], self.stages)
+            self.assertEqual(internal["binding-results.json"]["speedup"], 0.5)
+
+            write.reset_mock()
+            census.collect.reset_mock()
+            self.rights["deny"]["observed_replicas"] = 2
+            with self.assertRaisesRegex(active.Failed, "Access change"):
+                active.main()
+            write.assert_not_called()
+            census.collect.assert_not_called()
+
     def test_final_scale_requires_the_confirmed_private_deletion_coordinates(self):
         drain = active.tooling("drain")
         coordinates = {"binding_id": binding_drain_test.B, "project_id": binding_drain_test.PROBE_PROJECT,

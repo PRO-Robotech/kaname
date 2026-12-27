@@ -3173,18 +3173,29 @@ jobs:
           if-no-files-found: error
 
       - name: active-active — регистрации, выдача, отзыв и потеря занятой реплики
+        id: active_active
         if: matrix.half == 'keys'
         timeout-minutes: 60
         run: |
-          operator/test/kind/product.sh binding-distribution
-          python3 -B .github/scripts/active-active-report.py \
-            "$KANAME_KIND_WORKDIR/binding-results.json" "$RUNNER_TEMP/kaname-active-active.json"
+          KANAME_BINDING_COLLECT_PERFORMANCE_DIAGNOSTICS=true operator/test/kind/product.sh binding-distribution
+          rc=0
+          python3 -B .github/scripts/active-active-report.py --performance-diagnostics \
+            "$KANAME_KIND_WORKDIR/binding-results.json" "$RUNNER_TEMP/kaname-active-active.json" || rc=$?
+          case "$rc" in
+            0) echo "report=passed" >> "$GITHUB_OUTPUT" ;;
+            3) echo "report=performance-failed" >> "$GITHUB_OUTPUT" ;;
+          esac
+          exit "$rc"
 
       - name: обезличенные измерения active-active
-        if: matrix.half == 'keys'
+        if: >-
+          matrix.half == 'keys' &&
+          ((success() && steps.active_active.outputs.report == 'passed') ||
+           (failure() && steps.active_active.outcome == 'failure' &&
+            steps.active_active.outputs.report == 'performance-failed'))
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
-          name: kaname-active-active-${{ github.sha }}
+          name: ${{ steps.active_active.outputs.report == 'performance-failed' && 'kaname-active-active-performance-failed' || 'kaname-active-active' }}-${{ github.sha }}
           path: ${{ runner.temp }}/kaname-active-active.json
           if-no-files-found: error
 

@@ -329,5 +329,9 @@ binding_distribution() (
   binding_needs_restore=0
   binding_quota_signal restored && binding_quota_wait restored && binding_quota_finish || exit 1
   printf '%s\n' "${binding_stages[@]}" | jq -s . > "$work/binding-scale.json" || exit 1
-  binding_active verify || exit 1
+  if [[ ${KANAME_BINDING_COLLECT_PERFORMANCE_DIAGNOSTICS:-} = true ]]; then
+    binding_active verify --collect-performance-diagnostics || exit 1
+  else
+    binding_active verify || exit 1
+  fi
 )

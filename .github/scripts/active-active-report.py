@@ -25,6 +25,7 @@ MEASUREMENTS = {
     "five_per_second", "speedup", "five_vs_one_speedup", "five_vs_three_speedup",
 }
 SCALE = [1, 3, 5, 3, 1]
+PERFORMANCE_FAILED = 3
 THROUGHPUT_SCALE = (1, 3, 5, 1)
 THROUGHPUT_MEASUREMENTS = (
     "cohort", "one_per_second", "three_per_second", "five_per_second",
@@ -140,6 +141,10 @@ def check_checkout(sha, checkout):
 
 
 def public_report(sha, checkout, metrics, load, benchmarks, database):
+    return _public_report(sha, checkout, metrics, load, benchmarks, database, performance_diagnostics=False)
+
+
+def _public_report(sha, checkout, metrics, load, benchmarks, database, *, performance_diagnostics):
     check_checkout(sha, checkout)
     require(set(metrics) == COUNTS | MEASUREMENTS | {"scale"}, "Unknown or missing measurement")
     require(metrics["scale"] == SCALE and all(type(n) is int for n in metrics["scale"]), "Unexpected topology")
@@ -194,7 +199,7 @@ def public_report(sha, checkout, metrics, load, benchmarks, database):
                 and median(rates) == metrics[field], "Benchmark is incomplete")
         trials[str(n)] = rates
     one, three, five = (metrics[f"{key}_per_second"] for key in ("one", "three", "five"))
-    require(three > one and five > one and metrics["speedup"] == three / one
+    require((performance_diagnostics or (three > one and five > one)) and metrics["speedup"] == three / one
             and metrics["five_vs_one_speedup"] == five / one and metrics["five_vs_three_speedup"] == five / three,
             "Scaling benefit is missing or inconsistent")
     check_database(database, metrics)
@@ -304,12 +309,18 @@ def public_throughput(sha, checkout, read):
 
 
 def checked_evidence(read, metrics, rates, database, checkout):
+    report, _ = _checked_evidence(read, metrics, rates, database, checkout, performance_diagnostics=False)
+    return report
+
+
+def _checked_evidence(read, metrics, rates, database, checkout, *, performance_diagnostics):
     """Recompute the rates, cross-check all five stages and export counts only."""
     details, criterion, early, installation = checked_throughput(read, rates, checkout)
-    try:
-        binding_tool("cohort").require_performance(criterion)
-    except ValueError as exc:
-        raise EvidenceRejected("Performance criterion not met") from exc
+    if not performance_diagnostics:
+        try:
+            binding_tool("cohort").require_performance(criterion)
+        except ValueError as exc:
+            raise EvidenceRejected("Performance criterion not met") from exc
     for name in THROUGHPUT_MEASUREMENTS:
         require(metrics[name] == details[name], "Performance summary disagrees with database receipts")
     window, drain = binding_tool("window"), binding_tool("drain")
@@ -333,18 +344,20 @@ def checked_evidence(read, metrics, rates, database, checkout):
             first < row["post_started_at_unix_ns"] <= row["response_received_at_unix_ns"] < last
             for row in load["registrations"] if row["invited"] is False
         ), "Queue interval disagrees with confirmed registration times")
-    return {"topologies": details["topologies"], "saturation": details["saturation"],
-            "authenticated": counts, "throughput_authenticated": early, "window": observed, "drain": drained,
-            "rights_rechecks": {"after_replacement": replacement_rights, "after_deletion": deletion_rights}}
+    report = {"topologies": details["topologies"], "saturation": details["saturation"],
+              "authenticated": counts, "throughput_authenticated": early, "window": observed, "drain": drained,
+              "rights_rechecks": {"after_replacement": replacement_rights, "after_deletion": deletion_rights}}
+    return report, criterion
 
 
-def main(source, destination, *, throughput=False):
+def main(source, destination, *, throughput=False, performance_diagnostics=False):
     workspace = source if throughput else source.parent
 
     def read(name):
         return json.loads((workspace / name).read_text(encoding="utf-8"))
 
     database = metrics = None
+    performance_failed = False
     try:
         checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
         if throughput:
@@ -353,14 +366,29 @@ def main(source, destination, *, throughput=False):
             database = read("binding-diagnostics.json")
             metrics = read(source.name)
             rates = [read(f"binding-rate-{n}.json") for n in (1, 3, 5)]
-            report = public_report(os.environ["GITHUB_SHA"], checkout, metrics, read("binding-load.json"), rates, database)
-            report.update(checked_evidence(read, metrics, rates, database, checkout))
+            sha, load = os.environ["GITHUB_SHA"], read("binding-load.json")
+            if performance_diagnostics:
+                report = _public_report(sha, checkout, metrics, load, rates, database, performance_diagnostics=True)
+                evidence, criterion = _checked_evidence(read, metrics, rates, database, checkout,
+                                                        performance_diagnostics=True)
+                report.update(evidence)
+            else:
+                report = public_report(sha, checkout, metrics, load, rates, database)
+                report.update(checked_evidence(read, metrics, rates, database, checkout))
             report["oauth_quotas"] = public_quotas(checkout, read("binding-quota.json"))
+            if performance_diagnostics:
+                require(not criterion["unexplained_five_vs_three_boundaries"], "Performance criterion not met")
+                performance_failed = not criterion["met"]
+                if performance_failed:
+                    report.update(acceptance_complete=False, performance_criterion=criterion)
+        encoded = json.dumps(report, allow_nan=False, sort_keys=True)
         with destination.open("x", encoding="utf-8") as out:
-            json.dump(report, out, allow_nan=False, sort_keys=True)
-            out.write("\n")
+            out.write(encoded + "\n")
         if throughput and not report["performance_criterion"]["met"]:
             print("Binding throughput diagnostics published. AA-11 performance criterion FAILED.", file=sys.stderr)
+        if performance_failed:
+            print("Active-active diagnostics published. AA-11 performance criterion FAILED.", file=sys.stderr)
+            return PERFORMANCE_FAILED
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, ArithmeticError,
             subprocess.SubprocessError) as exc:
         sys.exit(rejection_message(exc, database, metrics))
@@ -369,6 +397,8 @@ def main(source, destination, *, throughput=False):
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "--throughput":
         main(Path(sys.argv[2]), Path(sys.argv[3]), throughput=True)
+    elif len(sys.argv) == 4 and sys.argv[1] == "--performance-diagnostics":
+        sys.exit(main(Path(sys.argv[2]), Path(sys.argv[3]), performance_diagnostics=True))
     elif len(sys.argv) == 3:
         main(*(Path(arg) for arg in sys.argv[1:]))
     else:

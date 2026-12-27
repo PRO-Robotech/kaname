@@ -34,6 +34,7 @@ WINDOW = "binding-window.json"
 DRAIN = "binding-drained.json"
 REPLACEMENT_PROBE = "binding-probe-replacement.json"
 DELETE_PROBE = "binding-delete.json"
+QUOTA = "binding-quota.json"
 SIZES = (1, 3, 5)
 STAGES = ("1-1", "1-3", "3-5", "5-3", "3-1")
 EARLY_STAGES = ("1-1", "1-3", "3-5", "5-1")
@@ -114,6 +115,7 @@ class BindingEvidenceTest(unittest.TestCase):
             },
         }
         self.checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        self.artifacts[QUOTA] = binding_quota_test.quota.report(self.checkout, binding_quota_test.good_phases(), 2)
         first = trials[0]["warmup"]
         run, cohort = binding_cohort_test.RUN, binding_cohort_test.cohort
         self.artifacts["binding-population.json"] = {
@@ -175,17 +177,16 @@ class BindingEvidenceTest(unittest.TestCase):
         section[path[-1]] = value
         return self.artifacts | {name: artifact}
 
-    def run_publisher(self, artifacts, *, throughput=False, github_sha=None):
+    def run_publisher(self, artifacts, *, throughput=False, performance_diagnostics=False, github_sha=None):
         sha = self.checkout
-        if not throughput:
-            quota = binding_quota_test.quota.report(sha, binding_quota_test.good_phases(), 2)
-            artifacts = artifacts | {"binding-quota.json": quota}
         with TemporaryDirectory() as folder:
             workspace = Path(folder)
             for name, value in artifacts.items():
                 (workspace / name).write_text(json.dumps(value), encoding="utf-8")
             output = workspace / "public.json"
             source = ["--throughput", workspace] if throughput else [workspace / RESULTS]
+            if performance_diagnostics:
+                source.insert(0, "--performance-diagnostics")
             process = subprocess.run(
                 [sys.executable, "-B", SCRIPT, *source, output],
                 cwd=ROOT, env=os.environ | {"GITHUB_SHA": sha if github_sha is None else github_sha},
@@ -327,17 +328,117 @@ class BindingEvidenceTest(unittest.TestCase):
         self.assert_throughput_rejected(missing, "Missing, malformed or inconsistent evidence")
 
     def test_throughput_publishes_complete_diagnostics_when_only_enqueue_criterion_fails(self):
-        trial = "binding-trials-3.json"
-        slow_enqueue = deepcopy(self.artifacts[trial])
-        fixture = binding_cohort_test.BindingCohortTest()
-        for batch in slow_enqueue["trials"]:
-            fixture.move_enqueue(batch, 3, 500_000)
-        artifacts = self.artifacts | {trial: slow_enqueue}
+        artifacts = self.with_slow_enqueue(3)
         diagnostic = self.assert_failed_growth_diagnostics(artifacts, "Performance criterion not met")
         criterion = diagnostic["performance_criterion"]
         self.assertIs(criterion["first_claim_to_last_ack"]["met"], True)
         self.assertIs(criterion["enqueue_to_last_ack"]["met"], False)
         self.assertLess(criterion["enqueue_to_last_ack"]["three_vs_one_speedup"], 1)
+
+    def with_slow_enqueue(self, replicas):
+        trial = f"binding-trials-{replicas}.json"
+        slow_enqueue = deepcopy(self.artifacts[trial])
+        fixture = binding_cohort_test.BindingCohortTest()
+        for batch in slow_enqueue["trials"]:
+            fixture.move_enqueue(batch, replicas, 500_000)
+        return self.artifacts | {trial: slow_enqueue}
+
+    def assert_window_performance_diagnostic(self, artifacts, *, first_claim_passed):
+        sha, process, output = self.run_publisher(artifacts, performance_diagnostics=True)
+        self.assertEqual(process.returncode, 3, process.stderr)
+        self.assertEqual(process.stdout, "")
+        self.assertEqual(process.stderr, "Active-active diagnostics published. AA-11 performance criterion FAILED.\n")
+        diagnostic = json.loads(output)
+        self.assertEqual(diagnostic["head_sha"], sha)
+        self.assertIs(diagnostic["acceptance_complete"], False)
+        criterion = diagnostic["performance_criterion"]
+        self.assertIs(criterion["met"], False)
+        self.assertIs(criterion["first_claim_to_last_ack"]["met"], first_claim_passed)
+        self.assertIs(criterion["enqueue_to_last_ack"]["met"], not first_claim_passed)
+        self.assertEqual(criterion["unexplained_five_vs_three_boundaries"], [])
+        self.assertEqual(diagnostic["measurements"], artifacts[RESULTS])
+        self.assertEqual(diagnostic["authenticated"], [
+            {"replicas": size, "ready": size, "authorized": size} for size in (1, 3, 5, 3, 1)
+        ])
+        self.assertEqual(diagnostic["registrations"]["completed_in_window"], 450)
+        self.assertEqual(diagnostic["window"]["replacement"]["useful_acks"], artifacts[DATABASE]["confirmed"])
+        self.assertEqual(diagnostic["drain"]["closed_pairs"], artifacts[RESULTS]["drained"])
+        self.assertEqual(diagnostic["rights_rechecks"], {
+            "after_replacement": {"authorized_replicas": 3, "revoked_replicas": 3},
+            "after_deletion": {"deleted_bindings": 1, "revoked_replicas": 3},
+        })
+        self.assertEqual(diagnostic["oauth_quotas"]["revision"], sha)
+        self.assertNotIn("failure_observations", diagnostic["database"])
+        for private in (*self.private_values, '"started_at_unix_ns"', '"checked_at_unix_ns"'):
+            self.assertNotIn(private, output)
+        for boundary in ("first_claim_to_last_ack_us", "enqueue_to_last_ack_us"):
+            median_path = diagnostic["saturation"]["median_finishing_paths"][boundary]
+            self.assertEqual(median_path["change_ns"], sum(median_path["phase_change_ns"].values()))
+
+        with self.assertRaisesRegex(report.EvidenceRejected, "Performance criterion not met"):
+            self.checked(artifacts)
+        _, strict, strict_output = self.run_publisher(artifacts)
+        self.assertEqual(strict.returncode, 1, strict.stderr)
+        self.assertIsNone(strict_output)
+
+    def test_window_diagnostic_preserves_a_failed_first_claim_growth_criterion(self):
+        self.load_evidence((DURATIONS[0], (800_000, 900_000, 1_000_000), DURATIONS[2]))
+        self.assert_window_performance_diagnostic(self.with_slow_enqueue(1), first_claim_passed=False)
+        rates = [self.artifacts[f"binding-rate-{size}.json"] for size in SIZES]
+        with self.assertRaisesRegex(report.EvidenceRejected, "Scaling benefit"):
+            report.public_report(self.checkout, self.checkout, self.artifacts[RESULTS], self.artifacts[LOAD],
+                                 rates, self.artifacts[DATABASE])
+
+    def test_window_diagnostic_preserves_a_failed_enqueue_growth_criterion(self):
+        self.assert_window_performance_diagnostic(self.with_slow_enqueue(3), first_claim_passed=True)
+
+    def test_performance_diagnostic_mode_retains_the_acceptance_report_for_green_evidence(self):
+        _, strict, accepted = self.run_publisher(self.artifacts)
+        _, diagnostic, output = self.run_publisher(self.artifacts, performance_diagnostics=True)
+        self.assertEqual(strict.returncode, 0, strict.stderr)
+        self.assertEqual(diagnostic.returncode, 0, diagnostic.stderr)
+        self.assertIsNotNone(accepted)
+        self.assertEqual(output, accepted)
+
+    def assert_window_diagnostic_rejected(self, artifacts, *, github_sha=None):
+        _, process, output = self.run_publisher(artifacts, performance_diagnostics=True, github_sha=github_sha)
+        self.assertEqual(process.returncode, 1, process.stderr)
+        self.assertIsNone(output)
+        self.assertEqual(process.stdout, "")
+        self.assertNotIn("Traceback", process.stderr)
+
+    def test_failing_performance_never_substitutes_for_complete_window_evidence(self):
+        failed = self.with_slow_enqueue(3)
+        for name in (RESULTS, LOAD, DATABASE, WINDOW, DRAIN, QUOTA, REPLACEMENT_PROBE, DELETE_PROBE,
+                     "binding-probe-3-1.json", "binding-trials-5.json", "binding-original-28.json"):
+            with self.subTest(missing=name):
+                self.assert_window_diagnostic_rejected({key: value for key, value in failed.items() if key != name})
+
+        for name, path, value in (
+            (RESULTS, ("speedup",), 2),
+            (LOAD, ("passed",), False),
+            (DATABASE, ("unmatched",), 1),
+            (WINDOW, ("p8", "completed_passes"), []),
+            (DRAIN, ("closed_pairs",), 0),
+            (REPLACEMENT_PROBE, ("revoked_replicas",), 2),
+            (DELETE_PROBE, ("started_at_unix_ns",), self.artifacts[LOAD]["end_at_unix_ns"] - 1),
+            ("binding-installation-3-1.json", (), "10000000-0000-0000-0000-000000000004"),
+        ):
+            with self.subTest(substituted=name, path=path):
+                replacement = self.changed(name, path, value)[name] if path else value
+                self.assert_window_diagnostic_rejected(failed | {name: replacement})
+
+    def test_window_diagnostic_is_bound_to_the_checkout_and_quota_revision(self):
+        failed = self.with_slow_enqueue(3)
+        other_sha = "0" * 40 if self.checkout != "0" * 40 else "1" * 40
+        self.assert_window_diagnostic_rejected(failed, github_sha=other_sha)
+        for artifact in (QUOTA, "binding-population.json"):
+            with self.subTest(artifact=artifact):
+                self.assert_window_diagnostic_rejected(failed | {artifact: failed[artifact] | {"revision": other_sha}})
+
+    def test_window_diagnostic_rejects_an_unexplained_five_replica_plateau(self):
+        self.load_evidence((*DURATIONS[:2], (800_000, 900_000, 1_000_000)))
+        self.assert_window_diagnostic_rejected(self.artifacts)
 
     def test_throughput_requires_pod_authentication_and_installation_at_every_stage(self):
         for stage in EARLY_STAGES:
