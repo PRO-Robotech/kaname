@@ -1705,6 +1705,7 @@ jobs:
           bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0
           timeout --kill-after=10s 12m bash -eo pipefail <<'REGISTRATION' &
           cases=(TestBindingRejectionLocksetBudgetBoundary
+                 TestCaptureGrantChildrenPages
                  TestBindingRejectionLocksetCancelAcrossAudit
                  TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait
                  TestChargePolicyEpochLockSharedBudget

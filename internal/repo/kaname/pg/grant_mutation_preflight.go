@@ -147,37 +147,31 @@ func createGrantChildSpool(ctx context.Context, tx pgx.Tx) error {
 }
 func captureGrantChildren(ctx context.Context, tx pgx.Tx, id domain.AccessBindingID) error {
 	for index, table := range grantChildTables {
+		// Order the INSERT input explicitly so seq follows the physical keyset.
+		query := `WITH page AS (
+			SELECT ctid AS row_tid, xmin::text AS row_xmin
+			FROM ` + table + `
+			WHERE binding_id=$1 AND ctid>$2::tid
+			ORDER BY ctid LIMIT $3
+		), inserted AS (
+			INSERT INTO pg_temp.kaname_grant_child_stage(table_index,binding_id,row_tid,row_xmin)
+			SELECT $4,$1,row_tid,row_xmin FROM page ORDER BY row_tid
+			RETURNING row_tid
+		)
+		SELECT count(*), COALESCE(
+			(SELECT row_tid::text FROM inserted ORDER BY inserted.row_tid DESC LIMIT 1),
+			$2::tid::text
+		) FROM inserted`
 		cursor := "(0,0)"
 		for {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			rows, err := tx.Query(ctx, `SELECT ctid::text,xmin::text FROM `+table+` WHERE binding_id=$1 AND ctid>$2::tid ORDER BY ctid LIMIT $3`, string(id), cursor, bindingStagePage)
-			if err != nil {
+			var count int
+			if err := tx.QueryRow(ctx, query, string(id), cursor, bindingStagePage, index).Scan(&count, &cursor); err != nil {
 				return err
 			}
-			type identity struct{ tid, xmin string }
-			var page []identity
-			for rows.Next() {
-				var row identity
-				if err = rows.Scan(&row.tid, &row.xmin); err != nil {
-					rows.Close()
-					return err
-				}
-				page = append(page, row)
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
-				return err
-			}
-			for _, row := range page {
-				if _, err = tx.Exec(ctx, `INSERT INTO pg_temp.kaname_grant_child_stage(table_index,binding_id,row_tid,row_xmin) VALUES($1,$2,$3::tid,$4)`, index, string(id), row.tid, row.xmin); err != nil {
-					return err
-				}
-				cursor = row.tid
-			}
-			if len(page) < bindingStagePage {
+			if count < bindingStagePage {
 				break
 			}
 		}
