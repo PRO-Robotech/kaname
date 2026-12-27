@@ -143,7 +143,8 @@ func TestBindingProjectKindAckOrigins(t *testing.T) {
 	check(t, admin, absorbed, p8)
 	later := submit(t)
 	check(t, admin, absorbed, p8) // The archival witness survives a queue write.
-	ack(t, claim(t, ""))
+	laterClaim := claim(t, "")
+	ack(t, laterClaim)
 	require.NoError(t, peer.RequestBinding(ctx, binding, 10003))
 	check(t, admin, later, sweep) // The unchanged, completed P8 still bounds this sweep.
 
@@ -155,7 +156,6 @@ func TestBindingProjectKindAckOrigins(t *testing.T) {
 		{"missing_p8_census", `DELETE FROM kaname.binding_reconcile_census WHERE binding_id=$1`, absorbed},
 		{"missing_preceding_census", `DELETE FROM kaname.binding_reconcile_census WHERE binding_id=$1`, later},
 		{"different_transaction", `UPDATE kaname.binding_reconcile_census SET result=result WHERE binding_id=$1`, absorbed},
-		{"wrong_generation", `UPDATE kaname.binding_reconcile_census SET observed_generation=observed_generation+10 WHERE binding_id=$1`, absorbed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx, err := admin.Begin(ctx)
@@ -167,19 +167,68 @@ func TestBindingProjectKindAckOrigins(t *testing.T) {
 			check(t, tx, tc.ticket, invalid)
 		})
 	}
-	t.Run("other_worker", func(t *testing.T) {
+
+	beginP8WitnessTx := func(t *testing.T) pgx.Tx {
+		t.Helper()
 		tx, err := admin.Begin(ctx)
 		require.NoError(t, err)
-		defer tx.Rollback(ctx)
-		// Change only the observation identified by this receipt. Older and
-		// later sweeps must still be readable on the same binding.
-		changed, err := tx.Exec(ctx, `UPDATE kaname.binding_reconcile_observation o SET worker='other'
+		t.Cleanup(func() { _ = tx.Rollback(ctx) })
+		// Rewriting the three fixture rows without changing their values gives
+		// them the same xmin as the subsequent single-field update in this tx.
+		var completions, censusRows, observations int
+		require.NoError(t, tx.QueryRow(ctx, `WITH receipt AS (
+			UPDATE kaname.binding_reconcile_completion SET outcome=outcome
+			WHERE binding_id=$1 AND generation=$2
+			RETURNING binding_id,generation,claimed_at,worker
+		), census AS (
+			UPDATE kaname.binding_reconcile_census p SET result=p.result
+			FROM receipt c
+			WHERE (p.binding_id,p.observed_generation)=(c.binding_id,c.generation) AND p.pass_id=$3::uuid
+			RETURNING 1
+		), observation AS (
+			UPDATE kaname.binding_reconcile_observation o SET attempts=o.attempts
+			FROM receipt c
+			WHERE (o.binding_id,o.generation,o.claimed_at,o.worker)=(c.binding_id,c.generation,c.claimed_at,c.worker)
+			RETURNING 1
+		)
+		SELECT (SELECT count(*) FROM receipt),(SELECT count(*) FROM census),(SELECT count(*) FROM observation)`,
+			binding, inPass.Generation, pass.ID).Scan(&completions, &censusRows, &observations))
+		require.Equal(t, 1, completions)
+		require.Equal(t, 1, censusRows)
+		require.Equal(t, 1, observations)
+		check(t, tx, absorbed, p8)
+		return tx
+	}
+
+	t.Run("wrong_generation", func(t *testing.T) {
+		tx := beginP8WitnessTx(t)
+		require.Greater(t, laterClaim.Generation, inPass.Generation)
+		rows, err := tx.Query(ctx, `UPDATE kaname.binding_reconcile_census p SET observed_generation=$4
 			FROM kaname.binding_reconcile_completion c
 			WHERE c.binding_id=$1 AND c.generation=$2
-			  AND (o.binding_id,o.generation,o.claimed_at,o.worker)=(c.binding_id,c.generation,c.claimed_at,c.worker)`,
-			binding, inPass.Generation)
+			  AND (p.binding_id,p.observed_generation)=(c.binding_id,c.generation) AND p.pass_id=$3::uuid
+			RETURNING p.xmin=c.xmin`, binding, inPass.Generation, pass.ID, laterClaim.Generation)
 		require.NoError(t, err)
-		require.EqualValues(t, 1, changed.RowsAffected())
+		sameXID, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
+		require.NoError(t, err)
+		require.True(t, sameXID, "census and receipt must have the same xmin")
+		check(t, tx, absorbed, invalid)
+		require.NoError(t, tx.Rollback(ctx))
+		check(t, admin, absorbed, p8)
+	})
+
+	t.Run("other_worker", func(t *testing.T) {
+		tx := beginP8WitnessTx(t)
+		check(t, tx, later, sweep)
+		rows, err := tx.Query(ctx, `UPDATE kaname.binding_reconcile_observation o SET worker='other'
+			FROM kaname.binding_reconcile_completion c
+			WHERE c.binding_id=$1 AND c.generation=$2
+			  AND (o.binding_id,o.generation,o.claimed_at,o.worker)=(c.binding_id,c.generation,c.claimed_at,c.worker)
+			RETURNING o.xmin=c.xmin`, binding, inPass.Generation)
+		require.NoError(t, err)
+		sameXID, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
+		require.NoError(t, err)
+		require.True(t, sameXID, "observation and receipt must have the same xmin")
 		check(t, tx, absorbed, invalid)
 		check(t, tx, later, sweep)
 		require.NoError(t, tx.Rollback(ctx))

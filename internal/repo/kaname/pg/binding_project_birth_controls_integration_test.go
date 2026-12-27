@@ -293,15 +293,27 @@ func testProjectBirthSnapshot(t *testing.T, scenario string, changed bool) strin
 	require.Equal(t, "global", first.args[0])
 	require.Equal(t, 1, sweep.censuses)
 	input := sweep.captureInput(t)
-	dependencies := []string{string(target.project), target.user, r.a}
+	require.Equal(t, string(target.binding), input.Binding)
+	// The global project capture combines its payload with these anchors
+	// and all subject rows. Read them while the fixture is still unchanged.
+	var sourceAndAnchorKeys, subjectKeys []string
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
+		ARRAY(SELECT key FROM unnest(ARRAY[b.resource_id,b.role_id,b.subject_id,p.account_id,b.id]) AS keys(key)
+			WHERE key<>''),
+		ARRAY(SELECT s.subject_id FROM ONLY kaname.access_binding_subjects s
+			WHERE s.binding_id=b.id AND s.subject_id<>'')
+		FROM ONLY kaname.access_bindings b
+		JOIN ONLY kaname.projects p ON p.id=b.resource_id
+		WHERE b.id=$1 AND b.scope=3`, input.Binding).Scan(&sourceAndAnchorKeys, &subjectKeys))
 	for _, s := range input.Sources {
-		dependencies = append(dependencies, s.ID)
+		sourceAndAnchorKeys = append(sourceAndAnchorKeys, s.ID)
 	}
 	for _, c := range input.Coordinates {
-		dependencies = append(dependencies, c.ID)
+		sourceAndAnchorKeys = append(sourceAndAnchorKeys, c.ID)
 	}
-	require.NotContains(t, dependencies, creator)
-	require.NotContains(t, dependencies, home)
+	require.NotContains(t, sourceAndAnchorKeys, creator)
+	require.NotContains(t, sourceAndAnchorKeys, home)
+	dependencies := append(sourceAndAnchorKeys, subjectKeys...)
 	var inventory string
 	if scenario == "home_account_dependency" {
 		// Project IDs are generated per database. Compare their stable
@@ -340,9 +352,9 @@ func testProjectBirthSnapshot(t *testing.T, scenario string, changed bool) strin
 	if scenario == "home_account_dependency" {
 		var intersections []string
 		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT ARRAY(
-			SELECT key FROM unnest(d.keys) AS keys(key) WHERE key=ANY($2::text[]) ORDER BY key)
-			FROM ONLY kaname_reconcile.binding_account_create_delta d WHERE d.keys[2]=$1`,
-			meta.GetAccountId(), dependencies).Scan(&intersections))
+			SELECT DISTINCT key FROM unnest(d.keys) AS keys(key) WHERE key=ANY($2::text[]) ORDER BY key)
+			FROM ONLY kaname_reconcile.binding_account_create_delta d WHERE d.keys[2]=$1 AND d.keys[5]=$3`,
+			meta.GetAccountId(), dependencies, home).Scan(&intersections))
 		if changed {
 			require.Equal(t, []string{home}, intersections)
 		} else {
@@ -396,6 +408,14 @@ func testProjectBirthSnapshot(t *testing.T, scenario string, changed bool) strin
 	retry := sweep.pause(t)
 	require.Equal(t, "global", retry.args[0])
 	require.Equal(t, 2, sweep.censuses)
+	if scenario == "home_account_dependency" {
+		// The trace retains PostgreSQL's 40001 "binding stage changed"
+		// from v4 before any application of the first snapshot.
+		require.Equal(t, 1, sweep.rebases)
+		require.Len(t, sweep.conflicts, 1)
+		require.Contains(t, sweep.conflicts[0], inviteRebaseCall)
+		require.Zero(t, sweep.applies)
+	}
 	verificationAssertUnapplied(t, r, claim)
 	checkProjectBirthDecision(t, r, target, project, 0)
 	close(retry.resume)

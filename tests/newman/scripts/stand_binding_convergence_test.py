@@ -386,6 +386,13 @@ while (($#)); do
     get) cat "$MOCK_WORK/pods.json"; exit ;;
     logs)
       pod=$2
+      if [[ " $* " != *" --follow "* ]]; then
+        cat "$MOCK_WORK/snapshot"
+        exit "$(cat "$MOCK_WORK/snapshot-code")"
+      fi
+      if [[ -f $MOCK_WORK/term-code ]]; then
+        trap 'exit "$(cat "$MOCK_WORK/term-code")"' TERM
+      fi
       printf 'booted\n'
       while [[ ! -e $MOCK_WORK/retire-$pod ]]; do sleep 0.05; done
       printf 'terminal receipt\n'
@@ -434,6 +441,54 @@ kill -0 "$foreign" 2>/dev/null
 """)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_live_stream_stop_is_backed_by_a_complete_snapshot_of_the_same_process(self):
+        pod = "kaname-api-still-ready"
+        uid = "12345678-1234-1234-1234-123456789123"
+        (self.work / "binding-early-ready-5-1.json").write_text(json.dumps({pod: uid}), encoding="utf-8")
+        full = "booted\nlater observation\n"
+        for term_code, snapshot, read_code, restarts, changed_uid, ok in [
+            (1, full, 0, 0, False, True),  # kubectl handles TERM itself
+            (143, full, 0, 0, False, True),
+            (0, full, 0, 0, False, True),
+            (7, full, 0, 0, False, False),
+            (1, full, 1, 0, False, False),
+            (1, "", 0, 0, False, False),
+            (1, "boot", 0, 0, False, False),
+            (1, "unrelated\n", 0, 0, False, False),
+            (1, full, 0, 1, False, False),
+            (1, full, 0, 0, True, False),
+        ]:
+            with self.subTest(term_code=term_code, snapshot=snapshot, read_code=read_code,
+                              restarts=restarts, changed_uid=changed_uid):
+                def pods(identity, count):
+                    return json.dumps({"items": [{
+                        "metadata": {"name": pod, "uid": identity},
+                        "status": {"containerStatuses": [{"name": "kaname", "ready": True, "restartCount": count}]},
+                    }]})
+
+                (self.work / "term-code").write_text(str(term_code))
+                (self.work / "snapshot-code").write_text(str(read_code))
+                (self.work / "snapshot").write_text(snapshot)
+                (self.work / "pods.json").write_text(pods(uid, 0))
+                (self.work / "final.json").write_text(pods("2" + uid[1:] if changed_uid else uid, restarts))
+                result = self.run_functions(r"""
+declare -A binding_history_pids=()
+declare -a binding_pods=(kaname-api-still-ready)
+binding_history=$(mktemp -d "$work/archive.XXXXXXXX")
+trap 'binding_history_stop' EXIT
+binding_history_follow "$work/binding-early-ready-5-1.json"
+mv "$work/final.json" "$work/pods.json"
+if binding_history_finish; then
+  test -s "$binding_history/complete"
+  cmp "$work/snapshot" "$binding_history/kaname-api-still-ready.log"
+else
+  test ! -e "$binding_history/complete"
+  exit 7
+fi
+""")
+                self.assertEqual(result.returncode, 0 if ok else 7, result.stderr)
+                self.assertNotIn("later observation", result.stdout + result.stderr)
+
     def test_archive_stream_runs_until_rollout_and_requires_a_clean_exit(self):
         pod = "kaname-api-early-synthetic"
         uid = "12345678-1234-1234-1234-123456789123"
@@ -442,7 +497,7 @@ kill -0 "$foreign" 2>/dev/null
             "metadata": {"name": pod, "uid": uid},
             "status": {"containerStatuses": [{"name": "kaname", "ready": True, "restartCount": 0}]},
         }]}), encoding="utf-8")
-        for code in (0, 7):
+        for code in (0, 1, 7):
             with self.subTest(code=code):
                 (self.work / "status").write_text(f"{code}\n", encoding="ascii")
                 result = self.run_functions(r"""
@@ -463,7 +518,7 @@ else
   exit 7
 fi
 """)
-                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(result.returncode, 7 if code else 0, result.stderr)
                 self.assertNotIn("terminal receipt", result.stdout + result.stderr)
 
 

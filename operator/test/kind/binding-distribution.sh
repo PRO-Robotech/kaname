@@ -166,8 +166,8 @@ binding_history_live() {
   binding_process_live "${binding_history_pids[$1]}" "$binding_history/$1.log"
 }
 
-binding_history_follow() {
-  local census=$1 pod deadline
+binding_history_current() {
+  local census=$1
   # The observer owns the entire process history, so a previous container
   # under the same Pod UID is also a missing interval.
   if ! kn --request-timeout=15s get pods -l install.kaname.cloud/workload=api -o json |
@@ -179,6 +179,11 @@ binding_history_follow() {
     printf 'An early API replica changed before its full history was confirmed.\n' >&2
     return 1
   fi
+}
+
+binding_history_follow() {
+  local census=$1 pod deadline
+  binding_history_current "$census" || return 1
   deadline=$((SECONDS + 20))
   for pod in "${binding_pods[@]}"; do
     if [[ -z ${binding_history_pids[$pod]:-} ]]; then
@@ -200,16 +205,37 @@ binding_history_follow() {
   done
 }
 
+binding_history_snapshot() {
+  local pod=$1 pid=$2 rc=0 size
+  local census="$work/binding-early-ready-5-1.json" stream="$binding_history/$1.log"
+  # Only this still-running, locally terminated follower can return 1 on TERM.
+  # Its exit status alone cannot establish that we have a complete log.
+  binding_history_live "$pod" && kill "$pid" 2>/dev/null || return 1
+  wait "$pid" || rc=$?
+  case $rc in
+    0|143) ;;
+    1) [[ ! -s $binding_history/$pod.stderr ]] || return 1 ;;
+    *) return 1 ;;
+  esac
+  binding_history_current "$census" || return 1
+  jq -e --arg pod "$pod" 'keys == [$pod]' "$census" >/dev/null || return 1
+  kn --request-timeout=15s logs "$pod" -c kaname --tail=-1 > "$stream.snapshot" || return 1
+  binding_history_current "$census" || return 1
+  # Reject rotation, truncation or a different process even if the new read succeeded.
+  size=$(wc -c < "$stream") || return 1
+  ((size > 0)) && cmp -s -n "$size" -- "$stream" "$stream.snapshot" || return 1
+  mv -- "$stream.snapshot" "$stream"
+}
+
 binding_history_finish() {
-  local survivor=${binding_pods[0]} pod pid rc deadline=$((SECONDS + 20))
+  local survivor=${binding_pods[0]} pod pid deadline=$((SECONDS + 20))
   for pod in "${!binding_history_pids[@]}"; do
     pid=${binding_history_pids[$pod]}
     if [[ $pod = "$survivor" ]]; then
-      # The live log after Newman covers this process as well.
-      binding_history_live "$pod" && kill "$pid" 2>/dev/null || return 1
-      rc=0
-      wait "$pid" || rc=$?
-      ((rc == 0 || rc == 143)) || return 1
+      if ! binding_history_snapshot "$pod" "$pid"; then
+        printf 'Could not verify the final log snapshot of the retained API replica.\n' >&2
+        return 1
+      fi
     else
       while binding_history_live "$pod" && ((SECONDS < deadline)); do sleep 0.2; done
       if kill -0 "$pid" 2>/dev/null || ! wait "$pid"; then

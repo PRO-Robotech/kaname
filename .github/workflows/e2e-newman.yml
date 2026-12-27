@@ -2543,6 +2543,9 @@ jobs:
             grep -Fq -- "--- PASS: $name (" "$log"
           done
           grep -Fq -- '--- PASS: TestRoleGen1EnrolledWriterPublicCreateUpdate/verified-creation-history (' "$log"
+          for mode in split_roles command_batches_and_rollback same_owner broad_default_grants; do
+            grep -Fq -- "--- PASS: TestBindingStageSpoolVerifierColumnGrants/$mode (" "$log"
+          done
           for mode in reuse reset-error reset-timeout cancel-during-reset commit-error early-return; do
             grep -Fq -- "--- PASS: TestBindingStageSessionCleanup/$mode (" "$log"
           done

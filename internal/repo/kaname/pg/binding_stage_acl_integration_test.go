@@ -4,9 +4,13 @@
 package pg
 
 import (
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/pgtest"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -64,6 +68,77 @@ func TestBindingStageSpoolVerifierColumnGrants(t *testing.T) {
 			WHERE r.rolname='Binding Verifier"Owner' AND c.oid='pg_temp.kaname_binding_stage'::regclass
 		`).Scan(&excessive))
 		require.False(t, excessive)
+	})
+	t.Run("command batches and rollback", func(t *testing.T) {
+		startCapture := func() pgx.Tx {
+			t.Helper()
+			stage, err := tx.Begin(ctx)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = stage.Rollback(ctx) })
+			_, err = stage.Exec(ctx, `SET LOCAL ROLE binding_stage_runtime`)
+			require.NoError(t, err)
+			_, err = stage.Exec(ctx, bindingStageSpoolSQL)
+			require.NoError(t, err)
+			return stage
+		}
+		requireRowCount := func(stage pgx.Tx, want int) {
+			t.Helper()
+			var count int
+			require.NoError(t, stage.QueryRow(ctx, `SELECT count(*) FROM pg_temp.kaname_binding_stage`).Scan(&count))
+			require.Equal(t, want, count)
+		}
+
+		const oversizedIndex = 2*bindingStageSpoolRows + 3
+		commands := make([]reconcile.BindingCommand, oversizedIndex+2)
+		for i := range commands {
+			kind := "record"
+			if i%2 == 1 {
+				kind = "delete"
+			}
+			commands[i] = reconcile.BindingCommand{Kind: kind, RuleFP: fmt.Sprintf("command-%d", i)}
+		}
+		commands[oversizedIndex].RuleFP = strings.Repeat("x", 2*bindingStageSpoolBytes)
+
+		aborted := startCapture()
+		abortedSpool := bindingStageCommandSpool{exec: aborted.Exec}
+		for _, command := range commands[:bindingStageSpoolRows+1] {
+			command.RuleFP = "aborted-" + command.RuleFP
+			require.NoError(t, abortedSpool.emit(ctx, command))
+		}
+		requireRowCount(aborted, bindingStageSpoolRows)
+		require.NoError(t, aborted.Rollback(ctx))
+
+		stage := startCapture()
+		requireRowCount(stage, 0)
+		spool := bindingStageCommandSpool{exec: stage.Exec}
+		for i, command := range commands {
+			require.NoError(t, spool.emit(ctx, command))
+			switch i {
+			case bindingStageSpoolRows, 2 * bindingStageSpoolRows:
+				requireRowCount(stage, i)
+			case oversizedIndex:
+				requireRowCount(stage, i+1)
+			}
+		}
+		require.NoError(t, spool.flush(ctx))
+
+		rows, err := stage.Query(ctx, `SELECT seq, phase, body::text FROM pg_temp.kaname_binding_stage ORDER BY seq`)
+		require.NoError(t, err)
+		defer rows.Close()
+		for i, command := range commands {
+			require.True(t, rows.Next(), "missing command %d", i+1)
+			var seq int64
+			var phase int32
+			var body string
+			require.NoError(t, rows.Scan(&seq, &phase, &body))
+			require.Equal(t, int64(i+1), seq)
+			require.Equal(t, int32(i%2), phase, "phase of command %d", seq)
+			want, err := json.Marshal(command)
+			require.NoError(t, err)
+			require.JSONEq(t, string(want), body, "body of command %d", seq)
+		}
+		require.False(t, rows.Next(), "unexpected extra command")
+		require.NoError(t, rows.Err())
 	})
 	t.Run("same owner", func(t *testing.T) {
 		stage, err := tx.Begin(ctx)

@@ -1387,6 +1387,8 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     ("missing", "TestBindingStageCommandSpoolOrdinals"),
     ("missing", "TestBindingStageCommandSpoolAdvanceOnlyOnSuccess"),
     ("missing", "TestBindingStageSpoolVerifierColumnGrants"),
+    ("missing", "TestBindingStageSpoolVerifierColumnGrants/command_batches_and_rollback"),
+    ("wrong-log", "TestBindingStageSpoolVerifierColumnGrants/split_roles"),
     ("nested-skip", "TestBindingObservationsUpgradeGrants/extra"),
     ("nested-skip", "TestBindingWorkActiveActive/extra"),
     ("wrong-log", "TestBindingAccountCertificateMigration/down"),
@@ -1412,6 +1414,7 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
     assert len(cases) == len(names)
     cases.update({
         "TestRoleGen1EnrolledWriterPublicCreateUpdate": "verified-creation-history",
+        "TestBindingStageSpoolVerifierColumnGrants": "split_roles command_batches_and_rollback same_owner broad_default_grants",
         "TestBindingStageSessionCleanup": "reuse reset-error reset-timeout cancel-during-reset commit-error early-return",
         "TestBindingRegistrationCommitObserver": "rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async",
         "TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks":

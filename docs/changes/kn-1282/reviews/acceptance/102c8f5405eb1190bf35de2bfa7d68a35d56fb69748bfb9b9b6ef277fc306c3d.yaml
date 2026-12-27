@@ -1,0 +1,147 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-binding-account-certificate.md
+  sha256: 102c8f5405eb1190bf35de2bfa7d68a35d56fb69748bfb9b9b6ef277fc306c3d
+  revision: 4
+  round: 4
+  static_status: DRAFT
+  static_status_note: В шапке указан DRAFT. Вердикт относится к указанному отпечатку.
+  base_commit: 72afb8b08d71b68a60b0e29e5e103ec37b8a145e
+  content_commit: 3e412286490a1b4f2ced8742230d044339119305
+  branch: '1282'
+  task: https://github.com/PRO-Robotech/kaname/issues/1285
+  review_assignment: https://github.com/PRO-Robotech/kaname/issues/1287
+  related_tasks:
+    - https://github.com/PRO-Robotech/kaname/issues/1262
+    - https://github.com/PRO-Robotech/kaname/issues/1282
+  predecessor_record: docs/changes/kn-1282/reviews/acceptance/cda5ed3ce52ae5b6113bd1985bb35241a292bbf8d0ff526bd9c3f14cfaab33eb.yaml
+  lines: 560
+  fingerprint_predicate: sha256sum docs/engineering/acceptance/active-active-binding-account-certificate.md
+
+verdict: CHANGES_REQUESTED
+reviewer_role: acceptance-reviewer
+reviewed_at: '2026-12-27T23:29:08Z'
+review_stage: retrospective_static
+publication_mode: courier_of_agent_verdict
+scope_of_review: >-
+  Независимое статическое ревью редакции R4 после появления реализации.
+  Функциональный контракт AC-01–AC-16 и замечания R1–R3 сверены с agent.md,
+  целью active-active и локальными требованиями AA-02, AA-06, AA-07,
+  AA-10, AA-11 и AA-12. Для AC-03, AC-05 и AC-15 прочитаны названные
+  производители результатов. Ревью оценивает проверяемость контракта на
+  указанной ревизии. Результаты выполнения требуют подтверждения отдельно.
+premise_check:
+  verdict: confirmed
+  evidence: >-
+    Локальный кандидат проверен при отсоединённом HEAD. Его общий предок
+    с локальной веткой 1282 совпадает с вершиной этой ветки. Рабочая копия
+    документа совпадает по SHA-256 с копией из коммита кандидата.
+    До записи R4 файл для этого отпечатка отсутствовал в обеих координатах
+    истории. Удалённое состояние не проверялось.
+  predecessor_record_file_sha256: 2e7fcb92f4d3ce9b4eceed9755375a191204741b5aebdaf108b8f03b57e82301
+  r2_record_file_sha256: 6ac96f497178623bea848cbc0052b2db744f8abe1408ef642a7068ddd7168abe
+  r1_record_file_sha256: 9325f0df6ae56239634fe959493b7e139f5bbb53adb3e5bdc689a14e371d4401
+
+history_disposition:
+  R1: >-
+    В редакции есть 16 уникальных сценариев с Дано/Когда/Тогда и ссылками
+    на AA и проверку. AC-02 наблюдает штатное решение Ask отдельно от
+    материализации AC-01. AC-09–AC-14 разделяют проверки готовности и CLI
+    и задают положительные пары. DoD задаёт подтверждение на одном SHA
+    и сохраняет обязательные проверки действующих заданий CI.
+  R2: >-
+    Замечания B2-1 и B2-3 к AC-03 и AC-05 закрываются наблюдениями R4.
+    Точная пограничная пара AC-04 из B2-2 остаётся открытой по исходной
+    записи. Отдельный отчёт контроля для AC-15 назван, а путь от живой
+    серии до итогового решения остаётся предметом R4-B1.
+  R3-B1: >-
+    AC-03 использует фактический вход, лимит строк и экспортированный
+    снимок. Проба сверяет отпечаток установленного захвата и каталог,
+    восстанавливает проекции теми же функциями и сравнивает поля с посевом.
+    Вектор пяти счётчиков фактического захвата равен сумме сверенных
+    вызовов координат и отдельно измеренной общей проверки. Участники,
+    команды, шесть выдач, Ask и равенство логического бюджета проверяются
+    отдельно. Координаты держателя находятся в
+    internal/repo/kaname/pg/binding_account_catalog_integration_test.go:169–187,
+    193–324, 327–355 и 359–462.
+  R3-B2: >-
+    AC-05 фиксирует правило без фильтра по tier и позиции 1 и 259
+    в порядке PostgreSQL. После каждого строгого вызова проба сверяет
+    полный набор координат этой привязки и 259 фактов viewer у её
+    выделенного получателя. Нулевая версия сверяется на той же привязке.
+    Для 259-й группы есть 42501, прежняя метка и успешная штатная запись.
+    Повторная сверка привязана к COMMIT штатной записи. Держатель —
+    internal/repo/kaname/pg/binding_stage_integration_test.go:102–202.
+  R3-B3: >-
+    R4 называет итоговый валидатор и потребителя в CI. Валидатор связывает
+    план по каждой затронутой границе с исходной серией, сопоставляет
+    задержку фазы в собственных медианных повторах, PSI и параметры
+    исходной и контрольных серий. Диагностика вклада CPU сохраняет
+    acceptance_complete=false. Условный маршрут передачи результатов
+    контроля в итоговую проверку отсутствует, см. R4-B1.
+
+blocking_count: 1
+blocking_kinds_distinct: [DoD]
+blocking:
+  - id: R4-B1
+    kind: DoD
+    scenarios: [AC-15]
+    claim: >-
+      При 5/3 ≤ 1 на любой границе итог в обязательном chart-own / keys
+      требует подтверждённую причину. В этом задании валидатор получает
+      только исходную серию. Постановка плана и трёх серий A/B/A, входы
+      наблюдений PSI и передача комплекта в итоговый шаг не определены
+      для реального запуска. В текущем маршруте насыщение всегда оставляет
+      AC-15 открытым, даже если контроль проверен отдельным вызовом на
+      той же ревизии.
+    predicate: >-
+      Контракт AC-15 и DoD находятся в
+      docs/engineering/acceptance/active-active-binding-account-certificate.md:394–419,508–523.
+      .github/workflows/e2e-newman.yml:2979–2997 передаёт два позиционных
+      аргумента и сохраняет код 0 либо 3. В
+      .github/scripts/binding-performance-acceptance.py:196–218,322–356
+      насыщение без входа --cpu-control даёт missing_cpu_control и код 3
+      при выполненных базовых порогах. Вариант со входом контроля читает
+      план, три полные серии и привязанные к ним снимки PSI. Финальный шаг
+      .github/workflows/e2e-newman.yml:3257–3270 требует код 0. Набор
+      tests/newman/scripts/binding_performance_acceptance_test.py:99–134,167–188
+      задаёт синтетический вход и проверяет решение валидатора. Производителя
+      этих входов для chart-own / keys эта фикстура не задаёт.
+    fix: >-
+      Указать фактического производителя и маршрут приёма плана, исходных
+      данных трёх серий и PSI в существующем профиле. Связать с проверяемым SHA
+      и исходным замером. Для насыщения показать, как итоговый шаг получает
+      решение по каждой границе при полном контроле и сохраняет открытый
+      исход при отсутствии либо несопоставимости данных. Сохранить состав
+      заданий и строгие пороги AA-11.
+
+constructibility:
+  seeded: 0
+  executed: 0
+  named_scenarios: 16
+  detail: >-
+    Для AC-03 и AC-05 статически сверены фикстуры и поля наблюдения
+    с исходниками кандидата. Для AC-15 сверены исходный замер, ветви
+    валидатора, фикстуры и потребитель CI. Описанные в R4 прогоны
+    PostgreSQL 16 поверх 6246aae и историческая серия имеют авторское
+    происхождение. Независимый прогон на 3e412286 в это ревью не входил.
+not_performed:
+  - scenario: AC-04
+    status: unconfirmed
+    reason: >-
+      Проверка точной границы остаётся открытой согласно R3 и R4.
+      Дополнительный опыт был остановлен автоматической проверкой безопасности.
+
+event:
+  type: none
+  status: not_performed
+  published: false
+event_body: "acceptance-reviewer · CHANGES_REQUESTED · sha256 102c8f5405eb1190bf35de2bfa7d68a35d56fb69748bfb9b9b6ef277fc306c3d"
+attribution:
+  reviewer_kind: codex_subagent
+  assigned_agent: acceptance-reviewer
+  publishing_actor: null
+  personal_review_by_publishing_actor_claimed: false
+  history_is_appended_not_rewritten: true
