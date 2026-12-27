@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import re
 import secrets
 import subprocess
+import sys
 import time
 
 USER_ID = re.compile(r"usr[a-z0-9]{17}")
@@ -257,6 +258,12 @@ def hold_operation(installation, target, actor):
                 diagnostics.append(str(error))
             except Exception:
                 diagnostics.append(message)
+            else:
+                continue
+            if failure is not None:
+                # The CLI only prints the primary exception. Use the fixed
+                # stage label here, never arbitrary exception text or notes.
+                print(f"AA-08 cleanup: {message}", file=sys.stderr)
         if diagnostics:
             if failure is None:
                 raise OverlapFailed(" ".join(diagnostics)) from None

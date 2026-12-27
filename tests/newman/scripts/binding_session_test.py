@@ -4,8 +4,9 @@
 
 """Check AA-07 and AA-08 topology, API outcomes and evidence."""
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stderr
 from importlib.util import module_from_spec, spec_from_file_location
+from io import StringIO
 import json
 from itertools import cycle
 from pathlib import Path
@@ -256,12 +257,14 @@ class SessionOverlapTest(unittest.TestCase):
             fixture.start_holder = lambda: events.append("start")
             fixture.release_holder = release
             fixture.clean = lambda: events.append("clean")
-            with patch.object(active.overlap, "OperationBarrier", return_value=fixture), self.assertRaisesRegex(
-                    active.overlap.OverlapFailed, "observe") as error:
+            with patch.object(active.overlap, "OperationBarrier", return_value=fixture), \
+                    redirect_stderr(StringIO()) as diagnostics, \
+                    self.assertRaisesRegex(active.overlap.OverlapFailed, "observe") as error:
                 with active.overlap.hold_operation(fixture.installation, fixture.target, fixture.actor):
                     events.append("observe")
                     raise active.overlap.OverlapFailed("observe")
             self.assertEqual(getattr(error.exception, "__notes__", []), ["release"] if fail_release else [])
+            self.assertEqual(bool(diagnostics.getvalue()), fail_release)
             self.assertEqual(events, ["install", "start", "observe", "release", "clean"])
 
     def test_failed_cleanup_keeps_trying_removal_and_never_reports_success(self):
@@ -277,6 +280,25 @@ class SessionOverlapTest(unittest.TestCase):
             self.assertIn("DROP TRIGGER IF EXISTS", calls[1].args[0])
             self.assertIn("NOT EXISTS", calls[-1].args[0])
             self.assertFalse(fixture.fixture_removed)
+
+    def test_secondary_barrier_errors_report_only_the_affected_stages(self):
+        fixture = self.barrier()
+        fixture.installation.query.return_value = True
+        fixture.install = Mock()
+        fixture.start_holder = Mock()
+        fixture.release_holder = Mock(side_effect=OSError("private detail"))
+        fixture.clean = Mock(side_effect=active.overlap.OverlapFailed("private detail"))
+        failure = ValueError("primary failure")
+        failure.add_note("private note")
+        with patch.object(active.overlap, "OperationBarrier", return_value=fixture), \
+                redirect_stderr(StringIO()) as diagnostics, self.assertRaises(ValueError) as caught:
+            with active.overlap.hold_operation(fixture.installation, fixture.target, fixture.actor):
+                raise failure
+        self.assertIs(caught.exception, failure)
+        self.assertEqual(diagnostics.getvalue().splitlines(), [
+            "AA-08 cleanup: Could not release the Kind session barrier holder.",
+            "AA-08 cleanup: Could not clean up the Kind session barrier.",
+        ])
 
     def test_overlap_evidence_requires_every_barrier_observation(self):
         fixture = self.barrier()
