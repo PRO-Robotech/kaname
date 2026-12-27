@@ -1,7 +1,7 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Create one standalone account through the isolated Kind product API."""
+"""Create an account and verify its invitation after restore on isolated Kind."""
 
 from http.client import HTTPException
 from importlib import import_module
@@ -44,6 +44,19 @@ class PodFront(rights.PublicFront):
                 return response.status, dict(response.headers.items()), response.read().decode()
         finally:
             connection.close()
+
+
+def restored_invitation_matches(profile, member, owner, previous=None):
+    # User.List(accountId) returns membershipProfile. It omits the platform
+    # inviter. The account inviter belongs to the Membership in both states.
+    state = "PENDING" if previous is None else "ACTIVE"
+    if not (profile.get("id") and profile["id"] != owner and profile["id"] == member.get("userId")
+            and profile.get("inviteStatus") == member.get("state") == state
+            and profile.get("invitedBy", "") == "" and member.get("invitedBy") == owner
+            and re.fullmatch(r"mbr-[0-9a-z]{17}", member.get("id", "")) and member.get("createdAt")):
+        return False
+    return previous is None or all(previous.get(key) == member.get(key)
+                                   for key in ("id", "accountId", "userId", "invitedBy", "createdAt"))
 
 
 def create(work, pki, run, phase, lane_port, issuance_port, rest_port):

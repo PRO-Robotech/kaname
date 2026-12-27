@@ -1166,8 +1166,6 @@ def restored_account_owner():
 
 
 def restored_project(invitee_bearer, author_bearer, personal):
-    sys.path.insert(0, fixtures)
-    recovery = import_module("pg-recovery-account-create")
     front = recovery.PodFront(pki, rest_port, issuance_port)
     rights = recovery.rights
     url = "/iam/v1/projects?" + urlencode({"accountId": personal, "filter": 'name="default"'})
@@ -1212,6 +1210,8 @@ try:
     # Distinct synthetic IPs also exercise the two ordinary registration paths.
     login_lane.SOURCE = "203.0.113.73" if restored else "203.0.113.71"
     if restored:
+        sys.path.insert(0, fixtures)
+        recovery = import_module("pg-recovery-account-create")
         owner, author_bearer = restored_account_owner()
         account = restored_home
     else:
@@ -1228,15 +1228,12 @@ try:
             and invited[0].get("inviteStatus") == "PENDING", "pending invitee")
     user = invited[0]["id"]
     require(re.fullmatch(r"usr[a-z0-9]{17}", user), "invited identity")
-    if restored:
-        require(user != owner and invited[0].get("invitedBy") == owner, "restored pending invitee")
     membership_url = f"/iam/v1/accounts/{account}/memberships?" + urlencode({"filter": f'userId="{user}"'})
     before = rest("GET", membership_url, author_bearer, "pending membership").get("memberships", [])
     require(len(before) == 1 and before[0].get("state") == "PENDING" and before[0].get("userId") == user
             and before[0].get("accountId") == account and before[0].get("id"), "pending membership")
     if restored:
-        require(re.fullmatch(r"mbr-[0-9a-z]{17}", before[0]["id"])
-                and before[0].get("invitedBy") == owner and before[0].get("createdAt"),
+        require(recovery.restored_invitation_matches(invited[0], before[0], owner),
                 "restored pending membership identity")
 
     login_lane.SOURCE = "203.0.113.74" if restored else "203.0.113.72"
@@ -1246,12 +1243,10 @@ try:
     require(len(after) == 1 and after[0].get("id") == before[0]["id"] and after[0].get("state") == "ACTIVE"
             and after[0].get("userId") == user and after[0].get("accountId") == account, "active membership")
     if restored:
-        require(after[0].get("invitedBy") == owner and before[0]["createdAt"] == after[0].get("createdAt"),
-                "restored active membership identity")
         active = rest("GET", "/iam/v1/users?" + query, author_bearer, "active invitee").get("users", [])
         require(len(active) == 1 and active[0].get("id") == user and active[0].get("email") == invitee_email
-                and active[0].get("inviteStatus") == "ACTIVE" and active[0].get("invitedBy") == owner,
-                "restored active invitee")
+                and recovery.restored_invitation_matches(active[0], after[0], owner, before[0]),
+                "restored active invitation identity")
         project = restored_project(invitee_bearer, author_bearer, personal)
         print(json.dumps([user, personal, project, after[0]["id"]]))
         sys.exit(0)

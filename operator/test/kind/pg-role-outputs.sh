@@ -12,6 +12,13 @@ pg_role_output_installation_preserved() {
     test "$(pg_invitation_identity)" = "$identity"
 }
 
+pg_role_output_down_bindings() {
+  # These snapshots belong to this installation. The old and new bodies
+  # of the account certificate exist at different schema boundaries.
+  pg_invitation_down_suffix "$1" "$2" "$3" "$4" "$5" "$pg_invitation_retention" \
+    "$transition_confirmation" "$transition_certificate" "$transition_certificate_previous"
+}
+
 pg_role_output_original_login() (
   local pod=$1 email=$2 run=$3 legacy_mailbox active
   local -a forwards=()
@@ -74,6 +81,7 @@ pg_verify_role_output_upgrade() (
 
   local previous_history previous_catalog current_catalog registration carrier identity debt
   local after_history after_catalog latest_history reapplied_catalog reapplied_history
+  local transition_history transition_confirmation transition_certificate_previous transition_certificate
   local old_id new_id mixed_old mixed_new old_peer new_peer old_process new_process old_port new_port
   local original_email original_resource pod port
   local -a invitation_old_pods invitation_old_processes invitation_old_ports original_rest_ports=()
@@ -170,23 +178,33 @@ pg_verify_role_output_upgrade() (
   test "$(jq -c --argjson version "$pg_invitation_retention" 'map(select(.version_id <= $version))' <<< "$reapplied_history")" = "$previous_history"
   pg_role_output_installation_preserved "$reapplied_history" "$reapplied_catalog"
   pg_wait 35 'both 194 processes withdrawing again after repeat Up' pg_invitation_probe_old 503
+  # Hand INIT to a fresh holder before the four targeted migrations. The
+  # original holder has already covered the COMMIT and 194 rollback checks.
+  # Queue it before patching the image so the initializer cannot slip in.
+  pg_invitation_lock_start upgrade "$pg_lock_key" "$pg_lock_namespace"
+  pg_wait 20 'the next INIT holder queued for the binding migrations' pg_invitation_lock_state upgrade "$pg_lock_key" "$pg_lock_namespace" false
+  pg_invitation_release up-init
+  pg_wait 20 'the INIT barrier for the binding migrations' pg_invitation_lock_state upgrade "$pg_lock_key" "$pg_lock_namespace" true
   pg_invitation_patch_image "$product_image"
   pg_wait 90 'the candidate initializer held at INIT after repeat Up' pg_invitation_initializer "$product_image" "$pg_lock_key" false
-  pg_invitation_release up-init
+  pg_invitation_up_binding_suffix "$versions" "$reapplied_history" "$registration" "$carrier" "$reapplied_catalog"
+  pg_invitation_lock_state upgrade "$pg_lock_key" "$pg_lock_namespace" true
+  pg_invitation_release upgrade
   pg_invitation_rollout "$product_image" "$revision"
   new_id=$(kn get "kanameinstallation/$pg_invitation_name" -o 'jsonpath={.status.image}')
   [[ -n $old_id && -n $new_id && $old_id != "$new_id" ]]
   pg_wait 75 'the 194 replicas retiring after the candidate rollout' pg_mixed_image_retired "$invitation_uid" "$old_image"
   pg_invitation_applied "$versions"
   latest_history=$(pg_invitation_history)
+  test "$(jq -c --argjson version "$(jq -er '.[-1].version_id' <<< "$transition_history")" \
+    'map(select(.version_id <= $version))' <<< "$latest_history")" = "$transition_history"
   test "$(jq -c --argjson version "$pg_invitation_role_output" 'map(select(.version_id <= $version))' <<< "$latest_history")" = "$reapplied_history"
   pg_role_output_installation_preserved "$latest_history" "$reapplied_catalog"
   pg_invitation_lock_start init "$pg_lock_key" "$pg_lock_namespace"
   pg_wait 20 'the INIT barrier for the candidate rollback' pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
   kn patch "kanameinstallation/$pg_invitation_name" --type=merge -p '{"spec":{"restartToken":"role-output-before-down"}}' >/dev/null
   pg_wait 90 'the candidate initializer held for rollback' pg_invitation_initializer "$product_image" "$pg_lock_key" false
-  pg_invitation_down_suffix "$versions" "$latest_history" "$registration" "$carrier" \
-    "$reapplied_catalog" "$pg_invitation_retention"
+  pg_role_output_down_bindings "$versions" "$latest_history" "$registration" "$carrier" "$reapplied_catalog"
   pg_invitation_down_step "$migration" "$pg_invitation_retention" \
     "$reapplied_history" "$registration" "$carrier" "$pg_invitation_retention" current "$reapplied_catalog"
   pg_invitation_applied "$retained_versions"

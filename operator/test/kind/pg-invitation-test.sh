@@ -531,7 +531,9 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261227080000
   ledger=$(jq -cRn '[inputs | tonumber] | map({version_id:., is_applied:true})' <<< "$original_versions")
   current_versions=$original_versions
   current_history=$ledger
+  down_calls=0
   pg_invitation_down_step() {
+    ((down_calls += 1))
     local migration=$1 target=$2 history=$3 busy_target=$6
     local version=${migration%%_*} expected_snapshot='' expected_certificate=''
     if (( version >= pg_invitation_binding_confirmation )); then expected_snapshot=$confirmation_snapshot; fi
@@ -582,6 +584,25 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261227080000
   for head in "$certificate_versions" "$operation_versions"; do
     run_down_suffix "$head"
     [[ $current_versions == "$role_output_versions" && $current_history == "$(jq -c '.[0:-5]' <<< "$ledger")" ]]
+  done
+  # The independent 194 rollout must pass its own 198 and 199 snapshots.
+  # The shared helper refuses an incomplete snapshot before the first Down.
+  run_role_output_down() {
+    down_calls=0
+    current_versions=$certificate_versions
+    current_history=$(jq -c '.[0:199]' <<< "$ledger")
+    transition_confirmation=$1 transition_certificate=$2 transition_certificate_previous=$3 \
+      pg_role_output_down_bindings "$current_versions" "$current_history" registration carrier role-catalog
+  }
+  run_role_output_down "$confirmation_snapshot" "$certificate_snapshot" "$prior_certificate"
+  ((down_calls == 4))
+  [[ $current_versions == "$role_output_versions" && $current_history == "$(jq -c '.[0:195]' <<< "$ledger")" ]]
+  for missing in 0 1 2; do
+    snapshots=("$confirmation_snapshot" "$certificate_snapshot" "$prior_certificate")
+    snapshots[missing]=''
+    expect_failure run_role_output_down "${snapshots[@]}"
+    ((down_calls == 0))
+    [[ $current_versions == "$certificate_versions" ]]
   done
   restored_certificate=changed-certificate
   expect_failure run_down_suffix "$certificate_versions"

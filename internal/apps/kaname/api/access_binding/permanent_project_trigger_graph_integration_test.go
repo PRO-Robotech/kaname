@@ -40,6 +40,11 @@ const (
 	ppWithdrawalOrderDigest      = "b5dbc9589b67e1a46ebec18c580455d5dc7d7ec2bb6418206e5c001b80d84f02"
 )
 
+const (
+	ppInviteCaptureSignature = "kaname._authority_binding_invite_confirmation_capture_v1()"
+	ppInviteCaptureDigest    = "2cee940dab531efd24317f29c35409d4413d52e27d0b65675c8acdcfe4fd45bd"
+)
+
 func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 	w := newPPWorld(t)
 	authoritycallbacks.AssertReviewedGraph(t, w.ctx, w.pool)
@@ -56,8 +61,8 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	rows.Close()
-	// The named-coordinate edge, metadata triggers, and withdrawal storage graph
-	// must retain their exact installed identity and mode.
+	// Pin the installed identity and mode of the named-coordinate edge,
+	// metadata triggers, withdrawal storage and invitation capture.
 	for _, expected := range []struct {
 		signature, digest, language, volatility string
 		definer, ownerOnly                      bool
@@ -70,6 +75,7 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 		{ppRoleProjectionRowsSignature, ppRoleProjectionRowsDigest, "plpgsql", "v", false, true},
 		{ppWithdrawalStorageSignature, ppWithdrawalStorageDigest, "plpgsql", "v", false, true},
 		{ppWithdrawalOrderSignature, ppWithdrawalOrderDigest, "plpgsql", "v", false, true},
+		{ppInviteCaptureSignature, ppInviteCaptureDigest, "plpgsql", "v", true, true},
 		{"kaname._authority_unregister_role_observe_v1()", "27d1fb212715101794fd379fed494c6148b9d3a88bcdf264ec9ad82b4d3f1a93", "plpgsql", "v", true, true},
 		{"kaname._authority_unregister_role_order_observe_v1()", "9f25bd24b521664cddec3aa4968f371912a9c6f9669d531a0ad73235f6554881", "plpgsql", "v", true, true},
 	} {
@@ -304,6 +310,10 @@ func ppTriggerGraphCensus(funcs map[uint32]ppTriggerFunction, roots []ppTriggerR
 				f.signature == ppWithdrawalOrderSignature && at == 847 && digest == ppWithdrawalOrderDigest:
 				// Each operator revokes privileges on one fixed pg_temp receipt table.
 				// The sole format argument is PUBLIC or a quoted role from the table ACL.
+			case f.signature == ppInviteCaptureSignature && at == 5509 && digest == ppInviteCaptureDigest:
+				// 20261227065900 revokes non-owner grants on the just-created
+				// pg_temp.kaname_invite_confirmation_epoch. Its only parameter
+				// is a role from that table's ACL, quoted as an identifier (%I).
 			default:
 				reject(at, "unreviewed EXECUTE")
 			}
@@ -601,6 +611,29 @@ func TestPermanentProjectCommand_TriggerCallGraphLexicalCensus(t *testing.T) {
 		require.Len(t, verify(other, callee), 1)
 		callee.body = "EXECUTE 'SELECT 1';"
 		require.Contains(t, strings.Join(verify(guard, callee), "\n"), `function="kaname._authority_binding_target_coordinates_v1(p_target jsonb)" offset=0: unreviewed EXECUTE`)
+	})
+	t.Run("invite_confirmation_temporary_table_acl", func(t *testing.T) {
+		migration, err := migrations.FS.ReadFile("20261227065900_binding_invite_confirmation_delta.sql")
+		require.NoError(t, err)
+		_, definition, ok := strings.Cut(string(migration), " AS $capture$")
+		require.True(t, ok)
+		body, _, ok := strings.Cut(definition, "$capture$;")
+		require.True(t, ok)
+		const revoke = "EXECUTE format('REVOKE ALL ON TABLE pg_temp.kaname_invite_confirmation_epoch FROM %I CASCADE',grantee.rolname);"
+		require.Equal(t, 5509, strings.Index(body, revoke))
+		guard := ppTriggerFunction{name: "_authority_binding_invite_confirmation_capture_v1", body: body, language: "plpgsql", signature: ppInviteCaptureSignature}
+		verify := func(g ppTriggerFunction) []string {
+			return ppTriggerGraphCensus(map[uint32]ppTriggerFunction{1: g}, []ppTriggerRoot{{oid: 1, label: "binding_epoch_invite_capture"}})
+		}
+		require.Empty(t, verify(guard))
+		other := guard
+		other.signature = "other._authority_binding_invite_confirmation_capture_v1()"
+		require.Len(t, verify(other), 1)
+		other = guard
+		other.body = strings.Replace(body, "FROM %I CASCADE", "FROM %I RESTRICT", 1)
+		require.NotEqual(t, body, other.body)
+		require.Len(t, verify(other), 1)
+		require.Contains(t, verify(other)[0], "offset=5509: unreviewed EXECUTE")
 	})
 	t.Run("all_unknown_offsets_and_functions", func(t *testing.T) {
 		body := `PERFORM 'EXECUTE hidden()', $q$EXECUTE ignored()$q$; EXECUTE 'SELECT 1'; EXECUTE 'SELECT 2';`

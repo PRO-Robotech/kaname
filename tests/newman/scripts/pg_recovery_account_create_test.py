@@ -28,6 +28,43 @@ AUTH = "test-double"
 OPERATION = "iop1"
 
 
+class RestoredInvitationTest(unittest.TestCase):
+    def setUp(self):
+        self.user = "usr" + "3" * 17
+        self.profile = {"id": self.user, "email": EMAIL, "inviteStatus": "PENDING"}
+        self.member = {"id": "mbr-" + "4" * 17, "userId": self.user, "accountId": ACCOUNT,
+                       "invitedBy": OWNER, "createdAt": "2026-12-27T12:00:00Z", "state": "PENDING"}
+
+    def matches(self, profile, member, previous=None):
+        return CREATE.restored_invitation_matches(profile, member, OWNER, previous)
+
+    def test_profile_omits_the_platform_inviter_and_membership_retains_the_account_inviter(self):
+        self.assertTrue(self.matches(self.profile, self.member))
+        active = dict(self.profile, inviteStatus="ACTIVE", invitedBy="")
+        self.assertTrue(self.matches(active, dict(self.member, state="ACTIVE"), self.member))
+
+    def test_rejects_a_changed_invitation_or_an_unexpected_profile_field(self):
+        for state in ("PENDING", "ACTIVE"):
+            profile = dict(self.profile, inviteStatus=state)
+            member = dict(self.member, state=state)
+            previous = self.member if state == "ACTIVE" else None
+            self.assertFalse(self.matches(dict(profile, id=OWNER), dict(member, userId=OWNER), previous))
+            other_state = "ACTIVE" if state == "PENDING" else "PENDING"
+            for changed in (dict(profile, invitedBy=OWNER), dict(profile, id=OWNER),
+                            dict(profile, inviteStatus=other_state)):
+                with self.subTest(state=state, profile=changed):
+                    self.assertFalse(self.matches(changed, member, previous))
+            for changed in (dict(member, invitedBy=self.user), dict(member, invitedBy=""), dict(member, state=other_state),
+                            dict(member, createdAt=""), dict(member, userId=OWNER)):
+                with self.subTest(state=state, membership=changed):
+                    self.assertFalse(self.matches(profile, changed, previous))
+        active = dict(self.profile, inviteStatus="ACTIVE")
+        joined = dict(self.member, state="ACTIVE")
+        for changed in (dict(joined, createdAt="2026-12-27T13:00:00Z"), dict(joined, id="mbr-" + "5" * 17),
+                        dict(joined, accountId="acc" + "6" * 17)):
+            self.assertFalse(self.matches(active, changed, self.member))
+
+
 class AccountCreateTest(unittest.TestCase):
     def setUp(self):
         work = TemporaryDirectory()
