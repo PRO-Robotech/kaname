@@ -8,6 +8,7 @@ metadata:
   namespace: kaname
 spec:
   replicas: 3
+  maxReplicas: 5
   exposure:
     type: ClusterIP
   access:

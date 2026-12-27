@@ -52,6 +52,10 @@ type databasePlan struct {
 }
 
 func planDatabase(i *KanameInstallation, bundleSecret, serverSecret, replicationSecret string) (databasePlan, error) {
+	capacity := i.replicaCapacity()
+	if capacity < i.replicas() {
+		return databasePlan{}, fmt.Errorf("maxReplicas=%d must be at least replicas=%d", capacity, i.replicas())
+	}
 	pg := i.Spec.Postgres
 	plan := databasePlan{Port: 5432, Database: pg.Database}
 	switch pg.Provider {
@@ -91,8 +95,8 @@ func planDatabase(i *KanameInstallation, bundleSecret, serverSecret, replication
 		plan.ClusterName = ref.Name
 	} else {
 		limit := pg.CloudNativePG.Cluster.PostgreSQL.MaxConnections
-		if need := minimumManagedConnections(i.replicas()); limit != 0 && int64(limit) < need {
-			return databasePlan{}, fmt.Errorf("managed PostgreSQL maxConnections=%d must be at least %d for %d replicas including rollout and reserved slots", limit, need, i.replicas())
+		if need := minimumManagedConnections(capacity); limit != 0 && int64(limit) < need {
+			return databasePlan{}, fmt.Errorf("managed PostgreSQL maxConnections=%d must be at least %d for %d replicas including rollout and reserved slots", limit, need, capacity)
 		}
 		plan.ClusterName = i.Name + "-pg"
 		plan.Cluster = newCNPGCluster(i, plan.ClusterName, bundleSecret, serverSecret, replicationSecret)

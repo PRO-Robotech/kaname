@@ -118,6 +118,36 @@ class BindingWaitTest(unittest.TestCase):
             sleep.assert_called_once_with(0.25)
 
 
+class ReplicaScaleTest(unittest.TestCase):
+    def test_scale_preserves_exact_pod_subset_and_revision(self):
+        revision = ("deployment", "revision", "replicaset")
+        pods = {f"pod-{i}": f"uid-{i}" for i in range(5)}
+        few = dict(list(pods.items())[:3])
+        for a, b in ((few, pods), (pods, few), (pods, pods)):
+            active.verify_scale(len(a), len(b), (revision, a), (revision, b))
+            for ix in range(3):
+                changed = list(revision)
+                changed[ix] = "replaced"
+                with self.assertRaisesRegex(active.Failed, "ReplicaSet"):
+                    active.verify_scale(len(a), len(b), (revision, a), (tuple(changed), b))
+            for uid in ("new-uid", "uid-1"):
+                changed = {**b, "pod-0": uid}
+                with self.assertRaises(active.Failed):
+                    active.verify_scale(len(a), len(b), (revision, a), (revision, changed))
+
+    def test_capacity_is_explicit_and_checked_before_patch(self):
+        site = active.Installation.__new__(active.Installation)
+        site.ready = mock.Mock(return_value={"pod": "uid"})
+        site.ready_revision = ("deployment", "revision", "replicaset")
+        for spec in ({}, {"maxReplicas": 4}, {"maxReplicas": 6}):
+            site.resource = mock.Mock(return_value={"spec": spec})
+            with self.assertRaisesRegex(active.Failed, "planned capacity"):
+                site.scale_baseline(1)
+        site.ready.assert_not_called()
+        site.resource = mock.Mock(return_value={"spec": {"maxReplicas": 5}})
+        self.assertEqual(site.scale_baseline(1), (site.ready_revision, {"pod": "uid"}))
+
+
 class ReadinessDiagnosticsTest(unittest.TestCase):
     def test_report_before_restore_uses_only_known_state_labels(self):
         pod = {"metadata": {"name": "private", "deletionTimestamp": "private"},
@@ -450,6 +480,8 @@ class BindingActiveTest(unittest.TestCase):
             path.chmod(0o600)
             site = mock.Mock(work=Path(work))
             site.scale.return_value = {binding_drain_test.POD: binding_drain_test.POD_UID}
+            site.ready_revision = ("deployment", "revision", "replicaset")
+            site.scale_baseline.return_value = (site.ready_revision, {**site.scale.return_value, "two": "2", "three": "3"})
             argv = ["binding-active.py", "scale", "3", "1", "--deleted-binding-state", str(path)]
             with (mock.patch.object(active.sys, "argv", argv),
                   mock.patch.dict(active.os.environ, {"KANAME_BINDING_MEASUREMENT": ""}),

@@ -50,6 +50,8 @@ spec:
               type: object
               required: [access, mail, postgres, tls]
               x-kubernetes-validations:
+                - rule: "!has(self.maxReplicas) || self.maxReplicas >= (has(self.replicas) ? self.replicas : 3)"
+                  message: maxReplicas must cover the desired number of API replicas
                 - rule: >-
                     self.postgres.provider != 'CloudNativePG' || !has(self.postgres.cloudNativePG) ||
                     !has(self.postgres.cloudNativePG.cluster) ||
@@ -80,6 +82,11 @@ spec:
                   format: int32
                   minimum: 1
                   default: 3
+                maxReplicas:
+                  description: Planned API replica ceiling for connection budgeting and scheduling. The operator adds rollout surge separately. Defaults to replicas.
+                  type: integer
+                  format: int32
+                  minimum: 1
                 exposure:
                   type: object
                   default: {}

@@ -173,7 +173,7 @@ install_product_csi() {
 }
 
 installation() {
-  local instances=1 postgres db_source=secret key_source='{"generated":{}}'
+  local instances=1 postgres db_source=secret key_source='{"generated":{}}' capacity=null
   case "$profile" in
     cnpg-ha) instances=3 ;;
     external-csi) db_source=secretsStoreCSI; key_source='{"secretsStoreCSI":{"name":"kaname-app-authn"}}' ;;
@@ -198,10 +198,11 @@ installation() {
     if [[ ${KANAME_BINDING_LOAD:-} = true ]]; then
       # Five pods plus one surge require 114 ordinary connections. Provision
       # before initdb so the API scale test never restarts PostgreSQL.
+      capacity=5
       postgres=$(jq -c '.cloudNativePG.cluster.postgresql.maxConnections = 128' <<< "$postgres")
     fi
   fi
-  jq -n -L "$fixtures" --arg pin "$pin" --argjson replicas "$api_replicas" --arg profile "$profile" --argjson source "$key_source" --argjson postgres "$postgres" '
+  jq -n -L "$fixtures" --arg pin "$pin" --argjson replicas "$api_replicas" --argjson capacity "$capacity" --arg profile "$profile" --argjson source "$key_source" --argjson postgres "$postgres" '
     include "tls-profile";
     {apiVersion:"install.kaname.cloud/v1alpha1",kind:"KanameInstallation",metadata:{name:"kaname",namespace:"kaname"},
       spec:{replicas:$replicas, exposure:{type:"ClusterIP"},
@@ -211,6 +212,7 @@ installation() {
         mail:{relay:"kaname-ci-mail.kaname.svc.cluster.local:465",from:"kaname@example.test",tlsMode:"implicit"},
         postgres:($postgres + {database:"kaname",tls:{sslMode:"verify-full"}}),
         tls:installation_tls($profile)}} |
+    if $capacity != null then .spec.maxReplicas = $capacity else . end |
     if $pin != "" then
       .spec.access.clientTokenBodyCeiling = 16384 |
       .spec.access.bootstrapMint = {

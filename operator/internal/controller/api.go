@@ -28,6 +28,7 @@ type InstallationSpec struct {
 	Image            string                        `json:"image,omitempty"`
 	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
 	Replicas         int32                         `json:"replicas,omitempty"`
+	MaxReplicas      int32                         `json:"maxReplicas,omitempty"`
 	Exposure         ExposureSpec                  `json:"exposure,omitempty"`
 	Access           AccessSpec                    `json:"access"`
 	Mail             MailSpec                      `json:"mail"`
@@ -344,4 +345,13 @@ func (i *KanameInstallation) replicas() int32 {
 		return 3
 	}
 	return i.Spec.Replicas
+}
+
+// Plan the template for the upper end of the declared scale range. Rollout
+// surge is additional. Older installations keep budgeting for the current size.
+func (i *KanameInstallation) replicaCapacity() int32 {
+	if i.Spec.MaxReplicas == 0 {
+		return i.replicas()
+	}
+	return i.Spec.MaxReplicas
 }

@@ -175,7 +175,7 @@ func (w workloadPlan) config() (*corev1.ConfigMap, error) {
 		},
 		"repository": map[string]any{"type": "POSTGRES", "postgres": map[string]any{
 			"url":       "postgres://" + net.JoinHostPort(w.database.Host, strconv.Itoa(int(w.database.Port))) + "/" + w.database.Database,
-			"max-conns": runtimePoolSize, "ssl-mode": "verify-full", "replica-budget": int64(w.i.replicas()) + apiMaxSurge,
+			"max-conns": runtimePoolSize, "ssl-mode": "verify-full", "replica-budget": int64(w.i.replicaCapacity()) + apiMaxSurge,
 			"role-writer": map[string]any{"password-from-env": "KANAME_ROLE_WRITER_DB_PASSWORD", "max-conns": roleWriterPoolSize},
 		}},
 		"registration-account-writers": map[string]any{"assignments": []any{}, "disabled": []any{}},
@@ -391,7 +391,7 @@ func (w workloadPlan) deployment(config *corev1.ConfigMap) *appsv1.Deployment {
 	pod.Containers = []corev1.Container{container}
 	selector := &metav1.LabelSelector{MatchLabels: w.labels()}
 	minDomains := int32(2)
-	if w.i.replicas() > 1 {
+	if w.i.replicaCapacity() > 1 {
 		pod.TopologySpreadConstraints = []corev1.TopologySpreadConstraint{
 			{
 				MaxSkew: 1, MinDomains: &minDomains, TopologyKey: corev1.LabelHostname,

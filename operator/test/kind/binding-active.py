@@ -124,6 +124,18 @@ def readiness_counts(pods):
     return dict(counts)
 
 
+def verify_scale(previous, count, before, after):
+    """A pure scale changes only the number of pods on the same ReplicaSet."""
+    old_revision, old = before
+    new_revision, new = after
+    expect(old_revision == new_revision and len(old_revision) == 3 and all(old_revision),
+           "API Deployment, revision or ReplicaSet changed during scale")
+    expect(len(old) == len(set(old.values())) == previous and len(new) == len(set(new.values())) == count,
+           "Invalid pod identities during scale")
+    small, large = (old, new) if previous <= count else (new, old)
+    expect(small.items() <= large.items(), "Scale replaced a surviving API pod")
+
+
 def cohort_values(ids):
     expect(len(ids) >= 10 and len(set(ids)) == len(ids) and all(BINDING.fullmatch(i) for i in ids),
            "Need at least ten independent owner bindings for the benchmark")
@@ -238,6 +250,7 @@ class Installation:
         if len(items) != count:
             return None
         pods = {}
+        owners = set()
         for pod in items:
             metadata = pod["metadata"]
             if (metadata.get("deletionTimestamp") or metadata.get("annotations", {}).get(REVISION) != revision
@@ -245,7 +258,18 @@ class Installation:
                         c["name"] == "kaname" and c["ready"] for c in pod["status"].get("containerStatuses", []))):
                 return None
             expect(POD.fullmatch(metadata["name"]), "Unexpected name for an API pod")
+            replicasets = [ref["uid"] for ref in metadata["ownerReferences"]
+                           if ref.get("controller") and ref["kind"] == "ReplicaSet"]
+            expect(len(replicasets) == 1, "Missing API ReplicaSet owner")
+            owners.add(replicasets[0])
+            completed = [c["name"] for c in pod["status"].get("initContainerStatuses", [])
+                         if c["state"].get("terminated", {}).get("exitCode") == 0]
+            expect(completed == ["install-launcher", "db-check", "initialize-db"],
+                   "Current API pod did not complete database initialization")
             pods[metadata["name"]] = metadata["uid"]
+        if len(owners) != 1:
+            return None
+        self.ready_revision = (deployment["metadata"]["uid"], revision, owners.pop())
         self.readiness_stage = "endpoints"
         endpoints = json.loads(self.k("get", "endpointslice.discovery.k8s.io", "-l",
                                      "kubernetes.io/service-name=kaname-api", "-o", "json"))["items"]
@@ -267,6 +291,12 @@ class Installation:
             print("API readiness at failure:", json.dumps({"desired": count, "stage": self.readiness_stage,
                                                            "counts": snapshot}, sort_keys=True), file=sys.stderr)
             raise
+
+    def scale_baseline(self, previous):
+        expect(self.resource()["spec"].get("maxReplicas") == 5, "Missing planned capacity for five replicas")
+        pods = self.ready(previous)
+        expect(pods, "API was not ready before scale")
+        return self.ready_revision, pods
 
     def scale(self, previous, count):
         if previous != count:
@@ -732,6 +762,7 @@ def main():
     prefix = "binding-early" if throughput else "binding"
     if request.action == "scale":
         old, new = request.from_count, request.to_count
+        baseline = site.scale_baseline(old)
         if not throughput and (old, new) == (3, 1):
             drain = tooling("drain")
             expect(request.deleted_binding_state is not None, "Missing selector deletion handoff")
@@ -742,6 +773,8 @@ def main():
             drain.capture(site, drain.clock_ns(), pods, before)
         else:
             pods = site.scale(old, new)
+        verify_scale(old, new, baseline, (site.ready_revision, pods))
+        print(f"API scale {old}->{new}: stable revision and ReplicaSet, retained={min(old, new)}", file=sys.stderr)
         write(site.work / f"{prefix}-ready-{old}-{new}.json", pods)
         write(site.work / f"{prefix}-installation-{old}-{new}.json", site.uid)
         print("\n".join(sorted(pods)))
