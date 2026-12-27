@@ -68,13 +68,6 @@ func createIssuerWithPolicyTx(
 	return createIssuerWithPolicyAndKeysTx(ctx, tx, issuer, policy, nil, actor)
 }
 
-func defaultOIDCOriginURL(issuerURL string, srcCfg map[string]any) string {
-	if raw, ok := srcCfg["discovery_url"].(string); ok && strings.TrimSpace(raw) != "" {
-		return strings.TrimSpace(raw)
-	}
-	return strings.TrimSpace(issuerURL)
-}
-
 func canonicalizePinnedKeysForDigest(keys []workloadfed.IssuerKey) ([]workloadfed.PinnedKeyDigestItem, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -166,7 +159,7 @@ func createIssuerWithPolicyAndKeysTx(
 	if len(rawTrust.Origins) == 0 && len(issuer.TransportTrust.Origins) > 0 {
 		rawTrust = issuer.TransportTrust
 	}
-	normTrust, err := workloadfed.NormalizeTransportTrust(rawTrust, defaultOIDCOriginURL(issuer.Issuer, policy.SourceConfig), allowTrust)
+	normTrust, err := workloadfed.NormalizeTransportTrust(rawTrust, workloadfed.DiscoveryOriginURL(issuer.Issuer, policy.SourceConfig), allowTrust)
 	if err != nil {
 		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, err
 	}
@@ -343,7 +336,7 @@ SELECT account_id, purpose, issuer, COALESCE(profile, ''), COALESCE(assertion_au
 			policy.MaxAccessTokenTTLSeconds = int(workloadfed.MaxWorkloadAccessTokenTTL.Seconds())
 		}
 		allowTrust := policy.TrustMode == workloadfed.TrustModeOIDCJWKS
-		normTrust, terr := workloadfed.NormalizeTransportTrust(policy.TransportTrust, defaultOIDCOriginURL(issuerURL, policy.SourceConfig), allowTrust)
+		normTrust, terr := workloadfed.NormalizeTransportTrust(policy.TransportTrust, workloadfed.DiscoveryOriginURL(issuerURL, policy.SourceConfig), allowTrust)
 		if terr != nil {
 			return terr
 		}

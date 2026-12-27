@@ -221,6 +221,7 @@ type e2eReport struct {
 	RotationsKindA []rotationSample `json:"rotations_kind_a"`
 	RotationsKindB []rotationSample `json:"rotations_kind_b"`
 
+	TargetedAuditChain targetedAuditChain `json:"targeted_audit_chain"`
 	TargetedRevocation struct {
 		RevokedKeyID                   string `json:"revoked_key_id"`
 		ActiveJTIBeforeRevoke          string `json:"active_jti_before_revoke"`
@@ -492,6 +493,7 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	}
 	log.Printf("  ok: providerA=%s audA=%s, providerB=%s audB=%s (new API + Account compat verified)", issuerA.ProviderID, issuerA.AssertionAudience, issuerB.ProviderID, issuerB.AssertionAudience)
 
+	rep.IdentityProviderContract.CreateResultAndReplayMatched = true
 	// Step 5: Prepare namespace, CA ConfigMap, and KSAs in both kind clusters to pin real KSA UIDs.
 	log.Printf("[step 5] Preparing namespace r4, CA ConfigMap, and ServiceAccounts in kind-a and kind-b...")
 	caPEMBytes, err := os.ReadFile(filepath.Join(cfg.pkiDir, "ca.crt")) // #nosec G304,G703 -- E2E-драйвер читает собственный CA стенда
@@ -554,6 +556,16 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 		return rep, fmt.Errorf("publish kind-b JWKS: %w", err)
 	}
 	rep.ManagedPushGenA, rep.ManagedPushGenB = genA, genB
+	if genA < 1 || genB < 1 {
+		return rep, errors.New("expected active generations on both providers")
+	}
+	if err := verifyProviderPolicy(ctx, kc, ownerA, issuerA, genA); err != nil {
+		return rep, err
+	}
+	if err := verifyProviderPolicy(ctx, kc, ownerB, issuerB, genB); err != nil {
+		return rep, err
+	}
+	rep.IdentityProviderContract.PublishedPoliciesMatched = true
 	if err := testIdentityProviderEndpoint(ctx, kc, ownerA.ACR2Token, issuerA.ProviderID); err != nil {
 		return rep, fmt.Errorf("IdentityProvider.Test kind-a: %w", err)
 	}
@@ -834,6 +846,11 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	if err != nil {
 		return rep, fmt.Errorf("pre-revoke exchange kind-a/probe: %w", err)
 	}
+	var auditUse, auditDenial probeProjectGetResp
+	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-get", map[string]any{"project_id": prjA}, &auditUse); err != nil {
+		return rep, err
+	}
+	usedAt := time.Now().UTC()
 	rep.TargetedRevocation.RevokedKeyID = keyAProbe
 	rep.TargetedRevocation.ActiveJTIBeforeRevoke = preRevokeExch.JTI
 	rep.TargetedRevocation.PreRevokeProjectedSHA256 = preRevokeMeta.SHA256Prefix
@@ -863,6 +880,7 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 		}
 		if getResp.HTTPStatus == http.StatusUnauthorized || getResp.HTTPStatus == http.StatusForbidden {
 			tDenied = time.Now().UTC()
+			auditDenial = getResp
 			deniedStatus = getResp.HTTPStatus
 			break
 		}
@@ -944,6 +962,17 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	log.Printf("[step 14] Verifying live E05 SIEM delivery, PostgreSQL persisted receipts, retry recovery, tenant separation, and zero secrets...")
 	if err := verifySIEMDelivery(ctx, kc, cfg.pgDSN, ownerA.AccountID, ownerB.AccountID, &rep); err != nil {
 		return rep, err
+	}
+	rep.TargetedAuditChain, err = verifyTargetedAuditChain(ctx, cfg.pgDSN, targetedAuditObservation{
+		AccountID: ownerA.AccountID, ActorID: ownerA.UserID, CredentialID: keyAProbe,
+		ProjectID: prjA, RevokeOperationID: revokeOp.ID, Exchange: preRevokeExch,
+		Use: auditUse, Denial: auditDenial, UsedAt: usedAt, RevokedAt: tRevokeCommit, DeniedAt: tDenied,
+	})
+	if err != nil {
+		return rep, fmt.Errorf("targeted audit chain: %w", err)
+	}
+	if err := verifyTargetedAuditReaders(ctx, kc, os.Getenv("KANAME_E2E_SIEM_READER_URL"), ownerB.AccountID, &rep.TargetedAuditChain); err != nil {
+		return rep, fmt.Errorf("SIEM reader isolation: %w", err)
 	}
 
 	completed := time.Now().UTC()
@@ -1027,13 +1056,17 @@ func createManagedPushIssuer(ctx context.Context, kc *kanameClients, bearer, acc
 	for _, it := range acctDoc.ExternalIssuers.Items {
 		if it.Name == name && len(it.Policies) > 0 {
 			pv, _ := it.Policies[0].Version.Int64()
-			return issuerCreatedInfo{
+			info := issuerCreatedInfo{
 				ProviderID:        it.ID,
 				AssertionAudience: it.AssertionAudience,
 				PolicyVersion:     pv,
 				PolicyDigest:      it.Policies[0].Digest,
 				ETag:              it.ETag,
-			}, op.ID, nil
+			}
+			if err := verifyAccountResult(op.Response, accountID, info); err != nil {
+				return info, op.ID, err
+			}
+			return info, op.ID, nil
 		}
 	}
 	return issuerCreatedInfo{}, op.ID, fmt.Errorf("created issuer %q not found in Account.Get externalIssuers", name)
@@ -1132,44 +1165,7 @@ func tryIssueProviderRefSAKey(ctx context.Context, kc *kanameClients, bearer, sa
 }
 
 func issueProviderRefSAKey(ctx context.Context, kc *kanameClients, bearer, saID string, issuer issuerCreatedInfo, ns, ksaName, ksaUID string) (string, error) {
-	var op apiOperation
-	code, raw, err := kc.doJSON(ctx, kc.publicHTTP, http.MethodPost, kc.publicURL+"/iam/v1/serviceAccounts/"+saID+"/keys", bearer, nil,
-		buildSAKeyProviderRefBody(issuer, ns, ksaName, ksaUID), &op)
-	if err != nil {
-		return "", err
-	}
-	if code != http.StatusOK {
-		return "", fmt.Errorf("SAKey.Issue HTTP %d: %s", code, truncateMsg(raw))
-	}
-	op, err = kc.awaitOp(ctx, bearer, op)
-	if err != nil {
-		return "", err
-	}
-	var resp struct {
-		KeyID string `json:"keyId"`
-	}
-	_ = json.Unmarshal(op.Response, &resp)
-	if resp.KeyID != "" {
-		return resp.KeyID, nil
-	}
-	wantName := fmt.Sprintf("fed-%s-%s", ns, ksaName)
-	var listDoc struct {
-		Keys []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"keys"`
-	}
-	lCode, lRaw, lErr := kc.doJSON(ctx, kc.publicHTTP, http.MethodGet,
-		kc.publicURL+"/iam/v1/serviceAccounts/"+saID+"/keys?pageSize=100", bearer, nil, nil, &listDoc)
-	if lErr != nil || lCode != http.StatusOK {
-		return "", fmt.Errorf("SAKey.List after issue HTTP %d: %s (err=%v)", lCode, truncateMsg(lRaw), lErr)
-	}
-	for _, k := range listDoc.Keys {
-		if k.Name == wantName {
-			return k.ID, nil
-		}
-	}
-	return "", fmt.Errorf("SAKey.Issue %q succeeded but key not found in List", wantName)
+	return issueProviderRefSAKeyNamed(ctx, kc, bearer, saID, fmt.Sprintf("fed-%s-%s", ns, ksaName), issuer, ns, ksaName, ksaUID)
 }
 
 func getIssuerActiveBindingsCount(ctx context.Context, kc *kanameClients, bearer, accountID, providerID string) (int64, error) {
@@ -1611,6 +1607,16 @@ func waitForRoleFlipConvergence(
 				attempts, updResp.ActiveJTI, expectedJTI)
 		}
 
+		// A late successful observation cannot satisfy the convergence budget.
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return roleFlipConvergenceResult{Attempts: attempts, Observations: observations}, fmt.Errorf(
+				"timed out after %s (%d attempts) waiting for wantAllowed=%v on jti=%s: last Check=%v, updateCalled=%v, lastUpdate={status=%d done=%v opErr=%d msg=%q}",
+				timeout, attempts, wantAllowed, expectedJTI, lastCheck, hadUpdate,
+				lastResp.HTTPStatus, lastResp.OperationDone, lastResp.OperationError, lastResp.ErrorMsg,
+			)
+		}
+
 		if wantAllowed {
 			if chkAllowed && updResp.HTTPStatus == http.StatusOK && updResp.OperationDone && updResp.OperationError == 0 {
 				return roleFlipConvergenceResult{
@@ -1654,14 +1660,6 @@ func waitForRoleFlipConvergence(
 			}
 		}
 
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return roleFlipConvergenceResult{Attempts: attempts, Observations: observations}, fmt.Errorf(
-				"timed out after %s (%d attempts) waiting for wantAllowed=%v on jti=%s: last Check=%v, updateCalled=%v, lastUpdate={status=%d done=%v opErr=%d msg=%q}",
-				timeout, attempts, wantAllowed, expectedJTI, lastCheck, hadUpdate,
-				lastResp.HTTPStatus, lastResp.OperationDone, lastResp.OperationError, lastResp.ErrorMsg,
-			)
-		}
 		waitFor := min(pollInterval, remaining)
 		timer := time.NewTimer(waitFor)
 		select {

@@ -238,7 +238,8 @@ DELETE FROM kaname.minted_token_revocations
 // binding -> PROVIDER_REF credential -> enabled SA -> account) in one query.
 // Routine key rotation removes a key from the active snapshot for NEW exchanges
 // without inserting an emergency revocation row, so existing unexpired tokens
-// minted from K1 continue passing until exp.
+// minted from K1 continue passing until exp while the current snapshot is
+// fresh. Check freshness independently of the source key's membership.
 const federationChainActiveSQL = `
 SELECT EXISTS (
     SELECT 1
@@ -251,6 +252,11 @@ SELECT EXISTS (
         ON p.provider_id = i.id
        AND p.version = $2
        AND p.account_id = i.account_id
+      JOIN kaname.external_issuer_keyset_snapshots s
+        ON s.provider_id = p.provider_id
+       AND s.policy_version = p.version
+       AND s.generation = p.active_generation
+       AND (s.stale_after IS NULL OR s.stale_after > clock_timestamp())
       JOIN kaname.external_issuer_keys k
         ON k.provider_id = i.id
        AND k.id = $3

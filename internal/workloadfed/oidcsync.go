@@ -442,23 +442,12 @@ func (s *OIDCSyncer) SyncPolicy(ctx context.Context, target OIDCPolicyTarget) OI
 	if err != nil {
 		return fail(fmt.Errorf("invalid discovery jwks_uri: %w", err))
 	}
-	jwksOrigin, err := effectiveTrust.OriginPolicy(parsedJWKS.String())
-	if err != nil {
-		// Backward-compat: when target carried no explicit TransportTrust but
-		// explicitly allowlisted a separate jwks host in source_config, preserve
-		// SYSTEM trust for that host only when no explicit TransportTrust was set.
-		if len(target.TransportTrust.Origins) == 0 && allowedHosts[strings.ToLower(parsedJWKS.Hostname())] {
-			originStr, oerr := OriginOfURL(parsedJWKS.String())
-			if oerr != nil {
-				return fail(fmt.Errorf("invalid jwks origin: %w", oerr))
-			}
-			jwksOrigin = TransportTrustOrigin{Origin: originStr, Mode: TransportTrustSystem}
-		} else {
-			return fail(fmt.Errorf("oidc jwks transport trust: %w", err))
-		}
+	if len(target.TransportTrust.Origins) > 0 {
+		allowedHosts = nil
 	}
-	if !allowedHosts[strings.ToLower(parsedJWKS.Hostname())] && len(target.TransportTrust.Origins) == 0 {
-		return fail(fmt.Errorf("%w: jwks_uri host is outside pinned host allowlist", ErrUnsafeDestination))
+	jwksOrigin, err := oidcJWKSOrigin(effectiveTrust, parsedJWKS, allowedHosts)
+	if err != nil {
+		return fail(fmt.Errorf("oidc jwks transport trust: %w", err))
 	}
 	jwksClient, err := s.clientForOrigin(target, jwksOrigin)
 	if err != nil {
@@ -561,6 +550,33 @@ func ProbeOIDCEndpoint(
 	trust TransportTrust,
 	dialContext func(ctx context.Context, network, addr string) (net.Conn, error),
 ) (tlsOut, metaOut, keysOut CheckOutcome) {
+	return probeOIDCEndpoint(ctx, issuer, discoveryURL, allowedAlgs, trust, nil, dialContext)
+}
+
+func ProbeWorkloadOIDCEndpoint(
+	ctx context.Context,
+	issuer string,
+	sourceConfig map[string]any,
+	allowedAlgs []string,
+	trust TransportTrust,
+	dialContext func(ctx context.Context, network, addr string) (net.Conn, error),
+) (tlsOut, metaOut, keysOut CheckOutcome) {
+	discoveryURL, _ := sourceConfig["discovery_url"].(string)
+	var legacyHosts map[string]bool
+	if len(trust.Origins) == 0 {
+		_, legacyHosts, _ = extractPinnedOIDCConfig(OIDCPolicyTarget{SourceConfig: sourceConfig})
+	}
+	return probeOIDCEndpoint(ctx, issuer, discoveryURL, allowedAlgs, trust, legacyHosts, dialContext)
+}
+
+func probeOIDCEndpoint(
+	ctx context.Context,
+	issuer, discoveryURL string,
+	allowedAlgs []string,
+	trust TransportTrust,
+	legacyHosts map[string]bool,
+	dialContext func(ctx context.Context, network, addr string) (net.Conn, error),
+) (tlsOut, metaOut, keysOut CheckOutcome) {
 	if strings.TrimSpace(discoveryURL) == "" {
 		discoveryURL = strings.TrimRight(strings.TrimSpace(issuer), "/") + "/.well-known/openid-configuration"
 	}
@@ -644,7 +660,7 @@ func ProbeOIDCEndpoint(
 	}
 	metaOut = CheckOutcome{Status: "PASSED", Code: "METADATA_VERIFIED", Origin: discOrigin.Origin}
 
-	jwksOrigin, err := effectiveTrust.OriginPolicy(parsedJWKS.String())
+	jwksOrigin, err := oidcJWKSOrigin(effectiveTrust, parsedJWKS, legacyHosts)
 	if err != nil {
 		keysOut = CheckOutcome{Status: "FAILED", Code: "JWKS_ORIGIN_NOT_APPROVED", Message: err.Error()}
 		return tlsOut, metaOut, keysOut
@@ -683,6 +699,19 @@ func ProbeOIDCEndpoint(
 		KeyCount:                    len(keys),
 	}
 	return tlsOut, metaOut, keysOut
+}
+
+func oidcJWKSOrigin(trust TransportTrust, jwks *url.URL, legacyHosts map[string]bool) (TransportTrustOrigin, error) {
+	if legacyHosts != nil && !legacyHosts[strings.ToLower(jwks.Hostname())] {
+		return TransportTrustOrigin{}, fmt.Errorf("%w: jwks_uri host is outside pinned host allowlist", ErrUnsafeDestination)
+	}
+	origin, err := trust.OriginPolicy(jwks.String())
+	if err == nil || legacyHosts == nil {
+		return origin, err
+	}
+	// Legacy OIDC policies pinned hosts in source_config before typed origins.
+	canonical, err := OriginOfURL(jwks.String())
+	return TransportTrustOrigin{Origin: canonical, Mode: TransportTrustSystem}, err
 }
 
 func fetchBoundedWithClient(ctx context.Context, client *http.Client, rawURL, ifNoneMatch string) ([]byte, string, int, error) {

@@ -117,6 +117,28 @@ func TestIntegration_FederationChainActive_RevocationClassesAndRotation(t *testi
 	require.NoError(t, err)
 	require.True(t, active, "routine K1->K2 rotation must preserve existing K1 tokens until exp")
 
+	// Only the active snapshot determines freshness, even for tokens minted
+	// with a key from an earlier generation.
+	for _, gen := range []int{1, 2} {
+		tag, err := pool.Exec(ctx, `
+UPDATE kaname.external_issuer_keyset_snapshots
+   SET confirmed_at = clock_timestamp() - interval '2 minutes',
+       stale_after = clock_timestamp() - interval '1 minute'
+ WHERE provider_id = $1 AND policy_version = 1 AND generation = $2`, issuer.ID, gen)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+		for _, ref := range []workloadfed.ChainRef{ref1K1, ref2K2} {
+			active, err = revRepo.FederationChainActive(ctx, ref)
+			require.NoError(t, err)
+			require.Equal(t, gen == 1, active, "expired generation %d, key %s", gen, ref.SourceKeyID)
+		}
+	}
+	_, err = pool.Exec(ctx, `
+UPDATE kaname.external_issuer_keyset_snapshots
+   SET confirmed_at = clock_timestamp(), stale_after = clock_timestamp() + interval '30 minutes'
+ WHERE provider_id = $1 AND policy_version = 1 AND generation = 2`, issuer.ID)
+	require.NoError(t, err)
+
 	// Revoke cred1 only -> ref1K1 becomes inactive, sibling ref2K1 and ref2K2 remain active.
 	_, err = wfRepo.RevokeProviderRefBinding(ctx, saA, cred1, string(uidA), 24*time.Hour)
 	require.NoError(t, err)

@@ -395,6 +395,7 @@ SELECT id, account_id, name, purpose, issuer, profile, assertion_audience,
 		}
 		pRows, perr := r.pool.Query(ctx, `
 SELECT provider_id, version, account_id, digest, trust_mode, source_config,
+       transport_trust, verification_profile_id,
        allowed_algorithms, max_jwt_lifetime_seconds, max_access_token_ttl_seconds,
        claim_rules, not_after, active_generation, created_at
   FROM kaname.external_issuer_policies
@@ -406,10 +407,10 @@ SELECT provider_id, version, account_id, digest, trust_mode, source_config,
 		for pRows.Next() {
 			var p workloadfed.IssuerPolicy
 			var modeStr string
-			var srcRaw, rulesRaw []byte
+			var srcRaw, trustRaw, rulesRaw []byte
 			if err := pRows.Scan(
 				&p.ProviderID, &p.Version, &p.AccountID, &p.Digest, &modeStr,
-				&srcRaw, &p.AllowedAlgorithms, &p.MaxJWTLifetimeSeconds,
+				&srcRaw, &trustRaw, &p.VerificationProfileID, &p.AllowedAlgorithms, &p.MaxJWTLifetimeSeconds,
 				&p.MaxAccessTokenTTLSeconds, &rulesRaw, &p.NotAfter,
 				&p.ActiveGeneration, &p.CreatedAt,
 			); err != nil {
@@ -417,6 +418,7 @@ SELECT provider_id, version, account_id, digest, trust_mode, source_config,
 				return nil, "", wrapPgErr(err, "ExternalIssuerPolicy", iss.ID)
 			}
 			p.TrustMode = workloadfed.TrustMode(modeStr)
+			p.TransportTrust = unmarshalTransportTrustJSON(trustRaw)
 			if len(srcRaw) > 0 {
 				_ = json.Unmarshal(srcRaw, &p.SourceConfig)
 			}
@@ -424,6 +426,10 @@ SELECT provider_id, version, account_id, digest, trust_mode, source_config,
 				_ = json.Unmarshal(rulesRaw, &p.ClaimRules)
 			}
 			det.Policies = append(det.Policies, p)
+		}
+		if err := pRows.Err(); err != nil {
+			pRows.Close()
+			return nil, "", wrapPgErr(err, "ExternalIssuerPolicy", iss.ID)
 		}
 		pRows.Close()
 
@@ -643,7 +649,7 @@ SELECT id, account_id, name, purpose, issuer, COALESCE(profile, ''), COALESCE(as
 				}
 			}
 			if policy.TrustMode == workloadfed.TrustModeOIDCJWKS {
-				targetURL := defaultOIDCOriginURL(outIssuer.Issuer, policy.SourceConfig)
+				targetURL := workloadfed.DiscoveryOriginURL(outIssuer.Issuer, policy.SourceConfig)
 				if _, oerr := outIssuer.TransportTrust.OriginPolicy(targetURL); oerr != nil {
 					return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, oerr
 				}
@@ -671,7 +677,7 @@ SELECT COALESCE(MAX(version), 0)
 		policy.MaxAccessTokenTTLSeconds = int(workloadfed.MaxWorkloadAccessTokenTTL.Seconds())
 	}
 	allowTrust := policy.TrustMode == workloadfed.TrustModeOIDCJWKS
-	normTrust, err := workloadfed.NormalizeTransportTrust(policy.TransportTrust, defaultOIDCOriginURL(outIssuer.Issuer, policy.SourceConfig), allowTrust)
+	normTrust, err := workloadfed.NormalizeTransportTrust(policy.TransportTrust, workloadfed.DiscoveryOriginURL(outIssuer.Issuer, policy.SourceConfig), allowTrust)
 	if err != nil {
 		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, err
 	}

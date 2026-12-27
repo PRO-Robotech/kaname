@@ -262,13 +262,15 @@ say "Starting e2e-sink (SMTP TLS + persistent fsync WAL HTTPS SIEM + redirect/TL
 mkdir -p "$RUN/sink-state"
 docker run -d --name "$SINK_CONTAINER" --network kind \
   --network-alias kaname-r4-sink --network-alias sink.e2e.internal \
-  -p 127.0.0.1::18080 \
+  -p 127.0.0.1::18080 -p 127.0.0.1::18443 \
   -v "$BIN:/bin-kaname:ro" -v "$PKI:/pki:ro" -v "$RUN/sink-state:/state" \
   --entrypoint "" "$ALPINE_IMAGE" \
   /bin-kaname/e2e-sink --cert /pki/srv.crt --key /pki/srv.key --state-dir /state >/dev/null
 
 SINK_PORT="$(docker port "$SINK_CONTAINER" 18080/tcp | head -n 1 | awk -F: '{print $NF}')"
 [ -n "$SINK_PORT" ] || die "failed to resolve mapped port for e2e-sink"
+SINK_TLS_PORT="$(docker port "$SINK_CONTAINER" 18443/tcp | head -n 1 | awk -F: '{print $NF}')"
+[ -n "$SINK_TLS_PORT" ] || die "failed to resolve mapped HTTPS port for e2e-sink"
 
 for i in $(seq 1 30); do
   if curl -fsS "http://127.0.0.1:$SINK_PORT/healthz" >/dev/null 2>&1; then
@@ -487,7 +489,7 @@ if [ "$MODE" = "up" ]; then
 fi
 
 say "Running e2e-driver (rotations=$ROTATIONS, rotation-timeout=$ROTATION_TIMEOUT)..."
-KANAME_E2E_PG_DSN="$PG_HOST_DSN" "$BIN/e2e-driver" \
+KANAME_E2E_SIEM_READER_URL="https://localhost:$SINK_TLS_PORT" KANAME_E2E_PG_DSN="$PG_HOST_DSN" "$BIN/e2e-driver" \
   --pki-dir "$PKI" \
   --grpc-addr "localhost:$PORT_9091" \
   --issuance-url "https://localhost:$PORT_9096" \

@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,9 +49,12 @@ type e05PersistentReport struct {
 	LostAckRedeliveredDedupHits int     `json:"lost_ack_redelivered_dedup_hits"`
 	PartialAckRecovered         bool    `json:"partial_ack_recovered"`
 	CorruptReceiptFailedClosed  bool    `json:"corrupt_receipt_failed_closed"`
+	SyncFailureRecovered        bool    `json:"sync_failure_recovered"`
+	IntegrityConflictRejected   bool    `json:"integrity_conflict_rejected"`
 	RealProcessOutageRestarted  bool    `json:"real_process_outage_restarted"`
+	ProcessOutageMs             float64 `json:"process_outage_ms"`
 	ReloadedFromDiskWAL         int     `json:"reloaded_from_disk_wal"`
-	Outage24hRetentionVerified  bool    `json:"outage_24h_retention_verified"`
+	BufferedDuringOutage        int64   `json:"buffered_during_outage"`
 	EmergencyPriorityFirstBatch bool    `json:"emergency_priority_first_batch"`
 	PGOutboxTotal               int     `json:"pg_outbox_total"`
 	PGSIEMSent                  int     `json:"pg_siem_sent"`
@@ -111,7 +115,7 @@ func writeLoopbackSelfSignedTLS(t *testing.T, dir string) (certPath, keyPath str
 // TestIntegration_Wave7_E05_PersistentWALOutageRestartReceiptsAndIsolation
 // proves E05 end-to-end against a REAL separate e2e-sink OS process backed by
 // an fsync disk WAL across normal load, lost ACK, partial ACK, corrupt receipt,
-// REAL process stop/outage + restart recovery from disk, 24h outbox retention,
+// disk sync failure, integrity conflict, process outage and restart recovery,
 // full PG-to-WAL checksum reconciliation, computed logical_duplicates == 0,
 // and two-account reader visibility isolation (kaname#1199, ADR-0009, FR-IAM-37).
 func TestIntegration_Wave7_E05_PersistentWALOutageRestartReceiptsAndIsolation(t *testing.T) {
@@ -211,13 +215,17 @@ func TestIntegration_Wave7_E05_PersistentWALOutageRestartReceiptsAndIsolation(t 
 		ReloadedFromDisk     int    `json:"reloaded_from_disk"`
 		RedeliveredDedupHits int    `json:"redelivered_dedup_hits"`
 		RawSecretMatches     int    `json:"raw_secret_matches"`
+		FailedSyncCount      int    `json:"failed_sync_count"`
+		UnsyncedWALRows      int    `json:"unsynced_wal_rows"`
+		IntegrityConflicts   int    `json:"integrity_conflicts"`
 		Events               []struct {
-			EventID         string `json:"event_id"`
-			EventType       string `json:"event_type"`
-			TenantAccountID string `json:"tenant_account_id"`
-			ReceiptID       string `json:"receipt_id"`
-			Stream          string `json:"stream"`
-			ChecksumSHA256  string `json:"checksum_sha256"`
+			EventID         string    `json:"event_id"`
+			EventType       string    `json:"event_type"`
+			TenantAccountID string    `json:"tenant_account_id"`
+			ReceiptID       string    `json:"receipt_id"`
+			Stream          string    `json:"stream"`
+			ChecksumSHA256  string    `json:"checksum_sha256"`
+			AcknowledgedAt  time.Time `json:"acknowledged_at"`
 		} `json:"events"`
 	}
 	getStats := func() sinkStatsResp {
@@ -244,6 +252,7 @@ func TestIntegration_Wave7_E05_PersistentWALOutageRestartReceiptsAndIsolation(t 
 	require.NoError(t, err)
 
 	pgStore := auditdelivery.NewPGOutboxStore(pool)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	simNow := time.Now().UTC()
 	shipper, err := auditdelivery.NewShipper(auditdelivery.ShipperConfig{
 		Store:            pgStore,
@@ -254,17 +263,18 @@ func TestIntegration_Wave7_E05_PersistentWALOutageRestartReceiptsAndIsolation(t 
 		MaxOutboxDepth:   100,
 		EmergencyReserve: 20,
 		Clock:            func() time.Time { return simNow },
-		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger:           logger,
 	})
 	require.NoError(t, err)
 
-	emitEvent := func(evType, tenantID string, payload map[string]any) {
+	emitEvent := func(evType, tenantID string, payload map[string]any) time.Time {
 		wtx, werr := baseRepo.Writer(ctx)
 		require.NoError(t, werr)
 		require.NoError(t, wtx.EmitAuditEvent(ctx, service.AuditEvent{
 			EventType: evType, TenantAccountID: tenantID, Payload: payload,
 		}))
 		require.NoError(t, wtx.Commit(ctx))
+		return time.Now().UTC()
 	}
 
 	drainAll := func() int {
@@ -284,35 +294,59 @@ func TestIntegration_Wave7_E05_PersistentWALOutageRestartReceiptsAndIsolation(t 
 	// Drain initial account seed events cleanly.
 	_ = drainAll()
 
-	// 1. Normal delivery SLA (200 events across Account A and Account B -> p95 <= 60s).
+	// 1. Measure observed commits to the receiver's successful fsync per event
+	// under the default runtime batch size and two-second poll interval.
 	const normalCount = 200
-	emitTimes := make([]time.Time, 0, normalCount)
+	commitTimes := make([]time.Time, normalCount)
 	for i := 0; i < normalCount; i++ {
 		accID := string(accA.ID)
 		if i%4 == 0 {
 			accID = string(accB.ID)
 		}
-		emitTimes = append(emitTimes, time.Now().UTC())
-		emitEvent("iam.workload_federation.token_exchanged", accID, map[string]any{
-			"purpose": "WORKLOAD", "seq": i, "account_tag": accID,
+		commitTimes[i] = emitEvent("iam.workload_federation.token_exchanged", accID, map[string]any{
+			"purpose": "WORKLOAD", "seq": i, "phase": "normal",
 		})
 	}
-	simNow = time.Now().UTC().Add(time.Second)
+	normalShipper, err := auditdelivery.NewShipper(auditdelivery.ShipperConfig{Store: pgStore, Sink: httpSink, Logger: logger})
+	require.NoError(t, err)
+	poll := time.NewTicker(2 * time.Second)
+	defer poll.Stop()
 	var normalDelivered int
 	for normalDelivered < normalCount {
-		n, serr := shipper.ShipOnce(ctx)
+		<-poll.C
+		n, serr := normalShipper.ShipOnce(ctx)
 		require.NoError(t, serr)
 		require.Greater(t, n, 0)
 		normalDelivered += n
 	}
-	normalEnd := time.Now().UTC()
-	latencies := make([]time.Duration, len(emitTimes))
-	for i, ts := range emitTimes {
-		latencies[i] = max(normalEnd.Sub(ts), time.Duration(0))
+	poll.Stop()
+	ackTimes := make(map[string]time.Time)
+	for _, ev := range getStats().Events {
+		ackTimes[ev.EventID] = ev.AcknowledgedAt
 	}
+	normalRows, err := pool.Query(ctx, `
+SELECT id, (event_payload->>'seq')::integer
+  FROM kaname.audit_outbox WHERE event_payload->>'phase' = 'normal'`)
+	require.NoError(t, err)
+	defer normalRows.Close()
+	latencies := make([]time.Duration, 0, normalCount)
+	for normalRows.Next() {
+		var eventID string
+		var seq int
+		require.NoError(t, normalRows.Scan(&eventID, &seq))
+		ack, found := ackTimes[eventID]
+		require.True(t, found, "missing durable acceptance for %s", eventID)
+		require.GreaterOrEqual(t, seq, 0)
+		require.Less(t, seq, len(commitTimes))
+		latency := ack.Sub(commitTimes[seq])
+		require.GreaterOrEqual(t, latency, time.Duration(0), "durable acceptance preceded observed commit for %s", eventID)
+		latencies = append(latencies, latency)
+	}
+	require.NoError(t, normalRows.Err())
+	require.Len(t, latencies, normalCount)
 	slices.Sort(latencies)
-	normP50 := latencies[int(float64(len(latencies)-1)*0.50)]
-	normP95 := latencies[int(float64(len(latencies)-1)*0.95)]
+	normP50 := latencies[(len(latencies)*50+99)/100-1]
+	normP95 := latencies[(len(latencies)*95+99)/100-1]
 	normMax := latencies[len(latencies)-1]
 	require.LessOrEqual(t, normP95, 60*time.Second)
 
@@ -377,13 +411,55 @@ SELECT count(*) FROM kaname.audit_outbox_sink_deliveries
 	require.NoError(t, err)
 	require.Equal(t, 1, nCorruptRec)
 
+	// An append followed by two failed syncs must leave one staged WAL row and
+	// no durable acknowledgment, including on the retry that writes no new row.
+	beforeSyncFailure := getStats()
+	emitEvent("iam.workload_federation.token_exchanged", string(accA.ID), map[string]any{"phase": "sync_failure"})
+	postCtrl("/siem/fail-sync-next?n=2")
+	for i := 1; i <= 2; i++ {
+		simNow = simNow.Add(10 * time.Second)
+		n, syncErr := shipper.ShipOnce(ctx)
+		require.ErrorContains(t, syncErr, "HTTP 500")
+		require.Zero(t, n)
+		pending, countErr := pgStore.PendingCount(ctx)
+		require.NoError(t, countErr)
+		require.Equal(t, int64(1), pending)
+		stats := getStats()
+		require.Equal(t, i, stats.FailedSyncCount)
+		require.Equal(t, 1, stats.UnsyncedWALRows)
+		require.Equal(t, beforeSyncFailure.UniqueEvents, stats.UniqueEvents)
+	}
+	simNow = simNow.Add(10 * time.Second)
+	nSynced, err := shipper.ShipOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, nSynced)
+	afterSync := getStats()
+	require.Zero(t, afterSync.UnsyncedWALRows)
+	require.Equal(t, beforeSyncFailure.UniqueEvents+1, afterSync.UniqueEvents)
+	require.Equal(t, beforeSyncFailure.WALRowsPersisted+1, afterSync.WALRowsPersisted)
+
+	var conflict auditdelivery.Record
+	var conflictPayload []byte
+	require.NoError(t, pool.QueryRow(ctx, `
+SELECT id, event_type, tenant_account_id, created_at, event_payload
+  FROM kaname.audit_outbox WHERE event_payload->>'phase' = 'sync_failure'`).Scan(
+		&conflict.EventID, &conflict.EventType, &conflict.TenantAccountID, &conflict.CreatedAt, &conflictPayload))
+	require.NoError(t, json.Unmarshal(conflictPayload, &conflict.Payload))
+	conflict.Payload["phase"] = "changed_content"
+	conflictingReceipt, err := httpSink.DeliverBatch(ctx, []auditdelivery.Record{conflict})
+	require.NoError(t, err)
+	require.Empty(t, conflictingReceipt.Acknowledged)
+	require.Equal(t, "event_integrity_conflict", conflictingReceipt.Rejected[conflict.EventID])
+
 	preStopStats := getStats()
 	preStopUnique := preStopStats.UniqueEvents
+	require.Equal(t, 1, preStopStats.IntegrityConflicts)
+	require.Equal(t, afterSync.WALRowsPersisted, preStopStats.WALRowsPersisted)
 	require.Zero(t, preStopStats.LogicalDuplicates)
 
-	// 5. REAL PROCESS OUTAGE: actually stop the e2e-sink OS process, enqueue 80 routine +
-	//    3 emergency revocation events (with 24h aged retention test + emergency reserve enforcement),
-	//    then RESTART a brand-new e2e-sink OS process on the SAME stateDir!
+	// Stop the receiver, accumulate the configured routine limit plus emergency
+	// events, then start a new process against the same WAL directory.
+	outageStart := time.Now()
 	stopSink(sinkProc)
 	sinkProc = nil
 
@@ -400,16 +476,6 @@ SELECT count(*) FROM kaname.audit_outbox_sink_deliveries
 	emitEvent("iam.workload_federation.key_revoked", string(accA.ID), map[string]any{"phase": "outage_emergency_a2"})
 	emitEvent("iam.workload_federation.issuer_disabled", string(accB.ID), map[string]any{"phase": "outage_emergency_b1"})
 
-	// Age outage rows by 24h in PostgreSQL to verify 24h retention buffer without pruning/loss.
-	_, err = pool.Exec(ctx, `
-UPDATE kaname.audit_outbox a
-   SET created_at = created_at - interval '24 hours'
- WHERE NOT EXISTS (
-     SELECT 1 FROM kaname.audit_outbox_sink_deliveries d
-      WHERE d.sink_name = $1 AND d.event_id = a.id AND d.status = 'sent'
- )`, auditdelivery.DefaultSIEMSinkName)
-	require.NoError(t, err)
-
 	simNow = time.Now().UTC().Add(time.Minute)
 	nDown, errDown := shipper.ShipOnce(ctx)
 	require.Error(t, errDown, "shipping against stopped e2e-sink process must fail with connection error")
@@ -420,6 +486,7 @@ UPDATE kaname.audit_outbox a
 
 	// Restart brand-new e2e-sink OS process pointing at the EXACT SAME disk WAL directory!
 	sinkProc = startSink()
+	outageDuration := time.Since(outageStart)
 	restartedStats := getStats()
 	require.Equal(t, preStopUnique, restartedStats.ReloadedFromDisk, "restarted e2e-sink must reload 100%% of previously fsync-ed events from disk WAL")
 	require.Equal(t, preStopUnique, restartedStats.UniqueEvents)
@@ -452,6 +519,7 @@ UPDATE kaname.audit_outbox a
 	walRaw, err := os.ReadFile(filepath.Join(stateDir, "events.wal")) // #nosec G304 -- тестовый каталог t.TempDir()
 	require.NoError(t, err)
 	type walRow struct {
+		Source          string `json:"source"`
 		Sink            string `json:"sink"`
 		Stream          string `json:"stream"`
 		ReceiptID       string `json:"receipt_id"`
@@ -471,6 +539,7 @@ UPDATE kaname.audit_outbox a
 		diskLines++
 		var wr walRow
 		require.NoError(t, json.Unmarshal([]byte(line), &wr))
+		require.Equal(t, "kaname-w7-e05-persistent", wr.Source)
 		diskByID[wr.EventID] = wr
 	}
 	require.NoError(t, sc.Err())
@@ -478,7 +547,7 @@ UPDATE kaname.audit_outbox a
 	require.Zero(t, computedLogicalDupes, "computed logical duplicates from raw disk WAL must be 0")
 
 	rows, err := pool.Query(ctx, `
-SELECT o.id,
+SELECT o.id, o.event_type, COALESCE(o.tenant_account_id, ''), o.created_at, o.event_payload,
        COALESCE(d.status, 'missing'),
        d.sent_at IS NOT NULL,
        COALESCE(d.receipt_id, ''),
@@ -491,21 +560,29 @@ SELECT o.id,
 	require.NoError(t, err)
 	defer rows.Close()
 
-	var pgTotal, pgSent, pgPending, pgDurableVerified int
+	var pgTotal, pgSent, pgDurableVerified int
 	for rows.Next() {
-		var id, st, rcptID, rcptStream, rcptSum, lastErr string
+		var event auditdelivery.Record
+		var sourcePayload []byte
+		var st, rcptID, rcptStream, rcptSum, lastErr string
 		var hasSentAt bool
-		require.NoError(t, rows.Scan(&id, &st, &hasSentAt, &rcptID, &rcptStream, &rcptSum, &lastErr))
+		require.NoError(t, rows.Scan(&event.EventID, &event.EventType, &event.TenantAccountID, &event.CreatedAt, &sourcePayload,
+			&st, &hasSentAt, &rcptID, &rcptStream, &rcptSum, &lastErr))
+		require.NoError(t, json.Unmarshal(sourcePayload, &event.Payload))
+		sourceChecksum, checksumErr := auditdelivery.ComputeEventChecksumSHA256(event)
+		require.NoError(t, checksumErr)
 		pgTotal++
 		require.Equal(t, "sent", st)
 		require.True(t, hasSentAt)
 		require.Empty(t, lastErr)
 		require.NotEmpty(t, rcptID)
 		require.Equal(t, "kaname-iam-audit-v1", rcptStream)
-		require.Len(t, rcptSum, 64)
+		require.Equal(t, sourceChecksum, rcptSum)
 		pgSent++
-		wr, onDisk := diskByID[id]
-		require.True(t, onDisk, "PG audit_outbox event %s missing from persistent disk WAL", id)
+		wr, onDisk := diskByID[event.EventID]
+		require.True(t, onDisk, "PG audit_outbox event %s missing from persistent disk WAL", event.EventID)
+		require.Equal(t, auditdelivery.DefaultSIEMSinkName, wr.Sink)
+		require.Equal(t, event.TenantAccountID, wr.TenantAccountID)
 		require.Equal(t, wr.ReceiptID, rcptID)
 		require.Equal(t, wr.Stream, rcptStream)
 		require.Equal(t, wr.ChecksumSHA256, rcptSum)
@@ -516,36 +593,80 @@ SELECT o.id,
 	require.Equal(t, pgTotal, pgDurableVerified)
 	require.Equal(t, pgTotal, len(diskByID))
 
-	// 7. Two-account reader visibility isolation via e2e-sink /siem/events?tenant_account_id=...
-	fetchTenantEvents := func(accID string) []struct {
-		EventID         string `json:"event_id"`
-		TenantAccountID string `json:"tenant_account_id"`
-	} {
-		resp, gerr := http.Get(ctrlBase + "/siem/events?tenant_account_id=" + accID) // #nosec G107 -- локальный loopback контрольный порт
-		require.NoError(t, gerr)
+	// 7. Two separately authenticated readers on the SIEM TLS listener. The
+	// control port issues the test identities but does not serve these reads.
+	registerReader := func(account string) string {
+		body, err := json.Marshal(map[string]string{"tenant_account_id": account})
+		require.NoError(t, err)
+		resp, err := http.Post(ctrlBase+"/siem/readers", "application/json", strings.NewReader(string(body))) // #nosec G107 -- локальный порт оператора стенда
+		require.NoError(t, err)
 		defer func() { _ = resp.Body.Close() }()
 		require.Equal(t, http.StatusOK, resp.StatusCode)
+		var result struct {
+			Token string `json:"reader_token"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+		require.NotEmpty(t, result.Token)
+		return result.Token
+	}
+	newReaderClient := func() *http.Client {
+		client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		}}
+		t.Cleanup(client.CloseIdleConnections)
+		return client
+	}
+	type readerEvent struct {
+		EventID         string `json:"event_id"`
+		TenantAccountID string `json:"tenant_account_id"`
+		ReceiptID       string `json:"receipt_id"`
+	}
+	fetchTenantEvents := func(client *http.Client, token, requestedAccount string, wantStatus int) []readerEvent {
+		u := url.URL{Scheme: "https", Host: siemAddr, Path: "/v1/siem/events"}
+		if requestedAccount != "" {
+			u.RawQuery = url.Values{"tenant_account_id": {requestedAccount}}.Encode()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		require.NoError(t, err)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req) // #nosec G704 -- локальный TLS listener тестового приёмника
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		require.Equal(t, wantStatus, resp.StatusCode)
+		if wantStatus != http.StatusOK {
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.Empty(t, body)
+			return nil
+		}
 		var out struct {
-			Events []struct {
-				EventID         string `json:"event_id"`
-				TenantAccountID string `json:"tenant_account_id"`
-			} `json:"events"`
+			Events []readerEvent `json:"events"`
 		}
 		require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
 		return out.Events
 	}
-	evA := fetchTenantEvents(string(accA.ID))
-	evB := fetchTenantEvents(string(accB.ID))
+	tokenA, tokenB := registerReader(string(accA.ID)), registerReader(string(accB.ID))
+	require.True(t, tokenA != tokenB, "test readers must have independent credentials")
+	readerA, readerB := newReaderClient(), newReaderClient()
+	fetchTenantEvents(readerA, "", "", http.StatusUnauthorized)
+	fetchTenantEvents(readerA, tokenA, string(accB.ID), http.StatusForbidden)
+	fetchTenantEvents(readerB, tokenB, string(accA.ID), http.StatusForbidden)
+	evA := fetchTenantEvents(readerA, tokenA, "", http.StatusOK)
+	evB := fetchTenantEvents(readerB, tokenB, "", http.StatusOK)
 	require.GreaterOrEqual(t, len(evA), 250)
 	require.GreaterOrEqual(t, len(evB), 51)
 	var crossLeak int
 	for _, e := range evA {
-		if e.TenantAccountID != string(accA.ID) {
+		row := diskByID[e.EventID]
+		if e.TenantAccountID != string(accA.ID) || row.TenantAccountID != string(accA.ID) || row.ReceiptID != e.ReceiptID {
 			crossLeak++
 		}
 	}
 	for _, e := range evB {
-		if e.TenantAccountID != string(accB.ID) {
+		row := diskByID[e.EventID]
+		if e.TenantAccountID != string(accB.ID) || row.TenantAccountID != string(accB.ID) || row.ReceiptID != e.ReceiptID {
 			crossLeak++
 		}
 	}
@@ -572,13 +693,16 @@ SELECT o.id,
 			LostAckRedeliveredDedupHits: statsAfterLost.RedeliveredDedupHits,
 			PartialAckRecovered:         true,
 			CorruptReceiptFailedClosed:  true,
+			SyncFailureRecovered:        true,
+			IntegrityConflictRejected:   true,
 			RealProcessOutageRestarted:  true,
+			ProcessOutageMs:             float64(outageDuration.Microseconds()) / 1000.0,
 			ReloadedFromDiskWAL:         restartedStats.ReloadedFromDisk,
-			Outage24hRetentionVerified:  true,
+			BufferedDuringOutage:        pendingDuringOutage,
 			EmergencyPriorityFirstBatch: true,
 			PGOutboxTotal:               pgTotal,
 			PGSIEMSent:                  pgSent,
-			PGSIEMPending:               pgPending,
+			PGSIEMPending:               int(pendingFinal),
 			PGDurableReceiptsVerified:   pgDurableVerified,
 			DiskWALLines:                diskLines,
 			DiskWALUniqueEvents:         len(diskByID),

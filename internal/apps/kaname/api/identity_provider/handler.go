@@ -139,7 +139,7 @@ func (h *Handler) Create(ctx context.Context, req *iamv1.CreateIdentityProviderR
 		cmdReq.Issuer = iss
 	}
 
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Create identity provider %s", name), purpose)
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, req, fmt.Sprintf("Create identity provider %s", name), purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +349,17 @@ func (h *Handler) PreparePolicy(ctx context.Context, req *iamv1.PrepareIdentityP
 		InitialKeys: pinnedKeys,
 	}
 
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Prepare policy for %s", providerID), workloadfed.PurposeWorkload)
+	if mode == workloadfed.TrustModeOIDCJWKS {
+		cmdReq.PreviousCanonicalDigest, err = workloadfed.ComputeCommandDigest(cmdReq)
+		if err != nil {
+			return nil, status.Error(codes.Internal, "internal error")
+		}
+		cmdReq.Policy.TransportTrust, err = workloadfed.NormalizeTransportTrust(trust, workloadfed.DiscoveryOriginURL(det.Issuer.Issuer, cmdReq.Policy.SourceConfig), true)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+	}
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, req, fmt.Sprintf("Prepare policy for %s", providerID), workloadfed.PurposeWorkload)
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +414,7 @@ func (h *Handler) RevokeKey(ctx context.Context, req *iamv1.RevokeIdentityProvid
 		VerifyFreshnessInTx:      txFresh,
 	}
 
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Revoke key %s on %s", keyID, providerID), workloadfed.PurposeWorkload)
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, req, fmt.Sprintf("Revoke key %s on %s", keyID, providerID), workloadfed.PurposeWorkload)
 	if err != nil {
 		return nil, err
 	}
@@ -480,7 +490,7 @@ func (h *Handler) UpdateConfig(ctx context.Context, req *iamv1.UpdateIdentityPro
 		Issuer:              iss,
 	}
 
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Update config for %s", providerID), workloadfed.PurposeHumanLogin)
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, req, fmt.Sprintf("Update config for %s", providerID), workloadfed.PurposeHumanLogin)
 	if err != nil {
 		return nil, err
 	}
@@ -530,7 +540,7 @@ func (h *Handler) Enable(ctx context.Context, req *iamv1.EnableIdentityProviderR
 		HumanLoginRuntimeEnabled: h.humanLoginRuntimeEnabled,
 	}
 
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Enable identity provider %s", providerID), workloadfed.PurposeHumanLogin)
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, req, fmt.Sprintf("Enable identity provider %s", providerID), workloadfed.PurposeHumanLogin)
 	if err != nil {
 		return nil, err
 	}
@@ -587,7 +597,7 @@ func (h *Handler) Disable(ctx context.Context, req *iamv1.DisableIdentityProvide
 		cmdReq.VerifyFreshnessInTx = txFresh
 	}
 
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Disable identity provider %s", providerID), det.Issuer.Purpose)
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, req, fmt.Sprintf("Disable identity provider %s", providerID), det.Issuer.Purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -644,7 +654,7 @@ func (h *Handler) Retire(ctx context.Context, req *iamv1.RetireIdentityProviderR
 		cmdReq.VerifyFreshnessInTx = txFresh
 	}
 
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Retire identity provider %s", providerID), det.Issuer.Purpose)
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, req, fmt.Sprintf("Retire identity provider %s", providerID), det.Issuer.Purpose)
 	if err != nil {
 		return nil, err
 	}

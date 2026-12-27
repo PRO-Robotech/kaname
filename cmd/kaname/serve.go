@@ -1461,8 +1461,8 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		})
 	}
 
-	// Give the result reader only the seven authorized resource handlers.
-	publicOperations := opsRepo.PublicResultReads(operationResourceGetter(&services{
+	// Each result reader gets only the handlers needed to re-authorize its view.
+	publicOperations := opsRepo.PublicFederationResultReads(operationResourceGetter(&services{
 		accountHandler:        svcs.accountHandler,
 		projectHandler:        svcs.projectHandler,
 		userHandler:           svcs.userHandler,
@@ -1470,6 +1470,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		groupHandler:          svcs.groupHandler,
 		roleHandler:           svcs.roleHandler,
 		accessBindingHandler:  svcs.accessBindingHandler,
+	}, publicObjectDoor), federationOperationResourceGetter(&services{
+		accountHandler:          svcs.accountHandler,
+		identityProviderHandler: svcs.identityProviderHandler,
 	}, publicObjectDoor))
 	publicUnaryLinks, publicStreamLinks, err := publicListenerChain(cfg, logger, latency, permRegistry,
 		presentedReader, publicCallerPolicy, addressGate, publicObjectDoor, publicationPin, publicOperations)

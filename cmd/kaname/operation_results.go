@@ -60,6 +60,25 @@ func operationResourceGetter(s *services, door *authzguard.OwnDoor) kanamepg.Ope
 	}
 }
 
+func federationOperationResourceGetter(s *services, door *authzguard.OwnDoor) kanamepg.FederationOperationResultReader {
+	if s == nil || door == nil || s.accountHandler == nil || s.identityProviderHandler == nil {
+		return nil
+	}
+	authorize := door.FreshUnary()
+	return func(ctx context.Context, accountID, providerID string, accountView bool) (proto.Message, error) {
+		if accountView {
+			return operationGet(ctx, authorize, iamv1.AccountService_Get_FullMethodName, &iamv1.GetAccountRequest{
+				AccountId:                accountID,
+				IncludeExternalIssuers:   true,
+				ExternalIssuerProviderId: providerID,
+			}, s.accountHandler.Get)
+		}
+		return operationGet(ctx, authorize, iamv1.IdentityProviderService_Get_FullMethodName, &iamv1.GetIdentityProviderRequest{
+			ProviderId: providerID,
+		}, s.identityProviderHandler.Get)
+	}
+}
+
 func operationGet[T proto.Message, R proto.Message](ctx context.Context, authorize grpc.UnaryServerInterceptor, method string, request T, get func(context.Context, T) (R, error)) (proto.Message, error) {
 	result, err := authorize(ctx, request, &grpc.UnaryServerInfo{FullMethod: method}, func(c context.Context, _ any) (any, error) {
 		return get(c, request)

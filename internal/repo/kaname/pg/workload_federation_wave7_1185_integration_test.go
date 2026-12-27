@@ -156,7 +156,7 @@ func TestIntegration_Wave7_1185_IdempotencyVisibilityCompatRenameAndReplaceList(
 	require.Equal(t, codes.InvalidArgument, status.Code(err), "empty idempotency_key must fail InvalidArgument on Account.Update(external_issuer_change)")
 
 	// Create via IdentityProviderService with idempotency_key "w7-cross-create-1".
-	createIDPOp, err := idpHandler.Create(ownerACR2, &iamv1.CreateIdentityProviderRequest{
+	createIDP := &iamv1.CreateIdentityProviderRequest{
 		AccountId:      string(acc.ID),
 		Name:           "w7-prod-k8s",
 		Purpose:        iamv1.IdentityProvider_WORKLOAD,
@@ -172,7 +172,8 @@ func TestIntegration_Wave7_1185_IdempotencyVisibilityCompatRenameAndReplaceList(
 				PinnedKeys:               []*iamv1.IdentityProviderPublicKeyInput{{Kid: "k1", Algorithm: "EdDSA", PublicKeyPem: pemK1}},
 			},
 		},
-	})
+	}
+	createIDPOp, err := idpHandler.Create(ownerACR2, createIDP)
 	require.NoError(t, err)
 	var idpV1 iamv1.IdentityProvider
 	require.NoError(t, createIDPOp.GetResponse().UnmarshalTo(&idpV1))
@@ -223,6 +224,13 @@ func TestIntegration_Wave7_1185_IdempotencyVisibilityCompatRenameAndReplaceList(
 		},
 	})
 	require.Equal(t, codes.AlreadyExists, status.Code(err), "modified command under same idempotency_key must fail AlreadyExists")
+	oldIDPDigest, err := shared.PreviousFederationRequestDigest(createIDP, workloadfed.CommandCreateIssuer, string(acc.ID), false)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE kaname.external_issuer_command_idempotency SET request_digest = $1 WHERE operation_id = $2`, oldIDPDigest[:], createIDPOp.GetId())
+	require.NoError(t, err)
+	oldIDPReplay, err := idpHandler.Create(ownerACR2, createIDP)
+	require.NoError(t, err)
+	require.Equal(t, createIDPOp.GetId(), oldIDPReplay.GetId())
 
 	// 2. Bind provider to BOTH saVis (visible to owner & viewer) and saHid (hidden from owner & viewer),
 	//    then verify activeBindingsCount == 1 (NOT 2!) across Get, List, Account.Get, immediate Operation, replay, and Operation.Get!
@@ -476,7 +484,7 @@ func TestIntegration_Wave7_1185_IdempotencyVisibilityCompatRenameAndReplaceList(
 	require.Len(t, idpSys.GetTransportTrust().GetOrigins(), 2)
 
 	// Legacy Account.Update(preparePolicy) on approved origin preserves BOTH separate SYSTEM origins!
-	opCompatSys, err := acctHandler.Update(ownerACR2, &iamv1.UpdateAccountRequest{
+	compatPrepare := &iamv1.UpdateAccountRequest{
 		AccountId:  string(acc.ID),
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"external_issuer_change"}},
 		ExternalIssuerChange: &iamv1.ExternalIssuerChange{
@@ -491,7 +499,8 @@ func TestIntegration_Wave7_1185_IdempotencyVisibilityCompatRenameAndReplaceList(
 				},
 			},
 		},
-	})
+	}
+	opCompatSys, err := acctHandler.Update(ownerACR2, compatPrepare)
 	require.NoError(t, err)
 	require.True(t, opCompatSys.GetDone())
 
@@ -503,6 +512,21 @@ func TestIntegration_Wave7_1185_IdempotencyVisibilityCompatRenameAndReplaceList(
 		afterCompatSys.GetTransportTrust().GetOrigins()[1].GetOrigin(),
 	}
 	require.ElementsMatch(t, []string{"https://oidc.compat.test", "https://jwks-cdn.compat.test"}, gotOrigins)
+	compatPolicy := compatPrepare.GetExternalIssuerChange().GetPreparePolicy()
+	prepareIDP := &iamv1.PrepareIdentityProviderPolicyRequest{
+		ProviderId: compatPolicy.GetProviderId(), ExpectedEtag: compatPolicy.GetExpectedEtag(),
+		IdempotencyKey: compatPrepare.GetExternalIssuerChange().GetIdempotencyKey(), TrustMode: compatPolicy.GetTrustMode(),
+		SourceConfig: compatPolicy.GetSourceConfig(), AllowedAlgorithms: compatPolicy.GetAllowedAlgorithms(),
+	}
+	_, err = idpHandler.PreparePolicy(ownerACR2, prepareIDP)
+	require.Equal(t, codes.AlreadyExists, status.Code(err), "omitting an inherited origin changes the policy")
+	prepareIDP.TransportTrust = &iamv1.TransportTrust{Origins: []*iamv1.TransportTrustOrigin{
+		{Origin: gotOrigins[0], Mode: iamv1.TransportTrustOrigin_SYSTEM},
+		{Origin: gotOrigins[1], Mode: iamv1.TransportTrustOrigin_SYSTEM},
+	}}
+	explicitReplay, err := idpHandler.PreparePolicy(ownerACR2, prepareIDP)
+	require.NoError(t, err)
+	require.Equal(t, opCompatSys.GetId(), explicitReplay.GetId())
 
 	// Legacy Account.Update(preparePolicy) attempting an unapproved discovery origin MUST fail InvalidArgument (no silent expansion).
 	_, err = acctHandler.Update(ownerACR2, &iamv1.UpdateAccountRequest{
@@ -541,4 +565,36 @@ func TestIntegration_Wave7_1185_IdempotencyVisibilityCompatRenameAndReplaceList(
 		},
 	})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err), "legacy Account.Update must not silently drop separate SYSTEM origins")
+
+	// An intervening command narrows the current origin set. Account replay
+	// still uses the immutable version committed by the original operation.
+	prepareIDP.ExpectedEtag = afterCompatSys.GetEtag()
+	prepareIDP.IdempotencyKey = "w7-new-origin-revision"
+	prepareIDP.TransportTrust = nil
+	_, err = idpHandler.PreparePolicy(ownerACR2, prepareIDP)
+	require.NoError(t, err)
+	replayCompatSys, err := acctHandler.Update(ownerACR2, compatPrepare)
+	require.NoError(t, err)
+	require.Equal(t, opCompatSys.GetId(), replayCompatSys.GetId())
+	rawCanonicalDigest, err := workloadfed.ComputeCommandDigest(workloadfed.ExternalIssuerCommandRequest{
+		Kind: workloadfed.CommandPreparePolicy, AccountID: string(acc.ID),
+		ProviderID: compatPolicy.GetProviderId(), ExpectedETag: compatPolicy.GetExpectedEtag(),
+		Policy: workloadfed.IssuerPolicy{
+			TrustMode: workloadfed.TrustModeOIDCJWKS, AllowedAlgorithms: compatPolicy.GetAllowedAlgorithms(),
+			SourceConfig: map[string]any{"discovery_url": compatPolicy.GetSourceConfig()["discovery_url"]},
+		},
+	})
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE kaname.external_issuer_command_idempotency SET request_digest = $1 WHERE operation_id = $2`, rawCanonicalDigest[:], opCompatSys.GetId())
+	require.NoError(t, err)
+	rawCanonicalReplay, err := acctHandler.Update(ownerACR2, compatPrepare)
+	require.NoError(t, err)
+	require.Equal(t, opCompatSys.GetId(), rawCanonicalReplay.GetId())
+	oldAccountDigest, err := shared.PreviousFederationRequestDigest(compatPrepare.GetExternalIssuerChange(), workloadfed.CommandPreparePolicy, string(acc.ID), true)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE kaname.external_issuer_command_idempotency SET request_digest = $1 WHERE operation_id = $2`, oldAccountDigest[:], opCompatSys.GetId())
+	require.NoError(t, err)
+	legacyDigestReplay, err := acctHandler.Update(ownerACR2, compatPrepare)
+	require.NoError(t, err)
+	require.Equal(t, opCompatSys.GetId(), legacyDigestReplay.GetId())
 }

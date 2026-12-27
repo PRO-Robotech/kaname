@@ -36,6 +36,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/tokenrevocation"
 	"github.com/PRO-Robotech/kaname/internal/tokensigner"
 	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
@@ -233,12 +234,15 @@ INSERT INTO kaname.federated_trusted_issuers (
 		return rec.Code, out
 	}
 
-	extractSub := func(accessToken string) string {
+	extractClaims := func(accessToken string) jwt.MapClaims {
 		tok, _, perr := jwt.NewParser().ParseUnverified(accessToken, jwt.MapClaims{})
 		require.NoError(t, perr)
 		claims, ok := tok.Claims.(jwt.MapClaims)
 		require.True(t, ok)
-		sub, _ := claims["sub"].(string)
+		return claims
+	}
+	extractSub := func(accessToken string) string {
+		sub, _ := extractClaims(accessToken)["sub"].(string)
 		return sub
 	}
 
@@ -330,6 +334,18 @@ INSERT INTO kaname.federated_trusted_issuers (
 	})
 	require.Equal(t, http.StatusOK, code3R4, "State 3 PROVIDER_REF token-exchange must succeed: %v", body3R4)
 	sub3R4 := extractSub(body3R4["access_token"].(string))
+	// Capture the claims of the actual tokens minted on each path. Check those
+	// same claims with the production revocation rule throughout cutover.
+	inlineClaims := extractClaims(tok1)
+	refClaims := extractClaims(body3R4["access_token"].(string))
+	checkRevoked := func(claims jwt.MapClaims, want bool) {
+		t.Helper()
+		revoked, err := tokenrevocation.Revoked(ctx, revRepo, claims)
+		require.NoError(t, err)
+		require.Equal(t, want, revoked)
+	}
+	checkRevoked(inlineClaims, false)
+	checkRevoked(refClaims, false)
 	require.Equal(t, sub1, sub3R4, "PROVIDER_REF and INLINE must yield identical SA identity")
 	canGet3R4, canUpd3R4 := checkProjectAccess("service_account:" + sub3R4)
 	require.True(t, canGet3R4)
@@ -376,6 +392,9 @@ INSERT INTO kaname.federated_trusted_issuers (
 	_, err = pool.Exec(ctx, `DELETE FROM kaname.service_account_oauth_clients WHERE id = $1`, string(inlineCredID))
 	require.NoError(t, err)
 
+	checkRevoked(inlineClaims, true)
+	checkRevoked(refClaims, false)
+
 	// Legacy INLINE jwt-bearer is now refused, while PROVIDER_REF continues serving identically!
 	afterCutoverInline := signJWT(privInline, "", legacyExtIssuer, workloadSubject, ownIssuer, "jti-after-cutover")
 	code4In, _ := postForm(epR4, url.Values{
@@ -401,6 +420,18 @@ INSERT INTO kaname.federated_trusted_issuers (
 	require.NoError(t, err)
 	require.True(t, activeBefore)
 
+	// Stop admission before the emergency revocation. Existing unrevoked
+	// tokens remain usable, and revocation must still be written and enforced.
+	epRollback := buildEndpoint(false)
+	codeRollR4, bodyRollR4 := postForm(epRollback, url.Values{
+		"grant_type":         {workloadfed.RFC8693GrantExchange},
+		"subject_token":      {r4SubjJWT},
+		"subject_token_type": {workloadfed.RFC8693SubjectJWT},
+	})
+	require.Equal(t, http.StatusBadRequest, codeRollR4)
+	require.Equal(t, "unsupported_grant_type", bodyRollR4["error"])
+
+	checkRevoked(refClaims, false)
 	_, err = wfRepo.RevokeProviderRefBinding(ctx, saID, r4CredID, string(ownerID), 24*time.Hour)
 	require.NoError(t, err)
 	activeAfter, err := revRepo.FederationChainActive(ctx, chainRef)
@@ -414,20 +445,18 @@ INSERT INTO kaname.federated_trusted_issuers (
 	})
 	require.True(t, code4Revoked == http.StatusBadRequest || code4Revoked == http.StatusUnauthorized)
 
-	// Compatible rollback (stop new RFC 8693 exchanges via WorkloadExchangeEnabled=false,
-	// re-provision INLINE key):
-	//   - token-exchange returns 400 unsupported_grant_type
-	//   - previously revoked PROVIDER_REF chain stays inactive (cutoffs preserved!)
-	//   - federation_subject_fences row stays intact
-	//   - compatible INLINE jwt-bearer + AuthZ Check work cleanly!
-	epRollback := buildEndpoint(false)
-	codeRollR4, bodyRollR4 := postForm(epRollback, url.Values{
-		"grant_type":         {workloadfed.RFC8693GrantExchange},
-		"subject_token":      {r4SubjJWT},
-		"subject_token_type": {workloadfed.RFC8693SubjectJWT},
-	})
-	require.Equal(t, http.StatusBadRequest, codeRollR4)
-	require.Equal(t, "unsupported_grant_type", bodyRollR4["error"])
+	checkRevoked(refClaims, true)
+	var recorded bool
+	require.NoError(t, pool.QueryRow(ctx, `
+ SELECT EXISTS (
+   SELECT 1 FROM kaname.federation_invalidation_events i
+   JOIN kaname.audit_outbox o ON o.tenant_account_id = i.account_id
+    AND o.event_payload->>'credential_id' = i.object_id
+   WHERE i.kind = $1 AND i.account_id = $2 AND i.object_id = $3
+     AND o.event_type = 'iam.workload_federation.binding_revoked'
+     AND o.event_payload->>'provider_id' = $4
+ )`, string(workloadfed.InvalidationBindingRevoked), string(acc.ID), string(r4CredID), prov.ID).Scan(&recorded))
+	require.True(t, recorded, "revocation while exchange is off must be audited and published")
 
 	activeRollback, err := revRepo.FederationChainActive(ctx, chainRef)
 	require.NoError(t, err)
@@ -439,22 +468,12 @@ INSERT INTO kaname.federated_trusted_issuers (
 		prov.ID, workloadSubject).Scan(&fenceCount))
 	require.Equal(t, 1, fenceCount, "compatible rollback must preserve federation_subject_fences")
 
-	// Re-insert compatible INLINE credential on the upgraded R4 schema (explicit trust_format='INLINE').
-	rbCredID := domain.SAOAuthClientID(ids.NewID(domain.PrefixSAOAuthClient))
-	_, err = pool.Exec(ctx, `
-INSERT INTO kaname.service_account_oauth_clients (
-    id, sva_id, credential_kind, trust_format, name, declared_audiences, trusted_subjects, created_by_user_id
-) VALUES ($1, $2, 'FEDERATED', 'INLINE', 'rollback-inline-key', $3, $4::jsonb, $5)`,
-		string(rbCredID), string(saID), []string{audPrimary},
-		fmt.Sprintf(`[{"issuer":%q,"subject_pattern":%q}]`, legacyExtIssuer, workloadSubject),
-		string(ownerID))
-	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `
-INSERT INTO kaname.federated_trusted_issuers (
-    sa_oauth_client_id, issuer, subject, public_key_pem, key_algorithm
-) VALUES ($1, $2, $3, $4, 'ES256')`,
-		string(rbCredID), legacyExtIssuer, workloadSubject, pemInline)
-	require.NoError(t, err)
+	// Use the original SQL column set, including the legacy writer's omission
+	// of trust_format. The migrated schema must default a new row to INLINE.
+	rbCredID := insertPreR4Inline("rollback-inline-key", pemInline)
+	var restoredFormat string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT trust_format FROM kaname.service_account_oauth_clients WHERE id=$1`, string(rbCredID)).Scan(&restoredFormat))
+	require.Equal(t, "INLINE", restoredFormat)
 
 	rbAssertion := signJWT(privInline, "", legacyExtIssuer, workloadSubject, ownIssuer, "jti-rollback-inline")
 	codeRollIn, bodyRollIn := postForm(epRollback, url.Values{
@@ -465,6 +484,9 @@ INSERT INTO kaname.federated_trusted_issuers (
 	canGetRB, canUpdRB := checkProjectAccess("service_account:" + extractSub(bodyRollIn["access_token"].(string)))
 	require.True(t, canGetRB)
 	require.False(t, canUpdRB)
+	checkRevoked(extractClaims(bodyRollIn["access_token"].(string)), false)
+	checkRevoked(inlineClaims, true)
+	checkRevoked(refClaims, true)
 
 	t.Logf("Pre-R4 -> R4 4-state migration & compatible rollback PASSED (preR4Version=%d, inline=%s, r4=%s, fence=%d)",
 		preR4Version, inlineCredID, r4CredID, fenceCount)

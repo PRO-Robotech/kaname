@@ -4,7 +4,6 @@
 package pg
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -121,14 +120,17 @@ SELECT u.invite_status = 'ACTIVE'
 			}
 			var savedOpID string
 			var savedDigest []byte
+			var savedLegacySurface bool
 			qerr := tx.QueryRow(ctx, `
-SELECT operation_id, request_digest
-  FROM kaname.external_issuer_command_idempotency
- WHERE account_id = $1 AND actor_user_id = $2 AND request_key = $3
-   FOR UPDATE`, req.AccountID, req.ActorUserID, req.RequestKey[:]).Scan(&savedOpID, &savedDigest)
+SELECT i.operation_id, i.request_digest,
+       o.metadata_type = 'type.googleapis.com/kaname.cloud.iam.v1.UpdateAccountMetadata'
+  FROM kaname.external_issuer_command_idempotency i
+  JOIN kaname.operations o ON o.id = i.operation_id
+ WHERE i.account_id = $1 AND i.actor_user_id = $2 AND i.request_key = $3
+   FOR UPDATE OF i`, req.AccountID, req.ActorUserID, req.RequestKey[:]).Scan(&savedOpID, &savedDigest, &savedLegacySurface)
 			switch {
 			case qerr == nil:
-				if !bytes.Equal(savedDigest, req.RequestDigest[:]) {
+				if len(savedDigest) != len(req.RequestDigest) || !req.MatchesRequestDigest([32]byte(savedDigest), savedLegacySurface == req.FromLegacyAccountAPI) {
 					return workloadfed.ErrIdempotencyConflict
 				}
 				existingOpID = savedOpID

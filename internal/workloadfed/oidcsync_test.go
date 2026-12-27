@@ -17,6 +17,35 @@ import (
 	"time"
 )
 
+func TestOIDCJWKSOriginPreservesLegacyApprovedHost(t *testing.T) {
+	const discovery = "https://idp.example.test/.well-known/openid-configuration"
+	_, approved, err := extractPinnedOIDCConfig(OIDCPolicyTarget{SourceConfig: map[string]any{
+		"discovery_url": discovery, "allowed_jwks_host": "jwks.example.test",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust, err := NormalizeTransportTrust(TransportTrust{}, discovery, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks, err := validatePinnedHTTPSURL("https://jwks.example.test/keys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin, err := oidcJWKSOrigin(trust, jwks, approved)
+	if err != nil || origin.Origin != "https://jwks.example.test" || origin.Mode != TransportTrustSystem {
+		t.Fatalf("legacy JWKS origin = %+v, %v", origin, err)
+	}
+	if _, err := oidcJWKSOrigin(trust, jwks, nil); !errors.Is(err, ErrTransportTrustOriginDenied) {
+		t.Fatalf("typed trust must deny a separate unapproved origin: %v", err)
+	}
+	delete(approved, jwks.Hostname())
+	if _, err := oidcJWKSOrigin(trust, jwks, approved); !errors.Is(err, ErrUnsafeDestination) {
+		t.Fatalf("legacy trust must deny a separate unapproved host: %v", err)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

@@ -60,7 +60,7 @@ KUBECONFIG_FILE="$RUN/kubeconfig"
 mkdir -p "$BIN" "$PKI" "$REPORT_DIR"
 
 PF_PIDS=()
-CTR_LIST=(kaname-cnpg-svc-t2 kaname-cnpg-svc-t1)
+CTR_LIST=(kaname-cnpg-svc-src kaname-cnpg-svc-t2 kaname-cnpg-svc-t1)
 
 cleanup() {
   local rc=$?
@@ -367,28 +367,6 @@ DR_STATE="$RUN/cnpg-dr-state.json"
 say "Seeding pre-T1 state into CNPG Cluster 'kaname-pg-src'..."
 "$BIN/e2e-ops-verifier" dr-pitr-seed --pg-dsn "$SRC_DSN" --state-file "$DR_STATE"
 
-say "Triggering real CNPG Backup 'kaname-pg-src-bkp-1' (method: barmanObjectStore)..."
-"${KCTL[@]}" -n "$NS" apply -f - >/dev/null <<'EOF'
-apiVersion: postgresql.cnpg.io/v1
-kind: Backup
-metadata:
-  name: kaname-pg-src-bkp-1
-spec:
-  method: barmanObjectStore
-  cluster:
-    name: kaname-pg-src
-EOF
-for i in $(seq 1 90); do
-  bphase="$("${KCTL[@]}" -n "$NS" get backup kaname-pg-src-bkp-1 -o jsonpath='{.status.phase}' 2>/dev/null || true)"
-  if [ "$bphase" = "completed" ]; then
-    BACKUP_ID="$("${KCTL[@]}" -n "$NS" get backup kaname-pg-src-bkp-1 -o jsonpath='{.status.backupId}')"
-    say "CNPG Backup kaname-pg-src-bkp-1 completed (backupId=$BACKUP_ID)."
-    break
-  fi
-  [ "$i" -lt 90 ] || die "CNPG Backup did not complete (phase=$bphase)"
-  sleep 2
-done
-
 switch_and_wait_cnpg_wal_archived() {
   local pod="$1"
   local before cur i
@@ -403,19 +381,6 @@ switch_and_wait_cnpg_wal_archived() {
   done
   die "CNPG WAL archiver did not advance after pg_switch_wal (before=$before cur=${cur:-?})"
 }
-
-# Capture T1 restore point AFTER base backup consistent point and BEFORE post-T1 bans/Provider B!
-PRIMARY_POD="$("${KCTL[@]}" -n "$NS" get cluster kaname-pg-src -o jsonpath='{.status.currentPrimary}')"
-T1_LSN="$("${KCTL[@]}" -n "$NS" exec "$PRIMARY_POD" -- psql -U postgres -d kaname -tAc "SELECT pg_create_restore_point('kaname_dr_t1');")"
-T1_TS="$("${KCTL[@]}" -n "$NS" exec "$PRIMARY_POD" -- psql -U postgres -d kaname -tAc "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US+00');")"
-switch_and_wait_cnpg_wal_archived "$PRIMARY_POD"
-
-say "Applying post-T1 mutations (Provider B, emergency RevokeKey(K1), SAKey.Revoke fence, durable SIEM receipt)..."
-"$BIN/e2e-ops-verifier" dr-pitr-post-t1 --pg-dsn "$SRC_DSN" --state-file "$DR_STATE"
-T2_LSN="$("${KCTL[@]}" -n "$NS" exec "$PRIMARY_POD" -- psql -U postgres -d kaname -tAc "SELECT pg_create_restore_point('kaname_dr_t2');")"
-T2_TS="$("${KCTL[@]}" -n "$NS" exec "$PRIMARY_POD" -- psql -U postgres -d kaname -tAc "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US+00');")"
-switch_and_wait_cnpg_wal_archived "$PRIMARY_POD"
-say "CNPG PITR restore points captured: T1=kaname_dr_t1 ($T1_LSN @ $T1_TS), T2=kaname_dr_t2 ($T2_LSN @ $T2_TS)"
 
 deploy_cnpg_recovery_cluster() {
   local rec_name="$1"
@@ -450,7 +415,6 @@ spec:
             name: minio-creds
             key: ACCESS_SECRET_KEY
 EOF
-  wait_cnpg_cluster "$rec_name"
 }
 
 start_kaname_for_local_pg() {
@@ -604,6 +568,7 @@ EOF
     -e KANAME_BOOTSTRAP_SA_PRIVATE_KEY_PEM \
     -p 127.0.0.1::9096 \
     -p 127.0.0.1::9097 \
+    -p 127.0.0.1::9098 \
     -v "$BIN:/bin-kaname:ro" -v "$PKI:/pki:ro" \
     --entrypoint "" "$ALPINE_IMAGE" \
     /bin-kaname/kaname >/dev/null
@@ -626,8 +591,57 @@ EOF
   die "$ctr_name did not become ready"
 }
 
+kaname_url() {
+  printf 'https://localhost:%s' "$(docker port "$1" "$2/tcp" | head -n 1 | awk -F: '{print $NF}')"
+}
+
+# Initialize the Kaname signing key before either physical restore point.
+start_kaname_for_local_pg kaname-cnpg-svc-src 30432 "true" "cnpg-src-ca.crt"
+
+say "Triggering real CNPG Backup 'kaname-pg-src-bkp-1' (method: barmanObjectStore)..."
+"${KCTL[@]}" -n "$NS" apply -f - >/dev/null <<'EOF'
+apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata:
+  name: kaname-pg-src-bkp-1
+spec:
+  method: barmanObjectStore
+  cluster:
+    name: kaname-pg-src
+EOF
+for i in $(seq 1 90); do
+  bphase="$("${KCTL[@]}" -n "$NS" get backup kaname-pg-src-bkp-1 -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+  if [ "$bphase" = "completed" ]; then
+    BACKUP_ID="$("${KCTL[@]}" -n "$NS" get backup kaname-pg-src-bkp-1 -o jsonpath='{.status.backupId}')"
+    say "CNPG Backup kaname-pg-src-bkp-1 completed (backupId=$BACKUP_ID)."
+    break
+  fi
+  [ "$i" -lt 90 ] || die "CNPG Backup did not complete (phase=$bphase)"
+  sleep 2
+done
+
+# Capture T1 restore point AFTER base backup consistent point and BEFORE post-T1 bans/Provider B!
+PRIMARY_POD="$("${KCTL[@]}" -n "$NS" get cluster kaname-pg-src -o jsonpath='{.status.currentPrimary}')"
+T1_LSN="$("${KCTL[@]}" -n "$NS" exec "$PRIMARY_POD" -- psql -U postgres -d kaname -tAc "SELECT pg_create_restore_point('kaname_dr_t1');")"
+T1_TS="$("${KCTL[@]}" -n "$NS" exec "$PRIMARY_POD" -- psql -U postgres -d kaname -tAc "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US+00');")"
+switch_and_wait_cnpg_wal_archived "$PRIMARY_POD"
+
+# Begin the independent T1 restore while T2 is still being prepared.
+deploy_cnpg_recovery_cluster kaname-pg-rec-t1 kaname_dr_t1
+
+say "Applying post-T1 mutations (Provider B, emergency RevokeKey(K1), SAKey.Revoke fence, durable SIEM receipt)..."
+"$BIN/e2e-ops-verifier" dr-pitr-post-t1 --pg-dsn "$SRC_DSN" --state-file "$DR_STATE" \
+  --issuance-url "$(kaname_url kaname-cnpg-svc-src 9096)" \
+  --introspection-url "$(kaname_url kaname-cnpg-svc-src 9097)" \
+  --rest-url "$(kaname_url kaname-cnpg-svc-src 9098)" --pki-dir "$PKI"
+T2_LSN="$("${KCTL[@]}" -n "$NS" exec "$PRIMARY_POD" -- psql -U postgres -d kaname -tAc "SELECT pg_create_restore_point('kaname_dr_t2');")"
+T2_TS="$("${KCTL[@]}" -n "$NS" exec "$PRIMARY_POD" -- psql -U postgres -d kaname -tAc "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US+00');")"
+switch_and_wait_cnpg_wal_archived "$PRIMARY_POD"
+say "CNPG PITR restore points captured: T1=kaname_dr_t1 ($T1_LSN @ $T1_TS), T2=kaname_dr_t2 ($T2_LSN @ $T2_TS)"
+
 # 1. CNPG Recovery to T2 (latest point with bans, fences, Provider B, durable SIEM receipt).
 deploy_cnpg_recovery_cluster kaname-pg-rec-t2 kaname_dr_t2
+wait_cnpg_cluster kaname-pg-rec-t2
 "${KCTL[@]}" -n "$NS" get secret kaname-pg-rec-t2-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > "$PKI/cnpg-rec-t2-ca.crt"
 chmod 644 "$PKI/cnpg-rec-t2-ca.crt"
 expose_cnpg_nodeport kaname-pg-rec-t2 30433 25433
@@ -635,10 +649,12 @@ T2_DSN="postgresql://kaname:stand@127.0.0.1:25433/kaname?sslmode=verify-ca&sslro
 start_kaname_for_local_pg kaname-cnpg-svc-t2 30433 "true" "cnpg-rec-t2-ca.crt"
 T2_ISS="https://localhost:$(docker port kaname-cnpg-svc-t2 9096/tcp | head -n 1 | awk -F: '{print $NF}')"
 "$BIN/e2e-ops-verifier" dr-pitr-check-t2 \
-  --pg-dsn "$T2_DSN" --issuance-url "$T2_ISS" --pki-dir "$PKI" --state-file "$DR_STATE"
+  --pg-dsn "$T2_DSN" --issuance-url "$T2_ISS" --pki-dir "$PKI" --state-file "$DR_STATE" \
+  --introspection-url "$(kaname_url kaname-cnpg-svc-t2 9097)" \
+  --rest-url "$(kaname_url kaname-cnpg-svc-t2 9098)"
 
 # 2. CNPG Recovery to EARLIER POINT T1 (before RevokeKey(K1) and Provider B!).
-deploy_cnpg_recovery_cluster kaname-pg-rec-t1 kaname_dr_t1
+wait_cnpg_cluster kaname-pg-rec-t1
 "${KCTL[@]}" -n "$NS" get secret kaname-pg-rec-t1-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > "$PKI/cnpg-rec-t1-ca.crt"
 chmod 644 "$PKI/cnpg-rec-t1-ca.crt"
 expose_cnpg_nodeport kaname-pg-rec-t1 30434 25434
@@ -653,6 +669,9 @@ start_kaname_for_local_pg kaname-cnpg-svc-t1 30434 "true" "cnpg-rec-t1-ca.crt"
 T1_ISS="https://localhost:$(docker port kaname-cnpg-svc-t1 9096/tcp | head -n 1 | awk -F: '{print $NF}')"
 "$BIN/e2e-ops-verifier" dr-pitr-check-t1 \
   --pg-dsn "$T1_DSN" --issuance-url "$T1_ISS" --pki-dir "$PKI" --state-file "$DR_STATE" --phase serving \
+  --introspection-url "$(kaname_url kaname-cnpg-svc-t1 9097)" \
+  --rest-url "$(kaname_url kaname-cnpg-svc-t1 9098)" \
+  --t1-lsn "$T1_LSN" --t2-lsn "$T2_LSN" --t1-timestamp "$T1_TS" --t2-timestamp "$T2_TS" \
   --git-sha "$GIT_SHA" --kaname-binary-sha256 "$KANAME_BIN_SHA256" \
   --report-path "$REPORT_DIR/cnpg-dr.json"
 

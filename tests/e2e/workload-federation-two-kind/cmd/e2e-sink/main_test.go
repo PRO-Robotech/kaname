@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -130,6 +131,82 @@ func postControl(t *testing.T, store *sinkStore, path string) {
 	newControlHandler(store).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("control POST %s returned HTTP %d: %s", path, rec.Code, rec.Body.String())
+	}
+}
+
+func TestE2ESinkRetriesFailedSyncAndScopesConflictsBySource(t *testing.T) {
+	stateDir := t.TempDir()
+	store, err := openSinkStore(stateDir, "siem", "kaname-iam-audit-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	post := func(source, revision string, wantStatus int) (map[string]siemReceiptWire, map[string]string) {
+		t.Helper()
+		body, err := json.Marshal(map[string][]siemEventWire{"events": {{
+			EventID: "shared-event-id", EventType: "iam.workload_federation.token_exchanged",
+			TenantAccountID: "acc-a", CreatedAt: "2026-12-27T00:00:00Z", Payload: map[string]any{"revision": revision},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/v1/siem/batches", bytes.NewReader(body))
+		req.Header.Set("X-Source-Cluster", source)
+		response := httptest.NewRecorder()
+		newSIEMHandler(store).ServeHTTP(response, req)
+		if response.Code != wantStatus {
+			t.Fatalf("got HTTP %d, want %d: %s", response.Code, wantStatus, response.Body.String())
+		}
+		if wantStatus != http.StatusOK {
+			return nil, nil
+		}
+		var result struct {
+			Receipts map[string]siemReceiptWire `json:"receipts"`
+			Rejected map[string]string          `json:"rejected"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.Receipts, result.Rejected
+	}
+
+	postControl(t, store, "/siem/fail-sync-next?n=2")
+	post("source-a", "first", http.StatusInternalServerError)
+	post("source-a", "first", http.StatusInternalServerError)
+	if len(store.siemOrder) != 0 || len(store.unsyncedWAL) != 1 {
+		t.Fatalf("failed fsync published or appended duplicate rows: durable=%d staged=%d", len(store.siemOrder), len(store.unsyncedWAL))
+	}
+
+	beforeSync := time.Now().UTC()
+	first, rejected := post("source-a", "first", http.StatusOK)
+	firstReceipt := first["shared-event-id"]
+	ackTime, err := time.Parse(time.RFC3339Nano, firstReceipt.AcknowledgedAt)
+	if len(rejected) != 0 || firstReceipt.ReceiptID == "" || err != nil || ackTime.Before(beforeSync) {
+		t.Fatalf("missing durable receipt after retry: receipts=%v rejected=%v", first, rejected)
+	}
+
+	conflict, rejected := post("source-a", "changed", http.StatusOK)
+	if len(conflict) != 0 || rejected["shared-event-id"] != siemIntegrityConflict {
+		t.Fatalf("changed content must be rejected: receipts=%v rejected=%v", conflict, rejected)
+	}
+	other, rejected := post("source-b", "changed", http.StatusOK)
+	otherReceipt := other["shared-event-id"]
+	if len(rejected) != 0 || otherReceipt.ReceiptID == "" || otherReceipt.ReceiptID == firstReceipt.ReceiptID {
+		t.Fatalf("another source must have its own record: receipts=%v rejected=%v", other, rejected)
+	}
+
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := openSinkStore(stateDir, "siem", "kaname-iam-audit-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store = restarted
+	repeated, rejected := post("source-a", "first", http.StatusOK)
+	if len(rejected) != 0 || repeated["shared-event-id"].ReceiptID != firstReceipt.ReceiptID || store.walRowsPersisted != 2 {
+		t.Fatalf("restart must preserve both source keys and reuse the receipt: receipts=%v rejected=%v rows=%d",
+			repeated, rejected, store.walRowsPersisted)
 	}
 }
 

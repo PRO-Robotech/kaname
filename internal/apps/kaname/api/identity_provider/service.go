@@ -436,31 +436,11 @@ func (h *Handler) filterBindingsBySAKeyListVisibility(ctx context.Context, items
 	return nil
 }
 
-func commandOperationMetadata(kind workloadfed.ExternalIssuerCommandKind, accountID, providerID string, purpose iamv1.IdentityProvider_Purpose) proto.Message {
-	switch kind {
-	case workloadfed.CommandCreateIssuer:
-		return &iamv1.CreateIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
-	case workloadfed.CommandPreparePolicy:
-		return &iamv1.PrepareIdentityProviderPolicyMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
-	case workloadfed.CommandRevokeKey:
-		return &iamv1.RevokeIdentityProviderKeyMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
-	case workloadfed.CommandUpdateConfig:
-		return &iamv1.UpdateIdentityProviderConfigMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
-	case workloadfed.CommandEnableIssuer:
-		return &iamv1.EnableIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
-	case workloadfed.CommandDisableIssuer:
-		return &iamv1.DisableIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
-	case workloadfed.CommandRetireIssuer:
-		return &iamv1.RetireIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
-	default:
-		return &iamv1.CreateIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
-	}
-}
-
 func (h *Handler) executeCommand(
 	ctx context.Context,
 	cmdReq workloadfed.ExternalIssuerCommandRequest,
 	idempotencyKey string,
+	request proto.Message,
 	opDesc string,
 	purpose workloadfed.Purpose,
 ) (*operations.Operation, error) {
@@ -470,6 +450,11 @@ func (h *Handler) executeCommand(
 	if strings.TrimSpace(idempotencyKey) == "" {
 		return nil, shared.InvalidArg("idempotency_key", "idempotency_key is required")
 	}
+	legacyDigest, derr := shared.PreviousFederationRequestDigest(request, cmdReq.Kind, cmdReq.AccountID, false)
+	if derr != nil {
+		return nil, status.Error(codes.Internal, "internal error")
+	}
+	cmdReq.LegacyRequestDigest = legacyDigest
 	digest, derr := workloadfed.ComputeCommandDigest(cmdReq)
 	if derr != nil {
 		return nil, status.Error(codes.Internal, "internal error")
@@ -484,17 +469,17 @@ func (h *Handler) executeCommand(
 		return nil, mapErr(lerr)
 	}
 	if found {
-		if savedDigest != cmdReq.RequestDigest {
-			return nil, status.Error(codes.AlreadyExists, workloadfed.ErrIdempotencyConflict.Error())
-		}
 		existingOp, gerr := h.opsRepo.Get(ctx, existingOpID)
-		if gerr != nil {
+		if gerr != nil || existingOp == nil {
 			return nil, status.Error(codes.Unavailable, "failed to load idempotent operation")
+		}
+		if !cmdReq.MatchesRequestDigest(savedDigest, !existingOp.Metadata.MessageIs(&iamv1.UpdateAccountMetadata{})) {
+			return nil, status.Error(codes.AlreadyExists, workloadfed.ErrIdempotencyConflict.Error())
 		}
 		return existingOp, nil
 	}
 
-	opMeta := commandOperationMetadata(cmdReq.Kind, cmdReq.AccountID, cmdReq.ProviderID, domainPurposeToProto(purpose))
+	opMeta := shared.IdentityProviderOperationMetadata(cmdReq.Kind, cmdReq.AccountID, cmdReq.ProviderID, domainPurposeToProto(purpose))
 	op, err := operations.NewFromContext(ctx,
 		domain.PrefixOperationIAM,
 		opDesc,
@@ -615,9 +600,8 @@ func (h *Handler) runProviderTest(ctx context.Context, det workloadfed.ExternalI
 		snap := det.SnapshotsByVersion[targetPol.Version]
 		switch targetPol.TrustMode {
 		case workloadfed.TrustModeOIDCJWKS:
-			discURL, _ := targetPol.SourceConfig["discovery_url"].(string)
-			tlsOut, metaOut, keysOut := workloadfed.ProbeOIDCEndpoint(
-				ctx, iss.Issuer, discURL, targetPol.AllowedAlgorithms, targetPol.TransportTrust, h.probeDialContext,
+			tlsOut, metaOut, keysOut := workloadfed.ProbeWorkloadOIDCEndpoint(
+				ctx, iss.Issuer, targetPol.SourceConfig, targetPol.AllowedAlgorithms, targetPol.TransportTrust, h.probeDialContext,
 			)
 			summary.TLSCheck = tlsOut
 			summary.MetadataCheck = metaOut
@@ -635,7 +619,7 @@ func (h *Handler) runProviderTest(ctx context.Context, det workloadfed.ExternalI
 					summary.EndToEndCheck = workloadfed.CheckOutcome{
 						Status:  "NOT_RUN",
 						Code:    "REQUIRES_LIVE_WORKLOAD_EXCHANGE",
-						Message: "discovery, JWKS, and local snapshot ready; end-to-end exchange verified from workload",
+						Message: "discovery, JWKS, and local snapshot ready; verify end-to-end exchange from the workload",
 					}
 					summary.Passed = true
 				} else {
@@ -654,7 +638,7 @@ func (h *Handler) runProviderTest(ctx context.Context, det workloadfed.ExternalI
 			summary.MetadataCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "POLICY_VALIDATED"}
 			if policyReadiness(iss, *targetPol, snap, now) == workloadfed.ReadinessReady {
 				summary.KeysCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "SNAPSHOT_CONFIRMED", KeyCount: snap.KeyCount}
-				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "NOT_RUN", Code: "REQUIRES_LIVE_WORKLOAD_EXCHANGE", Message: "keys ready; real exchange verified from workload"}
+				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "NOT_RUN", Code: "REQUIRES_LIVE_WORKLOAD_EXCHANGE", Message: "keys ready; verify live exchange from the workload"}
 				summary.Passed = true
 			} else {
 				summary.KeysCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "KEYS_NOT_READY", Message: "policy has no confirmed non-stale keyset snapshot"}

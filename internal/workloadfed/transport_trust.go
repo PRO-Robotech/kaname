@@ -30,6 +30,13 @@ const (
 	MaxCACertPEMBytes = 32 << 10
 )
 
+func DiscoveryOriginURL(issuer string, source map[string]any) string {
+	if raw, ok := source["discovery_url"].(string); ok && strings.TrimSpace(raw) != "" {
+		return strings.TrimSpace(raw)
+	}
+	return strings.TrimSpace(issuer)
+}
+
 // CanonicalOrigin validates and normalizes an exact HTTPS origin ("https://host"
 // or "https://host:port" for non-default ports). Paths, queries, fragments,
 // userinfo, and non-HTTPS schemes are rejected fail-closed.

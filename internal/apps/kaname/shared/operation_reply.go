@@ -5,6 +5,7 @@ package shared
 
 import (
 	"context"
+	"crypto/sha256"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -14,6 +15,7 @@ import (
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -46,7 +48,7 @@ func OperationReplyUnary(repo operations.Repo) grpc.UnaryServerInterceptor {
 		if direct.GetId() == "" {
 			return nil, status.Error(codes.Internal, "missing operation receipt")
 		}
-		current, err := reader.Get(ctx, &operationpb.GetOperationRequest{OperationId: direct.Id})
+		current, err := reader.Get(withFederationMutationView(ctx, info.FullMethod, req), &operationpb.GetOperationRequest{OperationId: direct.Id})
 		if err != nil {
 			return nil, err
 		}
@@ -65,6 +67,75 @@ func OperationReplyUnary(repo operations.Repo) grpc.UnaryServerInterceptor {
 			return current, nil
 		}
 	}
+}
+
+type federationMutationViewKey struct{}
+
+type FederationOperationView struct {
+	Account bool
+	KeyID   string
+}
+
+// FederationMutationView identifies the surface of an admitted mutation.
+// A direct Operation.Get has no preference and uses the original surface.
+func FederationMutationView(ctx context.Context) (FederationOperationView, bool) {
+	view, ok := ctx.Value(federationMutationViewKey{}).(FederationOperationView)
+	return view, ok
+}
+
+func withFederationMutationView(ctx context.Context, method string, req any) context.Context {
+	switch method {
+	case iamv1.AccountService_Update_FullMethodName:
+		if account, ok := req.(*iamv1.UpdateAccountRequest); ok && account.GetExternalIssuerChange() != nil {
+			view := FederationOperationView{Account: true, KeyID: account.GetExternalIssuerChange().GetRevokeKey().GetKeyId()}
+			return context.WithValue(ctx, federationMutationViewKey{}, view)
+		}
+	case iamv1.IdentityProviderService_Create_FullMethodName,
+		iamv1.IdentityProviderService_PreparePolicy_FullMethodName,
+		iamv1.IdentityProviderService_RevokeKey_FullMethodName,
+		iamv1.IdentityProviderService_UpdateConfig_FullMethodName,
+		iamv1.IdentityProviderService_Enable_FullMethodName,
+		iamv1.IdentityProviderService_Disable_FullMethodName,
+		iamv1.IdentityProviderService_Retire_FullMethodName:
+		return context.WithValue(ctx, federationMutationViewKey{}, FederationOperationView{})
+	}
+	return ctx
+}
+
+func IdentityProviderOperationMetadata(kind workloadfed.ExternalIssuerCommandKind, accountID, providerID string, purpose iamv1.IdentityProvider_Purpose) proto.Message {
+	switch kind {
+	case workloadfed.CommandCreateIssuer:
+		return &iamv1.CreateIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	case workloadfed.CommandPreparePolicy:
+		return &iamv1.PrepareIdentityProviderPolicyMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	case workloadfed.CommandRevokeKey:
+		return &iamv1.RevokeIdentityProviderKeyMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	case workloadfed.CommandUpdateConfig:
+		return &iamv1.UpdateIdentityProviderConfigMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	case workloadfed.CommandEnableIssuer:
+		return &iamv1.EnableIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	case workloadfed.CommandDisableIssuer:
+		return &iamv1.DisableIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	case workloadfed.CommandRetireIssuer:
+		return &iamv1.RetireIdentityProviderMetadata{AccountId: accountID, ProviderId: providerID, Purpose: purpose}
+	}
+	return nil
+}
+
+// PreviousFederationRequestDigest recognizes rows written before both APIs
+// started hashing the same domain command. It is only used to read old rows.
+func PreviousFederationRequestDigest(req proto.Message, kind workloadfed.ExternalIssuerCommandKind, accountID string, accountAPI bool) ([32]byte, error) {
+	request := proto.Clone(req).ProtoReflect()
+	request.Clear(request.Descriptor().Fields().ByName("idempotency_key"))
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(request.Interface())
+	if err != nil {
+		return [32]byte{}, err
+	}
+	prefix := "kaname.r4.identity_provider.v1:" + string(kind) + "\x00"
+	if accountAPI {
+		prefix = "kaname.r4.external_issuer_change.v1:"
+	}
+	return sha256.Sum256(append([]byte(prefix+accountID+"\x00"), raw...)), nil
 }
 
 // Only RunCredentialIssue can put a one-time field on a completed Issue

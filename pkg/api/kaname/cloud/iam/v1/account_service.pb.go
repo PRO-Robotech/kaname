@@ -1073,9 +1073,10 @@ type ExternalIssuerChange struct {
 	//	*ExternalIssuerChange_Disable
 	//	*ExternalIssuerChange_Retire
 	Command isExternalIssuerChange_Command `protobuf_oneof:"command"`
-	// Optional idempotency key (1 to 128 ASCII letters, digits, hyphens, or
-	// underscores). Replaying the same command and inputs with the same key
-	// returns the original Operation; changing inputs returns ALREADY_EXISTS.
+	// Required idempotency key (1 to 128 ASCII letters, digits, hyphens, or
+	// underscores), supplied here or in the Idempotency-Key header. Replaying
+	// the same command and inputs returns the original Operation; changing
+	// inputs under the same key returns ALREADY_EXISTS.
 	IdempotencyKey string `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache

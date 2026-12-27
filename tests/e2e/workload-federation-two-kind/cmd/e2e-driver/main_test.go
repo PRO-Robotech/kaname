@@ -227,3 +227,43 @@ func TestWaitForRoleFlipConvergence_RejectsJTIChangeAndTimeout(t *testing.T) {
 		}
 	})
 }
+
+func TestRoleFlipRejectsLateSuccess(t *testing.T) {
+	for _, grant := range []bool{true, false} {
+		calls := 0
+		_, err := waitForRoleFlipConvergence(context.Background(), 20*time.Millisecond, time.Millisecond, grant, "same",
+			func(context.Context) (bool, error) { return grant, nil },
+			func(context.Context) (probeProjectUpdateResp, error) {
+				calls++
+				if grant || calls == 2 {
+					time.Sleep(25 * time.Millisecond)
+				}
+				status := http.StatusForbidden
+				if grant {
+					status = http.StatusOK
+				}
+				return probeProjectUpdateResp{ActiveJTI: "same", HTTPStatus: status, OperationDone: true}, nil
+			})
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("grant=%v: late success accepted (%v)", grant, err)
+		}
+	}
+}
+
+func TestCreateResultRequiresTypedProvider(t *testing.T) {
+	const good = `{"@type":"type.googleapis.com/kaname.cloud.iam.v1.IdentityProvider","id":"p","accountId":"a","purpose":"WORKLOAD","name":"n","etag":"e","workload":{"issuer":"issuer","assertionAudience":"aud","policies":[{"version":"1","digest":"d"}]}}`
+	if _, err := getCreatedProvider([]byte(good), "a", "n", "issuer"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		`{"@type":"type.googleapis.com/google.protobuf.Empty"}`,
+		strings.Replace(good, "v1.IdentityProvider", "v1.Account", 1),
+		strings.Replace(good, "WORKLOAD", "HUMAN_LOGIN", 1),
+		strings.Replace(good, `"accountId":"a"`, `"accountId":"b"`, 1),
+		strings.Replace(good, `"digest":"d"`, `"digest":""`, 1),
+	} {
+		if _, err := getCreatedProvider([]byte(bad), "a", "n", "issuer"); err == nil {
+			t.Fatalf("invalid result accepted: %s", bad)
+		}
+	}
+}

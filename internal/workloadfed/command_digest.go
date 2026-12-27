@@ -252,3 +252,9 @@ func ComputeCommandDigest(req ExternalIssuerCommandRequest) ([32]byte, error) {
 	copy(sum[:], h.Sum(nil))
 	return sum, nil
 }
+
+func (req ExternalIssuerCommandRequest) MatchesRequestDigest(saved [32]byte, sameSurface bool) bool {
+	return (req.RequestDigest != [32]byte{} && saved == req.RequestDigest) ||
+		(req.LegacyRequestDigest != [32]byte{} && saved == req.LegacyRequestDigest) ||
+		(sameSurface && req.PreviousCanonicalDigest != [32]byte{} && saved == req.PreviousCanonicalDigest)
+}

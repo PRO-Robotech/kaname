@@ -5,10 +5,10 @@
 # Reproducible operational proof harness for R4 Workload Federation (PR kaname#1256):
 #   1. e03: Real multi-process Kaname E03 (>= 2 independent kaname OS processes
 #      sharing PostgreSQL 16, revocationCacheTtl=2s, InvalidationWatcher) with
-#      >= 1,000 observations per (class x path x load) cell (24,000 total)
+#      >= 1,000 observations per (replica x class x path x load) cell (80,000 total)
 #      across direct_project_api, introspect, real active open_stream (<= 1s
 #      recheck + fresh_until), and new_exchange, separate transport_errors, and
-#      3 fault injections (PRO-Robotech/kaname#1196).
+#      receiver fault checks (PRO-Robotech/kaname#1196).
 #   2. replica-rotation: Real PostgreSQL 16 Primary + Streaming Standby Replica
 #      (pg_basebackup -R, pg_wal_replay_pause/resume) + 2 real kaname processes
 #      verifying K1 -> K1+K2 -> K2 + emergency RevokeKey(K1) under standby lag.
@@ -24,6 +24,7 @@ set -euo pipefail
 
 STAGE="${1:-all}"
 PER_CELL="${KANAME_E03_PER_CELL:-1000}"
+case "$STAGE" in all|e03|replica-rotation|dr-pitr) ;; *) printf "Unknown ops proof stage: %s\n" "$STAGE" >&2; exit 2 ;; esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GO_BIN="${GO_BIN:-go}"
@@ -58,6 +59,7 @@ CONTAINERS=(
   kaname-ops-r2
   kaname-ops-dr-pg-t2
   kaname-ops-dr-pg-t1
+  kaname-ops-dr-kaname-src
   kaname-ops-dr-kaname-t2
   kaname-ops-dr-kaname-t1
 )
@@ -393,7 +395,7 @@ docker run -d --name kaname-ops-pg-primary --network "$NET_NAME" \
   -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key \
   -c max_connections=260 -c wal_level=replica -c max_wal_senders=6 -c max_replication_slots=6 \
   -c archive_mode=on -c "archive_command=cp %p /wal-archive/%f" \
-  -c hot_standby=on >/dev/null
+  -c hot_standby=on -c track_commit_timestamp=on >/dev/null
 
 wait_pg_ready kaname-ops-pg-primary
 docker exec kaname-ops-pg-primary sh -c 'echo "host replication kaname 0.0.0.0/0 scram-sha-256" >> "$PGDATA/pg_hba.conf"'
@@ -461,6 +463,7 @@ if [ "$STAGE" = "all" ] || [ "$STAGE" = "replica-rotation" ]; then
     --standby-dsn "$PG_STBY_DSN" \
     --replica1-rest "$R1_REST" \
     --replica1-issuance "$R1_ISS" \
+    --replica1-jwks "$R1_JWKS" \
     --replica2-rest "$R2_REST" \
     --replica2-issuance "$R2_ISS" \
     --replica2-jwks "$R2_JWKS" \
@@ -471,7 +474,7 @@ if [ "$STAGE" = "all" ] || [ "$STAGE" = "replica-rotation" ]; then
 fi
 
 if [ "$STAGE" = "all" ] || [ "$STAGE" = "e03" ]; then
-  say "=== STAGE: Real Multi-Process Kaname E03 (>= $PER_CELL per cell x 24 cells + real open_stream + faults) ==="
+  say "=== STAGE: Real Multi-Process Kaname E03 ($PER_CELL per cell x 80 cells; fewer than 1000 per cell is smoke) ==="
   "$BIN/e2e-ops-verifier" e03-multiprocess \
     --pg-dsn "$PG_PRIM_DSN" \
     --replica1-rest "$R1_REST" \
@@ -493,6 +496,8 @@ if [ "$STAGE" = "all" ] || [ "$STAGE" = "dr-pitr" ]; then
 
   # 1. Seed pre-T1 state (Provider A with K1+K2, CredKeep, CredRevoke).
   "$BIN/e2e-ops-verifier" dr-pitr-seed --pg-dsn "$PG_PRIM_DSN" --state-file "$DR_STATE"
+  # Initialize the Kaname signing key before either physical restore point.
+  start_kaname_instance kaname-ops-dr-kaname-src kaname-ops-pg-primary "" "true"
 
   # 2. Take REAL physical pg_basebackup into $BACKUP_DIR/base BEFORE recording T1 so T1
   #    is strictly after the basebackup's consistent recovery point (PostgreSQL PITR rule).
@@ -504,7 +509,10 @@ if [ "$STAGE" = "all" ] || [ "$STAGE" = "dr-pitr" ]; then
   switch_and_wait_wal_archived
 
   # 3. Record post-T1 mutations (Provider B, emergency RevokeKey(K1), SAKey.Revoke fence, durable SIEM receipt) and capture T2!
-  "$BIN/e2e-ops-verifier" dr-pitr-post-t1 --pg-dsn "$PG_PRIM_DSN" --state-file "$DR_STATE"
+  "$BIN/e2e-ops-verifier" dr-pitr-post-t1 --pg-dsn "$PG_PRIM_DSN" --state-file "$DR_STATE" \
+    --issuance-url "https://localhost:$(port_of kaname-ops-dr-kaname-src 9096)" \
+    --introspection-url "https://localhost:$(port_of kaname-ops-dr-kaname-src 9097)" \
+    --rest-url "https://localhost:$(port_of kaname-ops-dr-kaname-src 9098)" --pki-dir "$PKI"
   T2_LSN="$(docker exec kaname-ops-pg-primary psql -U kaname -d kaname -tAc "SELECT pg_create_restore_point('kaname_dr_t2');")"
   T2_TS="$(docker exec kaname-ops-pg-primary psql -U kaname -d kaname -tAc "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US+00');")"
   switch_and_wait_wal_archived
@@ -560,7 +568,9 @@ AUTOEOF
   start_kaname_instance kaname-ops-dr-kaname-t2 kaname-ops-dr-pg-t2 "" "true"
   DR_T2_ISS="https://localhost:$(port_of kaname-ops-dr-kaname-t2 9096)"
   "$BIN/e2e-ops-verifier" dr-pitr-check-t2 \
-    --pg-dsn "$DR_T2_DSN" --issuance-url "$DR_T2_ISS" --pki-dir "$PKI" --state-file "$DR_STATE"
+    --pg-dsn "$DR_T2_DSN" --issuance-url "$DR_T2_ISS" --pki-dir "$PKI" --state-file "$DR_STATE" \
+    --introspection-url "https://localhost:$(port_of kaname-ops-dr-kaname-t2 9097)" \
+    --rest-url "https://localhost:$(port_of kaname-ops-dr-kaname-t2 9098)"
 
   # 5. Restore EARLIER POINT T1 container -> boot real kaname with WORKLOAD_FEDERATION_EXCHANGE_ENABLED=false
   #    -> verify stop-exchange 400 unsupported_grant_type -> reconcile bans/fences + non-colliding provider
@@ -576,6 +586,9 @@ AUTOEOF
   DR_T1_ISS="https://localhost:$(port_of kaname-ops-dr-kaname-t1 9096)"
   "$BIN/e2e-ops-verifier" dr-pitr-check-t1 \
     --pg-dsn "$DR_T1_DSN" --issuance-url "$DR_T1_ISS" --pki-dir "$PKI" --state-file "$DR_STATE" --phase serving \
+    --introspection-url "https://localhost:$(port_of kaname-ops-dr-kaname-t1 9097)" \
+    --rest-url "https://localhost:$(port_of kaname-ops-dr-kaname-t1 9098)" \
+    --t1-lsn "$T1_LSN" --t2-lsn "$T2_LSN" --t1-timestamp "$T1_TS" --t2-timestamp "$T2_TS" \
     --git-sha "$GIT_SHA" --kaname-binary-sha256 "$KANAME_BIN_SHA256" \
     --report-path "$REPORT_DIR/dr-pitr.json"
 fi

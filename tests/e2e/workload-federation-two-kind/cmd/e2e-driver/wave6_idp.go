@@ -11,6 +11,10 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"reflect"
+
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"google.golang.org/protobuf/encoding/protojson"
 	"sync"
 	"time"
 )
@@ -77,21 +81,23 @@ type twoSASameAccountReport struct {
 }
 
 type identityProviderContractReport struct {
-	RegisteredViaNewAPI         bool                     `json:"registered_via_new_api"`
-	PurposeWorkloadVerified     bool                     `json:"purpose_workload_verified"`
-	ListFilterVerified          bool                     `json:"list_filter_verified"`
-	TestEndpointVerified        bool                     `json:"test_endpoint_verified"`
-	AccountCompatGetMatched     bool                     `json:"account_compat_get_matched"`
-	AccountCompatUpdateUnified  bool                     `json:"account_compat_update_unified"`
-	HumanLoginStepUpRefused     bool                     `json:"human_login_step_up_refused"`
-	CrossTenantIDPGetDenied     bool                     `json:"cross_tenant_idp_get_denied"`
-	NameOnlyKSARecreateAllowed  bool                     `json:"name_only_ksa_recreate_allowed"`
-	NameOnlyOldUID              string                   `json:"name_only_old_uid"`
-	NameOnlyNewUID              string                   `json:"name_only_new_uid"`
-	RevokedOldProjectedDenied   bool                     `json:"revoked_old_projected_jwt_denied"`
-	RevokedFreshProjectedDenied bool                     `json:"revoked_fresh_projected_jwt_denied"`
-	RFC8693KindA                probeRFC8693ContractResp `json:"rfc8693_kind_a"`
-	RFC8693KindB                probeRFC8693ContractResp `json:"rfc8693_kind_b"`
+	RegisteredViaNewAPI          bool                     `json:"registered_via_new_api"`
+	PurposeWorkloadVerified      bool                     `json:"purpose_workload_verified"`
+	ListFilterVerified           bool                     `json:"list_filter_verified"`
+	TestEndpointVerified         bool                     `json:"test_endpoint_verified"`
+	CreateResultAndReplayMatched bool                     `json:"create_result_and_replay_matched"`
+	PublishedPoliciesMatched     bool                     `json:"published_policies_matched"`
+	AccountCompatGetMatched      bool                     `json:"account_compat_get_matched"`
+	AccountCompatUpdateUnified   bool                     `json:"account_compat_update_unified"`
+	HumanLoginStepUpRefused      bool                     `json:"human_login_step_up_refused"`
+	CrossTenantIDPGetDenied      bool                     `json:"cross_tenant_idp_get_denied"`
+	NameOnlyKSARecreateAllowed   bool                     `json:"name_only_ksa_recreate_allowed"`
+	NameOnlyOldUID               string                   `json:"name_only_old_uid"`
+	NameOnlyNewUID               string                   `json:"name_only_new_uid"`
+	RevokedOldProjectedDenied    bool                     `json:"revoked_old_projected_jwt_denied"`
+	RevokedFreshProjectedDenied  bool                     `json:"revoked_fresh_projected_jwt_denied"`
+	RFC8693KindA                 probeRFC8693ContractResp `json:"rfc8693_kind_a"`
+	RFC8693KindB                 probeRFC8693ContractResp `json:"rfc8693_kind_b"`
 }
 
 func buildCreateWorkloadIDPBody(accountID, name, issuer, sourceRef, idemKey string) map[string]any {
@@ -157,43 +163,123 @@ func createWorkloadIdentityProvider(
 	if err != nil {
 		return issuerCreatedInfo{}, op.ID, err
 	}
-	var view idpViewDoc
-	if err := json.Unmarshal(op.Response, &view); err != nil || view.ID == "" {
-		// Fall back to List(accountId, purpose=WORKLOAD).
-		var listDoc struct {
-			IdentityProviders []idpViewDoc `json:"identityProviders"`
-		}
-		lCode, lRaw, lErr := kc.doJSON(ctx, kc.publicHTTP, http.MethodGet,
-			kc.publicURL+"/iam/v1/identityProviders?accountId="+url.QueryEscape(accountID)+"&purpose=WORKLOAD&pageSize=100",
-			bearer, nil, nil, &listDoc)
-		if lErr != nil || lCode != http.StatusOK {
-			return issuerCreatedInfo{}, op.ID, fmt.Errorf("IdentityProvider.List after create HTTP %d: %s (err=%v)", lCode, truncateMsg(lRaw), lErr)
-		}
-		for _, it := range listDoc.IdentityProviders {
-			if it.Name == name {
-				view = it
-				break
-			}
-		}
-	}
-	if view.ID == "" || view.Purpose != "WORKLOAD" || view.Workload == nil || len(view.Workload.Policies) == 0 {
-		return issuerCreatedInfo{}, op.ID, fmt.Errorf("IdentityProvider.Create %q returned incomplete view: %+v", name, view)
-	}
-	// Verify GET /iam/v1/identityProviders/{id} returns the exact same record.
-	var got idpViewDoc
-	gCode, gRaw, gErr := kc.doJSON(ctx, kc.publicHTTP, http.MethodGet,
-		kc.publicURL+"/iam/v1/identityProviders/"+url.PathEscape(view.ID), bearer, nil, nil, &got)
-	if gErr != nil || gCode != http.StatusOK || got.ID != view.ID || got.Purpose != "WORKLOAD" || got.Workload == nil {
-		return issuerCreatedInfo{}, op.ID, fmt.Errorf("IdentityProvider.Get %s HTTP %d: %s (err=%v)", view.ID, gCode, truncateMsg(gRaw), gErr)
+	got, err := getCreatedProvider(op.Response, accountID, name, issuer)
+	if err != nil {
+		return issuerCreatedInfo{}, op.ID, err
 	}
 	pv, _ := got.Workload.Policies[0].Version.Int64()
-	return issuerCreatedInfo{
+	info := issuerCreatedInfo{
 		ProviderID:        got.ID,
 		AssertionAudience: got.Workload.AssertionAudience,
 		PolicyVersion:     pv,
 		PolicyDigest:      got.Workload.Policies[0].Digest,
 		ETag:              got.ETag,
-	}, op.ID, nil
+	}
+	current, err := getIdentityProviderView(ctx, kc, bearer, info.ProviderID)
+	if err != nil {
+		return info, op.ID, err
+	}
+	if !reflect.DeepEqual(got, current) {
+		return info, op.ID, fmt.Errorf("IdentityProvider.Create %q differs from Get", name)
+	}
+	// A completed mutation must still expose its typed outcome when replayed
+	// through either API and when subsequently read through Operation.Get.
+	for _, req := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodPost, "/iam/v1/identityProviders", buildCreateWorkloadIDPBody(accountID, name, issuer, sourceRef, idemKey)},
+		{http.MethodPatch, "/iam/v1/accounts/" + url.PathEscape(accountID), buildCreateIssuerBody(name, issuer, sourceRef, idemKey)},
+		{http.MethodGet, "/operations/" + url.PathEscape(op.ID), nil},
+	} {
+		var repeated apiOperation
+		code, _, err := kc.doJSON(ctx, kc.publicHTTP, req.method, kc.publicURL+req.path, bearer, nil, req.body, &repeated)
+		if err != nil || code != http.StatusOK || repeated.ID != op.ID || !repeated.Done || repeated.Error != nil {
+			return info, op.ID, fmt.Errorf("%s %s: expected completed operation %s, got %s (HTTP %d, err=%v)", req.method, req.path, op.ID, repeated.ID, code, err)
+		}
+		if req.method == http.MethodPatch {
+			if err := verifyAccountResult(repeated.Response, accountID, info); err != nil {
+				return info, op.ID, err
+			}
+			continue
+		}
+		replay, err := getCreatedProvider(repeated.Response, accountID, name, issuer)
+		if err != nil || !reflect.DeepEqual(got, replay) {
+			return info, op.ID, fmt.Errorf("%s %s: operation result changed (err=%v)", req.method, req.path, err)
+		}
+	}
+	return info, op.ID, nil
+}
+
+func getCreatedProvider(raw json.RawMessage, accountID, name, issuer string) (idpViewDoc, error) {
+	var response struct {
+		Type string `json:"@type"`
+		idpViewDoc
+	}
+	if err := json.Unmarshal(raw, &response); err != nil {
+		return idpViewDoc{}, fmt.Errorf("IdentityProvider.Create response: %w", err)
+	}
+	v := response.idpViewDoc
+	if response.Type != "type.googleapis.com/kaname.cloud.iam.v1.IdentityProvider" || v.ID == "" || v.AccountID != accountID || v.Name != name || v.Purpose != "WORKLOAD" || v.ETag == "" ||
+		v.Workload == nil || v.Workload.Issuer != issuer || v.Workload.AssertionAudience == "" || len(v.Workload.Policies) != 1 || v.Workload.Policies[0].Digest == "" || v.Workload.Policies[0].Version.String() != "1" {
+		return v, fmt.Errorf("IdentityProvider.Create %q: invalid %q response or incomplete initial policy", name, response.Type)
+	}
+	return v, nil
+}
+
+func verifyAccountResult(raw json.RawMessage, accountID string, info issuerCreatedInfo) error {
+	var response struct {
+		Type   string `json:"@type"`
+		ID     string `json:"id"`
+		Change struct {
+			ProviderID        string      `json:"providerId"`
+			AssertionAudience string      `json:"assertionAudience"`
+			PolicyVersion     json.Number `json:"policyVersion"`
+			PolicyDigest      string      `json:"policyDigest"`
+		} `json:"externalIssuerChangeResult"`
+	}
+	if err := json.Unmarshal(raw, &response); err != nil {
+		return err
+	}
+	c := response.Change
+	pv, _ := c.PolicyVersion.Int64()
+	if response.Type != "type.googleapis.com/kaname.cloud.iam.v1.Account" || response.ID != accountID || c.ProviderID != info.ProviderID || c.AssertionAudience != info.AssertionAudience || pv != info.PolicyVersion || c.PolicyDigest != info.PolicyDigest {
+		return fmt.Errorf("Account.Update: operation does not match provider %s (type %q)", info.ProviderID, response.Type)
+	}
+	return nil
+}
+
+func verifyProviderPolicy(ctx context.Context, kc *kanameClients, owner verifiedHumanOwner, info issuerCreatedInfo, generation int64) error {
+	view, err := getIdentityProviderView(ctx, kc, owner.ACR2Token, info.ProviderID)
+	if err != nil {
+		return err
+	}
+	if view.ID != info.ProviderID || view.AccountID != owner.AccountID || view.Purpose != "WORKLOAD" || view.Workload == nil || len(view.Workload.Policies) != 1 || view.Workload.AssertionAudience != info.AssertionAudience {
+		return fmt.Errorf("incomplete IdentityProvider.Get for %s", info.ProviderID)
+	}
+	p := view.Workload.Policies[0]
+	v, _ := p.Version.Int64()
+	g, _ := p.KeysetGeneration.Int64()
+	if v != info.PolicyVersion || p.Digest != info.PolicyDigest || g != generation {
+		return fmt.Errorf("IdentityProvider.Get policy or generation mismatch for %s", info.ProviderID)
+	}
+	code, raw, err := kc.doJSON(ctx, kc.publicHTTP, http.MethodGet, kc.publicURL+"/iam/v1/accounts/"+url.PathEscape(owner.AccountID)+"?includeExternalIssuers=true&externalIssuerProviderId="+url.QueryEscape(info.ProviderID), owner.ACR2Token, nil, nil, nil)
+	if err != nil || code != http.StatusOK {
+		return fmt.Errorf("Account.Get provider %s HTTP %d (err=%v)", info.ProviderID, code, err)
+	}
+	var acct iamv1.Account
+	if err := protojson.Unmarshal(raw, &acct); err != nil {
+		return fmt.Errorf("Account.Get: %w", err)
+	}
+	items := acct.GetExternalIssuers().GetItems()
+	if len(items) != 1 || items[0].GetId() != info.ProviderID || items[0].GetAccountId() != owner.AccountID || items[0].GetAssertionAudience() != info.AssertionAudience || len(items[0].GetPolicies()) != 1 {
+		return fmt.Errorf("Account.Get issuer mismatch for %s", info.ProviderID)
+	}
+	policy := items[0].GetPolicies()[0]
+	if policy.GetVersion() != v || policy.GetDigest() != p.Digest || policy.GetActiveGeneration() != generation {
+		return fmt.Errorf("Account.Get policy or generation mismatch for %s", info.ProviderID)
+	}
+	return nil
 }
 
 func getIdentityProviderView(ctx context.Context, kc *kanameClients, bearer, providerID string) (idpViewDoc, error) {
@@ -328,26 +414,8 @@ func verifyAccountCompatAndHumanStepUp(
 	}
 
 	// 4. Verify Account.Get(includeExternalIssuers=true) matches the exact IdentityProvider created via new API.
-	var acctDoc struct {
-		ExternalIssuers struct {
-			Items []struct {
-				ID                string `json:"id"`
-				AssertionAudience string `json:"assertionAudience"`
-				Policies          []struct {
-					Digest string `json:"digest"`
-				} `json:"policies"`
-			} `json:"items"`
-		} `json:"externalIssuers"`
-	}
-	gCode, gRaw, err := kc.doJSON(ctx, kc.publicHTTP, http.MethodGet,
-		kc.publicURL+"/iam/v1/accounts/"+ownerA.AccountID+"?includeExternalIssuers=true&externalIssuerProviderId="+url.QueryEscape(issuerA.ProviderID),
-		ownerA.ACR2Token, nil, nil, &acctDoc)
-	if err != nil || gCode != http.StatusOK || len(acctDoc.ExternalIssuers.Items) != 1 {
-		return fmt.Errorf("Account.Get compat check HTTP %d len=%d raw=%s (err=%v)", gCode, len(acctDoc.ExternalIssuers.Items), truncateMsg(gRaw), err)
-	}
-	item := acctDoc.ExternalIssuers.Items[0]
-	if item.ID != issuerA.ProviderID || item.AssertionAudience != issuerA.AssertionAudience || len(item.Policies) == 0 || item.Policies[0].Digest != issuerA.PolicyDigest {
-		return fmt.Errorf("Account.Get compat mismatch vs IdentityProvider: %+v vs %+v", item, issuerA)
+	if err := verifyProviderPolicy(ctx, kc, ownerA, issuerA, 0); err != nil {
+		return err
 	}
 	out.AccountCompatGetMatched = true
 
@@ -795,25 +863,30 @@ func issueProviderRefSAKeyNamed(ctx context.Context, kc *kanameClients, bearer, 
 	var resp struct {
 		KeyID string `json:"keyId"`
 	}
-	_ = json.Unmarshal(op.Response, &resp)
-	if resp.KeyID != "" {
-		return resp.KeyID, nil
+	if err := json.Unmarshal(op.Response, &resp); err != nil {
+		return "", err
 	}
-	var listDoc struct {
-		Keys []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"keys"`
+	code, raw, err = kc.doJSON(ctx, kc.publicHTTP, http.MethodGet, kc.publicURL+"/iam/v1/serviceAccounts/"+url.PathEscape(saID)+"/keys?pageSize=100", bearer, nil, nil, nil)
+	if err != nil || code != http.StatusOK {
+		return "", fmt.Errorf("SAKey.List after issue HTTP %d (err=%v)", code, err)
 	}
-	lCode, lRaw, lErr := kc.doJSON(ctx, kc.publicHTTP, http.MethodGet,
-		kc.publicURL+"/iam/v1/serviceAccounts/"+saID+"/keys?pageSize=100", bearer, nil, nil, &listDoc)
-	if lErr != nil || lCode != http.StatusOK {
-		return "", fmt.Errorf("SAKey.List after issue HTTP %d: %s (err=%v)", lCode, truncateMsg(lRaw), lErr)
+	var list iamv1.ListSAKeysResponse
+	if err := protojson.Unmarshal(raw, &list); err != nil {
+		return "", fmt.Errorf("SAKey.List: %w", err)
 	}
-	for _, k := range listDoc.Keys {
-		if k.Name == keyName {
-			return k.ID, nil
+	for _, k := range list.GetKeys() {
+		if k.GetName() != keyName {
+			continue
 		}
+		ref := k.GetFederatedReference()
+		k8s := ref.GetKubernetes()
+		want := body.FederatedReference
+		if k.GetId() == "" || (resp.KeyID != "" && resp.KeyID != k.GetId()) || k.GetSvaId() != saID || k.GetCredentialKind().String() != body.Kind ||
+			ref.GetProviderId() != want.ProviderID || ref.GetPolicyVersion() != want.PolicyVersion || ref.GetPolicyDigest() != want.PolicyDigest || ref.GetSubject() != want.Subject ||
+			k8s.GetNamespace() != ns || k8s.GetServiceAccountName() != ksaName || k8s.GetServiceAccountUid() != ksaUID {
+			return "", fmt.Errorf("SAKey.List %q: issued key or federated reference mismatch", keyName)
+		}
+		return k.GetId(), nil
 	}
 	return "", fmt.Errorf("SAKey.Issue %q succeeded but key not found in List", keyName)
 }

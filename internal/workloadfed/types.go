@@ -541,13 +541,15 @@ const (
 // command executed atomically alongside its Operation completion, protected-write
 // authority re-check, and optional idempotency record (ADR-0006/0008, FR-IAM-23/29).
 type ExternalIssuerCommandRequest struct {
-	Kind              ExternalIssuerCommandKind
-	AccountID         string
-	ActorUserID       string
-	OperationID       string
-	HasIdempotencyKey bool
-	RequestKey        [32]byte
-	RequestDigest     [32]byte
+	Kind                    ExternalIssuerCommandKind
+	AccountID               string
+	ActorUserID             string
+	OperationID             string
+	HasIdempotencyKey       bool
+	RequestKey              [32]byte
+	RequestDigest           [32]byte
+	LegacyRequestDigest     [32]byte
+	PreviousCanonicalDigest [32]byte
 
 	// Protected-write re-verification flags enforced inside the primary PG tx
 	// after acquiring row locks (kaname#1185, ADR-0008).

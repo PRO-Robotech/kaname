@@ -229,6 +229,66 @@ func outcomeToChangeResult(o workloadfed.ExternalIssuerCommandOutcome) *iamv1.Ex
 	}
 }
 
+func preparedPolicyVersion(op *operations.Operation, providerID string) int64 {
+	if op == nil || !op.Done || op.Response == nil {
+		return 0
+	}
+	var idp iamv1.IdentityProvider
+	if op.Response.MessageIs(&idp) && op.Response.UnmarshalTo(&idp) == nil && idp.GetId() == providerID {
+		if policies := idp.GetWorkload().GetPolicies(); len(policies) == 1 {
+			return policies[0].GetVersion()
+		}
+	}
+	var account iamv1.Account
+	if op.Response.MessageIs(&account) && op.Response.UnmarshalTo(&account) == nil {
+		if result := account.GetExternalIssuerChangeResult(); result.GetProviderId() == providerID {
+			return result.GetPolicyVersion()
+		}
+	}
+	return 0
+}
+
+// Compute the digest of the effective compatible policy. On replay the
+// immutable policy version of that operation supplies the inherited trust,
+// even if a subsequent operation changed the provider's current origins.
+func (u *UpdateAccountUseCase) externalIssuerCommandDigest(ctx context.Context, req workloadfed.ExternalIssuerCommandRequest, replay *operations.Operation) ([32]byte, error) {
+	if req.Kind != workloadfed.CommandPreparePolicy || req.Policy.TrustMode != workloadfed.TrustModeOIDCJWKS {
+		return workloadfed.ComputeCommandDigest(req)
+	}
+	items, _, err := u.workloadFed.ListExternalIssuers(ctx, req.AccountID, req.ProviderID, 1, "")
+	if err != nil {
+		return [32]byte{}, err
+	}
+	if len(items) != 1 || items[0].Issuer.ID != req.ProviderID {
+		return [32]byte{}, workloadfed.ErrUnknownProvider
+	}
+	issuer := items[0].Issuer
+	trust, profile := issuer.TransportTrust, issuer.VerificationProfileID
+	if replay != nil {
+		version := preparedPolicyVersion(replay, req.ProviderID)
+		for _, policy := range items[0].Policies {
+			if policy.Version == version {
+				trust, profile = policy.TransportTrust, policy.VerificationProfileID
+				break
+			}
+		}
+	}
+	if trust.HasCustomCA() || profile != "" {
+		return [32]byte{}, workloadfed.ErrLegacyFieldLoss
+	}
+	discovery := workloadfed.DiscoveryOriginURL(issuer.Issuer, req.Policy.SourceConfig)
+	if len(trust.Origins) > 0 {
+		if _, err := trust.OriginPolicy(discovery); err != nil {
+			return [32]byte{}, err
+		}
+	}
+	req.Policy.TransportTrust, err = workloadfed.NormalizeTransportTrust(trust, discovery, true)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return workloadfed.ComputeCommandDigest(req)
+}
+
 func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, in UpdateAccountInput) (*operations.Operation, error) {
 	if err := authzguard.RequireAuthenticated(ctx); err != nil {
 		return nil, err
@@ -334,33 +394,52 @@ func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, 
 		return u.checkExternalIssuerFreshness(txCtx, principal.ID)
 	}
 
-	digest, derr := workloadfed.ComputeCommandDigest(cmdReq)
+	legacyDigest, derr := shared.PreviousFederationRequestDigest(in.ExternalIssuerChange, cmdReq.Kind, string(in.ID), true)
 	if derr != nil {
 		return nil, status.Error(codes.Internal, "internal error")
 	}
 	cmdReq.HasIdempotencyKey = true
 	cmdReq.RequestKey = sha256.Sum256([]byte(idempotencyKey))
-	cmdReq.RequestDigest = digest
+	cmdReq.LegacyRequestDigest = legacyDigest
+	if cmdReq.Kind == workloadfed.CommandPreparePolicy && cmdReq.Policy.TrustMode == workloadfed.TrustModeOIDCJWKS {
+		cmdReq.PreviousCanonicalDigest, derr = workloadfed.ComputeCommandDigest(cmdReq)
+		if derr != nil {
+			return nil, status.Error(codes.Internal, "internal error")
+		}
+	}
 
 	atomicStore, hasAtomic := u.workloadFed.(AtomicExternalIssuerStore)
-	if cmdReq.HasIdempotencyKey && hasAtomic {
-		existingOpID, savedDigest, found, lerr := atomicStore.LookupExternalIssuerCommandIdempotency(
+	var replay *operations.Operation
+	var savedDigest [32]byte
+	if hasAtomic {
+		existingOpID, storedDigest, found, lerr := atomicStore.LookupExternalIssuerCommandIdempotency(
 			ctx, string(in.ID), actor, cmdReq.RequestKey,
 		)
 		if lerr != nil {
 			return nil, mapWorkloadFedErr(lerr)
 		}
 		if found {
-			if savedDigest != cmdReq.RequestDigest {
-				return nil, status.Error(codes.AlreadyExists, workloadfed.ErrIdempotencyConflict.Error())
-			}
 			existingOp, gerr := u.opsRepo.Get(ctx, existingOpID)
-			if gerr != nil {
+			if gerr != nil || existingOp == nil {
 				return nil, status.Error(codes.Unavailable, "failed to load idempotent operation")
 			}
-			return existingOp, nil
+			if cmdReq.MatchesRequestDigest(storedDigest, existingOp.Metadata.MessageIs(&iamv1.UpdateAccountMetadata{})) {
+				return existingOp, nil
+			}
+			replay, savedDigest = existingOp, storedDigest
 		}
 	}
+	digest, derr := u.externalIssuerCommandDigest(ctx, cmdReq, replay)
+	if replay != nil {
+		if derr != nil || digest != savedDigest {
+			return nil, status.Error(codes.AlreadyExists, workloadfed.ErrIdempotencyConflict.Error())
+		}
+		return replay, nil
+	}
+	if derr != nil {
+		return nil, mapWorkloadFedErr(derr)
+	}
+	cmdReq.RequestDigest = digest
 
 	// Create Operation BEFORE mutating issuer state so every committed change
 	// has a durable Operation identity (ADR-0006, FR-IAM-23).

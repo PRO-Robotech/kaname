@@ -18,9 +18,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -72,6 +74,7 @@ type siemReceiptWire struct {
 }
 
 type siemEventSummary struct {
+	Source          string `json:"source"`
 	EventID         string `json:"event_id"`
 	EventType       string `json:"event_type"`
 	TenantAccountID string `json:"tenant_account_id"`
@@ -81,9 +84,11 @@ type siemEventSummary struct {
 	ReceiptID       string `json:"receipt_id"`
 	ChecksumSHA256  string `json:"checksum_sha256"`
 	AcknowledgedAt  string `json:"acknowledged_at"`
+	payload         map[string]any
 }
 
 type persistedWALEntry struct {
+	Source          string         `json:"source"`
 	Sink            string         `json:"sink"`
 	Stream          string         `json:"stream"`
 	ReceiptID       string         `json:"receipt_id"`
@@ -93,7 +98,11 @@ type persistedWALEntry struct {
 	CreatedAt       string         `json:"created_at"`
 	Payload         map[string]any `json:"payload"`
 	ChecksumSHA256  string         `json:"checksum_sha256"`
-	AcknowledgedAt  string         `json:"acknowledged_at"`
+}
+
+type siemEventKey struct {
+	source  string
+	eventID string
 }
 
 type sinkStore struct {
@@ -103,15 +112,20 @@ type sinkStore struct {
 	stateDir            string
 	walFile             *os.File
 	mails               []mailMessage
-	siemByID            map[string]siemEventSummary
-	siemPayloadByID     map[string]map[string]any
-	siemOrder           []string
+	siemByID            map[siemEventKey]siemEventSummary
+	readerAccounts      map[[sha256.Size]byte]string
+	siemOrder           []siemEventKey
+	unsyncedWAL         []persistedWALEntry
+	unsyncedChecksums   map[siemEventKey]string
 	walRowsPersisted    int
 	reloadedFromDisk    int
 	redeliveredDedupHit int
 	siemRawSecretHit    int
 	siemFailNext        int
 	siemFailed503       int
+	siemFailSyncNext    int
+	siemFailedSync      int
+	siemConflicts       int
 	siemDropAckNext     int
 	siemDroppedAck      int
 	siemPartialAckNext  int
@@ -133,19 +147,21 @@ func openSinkStore(stateDir, sinkName, streamName string) (*sinkStore, error) {
 		streamName = "kaname-iam-audit-v1"
 	}
 	st := &sinkStore{
-		sinkName:        strings.TrimSpace(sinkName),
-		streamName:      strings.TrimSpace(streamName),
-		stateDir:        strings.TrimSpace(stateDir),
-		siemByID:        make(map[string]siemEventSummary),
-		siemPayloadByID: make(map[string]map[string]any),
+		sinkName:          strings.TrimSpace(sinkName),
+		streamName:        strings.TrimSpace(streamName),
+		stateDir:          strings.TrimSpace(stateDir),
+		siemByID:          make(map[siemEventKey]siemEventSummary),
+		readerAccounts:    make(map[[sha256.Size]byte]string),
+		unsyncedChecksums: make(map[siemEventKey]string),
 	}
 	if st.stateDir == "" {
-		return st, nil
+		return nil, fmt.Errorf("e2e-sink state directory is required for durable receipts")
 	}
 	if err := os.MkdirAll(st.stateDir, 0o750); err != nil { // #nosec G703 -- каталог состояния задан явным флагом --state-dir
 		return nil, fmt.Errorf("create e2e-sink state dir: %w", err)
 	}
 	walPath := filepath.Join(st.stateDir, "events.wal")
+	var recovered []persistedWALEntry
 	if raw, err := os.ReadFile(walPath); err == nil { // #nosec G304,G703 -- файл журнала WAL внутри каталога --state-dir
 		scanner := bufio.NewScanner(strings.NewReader(string(raw)))
 		scanner.Buffer(make([]byte, 64*1024), 4<<20)
@@ -158,24 +174,7 @@ func openSinkStore(stateDir, sinkName, streamName string) (*sinkStore, error) {
 			if uerr := json.Unmarshal([]byte(line), &entry); uerr != nil {
 				return nil, fmt.Errorf("decode persisted WAL line: %w", uerr)
 			}
-			st.walRowsPersisted++
-			st.reloadedFromDisk++
-			st.siemSeq++
-			if _, exists := st.siemByID[entry.EventID]; !exists {
-				st.siemByID[entry.EventID] = siemEventSummary{
-					EventID:         entry.EventID,
-					EventType:       entry.EventType,
-					TenantAccountID: entry.TenantAccountID,
-					CreatedAt:       entry.CreatedAt,
-					Sink:            entry.Sink,
-					Stream:          entry.Stream,
-					ReceiptID:       entry.ReceiptID,
-					ChecksumSHA256:  entry.ChecksumSHA256,
-					AcknowledgedAt:  entry.AcknowledgedAt,
-				}
-				st.siemPayloadByID[entry.EventID] = entry.Payload
-				st.siemOrder = append(st.siemOrder, entry.EventID)
-			}
+			recovered = append(recovered, entry)
 		}
 		if serr := scanner.Err(); serr != nil {
 			return nil, fmt.Errorf("scan persisted WAL: %w", serr)
@@ -187,7 +186,16 @@ func openSinkStore(stateDir, sinkName, streamName string) (*sinkStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open WAL for append: %w", err)
 	}
+	// An interrupted process can leave writes visible in the OS buffer. Confirm
+	// their durability before issuing any receipt from the recovered index.
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("sync recovered WAL: %w", err)
+	}
 	st.walFile = f
+	st.siemSeq = int64(len(recovered))
+	st.reloadedFromDisk = len(recovered)
+	st.publishSyncedEntries(recovered, time.Now().UTC().Format(time.RFC3339Nano))
 	return st, nil
 }
 
@@ -203,9 +211,14 @@ func (s *sinkStore) Close() error {
 	return err
 }
 
-// persistEventLocked durably appends an event to the WAL (if configured) and
-// deduplicates retries by event_id without writing a second WAL row. Caller must hold s.mu.
-func (s *sinkStore) persistEventLocked(ev siemEventWire, ackTimestamp string) (siemReceiptWire, bool, error) {
+const siemIntegrityConflict = "event_integrity_conflict"
+
+// appendEventLocked stages an event for the next fsync. Pending and durable
+// entries both reserve the event key, but only durable entries can be acknowledged.
+func (s *sinkStore) appendEventLocked(key siemEventKey, ev siemEventWire) (string, error) {
+	if err := auditdelivery.ValidatePayloadNoSecrets(ev.Payload); err != nil {
+		return "secret_material_blocked", nil
+	}
 	checksum, err := auditdelivery.ComputeEventFieldsChecksumSHA256(
 		ev.EventID,
 		ev.EventType,
@@ -214,70 +227,89 @@ func (s *sinkStore) persistEventLocked(ev siemEventWire, ackTimestamp string) (s
 		ev.Payload,
 	)
 	if err != nil {
-		return siemReceiptWire{}, false, err
+		return "", err
 	}
-	if existing, exists := s.siemByID[ev.EventID]; exists {
+	if ev.ChecksumSHA256 != "" && ev.ChecksumSHA256 != checksum {
+		return "event_checksum_mismatch", nil
+	}
+	existingChecksum, exists := s.unsyncedChecksums[key]
+	if durable, ok := s.siemByID[key]; ok {
+		existingChecksum, exists = durable.ChecksumSHA256, true
+	}
+	if exists {
+		if existingChecksum != checksum {
+			s.siemConflicts++
+			return siemIntegrityConflict, nil
+		}
 		s.redeliveredDedupHit++
-		return siemReceiptWire{
-			Sink:           existing.Sink,
-			Stream:         existing.Stream,
-			ReceiptID:      existing.ReceiptID,
-			ChecksumSHA256: existing.ChecksumSHA256,
-			AcknowledgedAt: existing.AcknowledgedAt,
-		}, false, nil
+		return "", nil
 	}
 
-	s.siemSeq++
-	receiptID := fmt.Sprintf("%s-%s-%06d", s.sinkName, s.streamName, s.siemSeq)
 	entry := persistedWALEntry{
+		Source:          key.source,
 		Sink:            s.sinkName,
 		Stream:          s.streamName,
-		ReceiptID:       receiptID,
+		ReceiptID:       fmt.Sprintf("%s-%s-%06d", s.sinkName, s.streamName, s.siemSeq+1),
 		EventID:         ev.EventID,
 		EventType:       ev.EventType,
 		TenantAccountID: ev.TenantAccountID,
 		CreatedAt:       ev.CreatedAt,
 		Payload:         ev.Payload,
 		ChecksumSHA256:  checksum,
-		AcknowledgedAt:  ackTimestamp,
 	}
-	if s.walFile != nil {
-		encoded, merr := json.Marshal(entry)
-		if merr != nil {
-			return siemReceiptWire{}, false, fmt.Errorf("marshal WAL entry: %w", merr)
+	encoded, err := json.Marshal(entry)
+	if err != nil {
+		return "", fmt.Errorf("marshal WAL entry: %w", err)
+	}
+	if _, err := s.walFile.Write(append(encoded, '\n')); err != nil {
+		return "", fmt.Errorf("write WAL entry: %w", err)
+	}
+	s.siemSeq++
+	s.unsyncedWAL = append(s.unsyncedWAL, entry)
+	s.unsyncedChecksums[key] = checksum
+	return "", nil
+}
+
+func (s *sinkStore) publishSyncedEntries(entries []persistedWALEntry, acknowledgedAt string) {
+	s.walRowsPersisted += len(entries)
+	for _, entry := range entries {
+		key := siemEventKey{source: entry.Source, eventID: entry.EventID}
+		if _, exists := s.siemByID[key]; exists {
+			continue
 		}
-		if _, werr := s.walFile.Write(append(encoded, '\n')); werr != nil {
-			return siemReceiptWire{}, false, fmt.Errorf("write WAL entry: %w", werr)
+		s.siemByID[key] = siemEventSummary{
+			Source:          entry.Source,
+			EventID:         entry.EventID,
+			EventType:       entry.EventType,
+			TenantAccountID: entry.TenantAccountID,
+			CreatedAt:       entry.CreatedAt,
+			Sink:            entry.Sink,
+			Stream:          entry.Stream,
+			ReceiptID:       entry.ReceiptID,
+			ChecksumSHA256:  entry.ChecksumSHA256,
+			AcknowledgedAt:  acknowledgedAt,
+			payload:         entry.Payload,
 		}
+		s.siemOrder = append(s.siemOrder, key)
 	}
-	s.walRowsPersisted++
-	s.siemByID[ev.EventID] = siemEventSummary{
-		EventID:         entry.EventID,
-		EventType:       entry.EventType,
-		TenantAccountID: entry.TenantAccountID,
-		CreatedAt:       entry.CreatedAt,
-		Sink:            entry.Sink,
-		Stream:          entry.Stream,
-		ReceiptID:       entry.ReceiptID,
-		ChecksumSHA256:  entry.ChecksumSHA256,
-		AcknowledgedAt:  entry.AcknowledgedAt,
-	}
-	s.siemPayloadByID[ev.EventID] = ev.Payload
-	s.siemOrder = append(s.siemOrder, ev.EventID)
-	return siemReceiptWire{
-		Sink:           entry.Sink,
-		Stream:         entry.Stream,
-		ReceiptID:      entry.ReceiptID,
-		ChecksumSHA256: entry.ChecksumSHA256,
-		AcknowledgedAt: entry.AcknowledgedAt,
-	}, true, nil
 }
 
 func (s *sinkStore) syncWALLocked() error {
-	if s.walFile == nil {
+	if len(s.unsyncedWAL) == 0 {
 		return nil
 	}
-	return s.walFile.Sync()
+	if s.siemFailSyncNext > 0 {
+		s.siemFailSyncNext--
+		s.siemFailedSync++
+		return fmt.Errorf("injected WAL sync failure")
+	}
+	if err := s.walFile.Sync(); err != nil {
+		return err
+	}
+	s.publishSyncedEntries(s.unsyncedWAL, time.Now().UTC().Format(time.RFC3339Nano))
+	s.unsyncedWAL = s.unsyncedWAL[:0]
+	clear(s.unsyncedChecksums)
+	return nil
 }
 
 func main() {
@@ -476,6 +508,26 @@ func extractVerificationCode(data string) string {
 
 func newSIEMHandler(store *sinkStore) http.Handler {
 	mux := http.NewServeMux()
+	// This read surface is distinct from the test operator's control port.
+	mux.HandleFunc("GET /v1/siem/events", func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || token == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		store.mu.Lock()
+		account, ok := store.readerAccounts[sha256.Sum256([]byte(token))]
+		store.mu.Unlock()
+		if !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if requested := r.URL.Query().Get("tenant_account_id"); requested != "" && requested != account {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		store.writeSIEMEvents(w, account, true)
+	})
 	mux.HandleFunc("/v1/siem/batches", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -507,35 +559,53 @@ func newSIEMHandler(store *sinkStore) http.Handler {
 			store.siemRawSecretHit++
 		}
 
-		ackTimestamp := time.Now().UTC().Format(time.RFC3339Nano)
+		lostAck := store.siemDropAckNext > 0
+		partialAck := !lostAck && store.siemPartialAckNext > 0
+		if partialAck {
+			store.siemPartialAckNext--
+			store.siemPartialAcked++
+		}
 
-		// Lost ACK fault: durably persist and fsync all events to disk, then drop
-		// the TCP connection / return 502 BEFORE returning receipts to the shipper.
-		if store.siemDropAckNext > 0 {
+		corruptReceipt := !lostAck && store.siemCorruptNext > 0
+		if corruptReceipt {
+			store.siemCorruptNext--
+			store.siemCorrupted++
+		}
+
+		source := strings.TrimSpace(r.Header.Get("X-Source-Cluster"))
+		accepted := make([]siemEventKey, 0, len(batch.Events))
+		rejected := make(map[string]string)
+		for i, ev := range batch.Events {
+			if partialAck && i%2 == 1 {
+				rejected[ev.EventID] = "transient_shard_busy"
+				continue
+			}
+			key := siemEventKey{source: source, eventID: ev.EventID}
+			reason, err := store.appendEventLocked(key, ev)
+			if err != nil {
+				store.mu.Unlock()
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if reason != "" {
+				rejected[ev.EventID] = reason
+				continue
+			}
+			accepted = append(accepted, key)
+		}
+		// Retry fsync even if every accepted event was already staged by an
+		// earlier request whose fsync failed.
+		if err := store.syncWALLocked(); err != nil {
+			store.mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if lostAck {
 			store.siemDropAckNext--
 			store.siemDroppedAck++
-			var wroteAny bool
-			for _, ev := range batch.Events {
-				_, wrote, perr := store.persistEventLocked(ev, ackTimestamp)
-				if perr != nil {
-					store.mu.Unlock()
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-				if wrote {
-					wroteAny = true
-				}
-			}
-			if wroteAny {
-				if serr := store.syncWALLocked(); serr != nil {
-					store.mu.Unlock()
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-			}
 			store.mu.Unlock()
 			if hj, ok := w.(http.Hijacker); ok {
-				if conn, _, herr := hj.Hijack(); herr == nil {
+				if conn, _, err := hj.Hijack(); err == nil {
 					_ = conn.Close()
 					return
 				}
@@ -544,49 +614,24 @@ func newSIEMHandler(store *sinkStore) http.Handler {
 			return
 		}
 
-		partialAck := false
-		if store.siemPartialAckNext > 0 {
-			store.siemPartialAckNext--
-			store.siemPartialAcked++
-			partialAck = true
-		}
-
-		corruptReceipt := false
-		if store.siemCorruptNext > 0 {
-			store.siemCorruptNext--
-			store.siemCorrupted++
-			corruptReceipt = true
-		}
-
-		receipts := make(map[string]siemReceiptWire, len(batch.Events))
-		rejected := make(map[string]string)
-		var wroteAny bool
-		for i, ev := range batch.Events {
-			if partialAck && i%2 == 1 {
-				rejected[ev.EventID] = "transient_shard_busy"
+		receipts := make(map[string]siemReceiptWire, len(accepted))
+		for _, key := range accepted {
+			if _, failed := rejected[key.eventID]; failed {
 				continue
 			}
-			rcpt, wrote, perr := store.persistEventLocked(ev, ackTimestamp)
-			if perr != nil {
-				store.mu.Unlock()
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			if wrote {
-				wroteAny = true
+			ev := store.siemByID[key]
+			rcpt := siemReceiptWire{
+				Sink:           ev.Sink,
+				Stream:         ev.Stream,
+				ReceiptID:      ev.ReceiptID,
+				ChecksumSHA256: ev.ChecksumSHA256,
+				AcknowledgedAt: ev.AcknowledgedAt,
 			}
 			if corruptReceipt {
 				rcpt.AcknowledgedAt = fmt.Sprintf("rcpt-%d", store.siemSeq)
 				rcpt.ChecksumSHA256 = "corrupted"
 			}
-			receipts[ev.EventID] = rcpt
-		}
-		if wroteAny {
-			if serr := store.syncWALLocked(); serr != nil {
-				store.mu.Unlock()
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
+			receipts[key.eventID] = rcpt
 		}
 		store.siemBatchesOK++
 		store.mu.Unlock()
@@ -658,6 +703,27 @@ func parsePositiveN(r *http.Request) int {
 
 func newControlHandler(store *sinkStore) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /siem/readers", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			AccountID string `json:"tenant_account_id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&request); err != nil || strings.TrimSpace(request.AccountID) == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		secret := make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		token := hex.EncodeToString(secret)
+		store.mu.Lock()
+		store.readerAccounts[sha256.Sum256([]byte(token))] = request.AccountID
+		store.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]string{"reader_token": token})
+	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
@@ -696,6 +762,18 @@ func newControlHandler(store *sinkStore) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"armed_failures": n})
 	})
+	mux.HandleFunc("/siem/fail-sync-next", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		n := parsePositiveN(r)
+		store.mu.Lock()
+		store.siemFailSyncNext += n
+		store.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"armed_sync_failures": n})
+	})
 	mux.HandleFunc("/siem/drop-ack-next", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -733,23 +811,7 @@ func newControlHandler(store *sinkStore) http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]any{"armed_corrupt_receipts": n})
 	})
 	mux.HandleFunc("/siem/events", func(w http.ResponseWriter, r *http.Request) {
-		tenantFilter := strings.TrimSpace(r.URL.Query().Get("tenant_account_id"))
-		store.mu.Lock()
-		var out []siemEventSummary
-		for _, id := range store.siemOrder {
-			ev := store.siemByID[id]
-			if tenantFilter != "" && ev.TenantAccountID != tenantFilter {
-				continue
-			}
-			out = append(out, ev)
-		}
-		store.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"tenant_account_id": tenantFilter,
-			"count":             len(out),
-			"events":            out,
-		})
+		store.writeSIEMEvents(w, strings.TrimSpace(r.URL.Query().Get("tenant_account_id")), false)
 	})
 	mux.HandleFunc("/siem/stats", func(w http.ResponseWriter, _ *http.Request) {
 		store.mu.Lock()
@@ -769,6 +831,9 @@ func newControlHandler(store *sinkStore) http.Handler {
 			"redelivered_dedup_hits":  store.redeliveredDedupHit,
 			"batches_ok":              store.siemBatchesOK,
 			"failed_503_count":        store.siemFailed503,
+			"failed_sync_count":       store.siemFailedSync,
+			"unsynced_wal_rows":       len(store.unsyncedWAL),
+			"integrity_conflicts":     store.siemConflicts,
 			"dropped_ack_count":       store.siemDroppedAck,
 			"partial_ack_count":       store.siemPartialAcked,
 			"corrupted_receipt_count": store.siemCorrupted,
@@ -787,6 +852,28 @@ func newControlHandler(store *sinkStore) http.Handler {
 		})
 	})
 	return mux
+}
+
+func (s *sinkStore) writeSIEMEvents(w http.ResponseWriter, account string, includePayload bool) {
+	type readEvent struct {
+		siemEventSummary
+		Payload map[string]any `json:"payload,omitempty"`
+	}
+	s.mu.Lock()
+	var events []readEvent
+	for _, key := range s.siemOrder {
+		event := s.siemByID[key]
+		if account == "" || event.TenantAccountID == account {
+			result := readEvent{siemEventSummary: event}
+			if includePayload {
+				result.Payload = event.payload
+			}
+			events = append(events, result)
+		}
+	}
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"tenant_account_id": account, "count": len(events), "events": events})
 }
 
 func runControlHTTP(addr string, store *sinkStore) error {
