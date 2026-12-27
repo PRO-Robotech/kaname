@@ -12,9 +12,7 @@
 //
 // # Часы — вход, а не окружение
 //
-// Обе половины окна отзыва (до истечения кеша и после) наблюдаются
-// детерминированно, а не выжидаются: без управляемых часов KAN-REV-04 был бы
-// пробой, чей исход зависит от загрузки машины.
+// Срок JWT и срок снимка ключей проверяются на управляемых часах.
 package presentedcred_test
 
 import (
@@ -225,13 +223,11 @@ func (s *stubKeys) set(keys ...domain.PublishedKey) {
 	s.keys = keys
 }
 
-// stubRevocations — авторитет отзыва с управляемым числом обращений: без счёта
-// «кеш держит» неотличимо от «читателя отзыва нет вовсе».
+// stubRevocations — управляемый авторитет отзыва.
 type stubRevocations struct {
 	mu     sync.Mutex
 	before map[string]time.Time
 	err    error
-	asked  int
 
 	// families — ответ о семействе выпуска по идентификатору: true — семейство
 	// отозвано либо снято. Нет ключа — выпуск семейству не принадлежит.
@@ -298,7 +294,6 @@ func (s *stubRevocations) revokeFamily(jti string) {
 func (s *stubRevocations) RevokedBefore(_ context.Context, subject string) (time.Time, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.asked++
 	if s.err != nil {
 		return time.Time{}, false, s.err
 	}
@@ -313,12 +308,6 @@ func (s *stubRevocations) revoke(subject string, at time.Time) {
 		s.before = map[string]time.Time{}
 	}
 	s.before[subject] = at
-}
-
-func (s *stubRevocations) askedTimes() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.asked
 }
 
 // testClock — управляемые часы.

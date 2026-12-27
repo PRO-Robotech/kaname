@@ -5,7 +5,7 @@
 // выпуск ОТОЗВАННОГО СЕМЕЙСТВА (kaname#319, решение К10 вариант А; приёмка
 // LINE-A-1, сценарии 01 и 21).
 //
-// Отзыв семейства действует и при попадании в кеш отсечек.
+// Отзыв семейства действует при следующем предъявлении.
 package presentedcred_test
 
 import (
@@ -24,12 +24,11 @@ func TestActiveActiveFamilyRevocationAtWarmReader(t *testing.T) {
 			name = "unavailable"
 		}
 		t.Run(name, func(t *testing.T) {
-			s := newStand(t, withCacheTTL(30*time.Second))
+			s := newStand(t)
 			raw := s.good(t)
 			if _, _, err := s.present(t, raw); err != nil {
 				t.Fatalf("initial read: %v", err)
 			}
-			asked := s.revs.askedTimes()
 			if lost {
 				s.revs.familyErr = errors.New("family lookup unavailable")
 			} else {
@@ -37,12 +36,9 @@ func TestActiveActiveFamilyRevocationAtWarmReader(t *testing.T) {
 			}
 			// No clock advance, local invalidation or notification.
 			if _, _, err := s.present(t, raw); err == nil {
-				t.Fatal("cached cutoff allowed a family without a current positive verdict")
+				t.Fatal("reader allowed a family without a current positive verdict")
 			} else {
 				assertSingleRefusal(t, err)
-			}
-			if s.revs.askedTimes() != asked {
-				t.Fatal("the independent cutoff cache was bypassed")
 			}
 			if (s.reader.Stats().Unavailable > 0) != lost {
 				t.Fatal("a committed family revocation must differ from a failed read")

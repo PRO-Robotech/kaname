@@ -24,12 +24,8 @@
 //
 // Контроль, действующий на выдаче и не действующий на предъявлении, отзывом не
 // является: он лишь не выдаёт нового, а предъявленное продолжает проходить до
-// истечения срока. Это состояние НЕ СХОДИТСЯ САМО, и окно отзыва равнялось бы
-// сроку токена. Окно кеша ограничивает только отсечки по ключам человека.
-// Принадлежность выпуска живому семейству сверяется на каждом предъявлении.
-//
-// Отрицательный вердикт не кешируется: восстановленный доступ не ждёт истечения
-// записи.
+// истечения срока. Каждое предъявление проверяется по общему авторитету
+// отзыва, чтобы любая реплика учитывала уже зафиксированные изменения.
 //
 // # Отказ ОДИН
 //
@@ -45,8 +41,6 @@ package presentedcred
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -98,8 +92,6 @@ const RefusalMessage = "credential is not accepted"
 // хранилищу. Спрашивать его на каждом предъявлении значило бы отдать
 // неаутентифицированному вызывающему усиление один-к-одному в базу: мусор в
 // предъявителе стоил бы запроса ДО того, как выяснится, что подпись негодна.
-// Кеш вердикта отзыва от этого не защищает — он стоит ниже по потоку и
-// персонален.
 //
 // # Почему именно столько
 //
@@ -121,13 +113,6 @@ const keySetTTL = 30 * time.Second
 // от которого снимок и заводится. Отсюда собственный, много меньший интервал.
 const forcedRefreshInterval = time.Second
 
-// maxCachedVerdicts — потолок числа закешированных положительных вердиктов.
-//
-// Кеш ключуется предъявленным материалом, то есть его наполняет ВЫЗЫВАЮЩИЙ.
-// Без потолка неограниченный рост был бы способом занять память процесса
-// предъявлениями, каждое из которых по отдельности законно.
-const maxCachedVerdicts = 4096
-
 // Отказы ПОСТРОЕНИЯ. Каждый отдельный: неполная настройка означает читателя,
 // который либо принимает лишнее, либо не принимает ничего, — и узналось бы это
 // на первом запросе.
@@ -148,8 +133,7 @@ var (
 	// ErrRevocationsRequired — без авторитета отзыва контроль действовал бы
 	// только на выдаче.
 	ErrRevocationsRequired = errors.New("presentedcred: no revocation authority is wired")
-	// ErrCacheTTLRequired — срок кеша И ЕСТЬ окно отзыва. Величина, которую
-	// построение подставляет молча, предметом стража быть не может.
+	// ErrCacheTTLRequired сохраняет проверку настройки для смешанных версий.
 	ErrCacheTTLRequired = errors.New("presentedcred: the revocation cache lifetime is not declared")
 )
 
@@ -163,8 +147,7 @@ type KeySetSource interface {
 }
 
 // RevocationReader — хранилище отзыва: отсечки по ключам и принадлежность
-// выпуска семейству. Порт правила, а не своя копия: ответ о семействе приходит
-// тем же вопросом к тому же правилу, с тем же окном кеша (kaname#319).
+// выпуска семейству. Обе части оценивает общее правило tokenrevocation.Revoked.
 type RevocationReader = tokenrevocation.Reader
 
 // Config — настройка читателя. Обязательные ограничения JWT проверяет New;
@@ -186,12 +169,10 @@ type Config struct {
 	Keys KeySetSource
 	// Revocations — авторитет отзыва.
 	Revocations RevocationReader
-	// RevocationCacheTTL — срок кеша положительного ответа по отсечкам
-	// человека. Отзыв семейства и отключение машины проверяются сразу.
+	// RevocationCacheTTL — обязательная настройка для совместимости со старыми
+	// репликами. Этот читатель проверяет отзыв при каждом предъявлении.
 	RevocationCacheTTL time.Duration
-	// Clock — источник времени. Передаётся, а не берётся из окружения: без
-	// этого обе половины окна отзыва наблюдаются выжиданием, а не
-	// детерминированно.
+	// Clock — источник времени для проверки JWT и срока снимка ключей.
 	Clock func() time.Time
 	// Logger — журнал ОПЕРАТОРА: сюда уходит причина отказа, которой нет в
 	// ответе предъявителю.
@@ -229,9 +210,6 @@ type Reader struct {
 	accepted    atomic.Uint64
 	refused     atomic.Uint64
 	unavailable atomic.Uint64
-
-	mu    sync.Mutex
-	cache map[string]time.Time
 
 	keyMu       sync.Mutex
 	keys        map[string]domain.PublishedKey
@@ -276,7 +254,7 @@ func New(cfg Config) (*Reader, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Reader{cfg: cfg, logger: logger, now: now, cache: map[string]time.Time{}}, nil
+	return &Reader{cfg: cfg, logger: logger, now: now}, nil
 }
 
 // Stats возвращает величины по исходам.
@@ -568,7 +546,7 @@ func (r *Reader) verify(ctx context.Context, raw string) (verified, error) {
 		return verified{}, r.refuse("token type is not the one this surface accepts")
 	}
 
-	revoked, err := r.revoked(ctx, raw, claims)
+	revoked, err := tokenrevocation.Revoked(ctx, r.cfg.Revocations, claims)
 	if err != nil {
 		return verified{}, r.unavail("revocation authority", err)
 	}
@@ -636,72 +614,6 @@ func (r *Reader) keySnapshot(ctx context.Context, forced bool) (map[string]domai
 	r.keys, r.keysTakenAt = byKID, now
 	r.keyMu.Unlock()
 	return byKID, nil
-}
-
-// revoked отвечает, отозван ли токен, с коротким кешем ПОЛОЖИТЕЛЬНОГО вердикта.
-//
-// Кеш хранит положительный ответ по отсечкам. Состояние семейства общее
-// для всех реплик и может измениться при завершении сессии на любой из них.
-func (r *Reader) revoked(ctx context.Context, raw string, claims jwt.MapClaims) (bool, error) {
-	// Отключение машины должно вступать в силу на всех репликах сразу
-	// после фиксации. Сохранённое до этой транзакции решение уже устарело.
-	if claims[domain.ClaimPrincipalType] == string(domain.SubjectTypeServiceAccount) {
-		return tokenrevocation.Revoked(ctx, r.cfg.Revocations, claims)
-	}
-	key := verdictKey(raw)
-	now := r.now()
-
-	r.mu.Lock()
-	until, cached := r.cache[key]
-	if cached && now.Before(until) {
-		r.mu.Unlock()
-		// A notification can be lost and another replica can commit a
-		// logout while this reader holds a fresh cutoff entry. Use the same
-		// family rule as a cold read, outside the cache mutex.
-		jti, _ := claims["jti"].(string)
-		return tokenrevocation.FamilyRevoked(ctx, r.cfg.Revocations, jti)
-	}
-	if cached {
-		delete(r.cache, key)
-	}
-	r.mu.Unlock()
-
-	revoked, err := tokenrevocation.Revoked(ctx, r.cfg.Revocations, claims)
-	if err != nil {
-		return false, err
-	}
-	if revoked {
-		return true, nil
-	}
-
-	r.mu.Lock()
-	if len(r.cache) >= maxCachedVerdicts {
-		// Обход карты стоит O(n) под общим замком, поэтому платится ТОЛЬКО у
-		// потолка, а не на каждом промахе: промах — это каждое первое
-		// предъявление токена, и обход на нём сериализовал бы весь
-		// предъявленный трафик за одним замком.
-		r.pruneLocked(now)
-	}
-	r.cache[key] = now.Add(r.cfg.RevocationCacheTTL)
-	r.mu.Unlock()
-	return false, nil
-}
-
-// pruneLocked снимает истёкшие записи и, если потолок всё равно достигнут,
-// очищает кеш целиком.
-//
-// Полная очистка при переполнении выбрана намеренно: она стоит одного
-// обращения к авторитету на каждый живой токен и не заводит второго правила
-// вытеснения, чья редкая ветка никогда не была бы исполнена в пробе.
-func (r *Reader) pruneLocked(now time.Time) {
-	for k, until := range r.cache {
-		if !now.Before(until) {
-			delete(r.cache, k)
-		}
-	}
-	if len(r.cache) >= maxCachedVerdicts {
-		clear(r.cache)
-	}
 }
 
 // refuse — ЕДИНСТВЕННЫЙ производитель отказа аутентификации.
@@ -836,14 +748,6 @@ func principalFrom(claims jwt.MapClaims) (operations.Principal, bool) {
 		display = pID
 	}
 	return operations.Principal{Type: pType, ID: pID, DisplayName: display}, true
-}
-
-// verdictKey — ключ кеша вердикта. Хеш, а не сам материал: закешированное
-// попадает в дампы памяти и в отладочную печать, и предъявленное удостоверение
-// там быть не должно.
-func verdictKey(raw string) string {
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:])
 }
 
 // wrappedStream подменяет контекст стрима на тот, в котором назван вызывающий.

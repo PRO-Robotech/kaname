@@ -7,14 +7,9 @@
 //
 // # Почему каждая величина здесь обязательна, а не «по умолчанию»
 //
-// Все три невидимы на положительном пути. Незаданный адресат означает «любой»:
-// токен, выпущенный для другой поверхности, проходил бы здесь. Незаданный срок
-// кеша означает окно отзыва, о котором никто не решал, — а окно И ЕСТЬ этот
-// срок. Выключенный приём на посадке, где иного способа назваться нет, означает
-// установку, которой арендатор не может позвать ни одного из публичных RPC.
-//
-// Ни одно из трёх состояний не проявляется отказом: процесс поднимается, запрос
-// приходит, отказ выглядит честным — и защиты либо возможности при этом нет.
+// Адресат ограничивает приём токенами этой поверхности. Включённый приём даёт
+// арендатору возможность вызывать публичные RPC. Срок кеша требуется для
+// совместимости конфигурации при обновлении и откате.
 //
 // # Асимметрия цены
 //
@@ -44,32 +39,15 @@ type PresentedCredentialConfig struct {
 	// здесь не годится: адресат и тип суть свойства поверхности предъявления,
 	// а не издателя.
 	Audience string `mapstructure:"audience"`
-	// RevocationCacheTTL — срок кеша ПОЛОЖИТЕЛЬНОГО вердикта об отзыве.
-	//
-	// Он же ОБЪЯВЛЕННОЕ ОКНО ОТЗЫВА: столько времени субъект с отобранным
-	// правом продолжает проходить. Величина оператора, а не платформы, —
-	// поэтому объявляется, а не подставляется: величина, которую построение
-	// подставляет молча, предметом стража быть не может, он зелен при любом
-	// входе.
+	// RevocationCacheTTL — окно кеширования предыдущих версий. Сохраняется
+	// для обновления и отката. Текущий читатель проверяет отзыв при каждом
+	// предъявлении.
 	RevocationCacheTTL time.Duration `mapstructure:"revocation-cache-ttl"`
 }
 
-// revocationWindowCeiling ВЫЧИСЛЯЕТ потолок окна отзыва, а не выбирает его.
-//
-// Окно, дотягивающее до срока выпускаемого токена, окном быть перестаёт:
-// отозванное удостоверение истекло бы раньше, чем кеш о нём забыл, и чтение
-// отзыва на предъявлении стало бы неотличимо от его отсутствия. Причём
-// неотличимо МОЛЧА: ряд «отвергнуто» не вырос бы, потому что токены истекают
-// сами.
-//
-// Прежняя редакция сравнивала окно с константой, а обоснованием называла срок
-// токена — то есть проверяла НЕ ТУ величину, которую объясняла. Оператор,
-// объявивший короткий срок токена, проходил страж и получал ровно то состояние,
-// которое обоснование описывает как невозможное.
-//
-// Величина берётся у того, кто её объявляет: срок выпускаемого токена — ручка
-// оператора; при выключенном эндпоинте выдачи её нет, и тогда границей служит
-// объявленный платформой потолок срока токена.
+// revocationWindowCeiling сохраняет ограничение прежних версий: срок кеша
+// должен быть короче срока токена. При выключенном эндпоинте выдачи границей
+// служит платформенный потолок срока токена.
 func revocationWindowCeiling(tokenTTL time.Duration) time.Duration {
 	if tokenTTL > 0 {
 		return tokenTTL
@@ -110,16 +88,11 @@ func (c PresentedCredentialConfig) Validate(signing TokenSigningConfig, tokenTTL
 	switch {
 	case c.RevocationCacheTTL <= 0:
 		errs = multierr.Append(errs, fmt.Errorf(
-			"authn.presented-credential.revocation-cache-ttl is not declared — this value IS the "+
-				"revocation window: for that long a subject whose access was taken away keeps "+
-				"passing. Refusing to start rather than choosing that window on the operator's behalf"))
+			"authn.presented-credential.revocation-cache-ttl is not declared (required for compatibility with earlier versions)"))
 	case c.RevocationCacheTTL >= revocationWindowCeiling(tokenTTL):
 		errs = multierr.Append(errs, fmt.Errorf(
 			"authn.presented-credential.revocation-cache-ttl %s reaches the lifetime of the tokens "+
-				"it covers (%s) — a window that wide stops being a window: the revoked credential "+
-				"would expire before the cache forgot it, and reading revocation on presentation "+
-				"would be indistinguishable from not reading it at all, silently (the refusal "+
-				"counter would not grow, because the tokens expire on their own)",
+				"it covers (%s). Earlier versions require the cache window to be shorter than the token lifetime",
 			c.RevocationCacheTTL, revocationWindowCeiling(tokenTTL)))
 	}
 	return errs
