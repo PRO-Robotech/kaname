@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Пересчёт проектной привязки при подтверждении приглашения
 
-Редакция 2 от 28 декабря 2026 года. Статическая форма DRAFT.
+Редакция 3 от 28 декабря 2026 года. Статическая форма DRAFT.
 Область [kaname#1287](https://github.com/PRO-Robotech/kaname/issues/1287),
 [kaname#1262](https://github.com/PRO-Robotech/kaname/issues/1262) и
 [kaname#1282](https://github.com/PRO-Robotech/kaname/issues/1282).
@@ -15,6 +15,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `f95f516cf1000eb25715d3ea28c2ff986bf8e1b8b9674bba13a3bb4f0c6f4048`
 на доработку `CHANGES_REQUESTED`. Запись круга в воркспейсе —
 `docs/specs/reviews/active-active-binding-invite-confirmation/f95f516cf1000eb25715d3ea28c2ff986bf8e1b8b9674bba13a3bb4f0c6f4048.yaml`.
+
+[Ревью редакции 2](../../changes/kn-1282/reviews/acceptance/f70958fb472a23d8d453f4514fc974dff334789d9d222a972196a5348f56b56a.yaml)
+вернуло `CHANGES_REQUESTED`. Редакция 3 уточняет проверку полного прохода
+после переноса и условия допуска к первому Down в I06. Замечания R2-B1
+и R2-B2 к I05 и I07 остаются открытыми. Для приёмки требуется
+независимая проверка новой редакции и выполнение всех сценариев.
 
 #1287 охватывает подтверждение приглашения и его влияние на пересчёт проектной
 привязки, включая обновление и восстановление. Смена адреса, изменения групп
@@ -173,7 +179,13 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   (`20261227065900`) и 199. До первого Down из 199 обязательны три снимка
   именно этой установки. Снимок функций подтверждения, снимок функции
   проверки аккаунта на 198 и её снимок на 199. При отсутствии любого
-  Down не начинается. После Down и Up проверяются сохранённый v3,
+  Down не начинается. На той же фикстуре выполнить четыре отдельных
+  прогона. С полным комплектом должно быть ровно четыре вызова Down,
+  остаются первые 195 миграций. Затем по одному исключить снимки
+  `confirmation`, `certificate` и `previous-certificate`. В каждом
+  из трёх случаев обязательны отказ до первого вызова, все 199 версий
+  и точное совпадение истории с исходной. На Kind после Down и Up
+  проверяются сохранённый v3,
   каталог v4 и функций проверки аккаунта, журнал миграций и долг очереди.
 - Дано логическое восстановление фикстуры C07 в новом кластере `external`
   с новыми OID ролей. Владелец восстановленного аккаунта вызывает
@@ -203,6 +215,24 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   с ненулевым числом проверенных привязок. Все проверенные привязки
   пересчитаны, отложенных и ошибочных результатов нет. Kind наблюдает
   этот проход после восстановления и до приглашения в аккаунт C07.
+  На восстановленной БД до запуска API зафиксировать ID перенесённого
+  прохода. Для первого нового `startup` или `periodic` после включения
+  наблюдения получить отдельный эталон в снимке планирования до первой
+  вставки в очередь. В него входят все ACTIVE из `access_bindings`,
+  для каждого ID ожидается `coalesce(requested, 0) + 1`. Источниками
+  эталона служат состояние привязок и прежние поколения очереди.
+  Состав и результаты обхода сверяются с эталоном независимо от
+  итоговых счётчиков процесса.
+- Требуется непустое точное совпадение множества пар, размера и отпечатка
+  набора ID с планом, переписью и отчётом одного нового `pass_id`.
+  На каждую пару нужна отметка `converged` и квитанция в той же транзакции
+  по `xmin`. При объединении поколений границы квитанции должны включать
+  именно ожидаемое поколение. Захват работы происходит после планирования
+  либо одновременно с ним. Окончание, квитанция и итоговый отчёт относятся
+  к этому проходу. Отдельно на том же снимке проверяются шесть отказов
+  при пропуске ID с согласованно уменьшенными счётчиками, замене ID,
+  другом поколении, отсутствии квитанции, старой квитанции и старом отчёте.
+  Меняются только входы проверки при чтении.
 - После активации отдельный запрос пересчёта возвращает новый набор пар
   ID проектной привязки и поколения. Каждая пара подтверждается единственной
   согласованной квитанцией завершения и наблюдения на восстановленном pod.
@@ -252,7 +282,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## Сценарий → производитель
 
-Ниже перечислены проверки редакции 2 и соответствующие им фикстуры.
+Ниже перечислены проверки редакции 3 и соответствующие им фикстуры.
 Для зачёта нужны результаты исполнения на том же SHA, что и опубликованные
 тесты. Отдельные локальные запуски не подтверждают прохождение CI.
 
@@ -269,7 +299,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 | I03 | [Пробы проектного пересчёта] `TestBindingProjectInviteConfirmationV3/fresh_registration_and_confirmation`, `TestBindingProjectInviteConfirmationV4/fresh_registration_and_confirmation`, `TestBindingProjectInviteConfirmationV4/active_confirmation_during_journal_maintenance` и `TestBindingProjectInviteConfirmationV4/independent_confirmation_budget`. [Проба бюджета] `probeVerificationCost` и отдельные прогоны `TestBindingProjectInviteConfirmationV4/confirmation_limit/{exact,one_row_short,one_read_short}` | Под удерживаемыми блокировками проверяются 14/23 и завершение обычного подтверждения до снятия блокировки. Для активации проверяются стоимость 41/35, успех SQL на границе и два отказа `54000` внутри точек сохранения. Каждый вызов пробы, включая успешный, откатывается до точки сохранения. В трёх отдельных прогонах лимит задаётся при фактическом вызове в транзакции применения. При 41/35 проверяется единственное подтверждение поколения. При 40/35 и 41/34 проверяются `54000`, отсутствие применения и ACK и сохранение задолженности того же поколения. Затем эта же работа доводится до одного ACK со штатным лимитом |
 | I04 | [Пробы проектного пересчёта] `TestBindingProjectInviteConfirmationV4/invite_activation/same_home_pair` и `TestBindingProjectInviteConfirmationV4/invite_activation/mixed_registration_and_account_create`. Вход строят два `prepareProjectInvite` либо приглашение, регистрация и `Account.Create` | Проверены приращения, счётчики снимков и применений, версия v4, `requested/completed`, ID, новое поколение и токен другого исполнителя. `checkProjectBirthDecision` предъявляет права и по одному отказу и аудиту на проект |
 | I05 | [Пробы проектного пересчёта] `TestBindingProjectInviteConfirmationV4/invite_activation/home_dependency` и `TestBindingProjectInviteConfirmationV4/invite_activation/changed_binding_dependency`. Посев отдельной домашней области и проектной привязки, затем штатный `updateProjectBirthBinding` во втором случае | Проверены совпадение домашней области и изменение существующей привязки. `verificationAssertUnapplied` у второго барьера и `sweep.finish` подтверждают два снимка и одно применение. Проверяются `requested=completed`, права и аудит |
-| I06 | `cnpg` — [`pg-mixed.sh`](../../../operator/test/kind/pg-mixed.sh) `pg_verify_mixed_version` и [`pg-invitation.sh`](../../../operator/test/kind/pg-invitation.sh) `pg_invitation_up_binding_suffix`, `pg_invitation_down_suffix`. `external` — [`pg-restore.sh`](../../../operator/test/kind/pg-restore.sh) и `pg_invitation_restored_account` | В `cnpg` маркер C08 связывает новую и предыдущую сборки с фактическими v3/v4 на общей схеме. Маркеры I04 фиксируют отменённый откат, миграционное обновление и Down/Up. В `external` восстанавливается аккаунт C07, `pg_restore_binding_census` проверяет ненулевой завершённый P8. I05 подтверждает штатную активацию после переноса, I06 связывает четыре координаты с SQL и новой квитанцией v4 после активации |
+| I06 | `cnpg` — [`pg-mixed.sh`](../../../operator/test/kind/pg-mixed.sh) `pg_verify_mixed_version` и [`pg-invitation.sh`](../../../operator/test/kind/pg-invitation.sh) `pg_invitation_up_binding_suffix`, `pg_invitation_down_suffix`. `external` — [`pg-restore.sh`](../../../operator/test/kind/pg-restore.sh) и `pg_invitation_restored_account` | В `cnpg` маркер C08 связывает новую и предыдущую сборки с фактическими v3/v4 на общей схеме. Маркеры I04 фиксируют отменённый откат, миграционное обновление и Down/Up. [Проверка снимков](../../../operator/test/kind/pg-invitation-test.sh) отдельно подтверждает полный комплект и три отказа до первого Down. В `external` восстанавливается аккаунт C07. [Наблюдение](../../../operator/test/kind/pg-restore-p8-observe.sql) получает эталон планирования, [сверка P8](../../../operator/test/kind/pg-restore-p8-check.sql) подтверждает полноту и шесть контролей, `pg_restore_binding_census` читает журнал. I05 подтверждает штатную активацию после переноса, I06 связывает четыре координаты с SQL и новой квитанцией v4 после активации |
 | I06 | [Пробы проектного пересчёта] `TestBindingProjectInviteConfirmationV4/invite_activation/foreign_home_generation`. Фикстура меняет исходное поколение до подтверждения, затем `activateProjectInvite` выполняет локальную транзакцию под барьером | Утверждение `beyond` сверяет горизонт XID. Подтверждается один снимок, одно применение v4, ACK двух последовательных поколений, права и аудит. Kind отдельно проверяет сам перенос с новыми OID |
 | I06a | [Проба сервисного приглашения] `TestBindingProjectServiceInviteConfirmationV4`. `seedServiceInviteOriginActor` и `serviceInviteOriginUseCase` строят сервисного автора и штатное приглашение | Проверяются `Operation`, прежние ID, состояния и поля автора, равенство записи источника, один снимок v4 и переход очереди. Итоговые права, отказ по области и аудит проверяет `checkProjectBirthDecision` |
 | I07 | [Пробы проектного пересчёта] `TestBindingProjectInviteConfirmationV4/invite_activation/missing_history`, `TestBindingProjectInviteConfirmationV4/invite_activation/takeover_before_rebase` и `TestBindingProjectInviteConfirmationV4/invite_activation/expired_at_commit`. Последние используют `checkProjectBirthLeaseLoss` из [проверки границ владения][Границы владения] | При пропуске истории проверены 0 строк, два снимка, отсутствие применения и ACK перед повтором и одно итоговое применение. При потере владения проверены `ErrBindingClaimLost`, 0 или 1 попытка применения соответственно, отсутствие зафиксированного эффекта, ACK `false`, новый токен для того же поколения и успешный ACK нового владельца без продолжения |
@@ -287,7 +317,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `p8_backfill`. В `Fresh-cluster logical restore binding reconciliation`
 проверяются ненулевые `bindings_examined` и `chunks`, равенство
 `bindings_reconciled` и `bindings_examined`, нулевые `bindings_deferred` и
-`bindings_failed`. После активации проверяется новая заявка и её квитанция.
+`bindings_failed`. До активации обязательна также независимая сверка
+`pg_restore_p8_ready` по парам и `pass_id` с результатом `verified`
+за 360 секунд. После сверки [очистка](../../../operator/test/kind/pg-restore-p8-cleanup.sql)
+удаляет наблюдатель. После активации проверяется новая заявка и её квитанция.
+Свидетельства P8 и отдельной очереди обязательны каждое на своём этапе.
+Исходные ID и пары остаются на стенде, в отчёте публикуются агрегаты.
 
 ### Недостающие проверки для #1287
 
@@ -308,7 +343,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 |---|---|
 | I01, PostgreSQL 16 | В `chart-own/keys` шаг `binding-verification-pg` из [`e2e-newman.yml`](../../../.github/workflows/e2e-newman.yml) печатает `PASS` для `TestBindingInviteConfirmationProducer` и всех шести названных подслучаев. Лог подтверждает состояния и числа из I01, включая состояния пользователя и исходного членства |
 | I02–I05, I06 PostgreSQL, I06a и I07, PostgreSQL 16 | Шаг `invitation-delivery-pg` в `operator-kind/external-csi` при совместном выборе `chart-own` и `operator-kind`, включая `operator_only=true`. При выборе одного `chart-own` шаг исполняется в `entry`. Оба запуска используют [`stand-invitation-postgres.sh`](../../../.github/scripts/stand-invitation-postgres.sh). Нужен именной результат для двух подслучаев v3, пяти непосредственных подслучаев v4, всех трёх вложенных подслучаев `confirmation_limit`, всех восьми вложенных подслучаев `invite_activation`, `TestBindingProjectServiceInviteConfirmationV4` и добавленных проверок. Состав подтверждается исходными событиями или именным выводом проверяющего [`invitation_cases.py`](../../../tests/newman/scripts/invitation_cases.py), а также журналом исходов и контрольных пар. Общая сводка числа тестов не заменяет этот состав |
+| I06, проверка снимков | В [сборке образов](../../../.github/workflows/kaname-operator-images.yml) шаг `Test the CNPG version-transition checks` выполняет `pg-invitation-test.sh`. В журнале на проверяемом SHA должны быть `I06 snapshots complete down_calls=4 migrations=195` и три разных строки `I06 snapshot missing=<имя> down_calls=0 migrations=199 history=unchanged` для всех трёх имён из I06. В каждом случае проверяется и код возврата. Эти проверки дополняют испытание на Kind |
+| I06, PostgreSQL 16 | В `binding-verification-pg` на `keys` проходит [TestBindingRestoredP8Obligations](../../../internal/repo/kaname/pg/binding_restore_p8_integration_test.go), включая `self-consistent_smaller_pass`, `wrong_planned_generation`, `missing_receipt`. На восстановленной инсталляции по-прежнему требуется собственное наблюдение |
 | I06, Kind `cnpg` | В [`kaname-operator-e2e.yml`](../../../.github/workflows/kaname-operator-e2e.yml) шаг `Verify mixed versions and rollback with work in progress` через `check-phases.py mixed-version` подтверждает C08 с обеими версиями, `upgrade_v4_ack`, `rollback_v3_ack` и `restored_v4_ack`. Шаг `Verify invitation migration, rollback and reapplication` через `check-phases.py invitation-upgrade` подтверждает все три маркера I04. В отчёте нужны границы 198/199, самостоятельные снимки каталога и поля `binding_confirmation_removed=true`, `binding_confirmation_restored=true` и `binding_certificate_reverted=true` |
-| I06, Kind `external` | Шаг `Exercise the operator's Kaname deployment with product suites` через `check-phases.py test` подтверждает маркеры `C07 Kind external account create restore`, `I05 Kind external invitation restore` и `I06 Kind restored account invitation`, с `method=fresh-cluster-logical` и `post_activation_reader=v4` в соответствующем маркере. Обязательны журнал полного прохода после восстановления, `Fresh-cluster logical restore binding reconciliation`, результат проверки семи ключей и прав и отдельная новая квитанция поколения очереди после активации |
+| I06, Kind `external` | Шаг `Exercise the operator's Kaname deployment with product suites` через `check-phases.py test` подтверждает маркеры `C07 Kind external account create restore`, `I05 Kind external invitation restore` и `I06 Kind restored account invitation`, с `method=fresh-cluster-logical` и `post_activation_reader=v4` в соответствующем маркере. Обязательны журнал полного прохода после восстановления, `Fresh-cluster logical restore binding reconciliation`, единственный маркер `I06 Kind restored P8` для текущего SHA и `method=fresh-cluster-logical`, результат проверки семи ключей и прав и отдельная новая квитанция поколения очереди после активации. В маркере целочисленные `expected = planned = converged = witnessed > 0`, `deferred = failed = 0`, `controls = 6`. Пропуск, дубликат или расхождение исключает зачёт |
 | I04–I07, полный проход и очередь в профилях AA | Журнал `периодический проход свёл все выдачи после Newman (own entry)` и `binding-baseline.py --entry` подтверждают P8 после регистраций. Журнал `история обоих фоновых проходов за весь прогон (own keys)` и отчёт `kaname-active-active-<SHA>` из `active_active` дают свидетельства `keys`. Для полного P8 сверяются ID прохода, ожидаемые ID привязок и результаты их поколений. Для очереди сверяются отдельно ID привязок, запрошенные и подтверждённые поколения, включая зафиксированный при возврате к одной реплике долг. Проверяющие `binding-window.py` и `binding-drain.py` читают исходную сверку до публикации обезличенных результатов. Отсутствие одной сверки блокирует зачёт независимо от результата другой |
 | Независимая проверка | Для #1287 приложены идентификаторы прогонов, ссылки на результаты по I01–I07, включая I06a, и независимое ревью критичных изменений IAM, SQL и миграций на том же SHA. Ревью фиксирует проверенные границы транзакции, владение, изоляцию прав, журнал и совместимость схемы |

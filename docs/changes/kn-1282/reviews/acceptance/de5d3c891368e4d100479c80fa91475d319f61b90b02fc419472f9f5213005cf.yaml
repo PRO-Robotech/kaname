@@ -1,0 +1,181 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-binding-account-certificate.md
+  sha256: de5d3c891368e4d100479c80fa91475d319f61b90b02fc419472f9f5213005cf
+  revision: 2
+  round: 2
+  static_status: DRAFT
+  static_status_note: Шапка редакции осталась DRAFT. Вердикт относится к указанному отпечатку.
+  base_commit: 6246aae0931c3e7066aa03d9e7cc27555a29eb65
+  content_commit: 6246aae0931c3e7066aa03d9e7cc27555a29eb65
+  branch: '1282'
+  task: https://github.com/PRO-Robotech/kaname/issues/1285
+  review_assignment: https://github.com/PRO-Robotech/kaname/issues/1287
+  related_tasks:
+    - https://github.com/PRO-Robotech/kaname/issues/1262
+    - https://github.com/PRO-Robotech/kaname/issues/1282
+  predecessor_record: docs/specs/reviews/active-active-binding-account-certificate/8ab0d59f0f08a8e506d119693f1276c97087aba815f47601418e974ced8cabae.yaml
+  lines: 456
+  fingerprint_predicate: sha256sum docs/engineering/acceptance/active-active-binding-account-certificate.md
+
+verdict: CHANGES_REQUESTED
+reviewer_role: acceptance-reviewer
+reviewed_at: '2026-12-27T21:41:56Z'
+publication_mode: courier_of_agent_verdict
+scope_of_review: >-
+  Функциональный контракт AC-01–AC-16 и закрытие замечаний R1.
+  Исходники проверок прочитаны в рабочем дереве указанного кандидата.
+  Ревью проведено на стадии испытаний уже написанной реализации.
+  Судился контракт текущей редакции.
+premise_check:
+  verdict: confirmed
+  evidence: >-
+    git rev-parse HEAD и sha256sum дали указанные ревизию и отпечаток.
+    git diff HEAD по документу и записи R1 пуст. cmp подтвердил побайтовое
+    совпадение R1 с первой копией. До записи R2 файл с этим SHA отсутствовал
+    в docs/specs/reviews/active-active-binding-account-certificate и
+    docs/changes/kn-1282/reviews/acceptance.
+  predecessor_record_file_sha256: 9325f0df6ae56239634fe959493b7e139f5bbb53adb3e5bdc689a14e371d4401
+probe_sources:
+  note: >-
+    Этот отпечаток предмета относится к документу из HEAD.
+    Указанные файлы проб прочитаны с незакоммиченными изменениями.
+    Сведения о прогоне из текста редакции остаются наблюдениями автора.
+  worktree_file_sha256:
+    internal/repo/kaname/pg/binding_account_certificate_integration_test.go: 83e34320c8fbb61762c08ceeaf58da3d6693a03026a34cf63e24c6136a64e05a
+    internal/repo/kaname/pg/binding_account_catalog_integration_test.go: f128af17305ddfdd41f241e69b8ee7d907958d43595dc3ed71e99bfbdff00ee3
+    internal/repo/kaname/pg/binding_account_fallback_integration_test.go: 39279ed797c2f18cf409b2a756e644de5eb3dc4446a22644921a66da7f1d54e7
+    internal/repo/kaname/pg/binding_stage_integration_test.go: 14ee3331a91bace31c66e78cbabe71fadfaa073f8feb3cd0ccd3032a412e750a
+    cmd/migrator/delivery_rollback_integration_test.go: 8d6f5b3243d7cae07ef19f03d78f86ae5e701c6e7f95e7f678ea3da7b25757d3
+    .github/workflows/e2e-newman.yml: f07132d168f8654039c1e43e3abb95619601a71fc2126be2070e48650e9d5b8d
+
+r1_disposition:
+  B1: >-
+    У редакции есть 16 стабильных ID AC-01–AC-16, Given–When–Then, связи
+    с AA и держатели. Остаток по наблюдению последней страницы вынесен в B2-3.
+  B2: >-
+    Появились многокоординатный посев и три случая прежней ветви.
+    Остаются проверки проекций, единичного общего вызова и предела индекса.
+  B3: >-
+    AC-02 называет потребителя решения. requireCertificateAccountAccess
+    проверяет решения на тех же двух аккаунтах до привязки и после Sweep
+    во всех четырёх фазах.
+  B4: >-
+    AC-09 и AC-10 используют штатный вызов готовности на согласованных
+    версиях и при изменении одного определения. AC-11–AC-14 называют
+    положительные пары, SQLSTATE и ожидаемые снимки отката.
+  B5: >-
+    Есть DoD на точном SHA, воспроизводимая диагностическая проба,
+    отделение исторических чисел и обе границы AA-11. Для причинного опыта
+    при насыщении осталось определить предъявляемый результат и его проверку.
+
+blocking_count: 4
+blocking_kinds_distinct: [PRODUCER, TWIN, COVERAGE, DoD]
+blocking:
+  - id: B2-1
+    kind: PRODUCER
+    scenarios: [AC-03]
+    claim: >-
+      AC-03 требует правильной проекции корня и точного предка A для каждой
+      группы. Документ прямо оставляет их без наблюдения, хотя DoD требует
+      сверить проекции. Для единичного общего вызова указаны определение
+      ветви и суммарный счётчик. Суммарное уменьшение допускает повторный
+      общий вызов и не проверяет заявленное число 1.
+    predicate: >-
+      active-active-binding-account-certificate.md:70–88,408–410,427–430.
+      binding_account_catalog_integration_test.go:63–86 измеряет суммарные
+      вызовы. Строки 89–101,137–156 проверяют типы, ID и число строк источников
+      и сравнивают суммарный счётчик через require.Less. Утверждения о
+      содержимом проекции и предке A в этой пробе отсутствуют.
+    fix: >-
+      Назвать держателя, сравнивающего фактическую проекцию корня и проекции
+      групп с независимым эталоном A, G1 и G2. Для общего вызова определить
+      наблюдение, отличающее один вызов от двух при том же посеве. Сохранить
+      проверку общего числа вызовов и логического бюджета отдельным условием.
+
+  - id: B2-2
+    kind: TWIN
+    scenarios: [AC-04]
+    claim: >-
+      Код 54000 выше 64 МиБ документирован. Предмет из DoD сводится к
+      сверке определения. Ни один из трёх случаев Census не подаёт
+      пограничную пару к полному индексу, поэтому перенос или снятие
+      проверки размера могли бы пройти этот набор.
+    predicate: >-
+      active-active-binding-account-certificate.md:90–119,408–410.
+      binding_account_fallback_integration_test.go:43–89 проверяет форму
+      привязки, изменения участников и общий расход. Упомянутый SQL
+      20261226010000_binding_inventory.sql:209–219 задаёт сравнение размера
+      полного индекса до построения сокращённого.
+    fix: >-
+      Указать конструируемые входы с одной допустимой привязкой по обе
+      стороны предела, которые отличаются размером полного индекса.
+      Назвать пробу и наблюдения для прохода и 54000 на той же ветви.
+      Зафиксировать входной размер и запас остальных бюджетов, чтобы
+      отказ судил именно предел полного индекса.
+
+  - id: B2-3
+    kind: COVERAGE
+    scenarios: [AC-05]
+    claim: >-
+      Набор из 259 активных ID сверяется целиком. Заявленные успешное
+      решение Ask и выдача на поздней странице проверяются на первом и
+      последнем созданных ID. Порядок создания не определяет положение
+      ID на странице. Отказ прямой записи также зафиксирован как любая
+      ошибка, без проверяемого признака ожидаемого отказа.
+    predicate: >-
+      active-active-binding-account-certificate.md:123–137.
+      binding_stage.go:34,962–963 читает 256 ID в порядке id.
+      binding_stage_integration_test.go:63–68 получает ID через ids.NewID,
+      строки 125–144 берут крайние элементы исходного среза без сортировки.
+      Строки 159–160 утверждают только наличие ошибки прямого UPDATE.
+    fix: >-
+      Выбирать ID для Ask и сверки выдачи из фактического порядка страницы,
+      включая заведомый ID за 256-м элементом. Для отказа строгого режима
+      зафиксировать ожидаемый код или доменный исход и в той же фикстуре
+      указать успешную штатную смену меток как контроль.
+
+  - id: B2-4
+    kind: DoD
+    scenarios: [AC-15]
+    claim: >-
+      Редакция задаёт замысел повторного опыта с одним фактором и ожидаемое
+      направление изменения. Текущий отчёт судит фазы и признаки давления
+      одной серии. DoD требует успешного контроля причины, но не называет
+      артефакт второй серии и способ связать с исходной серией изменение
+      фактора, когорту и числовой результат на выбранной границе.
+    predicate: >-
+      active-active-binding-account-certificate.md:323–335,416–425.
+      .github/scripts/active-active-report.py:284–307 собирает один набор
+      файлов на 1, 3 и 5. operator/test/kind/binding-cohort.py:903–933
+      может признать остановку объяснённой по измеренной фазе или по фазе
+      с признаками давления, без чтения второго опыта.
+    fix: >-
+      Связать условный опыт с явно предъявляемой проверкой или отчётом,
+      содержащим две полные серии на том же SHA, когорте и методике,
+      значение единственного изменённого фактора, метрику конкретной фазы
+      и проверку изменения 5/3 по каждой затронутой границе. Для случая
+      насыщения закрепить, как отсутствие второй серии отражается в DoD.
+
+constructibility:
+  seeded: 0
+  named_scenarios: 16
+  executed: 0
+  detail: >-
+    Статически прочитаны локальные посевы и связи с Kind для AC-01–AC-16.
+    Вывод отдельного исполнения не собирался по условиям задания.
+    Пограничная пара AC-04 пока не задана воспроизводимой фикстурой.
+
+event:
+  type: none
+  status: not_performed
+  published: false
+event_body: "acceptance-reviewer · CHANGES_REQUESTED · sha256 de5d3c891368e4d100479c80fa91475d319f61b90b02fc419472f9f5213005cf"
+attribution:
+  reviewer_kind: codex_subagent
+  assigned_agent: acceptance-reviewer
+  publishing_actor: null
+  personal_review_by_publishing_actor_claimed: false
+  history_is_appended_not_rewritten: true
