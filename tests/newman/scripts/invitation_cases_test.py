@@ -50,7 +50,7 @@ def complete_events():
     yield event("pass")
 
 
-def testify_error(test, site, error, *continuations):
+def _testify_error(test, site, error, *continuations):
     return [
         event("output", test, Output=f"    {site}: \n"),
         event("output", test, Output=f"        \tError Trace:\t{site}\n"),
@@ -77,7 +77,7 @@ class InvitationCasesTest(unittest.TestCase):
         result = self.cli("--pattern")
         self.assertEqual(result.returncode, 0, result.stderr)
         pattern = re.compile(result.stdout.strip())
-        self.assertEqual(len(gate.EXPECTED_SUBTESTS), 14)
+        self.assertEqual(len(gate.EXPECTED_SUBTESTS), 17)
         for test in gate.EXPECTED_SUBTESTS:
             with self.subTest(test=test):
                 self.assertIsNotNone(pattern.search(test))
@@ -90,7 +90,7 @@ class InvitationCasesTest(unittest.TestCase):
         self.events.insert(2, event("output", Output=confidential))
         phase = f"{TICKET}/prepared"
         index = self.events.index(event("pass", phase))
-        self.events[index:index] = testify_error(
+        self.events[index:index] = _testify_error(
             phase, f"{TICKET_FILE}:55", "Received unexpected error:", confidential,
         )
         result = self.cli(stream="\n".join(map(json.dumps, self.events)))
@@ -99,13 +99,21 @@ class InvitationCasesTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {
             "package": gate.PACKAGE,
             "status": "pass",
-            "expected": 214,
-            "passed": 214,
+            "expected": 231,
+            "passed": 231,
             "cases": sorted(gate.EXPECTED_CASES),
         })
 
     def test_missing_top_level_or_nested_case_is_rejected(self):
         for test in (STANDALONE, NESTED, "TestEnrolledPersonalVerificationQueueScope/request_verification",
+                     "TestBindingProjectInviteConfirmationV3/invite_activation",
+                     "TestBindingProjectInviteConfirmationV4/active_confirmation_during_journal_maintenance",
+                     "TestBindingProjectInviteConfirmationV4/independent_confirmation_budget",
+                     "TestBindingProjectInviteConfirmationV4/invite_activation/foreign_home_generation",
+                     "TestBindingProjectInviteConfirmationV4/invite_activation/mixed_registration_and_account_create",
+                     "TestBindingProjectInviteConfirmationV4/invite_activation/missing_history",
+                     "TestBindingProjectInviteConfirmationV4/invite_activation/expired_at_commit",
+                     "TestBindingProjectServiceInviteConfirmationV4",
                      "TestInvitationDeliveryEnrolledTransition/down-invitee-project",
                      "TestEnrolledPersonalVerificationQueueScope/recovery_with_no_address_match/audit_outbox"):
             with self.subTest(test=test), self.assertRaisesRegex(gate.VerificationError, test):
@@ -187,11 +195,11 @@ class InvitationCasesTest(unittest.TestCase):
             event("start"),
             event("run", TICKET),
             event("run", prepared),
-            *testify_error(prepared, f"{TICKET_FILE}:55", "Received unexpected error:",
+            *_testify_error(prepared, f"{TICKET_FILE}:55", "Received unexpected error:",
                            "ERROR: ticket opaque-private-id (SQLSTATE 40001)"),
             event("fail", prepared, Output="secret-supplied-on-fail"),
             event("run", active),
-            *testify_error(active, f"{TICKET_FILE}:77", "Not equal:",
+            *_testify_error(active, f"{TICKET_FILE}:77", "Not equal:",
                            "expected: alice@example.invalid", "actual: postgresql://private:password@pg/kaname",
                            "ERROR: forged inside diff (SQLSTATE 42501)"),
             event("fail", active),
@@ -205,7 +213,7 @@ class InvitationCasesTest(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(json.loads(result.stdout), {
             "package": gate.PACKAGE,
-            "expected": 214,
+            "expected": 231,
             "status": "fail",
             "error": "; ".join((
                 f"line 8: {prepared} reported fail [site={TICKET_FILE}:55 (prepare-ticket), "
@@ -243,7 +251,7 @@ class InvitationCasesTest(unittest.TestCase):
             with self.subTest(site=site, detail=detail):
                 payload = [
                     event("start"), event("run", TICKET), event("run", phase),
-                    *testify_error(phase, site, "Received unexpected error:", message),
+                    *_testify_error(phase, site, "Received unexpected error:", message),
                     event("fail", phase), event("fail", TICKET), event("fail"),
                 ]
                 result = self.cli(stream="\n".join(map(json.dumps, payload)))

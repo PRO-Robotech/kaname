@@ -8,7 +8,8 @@ readonly pg_invitation_before=20261227060000 pg_invitation_after=20261227063000
 readonly pg_invitation_registration=20261227064500 pg_invitation_carrier=20261227065000
 readonly pg_invitation_retention=20261227065500 pg_invitation_role_output=20261227065600
 readonly pg_invitation_binding_full=20261227065630 pg_invitation_binding_account=20261227065800
-readonly pg_invitation_binding_confirmation=20261227065900 pg_invitation_operation=20261227070000
+readonly pg_invitation_binding_confirmation=20261227065900 pg_invitation_binding_certificate=20261227065930
+readonly pg_invitation_operation=20261227070000
 readonly pg_invitation_authority=$((0x4b414743))
 readonly pg_invitation_commit_key=$((0x49303455))
 
@@ -49,12 +50,26 @@ pg_invitation_verify_versions() {
   local binding_full="$role_outputs"$'\n'"$pg_invitation_binding_full"
   local binding_account="$binding_full"$'\n'"$pg_invitation_binding_account"
   local binding_confirmation="$binding_account"$'\n'"$pg_invitation_binding_confirmation"
+  local binding_certificate="$binding_confirmation"$'\n'"$pg_invitation_binding_certificate"
   [[ $tail == "$expected" || $tail == "$retained" || $tail == "$role_outputs" ||
     $tail == "$binding_full" || $tail == "$binding_account" ||
-    $tail == "$binding_confirmation" || $tail == "$binding_confirmation"$'\n'"$pg_invitation_operation" ]] || return
+    $tail == "$binding_confirmation" || $tail == "$binding_certificate" ||
+    $tail == "$binding_certificate"$'\n'"$pg_invitation_operation" ]] || return
   [[ $versions =~ ^[1-9][0-9]*($'\n'[1-9][0-9]*)*$ &&
      $(sort -nu <<< "$versions") == "$versions" &&
      $(sed -n '159p' <<< "$versions") == 20261224020000 ]]
+}
+
+# C07 and C08 run only on the complete, checked-out common schema.
+pg_invitation_shared_schema() {
+  local versions head
+  versions=$(pg_invitation_versions "$revision") || return
+  pg_invitation_verify_versions "$versions" || return
+  head=${versions##*$'\n'}
+  case "$head" in
+    "$pg_invitation_binding_certificate"|"$pg_invitation_operation") printf '%s\n' "$head" ;;
+    *) return 1 ;;
+  esac
 }
 
 pg_invitation_history() {
@@ -104,6 +119,8 @@ pg_invitation_confirmation_catalog() {
   if (( version >= pg_invitation_binding_confirmation )); then
     ready='kaname._authority_binding_invite_confirmation_reader_ready_v1(false)'
   fi
+  # pg_dump omits default function ACLs. Expand only NULL, never an
+  # explicit REVOKE, when comparing the actual grants after pg_restore.
   catalog=$("$runner" "BEGIN READ ONLY;
     SET LOCAL ROLE kaname_migrator;
     SET LOCAL search_path=pg_catalog,pg_temp;
@@ -125,7 +142,7 @@ pg_invitation_confirmation_catalog() {
           CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END,
           a.grantor::regrole::text,a.privilege_type,a.is_grantable)
           ORDER BY a.grantee::regrole::text,a.grantor::regrole::text,a.privilege_type)
-          FROM aclexplode(p.proacl) AS a)))
+          FROM aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) AS a)))
         FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang WHERE p.pronamespace='kaname'::regnamespace
           AND p.proname IN ('authority_binding_stage_rebase_publication_v3',
                             'authority_binding_stage_rebase_publication_v4',
@@ -175,6 +192,49 @@ pg_invitation_confirmation_catalog_reapplied() {
   installed=$(jq -ceS '.routines |= map_values(del(.oid))' <<< "$1") || return
   original=$(jq -ceS '.routines |= map_values(del(.oid))' <<< "$2") || return
   test "$installed" = "$original"
+}
+
+pg_invitation_certificate_catalog() {
+  local version=$1 catalog
+  shift
+  catalog=$(pg_invitation_routine_catalog "p.proname IN (
+      'authority_binding_stage_sequence_capture_v3', '_authority_crud_storage_v3',
+      '_authority_full_contract_storage_v3', 'authority_metadata_service_account_access_label_ready_v1',
+      '_authority_metadata_user_exports_v1', 'authority_metadata_user_install_v1')" "$@") || return
+  pg_invitation_certificate_catalog_matches "$version" <<< "$catalog"
+}
+
+pg_invitation_certificate_catalog_matches() {
+  local version=$1
+  jq -ceS --argjson revised "$((version >= pg_invitation_binding_certificate))" '
+    def bodies($capture; $crud; $storage; $ready; $exports; $install):
+      {authority_binding_stage_sequence_capture_v3:$capture, _authority_crud_storage_v3:$crud,
+       _authority_full_contract_storage_v3:$storage, authority_metadata_service_account_access_label_ready_v1:$ready,
+       _authority_metadata_user_exports_v1:$exports, authority_metadata_user_install_v1:$install};
+    select(all(.[]; .owner == "kaname_migrator") and
+      map_values(.body) == (if $revised == 1 then
+        bodies("7979b44c22e4afcafa81cf1e54c3c9a743259585212cb41f817c2e7ee8ab7907";
+               "8a61ce8b075171071c8774b4b159330e003c2056880d049492aa4456daa5c408";
+               "43452bca65d884dcc05995e6c2b2769993b71a90e94df52e442652ba3834d770";
+               "ab57966338954ec88192cd3b0944768a922d82184e90e54b682e1533492b9871";
+               "977f1ebf892c4d79e450a1f8fdd52b792e17c1589cc6d84c96d1ea6f66346d0b";
+               "71dabc959e6248712f0b11427555df024fa52c2b1c4b40db5a8cff42128938bb")
+      else
+        bodies("d2fc9a65325a3c540c83333dafd9065120d668cf10b908b2e8e68f718437c2ee";
+               "32a7e27df24bbe9660b4951c6caab7b46bb22ce1517ca8b4174a73a3a6bdb6f8";
+               "8906313f49b66750a797df74f08676f2b0c3307f8494902182f508300f055c7f";
+               "2b94e1b2c9d42e089c9106c867ff89d7e4d57268b604940856c99d912f2320f4";
+               "47f5860eaac817fdae9cde190c33f680d4239ac170109957833b5dac67d2e96a";
+               "bd9492ca918e9e00bf79ef8576150ee96776b0c0b42740e6297d77f79d68e78f")
+      end))
+  '
+}
+
+pg_invitation_certificate_catalog_replaced() {
+  local installed prior
+  installed=$(jq -ceS 'map_values(del(.body))' <<< "$1") || return
+  prior=$(jq -ceS 'map_values(del(.body))' <<< "$2") || return
+  test "$installed" = "$prior"
 }
 
 pg_invitation_role_output_catalog_matches() {
@@ -250,7 +310,7 @@ pg_invitation_routine_catalog() {
        CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END,
        a.grantor::regrole::text,a.privilege_type,a.is_grantable)
        ORDER BY a.grantee::regrole::text,a.grantor::regrole::text,a.privilege_type)
-       FROM aclexplode(p.proacl) AS a)))
+       FROM aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) AS a)))
     FROM pg_proc p WHERE p.pronamespace='kaname'::regnamespace AND $routines
     HAVING count(*)=count(DISTINCT p.proname);"
 }
@@ -523,7 +583,8 @@ pg_invitation_report_down_failure() {
   local phase=$1 status=$2 code category
   case "$phase" in
     "$pg_invitation_before"|"$pg_invitation_after"|"$pg_invitation_registration"|"$pg_invitation_carrier"|"$pg_invitation_retention"|"$pg_invitation_role_output"|\
-    "$pg_invitation_binding_full"|"$pg_invitation_binding_account"|"$pg_invitation_binding_confirmation"|"$pg_invitation_operation") ;;
+    "$pg_invitation_binding_full"|"$pg_invitation_binding_account"|"$pg_invitation_binding_confirmation"|\
+    "$pg_invitation_binding_certificate"|"$pg_invitation_operation") ;;
     *) return 1 ;;
   esac
   case "$status" in
@@ -564,7 +625,7 @@ pg_invitation_report_down_failure() {
 pg_invitation_down_step() {
   local migration=$1 target=$2 history=$3 registration=$4 carrier=$5
   local busy_target=${6:-$2} retention_state=${7:-absent} role_outputs=${8:-} binding_confirmation=${9:-}
-  local status version=${migration%%_*}
+  local certificate=${10:-} status version=${migration%%_*}
   pg_invitation_lock_start busy 0 "$pg_invitation_authority" || return
   pg_wait 20 "the occupied invitation authority barrier for $migration" \
     pg_invitation_lock_state busy 0 "$pg_invitation_authority" true || return
@@ -582,6 +643,9 @@ pg_invitation_down_step() {
   pg_invitation_preserved "$history" "$current_catalog" "$registration" "$carrier" "$retention_state" "$role_outputs" || return
   if [[ -n $binding_confirmation ]]; then
     test "$(pg_invitation_confirmation_catalog "$version" pg_invitation_admin)" = "$binding_confirmation" || return
+  fi
+  if [[ -n $certificate ]]; then
+    test "$(pg_invitation_certificate_catalog "$version" pg_invitation_admin)" = "$certificate" || return
   fi
   pg_invitation_release busy || return
 
@@ -603,6 +667,8 @@ pg_invitation_down_step() {
       "$history" "$current_catalog" "$registration" "$carrier" "$retention_state" "$role_outputs" ||
       { [[ -n $binding_confirmation ]] &&
         ! test "$(invitation_sql_deadline=$deadline pg_invitation_confirmation_catalog "$version" pg_invitation_admin)" = "$binding_confirmation"; } ||
+      { [[ -n $certificate ]] &&
+        ! test "$(invitation_sql_deadline=$deadline pg_invitation_certificate_catalog "$version" pg_invitation_admin)" = "$certificate"; } ||
       ! invitation_sql_deadline=$deadline pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true; then
       printf 'Invitation Down phase=%s failure=retry_state_unverified\n' "${target: -6}" >&2
       return 1
@@ -616,9 +682,13 @@ pg_invitation_down_step() {
 # keeps the exact prefix from the original ledger, including row IDs and stamps.
 pg_invitation_down_suffix() {
   local versions=$1 original_history=$2 registration=$3 carrier=$4 role_outputs=$5 operation_busy_target=$6
-  local history=$original_history binding_confirmation=${7:-} version target migration busy_target
+  local history=$original_history binding_confirmation=${7:-} certificate=${8:-} prior_certificate=${9:-}
+  local version target migration busy_target
   if (( ${versions##*$'\n'} >= pg_invitation_binding_confirmation )); then
     [[ -n $binding_confirmation ]] || return 1
+  fi
+  if (( ${versions##*$'\n'} >= pg_invitation_binding_certificate )); then
+    [[ -n $certificate && -n $prior_certificate ]] || return 1
   fi
   while (( ${versions##*$'\n'} > pg_invitation_role_output )); do
     version=${versions##*$'\n'}
@@ -629,24 +699,75 @@ pg_invitation_down_suffix() {
       "$pg_invitation_operation")
         migration=operation_execution
         busy_target=$operation_busy_target ;;
+      "$pg_invitation_binding_certificate") migration=binding_account_certificate ;;
       "$pg_invitation_binding_confirmation") migration=binding_invite_confirmation_delta ;;
       "$pg_invitation_binding_account") migration=binding_account_create_delta ;;
       "$pg_invitation_binding_full") migration=binding_publication_full ;;
       *) return 1 ;;
     esac
     pg_invitation_down_step "${version}_$migration" "$target" "$history" \
-      "$registration" "$carrier" "$busy_target" current "$role_outputs" "$binding_confirmation" || return
+      "$registration" "$carrier" "$busy_target" current "$role_outputs" "$binding_confirmation" "$certificate" || return
     pg_invitation_applied "$versions" || return
     history=$(jq -ce --argjson version "$target" 'map(select(.version_id <= $version))' <<< "$original_history") || return
     pg_invitation_preserved "$history" "$current_catalog" "$registration" "$carrier" current "$role_outputs" || return
     test "$(pg_invitation_identity)" = "$identity" || return
+    if [[ $version == "$pg_invitation_binding_certificate" ]]; then
+      test "$(pg_invitation_certificate_catalog "$target" pg_invitation_admin)" = "$prior_certificate" || return
+      certificate=$prior_certificate
+    elif [[ -n $certificate && $target == "$pg_invitation_binding_certificate" ]]; then
+      test "$(pg_invitation_certificate_catalog "$target" pg_invitation_admin)" = "$certificate" || return
+    fi
+    if [[ -n $binding_confirmation && $version != "$pg_invitation_binding_confirmation" ]]; then
+      test "$(pg_invitation_confirmation_catalog "$target" pg_invitation_admin)" = "$binding_confirmation" || return
+    fi
     if [[ $version == "$pg_invitation_binding_confirmation" ]]; then
       local rolled_back
       rolled_back=$(pg_invitation_confirmation_catalog "$target" pg_invitation_admin) || return
       test "$(jq -cS '.routines.authority_binding_stage_rebase_publication_v3' <<< "$rolled_back")" = \
         "$(jq -cS '.routines.authority_binding_stage_rebase_publication_v3' <<< "$binding_confirmation")" || return
       binding_confirmation=''
+      certificate=''
     fi
+  done
+}
+
+# Visit the binding boundaries while INIT still excludes the automatic
+# initializer. A later migration cannot hide a missing intermediate state.
+pg_invitation_up_binding_suffix() {
+  local versions=$1 history=$2 registration=$3 carrier=$4 role_outputs=$5
+  local version from target_versions target_history prior_confirmation
+  transition_history=$history
+  transition_confirmation='' transition_certificate_previous='' transition_certificate=''
+  for version in "$pg_invitation_binding_full" "$pg_invitation_binding_account" \
+      "$pg_invitation_binding_confirmation" "$pg_invitation_binding_certificate"; do
+    (( version <= ${versions##*$'\n'} )) || break
+    from=$(jq -er '.[-1].version_id' <<< "$transition_history") || return
+    target_versions=$(awk -v version="$version" '$0 <= version' <<< "$versions") || return
+    pg_invitation_migrate up "$version" 120s || return
+    pg_invitation_applied "$target_versions" || return
+    target_history=$(pg_invitation_history) || return
+    test "$(jq -ce --argjson version "$from" 'map(select(.version_id <= $version))' <<< "$target_history")" = \
+      "$transition_history" || return
+    transition_history=$target_history
+    pg_invitation_preserved "$transition_history" "$current_catalog" "$registration" "$carrier" current "$role_outputs" || return
+
+    case "$version" in
+      "$pg_invitation_binding_account")
+        prior_confirmation=$(pg_invitation_confirmation_catalog "$version" pg_invitation_admin) || return ;;
+      "$pg_invitation_binding_confirmation")
+        transition_confirmation=$(pg_invitation_confirmation_catalog "$version" pg_invitation_admin) || return
+        test "$(jq -cS '.routines.authority_binding_stage_rebase_publication_v3' <<< "$transition_confirmation")" = \
+          "$(jq -cS '.routines.authority_binding_stage_rebase_publication_v3' <<< "$prior_confirmation")" || return
+        if (( ${versions##*$'\n'} >= pg_invitation_binding_certificate )); then
+          transition_certificate_previous=$(pg_invitation_certificate_catalog "$version" pg_invitation_admin) || return
+        fi
+        ;;
+      "$pg_invitation_binding_certificate")
+        transition_certificate=$(pg_invitation_certificate_catalog "$version" pg_invitation_admin) || return
+        pg_invitation_certificate_catalog_replaced "$transition_certificate" "$transition_certificate_previous" || return
+        test "$(pg_invitation_confirmation_catalog "$version" pg_invitation_admin)" = "$transition_confirmation" || return
+        ;;
+    esac
   done
 }
 
@@ -812,7 +933,12 @@ pg_invitation_legacy_retention_witness() {
 
 pg_invitation_journey() (
   local owner_pod=$1 invitee_pod=$2 pki=$3 sql=$4 retention_state=${5:-absent} journey=${6:-invitation}
+  local restored_home=${7:-} restored_owner=${8:-}
   local run owner_lane lane issuance rest mailbox deadline owner_rest
+  if [[ $journey == restored-account ]]; then
+    [[ $owner_pod == "$invitee_pod" && $retention_state == absent &&
+      $restored_home =~ ^acc[a-z0-9]{17}$ && $restored_owner =~ ^usr[a-z0-9]{17}$ ]] || return 1
+  fi
   # shellcheck disable=SC2034 # forward uses this local array.
   local -a forwards=()
   trap cleanup_forwards EXIT
@@ -820,8 +946,12 @@ pg_invitation_journey() (
   pg_signing_seed_client "$sql" "$run" || return
   forward "pod/$owner_pod" 9100 || return
   owner_lane=$forward_port
-  forward "pod/$invitee_pod" 9100 || return
-  lane=$forward_port
+  if [[ $journey == restored-account ]]; then
+    lane=$owner_lane
+  else
+    forward "pod/$invitee_pod" 9100 || return
+    lane=$forward_port
+  fi
   forward "pod/$invitee_pod" 9096 || return
   issuance=$forward_port
   forward "pod/$invitee_pod" 9098 || return
@@ -834,10 +964,12 @@ pg_invitation_journey() (
   forward kaname-ci-mail 8025 || return
   mailbox="http://127.0.0.1:$forward_port"
   deadline=$((SECONDS + 125))
-  timeout 125s python3 -B - "$fixtures" "$pki" "$run" "$owner_lane" "$lane" "$issuance" "$rest" "$mailbox" "$journey" "$owner_rest" <<'PYTHON' || return
+  timeout 125s python3 -B - "$fixtures" "$pki" "$run" "$owner_lane" "$lane" "$issuance" "$rest" \
+    "$mailbox" "$journey" "$owner_rest" "$work/edge-environment.json" "$restored_home" "$restored_owner" <<'PYTHON' || return
 import base64
 import hashlib
 from http.client import HTTPException
+from importlib import import_module
 import json
 from pathlib import Path
 import re
@@ -848,7 +980,8 @@ import sys
 import time
 from urllib.parse import parse_qs, urlencode
 
-fixtures, pki, run, owner_port, lane_port, issuance_port, rest_port, mailbox_url, journey, owner_rest = sys.argv[1:]
+(fixtures, pki, run, owner_port, lane_port, issuance_port, rest_port, mailbox_url, journey, owner_rest,
+ environment, restored_home, restored_owner) = sys.argv[1:]
 pki = Path(pki)
 runpy.run_path(str(Path(fixtures) / "owner-session.py"))
 import seed_ceremony as ceremony
@@ -951,6 +1084,15 @@ def access_token(session):
     return token
 
 
+def user_bearer(session, user, level):
+    bearer = access_token(session)
+    claims = ceremony.token_claims(bearer)
+    require(claims.get("sub") == user and str(claims.get("acr")) == level, "OAuth identity and assurance")
+    if journey == "restored-account":
+        require(claims.get("kaname_principal_type") == "user", "restored OAuth user principal")
+    return bearer
+
+
 def sign_up(port, email, expected_user=None, *, inviter=False):
     lane = login_lane.LaneHttp(f"https://localhost:{port}", pki)
     password = "A1!" + secrets.token_urlsafe(24)
@@ -978,11 +1120,7 @@ def sign_up(port, email, expected_user=None, *, inviter=False):
                 identity = session["bearer"]
                 if inviter:
                     identity = ceremony.level2_session(lane, identity)
-                bearer = access_token(identity)
-                claims = ceremony.token_claims(bearer)
-                require(claims.get("sub") == user and str(claims.get("acr")) == ("2" if inviter else "1"),
-                        "OAuth identity and assurance")
-                return user, bearer
+                return user, user_bearer(identity, user, "2" if inviter else "1")
         time.sleep(1)
     raise Failed("verification mail acceptance")
 
@@ -1000,6 +1138,52 @@ def personal_account(bearer, user, inviter=None):
             return owned[0]
         time.sleep(0.25)
     raise Failed("personal and invited memberships")
+
+
+def restored_account_owner():
+    # This is the password fixture used by C07 both before and after restore.
+    values = json.loads(Path(environment).read_text(encoding="utf-8"))["values"]
+    emails = [item["value"] for item in values if item["key"] == "loginLaneEmail"]
+    passwords = [item["value"] for item in values if item["key"] == "loginLanePassword"]
+    require(len(emails) == len(passwords) == 1 and isinstance(emails[0], str)
+            and re.fullmatch(r"kind-[0-9a-f]{16}@kaname\.example\.test", emails[0])
+            and isinstance(passwords[0], str) and passwords[0], "synthetic C07 login fixture")
+    lane = login_lane.LaneHttp(f"https://localhost:{owner_port}", pki)
+    session, user = ceremony.human_session(lane, emails[0], passwords[0])
+    require(user == restored_owner, "restored C07 fixture login")
+    # The password fixture has no enrolled factor. Enroll on the restored copy
+    # after the password-only C07 checks, then use the upgraded OAuth session.
+    bearer = user_bearer(ceremony.level2_session(lane, session), user, "2")
+    identity = rest("GET", "/iam/v1/me", bearer, "restored C07 owner identity")
+    owned = [row for row in identity.get("accounts", []) if row.get("accountId") == restored_home]
+    require(identity.get("userId") == user and identity.get("subject") == f"user:{user}"
+            and identity.get("email") == emails[0] and identity.get("systemAdmin", False) is False
+            and len(owned) == 1 and "owner" in owned[0].get("roles", []), "restored C07 ownership")
+    account = rest("GET", f"/iam/v1/accounts/{restored_home}", bearer, "restored C07 Account.Get")
+    require(account.get("id") == restored_home and account.get("ownerUserId") == user,
+            "exact restored C07 account")
+    return user, bearer
+
+
+def restored_project(invitee_bearer, author_bearer, personal):
+    sys.path.insert(0, fixtures)
+    recovery = import_module("pg-recovery-account-create")
+    front = recovery.PodFront(pki, rest_port, issuance_port)
+    rights = recovery.rights
+    url = "/iam/v1/projects?" + urlencode({"accountId": personal, "filter": 'name="default"'})
+    listing = rest("GET", url, invitee_bearer, "personal default project")
+    projects = listing.get("projects", [])
+    require(len(projects) == 1 and not listing.get("nextPageToken")
+            and projects[0].get("accountId") == personal and projects[0].get("name") == "default"
+            and re.fullmatch(r"prj[a-z0-9]{17}", projects[0].get("id", "")), "personal default project")
+    project = projects[0]
+    path = f"/iam/v1/projects/{project['id']}"
+    try:
+        require(rights.project_allowed(front, path, invitee_bearer, project), "invitee Project.Get")
+        require(not rights.project_allowed(front, path, author_bearer, project), "C07 owner Project.Get denial")
+    except rights.CheckFailed:
+        raise Failed("personal Project.Get authorization") from None
+    return project["id"]
 
 
 def role_output_journey(bearer, account):
@@ -1024,10 +1208,15 @@ def role_output_journey(bearer, account):
 try:
     owner_email = f"kind-invite-{run}-owner@kaname.example.test"
     invitee_email = f"kind-invite-{run}-join@kaname.example.test"
+    restored = journey == "restored-account"
     # Distinct synthetic IPs also exercise the two ordinary registration paths.
-    login_lane.SOURCE = "203.0.113.71"
-    owner, author_bearer = sign_up(owner_port, owner_email, inviter=True)
-    account = personal_account(author_bearer, owner)
+    login_lane.SOURCE = "203.0.113.73" if restored else "203.0.113.71"
+    if restored:
+        owner, author_bearer = restored_account_owner()
+        account = restored_home
+    else:
+        owner, author_bearer = sign_up(owner_port, owner_email, inviter=True)
+        account = personal_account(author_bearer, owner)
     if journey == "role-output":
         role_output_journey(author_bearer, account)
         sys.exit(0)
@@ -1039,17 +1228,33 @@ try:
             and invited[0].get("inviteStatus") == "PENDING", "pending invitee")
     user = invited[0]["id"]
     require(re.fullmatch(r"usr[a-z0-9]{17}", user), "invited identity")
+    if restored:
+        require(user != owner and invited[0].get("invitedBy") == owner, "restored pending invitee")
     membership_url = f"/iam/v1/accounts/{account}/memberships?" + urlencode({"filter": f'userId="{user}"'})
     before = rest("GET", membership_url, author_bearer, "pending membership").get("memberships", [])
     require(len(before) == 1 and before[0].get("state") == "PENDING" and before[0].get("userId") == user
             and before[0].get("accountId") == account and before[0].get("id"), "pending membership")
+    if restored:
+        require(re.fullmatch(r"mbr-[0-9a-z]{17}", before[0]["id"])
+                and before[0].get("invitedBy") == owner and before[0].get("createdAt"),
+                "restored pending membership identity")
 
-    login_lane.SOURCE = "203.0.113.72"
+    login_lane.SOURCE = "203.0.113.74" if restored else "203.0.113.72"
     _, invitee_bearer = sign_up(lane_port, invitee_email, user)
     personal = personal_account(invitee_bearer, user, account)
     after = rest("GET", membership_url, author_bearer, "active membership").get("memberships", [])
     require(len(after) == 1 and after[0].get("id") == before[0]["id"] and after[0].get("state") == "ACTIVE"
             and after[0].get("userId") == user and after[0].get("accountId") == account, "active membership")
+    if restored:
+        require(after[0].get("invitedBy") == owner and before[0]["createdAt"] == after[0].get("createdAt"),
+                "restored active membership identity")
+        active = rest("GET", "/iam/v1/users?" + query, author_bearer, "active invitee").get("users", [])
+        require(len(active) == 1 and active[0].get("id") == user and active[0].get("email") == invitee_email
+                and active[0].get("inviteStatus") == "ACTIVE" and active[0].get("invitedBy") == owner,
+                "restored active invitee")
+        project = restored_project(invitee_bearer, author_bearer, personal)
+        print(json.dumps([user, personal, project, after[0]["id"]]))
+        sys.exit(0)
 
     project = "kind-invitation-" + run
     operation("/iam/v1/projects", invitee_bearer, {"accountId": personal, "name": project}, "Project.Create")
@@ -1059,7 +1264,7 @@ try:
             and re.fullmatch(r"prj[a-z0-9]{17}", projects[0].get("id", "")), "created project")
 except Failed as error:
     raise SystemExit(f"Invitation journey failed at {error}") from None
-except ceremony.FINDINGS + (KeyError, TypeError, ValueError, OSError, HTTPException, login_lane.Unmet):
+except ceremony.FINDINGS + (AttributeError, KeyError, TypeError, ValueError, OSError, HTTPException, login_lane.Unmet):
     raise SystemExit("Invitation journey failed to obtain an authenticated product response") from None
 PYTHON
   if [[ $journey == role-output ]]; then return 0; fi
@@ -1079,6 +1284,72 @@ PYTHON
     *) return 1 ;;
   esac
 )
+
+
+pg_invitation_restored_witness() {
+  local sql=$1 home=$2 owner=$3 home_generation=$4 held=$5 witness=$6
+  local coordinates user personal project member result
+  [[ $home =~ ^acc[a-z0-9]{17}$ && $owner =~ ^usr[a-z0-9]{17}$ &&
+    $home_generation =~ ^[1-9][0-9]{0,19}$ && $held =~ ^[0-9]+:[0-9]+:([0-9]+(,[0-9]+)*)?$ ]] || return 1
+  coordinates=$(jq -ser 'select(length == 1) | .[0] |
+    select(type == "array" and length == 4 and all(.[]; type == "string")) | @tsv' <<< "$witness") || return
+  IFS=$'\t' read -r user personal project member <<< "$coordinates"
+  [[ $user =~ ^usr[a-z0-9]{17}$ && $user != "$owner" &&
+    $personal =~ ^acc[a-z0-9]{17}$ && $personal != "$home" &&
+    $project =~ ^prj[a-z0-9]{17}$ && $member =~ ^mbr-[0-9a-z]{17}$ ]] || return 1
+  # Match the seven journal keys to the observed resources. The home token
+  # came from the backup. Compare it as text, with no local visibility test.
+  # Only the confirmation's xid8 belongs between these two local snapshots.
+  result=$("$sql" "
+    WITH snapshots AS MATERIALIZED (
+      SELECT '$held'::pg_snapshot AS held,pg_current_snapshot() AS observed
+    )
+    SELECT count(*)=1
+    FROM ONLY kaname_reconcile.binding_invite_confirmation_delta d
+    JOIN ONLY kaname.authority_binding_epoch root ON root.scope='' AND root.generation=d.generation
+      AND root.revision>=d.revision
+    JOIN ONLY kaname.authority_binding_epoch home ON home.scope='$home' AND home.generation=d.home_generation
+      AND home.revision>=d.home_revision
+    JOIN ONLY kaname.authority_binding_epoch birth ON birth.scope='$personal' AND birth.generation=d.event_xid::text
+      AND birth.revision>=d.account_revision
+    JOIN ONLY kaname.accounts a ON a.id=birth.scope AND a.owner_user_id='$user'
+    JOIN ONLY kaname.projects p ON p.id='$project' AND p.account_id=a.id AND p.name='default'
+    JOIN ONLY kaname.users u ON u.id='$user' AND u.account_id=home.scope
+      AND u.invite_status='ACTIVE' AND u.invited_by='$owner' AND isfinite(u.email_verified_at)
+    JOIN ONLY kaname.memberships m ON m.id='$member' AND m.account_id=home.scope AND m.user_id=u.id
+      AND m.state='ACTIVE' AND m.invited_by='$owner'
+    JOIN ONLY kaname.access_bindings own ON own.id=d.keys[4] AND own.subject_type='user'
+      AND own.subject_id=u.id AND own.resource_type='account' AND own.resource_id=a.id
+      AND own.role_id='rol72122ce96bfec66e2' AND own.status='ACTIVE' AND own.deletion_protection
+    JOIN ONLY kaname.access_bindings admin ON admin.id=d.keys[5] AND admin.subject_type='user'
+      AND admin.subject_id=u.id AND admin.resource_type='project' AND admin.resource_id=p.id
+      AND admin.role_id='rol21232f297a57a5a74' AND admin.status='ACTIVE'
+    CROSS JOIN snapshots s
+    WHERE d.keys=ARRAY[u.id,a.id,p.id,own.id,admin.id,home.scope,m.id]
+      AND d.home_generation='$home_generation'
+      AND d.revision-d.previous_revision=2 AND d.home_revision-d.home_previous_revision=1
+      AND d.account_revision=10 AND d.slot=mod(d.event_xid::text::numeric,4096)::integer
+      AND d.xmin=mod(d.event_xid::text::numeric,4294967296)::text::xid
+      AND d.event_xid>=pg_snapshot_xmin(s.held) AND d.event_xid<pg_snapshot_xmax(s.observed)
+      AND NOT pg_visible_in_snapshot(d.event_xid,s.held)
+      AND pg_visible_in_snapshot(d.event_xid,s.observed);") || return
+  test "$result" = t
+}
+
+
+pg_invitation_restored_account() {
+  local pod=$1 pki=$2 sql=$3 original home owner home_generation held witness
+  original=$(jq -ser 'select(length == 1) | .[0] |
+    [.keys[1], .keys[0], .event_xid] | select(all(.[]; type == "string")) | @tsv' \
+    "$work/pg-external-account-create") || return
+  IFS=$'\t' read -r home owner home_generation <<< "$original"
+  held=$("$sql" 'SELECT pg_current_snapshot()::text;') || return
+  witness=$(pg_invitation_journey "$pod" "$pod" "$pki" "$sql" absent restored-account "$home" "$owner") || return
+  pg_invitation_restored_witness "$sql" "$home" "$owner" "$home_generation" "$held" "$witness" || {
+    printf 'Fresh logical restore did not contain the exact locally committed invitation confirmation\n' >&2
+    return 1
+  }
+}
 
 
 pg_invitation_cleanup() {
@@ -1128,6 +1399,9 @@ pg_verify_invitation_upgrade() (
   local previous_role_outputs='' current_role_outputs='' fresh_role_outputs
   local binding_confirmation='' fresh_binding_confirmation repeat_binding_confirmation
   local binding_confirmation_version_field='' binding_confirmation_restored_field=''
+  local binding_certificate_version_field='' binding_certificate_restored_field=''
+  local binding_certificate='' prior_certificate='' fresh_certificate
+  local transition_history transition_confirmation transition_certificate_previous transition_certificate
   local current_schema current_count suite_count retention_before_down=absent retention_after_down=absent
   local rollback_counts down_counts
   local retention_version_field='' retention_restored_field='' role_output_version_field='' role_output_restored_field=''
@@ -1267,6 +1541,7 @@ pg_verify_invitation_upgrade() (
     test "$(jq -cS '._authority_role_gen1_outputs_v1 | del(.body)' <<< "$current_role_outputs")" = \
       "$(jq -cS '._authority_role_gen1_outputs_v1 | del(.body)' <<< "$previous_role_outputs")"
     pg_invitation_preserved "$role_output_history" "$current_catalog" "$current_registration" "$current_carrier" current "$current_role_outputs"
+    pg_invitation_up_binding_suffix "$current_versions" "$role_output_history" "$current_registration" "$current_carrier" "$current_role_outputs"
   fi
   pg_invitation_release up-init
   pg_wait 130 "the committed $current_schema migration and waiting initializer" pg_invitation_initializer "$product_image" "$pg_mixed_authority_key" false
@@ -1285,6 +1560,8 @@ pg_verify_invitation_upgrade() (
   fi
   if (( current_schema >= pg_invitation_role_output )); then
     test "$(jq -c --argjson version "$pg_invitation_role_output" 'map(select(.version_id <= $version))' <<< "$current_history")" = "$role_output_history"
+    test "$(jq -c --argjson version "$(jq -er '.[-1].version_id' <<< "$transition_history")" \
+      'map(select(.version_id <= $version))' <<< "$current_history")" = "$transition_history"
     fresh_role_outputs=$(pg_invitation_role_output_catalog pg_admin)
     test "$(jq -cS 'map_values(del(.oid))' <<< "$current_role_outputs")" = \
       "$(jq -cS 'map_values(del(.oid))' <<< "$fresh_role_outputs")"
@@ -1301,9 +1578,19 @@ pg_verify_invitation_upgrade() (
   pg_invitation_preserved "$current_history" "$current_catalog" "$current_registration" "$current_carrier" "$retention_before_down" "$current_role_outputs"
   if (( current_schema >= pg_invitation_binding_confirmation )); then
     binding_confirmation=$(pg_invitation_confirmation_catalog "$current_schema" pg_invitation_admin)
+    test "$binding_confirmation" = "$transition_confirmation"
     fresh_binding_confirmation=$(pg_invitation_confirmation_catalog "$current_schema" pg_admin)
     pg_invitation_confirmation_catalog_reapplied "$binding_confirmation" "$fresh_binding_confirmation"
     binding_confirmation_version_field=" binding_confirmation_version=$pg_invitation_binding_confirmation"
+  fi
+  if (( current_schema >= pg_invitation_binding_certificate )); then
+    binding_certificate=$(pg_invitation_certificate_catalog "$current_schema" pg_invitation_admin)
+    test "$binding_certificate" = "$transition_certificate"
+    prior_certificate=$transition_certificate_previous
+    fresh_certificate=$(pg_invitation_certificate_catalog "$current_schema" pg_admin)
+    test "$(jq -cS 'map_values(del(.oid))' <<< "$binding_certificate")" = \
+      "$(jq -cS 'map_values(del(.oid))' <<< "$fresh_certificate")"
+    binding_certificate_version_field=" binding_certificate_version=$pg_invitation_binding_certificate"
   fi
   pg_invitation_lock_state upgrade "$pg_mixed_authority_key" "$pg_lock_namespace" true
   pg_invitation_release upgrade
@@ -1318,7 +1605,7 @@ pg_verify_invitation_upgrade() (
   pg_wait 25 'the current process serving after full Up' pg_invitation_probe "$new_pod" "$new_process" "$new_port" 200
   pg_invitation_journey "$new_pod" "$new_pod" "$invitation_dir/pki" pg_invitation_admin "$retention_before_down"
   pg_invitation_preserved "$current_history" "$current_catalog" "$current_registration" "$current_carrier" "$retention_before_down" "$current_role_outputs"
-  stamp "I04 Kind cnpg invitation rollout revision=$revision previous=$old_sha migrations=$current_count suite_migrations=$suite_count invitation_version=$pg_invitation_after registration_version=$pg_invitation_registration carrier_version=$pg_invitation_carrier$retention_version_field$role_output_version_field$binding_confirmation_version_field schema_version=$current_schema old_ready=503 old_live=200 old_endpoint=false new_ready=200 activation=true project_create=true"
+  stamp "I04 Kind cnpg invitation rollout revision=$revision previous=$old_sha migrations=$current_count suite_migrations=$suite_count invitation_version=$pg_invitation_after registration_version=$pg_invitation_registration carrier_version=$pg_invitation_carrier$retention_version_field$role_output_version_field$binding_confirmation_version_field$binding_certificate_version_field schema_version=$current_schema old_ready=503 old_live=200 old_endpoint=false new_ready=200 activation=true project_create=true"
 
   pg_invitation_lock_start init "$pg_lock_key" "$pg_lock_namespace"
   pg_wait 20 'the INIT barrier for Down' pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
@@ -1327,7 +1614,8 @@ pg_verify_invitation_upgrade() (
 
   if (( current_schema >= pg_invitation_role_output )); then
     pg_invitation_down_suffix "$current_versions" "$current_history" "$current_registration" \
-      "$current_carrier" "$current_role_outputs" "$pg_invitation_before" "$binding_confirmation"
+      "$current_carrier" "$current_role_outputs" "$pg_invitation_before" "$binding_confirmation" \
+      "$binding_certificate" "$prior_certificate"
     pg_invitation_down_step "${pg_invitation_role_output}_role_output_reservation" "$pg_invitation_retention" \
       "$role_output_history" "$current_registration" "$current_carrier" "$pg_invitation_retention" current "$current_role_outputs"
     pg_invitation_applied "$retention_versions"
@@ -1430,6 +1718,7 @@ pg_verify_invitation_upgrade() (
     pg_invitation_role_output_reapplied "$repeat_role_outputs" "$current_role_outputs"
     pg_invitation_preserved "$repeat_role_output_history" "$current_catalog" "$repeat_registration" \
       "$current_carrier" current "$repeat_role_outputs"
+    pg_invitation_up_binding_suffix "$current_versions" "$repeat_role_output_history" "$repeat_registration" "$current_carrier" "$repeat_role_outputs"
     pg_invitation_release up-init
   fi
   pg_invitation_rollout "$product_image" "$revision"
@@ -1449,13 +1738,20 @@ pg_verify_invitation_upgrade() (
   fi
   if (( current_schema >= pg_invitation_binding_confirmation )); then
     repeat_binding_confirmation=$(pg_invitation_confirmation_catalog "$current_schema" pg_invitation_admin)
+    test "$repeat_binding_confirmation" = "$transition_confirmation"
     pg_invitation_confirmation_catalog_reapplied "$repeat_binding_confirmation" "$binding_confirmation"
     binding_confirmation_restored_field=' binding_confirmation_removed=true binding_confirmation_restored=true'
+  fi
+  if (( current_schema >= pg_invitation_binding_certificate )); then
+    test "$transition_certificate_previous" = "$prior_certificate"
+    test "$transition_certificate" = "$binding_certificate"
+    test "$(pg_invitation_certificate_catalog "$current_schema" pg_invitation_admin)" = "$binding_certificate"
+    binding_certificate_restored_field=' binding_certificate_reverted=true binding_certificate_restored=true'
   fi
   if [[ $retention_before_down == current ]]; then retention_restored_field=' retention_restored=true legacy_retention_live_recovery=preserved'; fi
   test "$(pg_invitation_debt)" = "$debt"
   test "$(pg_invitation_identity)" = "$identity"
   assert_no_installation_jobs "$invitation_uid"
   kn delete "kanameinstallation/$pg_invitation_name" --timeout=2m >/dev/null
-  stamp "I04 Kind cnpg invitation down-up revision=$revision previous=$old_sha migrations=$rollback_counts down_migrations=$down_counts schema_version=$current_schema registration_removed=true carrier_restored=true$retention_restored_field$role_output_restored_field$binding_confirmation_restored_field intermediate_ready=200 busy=55P03 guarded_init=true old_ready=200 old_live=200 new_ready=200 mixed_activation=true project_create=true catalog_ledger_debt_preserved=true"
+  stamp "I04 Kind cnpg invitation down-up revision=$revision previous=$old_sha migrations=$rollback_counts down_migrations=$down_counts schema_version=$current_schema registration_removed=true carrier_restored=true$retention_restored_field$role_output_restored_field$binding_confirmation_restored_field$binding_certificate_restored_field intermediate_ready=200 busy=55P03 guarded_init=true old_ready=200 old_live=200 new_ready=200 mixed_activation=true project_create=true catalog_ledger_debt_preserved=true"
 )

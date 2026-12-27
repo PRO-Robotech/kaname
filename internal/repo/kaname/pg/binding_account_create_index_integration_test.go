@@ -108,14 +108,14 @@ func TestBindingAccountCreateIndexDriftAtEntry(t *testing.T) {
 			var drifted bool
 			require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT to_regprocedure($1) IS NOT NULL
 				AND (to_regclass($2) IS NOT NULL)=$4::boolean AND to_regclass($3) IS NOT NULL`,
-				bindingAccountCreateVerifier, index, hidden, tc.replacement != "").Scan(&drifted))
-			require.True(t, drifted, "v3 must remain installed across the index change")
+				bindingInviteConfirmationVerifier, index, hidden, tc.replacement != "").Scan(&drifted))
+			require.True(t, drifted, "v4 must remain installed across the index change")
 			close(trace.release)
 
 			stageWait(t, r, done)
 			pgErr := bindingVerificationSQLState(t, sweepErr, "42501")
 			require.Equal(t, "account creation verifier requires complete lookup indexes", pgErr.Message)
-			require.Equal(t, []string{"v3"}, trace.verifiers)
+			require.Equal(t, []string{"v4"}, trace.verifiers)
 			require.EqualValues(t, 1, trace.censuses.Load())
 			require.Zero(t, trace.prepares.Load())
 			verificationAssertUnapplied(t, r, claim)
@@ -128,7 +128,7 @@ func TestBindingAccountCreateIndexDriftAtEntry(t *testing.T) {
 			bindingAccountCreateCatalog(t, r, true)
 
 			require.NoError(t, engine.SweepBinding(seed.WithBindingClaim(r.ctx, claim), claim.ID))
-			require.Equal(t, []string{"v3", "v3"}, trace.verifiers)
+			require.Equal(t, []string{"v4", "v4"}, trace.verifiers)
 			require.EqualValues(t, 2, trace.censuses.Load())
 			require.EqualValues(t, 1, trace.prepares.Load())
 			require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, user, "v_get", object))
@@ -160,7 +160,7 @@ func TestBindingAccountCreateConcurrentJournalRead(t *testing.T) {
 	_, err = build.Exec(r.ctx, "LOCK TABLE ONLY kaname_reconcile.binding_account_create_delta IN SHARE MODE")
 	require.NoError(t, err)
 	require.NoError(t, engine.SweepBinding(seed.WithBindingClaim(r.ctx, claim), claim.ID))
-	require.Equal(t, []string{"v3"}, trace.verifiers)
+	require.Equal(t, []string{"v4"}, trace.verifiers)
 	require.EqualValues(t, 1, trace.censuses.Load())
 	require.EqualValues(t, 1, trace.prepares.Load())
 	require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, "user:"+target.user, "v_get", "project:"+string(target.project)))

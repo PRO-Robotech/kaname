@@ -885,11 +885,10 @@ func (s iamDirectScanSpec) creator() string {
 // accountsExpr — КАНОНИЧЕСКАЯ форма источника аккаунтов: SQL-выражение типа
 // text[] над псевдонимом `o` (+ `p`, если задан join).
 //
-// Единственная точка, где две формы объявления сводятся к одной: проекция
-// SELECT, сужение по области и полоса «якорь» обратного подбора обязаны читать
-// ОДНО выражение, иначе сужение перестанет быть доказанным надмножеством
-// повторной проверки IsContainedIn — и разойдутся они молча, потому что на
-// вырожденном наборе (один аккаунт) обе формы дают одно и то же.
+// Проекция, сужение по области и обратный подбор по якорю обязаны читать
+// один источник аккаунтов. Для iam.user и массив, и EXISTS в узком обходе
+// используют userAccountRows. Расхождение источников нарушило бы полноту
+// набора для IsContainedIn и могло бы остаться незаметным на одном аккаунте.
 //
 // Пустые строки из набора вычищаются здесь же: «аккаунта нет» обязано быть
 // ОТСУТСТВИЕМ элемента, иначе область с пустым идентификатором совпала бы с
@@ -900,6 +899,11 @@ func (s iamDirectScanSpec) accountsExpr() string {
 	}
 	return "ARRAY_REMOVE(ARRAY[COALESCE(" + s.parentAccountExpr + ", '')], '')"
 }
+
+// Список аккаунтов и проверка принадлежности при обходе привязки читают
+// одни и те же строки. Фильтр по аккаунту можно применить до сборки массива.
+const userAccountRows = "SELECT m.account_id FROM kaname.memberships m" +
+	" WHERE m.user_id = o.id AND COALESCE(m.account_id, '') <> ''"
 
 // iamDirectScanSpecs — the closed, per-type read plan. All identifiers are literals.
 var iamDirectScanSpecs = map[string]iamDirectScanSpec{
@@ -953,10 +957,8 @@ var iamDirectScanSpecs = map[string]iamDirectScanSpec{
 	// прочитать, ни отозвать до первого входа приглашённого.
 	"iam.user": {
 		objectType: "iam.user", table: "kaname.users",
-		parentAccountsExpr: "ARRAY(SELECT m.account_id FROM kaname.memberships m" +
-			" WHERE m.user_id = o.id AND COALESCE(m.account_id, '') <> ''" +
-			" ORDER BY m.account_id)",
-		parentProjectExpr: "''",
+		parentAccountsExpr: "ARRAY(" + userAccountRows + " ORDER BY m.account_id)",
+		parentProjectExpr:  "''",
 	},
 	// access_binding is scoped by (resource_type, resource_id): map the scope anchor
 	// onto the containment parents so the owner binding contains the bindings of its

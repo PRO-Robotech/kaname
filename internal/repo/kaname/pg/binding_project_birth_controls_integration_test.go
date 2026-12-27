@@ -97,7 +97,13 @@ func testProjectBirthLeaseLoss(t *testing.T, atCommit bool) {
 		target = seedBindingPublicationTarget(t, r, r.a, "birth_lease", "project")
 		creator, _ = kac127SeedUserAndAccount(t, r.ctx, r.admin, "birthlease")
 	})
-	r := w.r
+	checkProjectBirthLeaseLoss(t, w.r, target, atCommit, func() string {
+		return createProjectBirthWithJournal(t, w, seat, creator, true).GetDefaultProjectId()
+	})
+}
+
+func checkProjectBirthLeaseLoss(t *testing.T, r protocolRig, target bindingPublicationTarget, atCommit bool, publish func() string) {
+	t.Helper()
 	require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(r.ctx, target.binding))
 	old, claim := claimVerificationTarget(t, r, target.binding)
 	claim.Observation = &seed.BindingObservation{}
@@ -108,7 +114,7 @@ func testProjectBirthLeaseLoss(t *testing.T, atCommit bool) {
 	sweep := startVerificationSweep(t, r, claim, false, pauses...)
 	first := sweep.pause(t)
 	require.Equal(t, "global", first.args[0])
-	project := createProjectBirthWithJournal(t, w, seat, creator, true).GetDefaultProjectId()
+	project := publish()
 	next := kanamepg.NewBindingWorkQueue(r.runtime, "birth-takeover")
 	takeover := func() seed.BindingClaim {
 		winner, err := claimDeltaTarget(t, r, next, claim.ID, time.Minute)
@@ -158,7 +164,7 @@ func testProjectBirthLeaseLoss(t *testing.T, atCommit bool) {
 	require.Len(t, claim.Observation.Attempts, 1)
 	if atCommit {
 		require.Equal(t, 1, sweep.applies)
-		require.Equal(t, "v3", claim.Observation.Attempts[0].ProjectVerifier)
+		require.Equal(t, "v4", claim.Observation.Attempts[0].ProjectVerifier)
 		winner = takeover()
 	} else {
 		require.Zero(t, sweep.applies)
@@ -173,7 +179,7 @@ func testProjectBirthLeaseLoss(t *testing.T, atCommit bool) {
 	require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(seed.WithBindingClaim(r.ctx, winner), winner.ID))
 	verificationFinishClaim(t, r, next, winner)
 	require.Len(t, winner.Observation.Attempts, 1)
-	require.Equal(t, "v3", winner.Observation.Attempts[0].ProjectVerifier)
+	require.Equal(t, "v4", winner.Observation.Attempts[0].ProjectVerifier)
 	checkProjectBirthDecision(t, r, target, project, 1)
 	var requested int64
 	require.NoError(t, r.runtime.QueryRow(r.ctx, "SELECT requested FROM kaname.binding_reconcile_work WHERE binding_id=$1", claim.ID).Scan(&requested))
@@ -284,7 +290,7 @@ func TestBindingProjectBirthRequiresFreshSnapshot(t *testing.T) {
 			verificationAssertUnapplied(t, r, claim)
 			checkProjectBirthDecision(t, r, target, project, 0)
 			close(retry.resume)
-			sweep.finish(t, 2, 1, creationRebaseCall)
+			sweep.finish(t, 2, 1, inviteRebaseCall)
 			checkProjectBirthDecision(t, r, target, project, 1)
 			verificationFinishClaim(t, r, queue, claim)
 			var requested, completed int64
@@ -367,7 +373,7 @@ func testProjectBirthContinuationBudget(t *testing.T, confirm bool) {
 			}
 			return
 		}
-		require.Contains(t, q.SQL, creationRebaseCall)
+		require.Contains(t, q.SQL, inviteRebaseCall)
 		rebases++
 		limits := verificationCost{q.Args[len(q.Args)-2].(int), q.Args[len(q.Args)-1].(int)}
 		cost := probeVerificationCost(t, r, conn, q, limits)

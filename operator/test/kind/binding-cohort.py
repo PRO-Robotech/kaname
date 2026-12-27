@@ -52,9 +52,10 @@ APPLY_PHASE_BITS = {phase: 1 << index for index, phase in enumerate(APPLY_PHASES
 PATHS = ("accounts", "global", "legacy", "snapshot")
 CONFLICTS = ("snapshot", "scope", "clock", "40001", "40P01")
 POOL_COUNTERS = ("waits", "wait_ns", "cancelled")
-TRIAL_FIELDS = ("jobs", "completed_jobs", "receipts", "enqueued_us", "initial_revision", "revision",
-                "initial_population", "population", "initial_invitations", "invitations", "initial_fixture", "fixture", "background_start",
-                "background_end", "outside_work_start", "outside_work_end", "other_acks", "other_attempts",
+SUBMISSION_FIELDS = ("jobs", "enqueued_us", "background_start", "outside_work_start", "initial_revision",
+                     "initial_invitations", "initial_population", "initial_fixture")
+TRIAL_FIELDS = (*SUBMISSION_FIELDS, "completed_jobs", "receipts", "revision", "population", "invitations",
+                "fixture", "background_end", "outside_work_end", "other_acks", "other_attempts",
                 "other_resource_work", "failed_claims")
 RECEIPT_FIELDS = ("id", "target", "first", "last", "outcome", "worker", "ack_us", "claimed_us",
                   "recoveries", "queued_us", "attempts", "recovered", "pool_in_use", "pool_capacity",
@@ -135,14 +136,21 @@ def check_baseline(baseline, original, *, installation, revision, plan):
             "the original population, installation or invitation plan changed")
 
 
+def matches_initial_baseline(batch, baseline):
+    return (batch["enqueued_us"] > baseline["at_us"]
+            and batch["initial_revision"] == baseline["authority"]
+            and batch["initial_population"] == baseline["population"]
+            and batch["initial_invitations"] == baseline["invitations"])
+
+
 def link_baseline(baseline, measurements):
     for measurement in measurements:
         require(len(measurement["ids"]) == 12, "expected the preselected twelve independent owners")
         for batch in (measurement["warmup"], *measurement["trials"]):
-            require(batch["enqueued_us"] > baseline["at_us"]
-                    and batch["initial_revision"] == batch["revision"] == baseline["authority"]
-                    and batch["initial_population"] == batch["population"] == baseline["population"]
-                    and batch["initial_invitations"] == batch["invitations"] == baseline["invitations"],
+            require(matches_initial_baseline(batch, baseline)
+                    and batch["revision"] == baseline["authority"]
+                    and batch["population"] == baseline["population"]
+                    and batch["invitations"] == baseline["invitations"],
                     "a trial does not match the original P8 population and invitations")
 
 
@@ -216,24 +224,33 @@ def admission_sql():
     return " AND ".join(f"({clause})" for clause in ADMISSION_CHECKS.values())
 
 
+def admission_reasons_sql():
+    reasons = ", ".join(f"'{name}', ({clause}) IS NOT TRUE" for name, clause in ADMISSION_CHECKS.items())
+    return f"jsonb_build_object({reasons})"
+
+
+def record_admission_refusal(refusals, reasons):
+    refusals["samples"] += 1
+    if (type(reasons) is dict and reasons.keys() == ADMISSION_CHECKS.keys()
+            and all(type(value) is bool for value in reasons.values()) and any(reasons.values())):
+        refusals.update(name for name, blocked in reasons.items() if blocked)
+        if not reasons["sweep_margin"] and reasons["binding_pending"]:
+            refusals["binding_pending_with_sweep_margin"] += 1
+        return True
+    refusals["missing_or_invalid"] += 1
+    return False
+
+
 def ready_for_trial(site, *, deadline, refusals=None):
     """Admit a trial near a settled sweep and after the last proven P8."""
     # Compute all reasons in the same statement as admission. Polling again
     # for diagnostics could observe a different sweep and consume the budget.
-    reasons = ", ".join(f"'{name}', ({clause}) IS NOT TRUE" for name, clause in ADMISSION_CHECKS.items())
-    response = site.query(f"""SELECT CASE WHEN {admission_sql()} THEN 'true'::json
-        ELSE json_build_object({reasons}) END FROM ({background_sql()}) b;""", deadline=deadline)
+    response = site.query(f"""SELECT CASE WHEN {admission_sql()} THEN 'true'::jsonb
+        ELSE {admission_reasons_sql()} END FROM ({background_sql()}) b;""", deadline=deadline)
     if response is True:
         return True
     if refusals is not None:
-        refusals["samples"] += 1
-        if (type(response) is dict and response.keys() == ADMISSION_CHECKS.keys()
-                and all(type(value) is bool for value in response.values()) and any(response.values())):
-            refusals.update(name for name, blocked in response.items() if blocked)
-            if not response["sweep_margin"] and response["binding_pending"]:
-                refusals["binding_pending_with_sweep_margin"] += 1
-        else:
-            refusals["missing_or_invalid"] += 1
+        record_admission_refusal(refusals, response)
     return False
 
 
@@ -248,16 +265,22 @@ def outside_work_sql(values):
                                                                 WHERE cohort.id=w.binding_id))"""
 
 
-def enqueue_trial(site, values):
+def enqueue_trial(site, values, *, deadline):
     # Read the admission boundary in the same snapshot as the enqueue.
     # Lock only the explicit targets and advance them together, without
     # changing schedule rows or making these jobs outrank earlier work.
     return site.query(f"""
         WITH cohort(id) AS (VALUES {values}), background AS MATERIALIZED ({background_sql()}),
+        admission AS MATERIALIZED (
+            SELECT ({admission_sql()}) IS TRUE AS ready,
+                (SELECT count(*) FROM kaname.binding_reconcile_work w JOIN cohort c ON c.id=w.binding_id)
+                    =(SELECT count(*) FROM cohort) AS complete
+            FROM background b
+        ),
         targets AS MATERIALIZED (
             SELECT w.binding_id FROM kaname.binding_reconcile_work w JOIN cohort c ON c.id=w.binding_id
-            CROSS JOIN background b
-            WHERE ({admission_sql()}) AND w.requested=w.completed AND w.lease_token IS NULL
+            CROSS JOIN admission a
+            WHERE a.ready AND a.complete AND w.requested=w.completed AND w.lease_token IS NULL
             ORDER BY w.binding_id FOR UPDATE OF w NOWAIT
         ), jobs AS (
             UPDATE kaname.binding_reconcile_work w SET requested=w.requested+1,
@@ -266,13 +289,29 @@ def enqueue_trial(site, values):
                 AND (SELECT count(*) FROM targets)=(SELECT count(*) FROM cohort)
             RETURNING w.binding_id,w.requested,w.successes,w.recoveries,w.completed
         )
-        SELECT json_build_object(
+        SELECT jsonb_build_object(
             'jobs',(SELECT json_object_agg(binding_id,json_build_array(requested,successes,recoveries,completed)) FROM jobs),
             'enqueued_us',b.at_us,'background_start',row_to_json(b),'outside_work_start',{outside_work_sql(values)},
             'initial_revision',(kaname.authority_binding_epoch_read(ARRAY[]::text[])->>'')::bigint,
             'initial_invitations',{originals(site)},
-            'initial_population',{population_sql()},'initial_fixture',{fixture_sql(values)}) FROM background b;
-    """)
+            'initial_population',{population_sql()},'initial_fixture',{fixture_sql(values)})
+            || CASE WHEN NOT a.ready AND a.complete THEN
+                jsonb_build_object('admission_refusal',{admission_reasons_sql()})
+                ELSE '{{}}'::jsonb END
+        FROM background b CROSS JOIN admission a;
+    """, deadline=deadline)
+
+
+def proven_enqueue_refusal(batch, refusals):
+    # The marker is emitted only if the UPDATE had no eligible targets
+    # because of the background, with every cohort row still present.
+    if (type(batch) is not dict or set(batch) != {*SUBMISSION_FIELDS, "admission_refusal"}
+            or batch["jobs"] is not None):
+        return False
+    boundary = batch["background_start"]
+    return (type(boundary) is dict and set(boundary) == set(BACKGROUND_FIELDS)
+            and natural(batch["enqueued_us"], 1) and batch["enqueued_us"] == boundary["at_us"]
+            and record_admission_refusal(refusals, batch["admission_refusal"]))
 
 
 def capture(site, values, jobs_sql, submitted, end_us):
@@ -436,7 +475,7 @@ def attempt_timing(attempt, metrics, paths, conflicts, *, measured):
     path, elapsed = attempt["path"], attempt["elapsed_ns"]
     require(path in PATHS and natural(elapsed, 1), "invalid processing path or time")
     if "project_verifier" in attempt:
-        require(attempt["project_verifier"] in ("v2", "v3") and path == "global"
+        require(attempt["project_verifier"] in ("v2", "v3", "v4") and path == "global"
                 and type(attempt.get("staged")) is dict and "epoch_guard_ns" in attempt["staged"],
                 "invalid project verifier observation")
     paths[path] += 1

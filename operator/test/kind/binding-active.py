@@ -349,33 +349,65 @@ class Installation:
                                plan=read(self.work / "binding-invitations.json"))
         rates, overlaps, workers = [], [], set()
         evidence = {"replicas": replicas, "ids": ids, "pods": sorted(pods), "trials": []}
+        trial_path = self.work / f"binding-trials-{replicas}.json"
+        admission_path = self.work / f"binding-trial-admissions-{replicas}.json"
+        # A fresh run can reuse this directory after an unsubmitted group.
+        write(admission_path, [])
+        rejected = []
         history = {}
         try:
             with trial.TrialDiagnostics(self, pods) as observer:
                 for iteration in range(4):
-                    # Admission precedes the single enqueue. Never filter or
-                    # replace an observation once this cohort was published.
                     refusals = Counter()
+                    deadline = time.monotonic() + 90
+                    fixture = evidence.get("fixture")
                     try:
-                        wait_until("a comparable scheduled sweep boundary", time.monotonic() + 90,
-                                   lambda deadline: checker.ready_for_trial(self, deadline=deadline, refusals=refusals))
+                        while True:
+                            wait_until("a comparable scheduled sweep boundary", deadline,
+                                       lambda expires: checker.ready_for_trial(self, deadline=expires, refusals=refusals))
+                            if iteration:
+                                observer.start(deadline=deadline)
+                            expect(time.monotonic() < deadline, "Cohort admission expired before submission")
+                            batch = checker.enqueue_trial(self, values, deadline=deadline)
+                            answered_in_time = time.monotonic() < deadline
+                            if not checker.proven_enqueue_refusal(batch, refusals):
+                                if iteration:
+                                    evidence["trials"].append(batch)
+                                else:
+                                    evidence["warmup"] = batch
+                                write(trial_path, evidence)
+                                expect(answered_in_time, "Cohort submission answered after the admission deadline")
+                                break
+
+                            # Only this SQL outcome proves that no group was
+                            # queued and a fresh resource boundary is safe.
+                            refusals["at_submission"] += 1
+                            rejected.append({"iteration": iteration, "snapshot": batch})
+                            write(admission_path, rejected)
+                            print(json.dumps({"replicas": replicas, "iteration": iteration, "enqueue_refused":
+                                              sorted(name for name, blocked in batch["admission_refusal"].items()
+                                                     if blocked)}, sort_keys=True), flush=True)
+                            expect(answered_in_time, "Cohort submission answered after the admission deadline")
+                            expect(checker.matches_initial_baseline(batch, baseline),
+                                   "The active population, revision or invitations changed before cohort submission")
+                            checked_fixture = checker.aligned_fixture(batch["initial_fixture"], ids)
+                            expect(fixture is None or fixture == checked_fixture,
+                                   "The owner binding fixture changed before cohort submission")
+                            fixture = checked_fixture
+                            if iteration:
+                                observer.discard_unenqueued()
                     except Failed as exc:
                         summary = json.dumps(dict(refusals), sort_keys=True, separators=(",", ":"))
                         raise Failed(f"{exc} (replicas={replicas}, iteration={iteration}, blocked={summary})") from exc
-                    if iteration:
-                        observer.start()
-                    batch = checker.enqueue_trial(self, values)
-                    if iteration:
-                        evidence["trials"].append(batch)
-                    else:
-                        evidence["warmup"] = batch
-                    write(self.work / f"binding-trials-{replicas}.json", evidence)
-                    expect(isinstance(batch, dict) and isinstance(batch.get("jobs"), dict),
+                    expect(isinstance(batch, dict) and "admission_refusal" not in batch
+                           and isinstance(batch.get("jobs"), dict),
                            "The scheduled background changed at cohort submission")
                     jobs = batch["jobs"]
-                    expect(set(jobs) == set(ids) and all(len(row) == 4 and
+                    expect(set(jobs) == set(ids) and all(type(row) is list and len(row) == 4 and
                            all(type(n) is int and n >= 0 for n in row) for row in jobs.values()),
                            "Incomplete account cohort")
+                    expect(fixture is None or checker.aligned_fixture(batch["initial_fixture"], ids) == fixture,
+                           "The owner binding fixture changed at cohort submission")
                     jobs_sql = ",".join(f"('{i}',{row[0]})" for i, row in jobs.items())
 
                     def observations():
@@ -389,12 +421,12 @@ class Installation:
 
                     end = wait_for("successful completion of the same cohort", 300, observations, 0.35)
                     batch.update(checker.capture(self, values, jobs_sql, batch["enqueued_us"], end))
-                    write(self.work / f"binding-trials-{replicas}.json", evidence)
+                    write(trial_path, evidence)
                     if iteration:
                         batch["resources"] = observer.finish(batch["enqueued_us"] / 1e6, end / 1e6)
                     else:
                         evidence["fixture"] = batch["initial_fixture"]
-                    write(self.work / f"binding-trials-{replicas}.json", evidence)
+                    write(trial_path, evidence)
                     summary, latest, _, _ = checker.summarize(
                         batch, ids, sorted(pods), history, trial.validate_trial_diagnostics if iteration else None)
                     expect(latest == end, "The measured receipt boundary changed")
@@ -413,7 +445,7 @@ class Installation:
                            "The measured owner binding fixture changed")
         except trial.TrialDiagnosticsError as exc:
             raise Failed("Incomplete trial resource observations") from exc
-        write(self.work / f"binding-trials-{replicas}.json", evidence)
+        write(trial_path, evidence)
         expect(self.ready(replicas) == pods and workers == set(pods),
                "Not all ready replicas completed measured work")
         expect(max(overlaps) == replicas, "The benchmark did not show all replicas working concurrently")

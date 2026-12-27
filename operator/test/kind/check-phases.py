@@ -13,6 +13,7 @@ INVITATION_ROLLBACK = "I04 Kind cnpg invitation rollback"
 INVITATION_ROLLOUT = "I04 Kind cnpg invitation rollout"
 INVITATION_DOWN_UP = "I04 Kind cnpg invitation down-up"
 INVITATION_RESTORE = "I05 Kind external invitation restore"
+RESTORED_HOME = "I06 Kind restored account invitation"
 INVITATION_UPGRADE = (INVITATION_ROLLBACK, INVITATION_ROLLOUT, INVITATION_DOWN_UP)
 ROLE_OUTPUT_UPGRADE = "I04 Kind cnpg role output rollout"
 ACCOUNT_CREATE_RESTORE = "C07 Kind external account create restore"
@@ -30,6 +31,7 @@ PHASES = {
         "K07 Kind external signing restore",
         "R07 Kind external response review",
         INVITATION_RESTORE,
+        RESTORED_HOME,
         ACCOUNT_CREATE_RESTORE,
     ),
     ("cnpg", "mixed-version"): (
@@ -51,6 +53,8 @@ INVITATION_CARRIER = b"20261227065000"
 INVITATION_RETENTION = b"20261227065500"
 INVITATION_ROLE_OUTPUT = b"20261227065600"
 INVITATION_BINDING_CONFIRMATION = b"20261227065900"
+BINDING_ACCOUNT_CERTIFICATE = b"20261227065930"
+OPERATION_EXECUTION = b"20261227070000"
 INVITATION_SCHEMAS = {
     INVITATION_CARRIER: (b"193", b"35"),
     INVITATION_RETENTION: (b"194", b"36"),
@@ -58,7 +62,8 @@ INVITATION_SCHEMAS = {
     b"20261227065630": (b"196", b"38"),
     b"20261227065800": (b"197", b"39"),
     INVITATION_BINDING_CONFIRMATION: (b"198", b"40"),
-    b"20261227070000": (b"199", b"41"),
+    BINDING_ACCOUNT_CERTIFICATE: (b"199", b"41"),
+    OPERATION_EXECUTION: (b"200", b"42"),
 }
 INVITATION_FIELDS = {
     INVITATION_ROLLBACK: (
@@ -81,6 +86,11 @@ INVITATION_FIELDS = {
         b"method=fresh-cluster-logical", b"new_role_oids=true", b"activation=true", b"project_create=true",
         b"source_unchanged=true", b"role_output_acl=true",
     ),
+    RESTORED_HOME: (
+        b"method=fresh-cluster-logical", b"imported_home=true", b"active_membership=true",
+        b"private_project_denied=true", b"confirmation_keys=7", b"root_steps=2",
+        b"home_steps=1", b"birth_revision=10", b"local_xid=true", b"post_activation_reader=v4",
+    ),
 }
 ROLE_OUTPUT_FIELDS = (
     b"previous=ee5a48e2b9587b1365a5b15260df8d1362811109", b"transition=194,195,194,195",
@@ -91,10 +101,12 @@ ROLE_OUTPUT_FIELDS = (
 ACCOUNT_CREATE_MIGRATION = b"migration=20261227065800"
 ACCOUNT_CREATE_RESTORE_FIELDS = (
     b"method=fresh-cluster-logical", ACCOUNT_CREATE_MIGRATION, b"new_role_oids=true",
-    b"imported=1", b"native=1", b"source_unchanged=true", b"v3_ack=true",
+    b"imported=1", b"native=1", b"source_unchanged=true", b"v4_ack=true",
 )
 ACCOUNT_CREATE_MIXED_FIELDS = (
-    ACCOUNT_CREATE_MIGRATION, b"ready=2", b"committed=2", b"upgrade=2", b"rollback=2", b"restored=2", b"v2_ack=true", b"v3_ack=true",
+    ACCOUNT_CREATE_MIGRATION, b"ready=2", b"committed=2", b"upgrade=2", b"rollback=2",
+    b"restored=2", b"previous_only_v3_ack=true", b"v3_ack=true", b"v4_ack=true", b"upgrade_v4_ack=true",
+    b"rollback_v3_ack=true", b"restored_v4_ack=true",
 )
 
 
@@ -108,6 +120,8 @@ def invitation_fields(phase, schema=None):
             fields += (b"role_output_version=" + INVITATION_ROLE_OUTPUT,)
         if schema >= INVITATION_BINDING_CONFIRMATION:
             fields += (b"binding_confirmation_version=" + INVITATION_BINDING_CONFIRMATION,)
+        if schema >= BINDING_ACCOUNT_CERTIFICATE:
+            fields += (b"binding_certificate_version=" + BINDING_ACCOUNT_CERTIFICATE,)
         return fields + (b"schema_version=" + schema, b"migrations=" + total, b"suite_migrations=" + span)
     if phase == INVITATION_DOWN_UP:
         total, _ = INVITATION_SCHEMAS[schema]
@@ -118,6 +132,8 @@ def invitation_fields(phase, schema=None):
             fields += (b"role_output_restored=true",)
         if schema >= INVITATION_BINDING_CONFIRMATION:
             fields += (b"binding_confirmation_removed=true", b"binding_confirmation_restored=true")
+        if schema >= BINDING_ACCOUNT_CERTIFICATE:
+            fields += (b"binding_certificate_reverted=true", b"binding_certificate_restored=true")
         return fields + (
             b"schema_version=" + schema, b"migrations=" + b",".join(counts),
             b"down_migrations=" + b",".join(reversed(counts)),
@@ -126,7 +142,7 @@ def invitation_fields(phase, schema=None):
 
 
 def expected_methods(profile, phase):
-    if phase in (INVITATION_RESTORE, ACCOUNT_CREATE_RESTORE):
+    if phase in (INVITATION_RESTORE, RESTORED_HOME, ACCOUNT_CREATE_RESTORE):
         return ("fresh-cluster-logical",)
     return RESTORES if profile == "external" else (None,)
 
@@ -148,7 +164,10 @@ def main():
         raise SystemExit("Invalid Kind revision")
     action = sys.argv[1]
     required = PHASES[profile, action]
-    schema = invitation_head(revision) if action in ("invitation-upgrade", "role-output-upgrade") else None
+    account_create = ACCOUNT_CREATE_RESTORE in required or ACCOUNT_CREATE_MIXED in required
+    schema = invitation_head(revision) if account_create or action in ("invitation-upgrade", "role-output-upgrade") else None
+    if account_create and schema < BINDING_ACCOUNT_CERTIFICATE:
+        raise SystemExit("Account.Create recovery requires migration 20261227065930")
     if action == "role-output-upgrade" and schema < INVITATION_ROLE_OUTPUT:
         raise SystemExit("The role output upgrade requires migration 20261227065600")
     transitions = Counter((phase, method) for phase in required for method in expected_methods(profile, phase))
@@ -158,7 +177,7 @@ def main():
     mixed_previous = None
     unexpected = 0
     # Forward the runner output without a duplicate log on disk.
-    marker = re.compile(rb"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (\[.*?\] (?:R01|R07|K07|I04|I05|C07|C08) Kind\b.*)$")
+    marker = re.compile(rb"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (\[.*?\] (?:R01|R07|K07|I04|I05|I06|C07|C08) Kind\b.*)$")
     expected = {f"[{profile} {revision}] {phase}".encode(): phase for phase in required}
     head = revision.encode()
     for line in sys.stdin.buffer:
@@ -180,7 +199,8 @@ def main():
                 if Counter(fields) != Counter(ROLE_OUTPUT_FIELDS + (b"schema_version=" + schema,)):
                     unexpected += 1
                     continue
-            if phase == ACCOUNT_CREATE_RESTORE and tuple(fields) != ACCOUNT_CREATE_RESTORE_FIELDS:
+            if phase == ACCOUNT_CREATE_RESTORE and tuple(fields) != (
+                    *ACCOUNT_CREATE_RESTORE_FIELDS[:2], b"schema_version=" + schema, *ACCOUNT_CREATE_RESTORE_FIELDS[2:]):
                 unexpected += 1
                 continue
             if action == "mixed-version":
@@ -190,7 +210,8 @@ def main():
                         or (mixed_previous is not None and previous[0] != mixed_previous)):
                     unexpected += 1
                     continue
-                if phase == ACCOUNT_CREATE_MIXED and tuple(fields) != (previous[0], *ACCOUNT_CREATE_MIXED_FIELDS):
+                if phase == ACCOUNT_CREATE_MIXED and tuple(fields) != (
+                        previous[0], ACCOUNT_CREATE_MIXED_FIELDS[0], b"schema_version=" + schema, *ACCOUNT_CREATE_MIXED_FIELDS[1:]):
                     unexpected += 1
                     continue
                 mixed_previous = previous[0]

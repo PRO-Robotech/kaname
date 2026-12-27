@@ -207,6 +207,38 @@ class BindingCohortTest(unittest.TestCase):
             self.assertEqual(call.kwargs, {"deadline": 190})
             self.assertIn(cohort.admission_sql(), call.args[0])
 
+    def test_enqueue_uses_one_bounded_statement_for_admission_and_the_full_cohort(self):
+        site = mock.Mock()
+        with mock.patch.object(cohort, "originals", return_value="'synthetic'"):
+            self.assertIs(cohort.enqueue_trial(site, "('acb00000000000000000')", deadline=190),
+                          site.query.return_value)
+        site.query.assert_called_once_with(mock.ANY, deadline=190)
+        sql = site.query.call_args.args[0]
+        self.assertIn(cohort.admission_sql(), sql)
+        self.assertIn("WHERE a.ready AND a.complete AND w.requested=w.completed AND w.lease_token IS NULL", sql)
+        self.assertIn("ORDER BY w.binding_id FOR UPDATE OF w NOWAIT", sql)
+        self.assertIn("(SELECT count(*) FROM targets)=(SELECT count(*) FROM cohort)", sql)
+        self.assertIn("CASE WHEN NOT a.ready AND a.complete THEN", sql)
+        self.assertIn(cohort.admission_reasons_sql(), sql)
+
+    def test_enqueue_refusal_requires_explicit_proof_of_no_jobs_and_a_valid_reason(self):
+        start = evidence()[0]["warmup"]
+        ready = {key: start[key] for key in cohort.SUBMISSION_FIELDS}
+        clear = dict.fromkeys(cohort.ADMISSION_CHECKS, False)
+        refused = ready | {"jobs": None, "admission_refusal": clear | {"sweep_margin": True}}
+        refusals = Counter()
+        self.assertTrue(cohort.proven_enqueue_refusal(refused, refusals))
+        self.assertEqual(refusals, {"samples": 1, "sweep_margin": 1})
+        for response in (
+            None, ready, ready | {"jobs": None}, refused | {"jobs": {}},
+            refused | {"jobs": ready["jobs"]}, refused | {"admission_refusal": clear},
+            refused | {"admission_refusal": clear | {"sweep_margin": 1}},
+            refused | {"admission_refusal": {"sweep_margin": True}},
+            refused | {"background_start": {}}, refused | {"enqueued_us": ready["enqueued_us"] + 1},
+        ):
+            with self.subTest(response=response):
+                self.assertFalse(cohort.proven_enqueue_refusal(response, Counter()))
+
     def test_recomputes_nine_trials_and_redacts_private_values(self):
         inputs = evidence()
         checked = []
@@ -390,21 +422,25 @@ class BindingCohortTest(unittest.TestCase):
                 cohort.comparison(inputs, trial.validate_trial_diagnostics)
 
     def test_project_verifier_requires_a_known_version_and_global_writer(self):
-        def validate(path, version):
+        def validate(path, version, *, guard=True):
             attempt = evidence()[2]["trials"][1]["receipts"][1]["attempts"][-1]
             attempt.update(path=path, project_verifier=version)
+            if not guard:
+                del attempt["staged"]["epoch_guard_ns"]
             # An AA-11 account cohort must still reject a global terminal ACK.
             cohort.attempt_timing(attempt, defaultdict(list), Counter(), Counter(), measured=True)
 
-        for version in ("v2", "v3"):
+        for version in ("v2", "v3", "v4"):
             validate("global", version)
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "invalid project verifier"):
+                validate("global", version, guard=False)
             inputs = evidence()
             attempt = inputs[2]["trials"][1]["receipts"][1]["attempts"][-1]
             attempt.update(path="global", project_verifier=version)
             with self.assertRaisesRegex(ValueError, "owner ACK has no terminal accounts apply"):
                 cohort.comparison(inputs, trial.validate_trial_diagnostics)
-        for path, version in (("accounts", "v3"), ("global", "v1"), ("global", None),
-                              ("global", 3), ("global", {}), ("global", "unknown")):
+        for path, version in (("accounts", "v3"), ("accounts", "v4"), ("global", "v1"), ("global", "v5"),
+                              ("global", None), ("global", 4), ("global", {}), ("global", "unknown")):
             with self.subTest(path=path, version=version), self.assertRaisesRegex(ValueError, "invalid project verifier"):
                 validate(path, version)
 

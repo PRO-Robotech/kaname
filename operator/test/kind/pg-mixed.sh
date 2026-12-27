@@ -91,6 +91,19 @@ pg_mixed_endpoint() {
       .targetRef.name == $pod and .conditions.ready == true and .conditions.terminating != true)' >/dev/null
 }
 
+pg_mixed_single_revision_reader() {
+  local uid=$1 image=$2 sha=$3 image_id=$4 verifier=$5 run=$6 pod_evidence expected emails pod
+  pod_evidence=$(pg_mixed_image_pods "$uid" "$image") || return
+  pg_mixed_assert_pods "$image" 2 "$pod_evidence" "$image_id" "$sha" || return
+  expected=$(jq -ce --arg verifier "$verifier" '
+    [.items[] | select(.metadata.deletionTimestamp==null) | {key:.metadata.name,value:$verifier}] |
+    from_entries | select(length==2)' <<< "$pod_evidence") || return
+  emails=$(jq -cn --arg run "$run" '["aa-"+$run+"-queue@kaname.example.test"]') || return
+  while IFS= read -r pod; do pg_mixed_endpoint "$pod" || return; done < <(jq -r 'keys[]' <<< "$expected")
+  pg_project_readers pg_admin '' "$expected" "$emails" || return
+  while IFS= read -r pod; do pg_mixed_endpoint "$pod" || return; done < <(jq -r 'keys[]' <<< "$expected")
+}
+
 pg_mixed_api() (
   local evidence=$1 pod run=${2:-} host=kaname-internal.kaname.svc.cluster.local
   # shellcheck disable=SC2034 # forward and cleanup_forwards use this local array.
@@ -197,7 +210,7 @@ pg_verify_mixed_version() (
   local uid previous_sha previous_image previous_id current_id before run pending old_pod new_pod
   local signing_start=$SECONDS signing_active signing_previous signing_current signing_early
   local delivery_generation='' first_current_revision recovery_before endpoint account_creates
-  local previous_register current_register expected_readers selector_emails
+  local previous_register current_register expected_readers selector_emails shared_schema certificate_catalog
   local init_holder auth_holder next_holder artifact="${RUNNER_TEMP:?}/kaname-previous-product"
   local -a pair mixed_lock_pids=()
   mapfile -t pair < "$artifact/pair.txt"
@@ -206,6 +219,7 @@ pg_verify_mixed_version() (
   previous_image="kaname:$previous_sha"
   uid=$(kn get kanameinstallation/kaname -o 'jsonpath={.metadata.uid}')
   current_id=$(kn get kanameinstallation/kaname -o 'jsonpath={.status.image}')
+  shared_schema=$(pg_invitation_shared_schema)
   before=$(pg_mixed_database_identity)
   if [[ -f $repo/internal/migrations/20261226215000_delivery_protocol.sql ]]; then
     test "$(pg_admin 'SELECT leased AND NOT pending FROM kaname.delivery_protocol WHERE singleton;')" = t
@@ -226,6 +240,9 @@ pg_verify_mixed_version() (
 
   run=$(openssl rand -hex 6)
   pg_active_register_fixtures "$run"
+  pg_mixed_account_create_boundary "$shared_schema" >/dev/null
+  certificate_catalog=$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)
+  pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" v3 "$run"
   pg_wait 30 'pending work from the previous release' pg_active_stage "$run" 900
   pending=$(pg_active_pending pg_admin)
   endpoint=$(pg_mixed_ready_pod "$uid" "$previous_image" | jq -er '.items[0].metadata.name')
@@ -288,15 +305,17 @@ pg_verify_mixed_version() (
   pg_signing_probe remove pg_admin "$signing_early" ''
   stamp "K07 Kind cnpg signing compatible revision=$revision previous=$previous_sha ready=2 active=1 guard=enabled issuance_http=200 peer_verification_http=200 early_removal_rows=0 migrations=20261227030000,20261227040000 duration_s=$((SECONDS-signing_start))"
   stamp "R07 Kind compatible response review revision=$revision previous=$previous_sha migration=20261227030000 ready=2 runtime_sessions=2"
-  account_creates=$(pg_mixed_account_create_pair "$signing_previous" "$signing_current" "$run")
-  expected_readers=$(jq -cn --arg old "$signing_previous" --arg new "$signing_current" '{($old):"v2",($new):"v3"}')
+  account_creates=$(pg_mixed_account_create_pair "$signing_previous" "$signing_current" "$run" "$shared_schema")
+  expected_readers=$(jq -cn --arg old "$signing_previous" --arg new "$signing_current" '{($old):"v3",($new):"v4"}')
   selector_emails=$(jq -cn --arg a "$previous_register" --arg b "$current_register" '
     [($a,$b) as $run | ("queue","expiry") as $purpose | "aa-"+$run+"-"+$purpose+"@kaname.example.test"]')
   pg_mixed_endpoint "$signing_previous"
   pg_mixed_endpoint "$signing_current"
+  test "$(pg_mixed_database_identity)" = "$before"
   pg_project_readers pg_admin '' "$expected_readers" "$selector_emails"
   pg_mixed_endpoint "$signing_previous"
   pg_mixed_endpoint "$signing_current"
+  test "$(pg_mixed_database_identity)" = "$before"
   test "$(pg_recovery_snapshot pg_admin)" = "$recovery_before"
   pg_mixed_recovery "$pending"
   pg_mixed_ready_pair "$uid" "$previous_image" "$product_image"
@@ -309,6 +328,7 @@ pg_verify_mixed_version() (
   pg_mixed_rollout "$uid" "$product_image" "$revision" "$current_id"
   pg_wait 75 'the previous API pods to shut down after upgrade' pg_mixed_image_retired "$uid" "$previous_image"
   pg_mixed_account_create_preserved "$account_creates"
+  pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" v4 "$previous_register"
   if [[ -n $delivery_generation ]]; then
     pg_mixed_delivery_leased "$delivery_generation" true
     test "$(kn get deploy/kaname-api -o json | jq -er '.spec.template.metadata.annotations["install.kaname.cloud/revision"]')" != "$first_current_revision"
@@ -340,6 +360,7 @@ pg_verify_mixed_version() (
   pg_recovery_resume "$run" "pod/$endpoint" pg_admin
   pg_recovery_cleanup pg_admin
   stamp 'The previous release consumed the current release recovery requests after rollback'
+  pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" v3 "$current_register"
   pg_verify_logins
   test "$(pg_mixed_database_identity)" = "$before"
   if [[ -n $delivery_generation ]]; then pg_mixed_delivery_leased "$delivery_generation" false; fi
@@ -349,6 +370,7 @@ pg_verify_mixed_version() (
   pg_mixed_rollout "$uid" "$product_image" "$revision" "$current_id"
   pg_wait 75 'the previous API pods to shut down after restoration' pg_mixed_image_retired "$uid" "$previous_image"
   pg_mixed_account_create_preserved "$account_creates"
+  pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" v4 "$previous_register"
   stamp 'Both mixed-version Account.Create results retained their account generations and protected owner grants through upgrade, rollback and restoration'
   pg_active_recovered pg_admin
   test "$(pg_admin 'SELECT verified FROM kind_aa_fixture_upgrade.recovered;')" = t
@@ -356,5 +378,6 @@ pg_verify_mixed_version() (
   if [[ -n $delivery_generation ]]; then pg_mixed_delivery_leased "$delivery_generation" false; fi
   pg_verify_migrations
   assert_no_installation_jobs "$uid"
-  stamp "C08 Kind cnpg mixed Account.Create revision=$revision previous=$previous_sha migration=20261227065800 ready=2 committed=2 upgrade=2 rollback=2 restored=2 v2_ack=true v3_ack=true"
+  test "$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)" = "$certificate_catalog"
+  stamp "C08 Kind cnpg mixed Account.Create revision=$revision previous=$previous_sha migration=20261227065800 schema_version=$shared_schema ready=2 committed=2 upgrade=2 rollback=2 restored=2 previous_only_v3_ack=true v3_ack=true v4_ack=true upgrade_v4_ack=true rollback_v3_ack=true restored_v4_ack=true"
 )

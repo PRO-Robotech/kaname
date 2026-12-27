@@ -198,6 +198,19 @@ EXPECTED_SUBTESTS = {
     ),
     BOOTSTRAP_TICKET_TEST: PHASES,
     "TestProjectCreateGen1SignedPublicHeldGrant": PHASES,
+    "TestBindingProjectInviteConfirmationV3": (
+        "fresh_registration_and_confirmation", "invite_activation",
+    ),
+    "TestBindingProjectInviteConfirmationV4": (
+        "active_confirmation_during_journal_maintenance",
+        "fresh_registration_and_confirmation", "independent_confirmation_budget", "invite_activation",
+        *paths(("invite_activation",), (
+            "same_home_pair", "mixed_registration_and_account_create", "home_dependency",
+            "changed_binding_dependency", "foreign_home_generation", "missing_history",
+            "takeover_before_rebase", "expired_at_commit",
+        )),
+    ),
+    "TestBindingProjectServiceInviteConfirmationV4": (),
 }
 EXPECTED_CASES = pg_cases.cases(EXPECTED_SUBTESTS)
 

@@ -34,7 +34,7 @@ const (
 )
 
 func isVerificationRebase(statement string) bool {
-	return strings.Contains(statement, verificationRebase) || strings.Contains(statement, creationRebaseCall)
+	return strings.Contains(statement, verificationRebase) || strings.Contains(statement, creationRebaseCall) || strings.Contains(statement, inviteRebaseCall)
 }
 
 type verificationStatement struct {

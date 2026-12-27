@@ -19,15 +19,17 @@ pg_project_sql() {
 
 pg_project_readers() {
   local backend=$1 database=$2 expected=$3 emails=$4 tickets ack seen='[]' round deadline=$((SECONDS+75))
-  local size
+  local size verifiers
   size=$(jq -er 'select(type=="array" and (length==1 or length==4) and (unique|length)==length
     and all(.[]; test("^aa-[0-9a-f]{12}-(queue|expiry)@kaname[.]example[.]test$"))) | length' <<< "$emails") || return
-  jq -e --argjson size "$size" 'type=="object" and
-    (all(keys[];test("^[a-z0-9-]+$"))) and
-    (([$size,([.[]]|sort)] == [1,["v3"]]) or ([$size,([.[]]|sort)] == [4,["v2","v3"]]))' <<< "$expected" >/dev/null || return
-  # Acquire no worker locks and never manufacture completions. If a single
-  # worker drained a whole mixed batch, submit another bounded batch. Every
-  # submitted generation must pass before it can contribute to coverage.
+  verifiers=$(jq -ce --argjson size "$size" '
+    select(type=="object" and (length==1 or length==2) and all(keys[];test("^[a-z0-9-]+$"))) |
+    [.[]] | unique | select(
+      ($size==1 and (.==["v3"] or .==["v4"])) or
+      ($size==4 and (.==["v2","v3"] or .==["v3","v4"])))' <<< "$expected") || return
+  # The caller maps ready Pods to reader versions by image. One queue ACK
+  # suffices for a homogeneous rollout, and the mixed batch needs both.
+  # Every submitted generation must pass before contributing to coverage.
   # In particular a fast pod with two free consumers can drain a batch
   # before a peer's next 250ms poll. Vary the submission phase and count
   # every receipt, including a valid full pass which absorbed the work.
@@ -45,8 +47,8 @@ pg_project_readers() {
       select(length==1) | .[0] | select(type=="array" and length==$size and
       all(.[]; (.worker|type)=="string" and (.sweep|type)=="boolean" and
         ($expected[.worker] != null and $expected[.worker]==.verifier)))
-      | ([.[] | select(.sweep) | .worker] + $seen | unique)' <<< "$ack") || return
-    if jq -e --argjson expected "$expected" '.==($expected|keys)' <<< "$seen" >/dev/null; then
+      | ([.[] | select(.sweep) | .verifier] + $seen | unique)' <<< "$ack") || return
+    if [[ $seen == "$verifiers" ]]; then
       return 0
     fi
     (( SECONDS < deadline && round < 8 )) || break

@@ -9,6 +9,7 @@ import importlib.util
 import json
 from pathlib import Path
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[3] / "operator" / "test" / "kind" / "binding-trial.py"
 SPEC = importlib.util.spec_from_file_location("binding_trial", SCRIPT)
@@ -73,6 +74,66 @@ class BindingTrialTest(unittest.TestCase):
             "waits": trial.wait_summary([(1.0, 0.02, self.sample)], self.begin, self.end, 3),
             "pools": [trial.pool_delta(self.pool_a, self.pool_b, (1.1, 2.9)) for _ in range(3)],
         }
+
+    def test_unqueued_observation_is_stopped_before_taking_a_fresh_boundary(self):
+        diagnostics = trial.TrialDiagnostics("synthetic-installation", {})
+        diagnostics.snapshot = mock.Mock(side_effect=[mock.sentinel.first_boundary, mock.sentinel.fresh_boundary])
+        diagnostics.stop = mock.Mock()
+        diagnostics.observer = mock.Mock()
+        diagnostics.observer.query.side_effect = [mock.sentinel.first_sample, mock.sentinel.fresh_sample]
+        diagnostics.sql = "SELECT synthetic_sample"
+        with (mock.patch.object(trial.threading, "Thread") as thread,
+              mock.patch.object(trial.time, "monotonic", return_value=100) as clock):
+            old_thread, new_thread = mock.Mock(), mock.Mock()
+            old_thread.is_alive.return_value = False
+            thread.side_effect = [old_thread, new_thread]
+            diagnostics.start(deadline=190)
+            self.assertIs(diagnostics.before, mock.sentinel.first_boundary)
+            self.assertEqual(diagnostics.runner_released, 100)
+            diagnostics.discard_unenqueued()
+            old_thread.join.assert_called_once_with(timeout=7)
+            diagnostics.stop.set.assert_called_once_with()
+            self.assertIsNone(diagnostics.before)
+            self.assertIsNone(diagnostics.thread)
+            self.assertEqual(diagnostics.samples, [])
+            clock.return_value = 118
+            diagnostics.start(deadline=190)
+        self.assertIs(diagnostics.before, mock.sentinel.fresh_boundary)
+        self.assertIs(diagnostics.thread, new_thread)
+        self.assertEqual(diagnostics.samples, [(118, 0, mock.sentinel.fresh_sample)])
+        self.assertEqual(diagnostics.runner_released, 118)
+        self.assertEqual(diagnostics.snapshot.call_args_list, [mock.call(deadline=190)] * 2)
+        self.assertEqual(diagnostics.observer.query.call_args_list,
+                         [mock.call(diagnostics.sql, deadline=190)] * 2)
+
+    def test_an_expired_resource_boundary_cannot_start_sampling(self):
+        diagnostics = trial.TrialDiagnostics("synthetic-installation", {})
+        diagnostics.snapshot = mock.Mock(return_value=mock.sentinel.boundary)
+        diagnostics.stop = mock.Mock()
+        diagnostics.observer = mock.Mock()
+        diagnostics.sql = "SELECT synthetic_sample"
+        with (mock.patch.object(trial.threading, "Thread") as thread,
+              mock.patch.object(trial.time, "monotonic", return_value=189) as clock):
+            def late_response(*_, **__):
+                clock.return_value = 190
+                return mock.sentinel.sample
+
+            diagnostics.observer.query.side_effect = late_response
+            with self.assertRaisesRegex(trial.TrialDiagnosticsError, "exceeded its admission deadline"):
+                diagnostics.start(deadline=190)
+            thread.assert_not_called()
+
+    def test_unqueued_observer_failure_cannot_be_reset(self):
+        diagnostics = trial.TrialDiagnostics("synthetic-installation", {})
+        diagnostics.before = mock.sentinel.boundary
+        diagnostics.thread = mock.Mock()
+        diagnostics.thread.is_alive.return_value = False
+        diagnostics.stop = mock.Mock()
+        diagnostics.sampling_failed = True
+        with self.assertRaisesRegex(trial.TrialDiagnosticsError, "activity sampling failed"):
+            diagnostics.discard_unenqueued()
+        self.assertIs(diagnostics.before, mock.sentinel.boundary)
+        self.assertIsNone(diagnostics.thread)
 
     def test_counts_timing_availability_and_privacy(self):
         report = self.evidence()

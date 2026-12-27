@@ -107,6 +107,8 @@ func (tr *bindingAccountCreateMigrationTrace) TraceQueryStart(ctx context.Contex
 		tr.verifiers = append(tr.verifiers, "v2")
 	case strings.Contains(q.SQL, creationRebaseCall):
 		tr.verifiers = append(tr.verifiers, "v3")
+	case strings.Contains(q.SQL, inviteRebaseCall):
+		tr.verifiers = append(tr.verifiers, "v4")
 	}
 	return tr.bindingDeltaRollbackTrace.TraceQueryStart(ctx, c, q)
 }

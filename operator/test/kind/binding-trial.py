@@ -94,6 +94,14 @@ def boundary(measure):
     return (begin + end) / 2, end - begin, value
 
 
+def observation_time_left(deadline):
+    if deadline is None:
+        return None
+    remaining = deadline - time.monotonic()
+    require(remaining > 0, "Trial resource observation exceeded its admission deadline")
+    return remaining
+
+
 def run(args):
     try:
         result = subprocess.run(args, capture_output=True, text=True, timeout=15, check=False)
@@ -233,8 +241,11 @@ class Observer:
                                         stderr=subprocess.DEVNULL, bufsize=0)
         self.pending = b""
 
-    def query(self, sql):
-        deadline = time.monotonic() + 6
+    def query(self, sql, *, deadline=None):
+        timeout = time.monotonic() + 6
+        if deadline is not None:
+            timeout = min(timeout, deadline)
+        observation_time_left(timeout)
         try:
             command = memoryview(sql.encode("utf8") + b"\n")
             while command:
@@ -242,7 +253,7 @@ class Observer:
                 require(written, "PostgreSQL observer command was not sent")
                 command = command[written:]
             while b"\n" not in self.pending:
-                remaining = deadline - time.monotonic()
+                remaining = timeout - time.monotonic()
                 require(remaining > 0 and select.select([self.process.stdout], [], [], remaining)[0],
                         "PostgreSQL observer exceeded its deadline")
                 chunk = os.read(self.process.stdout.fileno(), 65536)
@@ -251,6 +262,7 @@ class Observer:
         except (OSError, ValueError):
             raise TrialDiagnosticsError("PostgreSQL observer connection lost") from None
         line, self.pending = self.pending.split(b"\n", 1)
+        observation_time_left(deadline)
         return parse_json(line)
 
     def close(self):
@@ -642,7 +654,7 @@ class TrialDiagnostics:
         require(len(lines) == len(paths), "Incomplete Kind cgroup snapshot")
         return [parse_cgroup(line) for line in lines]
 
-    def snapshot(self, *, final=False):
+    def snapshot(self, *, final=False, deadline=None):
         cpu = {node: self.executor.submit(boundary, lambda n=node, p=paths: self.read_node(n, p))
                for node, paths in self.node_paths.items()}
         pools = [self.executor.submit(boundary, lambda c=connection: self.scrape(c)) for connection in self.metrics]
@@ -650,8 +662,10 @@ class TrialDiagnostics:
         if final:
             self.stop_sampling()
             require(not self.sampling_failed, "PostgreSQL activity sampling failed")
-        pg = boundary(lambda: self.observer.query(PG_SNAPSHOT))
-        return {node: sample.result() for node, sample in cpu.items()}, [p.result() for p in pools], host.result(), pg
+        pg = boundary(lambda: self.observer.query(PG_SNAPSHOT, deadline=deadline))
+        return ({node: sample.result(timeout=observation_time_left(deadline)) for node, sample in cpu.items()},
+                [p.result(timeout=observation_time_left(deadline)) for p in pools],
+                host.result(timeout=observation_time_left(deadline)), pg)
 
     def sample_waits(self):
         try:
@@ -662,12 +676,14 @@ class TrialDiagnostics:
         except (TrialDiagnosticsError, OSError, ValueError, TypeError, KeyError, IndexError):
             self.sampling_failed = True
 
-    def start(self):
+    def start(self, *, deadline):
         require(self.before is None and self.thread is None, "Trial resource measurement already started")
         try:
-            self.before = self.snapshot()
-            self.samples = [boundary(lambda: self.observer.query(self.sql))]
+            observation_time_left(deadline)
+            self.before = self.snapshot(deadline=deadline)
+            self.samples = [boundary(lambda: self.observer.query(self.sql, deadline=deadline))]
             self.sampling_failed = False
+            observation_time_left(deadline)
             self.stop.clear()
             self.thread = threading.Thread(target=self.sample_waits, daemon=True)
             self.thread.start()
@@ -681,6 +697,13 @@ class TrialDiagnostics:
             self.thread.join(timeout=7)
             require(not self.thread.is_alive(), "PostgreSQL observer did not stop")
             self.thread = None
+
+    def discard_unenqueued(self):
+        require(self.before is not None and self.thread is not None, "Trial resource measurement did not start")
+        self.stop_sampling()
+        require(not self.sampling_failed, "PostgreSQL activity sampling failed")
+        self.before = None
+        self.samples = []
 
     def finish(self, enqueued_at, last_ack_at):
         require(self.before is not None and self.thread is not None, "Trial resource measurement did not start")

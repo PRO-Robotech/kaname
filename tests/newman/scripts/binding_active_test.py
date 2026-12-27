@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
+import binding_cohort_test
 import binding_drain_test
 
 SCRIPT = Path(__file__).resolve().parents[3] / "operator" / "test" / "kind" / "binding-active.py"
@@ -136,7 +137,161 @@ class BindingAdmissionTest(unittest.TestCase):
             sleep.assert_called_once_with(1)
             diagnostics.return_value.__enter__.return_value.start.assert_not_called()
             enqueue.assert_not_called()
-            write.assert_not_called()
+            write.assert_called_once_with(site.work / "binding-trial-admissions-3.json", [])
+
+    def synthetic_benchmark(self):
+        site = object.__new__(active.Installation)
+        site.work = Path("/unused")
+        site.uid = "synthetic-installation"
+        pods = [f"kaname-api-a-{i}" for i in range(3)]
+        site.ready = site.wait_ready = mock.Mock(return_value=dict.fromkeys(pods, "synthetic-pod"))
+        site.query = mock.Mock()
+        checker, trial = active.tooling("cohort"), active.tooling("trial")
+        ids = [f"acb{i:017x}" for i in range(12)]
+        fixture = [binding_cohort_test.fixture(key, i) for i, key in enumerate(ids)]
+        batches = [binding_cohort_test.batch(ids, fixture, pods, 500_000, ordinal, warmup=index == 0)
+                   for index, ordinal in enumerate((4, 8, 9, 10))]
+        baseline = {"at_us": batches[0]["enqueued_us"] - 1, "authority": batches[0]["initial_revision"],
+                    "population": batches[0]["initial_population"], "invitations": batches[0]["initial_invitations"]}
+        submitted = [{name: batch[name] for name in checker.SUBMISSION_FIELDS} for batch in batches]
+        captured = [{name: batch[name] for name in checker.TRIAL_FIELDS if name not in checker.SUBMISSION_FIELDS}
+                    for batch in batches]
+        acked = [max(row["ack_us"] for row in batch["receipts"]) for batch in batches]
+        refused = deepcopy(submitted[0])
+        refused["enqueued_us"] = refused["background_start"]["at_us"] = (
+            refused["background_start"]["sweep_us"] + 16_580_438)
+        refused["jobs"] = None
+        refused["admission_refusal"] = dict.fromkeys(checker.ADMISSION_CHECKS, False) | {"sweep_margin": True}
+
+        mocks = [
+            mock.patch.dict(active.os.environ, {"GITHUB_SHA": "synthetic-sha"}),
+            mock.patch.object(active, "tooling", side_effect={"cohort": checker, "trial": trial}.__getitem__),
+            mock.patch.object(active, "read", side_effect=[ids, baseline, {}, {}]),
+            mock.patch.object(active, "write"),
+            mock.patch.object(checker, "check_baseline"),
+            mock.patch.object(checker, "originals", return_value="'synthetic'"),
+            mock.patch.object(trial, "TrialDiagnostics"),
+            mock.patch.object(active.time, "monotonic", return_value=100),
+            mock.patch("builtins.print"),
+        ]
+        for patcher in mocks:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        observer = trial.TrialDiagnostics.return_value.__enter__.return_value
+        observer.finish.side_effect = [batch["resources"] for batch in batches[1:]]
+        steps = [[True, start, end, finish] for start, end, finish in zip(submitted, acked, captured, strict=True)]
+        return site, observer, steps, refused, batches
+
+    def test_clean_run_resets_the_admission_log_for_its_topology(self):
+        site, _, steps, _, _ = self.synthetic_benchmark()
+        site.query.side_effect = [deepcopy(item) for step in steps for item in step]
+        site.benchmark(3)
+        records = [call.args[1] for call in active.write.call_args_list
+                   if call.args[0].name == "binding-trial-admissions-3.json"]
+        self.assertEqual(records, [[]])
+
+    def test_sweep_window_closes_during_snapshot_then_one_group_is_submitted(self):
+        site, observer, steps, refused, batches = self.synthetic_benchmark()
+        events = []
+
+        def close_sweep_window(*, deadline):
+            events.append("start")
+            self.assertEqual(deadline, 190 if len(events) <= 5 else 190.1)
+            active.time.monotonic.return_value = 100.1
+
+        observer.start.side_effect = close_sweep_window
+        observer.discard_unenqueued.side_effect = lambda: events.append("discard")
+        responses = iter([*steps[0], True, refused, *steps[1], *steps[2], *steps[3]])
+        submission_deadlines = []
+
+        def respond(sql, *, deadline=None):
+            if sql.lstrip().startswith("WITH cohort(id)"):
+                events.append("submit")
+                submission_deadlines.append(deadline)
+            return deepcopy(next(responses))
+
+        site.query.side_effect = respond
+        site.benchmark(3)
+        self.assertEqual(events, ["submit", "start", "submit", "discard", "start", "submit",
+                                  "start", "submit", "start", "submit"])
+        self.assertEqual(submission_deadlines, [190, 190, 190, 190.1, 190.1])
+        self.assertEqual(observer.finish.call_args_list, [
+            mock.call(batch["enqueued_us"] / 1e6, max(row["ack_us"] for row in batch["receipts"]) / 1e6)
+            for batch in batches[1:]
+        ])
+        artifacts = {call.args[0].name: call.args[1] for call in active.write.call_args_list}
+        self.assertEqual(artifacts["binding-trial-admissions-3.json"], [{"iteration": 1, "snapshot": refused}])
+        self.assertEqual(artifacts["binding-trials-3.json"]["warmup"], batches[0])
+        self.assertEqual(artifacts["binding-trials-3.json"]["trials"], batches[1:])
+
+    def test_enqueue_response_at_deadline_is_recorded_and_never_retried(self):
+        site, observer, steps, _, _ = self.synthetic_benchmark()
+
+        def accept_at_deadline():
+            active.time.monotonic.return_value = 190
+            return steps[1][1]
+
+        responses = iter([*steps[0], True, accept_at_deadline])
+
+        def respond(*_, **__):
+            value = next(responses)
+            return deepcopy(value() if callable(value) else value)
+
+        site.query.side_effect = respond
+        with self.assertRaisesRegex(active.Failed, "Cohort submission answered after the admission deadline"):
+            site.benchmark(3)
+        self.assertEqual(site.query.call_count, 6)
+        observer.start.assert_called_once_with(deadline=190)
+        observer.discard_unenqueued.assert_not_called()
+        observer.finish.assert_not_called()
+        path, evidence = active.write.call_args.args
+        self.assertEqual(path.name, "binding-trials-3.json")
+        self.assertEqual(evidence["trials"], [steps[1][1]])
+
+    def test_measured_cohort_is_never_submitted_if_snapshot_uses_the_remaining_budget(self):
+        site, observer, steps, _, batches = self.synthetic_benchmark()
+
+        def start_at_deadline(*, deadline):
+            active.time.monotonic.return_value = deadline
+
+        observer.start.side_effect = start_at_deadline
+        site.query.side_effect = [*steps[0], True]
+        with self.assertRaisesRegex(active.Failed, "Cohort admission expired before submission"):
+            site.benchmark(3)
+        self.assertEqual(site.query.call_count, 5)
+        observer.start.assert_called_once_with(deadline=190)
+        observer.finish.assert_not_called()
+        _, evidence = active.write.call_args.args
+        self.assertEqual(evidence["warmup"], batches[0])
+        self.assertEqual(evidence["trials"], [])
+
+    def test_other_enqueue_failures_stop_without_another_submission(self):
+        for outcome in ("unknown", "zero", "partial", "error", "inventory", "fixture", "contradictory"):
+            with self.subTest(outcome=outcome):
+                site, observer, steps, refused, _ = self.synthetic_benchmark()
+                accepted = steps[1][1]
+                if outcome == "partial":
+                    response = accepted | {"jobs": dict(list(accepted["jobs"].items())[:-1])}
+                elif outcome in ("inventory", "fixture"):
+                    response = deepcopy(refused)
+                    if outcome == "inventory":
+                        response["initial_population"].pop()
+                    else:
+                        response["initial_fixture"][0][-1]["binding_labels"]["different"] = "value"
+                else:
+                    response = {
+                        "unknown": None, "zero": accepted | {"jobs": None},
+                        "error": active.Failed("CNPG observation failed with SQLSTATE 55P03"),
+                        "contradictory": refused | {"jobs": accepted["jobs"]},
+                    }[outcome]
+                site.query.side_effect = [*steps[0], True, response]
+                with self.assertRaises(active.Failed):
+                    site.benchmark(3)
+                self.assertEqual(site.query.call_count, 6)
+                observer.start.assert_called_once_with(deadline=190)
+                observer.discard_unenqueued.assert_not_called()
+                observer.finish.assert_not_called()
+                self.doCleanups()
 
 
 class BindingActiveTest(unittest.TestCase):

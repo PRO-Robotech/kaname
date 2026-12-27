@@ -25,6 +25,7 @@ import (
 const bindingVerificationTrigger = "kaname.authority_binding_epoch_changed()"
 const bindingVerificationLocal = "kaname.authority_binding_local_epoch_lock_v3(text[],jsonb,bigint,uuid,integer,integer)"
 const bindingVerificationGlobal = "kaname.authority_binding_stage_rebase_publication_v2(text,text[],jsonb,bigint,uuid,integer,integer)"
+const bindingInviteConfirmationVerifier = "kaname.authority_binding_stage_rebase_publication_v4(text,text[],jsonb,bigint,uuid,integer,integer)"
 const bindingVerificationGlobalCall = "FROM kaname.authority_binding_stage_rebase_publication_v2("
 const bindingVerificationLocalCall = "FROM kaname.authority_binding_local_epoch_lock_v3("
 
@@ -451,6 +452,7 @@ type bindingVerificationMigrationTrace struct {
 	globalOld    atomic.Int32
 	globalNew    atomic.Int32
 	globalV3     atomic.Int32
+	globalV4     atomic.Int32
 	missing      atomic.Int32
 }
 
@@ -460,6 +462,8 @@ func (trace *bindingVerificationMigrationTrace) TraceQueryStart(ctx context.Cont
 		trace.localNew.Add(1)
 	case strings.Contains(q.SQL, creationRebaseCall):
 		trace.globalV3.Add(1)
+	case strings.Contains(q.SQL, inviteRebaseCall):
+		trace.globalV4.Add(1)
 	case strings.Contains(q.SQL, bindingVerificationGlobalCall):
 		trace.globalNew.Add(1)
 		if trace.legacy && trace.globalNew.Load() == 1 {
@@ -694,34 +698,43 @@ func TestBindingVerificationMigrationErrors(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL 16")
 	}
-	// The latest schema uses v3 for this project. Keep the v2 errors on
-	// their own migration boundary so the injected failure is exercised.
-	checkBindingVerifierErrors(t, writerProtocolRig(t, bindingVerificationMigration(t)), bindingVerificationGlobal)
+	checkBindingVerifierErrors(t, writerProtocolRig(t, bindingVerificationMigration(t)), bindingVerificationGlobal, "v2")
 }
 
 func TestBindingAccountCreateMigrationErrors(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL 16")
 	}
-	checkBindingVerifierErrors(t, writerProtocolRig(t), bindingAccountCreateVerifier)
+	stage, _ := historicalMigrationStage(t, "_binding_account_create_delta.sql")
+	require.EqualValues(t, 20261227065800, stage.version)
+	checkBindingVerifierErrors(t, writerProtocolRig(t, stage), bindingAccountCreateVerifier, "v3")
 }
 
-func checkBindingVerifierErrors(t *testing.T, r protocolRig, signature string) {
+func TestBindingInviteConfirmationMigrationErrors(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL 16")
+	}
+	checkBindingVerifierErrors(t, writerProtocolRig(t), bindingInviteConfirmationVerifier, "v4")
+}
+
+func checkBindingVerifierErrors(t *testing.T, r protocolRig, signature, version string) {
 	t.Helper()
 	checkEntry := func(t *testing.T, trace *bindingVerificationMigrationTrace) {
 		t.Helper()
 		require.Zero(t, trace.missing.Load())
 		require.Zero(t, trace.globalOld.Load())
 		require.EqualValues(t, 1, trace.stages.Load())
-		switch signature {
-		case bindingVerificationGlobal:
-			require.EqualValues(t, 1, trace.globalNew.Load())
-			require.Zero(t, trace.globalV3.Load())
-		case bindingAccountCreateVerifier:
-			require.EqualValues(t, 1, trace.globalV3.Load())
-			require.Zero(t, trace.globalNew.Load())
+		v2, v3, v4 := trace.globalNew.Load(), trace.globalV3.Load(), trace.globalV4.Load()
+		require.EqualValues(t, 1, v2+v3+v4, "a verifier failure must never fall back to another entry")
+		switch version {
+		case "v2":
+			require.EqualValues(t, 1, v2)
+		case "v3":
+			require.EqualValues(t, 1, v3)
+		case "v4":
+			require.EqualValues(t, 1, v4)
 		default:
-			t.Fatal("unexpected project verifier")
+			t.Fatalf("unexpected project verifier %q", version)
 		}
 	}
 	target := seedBindingPublicationTarget(t, r, r.a, "verification_errors", "project")
@@ -783,12 +796,8 @@ func checkBindingVerifierErrors(t *testing.T, r protocolRig, signature string) {
 	claim.Observation = &seed.BindingObservation{}
 	retry := startBindingVerificationSweep(t, r, claim, false, false, "")
 	require.NoError(t, <-retry.result)
-	expected := "v2"
-	if signature == bindingAccountCreateVerifier {
-		expected = "v3"
-	}
 	require.Len(t, claim.Observation.Attempts, 1)
-	require.Equal(t, expected, claim.Observation.Attempts[0].ProjectVerifier)
+	require.Equal(t, version, claim.Observation.Attempts[0].ProjectVerifier)
 	checkEntry(t, retry.trace)
 	require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, claim.ID, "user:"+target.user, "v_get", "project:"+string(target.project)))
 	ack, err := queue.FinishBinding(r.ctx, claim, seed.BindingConvergeOutcomeConverged)
@@ -802,5 +811,5 @@ func checkBindingVerifierErrors(t *testing.T, r protocolRig, signature string) {
 		  AND o.outcome=c.outcome AND c.outcome='converged' AND NOT o.recovered
 		  AND o.attempts->-1->>'path'='global' AND o.attempts->-1->'apply_phases' ? 'commit_ns'`,
 		claim.ID, claim.Generation).Scan(&observed))
-	require.Equal(t, expected, observed)
+	require.Equal(t, version, observed)
 }

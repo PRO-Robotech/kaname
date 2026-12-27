@@ -127,6 +127,7 @@ func TestBindingProjectPublicationWitnessByWriterContract(t *testing.T) {
 			require.NoError(t, err)
 
 			queue, claim := claimVerificationTarget(t, r, target.binding)
+			claim.Observation = &seed.BindingObservation{}
 			sweep := startProjectPublicationSweep(t, r, claim, build)
 			gate := sweep.pause(t)
 			require.Equal(t, "global", gate.args[0])
@@ -190,6 +191,8 @@ func TestBindingProjectPublicationWitnessByWriterContract(t *testing.T) {
 			require.Equal(t, 1, sweep.rebases)
 			require.Equal(t, 2, sweep.globalLocks)
 			require.Zero(t, sweep.localLocks)
+			require.Len(t, claim.Observation.Attempts, 1)
+			require.Equal(t, "v4", claim.Observation.Attempts[0].ProjectVerifier)
 			t.Logf("censuses=%d rebases=%d conflicts=%d applies=%d",
 				sweep.censuses, sweep.rebases, len(sweep.conflicts), sweep.applies)
 
@@ -246,7 +249,7 @@ func TestBindingFullPublicationRefusesIntersectingDependencies(t *testing.T) {
 			close(gate.resume)
 			conflict := verificationRebase
 			if sameBinding {
-				conflict = creationRebaseCall
+				conflict = inviteRebaseCall
 			}
 			sweep.finish(t, 2, 1, conflict)
 			verificationFinishClaim(t, r, queue, claim)
@@ -273,6 +276,7 @@ func TestBindingFullPublicationMixedInterval(t *testing.T) {
 	}
 	peer := verificationPeer(t, f, 200)
 	queue, claim := claimVerificationTarget(t, r, target.binding)
+	claim.Observation = &seed.BindingObservation{}
 	sweep := startProjectPublicationSweep(t, r, claim, bindingAccountDeltaFullEngine)
 	gate := sweep.pause(t)
 	require.Contains(t, gate.sql, "SELECT kaname.authority_protocol_enter_typed_v3(")
@@ -296,6 +300,9 @@ func TestBindingFullPublicationMixedInterval(t *testing.T) {
 
 	close(gate.resume)
 	sweep.finish(t, 1, 1, "")
+	require.Equal(t, 1, sweep.rebases)
+	require.Len(t, claim.Observation.Attempts, 1)
+	require.Equal(t, "v4", claim.Observation.Attempts[0].ProjectVerifier)
 	verificationFinishClaim(t, r, queue, claim)
 	var requested int64
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT requested FROM kaname.binding_reconcile_work WHERE binding_id=$1`, target.binding).Scan(&requested))

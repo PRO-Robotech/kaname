@@ -132,7 +132,7 @@ func testProjectBirthDependencyMutations(t *testing.T) {
 				verificationAssertUnapplied(t, r, claim)
 				checkProjectBirthDecision(t, r, target, project, 0)
 				close(retry.resume)
-				sweep.finish(t, 2, 1, creationRebaseCall)
+				sweep.finish(t, 2, 1, inviteRebaseCall)
 				verificationFinishClaim(t, r, queue, claim)
 			}
 			checkProjectBirthDecision(t, r, target, project, 1)

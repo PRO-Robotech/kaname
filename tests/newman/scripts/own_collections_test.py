@@ -32,6 +32,29 @@ def own_job():
     return workflow["jobs"]["chart-own"]
 
 
+def test_factor_reset_checks_the_same_user_after_access_key_reset():
+    collection = ROOT / "tests/newman/collections/kaname-access-keys.postman_collection.json"
+    folder, = (f for f in json.loads(collection.read_text())["item"]
+               if f["name"].startswith("IAM-ACCESSKEY-AUTHZ-LMR-03-F12-30-ADMIN-RESET-RIGHTS "))
+    steps = [step["name"].rsplit(" :: ", 1)[-1] for step in folder["item"]]
+    ordered = [
+        "lmr03-admin-resets", "lmr03-u-no-keys", "f1230-u-after-key-reset-login",
+        "f1230-u-after-key-reset-exchange", "f1230-u-factor-before", "f1230-self",
+    ]
+    assert [step for step in steps if step in ordered] == ordered
+
+    def assertions(step):
+        events = folder["item"][steps.index(step)]["event"]
+        event, = (entry for entry in events if entry["listen"] == "test")
+        return "\n".join(event["script"]["exec"])
+
+    assert "set('akMuBeforeResetLogin', pm.environment.get('akMuUserId'))" in assertions("lmr03-u-no-keys")
+    checks = assertions("f1230-self")
+    assert "get('akMuUserId')).to.eql(pm.environment.get('akMuBeforeResetLogin'))" in checks
+    assert "expect(pm.response.code).to.eql(403)" in checks
+    assert ".to.eql([7, 'AUTHZ_DENIED'])" in checks
+
+
 def required_active_active_report_upload(job, report="kaname-active-active"):
     name = report + "-${{ github.sha }}"
     uploads = [step for step in job["steps"] if step.get("with", {}).get("name") == name]
@@ -730,6 +753,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert postgres["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "TestBindingInventoryProjectWithPendingUsers" in postgres["run"]
     for name in ("TestBindingAccountCertificateMigration", "TestBindingMirrorLocalityFullCurrentRetainedAndDeleted",
+                 "TestBindingAccountUserCoordinatePages",
                  "TestBindingStageActualEntryPointsCoverLastPageAndStrict"):
         assert name in postgres["run"].split("cases=(", 1)[1].split(")", 1)[0].split()
     assert "for phase in previous up down re-up; do" in postgres["run"]
@@ -933,6 +957,7 @@ BINDING_VERIFICATION_CASES = {
             f"{profile}/migration-waits-for-signed-transaction")),
     "TestBindingVerificationMigrationErrors": "missing-internal-function execute-revoked",
     "TestBindingAccountCreateMigrationErrors": "missing-internal-function execute-revoked",
+    "TestBindingInviteConfirmationMigrationErrors": "missing-internal-function execute-revoked",
     "TestBindingDeltaCapabilityBudget": "project project/exact project/one_row_short account account/exact account/one_row_short",
     "TestBindingAccountCreateRequiresCompletedBody": "",
     "TestBindingAccountCreateJournalContention": "table-share advisory-slot",
@@ -1236,6 +1261,8 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("missing", "TestBindingDeltaCapabilityBudget/project/one_row_short"),
     ("missing", "TestBindingProjectAccountCreateKeepsIndependentSweep/FULL/inline_owner"),
     ("missing", "TestBindingInviteConfirmationProducer/completed_activation"),
+    ("missing", "TestBindingInviteConfirmationMigrationErrors/missing-internal-function"),
+    ("missing", "TestBindingInviteConfirmationMigrationErrors/execute-revoked"),
     ("missing", "TestBindingProjectBirthSharesRegistrationContinuationBudget/registration_and_confirmation"),
     ("missing", "TestBindingProjectPublicationWitnessByWriterContract/full"),
     ("missing", "TestBindingFullPublicationRefusesIntersectingDependencies/shared_group"),
@@ -1285,8 +1312,32 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
                          "R07 Kind cnpg-ha response review")),
     ("external", "test", ("K07 Kind external signing restore", "R07 Kind external response review")),
 ])
-def test_kind_requires_each_checked_transition_once(profile, action, required):
+def test_kind_requires_each_checked_transition_once(profile, action, required, tmp_path):
     sha = "a" * 40
+    # The verifier reads the schema from the requested revision. Use a fixed
+    # tree for this synthetic revision rather than the checkout's HEAD.
+    manifest = tmp_path / "manifest"
+    prefix = [(f"{index:014}_fixture.sql", "0" * 40) for index in range(1, 190)]
+    suffix = [
+        ("20261227060000_binding_verification_delta.sql", "0" * 40),
+        ("20261227063000_invitation_delivery.sql", "c1070c95147c1ab0d45eb74001fb4b09d2396191"),
+        ("20261227064500_registration_order.sql", "f5746e49d5a39cbef763f3d280a929c998ace6dd"),
+        ("20261227065000_registration_carrier.sql", "41bd46ba2734348e6823e0f33e4c5f2f62c1863e"),
+        ("20261227065500_bearer_letter_retention.sql", "2732906497332dcc49a7d488ae2a2a191ebec52c"),
+        ("20261227065600_role_output_reservation.sql", "be74b76aada6064492571eced73635d394cf3b2f"),
+        ("20261227065630_binding_publication_full.sql", "3" * 40),
+        ("20261227065800_binding_account_create_delta.sql", "4" * 40),
+        ("20261227065900_binding_invite_confirmation_delta.sql", "5" * 40),
+        ("20261227065930_binding_account_certificate.sql", "6" * 40),
+    ]
+    manifest.write_text("".join(f"100644 blob {blob}\t{name}\n" for name, blob in prefix + suffix))
+    git = tmp_path / "git"
+    git.write_text(
+        '#!/usr/bin/env bash\n'
+        '[[ $# == 4 && $1 == -C && $3 == ls-tree && $4 == "$GITHUB_SHA:internal/migrations" ]] || exit 1\n'
+        'cat -- "$TEST_KIND_MANIFEST"\n'
+    )
+    git.chmod(0o755)
     records = []
     methods = ("physical", "logical", "fresh-cluster-logical") if profile == "external" else (None,)
     for method in methods:
@@ -1302,19 +1353,24 @@ def test_kind_requires_each_checked_transition_once(profile, action, required):
     if profile == "external":
         records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] I05 Kind external invitation restore revision={sha} "
                        "method=fresh-cluster-logical new_role_oids=true activation=true project_create=true source_unchanged=true role_output_acl=true\n")
+        records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] I06 Kind restored account invitation revision={sha} "
+                       "method=fresh-cluster-logical imported_home=true active_membership=true private_project_denied=true "
+                       "confirmation_keys=7 root_steps=2 home_steps=1 birth_revision=10 local_xid=true post_activation_reader=v4\n")
         records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] C07 Kind external account create restore revision={sha} "
-                       "method=fresh-cluster-logical migration=20261227065800 new_role_oids=true imported=1 native=1 "
-                       "source_unchanged=true v3_ack=true\n")
+                       "method=fresh-cluster-logical migration=20261227065800 schema_version=20261227065930 "
+                       "new_role_oids=true imported=1 native=1 source_unchanged=true v4_ack=true\n")
     if action == "mixed-version":
         records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] C08 Kind cnpg mixed Account.Create revision={sha} "
-                       f"previous={'b' * 40} migration=20261227065800 ready=2 committed=2 upgrade=2 rollback=2 restored=2 "
-                       "v2_ack=true v3_ack=true\n")
+                       f"previous={'b' * 40} migration=20261227065800 schema_version=20261227065930 "
+                       "ready=2 committed=2 upgrade=2 rollback=2 restored=2 previous_only_v3_ack=true "
+                       "v3_ack=true v4_ack=true upgrade_v4_ack=true rollback_v3_ack=true restored_v4_ack=true\n")
 
     def check(content):
         completed = subprocess.run(
             [sys.executable, str(ROOT / "operator/test/kind/check-phases.py"), action],
             input=content, capture_output=True, text=True,
-            env={**os.environ, "KANAME_KIND_PROFILE": profile, "GITHUB_SHA": sha})
+            env={**os.environ, "KANAME_KIND_PROFILE": profile, "GITHUB_SHA": sha,
+                 "PATH": f"{tmp_path}:{os.environ['PATH']}", "TEST_KIND_MANIFEST": str(manifest)})
         assert completed.stdout == content
         return completed.returncode == 0
 
@@ -1333,9 +1389,25 @@ def test_kind_requires_each_checked_transition_once(profile, action, required):
         assert not check(complete.replace("new_role_oids=false", "new_role_oids=true", 1))
         assert not check(complete.replace(" role_output_acl=true", ""))
         assert not check(complete.replace("role_output_acl=true", "role_output_acl=false"))
+        for evidence in ("local_xid=true", "private_project_denied=true", "imported_home=true", "active_membership=true",
+                         "root_steps=2", "home_steps=1", "confirmation_keys=7", "birth_revision=10", "post_activation_reader=v4"):
+            assert not check(complete.replace(evidence, ""))
+            assert not check(complete.replace(evidence, evidence + " " + evidence))
+            assert not check(complete.replace(evidence, evidence.partition("=")[0] + "=false"))
+        assert not check(complete.replace("post_activation_reader=v4", "post_activation_reader=v3"))
         assert not check(complete.replace("new_role_oids=true", ""))
         assert not check(complete.replace("new_role_oids=true", "new_role_oids=true new_role_oids=false"))
 
+
+    if profile == "external" or action == "mixed-version":
+        complete = "".join(records)
+        assert not check(complete.replace("schema_version=20261227065930", "schema_version=20261227065900"))
+        future = complete.replace("schema_version=20261227065930", "schema_version=20261227070000")
+        assert not check(future)
+        with manifest.open("a") as tree:
+            tree.write(f"100644 blob {'7' * 40}\t20261227070000_operation_execution.sql\n")
+        assert check(future)
+        assert not check(complete)
 
 def test_every_kind_job_compares_image_ids_with_the_same_docker_store(own_job):
     # Docker can report a config digest on one runner and a manifest list on another.

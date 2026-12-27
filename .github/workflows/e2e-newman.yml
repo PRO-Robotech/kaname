@@ -2485,6 +2485,7 @@ jobs:
                  TestOAuthQuotaCapacityBoundsSharedPoolWait TestOAuthQuotaCapacityPreservesIndependentKeysAndSettlements
                  TestBindingInventoryProjectWithPendingUsers TestBindingInventoryMigrationRoundTrip
                  TestBindingAccountCertificateMigration TestBindingMirrorLocalityFullCurrentRetainedAndDeleted
+                 TestBindingAccountUserCoordinatePages
                  TestBindingStageActualEntryPointsCoverLastPageAndStrict)
           pattern=$(IFS='|'; echo "${cases[*]}")
           log="$RUNNER_TEMP/kaname-active-active-pg.log"
@@ -2532,6 +2533,7 @@ jobs:
             TestBindingVerificationMigrationLiveConsumer
             TestBindingVerificationMigrationErrors
             TestBindingAccountCreateMigrationErrors
+            TestBindingInviteConfirmationMigrationErrors
             TestBindingDeltaCapabilityBudget
             TestBindingAccountCreateRequiresCompletedBody
             TestBindingAccountCreateJournalContention
@@ -2605,6 +2607,7 @@ jobs:
           done
           require_subtests TestBindingVerificationMigrationErrors missing-internal-function execute-revoked
           require_subtests TestBindingAccountCreateMigrationErrors missing-internal-function execute-revoked
+          require_subtests TestBindingInviteConfirmationMigrationErrors missing-internal-function execute-revoked
           for scope in project account; do
             require_subtests TestBindingDeltaCapabilityBudget "$scope" "$scope/exact" "$scope/one_row_short"
           done

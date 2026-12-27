@@ -7,12 +7,23 @@
 source "$fixtures/pg-recovery-account-create.sh"
 
 pg_mixed_account_create_boundary() {
+  local schema=$1 count
+  case "$schema" in
+    20261227065930) count=199 ;;
+    20261227070000) count=200 ;;
+    *) return 1 ;;
+  esac
   pg_admin "SELECT pg_current_snapshot()::text
     WHERE (SELECT is_applied FROM public.goose_db_version WHERE version_id=20261227065800 ORDER BY id DESC LIMIT 1)
+      AND (SELECT count(*)=$count AND max(version_id)=$schema
+           AND bool_or(version_id=20261227065900) AND bool_or(version_id=20261227065930)
+           FROM public.goose_db_version WHERE is_applied AND version_id>0)
       AND has_function_privilege('kaname_runtime',to_regprocedure(
         'kaname.authority_binding_stage_rebase_publication_v2(text,text[],jsonb,bigint,uuid,integer,integer)'), 'EXECUTE')
       AND has_function_privilege('kaname_runtime',to_regprocedure(
-        'kaname.authority_binding_stage_rebase_publication_v3(text,text[],jsonb,bigint,uuid,integer,integer)'), 'EXECUTE');" |
+        'kaname.authority_binding_stage_rebase_publication_v3(text,text[],jsonb,bigint,uuid,integer,integer)'), 'EXECUTE')
+      AND has_function_privilege('kaname_runtime',to_regprocedure(
+        'kaname.authority_binding_stage_rebase_publication_v4(text,text[],jsonb,bigint,uuid,integer,integer)'), 'EXECUTE');" |
     awk '/^[0-9]+:[0-9]+:([0-9]+(,[0-9]+)*)?$/ { snapshot=$0; n++ }
       END { if (n != 1) exit 1; print snapshot }'
 }
@@ -50,11 +61,11 @@ pg_mixed_account_create_witness() {
 }
 
 pg_mixed_account_create_pair() {
-  local previous_pod=$1 current_pod=$2 run=$3 email boundary previous current prior next snapshot
+  local previous_pod=$1 current_pod=$2 run=$3 schema=$4 email boundary previous current prior next snapshot
   [[ $previous_pod != "$current_pod" ]] || return 1
   pg_mixed_endpoint "$previous_pod" && pg_mixed_endpoint "$current_pod" || return
   email=$(jq -er '.values[] | select(.key=="loginLaneEmail") | .value' "$work/edge-environment.json") || return
-  boundary=$(pg_mixed_account_create_boundary) || return
+  boundary=$(pg_mixed_account_create_boundary "$schema") || return
   # The signing probe already seeded this run's public OAuth client. Keep
   # both bounded RPCs direct to the pods used by that probe.
   previous=$(pg_recovery_account_create_rpc "$previous_pod" "$work/pki" "$run" source) || return

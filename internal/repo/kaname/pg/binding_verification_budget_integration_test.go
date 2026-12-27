@@ -97,15 +97,14 @@ func TestBindingVerificationSharedBudget(t *testing.T) {
 					remaining = verificationCost{limits.rows - prefix.rows, limits.reads - prefix.reads}
 					verificationAssertUnapplied(t, f.r, claim)
 					if route == "project" {
-						// 1 global vector, 3 publications, sealed registration,
-						// account epoch, verification, lease, 3 follow-on rows.
-						// v3 checks both producers, the slot key and three lookup indexes.
-						if strings.Contains(q.SQL, creationRebaseCall) {
-							require.Equal(t, verificationCost{17, 23}, prefix)
-						} else {
-							require.Equal(t, verificationCost{11, 19}, prefix)
-						}
+						require.Contains(t, q.SQL, inviteRebaseCall)
+						// 7 vector and catalog rows, 3 publications, sealed
+						// registration, new account epoch, verification, lease,
+						// and 3 follow-on rows. The ordinary confirmation needs no
+						// invitation history reads.
+						require.Equal(t, verificationCost{17, 23}, prefix)
 					} else {
+						require.Contains(t, q.SQL, verificationRebase)
 						require.Equal(t, verificationCost{8, 15}, prefix)
 					}
 					return

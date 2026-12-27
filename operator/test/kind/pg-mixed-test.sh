@@ -109,12 +109,15 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
     "current":{"keys":["user","acc00000000000000002","project-two","binding-two","home"],"generation":"103"}}'
   endpoints='{"items":[{"endpoints":[{"targetRef":{"name":"previous"},"conditions":{"ready":true}},
     {"targetRef":{"name":"current"},"conditions":{"ready":true}}]}]}'
+  schema=20261227065930
   schema_result='100:100:'
   account_result=$durable
   next_native=true
   pg_admin() {
     case "$1" in
-      *'version_id=20261227065800'*'publication_v2'*'publication_v3'*) printf '%s\n' "$schema_result" ;;
+      *'version_id=20261227065800'*'count(*)=199 AND max(version_id)=20261227065930'*'version_id=20261227065900'*'version_id=20261227065930'*'publication_v2'*'publication_v3'*'publication_v4'*|\
+      *'version_id=20261227065800'*'count(*)=200 AND max(version_id)=20261227070000'*'version_id=20261227065900'*'version_id=20261227065930'*'publication_v2'*'publication_v3'*'publication_v4'*)
+        printf '%s\n' "$schema_result" ;;
       *"a.name=f.name"*"u.email='kind-0123456789abcdef@kaname.example.test'"*"b.role_id='rol72122ce96bfec66e2'"*'HAVING count(*)=2'*)
         printf '%s\n' "$account_result" ;;
       *) return 1 ;;
@@ -140,21 +143,23 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
       .[$lane] | {delta:{keys,event_xid:.generation},native:$native,inInterval:true,createdTogether:true}
     ' <<< "$durable"
   }
-  receipt=$(pg_mixed_account_create_pair previous current "$run")
+  receipt=$(pg_mixed_account_create_pair previous current "$run" "$schema")
   pg_mixed_account_create_preserved "$receipt"
-  expect_failure pg_mixed_account_create_pair previous previous "$run"
-  expect_failure pg_mixed_account_create_pair current previous "$run"
+  expect_failure pg_mixed_account_create_pair previous previous "$run" "$schema"
+  expect_failure pg_mixed_account_create_pair current previous "$run" "$schema"
+  expect_failure pg_mixed_account_create_boundary 20261227065900
+  test "$(pg_mixed_account_create_boundary 20261227070000)" = "$schema_result"
   schema_result=''
-  expect_failure pg_mixed_account_create_pair previous current "$run"
+  expect_failure pg_mixed_account_create_pair previous current "$run" "$schema"
   schema_result='100:100:'
   next_native=false
-  expect_failure pg_mixed_account_create_pair previous current "$run"
+  expect_failure pg_mixed_account_create_pair previous current "$run" "$schema"
   next_native=true
   account_result=$(jq -c 'del(.previous)' <<< "$durable")
   expect_failure pg_mixed_account_create_preserved "$receipt"
   account_result=$(jq -c '.previous.generation="104"' <<< "$durable")
   expect_failure pg_mixed_account_create_preserved "$receipt"
-  expect_failure pg_mixed_account_create_pair previous current "$run"
+  expect_failure pg_mixed_account_create_pair previous current "$run" "$schema"
   account_result=$(jq -c '.current.keys[3]="other-binding"' <<< "$durable")
   expect_failure pg_mixed_account_create_preserved "$receipt"
 )
@@ -210,11 +215,14 @@ printf 'Mixed-version readiness, initialization, Account.Create and migration pr
   previous='{"worker":"previous","verifier":"v2","sweep":true}'
   accepted="[$current,$previous,$current,$previous]"
   requests='{"a":"1","b":"2","c":"3","d":"4"}'
+  census_xmin=100
+  ack_xmin=100
   pg_admin() {
     case "$1" in
       *'INSERT INTO kaname.binding_reconcile_work'*'aa-0123456789ab-queue@kaname.example.test'*)
         printf '%s\n' "$requests" ;;
-      *'c.xmin=o.xmin'*'project_verifier'*'"a":"1"'*) printf '%s\n' "$report" ;;
+      *'c.xmin=o.xmin'*'p.xmin=c.xmin'*'p.result=c.outcome'*'project_verifier'*'"a":"1"'*)
+        if [[ $census_xmin == "$ack_xmin" ]]; then printf '%s\n' "$report"; else printf '"invalid"\n'; fi ;;
       *) return 1 ;;
     esac
   }
@@ -239,4 +247,51 @@ printf 'Mixed-version readiness, initialization, Account.Create and migration pr
   pg_project_readers pg_restore_sql restored '{"current":"v3"}' "$restored"
   report="[$previous]"
   expect_failure pg_project_readers pg_restore_sql restored '{"current":"v3"}' "$restored"
+
+  # The same manifest does not establish which verifier either process chose.
+  # Preserve the earlier v2/v3 controls above and prove the new pair exactly.
+  mixed='{"previous":"v3","current":"v4"}'
+  v3_previous='{"worker":"previous","verifier":"v3","sweep":true}'
+  v4_current='{"worker":"current","verifier":"v4","sweep":true}'
+  accepted_v34="[$v4_current,$v3_previous,$v4_current,$v3_previous]"
+  requests='{"a":"1","b":"2","c":"3","d":"4"}'
+  report=$accepted_v34
+  pg_project_readers pg_admin '' "$mixed" "$addresses"
+  report="[${v4_current/true/false},$v3_previous,$v4_current,$v3_previous]"
+  pg_project_readers pg_admin '' "$mixed" "$addresses"
+  census_xmin=101
+  expect_failure pg_project_readers pg_admin '' "$mixed" "$addresses"
+  census_xmin=$ack_xmin
+  for report in "$accepted" "${accepted_v34/v4/v3}" "${accepted_v34/v3/v4}" "${accepted_v34/v4/v5}" \
+    "${accepted_v34/previous/retired}" "${accepted_v34//\"v4\",\"sweep\":true/\"v4\",\"sweep\":false}"; do
+    expect_failure pg_project_readers pg_admin '' "$mixed" "$addresses"
+  done
+  report=$accepted_v34
+  expect_failure pg_project_readers pg_admin '' '{"previous":"v2","current":"v4"}' "$addresses"
+  expect_failure pg_project_readers pg_admin '' '{"previous":"v4","current":"v3"}' "$addresses"
+  expect_failure pg_project_readers pg_admin '' '{"previous":"v4","current":"v4"}' "$addresses"
+
+  requests='{"a":"1"}'
+  report="[$v4_current]"
+  pg_project_readers pg_restore_sql restored '{"current":"v4"}' "$restored"
+  expect_failure pg_project_readers pg_restore_sql restored '{"current":"v3"}' "$restored"
+  for report in "[$current]" "[$v3_previous]" "[${v4_current/true/false}]"; do
+    expect_failure pg_project_readers pg_restore_sql restored '{"current":"v4"}' "$restored"
+  done
+
+  pods=$(jq -c --argjson db "$db_checked" '
+    .items[1] as $pod | .items=([$pod,$pod] | .[1].metadata.name="peer" |
+      map(.status.initContainerStatuses=$db.items[0].status.initContainerStatuses))
+  ' <<< "$ready_pair")
+  endpoints='{"items":[{"endpoints":[{"targetRef":{"name":"current"},"conditions":{"ready":true}},
+    {"targetRef":{"name":"peer"},"conditions":{"ready":true}}]}]}'
+  report="[${v4_current/current/peer}]"
+  pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab
+  expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v3 0123456789ab
+  report="[${v4_current/current/retired}]"
+  expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab
+  endpoints=$(jq -c '.items[0].endpoints[1].conditions.ready=false' <<< "$endpoints")
+  report="[$v4_current]"
+  expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab
 )
+printf 'Project queue ACK controls passed for v2/v3, v3/v4, rollout and restore\n'

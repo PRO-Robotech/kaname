@@ -34,7 +34,7 @@ type bindingDeltaCapabilityBudgetRow struct{}
 func (bindingDeltaCapabilityBudgetRow) Scan(dest ...any) error {
 	// The aggregate still produces a row when the optional catalog objects are absent.
 	for i, value := range dest {
-		*value.(*bool) = i == 8 // An entirely absent creation capability is consistent.
+		*value.(*bool) = i == 8 || i == 10 // Entirely absent optional migrations are consistent.
 	}
 	return nil
 }
@@ -50,7 +50,7 @@ func TestBindingDeltaCapabilityBudget(t *testing.T) {
 		scope domain.Scope
 		rows  int
 	}{
-		{name: "project", scope: domain.ScopeProject, rows: 16},
+		{name: "project", scope: domain.ScopeProject, rows: 28},
 		{name: "account", scope: domain.ScopeAccount, rows: 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

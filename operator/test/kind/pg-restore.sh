@@ -506,7 +506,12 @@ pg_restore_verify_application() (
   pg_response_permissions pg_restore_sql "$database"
   if [[ $method == 'Fresh-cluster logical' ]]; then
     pg_recovery_account_create_restore "$database" "$pod" "$work/pki-invitation-restore" "$run"
-    pg_project_readers pg_restore_sql "$database" "$(jq -cn --arg pod "$pod" '{($pod):"v3"}')" \
+    pg_project_readers pg_restore_sql "$database" "$(jq -cn --arg pod "$pod" '{($pod):"v4"}')" \
+      "$(jq -cn --arg run "$run" '["aa-"+$run+"-queue@kaname.example.test"]')"
+    pg_invitation_restored_account "$pod" "$work/pki-invitation-restore" pg_invitation_restore_admin
+    # I06 requires a new sweep after the activation. Neither the startup
+    # census nor the generation already acknowledged for C07 can cover it.
+    pg_project_readers pg_restore_sql "$database" "$(jq -cn --arg pod "$pod" '{($pod):"v4"}')" \
       "$(jq -cn --arg run "$run" '["aa-"+$run+"-queue@kaname.example.test"]')"
   fi
   kn delete "$resource" --timeout=2m
@@ -521,6 +526,7 @@ pg_restore_verify_application() (
   stamp "K07 Kind external signing restore revision=$revision method=${response_method// /-} active=1 retired=2 observed=1 preserved_observation=1 early_removal_rows=0 new_role_oids=$new_oids duration_s=$((SECONDS-signing_started))"
   if [[ $method == 'Fresh-cluster logical' ]]; then
     stamp "I05 Kind external invitation restore revision=$revision method=fresh-cluster-logical new_role_oids=true activation=true project_create=true source_unchanged=true role_output_acl=true"
+    stamp "I06 Kind restored account invitation revision=$revision method=fresh-cluster-logical imported_home=true active_membership=true private_project_denied=true confirmation_keys=7 root_steps=2 home_steps=1 birth_revision=10 local_xid=true post_activation_reader=v4"
   fi
   stamp "R07 Kind external response review revision=$revision method=${response_method// /-} before=checked:1,review:1,pending:1 after=checked:2,review:1,pending:0 unchanged=2 source_unchanged=true owner_and_permissions=true"
 )
@@ -528,12 +534,17 @@ pg_restore_verify_application() (
 pg_verify_restore() {
   [[ $profile = external ]]
   assert_kind_context
-  local original suffix database run
+  local original suffix database run confirmation_catalog restored_confirmation_catalog invitation_database
+  local shared_schema certificate_catalog restored_certificate_catalog
   original=$(kn get kanameinstallation/kaname --ignore-not-found -o name)
   [[ -z $original ]]
   IFS= read -r run < "$work/pg-external-run"
   pg_signing_stage_external "$run"
   pg_restore_compare_source
+  shared_schema=$(pg_invitation_shared_schema)
+  pg_verify_migrations
+  confirmation_catalog=$(pg_invitation_confirmation_catalog "$shared_schema" pg_admin)
+  certificate_catalog=$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)
 
   suffix=$(openssl rand -hex 4)
   pg_restore_physical
@@ -568,11 +579,17 @@ pg_verify_restore() {
   pg_restore_rebind_roles "$database"
   pg_restore_verify_function_acls "$database"
   pg_restore_assert_isolation "$database"
+  invitation_database=$database
+  restored_confirmation_catalog=$(pg_invitation_confirmation_catalog "$shared_schema" pg_invitation_restore_admin)
+  pg_invitation_confirmation_catalog_reapplied "$restored_confirmation_catalog" "$confirmation_catalog"
+  restored_certificate_catalog=$(pg_invitation_certificate_catalog "$shared_schema" pg_invitation_restore_admin)
+  test "$(jq -cS 'map_values(del(.oid))' <<< "$restored_certificate_catalog")" = \
+    "$(jq -cS 'map_values(del(.oid))' <<< "$certificate_catalog")"
   stamp 'Logical pg_dump/pg_restore into the fresh cluster preserved PostgreSQL owners, grants, data and migration history'
   pg_restore_verify_application "$database" 'Fresh-cluster logical' "kaname-rebound-$suffix" true
 
   k -n kaname-external-db exec deployment/postgres -c postgres -- \
     pg_ctl -D /tmp/kaname-pg-fresh -m fast -w stop
   stamp 'All three restored installations started with the original wrapping keys and the retained source was unchanged'
-  stamp "C07 Kind external account create restore revision=$revision method=fresh-cluster-logical migration=20261227065800 new_role_oids=true imported=1 native=1 source_unchanged=true v3_ack=true"
+  stamp "C07 Kind external account create restore revision=$revision method=fresh-cluster-logical migration=20261227065800 schema_version=$shared_schema new_role_oids=true imported=1 native=1 source_unchanged=true v4_ack=true"
 }

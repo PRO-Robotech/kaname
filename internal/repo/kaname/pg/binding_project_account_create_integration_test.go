@@ -111,6 +111,7 @@ func testBindingProjectAccountCreate(t *testing.T, full, inline bool) {
 	}
 	handler := accountapp.NewHandler(create, nil, nil, nil, nil)
 	queue, claim := claimVerificationTarget(t, r, target.binding)
+	claim.Observation = &seed.BindingObservation{}
 	sweep := startProjectAccountCreateSweep(t, r, claim, 1, full)
 	projectIDs := make([]string, 0, creations)
 	var deferred []domain.AccessBindingID
@@ -173,6 +174,8 @@ func testBindingProjectAccountCreate(t *testing.T, full, inline bool) {
 	sweep.finish(t, 1, 1, "")
 	require.Equal(t, 1, sweep.rebases)
 	require.Equal(t, 2, sweep.globalLocks)
+	require.Len(t, claim.Observation.Attempts, 1)
+	require.Equal(t, "v4", claim.Observation.Attempts[0].ProjectVerifier)
 	var requested int64
 	require.NoError(t, r.runtime.QueryRow(r.ctx, "SELECT requested FROM kaname.binding_reconcile_work WHERE binding_id=$1", target.binding).Scan(&requested))
 	require.Equal(t, claim.Generation+1, requested)

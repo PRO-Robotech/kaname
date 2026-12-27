@@ -243,7 +243,7 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 					}
 					require.Equal(t, 2, entries)
 					require.Len(t, trace.conflicts, 1)
-					require.Contains(t, trace.conflicts[0], creationRebaseCall)
+					require.Contains(t, trace.conflicts[0], inviteRebaseCall)
 					require.Zero(t, trace.applies)
 					var requested int64
 					require.NoError(t, req.runtime.QueryRow(req.ctx, `SELECT requested FROM kaname.binding_reconcile_work
@@ -253,7 +253,7 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 					return
 				}
 
-				require.Contains(t, q.SQL, creationRebaseCall)
+				require.Contains(t, q.SQL, inviteRebaseCall)
 				require.Equal(t, string(binding), q.Args[0])
 				require.Nil(t, q.Args[1])
 				require.Equal(t, claim.Generation, q.Args[3])
@@ -281,8 +281,8 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 			require.Len(t, trace.conflicts, attempts-1)
 			require.Equal(t, 1, trace.applies)
 			require.Len(t, trace.captureBudgets, attempts)
-			require.Equal(t, verificationCost{rows: steady.beforeRRRows - 16, reads: steady.beforeRRReads - 1},
-				trace.captureBudgets[0], "charge all sixteen catalog candidates and one actual lookup")
+			require.Equal(t, verificationCost{rows: steady.beforeRRRows - 27, reads: steady.beforeRRReads - 1},
+				trace.captureBudgets[0], "charge all 27 catalog candidates and one actual lookup")
 			require.Equal(t, []verificationCost{trace.afterRebase}, trace.prepareBudgets)
 			require.Positive(t, trace.afterRebase.reads)
 			require.Less(t, trace.afterRebase.reads, readLimit)
@@ -291,7 +291,7 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 			if overlap {
 				require.Empty(t, claim.Observation.Attempts[0].ProjectVerifier)
 			}
-			require.Equal(t, "v3", claim.Observation.Attempts[attempts-1].ProjectVerifier)
+			require.Equal(t, "v4", claim.Observation.Attempts[attempts-1].ProjectVerifier)
 			verificationFinishClaim(t, req, queue, claim)
 			var requested, completed int64
 			require.NoError(t, req.runtime.QueryRow(req.ctx, `SELECT requested,completed FROM kaname.binding_reconcile_work
@@ -303,7 +303,7 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 				foreign = createdProject
 			}
 			checkOriginalClaimEffects(t, req, binding, user, project, foreign, currentRejected, currentAudits, previousMembers)
-			t.Logf("coordinates=%d sources=%d capability_rows=16 capability_reads=1 reads_before_prepare=%d acknowledged_generation=%d",
+			t.Logf("coordinates=%d sources=%d capability_rows=27 capability_reads=1 reads_before_prepare=%d acknowledged_generation=%d",
 				len(currentCoords), len(currentSources), readLimit-trace.afterRebase.reads, claim.Generation)
 		})
 	}
@@ -338,7 +338,7 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 		require.NoError(t, bindingStageEngine(t, req, nil).SweepBinding(seed.WithBindingClaim(req.ctx, claim), binding))
 		require.JSONEq(t, `"pending"`, read(tickets))
 		verificationFinishClaim(t, req, queue, claim)
-		require.JSONEq(t, `[{"worker":"api-fixture","verifier":"v3","sweep":true}]`, read(tickets))
+		require.JSONEq(t, `[{"worker":"api-fixture","verifier":"v4","sweep":true}]`, read(tickets))
 		require.JSONEq(t, `"pending"`, read(map[string]string{string(binding): fmt.Sprint(claim.Generation + 1)}))
 
 		// A subsequent full pass absorbs an independent request. The
@@ -363,7 +363,7 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 		full.Observation = &seed.BindingObservation{}
 		require.NoError(t, bindingStageEngine(t, req, nil).ConvergeBinding(seed.WithBindingClaim(req.ctx, full), binding))
 		verificationFinishClaim(t, req, queue, full)
-		require.JSONEq(t, `[{"worker":"api-fixture","verifier":"v3","sweep":false}]`, read(tickets))
+		require.JSONEq(t, `[{"worker":"api-fixture","verifier":"v4","sweep":false}]`, read(tickets))
 	})
 }
 
@@ -381,7 +381,7 @@ func (tr *originalBindingClaimTrace) TraceQueryStart(ctx context.Context, conn *
 	}
 	switch {
 	case strings.Contains(q.SQL, "kaname._authority_binding_record_account_create_v1()"):
-		if len(q.Args) == 16 && q.Args[13] == bindingAccountCreateVerifier {
+		if len(q.Args) == 19 && q.Args[13] == bindingAccountCreateVerifier && q.Args[16] == bindingInviteConfirmationVerifier {
 			tr.capabilities++
 		}
 	case strings.Contains(q.SQL, verificationCapture):

@@ -918,7 +918,13 @@ func bindingCoordinatePage(ctx context.Context, tx pgx.Tx, bs reconcile.BindingS
 	}
 	source := `SELECT m.object_id AS id FROM kaname.resource_mirror m LEFT JOIN kaname.projects pj ON pj.id=m.parent_project_id WHERE m.object_type=$2 AND ($5::text IS NULL OR coalesce(nullif(m.parent_account_id,''),pj.account_id,'')=$5)`
 	if spec, ok := iamDirectScanSpecs[typ]; ok {
-		source = "SELECT o.id FROM " + spec.table + " o " + spec.join + " WHERE ($5::text IS NULL OR $5=ANY(" + spec.accountsExpr() + "))"
+		predicate := "($5::text IS NULL OR $5=ANY(" + spec.accountsExpr() + "))"
+		if narrow && typ == "iam.user" {
+			// В узком обходе PostgreSQL может начать с членств одного
+			// аккаунта. UNION ниже сохраняет прежние объекты для отзыва.
+			predicate = "EXISTS(" + userAccountRows + " AND m.account_id=$5::text)"
+		}
+		source = "SELECT o.id FROM " + spec.table + " o " + spec.join + " WHERE " + predicate
 	}
 	query := `SELECT id FROM (` + source + ` UNION SELECT object_id FROM kaname.access_binding_target_members WHERE binding_id=$1 AND object_type=$2) candidates WHERE id>$3 ORDER BY id LIMIT $4`
 	rows, err := tx.Query(ctx, query, string(bs.BindingID), typ, after, bindingStagePage, scope)

@@ -9,6 +9,8 @@ WITH expected AS (
     SELECT e.id,count(c.binding_id) AS receipts,
            bool_and(c.xmin=o.xmin AND c.outcome='converged' AND o.outcome=c.outcome
                     AND c.completed_at>=c.claimed_at AND NOT o.recovered
+                    AND (p.binding_id IS NULL OR (p.xmin=c.xmin AND p.result=c.outcome
+                         AND p.generation BETWEEN c.first_generation AND c.generation))
                     AND b.status='ACTIVE' AND b.resource_type='project' AND b.subject_type='user'
                     AND b.role_id='rol21232f297a57a5a74'
                     AND (SELECT count(*)=2 AND count(*) FILTER (WHERE t.source='binding')=1
@@ -22,13 +24,12 @@ WITH expected AS (
                          WHERE (r.object_type,r.object_id,r.subject,r.relation)=
                                ('project',b.resource_id,'user:'||b.subject_id,'admin'))
                     AND a->>'path'='global' AND NOT (a ?| ARRAY['conflict','failure','skipped_apply'])
-                    AND a->>'project_verifier' IN ('v2','v3')
+                    AND a->'project_verifier' IN ('"v2"'::jsonb,'"v3"'::jsonb,'"v4"'::jsonb)
                     AND jsonb_typeof(a->'staged'->'epoch_guard_ns')='number'
                     AND jsonb_typeof(a->'apply_phases'->'commit_ns')='number') AS valid,
            -- An active P8 can include the requested selector generation.
            -- Its census and its ACK are recorded by the same transaction.
-           bool_or(EXISTS (SELECT FROM kaname.binding_reconcile_census p
-                           WHERE p.binding_id=c.binding_id AND p.observed_generation=c.generation)) AS full_pass,
+           bool_or(p.binding_id IS NOT NULL) AS full_pass,
            min(c.worker) AS worker,min(a->>'project_verifier') AS verifier
     FROM expected e
     LEFT JOIN ONLY kaname.access_bindings b ON b.id=e.id
@@ -36,6 +37,7 @@ WITH expected AS (
         AND e.generation BETWEEN c.first_generation AND c.generation
     LEFT JOIN kaname.binding_reconcile_observation o
         ON (c.binding_id,c.generation,c.claimed_at,c.worker)=(o.binding_id,o.generation,o.claimed_at,o.worker)
+    LEFT JOIN kaname.binding_reconcile_census p ON (p.binding_id,p.observed_generation)=(c.binding_id,c.generation)
     CROSS JOIN LATERAL (SELECT o.attempts->-1 AS a) AS terminal
     GROUP BY e.id
 )
