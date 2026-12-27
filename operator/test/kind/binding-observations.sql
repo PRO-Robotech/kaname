@@ -58,9 +58,16 @@ WITH period AS (
                       AND (conflict NOT IN ('scope','clock','snapshot') OR conflict IS NULL OR staged ? 'rr_capture_ns')
                       AND (conflict IS DISTINCT FROM 'snapshot' OR staged ? 'rr_verify_ns')
                       AND CASE WHEN staged ? 'before_rr_ns' THEN staged ?& ARRAY[
-                                    'primary_acquire_ns','spool_hijack_ns','spool_close_ns','after_spool_close_ns']
+                                    'primary_acquire_ns','spool_close_ns','after_spool_close_ns']
+                                    AND staged ?| ARRAY['spool_hijack_ns','spool_reset_ns']
                                ELSE NOT staged ?| ARRAY[
-                                    'rr_begin_ns','spool_hijack_ns','spool_close_ns','after_spool_close_ns'] END
+                                    'rr_begin_ns','spool_hijack_ns','spool_close_ns','after_spool_close_ns','spool_reset_ns'] END
+                      -- The reset is attempted only after a successful writer COMMIT.
+                      -- A failed reset still records the fallback hijack.
+                      AND (NOT staged ? 'spool_reset_ns' OR (
+                           entry ? 'staged_reached' AND apply_phases ? 'commit_ns'
+                           AND NOT apply_phases ? 'rollback_ns'
+                           AND NOT entry ?| ARRAY['conflict','failure','skipped_apply']))
                       AND (staged ? 'rr_begin_ns' OR NOT staged ? 'rr_spool_setup_ns')
                       AND (staged ? 'rr_spool_setup_ns')=(staged ? 'rr_finish_ns')
                       AND (staged ? 'rr_spool_setup_ns')=(staged ? 'before_writer_admission_ns')
@@ -88,7 +95,7 @@ WITH period AS (
                                'before_primary_acquire_ns','primary_acquire_ns','before_rr_ns','rr_begin_ns',
                                'rr_spool_setup_ns','rr_capture_ns','rr_command_spool_ns','rr_verify_ns','rr_finish_ns',
                                'before_writer_admission_ns','epoch_guard_ns','writer_prepare_ns','pre_apply_rollback_ns',
-                               'after_writer_ns','spool_hijack_ns','spool_close_ns','after_spool_close_ns'
+                               'after_writer_ns','spool_hijack_ns','spool_close_ns','after_spool_close_ns','spool_reset_ns'
                            ]) WITH ORDINALITY AS phase(name,ordinality) ON phase.name=durations.key)
                  END
         -- Old attempts can omit both fields. The independent reached mask

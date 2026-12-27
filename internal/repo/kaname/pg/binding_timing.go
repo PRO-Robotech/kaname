@@ -54,6 +54,7 @@ const (
 	stageSpoolHijack
 	stageSpoolClose
 	stageAfterSpoolClose
+	stageSpoolReset // Append only. The earlier bits are persisted in completed claims.
 	stagePhaseCount
 )
 
@@ -143,6 +144,8 @@ func (b *bindingTimer) advanceStage(now time.Time, next bindingStagePhase) {
 		b.staged.SpoolClose = duration
 	case stageAfterSpoolClose:
 		b.staged.AfterSpoolClose = duration
+	case stageSpoolReset:
+		b.staged.SpoolReset = duration
 	}
 }
 

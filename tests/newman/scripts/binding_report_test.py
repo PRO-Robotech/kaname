@@ -84,6 +84,31 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(public["database"]["timings"]["lock_wait_ms"]["count"], 20)
         self.assertNotIn("failure_observations", public["database"])
 
+    def test_public_throughput_preserves_both_spool_cleanup_paths(self):
+        from binding_cohort_test import record_stages
+        from binding_evidence_test import BindingEvidenceTest
+
+        fixture = BindingEvidenceTest()
+        fixture.setUp()
+        read = fixture.artifacts.__getitem__
+        historical = report.public_throughput(fixture.checkout, fixture.checkout, read)
+        attempt = read("binding-trials-5.json")["trials"][0]["receipts"][-1]["attempts"][-1]
+        attempt["staged"]["spool_reset_ns"] = attempt["staged"].pop("spool_hijack_ns")
+        record_stages(attempt)
+
+        public = report.public_throughput(fixture.checkout, fixture.checkout, read)
+        self.assertEqual(public["measurements"], historical["measurements"])
+        old = public["topologies"]["3"]["trials"][0]["finishing_attempt"]["outside_writer_lock_ns"]
+        new = public["topologies"]["5"]["trials"][0]["finishing_attempt"]["outside_writer_lock_ns"]
+        self.assertEqual(old["spool_hijack_ns"], new["spool_reset_ns"])
+        self.assertNotIn("spool_reset_ns", old)
+        self.assertNotIn("spool_hijack_ns", new)
+        for phase in ("spool_close_ns", "after_spool_close_ns"):
+            self.assertEqual(old[phase], new[phase])
+        boundary = public["saturation"]["median_finishing_paths"]["first_claim_to_last_ack_us"]
+        delta = boundary["finishing_attempt_change_ns"]["outside_writer_lock_ns"]
+        self.assertEqual((delta["spool_hijack_ns"], delta["spool_reset_ns"]), (-50, 50))
+
     def test_no_ack_substitutes_for_missing_failure_counts(self):
         del self.database["failure_observations"]
         with self.assertRaisesRegex(ValueError, "Missing or unexpected database measurements"):

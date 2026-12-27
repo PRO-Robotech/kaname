@@ -151,7 +151,7 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 		{name: "staged-string-mask", incomplete: true, attempts: strings.Replace(stagedMasked, "126911", `"126911"`, 1)},
 		{name: "staged-fractional-mask", incomplete: true, attempts: strings.Replace(stagedMasked, "126911", "126911.0", 1)},
 		{name: "staged-zero-mask", incomplete: true, attempts: strings.Replace(stagedMasked, "126911", "0", 1)},
-		{name: "staged-unknown-mask-bit", incomplete: true, attempts: strings.Replace(stagedMasked, "126911", "257983", 1)},
+		{name: "staged-unknown-mask-bit", incomplete: true, attempts: strings.Replace(stagedMasked, "126911", "389055", 1)},
 		{name: "staged-command-spool", attempts: strings.Replace(strings.Replace(stagedApplied,
 			`"elapsed_ns":100`, `"elapsed_ns":105`, 1), `"rr_capture_ns":7`, `"rr_capture_ns":7,"rr_command_spool_ns":5`, 1)},
 		{name: "staged-missing-binding", attempts: `[{"path":"snapshot","elapsed_ns":25,"staged":{` + snapshotRead + `,` + snapshotFinish + `}}]`},
@@ -253,6 +253,68 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 		insertObservation(t, tx, "failed", `[
 			{"path":"snapshot","elapsed_ns":10,"failure":"deadline","staged_reached":1,"staged":{"before_primary_acquire_ns":10}}]`, false)
 		require.Equal(t, report{Ack: 1, Unmatched: 1}, read(t, tx).report)
+	})
+
+	t.Run("spool-cleanup", func(t *testing.T) {
+		// 1<<17 is the new reset bit and 1<<14 remains the hijack bit.
+		reset := strings.NewReplacer(`"spool_hijack_ns":2`, `"spool_reset_ns":2`,
+			`"staged_reached":126911`, `"staged_reached":241599`).Replace(stagedMasked)
+		fallback := strings.NewReplacer(`"spool_hijack_ns":2`, `"spool_reset_ns":0,"spool_hijack_ns":2`,
+			`"staged_reached":126911`, `"staged_reached":257983`).Replace(stagedMasked)
+		commitRollback := strings.Replace(fallback, `"commit_ns":14},"apply_reached":31`,
+			`"commit_ns":14,"rollback_ns":0},"apply_reached":63`, 1)
+		for _, tc := range []struct {
+			name, attempts, outcome string
+			recovered, incomplete   bool
+		}{
+			{name: "reset-after-account-commit", attempts: reset},
+			{name: "reset-after-global-commit", attempts: strings.Replace(reset, `"path":"accounts"`, `"path":"global"`, 1)},
+			{name: "reset-and-fallback-hijack", attempts: fallback},
+			{name: "lost-zero-reset", attempts: strings.Replace(fallback, `"spool_reset_ns":0,`, "", 1), incomplete: true},
+			{name: "missing-mask", attempts: strings.Replace(reset, `"staged_reached":241599,`, "", 1), incomplete: true},
+			{name: "mask-missing-reset-bit", attempts: strings.Replace(fallback, "257983", "126911", 1), incomplete: true},
+			{name: "lost-after-close", attempts: strings.NewReplacer(`"after_spool_close_ns":0,`, "",
+				"241599", "176063").Replace(reset), incomplete: true},
+			{name: "lost-close", attempts: strings.NewReplacer(`"spool_close_ns":7,`, "",
+				`"rr_capture_ns":7`, `"rr_capture_ns":14`, "241599", "208831").Replace(reset), incomplete: true},
+			{name: "invalid-reset-duration", attempts: strings.Replace(reset, `"spool_reset_ns":2`, `"spool_reset_ns":2.0`, 1), incomplete: true},
+			{name: "bad-elapsed-sum", attempts: strings.Replace(reset, `"elapsed_ns":100`, `"elapsed_ns":99`, 1), incomplete: true},
+			{name: "no-commit-duration", attempts: strings.Replace(reset, `"receipt_ns":9,"commit_ns":14},"apply_reached":31`,
+				`"receipt_ns":23},"apply_reached":15`, 1), incomplete: true},
+			{name: "partial-commit-prefix", attempts: strings.NewReplacer(`"execute_commands_ns":0,`, "",
+				`"apply_reached":31`, `"apply_reached":27`).Replace(reset), incomplete: true},
+			{name: "rolled-back-commit", attempts: strings.Replace(commitRollback, `"path":"accounts"`,
+				`"path":"accounts","conflict":"40001"`, 1), recovered: true, incomplete: true},
+			{name: "commit-with-failure", attempts: strings.Replace(reset, `"path":"accounts"`,
+				`"path":"accounts","failure":"other"`, 1), outcome: "deferred", incomplete: true},
+			{name: "skipped-apply", attempts: `[{"staged_reached":262079,` +
+				strings.Replace(stagedNoop[1:], `"spool_hijack_ns":2`, `"spool_reset_ns":0,"spool_hijack_ns":2`, 1) + `]`, incomplete: true},
+			{name: "snapshot-only", attempts: `[{"path":"snapshot","elapsed_ns":29,"staged_reached":246719,
+				"staged":{` + strings.Replace(snapshotStages, `"spool_hijack_ns":2`, `"spool_reset_ns":0,"spool_hijack_ns":2`, 1) +
+				`}}]`, incomplete: true},
+			{name: "without-snapshot", attempts: `[{"path":"snapshot","elapsed_ns":29,"staged_reached":131073,
+				"staged":{"before_primary_acquire_ns":29,"spool_reset_ns":0}}]`, incomplete: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tx, err := r.admin.Begin(r.ctx)
+				require.NoError(t, err)
+				defer tx.Rollback(r.ctx)
+				outcome := tc.outcome
+				if outcome == "" {
+					outcome = "converged"
+				}
+				insertCompletion(t, tx, outcome)
+				insertObservation(t, tx, outcome, tc.attempts, tc.recovered)
+				expected := report{Ack: 1}
+				if outcome == "converged" {
+					expected.Confirmed = 1
+				}
+				if tc.incomplete {
+					expected.Incomplete = 1
+				}
+				require.Equal(t, expected, read(t, tx).report)
+			})
+		}
 	})
 
 	t.Run("apply-phases", func(t *testing.T) {

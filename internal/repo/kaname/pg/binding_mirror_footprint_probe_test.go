@@ -227,7 +227,7 @@ func BindingMirrorPreparedApplyForTest(t *testing.T, ctx context.Context, repo *
 	_, err = (&abReader{tx: w.tx}).Get(ctx, id)
 	require.NoError(t, err)
 	require.NoError(t, grantMutationPreflight(ctx, w.tx, "binding"))
-	require.NoError(t, lockGrantChildren(ctx, w.tx))
+	require.NoError(t, stage.children.lock(ctx, w.tx))
 	require.NoError(t, prelockBindingCommands(ctx, w.tx))
 	var commands []reconcile.BindingCommand
 	rows, err := w.tx.Query(ctx, `SELECT body FROM pg_temp.kaname_binding_stage ORDER BY phase,seq`)
@@ -333,7 +333,7 @@ func BindingMirrorProgramCommitForTest(t *testing.T, ctx context.Context, repo *
 	_, err = (&abReader{tx: writer.tx}).Get(ctx, id)
 	require.NoError(t, err)
 	require.NoError(t, grantMutationPreflight(ctx, writer.tx, "binding"))
-	require.NoError(t, lockGrantChildren(ctx, writer.tx))
+	require.NoError(t, stage.children.lock(ctx, writer.tx))
 	require.NoError(t, prelockBindingCommands(ctx, writer.tx))
 	var commands []reconcile.BindingCommand
 	rows, err := writer.tx.Query(ctx, `SELECT body FROM pg_temp.kaname_binding_stage ORDER BY phase,seq`)

@@ -464,6 +464,72 @@ class BindingCohortTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     cohort.comparison(inputs, trial.validate_trial_diagnostics)
 
+    def test_spool_cleanup_paths_preserve_stage_bits_and_explicit_zeroes(self):
+        inputs = evidence()
+        rows = inputs[2]["trials"][0]["receipts"]
+        reset, fallback = (rows[index]["attempts"][-1] for index in (-1, -2))
+        self.assertEqual(reset["staged_reached"], 126911)
+        reset["staged"]["spool_reset_ns"] = reset["staged"].pop("spool_hijack_ns")
+        fallback["staged"]["spool_reset_ns"] = 0
+        self.assertEqual(record_stages(reset)["staged_reached"], 126911 - (1 << 14) + (1 << 17))
+        self.assertEqual(record_stages(fallback)["staged_reached"], 126911 + (1 << 17))
+
+        details = cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        measured = details["topologies"]["5"]["trials"][0]
+        outside = measured["finishing_attempt"]["outside_writer_lock_ns"]
+        self.assertEqual(outside["spool_reset_ns"], 50)
+        self.assertNotIn("spool_hijack_ns", outside)
+        stages = measured["work"]["staged_phases"]
+        self.assertEqual(stages["spool_reset_ns"]["count"], 2)
+        self.assertEqual(stages["spool_reset_ns"]["sum"], 50)
+        self.assertEqual(stages["spool_hijack_ns"]["count"], COHORT_SIZE)
+        for phase in ("spool_close_ns", "after_spool_close_ns"):
+            self.assertEqual(stages[phase]["count"], COHORT_SIZE + 1)
+        self.assertIsNone(details["topologies"]["3"]["trials"][0]["work"]["staged_phases"]["spool_reset_ns"])
+
+        del fallback["staged"]["spool_reset_ns"]
+        with self.assertRaisesRegex(ValueError, "stage reachability mask"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
+    def test_spool_reset_requires_a_successful_writer_commit(self):
+        attempts = evidence()[2]["trials"][0]["receipts"][0]["attempts"]
+        snapshot, committed = attempts
+        skipped = deepcopy(committed)
+        skipped["staged"]["pre_apply_rollback_ns"] = skipped.pop("apply_ns")
+        for key in ("apply_phases", "apply_reached"):
+            skipped.pop(key)
+        skipped["skipped_apply"] = True
+        conflict = deepcopy(committed)
+        conflict["conflict"] = "40001"
+        # Entering COMMIT is not proof of success when the writer rolls back.
+        set_apply(conflict, conflict["apply_phases"] | {"rollback_ns": 0})
+
+        for base in (snapshot, skipped, conflict):
+            with self.subTest(path=base["path"], conflict=base.get("conflict")):
+                cohort.attempt_timing(record_stages(base), defaultdict(list), Counter(), Counter(), measured=True)
+                base["staged"]["spool_reset_ns"] = 0
+                record_stages(base)
+                with self.assertRaisesRegex(ValueError, "spool reset without a successful writer commit"):
+                    cohort.attempt_timing(base, defaultdict(list), Counter(), Counter(), measured=True)
+
+        committed["staged"]["spool_reset_ns"] = committed["staged"].pop("spool_hijack_ns")
+        record_stages(committed)
+        set_apply(committed, committed["apply_phases"] | {"commit_ns": 0})
+        cohort.attempt_timing(committed, defaultdict(list), Counter(), Counter(), measured=True)
+        for mutation, expected in (
+                (lambda a: a.pop("apply_phases"), "spool reset without a successful writer commit"),
+                (lambda a: a.pop("staged_reached"), "stage reachability mask"),
+                (lambda a: a["staged"].pop("spool_close_ns"), "incomplete staged snapshot phases"),
+                (lambda a: a["staged"].pop("after_spool_close_ns"), "incomplete staged snapshot phases"),
+                (lambda a: set_apply(a, a["apply_phases"] | {"rollback_ns": 0}), "successful writer commit"),
+                (lambda a: set_apply(a, {k: v for k, v in a["apply_phases"].items() if k != "execute_commands_ns"}),
+                 "incomplete or inconsistent successful apply phases"),
+                (lambda a: a.update(failure="cleanup"), "invalid or failed processing attempt")):
+            attempt = deepcopy(committed)
+            mutation(attempt)
+            with self.subTest(attempt=attempt), self.assertRaisesRegex(ValueError, expected):
+                cohort.attempt_timing(attempt, defaultdict(list), Counter(), Counter(), measured=False)
+
     def test_stage_presence_is_preserved_for_the_median_and_its_final_attempt(self):
         inputs = evidence()
         # Five replicas, first measured batch: the median for both boundaries.
@@ -488,7 +554,7 @@ class BindingCohortTest(unittest.TestCase):
 
     def test_optional_stage_mask_is_strict_in_measurements_and_checked_on_warmup(self):
         for kind in ("trials", "warmup"):
-            for mask in (None, False, -1, 0, 1 << 17, 2.0, "7"):
+            for mask in (None, False, -1, 0, 1 << 18, 2.0, "7"):
                 with self.subTest(kind=kind, mask=mask):
                     inputs = evidence()
                     batch = inputs[0]["trials"][0] if kind == "trials" else inputs[0]["warmup"]

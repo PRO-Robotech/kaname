@@ -1692,7 +1692,8 @@ jobs:
           bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0
           timeout --kill-after=10s 12m bash -eo pipefail <<'REGISTRATION' &
           cases=(TestBindingRejectionLocksetBudgetBoundary
-                 TestCaptureGrantChildrenPages
+                 TestCaptureGrantChildrenPages TestBindingChildStagePages
+                 TestBindingExpiryChildPreflightLastPageCancellation
                  TestBindingRejectionLocksetCancelAcrossAudit
                  TestGen1ServiceAccountDeleteRechecksAuthorityAfterWait
                  TestChargePolicyEpochLockSharedBudget
@@ -1737,6 +1738,12 @@ jobs:
           go test -count=1 -timeout=10m -v ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"
           for name in "${cases[@]}"; do
             grep -Fq -- "--- PASS: $name (" "$log"
+          done
+          for page in empty 255_across_tables 256_exact 256_across_tables 257_with_continuation 257_across_tables 512_exact 512_across_tables; do
+            grep -Fq -- "--- PASS: TestBindingChildStagePages/$page (" "$log"
+          done
+          for child in access_binding_emitted_tuples access_binding_target_members; do
+            grep -Fq -- "--- PASS: TestBindingExpiryChildPreflightLastPageCancellation/$child (" "$log"
           done
           for profile in gen1-enrolled full; do
             grep -Fq -- "--- PASS: TestRegistrationOwnerBindingWorkFollowsCommitAcrossWorkers/$profile (" "$log"
@@ -2455,6 +2462,8 @@ jobs:
                  TestBindingWorkEventPreservesFailureCooldown TestBindingWorkPassPreservesFailureCooldown
                  TestBindingDependentProgressAfterRetryExhaustion
                  TestBindingStageCleanupWriter TestBindingStageCleanupSavepoint
+                 TestBindingStageSessionCleanup TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks
+                 TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch
                  TestBindingStageSurvivesReplicaStartup TestBindingStageForeignSelectorAppendInvalidatesLocalScope
                  TestBindingTimerRecordsOnlyAllowlistedErrorCategories TestBindingFailureObservationCategories
                  TestBindingTimerPartitionsStagedAttempt TestBindingTimerPartitionsApplyAttempt
@@ -2487,15 +2496,56 @@ jobs:
                  TestBindingAccountCertificateMigration TestBindingMirrorLocalityFullCurrentRetainedAndDeleted
                  TestBindingAccountUserCoordinatePages
                  TestBindingStageActualEntryPointsCoverLastPageAndStrict)
-          pattern=$(IFS='|'; echo "${cases[*]}")
-          log="$RUNNER_TEMP/kaname-active-active-pg.log"
-          go test -count=1 -timeout=14m -v ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"
+          # Отдельный TestMain и отдельная PostgreSQL для откатов схемы.
+          set -euo pipefail
+          schema_cases=()
+          runtime_cases=()
           for name in "${cases[@]}"; do
+            case "$name" in
+              *Migration*|*Downgrade*|TestBindingObservationsUpgradeGrants|TestBindingDeltaPreservesUndefinedDependencyError)
+                schema_cases+=("$name") ;;
+              *) runtime_cases+=("$name") ;;
+            esac
+          done
+          run_active_cases() {
+            local output=$1 pattern
+            shift
+            test "$#" -gt 0
+            pattern=$(IFS='|'; echo "$*")
+            go test -count=1 -timeout=14m -v ./internal/repo/kaname/pg -run "^($pattern)$" > "$output" 2>&1
+          }
+          schema_log="$RUNNER_TEMP/kaname-active-schema-pg.log"
+          log="$RUNNER_TEMP/kaname-active-active-pg.log"
+          run_active_cases "$schema_log" "${schema_cases[@]}" &
+          schema_pid=$!
+          run_active_cases "$log" "${runtime_cases[@]}" &
+          runtime_pid=$!
+          schema_rc=0
+          runtime_rc=0
+          wait "$schema_pid" || schema_rc=$?
+          wait "$runtime_pid" || runtime_rc=$?
+          printf 'PostgreSQL checks completed with exit codes %s and %s\n' "$schema_rc" "$runtime_rc"
+          cat "$schema_log" "$log"
+          test "$schema_rc" -eq 0 || exit "$schema_rc"
+          test "$runtime_rc" -eq 0 || exit "$runtime_rc"
+          for name in "${schema_cases[@]}"; do
+            grep -Fq -- "--- PASS: $name (" "$schema_log"
+          done
+          for name in "${runtime_cases[@]}"; do
             grep -Fq -- "--- PASS: $name (" "$log"
           done
           grep -Fq -- '--- PASS: TestRoleGen1EnrolledWriterPublicCreateUpdate/verified-creation-history (' "$log"
+          for mode in reuse reset-error reset-timeout cancel-during-reset commit-error early-return; do
+            grep -Fq -- "--- PASS: TestBindingStageSessionCleanup/$mode (" "$log"
+          done
+          for mode in one-slot two-saturated-slots cancel-saturated-slots; do
+            grep -Fq -- "--- PASS: TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks/$mode (" "$log"
+          done
+          for mode in signed compatibility; do
+            grep -Fq -- "--- PASS: TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch/cluster_split_$mode (" "$log"
+          done
           for phase in previous up down re-up; do
-            grep -Fq -- "--- PASS: TestBindingAccountCertificateMigration/$phase (" "$log"
+            grep -Fq -- "--- PASS: TestBindingAccountCertificateMigration/$phase (" "$schema_log"
           done
           for pass in sweep converge claimed_sweep claimed_sweep_with_account_create kind_project_ack; do
             grep -Fq -- "--- PASS: TestBindingOriginalProjectPopulation/$pass (" "$log"
@@ -2507,7 +2557,7 @@ jobs:
           for count in 1 3 5; do
             grep -Fq -- "--- PASS: TestOAuthQuotaActiveActive/replicas=$count (" "$log"
           done
-          if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
+          if grep -Fq -- '--- SKIP:' "$schema_log" "$log"; then exit 1; fi
 
       - name: подтверждение адреса, публикация проекта и создание аккаунта при пересчёте привязок в PostgreSQL 16
         id: binding-verification-pg

@@ -35,17 +35,19 @@ SCHEDULE = ("sweep_us", "p8_started_us", "p8_finished_us", "p8_pass", "p8_conver
 BACKGROUND_FIELDS = ("at_us", *SCHEDULE, *BACKGROUND_QUEUES, "selector_work_fingerprint")
 PHASES = ("queue_ns", "elapsed_ns", "lock_wait_ns", "lock_hold_ns", "apply_ns")
 RR_PHASES = ("rr_begin_ns", "rr_spool_setup_ns", "rr_capture_ns", "rr_command_spool_ns", "rr_verify_ns", "rr_finish_ns")
-SPOOL_CLOSE_PHASES = ("spool_hijack_ns", "spool_close_ns", "after_spool_close_ns")
+SPOOL_CLOSE_PHASES = ("spool_close_ns", "after_spool_close_ns")
+SPOOL_CLEANUP_PHASES = ("spool_hijack_ns", *SPOOL_CLOSE_PHASES, "spool_reset_ns")
 OUTSIDE_WRITER_PHASES = ("before_primary_acquire_ns", "primary_acquire_ns", "before_rr_ns", *RR_PHASES,
-                         "before_writer_admission_ns", "after_writer_ns", *SPOOL_CLOSE_PHASES)
+                         "before_writer_admission_ns", "after_writer_ns", *SPOOL_CLEANUP_PHASES)
 BEFORE_APPLY_PHASES = ("epoch_guard_ns", "writer_prepare_ns", "pre_apply_rollback_ns")
 STAGED_PHASES = (*OUTSIDE_WRITER_PHASES, *BEFORE_APPLY_PHASES)
 # Persisted order in pg.bindingStagePhase, independent of report groups.
 STAGED_PHASE_BITS = {name: 1 << bit for bit, name in enumerate((
     "before_primary_acquire_ns", "primary_acquire_ns", "before_rr_ns", *RR_PHASES,
-    "before_writer_admission_ns", *BEFORE_APPLY_PHASES, "after_writer_ns", *SPOOL_CLOSE_PHASES,
+    "before_writer_admission_ns", *BEFORE_APPLY_PHASES, "after_writer_ns", *SPOOL_CLEANUP_PHASES,
 ))}
-STAGED_WRITER_REQUIRED = set(OUTSIDE_WRITER_PHASES) - {"rr_command_spool_ns"}
+# Keep the required stages for a historical writer that always hijacked the spool.
+STAGED_WRITER_REQUIRED = set(OUTSIDE_WRITER_PHASES) - {"rr_command_spool_ns", "spool_reset_ns"}
 APPLY_STEPS = ("rejections_ns", "read_commands_ns", "execute_commands_ns", "receipt_ns", "commit_ns")
 APPLY_PHASES = (*APPLY_STEPS, "rollback_ns")
 APPLY_PHASE_BITS = {phase: 1 << index for index, phase in enumerate(APPLY_PHASES)}
@@ -414,8 +416,9 @@ def staged_timing(attempt, elapsed, waiting, held, applied, *, measured):
                 and (attempt["conflict"] in ("40001", "40P01") or "rr_capture_ns" in reached)
                 and (attempt["conflict"] != "snapshot" or "rr_verify_ns" in reached),
                 "snapshot conflict without the required staged read")
-    close = set(SPOOL_CLOSE_PHASES)
-    require((close <= reached if "before_rr_ns" in reached else not close & reached)
+    reset = "spool_reset_ns" in reached
+    require((set(SPOOL_CLOSE_PHASES) <= reached and (reset or "spool_hijack_ns" in reached)
+             if "before_rr_ns" in reached else not set(SPOOL_CLEANUP_PHASES) & reached)
             and ("primary_acquire_ns" in reached or "before_rr_ns" not in reached)
             and ("before_rr_ns" in reached or "rr_begin_ns" not in reached)
             and ("rr_begin_ns" in reached or "rr_spool_setup_ns" not in reached)
@@ -425,13 +428,20 @@ def staged_timing(attempt, elapsed, waiting, held, applied, *, measured):
             and ("rr_capture_ns" in reached or not {"rr_verify_ns", "rr_command_spool_ns"} & reached),
             "incomplete staged snapshot phases")
     applying = "apply_ns" in attempt
-    require((STAGED_WRITER_REQUIRED <= reached if waiting else "after_writer_ns" not in reached)
+    writer_required = STAGED_WRITER_REQUIRED - {"spool_hijack_ns"}
+    require((writer_required <= reached if waiting else "after_writer_ns" not in reached)
             and (("epoch_guard_ns" in reached) == bool(held))
             and ("writer_prepare_ns" in reached if applying or attempt.get("skipped_apply")
                  else "writer_prepare_ns" not in reached or held)
             and (("pre_apply_rollback_ns" in reached) == bool(held and not applying)),
             "missing or inconsistent staged writer phases")
-    if measured or "staged_reached" in attempt:
+    if reset:
+        phases = attempt.get("apply_phases")
+        # apply_timing also verifies the full COMMIT prefix, mask and duration.
+        require(type(phases) is dict and "commit_ns" in phases and "rollback_ns" not in phases
+                and not {"conflict", "failure", "skipped_apply"} & attempt.keys(),
+                "spool reset without a successful writer commit")
+    if measured or reset or "staged_reached" in attempt:
         mask = attempt.get("staged_reached")
         require(type(mask) is int and mask == sum(STAGED_PHASE_BITS[stage] for stage in reached),
                 "stage reachability mask disagrees with measured phases")

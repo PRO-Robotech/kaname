@@ -158,10 +158,14 @@ type stageQueryBarrier struct {
 	once     sync.Once
 	stages   atomic.Int32
 	captures atomic.Int32
+	resets   atomic.Int32
 	pid      atomic.Uint32
 }
 
 func (b *stageQueryBarrier) TraceQueryStart(ctx context.Context, conn *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	if d.SQL == "DISCARD TEMP" {
+		b.resets.Add(1)
+	}
 	if strings.Contains(d.SQL, "CREATE TEMP TABLE kaname_binding_stage") {
 		b.stages.Add(1)
 	}
@@ -330,6 +334,9 @@ func TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch(t *testing.T) {
 				err = engine.ConvergeBinding(r.ctx, id)
 			}
 			require.ErrorIs(t, err, kaname.ErrAccountReconcileSuspended)
+			if barrier != nil {
+				require.Zero(t, barrier.resets.Load(), "a deferred result must retire the session even after a partial commit")
+			}
 			check(other, true)
 			check(added, true)
 			check(fresh, false)
@@ -865,8 +872,8 @@ func TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks(t *test
 					require.Equal(t, 2, stageCount(t, r, id))
 				}
 			}
-			// Проверяем все slots, а не один случайно свободный. Stage connections
-			// закрыты; следующий ordinary LOGIN не наследует spool или witness.
+			// Проверяем каждый слот. После успешной очистки можно вернуть тот же
+			// backend. Отменённая попытка должна освободить его через закрытие.
 			var held []*pgxpool.Conn
 			defer func() {
 				for _, conn := range held {
@@ -877,6 +884,7 @@ func TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks(t *test
 				conn, e := pool.Acquire(r.ctx)
 				require.NoError(t, e)
 				held = append(held, conn)
+				require.Equal(t, !tc.cancel, barrier.staged[conn.Conn().PgConn().PID()])
 				var clean bool
 				var session string
 				require.NoError(t, conn.QueryRow(r.ctx, `SELECT pg_catalog.to_regclass('pg_temp.kaname_binding_stage') IS NULL AND pg_catalog.to_regclass('pg_temp.kaname_authority_attestation') IS NULL,session_user`).Scan(&clean, &session))

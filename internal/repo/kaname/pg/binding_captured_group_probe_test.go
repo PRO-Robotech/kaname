@@ -267,7 +267,7 @@ func ProbeBindingCapturedBudgetForTest(t *testing.T, ctx context.Context, repo *
 	_, err = (&abReader{tx: w.tx}).Get(ctx, id)
 	require.NoError(t, err)
 	require.NoError(t, grantMutationPreflight(ctx, w.tx, "binding"))
-	require.NoError(t, lockGrantChildren(ctx, w.tx))
+	require.NoError(t, stage.children.lock(ctx, w.tx))
 	require.NoError(t, prelockBindingCommands(ctx, w.tx))
 	out.BeforePrepareRows, out.BeforePrepareReads = budget.RemainingRows(), budget.RemainingReads()
 	require.NoError(t, s.prepare(ctx, w.tx, id, accounts, encoded))

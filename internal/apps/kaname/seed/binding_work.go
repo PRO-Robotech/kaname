@@ -99,6 +99,7 @@ type BindingStageTiming struct {
 	SpoolHijack           *time.Duration `json:"spool_hijack_ns,omitempty"`
 	SpoolClose            *time.Duration `json:"spool_close_ns,omitempty"`
 	AfterSpoolClose       *time.Duration `json:"after_spool_close_ns,omitempty"`
+	SpoolReset            *time.Duration `json:"spool_reset_ns,omitempty"`
 }
 
 type bindingClaimKey struct{}

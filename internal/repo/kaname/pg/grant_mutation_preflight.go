@@ -141,12 +141,136 @@ var grantChildTables = [...]string{
 	"kaname.access_binding_target_members",
 }
 
+const firstGrantChildTID = "(0,0)"
+
+type grantChildIdentity struct {
+	index     int32
+	tid, xmin string
+}
+
+// A single binding keeps at most one page between the snapshot and the writer.
+// Withdrawal uses the temp spool directly because it captures many bindings.
+type bindingChildStage struct {
+	id      domain.AccessBindingID
+	rows    []grantChildIdentity
+	spilled bool
+}
+
+func (s *bindingChildStage) capture(ctx context.Context, tx pgx.Tx, id domain.AccessBindingID, timing *bindingTimer) error {
+	s.id = id
+	for index, table := range grantChildTables {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Keep the same first page as the SQL spool would. A partial buffer
+		// from another table must not split this query into two source reads.
+		rows, err := tx.Query(ctx, `SELECT ctid::text, xmin::text FROM `+table+` AS source
+			WHERE binding_id=$1 AND ctid>$2::tid ORDER BY source.ctid LIMIT $3`,
+			string(id), firstGrantChildTID, bindingStagePage)
+		if err != nil {
+			return err
+		}
+		buffered := len(s.rows)
+		var tail []grantChildIdentity
+		var cursor string
+		count := 0
+		for rows.Next() {
+			row := grantChildIdentity{index: int32(index)}
+			if err = rows.Scan(&row.tid, &row.xmin); err != nil {
+				rows.Close()
+				return err
+			}
+			count++
+			cursor = row.tid
+			if len(s.rows) < bindingStagePage {
+				if s.rows == nil {
+					s.rows = make([]grantChildIdentity, 0, bindingStagePage)
+				}
+				s.rows = append(s.rows, row)
+				continue
+			}
+			// At most the rest of this source page, held only until spill.
+			if tail == nil {
+				tail = make([]grantChildIdentity, 0, buffered)
+			}
+			tail = append(tail, row)
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		if len(s.rows) < bindingStagePage {
+			continue
+		}
+		// Charge delayed DDL to the same phase as eager spool creation.
+		timing.markStage(stageRRSpoolSetup)
+		err = createGrantChildSpool(ctx, tx)
+		timing.markStage(stageRRCapture)
+		if err != nil {
+			return err
+		}
+		for _, page := range [][]grantChildIdentity{s.rows, tail} {
+			if len(page) == 0 {
+				continue
+			}
+			if err = ctx.Err(); err != nil {
+				return err
+			}
+			if err = spillGrantChildRows(ctx, tx, id, page); err != nil {
+				return err
+			}
+		}
+		s.rows, s.spilled = nil, true
+		if count < bindingStagePage {
+			index, cursor = index+1, firstGrantChildTID
+		}
+		return captureGrantChildrenFrom(ctx, tx, id, index, cursor)
+	}
+	return ctx.Err()
+}
+
+func spillGrantChildRows(ctx context.Context, tx pgx.Tx, id domain.AccessBindingID, page []grantChildIdentity) error {
+	indices := make([]int32, len(page))
+	tids := make([]string, len(page))
+	xmins := make([]string, len(page))
+	for i, row := range page {
+		indices[i], tids[i], xmins[i] = row.index, row.tid, row.xmin
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO pg_temp.kaname_grant_child_stage(table_index,binding_id,row_tid,row_xmin)
+		SELECT item.table_index,$1,item.row_tid::tid,item.row_xmin
+		FROM ROWS FROM (pg_catalog.unnest($2::int[]), pg_catalog.unnest($3::text[]), pg_catalog.unnest($4::text[]))
+			WITH ORDINALITY AS item(table_index, row_tid, row_xmin, ord)
+		ORDER BY item.ord`, string(id), indices, tids, xmins)
+	if err == nil && tag.RowsAffected() != int64(len(page)) {
+		return errors.New("incomplete grant child page")
+	}
+	return err
+}
+
+func (s *bindingChildStage) lock(ctx context.Context, tx pgx.Tx) error {
+	if s.spilled {
+		return lockGrantChildren(ctx, tx)
+	}
+	for _, row := range s.rows {
+		if err := lockGrantChild(ctx, tx, string(s.id), row); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
 func createGrantChildSpool(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.Exec(ctx, `CREATE TEMP TABLE kaname_grant_child_stage(seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,table_index integer NOT NULL,binding_id text NOT NULL,row_tid tid NOT NULL,row_xmin text NOT NULL) ON COMMIT PRESERVE ROWS`)
 	return err
 }
+
 func captureGrantChildren(ctx context.Context, tx pgx.Tx, id domain.AccessBindingID) error {
-	for index, table := range grantChildTables {
+	return captureGrantChildrenFrom(ctx, tx, id, 0, firstGrantChildTID)
+}
+
+func captureGrantChildrenFrom(ctx context.Context, tx pgx.Tx, id domain.AccessBindingID, index int, cursor string) error {
+	for ; index < len(grantChildTables); index++ {
+		table := grantChildTables[index]
 		// Order the INSERT input explicitly so seq follows the physical keyset.
 		query := `WITH page AS (
 			SELECT ctid AS row_tid, xmin::text AS row_xmin
@@ -162,7 +286,6 @@ func captureGrantChildren(ctx context.Context, tx pgx.Tx, id domain.AccessBindin
 			(SELECT row_tid::text FROM inserted ORDER BY inserted.row_tid DESC LIMIT 1),
 			$2::tid::text
 		) FROM inserted`
-		cursor := "(0,0)"
 		for {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -175,9 +298,11 @@ func captureGrantChildren(ctx context.Context, tx pgx.Tx, id domain.AccessBindin
 				break
 			}
 		}
+		cursor = firstGrantChildTID
 	}
 	return nil
 }
+
 func lockGrantChildren(ctx context.Context, tx pgx.Tx) error {
 	var after int64
 	for {
@@ -186,9 +311,9 @@ func lockGrantChildren(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		type identity struct {
-			seq                int64
-			index              int
-			binding, tid, xmin string
+			seq     int64
+			binding string
+			grantChildIdentity
 		}
 		var page []identity
 		for rows.Next() {
@@ -205,15 +330,7 @@ func lockGrantChildren(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		for _, row := range page {
-			if row.index < 0 || row.index >= len(grantChildTables) {
-				return kaname.ErrInvalidAuthorityFencePlan
-			}
-			var found int
-			err = tx.QueryRow(ctx, `SELECT 1 FROM `+grantChildTables[row.index]+` WHERE binding_id=$1 AND ctid=$2::tid AND xmin::text=$3 FOR UPDATE`, row.binding, row.tid, row.xmin).Scan(&found)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return kaname.ErrAuthorityClassificationChanged
-			}
-			if err != nil {
+			if err = lockGrantChild(ctx, tx, row.binding, row.grantChildIdentity); err != nil {
 				return err
 			}
 			after = row.seq
@@ -222,6 +339,18 @@ func lockGrantChildren(ctx context.Context, tx pgx.Tx) error {
 			return ctx.Err()
 		}
 	}
+}
+
+func lockGrantChild(ctx context.Context, tx pgx.Tx, binding string, row grantChildIdentity) error {
+	if row.index < 0 || int(row.index) >= len(grantChildTables) {
+		return kaname.ErrInvalidAuthorityFencePlan
+	}
+	var found int
+	err := tx.QueryRow(ctx, `SELECT 1 FROM `+grantChildTables[row.index]+` WHERE binding_id=$1 AND ctid=$2::tid AND xmin::text=$3 FOR UPDATE`, binding, row.tid, row.xmin).Scan(&found)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return kaname.ErrAuthorityClassificationChanged
+	}
+	return err
 }
 
 // Обход только подготовленных commands, не новой inventory под fences.

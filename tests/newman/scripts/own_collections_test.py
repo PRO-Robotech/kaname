@@ -199,7 +199,14 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         return step
 
     registration = required("TestBindingRejectionLocksetBudgetBoundary", "entry")
-    assert "TestCaptureGrantChildrenPages" in registration["run"].split("cases=(", 1)[1].split(")", 1)[0].split()
+    names = registration["run"].split("cases=(", 1)[1].split(")", 1)[0].split()
+    for name in ("TestCaptureGrantChildrenPages", "TestBindingChildStagePages",
+                 "TestBindingExpiryChildPreflightLastPageCancellation"):
+        assert name in names
+    assert "for page in empty 255_across_tables 256_exact 256_across_tables 257_with_continuation 257_across_tables 512_exact 512_across_tables; do" in registration["run"]
+    assert "--- PASS: TestBindingChildStagePages/$page (" in registration["run"]
+    assert "for child in access_binding_emitted_tuples access_binding_target_members; do" in registration["run"]
+    assert "--- PASS: TestBindingExpiryChildPreflightLastPageCancellation/$child (" in registration["run"]
     assert registration["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "preload-test-images.sh postgres:16-alpine" in registration["run"]
     assert 'go test -count=1 -timeout=10m -v ./internal/repo/kaname/pg -run "^($pattern)$"' in registration["run"]
@@ -782,8 +789,15 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                      "TestBindingTimerPartitionsStagedAttempt", "TestBindingTimerPartitionsApplyAttempt",
                      "TestBindingTimerDistinguishesLegacyAndZeroApply",
                      "TestBindingObservationEvidenceIntegrity",
+                     "TestBindingStageSessionCleanup", "TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks",
+                     "TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch",
                      "TestBindingStageCleanupWriter", "TestBindingStageCleanupSavepoint"):
         assert expected in pg_cases
+    assert "for mode in reuse reset-error reset-timeout cancel-during-reset commit-error early-return; do" in postgres["run"]
+    assert "--- PASS: TestBindingStageSessionCleanup/$mode (" in postgres["run"]
+    assert "for mode in one-slot two-saturated-slots cancel-saturated-slots; do" in postgres["run"]
+    assert "--- PASS: TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks/$mode (" in postgres["run"]
+    assert "--- PASS: TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch/cluster_split_$mode (" in postgres["run"]
     assert "for pass in sweep converge claimed_sweep claimed_sweep_with_account_create kind_project_ack; do" in postgres["run"]
     assert "python3 -B -m unittest discover -s tests/newman/scripts -p pg_recovery_account_create_test.py" in postgres["run"]
     assert "--- PASS: TestBindingOriginalProjectPopulation/$pass (" in postgres["run"]
@@ -1273,6 +1287,60 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
 ])
 def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, verdict, test_name):
     step = required_binding_verification_step(own_job)
+    result, groups = exercise_pg_pair(step, tmp_path, BINDING_VERIFICATION_CASES, verdict, test_name, "12m")
+    left, right = sorted(groups, key=lambda cases: "TestBindingVerificationSharedBudget" in cases)
+    assert "TestBindingVerificationWitnessUpdateShape" in left
+    assert "TestBindingProjectAccountCreateKeepsIndependentSweep" in left
+    if verdict == "go-failed":
+        statuses = "7 and 0" if test_name in left else "0 and 7"
+        assert f"exit codes {statuses}" in result.stdout
+    if verdict in ("missing", "wrong-log"):
+        assert f"Нет PASS для {test_name}" in result.stderr
+    if verdict == "nested-skip":
+        assert "содержат пропуск" in result.stderr
+
+
+@pytest.mark.parametrize("verdict, test_name", [
+    ("complete", None),
+    ("go-failed", "TestBindingClaimMigrationRoundTrip"),
+    ("go-failed", "TestBindingStageSessionCleanup"),
+    ("nested-skip", "TestBindingObservationsUpgradeGrants/extra"),
+    ("nested-skip", "TestBindingWorkActiveActive/extra"),
+    ("wrong-log", "TestBindingAccountCertificateMigration/down"),
+    ("wrong-log", "TestBindingStageSessionCleanup/reuse"),
+    ("missing", "TestBindingStageSessionCleanup/cancel-during-reset"),
+    ("missing", "TestReconcileAttemptsMigrationRoundTrip"),
+    ("missing", "TestBindingWorkersActiveActive"),
+])
+def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, test_name):
+    step, = (s for s in own_job["steps"] if "TestBindingWorkActiveActive" in s.get("run", ""))
+    # Exercise the entire PostgreSQL part with the actual shell checks.
+    script = "cases=(" + step["run"].split("cases=(", 1)[1]
+    names = script.split("cases=(", 1)[1].split(")", 1)[0].split()
+    cases = dict.fromkeys(names, "")
+    assert len(cases) == len(names)
+    cases.update({
+        "TestRoleGen1EnrolledWriterPublicCreateUpdate": "verified-creation-history",
+        "TestBindingStageSessionCleanup": "reuse reset-error reset-timeout cancel-during-reset commit-error early-return",
+        "TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks":
+            "one-slot two-saturated-slots cancel-saturated-slots",
+        "TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch": "cluster_split_signed cluster_split_compatibility",
+        "TestBindingAccountCertificateMigration": "previous up down re-up",
+        "TestBindingOriginalProjectPopulation": "sweep converge claimed_sweep claimed_sweep_with_account_create kind_project_ack",
+        "TestBindingClaimFencesApplication": "staged legacy",
+        "TestExpiryAttemptsShareAndFenceWithdrawal": "staged legacy",
+        "TestOAuthQuotaActiveActive": "replicas=1 replicas=3 replicas=5",
+    })
+    result, groups = exercise_pg_pair(dict(step, run=script), tmp_path, cases, verdict, test_name, "14m")
+    schema, runtime = sorted(groups, key=lambda cases: "TestBindingStageSessionCleanup" in cases)
+    assert "TestBindingAccountCertificateMigration" in schema
+    assert "TestBindingWorkersActiveActive" in runtime
+    if verdict == "go-failed":
+        statuses = "7 and 0" if test_name in schema else "0 and 7"
+        assert f"exit codes {statuses}" in result.stdout
+
+
+def exercise_pg_pair(step, tmp_path, cases, verdict, test_name, timeout):
     go = tmp_path / "go"
     go.write_text(f"#!{sys.executable} -B\n" + """\
 import json
@@ -1312,7 +1380,7 @@ if target is not None and pattern.fullmatch(target.split("/")[0]):
 """)
     go.chmod(0o755)
     names = [
-        name for parent, children in BINDING_VERIFICATION_CASES.items()
+        name for parent, children in cases.items()
         for name in (parent, *(f"{parent}/{child}" for child in children.split()))
     ]
     (tmp_path / "fixture.json").write_text(json.dumps({"names": names, "verdict": verdict, "target": test_name}))
@@ -1329,22 +1397,14 @@ if target is not None and pattern.fullmatch(target.split("/")[0]):
     case_lists = []
     for invocation in invocations:
         *options, pattern = json.loads(invocation.read_text())
-        assert options == ["test", "-count=1", "-timeout=12m", "-v", "./internal/repo/kaname/pg", "-run"]
+        assert options == ["test", "-count=1", f"-timeout={timeout}", "-v", "./internal/repo/kaname/pg", "-run"]
         assert pattern.startswith("^(") and pattern.endswith(")$")
         case_lists.append(pattern[2:-2].split("|"))
-    left, right = sorted(case_lists, key=lambda cases: "TestBindingVerificationSharedBudget" in cases)
-    assert all(left) and all(right)
-    assert len(left + right) == len(set(left + right)) == len(BINDING_VERIFICATION_CASES)
-    assert set(left + right) == BINDING_VERIFICATION_CASES.keys()
-    assert "TestBindingVerificationWitnessUpdateShape" in left
-    assert "TestBindingProjectAccountCreateKeepsIndependentSweep" in left
-    if verdict == "go-failed":
-        statuses = "7 and 0" if test_name in left else "0 and 7"
-        assert f"exit codes {statuses}" in result.stdout
-    if verdict in ("missing", "wrong-log"):
-        assert f"Нет PASS для {test_name}" in result.stderr
-    if verdict == "nested-skip":
-        assert "содержат пропуск" in result.stderr
+    left, right = case_lists
+    assert left and right and all(left) and all(right)
+    assert len(left + right) == len(set(left + right)) == len(cases)
+    assert set(left + right) == cases.keys()
+    return result, case_lists
 
 
 @pytest.mark.parametrize("profile,action,required", [

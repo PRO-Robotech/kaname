@@ -208,6 +208,7 @@ type bindingStage struct {
 	conn        *pgxpool.Conn
 	timing      *bindingTimer
 	binding     domain.AccessBinding
+	children    bindingChildStage
 	epochs      map[string]json.RawMessage
 	accounts    map[string]bool
 	global      bool
@@ -223,18 +224,48 @@ func (s *bindingStage) ObserveBindingMaterialization(objects, tuples int) {
 }
 
 func (s *bindingStage) close() {
+	s.finish(context.Background(), false)
+}
+
+// Only a completed reconciliation can return its session to the pool.
+// Both transactions have finished on this backend. Remove all temporary
+// objects, including owner proofs, before a new reader can acquire it.
+// A lost cleanup reply retires the connection without replaying a commit.
+func (s *bindingStage) finish(request context.Context, reuse bool) {
 	if s == nil || s.conn == nil {
 		return
 	}
-	// Соединение со spool не возвращается в pool: ни остаточного temp state, ни
-	// зависимости cleanup от отменённого request context.
-	s.timing.markStage(stageSpoolHijack)
-	c := s.conn.Hijack()
-	s.timing.markStage(stageSpoolClose)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	lease := s.conn
+	s.conn = nil
+	// Cleanup survives cancellation. Recheck the request after DISCARD,
+	// before deciding whether the idle session may return to the pool.
+	if reuse && request.Err() == nil && resetBindingSession(ctx, lease, s.timing) && request.Err() == nil {
+		s.timing.markStage(stageSpoolClose)
+		lease.Release()
+		s.timing.markStage(stageAfterSpoolClose)
+		return
+	}
+	s.timing.markStage(stageSpoolHijack)
+	c := lease.Hijack()
+	s.timing.markStage(stageSpoolClose)
 	_ = c.Close(ctx)
 	s.timing.markStage(stageAfterSpoolClose)
+}
+
+func resetBindingSession(ctx context.Context, lease *pgxpool.Conn, timing *bindingTimer) bool {
+	pg := lease.Conn().PgConn()
+	idle := func() bool { return !pg.IsClosed() && !pg.IsBusy() && pg.TxStatus() == 'I' }
+	if !idle() {
+		return false
+	}
+	// Reserve the rest of the original cleanup budget for the close fallback.
+	reset, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	timing.markStage(stageSpoolReset)
+	tag, err := lease.Exec(reset, "DISCARD TEMP")
+	return err == nil && tag.String() == "DISCARD TEMP" && reset.Err() == nil && idle()
 }
 
 func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, conflict *bindingSnapshotConflict) (result error) {
@@ -252,7 +283,11 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if err != nil {
 		return err
 	}
-	defer stage.close()
+	committed := false
+	defer func() {
+		// Runs after writer cleanup. A failed cleanup can change result.
+		stage.finish(ctx, committed && result == nil)
+	}()
 	if stage.binding.ID == "" || stage.binding.Status != domain.AccessBindingStatusActive {
 		return nil
 	}
@@ -362,7 +397,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if err = grantMutationPreflight(ctx, w.tx, "binding"); err != nil {
 		return err
 	}
-	if err = lockGrantChildren(ctx, w.tx); err != nil {
+	if err = stage.children.lock(ctx, w.tx); err != nil {
 		return err
 	}
 	if err = prelockBindingCommands(ctx, w.tx); err != nil {
@@ -470,6 +505,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if len(deferred) > 0 {
 		return kaname.ErrAccountReconcileSuspended
 	}
+	committed = true
 	return nil
 }
 
@@ -580,9 +616,6 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	if _, err = tx.Exec(ctx, bindingStageSpoolSQL); err != nil {
 		return nil, err
 	}
-	if err = createGrantChildSpool(ctx, tx); err != nil {
-		return nil, err
-	}
 	// Capture covers the source reads and witness construction. Time writes of
 	// the compiled commands at their existing batch boundaries.
 	timing.markStage(stageRRCapture)
@@ -608,7 +641,7 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	if stage.binding.Subjects, err = reader.ListSubjects(ctx, id); err != nil {
 		return nil, err
 	}
-	if err = captureGrantChildren(ctx, tx, id); err != nil {
+	if err = stage.children.capture(ctx, tx, id, timing); err != nil {
 		return nil, err
 	}
 	roles, err := loadRolesWithLifecycleMode(ctx, tx, []string{string(stage.binding.RoleID)}, rowLock(""))

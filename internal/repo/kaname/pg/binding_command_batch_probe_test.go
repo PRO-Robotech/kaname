@@ -55,7 +55,7 @@ func BindingCommandBatchConformanceForTest(t *testing.T, ctx context.Context, re
 	_, err = (&abReader{tx: writer.tx}).Get(ctx, id)
 	require.NoError(t, err)
 	require.NoError(t, grantMutationPreflight(ctx, writer.tx, "binding"))
-	require.NoError(t, lockGrantChildren(ctx, writer.tx))
+	require.NoError(t, stage.children.lock(ctx, writer.tx))
 	require.NoError(t, prelockBindingCommands(ctx, writer.tx))
 	var commands []reconcile.BindingCommand
 	rows, err := writer.tx.Query(ctx, `SELECT body FROM pg_temp.kaname_binding_stage ORDER BY phase,seq`)
