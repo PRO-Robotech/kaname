@@ -130,20 +130,28 @@ const emergencyEventFilterSQL = `
    ])`
 
 // MarkDelivered records explicitly receipt-acknowledged event_ids as sent for
-// s.sinkName in kaname.audit_outbox_sink_deliveries without mutating
-// kaname.audit_outbox.status.
-func (s *PGOutboxStore) MarkDelivered(ctx context.Context, acked map[string]time.Time) error {
-	for id, ts := range acked {
-		ackTime := ts.UTC()
+// s.sinkName in kaname.audit_outbox_sink_deliveries with durable receipt_id,
+// receipt_stream, receipt_checksum, and sent_at without mutating
+// kaname.audit_outbox.status (ADR-0006, ADR-0009, kaname#1199).
+func (s *PGOutboxStore) MarkDelivered(ctx context.Context, acked map[string]DeliveryReceipt) error {
+	for id, rcpt := range acked {
+		if err := rcpt.Validate(); err != nil {
+			return fmt.Errorf("validate receipt (%s, %s): %w", s.sinkName, id, err)
+		}
+		ackTime := rcpt.AcknowledgedAt.UTC()
 		if _, err := s.pool.Exec(ctx, `
 INSERT INTO kaname.audit_outbox_sink_deliveries
-    (sink_name, event_id, status, attempts, next_attempt_at, sent_at, last_error)
-VALUES ($1, $2, 'sent', 1, $3, $3, NULL)
+    (sink_name, event_id, status, attempts, next_attempt_at, sent_at, receipt_id, receipt_stream, receipt_checksum, last_error)
+VALUES ($1, $2, 'sent', 1, $3, $3, $4, $5, $6, NULL)
 ON CONFLICT (sink_name, event_id) DO UPDATE
    SET status = 'sent',
        sent_at = EXCLUDED.sent_at,
+       receipt_id = EXCLUDED.receipt_id,
+       receipt_stream = EXCLUDED.receipt_stream,
+       receipt_checksum = EXCLUDED.receipt_checksum,
        last_error = NULL
- WHERE kaname.audit_outbox_sink_deliveries.status = 'pending'`, s.sinkName, id, ackTime); err != nil {
+ WHERE kaname.audit_outbox_sink_deliveries.status = 'pending'`,
+			s.sinkName, id, ackTime, rcpt.ReceiptID, rcpt.Stream, rcpt.ChecksumSHA256); err != nil {
 			return fmt.Errorf("mark audit_outbox_sink_deliveries delivered (%s, %s): %w", s.sinkName, id, err)
 		}
 	}

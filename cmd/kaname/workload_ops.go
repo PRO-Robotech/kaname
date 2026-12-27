@@ -197,6 +197,7 @@ func buildWorkloadOpsTasks(
 		}
 		sink, err := auditdelivery.NewHTTPSink(auditdelivery.HTTPSinkConfig{
 			EndpointURL:   opsCfg.AuditSIEMSinkURL,
+			ExpectedSink:  auditdelivery.DefaultSIEMSinkName,
 			HTTPClient:    httpClient,
 			StaticHeaders: headers,
 		})

@@ -22,6 +22,7 @@ type memoryOutboxRow struct {
 	rec       Record
 	status    string
 	sentAt    *time.Time
+	receipt   DeliveryReceipt
 	lastError string
 }
 
@@ -56,14 +57,15 @@ func (m *memoryOutboxStore) ClaimPending(_ context.Context, now time.Time, limit
 	return out, nil
 }
 
-func (m *memoryOutboxStore) MarkDelivered(_ context.Context, acked map[string]time.Time) error {
+func (m *memoryOutboxStore) MarkDelivered(_ context.Context, acked map[string]DeliveryReceipt) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for id, ts := range acked {
+	for id, rcpt := range acked {
 		if row, ok := m.records[id]; ok {
-			t := ts.UTC()
+			t := rcpt.AcknowledgedAt.UTC()
 			row.status = "sent"
 			row.sentAt = &t
+			row.receipt = rcpt
 			row.lastError = ""
 		}
 	}
@@ -112,7 +114,7 @@ func (s *faultInjectingSIEMSink) DeliverBatch(_ context.Context, records []Recor
 		return BatchReceipt{}, errors.New("siem sink 503 unavailable")
 	}
 	receipt := BatchReceipt{
-		Acknowledged: make(map[string]time.Time, len(records)),
+		Acknowledged: make(map[string]DeliveryReceipt, len(records)),
 		Rejected:     make(map[string]string),
 	}
 	for i, r := range records {
@@ -124,7 +126,17 @@ func (s *faultInjectingSIEMSink) DeliverBatch(_ context.Context, records []Recor
 			s.received = append(s.received, r)
 		}
 		s.receivedByID[r.EventID]++
-		receipt.Acknowledged[r.EventID] = time.Now().UTC()
+		csum, err := ComputeEventChecksumSHA256(r)
+		if err != nil {
+			return BatchReceipt{}, err
+		}
+		receipt.Acknowledged[r.EventID] = DeliveryReceipt{
+			Sink:           DefaultSIEMSinkName,
+			Stream:         "kaname-iam-audit-v1",
+			ReceiptID:      fmt.Sprintf("mem-rcpt-%s", r.EventID),
+			ChecksumSHA256: csum,
+			AcknowledgedAt: time.Now().UTC(),
+		}
 	}
 	return receipt, nil
 }

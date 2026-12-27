@@ -24,6 +24,9 @@ var ErrRedirectForbidden = errors.New("auditdelivery: HTTP redirects are forbidd
 type HTTPSinkConfig struct {
 	// EndpointURL must be an HTTPS URL without embedded userinfo.
 	EndpointURL string
+	// ExpectedSink optionally pins the receipt's "sink" identifier (for example
+	// DefaultSIEMSinkName). When non-empty, receipts with a different sink fail closed.
+	ExpectedSink string
 	// HTTPClient is an optional mTLS-configured HTTP client. Redirects are
 	// always disabled regardless of the supplied client configuration.
 	HTTPClient *http.Client
@@ -35,9 +38,10 @@ type HTTPSinkConfig struct {
 }
 
 // HTTPSink implements Sink over HTTPS/mTLS and enforces explicit per-event_id
-// delivery receipts (ADR-0004, ADR-0005, kaname#1199).
+// durable delivery receipts (ADR-0004, ADR-0005, ADR-0009, kaname#1199).
 type HTTPSink struct {
 	endpointURL      string
+	expectedSink     string
 	client           *http.Client
 	maxResponseBytes int64
 	headers          map[string]string
@@ -96,6 +100,7 @@ func NewHTTPSink(cfg HTTPSinkConfig) (*HTTPSink, error) {
 
 	return &HTTPSink{
 		endpointURL:      u.String(),
+		expectedSink:     strings.TrimSpace(cfg.ExpectedSink),
 		client:           client,
 		maxResponseBytes: maxResp,
 		headers:          headers,
@@ -108,30 +113,42 @@ type siemEventWire struct {
 	TenantAccountID string         `json:"tenant_account_id"`
 	CreatedAt       string         `json:"created_at"`
 	Payload         map[string]any `json:"payload"`
+	ChecksumSHA256  string         `json:"checksum_sha256"`
 }
 
 type siemBatchRequest struct {
 	Events []siemEventWire `json:"events"`
 }
 
+type siemReceiptWire struct {
+	Sink           string `json:"sink"`
+	Stream         string `json:"stream"`
+	ReceiptID      string `json:"receipt_id"`
+	ChecksumSHA256 string `json:"checksum_sha256"`
+	AcknowledgedAt string `json:"acknowledged_at"`
+}
+
 type siemBatchResponse struct {
-	Acknowledged map[string]string `json:"acknowledged"`
-	Rejected     map[string]string `json:"rejected"`
+	Receipts     map[string]siemReceiptWire `json:"receipts"`
+	Acknowledged map[string]string          `json:"acknowledged,omitempty"`
+	Rejected     map[string]string          `json:"rejected"`
 }
 
 // DeliverBatch posts one batch of validated audit records to the SIEM sink and
-// returns ONLY explicit per-event_id receipts for IDs present in the batch.
-// A bare HTTP 200 without explicit per-event_id acknowledgments acknowledges zero records.
+// returns ONLY explicit per-event_id durable receipts for IDs present in the
+// batch whose sink, stream, receipt_id, checksum_sha256, and RFC3339Nano
+// acknowledged_at all verify against the committed record.
+// A bare HTTP 200 without explicit durable per-event_id receipts acknowledges zero records.
 func (s *HTTPSink) DeliverBatch(ctx context.Context, records []Record) (BatchReceipt, error) {
 	receipt := BatchReceipt{
-		Acknowledged: make(map[string]time.Time),
+		Acknowledged: make(map[string]DeliveryReceipt),
 		Rejected:     make(map[string]string),
 	}
 	if len(records) == 0 {
 		return receipt, nil
 	}
 
-	sentIDs := make(map[string]struct{}, len(records))
+	expectedChecksums := make(map[string]string, len(records))
 	wireEvents := make([]siemEventWire, 0, len(records))
 	for _, rec := range records {
 		if strings.TrimSpace(rec.EventID) == "" {
@@ -140,13 +157,22 @@ func (s *HTTPSink) DeliverBatch(ctx context.Context, records []Record) (BatchRec
 		if err := ValidatePayloadNoSecrets(rec.Payload); err != nil {
 			return receipt, err
 		}
-		sentIDs[rec.EventID] = struct{}{}
+		checksum, err := ComputeEventChecksumSHA256(rec)
+		if err != nil {
+			return receipt, err
+		}
+		expectedChecksums[rec.EventID] = checksum
+		payload := rec.Payload
+		if payload == nil {
+			payload = map[string]any{}
+		}
 		wireEvents = append(wireEvents, siemEventWire{
 			EventID:         rec.EventID,
 			EventType:       rec.EventType,
 			TenantAccountID: rec.TenantAccountID,
-			CreatedAt:       rec.CreatedAt.UTC().Format(time.RFC3339Nano),
-			Payload:         rec.Payload,
+			CreatedAt:       formatRecordCreatedAt(rec.CreatedAt),
+			Payload:         payload,
+			ChecksumSHA256:  checksum,
 		})
 	}
 
@@ -189,19 +215,53 @@ func (s *HTTPSink) DeliverBatch(ctx context.Context, records []Record) (BatchRec
 		return receipt, fmt.Errorf("auditdelivery: decode SIEM receipt JSON: %w", err)
 	}
 
-	for id, rawTS := range parsed.Acknowledged {
-		if _, ok := sentIDs[id]; !ok {
+	for id, rawRcpt := range parsed.Receipts {
+		wantChecksum, ok := expectedChecksums[id]
+		if !ok {
 			continue
 		}
-		ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rawTS))
+		ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rawRcpt.AcknowledgedAt))
 		if err != nil {
 			receipt.Rejected[id] = "invalid_receipt_timestamp"
 			continue
 		}
-		receipt.Acknowledged[id] = ts.UTC()
+		dr := DeliveryReceipt{
+			Sink:           strings.TrimSpace(rawRcpt.Sink),
+			Stream:         strings.TrimSpace(rawRcpt.Stream),
+			ReceiptID:      strings.TrimSpace(rawRcpt.ReceiptID),
+			ChecksumSHA256: strings.TrimSpace(rawRcpt.ChecksumSHA256),
+			AcknowledgedAt: ts.UTC(),
+		}
+		if verr := dr.Validate(); verr != nil {
+			receipt.Rejected[id] = verr.Error()
+			continue
+		}
+		if s.expectedSink != "" && dr.Sink != s.expectedSink {
+			receipt.Rejected[id] = "receipt_sink_mismatch"
+			continue
+		}
+		if dr.ChecksumSHA256 != wantChecksum {
+			receipt.Rejected[id] = "receipt_checksum_mismatch"
+			continue
+		}
+		receipt.Acknowledged[id] = dr
+	}
+	// Legacy timestamp-only acknowledgments without durable receipt metadata fail closed.
+	for id, rawTS := range parsed.Acknowledged {
+		if _, ok := expectedChecksums[id]; !ok {
+			continue
+		}
+		if _, alreadyHandled := parsed.Receipts[id]; alreadyHandled {
+			continue
+		}
+		if _, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rawTS)); err != nil {
+			receipt.Rejected[id] = "invalid_receipt_timestamp"
+			continue
+		}
+		receipt.Rejected[id] = "incomplete_durable_receipt"
 	}
 	for id, reason := range parsed.Rejected {
-		if _, ok := sentIDs[id]; !ok {
+		if _, ok := expectedChecksums[id]; !ok {
 			continue
 		}
 		// Conflicting ack + reject for the same event_id fails closed to retry.

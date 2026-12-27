@@ -1766,8 +1766,8 @@ func TestIntegration_Wave6E05_FullDoDOutageLostAckPartialAndIsolation(t *testing
 		mode           = "normal" // normal | lost_ack_once | partial_once | outage_503
 		persisted      = make(map[string]*storedEvent)
 		deliveryOrder  []string
-		logicalDupes   int
 		rawPostCounter int
+		rcptSeq        int64
 	)
 
 	siemSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1776,6 +1776,7 @@ func TestIntegration_Wave6E05_FullDoDOutageLostAckPartialAndIsolation(t *testing
 				EventID         string         `json:"event_id"`
 				EventType       string         `json:"event_type"`
 				TenantAccountID string         `json:"tenant_account_id"`
+				CreatedAt       string         `json:"created_at"`
 				Payload         map[string]any `json:"payload"`
 			} `json:"events"`
 		}
@@ -1819,9 +1820,30 @@ func TestIntegration_Wave6E05_FullDoDOutageLostAckPartialAndIsolation(t *testing
 			return
 		}
 
-		acked := make(map[string]string, len(req.Events))
+		type wireReceipt struct {
+			Sink           string `json:"sink"`
+			Stream         string `json:"stream"`
+			ReceiptID      string `json:"receipt_id"`
+			ChecksumSHA256 string `json:"checksum_sha256"`
+			AcknowledgedAt string `json:"acknowledged_at"`
+		}
+		receipts := make(map[string]wireReceipt, len(req.Events))
 		rejected := make(map[string]string)
 		now := time.Now().UTC()
+		makeReceipt := func(evID, evType, tenantID, createdAt string, payload map[string]any) wireReceipt {
+			rcptSeq++
+			csum, cerr := auditdelivery.ComputeEventFieldsChecksumSHA256(evID, evType, tenantID, createdAt, payload)
+			if cerr != nil {
+				csum = ""
+			}
+			return wireReceipt{
+				Sink:           auditdelivery.DefaultSIEMSinkName,
+				Stream:         "kaname-iam-audit-v1",
+				ReceiptID:      fmt.Sprintf("w6-e05-%06d", rcptSeq),
+				ChecksumSHA256: csum,
+				AcknowledgedAt: now.Format(time.RFC3339Nano),
+			}
+		}
 		if curMode == "partial_once" {
 			mode = "normal"
 			for i, ev := range req.Events {
@@ -1836,7 +1858,7 @@ func TestIntegration_Wave6E05_FullDoDOutageLostAckPartialAndIsolation(t *testing
 						}
 						deliveryOrder = append(deliveryOrder, ev.EventID)
 					}
-					acked[ev.EventID] = now.Format(time.RFC3339Nano)
+					receipts[ev.EventID] = makeReceipt(ev.EventID, ev.EventType, ev.TenantAccountID, ev.CreatedAt, ev.Payload)
 				} else {
 					rejected[ev.EventID] = "transient_shard_busy"
 				}
@@ -1854,7 +1876,7 @@ func TestIntegration_Wave6E05_FullDoDOutageLostAckPartialAndIsolation(t *testing
 					}
 					deliveryOrder = append(deliveryOrder, ev.EventID)
 				}
-				acked[ev.EventID] = now.Format(time.RFC3339Nano)
+				receipts[ev.EventID] = makeReceipt(ev.EventID, ev.EventType, ev.TenantAccountID, ev.CreatedAt, ev.Payload)
 			}
 		}
 		sinkMu.Unlock()
@@ -1862,8 +1884,8 @@ func TestIntegration_Wave6E05_FullDoDOutageLostAckPartialAndIsolation(t *testing
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"acknowledged": acked,
-			"rejected":     rejected,
+			"receipts": receipts,
+			"rejected": rejected,
 		})
 	}))
 	defer siemSrv.Close()
@@ -2074,17 +2096,23 @@ func TestIntegration_Wave6E05_FullDoDOutageLostAckPartialAndIsolation(t *testing
 	sinkMu.Unlock()
 	require.True(t, emergencyFirstOK, "emergency revocation events must drain FIRST upon recovery from 24h brownout")
 
-	// 5. Authoritative PG verification + tenant isolation + secret guard!
+	// 5. Authoritative PG verification + tenant isolation + computed logical duplicates + secret guard!
 	var pgTotal, pgSent, pgPending int
 	require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(*),
-       count(*) FILTER (WHERE d.status = 'sent' AND d.sent_at IS NOT NULL AND COALESCE(d.last_error, '') = ''),
+       count(*) FILTER (WHERE d.status = 'sent' AND d.sent_at IS NOT NULL AND d.receipt_id <> '' AND d.receipt_stream <> '' AND d.receipt_checksum <> '' AND COALESCE(d.last_error, '') = ''),
        count(*) FILTER (WHERE d.status IS DISTINCT FROM 'sent')
   FROM kaname.audit_outbox o
   LEFT JOIN kaname.audit_outbox_sink_deliveries d
     ON d.event_id = o.id AND d.sink_name = $1`, auditdelivery.DefaultSIEMSinkName).Scan(&pgTotal, &pgSent, &pgPending))
 	require.Equal(t, pgTotal, pgSent)
 	require.Zero(t, pgPending)
+
+	// Compute actual logical duplicates from deliveryOrder vs unique persisted records.
+	sinkMu.Lock()
+	logicalDupes := len(deliveryOrder) - len(persisted)
+	sinkMu.Unlock()
+	require.Zero(t, logicalDupes)
 
 	// Verify tenant B view sees ZERO Account A events or receipts.
 	var accBCount, accALeakInB int

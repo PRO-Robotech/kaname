@@ -9,6 +9,9 @@ package auditdelivery
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -38,10 +41,92 @@ type Record struct {
 	NextAttemptAt   time.Time
 }
 
+// DeliveryReceipt is the durable per-event_id acknowledgment returned by an
+// external SIEM sink after fsync/persistence (ADR-0009, kaname#1199).
+type DeliveryReceipt struct {
+	Sink           string    `json:"sink"`
+	Stream         string    `json:"stream"`
+	ReceiptID      string    `json:"receipt_id"`
+	ChecksumSHA256 string    `json:"checksum_sha256"`
+	AcknowledgedAt time.Time `json:"acknowledged_at"`
+}
+
+var sha256HexRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Validate checks that all durable receipt fields are present and well-formed.
+func (r DeliveryReceipt) Validate() error {
+	if strings.TrimSpace(r.Sink) == "" {
+		return errors.New("missing_receipt_sink")
+	}
+	if strings.TrimSpace(r.Stream) == "" {
+		return errors.New("missing_receipt_stream")
+	}
+	if strings.TrimSpace(r.ReceiptID) == "" {
+		return errors.New("missing_receipt_id")
+	}
+	if !sha256HexRE.MatchString(strings.TrimSpace(r.ChecksumSHA256)) {
+		return errors.New("invalid_receipt_checksum")
+	}
+	if r.AcknowledgedAt.IsZero() {
+		return errors.New("invalid_receipt_timestamp")
+	}
+	return nil
+}
+
+type canonicalAuditEvent struct {
+	EventID         string         `json:"event_id"`
+	EventType       string         `json:"event_type"`
+	TenantAccountID string         `json:"tenant_account_id"`
+	CreatedAt       string         `json:"created_at"`
+	Payload         map[string]any `json:"payload"`
+}
+
+func formatRecordCreatedAt(ts time.Time) string {
+	if ts.IsZero() {
+		return ""
+	}
+	return ts.UTC().Format(time.RFC3339Nano)
+}
+
+// ComputeEventChecksumSHA256 returns the deterministic lowercase SHA-256 hex
+// digest over the canonical JSON representation of a committed audit Record.
+func ComputeEventChecksumSHA256(rec Record) (string, error) {
+	return ComputeEventFieldsChecksumSHA256(
+		rec.EventID,
+		rec.EventType,
+		rec.TenantAccountID,
+		formatRecordCreatedAt(rec.CreatedAt),
+		rec.Payload,
+	)
+}
+
+// ComputeEventFieldsChecksumSHA256 computes the canonical lowercase SHA-256 hex
+// digest from individual wire event fields so both shipper and SIEM sink derive
+// identical checksums from the persisted record content.
+func ComputeEventFieldsChecksumSHA256(eventID, eventType, tenantAccountID, createdAt string, payload map[string]any) (string, error) {
+	normalizedPayload := payload
+	if normalizedPayload == nil {
+		normalizedPayload = map[string]any{}
+	}
+	raw, err := json.Marshal(canonicalAuditEvent{
+		EventID:         eventID,
+		EventType:       eventType,
+		TenantAccountID: tenantAccountID,
+		CreatedAt:       createdAt,
+		Payload:         normalizedPayload,
+	})
+	if err != nil {
+		return "", fmt.Errorf("auditdelivery: marshal canonical audit event: %w", err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // BatchReceipt reports per-event_id SIEM delivery outcomes for one batch.
-// Only event IDs explicitly present in Acknowledged are marked sent.
+// Only event IDs explicitly present in Acknowledged with a valid durable
+// DeliveryReceipt matching the record's SHA-256 checksum are marked sent.
 type BatchReceipt struct {
-	Acknowledged map[string]time.Time
+	Acknowledged map[string]DeliveryReceipt
 	Rejected     map[string]string
 }
 
@@ -53,7 +138,7 @@ type Sink interface {
 // OutboxStore abstracts durable kaname.audit_outbox reads and status transitions.
 type OutboxStore interface {
 	ClaimPending(ctx context.Context, now time.Time, limit int, emergencyOnly bool) ([]Record, error)
-	MarkDelivered(ctx context.Context, acked map[string]time.Time) error
+	MarkDelivered(ctx context.Context, acked map[string]DeliveryReceipt) error
 	MarkRetry(ctx context.Context, eventID string, nextAttempt time.Time, lastError string) error
 	PendingCount(ctx context.Context) (int64, error)
 }
@@ -102,7 +187,7 @@ type Shipper struct {
 	logger           *slog.Logger
 
 	mu             sync.Mutex
-	deliveredIDs   map[string]time.Time
+	deliveredIDs   map[string]DeliveryReceipt
 	deliveredCount uint64
 	retriedCount   uint64
 	dupSkipCount   uint64
@@ -161,7 +246,7 @@ func NewShipper(cfg ShipperConfig) (*Shipper, error) {
 		clock:            clock,
 		customClock:      customClock,
 		logger:           logger,
-		deliveredIDs:     make(map[string]time.Time),
+		deliveredIDs:     make(map[string]DeliveryReceipt),
 	}, nil
 }
 
@@ -232,7 +317,7 @@ func (s *Shipper) ShipOnce(ctx context.Context) (int, error) {
 
 	seenInBatch := make(map[string]struct{}, len(records))
 	toShip := make([]Record, 0, len(records))
-	alreadyAcked := make(map[string]time.Time)
+	alreadyAcked := make(map[string]DeliveryReceipt)
 
 	for _, rec := range records {
 		if _, dup := seenInBatch[rec.EventID]; dup {
@@ -285,13 +370,36 @@ func (s *Shipper) ShipOnce(ctx context.Context) (int, error) {
 		s.mu.Unlock()
 	}
 
-	acked := make(map[string]time.Time, len(receipt.Acknowledged))
+	acked := make(map[string]DeliveryReceipt, len(receipt.Acknowledged))
 	for _, rec := range toShip {
-		if ts, ok := receipt.Acknowledged[rec.EventID]; ok {
-			if ts.IsZero() {
-				ts = now
+		expectedChecksum, csumErr := ComputeEventChecksumSHA256(rec)
+		if csumErr != nil {
+			return 0, fmt.Errorf("auditdelivery: compute checksum %s: %w", rec.EventID, csumErr)
+		}
+		if rcpt, ok := receipt.Acknowledged[rec.EventID]; ok {
+			if verr := rcpt.Validate(); verr != nil {
+				reason := verr.Error()
+				nextAt := now.Add(s.backoffForAttempt(rec.Attempts + 1))
+				if rerr := s.store.MarkRetry(ctx, rec.EventID, nextAt, reason); rerr != nil {
+					return 0, fmt.Errorf("auditdelivery: mark retry %s: %w", rec.EventID, rerr)
+				}
+				s.mu.Lock()
+				s.retriedCount++
+				s.mu.Unlock()
+				continue
 			}
-			acked[rec.EventID] = ts.UTC()
+			if rcpt.ChecksumSHA256 != expectedChecksum {
+				nextAt := now.Add(s.backoffForAttempt(rec.Attempts + 1))
+				if rerr := s.store.MarkRetry(ctx, rec.EventID, nextAt, "receipt_checksum_mismatch"); rerr != nil {
+					return 0, fmt.Errorf("auditdelivery: mark retry %s: %w", rec.EventID, rerr)
+				}
+				s.mu.Lock()
+				s.retriedCount++
+				s.mu.Unlock()
+				continue
+			}
+			rcpt.AcknowledgedAt = rcpt.AcknowledgedAt.UTC()
+			acked[rec.EventID] = rcpt
 			continue
 		}
 		reason := receipt.Rejected[rec.EventID]

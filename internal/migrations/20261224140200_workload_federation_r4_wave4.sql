@@ -46,6 +46,7 @@ CREATE TABLE kaname.audit_outbox_sink_deliveries (
     next_attempt_at timestamptz NOT NULL DEFAULT now(),
     sent_at timestamptz,
     receipt_id text NOT NULL DEFAULT '',
+    receipt_stream text NOT NULL DEFAULT '',
     receipt_checksum text NOT NULL DEFAULT '',
     last_error text,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -53,7 +54,14 @@ CREATE TABLE kaname.audit_outbox_sink_deliveries (
     CONSTRAINT audit_outbox_sink_deliveries_sink_ck CHECK (sink_name COLLATE "C" ~ '^[a-z0-9][a-z0-9._-]{0,63}$'),
     CONSTRAINT audit_outbox_sink_deliveries_status_ck CHECK (status = ANY (ARRAY['pending'::text, 'sent'::text])),
     CONSTRAINT audit_outbox_sink_deliveries_attempts_ck CHECK (attempts >= 0),
-    CONSTRAINT audit_outbox_sink_deliveries_sent_ck CHECK ((status = 'sent') = (sent_at IS NOT NULL)),
+    CONSTRAINT audit_outbox_sink_deliveries_sent_ck CHECK (
+        (status = 'sent') = (
+            sent_at IS NOT NULL
+            AND receipt_id <> ''
+            AND receipt_stream <> ''
+            AND receipt_checksum <> ''
+        )
+    ),
     CONSTRAINT audit_outbox_sink_deliveries_event_fk FOREIGN KEY (event_id)
         REFERENCES kaname.audit_outbox (id) ON DELETE CASCADE
 );

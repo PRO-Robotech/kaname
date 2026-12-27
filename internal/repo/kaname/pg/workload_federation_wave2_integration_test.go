@@ -31,11 +31,21 @@ func (s *pgTestSIEMSink) DeliverBatch(_ context.Context, records []auditdelivery
 		s.failOnce = false
 		return auditdelivery.BatchReceipt{}, errors.New("simulated SIEM outage")
 	}
-	acked := make(map[string]time.Time, len(records))
+	acked := make(map[string]auditdelivery.DeliveryReceipt, len(records))
 	now := time.Now().UTC()
 	for _, r := range records {
 		s.received = append(s.received, r)
-		acked[r.EventID] = now
+		csum, err := auditdelivery.ComputeEventChecksumSHA256(r)
+		if err != nil {
+			return auditdelivery.BatchReceipt{}, err
+		}
+		acked[r.EventID] = auditdelivery.DeliveryReceipt{
+			Sink:           auditdelivery.DefaultSIEMSinkName,
+			Stream:         "kaname-iam-audit-v1",
+			ReceiptID:      "pgtest-rcpt-" + r.EventID,
+			ChecksumSHA256: csum,
+			AcknowledgedAt: now,
+		}
 	}
 	return auditdelivery.BatchReceipt{Acknowledged: acked}, nil
 }
