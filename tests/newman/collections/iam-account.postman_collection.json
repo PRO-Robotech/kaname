@@ -54522,7 +54522,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"expectedEtag\": \"{{r4IdpEtag}}\", \"oidc\": {\"issuer\": \"https://human-idp-{{runId}}.internal\", \"clientId\": \"newman-web\"}}",
+              "raw": "{\"expectedEtag\": \"{{r4IdpEtag}}\", \"idempotencyKey\": \"idp-uc-acr3-{{runId}}\", \"oidc\": {\"issuer\": \"https://human-idp-{{runId}}.internal\", \"clientId\": \"newman-web\"}}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -54618,7 +54618,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"expectedEtag\": \"{{r4IdpEtag}}\"}",
+              "raw": "{\"expectedEtag\": \"{{r4IdpEtag}}\", \"idempotencyKey\": \"idp-en-acr3-{{runId}}\"}",
               "options": {
                 "raw": {
                   "language": "json"

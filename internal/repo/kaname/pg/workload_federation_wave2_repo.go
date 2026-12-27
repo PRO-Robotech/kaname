@@ -628,12 +628,29 @@ SELECT id, account_id, name, purpose, issuer, COALESCE(profile, ''), COALESCE(as
 		return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, workloadfed.ErrChainInactive
 	}
 	if fromLegacyAccountAPI {
-		// Prevent silent loss of newer policy fields when writing via legacy Account.Update (kaname#1185 §1).
+		// Prevent silent loss of newer policy fields when writing via legacy Account.Update (kaname#1185 §1, ADR-0009).
 		if outIssuer.TransportTrust.HasCustomCA() && len(policy.TransportTrust.Origins) == 0 {
 			return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, workloadfed.ErrLegacyFieldLoss
 		}
 		if outIssuer.VerificationProfileID != "" && strings.TrimSpace(policy.VerificationProfileID) == "" {
 			return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, workloadfed.ErrLegacyFieldLoss
+		}
+		if len(policy.TransportTrust.Origins) == 0 && len(outIssuer.TransportTrust.Origins) > 0 {
+			hasSeparateSystemOrigins := len(outIssuer.TransportTrust.Origins) > 1
+			if !hasSeparateSystemOrigins {
+				if defOrigin, oerr := workloadfed.OriginOfURL(outIssuer.Issuer); oerr != nil || outIssuer.TransportTrust.Origins[0].Origin != defOrigin {
+					hasSeparateSystemOrigins = true
+				}
+			}
+			if policy.TrustMode == workloadfed.TrustModeOIDCJWKS {
+				targetURL := defaultOIDCOriginURL(outIssuer.Issuer, policy.SourceConfig)
+				if _, oerr := outIssuer.TransportTrust.OriginPolicy(targetURL); oerr != nil {
+					return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, oerr
+				}
+				policy.TransportTrust = outIssuer.TransportTrust
+			} else if hasSeparateSystemOrigins {
+				return workloadfed.ExternalIssuer{}, workloadfed.IssuerPolicy{}, workloadfed.ErrLegacyFieldLoss
+			}
 		}
 	}
 

@@ -11,7 +11,6 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
@@ -140,14 +139,7 @@ func (h *Handler) Create(ctx context.Context, req *iamv1.CreateIdentityProviderR
 		cmdReq.Issuer = iss
 	}
 
-	clone, _ := proto.Clone(req).(*iamv1.CreateIdentityProviderRequest)
-	clone.IdempotencyKey = ""
-	digest, derr := computeRequestDigest("create", accountID, clone)
-	if derr != nil {
-		return nil, status.Error(codes.Internal, "internal error")
-	}
-
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, digest, fmt.Sprintf("Create identity provider %s", name), purpose)
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Create identity provider %s", name), purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -225,10 +217,11 @@ func (h *Handler) Get(ctx context.Context, req *iamv1.GetIdentityProviderRequest
 	if err := h.requireAccountGetAuthority(ctx, det.Issuer.AccountID); err != nil {
 		return nil, err
 	}
-	if err := h.filterBindingsBySAKeyListVisibility(ctx, []workloadfed.ExternalIssuerDetails{det}); err != nil {
+	items := []workloadfed.ExternalIssuerDetails{det}
+	if err := h.filterBindingsBySAKeyListVisibility(ctx, items); err != nil {
 		return nil, err
 	}
-	return detailsToProto(det, h.now().UTC(), h.publicBaseURL), nil
+	return detailsToProto(items[0], h.now().UTC(), h.publicBaseURL), nil
 }
 
 // Test performs an isolated TLS / metadata / keys / readiness diagnostic probe
@@ -356,14 +349,7 @@ func (h *Handler) PreparePolicy(ctx context.Context, req *iamv1.PrepareIdentityP
 		InitialKeys: pinnedKeys,
 	}
 
-	clone, _ := proto.Clone(req).(*iamv1.PrepareIdentityProviderPolicyRequest)
-	clone.IdempotencyKey = ""
-	digest, derr := computeRequestDigest("prepare_policy", det.Issuer.AccountID, clone)
-	if derr != nil {
-		return nil, status.Error(codes.Internal, "internal error")
-	}
-
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, digest, fmt.Sprintf("Prepare policy for %s", providerID), workloadfed.PurposeWorkload)
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Prepare policy for %s", providerID), workloadfed.PurposeWorkload)
 	if err != nil {
 		return nil, err
 	}
@@ -418,14 +404,7 @@ func (h *Handler) RevokeKey(ctx context.Context, req *iamv1.RevokeIdentityProvid
 		VerifyFreshnessInTx:      txFresh,
 	}
 
-	clone, _ := proto.Clone(req).(*iamv1.RevokeIdentityProviderKeyRequest)
-	clone.IdempotencyKey = ""
-	digest, derr := computeRequestDigest("revoke_key", det.Issuer.AccountID, clone)
-	if derr != nil {
-		return nil, status.Error(codes.Internal, "internal error")
-	}
-
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, digest, fmt.Sprintf("Revoke key %s on %s", keyID, providerID), workloadfed.PurposeWorkload)
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Revoke key %s on %s", keyID, providerID), workloadfed.PurposeWorkload)
 	if err != nil {
 		return nil, err
 	}
@@ -501,14 +480,7 @@ func (h *Handler) UpdateConfig(ctx context.Context, req *iamv1.UpdateIdentityPro
 		Issuer:              iss,
 	}
 
-	clone, _ := proto.Clone(req).(*iamv1.UpdateIdentityProviderConfigRequest)
-	clone.IdempotencyKey = ""
-	digest, derr := computeRequestDigest("update_config", det.Issuer.AccountID, clone)
-	if derr != nil {
-		return nil, status.Error(codes.Internal, "internal error")
-	}
-
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, digest, fmt.Sprintf("Update config for %s", providerID), workloadfed.PurposeHumanLogin)
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Update config for %s", providerID), workloadfed.PurposeHumanLogin)
 	if err != nil {
 		return nil, err
 	}
@@ -558,14 +530,7 @@ func (h *Handler) Enable(ctx context.Context, req *iamv1.EnableIdentityProviderR
 		HumanLoginRuntimeEnabled: h.humanLoginRuntimeEnabled,
 	}
 
-	clone, _ := proto.Clone(req).(*iamv1.EnableIdentityProviderRequest)
-	clone.IdempotencyKey = ""
-	digest, derr := computeRequestDigest("enable", det.Issuer.AccountID, clone)
-	if derr != nil {
-		return nil, status.Error(codes.Internal, "internal error")
-	}
-
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, digest, fmt.Sprintf("Enable identity provider %s", providerID), workloadfed.PurposeHumanLogin)
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Enable identity provider %s", providerID), workloadfed.PurposeHumanLogin)
 	if err != nil {
 		return nil, err
 	}
@@ -622,14 +587,7 @@ func (h *Handler) Disable(ctx context.Context, req *iamv1.DisableIdentityProvide
 		cmdReq.VerifyFreshnessInTx = txFresh
 	}
 
-	clone, _ := proto.Clone(req).(*iamv1.DisableIdentityProviderRequest)
-	clone.IdempotencyKey = ""
-	digest, derr := computeRequestDigest("disable", det.Issuer.AccountID, clone)
-	if derr != nil {
-		return nil, status.Error(codes.Internal, "internal error")
-	}
-
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, digest, fmt.Sprintf("Disable identity provider %s", providerID), det.Issuer.Purpose)
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Disable identity provider %s", providerID), det.Issuer.Purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -686,14 +644,7 @@ func (h *Handler) Retire(ctx context.Context, req *iamv1.RetireIdentityProviderR
 		cmdReq.VerifyFreshnessInTx = txFresh
 	}
 
-	clone, _ := proto.Clone(req).(*iamv1.RetireIdentityProviderRequest)
-	clone.IdempotencyKey = ""
-	digest, derr := computeRequestDigest("retire", det.Issuer.AccountID, clone)
-	if derr != nil {
-		return nil, status.Error(codes.Internal, "internal error")
-	}
-
-	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, digest, fmt.Sprintf("Retire identity provider %s", providerID), det.Issuer.Purpose)
+	op, err := h.executeCommand(ctx, cmdReq, idempotencyKey, fmt.Sprintf("Retire identity provider %s", providerID), det.Issuer.Purpose)
 	if err != nil {
 		return nil, err
 	}

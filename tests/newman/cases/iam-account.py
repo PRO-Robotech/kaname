@@ -3142,6 +3142,7 @@ CASES.append(Case(
             path="/iam/v1/identityProviders/{{r4IdpId}}:updateConfig",
             body={
                 "expectedEtag": "{{r4IdpEtag}}",
+                "idempotencyKey": "idp-uc-acr3-{{runId}}",
                 "oidc": {
                     "issuer": "https://human-idp-{{runId}}.internal",
                     "clientId": "newman-web",
@@ -3160,7 +3161,10 @@ CASES.append(Case(
             name="idp-enable-acr3-refused",
             method="POST",
             path="/iam/v1/identityProviders/{{r4IdpId}}:enable",
-            body={"expectedEtag": "{{r4IdpEtag}}"},
+            body={
+                "expectedEtag": "{{r4IdpEtag}}",
+                "idempotencyKey": "idp-en-acr3-{{runId}}",
+            },
             auth=_HUMAN_STEPUP,
             test_script=[
                 *assert_status(403),

@@ -71,15 +71,20 @@
 {
   "updateMask": "externalIssuerChange",
   "externalIssuerChange": {
+    "idempotencyKey": "create-prod-eu-k8s-compat-1",
     "create": {
       "name": "prod-eu-kubernetes",
-      "profile": "KUBERNETES",
       "issuer": "https://oidc.cluster.example/cluster-17",
-      "trustSource": {
-        "mode": "MANAGED_PUSH",
-        "sourceRef": "cluster-17-signing-keys"
+      "profile": "KUBERNETES",
+      "trustMode": "MANAGED_PUSH",
+      "sourceConfig": {
+        "source_ref": "cluster-17-signing-keys",
+        "publisher_san": "spiffe://kaname.local/ns/kaname/sa/kaname"
       },
-      "expiresAt": "2027-12-18T00:00:00Z"
+      "allowedAlgorithms": ["RS256", "ES256"],
+      "maxJwtLifetimeSeconds": 3600,
+      "maxAccessTokenTtlSeconds": 300,
+      "notAfter": "2027-12-18T00:00:00Z"
     }
   }
 }

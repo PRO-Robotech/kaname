@@ -280,6 +280,7 @@ func TestAccountExternalIssuer_AuthZStepUpETagLifecycleAndDeleteGuard(t *testing
 		AccountId:  authzAcctID,
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"external_issuer_change"}},
 		ExternalIssuerChange: &iamv1.ExternalIssuerChange{
+			IdempotencyKey: "k-acct-cr-1",
 			Command: &iamv1.ExternalIssuerChange_Create{
 				Create: &iamv1.CreateExternalIssuerCommand{
 					Name:              "k8s-prod",
@@ -358,6 +359,7 @@ func TestAccountExternalIssuer_AuthZStepUpETagLifecycleAndDeleteGuard(t *testing
 		AccountId:  authzAcctID,
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"external_issuer_change"}},
 		ExternalIssuerChange: &iamv1.ExternalIssuerChange{
+			IdempotencyKey: "k-acct-pp-2",
 			Command: &iamv1.ExternalIssuerChange_PreparePolicy{
 				PreparePolicy: &iamv1.PrepareExternalIssuerPolicyCommand{
 					ProviderId:        providerID,
@@ -375,11 +377,27 @@ func TestAccountExternalIssuer_AuthZStepUpETagLifecycleAndDeleteGuard(t *testing
 	require.Equal(t, "v2", prepResp.GetExternalIssuerChangeResult().GetEtag())
 	require.Equal(t, int64(2), prepResp.GetExternalIssuerChangeResult().GetPolicyVersion())
 
+	// 7b. Missing idempotency_key on external_issuer_change MUST fail InvalidArgument.
+	_, err = handler.Update(userCtxWithACR(authzOwnerID, "2"), &iamv1.UpdateAccountRequest{
+		AccountId:  authzAcctID,
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"external_issuer_change"}},
+		ExternalIssuerChange: &iamv1.ExternalIssuerChange{
+			Command: &iamv1.ExternalIssuerChange_Disable{
+				Disable: &iamv1.DisableExternalIssuerCommand{
+					ProviderId:   providerID,
+					ExpectedEtag: "v2",
+				},
+			},
+		},
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
 	// 8. Stale ETag ("v1") fails with codes.Aborted.
 	_, err = handler.Update(userCtxWithACR(authzOwnerID, "2"), &iamv1.UpdateAccountRequest{
 		AccountId:  authzAcctID,
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"external_issuer_change"}},
 		ExternalIssuerChange: &iamv1.ExternalIssuerChange{
+			IdempotencyKey: "k-acct-dis-stale",
 			Command: &iamv1.ExternalIssuerChange_Disable{
 				Disable: &iamv1.DisableExternalIssuerCommand{
 					ProviderId:   providerID,
@@ -395,6 +413,7 @@ func TestAccountExternalIssuer_AuthZStepUpETagLifecycleAndDeleteGuard(t *testing
 		AccountId:  authzAcctID,
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"external_issuer_change"}},
 		ExternalIssuerChange: &iamv1.ExternalIssuerChange{
+			IdempotencyKey: "k-acct-ret-active",
 			Command: &iamv1.ExternalIssuerChange_Retire{
 				Retire: &iamv1.RetireExternalIssuerCommand{
 					ProviderId:   providerID,
@@ -414,6 +433,7 @@ func TestAccountExternalIssuer_AuthZStepUpETagLifecycleAndDeleteGuard(t *testing
 		AccountId:  authzAcctID,
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"external_issuer_change"}},
 		ExternalIssuerChange: &iamv1.ExternalIssuerChange{
+			IdempotencyKey: "k-acct-rk-3",
 			Command: &iamv1.ExternalIssuerChange_RevokeKey{
 				RevokeKey: &iamv1.RevokeExternalIssuerKeyCommand{
 					ProviderId:   providerID,
@@ -434,6 +454,7 @@ func TestAccountExternalIssuer_AuthZStepUpETagLifecycleAndDeleteGuard(t *testing
 		AccountId:  authzAcctID,
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"external_issuer_change"}},
 		ExternalIssuerChange: &iamv1.ExternalIssuerChange{
+			IdempotencyKey: "k-acct-dis-4",
 			Command: &iamv1.ExternalIssuerChange_Disable{
 				Disable: &iamv1.DisableExternalIssuerCommand{
 					ProviderId:   providerID,
@@ -452,6 +473,7 @@ func TestAccountExternalIssuer_AuthZStepUpETagLifecycleAndDeleteGuard(t *testing
 		AccountId:  authzAcctID,
 		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"external_issuer_change"}},
 		ExternalIssuerChange: &iamv1.ExternalIssuerChange{
+			IdempotencyKey: "k-acct-ret-5",
 			Command: &iamv1.ExternalIssuerChange_Retire{
 				Retire: &iamv1.RetireExternalIssuerCommand{
 					ProviderId:   providerID,
@@ -706,6 +728,7 @@ func TestAccountExternalIssuerUpdate_DirectPresentedCredentialACR(t *testing.T) 
 		ID:         domain.AccountID(authzAcctID),
 		UpdateMask: []string{"external_issuer_change"},
 		ExternalIssuerChange: &iamv1.ExternalIssuerChange{
+			IdempotencyKey: "k-direct-acr-1",
 			Command: &iamv1.ExternalIssuerChange_Create{
 				Create: &iamv1.CreateExternalIssuerCommand{
 					Name:                     "kind-direct",

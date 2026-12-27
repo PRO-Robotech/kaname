@@ -20,7 +20,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -90,30 +89,13 @@ func resolveExternalIssuerIdempotencyKey(ctx context.Context, change *iamv1.Exte
 	if key == "" {
 		key = hdrKey
 	}
-	if key != "" && !externalIssuerIdempotencyKeyRE.MatchString(key) {
+	if key == "" {
+		return "", shared.InvalidArg("idempotency_key", "idempotency_key is required")
+	}
+	if !externalIssuerIdempotencyKeyRE.MatchString(key) {
 		return "", shared.InvalidArg("idempotency_key", "idempotency_key must match ^[A-Za-z0-9_-]{1,128}$")
 	}
 	return key, nil
-}
-
-func computeExternalIssuerCommandDigest(accountID string, change *iamv1.ExternalIssuerChange) ([32]byte, error) {
-	clone, ok := proto.Clone(change).(*iamv1.ExternalIssuerChange)
-	if !ok || clone == nil {
-		return [32]byte{}, fmt.Errorf("clone external_issuer_change")
-	}
-	clone.IdempotencyKey = ""
-	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(clone)
-	if err != nil {
-		return [32]byte{}, err
-	}
-	h := sha256.New()
-	_, _ = h.Write([]byte("kaname.r4.external_issuer_change.v1:"))
-	_, _ = h.Write([]byte(accountID))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write(raw)
-	var sum [32]byte
-	copy(sum[:], h.Sum(nil))
-	return sum, nil
 }
 
 func buildExternalIssuerCommandRequest(
@@ -352,15 +334,13 @@ func (u *UpdateAccountUseCase) executeExternalIssuerChange(ctx context.Context, 
 		return u.checkExternalIssuerFreshness(txCtx, principal.ID)
 	}
 
-	if idempotencyKey != "" {
-		digest, derr := computeExternalIssuerCommandDigest(string(in.ID), in.ExternalIssuerChange)
-		if derr != nil {
-			return nil, status.Error(codes.Internal, "internal error")
-		}
-		cmdReq.HasIdempotencyKey = true
-		cmdReq.RequestKey = sha256.Sum256([]byte(idempotencyKey))
-		cmdReq.RequestDigest = digest
+	digest, derr := workloadfed.ComputeCommandDigest(cmdReq)
+	if derr != nil {
+		return nil, status.Error(codes.Internal, "internal error")
 	}
+	cmdReq.HasIdempotencyKey = true
+	cmdReq.RequestKey = sha256.Sum256([]byte(idempotencyKey))
+	cmdReq.RequestDigest = digest
 
 	atomicStore, hasAtomic := u.workloadFed.(AtomicExternalIssuerStore)
 	if cmdReq.HasIdempotencyKey && hasAtomic {

@@ -283,27 +283,13 @@ func resolveIdempotencyKey(ctx context.Context, bodyKey string) (string, error) 
 	if key == "" {
 		key = hdrKey
 	}
-	if key != "" && !idempotencyKeyRE.MatchString(key) {
+	if key == "" {
+		return "", shared.InvalidArg("idempotency_key", "idempotency_key is required")
+	}
+	if !idempotencyKeyRE.MatchString(key) {
 		return "", shared.InvalidArg("idempotency_key", "idempotency_key must match ^[A-Za-z0-9_-]{1,128}$")
 	}
 	return key, nil
-}
-
-func computeRequestDigest(kind string, accountID string, msg proto.Message) ([32]byte, error) {
-	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(msg)
-	if err != nil {
-		return [32]byte{}, err
-	}
-	sum := sha256.New()
-	_, _ = sum.Write([]byte("kaname.r4.identity_provider.v1:"))
-	_, _ = sum.Write([]byte(kind))
-	_, _ = sum.Write([]byte{0})
-	_, _ = sum.Write([]byte(accountID))
-	_, _ = sum.Write([]byte{0})
-	_, _ = sum.Write(raw)
-	var out [32]byte
-	copy(out[:], sum.Sum(nil))
-	return out, nil
 }
 
 type cursorScope struct {
@@ -475,33 +461,37 @@ func (h *Handler) executeCommand(
 	ctx context.Context,
 	cmdReq workloadfed.ExternalIssuerCommandRequest,
 	idempotencyKey string,
-	digest [32]byte,
 	opDesc string,
 	purpose workloadfed.Purpose,
 ) (*operations.Operation, error) {
 	if h.store == nil || h.opsRepo == nil {
 		return nil, status.Error(codes.Unavailable, "identity provider store unavailable")
 	}
-	if idempotencyKey != "" {
-		cmdReq.HasIdempotencyKey = true
-		cmdReq.RequestKey = sha256.Sum256([]byte(idempotencyKey))
-		cmdReq.RequestDigest = digest
-		existingOpID, savedDigest, found, lerr := h.store.LookupExternalIssuerCommandIdempotency(
-			ctx, cmdReq.AccountID, cmdReq.ActorUserID, cmdReq.RequestKey,
-		)
-		if lerr != nil {
-			return nil, mapErr(lerr)
+	if strings.TrimSpace(idempotencyKey) == "" {
+		return nil, shared.InvalidArg("idempotency_key", "idempotency_key is required")
+	}
+	digest, derr := workloadfed.ComputeCommandDigest(cmdReq)
+	if derr != nil {
+		return nil, status.Error(codes.Internal, "internal error")
+	}
+	cmdReq.HasIdempotencyKey = true
+	cmdReq.RequestKey = sha256.Sum256([]byte(idempotencyKey))
+	cmdReq.RequestDigest = digest
+	existingOpID, savedDigest, found, lerr := h.store.LookupExternalIssuerCommandIdempotency(
+		ctx, cmdReq.AccountID, cmdReq.ActorUserID, cmdReq.RequestKey,
+	)
+	if lerr != nil {
+		return nil, mapErr(lerr)
+	}
+	if found {
+		if savedDigest != cmdReq.RequestDigest {
+			return nil, status.Error(codes.AlreadyExists, workloadfed.ErrIdempotencyConflict.Error())
 		}
-		if found {
-			if savedDigest != cmdReq.RequestDigest {
-				return nil, status.Error(codes.AlreadyExists, workloadfed.ErrIdempotencyConflict.Error())
-			}
-			existingOp, gerr := h.opsRepo.Get(ctx, existingOpID)
-			if gerr != nil {
-				return nil, status.Error(codes.Unavailable, "failed to load idempotent operation")
-			}
-			return existingOp, nil
+		existingOp, gerr := h.opsRepo.Get(ctx, existingOpID)
+		if gerr != nil {
+			return nil, status.Error(codes.Unavailable, "failed to load idempotent operation")
 		}
+		return existingOp, nil
 	}
 
 	opMeta := commandOperationMetadata(cmdReq.Kind, cmdReq.AccountID, cmdReq.ProviderID, domainPurposeToProto(purpose))
@@ -572,8 +562,9 @@ func (h *Handler) executeCommand(
 	// Best-effort refresh of full projection for immediate caller ergonomics;
 	// Operation is already durably committed in PostgreSQL.
 	if det, gerr := h.store.GetIdentityProviderByID(ctx, outcome.ProviderID); gerr == nil {
-		if ferr := h.filterBindingsBySAKeyListVisibility(ctx, []workloadfed.ExternalIssuerDetails{det}); ferr == nil {
-			if fullAny, anerr := anypb.New(detailsToProto(det, h.now().UTC(), h.publicBaseURL)); anerr == nil {
+		items := []workloadfed.ExternalIssuerDetails{det}
+		if ferr := h.filterBindingsBySAKeyListVisibility(ctx, items); ferr == nil {
+			if fullAny, anerr := anypb.New(detailsToProto(items[0], h.now().UTC(), h.publicBaseURL)); anerr == nil {
 				builtResp = fullAny
 			}
 		}
@@ -633,10 +624,26 @@ func (h *Handler) runProviderTest(ctx context.Context, det workloadfed.ExternalI
 			summary.KeysCheck = keysOut
 			if tlsOut.Status == "PASSED" && metaOut.Status == "PASSED" && keysOut.Status == "PASSED" {
 				if policyReadiness(iss, *targetPol, snap, now) == workloadfed.ReadinessReady {
-					summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "SNAPSHOT_READY", KeyCount: snap.KeyCount}
+					summary.KeysCheck = workloadfed.CheckOutcome{
+						Status:                      "PASSED",
+						Code:                        "JWKS_AND_SNAPSHOT_READY",
+						Message:                     "remote JWKS verified and local keyset snapshot confirmed",
+						Origin:                      keysOut.Origin,
+						VerifiedCAThumbprintsSHA256: keysOut.VerifiedCAThumbprintsSHA256,
+						KeyCount:                    snap.KeyCount,
+					}
+					summary.EndToEndCheck = workloadfed.CheckOutcome{
+						Status:  "NOT_RUN",
+						Code:    "REQUIRES_LIVE_WORKLOAD_EXCHANGE",
+						Message: "discovery, JWKS, and local snapshot ready; end-to-end exchange verified from workload",
+					}
 					summary.Passed = true
 				} else {
-					summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "PENDING", Code: "AWAITING_SNAPSHOT_SYNC", Message: "remote discovery/JWKS verified; awaiting confirmed local snapshot"}
+					summary.EndToEndCheck = workloadfed.CheckOutcome{
+						Status:  "NOT_RUN",
+						Code:    "AWAITING_SNAPSHOT_AND_LIVE_EXCHANGE",
+						Message: "remote discovery/JWKS verified; awaiting confirmed local snapshot and live workload exchange",
+					}
 					summary.Passed = true
 				}
 			} else {

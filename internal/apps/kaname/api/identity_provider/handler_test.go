@@ -195,6 +195,7 @@ type fakeIdPStore struct {
 	}
 	accountOwner   map[string]string
 	beforeCommitFn func(req workloadfed.ExternalIssuerCommandRequest)
+	ops            *fakeOps
 }
 
 func newFakeIdPStore() *fakeIdPStore {
@@ -629,8 +630,12 @@ func (s *fakeIdPStore) ExecuteExternalIssuerCommandAtomic(
 		}
 	}
 
-	if _, _, err := buildResponse(out); err != nil {
+	respType, respData, err := buildResponse(out)
+	if err != nil {
 		return out, "", err
+	}
+	if s.ops != nil {
+		_ = s.ops.MarkDone(ctx, req.OperationID, &anypb.Any{TypeUrl: respType, Value: respData})
 	}
 	if req.HasIdempotencyKey {
 		k := req.AccountID + "|" + req.ActorUserID + "|" + hex.EncodeToString(req.RequestKey[:])
@@ -696,6 +701,7 @@ func TestIdentityProvider_AllRPCsDualPurposeAuthZFreshnessAndIsolation(t *testin
 	}}
 	store := newFakeIdPStore()
 	ops := newFakeOps()
+	store.ops = ops
 
 	h := NewHandler(Config{
 		Store:                    store,
@@ -790,9 +796,10 @@ func TestIdentityProvider_AllRPCsDualPurposeAuthZFreshnessAndIsolation(t *testin
 	//    - owner with ACR2 only is refused (requires ACR3 + WebAuthn)
 	//    - owner without WebAuthn key is refused
 	createHumanReq := &iamv1.CreateIdentityProviderRequest{
-		AccountId: testAcctA,
-		Name:      "corp-human-oidc",
-		Purpose:   iamv1.IdentityProvider_HUMAN_LOGIN,
+		AccountId:      testAcctA,
+		Name:           "corp-human-oidc",
+		Purpose:        iamv1.IdentityProvider_HUMAN_LOGIN,
+		IdempotencyKey: "k-create-hm-1",
 		Config: &iamv1.CreateIdentityProviderRequest_Oidc{
 			Oidc: &iamv1.OidcIdentityProviderConfig{
 				Issuer:          sharedIssuer,
@@ -826,24 +833,24 @@ func TestIdentityProvider_AllRPCsDualPurposeAuthZFreshnessAndIsolation(t *testin
 
 	// 5. Cross-purpose commands fail closed (FailedPrecondition).
 	_, err = h.PreparePolicy(userCtx(testOwnerA, "2", "s1"), &iamv1.PrepareIdentityProviderPolicyRequest{
-		ProviderId: hmID, ExpectedEtag: hmPB.GetEtag(), TrustMode: "OIDC_JWKS", AllowedAlgorithms: []string{"RS256"},
+		ProviderId: hmID, ExpectedEtag: hmPB.GetEtag(), IdempotencyKey: "k-xp-pp-1", TrustMode: "OIDC_JWKS", AllowedAlgorithms: []string{"RS256"},
 	})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 
 	_, err = h.RevokeKey(userCtx(testOwnerA, "2", "s1"), &iamv1.RevokeIdentityProviderKeyRequest{
-		ProviderId: hmID, ExpectedEtag: hmPB.GetEtag(), KeyId: "wik_1",
+		ProviderId: hmID, ExpectedEtag: hmPB.GetEtag(), IdempotencyKey: "k-xp-rk-1", KeyId: "wik_1",
 	})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 
 	_, err = h.UpdateConfig(userCtx(testOwnerA, "3", "s1"), &iamv1.UpdateIdentityProviderConfigRequest{
-		ProviderId: wlID, ExpectedEtag: wlPB.GetEtag(),
+		ProviderId: wlID, ExpectedEtag: wlPB.GetEtag(), IdempotencyKey: "k-xp-uc-1",
 		Config: &iamv1.UpdateIdentityProviderConfigRequest_Oidc{Oidc: &iamv1.OidcIdentityProviderConfig{Issuer: sharedIssuer, ClientId: "x"}},
 	})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 
 	// 6. HUMAN_LOGIN :updateConfig increments config_revision, and :enable MUST fail closed while kaname#1194 runtime is off!
 	updOp, err := h.UpdateConfig(userCtx(testOwnerA, "3", "s1"), &iamv1.UpdateIdentityProviderConfigRequest{
-		ProviderId: hmID, ExpectedEtag: hmPB.GetEtag(),
+		ProviderId: hmID, ExpectedEtag: hmPB.GetEtag(), IdempotencyKey: "k-hm-uc-1",
 		Config: &iamv1.UpdateIdentityProviderConfigRequest_Oidc{
 			Oidc: &iamv1.OidcIdentityProviderConfig{Issuer: sharedIssuer, ClientId: "kaname-web-v2", ClientSecretRef: "vault://kv/v2"},
 		},
@@ -854,7 +861,7 @@ func TestIdentityProvider_AllRPCsDualPurposeAuthZFreshnessAndIsolation(t *testin
 	require.Equal(t, int64(2), hmV2.GetConfigRevision())
 
 	_, err = h.Enable(userCtx(testOwnerA, "3", "s1"), &iamv1.EnableIdentityProviderRequest{
-		ProviderId: hmID, ExpectedEtag: hmV2.GetEtag(),
+		ProviderId: hmID, ExpectedEtag: hmV2.GetEtag(), IdempotencyKey: "k-hm-en-1",
 	})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err), ":enable must fail closed while kaname#1194 runtime is disabled")
 
@@ -863,13 +870,13 @@ func TestIdentityProvider_AllRPCsDualPurposeAuthZFreshnessAndIsolation(t *testin
 		rels.revoke("user:"+testSuperAdmin, "system_admin", "cluster:"+domain.ClusterSingletonID)
 	}
 	_, err = h.PreparePolicy(userCtx(testSuperAdmin, "2", "s-adm"), &iamv1.PrepareIdentityProviderPolicyRequest{
-		ProviderId: wlID, ExpectedEtag: wlPB.GetEtag(), TrustMode: "OIDC_JWKS", AllowedAlgorithms: []string{"EdDSA"},
+		ProviderId: wlID, ExpectedEtag: wlPB.GetEtag(), IdempotencyKey: "k-loss-pp-1", TrustMode: "OIDC_JWKS", AllowedAlgorithms: []string{"EdDSA"},
 	})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 	store.beforeCommitFn = nil
 	rels.allow("user:"+testSuperAdmin, "system_admin", "cluster:"+domain.ClusterSingletonID)
 
-	// 8. List filtering by purpose, SAKey.List binding visibility narrowing, and bound pagination cursor.
+	// 8. List/Get filtering by purpose, SAKey.List binding visibility narrowing, and bound pagination cursor.
 	store.bindingsBySA[wlID] = map[string]int64{"sva_vis": 2, "sva_hidden": 5}
 	listWL, err := h.List(userCtx(testViewerA, "1", "s-view"), &iamv1.ListIdentityProvidersRequest{
 		AccountId: testAcctA, Purpose: iamv1.IdentityProvider_WORKLOAD,
@@ -877,7 +884,11 @@ func TestIdentityProvider_AllRPCsDualPurposeAuthZFreshnessAndIsolation(t *testin
 	require.NoError(t, err)
 	require.Len(t, listWL.GetIdentityProviders(), 1)
 	require.Equal(t, wlID, listWL.GetIdentityProviders()[0].GetId())
-	require.Equal(t, int64(2), listWL.GetIdentityProviders()[0].GetWorkload().GetActiveBindingsCount(), "hidden SA bindings must not leak")
+	require.Equal(t, int64(2), listWL.GetIdentityProviders()[0].GetWorkload().GetActiveBindingsCount(), "hidden SA bindings must not leak in List")
+
+	gotWL, err := h.Get(userCtx(testViewerA, "1", "s-view"), &iamv1.GetIdentityProviderRequest{ProviderId: wlID})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), gotWL.GetWorkload().GetActiveBindingsCount(), "hidden SA bindings must not leak in Get")
 
 	listPage1, err := h.List(userCtx(testViewerA, "1", "s-view"), &iamv1.ListIdentityProvidersRequest{
 		AccountId: testAcctA, PageSize: 1,
@@ -900,14 +911,36 @@ func TestIdentityProvider_AllRPCsDualPurposeAuthZFreshnessAndIsolation(t *testin
 	_, err = h.Get(userCtx(testViewerA, "1", "s-view"), &iamv1.GetIdentityProviderRequest{ProviderId: "wip_nonexistent"})
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 
-	// 9. Test, PreparePolicy, RevokeKey, Disable, Retire full lifecycle on WORKLOAD.
+	// 9. Test, PreparePolicy, RevokeKey, Disable, Retire full lifecycle on WORKLOAD
+	//    with mandatory idempotency_key and expected_etag (empty key MUST fail InvalidArgument).
 	testResp, err := h.Test(userCtx(testOwnerA, "2", "s1"), &iamv1.TestIdentityProviderRequest{ProviderId: wlID, PolicyVersion: 1})
 	require.NoError(t, err)
 	require.True(t, testResp.GetPassed())
 	require.Equal(t, "PASSED", testResp.GetKeysCheck().GetStatus())
+	require.Equal(t, "NOT_RUN", testResp.GetEndToEndCheck().GetStatus())
+
+	_, err = h.PreparePolicy(userCtx(testSuperAdmin, "2", "s-adm"), &iamv1.PrepareIdentityProviderPolicyRequest{
+		ProviderId: wlID, ExpectedEtag: wlPB.GetEtag(), TrustMode: "OIDC_JWKS", AllowedAlgorithms: []string{"EdDSA"},
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "empty idempotency_key must be rejected on PreparePolicy")
+
+	_, err = h.RevokeKey(userCtx(testOwnerA, "2", "s1"), &iamv1.RevokeIdentityProviderKeyRequest{
+		ProviderId: wlID, ExpectedEtag: wlPB.GetEtag(), KeyId: "wik_1", Reason: "rotated",
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "empty idempotency_key must be rejected on RevokeKey")
+
+	_, err = h.Disable(userCtx(testOwnerA, "2", "s1"), &iamv1.DisableIdentityProviderRequest{
+		ProviderId: wlID, ExpectedEtag: wlPB.GetEtag(),
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "empty idempotency_key must be rejected on Disable")
+
+	_, err = h.Retire(userCtx(testOwnerA, "2", "s1"), &iamv1.RetireIdentityProviderRequest{
+		ProviderId: wlID, ExpectedEtag: wlPB.GetEtag(),
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "empty idempotency_key must be rejected on Retire")
 
 	prepOp, err := h.PreparePolicy(userCtx(testSuperAdmin, "2", "s-adm"), &iamv1.PrepareIdentityProviderPolicyRequest{
-		ProviderId: wlID, ExpectedEtag: wlPB.GetEtag(), TrustMode: "OIDC_JWKS", AllowedAlgorithms: []string{"EdDSA"},
+		ProviderId: wlID, ExpectedEtag: wlPB.GetEtag(), IdempotencyKey: "k-wl-pp-2", TrustMode: "OIDC_JWKS", AllowedAlgorithms: []string{"EdDSA"},
 		SourceConfig: map[string]string{"discovery_url": sharedIssuer + "/.well-known/openid-configuration"},
 		TransportTrust: &iamv1.TransportTrust{
 			Origins: []*iamv1.TransportTrustOrigin{{Origin: sharedIssuer, Mode: iamv1.TransportTrustOrigin_SYSTEM}},
@@ -918,15 +951,39 @@ func TestIdentityProvider_AllRPCsDualPurposeAuthZFreshnessAndIsolation(t *testin
 	require.NoError(t, prepOp.GetResponse().UnmarshalTo(&wlV2))
 	require.Equal(t, "v2", wlV2.GetEtag())
 
+	// Owner with SAKey.List only on sva_vis (NOT sva_hidden) MUST see filtered count=2 in immediate Operation response!
+	rels.allow("user:"+testOwnerA, "v_list", "iam_service_account:sva_vis")
 	revOp, err := h.RevokeKey(userCtx(testOwnerA, "2", "s1"), &iamv1.RevokeIdentityProviderKeyRequest{
-		ProviderId: wlID, ExpectedEtag: wlV2.GetEtag(), KeyId: "wik_1", Reason: "rotated",
+		ProviderId: wlID, ExpectedEtag: wlV2.GetEtag(), IdempotencyKey: "k-wl-rk-3", KeyId: "wik_1", Reason: "rotated",
 	})
 	require.NoError(t, err)
 	var wlV3 iamv1.IdentityProvider
 	require.NoError(t, revOp.GetResponse().UnmarshalTo(&wlV3))
+	require.Equal(t, int64(2), wlV3.GetWorkload().GetActiveBindingsCount(), "immediate Operation response must not leak hidden SA bindings")
+
+	// Dropping SAKey.List drops Get/List to 0; idempotent replay & Operation.Get never leak stale hidden counts.
+	rels.revoke("user:"+testOwnerA, "v_list", "iam_service_account:sva_vis")
+	gotOwnerAfterDrop, err := h.Get(userCtx(testOwnerA, "2", "s1"), &iamv1.GetIdentityProviderRequest{ProviderId: wlID})
+	require.NoError(t, err)
+	require.Equal(t, int64(0), gotOwnerAfterDrop.GetWorkload().GetActiveBindingsCount())
+
+	revReplay, err := h.RevokeKey(userCtx(testOwnerA, "2", "s1"), &iamv1.RevokeIdentityProviderKeyRequest{
+		ProviderId: wlID, ExpectedEtag: wlV2.GetEtag(), IdempotencyKey: "k-wl-rk-3", KeyId: "wik_1", Reason: "rotated",
+	})
+	require.NoError(t, err)
+	require.Equal(t, revOp.GetId(), revReplay.GetId())
+	var revReplayPB iamv1.IdentityProvider
+	require.NoError(t, revReplay.GetResponse().UnmarshalTo(&revReplayPB))
+	require.Equal(t, int64(0), revReplayPB.GetWorkload().GetActiveBindingsCount(), "replayed Operation must not leak hidden SA bindings after authority change")
+
+	// Modified command under same idempotency_key MUST fail AlreadyExists.
+	_, err = h.RevokeKey(userCtx(testOwnerA, "2", "s1"), &iamv1.RevokeIdentityProviderKeyRequest{
+		ProviderId: wlID, ExpectedEtag: wlV2.GetEtag(), IdempotencyKey: "k-wl-rk-3", KeyId: "wik_1", Reason: "modified-reason",
+	})
+	require.Equal(t, codes.AlreadyExists, status.Code(err))
 
 	disOp, err := h.Disable(userCtx(testOwnerA, "2", "s1"), &iamv1.DisableIdentityProviderRequest{
-		ProviderId: wlID, ExpectedEtag: wlV3.GetEtag(),
+		ProviderId: wlID, ExpectedEtag: wlV3.GetEtag(), IdempotencyKey: "k-wl-dis-4",
 	})
 	require.NoError(t, err)
 	var wlV4 iamv1.IdentityProvider
@@ -934,7 +991,7 @@ func TestIdentityProvider_AllRPCsDualPurposeAuthZFreshnessAndIsolation(t *testin
 	require.Equal(t, iamv1.IdentityProvider_DISABLED, wlV4.GetState())
 
 	retOp, err := h.Retire(userCtx(testOwnerA, "2", "s1"), &iamv1.RetireIdentityProviderRequest{
-		ProviderId: wlID, ExpectedEtag: wlV4.GetEtag(),
+		ProviderId: wlID, ExpectedEtag: wlV4.GetEtag(), IdempotencyKey: "k-wl-ret-5",
 	})
 	require.NoError(t, err)
 	var wlV5 iamv1.IdentityProvider
@@ -1006,6 +1063,7 @@ func TestIdentityProvider_TestProbeCustomCAAndUnapprovedOrigin(t *testing.T) {
 	rels.allow("user:"+testOwnerA, "v_update", "account:"+testAcctA)
 	store := newFakeIdPStore()
 	ops := newFakeOps()
+	store.ops = ops
 	h := NewHandler(Config{
 		Store:            store,
 		Accounts:         &fakeAccounts{owners: map[domain.AccountID]domain.UserID{domain.AccountID(testAcctA): domain.UserID(testOwnerA)}},
@@ -1017,9 +1075,10 @@ func TestIdentityProvider_TestProbeCustomCAAndUnapprovedOrigin(t *testing.T) {
 
 	// Create WORKLOAD OIDC_JWKS with CUSTOM_CA.
 	op, err := h.Create(userCtx(testOwnerA, "2", "s1"), &iamv1.CreateIdentityProviderRequest{
-		AccountId: testAcctA,
-		Name:      "oidc-custom-ca",
-		Purpose:   iamv1.IdentityProvider_WORKLOAD,
+		AccountId:      testAcctA,
+		Name:           "oidc-custom-ca",
+		Purpose:        iamv1.IdentityProvider_WORKLOAD,
+		IdempotencyKey: "k-oidc-custom-ca-1",
 		TransportTrust: &iamv1.TransportTrust{
 			Origins: []*iamv1.TransportTrustOrigin{{
 				Origin:            "https://idp.probe.internal",
@@ -1049,6 +1108,25 @@ func TestIdentityProvider_TestProbeCustomCAAndUnapprovedOrigin(t *testing.T) {
 	require.Equal(t, "PASSED", res.GetMetadataCheck().GetStatus())
 	require.Equal(t, "PASSED", res.GetKeysCheck().GetStatus())
 	require.Equal(t, int32(1), res.GetKeysCheck().GetKeyCount())
+	require.Equal(t, "NOT_RUN", res.GetEndToEndCheck().GetStatus(), "OIDC_JWKS :test must report NOT_RUN for endToEndCheck without live exchange")
+
+	// Even after local keyset snapshot becomes READY, readiness stays in keysCheck and endToEndCheck stays NOT_RUN!
+	st := store.issuers[created.GetId()]
+	st.State = workloadfed.IssuerStateActive
+	store.issuers[created.GetId()] = st
+	pols := store.policies[created.GetId()]
+	pols[0].ActiveGeneration = 1
+	store.policies[created.GetId()] = pols
+	store.snapshots[created.GetId()] = map[int64]workloadfed.PolicySnapshotMeta{
+		1: {Generation: 1, KeyCount: 1, ConfirmedAt: &now},
+	}
+	resReady, err := h.Test(userCtx(testOwnerA, "2", "s1"), &iamv1.TestIdentityProviderRequest{ProviderId: created.GetId(), PolicyVersion: 1})
+	require.NoError(t, err)
+	require.True(t, resReady.GetPassed())
+	require.Equal(t, "PASSED", resReady.GetKeysCheck().GetStatus())
+	require.Equal(t, "JWKS_AND_SNAPSHOT_READY", resReady.GetKeysCheck().GetCode())
+	require.Equal(t, int32(1), resReady.GetKeysCheck().GetKeyCount())
+	require.Equal(t, "NOT_RUN", resReady.GetEndToEndCheck().GetStatus(), "confirmed snapshot must NOT mark endToEndCheck PASSED without real exchange and project call")
 }
 
 type chanListener struct {
