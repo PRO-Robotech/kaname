@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -174,8 +173,9 @@ func verifyTargetedAuditChain(ctx context.Context, pgDSN string, o targetedAudit
 	}, nil
 }
 
-func verifyTargetedAuditReaders(ctx context.Context, kc *kanameClients, readerURL, accountB string, chain *targetedAuditChain) error {
-	endpoint := strings.TrimRight(readerURL, "/") + "/v1/siem/events"
+func verifyTargetedAuditReaders(ctx context.Context, kc *kanameClients, readerPort uint, accountB string, chain *targetedAuditChain) error {
+	// The driver provisions these readers only for the local receiver.
+	endpoint := fmt.Sprintf("https://127.0.0.1:%d/v1/siem/events", readerPort)
 	newReader := func(account string) (string, error) {
 		var result struct {
 			Token string `json:"reader_token"`

@@ -489,7 +489,7 @@ if [ "$MODE" = "up" ]; then
 fi
 
 say "Running e2e-driver (rotations=$ROTATIONS, rotation-timeout=$ROTATION_TIMEOUT)..."
-KANAME_E2E_SIEM_READER_URL="https://localhost:$SINK_TLS_PORT" KANAME_E2E_PG_DSN="$PG_HOST_DSN" "$BIN/e2e-driver" \
+KANAME_E2E_PG_DSN="$PG_HOST_DSN" "$BIN/e2e-driver" \
   --pki-dir "$PKI" \
   --grpc-addr "localhost:$PORT_9091" \
   --issuance-url "https://localhost:$PORT_9096" \
@@ -498,6 +498,7 @@ KANAME_E2E_SIEM_READER_URL="https://localhost:$SINK_TLS_PORT" KANAME_E2E_PG_DSN=
   --internal-url "https://localhost:$PORT_9099" \
   --login-lane-url "https://localhost:$PORT_9100" \
   --sink-url "http://127.0.0.1:$SINK_PORT" \
+  --siem-reader-port "$SINK_TLS_PORT" \
   --kubeconfig-a "$KUBE/kind-a.kubeconfig" \
   --kubeconfig-b "$KUBE/kind-b.kubeconfig" \
   --git-sha "$GIT_SHA" \

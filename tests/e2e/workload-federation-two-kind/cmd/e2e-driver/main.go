@@ -268,6 +268,7 @@ func main() {
 	internalURL := flag.String("internal-url", "https://localhost:19099", "Kaname internal REST URL")
 	loginLaneURL := flag.String("login-lane-url", "https://localhost:19100", "Kaname Login Lane URL")
 	sinkURL := flag.String("sink-url", "http://127.0.0.1:18080", "e2e-sink control URL")
+	readerPort := flag.Uint("siem-reader-port", 18443, "localhost HTTPS port of the test SIEM reader")
 	pgDSN := flag.String("pg-dsn", "", "PostgreSQL DSN for authoritative SIEM outbox verification (defaults to KANAME_E2E_PG_DSN)")
 	kubeA := flag.String("kubeconfig-a", "", "kubeconfig for kind-a")
 	kubeB := flag.String("kubeconfig-b", "", "kubeconfig for kind-b")
@@ -279,6 +280,9 @@ func main() {
 	rotations := flag.Int("rotations", 2, "number of real kubelet projected token rotations to verify per cluster")
 	rotationTimeout := flag.Duration("rotation-timeout", 25*time.Minute, "max wait for kubelet projected token rotations")
 	flag.Parse()
+	if *readerPort == 0 || *readerPort > 65535 {
+		log.Fatal("invalid --siem-reader-port")
+	}
 
 	resolvedPGDSN := strings.TrimSpace(*pgDSN)
 	if resolvedPGDSN == "" {
@@ -300,6 +304,7 @@ func main() {
 		internalURL:     *internalURL,
 		loginLaneURL:    *loginLaneURL,
 		sinkURL:         *sinkURL,
+		readerPort:      *readerPort,
 		pgDSN:           resolvedPGDSN,
 		kubeA:           kubeCluster{Name: "kind-a", Kubeconfig: *kubeA},
 		kubeB:           kubeCluster{Name: "kind-b", Kubeconfig: *kubeB},
@@ -320,6 +325,7 @@ func main() {
 }
 
 type e2eConfig struct {
+	readerPort                                                                                   uint
 	pkiDir, grpcAddr, issuanceURL, jwksURL, publicURL, internalURL, loginLaneURL, sinkURL, pgDSN string
 	kubeA, kubeB                                                                                 kubeCluster
 	gitSHA, kanameSHA, migratorSHA, kindVersion, reportDir                                       string
@@ -971,7 +977,7 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	if err != nil {
 		return rep, fmt.Errorf("targeted audit chain: %w", err)
 	}
-	if err := verifyTargetedAuditReaders(ctx, kc, os.Getenv("KANAME_E2E_SIEM_READER_URL"), ownerB.AccountID, &rep.TargetedAuditChain); err != nil {
+	if err := verifyTargetedAuditReaders(ctx, kc, cfg.readerPort, ownerB.AccountID, &rep.TargetedAuditChain); err != nil {
 		return rep, fmt.Errorf("SIEM reader isolation: %w", err)
 	}
 

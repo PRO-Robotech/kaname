@@ -1258,9 +1258,6 @@ func TestIntegration_Wave6E03_MultiReplicaFullMatrix(t *testing.T) {
 		PolicyDigest: ctrlPol.Digest, Subject: "system:serviceaccount:ctrl:probe", Actor: string(ownerID),
 	})
 	require.NoError(t, err)
-	ctrlTok := mintTok(saCtrl, ctrlCred, ctrlProv.ID, ctrlPol.Version, ctrlSnap.Keys[0].ID, "jti-e03m-ctrl")
-	require.True(t, checkDirect(0, ctrlTok))
-	require.True(t, checkDirect(1, ctrlTok))
 
 	// Primary provider for SAKey.Revoke & ServiceAccount.Disable classes.
 	mainProv, mainPol, err := wfRepo.CreateIssuerWithPolicy(ctx,
@@ -1335,6 +1332,11 @@ func TestIntegration_Wave6E03_MultiReplicaFullMatrix(t *testing.T) {
 
 	runMatrixScenario := func(class, load string, concurrency int, jobs []revocationJob) []e03CellReport {
 		require.Len(t, jobs, perCellN)
+		// Keep the control credential fixed across the full matrix. Give each
+		// independent series a live token, checked before and after the load.
+		ctrlTok := mintTok(saCtrl, ctrlCred, ctrlProv.ID, ctrlPol.Version, ctrlSnap.Keys[0].ID, "jti-e03m-ctrl-"+class+"-"+load)
+		require.True(t, checkDirect(0, ctrlTok))
+		require.True(t, checkDirect(1, ctrlTok))
 		// Warm positive 2s caches on BOTH replicas for every token before revoking!
 		for _, j := range jobs {
 			require.True(t, checkDirect(0, j.token))
@@ -1545,10 +1547,26 @@ INSERT INTO kaname.external_issuer_policies (provider_id, version, account_id, d
 VALUES ($1, 1, $2, $3, 'PINNED', '{}'::jsonb, ARRAY['ES256'], 3600, 300, 1)`,
 				pid, string(acc.ID), mainPol.Digest)
 			require.NoError(t, err)
+			// A policy with active_generation=1 must have a matching snapshot
+			// before we measure disabling its provider.
+			thumb := fmt.Sprintf("%064x", 500000+i)
+			checksum, err := workloadfed.ComputeSnapshotChecksum([]workloadfed.IssuerKey{
+				{KID: "k1", Algorithm: "ES256", ThumbprintSHA256: thumb},
+			})
+			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `
-INSERT INTO kaname.external_issuer_keys (id, provider_id, kid, algorithm, public_key_pem, thumbprint_sha256)
-VALUES ($1, $2, 'k1', 'ES256', $3, $4)`,
-				kid, pid, extPub, fmt.Sprintf("%064x", 500000+i))
+WITH k AS (
+    INSERT INTO kaname.external_issuer_keys (id, provider_id, kid, algorithm, public_key_pem, thumbprint_sha256)
+    VALUES ($1, $2, 'k1', 'ES256', $3, $4)
+    RETURNING provider_id, id
+), s AS (
+    INSERT INTO kaname.external_issuer_keyset_snapshots (provider_id, policy_version, generation, checksum_sha256, confirmed_at)
+    VALUES ($2, 1, 1, $5, clock_timestamp())
+    RETURNING provider_id, policy_version, generation
+)
+INSERT INTO kaname.external_issuer_keyset_snapshot_keys (provider_id, policy_version, generation, key_id)
+SELECT s.provider_id, s.policy_version, s.generation, k.id FROM s JOIN k USING (provider_id)`,
+				kid, pid, extPub, thumb, checksum)
 			require.NoError(t, err)
 			provIDs[i] = pid
 			keyIDs[i] = kid

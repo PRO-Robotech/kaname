@@ -85,7 +85,7 @@ func main() {
 		err = fmt.Errorf("unknown subcommand %q", sub)
 	}
 	if err != nil {
-		log.Fatalf("e2e-ops-verifier %s failed: %v", sub, err)
+		log.Fatalf("e2e-ops-verifier %q failed: %q", sub, err.Error())
 	}
 }
 
