@@ -205,6 +205,12 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(summary["start_bound_ns"], 6_250_000_000)
         self.assertEqual(summary["end_bound_ns"], 7_900_000_000)
         self.assertEqual(summary["max_commit_gap_upper_bound_ns"], 7_900_000_000)
+        self.assertEqual(summary["max_commit_gap_lower_bound_ns"], 7_750_000_000)
+        self.assertEqual(summary["worst_bound_ack_gap_ns"], 7_750_000_000)
+        self.assertEqual(summary["worst_bound_previous_uncertainty_ns"], 150_000_000)
+        self.assertEqual(summary["ack_gaps_at_or_over_limit"], 3)
+        self.assertEqual(summary["over_limit_ending_with_fresh"], 2)
+        self.assertEqual(summary["over_limit_ending_with_invited"], 0)
         self.assertEqual(summary["outcomes"]["transport_error"], 8)
         self.assertEqual(summary["outcomes"]["registered"], 442)
         self.assertEqual(set(summary["outcomes"]), load.OUTCOMES)
@@ -236,6 +242,50 @@ class EvidenceTests(unittest.TestCase):
         report = load.merge_reports(reports)
         self.assertFalse(report["passed"])
         self.assertEqual(report["max_commit_gap_upper_bound_ns"], 5 * load.SECOND)
+        summary = load.failure_summary(report)
+        self.assertEqual(summary["ack_gaps_at_or_over_limit"], 0)
+        self.assertEqual(summary["worst_bound_ack_gap_ns"], 4_850_000_000)
+        self.assertEqual(summary["worst_bound_previous_uncertainty_ns"], 150_000_000)
+        self.assertEqual(summary["max_commit_gap_lower_bound_ns"], 3_850_000_000)
+        self.assertEqual(summary["over_limit_ending_with_fresh"], 1)
+        self.assertEqual(summary["over_limit_ending_with_invited"], 0)
+        self.assertEqual(summary["max_post_to_ack_ns"], load.SECOND)
+        self.assertEqual(summary["max_slot_to_post_ns"], 100_000_000)
+
+    def test_gap_diagnostics_handle_out_of_order_responses_and_late_submissions(self):
+        reports = load_reports()
+        # Slot 8 returns after 9. A missing slot 10 and delayed POST 11
+        # leave a gap starting at the send of 9, not the older send of 8.
+        reports[8]["attempts"][0]["response_received_at_unix_ns"] = PLAN.start_at_unix_ns + 19 * load.SECOND
+        reports[10]["attempts"][0] = {"slot": 10, "outcome": "transport_error"}
+        reports[11]["attempts"][0].update(post_started_at_unix_ns=PLAN.start_at_unix_ns + 23 * load.SECOND,
+                                           response_received_at_unix_ns=PLAN.start_at_unix_ns + 23_500_000_000)
+        report = load.merge_reports(reports)
+        self.assertFalse(report["passed"])
+        summary = load.failure_summary(report)
+        self.assertEqual(summary["over_limit_ending_with_invited"], 1)
+        self.assertEqual(summary["max_slot_to_post_ns"], load.SECOND)
+        self.assertEqual(summary["max_post_to_ack_ns"], 2_900_000_000)
+        self.assertEqual(summary["max_commit_gap_upper_bound_ns"], 5_400_000_000)
+        self.assertEqual(summary["max_commit_gap_lower_bound_ns"], 4 * load.SECOND)
+        self.assertEqual(summary["worst_bound_ack_gap_ns"], 4_500_000_000)
+        self.assertEqual(summary["worst_bound_previous_uncertainty_ns"], 900_000_000)
+        with self.assertRaises(load.EvidenceError):
+            load.failure_summary(dict(report, intervals_at_or_over_limit=0))
+
+    def test_empty_window_has_one_gap_covering_both_edges(self):
+        reports = load_reports()
+        for worker in reports:
+            worker["attempts"] = [dict(slot=row["slot"], outcome="transport_error") for row in worker["attempts"]]
+        report = load.merge_reports(reports)
+        self.assertFalse(report["passed"])
+        summary = load.failure_summary(report)
+        self.assertEqual(summary["max_commit_gap_lower_bound_ns"], 900 * load.SECOND)
+        self.assertEqual(summary["max_commit_gap_upper_bound_ns"], 900 * load.SECOND)
+        self.assertEqual(summary["ack_gaps_at_or_over_limit"], 1)
+        self.assertEqual(summary["worst_bound_previous_uncertainty_ns"], 0)
+        self.assertNotIn("max_slot_to_post_ns", summary)
+        self.assertNotIn("max_post_to_ack_ns", summary)
 
     def test_checks_both_window_boundaries_and_ignores_acknowledgement_after_end(self):
         reports = load_reports()

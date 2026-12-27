@@ -373,13 +373,77 @@ def merge_reports(reports):
                 passed=largest_gap < MAX_GAP_NS and not any(counts[name] for name in FATAL))
 
 
+def failure_timing(report):
+    """Explain conservative bounds without changing the continuity verdict.
+
+    The upper bound is the time between acknowledgements plus the
+    previous acknowledgement minus the latest send covered by all
+    earlier acknowledgements. Only validated in-window replies count.
+    The registration type identifies the right endpoint, not the cause.
+    """
+    start = report["start_at_unix_ns"]
+    previous_send = previous_ack = start
+    worst_gap = max_ack = max_delay = max_latency = 0
+    worst_ack = worst_uncertainty = 0
+    late_ack = invited = fresh = 0
+    for row in [*report["registrations"], None]:
+        if row is None:
+            ack = report["end_at_unix_ns"]
+        else:
+            sent = row["post_started_at_unix_ns"]
+            ack = row["response_received_at_unix_ns"]
+            scheduled = start + row["slot"] * report["interval_seconds"] * SECOND
+            max_delay = max(max_delay, sent - scheduled)
+            max_latency = max(max_latency, ack - sent)
+        ack_gap = ack - previous_ack
+        uncertainty = previous_ack - previous_send
+        bound = ack_gap + uncertainty
+        max_ack = max(max_ack, ack_gap)
+        if bound > worst_gap:
+            worst_gap, worst_ack, worst_uncertainty = bound, ack_gap, uncertainty
+        if ack_gap >= MAX_GAP_NS:
+            late_ack += 1
+        if row is not None:
+            if bound >= MAX_GAP_NS:
+                if row["invited"]:
+                    invited += 1
+                else:
+                    fresh += 1
+            previous_send = max(previous_send, sent)
+            previous_ack = ack
+    # An uncovered interval cannot contain any of the confirmed commits.
+    # Merge the possible commit intervals in send order for the lower bound.
+    covered_until = start
+    uncovered = 0
+    for row in sorted(report["registrations"], key=lambda item: item["post_started_at_unix_ns"]):
+        uncovered = max(uncovered, row["post_started_at_unix_ns"] - covered_until)
+        covered_until = max(covered_until, row["response_received_at_unix_ns"])
+    uncovered = max(uncovered, report["end_at_unix_ns"] - covered_until)
+    if (not 0 <= uncovered <= worst_gap or worst_gap != report["max_commit_gap_upper_bound_ns"]
+            or invited + fresh + int(report["end_bound_ns"] >= MAX_GAP_NS) != report["intervals_at_or_over_limit"]):
+        raise EvidenceError("Registration timing diagnostics disagree with window bounds")
+    timings = {
+        "max_ack_gap_ns": max_ack,
+        "max_commit_gap_lower_bound_ns": uncovered,
+        "ack_gaps_at_or_over_limit": late_ack,
+        "worst_bound_ack_gap_ns": worst_ack,
+        "worst_bound_previous_uncertainty_ns": worst_uncertainty,
+        "over_limit_ending_with_invited": invited,
+        "over_limit_ending_with_fresh": fresh,
+    }
+    if report["registrations"]:
+        timings.update(max_slot_to_post_ns=max_delay, max_post_to_ack_ns=max_latency)
+    return timings
+
+
 def failure_summary(report):
     # The private report includes run IDs, source information and account IDs.
-    # Print only counts computed by merge_reports and fixed outcome names.
+    # Print only counts, durations and fixed outcome names.
     return {
         **{name: report[name] for name in ("planned_slots", "fresh_registered", "invited_registered",
            "registered_after_window", "intervals_at_or_over_limit", "max_commit_gap_upper_bound_ns",
            "start_bound_ns", "end_bound_ns")},
+        **failure_timing(report),
         "outcomes": {name: report["counts"].get(name, 0) for name in OUTCOMES},
     }
 
