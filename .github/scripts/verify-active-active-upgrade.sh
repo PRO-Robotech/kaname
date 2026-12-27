@@ -8,7 +8,7 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 source "$repo/operator/test/kind/previous-image.sh"
 
 verify_active_active_upgrade() {
-  local log=$1 manifest=$2 span last
+  local log=$1 manifest=$2 span last observation
   verify_invitation_suffix /dev/stdin <<< "$manifest" || return
   span=$(awk -F '\t' '
     $2=="20261224020000_logical_restore_function_privileges.sql" {start=NR}
@@ -20,7 +20,10 @@ verify_active_active_upgrade() {
   last=${manifest##*$'\n'}
   last=${last#*$'\t'}
   last=${last%%_*}
-  [[ $(grep -Ec "^[[:space:]]*active_active_upgrade_integration_test[.]go:[0-9]+: PostgreSQL 16[.][0-9]+: $span migrations from 20261224020000 through $last, [1-9][0-9]* final schema entries$" "$log") == 1 ]]
+  # A stale report mixed into this log cannot coexist with the current
+  # report, even when one of the two matches the manifest exactly.
+  observation=$(grep -E '^[[:space:]]*active_active_upgrade_integration_test[.]go:[0-9]+: PostgreSQL .* final schema entries$' "$log") || return
+  [[ $observation =~ ^[[:space:]]*active_active_upgrade_integration_test[.]go:[0-9]+:\ PostgreSQL\ 16[.][0-9]+:\ $span\ migrations\ from\ 20261224020000\ through\ $last,\ [1-9][0-9]*\ final\ schema\ entries$ ]]
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

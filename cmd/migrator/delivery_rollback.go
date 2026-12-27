@@ -24,17 +24,19 @@ import (
 )
 
 const (
-	deliveryProtocolVersion       = 20261226215000
-	deliveryFenceVersion          = 20261227010000
-	userUnblockReservationVersion = 20261227050000
-	bindingVerificationVersion    = 20261227060000
-	invitationDeliveryVersion     = 20261227063000
-	registrationOrderVersion      = 20261227064500
-	registrationCarrierVersion    = 20261227065000
-	bearerLetterRetentionVersion  = 20261227065500
-	roleOutputReservationVersion  = 20261227065600
-	bindingPublicationFullVersion = 20261227065630
-	bindingAccountCreateVersion   = 20261227065800
+	deliveryProtocolVersion          = 20261226215000
+	deliveryFenceVersion             = 20261227010000
+	userUnblockReservationVersion    = 20261227050000
+	bindingVerificationVersion       = 20261227060000
+	invitationDeliveryVersion        = 20261227063000
+	registrationOrderVersion         = 20261227064500
+	registrationCarrierVersion       = 20261227065000
+	bearerLetterRetentionVersion     = 20261227065500
+	roleOutputReservationVersion     = 20261227065600
+	bindingPublicationFullVersion    = 20261227065630
+	bindingAccountCreateVersion      = 20261227065800
+	bindingInviteConfirmationVersion = 20261227065900
+	bindingAccountCertificateVersion = 20261227065930
 )
 
 // The delivery fence rejects every other backend. Read the baseline and
@@ -142,6 +144,8 @@ type deliveryRollbackStep struct {
 }
 
 var deliveryRollbackSteps = []deliveryRollbackStep{
+	{bindingAccountCertificateVersion, "20261227065930_binding_account_certificate.sql", nil},
+	{bindingInviteConfirmationVersion, "20261227065900_binding_invite_confirmation_delta.sql", nil},
 	{bindingAccountCreateVersion, "20261227065800_binding_account_create_delta.sql", nil},
 	{bindingPublicationFullVersion, "20261227065630_binding_publication_full.sql", nil},
 	{roleOutputReservationVersion, "20261227065600_role_output_reservation.sql", nil},
@@ -259,7 +263,8 @@ DROP FUNCTION IF EXISTS kaname.bearer_letter_deadline_v1(text,jsonb,text,timesta
 `)
 		}
 		switch step.version {
-		case bindingVerificationVersion, bindingPublicationFullVersion, bindingAccountCreateVersion:
+		case bindingVerificationVersion, bindingPublicationFullVersion, bindingAccountCreateVersion,
+			bindingInviteConfirmationVersion, bindingAccountCertificateVersion:
 			// The original drain requires a fresh transaction. Move it to
 			// the front of the combined request and verify its complete lock
 			// set here, immediately before the original catalog checks.

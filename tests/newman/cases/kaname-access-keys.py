@@ -4613,6 +4613,13 @@ def _with_insecure(step):
     return step
 
 
+def _same_user_after_key_reset():
+    return [
+        "pm.test('F1230-U: после сброса ключей вошёл тот же пользователь', () => "
+        f"pm.expect({_env(_MU + 'UserId')}).to.eql({_env('akMuBeforeResetLogin')}));",
+    ]
+
+
 def _rights_matrix(verb, tag):
     """D, D₂, O, U над U — отказ по праву; O над N — тот же отказ побайтово; A₁ — «2»."""
     up = tag.upper()
@@ -4622,7 +4629,10 @@ def _rights_matrix(verb, tag):
         _acting(_MD2, f"{tag}-delegated-admin", "POST", path, target=_MU, body={}, tests=_authz_denied(f"{up}-D2")),
         _acting(_MO, f"{tag}-stranger", "POST", path, target=_MU, body={},
                 tests=_authz_denied(f"{up}-O", keep=f"akM{tag}OnU")),
-        _acting(_MU, f"{tag}-self", "POST", path, target=_MU, body={}, tests=_authz_denied(f"{up}-U")),
+        _acting(_MU, f"{tag}-self", "POST", path, target=_MU, body={}, tests=[
+            *(_same_user_after_key_reset() if tag == "f1230" else []),
+            *_authz_denied(f"{up}-U"),
+        ]),
         _own(_MO, f"{tag}-stranger-absent", "POST", f"/iam/v1/users/{_ABSENT_USER}:{verb}", body={},
              tests=[*_authz_denied(f"{up}-O-ABSENT"),
                     *_same_as(f"{up}-O-ABSENT", f"akM{tag}OnU", "отказу постороннему на существующем U")]),
@@ -4676,8 +4686,12 @@ CASES.append(Case(
         _keys_of(_LA, "lmr03-u-key-untouched", _MU, count=1),
         *_password_login(_MU, "lmr03-u-password-still", _MU + "Password", into="LoginCookie"),
         *_reset(_LA, "lmr03-admin-resets", "resetAccessKeys", _MU, "MR3"),
-        _keys_of(_LA, "lmr03-u-no-keys", _MU, count=0),
-        # Ф12-30: второй фактор.
+        _keys_of(_LA, "lmr03-u-no-keys", _MU, count=0, extra=[
+            _set("akMuBeforeResetLogin", _env(_MU + "UserId")),
+        ]),
+        # Сброс ключей завершил прежние сессии U. Для проверки прав Ф12-30
+        # тот же пользователь входит заново с ещё действующим вторым фактором.
+        *_login(_MU, "f1230-u-after-key-reset", code=True),
         _sf_state(_MU, "f1230-u-factor-before", _MU + "SessionCookie", True, keep_remaining="akMuRemaining"),
         *_rights_matrix("resetSecondFactor", "f1230"),
         _sf_state(_MU, "f1230-u-factor-untouched", _MU + "SessionCookie", True, same_remaining="akMuRemaining"),

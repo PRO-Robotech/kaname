@@ -30,13 +30,19 @@ cp "$temp/role-output" "$temp/binding-full"
 printf '100644 blob %040d\t20261227065630_binding_publication_full.sql\n' 3 >> "$temp/binding-full"
 cp "$temp/binding-full" "$temp/binding-account"
 printf '100644 blob %040d\t20261227065800_binding_account_create_delta.sql\n' 4 >> "$temp/binding-account"
-cp "$temp/binding-account" "$temp/operation"
-printf '100644 blob %040d\t20261227070000_operation_execution.sql\n' 5 >> "$temp/operation"
+cp "$temp/binding-account" "$temp/binding-confirmation"
+printf '100644 blob %040d\t20261227065900_binding_invite_confirmation_delta.sql\n' 5 >> "$temp/binding-confirmation"
+cp "$temp/binding-confirmation" "$temp/binding-certificate"
+printf '100644 blob %040d\t20261227065930_binding_account_certificate.sql\n' 6 >> "$temp/binding-certificate"
+cp "$temp/binding-certificate" "$temp/operation"
+printf '100644 blob %040d\t20261227070000_operation_execution.sql\n' 7 >> "$temp/operation"
 compare_migrations "$temp/old" "$temp/binding-full"
 compare_migrations "$temp/old" "$temp/binding-account"
+compare_migrations "$temp/old" "$temp/binding-confirmation"
+compare_migrations "$temp/old" "$temp/binding-certificate"
 compare_migrations "$temp/old" "$temp/operation"
 mode=role-output
-for head in role-output binding-full binding-account operation; do
+for head in role-output binding-full binding-account binding-confirmation binding-certificate operation; do
   compare_migrations "$temp/retention" "$temp/$head"
 done
 mode=invitation
@@ -66,7 +72,7 @@ sed '194s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/
 sed '194s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-retention"
 sed '195s/role_output_reservation/other/' "$temp/operation" > "$temp/wrong-role-output"
 sed '195s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-role-output"
-sed '198s/operation_execution/other/' "$temp/operation" > "$temp/wrong-later"
+sed '200s/operation_execution/other/' "$temp/operation" > "$temp/wrong-later"
 sed '195s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/operation" > "$temp/changed-role-output"
 sed '196d' "$temp/binding-account" > "$temp/skipped-binding-full"
 sed '197d' "$temp/operation" > "$temp/skipped-binding-account"
@@ -74,6 +80,15 @@ sed '196s/binding_publication_full/other/' "$temp/operation" > "$temp/wrong-bind
 sed '197s/binding_account_create_delta/other/' "$temp/operation" > "$temp/wrong-binding-account"
 sed '196s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-binding-full"
 sed '197s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-binding-account"
+sed '198d' "$temp/operation" > "$temp/skipped-binding-confirmation"
+sed '198s/binding_invite_confirmation_delta/other/' "$temp/operation" > "$temp/wrong-binding-confirmation"
+sed '198s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-binding-confirmation"
+sed '198s/blob [0-9a-f]*/blob 123/' "$temp/operation" > "$temp/malformed-binding-confirmation"
+sed '199d' "$temp/operation" > "$temp/skipped-binding-certificate"
+sed '199s/binding_account_certificate/other/' "$temp/operation" > "$temp/wrong-binding-certificate"
+sed '199s/065930/065931/' "$temp/operation" > "$temp/wrong-certificate-version"
+sed '199s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-binding-certificate"
+sed '199s/blob [0-9a-f]*/blob 123/' "$temp/operation" > "$temp/malformed-binding-certificate"
 cp "$temp/operation" "$temp/unexpected-later"
 printf '100644 blob %040d\t20261227080000_other.sql\n' 1 >> "$temp/unexpected-later"
 head -n 191 "$temp/current" > "$temp/extra"
@@ -105,7 +120,9 @@ for mode in invitation role-output; do
   predecessor="$temp/old"
   if [[ $mode == role-output ]]; then predecessor="$temp/retention"; fi
   for change in changed-role-output skipped-binding-full skipped-binding-account wrong-binding-full wrong-binding-account \
-    non-regular-binding-full non-regular-binding-account; do
+    non-regular-binding-full non-regular-binding-account skipped-binding-confirmation wrong-binding-confirmation \
+    non-regular-binding-confirmation malformed-binding-confirmation skipped-binding-certificate wrong-binding-certificate \
+    wrong-certificate-version non-regular-binding-certificate malformed-binding-certificate; do
     reject_pair "$predecessor" "$temp/$change" "$mode $change"
   done
 done
@@ -126,6 +143,8 @@ retention=$(cat "$temp/retention")
 role_output=$(cat "$temp/role-output")
 binding_full=$(cat "$temp/binding-full")
 binding_account=$(cat "$temp/binding-account")
+binding_confirmation=$(cat "$temp/binding-confirmation")
+binding_certificate=$(cat "$temp/binding-certificate")
 operation=$(cat "$temp/operation")
 write_log 35 20261227065000 751
 verify_active_active_upgrade "$temp/log" "$carrier"
@@ -149,21 +168,43 @@ verify_active_active_upgrade "$temp/log" "$binding_account"
 reject_upgrade "$binding_full" unexpected-binding-account-observation
 reject_upgrade "$operation" missing-operation-observation
 reject_upgrade "$(cat "$temp/skipped-binding-full")" account-without-binding-full
-write_log 40 20261227070000 780
+reject_upgrade "$binding_confirmation" missing-binding-confirmation-observation
+write_log 40 20261227065900 769
+verify_active_active_upgrade "$temp/log" "$binding_confirmation"
+reject_upgrade "$binding_account" unexpected-binding-confirmation-observation
+reject_upgrade "$binding_certificate" missing-binding-certificate-observation
+reject_upgrade "$operation" missing-operation-observation
+cp "$temp/log" "$temp/stale.log"
+write_log 41 20261227065930 769
+verify_active_active_upgrade "$temp/log" "$binding_certificate"
+reject_upgrade "$binding_confirmation" unexpected-binding-certificate-observation
+reject_upgrade "$operation" missing-operation-observation
+cat "$temp/stale.log" >> "$temp/log"
+reject_upgrade "$binding_certificate" stale-and-current-observations
+write_log 42 20261227070000 791
 verify_active_active_upgrade "$temp/log" "$operation"
 reject_upgrade "$retention" unexpected-operation-observation
 reject_upgrade "$carrier" unexpected-later-observation
 reject_upgrade "$(cat "$temp/skipped-retention")" operation-without-retention
 reject_upgrade "$(cat "$temp/skipped-role-output")" operation-without-role-output
 reject_upgrade "$(cat "$temp/skipped-binding-account")" operation-without-binding-account
+reject_upgrade "$(cat "$temp/skipped-binding-confirmation")" operation-without-binding-confirmation
+reject_upgrade "$(cat "$temp/skipped-binding-certificate")" operation-without-binding-certificate
+reject_upgrade "$(cat "$temp/wrong-certificate-version")" operation-with-wrong-certificate-version
 write_log 34 20261227064500 751
 reject_upgrade "$carrier" obsolete-evidence
 write_log 35 20261227065500 753
 reject_upgrade "$retention" skipped-carrier-observation
 write_log 36 20261227065600 754
 reject_upgrade "$role_output" skipped-retention-observation
-write_log 39 20261227070000 780
-reject_upgrade "$operation" skipped-binding-account-observation
+write_log 41 20261227070000 791
+reject_upgrade "$operation" skipped-binding-certificate-observation
+write_log 40 20261227065930 769
+reject_upgrade "$binding_certificate" wrong-binding-certificate-span
+write_log 41 20261227065930 0
+reject_upgrade "$binding_certificate" empty-binding-certificate-catalog
+write_log 39 20261227065900 769
+reject_upgrade "$binding_confirmation" skipped-binding-account-observation
 write_log 38 20261227065800 758
 reject_upgrade "$binding_account" skipped-binding-full-observation
 write_log 35 20261227065000 0

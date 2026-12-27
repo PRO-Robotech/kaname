@@ -458,6 +458,21 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "binding-suffix/account-authority",
         "binding-suffix/account-authority/one-step",
         "binding-suffix/account-authority/grouped",
+        "binding-suffix/invite-confirmation-authority",
+        "binding-suffix/invite-confirmation-authority/one-step",
+        "binding-suffix/invite-confirmation-authority/grouped",
+        "binding-suffix/invite-confirmation-unapplied-predecessor",
+        "binding-suffix/invite-confirmation-group-rollback-is-atomic",
+        "binding-suffix/account-certificate",
+        "binding-suffix/account-certificate/authority",
+        "binding-suffix/account-certificate/authority/one-step",
+        "binding-suffix/account-certificate/authority/grouped",
+        "binding-suffix/account-certificate/unapplied-predecessor",
+        "binding-suffix/account-certificate/changed-predecessor",
+        "binding-suffix/account-certificate/changed-dependency",
+        "binding-suffix/account-certificate/group-rollback-is-atomic",
+        "binding-suffix/account-certificate/plain-down-up",
+        "binding-suffix/account-certificate/between-versions-target-keeps-predecessor",
         "binding-suffix/unapplied-predecessor",
         "binding-suffix/late-refusal-keeps-both-migrations",
     ]
@@ -714,6 +729,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "TestParallelHumanRegistration" not in postgres["run"]
     assert postgres["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "TestBindingInventoryProjectWithPendingUsers" in postgres["run"]
+    for name in ("TestBindingAccountCertificateMigration", "TestBindingMirrorLocalityFullCurrentRetainedAndDeleted",
+                 "TestBindingStageActualEntryPointsCoverLastPageAndStrict"):
+        assert name in postgres["run"].split("cases=(", 1)[1].split(")", 1)[0].split()
+    assert "for phase in previous up down re-up; do" in postgres["run"]
+    assert "TestBindingAccountCertificateMigration/$phase (" in postgres["run"]
     cadence = postgres["run"].split("cadence=(", 1)[1].split("cases=(", 1)[0]
     for expected in ("TestReconcileWorkerDistributedBindingConsumers", "TestSharedBindingCadenceSurvivesReplacement",
                      "TestSharedBindingCadenceUsesLastStartWhenFasterReplicaLeaves", "TestBindingPassReadChecksPublicationAfterLostReply",
@@ -926,6 +946,8 @@ BINDING_VERIFICATION_CASES = {
     "TestBindingAccountCreateMigrationWithoutReverseIndex": "parent subject pointer mirror",
     "TestBindingProjectAccountCreateKeepsIndependentSweep": (
         "Gen1 Gen1/deferred_owner Gen1/inline_owner FULL FULL/deferred_owner FULL/inline_owner"),
+    "TestBindingInviteConfirmationProducer": (
+        "completed_activation rollback_and_retry busy_optional_history busy_advisory_slot pending_mark_without_activation down_and_up"),
     "TestBindingProjectBirthRequiresFreshSnapshot": (
         "missing_history journal_share ordinary_update creator_dependency home_account_dependency "
         "takeover_before_rebase expired_at_commit binding_metadata group_metadata group_membership creator_email_change"),
@@ -1213,6 +1235,7 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("missing", "TestBindingAccountCreateIndexDriftAtEntry/opclass"),
     ("missing", "TestBindingDeltaCapabilityBudget/project/one_row_short"),
     ("missing", "TestBindingProjectAccountCreateKeepsIndependentSweep/FULL/inline_owner"),
+    ("missing", "TestBindingInviteConfirmationProducer/completed_activation"),
     ("missing", "TestBindingProjectBirthSharesRegistrationContinuationBudget/registration_and_confirmation"),
     ("missing", "TestBindingProjectPublicationWitnessByWriterContract/full"),
     ("missing", "TestBindingFullPublicationRefusesIntersectingDependencies/shared_group"),

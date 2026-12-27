@@ -2203,6 +2203,21 @@ jobs:
                                binding-suffix/account-authority
                                binding-suffix/account-authority/one-step
                                binding-suffix/account-authority/grouped
+                               binding-suffix/invite-confirmation-authority
+                               binding-suffix/invite-confirmation-authority/one-step
+                               binding-suffix/invite-confirmation-authority/grouped
+                               binding-suffix/invite-confirmation-unapplied-predecessor
+                               binding-suffix/invite-confirmation-group-rollback-is-atomic
+                               binding-suffix/account-certificate
+                               binding-suffix/account-certificate/authority
+                               binding-suffix/account-certificate/authority/one-step
+                               binding-suffix/account-certificate/authority/grouped
+                               binding-suffix/account-certificate/unapplied-predecessor
+                               binding-suffix/account-certificate/changed-predecessor
+                               binding-suffix/account-certificate/changed-dependency
+                               binding-suffix/account-certificate/group-rollback-is-atomic
+                               binding-suffix/account-certificate/plain-down-up
+                               binding-suffix/account-certificate/between-versions-target-keeps-predecessor
                                binding-suffix/unapplied-predecessor
                                binding-suffix/late-refusal-keeps-both-migrations)
           for phase in "${invitation_rollback[@]}"; do
@@ -2468,7 +2483,9 @@ jobs:
                  TestOAuthQuotaActiveActive TestOAuthQuotaRefundAndCleanup
                  TestOAuthQuotaCancellationAndRecovery TestOAuthQuotaMigrationAndRuntime
                  TestOAuthQuotaCapacityBoundsSharedPoolWait TestOAuthQuotaCapacityPreservesIndependentKeysAndSettlements
-                 TestBindingInventoryProjectWithPendingUsers TestBindingInventoryMigrationRoundTrip)
+                 TestBindingInventoryProjectWithPendingUsers TestBindingInventoryMigrationRoundTrip
+                 TestBindingAccountCertificateMigration TestBindingMirrorLocalityFullCurrentRetainedAndDeleted
+                 TestBindingStageActualEntryPointsCoverLastPageAndStrict)
           pattern=$(IFS='|'; echo "${cases[*]}")
           log="$RUNNER_TEMP/kaname-active-active-pg.log"
           go test -count=1 -timeout=14m -v ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"
@@ -2476,6 +2493,9 @@ jobs:
             grep -Fq -- "--- PASS: $name (" "$log"
           done
           grep -Fq -- '--- PASS: TestRoleGen1EnrolledWriterPublicCreateUpdate/verified-creation-history (' "$log"
+          for phase in previous up down re-up; do
+            grep -Fq -- "--- PASS: TestBindingAccountCertificateMigration/$phase (" "$log"
+          done
           for pass in sweep converge claimed_sweep claimed_sweep_with_account_create kind_project_ack; do
             grep -Fq -- "--- PASS: TestBindingOriginalProjectPopulation/$pass (" "$log"
           done
@@ -2521,6 +2541,7 @@ jobs:
             TestBindingAccountCreateMigrationWithoutJournalPrimaryKey
             TestBindingAccountCreateMigrationWithoutReverseIndex
             TestBindingProjectAccountCreateKeepsIndependentSweep
+            TestBindingInviteConfirmationProducer
             TestBindingProjectBirthRequiresFreshSnapshot
             TestBindingProjectBirthSharesRegistrationContinuationBudget
             TestBindingProjectPublicationWitnessByWriterContract
@@ -2588,6 +2609,8 @@ jobs:
             require_subtests TestBindingDeltaCapabilityBudget "$scope" "$scope/exact" "$scope/one_row_short"
           done
           require_subtests TestBindingAccountCreateJournalContention table-share advisory-slot
+          require_subtests TestBindingInviteConfirmationProducer completed_activation rollback_and_retry \
+            busy_optional_history busy_advisory_slot pending_mark_without_activation down_and_up
           require_subtests TestBindingAccountCreateIndexDriftAtEntry journal pointer mirror collation opclass
           require_subtests TestBindingAccountCreateMigrationRoundTrip missing-verifier missing-index missing-primary-key \
             renamed-primary-key unique-instead-of-primary-key deferrable-primary-key wrong-primary-key-column \

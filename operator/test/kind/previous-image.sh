@@ -112,7 +112,7 @@ compare_migrations() {
       head -n 190 "$current" | cmp -s "$old" -; then
       return 0
     fi
-    printf 'Expected the exact 190-file predecessor, immutable 063000, 064500 and 065000 migrations, then 065500, 065600, 065630, 065800 and 070000 without gaps when present.\n' >&2
+    printf 'Expected the exact 190-file predecessor, immutable 063000, 064500 and 065000 migrations, then 065500, 065600, 065630, 065800, 065900, 065930 and 070000 without gaps when present.\n' >&2
     return 1
   fi
   if [[ $mode == legacy ]]; then
@@ -144,8 +144,10 @@ verify_invitation_suffix() {
                 $2!="20261227065600_role_output_reservation.sql") {exit 1}
     NR==196 && $2!="20261227065630_binding_publication_full.sql" {exit 1}
     NR==197 && $2!="20261227065800_binding_account_create_delta.sql" {exit 1}
-    NR==198 && $2!="20261227070000_operation_execution.sql" {exit 1}
-    END {if (NR<193 || NR>198) exit 1}
+    NR==198 && $2!="20261227065900_binding_invite_confirmation_delta.sql" {exit 1}
+    NR==199 && $2!="20261227065930_binding_account_certificate.sql" {exit 1}
+    NR==200 && $2!="20261227070000_operation_execution.sql" {exit 1}
+    END {if (NR<193 || NR>200) exit 1}
   ' "$1"
 }
 

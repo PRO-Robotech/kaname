@@ -50,13 +50,15 @@ INVITATION_PREVIOUS = b"previous=02ccd5962df76ed0f7eb0f361ff7cef507199eea"
 INVITATION_CARRIER = b"20261227065000"
 INVITATION_RETENTION = b"20261227065500"
 INVITATION_ROLE_OUTPUT = b"20261227065600"
+INVITATION_BINDING_CONFIRMATION = b"20261227065900"
 INVITATION_SCHEMAS = {
     INVITATION_CARRIER: (b"193", b"35"),
     INVITATION_RETENTION: (b"194", b"36"),
     INVITATION_ROLE_OUTPUT: (b"195", b"37"),
     b"20261227065630": (b"196", b"38"),
     b"20261227065800": (b"197", b"39"),
-    b"20261227070000": (b"198", b"40"),
+    INVITATION_BINDING_CONFIRMATION: (b"198", b"40"),
+    b"20261227070000": (b"199", b"41"),
 }
 INVITATION_FIELDS = {
     INVITATION_ROLLBACK: (
@@ -104,6 +106,8 @@ def invitation_fields(phase, schema=None):
             fields += (b"retention_version=" + INVITATION_RETENTION,)
         if schema >= INVITATION_ROLE_OUTPUT:
             fields += (b"role_output_version=" + INVITATION_ROLE_OUTPUT,)
+        if schema >= INVITATION_BINDING_CONFIRMATION:
+            fields += (b"binding_confirmation_version=" + INVITATION_BINDING_CONFIRMATION,)
         return fields + (b"schema_version=" + schema, b"migrations=" + total, b"suite_migrations=" + span)
     if phase == INVITATION_DOWN_UP:
         total, _ = INVITATION_SCHEMAS[schema]
@@ -112,6 +116,8 @@ def invitation_fields(phase, schema=None):
             fields += (b"retention_restored=true", b"legacy_retention_live_recovery=preserved")
         if schema >= INVITATION_ROLE_OUTPUT:
             fields += (b"role_output_restored=true",)
+        if schema >= INVITATION_BINDING_CONFIRMATION:
+            fields += (b"binding_confirmation_removed=true", b"binding_confirmation_restored=true")
         return fields + (
             b"schema_version=" + schema, b"migrations=" + b",".join(counts),
             b"down_migrations=" + b",".join(reversed(counts)),

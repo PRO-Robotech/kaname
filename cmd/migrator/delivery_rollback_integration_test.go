@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,7 +241,27 @@ FROM pg_proc p WHERE p.oid IN (
         WHERE f.pronamespace='kaname'::regnamespace
           AND f.proname IN ('_authority_role_gen1_outputs_v1','_authority_output_guards_v1',
                             '_authority_binding_record_publication_delta_v1',
-                            'authority_binding_stage_rebase_publication_v3')),
+                            'authority_binding_stage_rebase_publication_v3',
+                            'authority_binding_stage_rebase_publication_v4',
+                            '_authority_binding_invite_confirmation_reader_ready_v1',
+                            '_authority_binding_invite_confirmation_sources_v1',
+                            '_authority_binding_invite_confirmation_capture_v1',
+                            '_authority_binding_invite_confirmation_stage_v1',
+                            '_authority_binding_record_invite_confirmation_v1',
+                            '_authority_binding_invite_confirmation_history_v1',
+                            'authority_binding_stage_sequence_capture_v3',
+                            '_authority_crud_storage_v3',
+                            '_authority_full_contract_storage_v3',
+                            'authority_metadata_service_account_access_label_ready_v1',
+                            '_authority_metadata_user_exports_v1',
+                            'authority_metadata_user_install_v1',
+                            '_authority_native_delete_batch_graph_v4')),
+    (SELECT to_regclass('kaname_reconcile.binding_invite_confirmation_delta')::oid),
+    (SELECT jsonb_agg(jsonb_build_array(pg_get_triggerdef(t.oid),t.tgenabled) ORDER BY t.oid)
+       FROM pg_trigger t WHERE (t.tgrelid='kaname.users'::regclass AND t.tgname='binding_epoch_invite_capture')
+          OR (t.tgrelid='kaname.authority_binding_epoch'::regclass AND t.tgname='binding_invite_confirmation_delta')),
+    (SELECT jsonb_agg(pg_get_indexdef(i.indexrelid) ORDER BY i.indexrelid)
+       FROM pg_index i WHERE i.indrelid=to_regclass('kaname_reconcile.binding_invite_confirmation_delta')),
     (SELECT to_regclass('kaname_reconcile.binding_account_create_delta')::oid),
     (SELECT pg_get_functiondef('kaname.guard_signing_retirement_v1()'::regprocedure)),
     (SELECT pg_get_functiondef('kaname._authority_user_unblock_effect_reserve_v1(uuid,text,text)'::regprocedure)),
@@ -476,6 +497,19 @@ COMMIT;`)
 	const roleHead = "20261227065600"
 	const bindingFullHead = "20261227065630"
 	const bindingAccountHead = "20261227065800"
+	const bindingInviteConfirmationHead = "20261227065900"
+	const bindingAccountCertificateHead = "20261227065930"
+	deliveryDebt := func(t *testing.T) string {
+		t.Helper()
+		var value string
+		withOwner(func(conn *pgx.Conn) {
+			require.NoError(t, conn.QueryRow(ctx, `SELECT jsonb_build_array(
+				a.xmin::text, to_jsonb(a), m.xmin::text, to_jsonb(m))::text
+				FROM kaname.audit_delivery a CROSS JOIN kaname.invite_mail_delivery m
+				WHERE a.event_id='cli-predecessor-audit' AND m.mail_id=952`).Scan(&value))
+		})
+		return value
+	}
 	t.Run("role-output", func(t *testing.T) {
 		require.NoError(t, cli("up", "--target", roleHead))
 		initial.version = roleOutputReservationVersion
@@ -502,24 +536,14 @@ COMMIT;`)
 		})
 		t.Run("plain-down-up", func(t *testing.T) {
 			require.Equal(t, intact, reviewSnapshot())
-			lease := func() string {
-				var value string
-				withOwner(func(conn *pgx.Conn) {
-					require.NoError(t, conn.QueryRow(ctx, `SELECT jsonb_build_array(
-						a.xmin::text, to_jsonb(a), m.xmin::text, to_jsonb(m))::text
-						FROM kaname.audit_delivery a CROSS JOIN kaname.invite_mail_delivery m
-						WHERE a.event_id='cli-predecessor-audit' AND m.mail_id=952`).Scan(&value))
-				})
-				return value
-			}
-			debt := lease()
+			debt := deliveryDebt(t)
 			require.NoError(t, plainDown())
 			require.EqualValues(t, bearerLetterRetentionVersion, snapshot().version)
-			require.Equal(t, debt, lease())
+			require.Equal(t, debt, deliveryDebt(t))
 			require.NoError(t, cli("up", "--target", roleHead))
 			require.Equal(t, initial, snapshot())
 			require.Equal(t, sentReceipts, receipts())
-			require.Equal(t, debt, lease())
+			require.Equal(t, debt, deliveryDebt(t))
 		})
 		require.NoError(t, cli("down", "--target", invitationHead))
 		initial.version = invitationDeliveryVersion
@@ -535,6 +559,159 @@ COMMIT;`)
 		initial.version = bindingAccountCreateVersion
 		intact = reviewSnapshot()
 		t.Run("account-authority", checkAuthority)
+		require.NoError(t, cli("up", "--target", bindingInviteConfirmationHead))
+		initial.version = bindingInviteConfirmationVersion
+		intact = reviewSnapshot()
+		t.Run("invite-confirmation-authority", checkAuthority)
+		t.Run("invite-confirmation-unapplied-predecessor", func(t *testing.T) {
+			exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261227065800,false)")
+			defer exec("DELETE FROM goose_db_version WHERE version_id=20261227065800 AND NOT is_applied")
+			before := reviewSnapshot()
+			err := plainDown()
+			requireSQLState(err, "55000")
+			require.ErrorContains(t, err, "expected migration history")
+			require.Equal(t, initial, snapshot())
+			require.Equal(t, before, reviewSnapshot())
+		})
+		t.Run("invite-confirmation-group-rollback-is-atomic", func(t *testing.T) {
+			exec("CREATE VIEW kaname.rollback_account_view AS SELECT 1 FROM kaname_reconcile.binding_account_create_delta")
+			defer exec("DROP VIEW kaname.rollback_account_view")
+			requireUnchanged(cli("down", "--target", bindingFullHead), "2BP01")
+		})
+		t.Run("account-certificate", func(t *testing.T) {
+			const metadataInstall = "authority_metadata_user_install_v1(regrole,regrole,boolean)"
+			functions := []string{
+				"kaname.authority_binding_stage_sequence_capture_v3(jsonb,text[],jsonb,integer,integer)",
+				"kaname._authority_crud_storage_v3()",
+				"kaname._authority_full_contract_storage_v3()",
+				"kaname.authority_metadata_service_account_access_label_ready_v1()",
+				"kaname._authority_metadata_user_exports_v1(oid,boolean)",
+				"kaname." + metadataInstall,
+			}
+			type catalogImage struct {
+				attributes string
+				bodies     []string
+			}
+			catalog := func(t *testing.T) catalogImage {
+				t.Helper()
+				var image catalogImage
+				withOwner(func(conn *pgx.Conn) {
+					require.NoError(t, conn.QueryRow(ctx, `SELECT
+    encode(sha256(convert_to(jsonb_agg(to_jsonb(p)-'prosrc' ORDER BY f.position)::text,'UTF8')),'hex'),
+    array_agg(encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') ORDER BY f.position)
+FROM unnest($1::text[]) WITH ORDINALITY AS f(signature,position)
+JOIN pg_proc p ON p.oid=to_regprocedure(f.signature)`, functions).Scan(&image.attributes, &image.bodies))
+				})
+				require.Len(t, image.bodies, len(functions))
+				return image
+			}
+			inviteSnapshot := initial
+			inviteCatalog := catalog(t)
+			debt := deliveryDebt(t)
+			applyCertificate := func() error { return cli("up", "--target", bindingAccountCertificateHead) }
+			require.NoError(t, applyCertificate())
+			initial.version = bindingAccountCertificateVersion
+			require.Equal(t, initial, snapshot())
+			certificateCatalog := catalog(t)
+			require.Equal(t, inviteCatalog.attributes, certificateCatalog.attributes)
+			for i, signature := range functions {
+				require.NotEqual(t, inviteCatalog.bodies[i], certificateCatalog.bodies[i], signature)
+			}
+			intact = reviewSnapshot()
+			t.Run("authority", checkAuthority)
+			t.Run("unapplied-predecessor", func(t *testing.T) {
+				exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261227065900,false)")
+				defer exec("DELETE FROM goose_db_version WHERE version_id=20261227065900 AND NOT is_applied")
+				before := reviewSnapshot()
+				for _, down := range []func() error{
+					plainDown,
+					func() error { return cli("down", "--target", bindingInviteConfirmationHead) },
+					func() error { return cli("down", "--target", bindingFullHead) },
+				} {
+					err := down()
+					requireSQLState(err, "55000")
+					require.ErrorContains(t, err, "expected migration history")
+					require.Equal(t, initial, snapshot())
+					require.Equal(t, before, reviewSnapshot())
+				}
+			})
+			requireRefusalWithChangedBody := func(t *testing.T, signature, message string, changeBody func(string) string, command func() error) {
+				t.Helper()
+				var definition, body string
+				withOwner(func(conn *pgx.Conn) {
+					require.NoError(t, conn.QueryRow(ctx, `SELECT pg_get_functiondef(oid),prosrc
+FROM pg_proc WHERE oid=$1::regprocedure`, signature).Scan(&definition, &body))
+				})
+				require.NotEmpty(t, body)
+				changed := strings.Replace(definition, body, changeBody(body), 1)
+				require.NotEqual(t, definition, changed)
+				exec(changed)
+				defer exec(definition)
+				before, head := reviewSnapshot(), snapshot()
+				err := command()
+				requireSQLState(err, "55000")
+				require.ErrorContains(t, err, message)
+				require.Equal(t, head, snapshot())
+				require.Equal(t, before, reviewSnapshot())
+			}
+			t.Run("changed-predecessor", func(t *testing.T) {
+				const signature = "kaname._authority_native_delete_batch_graph_v4()"
+				const message = "binding account certificate predecessor changed"
+				unready := func(string) string { return "BEGIN RETURN false; END;" }
+				requireRefusalWithChangedBody(t, signature, message, unready, plainDown)
+				require.NoError(t, plainDown())
+				requireRefusalWithChangedBody(t, signature, message, unready, applyCertificate)
+				require.NoError(t, applyCertificate())
+				require.Equal(t, certificateCatalog, catalog(t))
+			})
+			t.Run("changed-dependency", func(t *testing.T) {
+				const message = "binding account certificate dependency changed: " + metadataInstall
+				// The final body check runs after the preceding five replacements.
+				comment := func(body string) string { return "\n-- synthetic rollback fixture\n" + body }
+				requireRefusalWithChangedBody(t, "kaname."+metadataInstall, message, comment, plainDown)
+				require.NoError(t, plainDown())
+				requireRefusalWithChangedBody(t, "kaname."+metadataInstall, message, comment, applyCertificate)
+				require.NoError(t, applyCertificate())
+				require.Equal(t, certificateCatalog, catalog(t))
+			})
+			t.Run("group-rollback-is-atomic", func(t *testing.T) {
+				groupDown := func() error { return cli("down", "--target", bindingFullHead) }
+				exec("CREATE VIEW kaname.rollback_account_view AS SELECT 1 FROM kaname_reconcile.binding_account_create_delta")
+				intact = reviewSnapshot()
+				requireUnchanged(groupDown(), "2BP01")
+				exec("DROP VIEW kaname.rollback_account_view")
+				require.NoError(t, groupDown())
+				require.EqualValues(t, bindingPublicationFullVersion, snapshot().version)
+				require.Equal(t, inviteCatalog, catalog(t))
+				require.NoError(t, applyCertificate())
+				require.Equal(t, initial, snapshot())
+				require.Equal(t, certificateCatalog, catalog(t))
+				require.Equal(t, debt, deliveryDebt(t))
+			})
+			t.Run("plain-down-up", func(t *testing.T) {
+				require.NoError(t, plainDown())
+				require.Equal(t, inviteSnapshot, snapshot())
+				require.Equal(t, inviteCatalog, catalog(t))
+				require.Equal(t, sentReceipts, receipts())
+				require.Equal(t, debt, deliveryDebt(t))
+				require.NoError(t, applyCertificate())
+				require.Equal(t, initial, snapshot())
+				require.Equal(t, certificateCatalog, catalog(t))
+			})
+			t.Run("between-versions-target-keeps-predecessor", func(t *testing.T) {
+				require.NoError(t, cli("down", "--target", "20261227065915"))
+				require.Equal(t, inviteSnapshot, snapshot())
+				require.Equal(t, inviteCatalog, catalog(t))
+				require.Equal(t, sentReceipts, receipts())
+				require.Equal(t, debt, deliveryDebt(t))
+			})
+			initial = inviteSnapshot
+			intact = reviewSnapshot()
+		})
+		require.NoError(t, plainDown())
+		initial.version = bindingAccountCreateVersion
+		require.Equal(t, initial, snapshot())
+		intact = reviewSnapshot()
 		t.Run("unapplied-predecessor", func(t *testing.T) {
 			exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261227065630,false)")
 			defer exec("DELETE FROM goose_db_version WHERE version_id=20261227065630 AND NOT is_applied")
@@ -896,7 +1073,7 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	})
 	require.NoError(t, cli("up"))
 	initial.generation, initial.leased = paused.generation, false
-	initial.version = bindingAccountCreateVersion
+	initial.version = bindingAccountCertificateVersion
 	require.Equal(t, initial, snapshot(), "reapplying the fence preserves the owner-controlled pause")
 	require.Equal(t, invitation, personalCatalog())
 	require.Equal(t, sentReceipts, receipts())
@@ -932,7 +1109,7 @@ SET retirement_seen_at=clock_timestamp() WHERE kid='rollback-key'`))
 	// rollback before the second starts executing the captured SQL.
 	stale, err := deliveryRollbackSource(migrations.FS, beforeProtocol, true)
 	require.NoError(t, err)
-	script, err := fs.ReadFile(stale, "20261227065800_binding_account_create_delta.sql")
+	script, err := fs.ReadFile(stale, "20261227065930_binding_account_certificate.sql")
 	require.NoError(t, err)
 	parts, ok := migrations.LocateMigrationSections(script)
 	require.True(t, ok)
