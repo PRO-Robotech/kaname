@@ -44,7 +44,7 @@ func awaitPGOperation(t *testing.T, ctx context.Context, opsRepo operations.Repo
 }
 
 // TestIntegration_Wave7_1185_IdempotencyVisibilityCompatRenameAndReplaceList proves
-// all 4 kaname#1185 review items from PR #1256 re-review (ADR-0009, FR-IAM-34..36):
+// all 4 kaname#1185 review items from PR kaname#1256 re-review (ADR-0009, FR-IAM-34..36):
 //  1. Mandatory expected_etag & idempotency_key + lost-response replay + modified
 //     command conflict + cross-surface equivalent replay between IdentityProviderService
 //     and compatible Account.Update(external_issuer_change).

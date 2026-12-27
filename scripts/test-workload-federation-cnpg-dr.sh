@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Real CloudNativePG (CNPG) Backup + Point-In-Time Recovery (PITR) DR proof
-# for R4 Workload Federation (PRO-Robotech/kaname#1185, #1186, #1193, E09.2):
+# for R4 Workload Federation (PRO-Robotech/kaname#1185, kaname#1186, kaname#1193, E09.2):
 #   1. Creates an isolated kind cluster (`kaname-cnpg-dr`), installs the
 #      CloudNativePG operator, and deploys an in-cluster MinIO S3 Barman store.
 #   2. Deploys a 2-instance CloudNativePG PostgreSQL 16 Cluster (`kaname-pg-src`)

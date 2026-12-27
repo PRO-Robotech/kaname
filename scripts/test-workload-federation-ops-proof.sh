@@ -2,7 +2,7 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Reproducible operational proof harness for R4 Workload Federation (PR #1256):
+# Reproducible operational proof harness for R4 Workload Federation (PR kaname#1256):
 #   1. e03: Real multi-process Kaname E03 (>= 2 independent kaname OS processes
 #      sharing PostgreSQL 16, revocationCacheTtl=2s, InvalidationWatcher) with
 #      >= 1,000 observations per (class x path x load) cell (24,000 total)

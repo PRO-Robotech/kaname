@@ -48,6 +48,7 @@ import (
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/auditdelivery"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
@@ -460,8 +461,8 @@ func seedUser(ctx context.Context, pool *pgxpool.Pool, tag string) (domain.UserI
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `
-INSERT INTO kaname.users (id, account_id, external_id, email, display_name, invite_status)
-VALUES ($1, $2, $3, $4, $5, 'ACTIVE')`,
+INSERT INTO kaname.users (id, account_id, external_id, email, display_name, invite_status, recovery_path_opened_at)
+VALUES ($1, $2, $3, $4, $5, 'ACTIVE', now())`,
 		string(uid), string(seedAccID), fmt.Sprintf("ext-%s-%s", tag, string(uid)),
 		fmt.Sprintf("%s-%s@e2e.local", tag, string(uid)), "Ops "+tag); err != nil {
 		return "", err
@@ -470,11 +471,6 @@ VALUES ($1, $2, $3, $4, $5, 'ACTIVE')`,
 INSERT INTO kaname.accounts (id, name, owner_user_id, labels)
 VALUES ($1, $2, $3, '{}'::jsonb)`,
 		string(seedAccID), fmt.Sprintf("seed-acc-%s-%s", tag, string(seedAccID)[len(seedAccID)-6:]), string(uid)); err != nil {
-		return "", err
-	}
-	if _, err := tx.Exec(ctx, `
-INSERT INTO kaname.user_login_methods (user_id, kind, verifier)
-VALUES ($1, 'password', 'fixture-password-row-without-a-known-password')`, string(uid)); err != nil {
 		return "", err
 	}
 	return uid, tx.Commit(ctx)
@@ -520,9 +516,27 @@ INSERT INTO kaname.service_accounts (id, account_id, name, enabled)
 VALUES ($1, $2, $3, true)`, string(saID), string(accID), name); err != nil {
 		return "", err
 	}
-	if _, err := pool.Exec(ctx, `
-INSERT INTO kaname.relation_fact (object_type, object_id, relation, subject)
-VALUES ('project', $1, 'v_get', $2)`, string(prjID), "service_account:"+string(saID)); err != nil {
+	repo := kanamepg.New(pool, nil)
+	w, err := repo.Writer(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = w.Rollback(ctx) }()
+	if err := w.AccessBindingsW().EmitRelationWrite(ctx, []repoab.RelationTuple{
+		{
+			User:     "account:" + string(accID),
+			Relation: "account",
+			Object:   "project:" + string(prjID),
+		},
+		{
+			User:     "service_account:" + string(saID),
+			Relation: "admin",
+			Object:   "account:" + string(accID),
+		},
+	}); err != nil {
+		return "", err
+	}
+	if err := w.Commit(ctx); err != nil {
 		return "", err
 	}
 	return saID, nil
