@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 import http.client
+import importlib.util
 from http.cookies import CookieError, SimpleCookie
 from ipaddress import ip_address
 import json
@@ -283,7 +284,8 @@ def run_worker(plan, worker_index, edge, invitations):
         if result["outcome"] in FATAL:
             break
     clock_drift_ns = (time.time_ns() - observed_at) - (time.monotonic_ns() - monotonic_at)
-    return dict(asdict(plan), schema=SCHEMA, worker_index=worker_index, source_ip=edge.source_ip,
+    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    return dict(asdict(plan), schema=SCHEMA, worker_index=worker_index, source_ip=edge.source_ip, boot_id=boot_id,
                 clock_drift_ns=clock_drift_ns, attempts=rows)
 
 
@@ -324,10 +326,27 @@ def checked_workers(reports, plan):
         yield from attempts
 
 
-def merge_reports(reports):
+def measurement_tool(name):
+    # The worker image receives the client only. Private measurement modules
+    # stay on the runner and cannot be supplied through a worker response.
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"binding-{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def merge_reports(reports, *, clock=None, receipts=None):
     if not reports:
         raise EvidenceError("At least one registration worker report is required")
     plan = Plan(**{key: reports[0].get(key) for key in Plan.__dataclass_fields__})
+    confirmed = {}
+    uncertainty = 0
+    measured = clock is not None or receipts is not None
+    if measured:
+        uncertainty = measurement_tool("commit-clock").validate(clock, plan.start_at_unix_ns, plan.end_at_unix_ns)
+        if any(report.get("boot_id") != clock["boot_id"] for report in reports):
+            raise EvidenceError("Registration clients and PostgreSQL do not share a Linux boot")
+        confirmed = {item["slot"]: item for item in measurement_tool("commit-observer").validate_receipts(receipts)}
     counts = Counter()
     user_ids = set()
     registrations = []
@@ -349,20 +368,33 @@ def merge_reports(reports):
             raise EvidenceError("A successful registration has inconsistent timestamps")
         user_ids.add(user_id)
         if response_at < plan.end_at_unix_ns:
-            registrations.append({"slot": row["slot"], "user_id": user_id, "invited": invited,
-                                  "post_started_at_unix_ns": sent_at, "response_received_at_unix_ns": response_at})
+            accepted = {"slot": row["slot"], "user_id": user_id, "invited": invited,
+                        "post_started_at_unix_ns": sent_at, "response_received_at_unix_ns": response_at}
+            if measured:
+                record = confirmed.get(row["slot"])
+                if not record or record["user_id"] != user_id or record["invited"] is not invited:
+                    raise EvidenceError("A confirmed registration has no matching transaction receipt")
+                bound = record["before_commit_ns"]
+                if not sent_at - uncertainty <= bound <= response_at:
+                    raise EvidenceError("An observed transaction is outside its registration request")
+                accepted["commit_lower_bound_ns"] = max(sent_at, bound - uncertainty)
+            registrations.append(accepted)
     registrations.sort(key=lambda row: row["response_received_at_unix_ns"])
-    previous_send = plan.start_at_unix_ns
+    previous_lower = previous_send = plan.start_at_unix_ns
+    http_bound = 0
     gaps = []
-    # A validated response proves its commit took place between send and ack.
-    # A gap between real commits is bounded by the previous send and next ack,
-    # even if two concurrent commits were acknowledged out of order.
+    # In ACK order every preceding transaction has committed. At least one
+    # of those commits is as late as the greatest of their lower bounds.
+    # Keep the wider HTTP-only bound as an independent measurement.
     for row in registrations:
-        gaps.append(row["response_received_at_unix_ns"] - previous_send)
+        gaps.append(row["response_received_at_unix_ns"] - previous_lower)
+        http_bound = max(http_bound, row["response_received_at_unix_ns"] - previous_send)
+        previous_lower = max(previous_lower, row.get("commit_lower_bound_ns", row["post_started_at_unix_ns"]))
         previous_send = max(previous_send, row["post_started_at_unix_ns"])
-    gaps.append(plan.end_at_unix_ns - previous_send)
+    gaps.append(plan.end_at_unix_ns - previous_lower)
+    http_bound = max(http_bound, plan.end_at_unix_ns - previous_send)
     largest_gap = max(gaps)
-    return dict(asdict(plan), schema=SCHEMA, end_at_unix_ns=plan.end_at_unix_ns,
+    report = dict(asdict(plan), schema=SCHEMA, end_at_unix_ns=plan.end_at_unix_ns,
                 planned_slots=plan.slot_count, counts=dict(counts),
                 fresh_registered=sum(not row["invited"] for row in registrations),
                 invited_registered=sum(row["invited"] for row in registrations),
@@ -371,13 +403,19 @@ def merge_reports(reports):
                 intervals_at_or_over_limit=sum(gap >= MAX_GAP_NS for gap in gaps),
                 start_bound_ns=gaps[0], end_bound_ns=gaps[-1],
                 passed=largest_gap < MAX_GAP_NS and not any(counts[name] for name in FATAL))
+    if measured:
+        report["commit_observation"] = {
+            "http_only_bound_ns": http_bound, "uncertainty_ns": uncertainty,
+            "matched": len(registrations), "uncredited": len(confirmed) - len(registrations),
+        }
+    return report
 
 
 def failure_timing(report):
     """Explain conservative bounds without changing the continuity verdict.
 
     The upper bound is the time between acknowledgements plus the
-    previous acknowledgement minus the latest send covered by all
+    previous acknowledgement minus the latest lower bound covered by all
     earlier acknowledgements. Only validated in-window replies count.
     The registration type identifies the right endpoint, not the cause.
     """
@@ -409,14 +447,16 @@ def failure_timing(report):
                     invited += 1
                 else:
                     fresh += 1
-            previous_send = max(previous_send, sent)
+            previous_send = max(previous_send, row.get("commit_lower_bound_ns", sent))
             previous_ack = ack
     # An uncovered interval cannot contain any of the confirmed commits.
-    # Merge the possible commit intervals in send order for the lower bound.
+    # Merge the possible commit intervals in lower-bound order.
     covered_until = start
     uncovered = 0
-    for row in sorted(report["registrations"], key=lambda item: item["post_started_at_unix_ns"]):
-        uncovered = max(uncovered, row["post_started_at_unix_ns"] - covered_until)
+    def lower(item):
+        return item.get("commit_lower_bound_ns", item["post_started_at_unix_ns"])
+    for row in sorted(report["registrations"], key=lower):
+        uncovered = max(uncovered, lower(row) - covered_until)
         covered_until = max(covered_until, row["response_received_at_unix_ns"])
     uncovered = max(uncovered, report["end_at_unix_ns"] - covered_until)
     if (not 0 <= uncovered <= worst_gap or worst_gap != report["max_commit_gap_upper_bound_ns"]
@@ -444,6 +484,7 @@ def failure_summary(report):
            "registered_after_window", "intervals_at_or_over_limit", "max_commit_gap_upper_bound_ns",
            "start_bound_ns", "end_bound_ns")},
         **failure_timing(report),
+        **report.get("commit_observation", {}),
         "outcomes": {name: report["counts"].get(name, 0) for name in OUTCOMES},
     }
 
@@ -473,6 +514,8 @@ def main():
     worker.add_argument("--report", default="-")
     merge = commands.add_parser("merge", help="Verify all shards and bound the largest commit gap")
     merge.add_argument("--input", nargs="+", type=Path, required=True)
+    merge.add_argument("--receipts", type=Path)
+    merge.add_argument("--clock", type=Path)
     merge.add_argument("--report", default="-")
     args = parser.parse_args()
     try:
@@ -488,7 +531,16 @@ def main():
                 return 1
             return 0
         reports = [json.loads(path.read_text()) for path in args.input]
-        report = merge_reports(reports)
+        if args.clock or args.receipts:
+            if not args.clock or not args.receipts:
+                raise EvidenceError("Both clock and registration receipts are required")
+            clock, receipts = json.loads(args.clock.read_text()), json.loads(args.receipts.read_text())
+            if not clock or not receipts:
+                raise EvidenceError("Missing registration transaction evidence")
+            report = merge_reports(reports, clock=clock, receipts=receipts)
+            print("Registration commit bounds", json.dumps(report["commit_observation"], sort_keys=True), file=sys.stderr)
+        else:
+            report = merge_reports(reports)
         write_report(args.report, report)
         if not report["passed"]:
             print("Registration window failed", json.dumps(failure_summary(report), sort_keys=True), file=sys.stderr)

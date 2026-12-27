@@ -321,6 +321,8 @@ binding_distribution() (
   binding_clients_wait || client_status=$?
   wait "$binding_observer" || exit 1
   binding_observer=
+  binding_active registration-commits || exit 1
+  binding_clients_merge || exit 1
   ((client_status == 0)) || exit "$client_status"
   binding_quota_wait after-replacement || exit 1
   binding_pods=("${replacement_pods[@]}")

@@ -175,16 +175,26 @@ def _public_report(sha, checkout, metrics, load, benchmarks, database, *, perfor
             and sum(row["invited"] is False for row in rows) == metrics["fresh"]
             and len({row["user_id"] for row in rows}) == len({row["slot"] for row in rows}) == len(rows),
             "Inconsistent registration population")
-    previous_send, gap, latency = start, 0, []
+    previous_send, previous_lower, gap, http, latency = start, start, 0, 0, []
+    measured = "commit_observation" in load
     for row in sorted(rows, key=lambda item: item["response_received_at_unix_ns"]):
         sent, received = row["post_started_at_unix_ns"], row["response_received_at_unix_ns"]
         require(type(sent) is int and type(received) is int and start <= sent <= received < end,
                 "Registration outside the measurement window")
-        gap = max(gap, received - previous_send)
+        lower = row["commit_lower_bound_ns"] if measured else sent
+        require(type(lower) is int and sent <= lower <= received, "Transaction bound outside confirmed registration")
+        http = max(http, received - previous_send)
+        gap = max(gap, received - previous_lower)
+        previous_lower = max(previous_lower, lower)
         previous_send = max(previous_send, sent)
         latency.append((received - sent) / 1e6)
-    gap = max(gap, end - previous_send)
-    require(gap / 1e9 == metrics["max_commit_gap_bound_seconds"], "Commit gap disagrees with API receipts")
+    gap = max(gap, end - previous_lower)
+    http = max(http, end - previous_send)
+    require(gap < 5_000_000_000 and gap / 1e9 == metrics["max_commit_gap_bound_seconds"],
+            "Commit gap disagrees with API receipts")
+    if measured:
+        require(gap <= http == load["commit_observation"]["http_only_bound_ns"]
+                and gap == load["max_commit_gap_upper_bound_ns"], "Registration window bounds disagree")
 
     trials = {}
     ids = benchmarks[0]["ids"]
@@ -308,6 +318,51 @@ def public_throughput(sha, checkout, read):
             "throughput_authenticated": stages}
 
 
+def checked_registration_timing(read, load):
+    """Rejoin the raw API acknowledgements and the private database inventory."""
+    clients = binding_tool("registrations")
+    clock = binding_tool("commit-clock")
+    start, end = load["start_at_unix_ns"], load["end_at_unix_ns"]
+    try:
+        proof = read("binding-commit-clock.json")
+        margin = clock.validate(proof, start, end)
+        receipts = binding_tool("commit-observer").validate_receipts(read("binding-registration-commits.json"))
+        reports = [read(f"binding-worker-{n}.json") for n in range(12)]
+        reconstructed = clients.merge_reports(reports, clock=proof, receipts=receipts)
+    except (ValueError, clients.EvidenceError, KeyError, TypeError, IndexError, AttributeError) as exc:
+        raise EvidenceRejected("Incomplete or inconsistent registration receipts") from exc
+    require(reconstructed["passed"] and load["run_id"] == read("binding-population.json")["run"]
+            and load["worker_count"] == 12 and load["interval_seconds"] == 2 and load["planned_slots"] == 450
+            and json.dumps(reconstructed, sort_keys=True, allow_nan=False) == json.dumps(load, sort_keys=True, allow_nan=False),
+            "Merged registration report disagrees with private evidence")
+    # Compute the interval a second time using the source receipts directly.
+    # An unmatched COMMIT can never contribute to the continuity verdict.
+    records = {row["slot"]: row for row in receipts}
+    invitations = read("binding-invitations.json")
+    lower, http_lower = start, start
+    maximum, http_maximum = 0, 0
+    for row in sorted(load["registrations"], key=lambda r: r["response_received_at_unix_ns"]):
+        db = records[row["slot"]]
+        sent, ack = row["post_started_at_unix_ns"], row["response_received_at_unix_ns"]
+        observed = db["before_commit_ns"]
+        require(db["user_id"] == row["user_id"] and db["invited"] is row["invited"]
+                and (not db["invited"] or db["user_id"] == invitations[str(row["slot"])])
+                and start <= sent <= ack < end and sent - margin <= observed <= ack
+                and max(sent, observed - margin) == row["commit_lower_bound_ns"],
+                "Registration did not match its database transaction")
+        maximum = max(maximum, ack - lower)
+        http_maximum = max(http_maximum, ack - http_lower)
+        lower, http_lower = max(lower, observed - margin, sent), max(http_lower, sent)
+    maximum, http_maximum = max(maximum, end - lower), max(http_maximum, end - http_lower)
+    matched = len(load["registrations"])
+    summary = {"matched": matched, "uncredited": len(records) - matched,
+               "uncertainty_ns": margin, "http_only_bound_ns": http_maximum}
+    require(maximum == load["max_commit_gap_upper_bound_ns"] and 0 < maximum < 5_000_000_000
+            and maximum <= http_maximum and summary == load["commit_observation"],
+            "Registration continuity disagrees with committed transactions")
+    return summary
+
+
 def checked_evidence(read, metrics, rates, database, checkout):
     report, _ = _checked_evidence(read, metrics, rates, database, checkout, performance_diagnostics=False)
     return report
@@ -330,6 +385,7 @@ def _checked_evidence(read, metrics, rates, database, checkout, *, performance_d
     observed = window.validate(read("binding-window.json"), metrics, database)
     load = read("binding-load.json")
     start, end = window.bounds(load)
+    timing = checked_registration_timing(read, load)
     ready = start + observed["replacement"]["ready_offset_ns"]
     replacement_rights = checked_rights_probe(
         read("binding-probe-replacement.json"), {"authorized_replicas": 3, "revoked_replicas": 3}, ready,
@@ -345,6 +401,7 @@ def _checked_evidence(read, metrics, rates, database, checkout, *, performance_d
             for row in load["registrations"] if row["invited"] is False
         ), "Queue interval disagrees with confirmed registration times")
     report = {"topologies": details["topologies"], "saturation": details["saturation"],
+              "commit_observation": timing,
               "authenticated": counts, "throughput_authenticated": early, "window": observed, "drain": drained,
               "rights_rechecks": {"after_replacement": replacement_rights, "after_deletion": deletion_rights}}
     return report, criterion

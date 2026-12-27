@@ -2038,6 +2038,7 @@ jobs:
                   TestRecoveryPathMarkInjection_LawfulTwinIsSilent
                   TestRecoveryPathMarkInjection_EveryDefectIsFound
                   TestRecoveryPathMarkInjection_RegistryReadOnly
+                  TestRecoveryPathMarkInvitationReadOnly
                   TestLoginVerifierStaysInside)
           pattern=$(IFS='|'; echo "${checks[*]}")
           go test -count=1 -timeout=90s -v ./internal/check -run "^($pattern)$" | tee "$log"
@@ -2461,6 +2462,8 @@ jobs:
                  TestBindingPassScheduleReusesPrimaryDeadlineAcrossReplicas TestBindingPassScheduleReadDoesNotWaitForPlanner
                  TestBindingWorkEventPreservesFailureCooldown TestBindingWorkPassPreservesFailureCooldown
                  TestBindingDependentProgressAfterRetryExhaustion
+                 TestBindingPassDiagnosticsMatchPublishedAcknowledgement
+                 TestBindingRegistrationCommitObserver
                  TestBindingStageCleanupWriter TestBindingStageCleanupSavepoint
                  TestBindingStageSessionCleanup TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks
                  TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch
@@ -2537,6 +2540,9 @@ jobs:
           grep -Fq -- '--- PASS: TestRoleGen1EnrolledWriterPublicCreateUpdate/verified-creation-history (' "$log"
           for mode in reuse reset-error reset-timeout cancel-during-reset commit-error early-return; do
             grep -Fq -- "--- PASS: TestBindingStageSessionCleanup/$mode (" "$log"
+          done
+          for mode in rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async; do
+            grep -Fq -- "--- PASS: TestBindingRegistrationCommitObserver/$mode (" "$log"
           done
           for mode in one-slot two-saturated-slots cancel-saturated-slots; do
             grep -Fq -- "--- PASS: TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks/$mode (" "$log"

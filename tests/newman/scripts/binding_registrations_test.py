@@ -192,6 +192,75 @@ class WorkerTests(unittest.TestCase):
 
 
 class EvidenceTests(unittest.TestCase):
+    def confirmed_slots(self):
+        workers = load_reports()
+        start, end = PLAN.start_at_unix_ns, PLAN.end_at_unix_ns
+        proof = dict(schema=1, boot_id="12345678-aaaa-4444-bbbb-123456789abc",
+                     armed_at_ns=start-5000, checked_at_ns=end+5000,
+                     before=[start-3000, start-2000, start-1000], after=[end+1000, end+2000, end+3000])
+        receipts = []
+        for worker in workers:
+            worker["boot_id"] = proof["boot_id"]
+            for row in worker["attempts"]:
+                row["invited"] = row["slot"] % 15 != 0
+                receipts.append({"slot": row["slot"], "user_id": row["user_id"], "invited": row["invited"],
+                                 "before_commit_ns": row["post_started_at_unix_ns"] + 50_002_000})
+        return workers, proof, sorted(receipts, key=lambda item: item["slot"])
+
+    def test_database_lower_bound_keeps_http_timing_and_does_not_count_a_lost_response(self):
+        workers, proof, receipts = self.confirmed_slots()
+        workers[1]["attempts"][0] = {"slot": 1, "outcome": "transport_error"}
+        second = workers[2]["attempts"][0]
+        second["response_received_at_unix_ns"] = PLAN.start_at_unix_ns + 5_149_999_999
+        self.assertFalse(load.merge_reports(workers)["passed"])
+        refined = load.merge_reports(workers, clock=proof, receipts=receipts)
+        self.assertTrue(refined["passed"])
+        self.assertEqual(refined["commit_observation"], {
+            "http_only_bound_ns": 5_049_999_999, "matched": 449, "uncredited": 1, "uncertainty_ns": 2000,
+        })
+        self.assertEqual(refined["max_commit_gap_upper_bound_ns"], 4_999_999_999)
+        self.assertEqual((refined["fresh_registered"], refined["invited_registered"]), (30, 419))
+        self.assertNotIn(1, [row["slot"] for row in refined["registrations"]])
+        second["response_received_at_unix_ns"] += 1
+        failed = load.merge_reports(workers, clock=proof, receipts=receipts)
+        self.assertFalse(failed["passed"])
+        summary = load.failure_summary(failed)
+        self.assertEqual(summary["max_commit_gap_upper_bound_ns"], 5_000_000_000)
+        self.assertEqual(summary["outcomes"]["transport_error"], 1)
+        self.assertNotIn(proof["boot_id"], json.dumps(summary))
+        self.assertNotIn("usr", json.dumps(summary))
+
+    def test_database_receipts_preserve_both_edges_even_with_late_replies(self):
+        workers, proof, receipts = self.confirmed_slots()
+        for slot in [0, 1, 2, 447, 448, 449]:
+            workers[slot % 12]["attempts"][slot // 12]["response_received_at_unix_ns"] = PLAN.end_at_unix_ns
+        result = load.merge_reports(workers, clock=proof, receipts=receipts)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["registered_after_window"], 6)
+        self.assertEqual(result["commit_observation"]["uncredited"], 6)
+        self.assertEqual((result["start_bound_ns"], result["end_bound_ns"]), (6_250_000_000, 7_850_000_000))
+        self.assertEqual(load.failure_summary(result)["intervals_at_or_over_limit"], 2)
+
+    def test_reordered_confirmations_keep_the_latest_proved_lower_bound(self):
+        workers, proof, receipts = self.confirmed_slots()
+        workers[0]["attempts"][0]["response_received_at_unix_ns"] = PLAN.start_at_unix_ns + 3_100_000_000
+        result = load.merge_reports(workers, clock=proof, receipts=receipts)
+        self.assertTrue(result["passed"])
+        self.assertEqual([row["slot"] for row in result["registrations"][:3]], [1, 0, 2])
+        self.assertEqual(result["max_commit_gap_upper_bound_ns"], 2_250_000_000)
+
+    def test_missing_mismatched_and_out_of_request_receipts_are_rejected(self):
+        workers, proof, receipts = self.confirmed_slots()
+        first = receipts[0]
+        for changed in (receipts[1:], receipts + [first], [first | {"user_id": "usr"+"c"*17}] + receipts[1:],
+                        [first | {"before_commit_ns": PLAN.start_at_unix_ns}] + receipts[1:],
+                        [first | {"before_commit_ns": PLAN.start_at_unix_ns + load.SECOND}] + receipts[1:]):
+            with self.assertRaises((ValueError, load.EvidenceError)):
+                load.merge_reports(workers, clock=proof, receipts=changed)
+        workers[3]["boot_id"] = "different"
+        with self.assertRaises(load.EvidenceError):
+            load.merge_reports(workers, clock=proof, receipts=receipts)
+
     def test_failed_window_prints_only_aggregate_bounds_including_edges(self):
         reports = load_reports()
         for slot in (0, 1, 2, 90, 91, 447, 448, 449):

@@ -299,6 +299,7 @@ class Installation:
               'completed',coalesce(sum(successes),0),
               'failures',coalesce(max(failures),0),
               'failed_pass',(SELECT count(*) FROM kaname.binding_reconcile_report WHERE finished_at>=to_timestamp({start})
+                AND finished_at<=statement_timestamp() AND finished_at<to_timestamp({start+DURATION})
                 AND (failed<>0 OR deferred<>0 OR expected=0 OR examined<>expected OR converged<>expected OR witnessed<>expected)),
               'pass',(SELECT json_build_object('started',extract(epoch FROM started_at),
                   'finished',extract(epoch FROM finished_at),'expected',expected,'examined',examined,
@@ -487,11 +488,30 @@ class Installation:
         expect(initial, "Missing ready endpoints at the beginning of the window")
         topology = {"initial_pods": initial, "initial_ready_at_ns": time.time_ns()}
         deadline = time.monotonic() + DURATION + 15
+        reported_failures = attempts = 0
         while time.monotonic() < deadline:
             sample = self.sample(start)
             if len(samples) % 20 == 0:
                 print(json.dumps(sample, sort_keys=True), flush=True)
             samples.append(sample)
+            # An unsuccessful P8 is already a failed window. Capture the
+            # matching ACKs before census retention can discard the evidence,
+            # even when the client report will prevent the final evaluation.
+            if sample["failed_pass"] > reported_failures:
+                reported_failures, attempts = sample["failed_pass"], 3
+            while attempts:
+                counters = tooling("pass-failures").collect(self, start, sample)
+                print(json.dumps({"p8_failures": counters}, sort_keys=True), flush=True)
+                # Retry an unavailable or incomplete join on later snapshots.
+                # Never overwrite the failed sample or block new measurements.
+                incomplete = any(counters.get(k, 0) for k in ("unavailable", "missing", "ambiguous", "census_missing",
+                                                              "observation_missing", "attempt_missing"))
+                attempts = attempts - 1 if incomplete else 0
+                if sample["at"] < start + DURATION:
+                    break
+                # On the last snapshot no later sample can retry the query.
+                if attempts:
+                    time.sleep(0.25)
             if sample["at"] >= start + DURATION:
                 topology.update(final_pods=self.ready(3), final_ready_at_ns=time.time_ns())
                 expect(topology["final_pods"], "Missing ready endpoints at the end of the window")
@@ -673,6 +693,19 @@ def _window_measurements(load, rights, recovery, samples, benchmarks, stages, dr
     }
 
 
+def stop_census(site):
+    # DROP TRIGGER takes an exclusive lock. Retry each idempotent operation
+    # separately after the clients have left and before dropping the schema.
+    for observer in (tooling("commit-observer"), tooling("window")):
+        for attempt in range(3):
+            try:
+                observer.cleanup(site)
+                break
+            except Failed as exc:
+                if "SQLSTATE 55P03" not in str(exc) or attempt == 2:
+                    raise
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     commands = args.add_subparsers(dest="action", required=True)
@@ -691,7 +724,7 @@ def main():
     verify = commands.add_parser("verify")
     verify.add_argument("--collect-performance-diagnostics", action="store_true",
                         help="collect private window evidence before the public AA-11 growth verdict")
-    for command in ("interrupt", "restore", "start-census", "stop-census"):
+    for command in ("interrupt", "restore", "start-census", "stop-census", "registration-commits"):
         commands.add_parser(command)
     request = args.parse_args()
     site = Installation()
@@ -727,10 +760,20 @@ def main():
     elif request.action == "start-census":
         tooling("window-check").check(site)
         tooling("window").install(site)
+        tooling("commit-observer").install(site)
     elif request.action == "stop-census":
-        tooling("window").cleanup(site)
+        stop_census(site)
     elif request.action == "observe":
-        site.observe(request.start)
+        clock = tooling("commit-clock")
+        try:
+            with clock.monitor(site, request.start) as proof:
+                site.observe(request.start)
+        except clock.ClockError as exc:
+            raise Failed(str(exc)) from None
+        write(site.work / "binding-commit-clock.json", proof)
+    elif request.action == "registration-commits":
+        receipts = tooling("commit-observer").collect(site)
+        write(site.work / "binding-registration-commits.json", receipts)
     elif request.action == "interrupt":
         print("\n".join(sorted(site.interrupt())))
     elif request.action == "restore":

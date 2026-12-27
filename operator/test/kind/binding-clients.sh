@@ -105,19 +105,26 @@ binding_clients_start() {
 
 binding_clients_wait() {
   local index failed=0
-  local -a reports=()
   ((${#binding_pids[@]} == binding_worker_count)) || return 1
   for index in "${!binding_pids[@]}"; do
     if ! wait "${binding_pids[index]}"; then
       printf 'Registration worker %s failed. Its diagnostics remain private.\n' "$index" >&2
       failed=1
     fi
-    reports+=("$work/binding-worker-$index.json")
   done
   binding_pids=()
-  python3 -B "$fixtures/binding-registrations.py" merge --input "${reports[@]}" \
-    --report "$work/binding-load.json" || return 1
   ((failed == 0))
+}
+
+binding_clients_merge() {
+  local index
+  local -a reports=()
+  for ((index=0; index<binding_worker_count; index++)); do
+    reports+=("$work/binding-worker-$index.json")
+  done
+  python3 -B "$fixtures/binding-registrations.py" merge --input "${reports[@]}" \
+    --clock "$work/binding-commit-clock.json" --receipts "$work/binding-registration-commits.json" \
+    --report "$work/binding-load.json"
 }
 
 binding_clients_stop() {
@@ -126,8 +133,10 @@ binding_clients_stop() {
     kill "$pid" 2>/dev/null || true
   done
   if [[ -n $binding_client_name ]]; then
-    kn --request-timeout=20s delete pods -l "app.kubernetes.io/name=$binding_client_name" \
-      --ignore-not-found --wait=false > /dev/null || status=1
+    # Drain the test clients before removing the observers. An outstanding
+    # HTTPS request can still hold a write lock after kubectl exec stops.
+    kn --request-timeout=55s delete pods -l "app.kubernetes.io/name=$binding_client_name" \
+      --ignore-not-found --wait=true --timeout=50s > /dev/null || status=1
     kn --request-timeout=20s delete "configmap/$binding_client_name" \
       --ignore-not-found --wait=false > /dev/null || status=1
     if ((status == 0)); then binding_client_name=; fi

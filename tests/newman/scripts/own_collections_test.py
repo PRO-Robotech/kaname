@@ -431,6 +431,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "TestRecoveryPathMarkInjection_LawfulTwinIsSilent",
         "TestRecoveryPathMarkInjection_EveryDefectIsFound",
         "TestRecoveryPathMarkInjection_RegistryReadOnly",
+        "TestRecoveryPathMarkInvitationReadOnly",
         "TestLoginVerifierStaysInside"]
     cases = {}
     for line in unblock["run"].replace("\\\n", " ").splitlines():
@@ -827,6 +828,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                      "TestBindingPassScheduleReusesPrimaryDeadlineAcrossReplicas", "TestBindingPassScheduleReadDoesNotWaitForPlanner",
                      "TestBindingWorkEventPreservesFailureCooldown", "TestBindingWorkPassPreservesFailureCooldown",
                      "TestBindingDependentProgressAfterRetryExhaustion",
+                     "TestBindingPassDiagnosticsMatchPublishedAcknowledgement",
+                     "TestBindingRegistrationCommitObserver",
                      "TestBindingTimerRecordsOnlyAllowlistedErrorCategories", "TestBindingFailureObservationCategories",
                      "TestBindingTimerPartitionsStagedAttempt", "TestBindingTimerPartitionsApplyAttempt",
                      "TestBindingTimerDistinguishesLegacyAndZeroApply",
@@ -881,7 +884,15 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "binding_active stop-census || status=1" in distribution
     active = (ROOT / "operator/test/kind/binding-active.py").read_text()
     assert active.index('tooling("window-check").check(site)') < active.index('tooling("window").install(site)')
-    assert 'tooling("window").cleanup(site)' in active and 'tooling("window").collect(' in active
+    assert 'stop_census(site)' in active and 'tooling("window").collect(' in active
+    assert active.index('tooling("window").install(site)') < active.index('tooling("commit-observer").install(site)')
+    assert 'for observer in (tooling("commit-observer"), tooling("window")):' in active
+    assert 'observer.cleanup(site)' in active
+    assert 'with clock.monitor(site, request.start) as proof:' in active
+    assert distribution.index('wait "$binding_observer" || exit 1') < distribution.index(
+        'binding_active registration-commits || exit 1') < distribution.index('binding_clients_merge || exit 1')
+    clients = (ROOT / "operator/test/kind/binding-clients.sh").read_text()
+    assert '--clock "$work/binding-commit-clock.json" --receipts "$work/binding-registration-commits.json"' in clients
     publisher = (ROOT / ".github/scripts/active-active-report.py").read_text()
     assert "report.update(checked_evidence(read, metrics, rates, database, checkout))" in publisher
     assert 'cohort.check_baseline(baseline, read("binding-original-28.json")' in publisher
@@ -1350,6 +1361,8 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     ("wrong-log", "TestBindingAccountCertificateMigration/down"),
     ("wrong-log", "TestBindingStageSessionCleanup/reuse"),
     ("missing", "TestBindingStageSessionCleanup/cancel-during-reset"),
+    ("missing", "TestBindingPassDiagnosticsMatchPublishedAcknowledgement"),
+    ("missing", "TestBindingRegistrationCommitObserver/session-subtransaction"),
     ("missing", "TestReconcileAttemptsMigrationRoundTrip"),
     ("missing", "TestBindingWorkersActiveActive"),
 ])
@@ -1363,6 +1376,7 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
     cases.update({
         "TestRoleGen1EnrolledWriterPublicCreateUpdate": "verified-creation-history",
         "TestBindingStageSessionCleanup": "reuse reset-error reset-timeout cancel-during-reset commit-error early-return",
+        "TestBindingRegistrationCommitObserver": "rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async",
         "TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks":
             "one-slot two-saturated-slots cancel-saturated-slots",
         "TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch": "cluster_split_signed cluster_split_compatibility",

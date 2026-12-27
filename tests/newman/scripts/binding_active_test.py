@@ -22,6 +22,69 @@ SPEC.loader.exec_module(active)
 
 
 class BindingWaitTest(unittest.TestCase):
+    def test_both_observers_retry_only_busy_cleanup_in_dependency_order(self):
+        with mock.patch.object(active, "tooling") as tooling:
+            commit, window = mock.Mock(), mock.Mock()
+            tooling.side_effect = [commit, window]
+            busy = active.Failed("CNPG observation failed with SQLSTATE 55P03")
+            commit.cleanup.side_effect = [busy, None]
+            window.cleanup.side_effect = [busy, busy, None]
+            active.stop_census(mock.sentinel.site)
+            self.assertEqual(commit.cleanup.call_count, 2)
+            self.assertEqual(window.cleanup.call_count, 3)
+        for error, tries in [(busy, 3), (active.Failed("different observer"), 1)]:
+            with mock.patch.object(active, "tooling") as tooling, self.assertRaises(active.Failed):
+                commit, window = mock.Mock(), mock.Mock()
+                tooling.side_effect = [commit, window]
+                commit.cleanup.side_effect = error
+                active.stop_census(mock.sentinel.site)
+            self.assertEqual(commit.cleanup.call_count, tries)
+            window.cleanup.assert_not_called()
+
+    def test_final_p8_timing_diagnostics_are_bounded_and_leave_the_failed_sample_intact(self):
+        start = 1000
+        sample = {"at": start + active.DURATION, "failed_pass": 1}
+        with TemporaryDirectory() as directory, mock.patch.object(active.time, "sleep"), \
+                mock.patch.object(active.time, "time", return_value=start), \
+                mock.patch("builtins.print"), mock.patch.object(active, "tooling") as tooling:
+            site = mock.Mock(work=Path(directory))
+            site.ready.return_value = ["a", "b", "c"]
+            site.sample.return_value = sample
+            tooling.return_value.collect.return_value = {"sampled": 1, "unavailable": 1}
+            active.Installation.observe(site, start)
+            self.assertEqual(active.read(site.work / "binding-queue.json"), [sample])
+            self.assertEqual(tooling.return_value.collect.call_count, 3)
+
+    def test_observe_retries_incomplete_census_and_preserves_all_failed_samples(self):
+        start = 1000
+        samples = [{"at": start + offset, "failed_pass": failed}
+                   for offset, failed in [(0, 0), (10, 1), (20, 1), (active.DURATION, 2)]]
+        with TemporaryDirectory() as directory, mock.patch.object(active.time, "sleep"), \
+                mock.patch.object(active.time, "time", return_value=start), \
+                mock.patch("builtins.print") as emit, mock.patch.object(active, "tooling") as tooling:
+            site = mock.Mock(work=Path(directory))
+            site.ready.return_value = ["a", "b", "c"]
+            site.sample.side_effect = samples
+            diagnostics = tooling.return_value.collect
+            diagnostics.side_effect = [{"sampled": 1, "unavailable": 1}, {"sampled": 1, "matched": 1},
+                                       {"sampled": 2, "matched": 2}]
+            active.Installation.observe(site, start)
+            self.assertEqual(active.read(site.work / "binding-queue.json"), samples)
+            self.assertEqual(tooling.call_args_list, [mock.call("pass-failures")] * 3)
+            self.assertEqual(diagnostics.call_args_list,
+                             [mock.call(site, start, samples[i]) for i in (1, 2, 3)])
+            lines = [json.loads(call.args[0]) for call in emit.call_args_list]
+            self.assertEqual(lines, [samples[0], {"p8_failures": {"sampled": 1, "unavailable": 1}},
+                                     {"p8_failures": {"sampled": 1, "matched": 1}},
+                                     {"p8_failures": {"sampled": 2, "matched": 2}}])
+
+    def test_p8_cutoff_tracks_the_statement_and_excludes_the_right_edge(self):
+        site = mock.Mock()
+        active.Installation.sample(site, 1000)
+        sql, = site.query.call_args.args
+        self.assertIn("finished_at>=to_timestamp(1000)", sql)
+        self.assertIn("finished_at<=statement_timestamp() AND finished_at<to_timestamp(1900)", sql)
+
     def test_wait_for_accepts_only_a_response_before_the_deadline(self):
         for elapsed in (89.75, 90, 91):
             with self.subTest(elapsed=elapsed), mock.patch.object(active.time, "monotonic", return_value=100) as clock:

@@ -35,6 +35,8 @@ DRAIN = "binding-drained.json"
 REPLACEMENT_PROBE = "binding-probe-replacement.json"
 DELETE_PROBE = "binding-delete.json"
 QUOTA = "binding-quota.json"
+CLOCK = "binding-commit-clock.json"
+COMMITS = "binding-registration-commits.json"
 SIZES = (1, 3, 5)
 STAGES = ("1-1", "1-3", "3-5", "5-3", "3-1")
 EARLY_STAGES = ("1-1", "1-3", "3-5", "5-1")
@@ -70,14 +72,26 @@ class BindingEvidenceTest(unittest.TestCase):
         window = binding_window_test.BindingWindowTest()
         window.setUp()
         start = window.start
-        load = baseline.load | {
-            "start_at_unix_ns": start,
-            "end_at_unix_ns": window.end,
-            "registrations": [row | {
-                "post_started_at_unix_ns": start + row["post_started_at_unix_ns"],
+        clients, run = report.binding_tool("registrations"), binding_cohort_test.RUN
+        boot = "66666666-aaaa-4444-bbbb-123456789abc"
+        plan = binding_cohort_test.cohort.invitation_plan(run)
+        proof = dict(schema=1, boot_id=boot, armed_at_ns=start - 4000, checked_at_ns=window.end + 4000,
+                     before=[start - 3000, start - 2000, start - 1000],
+                     after=[window.end + 1000, window.end + 2000, window.end + 3000])
+        workers = [dict(schema=1, start_at_unix_ns=start, run_id=run, duration_seconds=900,
+                        interval_seconds=2, worker_count=12, worker_index=i, clock_drift_ns=0, boot_id=boot,
+                        source_ip=f"10.244.0.{i+1}", attempts=[]) for i in range(12)]
+        commits = []
+        for row in baseline.rows:
+            slot = row["slot"]
+            subject = plan.get(str(slot), f"usr{slot:017d}")
+            sent = start + row["post_started_at_unix_ns"]
+            workers[slot % 12]["attempts"].append(row | {
+                "user_id": subject, "outcome": "registered", "post_started_at_unix_ns": sent,
                 "response_received_at_unix_ns": start + row["response_received_at_unix_ns"],
-            } for row in baseline.rows],
-        }
+            })
+            commits.append(dict(slot=slot, user_id=subject, invited=row["invited"], before_commit_ns=sent+2000))
+        load = clients.merge_reports(workers, clock=proof, receipts=commits)
         window.load = load
         window.metrics["fresh"] = baseline.metrics["fresh"]
 
@@ -103,6 +117,7 @@ class BindingEvidenceTest(unittest.TestCase):
         database["failure_observations"] = baseline.failure_observations(0, 0)
         self.replacement_ready = start + window_data["replacement"]["ready_offset_ns"]
         self.artifacts = {
+            CLOCK: proof, COMMITS: commits, **{f"binding-worker-{i}.json": w for i, w in enumerate(workers)},
             RESULTS: metrics, LOAD: load, DATABASE: database, WINDOW: window_data, DRAIN: drained,
             "binding-window-topology.json": window.topology,
             REPLACEMENT_PROBE: {
@@ -162,7 +177,7 @@ class BindingEvidenceTest(unittest.TestCase):
             str(self.replacement_ready), str(self.replacement_ready + 5), str(window.end), str(window.end + 11),
             *five, *five.values(), window.pods[3], window.uids[3],
             trials[0]["ids"][0], trials[0]["fixture"][0][2], trials[0]["fixture"][0][3],
-            "private-label", load["registrations"][0]["user_id"], binding_drain_test.C,
+            "private-label", load["registrations"][0]["user_id"], binding_drain_test.C, boot,
         )
 
     def checked(self, artifacts):
@@ -485,10 +500,32 @@ class BindingEvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "original P8"):
             cohort.link_baseline(self.artifacts[baseline], [sample])
 
+    def test_registration_transaction_receipts_are_independently_required(self):
+        for name, change in (
+            (CLOCK, lambda p: p.update(checked_at_ns=self.artifacts[LOAD]["end_at_unix_ns"]-1)),
+            (COMMITS, lambda rows: rows.pop()),
+            (COMMITS, lambda rows: rows.append(rows[0])),
+            (COMMITS, lambda rows: rows[12].update(user_id="usr"+"z"*17)),
+            (COMMITS, lambda rows: rows[1].update(before_commit_ns=rows[1]["before_commit_ns"]+20_000)),
+            ("binding-worker-8.json", lambda r: r.update(boot_id="wrong")),
+            ("binding-worker-2.json", lambda r: r["attempts"][1].update(outcome="transport_error")),
+            (LOAD, lambda r: r["registrations"][0].update(commit_lower_bound_ns=r["start_at_unix_ns"]+5)),
+            (LOAD, lambda r: r["commit_observation"].update(matched=451)),
+        ):
+            with self.subTest(file=name):
+                modified = deepcopy(self.artifacts[name])
+                change(modified)
+                with self.assertRaises(report.EvidenceRejected):
+                    report.checked_registration_timing((self.artifacts | {name: modified}).__getitem__,
+                                                       modified if name == LOAD else self.artifacts[LOAD])
+
     def test_checked_evidence_recomputes_all_five_stages(self):
         published = self.checked(self.artifacts)
         self.assertEqual(set(published), {"topologies", "saturation", "authenticated", "throughput_authenticated",
-                                          "window", "drain", "rights_rechecks"})
+                                          "window", "drain", "rights_rechecks", "commit_observation"})
+        self.assertEqual(published["commit_observation"], {
+            "http_only_bound_ns": 2_100_000_000, "matched": 450, "uncredited": 0, "uncertainty_ns": 2000,
+        })
         self.assertEqual(published["throughput_authenticated"], [
             {"replicas": n, "ready": n, "authorized": n} for n in (1, 3, 5, 1)
         ])
