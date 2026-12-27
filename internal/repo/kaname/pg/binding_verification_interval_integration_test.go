@@ -26,11 +26,16 @@ const (
 	verificationSpool        = "CREATE TEMP TABLE kaname_binding_stage("
 	verificationCapture      = "FROM kaname.authority_binding_stage_capture_scoped_delta_v1("
 	verificationRebase       = "FROM kaname.authority_binding_stage_rebase_publication_v2("
+	creationRebaseCall       = "FROM kaname.authority_binding_stage_rebase_publication_v3("
 	verificationLocalLock    = "FROM kaname.authority_binding_local_epoch_lock_v3("
 	verificationLocalRecheck = "FROM kaname.authority_binding_local_epoch_lock_v1("
 	verificationGlobalLock   = "SELECT kaname.authority_binding_epoch_lock("
 	verificationFinalize     = "SELECT kaname.authority_binding_stage_sequence_finalize_v3("
 )
+
+func isVerificationRebase(statement string) bool {
+	return strings.Contains(statement, verificationRebase) || strings.Contains(statement, creationRebaseCall)
+}
 
 type verificationStatement struct {
 	sql    string
@@ -61,7 +66,7 @@ func (tr *verificationIntervalTrace) TraceQueryStart(ctx context.Context, _ *pgx
 		tr.censuses++
 	case strings.Contains(q.SQL, verificationCapture):
 		tr.captures = append(tr.captures, q.Args[0].([]byte))
-	case strings.Contains(q.SQL, verificationRebase):
+	case isVerificationRebase(q.SQL):
 		tr.rebases++
 		tr.rebaseVectors = append(tr.rebaseVectors, q.Args[2].([]byte))
 	case strings.Contains(q.SQL, verificationLocalLock):

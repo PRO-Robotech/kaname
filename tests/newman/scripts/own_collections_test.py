@@ -443,6 +443,15 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "late-refusal-keeps-verification-and-lease/audit-attempts",
         "another-migration-owner-connection-keeps-fence",
         "unrelated-autovacuum-allows-fence-removal",
+        "binding-suffix",
+        "binding-suffix/publication-authority",
+        "binding-suffix/publication-authority/one-step",
+        "binding-suffix/publication-authority/grouped",
+        "binding-suffix/account-authority",
+        "binding-suffix/account-authority/one-step",
+        "binding-suffix/account-authority/grouped",
+        "binding-suffix/unapplied-predecessor",
+        "binding-suffix/late-refusal-keeps-both-migrations",
     ]
     assert 'for phase in "${invitation_rollback[@]}"; do' in start
     assert 'test "$(grep -Fc -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log")" = 1' in start
@@ -723,7 +732,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                      "TestBindingObservationEvidenceIntegrity",
                      "TestBindingStageCleanupWriter", "TestBindingStageCleanupSavepoint"):
         assert expected in pg_cases
-    assert "for pass in sweep converge" in postgres["run"]
+    assert "for pass in sweep converge claimed_sweep claimed_sweep_with_account_create kind_project_ack; do" in postgres["run"]
+    assert "python3 -B -m unittest discover -s tests/newman/scripts -p pg_recovery_account_create_test.py" in postgres["run"]
     assert "--- PASS: TestBindingOriginalProjectPopulation/$pass (" in postgres["run"]
     for name in ("TestActiveActiveInventoryCoversRuntimeWiring", "TestBindingCompletionCoversOnlyCommittedRange",
                  "TestBindingStartupSharesRecentCensus", "TestBindingLocalEpochAcceptsRegistrationAtFirstLock",
@@ -886,6 +896,28 @@ BINDING_VERIFICATION_CASES = {
             profile, f"{profile}/old-consumer", f"{profile}/down-between-snapshot-and-write",
             f"{profile}/migration-waits-for-signed-transaction")),
     "TestBindingVerificationMigrationErrors": "missing-internal-function execute-revoked",
+    "TestBindingAccountCreateMigrationErrors": "missing-internal-function execute-revoked",
+    "TestBindingDeltaCapabilityBudget": "project project/exact project/one_row_short account account/exact account/one_row_short",
+    "TestBindingAccountCreateRequiresCompletedBody": "",
+    "TestBindingAccountCreateJournalContention": "table-share advisory-slot",
+    "TestBindingAccountCreateIndexDriftAtEntry": "journal pointer mirror collation opclass",
+    "TestBindingAccountCreateConcurrentJournalRead": "",
+    "TestBindingAccountCreateMigrationRoundTrip": (
+        "missing-verifier missing-index missing-primary-key renamed-primary-key unique-instead-of-primary-key "
+        "deferrable-primary-key wrong-primary-key-column disabled-trigger wrong-index-collation wrong-index-class "
+        "wrong-index-key old-publisher"),
+    "TestBindingAccountCreateMigrationWithoutJournalPrimaryKey": "",
+    "TestBindingAccountCreateMigrationWithoutReverseIndex": "parent subject pointer mirror",
+    "TestBindingProjectAccountCreateKeepsIndependentSweep": (
+        "Gen1 Gen1/deferred_owner Gen1/inline_owner FULL FULL/deferred_owner FULL/inline_owner"),
+    "TestBindingProjectBirthRequiresFreshSnapshot": (
+        "missing_history journal_share ordinary_update creator_dependency home_account_dependency "
+        "takeover_before_rebase expired_at_commit binding_metadata group_metadata group_membership creator_email_change"),
+    "TestBindingProjectBirthSharesRegistrationContinuationBudget": "registration registration_and_confirmation",
+    "TestBindingProjectPublicationWitnessByWriterContract": "gen1 full",
+    "TestBindingFullPublicationRefusesIntersectingDependencies": "same_binding shared_group",
+    "TestBindingFullPublicationMixedInterval": "",
+    "TestBindingPublicationFullMigrationRoundTrip": "C01_account_create_conflicts",
 }
 
 
@@ -1152,8 +1184,24 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
         required_binding_verification_step(mutated)
 
 
-@pytest.mark.parametrize("verdict", ["complete", "missing-parent", "missing-child", "nested-skip", "go-failed"])
-def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, verdict):
+@pytest.mark.parametrize("verdict, test_name", [
+    ("complete", None),
+    ("nested-skip", "TestBindingVerificationSharedBudget/local/extra"),
+    ("nested-skip", "TestBindingProjectAccountCreateKeepsIndependentSweep/FULL/extra"),
+    ("go-failed", None),
+    ("missing", "TestBindingVerificationSharedBudget"),
+    ("missing", "TestBindingVerificationMigrationDrift/historical-grant-option/down"),
+    ("missing", "TestBindingAccountCreateMigrationWithoutReverseIndex"),
+    ("missing", "TestBindingAccountCreateMigrationWithoutReverseIndex/mirror"),
+    ("missing", "TestBindingAccountCreateIndexDriftAtEntry/collation"),
+    ("missing", "TestBindingAccountCreateIndexDriftAtEntry/opclass"),
+    ("missing", "TestBindingDeltaCapabilityBudget/project/one_row_short"),
+    ("missing", "TestBindingProjectAccountCreateKeepsIndependentSweep/FULL/inline_owner"),
+    ("missing", "TestBindingProjectBirthSharesRegistrationContinuationBudget/registration_and_confirmation"),
+    ("missing", "TestBindingProjectPublicationWitnessByWriterContract/full"),
+    ("missing", "TestBindingFullPublicationRefusesIntersectingDependencies/shared_group"),
+])
+def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, verdict, test_name):
     step = required_binding_verification_step(own_job)
     go = tmp_path / "go"
     go.write_text(
@@ -1165,20 +1213,16 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     go.chmod(0o755)
     args = tmp_path / "args"
     output = tmp_path / "stdout"
-    missing = {
-        "missing-parent": "TestBindingVerificationSharedBudget",
-        "missing-child": "TestBindingVerificationMigrationDrift/historical-grant-option/down",
-    }.get(verdict)
     rows = []
     for parent, children in BINDING_VERIFICATION_CASES.items():
         for name in (parent, *(f"{parent}/{child}" for child in children.split())):
-            if name == missing:
+            if verdict == "missing" and name == test_name:
                 rows.append(f"    --- PASS: {name}_similar (0.00s)")
             else:
                 indent = "    " * name.count("/")
                 rows.append(f"{indent}--- PASS: {name} (0.00s)")
     if verdict == "nested-skip":
-        rows.append("        --- SKIP: TestBindingVerificationSharedBudget/local/extra (0.00s)")
+        rows.append(f"        --- SKIP: {test_name} (0.00s)")
     output.write_text("\n".join(rows) + "\n")
 
     result = subprocess.run(
@@ -1209,6 +1253,8 @@ def test_kind_requires_each_checked_transition_once(profile, action, required):
     for method in methods:
         for name in required:
             detail = "checked=1"
+            if action == "mixed-version":
+                detail = f"previous={'b' * 40} {detail}"
             if method:
                 detail = f"method={method}"
                 if name.startswith("K07"):
@@ -1217,6 +1263,13 @@ def test_kind_requires_each_checked_transition_once(profile, action, required):
     if profile == "external":
         records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] I05 Kind external invitation restore revision={sha} "
                        "method=fresh-cluster-logical new_role_oids=true activation=true project_create=true source_unchanged=true role_output_acl=true\n")
+        records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] C07 Kind external account create restore revision={sha} "
+                       "method=fresh-cluster-logical migration=20261227065800 new_role_oids=true imported=1 native=1 "
+                       "source_unchanged=true v3_ack=true\n")
+    if action == "mixed-version":
+        records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] C08 Kind cnpg mixed Account.Create revision={sha} "
+                       f"previous={'b' * 40} migration=20261227065800 ready=2 committed=2 upgrade=2 rollback=2 restored=2 "
+                       "v2_ack=true v3_ack=true\n")
 
     def check(content):
         completed = subprocess.run(

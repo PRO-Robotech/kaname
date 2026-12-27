@@ -6,7 +6,9 @@
 readonly pg_invitation_previous=02ccd5962df76ed0f7eb0f361ff7cef507199eea
 readonly pg_invitation_before=20261227060000 pg_invitation_after=20261227063000
 readonly pg_invitation_registration=20261227064500 pg_invitation_carrier=20261227065000
-readonly pg_invitation_retention=20261227065500 pg_invitation_role_output=20261227065600 pg_invitation_operation=20261227070000
+readonly pg_invitation_retention=20261227065500 pg_invitation_role_output=20261227065600
+readonly pg_invitation_binding_full=20261227065630 pg_invitation_binding_account=20261227065800
+readonly pg_invitation_operation=20261227070000
 readonly pg_invitation_authority=$((0x4b414743))
 readonly pg_invitation_commit_key=$((0x49303455))
 
@@ -16,8 +18,19 @@ pg_invitation_installation_name() {
   printf 'kaname-invitation-%s\n' "$1"
 }
 
+pg_invitation_remaining_timeout() {
+  local deadline=$1 now=${EPOCHREALTIME//[.,]/}
+  local remaining=$((deadline - now))
+  ((remaining > 0)) || return 1
+  printf '%d.%06ds\n' "$((remaining / 1000000))" "$((remaining % 1000000))"
+}
+
 pg_invitation_admin() {
-  timeout "${invitation_sql_timeout:-25s}" kubectl --context "kind-$cluster" --kubeconfig "$config" -n kaname exec "$invitation_primary" -c postgres -- \
+  local budget=${invitation_sql_timeout:-25s}
+  if [[ -n ${invitation_sql_deadline:-} ]]; then
+    budget=$(pg_invitation_remaining_timeout "$invitation_sql_deadline") || return
+  fi
+  timeout "$budget" kubectl --context "kind-$cluster" --kubeconfig "$config" -n kaname exec "$invitation_primary" -c postgres -- \
     env PGOPTIONS='-c statement_timeout=15000' psql -XqAtw -v ON_ERROR_STOP=1 -U postgres -d kaname -c "$1"
 }
 
@@ -33,8 +46,11 @@ pg_invitation_verify_versions() {
     "$pg_invitation_registration" "$pg_invitation_carrier"
   local retained="$expected"$'\n'"$pg_invitation_retention"
   local role_outputs="$retained"$'\n'"$pg_invitation_role_output"
+  local binding_full="$role_outputs"$'\n'"$pg_invitation_binding_full"
+  local binding_account="$binding_full"$'\n'"$pg_invitation_binding_account"
   [[ $tail == "$expected" || $tail == "$retained" || $tail == "$role_outputs" ||
-    $tail == "$role_outputs"$'\n'"$pg_invitation_operation" ]] || return
+    $tail == "$binding_full" || $tail == "$binding_account" ||
+    $tail == "$binding_account"$'\n'"$pg_invitation_operation" ]] || return
   [[ $versions =~ ^[1-9][0-9]*($'\n'[1-9][0-9]*)*$ &&
      $(sort -nu <<< "$versions") == "$versions" &&
      $(sed -n '159p' <<< "$versions") == 20261224020000 ]]
@@ -398,10 +414,17 @@ pg_invitation_migrate() {
 pg_invitation_down_busy() {
   # Goose quotes the failed statement before the actual pgx error. Match the
   # preflight and the error suffix so embedded RAISE text cannot pass.
-  local migration="^Error: ERROR ${2:-${pg_invitation_after}_invitation_delivery}[.]sql: failed to run SQL migration: "
-  local statement='failed to execute SQL query "DO [$]delivery_authority[$]\\n([^"\\]|\\.)*": '
-  local cause='ERROR: rollback authority protocol is busy \(SQLSTATE 55P03\)$'
-  grep -Eq "$migration$statement$cause" "$1"
+  local migration=${2:-${pg_invitation_after}_invitation_delivery}
+  local prefix="^Error: ERROR ${migration}[.]sql: failed to run SQL migration: "
+  local statement='failed to execute SQL query "DO '
+  local statement_end='\\n([^"\\]|\\.)*": ERROR: '
+  local failure="[$]delivery_authority[$]${statement_end}rollback authority protocol is busy"
+  # The order guard also sees registrations queued before they take the root.
+  # That refusal cannot substitute for the forced root-barrier witness.
+  if [[ ${3:-} == released && $migration == "${pg_invitation_registration}_registration_order" ]]; then
+    failure+="|[$]registration_order_down[$]${statement_end}registration authority is busy"
+  fi
+  grep -Eq "$prefix$statement($failure) \(SQLSTATE 55P03\)$" "$1"
 }
 
 pg_invitation_preserved() {
@@ -418,7 +441,8 @@ pg_invitation_preserved() {
 pg_invitation_report_down_failure() {
   local phase=$1 status=$2 code category
   case "$phase" in
-    "$pg_invitation_before"|"$pg_invitation_after"|"$pg_invitation_registration"|"$pg_invitation_carrier"|"$pg_invitation_retention"|"$pg_invitation_role_output"|"$pg_invitation_operation") ;;
+    "$pg_invitation_before"|"$pg_invitation_after"|"$pg_invitation_registration"|"$pg_invitation_carrier"|"$pg_invitation_retention"|"$pg_invitation_role_output"|\
+    "$pg_invitation_binding_full"|"$pg_invitation_binding_account"|"$pg_invitation_operation") ;;
     *) return 1 ;;
   esac
   case "$status" in
@@ -476,14 +500,56 @@ pg_invitation_down_step() {
   pg_invitation_preserved "$history" "$current_catalog" "$registration" "$carrier" "$retention_state" "$role_outputs" || return
   pg_invitation_release busy || return
 
-  if pg_invitation_migrate down "$target" 20s; then
-    pg_invitation_initializer "$product_image" "$pg_lock_key" false &&
-      pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
-  else
-    status=$?
-    pg_invitation_report_down_failure "$target" "$status"
-    return "$status"
-  fi
+  # INIT holds the initializer while existing processes can still enter
+  # authority. Use one 20-second deadline for Down and all retry observations.
+  local deadline=$((${EPOCHREALTIME//[.,]/} + 20000000)) budget
+  while budget=$(pg_invitation_remaining_timeout "$deadline"); do
+    if pg_invitation_migrate down "$target" "$budget"; then
+      pg_invitation_initializer "$product_image" "$pg_lock_key" false &&
+        pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
+      return
+    else
+      status=$?
+    fi
+    if [[ $status != 1 ]] || ! pg_invitation_down_busy "$invitation_dir/down.log" "$migration" released; then
+      break
+    fi
+    if ! invitation_sql_deadline=$deadline pg_invitation_preserved \
+      "$history" "$current_catalog" "$registration" "$carrier" "$retention_state" "$role_outputs" ||
+      ! invitation_sql_deadline=$deadline pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true; then
+      printf 'Invitation Down phase=%s failure=retry_state_unverified\n' "${target: -6}" >&2
+      return 1
+    fi
+  done
+  pg_invitation_report_down_failure "$target" "$status"
+  return "$status"
+}
+
+# Return through every applied boundary above role output. Each transition
+# keeps the exact prefix from the original ledger, including row IDs and stamps.
+pg_invitation_down_suffix() {
+  local versions=$1 original_history=$2 registration=$3 carrier=$4 role_outputs=$5 operation_busy_target=$6
+  local history=$original_history version target migration busy_target
+  while (( ${versions##*$'\n'} > pg_invitation_role_output )); do
+    version=${versions##*$'\n'}
+    versions=${versions%$'\n'*}
+    target=${versions##*$'\n'}
+    busy_target=$target
+    case "$version" in
+      "$pg_invitation_operation")
+        migration=operation_execution
+        busy_target=$operation_busy_target ;;
+      "$pg_invitation_binding_account") migration=binding_account_create_delta ;;
+      "$pg_invitation_binding_full") migration=binding_publication_full ;;
+      *) return 1 ;;
+    esac
+    pg_invitation_down_step "${version}_$migration" "$target" "$history" \
+      "$registration" "$carrier" "$busy_target" current "$role_outputs" || return
+    pg_invitation_applied "$versions" || return
+    history=$(jq -ce --argjson version "$target" 'map(select(.version_id <= $version))' <<< "$original_history") || return
+    pg_invitation_preserved "$history" "$current_catalog" "$registration" "$carrier" current "$role_outputs" || return
+    test "$(pg_invitation_identity)" = "$identity" || return
+  done
 }
 
 pg_invitation_up_canceled() {
@@ -1153,13 +1219,9 @@ pg_verify_invitation_upgrade() (
   kn patch "kanameinstallation/$pg_invitation_name" --type=merge -p '{"spec":{"restartToken":"invitation-before-down"}}' >/dev/null
   pg_wait 90 'the current initializer attempting to take INIT' pg_invitation_initializer "$product_image" "$pg_lock_key" false
 
-  if [[ $current_schema == "$pg_invitation_operation" ]]; then
-    pg_invitation_down_step "${pg_invitation_operation}_operation_execution" "$pg_invitation_role_output" \
-      "$current_history" "$current_registration" "$current_carrier" "$pg_invitation_before" current "$current_role_outputs"
-    pg_invitation_applied "$role_output_versions"
-    pg_invitation_preserved "$role_output_history" "$current_catalog" "$current_registration" "$current_carrier" current "$current_role_outputs"
-  fi
   if (( current_schema >= pg_invitation_role_output )); then
+    pg_invitation_down_suffix "$current_versions" "$current_history" "$current_registration" \
+      "$current_carrier" "$current_role_outputs" "$pg_invitation_before"
     pg_invitation_down_step "${pg_invitation_role_output}_role_output_reservation" "$pg_invitation_retention" \
       "$role_output_history" "$current_registration" "$current_carrier" "$pg_invitation_retention" current "$current_role_outputs"
     pg_invitation_applied "$retention_versions"

@@ -25,6 +25,7 @@ const (
 	bindingPublicationDeltaMark   = "kaname.authority_binding_stage_mark_publication_v1(text,jsonb,integer,integer)"
 	bindingPublicationDeltaRebase = "kaname.authority_binding_stage_rebase_publication_v1(text,text[],jsonb,bigint,uuid,integer,integer)"
 	bindingVerificationRebase     = "kaname.authority_binding_stage_rebase_publication_v2(text,text[],jsonb,bigint,uuid,integer,integer)"
+	bindingProjectCreationRebase  = "kaname.authority_binding_stage_rebase_publication_v3(text,text[],jsonb,bigint,uuid,integer,integer)"
 )
 
 func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Context, scope domain.Scope) error {
@@ -50,9 +51,15 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
 	default:
 		return nil
 	}
+	// Count each catalog candidate even when it is absent. Both scopes
+	// check scoped capture and rebase, publication mark and rebase, and verification rebase.
 	catalogRows := 5
+	var creationRebase string
 	if needsFollowOn {
-		catalogRows++ // The project also checks its legacy capture entry.
+		// Legacy capture, require-follow-on, creation rebase, both producers,
+		// the trigger, the journal, and four indexes.
+		catalogRows += 11
+		creationRebase = bindingProjectCreationRebase
 	}
 	if err := chargeNativePolicyBudget(s.parents.source.budget, catalogRows, 1); err != nil {
 		return err
@@ -61,14 +68,75 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
 	const publicationMarkBody = "ecbd890ecf412d554d670bb2aa2e583b9659098cbbf383001927f984385b7677"
 	const publicationRebaseBody = "8b83269d743b02b473b5e7df4aefe54d1fdbb35bd684f5948ee0c97636ce4daf"
 	const verificationBody = "e2f6166a8538da0fd7eb61dc7fe2c09a8e3b99428c3f53a18dd1083097ce43e2"
-	var legacy, scoped, rebaseReady, publication, installed, verified bool
+	const creationBody = "c451a12ad4b65ba9a9470a8c922ae65a802fb3ee03a1f9822c61118e65dd7ab9"
+	var legacy, scoped, rebaseReady, publication, installed, verified, creationInstalled, creationVerified bool
+	const creationProducer = "361b43bf39d689a60f7a1ed460637eaac363d26243ac81bec613455253bd7d6d"
+	var creationConsistent bool
 	if err := s.parents.tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE signature=$1)=1,
       count(*) FILTER (WHERE signature=$5)=1, count(*) FILTER (WHERE signature=$3)=1 AND (NOT $7::boolean
       OR pg_catalog.to_regprocedure('kaname.authority_binding_require_follow_on_v1(text,bigint,uuid)') IS NOT NULL),
       count(*) FILTER (WHERE signature IN ($8,$10))=2,
-      pg_catalog.to_regprocedure($12) IS NOT NULL, count(*) FILTER (WHERE signature=$12)=1
+      pg_catalog.to_regprocedure($12) IS NOT NULL, count(*) FILTER (WHERE signature=$12)=1,
+      pg_catalog.to_regprocedure(nullif($14::text,'')) IS NOT NULL, count(*) FILTER (WHERE signature=$14)=1,
+      CASE WHEN $14::text='' THEN true ELSE
+        (SELECT CASE WHEN pg_catalog.to_regprocedure($14) IS NULL THEN count(*)=0
+                     ELSE count(*)=7 AND bool_and(valid IS TRUE) END
+         FROM (
+           SELECT c.relkind='r' AND c.relpersistence='p' AS valid
+           FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace ns ON ns.oid=c.relnamespace
+           WHERE ns.nspname='kaname_reconcile' AND c.relname='binding_account_create_delta'
+           UNION ALL
+           SELECT c.relkind='i' AND am.amname='btree' AND i.indisvalid AND i.indisready AND i.indislive
+               AND i.indexprs IS NULL AND i.indpred IS NULL AND i.indnkeyatts=i.indnatts
+               AND CASE WHEN w.index_name='binding_account_create_delta_pkey'
+                     THEN i.indisprimary AND i.indisunique AND i.indimmediate
+                       AND EXISTS (SELECT FROM pg_catalog.pg_constraint k
+                                   WHERE k.conindid=i.indexrelid AND k.conrelid=i.indrelid AND k.conname=c.relname
+                                     AND k.contype='p' AND NOT k.condeferrable AND k.convalidated)
+                     ELSE NOT i.indisunique END
+               AND parent.relnamespace=ns.oid AND parent.relname=w.relation
+               AND w.keys=ARRAY(SELECT a.attname::text FROM pg_catalog.unnest(i.indkey) WITH ORDINALITY AS k(attnum,n)
+                                JOIN pg_catalog.pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.attnum
+                                JOIN pg_catalog.pg_opclass op ON op.oid=i.indclass[k.n::integer-1]
+                                WHERE NOT a.attisdropped AND a.attcollation=i.indcollation[k.n::integer-1]
+                                  AND op.opcdefault AND op.opcmethod=c.relam AND op.opcintype=a.atttypid
+                                ORDER BY k.n)
+           FROM (VALUES
+              ('kaname_reconcile','binding_account_create_delta_pkey','binding_account_create_delta',ARRAY['slot']),
+              ('kaname_reconcile','binding_account_create_delta_xid','binding_account_create_delta',ARRAY['generation','event_xid']),
+              ('kaname','binding_account_create_pointer_subject','resource_registration_pointer',ARRAY['subject']),
+              ('kaname','binding_account_create_mirror_parent','resource_mirror',ARRAY['parent_account_id'])
+           ) AS w(schema_name,index_name,relation,keys)
+           JOIN pg_catalog.pg_namespace ns ON ns.nspname=w.schema_name
+           JOIN pg_catalog.pg_class c ON c.relnamespace=ns.oid AND c.relname=w.index_name
+           LEFT JOIN pg_catalog.pg_index i ON i.indexrelid=c.oid
+           LEFT JOIN pg_catalog.pg_class parent ON parent.oid=i.indrelid
+           LEFT JOIN pg_catalog.pg_am am ON am.oid=c.relam
+           UNION ALL
+           SELECT p.proowner=n.nspowner AND p.prosecdef AND p.prorettype='trigger'::regtype
+              AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=$16
+           FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+           WHERE p.oid=pg_catalog.to_regprocedure('kaname._authority_binding_record_account_create_v1()')
+           UNION ALL
+           SELECT t.tgtype=5 AND t.tgenabled='A' AND t.tgdeferrable AND t.tginitdeferred AND t.tgqual IS NULL
+              AND t.tgfoid=pg_catalog.to_regprocedure('kaname._authority_binding_record_account_create_v1()')
+           FROM pg_catalog.pg_trigger t
+           WHERE t.tgrelid='kaname.authority_binding_epoch'::regclass AND t.tgname='binding_account_create_delta'
+         ) AS parts)
+        AND (pg_catalog.to_regprocedure($14) IS NULL OR EXISTS (
+          SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+          WHERE p.proowner=n.nspowner AND p.oid=pg_catalog.to_regprocedure('kaname._authority_binding_record_publication_delta_v1(text,text[],jsonb,jsonb)')
+          AND p.prolang=(SELECT oid FROM pg_catalog.pg_language WHERE lanname='plpgsql')
+          AND p.prokind='f' AND NOT p.prosecdef AND p.provolatile='v' AND p.proparallel='u'
+          AND NOT (p.proretset OR p.proisstrict OR p.proleakproof)
+          AND p.prorettype='void'::regtype AND p.pronargdefaults=0 AND p.provariadic=0
+          AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+          AND NOT EXISTS(SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a WHERE a.grantee<>p.proowner)
+          AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')='51be21134ae3495c5f5ceb4697fc5eb82f58b8bac8e5678c4d5ce498444274c5'
+        ))
+      END
     FROM (VALUES (nullif($1::text,''),$2::text),($3::text,$4::text),($5::text,$6::text),
-       ($8::text,$9::text),($10::text,$11::text),($12::text,$13::text)) expected(signature,body_sha)
+       ($8::text,$9::text),($10::text,$11::text),($12::text,$13::text),(nullif($14::text,''),$15::text)) expected(signature,body_sha)
     JOIN pg_catalog.pg_proc p ON p.oid=pg_catalog.to_regprocedure(expected.signature)
     JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
     WHERE p.proowner=n.nspowner AND p.prokind='f' AND p.prosecdef AND p.provolatile='v'
@@ -78,8 +146,8 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
       AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=expected.body_sha`,
 		legacyCapture, legacyCaptureBody, rebase, rebaseBody, bindingScopedDeltaCapture, scopedCaptureBody, needsFollowOn,
 		bindingPublicationDeltaMark, publicationMarkBody, bindingPublicationDeltaRebase, publicationRebaseBody,
-		bindingVerificationRebase, verificationBody).
-		Scan(&legacy, &scoped, &rebaseReady, &publication, &installed, &verified); err != nil {
+		bindingVerificationRebase, verificationBody, creationRebase, creationBody, creationProducer).
+		Scan(&legacy, &scoped, &rebaseReady, &publication, &installed, &verified, &creationInstalled, &creationVerified, &creationConsistent); err != nil {
 		return err
 	}
 	// An older schema may lack v2. An installed but unusable verifier
@@ -88,6 +156,12 @@ func (s *bindingSequenceCapture) findRegistrationDeltaCapability(ctx context.Con
 	if installed && !(verified && scoped && rebaseReady && publication) {
 		return kaname.ErrSourceUnconfirmed
 	}
+	// A partial installation must not silently choose an earlier verifier.
+	// When present, the SQL owner rechecks the producer under the DDL lock.
+	if !creationConsistent || (creationInstalled && !(creationVerified && verified)) {
+		return kaname.ErrSourceUnconfirmed
+	}
+	s.projectCreationDeltaReady = creationVerified
 	s.verificationDeltaReady = verified
 	s.registrationDeltaCapable = legacy && rebaseReady
 	s.registrationDeltaScoped = scoped && rebaseReady
@@ -150,6 +224,14 @@ func (s *bindingSequenceCapture) rebaseRegistrationDelta(ctx context.Context, tx
 	var rows, reads int
 	var err error
 	switch {
+	case s.projectCreationDeltaReady:
+		verifier = "v3"
+		err = s.queryOptionalBindingDelta(ctx, tx, bindingProjectCreationRebase, func(run pgx.Tx) error {
+			return run.QueryRow(ctx, `SELECT epochs,logical_rows,logical_reads
+    FROM kaname.authority_binding_stage_rebase_publication_v3($1,$2::text[],$3::jsonb,$4,$5::uuid,$6,$7)`,
+				string(s.binding), s.registrationDeltaAccounts, epochs, claim.Generation, claim.Token,
+				budget.RemainingRows(), budget.RemainingReads()).Scan(&refreshed, &rows, &reads)
+		})
 	case s.verificationDeltaReady:
 		verifier = "v2"
 		err = s.queryOptionalBindingDelta(ctx, tx, bindingVerificationRebase, func(run pgx.Tx) error {

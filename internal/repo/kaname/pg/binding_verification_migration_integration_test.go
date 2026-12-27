@@ -450,6 +450,7 @@ type bindingVerificationMigrationTrace struct {
 	localNew     atomic.Int32
 	globalOld    atomic.Int32
 	globalNew    atomic.Int32
+	globalV3     atomic.Int32
 	missing      atomic.Int32
 }
 
@@ -457,6 +458,8 @@ func (trace *bindingVerificationMigrationTrace) TraceQueryStart(ctx context.Cont
 	switch {
 	case strings.Contains(q.SQL, bindingVerificationLocalCall):
 		trace.localNew.Add(1)
+	case strings.Contains(q.SQL, creationRebaseCall):
+		trace.globalV3.Add(1)
 	case strings.Contains(q.SQL, bindingVerificationGlobalCall):
 		trace.globalNew.Add(1)
 		if trace.legacy && trace.globalNew.Load() == 1 {
@@ -691,7 +694,36 @@ func TestBindingVerificationMigrationErrors(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL 16")
 	}
-	r := writerProtocolRig(t)
+	// The latest schema uses v3 for this project. Keep the v2 errors on
+	// their own migration boundary so the injected failure is exercised.
+	checkBindingVerifierErrors(t, writerProtocolRig(t, bindingVerificationMigration(t)), bindingVerificationGlobal)
+}
+
+func TestBindingAccountCreateMigrationErrors(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL 16")
+	}
+	checkBindingVerifierErrors(t, writerProtocolRig(t), bindingAccountCreateVerifier)
+}
+
+func checkBindingVerifierErrors(t *testing.T, r protocolRig, signature string) {
+	t.Helper()
+	checkEntry := func(t *testing.T, trace *bindingVerificationMigrationTrace) {
+		t.Helper()
+		require.Zero(t, trace.missing.Load())
+		require.Zero(t, trace.globalOld.Load())
+		require.EqualValues(t, 1, trace.stages.Load())
+		switch signature {
+		case bindingVerificationGlobal:
+			require.EqualValues(t, 1, trace.globalNew.Load())
+			require.Zero(t, trace.globalV3.Load())
+		case bindingAccountCreateVerifier:
+			require.EqualValues(t, 1, trace.globalV3.Load())
+			require.Zero(t, trace.globalNew.Load())
+		default:
+			t.Fatal("unexpected project verifier")
+		}
+	}
 	target := seedBindingPublicationTarget(t, r, r.a, "verification_errors", "project")
 	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
 	r = bindingFunctionalRequestRig(t, r, context.WithoutCancel(r.ctx))
@@ -705,22 +737,19 @@ func TestBindingVerificationMigrationErrors(t *testing.T) {
 	const entry = "SELECT kaname.authority_protocol_enter_typed_v"
 
 	if !t.Run("missing-internal-function", func(t *testing.T) {
-		original := userUnblockUpgradeBody(t, r, bindingVerificationGlobal)
+		original := userUnblockUpgradeBody(t, r, signature)
 		sweep := startBindingVerificationSweep(t, r, claim, false, false, entry)
 		// The RR capability check has already accepted the original entry.
 		// Change its body before the signed RC transaction enters.
 		const broken = "BEGIN PERFORM kaname.binding_verification_test_missing_dependency(); END;"
-		userUnblockUpgradeSetBody(t, r, bindingVerificationGlobal, broken)
-		defer userUnblockUpgradeSetBody(t, r, bindingVerificationGlobal, original)
-		require.Equal(t, broken, userUnblockUpgradeBody(t, r, bindingVerificationGlobal))
+		userUnblockUpgradeSetBody(t, r, signature, broken)
+		defer userUnblockUpgradeSetBody(t, r, signature, original)
+		require.Equal(t, broken, userUnblockUpgradeBody(t, r, signature))
 		sweep.trace.releaseStage()
 		failure := bindingVerificationSQLState(t, <-sweep.result, "42883")
 		require.NotEmpty(t, failure.Where, "error originated inside the existing SQL routine")
 		require.Contains(t, failure.Message, "binding_verification_test_missing_dependency")
-		require.EqualValues(t, 1, sweep.trace.globalNew.Load())
-		require.Zero(t, sweep.trace.missing.Load())
-		require.Zero(t, sweep.trace.globalOld.Load())
-		require.EqualValues(t, 1, sweep.trace.stages.Load())
+		checkEntry(t, sweep.trace)
 		require.Equal(t, baseline, bindingVerificationPreserved(t, r, claim))
 		t.Log("preserved internal SQLSTATE 42883 without retrying the old entry")
 	}) {
@@ -729,21 +758,18 @@ func TestBindingVerificationMigrationErrors(t *testing.T) {
 
 	if !t.Run("execute-revoked", func(t *testing.T) {
 		sweep := startBindingVerificationSweep(t, r, claim, false, false, entry)
-		_, err := r.admin.Exec(r.ctx, "REVOKE EXECUTE ON FUNCTION "+bindingVerificationGlobal+" FROM PUBLIC")
+		_, err := r.admin.Exec(r.ctx, "REVOKE EXECUTE ON FUNCTION "+signature+" FROM PUBLIC")
 		require.NoError(t, err)
 		defer func() {
-			_, err := r.admin.Exec(r.ctx, "GRANT EXECUTE ON FUNCTION "+bindingVerificationGlobal+" TO PUBLIC")
+			_, err := r.admin.Exec(r.ctx, "GRANT EXECUTE ON FUNCTION "+signature+" TO PUBLIC")
 			require.NoError(t, err)
 		}()
 		var allowed bool
-		require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT has_function_privilege(current_user,$1,'EXECUTE')`, bindingVerificationGlobal).Scan(&allowed))
+		require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT has_function_privilege(current_user,$1,'EXECUTE')`, signature).Scan(&allowed))
 		require.False(t, allowed)
 		sweep.trace.releaseStage()
 		bindingVerificationSQLState(t, <-sweep.result, "42501")
-		require.EqualValues(t, 1, sweep.trace.globalNew.Load())
-		require.Zero(t, sweep.trace.missing.Load())
-		require.Zero(t, sweep.trace.globalOld.Load())
-		require.EqualValues(t, 1, sweep.trace.stages.Load())
+		checkEntry(t, sweep.trace)
 		require.Equal(t, baseline, bindingVerificationPreserved(t, r, claim))
 		t.Log("preserved EXECUTE denial SQLSTATE 42501 without retrying the old entry")
 	}) {
@@ -758,8 +784,12 @@ func TestBindingVerificationMigrationErrors(t *testing.T) {
 	retry := startBindingVerificationSweep(t, r, claim, false, false, "")
 	require.NoError(t, <-retry.result)
 	expected := "v2"
+	if signature == bindingAccountCreateVerifier {
+		expected = "v3"
+	}
 	require.Len(t, claim.Observation.Attempts, 1)
 	require.Equal(t, expected, claim.Observation.Attempts[0].ProjectVerifier)
+	checkEntry(t, retry.trace)
 	require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, claim.ID, "user:"+target.user, "v_get", "project:"+string(target.project)))
 	ack, err := queue.FinishBinding(r.ctx, claim, seed.BindingConvergeOutcomeConverged)
 	require.NoError(t, err)

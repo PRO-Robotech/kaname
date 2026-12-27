@@ -31,19 +31,30 @@ migration_error="Error: ERROR ${pg_invitation_after}_invitation_delivery.sql: fa
 busy_query='failed to execute SQL query "DO $delivery_authority$\nBEGIN\nRAISE EXCEPTION '\''rollback authority protocol is busy'\'' USING ERRCODE='\''55P03'\'';\nEND\n$delivery_authority$;":'
 busy_cause='ERROR: rollback authority protocol is busy (SQLSTATE 55P03)'
 pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query $busy_cause"
-registration_error="Error: ERROR ${pg_invitation_registration}_registration_order.sql: failed to run SQL migration:"
-pg_invitation_down_busy /dev/stdin "${pg_invitation_registration}_registration_order" <<< "$registration_error $busy_query $busy_cause"
-expect_failure pg_invitation_down_busy /dev/stdin "${pg_invitation_registration}_registration_order" <<< "$migration_error $busy_query $busy_cause"
+registration_migration="${pg_invitation_registration}_registration_order"
+registration_error="Error: ERROR $registration_migration.sql: failed to run SQL migration:"
+pg_invitation_down_busy /dev/stdin "$registration_migration" <<< "$registration_error $busy_query $busy_cause"
+expect_failure pg_invitation_down_busy /dev/stdin "$registration_migration" <<< "$migration_error $busy_query $busy_cause"
 expect_failure pg_invitation_down_busy /dev/stdin <<< "$registration_error $busy_query $busy_cause"
 expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query ERROR: wrong predecessor (SQLSTATE 55000)"
 expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query ERROR: could not obtain lock on relation (SQLSTATE 55P03)"
 expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query ERROR: rollback authority protocol is busy (SQLSTATE 55000)"
 expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error $busy_query ERROR: other lock refusal\": $busy_cause"
 expect_failure pg_invitation_down_busy /dev/stdin <<< "$migration_error ${busy_query//delivery_authority/other} $busy_cause"
+registration_query=${busy_query//delivery_authority/registration_order_down}
+registration_query=${registration_query//rollback authority protocol is busy/registration authority is busy}
+registration_cause='ERROR: registration authority is busy (SQLSTATE 55P03)'
+registration_refusal="$registration_error $registration_query $registration_cause"
+pg_invitation_down_busy /dev/stdin "$registration_migration" released <<< "$registration_refusal"
+expect_failure pg_invitation_down_busy /dev/stdin "$registration_migration" <<< "$registration_refusal"
+expect_failure pg_invitation_down_busy /dev/stdin "$registration_migration" released <<< "$registration_error $busy_query $registration_cause"
+expect_failure pg_invitation_down_busy /dev/stdin "$registration_migration" released <<< "$registration_error $registration_query $busy_cause"
+expect_failure pg_invitation_down_busy /dev/stdin "$registration_migration" released <<< "${registration_refusal%55P03)*}55000)"
 carrier_migration=20261227065000_registration_carrier
 carrier_error="Error: ERROR $carrier_migration.sql: failed to run SQL migration:"
 pg_invitation_down_busy /dev/stdin "$carrier_migration" <<< "$carrier_error $busy_query $busy_cause"
 expect_failure pg_invitation_down_busy /dev/stdin "$carrier_migration" <<< "$registration_error $busy_query $busy_cause"
+expect_failure pg_invitation_down_busy /dev/stdin "$carrier_migration" released <<< "$carrier_error $registration_query $registration_cause"
 retention_migration="${pg_invitation_retention}_bearer_letter_retention"
 retention_error="Error: ERROR $retention_migration.sql: failed to run SQL migration:"
 role_output_migration="${pg_invitation_role_output}_role_output_reservation"
@@ -64,31 +75,84 @@ expect_failure pg_invitation_down_busy /dev/stdin "$operation_migration" <<< "$r
   product_image=current
   pg_lock_key=100
   pg_lock_namespace=200
-  call_count=0
+  # The fixture advances the clock only while a command or observation runs.
+  unset EPOCHREALTIME
+  retry_preserved=true
+  retry_init_held=true
+  retry_status=0
+  retry_error=''
   pg_invitation_lock_start() { [[ $* == "busy 0 $pg_invitation_authority" ]]; }
-  pg_wait() { [[ $1 == 20 && $3 == pg_invitation_lock_state ]]; }
-  pg_invitation_lock_state() { [[ $* == "busy 0 $pg_invitation_authority true" || $* == 'init 100 200 true' ]]; }
-  pg_invitation_preserved() { [[ $* == "ledger invite registration carrier $expected_retention $expected_role_output" ]]; }
-  pg_invitation_release() { [[ $1 == busy ]]; }
-  pg_invitation_initializer() { [[ $* == 'current 100 false' ]]; }
+  pg_wait() {
+    [[ $1 == 20 && $3 == pg_invitation_lock_state ]] && "${@:3}"
+  }
+  pg_invitation_lock_state() {
+    if [[ $1 == busy ]]; then
+      [[ $busy_released == false && $* == "busy 0 $pg_invitation_authority true" ]]
+      return
+    fi
+    [[ $* == 'init 100 200 true' && $busy_released == true ]] || return 1
+    if [[ -n ${invitation_sql_deadline:-} ]]; then
+      [[ $invitation_sql_deadline == 1700000020000000 && $retry_init_held == true ]] || return 1
+      retry_init_checked=true
+    fi
+  }
+  pg_invitation_preserved() {
+    [[ $* == "ledger invite registration carrier $expected_retention $expected_role_output" ]] || return 1
+    preserved_count=$((preserved_count + 1))
+    [[ $busy_released == true ]] || return 0
+    [[ ${invitation_sql_deadline:-} == 1700000020000000 && $retry_preserved == true ]] || return 1
+    if ((call_count == 2)); then
+      EPOCHREALTIME=1700000005.000000
+    else
+      EPOCHREALTIME=1700000020.000000
+    fi
+  }
+  pg_invitation_release() {
+    [[ $1 == busy && $call_count == 1 && $preserved_count == 1 ]] || return 1
+    busy_released=true
+  }
+  pg_invitation_initializer() {
+    [[ $* == 'current 100 false' && $busy_released == true ]] || return 1
+    initializer_checked=true
+  }
   pg_invitation_migrate() {
     call_count=$((call_count + 1))
-    if [[ $call_count == 1 ]]; then
-      [[ $* == "down $busy_target 20s" ]] || return 99
-      printf '%s\n' "$busy_error $busy_query $busy_cause" > "$invitation_dir/down.log"
-      return 1
-    fi
-    [[ $call_count == 2 && $* == "down $down_target 20s" ]] || return 99
-    printf '%s\n' "$down_error" > "$invitation_dir/down.log"
-    return "$down_status"
+    case "$call_count" in
+      1)
+        [[ $* == "down $busy_target 20s" && $busy_released == false ]] || return 99
+        printf '%s\n' "${forced_error:-$busy_error $busy_query $busy_cause}" > "$invitation_dir/down.log"
+        return 1 ;;
+      2)
+        [[ $* == "down $down_target 20.000000s" && $busy_released == true ]] || return 99
+        EPOCHREALTIME=1700000003.000000
+        printf '%s\n' "$down_error" > "$invitation_dir/down.log"
+        return "$down_status" ;;
+      3)
+        [[ $* == "down $down_target 15.000000s" && $retry_init_checked == true && $preserved_count == 2 ]] || return 99
+        EPOCHREALTIME=1700000008.000000
+        printf '%s\n' "$retry_error" > "$invitation_dir/down.log"
+        return "$retry_status" ;;
+      *) return 99 ;;
+    esac
   }
 
   check_down() {
-    local expected_status=$1 diagnostic=$2 status=0
+    local expected_status=$1 diagnostic=$2 expected_calls=${3:-2} expected_preserved=${4:-1} status=0
     call_count=0
+    preserved_count=0
+    busy_released=false
+    retry_init_checked=false
+    initializer_checked=false
+    EPOCHREALTIME=1700000000.000000
     pg_invitation_down_step "$down_migration" "$down_target" ledger registration carrier "$busy_target" "$expected_retention" "$expected_role_output" \
       2> "$invitation_dir/diagnostic" || status=$?
-    [[ $status == "$expected_status" && $call_count == 2 && $(cat "$invitation_dir/diagnostic") == "$diagnostic" ]]
+    [[ $status == "$expected_status" && $call_count == "$expected_calls" && $preserved_count == "$expected_preserved" &&
+      $(cat "$invitation_dir/diagnostic") == "$diagnostic" ]] || return 1
+    if [[ $expected_status == 0 ]]; then
+      [[ $initializer_checked == true ]]
+    else
+      [[ $initializer_checked == false ]]
+    fi
   }
 
   expected_retention=current expected_role_output=role-snapshot busy_target=$pg_invitation_before
@@ -110,6 +174,16 @@ expect_failure pg_invitation_down_busy /dev/stdin "$operation_migration" <<< "$r
   down_status=1 down_error='Error: private test identifier (SQLSTATE 55P03)'
   check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03'
   down_error="$carrier_error $busy_query $busy_cause"
+  check_down 0 '' 3 2
+  retry_preserved=false
+  check_down 1 'Invitation Down phase=064500 failure=retry_state_unverified' 2 2
+  retry_preserved=true retry_init_held=false
+  check_down 1 'Invitation Down phase=064500 failure=retry_state_unverified' 2 2
+  retry_init_held=true
+  retry_status=1 retry_error=$down_error
+  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03_authority' 3 3
+  retry_status=0 retry_error=''
+  down_error="$registration_error $busy_query $busy_cause"
   check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03_authority'
   down_error='Error: ERROR: could not obtain lock on relation "private test relation" (SQLSTATE 55P03)'
   check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03_relation'
@@ -125,7 +199,31 @@ expect_failure pg_invitation_down_busy /dev/stdin "$operation_migration" <<< "$r
   check_down 1 'Invitation Down phase=064500 failure=cli_or_transport'
   down_status=124 down_error='private test timeout'
   check_down 124 'Invitation Down phase=064500 failure=timeout_or_killed'
+  down_error="$carrier_error $busy_query $busy_cause"
+  check_down 124 'Invitation Down phase=064500 failure=timeout_or_killed'
+  down_migration=$registration_migration busy_error=$registration_error down_target=$pg_invitation_after
+  busy_target=$pg_invitation_before down_status=1 down_error=$registration_refusal
+  check_down 0 '' 3 2
+  forced_error=$registration_refusal
+  check_down 1 'Invitation Down phase=064500 failure=sqlstate_55P03_authority' 1 0
   expect_failure pg_invitation_report_down_failure private-identifier 1
+)
+
+(
+  unset EPOCHREALTIME
+  EPOCHREALTIME=1700000003.250000
+  cluster=fixture config=fixture invitation_primary=fixture
+  timeout_calls=0
+  timeout() {
+    timeout_calls=$((timeout_calls + 1))
+    [[ $1 == "$expected_timeout" && $2 == kubectl ]]
+  }
+  expected_timeout=25s
+  pg_invitation_admin 'SELECT true;'
+  expected_timeout=16.750000s
+  invitation_sql_deadline=1700000020000000 pg_invitation_admin 'SELECT true;'
+  invitation_sql_deadline=1700000003250000 expect_failure pg_invitation_admin 'SELECT true;'
+  test "$timeout_calls" = 2
 )
 
 (
@@ -292,7 +390,16 @@ retention_versions="$versions"$'\n'"$pg_invitation_retention"
 pg_invitation_verify_versions "$retention_versions"
 role_output_versions="$retention_versions"$'\n'"$pg_invitation_role_output"
 pg_invitation_verify_versions "$role_output_versions"
-pg_invitation_verify_versions "$role_output_versions"$'\n'"$pg_invitation_operation"
+binding_full_versions="$role_output_versions"$'\n'"$pg_invitation_binding_full"
+pg_invitation_verify_versions "$binding_full_versions"
+binding_account_versions="$binding_full_versions"$'\n'"$pg_invitation_binding_account"
+pg_invitation_verify_versions "$binding_account_versions"
+pg_invitation_verify_versions "$binding_account_versions"$'\n'"$pg_invitation_operation"
+expect_failure pg_invitation_verify_versions "$role_output_versions"$'\n'"$pg_invitation_binding_account"
+expect_failure pg_invitation_verify_versions "$binding_full_versions"$'\n'"$pg_invitation_operation"
+expect_failure pg_invitation_verify_versions "$role_output_versions"$'\n'"$pg_invitation_operation"
+expect_failure pg_invitation_verify_versions "${binding_account_versions/$pg_invitation_binding_full/20261227065631}"
+expect_failure pg_invitation_verify_versions "${binding_account_versions/$pg_invitation_binding_account/20261227065801}"
 expect_failure pg_invitation_verify_versions "${versions%$'\n'*}"
 expect_failure pg_invitation_verify_versions "${versions/$pg_invitation_after/20261227063100}"
 expect_failure pg_invitation_verify_versions "${versions/$pg_invitation_registration/20261227064600}"
@@ -302,11 +409,41 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'"$pg_invitation_rol
 expect_failure pg_invitation_verify_versions "$retention_versions"$'\n'"$pg_invitation_operation"
 expect_failure pg_invitation_verify_versions "${role_output_versions/$pg_invitation_role_output/20261227065700}"
 expect_failure pg_invitation_verify_versions "$role_output_versions"$'\n'"$pg_invitation_role_output"
-expect_failure pg_invitation_verify_versions "$role_output_versions"$'\n'"$pg_invitation_operation"$'\n'20261227080000
+expect_failure pg_invitation_verify_versions "$binding_account_versions"$'\n'"$pg_invitation_operation"$'\n'20261227080000
 expect_failure pg_invitation_verify_versions "${versions%$'\n'*}"$'\n'"$pg_invitation_operation"
 expect_failure pg_invitation_verify_versions "${versions/20261224020000/20261224020001}"
 expect_failure pg_invitation_verify_versions "${versions/20261225000001/20261225000002}"
 expect_failure pg_invitation_verify_versions "$versions"$'\n'20261227080000
+
+(
+  original_versions="$binding_account_versions"$'\n'"$pg_invitation_operation"
+  current_catalog=invitation-catalog
+  identity=shared-roles
+  ledger=$(jq -cRn '[inputs | tonumber] | map({version_id:., is_applied:true})' <<< "$original_versions")
+  current_versions=$original_versions
+  current_history=$ledger
+  pg_invitation_down_step() {
+    local migration=$1 target=$2 history=$3 busy_target=$6
+    [[ $current_versions == *$'\n'"${migration%%_*}" && ${current_versions%$'\n'*} == *$'\n'"$target" &&
+      $history == "$current_history" && $4 == registration && $5 == carrier && $7 == current && $8 == role-catalog ]] || return
+    if [[ $migration == "$operation_migration" ]]; then
+      [[ $busy_target == "$pg_invitation_before" ]] || return
+    else
+      [[ $busy_target == "$target" ]] || return
+    fi
+    current_versions=${current_versions%$'\n'*}
+    current_history=$(jq -c '.[0:-1]' <<< "$current_history")
+  }
+  pg_invitation_identity() { printf '%s\n' shared-roles; }
+  pg_invitation_applied() { [[ $1 == "$current_versions" ]]; }
+  pg_invitation_preserved() {
+    [[ $1 == "$current_history" && $2 == invitation-catalog && $3 == registration && $4 == carrier &&
+      $5 == current && $6 == role-catalog ]]
+  }
+  pg_invitation_down_suffix "$original_versions" "$ledger" registration carrier role-catalog "$pg_invitation_before"
+  [[ $current_versions == "$role_output_versions" &&
+    $current_history == "$(jq -c '.[0:-3]' <<< "$ledger")" ]]
+)
 
 role_output_catalog='{
   "_authority_role_gen1_outputs_v1": {
@@ -347,18 +484,24 @@ done
 (
 phase_fixture=$(mktemp -d)
 trap 'rm -rf -- "$phase_fixture"' EXIT
-# Feed the verifier all four legitimate Git trees, independent of the local
+# Feed the verifier all supported Git trees, independent of the local
 # checkout's head. The application side still reads the exact requested tree.
 bash "$fixtures/previous-image.sh" manifest . HEAD > "$phase_fixture/current"
 head -n 193 "$phase_fixture/current" > "$phase_fixture/carrier"
 cp "$phase_fixture/carrier" "$phase_fixture/retention"
 printf '100644 blob 2732906497332dcc49a7d488ae2a2a191ebec52c\t20261227065500_bearer_letter_retention.sql\n' >> "$phase_fixture/retention"
 cp "$phase_fixture/retention" "$phase_fixture/role-output"
-printf '100644 blob %040d\t20261227065600_role_output_reservation.sql\n' 2 >> "$phase_fixture/role-output"
-cp "$phase_fixture/role-output" "$phase_fixture/operation"
-printf '100644 blob %040d\t20261227070000_operation_execution.sql\n' 3 >> "$phase_fixture/operation"
+printf '100644 blob be74b76aada6064492571eced73635d394cf3b2f\t20261227065600_role_output_reservation.sql\n' >> "$phase_fixture/role-output"
+cp "$phase_fixture/role-output" "$phase_fixture/binding-full"
+printf '100644 blob %040d\t20261227065630_binding_publication_full.sql\n' 3 >> "$phase_fixture/binding-full"
+cp "$phase_fixture/binding-full" "$phase_fixture/binding-account"
+printf '100644 blob %040d\t20261227065800_binding_account_create_delta.sql\n' 4 >> "$phase_fixture/binding-account"
+cp "$phase_fixture/binding-account" "$phase_fixture/operation"
+printf '100644 blob %040d\t20261227070000_operation_execution.sql\n' 5 >> "$phase_fixture/operation"
 sed '194d' "$phase_fixture/operation" > "$phase_fixture/without-retention"
 sed '195d' "$phase_fixture/operation" > "$phase_fixture/without-role-output"
+sed '196d' "$phase_fixture/operation" > "$phase_fixture/without-binding-full"
+sed '197d' "$phase_fixture/operation" > "$phase_fixture/without-binding-account"
 # shellcheck disable=SC2329 # Exported for the Bash verifier called by Python.
 git() {
   [[ $# == 4 && $1 == -C && $3 == ls-tree && $4 == "$GITHUB_SHA:internal/migrations" ]] || return 1
@@ -376,24 +519,70 @@ fixtures = Path(sys.argv[1])
 manifest_fixtures = Path(sys.argv[2])
 checker = fixtures / "check-phases.py"
 verdict = runpy.run_path(str(checker))
-restore = verdict["INVITATION_RESTORE"]
+restore = "I05 Kind external invitation restore"
 sha = "a" * 40
 
 def line(profile, phase, fields):
     header = f"2026-12-26T10:10:10Z [{profile} {sha}] {phase} revision={sha} ".encode()
     return header + b" ".join(fields) + b"\n"
 
-def check(profile, action, lines, passed, manifest="carrier"):
+def check(profile, action, lines, passed, manifest="carrier", *, phase_control=None):
+    report = b"".join(lines)
     proc = subprocess.run(
-        [sys.executable, str(checker), action], input=b"".join(lines),
+        [sys.executable, str(checker), action], input=report,
         env=dict(os.environ, KANAME_KIND_PROFILE=profile, GITHUB_SHA=sha,
                  TEST_KIND_MANIFEST=str(manifest_fixtures / manifest)), capture_output=True, check=False,
     )
-    if (proc.returncode == 0) != passed:
-        raise SystemExit(f"Unexpected {profile} {action} verdict for anonymized markers: {proc.stderr!r}")
+    case = phase_control or "anonymized markers"
+    if proc.returncode != int(not passed):
+        raise SystemExit(f"Unexpected {profile} {action} verdict for {case}: {proc.stderr!r}")
+    if (passed or phase_control) and proc.stdout != report:
+        raise SystemExit(f"Changed {profile} {action} report for {case}")
+    if phase_control and not passed and not proc.stderr.startswith(b"Kind phase observations differ"):
+        raise SystemExit(f"Unexpected {profile} {action} failure for {case}: {proc.stderr!r}")
 
-required = verdict["PHASES"]["cnpg", "invitation-upgrade"]
-carrier, retention, role_output, future = b"20261227065000", b"20261227065500", b"20261227065600", b"20261227070000"
+def check_phase_counts(profile, action, lines, manifest="carrier"):
+    check(profile, action, lines, True, manifest)
+    head = sha.encode()
+    foreign = b"c" * 40
+    for index, marker in enumerate(lines):
+        without = lines[:index] + lines[index + 1:]
+        check(profile, action, without, False, manifest, phase_control=f"missing marker {index}")
+        check(profile, action, lines + [marker], False, manifest, phase_control=f"duplicate marker {index}")
+        for old, new in (
+            (b" " + head + b"]", b" " + foreign + b"]"),
+            (b"revision=" + head, b"revision=" + foreign),
+        ):
+            check(profile, action, lines + [marker.replace(old, new)], False, manifest,
+                  phase_control=f"foreign SHA in marker {index} at {old!r}")
+
+def check_final_account_phase(profile, action, preceding, phase, fields):
+    final = line(profile, phase, fields)
+    complete = preceding + [final]
+    check_phase_counts(profile, action, complete)
+    check(profile, action, preceding[:-1] + [final, preceding[-1]], False,
+          phase_control=f"{phase} before the preceding marker")
+    check(profile, action, complete + [final.replace(b"revision=" + sha.encode(), b"")], False,
+          phase_control=f"{phase} extra marker with no revision")
+    check(profile, action, preceding + [line(profile, phase, (*fields, b"unexpected=1"))], False,
+          phase_control=f"{phase} extra field")
+    for index, field in enumerate(fields):
+        for replacement in ((), (field, field), (field + b"_invalid",)):
+            altered = fields[:index] + replacement + fields[index + 1:]
+            check(profile, action, preceding + [line(profile, phase, altered)], False,
+                  phase_control=f"{phase} replaced {field!r} with {replacement!r}")
+
+required = (
+    "I04 Kind cnpg invitation rollback",
+    "I04 Kind cnpg invitation rollout",
+    "I04 Kind cnpg invitation down-up",
+)
+carrier = b"20261227065000"
+retention = b"20261227065500"
+role_output = b"20261227065600"
+binding_full = b"20261227065630"
+binding_account = b"20261227065800"
+future = b"20261227070000"
 
 def invitation_markers(schema):
     return [line("cnpg", phase, verdict["invitation_fields"](phase, schema)) for phase in required]
@@ -401,10 +590,14 @@ def invitation_markers(schema):
 markers = invitation_markers(carrier)
 retained = invitation_markers(retention)
 role_outputs = invitation_markers(role_output)
+full = invitation_markers(binding_full)
+account = invitation_markers(binding_account)
 later = invitation_markers(future)
-check("cnpg", "invitation-upgrade", markers, True)
+check_phase_counts("cnpg", "invitation-upgrade", markers)
 check("cnpg", "invitation-upgrade", retained, True, "retention")
 check("cnpg", "invitation-upgrade", role_outputs, True, "role-output")
+check("cnpg", "invitation-upgrade", full, True, "binding-full")
+check("cnpg", "invitation-upgrade", account, True, "binding-account")
 check("cnpg", "invitation-upgrade", later, True, "operation")
 check("cnpg", "invitation-upgrade", markers, False, "retention")
 check("cnpg", "invitation-upgrade", retained, False, "operation")
@@ -414,6 +607,10 @@ check("cnpg", "invitation-upgrade", role_outputs, False, "operation")
 check("cnpg", "invitation-upgrade", later, False, "role-output")
 check("cnpg", "invitation-upgrade", later, False, "without-retention")
 check("cnpg", "invitation-upgrade", later, False, "without-role-output")
+check("cnpg", "invitation-upgrade", later, False, "without-binding-full")
+check("cnpg", "invitation-upgrade", later, False, "without-binding-account")
+check("cnpg", "invitation-upgrade", full, False, "binding-account")
+check("cnpg", "invitation-upgrade", account, False, "binding-full")
 check("cnpg", "invitation-upgrade", markers[:-1] + retained[-1:], False)
 check("cnpg", "invitation-upgrade", retained[:-1] + later[-1:], False, "retention")
 check("cnpg", "invitation-upgrade", markers[:-1], False)
@@ -430,7 +627,7 @@ check("cnpg", "invitation-upgrade", [m.replace(b"carrier_restored=true", b"carri
 check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=35", b"suite_migrations=34") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=36", b"suite_migrations=35") for m in retained], False, "retention")
 check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=37", b"suite_migrations=36") for m in role_outputs], False, "role-output")
-check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=38", b"suite_migrations=37") for m in later], False, "operation")
+check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=40", b"suite_migrations=39") for m in later], False, "operation")
 check("cnpg", "invitation-upgrade", [m.replace(b"retention_version=20261227065500", b"retention_version=20261227070000") for m in retained], False, "retention")
 check("cnpg", "invitation-upgrade", [m.replace(b"role_output_version=20261227065600", b"role_output_version=20261227065500") for m in role_outputs], False, "role-output")
 check("cnpg", "invitation-upgrade", [m.replace(b"role_output_restored=true", b"") for m in role_outputs], False, "role-output")
@@ -441,19 +638,22 @@ check("cnpg", "invitation-upgrade", [m.replace(b"legacy_retention_live_recovery=
 check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192,193", b"migrations=190,191,192") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192,193,194", b"migrations=190,191,192,194") for m in retained], False, "retention")
 check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192,193,194,195", b"migrations=190,191,192,193,195") for m in role_outputs], False, "role-output")
-check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192,193,194,195,196", b"migrations=190,191,192,193,194,196") for m in later], False, "operation")
+check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192,193,194,195,196,197,198", b"migrations=190,191,192,193,194,195,197,198") for m in later], False, "operation")
 check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=193,192,191,190", b"down_migrations=193,191,192,190") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=194,193,192,191,190", b"down_migrations=194,192,191,190") for m in retained], False, "retention")
 check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=195,194,193,192,191,190", b"down_migrations=195,193,192,191,190") for m in role_outputs], False, "role-output")
-check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=196,195,194,193,192,191,190", b"down_migrations=196,194,193,192,191,190") for m in later], False, "operation")
+check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=198,197,196,195,194,193,192,191,190", b"down_migrations=198,197,195,194,193,192,191,190") for m in later], False, "operation")
 check("cnpg", "invitation-upgrade", [m.replace(b"intermediate_ready=200", b"intermediate_ready=503") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"revision=" + sha.encode(), b"revision=" + b"b" * 40) for m in markers], False)
 
-role_phase = verdict["ROLE_OUTPUT_UPGRADE"]
+role_phase = "I04 Kind cnpg role output rollout"
 role_fields = verdict["ROLE_OUTPUT_FIELDS"]
 role_marker = line("cnpg", role_phase, role_fields + (b"schema_version=" + role_output,))
+account_marker = line("cnpg", role_phase, role_fields + (b"schema_version=" + binding_account,))
 operation_marker = line("cnpg", role_phase, role_fields + (b"schema_version=" + future,))
-check("cnpg", "role-output-upgrade", [role_marker], True, "role-output")
+check_phase_counts("cnpg", "role-output-upgrade", [role_marker], "role-output")
+check("cnpg", "role-output-upgrade", [account_marker], True, "binding-account")
+check("cnpg", "role-output-upgrade", [account_marker], False, "binding-full")
 check("cnpg", "role-output-upgrade", [operation_marker], True, "operation")
 check("cnpg", "role-output-upgrade", [], False, "role-output")
 check("cnpg", "role-output-upgrade", [role_marker, role_marker], False, "role-output")
@@ -473,20 +673,73 @@ for observed, changed in (
 ):
     check("cnpg", "role-output-upgrade", [role_marker.replace(observed, changed)], False, "role-output")
 
+invitation_restore = line("external", restore, verdict["INVITATION_FIELDS"][restore])
 restores = []
-for method in verdict["RESTORES"]:
+for method in ("physical", "logical", "fresh-cluster-logical"):
     method_field = ("method=" + method).encode()
     oid_field = b"new_role_oids=true" if method == "fresh-cluster-logical" else b"new_role_oids=false"
     restores.append(line("external", "K07 Kind external signing restore", [method_field, oid_field]))
+    if method == "fresh-cluster-logical":
+        restores.append(invitation_restore)
     restores.append(line("external", "R07 Kind external response review", [method_field]))
-marker = line("external", restore, verdict["INVITATION_FIELDS"][restore])
-check("external", "test", restores + [marker], True)
-check("external", "test", restores, False)
-check("external", "test", restores + [marker.replace(b"method=fresh-cluster-logical", b"method=logical")], False)
-check("external", "test", restores + [marker.replace(b"new_role_oids=true", b"new_role_oids=false")], False)
-check("external", "test", restores + [marker.replace(b"role_output_acl=true", b"")], False)
-check("external", "test", restores + [marker.replace(b"role_output_acl=true", b"role_output_acl=false")], False)
+account_restore = "C07 Kind external account create restore"
+restore_fields = (
+    b"method=fresh-cluster-logical", b"migration=20261227065800", b"new_role_oids=true",
+    b"imported=1", b"native=1", b"source_unchanged=true", b"v3_ack=true",
+)
+check_final_account_phase("external", "test", restores, account_restore, restore_fields)
+complete_restore = restores + [line("external", account_restore, restore_fields)]
+for marker in (invitation_restore, complete_restore[-1]):
+    for observed, changed in (
+        (b"method=fresh-cluster-logical", b"method=logical"),
+        (b"new_role_oids=true", b"new_role_oids=false"),
+    ):
+        check("external", "test", [m.replace(observed, changed) if m == marker else m for m in complete_restore], False)
+for invalid in (b"", b"role_output_acl=false"):
+    check("external", "test", [
+        m.replace(b"role_output_acl=true", invalid) if m == invitation_restore else m for m in complete_restore
+    ], False)
+check("external", "test", [
+    m.replace(b"new_role_oids=false", b"new_role_oids=true")
+    if b"K07 Kind external signing restore" in m else m for m in complete_restore
+], False)
+
+previous = b"previous=" + b"b" * 40
+mixed = [
+    line("cnpg", "K07 Kind cnpg signing compatible", (previous, b"ready=2")),
+    line("cnpg", "R07 Kind compatible response review", (previous, b"runtime_sessions=2")),
+]
+account_mixed = "C08 Kind cnpg mixed Account.Create"
+mixed_fields = (
+    previous, b"migration=20261227065800", b"ready=2", b"committed=2", b"upgrade=2", b"rollback=2", b"restored=2", b"v2_ack=true", b"v3_ack=true",
+)
+check_final_account_phase("cnpg", "mixed-version", mixed, account_mixed, mixed_fields)
+complete_mixed = mixed + [line("cnpg", account_mixed, mixed_fields)]
+for index, marker in enumerate(complete_mixed):
+    for replacement in (b"", previous + b" " + previous, b"previous=" + b"c" * 40):
+        check("cnpg", "mixed-version", complete_mixed[:index] + [marker.replace(previous, replacement)]
+              + complete_mixed[index + 1:], False,
+              phase_control=f"previous SHA {replacement!r} at marker {index}")
+for invalid_sha in (sha.encode(), b"B" * 40, b"b" * 39):
+    check("cnpg", "mixed-version", [m.replace(previous, b"previous=" + invalid_sha) for m in complete_mixed],
+          False, phase_control=f"invalid common previous SHA {invalid_sha!r}")
+
+check_phase_counts("cnpg-ha", "test", [
+    line("cnpg-ha", "K07 Kind cnpg-ha signing pod-stop", ()),
+    line("cnpg-ha", "K07 Kind cnpg-ha signing primary-failover", ()),
+    line("cnpg-ha", "R07 Kind cnpg-ha response review", ()),
+])
+check_phase_counts("cnpg", "legacy-upgrade", [
+    line("cnpg", "K07 Kind cnpg signing legacy", ()),
+    line("cnpg", "R01 Kind legacy response review", ()),
+])
+for profile in ("cnpg", "external-csi"):
+    check(profile, "test", [], True)
+    check(profile, "test", [line(profile, account_mixed, mixed_fields)], False,
+          phase_control=f"{account_mixed} in the {profile} test")
+    check(profile, "test", [line(profile, account_restore, restore_fields)], False,
+          phase_control=f"{account_restore} in the {profile} test")
 PYTHON
 )
 
-printf 'Invitation phase, migration history, exact migrator errors and readiness controls passed\n'
+printf 'Kind phase, migration history, exact migrator errors and readiness controls passed\n'

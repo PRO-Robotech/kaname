@@ -7,9 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/registration"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
@@ -33,11 +38,15 @@ type originalBindingSource struct {
 // from the PostgreSQL 16 profile of kaname#1262.
 func TestBindingOriginalProjectPopulation(t *testing.T) {
 	const invitations, projects, freshRegistrations = 420, 43, 30
+	var creator, creatorHome, foreignProject string
 	world, seat, _ := personalBootstrapTestRig(t, "active", false, func(r protocolRig, _ *kanamepg.Repository) {
 		for i := range projects - freshRegistrations {
 			name := fmt.Sprintf("op-prj%02d", i)
-			_, account := kac127SeedUserAndAccount(t, r.ctx, r.admin, name)
-			kac127SeedProject(t, r.ctx, r.admin, account, name)
+			user, account := kac127SeedUserAndAccount(t, r.ctx, r.admin, name)
+			project := kac127SeedProject(t, r.ctx, r.admin, account, name)
+			if i == 0 {
+				creator, creatorHome, foreignProject = user, account, project
+			}
 		}
 		const inviteAccounts = 6
 		for i := range inviteAccounts {
@@ -166,6 +175,311 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 	var pgErr *pgconn.PgError
 	require.ErrorAs(t, err, &pgErr)
 	require.Equal(t, "54000", pgErr.Code)
+	require.NoError(t, tx.Rollback(r.ctx))
+
+	// A steady unclaimed sweep gives the same RR proposal without the queued
+	// capability lookup, so the budget debit is visible at the capture boundary.
+	r = bindingFunctionalRequestRig(t, r, base)
+	steady := &capturedGroupTrace{}
+	require.NoError(t, bindingStageEngine(t, r, steady).SweepBinding(r.ctx, binding))
+	require.Equal(t, 1, steady.captureCalls)
+	require.Zero(t, steady.failures)
+	checkOriginalClaimCapture(t, steady.payload, binding, coords, sources)
+
+	for _, scenario := range []string{"claimed_sweep", "claimed_sweep_with_account_create"} {
+		t.Run(scenario, func(t *testing.T) {
+			req := bindingFunctionalRequestRig(t, r, base)
+			queue, claim := claimVerificationTarget(t, req, binding)
+			claim.Observation = &seed.BindingObservation{}
+			verificationAssertUnapplied(t, req, claim)
+			overlap := scenario == "claimed_sweep_with_account_create"
+			var entries int
+			var createdProject string
+			currentCoords, currentSources := coords, sources
+			currentRejected, currentAudits := rejected, expectedAudits
+			trace := &originalBindingClaimTrace{}
+			trace.cost.run = func(conn *pgx.Conn, q pgx.TraceQueryStartData) {
+				t.Helper()
+				if strings.Contains(q.SQL, verificationEntry) {
+					entries++
+					require.Equal(t, "global", q.Args[0])
+					require.Len(t, trace.captures, entries)
+					checkOriginalClaimCapture(t, trace.captures[entries-1], binding, currentCoords, currentSources)
+					verificationAssertUnapplied(t, req, claim)
+					if !overlap {
+						return
+					}
+					if entries == 1 {
+						var barrier stageQueryBarrier
+						barrier.pid.Store(conn.PgConn().PID())
+						stageAssertBeforeEntry(t, req, &barrier)
+						w := world
+						w.r = bindingFunctionalRequestRig(t, req, base)
+						w.ctx = w.r.ctx
+						w.ops = operations.NewRepo(w.r.runtime, "kaname")
+						meta := createProjectBirthAccount(t, w, seat, creator)
+						createdProject = meta.GetDefaultProjectId()
+						var keys []string
+						var ownerBinding string
+						require.NoError(t, req.admin.QueryRow(req.ctx, `SELECT d.keys,b.id
+							FROM ONLY kaname_reconcile.binding_account_create_delta d
+							JOIN ONLY kaname.access_bindings b ON b.resource_type='account' AND b.resource_id=d.keys[2]
+								AND b.xmin=d.xmin AND b.role_id=$2 AND b.subject_id=$3
+							WHERE d.keys[2]=$1`, meta.GetAccountId(), domain.OwnerRoleID, creator).Scan(&keys, &ownerBinding))
+						require.Equal(t, []string{creator, meta.GetAccountId(), createdProject, ownerBinding, creatorHome}, keys)
+						checkVerificationAccess(t, req, creator, "v_delete", "account:"+meta.GetAccountId(), "account:"+req.a)
+						require.Contains(t, coords, originalBindingCoord{"iam.user", creator})
+						require.Contains(t, coords, originalBindingCoord{"iam.account", creatorHome})
+						require.NotContains(t, coords, originalBindingCoord{"iam.account", meta.GetAccountId()})
+						require.NotContains(t, coords, originalBindingCoord{"iam.project", createdProject})
+						require.NotContains(t, coords, originalBindingCoord{"iam.accessBinding", ownerBinding})
+
+						currentCoords, currentSources, currentRejected, currentAudits = originalBindingInventory(t, req, binding, project, tenant)
+						require.Len(t, currentCoords, 686)
+						require.Len(t, currentSources, 1210)
+						require.Len(t, currentRejected, len(rejected)+3)
+						require.Len(t, currentAudits, len(expectedAudits)+3)
+						return
+					}
+					require.Equal(t, 2, entries)
+					require.Len(t, trace.conflicts, 1)
+					require.Contains(t, trace.conflicts[0], creationRebaseCall)
+					require.Zero(t, trace.applies)
+					var requested int64
+					require.NoError(t, req.runtime.QueryRow(req.ctx, `SELECT requested FROM kaname.binding_reconcile_work
+						WHERE binding_id=$1`, binding).Scan(&requested))
+					require.Equal(t, claim.Generation, requested)
+					checkOriginalClaimEffects(t, req, binding, user, project, createdProject, rejected, expectedAudits, previousMembers)
+					return
+				}
+
+				require.Contains(t, q.SQL, creationRebaseCall)
+				require.Equal(t, string(binding), q.Args[0])
+				require.Nil(t, q.Args[1])
+				require.Equal(t, claim.Generation, q.Args[3])
+				require.Equal(t, claim.Token, q.Args[4])
+				limits := originalBindingQueryBudget(q)
+				if overlap && entries == 1 {
+					probeOriginalBindingStaleRebase(t, req, conn, q, limits)
+					return
+				}
+				cost := probeVerificationCost(t, req, conn, q, limits)
+				require.Equal(t, verificationCost{rows: 7, reads: 12}, cost)
+				trace.afterRebase = verificationCost{rows: limits.rows - cost.rows, reads: limits.reads - cost.reads}
+			}
+
+			engine := bindingStageEngine(t, req, trace)
+			require.NoError(t, engine.SweepBinding(seed.WithBindingClaim(req.ctx, claim), binding))
+			attempts := 1
+			if overlap {
+				attempts = 2
+			}
+			require.Equal(t, attempts, entries)
+			require.Equal(t, attempts, trace.censuses)
+			require.Equal(t, attempts, trace.capabilities)
+			require.Equal(t, attempts, trace.rebases)
+			require.Len(t, trace.conflicts, attempts-1)
+			require.Equal(t, 1, trace.applies)
+			require.Len(t, trace.captureBudgets, attempts)
+			require.Equal(t, verificationCost{rows: steady.beforeRRRows - 16, reads: steady.beforeRRReads - 1},
+				trace.captureBudgets[0], "charge all sixteen catalog candidates and one actual lookup")
+			require.Equal(t, []verificationCost{trace.afterRebase}, trace.prepareBudgets)
+			require.Positive(t, trace.afterRebase.reads)
+			require.Less(t, trace.afterRebase.reads, readLimit)
+
+			require.Len(t, claim.Observation.Attempts, attempts)
+			if overlap {
+				require.Empty(t, claim.Observation.Attempts[0].ProjectVerifier)
+			}
+			require.Equal(t, "v3", claim.Observation.Attempts[attempts-1].ProjectVerifier)
+			verificationFinishClaim(t, req, queue, claim)
+			var requested, completed int64
+			require.NoError(t, req.runtime.QueryRow(req.ctx, `SELECT requested,completed FROM kaname.binding_reconcile_work
+				WHERE binding_id=$1`, binding).Scan(&requested, &completed))
+			require.Equal(t, claim.Generation, requested)
+			require.Equal(t, claim.Generation, completed)
+			foreign := foreignProject
+			if overlap {
+				foreign = createdProject
+			}
+			checkOriginalClaimEffects(t, req, binding, user, project, foreign, currentRejected, currentAudits, previousMembers)
+			t.Logf("coordinates=%d sources=%d capability_rows=16 capability_reads=1 reads_before_prepare=%d acknowledged_generation=%d",
+				len(currentCoords), len(currentSources), readLimit-trace.afterRebase.reads, claim.Generation)
+		})
+	}
+
+	t.Run("kind_project_ack", func(t *testing.T) {
+		// Use the exact SQL shipped with the two Kind transitions. Only
+		// registered synthetic addresses in this database are in scope.
+		req := bindingFunctionalRequestRig(t, r, base)
+		request, err := os.ReadFile("../../../../operator/test/kind/pg-project-request.sql")
+		require.NoError(t, err)
+		ack, err := os.ReadFile("../../../../operator/test/kind/pg-project-ack.sql")
+		require.NoError(t, err)
+		var tickets map[string]string
+		require.NoError(t, req.admin.QueryRow(req.ctx, string(request),
+			[]string{"original-owner-0@example.invalid", "absent@example.invalid"}).Scan(&tickets))
+		require.Empty(t, tickets)
+		require.NoError(t, req.admin.QueryRow(req.ctx, string(request), []string{"original-owner-0@example.invalid"}).Scan(&tickets))
+		require.Len(t, tickets, 1)
+		require.NotEmpty(t, tickets[string(binding)])
+		queue := kanamepg.NewBindingWorkQueue(req.runtime, "api-fixture")
+		claim, err := claimDeltaTarget(t, req, queue, binding, time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, binding, claim.ID)
+		require.Equal(t, fmt.Sprint(claim.Generation), tickets[string(binding)])
+		read := func(requested map[string]string) string {
+			var report json.RawMessage
+			require.NoError(t, req.runtime.QueryRow(req.ctx, string(ack), requested).Scan(&report))
+			return string(report)
+		}
+		require.JSONEq(t, `"pending"`, read(tickets))
+		claim.Observation = &seed.BindingObservation{}
+		require.NoError(t, bindingStageEngine(t, req, nil).SweepBinding(seed.WithBindingClaim(req.ctx, claim), binding))
+		require.JSONEq(t, `"pending"`, read(tickets))
+		verificationFinishClaim(t, req, queue, claim)
+		require.JSONEq(t, `[{"worker":"api-fixture","verifier":"v3","sweep":true}]`, read(tickets))
+		require.JSONEq(t, `"pending"`, read(map[string]string{string(binding): fmt.Sprint(claim.Generation + 1)}))
+
+		// A subsequent full pass absorbs an independent request. The
+		// completion is real, but it must not prove an ordinary sweep.
+		require.NoError(t, req.admin.QueryRow(req.ctx, string(request), []string{"original-owner-0@example.invalid"}).Scan(&tickets))
+		require.Equal(t, fmt.Sprint(claim.Generation+1), tickets[string(binding)])
+		pass, err := queue.StartBindingPass(req.ctx, "startup", time.Hour)
+		require.NoError(t, err)
+		require.NotEmpty(t, pass.ID)
+		lock, err := req.admin.Begin(req.ctx)
+		require.NoError(t, err)
+		lifecycleRollback(t, lock)
+		_, err = lock.Exec(req.ctx, `SELECT FROM kaname.binding_reconcile_work
+			WHERE binding_id<>$1 ORDER BY binding_id FOR UPDATE`, binding)
+		require.NoError(t, err)
+		full, err := queue.ClaimBinding(req.ctx, time.Minute)
+		require.NoError(t, err)
+		require.NoError(t, lock.Rollback(req.ctx))
+		require.Equal(t, binding, full.ID)
+		require.Equal(t, pass.ID, full.Pass)
+		require.Equal(t, claim.Generation+2, full.Generation)
+		full.Observation = &seed.BindingObservation{}
+		require.NoError(t, bindingStageEngine(t, req, nil).ConvergeBinding(seed.WithBindingClaim(req.ctx, full), binding))
+		verificationFinishClaim(t, req, queue, full)
+		require.JSONEq(t, `[{"worker":"api-fixture","verifier":"v3","sweep":false}]`, read(tickets))
+	})
+}
+
+type originalBindingClaimTrace struct {
+	verificationIntervalTrace
+	cost                           verificationCostTrace
+	capabilities                   int
+	captureBudgets, prepareBudgets []verificationCost
+	afterRebase                    verificationCost
+}
+
+func (tr *originalBindingClaimTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if tr.cost.probing {
+		return ctx
+	}
+	switch {
+	case strings.Contains(q.SQL, "kaname._authority_binding_record_account_create_v1()"):
+		if len(q.Args) == 16 && q.Args[13] == bindingAccountCreateVerifier {
+			tr.capabilities++
+		}
+	case strings.Contains(q.SQL, verificationCapture):
+		tr.captureBudgets = append(tr.captureBudgets, originalBindingQueryBudget(q))
+	case strings.Contains(q.SQL, "FROM kaname.authority_binding_stage_sequence_prepare_v3("):
+		tr.prepareBudgets = append(tr.prepareBudgets, originalBindingQueryBudget(q))
+	}
+	ctx = tr.verificationIntervalTrace.TraceQueryStart(ctx, conn, q)
+	return tr.cost.TraceQueryStart(ctx, conn, q)
+}
+
+func (tr *originalBindingClaimTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryEndData) {
+	if !tr.cost.probing {
+		tr.verificationIntervalTrace.TraceQueryEnd(ctx, conn, q)
+	}
+}
+
+func originalBindingQueryBudget(q pgx.TraceQueryStartData) verificationCost {
+	last := len(q.Args) - 1
+	return verificationCost{rows: q.Args[last-1].(int), reads: q.Args[last].(int)}
+}
+
+func probeOriginalBindingStaleRebase(t *testing.T, r protocolRig, conn *pgx.Conn, q pgx.TraceQueryStartData, limits verificationCost) {
+	t.Helper()
+	// Seven vector/catalog rows, one birth row, one new epoch. The verifier
+	// spends 12 base reads, 6 interval reads and 2 account birth reads before
+	// it rejects the intersecting dependencies.
+	const rows, reads = 9, 20
+	require.GreaterOrEqual(t, limits.rows, rows)
+	require.GreaterOrEqual(t, limits.reads, reads)
+	for _, trial := range []struct {
+		budget verificationCost
+		code   string
+	}{
+		{verificationCost{rows: rows - 1, reads: reads}, "54000"},
+		{verificationCost{rows: rows, reads: reads - 1}, "54000"},
+		{verificationCost{rows: rows, reads: reads}, "40001"},
+	} {
+		args := append([]any(nil), q.Args...)
+		args[len(args)-2], args[len(args)-1] = trial.budget.rows, trial.budget.reads
+		_, err := conn.Exec(r.ctx, "SAVEPOINT original_binding_stale_rebase")
+		require.NoError(t, err)
+		_, rebaseErr := conn.Exec(r.ctx, q.SQL, args...)
+		_, err = conn.Exec(r.ctx, "ROLLBACK TO SAVEPOINT original_binding_stale_rebase")
+		require.NoError(t, err)
+		_, err = conn.Exec(r.ctx, "RELEASE SAVEPOINT original_binding_stale_rebase")
+		require.NoError(t, err)
+		pgErr := bindingVerificationSQLState(t, rebaseErr, trial.code)
+		if trial.code == "40001" {
+			require.Equal(t, "binding stage changed", pgErr.Message)
+		}
+	}
+	t.Logf("account creation intersection proved with rows=%d reads=%d, both one-short controls rejected", rows, reads)
+}
+
+func checkOriginalClaimCapture(t *testing.T, payload []byte, binding domain.AccessBindingID, coords []originalBindingCoord, sources []originalBindingSource) {
+	t.Helper()
+	var capture struct {
+		Binding     domain.AccessBindingID
+		Converge    bool
+		Coordinates []originalBindingCoord
+		Sources     []originalBindingSource
+	}
+	require.NoError(t, json.Unmarshal(payload, &capture))
+	require.Equal(t, binding, capture.Binding)
+	require.False(t, capture.Converge)
+	require.ElementsMatch(t, coords, capture.Coordinates)
+	require.ElementsMatch(t, sources, capture.Sources)
+}
+
+func checkOriginalClaimEffects(t *testing.T, r protocolRig, binding domain.AccessBindingID, user domain.UserID, project, foreign string,
+	rejected [][4]string, expectedAudits []bindingRejectionAudit, unchanged []bindingRejectionMember,
+) {
+	t.Helper()
+	members, audits := bindingRejectionEffects(t, r, binding)
+	keys := make([][4]string, 0, len(members))
+	for _, member := range members {
+		keys = append(keys, member.Key)
+	}
+	require.ElementsMatch(t, rejected, keys)
+	require.ElementsMatch(t, expectedAudits, audits)
+	versions := make(map[[4]string]string, len(members))
+	for _, member := range members {
+		versions[member.Key] = member.Version
+	}
+	for _, member := range unchanged {
+		require.Equal(t, member.Version, versions[member.Key], "unchanged rejection %v", member.Key)
+	}
+	own, outside := "project:"+project, "project:"+foreign
+	require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, binding, "user:"+string(user), "admin", own))
+	require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, binding, "user:"+string(user), "admin", outside))
+	checkVerificationAccess(t, r, string(user), "admin", own, outside)
+	var rejectedTuples int
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT count(*)
+		FROM kaname.access_binding_emitted_tuples e JOIN kaname.access_binding_target_members m
+			ON (m.binding_id,m.object_type,m.object_id)=(e.binding_id,e.member_object_type,e.member_object_id)
+		WHERE e.binding_id=$1 AND m.verification_status='REJECTED'`, binding).Scan(&rejectedTuples))
+	require.Zero(t, rejectedTuples)
 }
 
 func originalBindingInventory(t *testing.T, r protocolRig, binding domain.AccessBindingID, project, tenant string) (

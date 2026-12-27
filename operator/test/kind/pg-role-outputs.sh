@@ -185,12 +185,8 @@ pg_verify_role_output_upgrade() (
   pg_wait 20 'the INIT barrier for the candidate rollback' pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
   kn patch "kanameinstallation/$pg_invitation_name" --type=merge -p '{"spec":{"restartToken":"role-output-before-down"}}' >/dev/null
   pg_wait 90 'the candidate initializer held for rollback' pg_invitation_initializer "$product_image" "$pg_lock_key" false
-  if [[ $schema == "$pg_invitation_operation" ]]; then
-    pg_invitation_down_step "${pg_invitation_operation}_operation_execution" "$pg_invitation_role_output" \
-      "$latest_history" "$registration" "$carrier" "$pg_invitation_retention" current "$reapplied_catalog"
-    pg_invitation_applied "$role_output_versions"
-    pg_role_output_installation_preserved "$reapplied_history" "$reapplied_catalog"
-  fi
+  pg_invitation_down_suffix "$versions" "$latest_history" "$registration" "$carrier" \
+    "$reapplied_catalog" "$pg_invitation_retention"
   pg_invitation_down_step "$migration" "$pg_invitation_retention" \
     "$reapplied_history" "$registration" "$carrier" "$pg_invitation_retention" current "$reapplied_catalog"
   pg_invitation_applied "$retained_versions"

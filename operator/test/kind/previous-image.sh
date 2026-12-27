@@ -112,7 +112,7 @@ compare_migrations() {
       head -n 190 "$current" | cmp -s "$old" -; then
       return 0
     fi
-    printf 'Expected the exact 190-file predecessor, immutable 063000, 064500 and 065000 migrations, then 065500, 065600 and 070000 without gaps when present.\n' >&2
+    printf 'Expected the exact 190-file predecessor, immutable 063000, 064500 and 065000 migrations, then 065500, 065600, 065630, 065800 and 070000 without gaps when present.\n' >&2
     return 1
   fi
   if [[ $mode == legacy ]]; then
@@ -140,9 +140,12 @@ verify_invitation_suffix() {
     NR>=194 && ($1 !~ /^100644 blob [0-9a-f]+$/ || length($1)!=52 || NF!=2) {exit 1}
     NR==194 && ($1!="100644 blob 2732906497332dcc49a7d488ae2a2a191ebec52c" ||
                 $2!="20261227065500_bearer_letter_retention.sql") {exit 1}
-    NR==195 && $2!="20261227065600_role_output_reservation.sql" {exit 1}
-    NR==196 && $2!="20261227070000_operation_execution.sql" {exit 1}
-    END {if (NR<193 || NR>196) exit 1}
+    NR==195 && ($1!="100644 blob be74b76aada6064492571eced73635d394cf3b2f" ||
+                $2!="20261227065600_role_output_reservation.sql") {exit 1}
+    NR==196 && $2!="20261227065630_binding_publication_full.sql" {exit 1}
+    NR==197 && $2!="20261227065800_binding_account_create_delta.sql" {exit 1}
+    NR==198 && $2!="20261227070000_operation_execution.sql" {exit 1}
+    END {if (NR<193 || NR>198) exit 1}
   ' "$1"
 }
 

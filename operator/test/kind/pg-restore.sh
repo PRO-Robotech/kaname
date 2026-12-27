@@ -4,8 +4,12 @@
 
 # shellcheck disable=SC2154 # Sourced by product.sh, which defines the test context.
 
+# shellcheck source=operator/test/kind/pg-project-reader.sh
+source "$fixtures/pg-project-reader.sh"
 # shellcheck source=operator/test/kind/pg-recovery.sh
 source "$fixtures/pg-recovery.sh"
+# shellcheck source=operator/test/kind/pg-recovery-account-create.sh
+source "$fixtures/pg-recovery-account-create.sh"
 # shellcheck source=operator/test/kind/pg-response-review.sh
 source "$fixtures/pg-response-review.sh"
 # shellcheck source=operator/test/kind/pg-signing-retirement.sh
@@ -73,6 +77,7 @@ pg_record_external() {
     COMMIT;" >/dev/null
   local run
   run=$(openssl rand -hex 6)
+  pg_recovery_account_create_seed "$run"
   pg_response_triple_seed pg_admin "$run"
   pg_active_register_fixtures "$run"
   pg_wait 45 'abandoned work on the source database' pg_active_stage "$run" 3600
@@ -499,6 +504,11 @@ pg_restore_verify_application() (
     pg_response_triple_recovered "$response_before" "$response_modified" pg_restore_sql "$run" "$database"
   test "$(pg_response_triple_xmins pg_restore_sql "$run" "$database")" = "$response_xmins"
   pg_response_permissions pg_restore_sql "$database"
+  if [[ $method == 'Fresh-cluster logical' ]]; then
+    pg_recovery_account_create_restore "$database" "$pod" "$work/pki-invitation-restore" "$run"
+    pg_project_readers pg_restore_sql "$database" "$(jq -cn --arg pod "$pod" '{($pod):"v3"}')" \
+      "$(jq -cn --arg run "$run" '["aa-"+$run+"-queue@kaname.example.test"]')"
+  fi
   kn delete "$resource" --timeout=2m
   pg_response_triple_recovered "$response_before" "$response_modified" pg_restore_sql "$run" "$database"
   pg_active_recovered pg_restore_sql "$database"
@@ -564,4 +574,5 @@ pg_verify_restore() {
   k -n kaname-external-db exec deployment/postgres -c postgres -- \
     pg_ctl -D /tmp/kaname-pg-fresh -m fast -w stop
   stamp 'All three restored installations started with the original wrapping keys and the retained source was unchanged'
+  stamp "C07 Kind external account create restore revision=$revision method=fresh-cluster-logical migration=20261227065800 new_role_oids=true imported=1 native=1 source_unchanged=true v3_ack=true"
 }

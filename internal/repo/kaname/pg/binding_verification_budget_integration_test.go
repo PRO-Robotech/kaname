@@ -22,7 +22,7 @@ type verificationCostTrace struct {
 }
 
 func (tr *verificationCostTrace) TraceQueryStart(ctx context.Context, c *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
-	if !tr.probing && (strings.Contains(q.SQL, verificationEntry) || strings.Contains(q.SQL, verificationRebase) || strings.Contains(q.SQL, verificationLocalLock)) {
+	if !tr.probing && (strings.Contains(q.SQL, verificationEntry) || isVerificationRebase(q.SQL) || strings.Contains(q.SQL, verificationLocalLock)) {
 		tr.probing = true
 		defer func() { tr.probing = false }()
 		tr.run(c, q)
@@ -91,7 +91,7 @@ func TestBindingVerificationSharedBudget(t *testing.T) {
 					return
 				}
 				limits := verificationCost{q.Args[len(q.Args)-2].(int), q.Args[len(q.Args)-1].(int)}
-				if strings.Contains(q.SQL, verificationRebase) {
+				if isVerificationRebase(q.SQL) {
 					rebases++
 					prefix = probeVerificationCost(t, f.r, conn, q, limits)
 					remaining = verificationCost{limits.rows - prefix.rows, limits.reads - prefix.reads}
@@ -99,7 +99,12 @@ func TestBindingVerificationSharedBudget(t *testing.T) {
 					if route == "project" {
 						// 1 global vector, 3 publications, sealed registration,
 						// account epoch, verification, lease, 3 follow-on rows.
-						require.Equal(t, verificationCost{11, 19}, prefix)
+						// v3 checks both producers, the slot key and three lookup indexes.
+						if strings.Contains(q.SQL, creationRebaseCall) {
+							require.Equal(t, verificationCost{17, 23}, prefix)
+						} else {
+							require.Equal(t, verificationCost{11, 19}, prefix)
+						}
 					} else {
 						require.Equal(t, verificationCost{8, 15}, prefix)
 					}

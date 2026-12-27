@@ -98,6 +98,67 @@ expect_failure pg_mixed_review_pair "$generation" "$generation"
 admin_result=f
 expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 22222222-2222-2222-2222-222222222222
 
+(
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  printf '%s\n' '{"values":[{"key":"loginLaneEmail","value":"kind-0123456789abcdef@kaname.example.test"}]}' > "$work/edge-environment.json"
+  run=0123456789ab
+  first=acc00000000000000001
+  second=acc00000000000000002
+  durable='{"previous":{"keys":["user","acc00000000000000001","project-one","binding-one","home"],"generation":"102"},
+    "current":{"keys":["user","acc00000000000000002","project-two","binding-two","home"],"generation":"103"}}'
+  endpoints='{"items":[{"endpoints":[{"targetRef":{"name":"previous"},"conditions":{"ready":true}},
+    {"targetRef":{"name":"current"},"conditions":{"ready":true}}]}]}'
+  schema_result='100:100:'
+  account_result=$durable
+  next_native=true
+  pg_admin() {
+    case "$1" in
+      *'version_id=20261227065800'*'publication_v2'*'publication_v3'*) printf '%s\n' "$schema_result" ;;
+      *"a.name=f.name"*"u.email='kind-0123456789abcdef@kaname.example.test'"*"b.role_id='rol72122ce96bfec66e2'"*'HAVING count(*)=2'*)
+        printf '%s\n' "$account_result" ;;
+      *) return 1 ;;
+    esac
+  }
+  pg_recovery_account_create_rpc() {
+    [[ $2 == "$work/pki" && $3 == 0123456789ab ]] || return 1
+    case "$1:$4" in
+      previous:source) printf '%s\n' "$first" ;;
+      current:restored) printf '%s\n' "$second" ;;
+      *) return 1 ;;
+    esac
+  }
+  pg_recovery_account_create_evidence() {
+    local lane native=true
+    [[ $2 == '100:100:' && $3 == pg_admin ]] || return 1
+    case "$1" in
+      "$first") lane=previous ;;
+      "$second") lane=current; native=$next_native ;;
+      *) return 1 ;;
+    esac
+    jq -c --arg lane "$lane" --argjson native "$native" '
+      .[$lane] | {delta:{keys,event_xid:.generation},native:$native,inInterval:true,createdTogether:true}
+    ' <<< "$durable"
+  }
+  receipt=$(pg_mixed_account_create_pair previous current "$run")
+  pg_mixed_account_create_preserved "$receipt"
+  expect_failure pg_mixed_account_create_pair previous previous "$run"
+  expect_failure pg_mixed_account_create_pair current previous "$run"
+  schema_result=''
+  expect_failure pg_mixed_account_create_pair previous current "$run"
+  schema_result='100:100:'
+  next_native=false
+  expect_failure pg_mixed_account_create_pair previous current "$run"
+  next_native=true
+  account_result=$(jq -c 'del(.previous)' <<< "$durable")
+  expect_failure pg_mixed_account_create_preserved "$receipt"
+  account_result=$(jq -c '.previous.generation="104"' <<< "$durable")
+  expect_failure pg_mixed_account_create_preserved "$receipt"
+  expect_failure pg_mixed_account_create_pair previous current "$run"
+  account_result=$(jq -c '.current.keys[3]="other-binding"' <<< "$durable")
+  expect_failure pg_mixed_account_create_preserved "$receipt"
+)
+
 # Exercise the artifact verifier with the real embedded migration manifest.
 # A manifest with the same filenames and maximum still fails on changed bytes.
 temp=$(mktemp -d)
@@ -136,4 +197,46 @@ sed -E '1s/[a-f0-9]{40}/6262626262626262626262626262626262626262/' \
   "$artifact/migrations.txt" > "$artifact/previous-migrations.txt"
 expect_failure bash "$fixtures/previous-image.sh" load
 test ! -e "$TEST_DOCKER_LOAD"
-printf 'Mixed-version readiness, initialization and migration provenance controls passed\n'
+printf 'Mixed-version readiness, initialization, Account.Create and migration provenance controls passed\n'
+
+(
+  # Each receipt is attributed to a specific image's ready worker. No
+  # success is possible with only one revision or an unrelated receipt.
+  mixed='{"previous":"v2","current":"v3"}'
+  addresses='["aa-0123456789ab-queue@kaname.example.test","aa-0123456789ab-expiry@kaname.example.test",
+    "aa-0123456789ac-queue@kaname.example.test","aa-0123456789ac-expiry@kaname.example.test"]'
+  restored='["aa-0123456789ab-queue@kaname.example.test"]'
+  current='{"worker":"current","verifier":"v3","sweep":true}'
+  previous='{"worker":"previous","verifier":"v2","sweep":true}'
+  accepted="[$current,$previous,$current,$previous]"
+  requests='{"a":"1","b":"2","c":"3","d":"4"}'
+  pg_admin() {
+    case "$1" in
+      *'INSERT INTO kaname.binding_reconcile_work'*'aa-0123456789ab-queue@kaname.example.test'*)
+        printf '%s\n' "$requests" ;;
+      *'c.xmin=o.xmin'*'project_verifier'*'"a":"1"'*) printf '%s\n' "$report" ;;
+      *) return 1 ;;
+    esac
+  }
+  pg_restore_sql() {
+    [[ $1 == restored ]] || return 1
+    pg_admin "$2"
+  }
+  sleep() { :; }
+  report=$accepted
+  pg_project_readers pg_admin '' "$mixed" "$addresses"
+  for report in '"invalid"' '[]' "${accepted//true/false}" "${accepted/true/null}" "[$current]" "[$current,$current,$current,$current]" \
+    "${accepted/previous/other}" "${accepted/v2/v3}" "${accepted/v3/v2}" "${accepted/v3/null}"; do
+    expect_failure pg_project_readers pg_admin '' "$mixed" "$addresses"
+  done
+  report=$accepted
+  expect_failure pg_project_readers pg_admin '' "$mixed" "${addresses/0123456789ac/0123456789ab}"
+  expect_failure pg_project_readers pg_admin '' "$mixed" "${addresses/queue/unexpected}"
+  expect_failure pg_project_readers pg_admin '' '{"previous":"v3","current":"v3"}' "$addresses"
+  requests='{"a":"1"}'
+  expect_failure pg_project_readers pg_admin '' "$mixed" "$addresses"
+  report="[$current]"
+  pg_project_readers pg_restore_sql restored '{"current":"v3"}' "$restored"
+  report="[$previous]"
+  expect_failure pg_project_readers pg_restore_sql restored '{"current":"v3"}' "$restored"
+)

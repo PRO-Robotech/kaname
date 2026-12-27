@@ -15,6 +15,8 @@ INVITATION_DOWN_UP = "I04 Kind cnpg invitation down-up"
 INVITATION_RESTORE = "I05 Kind external invitation restore"
 INVITATION_UPGRADE = (INVITATION_ROLLBACK, INVITATION_ROLLOUT, INVITATION_DOWN_UP)
 ROLE_OUTPUT_UPGRADE = "I04 Kind cnpg role output rollout"
+ACCOUNT_CREATE_RESTORE = "C07 Kind external account create restore"
+ACCOUNT_CREATE_MIXED = "C08 Kind cnpg mixed Account.Create"
 
 PHASES = {
     ("cnpg", "test"): (),
@@ -28,10 +30,12 @@ PHASES = {
         "K07 Kind external signing restore",
         "R07 Kind external response review",
         INVITATION_RESTORE,
+        ACCOUNT_CREATE_RESTORE,
     ),
     ("cnpg", "mixed-version"): (
         "K07 Kind cnpg signing compatible",
         "R07 Kind compatible response review",
+        ACCOUNT_CREATE_MIXED,
     ),
     ("cnpg", "invitation-upgrade"): INVITATION_UPGRADE,
     ("cnpg", "role-output-upgrade"): (ROLE_OUTPUT_UPGRADE,),
@@ -50,7 +54,9 @@ INVITATION_SCHEMAS = {
     INVITATION_CARRIER: (b"193", b"35"),
     INVITATION_RETENTION: (b"194", b"36"),
     INVITATION_ROLE_OUTPUT: (b"195", b"37"),
-    b"20261227070000": (b"196", b"38"),
+    b"20261227065630": (b"196", b"38"),
+    b"20261227065800": (b"197", b"39"),
+    b"20261227070000": (b"198", b"40"),
 }
 INVITATION_FIELDS = {
     INVITATION_ROLLBACK: (
@@ -80,6 +86,14 @@ ROLE_OUTPUT_FIELDS = (
     b"committed_endpoint=false", b"restored_ready=200", b"same_process=true", b"mixed_ready=2", b"busy=55P03",
     b"role_create=true", b"role_update=true", b"peer_read=true", b"catalog_ledger_debt_preserved=true",
 )
+ACCOUNT_CREATE_MIGRATION = b"migration=20261227065800"
+ACCOUNT_CREATE_RESTORE_FIELDS = (
+    b"method=fresh-cluster-logical", ACCOUNT_CREATE_MIGRATION, b"new_role_oids=true",
+    b"imported=1", b"native=1", b"source_unchanged=true", b"v3_ack=true",
+)
+ACCOUNT_CREATE_MIXED_FIELDS = (
+    ACCOUNT_CREATE_MIGRATION, b"ready=2", b"committed=2", b"upgrade=2", b"rollback=2", b"restored=2", b"v2_ack=true", b"v3_ack=true",
+)
 
 
 def invitation_fields(phase, schema=None):
@@ -106,7 +120,7 @@ def invitation_fields(phase, schema=None):
 
 
 def expected_methods(profile, phase):
-    if phase == INVITATION_RESTORE:
+    if phase in (INVITATION_RESTORE, ACCOUNT_CREATE_RESTORE):
         return ("fresh-cluster-logical",)
     return RESTORES if profile == "external" else (None,)
 
@@ -134,19 +148,24 @@ def main():
     transitions = Counter((phase, method) for phase in required for method in expected_methods(profile, phase))
     seen = Counter()
     invitation_phases = []
+    last_phase = None
+    mixed_previous = None
     unexpected = 0
     # Forward the runner output without a duplicate log on disk.
-    marker = re.compile(rb"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (\[.*?\] (?:R01|R07|K07|I04|I05) Kind .*? revision=\S+)(?: |$)")
-    expected = {f"[{profile} {revision}] {phase} revision={revision}".encode(): phase for phase in required}
+    marker = re.compile(rb"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (\[.*?\] (?:R01|R07|K07|I04|I05|C07|C08) Kind\b.*)$")
+    expected = {f"[{profile} {revision}] {phase}".encode(): phase for phase in required}
+    head = revision.encode()
     for line in sys.stdin.buffer:
         sys.stdout.buffer.write(line)
         match = marker.match(line)
         if match:
-            phase = expected.get(match[1])
-            if not phase:
+            header, _, report = match[1].rstrip(b"\r").partition(b" revision=")
+            observed_head, _, payload = report.partition(b" ")
+            phase = expected.get(header)
+            if not phase or observed_head != head:
                 unexpected += 1
                 continue
-            fields = line[match.end():].split()
+            fields = payload.split()
             if phase in INVITATION_FIELDS:
                 if Counter(fields) != Counter(invitation_fields(phase, schema)):
                     unexpected += 1
@@ -155,6 +174,20 @@ def main():
                 if Counter(fields) != Counter(ROLE_OUTPUT_FIELDS + (b"schema_version=" + schema,)):
                     unexpected += 1
                     continue
+            if phase == ACCOUNT_CREATE_RESTORE and tuple(fields) != ACCOUNT_CREATE_RESTORE_FIELDS:
+                unexpected += 1
+                continue
+            if action == "mixed-version":
+                previous = [field for field in fields if field.startswith(b"previous=")]
+                if (len(previous) != 1 or not re.fullmatch(rb"previous=[0-9a-f]{40}", previous[0])
+                        or previous[0] == b"previous=" + head
+                        or (mixed_previous is not None and previous[0] != mixed_previous)):
+                    unexpected += 1
+                    continue
+                if phase == ACCOUNT_CREATE_MIXED and tuple(fields) != (previous[0], *ACCOUNT_CREATE_MIXED_FIELDS):
+                    unexpected += 1
+                    continue
+                mixed_previous = previous[0]
             method = None
             if profile == "external":
                 names = [field[7:] for field in fields if field.startswith(b"method=")]
@@ -169,9 +202,12 @@ def main():
                         unexpected += 1
                         continue
             seen[phase, method] += 1
+            last_phase = phase
             if phase in INVITATION_UPGRADE:
                 invitation_phases.append(phase)
     if action == "invitation-upgrade" and tuple(invitation_phases) != required:
+        unexpected += 1
+    if required and required[-1] in (ACCOUNT_CREATE_RESTORE, ACCOUNT_CREATE_MIXED) and last_phase != required[-1]:
         unexpected += 1
     if unexpected or seen != transitions:
         raise SystemExit(f"Kind phase observations differ for {profile}: {dict(seen)}, unexpected={unexpected}")

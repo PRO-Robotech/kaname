@@ -4,8 +4,12 @@
 # shellcheck disable=SC2154 # product.sh and pg-lock.sh supply the isolated Kind context.
 
 # initialize-db waits on AUTH after running Goose, while it still holds INIT.
+# shellcheck source=operator/test/kind/pg-project-reader.sh
+source "$fixtures/pg-project-reader.sh"
 # shellcheck source=operator/test/kind/pg-signing-retirement.sh
 source "$fixtures/pg-signing-retirement.sh"
+# shellcheck source=operator/test/kind/pg-mixed-account-create.sh
+source "$fixtures/pg-mixed-account-create.sh"
 
 readonly pg_mixed_authority_key=$((0x41555448))
 
@@ -88,7 +92,7 @@ pg_mixed_endpoint() {
 }
 
 pg_mixed_api() (
-  local evidence=$1 pod run host=kaname-internal.kaname.svc.cluster.local
+  local evidence=$1 pod run=${2:-} host=kaname-internal.kaname.svc.cluster.local
   # shellcheck disable=SC2034 # forward and cleanup_forwards use this local array.
   local -a forwards=()
   trap cleanup_forwards EXIT
@@ -98,7 +102,8 @@ pg_mixed_api() (
   curl -fsS --max-time 10 --cacert "$work/pki/ca.crt" --noproxy "$host" \
     --resolve "$host:$forward_port:127.0.0.1" "https://$host:$forward_port/readyz" |
     jq -e '.status == "ready"' >/dev/null
-  run=$(openssl rand -hex 6)
+  if [[ -z $run ]]; then run=$(openssl rand -hex 6); fi
+  [[ $run =~ ^[0-9a-f]{12}$ ]]
   forward "pod/$pod" 9100
   python3 -B "$fixtures/pg-ha-load.py" seed "$work" "$run" --port "$forward_port"
   test "$(pg_admin "SELECT count(*)=2 AND count(DISTINCT u.id)=2
@@ -191,7 +196,8 @@ pg_verify_mixed_version() (
   public_bundle > "$work/pki/ca.crt"
   local uid previous_sha previous_image previous_id current_id before run pending old_pod new_pod
   local signing_start=$SECONDS signing_active signing_previous signing_current signing_early
-  local delivery_generation='' first_current_revision recovery_before endpoint
+  local delivery_generation='' first_current_revision recovery_before endpoint account_creates
+  local previous_register current_register expected_readers selector_emails
   local init_holder auth_holder next_holder artifact="${RUNNER_TEMP:?}/kaname-previous-product"
   local -a pair mixed_lock_pids=()
   mapfile -t pair < "$artifact/pair.txt"
@@ -265,8 +271,10 @@ pg_verify_mixed_version() (
   pg_mixed_assert_pods "$previous_image" 1 "$old_pod" "$previous_id" "$previous_sha"
   pg_mixed_assert_pods "$product_image" 1 "$new_pod" "$current_id" "$revision"
   assert_no_installation_jobs "$uid"
-  pg_mixed_api "$old_pod"
-  pg_mixed_api "$new_pod"
+  previous_register=$(openssl rand -hex 6)
+  current_register=$(openssl rand -hex 6)
+  pg_mixed_api "$old_pod" "$previous_register"
+  pg_mixed_api "$new_pod" "$current_register"
   pg_mixed_review_pair "$(jq -er '.items[0].metadata.uid' <<< "$old_pod")" \
     "$(jq -er '.items[0].metadata.uid' <<< "$new_pod")"
   pg_signing_protection pg_admin
@@ -280,6 +288,15 @@ pg_verify_mixed_version() (
   pg_signing_probe remove pg_admin "$signing_early" ''
   stamp "K07 Kind cnpg signing compatible revision=$revision previous=$previous_sha ready=2 active=1 guard=enabled issuance_http=200 peer_verification_http=200 early_removal_rows=0 migrations=20261227030000,20261227040000 duration_s=$((SECONDS-signing_start))"
   stamp "R07 Kind compatible response review revision=$revision previous=$previous_sha migration=20261227030000 ready=2 runtime_sessions=2"
+  account_creates=$(pg_mixed_account_create_pair "$signing_previous" "$signing_current" "$run")
+  expected_readers=$(jq -cn --arg old "$signing_previous" --arg new "$signing_current" '{($old):"v2",($new):"v3"}')
+  selector_emails=$(jq -cn --arg a "$previous_register" --arg b "$current_register" '
+    [($a,$b) as $run | ("queue","expiry") as $purpose | "aa-"+$run+"-"+$purpose+"@kaname.example.test"]')
+  pg_mixed_endpoint "$signing_previous"
+  pg_mixed_endpoint "$signing_current"
+  pg_project_readers pg_admin '' "$expected_readers" "$selector_emails"
+  pg_mixed_endpoint "$signing_previous"
+  pg_mixed_endpoint "$signing_current"
   test "$(pg_recovery_snapshot pg_admin)" = "$recovery_before"
   pg_mixed_recovery "$pending"
   pg_mixed_ready_pair "$uid" "$previous_image" "$product_image"
@@ -291,6 +308,7 @@ pg_verify_mixed_version() (
   pg_mixed_lock_release "$next_holder"
   pg_mixed_rollout "$uid" "$product_image" "$revision" "$current_id"
   pg_wait 75 'the previous API pods to shut down after upgrade' pg_mixed_image_retired "$uid" "$previous_image"
+  pg_mixed_account_create_preserved "$account_creates"
   if [[ -n $delivery_generation ]]; then
     pg_mixed_delivery_leased "$delivery_generation" true
     test "$(kn get deploy/kaname-api -o json | jq -er '.spec.template.metadata.annotations["install.kaname.cloud/revision"]')" != "$first_current_revision"
@@ -314,6 +332,7 @@ pg_verify_mixed_version() (
   kn patch kanameinstallation/kaname --type=merge --patch "$(jq -cn --arg image "$previous_image" '{spec:{image:$image}}')"
   pg_mixed_rollout "$uid" "$previous_image" "$previous_sha" "$previous_id"
   pg_wait 75 'the current API pods to shut down after rollback' pg_mixed_image_retired "$uid" "$product_image"
+  pg_mixed_account_create_preserved "$account_creates"
   pg_mixed_api "$(pg_mixed_ready_pod "$uid" "$previous_image")"
   pg_mixed_recovery "$pending"
   test "$(pg_recovery_snapshot pg_admin)" = "$recovery_before"
@@ -329,10 +348,13 @@ pg_verify_mixed_version() (
   kn patch kanameinstallation/kaname --type=json --patch '[{"op":"remove","path":"/spec/image"}]'
   pg_mixed_rollout "$uid" "$product_image" "$revision" "$current_id"
   pg_wait 75 'the previous API pods to shut down after restoration' pg_mixed_image_retired "$uid" "$previous_image"
+  pg_mixed_account_create_preserved "$account_creates"
+  stamp 'Both mixed-version Account.Create results retained their account generations and protected owner grants through upgrade, rollback and restoration'
   pg_active_recovered pg_admin
   test "$(pg_admin 'SELECT verified FROM kind_aa_fixture_upgrade.recovered;')" = t
   test "$(pg_mixed_database_identity)" = "$before"
   if [[ -n $delivery_generation ]]; then pg_mixed_delivery_leased "$delivery_generation" false; fi
   pg_verify_migrations
   assert_no_installation_jobs "$uid"
+  stamp "C08 Kind cnpg mixed Account.Create revision=$revision previous=$previous_sha migration=20261227065800 ready=2 committed=2 upgrade=2 rollback=2 restored=2 v2_ack=true v3_ack=true"
 )

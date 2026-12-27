@@ -1,0 +1,46 @@
+-- Copyright (c) PRO-Robotech
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+
+-- $1 maps each requested binding to its exact generation. A worker may
+-- coalesce subsequent requests. A completed P8 alone is never evidence here.
+WITH expected AS (
+    SELECT key AS id,value::bigint AS generation FROM jsonb_each_text($1::jsonb)
+), proof AS (
+    SELECT e.id,count(c.binding_id) AS receipts,
+           bool_and(c.xmin=o.xmin AND c.outcome='converged' AND o.outcome=c.outcome
+                    AND c.completed_at>=c.claimed_at AND NOT o.recovered
+                    AND b.status='ACTIVE' AND b.resource_type='project' AND b.subject_type='user'
+                    AND b.role_id='rol21232f297a57a5a74'
+                    AND (SELECT count(*)=2 AND count(*) FILTER (WHERE t.source='binding')=1
+                           AND count(*) FILTER (WHERE t.source='member' AND t.member_object_type='iam.project'
+                                                 AND t.member_object_id=b.resource_id)=1
+                           AND bool_and(t.object='project:'||b.resource_id)
+                         FROM kaname.access_binding_emitted_tuples t
+                         WHERE t.binding_id=b.id AND t.fga_user='user:'||b.subject_id
+                           AND t.relation='admin' AND t.object LIKE 'project:%')
+                    AND (SELECT count(*)=1 FROM kaname.relation_fact r
+                         WHERE (r.object_type,r.object_id,r.subject,r.relation)=
+                               ('project',b.resource_id,'user:'||b.subject_id,'admin'))
+                    AND a->>'path'='global' AND NOT (a ?| ARRAY['conflict','failure','skipped_apply'])
+                    AND a->>'project_verifier' IN ('v2','v3')
+                    AND jsonb_typeof(a->'staged'->'epoch_guard_ns')='number'
+                    AND jsonb_typeof(a->'apply_phases'->'commit_ns')='number') AS valid,
+           -- An active P8 can include the requested selector generation.
+           -- Its census and its ACK are recorded by the same transaction.
+           bool_or(EXISTS (SELECT FROM kaname.binding_reconcile_census p
+                           WHERE p.binding_id=c.binding_id AND p.observed_generation=c.generation)) AS full_pass,
+           min(c.worker) AS worker,min(a->>'project_verifier') AS verifier
+    FROM expected e
+    LEFT JOIN ONLY kaname.access_bindings b ON b.id=e.id
+    LEFT JOIN kaname.binding_reconcile_completion c ON c.binding_id=e.id
+        AND e.generation BETWEEN c.first_generation AND c.generation
+    LEFT JOIN kaname.binding_reconcile_observation o
+        ON (c.binding_id,c.generation,c.claimed_at,c.worker)=(o.binding_id,o.generation,o.claimed_at,o.worker)
+    CROSS JOIN LATERAL (SELECT o.attempts->-1 AS a) AS terminal
+    GROUP BY e.id
+)
+SELECT CASE WHEN bool_or(receipts>1 OR (receipts=1 AND valid IS NOT TRUE)) THEN '"invalid"'::jsonb
+            WHEN bool_and(receipts=1) THEN jsonb_agg(jsonb_build_object(
+                'worker',worker,'verifier',verifier,'sweep',NOT full_pass) ORDER BY id)
+            ELSE '"pending"'::jsonb END
+FROM proof;

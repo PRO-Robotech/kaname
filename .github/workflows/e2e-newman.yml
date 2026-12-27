@@ -2199,7 +2199,16 @@ jobs:
                                late-refusal-keeps-verification-and-lease/verification-journal
                                late-refusal-keeps-verification-and-lease/audit-attempts
                                another-migration-owner-connection-keeps-fence
-                               unrelated-autovacuum-allows-fence-removal)
+                               unrelated-autovacuum-allows-fence-removal
+                               binding-suffix
+                               binding-suffix/publication-authority
+                               binding-suffix/publication-authority/one-step
+                               binding-suffix/publication-authority/grouped
+                               binding-suffix/account-authority
+                               binding-suffix/account-authority/one-step
+                               binding-suffix/account-authority/grouped
+                               binding-suffix/unapplied-predecessor
+                               binding-suffix/late-refusal-keeps-both-migrations)
           for phase in "${invitation_rollback[@]}"; do
             test "$(grep -Fc -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log")" = 1
           done
@@ -2402,6 +2411,7 @@ jobs:
           KANAME_REQUIRE_INTEGRATION: '1'
         run: |
           python3 -B -m unittest discover -s tests/newman/scripts -p 'binding_*_test.py'
+          python3 -B -m unittest discover -s tests/newman/scripts -p pg_recovery_account_create_test.py
           go test -short -count=1 -v ./internal/presentedcred ./internal/tokenrevocation \
             | tee "$RUNNER_TEMP/kaname-revocation.log"
           grep -Fq -- '--- PASS: TestActiveActiveFamilyRevocationAtWarmReader (' "$RUNNER_TEMP/kaname-revocation.log"
@@ -2467,7 +2477,7 @@ jobs:
             grep -Fq -- "--- PASS: $name (" "$log"
           done
           grep -Fq -- '--- PASS: TestRoleGen1EnrolledWriterPublicCreateUpdate/verified-creation-history (' "$log"
-          for pass in sweep converge; do
+          for pass in sweep converge claimed_sweep claimed_sweep_with_account_create kind_project_ack; do
             grep -Fq -- "--- PASS: TestBindingOriginalProjectPopulation/$pass (" "$log"
           done
           for mode in staged legacy; do
@@ -2479,7 +2489,7 @@ jobs:
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
 
-      - name: подтверждение адреса во время пересчёта привязок в PostgreSQL 16
+      - name: подтверждение адреса, публикация проекта и создание аккаунта при пересчёте привязок в PostgreSQL 16
         id: binding-verification-pg
         if: matrix.half == 'keys'
         timeout-minutes: 13
@@ -2502,12 +2512,28 @@ jobs:
             TestBindingVerificationMigrationDrift
             TestBindingVerificationMigrationLiveConsumer
             TestBindingVerificationMigrationErrors
+            TestBindingAccountCreateMigrationErrors
+            TestBindingDeltaCapabilityBudget
+            TestBindingAccountCreateRequiresCompletedBody
+            TestBindingAccountCreateJournalContention
+            TestBindingAccountCreateIndexDriftAtEntry
+            TestBindingAccountCreateConcurrentJournalRead
+            TestBindingAccountCreateMigrationRoundTrip
+            TestBindingAccountCreateMigrationWithoutJournalPrimaryKey
+            TestBindingAccountCreateMigrationWithoutReverseIndex
+            TestBindingProjectAccountCreateKeepsIndependentSweep
+            TestBindingProjectBirthRequiresFreshSnapshot
+            TestBindingProjectBirthSharesRegistrationContinuationBudget
+            TestBindingProjectPublicationWitnessByWriterContract
+            TestBindingFullPublicationRefusesIntersectingDependencies
+            TestBindingFullPublicationMixedInterval
+            TestBindingPublicationFullMigrationRoundTrip
           )
           pattern=$(IFS='|'; echo "${cases[*]}")
           log="$RUNNER_TEMP/kaname-binding-verification.log"
           go test -count=1 -timeout=12m -v ./internal/repo/kaname/pg -run "^($pattern)$" 2>&1 | tee "$log"
           if grep -Eq '^[[:space:]]*--- SKIP:' "$log"; then
-            echo 'Проверки подтверждения адреса содержат пропуск' >&2
+            echo 'Проверки подтверждения адреса, публикации проекта и создания аккаунта содержат пропуск' >&2
             exit 1
           fi
 
@@ -2558,6 +2584,27 @@ jobs:
               "$profile/down-between-snapshot-and-write" "$profile/migration-waits-for-signed-transaction"
           done
           require_subtests TestBindingVerificationMigrationErrors missing-internal-function execute-revoked
+          require_subtests TestBindingAccountCreateMigrationErrors missing-internal-function execute-revoked
+          for scope in project account; do
+            require_subtests TestBindingDeltaCapabilityBudget "$scope" "$scope/exact" "$scope/one_row_short"
+          done
+          require_subtests TestBindingAccountCreateJournalContention table-share advisory-slot
+          require_subtests TestBindingAccountCreateIndexDriftAtEntry journal pointer mirror collation opclass
+          require_subtests TestBindingAccountCreateMigrationRoundTrip missing-verifier missing-index missing-primary-key \
+            renamed-primary-key unique-instead-of-primary-key deferrable-primary-key wrong-primary-key-column \
+            disabled-trigger wrong-index-collation wrong-index-class wrong-index-key old-publisher
+          require_subtests TestBindingAccountCreateMigrationWithoutReverseIndex parent subject pointer mirror
+          for profile in Gen1 FULL; do
+            require_subtests TestBindingProjectAccountCreateKeepsIndependentSweep "$profile" \
+              "$profile/deferred_owner" "$profile/inline_owner"
+          done
+          require_subtests TestBindingProjectBirthRequiresFreshSnapshot missing_history journal_share ordinary_update \
+            creator_dependency home_account_dependency takeover_before_rebase expired_at_commit \
+            binding_metadata group_metadata group_membership creator_email_change
+          require_subtests TestBindingPublicationFullMigrationRoundTrip C01_account_create_conflicts
+          require_subtests TestBindingProjectBirthSharesRegistrationContinuationBudget registration registration_and_confirmation
+          require_subtests TestBindingProjectPublicationWitnessByWriterContract gen1 full
+          require_subtests TestBindingFullPublicationRefusesIntersectingDependencies same_binding shared_group
 
       # В ручном прогоне Kind задание changes пропущено. Вычисляем тот же ключ
       # локально, чтобы обе половины могли использовать проверенное зеркало.
