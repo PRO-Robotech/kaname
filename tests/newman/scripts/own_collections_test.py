@@ -1222,6 +1222,7 @@ def required_binding_verification_step(job):
     step = candidates[0]
     assert step.get("if") == "matrix.half == 'keys'"
     assert not step.get("continue-on-error")
+    assert step.get("timeout-minutes") == 13
     assert step["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     [postgres] = [item for item in steps if "TestBindingWorkersActiveActive" in item.get("run", "")]
     [history] = [item for item in steps if "stand-operator.sh verify-binding-history" in item.get("run", "")]
@@ -1251,7 +1252,10 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("complete", None),
     ("nested-skip", "TestBindingVerificationSharedBudget/local/extra"),
     ("nested-skip", "TestBindingProjectAccountCreateKeepsIndependentSweep/FULL/extra"),
-    ("go-failed", None),
+    ("go-failed", "TestBindingVerificationSharedBudget"),
+    ("go-failed", "TestBindingVerificationWitnessUpdateShape"),
+    ("wrong-log", "TestBindingVerificationSharedBudget/local"),
+    ("wrong-log", "TestBindingVerificationWitnessUpdateShape/no_rows"),
     ("missing", "TestBindingVerificationSharedBudget"),
     ("missing", "TestBindingVerificationMigrationDrift/historical-grant-option/down"),
     ("missing", "TestBindingAccountCreateMigrationWithoutReverseIndex"),
@@ -1270,39 +1274,77 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
 def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, verdict, test_name):
     step = required_binding_verification_step(own_job)
     go = tmp_path / "go"
-    go.write_text(
-        '#!/usr/bin/env bash\n'
-        'printf "%s\\n" "$@" > "$VERIFICATION_ARGS"\n'
-        'cat "$VERIFICATION_OUTPUT"\n'
-        'exit "$VERIFICATION_STATUS"\n'
-    )
-    go.chmod(0o755)
-    args = tmp_path / "args"
-    output = tmp_path / "stdout"
-    rows = []
-    for parent, children in BINDING_VERIFICATION_CASES.items():
-        for name in (parent, *(f"{parent}/{child}" for child in children.split())):
-            if verdict == "missing" and name == test_name:
-                rows.append(f"    --- PASS: {name}_similar (0.00s)")
-            else:
-                indent = "    " * name.count("/")
-                rows.append(f"{indent}--- PASS: {name} (0.00s)")
+    go.write_text(f"#!{sys.executable} -B\n" + """\
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+temp = Path(os.environ["RUNNER_TEMP"])
+fixture = json.loads((temp / "fixture.json").read_text())
+pattern = re.compile(sys.argv[-1])
+(temp / f"go-args-{os.getpid()}").write_text(json.dumps(sys.argv[1:]))
+
+# Both go invocations must start before either can report a result.
+deadline = time.monotonic() + 5
+while len(list(temp.glob("go-args-*"))) < 2:
+    if time.monotonic() >= deadline:
+        sys.exit("Expected two concurrent go test processes")
+    time.sleep(0.01)
+
+verdict, target = fixture["verdict"], fixture["target"]
+for name in fixture["names"]:
+    selected = pattern.fullmatch(name.split("/")[0]) is not None
+    if verdict == "wrong-log" and name == target:
+        selected = not selected
+    if selected:
+        if verdict == "missing" and name == target:
+            name += "_similar"
+        indent = "    " * name.count("/")
+        print(f"{indent}--- PASS: {name} (0.00s)")
+if target is not None and pattern.fullmatch(target.split("/")[0]):
     if verdict == "nested-skip":
-        rows.append(f"        --- SKIP: {test_name} (0.00s)")
-    output.write_text("\n".join(rows) + "\n")
+        print(f"        --- SKIP: {target} (0.00s)")
+    if verdict == "go-failed":
+        sys.exit(7)
+""")
+    go.chmod(0o755)
+    names = [
+        name for parent, children in BINDING_VERIFICATION_CASES.items()
+        for name in (parent, *(f"{parent}/{child}" for child in children.split()))
+    ]
+    (tmp_path / "fixture.json").write_text(json.dumps({"names": names, "verdict": verdict, "target": test_name}))
 
     result = subprocess.run(
         ["bash"], input=step["run"], text=True, capture_output=True, cwd=ROOT, timeout=20,
         env={**os.environ, **step["env"], "RUNNER_TEMP": str(tmp_path),
-             "PATH": f"{tmp_path}:{os.environ['PATH']}", "VERIFICATION_ARGS": str(args),
-             "VERIFICATION_OUTPUT": str(output), "VERIFICATION_STATUS": "7" if verdict == "go-failed" else "0"},
+             "PATH": f"{tmp_path}:{os.environ['PATH']}"},
     )
     expected = {"complete": 0, "go-failed": 7}.get(verdict, 1)
-    assert result.returncode == expected, result.stderr
-    assert args.read_text().splitlines() == [
-        "test", "-count=1", "-timeout=12m", "-v", "./internal/repo/kaname/pg",
-        "-run", "^(" + "|".join(BINDING_VERIFICATION_CASES) + ")$",
-    ]
+    assert result.returncode == expected, (result.stdout, result.stderr)
+    invocations = list(tmp_path.glob("go-args-*"))
+    assert len(invocations) == 2
+    case_lists = []
+    for invocation in invocations:
+        *options, pattern = json.loads(invocation.read_text())
+        assert options == ["test", "-count=1", "-timeout=12m", "-v", "./internal/repo/kaname/pg", "-run"]
+        assert pattern.startswith("^(") and pattern.endswith(")$")
+        case_lists.append(pattern[2:-2].split("|"))
+    left, right = sorted(case_lists, key=lambda cases: "TestBindingVerificationSharedBudget" in cases)
+    assert all(left) and all(right)
+    assert len(left + right) == len(set(left + right)) == len(BINDING_VERIFICATION_CASES)
+    assert set(left + right) == BINDING_VERIFICATION_CASES.keys()
+    assert "TestBindingVerificationWitnessUpdateShape" in left
+    assert "TestBindingProjectAccountCreateKeepsIndependentSweep" in left
+    if verdict == "go-failed":
+        statuses = "7 and 0" if test_name in left else "0 and 7"
+        assert f"exit codes {statuses}" in result.stdout
+    if verdict in ("missing", "wrong-log"):
+        assert f"Нет PASS для {test_name}" in result.stderr
+    if verdict == "nested-skip":
+        assert "содержат пропуск" in result.stderr
 
 
 @pytest.mark.parametrize("profile,action,required", [

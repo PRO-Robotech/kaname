@@ -2517,51 +2517,88 @@ jobs:
           KANAME_REQUIRE_INTEGRATION: '1'
         run: |
           set -euo pipefail
-          cases=(
-            TestBindingIndependentEmailVerificationDuringSweep
+          # Каждый процесс поднимает свою PostgreSQL в TestMain.
+          # По замерам отдельных тестов обе группы занимают около 380 с каждая.
+          left_cases=(
             TestBindingVerificationRefusesIntersectingDependencies
             TestBindingVerificationRefusesChangedAuthority
             TestBindingVerificationWitnessUpdateShape
             TestBindingVerificationMixedProjectInterval
             TestBindingVerificationLateIntervalAtEpochLock
             TestBindingVerificationLockedSuffix
-            TestBindingVerificationRefusesUnprovenInterval
-            TestBindingVerificationSharedBudget
             TestBindingVerificationLostLease
-            TestBindingVerificationMigrationRoundTrip
             TestBindingVerificationMigrationDrift
             TestBindingVerificationMigrationLiveConsumer
+            TestBindingInviteConfirmationMigrationErrors
+            TestBindingAccountCreateConcurrentJournalRead
+            TestBindingAccountCreateMigrationRoundTrip
+            TestBindingAccountCreateMigrationWithoutReverseIndex
+            TestBindingProjectAccountCreateKeepsIndependentSweep
+            TestBindingInviteConfirmationProducer
+            TestBindingProjectPublicationWitnessByWriterContract
+            TestBindingFullPublicationRefusesIntersectingDependencies
+          )
+          right_cases=(
+            TestBindingIndependentEmailVerificationDuringSweep
+            TestBindingVerificationRefusesUnprovenInterval
+            TestBindingVerificationSharedBudget
+            TestBindingVerificationMigrationRoundTrip
             TestBindingVerificationMigrationErrors
             TestBindingAccountCreateMigrationErrors
-            TestBindingInviteConfirmationMigrationErrors
             TestBindingDeltaCapabilityBudget
             TestBindingAccountCreateRequiresCompletedBody
             TestBindingAccountCreateJournalContention
             TestBindingAccountCreateIndexDriftAtEntry
-            TestBindingAccountCreateConcurrentJournalRead
-            TestBindingAccountCreateMigrationRoundTrip
             TestBindingAccountCreateMigrationWithoutJournalPrimaryKey
-            TestBindingAccountCreateMigrationWithoutReverseIndex
-            TestBindingProjectAccountCreateKeepsIndependentSweep
-            TestBindingInviteConfirmationProducer
             TestBindingProjectBirthRequiresFreshSnapshot
             TestBindingProjectBirthSharesRegistrationContinuationBudget
-            TestBindingProjectPublicationWitnessByWriterContract
-            TestBindingFullPublicationRefusesIntersectingDependencies
             TestBindingFullPublicationMixedInterval
             TestBindingPublicationFullMigrationRoundTrip
           )
-          pattern=$(IFS='|'; echo "${cases[*]}")
-          log="$RUNNER_TEMP/kaname-binding-verification.log"
-          go test -count=1 -timeout=12m -v ./internal/repo/kaname/pg -run "^($pattern)$" 2>&1 | tee "$log"
-          if grep -Eq '^[[:space:]]*--- SKIP:' "$log"; then
-            echo 'Проверки подтверждения адреса, публикации проекта и создания аккаунта содержат пропуск' >&2
-            exit 1
-          fi
+          run_cases() {
+            local log=$1 pattern
+            shift
+            pattern=$(IFS='|'; echo "$*")
+            go test -count=1 -timeout=12m -v ./internal/repo/kaname/pg -run "^($pattern)$" > "$log" 2>&1
+          }
+
+          left_log="$RUNNER_TEMP/kaname-binding-verification-left.log"
+          right_log="$RUNNER_TEMP/kaname-binding-verification-right.log"
+          run_cases "$left_log" "${left_cases[@]}" &
+          left_pid=$!
+          run_cases "$right_log" "${right_cases[@]}" &
+          right_pid=$!
+          left=0
+          right=0
+          wait "$left_pid" || left=$?
+          wait "$right_pid" || right=$?
+          printf 'PostgreSQL checks completed with exit codes %s and %s\n' "$left" "$right"
+          for log in "$left_log" "$right_log"; do
+            printf '\n%s\n' "${log##*/}"
+            cat "$log"
+          done
+          test "$left" -eq 0 || exit "$left"
+          test "$right" -eq 0 || exit "$right"
+
+          for log in "$left_log" "$right_log"; do
+            if grep -Eq '^[[:space:]]*--- SKIP:' "$log"; then
+              echo "Проверки подтверждения адреса, публикации проекта и создания аккаунта содержат пропуск в ${log##*/}" >&2
+              exit 1
+            fi
+          done
+
+          declare -A case_logs
+          for name in "${left_cases[@]}"; do
+            case_logs[$name]=$left_log
+          done
+          for name in "${right_cases[@]}"; do
+            case_logs[$name]=$right_log
+          done
 
           require_pass() {
-            local name
+            local name log
             for name in "$@"; do
+              log=${case_logs[${name%%/*}]}
               if ! grep -Eq -- "^[[:space:]]*--- PASS: $name \(" "$log"; then
                 echo "Нет PASS для $name" >&2
                 return 1
@@ -2576,7 +2613,7 @@ jobs:
             done
           }
 
-          require_pass "${cases[@]}"
+          require_pass "${left_cases[@]}" "${right_cases[@]}"
           require_subtests TestBindingIndependentEmailVerificationDuringSweep previous local global project
           require_subtests TestBindingVerificationRefusesIntersectingDependencies account_only principal_ID_only \
             additional_subject_ID_only coordinate_ID_only absent_source_ID_only
