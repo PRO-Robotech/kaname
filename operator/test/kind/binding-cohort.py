@@ -372,7 +372,8 @@ def staged_timing(attempt, elapsed, waiting, held, applied, *, measured):
         # Waiting for a maintenance slot can be cancelled but cannot
         # discover a conflict. A semantic conflict also requires a read.
         require("primary_acquire_ns" in reached
-                and (attempt["conflict"] in ("40001", "40P01") or "rr_capture_ns" in reached),
+                and (attempt["conflict"] in ("40001", "40P01") or "rr_capture_ns" in reached)
+                and (attempt["conflict"] != "snapshot" or "rr_verify_ns" in reached),
                 "snapshot conflict without the required staged read")
     close = set(SPOOL_CLOSE_PHASES)
     require((close <= reached if "before_rr_ns" in reached else not close & reached)
@@ -406,7 +407,8 @@ def apply_timing(attempt, applied, *, measured):
     has_phases = "apply_phases" in attempt
     require(has_phases == ("apply_reached" in attempt), "missing apply phases or reachability mask")
     if not has_phases:
-        require(not (applying and (measured or applied == 0)), "missing measured apply phases")
+        require(not (applying and (measured or applied == 0 or "staged_reached" in attempt)),
+                "missing measured apply phases")
         return {}
     phases = attempt["apply_phases"]
     require(attempt["path"] in ("accounts", "global") and applying

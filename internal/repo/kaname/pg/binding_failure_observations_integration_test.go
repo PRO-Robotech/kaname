@@ -117,7 +117,9 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 	const stagedApplied = `[` + stagedApply + `]`
 	const stagedNoop = `{"path":"global","elapsed_ns":80,"lock_wait_ns":20,"lock_hold_ns":30,"skipped_apply":true,` +
 		`"staged":{` + writerStages + `,"epoch_guard_ns":8,"writer_prepare_ns":12,"pre_apply_rollback_ns":10}}`
-	stagedMasked := `[{"staged_reached":126911,` + stagedApply[1:] + `]`
+	const committed = `{"rejections_ns":1,"read_commands_ns":6,"execute_commands_ns":0,"receipt_ns":9,"commit_ns":14}`
+	missingApply := `[{"staged_reached":126911,` + stagedApply[1:] + `]`
+	stagedMasked := `[{"apply_phases":` + committed + `,"apply_reached":31,` + missingApply[2:]
 	zeroSpool := strings.Replace(stagedMasked, `"rr_capture_ns":7`, `"rr_capture_ns":7,"rr_command_spool_ns":0`, 1)
 	maskedZeroSpool := strings.Replace(zeroSpool, `"staged_reached":126911`, `"staged_reached":126975`, 1)
 	for _, tc := range []struct {
@@ -131,6 +133,7 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 		{name: "locked-no-op", attempts: `[{"path":"global","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"skipped_apply":true}]`},
 		{name: "staged-applied", attempts: stagedApplied},
 		{name: "staged-reached", attempts: stagedMasked},
+		{name: "staged-reached-without-apply-timings", incomplete: true, attempts: missingApply},
 		{name: "staged-zero-command-spool", attempts: maskedZeroSpool},
 		{name: "staged-missing-zero-command-spool", incomplete: true, attempts: strings.Replace(
 			maskedZeroSpool, `,"rr_command_spool_ns":0`, "", 1)},
@@ -152,6 +155,14 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 			`"staged":{` + writerStages + `,"epoch_guard_ns":8,"pre_apply_rollback_ns":4}},` + stagedApply + `]`},
 		{name: "staged-conflict-before-primary", incomplete: true, attempts: `[
 			{"path":"snapshot","elapsed_ns":10,"conflict":"40001","staged_reached":1,"staged":{"before_primary_acquire_ns":10}},
+			` + stagedApply + `]`},
+		{name: "staged-epoch-conflict-before-verify", incomplete: true, attempts: `[
+			{"path":"snapshot","elapsed_ns":25,"conflict":"snapshot","staged_reached":115519,
+			 "staged":{` + snapshotRead + `,` + snapshotFinish + `}},
+			` + stagedApply + `]`},
+		{name: "staged-serialization-before-verify", conflicts: []string{"40001"}, attempts: `[
+			{"path":"snapshot","elapsed_ns":25,"conflict":"40001","staged_reached":115519,
+			 "staged":{` + snapshotRead + `,` + snapshotFinish + `}},
 			` + stagedApply + `]`},
 		{name: "staged-domain-conflict-before-capture", incomplete: true, attempts: `[
 			{"path":"snapshot","elapsed_ns":18,"conflict":"snapshot","staged_reached":115487,
@@ -237,7 +248,6 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 	})
 
 	t.Run("apply-phases", func(t *testing.T) {
-		const committed = `{"rejections_ns":1,"read_commands_ns":6,"execute_commands_ns":0,"receipt_ns":9,"commit_ns":14}`
 		const commitRollback = `{"rejections_ns":1,"read_commands_ns":6,"execute_commands_ns":0,"receipt_ns":9,"commit_ns":13,"rollback_ns":1}`
 		const zeroCommit = `{"rejections_ns":0,"read_commands_ns":0,"execute_commands_ns":0,"receipt_ns":0,"commit_ns":0}`
 		const laterReadRollback = `{"rejections_ns":1,"read_commands_ns":28,"execute_commands_ns":0,"rollback_ns":1}`

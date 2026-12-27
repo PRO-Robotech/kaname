@@ -441,6 +441,19 @@ class BindingCohortTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "stage reachability mask"):
                         cohort.comparison(inputs, trial.validate_trial_diagnostics)
 
+    def test_snapshot_epoch_conflict_requires_verification_even_if_zero(self):
+        inputs = evidence()
+        retry = inputs[0]["trials"][0]["receipts"][0]["attempts"][0]
+        retry["conflict"] = "snapshot"
+        cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        self.assertEqual(retry["staged"].pop("rr_verify_ns"), 0)
+        record_stages(retry)
+        with self.assertRaisesRegex(ValueError, "snapshot conflict"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        # A serialization error at capture can happen before verification.
+        retry["conflict"] = "40001"
+        cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
     def test_earlier_stage_formats_only_on_warmup(self):
         inputs = evidence()
         row = inputs[0]["warmup"]["receipts"][-1]
@@ -579,6 +592,12 @@ class BindingCohortTest(unittest.TestCase):
         for row in inputs[2]["warmup"]["receipts"]:
             row["attempts"][-1].pop("apply_phases")
             row["attempts"][-1].pop("apply_reached")
+        # The stage mask postdates complete apply timings. Losing both
+        # apply fields cannot downgrade a modern receipt to the old format.
+        with self.assertRaisesRegex(ValueError, "missing measured apply phases"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        for row in inputs[2]["warmup"]["receipts"]:
+            row["attempts"][-1].pop("staged_reached")
         result = cohort.comparison(inputs, trial.validate_trial_diagnostics)
         warmup = result["topologies"]["5"]["warmup"]
         self.assertTrue(all(phase is None for phase in warmup["work"]["apply_phases"].values()))

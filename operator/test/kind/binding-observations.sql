@@ -53,6 +53,7 @@ WITH period AS (
                  ELSE staged ? 'before_primary_acquire_ns'
                       AND (path<>'snapshot' OR conflict IS NULL OR staged ? 'primary_acquire_ns')
                       AND (conflict NOT IN ('scope','clock','snapshot') OR conflict IS NULL OR staged ? 'rr_capture_ns')
+                      AND (conflict IS DISTINCT FROM 'snapshot' OR staged ? 'rr_verify_ns')
                       AND CASE WHEN staged ? 'before_rr_ns' THEN staged ?& ARRAY[
                                     'primary_acquire_ns','spool_hijack_ns','spool_close_ns','after_spool_close_ns']
                                ELSE NOT staged ?| ARRAY[
@@ -89,7 +90,8 @@ WITH period AS (
                  END
         -- Old attempts can omit both fields. The independent reached mask
         -- catches an omitted phase even when its duration was zero.
-        AND CASE WHEN NOT entry ?| ARRAY['apply_phases','apply_reached'] THEN true
+        AND CASE WHEN NOT entry ?| ARRAY['apply_phases','apply_reached']
+                      THEN applied IS NULL OR NOT entry ? 'staged_reached'
                  WHEN jsonb_typeof(apply_phases) IS DISTINCT FROM 'object' OR staged IS NULL
                       OR apply_reached IS NULL OR apply_reached NOT BETWEEN 1 AND 63 OR scale(apply_reached)<>0
                       OR path NOT IN ('accounts','global') OR applied IS NULL OR scale(applied)<>0 THEN false
