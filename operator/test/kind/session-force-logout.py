@@ -124,7 +124,6 @@ def force_logout(pod, operator, operator_session, target, *, test_acr=None):
     if process.returncode:
         raise journey.Failed(f"ForceLogout on {pod.alias} failed (exit {process.returncode})")
     identifier = operation_id(json.loads(process.stdout), actor, target)
-    print(f"AA-08 ForceLogout completed on {pod.alias}", file=sys.stderr, flush=True)
     return identifier, actor
 
 
@@ -153,6 +152,13 @@ def snapshot(installation, target, neighbor, actor, old_sessions, neighbor_sessi
                    s.authenticated_at > c.revoke_before AND s.ended_at IS NULL AS later_live
             FROM kaname.human_sessions AS s LEFT JOIN cutoff AS c ON c.user_id = s.user_id
             WHERE s.user_id IN ('{target}', '{neighbor}')
+        ), families AS (
+            SELECT f.session_id,
+                   bool_and(f.live AND f.revoked_at IS NULL AND f.revoked_reason IS NULL) AS active,
+                   bool_and(NOT f.live AND f.revoked_at IS NOT NULL
+                            AND f.revoked_reason IS NOT DISTINCT FROM 'session-ended') AS ended
+            FROM kaname.token_families f JOIN sessions s ON s.id = f.session_id AND s.user_id = f.user_id
+            GROUP BY f.session_id
         ), events AS (
             SELECT event_payload FROM kaname.audit_outbox
             WHERE event_type = 'iam.session.force_logout'
@@ -164,8 +170,15 @@ def snapshot(installation, target, neighbor, actor, old_sessions, neighbor_sessi
             'matching_operations', (SELECT count(*) FROM kaname.operations
                 WHERE id = {operation_id_sql} AND principal_type = 'user' AND principal_id = '{actor}'
                   AND description = 'Force logout user {target}' AND done AND error_code IS NULL
-                  AND metadata_type = '{TYPE_PREFIX}ForceLogoutMetadata' AND octet_length(metadata_data) > 0
-                  AND response_type = '{TYPE_PREFIX}ForceLogoutResult' AND octet_length(response_data) > 0),
+                  -- Each protobuf has exactly one field. Metadata field 1
+                  -- is a 20-byte user ID, response field 1 is the integer 1.
+                  AND metadata_type = '{TYPE_PREFIX}ForceLogoutMetadata'
+                  AND metadata_data = decode('0a14', 'hex') || convert_to('{target}', 'UTF8')
+                  AND response_type = '{TYPE_PREFIX}ForceLogoutResult' AND response_data = decode('0801', 'hex')),
+            'family_ends', (SELECT count(*) FROM families WHERE session_id IN ('{first}', '{second}') AND ended),
+            'family_live', (SELECT count(*) FROM families WHERE active AND session_id IN
+                            ('{neighbor_session}', CASE WHEN {operation_id_sql} IS NULL THEN '{first}' ELSE {during} END,
+                             CASE WHEN {operation_id_sql} IS NULL THEN '{second}' ELSE {fresh} END)),
             'cutoffs', (SELECT count(*) FROM kaname.user_token_revocations
                         WHERE user_id IN ('{target}', '{neighbor}')),
             'minted_cutoffs', (SELECT count(*) FROM kaname.minted_token_revocations
@@ -236,7 +249,7 @@ def run(pods, env, mailbox, installation):
         "operations": 0, "matching_operations": 0,
         "cutoffs": 0, "minted_cutoffs": 0, "matching_cutoffs": 0, "events": 0, "matching_events": 0,
         "target_live": 2, "old_live": 2, "target_ended": 0, "old_ended": 0, "target_after_cutoff": 0,
-        "fresh_live": 0, "overlap_live": 0, "neighbor_live": 1, "same_neighbor_live": 1,
+        "family_ends": 0, "family_live": 3, "fresh_live": 0, "overlap_live": 0, "neighbor_live": 1, "same_neighbor_live": 1,
     }
     require(snapshot(installation, target, neighbor, actor, old_sessions, neighbor_session) == initial,
             "ForceLogout fixture has unexpected prior session or audit state")
@@ -252,7 +265,7 @@ def run(pods, env, mailbox, installation):
     # authorized reads have all completed. The DB proves the same writer
     # is still waiting on both sides of the login.
     time.sleep(max(0, refresh_window - time.monotonic()))
-    before_reads = after_reads = 0
+    before_reads, after_reads = [], []
     with ThreadPoolExecutor(max_workers=1) as pool:
         with overlap.hold_operation(installation, target, actor) as barrier:
             write = pool.submit(force_logout, c, operator, operator_session, target)
@@ -267,22 +280,25 @@ def run(pods, env, mailbox, installation):
                     "Concurrent login did not issue a distinct credential for the target")
             for pod in pods:
                 project_read(pod, "concurrent login before ForceLogout commit", target_project, during_bearer)
-                before_reads += 1
+                before_reads.append(pod.alias)
             barrier.assert_waiting(write)
-        identifier, writer = write.result()
-    require(writer == actor, "ForceLogout was not recorded for the verified operator")
-    route = access.PROJECTS + "/" + target_project["id"]
-    # Check both warmed bearers on every replica before the other probes.
-    # Each protected-resource request must refuse on its first attempt.
-    for pod in pods:
-        for bearer, _ in old:
-            journey.access_denied(pod, "old bearer after ForceLogout", route, bearer)
-    for pod in pods:
-        for cookie in (first, second):
-            journey.inactive(pod, "old cookie after ForceLogout", cookie)
-        project_read(pod, "neighbor after ForceLogout", neighbor_project, neighbor_bearer)
-        project_read(pod, "concurrent login after ForceLogout commit", target_project, during_bearer)
-        after_reads += 1
+            barrier.resume_writer()
+            # Keep teardown, queries and diagnostic logging off the path
+            # from the RPC response to the first protected reads.
+            identifier, writer = write.result()
+            require(writer == actor, "ForceLogout was not recorded for the verified operator")
+            route = access.PROJECTS + "/" + target_project["id"]
+            # Check both warmed bearers on every replica before the other probes.
+            # Each protected-resource request must refuse on its first attempt.
+            for pod in pods:
+                for bearer, _ in old:
+                    journey.access_denied(pod, "old bearer after ForceLogout", route, bearer)
+            for pod in pods:
+                for cookie in (first, second):
+                    journey.inactive(pod, "old cookie after ForceLogout", cookie)
+                project_read(pod, "neighbor after ForceLogout", neighbor_project, neighbor_bearer)
+                project_read(pod, "concurrent login after ForceLogout commit", target_project, during_bearer)
+                after_reads.append(pod.alias)
     journey.current(c, "same concurrent login after ForceLogout", during_cookie, during_session)
     journey.invalid_grant(journey.refresh(b, "first old refresh after ForceLogout", env, old[0][1]))
     journey.invalid_grant(journey.refresh(d, "second old refresh after ForceLogout", env, old[1][1]))
@@ -306,7 +322,7 @@ def run(pods, env, mailbox, installation):
         "operations": 1, "matching_operations": 1,
         "cutoffs": 1, "minted_cutoffs": 1, "matching_cutoffs": 1, "events": 1, "matching_events": 1,
         "target_live": 2, "old_live": 0, "target_ended": 2, "old_ended": 2, "target_after_cutoff": 2,
-        "fresh_live": 1, "overlap_live": 1, "neighbor_live": 1, "same_neighbor_live": 1,
+        "family_ends": 2, "family_live": 3, "fresh_live": 1, "overlap_live": 1, "neighbor_live": 1, "same_neighbor_live": 1,
     }, "ForceLogout did not persist linked cutoffs, exact session effects and one audit event")
     require(all(pod.instance_id() == instance for pod, instance in serving.items())
             and installation.ready(3) == {pod.name: pod.uid for pod in pods},
@@ -315,4 +331,7 @@ def run(pods, env, mailbox, installation):
           file=sys.stderr, flush=True)
     return {"writer": c.alias, "operation_reader": d.alias, "audit_events": final["events"], "step_up_denials": denials,
             "ended_sessions": final["target_ended"], "later_sessions": final["target_after_cutoff"],
-            "overlap_reads_before": before_reads, "overlap_reads_after": after_reads, "overlap_live": final["overlap_live"]}
+            "overlap_reads_before": len(before_reads), "overlap_reads_after": len(after_reads),
+            "overlap_before": sorted(before_reads), "overlap_after": sorted(after_reads),
+            "overlap_live": final["overlap_live"], "family_ends": final["family_ends"],
+            "family_live": final["family_live"], **barrier.evidence()}

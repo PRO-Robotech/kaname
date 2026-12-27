@@ -28,6 +28,9 @@ FORCE_LOGOUT_EVIDENCE = {
     "step_up_denials": 2,
     "writer": "C", "operation_reader": "A2", "audit_events": 1, "ended_sessions": 2, "later_sessions": 2,
     "overlap_reads_before": 3, "overlap_reads_after": 3, "overlap_live": 1,
+    "overlap_before": ["A2", "B2", "C"], "overlap_after": ["A2", "B2", "C"],
+    "same_waiter": True, "holder_released": True, "fixture_removed": True,
+    "family_ends": 2, "family_live": 3,
 }
 
 
@@ -165,6 +168,11 @@ class ReceiptTest(unittest.TestCase):
                          {**FORCE_LOGOUT_EVIDENCE, "overlap_reads_before": 2},
                          {**FORCE_LOGOUT_EVIDENCE, "overlap_reads_after": 2},
                          {**FORCE_LOGOUT_EVIDENCE, "overlap_live": True},
+                         {**FORCE_LOGOUT_EVIDENCE, "same_waiter": 1},
+                         {**FORCE_LOGOUT_EVIDENCE, "holder_released": False},
+                         {**FORCE_LOGOUT_EVIDENCE, "fixture_removed": False},
+                         {**FORCE_LOGOUT_EVIDENCE, "overlap_before": ["B2", "B2", "C"]},
+                         {**FORCE_LOGOUT_EVIDENCE, "overlap_after": ["B2", "C"]},
                          {**FORCE_LOGOUT_EVIDENCE, "unexpected_id": "private"}):
             receipt = self.complete()
             receipt.force_logout_evidence = evidence
@@ -249,11 +257,34 @@ class SessionOverlapTest(unittest.TestCase):
             fixture.release_holder = release
             fixture.clean = lambda: events.append("clean")
             with patch.object(active.overlap, "OperationBarrier", return_value=fixture), self.assertRaisesRegex(
-                    active.overlap.OverlapFailed, "release" if fail_release else "observe"):
+                    active.overlap.OverlapFailed, "observe") as error:
                 with active.overlap.hold_operation(fixture.installation, fixture.target, fixture.actor):
                     events.append("observe")
                     raise active.overlap.OverlapFailed("observe")
+            self.assertEqual(getattr(error.exception, "__notes__", []), ["release"] if fail_release else [])
             self.assertEqual(events, ["install", "start", "observe", "release", "clean"])
+
+    def test_failed_cleanup_keeps_trying_removal_and_never_reports_success(self):
+        for answers in ([ValueError("private detail"), None, True], [[], OSError("private detail"), None, True],
+                        [[], OSError(), OSError(), True], [[], None, False]):
+            fixture = self.barrier()
+            fixture.installation.query.side_effect = answers
+            with self.assertRaises(active.overlap.OverlapFailed) as error:
+                fixture.clean()
+            self.assertNotIn("private detail", str(error.exception))
+            calls = fixture.installation.query.call_args_list
+            self.assertEqual(len(calls), len(answers))
+            self.assertIn("DROP TRIGGER IF EXISTS", calls[1].args[0])
+            self.assertIn("NOT EXISTS", calls[-1].args[0])
+            self.assertFalse(fixture.fixture_removed)
+
+    def test_overlap_evidence_requires_every_barrier_observation(self):
+        fixture = self.barrier()
+        for name in ("same_waiter", "holder_released", "fixture_removed"):
+            with self.assertRaises(active.overlap.OverlapFailed):
+                fixture.evidence()
+            setattr(fixture, name, True)
+        self.assertEqual(fixture.evidence(), dict(same_waiter=True, holder_released=True, fixture_removed=True))
 
     def test_missing_lock_and_residual_schema_are_not_success(self):
         fixture = self.barrier()
@@ -335,7 +366,7 @@ class ForceLogoutTest(unittest.TestCase):
         session_ids = {cookie: "hss-" + value * 17
                        for cookie, value in zip(("first", "second", "neighbor", "fresh", "during"), "12346", strict=True)}
         revoked = False
-        waiting, release = Event(), Event()
+        waiting, release, cleaned = Event(), Event(), Event()
         overlap_reads = {False: [], True: []}
 
         @contextmanager
@@ -353,8 +384,11 @@ class ForceLogoutTest(unittest.TestCase):
                     raise journey.Failed("operation no longer waiting")
 
             try:
-                yield SimpleNamespace(wait_for_writer=arrive, assert_waiting=check)
+                yield SimpleNamespace(wait_for_writer=arrive, assert_waiting=check, resume_writer=release.set,
+                                      evidence=lambda: {"same_waiter": True, "holder_released": release.is_set(),
+                                                        "fixture_removed": cleaned.is_set()})
             finally:
+                cleaned.set()
                 release.set()
 
         def project_or_operation(alias, method, path, bearer):
@@ -364,6 +398,8 @@ class ForceLogoutTest(unittest.TestCase):
                 return 200, self.public_receipt()
             project = neighbor_project if bearer == "neighbor-access" else target_project
             self.assertEqual(path, access.PROJECTS + "/" + project["id"])
+            if bearer in old_bearers or bearer == "during-access":
+                self.assertFalse(cleaned.is_set(), "cleanup delayed the immediate protected reads")
             if bearer == "during-access":
                 overlap_reads[revoked].append(alias)
                 if overlap_denied == (revoked, alias):
@@ -420,10 +456,10 @@ class ForceLogoutTest(unittest.TestCase):
         pods = tuple(PodFixture(alias) for alias in ("B2", "C", "A2"))
         initial = {"operations": 0, "cutoffs": 0, "minted_cutoffs": 0, "matching_cutoffs": 0, "events": 0, "matching_events": 0,
                    "target_live": 2, "old_live": 2, "target_ended": 0, "old_ended": 0, "target_after_cutoff": 0,
-                   "fresh_live": 0, "overlap_live": 0, "neighbor_live": 1, "same_neighbor_live": 1, "matching_operations": 0}
+                   "family_ends": 0, "family_live": 3, "fresh_live": 0, "overlap_live": 0, "neighbor_live": 1, "same_neighbor_live": 1, "matching_operations": 0}
         final = {"operations": 1, "cutoffs": 1, "minted_cutoffs": 1, "matching_cutoffs": 1, "events": 1, "matching_events": 1,
                  "target_live": 2, "old_live": 0, "target_ended": 2, "old_ended": 2, "target_after_cutoff": 2,
-                 "fresh_live": 1, "overlap_live": 1, "neighbor_live": 1, "same_neighbor_live": 1, "matching_operations": 1,
+                 "family_ends": 2, "family_live": 3, "fresh_live": 1, "overlap_live": 1, "neighbor_live": 1, "same_neighbor_live": 1, "matching_operations": 1,
                  **(snapshot_changes or {})}
         after_denied = {**initial, **(denied_changes or {})}
         installation = SimpleNamespace(query=Mock(side_effect=[initial, initial, after_denied, final]),
@@ -449,6 +485,7 @@ class ForceLogoutTest(unittest.TestCase):
             stack.enter_context(patch.object(force_logout.time, "sleep"))
             stack.enter_context(patch.object(force_logout.subprocess, "run", side_effect=grpc))
             evidence = force_logout.run(pods, {}, None, installation)
+        self.assertTrue(cleaned.is_set())
         self.assertEqual(installation.query.call_count, 4)
         self.assertEqual(len(assurances), 3)
         self.assertEqual(overlap_reads[True], ["B2", "C", "A2"])
@@ -474,7 +511,8 @@ class ForceLogoutTest(unittest.TestCase):
         with self.assertRaisesRegex(journey.Failed, "did not identify the same single current session"):
             self.run_scenario(neighbor_replaced=True)
         for changes in ({"matching_cutoffs": 0}, {"matching_events": 0}, {"old_ended": 1},
-                        {"fresh_live": 0}, {"overlap_live": 0}, {"same_neighbor_live": 0}, {"matching_operations": 0}):
+                        {"fresh_live": 0}, {"overlap_live": 0}, {"same_neighbor_live": 0}, {"matching_operations": 0},
+                        {"family_ends": 1}, {"family_live": 2}):
             with self.subTest(changes=changes), self.assertRaisesRegex(journey.Failed, "exact session effects"):
                 self.run_scenario(snapshot_changes=changes)
 

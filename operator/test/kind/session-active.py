@@ -110,6 +110,9 @@ class Receipt:
             "step_up_denials": 2,
             "writer": "C", "operation_reader": "A2", "audit_events": 1, "ended_sessions": 2, "later_sessions": 2,
             "overlap_reads_before": 3, "overlap_reads_after": 3, "overlap_live": 1,
+            "overlap_before": ["A2", "B2", "C"], "overlap_after": ["A2", "B2", "C"],
+            "same_waiter": True, "holder_released": True, "fixture_removed": True,
+            "family_ends": 2, "family_live": 3,
         }
         journey.require(self.force_logout_evidence == expected_force_logout
                         and all(type(self.force_logout_evidence[key]) is type(value)
@@ -359,7 +362,7 @@ def main():
     try:
         report = run(active.Installation(require_binding_load=False), args.environment)
     except (journey.Failed, active.Failed, rights.CheckFailed, registration.RegistrationBarrierFailed,
-            recovery.Failed) as error:
+            recovery.Failed, overlap.OverlapFailed) as error:
         print(f"AA-03/AA-07/AA-08 failed: {error}", file=sys.stderr)
         return 1
     except rights.ceremony.FINDINGS + (login_lane.Unmet, OSError, ValueError, KeyError, TypeError, AttributeError,

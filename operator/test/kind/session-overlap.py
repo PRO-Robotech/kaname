@@ -37,6 +37,10 @@ class OperationBarrier:
         self.holder = None
         self.holder_pid = None
         self.writer = None
+        self.resumed = False
+        self.same_waiter = False
+        self.holder_released = False
+        self.fixture_removed = False
         self.deadline = None
 
     def install(self):
@@ -141,12 +145,26 @@ class OperationBarrier:
         require(self.writer is not None, "ForceLogout has not reached the Kind session barrier")
         require(self.observe_writer(future) == self.writer and time.monotonic() < self.deadline,
                 "The same ForceLogout transaction did not remain at the Kind session barrier")
+        self.same_waiter = True
+
+    def resume_writer(self):
+        # Send the release without waiting for kubectl to exit. The RPC
+        # must finish before any checks. Wait for psql only after them.
+        require(self.same_waiter and self.writer is not None and not self.resumed and self.holder.poll() is None,
+                "Missing live Kind session barrier before operation release")
+        command = b"ROLLBACK;\n"
+        try:
+            sent = self.holder.stdin.write(command)
+        except BrokenPipeError:
+            raise OverlapFailed("The Kind session barrier disconnected before operation release") from None
+        require(sent == len(command), "The Kind session barrier received an incomplete rollback")
+        self.resumed = True
 
     def release_holder(self):
         if self.holder is None:
             return
         try:
-            self.holder.communicate(b"ROLLBACK;\n", timeout=RELEASE_SECONDS)
+            self.holder.communicate(None if self.resumed else b"ROLLBACK;\n", timeout=RELEASE_SECONDS)
         except subprocess.TimeoutExpired:
             raise OverlapFailed("The Kind session barrier holder exceeded its release deadline") from None
         finally:
@@ -155,32 +173,60 @@ class OperationBarrier:
             self.holder.stdin.close()
             self.holder.wait()
         require(self.holder.returncode == 0, "The Kind session barrier holder did not confirm rollback")
+        self.holder_released = True
 
     def clean(self):
+        failures = []
         # A failed local kubectl exec may leave its psql connected. Match only
         # this fixture's uniquely named local admin connection.
-        released = self.installation.query(f"""
-            SELECT coalesce(jsonb_agg(pg_terminate_backend(pid, 3000)), '[]'::jsonb)
-            FROM pg_stat_activity WHERE application_name = '{self.name}'
-                AND usename = 'postgres' AND client_addr IS NULL AND datname = current_database();
-        """)
-        self.installation.query(f"""
+        try:
+            released = self.installation.query(f"""
+                SELECT coalesce(jsonb_agg(pg_terminate_backend(pid, 3000)), '[]'::jsonb)
+                FROM pg_stat_activity WHERE application_name = '{self.name}'
+                    AND usename = 'postgres' AND client_addr IS NULL AND datname = current_database();
+            """)
+            if not isinstance(released, list) or any(result is not True for result in released):
+                failures.append("Could not confirm termination of the Kind session barrier connection.")
+        except Exception:
+            failures.append("Could not check the Kind session barrier connection during cleanup.")
+
+        drop = f"""
             BEGIN;
             SET LOCAL lock_timeout = '2s';
             DROP TRIGGER IF EXISTS {self.name} ON kaname.operations;
             DROP FUNCTION IF EXISTS kaname.{self.name}();
             COMMIT;
-        """)
-        cleared = self.installation.query(f"""
-            SELECT to_json(to_regprocedure('kaname.{self.name}()') IS NULL
-                AND NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid = 'kaname.operations'::regclass
-                                AND tgname = '{self.name}')
-                AND NOT EXISTS (SELECT FROM pg_locks l WHERE {self.key_filter("l")})
-                AND NOT EXISTS (SELECT FROM pg_stat_activity
-                                WHERE application_name = '{self.name}' AND datname = current_database()));
-        """)
-        require(all(result is True for result in released) and cleared is True,
-                "The Kind session barrier was not removed")
+        """
+        # Retry only the idempotent removal, and retain the first failure.
+        for message in ("Could not drop the Kind session barrier objects.",
+                        "The Kind session barrier drop retry failed."):
+            try:
+                self.installation.query(drop)
+                break
+            except Exception:
+                failures.append(message)
+
+        try:
+            cleared = self.installation.query(f"""
+                SELECT to_json(to_regprocedure('kaname.{self.name}()') IS NULL
+                    AND NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid = 'kaname.operations'::regclass
+                                    AND tgname = '{self.name}')
+                    AND NOT EXISTS (SELECT FROM pg_locks l WHERE {self.key_filter("l")})
+                    AND NOT EXISTS (SELECT FROM pg_stat_activity
+                                    WHERE application_name = '{self.name}' AND datname = current_database()));
+            """)
+            if cleared is not True:
+                failures.append("The Kind session barrier was still present after cleanup.")
+        except Exception:
+            failures.append("Could not verify removal of the Kind session barrier.")
+
+        require(not failures, " ".join(failures))
+        self.fixture_removed = True
+
+    def evidence(self):
+        require(self.same_waiter and self.holder_released and self.fixture_removed,
+                "The Kind session barrier evidence is incomplete")
+        return {"same_waiter": True, "holder_released": True, "fixture_removed": True}
 
 
 @contextmanager
@@ -191,12 +237,28 @@ def hold_operation(installation, target, actor):
         SELECT to_json(current_database() = 'kaname' AND current_user = 'postgres' AND NOT pg_is_in_recovery()
             AND current_setting('server_version_num')::int / 10000 = 16);
     """) is True, "The Kind session barrier needs the isolated PostgreSQL 16 primary")
+    failure = None
     try:
         barrier.install()
-        try:
-            barrier.start_holder()
-            yield barrier
-        finally:
-            barrier.release_holder()
+        barrier.start_holder()
+        yield barrier
+    except BaseException as error:
+        failure = error
+        raise
     finally:
-        barrier.clean()
+        diagnostics = []
+        for finish, message in (
+            (barrier.release_holder, "Could not release the Kind session barrier holder."),
+            (barrier.clean, "Could not clean up the Kind session barrier."),
+        ):
+            try:
+                finish()
+            except OverlapFailed as error:
+                diagnostics.append(str(error))
+            except Exception:
+                diagnostics.append(message)
+        if diagnostics:
+            if failure is None:
+                raise OverlapFailed(" ".join(diagnostics)) from None
+            for message in diagnostics:
+                failure.add_note(message)
