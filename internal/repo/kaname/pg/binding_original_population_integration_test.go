@@ -281,8 +281,10 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 			require.Len(t, trace.conflicts, attempts-1)
 			require.Equal(t, 1, trace.applies)
 			require.Len(t, trace.captureBudgets, attempts)
-			require.Equal(t, verificationCost{rows: steady.beforeRRRows - 27, reads: steady.beforeRRReads - 1},
-				trace.captureBudgets[0], "charge all 27 catalog candidates and one actual lookup")
+			// The v4 reader also checks its private history function.
+			const catalogRows = 28
+			require.Equal(t, verificationCost{rows: steady.beforeRRRows - catalogRows, reads: steady.beforeRRReads - 1},
+				trace.captureBudgets[0], "charge all catalog candidates and one actual lookup")
 			require.Equal(t, []verificationCost{trace.afterRebase}, trace.prepareBudgets)
 			require.Positive(t, trace.afterRebase.reads)
 			require.Less(t, trace.afterRebase.reads, readLimit)
@@ -303,8 +305,8 @@ FROM invited`, account, inviter, i*perAccount, (i+1)*perAccount-1)
 				foreign = createdProject
 			}
 			checkOriginalClaimEffects(t, req, binding, user, project, foreign, currentRejected, currentAudits, previousMembers)
-			t.Logf("coordinates=%d sources=%d capability_rows=27 capability_reads=1 reads_before_prepare=%d acknowledged_generation=%d",
-				len(currentCoords), len(currentSources), readLimit-trace.afterRebase.reads, claim.Generation)
+			t.Logf("coordinates=%d sources=%d capability_rows=%d capability_reads=1 reads_before_prepare=%d acknowledged_generation=%d",
+				len(currentCoords), len(currentSources), catalogRows, readLimit-trace.afterRebase.reads, claim.Generation)
 		})
 	}
 
