@@ -32,6 +32,8 @@ jobs:
       - name: Test the Active-Active workflow wiring
         id: active-active-workflow-tests
         run: |
+          python3 -B operator/test/kind/presentation-revocation-test.py
+          python3 -B .github/scripts/stand-presentation-check_test.py
           python3 -m venv "$RUNNER_TEMP/own-workflow-tests"
           "$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pip install --quiet pytest==9.1.1 pyyaml==6.0.3
           "$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pytest -q -p no:cacheprovider \

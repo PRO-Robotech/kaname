@@ -67,16 +67,9 @@ SERVICE_TRIES="${KANAME_STAND_SERVICE_TRIES:-60}"
 # счётом попыток по секунде и по той же причине: самопроверке нужен короткий.
 DB_READY_TRIES="${KANAME_STAND_DB_READY_TRIES:-60}"
 
-# ─── СРОКИ КЕШЕЙ РУБЕЖА ПРЕДЪЯВИТЕЛЯ: посадка службы и волна свёртки базы ─────
-#
-# Рубеж предъявителя (`internal/presentedcred/reader.go`) держит два кеша, и оба
-# окна НЕ скользящие: попадание запись не продлевает, окно начинается с ПРОМАХА
-# (держит `TestKAN_REV_04_PresentationInsideTheWindowDoesNotExtendIt`). Волне
-# свёртки базы (`failclosed-prepare` и `failclosed-judge` ниже) нужны оба кеша свежими на всё время её
-# коллекции, поэтому она меряет тишину и окно этими величинами, а не литералом.
-#
-# REVOCATION_CACHE_TTL — ручка службы: ею же `stand_env` задаёт
-# KANAME_AUTHN__PRESENTED_CREDENTIAL__REVOCATION_CACHE_TTL.
+# Тишина и окно свёртки отмеряются сроками предъявителя. Снимок ключей
+# должен быть свежим при остановленной базе, чтобы 401 проверял чтение
+# отзыва, а не невозможность освежить ключи.
 REVOCATION_CACHE_TTL=30s
 # KEY_SET_TTL — срок снимка публикуемого набора ключей. Ручки у него нет: это
 # константа читателя (`keySetTTL`), и строка ниже — её отражение для стенда.
@@ -85,7 +78,7 @@ REVOCATION_CACHE_TTL=30s
 # записано дважды. Форма — длительность Go (целые часы, минуты, секунды).
 KEY_SET_TTL=30s
 # Запас волны: тишина длиннее большего из сроков на столько, и столько же
-# окна обязано остаться к началу коллекции.
+# окна обязано остаться к началу проверок при остановке.
 WAVE_MARGIN_S=2
 
 PG_NAME="${KANAME_STAND_PG_NAME:-kaname-stand-pg}"
@@ -1065,19 +1058,9 @@ PY_CLEAN
   say "стенд снесён"
 }
 
-# ─── СВЁРТКА БАЗЫ: условие волны отказа без вердикта (kaname#415) ────────────
+# ─── ШТАТНАЯ ОСТАНОВКА И ВОЗВРАТ БАЗЫ СТЕНДА ───────────────────────────────
 #
-# Коллекции `authz-failclosed` нужно условие, несовместимое с остальным прогоном:
-# база стенда НЕДОСТИЖИМА, а служба ЖИВА. Свёртка останавливает контейнер базы и
-# службу не трогает; возврат запускает его обратно и ждёт, пока база снова
-# принимает соединения (служба переподключается сама — замер 2026-10-01: первый
-# же запрос после возврата отвечает 200).
-#
-# Исходы — те же два класса, что у подъёма. Не вышло остановить или запустить —
-# УСЛОВИЕ НЕ СОЗДАНО (75): волна без свёртки проверяла бы живую базу, и это не
-# вердикт о дереве. Код клиента контейнера при этом не единственный свидетель:
-# остановка сверяется с СОСТОЯНИЕМ контейнера, потому что «команда прошла» и
-# «база недостижима» — разные факты.
+# Код команды остановки проверяется вместе с состоянием процесса базы.
 fold_db() {
   need_tool docker
   local out running
@@ -1111,32 +1094,11 @@ unfold_db() {
   exit "$RC_UNMET"
 }
 
-# ─── ВОЛНА СВЁРТКИ БАЗЫ: условие создаётся, а не предполагается (kaname#558) ──
+# ─── ДВЕ ФАЗЫ ОТКАЗА ──────────────────────────────────────────────────────
 #
-# Коллекция `authz-failclosed` утверждает 503 рубежа положения. Дойти до него
-# запрос может, только пройдя рубеж предъявителя, а тот под свёрткой отвечает
-# единым 401 (KAN-REV-03, KAN-DENY-01), как только ему понадобится база: при
-# устаревшем снимке набора ключей либо вердикте об отзыве. Значит условие
-# коллекции — ОБА кеша свежи на всё её время. Для человека кеш допуска
-# действует до конца окна. Состояние машины служба запрашивает при каждом
-# предъявлении, поэтому тот же машинный запрос после остановки получает 401.
-#
-# Прежняя волна предъявляла удостоверения «для прогрева» сразу после соседних
-# коллекций. Окна не скользящие, поэтому такое предъявление было ПОПАДАНИЕМ и
-# окна не освежало: остаток окна был равномерен на [0, срок) и задавался
-# расписанием соседей, а при остатке меньше длины коллекции снимок истекал
-# посреди неё — и 401 продукта, верный по приёмке, выходил красным коллекции.
-#
-# Теперь условие СОЗДАЁТСЯ:
-#   1. тишина без предъявлений длиной в больший из сроков плюс запас — после неё
-#      обе записи истекли, и следующее предъявление обязано быть промахом;
-#   2. прогрев — этот промах: окна начинаются с него, отметка t0 снята ДО него,
-#      так что t0 + меньший срок — нижняя граница конца обоих окон;
-#   3. свёртка базы;
-#   4. страж ДО вызовов: если от t0 прошло столько, что запаса окна не осталось,
-#      коллекция не гоняется, исход — УСЛОВИЕ НЕ СОЗДАНО (75);
-#   5. коллекция и контроль окна после неё. За пределами окна нельзя
-#      отличить отказ при чтении отзыва машины от истечения снимка ключей.
+# Полная остановка базы проверяет чтение отзыва свежих удостоверений (401).
+# После возврата базы Newman проверяет отказ чтения отметок AddressGate (503).
+# Подкоманды вокруг Newman сохраняют его отдельной командой workflow.
 #
 # Часы и пауза — функции, чтобы самопроверка судила этот же код подставным
 # временем, не выжидая сроков.
@@ -1155,21 +1117,10 @@ dur_seconds() {
   printf '%s' "$(( 10#$h * 3600 + 10#$m * 60 + 10#$s ))"
 }
 
-# present_own <env-файл> <фронт> <ключ окружения> — код ответа фронта на
-# предъявление; предъявитель уходит через стандартный ввод, а не доводом.
-present_own() {
-  local env_file="$1" own="$2" key="$3" code
-  code="$(jq -r --arg k "$key" '.values[] | select(.key == $k) | "Authorization: Bearer " + .value' "$env_file" \
-    | curl -sS -o /dev/null -w '%{http_code}' -H @- \
-        --cacert "$PKI/ca.crt" --cert "$PKI/srv.crt" --key "$PKI/srv.key" \
-        "$own/iam/v1/accounts?pageSize=1")" || code="нет ответа"
-  printf '%s' "$code"
+wave_present() {
+  python3 "$HERE/stand-presentation-check.py" "$1" "$2" "$PKI"
 }
 
-# Волна — ДВЕ подкоманды вокруг прогона, а не одна, обёртывающая его: прогон
-# коллекции остаётся командой прогонщика в теле шага, и перепись гоняемого
-# (`newman-suite-debt.py`) читает его как прогон, а не как строку внутри довода.
-# Между ними состояние — файл: отметка прогрева и окно.
 WAVE_STATE="$RUNDIR/failclosed-wave.state"
 
 # wave_ttls — печатает «тишина окно» в секундах из сроков посадки; срок,
@@ -1188,75 +1139,294 @@ wave_ttls() {
     "$(( key_s < rev_s ? key_s : rev_s ))" "$key_s" "$rev_s"
 }
 
-# failclosed_prepare <env-файл> — тишина, прогрев промахом, свёртка, страж ДО
-# вызовов. Исходы: 0 — условие создано, отметка записана; 75 — не создано.
-failclosed_prepare() {
-  local env_file="${1:-}"
+# Тишина даёт промах снимка ключей. Засекаем нижнюю границу окна ДО
+# предъявления. До и после обеих проверок при остановленной базе снимок
+# должен гарантированно оставаться свежим.
+wave_db_outage() {
+  local env_file="$1" ttls quiet window key_s rev_s t0 rc=0
+  ttls="$(wave_ttls)" || return $?
+  read -r quiet window key_s rev_s <<< "$ttls"
+  say "тишина $quiet с без предъявлений: снимок ключей $key_s с, прежний срок отзыва $rev_s с, запас $WAVE_MARGIN_S с"
+  pause_s "$quiet"
+  t0="$(now_s)"
+  if ! wave_present warm "$env_file"; then
+    unmet "предъявитель не принят фронтом при ЖИВОЙ базе"
+    return "$RC_UNMET"
+  fi
+  if ! wave_target_current; then
+    unmet "поколение базы сменилось до остановки"
+    return "$RC_UNMET"
+  fi
+  ( db_fold_routed ) || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    if [ $(( $(now_s) - t0 + WAVE_MARGIN_S )) -ge "$window" ]; then
+      unmet "окно свежего снимка ключей истекло до вызовов при остановке"
+      rc="$RC_UNMET"
+    else
+      wave_present folded "$env_file" || rc=$?
+      if ! wave_db_stopped; then
+        unmet "состояние остановленной базы после HTTP-проверок не подтверждено"
+        rc="$RC_UNMET"
+      elif [ $(( $(now_s) - t0 )) -ge "$window" ]; then
+        unmet "окно свежего снимка ключей истекло посреди вызовов при остановке (окно $window с)"
+        rc="$RC_UNMET"
+      elif [ "$rc" -eq 1 ]; then
+        fail "при остановленной базе человек и машина должны получить 401/16 с текстом рубежа предъявителя"
+      elif [ "$rc" -ne 0 ]; then
+        unmet "получить ответы фронта при остановленной базе не удалось"
+      fi
+    fi
+  fi
+  # Даже частично удавшуюся остановку компенсируем перед следующей фазой.
+  ( db_unfold_routed ) || return $?
+  wave_live "$env_file" "после возврата остановленной базы" || return $?
+  return "$rc"
+}
+
+wave_db_stopped() {
+  if route_load; then
+    # shellcheck disable=SC2016  # PGDATA принадлежит контейнеру.
+    ks -n "$EXT_NS" exec "$EXT_POD" -c pg -- sh -c '
+      [ -f /ctl/fold ] || exit 1
+      pg_ctl -D "$PGDATA" status >/dev/null 2>&1
+      [ "$?" = 3 ]
+    ' >/dev/null 2>&1
+  else
+    [ "$(docker inspect -f '{{.State.Running}}' "$PG_NAME" 2>/dev/null)" = false ]
+  fi
+}
+
+wave_live() {
+  local env_file="$1" checkpoint="$2" rc=0
+  wave_present live "$env_file" || rc=$?
+  case "$rc" in
+    0) say "контроль $checkpoint подтвердил чтение своего аккаунта и семи списков для обоих участников" ;;
+    1) fail "контроль $checkpoint не подтвердил чтение своего аккаунта и семи списков для обоих участников" ;;
+    *) unmet "контроль $checkpoint: получить ответы фронта не удалось" ;;
+  esac
+  return "$rc"
+}
+
+# Выбираем только экземпляр, для которого up записал поколение стенда.
+# Локальный запрос к PostgreSQL адресуется неизменяемым ID контейнера.
+wave_target() {
+  registration_generation --verify-generation >/dev/null 2>&1 || return "$RC_UNMET"
+  WAVE_TARGET="$(registration_generation_identity 2>/dev/null)" || return "$RC_UNMET"
+  if route_load; then
+    local mark
+    [ -n "$EXT_RUN" ] || return "$RC_UNMET"
+    mark="$(ext_mark "$EXT_NS" with-run 2>/dev/null)" || return "$RC_UNMET"
+    [ "$mark" = "$EXT_MARK|$EXT_RUN" ] || return "$RC_UNMET"
+  fi
+}
+
+wave_target_current() {
+  local current
+  current="$(registration_generation_identity 2>/dev/null)" && [ "$current" = "$WAVE_TARGET" ]
+}
+
+wave_runtime() {
+  if route_load; then
+    WAVE_ROLE=kaname
+  else
+    local cid role
+    [ -f "$RUNDIR/kaname.cid" ] && [ ! -L "$RUNDIR/kaname.cid" ] || return "$RC_UNMET"
+    cid="$(cat "$RUNDIR/kaname.cid")" || return "$RC_UNMET"
+    [[ "$cid" =~ ^[0-9a-f]{64}$ ]] && [[ "$WAVE_TARGET" =~ ^docker:[0-9a-f]{64}$ ]] || return "$RC_UNMET"
+    role="$(docker inspect -f '{{range .Config.Env}}{{if eq . "KANAME_DB_USER=kaname"}}owner{{else if eq . "KANAME_DB_USER=kaname_stand_runtime"}}runtime{{end}}{{end}}' "$cid" 2>/dev/null)" || return "$RC_UNMET"
+    case "$role" in
+      owner) WAVE_ROLE=kaname ;;
+      runtime) WAVE_ROLE="$AUTHORITY_RUNTIME" ;;
+      *) return "$RC_UNMET" ;;
+    esac
+  fi
+}
+
+wave_psql() {
+  if route_load; then
+    # shellcheck disable=SC2016  # Переменные PostgreSQL в контейнере.
+    ks -n "$EXT_NS" exec -i "$EXT_POD" -c pg -- sh -c '
+      PGPASSWORD=$POSTGRES_PASSWORD PGSSLMODE=require PGCONNECT_TIMEOUT=3 exec psql \
+        -XAtw -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$1" -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+    ' sh "$PG_PORT"
+  else
+    PG_NAME="${WAVE_TARGET#docker:}" stand_authority_psql -Atq
+  fi
+}
+
+# Служебная сессия владеет транзакционным замком на таблице отметок. Она
+# отменяет только ожидающий этот замок SQL personmarks под LOGIN стенда.
+# Ключи, машинное состояние и данные отзыва по-прежнему читаются из базы.
+# Отключение, отмена или серверный предел времени освобождают замок.
+wave_fault_hold() {
+  wave_psql <<SQL
+SET application_name = '$WAVE_LEASE';
+SET statement_timeout = '120s';
+SET client_connection_check_interval = '100ms';
+DO \$fault\$
+BEGIN
+  LOCK TABLE ONLY kaname.users IN ACCESS EXCLUSIVE MODE NOWAIT;
+  LOOP
+    PERFORM pg_stat_clear_snapshot();
+    PERFORM pg_cancel_backend(a.pid)
+      FROM pg_stat_activity a
+     WHERE a.datid = (SELECT oid FROM pg_database WHERE datname = current_database())
+       AND a.usename = '$WAVE_ROLE'
+       AND a.backend_type = 'client backend'
+       AND a.state = 'active'
+       AND a.wait_event_type = 'Lock'
+       AND regexp_replace(btrim(a.query, E' \n\t\r'), '[[:space:]]+', ' ', 'g')
+           = 'SELECT id, (email_verified_at IS NOT NULL) AS verified FROM kaname.users WHERE id = ANY (\$1::text[])'
+       AND pg_backend_pid() = ANY (pg_blocking_pids(a.pid));
+    PERFORM pg_sleep(0.02);
+  END LOOP;
+END
+\$fault\$;
+SQL
+}
+
+# Возвращаем только количество держателей замка или результат отмены.
+wave_fault_control() {
+  local expression="$1"
+  wave_psql 2>/dev/null <<SQL
+SELECT $expression
+  FROM pg_stat_activity a
+  JOIN pg_locks l ON l.pid = a.pid AND l.database = a.datid
+ WHERE a.datid = (SELECT oid FROM pg_database WHERE datname = current_database())
+   AND a.usename = current_user AND a.application_name = '$WAVE_LEASE'
+   AND l.relation = 'kaname.users'::regclass
+   AND l.mode = 'AccessExclusiveLock' AND l.granted;
+SQL
+}
+
+wave_fault_active() {
+  local count
+  count="$(wave_fault_control 'count(*)')" && [ "$count" = 1 ]
+}
+
+wave_fault_stop() {
+  local count i
+  wave_fault_control 'pg_cancel_backend(a.pid)' >/dev/null || return "$RC_UNMET"
+  for ((i=0; i<30; i++)); do
+    count="$(wave_fault_control 'count(*)')" && [ "$count" = 0 ] && return 0
+    sleep 0.1
+  done
+  return "$RC_UNMET"
+}
+
+wave_state_load() {
+  local targets
+  [ -f "$WAVE_STATE" ] && [ ! -L "$WAVE_STATE" ] || return "$RC_UNMET"
+  mapfile -t targets < "$WAVE_STATE" || return "$RC_UNMET"
+  [ "${#targets[@]}" = 3 ] && [[ "${targets[0]}" =~ ^kaname-stand-marks-[a-z0-9]+$ ]] || return "$RC_UNMET"
+  WAVE_LEASE="${targets[0]}"
+  WAVE_ENV="${targets[2]}"
+  wave_target && [ "$WAVE_TARGET" = "${targets[1]}" ] || return "$RC_UNMET"
+}
+
+wave_restore() {
+  local rc=0
+  if ! wave_fault_stop; then
+    unmet "освобождение замка селективного отказа не подтверждено"
+    return "$RC_UNMET"
+  fi
+  rm -f "$WAVE_STATE" || return "$RC_UNMET"
+  wave_live "$WAVE_ENV" "после снятия селективного отказа" || rc=$?
+  return "$rc"
+}
+
+failclosed_prepare() (
+  local env_file="${1:-}" rc=0 i
   if [ -z "$env_file" ]; then
     printf 'использование: %s failclosed-prepare <env-файл>\n' "$0" >&2
     exit 2
   fi
-  need_tool jq
+  need_tool python3
   need_tool curl
-  local ttls quiet window key_s rev_s own key code t0 t_ready
-  ttls="$(wave_ttls)" || exit $?
-  read -r quiet window key_s rev_s <<EOF
-$ttls
-EOF
-  own="$(jq -r '.values[] | select(.key == "ownRestBaseUrl") | .value' "$env_file")"
-  if [ -z "$own" ] || [ "$own" = "null" ]; then
-    unmet "в окружении $env_file нет адреса собственного фронта — свёртка не начиналась, коллекция authz-failclosed НЕ гонялась, вердикта о дереве нет"
-    exit "$RC_UNMET"
+  wave_present validate "$env_file" || { unmet "волна без фикстуры не началась"; return "$RC_UNMET"; }
+  env_file="$(realpath "$env_file")" || return "$RC_UNMET"
+  if [ -e "$WAVE_STATE" ] || [ -L "$WAVE_STATE" ] || ! wave_target || ! wave_runtime; then
+    unmet "принадлежность базы стенду или отсутствие незавершённой волны не подтверждены"
+    return "$RC_UNMET"
   fi
-  rm -f "$WAVE_STATE"
 
-  say "тишина $quiet с без предъявлений: снимок ключей $key_s с, кеш отзыва $rev_s с, запас $WAVE_MARGIN_S с — прогрев обязан быть промахом обоих кешей"
-  pause_s "$quiet"
-  t0="$(now_s)"
-  for key in jwtBootstrap jwtAccountAdminA jwtHumanCeremony; do
-    code="$(present_own "$env_file" "$own" "$key")"
-    if [ "$code" != "200" ]; then
-      unmet "предъявитель $key не принят фронтом при ЖИВОЙ базе (код $code) — свёртка не начиналась, коллекция authz-failclosed НЕ гонялась, вердикта о дереве нет"
-      exit "$RC_UNMET"
-    fi
-    say "контроль до свёртки: $key принят фронтом (200) после тишины"
+  WAVE_LEASE="kaname-stand-marks-$BASHPID$RANDOM"
+  WAVE_ENV="$env_file"
+  ( umask 077; set -C; printf '%s\n' "$WAVE_LEASE" "$WAVE_TARGET" "$WAVE_ENV" > "$WAVE_STATE" ) ||
+    { unmet "состояние селективного отказа не записано"; return "$RC_UNMET"; }
+  if [[ "$WAVE_TARGET" == docker:* ]]; then
+    PG_NAME="${WAVE_TARGET#docker:}"
+  fi
+  wave_db_outage "$env_file" || return $?
+  if ! wave_target_current; then
+    unmet "поколение базы сменилось до селективного отказа"
+    return "$RC_UNMET"
+  fi
+
+  wave_fault_hold </dev/null >/dev/null 2>&1 &
+  for ((i=0; i<30; i++)); do
+    wave_fault_active && break
+    sleep 0.1
   done
-  db_fold_routed
-  code="$(present_own "$env_file" "$own" jwtAccountAdminA)"
-  if [ "$code" != "401" ]; then
-    fail "после свёртки машинный запрос должен получить 401 при проверке отзыва, получен код $code"
-    exit 1
+  if ! wave_fault_active; then
+    unmet "замок селективного отказа не подтверждён"
+    rc="$RC_UNMET"
+  else
+    wave_present address "$env_file" || rc=$?
+    case "$rc" in
+      0)
+        if wave_fault_active; then
+          say "PostgreSQL принимает запросы, машинный AddressGate отвечает 503/14"
+        else
+          unmet "замок селективного отказа снят до запуска коллекции"
+          rc="$RC_UNMET"
+        fi ;;
+      1) fail "при селективном отказе машинный запрос должен получить 503/14 с текстом AddressGate" ;;
+      *) unmet "ответ фронта при селективном отказе не получен" ;;
+    esac
   fi
-  say "контроль после свёртки: машинный запрос отклонён (401)"
-  t_ready="$(now_s)"
-  if [ $(( t_ready - t0 + WAVE_MARGIN_S )) -ge "$window" ]; then
-    unmet "окно свежих кешей истекло до вызовов: от прогрева прошло $(( t_ready - t0 )) с из $window с, запас $WAVE_MARGIN_S с — коллекция authz-failclosed НЕ гонялась, вердикта о дереве нет"
-    exit "$RC_UNMET"
+  if [ "$rc" -ne 0 ]; then
+    wave_restore || return $?
   fi
-  mkdir -p "$(dirname "$WAVE_STATE")"
-  printf '%s %s\n' "$t0" "$window" > "$WAVE_STATE"
-  say "окно свежих кешей $window с, к началу коллекции от прогрева прошло $(( t_ready - t0 )) с"
+  return "$rc"
+)
+
+failclosed_judge() {
+  local rc="${1:-}" established=0
+  if ! [[ "$rc" =~ ^[0-9]{1,3}$ ]] || [ "$((10#$rc))" -gt 255 ]; then
+    printf 'использование: %s failclosed-judge <код коллекции>\n' "$0" >&2
+    return 2
+  fi
+  if ! wave_state_load; then
+    unmet "нет подтверждённой отметки селективного отказа для этой базы"
+    return "$RC_UNMET"
+  fi
+  wave_fault_active && established=1
+  wave_restore || return $?
+  if [ "$established" -ne 1 ]; then
+    unmet "замок селективного отказа снят до конца коллекции"
+    return "$RC_UNMET"
+  fi
+  say "коллекция завершилась при селективном отказе (код $rc)"
+  return "$((10#$rc))"
 }
 
-# failclosed_judge <код коллекции> — за окном исход не подтверждает условие
-# волны. Внутри окна передаём код коллекции без изменений.
-failclosed_judge() {
-  local rc="${1:-}" t0 window t_end
-  if ! [[ "$rc" =~ ^[0-9]+$ ]]; then
-    printf 'использование: %s failclosed-judge <код коллекции>\n' "$0" >&2
-    exit 2
+# Дежурный шаг workflow выполняется и после прерванного прогона Newman.
+failclosed_cleanup() {
+  local PG_NAME="$PG_NAME"
+  if [ -e "$WAVE_STATE" ] || [ -L "$WAVE_STATE" ]; then
+    if ! wave_state_load; then
+      unmet "не подтверждена принадлежность незавершённой волны этой базе"
+      return "$RC_UNMET"
+    fi
+    if [[ "$WAVE_TARGET" == docker:* ]]; then
+      PG_NAME="${WAVE_TARGET#docker:}"
+    fi
+    ( db_unfold_routed ) || return $?
+    wave_restore
+  else
+    db_unfold_routed
   fi
-  if ! read -r t0 window < "$WAVE_STATE" 2>/dev/null || [ -z "${window:-}" ]; then
-    unmet "отметки прогрева нет ($WAVE_STATE) — подготовка волны не завершилась, исход коллекции (код $rc) не вердикт о дереве"
-    exit "$RC_UNMET"
-  fi
-  t_end="$(now_s)"
-  if [ $(( t_end - t0 )) -ge "$window" ]; then
-    unmet "окно свежих кешей истекло посреди коллекции. От прогрева прошло $(( t_end - t0 )) с при окне $window с. Результат коллекции (код $rc) не подтверждает поведение в заданном окне"
-    exit "$RC_UNMET"
-  fi
-  say "коллекция завершилась: от прогрева $(( t_end - t0 )) с из окна $window с (код $rc)"
-  return "$rc"
 }
 
 # ─── ВНЕШНИЙ КЛАСТЕР — ПЕРВЫМ, ЛОКАЛЬНЫЙ DOCKER — ПО ОСНОВАНИЮ (kaname#841) ───
@@ -3033,38 +3203,20 @@ EOF
     chmod +x "$TMP/pg-ok/docker" "$TMP/pg-stop-fails/docker" "$TMP/pg-stays/docker" \
              "$TMP/pg-never-ready/docker"
 
-    # ─── ПОДСТАВНОЙ МИР ВОЛНЫ СВЁРТКИ: время — файл, а не ожидание ────────────
-    #
-    # Часы волны (`now_s`) читают файл, пауза (`pause_s`) его сдвигает, подложный
-    # `curl` печатает в вывод, В КАКОЙ МОМЕНТ было предъявление, и отвечает кодом
-    # мира. Так проба утверждает ПОРЯДОК «тишина, затем прогрев» по самим
-    # часам, а не по тексту объявления. Подложный клиент контейнера `pg-slow`
-    # останавливает базу, сдвигая часы за окно, — мир «окно истекло до вызовов».
-    mkdir -p "$TMP/wave" "$TMP/pg-slow"
-    printf '{"values":[]}\n' > "$TMP/wave-env.json"
-    cat > "$TMP/wave/jq" <<'EOF'
-#!/bin/sh
-echo selftest-value
-EOF
-    cat > "$TMP/wave/curl" <<'EOF'
-#!/bin/sh
-cat >/dev/null
-echo "предъявлено фронту в $(cat "$SELFTEST_CLOCK")" >&2
-if [ "$(cat "$SELFTEST_PG_STATE")" = false ]; then
-  printf '%s' "${SELFTEST_FOLDED_CODE:-401}"
-else
-  printf '%s' "${SELFTEST_CURL_CODE:-200}"
-fi
-EOF
+    # Клиент останавливает базу, сдвигая подставные часы за окно ключей.
+    mkdir -p "$TMP/pg-slow"
+    touch "$TMP/wave-env.json"
     cat > "$TMP/pg-slow/docker" <<'EOF'
 #!/bin/sh
 case "$1" in
   stop)    echo false > "$SELFTEST_PG_STATE"
            echo $(( $(cat "$SELFTEST_CLOCK") + 40 )) > "$SELFTEST_CLOCK" ;;
+  start)   echo true > "$SELFTEST_PG_STATE" ;;
   inspect) cat "$SELFTEST_PG_STATE" ;;
+  exec)    [ "$(cat "$SELFTEST_PG_STATE")" = true ] ;;
 esac
 EOF
-    chmod +x "$TMP/wave/jq" "$TMP/wave/curl" "$TMP/pg-slow/docker"
+    chmod +x "$TMP/pg-slow/docker"
 
     # ─── ПОДЛОЖНЫЙ КЛИЕНТ КОНТЕЙНЕРА С ТОМАМИ: СНОС НЕ ОСТАВЛЯЕТ ТОМОВ (kaname#710) ─
     #
@@ -3211,32 +3363,76 @@ EOF
           echo false > "$SELFTEST_PG_STATE"; DB_READY_TRIES=2; unfold_db )
     }
 
-    # wave_world <код коллекции> <её длительность, с> [каталог клиента контейнера]
-    # Часы стартуют с 1000: момент прогрева после тишины читается в выводе числом.
-    wave_world() {
+    # Часы стартуют с 1000. Действия и состояние каждого двойника видны
+    # независимо от вердикта коллекции и момента освобождения замка.
+    wave_world() (
         local crc="$1" cdur="$2" dk="${3:-$TMP/pg-ok}"
-        ( PATH="$TMP/wave:$dk:$PATH"
-          export SELFTEST_PG_STATE="$TMP/pg-state" SELFTEST_CLOCK="$TMP/clock"
-          echo true > "$SELFTEST_PG_STATE"; echo 1000 > "$SELFTEST_CLOCK"
-          now_s()   { cat "$SELFTEST_CLOCK"; }
-          pause_s() { echo $(( $(cat "$SELFTEST_CLOCK") + $1 )) > "$SELFTEST_CLOCK"; }
-          WAVE_STATE="$TMP/wave.state"
-          failclosed_prepare "$TMP/wave-env.json" || exit $?
-          echo $(( $(cat "$SELFTEST_CLOCK") + cdur )) > "$SELFTEST_CLOCK"
-          echo "коллекция исполнялась"
-          failclosed_judge "$crc" )
-    }
-    world_wave_ok()            { wave_world 0 2; }
-    world_wave_red_inside()    { wave_world 1 2; }
-    world_wave_red_expired()   { wave_world 1 31; }
-    world_wave_green_expired() { wave_world 0 31; }
-    world_wave_machine_cached(){ ( export SELFTEST_FOLDED_CODE=200; wave_world 0 2 ); }
-    world_wave_slow_fold()     { wave_world 0 2 "$TMP/pg-slow"; }
-    world_wave_rev_longer()    { ( REVOCATION_CACHE_TTL=45s; wave_world 0 2 ); }
-    world_wave_window_smaller(){ ( KEY_SET_TTL=1m; wave_world 1 31 ); }
-    world_wave_warm_refused()  { ( export SELFTEST_CURL_CODE=401; wave_world 0 2 ); }
-    world_wave_ttl_garbage()   { ( KEY_SET_TTL=30sec; wave_world 0 2 ); }
-    world_wave_no_state()      { ( WAVE_STATE="$TMP/wave-absent.state"; failclosed_judge 1 ); }
+        PATH="$dk:$PATH"
+        export SELFTEST_PG_STATE="$TMP/pg-state" SELFTEST_CLOCK="$TMP/clock"
+        echo true > "$SELFTEST_PG_STATE"
+        echo 1000 > "$SELFTEST_CLOCK"
+        WAVE_STATE="$TMP/wave.state"
+        local lock="$TMP/wave.lock" rc=0
+        rm -f "$WAVE_STATE" "$lock"
+        now_s()   { cat "$SELFTEST_CLOCK"; }
+        pause_s() { echo $(( $(now_s) + $1 )) > "$SELFTEST_CLOCK"; }
+        wave_target() { WAVE_TARGET=mock; }
+        wave_target_current() { return 0; }
+        wave_runtime() { return 0; }
+        wave_present() {
+          case "$1" in
+            validate) return 0 ;;
+            warm)
+              echo "предъявлено фронту в $(now_s)"
+              [ "${SELFTEST_CURL_CODE:-200}" = 200 ] && return 0
+              echo "получен код $SELFTEST_CURL_CODE"
+              return 1 ;;
+            live)
+              [ "$(cat "$SELFTEST_PG_STATE")" = true ] && [ ! -e "$lock" ] || return 1
+              [ "${SELFTEST_LIVE_CODE:-200}" = 200 ] || return 1 ;;
+            folded)
+              [ "$(cat "$SELFTEST_PG_STATE")" = false ] || return 1
+              for bearer in jwtAccountAdminA jwtHumanCeremony; do
+                echo "под остановкой: $bearer"
+                if [ "${SELFTEST_FOLDED_BEARER:-}" = "$bearer" ]; then
+                  echo "получен код 200"
+                  return 1
+                fi
+              done
+              pause_s "${SELFTEST_FOLDED_DURATION:-0}" ;;
+            address)
+              [ "$(cat "$SELFTEST_PG_STATE")" = true ] && wave_fault_active || return 1
+              [ "${SELFTEST_ADDRESS_CODE:-503}" = 503 ] || return 1 ;;
+          esac
+        }
+        wave_fault_hold() { [ "${SELFTEST_NO_LOCK:-0}" = 1 ] || touch "$lock"; }
+        wave_fault_active() { [ -e "$lock" ] && [ "$(now_s)" -lt 1100 ]; }
+        wave_fault_stop() {
+          [ "${SELFTEST_RESTORE_FAIL:-0}" = 0 ] || return 75
+          rm -f "$lock"
+        }
+        failclosed_prepare "$TMP/wave-env.json" || rc=$?
+        [ "$rc" -eq 0 ] || exit "$rc"
+        pause_s "$cdur"
+        echo "коллекция исполнялась"
+        failclosed_judge "$crc"
+    )
+    world_wave_ok()              { wave_world 0 2; }
+    world_wave_red_inside()      { wave_world 1 2; }
+    world_wave_red_expired()     { wave_world 1 101; }
+    world_wave_green_expired()   { wave_world 0 101; }
+    world_wave_machine_cached()  { ( export SELFTEST_FOLDED_BEARER=jwtAccountAdminA; wave_world 0 2 ); }
+    world_wave_human_cached()    { ( export SELFTEST_FOLDED_BEARER=jwtHumanCeremony; wave_world 0 2 ); }
+    world_wave_slow_fold()       { wave_world 0 2 "$TMP/pg-slow"; }
+    world_wave_rev_longer()      { ( REVOCATION_CACHE_TTL=45s; wave_world 0 2 ); }
+    world_wave_window_smaller()  { ( KEY_SET_TTL=1m; export SELFTEST_FOLDED_DURATION=31; wave_world 1 2 ); }
+    world_wave_warm_refused()    { ( export SELFTEST_CURL_CODE=401; wave_world 0 2 ); }
+    world_wave_ttl_garbage()     { ( KEY_SET_TTL=30sec; wave_world 0 2 ); }
+    world_wave_no_state()        { ( WAVE_STATE="$TMP/wave-absent.state"; failclosed_judge 1 ); }
+    world_wave_address_wrong()   { ( export SELFTEST_ADDRESS_CODE=401; wave_world 0 2 ); }
+    world_wave_no_lock()         { ( export SELFTEST_NO_LOCK=1; wave_world 0 2 ); }
+    world_wave_no_restore()      { ( export SELFTEST_RESTORE_FAIL=1; wave_world 1 2 ); }
+    world_wave_live_wrong()      { ( export SELFTEST_LIVE_CODE=500; wave_world 0 2 ); }
 
     # vol_world <действие>: исполняет действие с подложным клиентом томов и
     # печатает перепись сирот. Сирота есть — код 1: снос оставил след.
@@ -3880,26 +4076,23 @@ EOF
     # (+) один факт против близнеца: контейнер стартовал, база не отвечает.
     assert 75 "(+) возврат: база не ответила — 75"                   world_unfold_never_ready "не ответила pg_isready" "-" "НАХОДКА"
 
-    echo "--- ось 7: волна свёртки СОЗДАЁТ условие свежих кешей, а истёкшее окно не выдаёт за вердикт"
-    # (−) ПОЛОЖИТЕЛЬНЫЙ КОНТРОЛЬ первым. Прогрев — в 1032, то есть ПОСЛЕ тишины
-    # 30 + 2 с по часам мира: без тишины он пришёлся бы на 1000.
-    assert 0  "(−) волна: тишина, прогрев промахом, коллекция в окне — 0" world_wave_ok "предъявлено фронту в 1032" "коллекция исполнялась" "УСЛОВИЕ НЕ СОЗДАНО"
-    # (+) красное ВНУТРИ окна — вердикт о дереве, и страж его не глотает.
-    assert 1  "(+) волна: красное внутри окна — код коллекции"            world_wave_red_inside "коллекция исполнялась" "код 1" "УСЛОВИЕ НЕ СОЗДАНО"
-    # (+) один факт против близнеца выше: коллекция кончилась за окном.
-    assert 75 "(+) волна: красное за окном — 75, причина названа"        world_wave_red_expired "истекло посреди коллекции" "коллекция исполнялась" "НАХОДКА"
-    assert 75 "(+) волна: успех за окном не доказывает свежесть ключей" world_wave_green_expired "истекло посреди коллекции" "коллекция исполнялась" "коллекция завершилась"
-    assert 1  "(+) волна: допуск машины после свёртки недопустим" world_wave_machine_cached "должен получить 401" "получен код 200" "коллекция исполнялась"
-    # (+) окно истекло ещё до вызовов — коллекция не гоняется вовсе.
-    assert 75 "(+) волна: окно истекло до вызовов — 75, коллекции нет"   world_wave_slow_fold "истекло до вызовов" "-" "коллекция исполнялась"
-    # (+) тишина — функция ПОСАДКИ: другой срок кеша отзыва даёт другую тишину.
-    assert 0  "(+) волна: срок отзыва 45 с — тишина 47 с"                world_wave_rev_longer "тишина 47 с" "предъявлено фронту в 1047" "УСЛОВИЕ НЕ СОЗДАНО"
-    # (+) окно — МЕНЬШИЙ из сроков: снимок 60 с не продлевает окна отзыва 30 с.
-    assert 75 "(+) волна: окно по меньшему сроку — 75"                    world_wave_window_smaller "истекло посреди коллекции" "при окне 30 с" "НАХОДКА"
-    assert 75 "(+) волна: прогрев отвергнут — 75, коллекции нет"          world_wave_warm_refused "не принят фронтом" "код 401" "коллекция исполнялась"
-    assert 1  "(+) волна: срок не разобран — 1, коллекции нет"            world_wave_ttl_garbage "не разобран" "KEY_SET_TTL" "коллекция исполнялась"
-    # (+) суд без подготовки: отметки нет — красное коллекции не вердикт.
-    assert 75 "(+) волна: суд без отметки прогрева — 75"                  world_wave_no_state "отметки прогрева нет" "код 1" "НАХОДКА"
+    echo "--- ось 7: остановка базы и селективный отказ проверяются по отдельности"
+    assert 0  "(−) волна: прогрев после тишины и проверка после освобождения замка" world_wave_ok "предъявлено фронту в 1032" "после снятия селективного отказа" "УСЛОВИЕ НЕ СОЗДАНО"
+    assert 1  "(+) волна: красное при удержанном замке — код коллекции" world_wave_red_inside "коллекция исполнялась" "код 1" "УСЛОВИЕ НЕ СОЗДАНО"
+    assert 75 "(+) волна: красное без замка не даёт вердикта" world_wave_red_expired "снят до конца коллекции" "коллекция исполнялась" "НАХОДКА"
+    assert 75 "(+) волна: зелёное без замка не даёт вердикта" world_wave_green_expired "снят до конца коллекции" "коллекция исполнялась" "коллекция завершилась"
+    assert 1  "(+) волна: допуск машины после остановки недопустим" world_wave_machine_cached "под остановкой: jwtAccountAdminA" "получен код 200" "коллекция исполнялась"
+    assert 1  "(+) волна: допуск человека после остановки недопустим" world_wave_human_cached "под остановкой: jwtHumanCeremony" "получен код 200" "коллекция исполнялась"
+    assert 75 "(+) волна: окно истекло до вызовов при остановке" world_wave_slow_fold "истекло до вызовов" "после возврата остановленной базы" "коллекция исполнялась"
+    assert 0  "(−) волна: срок отзыва 45 с — тишина 47 с" world_wave_rev_longer "тишина 47 с" "предъявлено фронту в 1047" "УСЛОВИЕ НЕ СОЗДАНО"
+    assert 75 "(+) волна: окно по меньшему сроку истекло при остановке" world_wave_window_smaller "истекло посреди вызовов" "окно 30 с" "НАХОДКА"
+    assert 75 "(+) волна: прогрев отвергнут" world_wave_warm_refused "не принят фронтом" "код 401" "коллекция исполнялась"
+    assert 1  "(+) волна: срок не разобран" world_wave_ttl_garbage "не разобран" "KEY_SET_TTL" "коллекция исполнялась"
+    assert 75 "(+) волна: суд без отметки подготовки" world_wave_no_state "нет подтверждённой отметки" "-" "НАХОДКА"
+    assert 1  "(+) волна: селективный отказ ответил 401 вместо 503" world_wave_address_wrong "должен получить 503/14" "после снятия селективного отказа" "коллекция исполнялась"
+    assert 75 "(+) волна: селективный замок не создан" world_wave_no_lock "замок селективного отказа не подтверждён" "-" "коллекция исполнялась"
+    assert 75 "(+) волна: освобождение замка не подтверждено" world_wave_no_restore "освобождение замка" "коллекция исполнялась" "коллекция завершилась"
+    assert 1  "(+) волна: после снятия фронт не подтверждает чтение" world_wave_live_wrong "не подтвердил чтение" "-" "коллекция исполнялась"
 
     echo "--- ось 8: снос стенда не оставляет анонимных томов базы (kaname#710)"
     # (+) ЗАКОННЫЙ БЛИЗНЕЦ первым: голый `rm -f` подложный клиент обязан увидеть
@@ -4091,8 +4284,8 @@ PY_NATIVE_ENV
     fi
     ext_census; exit $? ;;
   db-fold) db_fold_routed; exit 0 ;;
-  db-unfold) db_unfold_routed; exit 0 ;;
-  failclosed-prepare) failclosed_prepare "${2:-}"; exit 0 ;;
+  db-unfold) failclosed_cleanup; exit $? ;;
+  failclosed-prepare) failclosed_prepare "${2:-}"; exit $? ;;
   failclosed-judge) failclosed_judge "${2:-}"; exit $? ;;
   *)
     printf 'использование: %s {up|env|prepare-native|connection-budget-proof|down|runner|census|db-fold|db-unfold|failclosed-prepare|failclosed-judge|--self-test}\n' "$0" >&2

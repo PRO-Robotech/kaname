@@ -104,12 +104,9 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "// fail-closed: когда база службы недостижима, первый рубеж, которому",
-                  "// она нужна, отвечает 503 Unavailable / gRPC 14. НИКОГДА 200.",
-                  "//",
-                  "// Условие создаёт шаг волны задания `stand`: он сворачивает базу",
-                  "// стенда (`stand-own.sh db-fold`), гоняет эту коллекцию и отдаёт",
-                  "// базу обратно следующим шагом.",
+                  "// Проверка отзыва машины проходит. Чтение отметок AddressGate",
+                  "// недоступно, поэтому запрос получает 503 Unavailable / gRPC 14.",
+                  "// Условие создаёт stand-own.sh failclosed-prepare в задании stand.",
                   "let _j; try { _j = pm.response.json(); } catch (_) { _j = {}; }",
                   "const _body = pm.response.text();",
                   "pm.test('[FAIL-CLOSED] get-account: 503 Unavailable', () => {",

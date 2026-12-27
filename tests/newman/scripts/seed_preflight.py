@@ -51,6 +51,7 @@ import pathlib
 import ssl
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 RC_OK = 0
@@ -63,10 +64,11 @@ OWN_FRONT_KEY = "ownRestBaseUrl"
 # Предъявитель, которым спрашивается годность. Бутстрап выбран потому, что его
 # куёт посев ПЕРВЫМ и от него зависят остальные: истёк он — истекли все.
 PROBE_CREDENTIAL_KEY = "jwtBootstrap"
-# При свёрнутой базе проверка отзыва служебной учётки требует живого источника.
-# Отдельная волна заранее прогревает кеш предъявителя подтверждённого человека.
+# Предполёт селективного отказа AddressGate использует тот же машинный
+# предъявитель и тот же аккаунт, что и List проектов в коллекции.
 FAILCLOSED_STEM = "authz-failclosed"
-FAILCLOSED_CREDENTIAL_KEY = "jwtHumanCeremony"
+FAILCLOSED_CREDENTIAL_KEY = "jwtAccountAdminA"
+FAILCLOSED_ACCOUNT_KEY = "accountAId"
 # Путь, которым спрашивается годность: чтение, ничего не создающее. Мутация
 # здесь оставила бы след от предполёта в данных прогона.
 PROBE_PATH = "/iam/v1/accounts?pageSize=1"
@@ -86,7 +88,8 @@ def load_env(path: pathlib.Path, *, active_only: bool = False) -> dict[str, str]
 
 
 def ask_front(base: str, token: str, ca: str | None, cert: str | None,
-              key: str | None, timeout: float = 10.0) -> tuple[int, str]:
+              key: str | None, timeout: float = 10.0, *,
+              path: str = PROBE_PATH) -> tuple[int, str]:
     """(код HTTP либо 0 при отсутствии ответа, тело либо причина)."""
     ctx = None
     if base.startswith("https://"):
@@ -94,7 +97,7 @@ def ask_front(base: str, token: str, ca: str | None, cert: str | None,
         if cert and key:
             ctx.load_cert_chain(cert, key)
         # Имя в сертификате стенда — `localhost`; сверка имени остаётся включённой.
-    req = urllib.request.Request(base.rstrip("/") + PROBE_PATH,
+    req = urllib.request.Request(base.rstrip("/") + path,
                                  headers={"Authorization": f"Bearer {token}"})
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
@@ -132,10 +135,12 @@ def preflight(env_path: pathlib.Path, stems: list[str], ca: str | None,
     base = env.get(OWN_FRONT_KEY, "")
     token = env.get(credential_key, "")
     run_id = env.get("runId", "")
-    if not base or not token:
-        if failclosed:
-            missing = [k for k in (OWN_FRONT_KEY, credential_key) if not env.get(k)]
+    if failclosed:
+        missing = [k for k in (OWN_FRONT_KEY, credential_key, FAILCLOSED_ACCOUNT_KEY)
+                   if not env.get(k)]
+        if missing:
             return RC_UNMET, [f"УСЛОВИЕ НЕ СОЗДАНО: {FAILCLOSED_STEM} требует {', '.join(missing)}"]
+    if not base or not token:
         say.append(
             f"предполёт: посева автономного стенда в окружении НЕТ "
             f"({OWN_FRONT_KEY}={'есть' if base else 'нет'}, "
@@ -143,7 +148,11 @@ def preflight(env_path: pathlib.Path, stems: list[str], ca: str | None,
             f"годность проверять нечем, и это НЕ «проверено и годно»")
         return RC_OK, say
 
-    code, body = ask(base, token, ca, cert, key)
+    if failclosed:
+        query = urllib.parse.urlencode({"accountId": env[FAILCLOSED_ACCOUNT_KEY]})
+        code, body = ask(base, token, ca, cert, key, path=f"/iam/v1/projects?{query}")
+    else:
+        code, body = ask(base, token, ca, cert, key)
     if code == 0:
         say.append(
             f"УСЛОВИЕ НЕ СОЗДАНО: собственный фронт {base} не ответил ({body}). "
@@ -313,57 +322,64 @@ def self_test() -> int:
         _c("и сказано, что предполёт НЕ ИСПОЛНЕН",
            any("НЕ ИСПОЛНЕН" in s for s in say4), f"{say4}")
 
-        human = "test-human-level-one"
-        both = {**seeded, FAILCLOSED_CREDENTIAL_KEY: human}
+        machine = "test-machine-account-admin"
+        account = "account-a"
+        failclosed_env = {OWN_FRONT_KEY: seeded[OWN_FRONT_KEY],
+                          FAILCLOSED_CREDENTIAL_KEY: machine, FAILCLOSED_ACCOUNT_KEY: account}
+        both = {**seeded, **failclosed_env, "jwtHumanCeremony": "test-human"}
         failclosed_stems = [FAILCLOSED_STEM]
-        attempts: list[str] = []
+        unavailable = (503, '{"code":14,"message":"request not performed; try again later"}')
+        attempts: list[tuple[str, str | None]] = []
+        machine_probe = (machine, f"/iam/v1/projects?accountId={account}")
 
-        def ask_seed(_base, token, *_tls):
-            attempts.append(token)
-            if token == human:
-                return 503, '{"code":14,"message":"request not performed; try again later"}'
-            return accepted
+        def ask_seed(_base, token, *_tls, path=None):
+            attempts.append((token, path))
+            return unavailable if token == machine else accepted
 
-        p = world(tmp, "folded", both)
+        p = world(tmp, "address-gate-unavailable", both)
         rc, say = preflight(p, failclosed_stems, None, None, None, ask=ask_seed)
-        _c("одна authz-failclosed спрашивает кешированным предъявителем человека",
-           attempts == [human] and rc == RC_OK and any("код 503" in s for s in say), f"{rc} {say}")
+        _c("одна authz-failclosed читает список проектов машиной в её аккаунте",
+           attempts == [machine_probe] and rc == RC_OK and any("код 503" in s for s in say), f"{rc} {say}")
 
         attempts.clear()
-        human_only = world(tmp, "human-only", {OWN_FRONT_KEY: both[OWN_FRONT_KEY],
-                                                FAILCLOSED_CREDENTIAL_KEY: human})
-        rc, _ = preflight(human_only, failclosed_stems, None, None, None, ask=ask_seed)
-        _c("для authz-failclosed достаточно человеческого предъявителя",
-           attempts == [human] and rc == RC_OK, f"код {rc}")
+        machine_only = world(tmp, "machine-only", failclosed_env)
+        rc, _ = preflight(machine_only, failclosed_stems, None, None, None, ask=ask_seed)
+        _c("для authz-failclosed достаточно машинного предъявителя и его аккаунта",
+           attempts == [machine_probe] and rc == RC_OK, f"код {rc}")
 
         for stems in ([], ["iam-role"], [FAILCLOSED_STEM, "iam-role"]):
             attempts.clear()
             rc, _ = preflight(p, stems, None, None, None, ask=ask_seed)
-            _c(f"режим {stems} использует бутстрап, даже если человек посеян",
-               attempts == [seeded[PROBE_CREDENTIAL_KEY]] and rc == RC_OK, f"код {rc}")
+            _c(f"режим {stems} использует бутстрап",
+               attempts == [(seeded[PROBE_CREDENTIAL_KEY], None)] and rc == RC_OK, f"код {rc}")
 
-        def refuse_human(_base, token, *_tls):
-            attempts.append(token)
-            return refused if token == human else accepted
+        def refuse_machine(_base, token, *_tls, path=None):
+            attempts.append((token, path))
+            return refused if token == machine else accepted
 
         attempts.clear()
-        rc, say = preflight(p, failclosed_stems, None, None, None, ask=refuse_human)
-        _c("HTTP 401 человека останавливает прогон без перехода на бутстрап",
-           attempts == [human] and rc == RC_UNMET and any("HTTP 401" in s for s in say), f"{rc} {say}")
+        rc, say = preflight(p, failclosed_stems, None, None, None, ask=refuse_machine)
+        _c("HTTP 401 машины останавливает прогон без перехода на бутстрап",
+           attempts == [machine_probe] and rc == RC_UNMET and any("HTTP 401" in s for s in say), f"{rc} {say}")
 
-        def cannot_ask(*_args):
+        def cannot_ask(*_args, **_kwargs):
             raise AssertionError("вход для предполёта authz-failclosed отсутствует")
 
-        for label, path, missing in (
-            ("нет предъявителя человека", world(tmp, "no-human", seeded), FAILCLOSED_CREDENTIAL_KEY),
-            ("предъявитель отключён", world(tmp, "disabled-human", both, disabled=FAILCLOSED_CREDENTIAL_KEY),
+        for label, fixture, missing in (
+            ("есть только человек", world(tmp, "no-machine", {k: v for k, v in both.items()
+                                                                if k != FAILCLOSED_CREDENTIAL_KEY}),
              FAILCLOSED_CREDENTIAL_KEY),
-            ("нет адреса фронта", world(tmp, "no-front", {FAILCLOSED_CREDENTIAL_KEY: human}), OWN_FRONT_KEY),
+            ("предъявитель отключён", world(tmp, "disabled-machine", both, disabled=FAILCLOSED_CREDENTIAL_KEY),
+             FAILCLOSED_CREDENTIAL_KEY),
+            ("аккаунт отключён", world(tmp, "disabled-account", both, disabled=FAILCLOSED_ACCOUNT_KEY),
+             FAILCLOSED_ACCOUNT_KEY),
+            ("нет адреса фронта", world(tmp, "no-front", {k: v for k, v in failclosed_env.items()
+                                                         if k != OWN_FRONT_KEY}), OWN_FRONT_KEY),
             ("нет файла окружения", tmp / "no-failclosed-env.json", "окружение посева"),
         ):
-            rc, say = preflight(path, failclosed_stems, None, None, None, ask=cannot_ask)
+            rc, say = preflight(fixture, failclosed_stems, None, None, None, ask=cannot_ask)
             _c(f"authz-failclosed: {label} — условие не создано",
-               rc == RC_UNMET and any(missing in s for s in say), f"{rc} {say}")
+               rc == RC_UNMET and any(missing in line for line in say), f"{rc} {say}")
 
     print()
     if _F:

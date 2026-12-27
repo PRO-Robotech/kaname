@@ -130,10 +130,10 @@ SSL_EXTRA_CA=""
 INT_FRONT_CERT=""
 INT_FRONT_KEY=""
 INT_FRONT_LIST=""
-owner_env=""
+failclosed_env=""
 cleanup_run_inputs() {
   if [[ -n "$INT_FRONT_LIST" ]]; then rm -f "$INT_FRONT_LIST"; fi
-  if [[ -n "$owner_env" ]]; then rm -f "$owner_env"; fi
+  if [[ -n "$failclosed_env" ]]; then rm -f "$failclosed_env"; fi
 }
 trap cleanup_run_inputs EXIT
 REMINT_BOOTSTRAP=0
@@ -317,12 +317,12 @@ run_one() {
   # список вызовов рукописный — и следующий добавленный вызов иначе снова обошёл бы
   # вычитание молча.
   if [[ "${2:-}" != "explicit" ]] && _is_delegated "$res"; then
-    echo "[delegated] ${res} — условие создаёт своя волна (свёртка базы стенда / run-ceremony.sh); здесь НЕ гоняется, вердикт по нему выносит assert-suites-green.sh"
+    echo "[delegated] ${res} — условие создаёт своя волна (проверка AddressGate / run-ceremony.sh); здесь НЕ гоняется, вердикт по нему выносит assert-suites-green.sh"
     return 0
   fi
   if [[ "${2:-}" == "explicit" ]] && _is_delegated "$res"; then
     if [[ "$res" == "authz-failclosed" ]]; then
-      echo "[delegated] ${res} запрошен ЯВНО — гоню; условие его волны прогонщик не создаёт и не проверяет: его создаёт шаг волны ДО прогона (задание \`stand\`: прогрев предъявителей и \`stand-own.sh db-fold\`), а без него коллекция ответит живой базой" >&2
+      echo "[delegated] ${res} запрошен ЯВНО — гоню; условие его волны прогонщик не создаёт и не проверяет: его создаёт \`stand-own.sh failclosed-prepare\` ДО прогона (задание \`stand\`: селективный отказ чтения отметок AddressGate)" >&2
     else
       echo "[delegated] ${res} запрошен ЯВНО — гоню; условие его волны прогонщик не создаёт и не проверяет: его создаёт посев волны ДО прогона (задание \`stand-ceremony\`: \`seed_ceremony.py --wave\`), а без него часть шагов ответит не тем принципалом" >&2
     fi
@@ -587,24 +587,23 @@ case "$_preflight_rc" in
     echo "известно ничего; гоню дальше, но причину отказа читайте с этим в виду." >&2 ;;
 esac
 
-# В коллекции остановки БД роль распорядителя A выполняет владелец личного
-# аккаунта. Его допуск проверен до остановки и ещё раз в предполёте. Машину
-# проверяет stand-own.sh отдельно. Не меняем исходное окружение других волн.
+# Newman включает окружение в отчёт. Для этой волны передаём только адрес
+# собственного фронта, runId и исходную пару машины jwtAccountAdminA/accountAId.
 if [[ ${#SERVICES[@]} -eq 1 && "${SERVICES[0]:-}" == authz-failclosed ]]; then
-  owner_env="$(mktemp "${TMPDIR:-/tmp}/failclosed-owner.XXXXXX")"
+  failclosed_env="$(mktemp "${TMPDIR:-/tmp}/failclosed-env.XXXXXX")"
   jq -e '
     (.values | map(select(.enabled != false)) | from_entries) as $v
-    | select([$v.jwtHumanCeremony, $v.ceremonyAccountId, $v.ownRestBaseUrl]
+    | select([$v.jwtAccountAdminA, $v.accountAId, $v.ownRestBaseUrl]
              | all(type == "string" and length > 0))
     | .values = [
         {key: "ownRestBaseUrl", value: $v.ownRestBaseUrl, enabled: true},
         {key: "baseUrl", value: $v.ownRestBaseUrl, enabled: true},
         {key: "runId", value: $v.runId, enabled: true},
-        {key: "jwtAccountAdminA", value: $v.jwtHumanCeremony, enabled: true},
-        {key: "accountAId", value: $v.ceremonyAccountId, enabled: true}
+        {key: "jwtAccountAdminA", value: $v.jwtAccountAdminA, enabled: true},
+        {key: "accountAId", value: $v.accountAId, enabled: true}
       ]
-  ' "$ENV" > "$owner_env" || { echo "Для authz-failclosed требуется владелец личного аккаунта" >&2; exit 75; }
-  ENV="$owner_env"
+  ' "$ENV" > "$failclosed_env" || { echo "Для authz-failclosed требуются jwtAccountAdminA и accountAId машинного посева" >&2; exit 75; }
+  ENV="$failclosed_env"
 fi
 
 if [[ ${#SERVICES[@]} -gt 0 ]]; then
@@ -853,13 +852,10 @@ fi
 # `<stem>(no-report)`, если волна не отработала. То есть вычитание здесь ничего
 # спрятать не может: оно снимает ложный MISSING у прогонщика, а не проверку.
 #
-#   authz-failclosed — нужна НЕДОСТИЖИМАЯ база при живой службе. Условие создаёт
-#     шаг волны задания `stand` процесса e2e-newman.yml (kaname#415): после всех
-#     коллекций собственного фронта он предъявляет фронту удостоверения коллекции
-#     (контроль и прогрев вердикта об отзыве), сворачивает базу стенда
-#     (`.github/scripts/stand-own.sh db-fold`) и гоняет коллекцию ЭТИМ прогонщиком
-#     с `--service authz-failclosed`; базу возвращает следующий шаг (`db-unfold`).
-#     Соседям свёрнутая база сломала бы всё.
+#   authz-failclosed — нужен селективный отказ чтения отметок AddressGate при
+#     работающей проверке отзыва машинного удостоверения. Условие создаёт
+#     `stand-own.sh failclosed-prepare` после коллекций собственного фронта
+#     задания `stand`. Оно действует во время `--service authz-failclosed`.
 #
 #   волна ЦЕРЕМОНИИ — коллекции, часть шагов которых требует ЧЕЛОВЕЧЕСКОГО
 #     вызывающего (аккаунт принадлежит пользователю by construction; уровень

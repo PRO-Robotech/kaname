@@ -141,6 +141,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert len(checks) == 1
     check = checks[0]
     assert "if" not in check and not check.get("continue-on-error")
+    for script in ("operator/test/kind/presentation-revocation-test.py", ".github/scripts/stand-presentation-check_test.py"):
+        assert f"python3 -B {script}" in check["run"].splitlines()
     assert check["run"].splitlines()[-2:] == [
         '"$RUNNER_TEMP/own-workflow-tests/bin/python" -B -m pytest -q -p no:cacheprovider \\',
         "  tests/newman/scripts/own_collections_test.py tests/newman/scripts/binding_session_test.py",
@@ -174,6 +176,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         return step
 
     registration = required("TestBindingRejectionLocksetBudgetBoundary", "entry")
+    assert "TestCaptureGrantChildrenPages" in registration["run"].split("cases=(", 1)[1].split(")", 1)[0].split()
     assert registration["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "preload-test-images.sh postgres:16-alpine" in registration["run"]
     assert 'go test -count=1 -timeout=10m -v ./internal/repo/kaname/pg -run "^($pattern)$"' in registration["run"]
@@ -237,6 +240,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert "go test -count=1 -timeout=4m -v ./internal/apps/kaname/api/internal_iam ./internal/check" in boundary
     assert './internal/revocationpolicy ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"' in boundary
     assert 'for name in "${boundary[@]}"' in boundary and '--- PASS: $name (' in boundary
+    for case in ("UserForceLogout", "ServiceAccountKeyRevoke", "OneSessionEnd"):
+        assert "TestActiveActivePresentation_" + case in boundary.split(")", 1)[0].split()
+    assert "for presentation in UserForceLogout ServiceAccountKeyRevoke OneSessionEnd" in boundary
+    assert "for scenario in previously_serving new_replica database_disconnected same_reader_reconnected" in boundary
+    assert '--- PASS: TestActiveActivePresentation_${presentation}/$scenario (' in boundary
     assert "for scenario in zero older-and-equal" in boundary
     assert "TestForceLogoutRespectsLoginMomentAcrossTheSessionLock/$scenario (" in boundary
     assert "./internal/tokensigner ./internal/ceremonyport ./internal/handler/ceremonyhttp" in boundary
@@ -859,6 +867,14 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert evidence["with"]["path"] == "${{ runner.temp }}/kaname-active-active-session.json"
     assert session["run"].rstrip().endswith('> "$RUNNER_TEMP/kaname-active-active-session.json"')
     assert steps.index(seed) < steps.index(entry) < steps.index(logs) < steps.index(session) < steps.index(evidence)
+    presentation = required("python3 -B operator/test/kind/presentation-revocation.py", "entry")
+    assert presentation["run"].rstrip().endswith('> "$RUNNER_TEMP/kaname-active-active-presentation.json"')
+    [report] = [s for s in steps if s.get("with", {}).get("name") == "kaname-active-active-presentation-${{ github.sha }}"]
+    assert report["if"] == "matrix.half == 'entry'" and not report.get("continue-on-error")
+    assert report["uses"] == evidence["uses"]
+    assert report["with"]["if-no-files-found"] == "error"
+    assert report["with"]["path"] == "${{ runner.temp }}/kaname-active-active-presentation.json"
+    assert steps.index(evidence) < steps.index(presentation) < steps.index(report)
 
 
 BINDING_VERIFICATION_CASES = {

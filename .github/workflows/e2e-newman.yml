@@ -853,23 +853,10 @@ jobs:
             rm -rf tests/newman/out
           fi
 
-      # ── ВОЛНА СВЁРТКИ БАЗЫ: отказ без вердикта, а не пустая страница ──────
-      #
-      # Коллекции `authz-failclosed` нужно условие, несовместимое с остальным
-      # прогоном: база стенда недостижима, служба жива (kaname#415). Поэтому волна
-      # идёт ПОСЛЕ коллекций собственного фронта и в перечень шага выше не входит,
-      # а базу возвращает следующий шаг при любом исходе этого.
-      #
-      # ПЕРЕД СВЁРТКОЙ волна СОЗДАЁТ условие коллекции, а не предполагает его
-      # (kaname#558): рубеж предъявителя под свёрткой отвечает единым 401, как
-      # только ему нужна база, то есть при устаревшем снимке набора ключей либо
-      # вердикте об отзыве, а окна обоих кешей НЕ скользящие — предъявление
-      # внутри окна его не продлевает. Поэтому `stand-own.sh failclosed-prepare`
-      # выдерживает тишину длиной в больший из сроков (значения — из посадки
-      # стенда, а не литералом). При живой базе контроль 200 проходят и машины,
-      # и владелец личного аккаунта. После остановки машинный запрос получает 401
-      # на проверке отзыва. У человека свежий кеш позволяет проверить 503 при
-      # чтении и на списках. Обе проверки должны уложиться в окно свежих ключей.
+      # При полной остановке PostgreSQL обязательное чтение отзыва
+      # недоступно. Фронт отклоняет обращение с кодом 401/16.
+      # После восстановления базы проверяем 503/14 отдельно при отказе
+      # чтения отметок адреса. Успешная пустая страница здесь недопустима.
       - name: волна свёртки базы — отказ без вердикта, а не пустая страница (числовой вердикт)
         id: failclosed-wave
         if: ${{ !cancelled() && steps.seed-own.outcome == 'success' && steps.preserve-own-front.outcome == 'success' }}
@@ -1779,6 +1766,9 @@ jobs:
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
           boundary=(TestForceLogoutRespectsLoginMomentAcrossTheSessionLock
                     TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry
+                    TestActiveActivePresentation_UserForceLogout
+                    TestActiveActivePresentation_ServiceAccountKeyRevoke
+                    TestActiveActivePresentation_OneSessionEnd
                     TestLogoutVersusForceLogout_KN_SER_05_1_LogoutFirstKeepsItsReasonAndMoment
                     TestLogoutVersusForceLogout_KN_SER_05_2_ForceLogoutFirstLeavesLogoutNothingToWrite
                     TestLogoutVersusForceLogout_KN_SER_05_3_ContestedRoundsAgreeWithTheRecord
@@ -1826,6 +1816,11 @@ jobs:
             ./internal/revocationpolicy ./internal/repo/kaname/pg -run "^($pattern)$" | tee "$log"
           for name in "${boundary[@]}"; do
             grep -Fq -- "--- PASS: $name (" "$log"
+          done
+          for presentation in UserForceLogout ServiceAccountKeyRevoke OneSessionEnd; do
+            for scenario in previously_serving new_replica database_disconnected same_reader_reconnected; do
+              grep -Fq -- "--- PASS: TestActiveActivePresentation_${presentation}/$scenario (" "$log"
+            done
           done
           for scenario in zero older-and-equal; do
             grep -Fq -- "--- PASS: TestForceLogoutRespectsLoginMomentAcrossTheSessionLock/$scenario (" "$log"
@@ -2415,6 +2410,9 @@ jobs:
           python3 -B -m unittest discover -s tests/newman/scripts -p pg_recovery_account_create_test.py
           go test -short -count=1 -v ./internal/presentedcred ./internal/tokenrevocation \
             | tee "$RUNNER_TEMP/kaname-revocation.log"
+          for check in TestKAN_REV_04_ActiveActiveCutoffRevocationAcrossReaders TestKAN_REV_04_SigningKeySnapshotDoesNotExtendOnPresentation; do
+            grep -Fq -- "--- PASS: $check (" "$RUNNER_TEMP/kaname-revocation.log"
+          done
           grep -Fq -- '--- PASS: TestActiveActiveFamilyRevocationAtWarmReader (' "$RUNNER_TEMP/kaname-revocation.log"
           go test -short -count=1 -v ./internal/check -run '^TestFamilyVerdictHasOneReaderAndEverySurfaceAsksTheRule$' \
             | tee "$RUNNER_TEMP/kaname-family-verdict.log"
@@ -3044,6 +3042,21 @@ jobs:
         with:
           name: kaname-active-active-session-${{ github.sha }}
           path: ${{ runner.temp }}/kaname-active-active-session.json
+          if-no-files-found: error
+
+      - name: проверка отзыва после замены реплики и восстановления связи с PostgreSQL
+        if: matrix.half == 'entry'
+        timeout-minutes: 8
+        run: |
+          python3 -B operator/test/kind/presentation-revocation.py \
+            --environment tests/newman/environments/local.postman_environment.json > "$RUNNER_TEMP/kaname-active-active-presentation.json"
+
+      - name: результаты проверки отзыва при недоступности PostgreSQL
+        if: matrix.half == 'entry'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: kaname-active-active-presentation-${{ github.sha }}
+          path: ${{ runner.temp }}/kaname-active-active-presentation.json
           if-no-files-found: error
 
       - name: active-active — регистрации, выдача, отзыв и потеря занятой реплики
