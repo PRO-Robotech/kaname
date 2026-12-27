@@ -26,6 +26,8 @@ WITH expected AS MATERIALIZED (
         queued_at=CASE WHEN w.completed=w.requested THEN statement_timestamp() ELSE w.queued_at END,
         available_at=CASE WHEN w.completed=w.requested THEN statement_timestamp()
             WHEN w.failures>0 THEN w.available_at ELSE least(w.available_at,statement_timestamp()) END
-    RETURNING binding_id,requested
+    RETURNING binding_id,requested,pass_id
 )
-SELECT jsonb_object_agg(binding_id,requested::text) FROM queued;
+-- The returned pass is from the very row that submitted this generation,
+-- before a worker can claim it or another planner can attach a new pass.
+SELECT jsonb_object_agg(binding_id,jsonb_build_object('generation',requested::text,'pass_id',pass_id)) FROM queued;

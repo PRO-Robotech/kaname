@@ -22,7 +22,7 @@ import (
 func testProjectBirthDependencyMutations(t *testing.T) {
 	t.Helper()
 	for _, mutation := range []string{"binding_metadata", "group_metadata", "group_membership", "creator_email_change"} {
-		t.Run(mutation, func(t *testing.T) {
+		run := func(t *testing.T, changed bool) {
 			var target bindingPublicationTarget
 			var creator, owner, groupMember string
 			var groupID domain.GroupID
@@ -54,11 +54,13 @@ func testProjectBirthDependencyMutations(t *testing.T) {
 			groupSubject := domain.Subject{Type: domain.SubjectTypeGroup, ID: domain.SubjectID(groupID)}
 			own := "project:" + string(target.project)
 			groupUserset := "group:" + string(groupID) + "#member"
-			attempts := 2
+			attempts := 1
+			if changed && mutation != "group_membership" {
+				attempts = 2
+			}
 			if mutation == "group_membership" {
 				// The project ledger contains a userset. Membership is resolved by
 				// the reader, so editing it leaves this census unchanged.
-				attempts = 1
 				require.Contains(t, bindingRow(t, r, target.binding).Subjects, groupSubject)
 				require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, groupUserset, "v_get", own))
 				membershipCounts(t, r, string(groupID), "user:"+groupMember, 0)
@@ -68,6 +70,7 @@ func testProjectBirthDependencyMutations(t *testing.T) {
 			}
 
 			queue, claim := claimVerificationTarget(t, r, target.binding)
+			claim.Observation = &seed.BindingObservation{}
 			sweep := startProjectAccountCreateSweep(t, r, claim, attempts, false)
 			first := sweep.pause(t)
 			require.Equal(t, "global", first.args[0])
@@ -82,19 +85,23 @@ func testProjectBirthDependencyMutations(t *testing.T) {
 			project := createProjectBirthAccount(t, w, seat, creator).GetDefaultProjectId()
 			foreign := "project:" + project
 			before := readProjectAccountCreateEpochs(t, r)
-			switch mutation {
-			case "binding_metadata":
-				updateProjectBirthBinding(t, w, owner, target.binding)
-			case "group_metadata":
-				updateProjectBirthGroup(t, w, owner, groupID)
-			case "group_membership":
-				addProjectBirthGroupMember(t, w, owner, groupID, groupMember)
-			case "creator_email_change":
-				changeProjectBirthCreatorEmail(t, r, seat, domain.UserID(creator))
+			if changed {
+				switch mutation {
+				case "binding_metadata":
+					updateProjectBirthBinding(t, w, owner, target.binding)
+				case "group_metadata":
+					updateProjectBirthGroup(t, w, owner, groupID)
+				case "group_membership":
+					addProjectBirthGroupMember(t, w, owner, groupID, groupMember)
+				case "creator_email_change":
+					changeProjectBirthCreatorEmail(t, r, seat, domain.UserID(creator))
+				}
 			}
 			after := readProjectAccountCreateEpochs(t, r)
 			require.Equal(t, before.count, after.count)
-			if mutation == "group_membership" {
+			if !changed {
+				require.Equal(t, before, after)
+			} else if mutation == "group_membership" {
 				require.Equal(t, before, after)
 				checkVerificationAccess(t, r, groupMember, "v_get", own, foreign)
 				require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, groupUserset, "v_get", own))
@@ -105,6 +112,10 @@ func testProjectBirthDependencyMutations(t *testing.T) {
 			verificationAssertUnapplied(t, r, claim)
 			checkProjectBirthDecision(t, r, target, project, 0)
 			close(first.resume)
+			if !changed {
+				finishProjectBirthContinuation(t, r, target, project, queue, claim, sweep)
+				return
+			}
 
 			completedGeneration := claim.Generation
 			if mutation == "group_membership" {
@@ -144,6 +155,12 @@ func testProjectBirthDependencyMutations(t *testing.T) {
 				WHERE binding_id=$1`, target.binding).Scan(&requested, &completed))
 			require.Equal(t, completedGeneration, requested)
 			require.Equal(t, completedGeneration, completed)
+		}
+		t.Run(mutation, func(t *testing.T) {
+			run(t, true)
+			if mutation != "group_membership" {
+				t.Run("unchanged", func(t *testing.T) { run(t, false) })
+			}
 		})
 	}
 }

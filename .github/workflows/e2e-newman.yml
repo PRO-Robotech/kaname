@@ -2225,6 +2225,7 @@ jobs:
                                binding-suffix/account-certificate/changed-dependency
                                binding-suffix/account-certificate/group-rollback-is-atomic
                                binding-suffix/account-certificate/plain-down-up
+                               binding-suffix/account-certificate/targeted-down-up
                                binding-suffix/account-certificate/between-versions-target-keeps-predecessor
                                binding-suffix/unapplied-predecessor
                                binding-suffix/late-refusal-keeps-both-migrations)
@@ -2465,6 +2466,8 @@ jobs:
                  TestBindingPassDiagnosticsMatchPublishedAcknowledgement
                  TestBindingRegistrationCommitObserver
                  TestBindingStageCleanupWriter TestBindingStageCleanupSavepoint
+                 TestBindingStageCommandSpoolOrdinals TestBindingStageCommandSpoolAdvanceOnlyOnSuccess
+                 TestBindingStageSpoolVerifierColumnGrants
                  TestBindingStageSessionCleanup TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks
                  TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch
                  TestBindingStageSurvivesReplicaStartup TestBindingStageForeignSelectorAppendInvalidatesLocalScope
@@ -2496,7 +2499,9 @@ jobs:
                  TestOAuthQuotaCancellationAndRecovery TestOAuthQuotaMigrationAndRuntime
                  TestOAuthQuotaCapacityBoundsSharedPoolWait TestOAuthQuotaCapacityPreservesIndependentKeysAndSettlements
                  TestBindingInventoryProjectWithPendingUsers TestBindingInventoryMigrationRoundTrip
-                 TestBindingAccountCertificateMigration TestBindingMirrorLocalityFullCurrentRetainedAndDeleted
+                 TestBindingAccountCertificateMigration TestBindingAccountCertificateReadiness
+                 TestBindingAccountCertificateCensus
+                 TestBindingMirrorLocalityFullCurrentRetainedAndDeleted
                  TestBindingAccountUserCoordinatePages
                  TestBindingStageActualEntryPointsCoverLastPageAndStrict)
           # Отдельный TestMain и отдельная PostgreSQL для откатов схемы.
@@ -2505,7 +2510,7 @@ jobs:
           runtime_cases=()
           for name in "${cases[@]}"; do
             case "$name" in
-              *Migration*|*Downgrade*|TestBindingObservationsUpgradeGrants|TestBindingDeltaPreservesUndefinedDependencyError)
+              *Migration*|*Downgrade*|TestBindingAccountCertificateReadiness|TestBindingAccountCertificateCensus|TestBindingObservationsUpgradeGrants|TestBindingDeltaPreservesUndefinedDependencyError)
                 schema_cases+=("$name") ;;
               *) runtime_cases+=("$name") ;;
             esac
@@ -2553,6 +2558,15 @@ jobs:
           for phase in previous up down re-up; do
             grep -Fq -- "--- PASS: TestBindingAccountCertificateMigration/$phase (" "$schema_log"
           done
+          for phase in previous up; do
+            grep -Fq -- "--- PASS: TestBindingAccountCertificateCensus/$phase (" "$schema_log"
+            for scenario in multi retired empty retained_group; do
+              grep -Fq -- "--- PASS: TestBindingAccountCertificateCensus/$phase/$scenario (" "$schema_log"
+            done
+          done
+          for phase in storage exports installer; do
+            grep -Fq -- "--- PASS: TestBindingAccountCertificateReadiness/$phase (" "$schema_log"
+          done
           for pass in sweep converge claimed_sweep claimed_sweep_with_account_create kind_project_ack; do
             grep -Fq -- "--- PASS: TestBindingOriginalProjectPopulation/$pass (" "$log"
           done
@@ -2590,6 +2604,7 @@ jobs:
             TestBindingAccountCreateMigrationRoundTrip
             TestBindingAccountCreateMigrationWithoutReverseIndex
             TestBindingProjectAccountCreateKeepsIndependentSweep
+            TestBindingProjectKindAckOrigins
             TestBindingInviteConfirmationProducer
             TestBindingProjectPublicationWitnessByWriterContract
             TestBindingFullPublicationRefusesIntersectingDependencies
@@ -2608,6 +2623,7 @@ jobs:
             TestBindingAccountCreateMigrationWithoutJournalPrimaryKey
             TestBindingProjectBirthRequiresFreshSnapshot
             TestBindingProjectBirthSharesRegistrationContinuationBudget
+            TestBindingRestoredP8Obligations
             TestBindingFullPublicationMixedInterval
             TestBindingPublicationFullMigrationRoundTrip
           )
@@ -2708,24 +2724,35 @@ jobs:
           require_subtests TestBindingInviteConfirmationProducer completed_activation rollback_and_retry \
             busy_optional_history busy_advisory_slot pending_mark_without_activation down_and_up
           require_subtests TestBindingAccountCreateIndexDriftAtEntry journal pointer mirror collation opclass
-          require_subtests TestBindingAccountCreateMigrationRoundTrip missing-verifier missing-index missing-primary-key \
+          for drift in missing-verifier missing-index missing-primary-key \
             renamed-primary-key unique-instead-of-primary-key deferrable-primary-key wrong-primary-key-column \
-            disabled-trigger wrong-index-collation wrong-index-class wrong-index-key old-publisher
+            disabled-trigger wrong-index-collation wrong-index-class wrong-index-key old-publisher; do
+            require_subtests TestBindingAccountCreateMigrationRoundTrip "$drift" "$drift/same_claim_v3"
+          done
+          require_subtests TestBindingAccountCreateMigrationRoundTrip complete_down_v2
           require_subtests TestBindingAccountCreateMigrationWithoutReverseIndex parent subject pointer mirror
           for profile in Gen1 FULL; do
             require_subtests TestBindingProjectAccountCreateKeepsIndependentSweep "$profile" \
               "$profile/deferred_owner" "$profile/inline_owner"
           done
+          require_subtests TestBindingProjectKindAckOrigins missing_p8_census missing_preceding_census \
+            different_transaction wrong_generation other_worker
+          require_subtests TestBindingRestoredP8Obligations self-consistent_smaller_pass wrong_planned_generation missing_receipt
           require_subtests TestBindingProjectBirthRequiresFreshSnapshot missing_history journal_share ordinary_update \
             creator_dependency home_account_dependency takeover_before_rebase expired_at_commit \
-            binding_metadata group_metadata group_membership creator_email_change
-          require_subtests TestBindingPublicationFullMigrationRoundTrip C01_account_create_conflicts
+            binding_metadata group_metadata group_membership creator_email_change \
+            missing_history/unchanged journal_share/unchanged ordinary_update/unchanged \
+            creator_dependency/unchanged home_account_dependency/unchanged binding_metadata/unchanged \
+            group_metadata/unchanged creator_email_change/unchanged takeover_before_rebase/live_lease \
+            expired_at_commit/live_lease
+          require_subtests TestBindingPublicationFullMigrationRoundTrip C01_account_create_conflicts \
+            C06_historical_gen1_v2 C06_historical_full_v2 \
+            C06_full_after_down_v2 C06_full_after_down_v2/body_only_rejects_down \
+            C06_full_after_reup_v2 C06_full_after_reup_v2/body_only_rejects_up
           require_subtests TestBindingProjectBirthSharesRegistrationContinuationBudget registration registration_and_confirmation
           require_subtests TestBindingProjectPublicationWitnessByWriterContract gen1 full
           require_subtests TestBindingFullPublicationRefusesIntersectingDependencies same_binding shared_group
 
-      # В ручном прогоне Kind задание changes пропущено. Вычисляем тот же ключ
-      # локально, чтобы обе половины могли использовать проверенное зеркало.
       - name: вычислить ключ проверяемого APT-кэша
         id: runner-apt-cache-key
         if: inputs.operator_only
@@ -2945,6 +2972,28 @@ jobs:
         with:
           name: kaname-binding-throughput-${{ github.sha }}
           path: ${{ runner.temp }}/kaname-binding-throughput.json
+          if-no-files-found: error
+
+      # Keep the original trial files intact for the later registration
+      # window. An open scaling result must not discard functional evidence.
+      - name: Сверить обе границы скорости по исходным измерениям
+        id: binding_acceptance
+        if: matrix.half == 'keys'
+        run: |
+          rc=0
+          python3 -B .github/scripts/binding-performance-acceptance.py \
+            "$KANAME_KIND_WORKDIR" "$RUNNER_TEMP/binding-performance-acceptance.json" || rc=$?
+          case "$rc" in
+            0|3) echo "code=$rc" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$rc" ;;
+          esac
+
+      - name: Сохранить результат проверки AC-15
+        if: matrix.half == 'keys'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: kaname-binding-performance-acceptance-${{ github.sha }}
+          path: ${{ runner.temp }}/binding-performance-acceptance.json
           if-no-files-found: error
 
       # ЧИСЛОВОЙ ВЕРДИКТ даёт прогонщик набора: исполненные и неотвеченные
@@ -3204,6 +3253,21 @@ jobs:
           name: ${{ steps.active_active.outputs.report == 'performance-failed' && 'kaname-active-active-performance-failed' || 'kaname-active-active' }}-${{ github.sha }}
           path: ${{ runner.temp }}/kaname-active-active.json
           if-no-files-found: error
+
+      - name: Подтвердить рост или проверенную причину насыщения по каждой границе
+        if: matrix.half == 'keys'
+        env:
+          ACCEPTANCE_CODE: ${{ steps.binding_acceptance.outputs.code }}
+        run: |
+          test "$ACCEPTANCE_CODE" = 0
+          jq -e --arg sha "$GITHUB_SHA" '
+            .report_type=="binding_performance_acceptance" and .schema_version==1 and .criterion=="AC-15"
+            and .head_sha==$sha and .status=="passed" and .acceptance_complete==true
+            and .original_performance_criterion.met==true
+            and (.boundaries|keys)==["enqueue_to_last_ack_us","first_claim_to_last_ack_us"]
+            and all(.boundaries[]; .status=="confirmed" or
+              (.status=="not_required" and (.original.five_vs_three|type)=="number" and .original.five_vs_three>1))
+          ' "$RUNNER_TEMP/binding-performance-acceptance.json" >/dev/null
 
       - name: Диагностика KanameInstallation
         if: failure() && env.KUBECONFIG != ''

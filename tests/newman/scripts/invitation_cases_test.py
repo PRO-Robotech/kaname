@@ -99,8 +99,8 @@ class InvitationCasesTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {
             "package": gate.PACKAGE,
             "status": "pass",
-            "expected": 231,
-            "passed": 231,
+            "expected": 235,
+            "passed": 235,
             "cases": sorted(gate.EXPECTED_CASES),
         })
 
@@ -109,6 +109,9 @@ class InvitationCasesTest(unittest.TestCase):
                      "TestBindingProjectInviteConfirmationV3/invite_activation",
                      "TestBindingProjectInviteConfirmationV4/active_confirmation_during_journal_maintenance",
                      "TestBindingProjectInviteConfirmationV4/independent_confirmation_budget",
+                     "TestBindingProjectInviteConfirmationV4/confirmation_limit/exact",
+                     "TestBindingProjectInviteConfirmationV4/confirmation_limit/one_row_short",
+                     "TestBindingProjectInviteConfirmationV4/confirmation_limit/one_read_short",
                      "TestBindingProjectInviteConfirmationV4/invite_activation/foreign_home_generation",
                      "TestBindingProjectInviteConfirmationV4/invite_activation/mixed_registration_and_account_create",
                      "TestBindingProjectInviteConfirmationV4/invite_activation/missing_history",
@@ -213,7 +216,7 @@ class InvitationCasesTest(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(json.loads(result.stdout), {
             "package": gate.PACKAGE,
-            "expected": 231,
+            "expected": 235,
             "status": "fail",
             "error": "; ".join((
                 f"line 8: {prepared} reported fail [site={TICKET_FILE}:55 (prepare-ticket), "

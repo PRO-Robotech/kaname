@@ -53,12 +53,12 @@ import (
 // замера. Номера у задач и запросов общие, поэтому потолок взят по обоим:
 //
 //	gh api 'repos/PRO-Robotech/kaname/issues?state=all&per_page=1&sort=created' --jq '.[0].number'
-//	→ 704 @ 2026-10-11
+//	→ 1289 @ 2026-12-28 (Москва)
 //
 // Потолок отстаёт от трекера by construction. Ссылку на задачу службы новее
 // потолка пишите `kaname#<N>` — префикс законен для любой задачи и потолка не
 // требует; поднимать потолок вправе только новый замер той же командой.
-const KanameNumberCeiling = 704
+const KanameNumberCeiling = 1289
 
 // BareIssueRef — ссылка `#<N>` без префикса репозитория.
 type BareIssueRef struct {
@@ -153,37 +153,13 @@ var issueRefExclusions = []IssueRefExclusion{
 	},
 }
 
-var issueRefAllowances = append([]IssueRefAllowance{
+var issueRefAllowances = []IssueRefAllowance{
 	{Path: "tools/known_failing_expiry_injection_test.go", Number: 4242,
 		Why: "выдуманный номер в фикстуре разборщика маркера known-failing: форма `#<N>` и есть разбираемый вход"},
 	{Path: "tools/known_failing_expiry_injection_test.go", Number: 7777,
 		Why: "то же — второй выдуманный номер фикстуры"},
-	{Path: ".github/scripts/newman-suite-debt.py", Number: 999,
-		Why: "выдуманный номер в теле шага-фикстуры; судится форма комментария, а не ссылка"},
 	{Path: "scripts/hooks/branch-rule-inject.sh", Number: 2840,
 		Why: "дословные темы настоящих коммитов монорепо; тема `#<N> …` — форма, которую судит хук"},
-	{Path: "internal/apps/kaname/moduleseed/apply_test.go", Number: 914,
-		Why: "фикстура манифеста повторяет значение описания дословно"},
-	{Path: "internal/apps/kaname/seed/orphan_scope_sweep.go", Number: 810,
-		Why: "значение поля reason события аудита — данные, которые читают потребители журнала"},
-}, manifestModelBlockAllowances()...)
-
-// manifestModelBlockNumbers — номера в комментариях БЛОКОВ МОДЕЛИ внутри манифеста
-// службы. Блок модели в манифесте порождает блок канона, и порождённое сверяется с
-// каноном побайтово (internal/modelrender); канон — исключение "fga_model.fga". Правка
-// комментария здесь развела бы манифест с каноном, поэтому номер правится вместе с
-// каноном, его шапкой и приёмкой. Комментарии манифеста вне блоков модели судятся.
-var manifestModelBlockNumbers = []int{1086, 1101, 1102, 1114, 1115, 1126, 1127, 1128, 1131, 1133, 1140, 1189}
-
-func manifestModelBlockAllowances() []IssueRefAllowance {
-	var out []IssueRefAllowance
-	for _, path := range []string{"manifest.yaml", "internal/servicemanifest/manifest.embedded.yaml"} {
-		for _, n := range manifestModelBlockNumbers {
-			out = append(out, IssueRefAllowance{Path: path, Number: n,
-				Why: "комментарий блока модели в манифесте: блок сверяется с каноном модели побайтово"})
-		}
-	}
-	return out
 }
 
 // IssueRefExclusions — объявленные исключения; копия, проба её не двигает.

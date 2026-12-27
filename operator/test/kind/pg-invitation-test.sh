@@ -597,12 +597,15 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261227080000
   run_role_output_down "$confirmation_snapshot" "$certificate_snapshot" "$prior_certificate"
   ((down_calls == 4))
   [[ $current_versions == "$role_output_versions" && $current_history == "$(jq -c '.[0:195]' <<< "$ledger")" ]]
+  printf '%s\n' 'I06 snapshots complete down_calls=4 migrations=195'
+  snapshot_names=(confirmation certificate previous-certificate)
   for missing in 0 1 2; do
     snapshots=("$confirmation_snapshot" "$certificate_snapshot" "$prior_certificate")
     snapshots[missing]=''
     expect_failure run_role_output_down "${snapshots[@]}"
     ((down_calls == 0))
-    [[ $current_versions == "$certificate_versions" ]]
+    [[ $current_versions == "$certificate_versions" && $current_history == "$(jq -c '.[0:199]' <<< "$ledger")" ]]
+    printf 'I06 snapshot missing=%s down_calls=0 migrations=199 history=unchanged\n' "${snapshot_names[missing]}"
   done
   restored_certificate=changed-certificate
   expect_failure run_down_suffix "$certificate_versions"
@@ -1032,6 +1035,10 @@ invitation_restore = line("external", restore, verdict["INVITATION_FIELDS"][rest
 restored_home = "I06 Kind restored account invitation"
 home_fields = verdict["INVITATION_FIELDS"][restored_home]
 home_record = line("external", restored_home, home_fields)
+p8_record = line("external", "I06 Kind restored P8", [
+    b"method=fresh-cluster-logical",
+    b'{"controls":6,"converged":12,"deferred":0,"expected":12,"failed":0,"planned":12,"witnessed":12}',
+])
 restores = []
 for method in ("physical", "logical", "fresh-cluster-logical"):
     method_field = ("method=" + method).encode()
@@ -1040,6 +1047,7 @@ for method in ("physical", "logical", "fresh-cluster-logical"):
     if method == "fresh-cluster-logical":
         restores.append(invitation_restore)
         restores.append(home_record)
+        restores.append(p8_record)
     restores.append(line("external", "R07 Kind external response review", [method_field]))
 account_restore = "C07 Kind external account create restore"
 restore_fields = (
@@ -1054,6 +1062,11 @@ check("external", "test", operation_restore, True, "operation")
 check("external", "test", operation_restore, False, "binding-certificate")
 check("external", "test", complete_restore, False, "binding-confirmation")
 check("external", "test", [m for m in complete_restore if m != home_record], False)
+check("external", "test", [m for m in complete_restore if m != p8_record], False)
+check("external", "test", complete_restore + [p8_record], False)
+for field in (b"converged", b"expected", b"planned", b"witnessed"):
+    incomplete = p8_record.replace(b'"' + field + b'":12', b'"' + field + b'":11')
+    check("external", "test", [incomplete if m == p8_record else m for m in complete_restore], False)
 check("external", "test", restores + [home_record, complete_restore[-1]], False)
 for field in home_fields:
     for replacement in (b"", field + b" " + field, field.partition(b"=")[0] + b"=incorrect"):

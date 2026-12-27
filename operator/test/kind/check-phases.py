@@ -3,6 +3,7 @@
 """Require every scheduled transition to report exactly once on this build."""
 
 from collections import Counter
+import json
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ INVITATION_ROLLOUT = "I04 Kind cnpg invitation rollout"
 INVITATION_DOWN_UP = "I04 Kind cnpg invitation down-up"
 INVITATION_RESTORE = "I05 Kind external invitation restore"
 RESTORED_HOME = "I06 Kind restored account invitation"
+RESTORED_P8 = "I06 Kind restored P8"
 INVITATION_UPGRADE = (INVITATION_ROLLBACK, INVITATION_ROLLOUT, INVITATION_DOWN_UP)
 ROLE_OUTPUT_UPGRADE = "I04 Kind cnpg role output rollout"
 ACCOUNT_CREATE_RESTORE = "C07 Kind external account create restore"
@@ -32,6 +34,7 @@ PHASES = {
         "R07 Kind external response review",
         INVITATION_RESTORE,
         RESTORED_HOME,
+        RESTORED_P8,
         ACCOUNT_CREATE_RESTORE,
     ),
     ("cnpg", "mixed-version"): (
@@ -142,9 +145,27 @@ def invitation_fields(phase, schema=None):
 
 
 def expected_methods(profile, phase):
-    if phase in (INVITATION_RESTORE, RESTORED_HOME, ACCOUNT_CREATE_RESTORE):
+    if phase in (INVITATION_RESTORE, RESTORED_HOME, RESTORED_P8, ACCOUNT_CREATE_RESTORE):
         return ("fresh-cluster-logical",)
     return RESTORES if profile == "external" else (None,)
+
+
+def restored_p8(payload):
+    method, _, raw = payload.partition(b" ")
+    if method != b"method=fresh-cluster-logical":
+        return False
+    try:
+        counts = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return False
+    # The producer emits jq -cS. Require its exact encoding as well as
+    # field equality so repeated keys cannot hide an earlier count.
+    return (type(counts) is dict and set(counts) == {
+        "controls", "converged", "deferred", "expected", "failed", "planned", "witnessed",
+    } and all(type(n) is int for n in counts.values())
+        and counts["expected"] == counts["planned"] == counts["witnessed"] == counts["converged"] > 0
+        and counts["failed"] == counts["deferred"] == 0 and counts["controls"] == 6
+        and raw == json.dumps(counts, sort_keys=True, separators=(",", ":")).encode())
 
 
 def invitation_head(revision):
@@ -191,6 +212,9 @@ def main():
                 unexpected += 1
                 continue
             fields = payload.split()
+            if phase == RESTORED_P8 and not restored_p8(payload):
+                unexpected += 1
+                continue
             if phase in INVITATION_FIELDS:
                 if Counter(fields) != Counter(invitation_fields(phase, schema)):
                     unexpected += 1

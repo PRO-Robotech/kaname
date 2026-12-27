@@ -535,7 +535,7 @@ DECLARE
 BEGIN
     PERFORM pg_catalog.set_config('search_path', 'pg_catalog,pg_temp', true);
     CREATE TEMP TABLE kaname_binding_stage(
-        seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        seq bigint PRIMARY KEY,
         phase integer NOT NULL,
         body jsonb NOT NULL
     ) ON COMMIT PRESERVE ROWS;
@@ -575,6 +575,67 @@ BEGIN
     PERFORM pg_catalog.set_config('search_path', prior_path, true);
 END;
 $stage$`
+
+type bindingStageCommandSpool struct {
+	exec    func(context.Context, string, ...any) (pgconn.CommandTag, error)
+	timing  *bindingTimer
+	lastSeq int64
+	phases  []int32
+	bodies  []string
+	bytes   int
+}
+
+func (s *bindingStageCommandSpool) flush(ctx context.Context) error {
+	if len(s.bodies) == 0 {
+		return nil
+	}
+	// Owner command numbers are one-based in capture order across both phases.
+	s.timing.markStage(stageRRCommandSpool)
+	_, err := s.exec(ctx, `INSERT INTO pg_temp.kaname_binding_stage(seq,phase,body)
+		SELECT $1::bigint + item.ord, item.phase, item.body::jsonb
+		FROM unnest($2::int[], $3::text[]) WITH ORDINALITY AS item(phase, body, ord)
+		ORDER BY item.ord`, s.lastSeq, s.phases, s.bodies)
+	s.timing.markStage(stageRRCapture)
+	if err != nil {
+		return err
+	}
+	s.lastSeq += int64(len(s.bodies))
+	clear(s.bodies)
+	s.phases, s.bodies, s.bytes = s.phases[:0], s.bodies[:0], 0
+	return nil
+}
+
+func (s *bindingStageCommandSpool) emit(ctx context.Context, command reconcile.BindingCommand) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	data, err := json.Marshal(command)
+	if err != nil {
+		return err
+	}
+	var phase int32
+	if command.Kind == "delete" {
+		phase = 1
+	}
+	if len(s.bodies) == bindingStageSpoolRows || s.bytes+len(data) > bindingStageSpoolBytes {
+		if err = s.flush(ctx); err != nil {
+			return err
+		}
+	}
+	if len(data) > bindingStageSpoolBytes {
+		s.timing.markStage(stageRRCommandSpool)
+		_, err = s.exec(ctx, `INSERT INTO pg_temp.kaname_binding_stage(seq,phase,body) VALUES($1::bigint,$2,$3::jsonb)`, s.lastSeq+1, phase, data)
+		s.timing.markStage(stageRRCapture)
+		if err == nil {
+			s.lastSeq++
+		}
+		return err
+	}
+	s.phases = append(s.phases, phase)
+	s.bodies = append(s.bodies, string(data))
+	s.bytes += len(data)
+	return nil
+}
 
 func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.AccessBindingID, converge bool, conflict *bindingSnapshotConflict, timing *bindingTimer) (result *bindingStage, err error) {
 	timing.markStage(stagePrimaryAcquire)
@@ -686,52 +747,11 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 		}
 	}
 	mirrorLocalSeen := false
-	phases := make([]int32, 0, bindingStageSpoolRows)
-	bodies := make([]string, 0, bindingStageSpoolRows)
-	bytes := 0
-	flush := func() error {
-		if len(bodies) == 0 {
-			return nil
-		}
-		// Ordinality сохраняет последовательность spool и назначаемых seq.
-		timing.markStage(stageRRCommandSpool)
-		_, err := tx.Exec(ctx, `INSERT INTO pg_temp.kaname_binding_stage(phase,body)
-			SELECT item.phase, item.body::jsonb
-			FROM unnest($1::int[], $2::text[]) WITH ORDINALITY AS item(phase, body, ord)
-			ORDER BY item.ord`, phases, bodies)
-		timing.markStage(stageRRCapture)
-		clear(bodies)
-		phases, bodies, bytes = phases[:0], bodies[:0], 0
-		return err
-	}
-	emit := func(command reconcile.BindingCommand) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		stage.hasCommands = true
-		data, e := json.Marshal(command)
-		if e != nil {
-			return e
-		}
-		var phase int32
-		if command.Kind == "delete" {
-			phase = 1
-		}
-		if len(bodies) == bindingStageSpoolRows || bytes+len(data) > bindingStageSpoolBytes {
-			if e = flush(); e != nil {
-				return e
-			}
-		}
-		if len(data) > bindingStageSpoolBytes {
-			timing.markStage(stageRRCommandSpool)
-			_, e = tx.Exec(ctx, `INSERT INTO pg_temp.kaname_binding_stage(phase,body) VALUES($1,$2::jsonb)`, phase, data)
-			timing.markStage(stageRRCapture)
-			return e
-		}
-		phases = append(phases, phase)
-		bodies = append(bodies, string(data))
-		bytes += len(data)
-		return nil
+	spool := bindingStageCommandSpool{
+		exec:   tx.Exec,
+		timing: timing,
+		phases: make([]int32, 0, bindingStageSpoolRows),
+		bodies: make([]string, 0, bindingStageSpoolRows),
 	}
 	projectUnderAccount, protectedProjectUnderAccount := bindingProjectSelectors(bs.Selectors)
 	types := map[string]bool{}
@@ -892,7 +912,7 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 				}
 				stage.ObserveBindingMaterialization(objects, tuples)
 				for _, command := range commands {
-					if e = emit(command); e != nil {
+					if e = spool.emit(ctx, command); e != nil {
 						return nil, e
 					}
 				}
@@ -903,9 +923,10 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 			after = ids[len(ids)-1]
 		}
 	}
-	if err = flush(); err != nil {
+	if err = spool.flush(ctx); err != nil {
 		return nil, err
 	}
+	stage.hasCommands = spool.lastSeq > 0
 	timing.markStage(stageRRVerify)
 	// Новая mirror ветвь остаётся singleton даже при смешанных IAM coordinates.
 	if mirrorLocalSeen && len(stage.accounts) != 1 {

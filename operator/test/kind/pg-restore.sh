@@ -364,6 +364,30 @@ pg_restore_binding_census() {
       {level,bindings_examined,bindings_reconciled,bindings_deferred,bindings_failed,chunks}'
 }
 
+pg_restore_p8_sql() {
+  local database=$1 action=$2 sql
+  [[ $profile = external && $database =~ ^kaname_rebound_restore_[a-f0-9]{8}$ ]] || return 1
+  sql=$(cat "$fixtures/pg-restore-p8-$action.sql") || return
+  pg_restore_sql "$database" "$sql"
+}
+
+pg_restore_p8_ready() {
+  local database=$1 result
+  result=$(pg_restore_p8_sql "$database" check) || return
+  # Stop the wait on a completed but invalid proof. A later pass cannot replace it.
+  jq -ce 'select(.status == "verified" or .status == "invalid")' <<< "$result"
+}
+
+pg_restore_application_cleanup() {
+  local status=$1
+  if [[ $restore_p8_observed == true ]] && ! pg_restore_p8_sql "$database" cleanup >/dev/null; then
+    printf 'Could not remove the Kind restore P8 observer\n' >&2
+    status=1
+  fi
+  cleanup_forwards
+  exit "$status"
+}
+
 pg_invitation_restore_admin() {
   pg_restore_sql "$invitation_database" "$1"
 }
@@ -373,11 +397,11 @@ pg_restore_verify_application() (
   local current uid generated deployment_revision pod censuses run expected_recovery
   local response_before response_xmins response_modified response_method
   local signing_before signing_pending signing_since signing_started=$SECONDS
-  local new_oids=false
+  local new_oids=false restore_p8_observed=false restore_p8
   local invitation_database=$database
   # shellcheck disable=SC2034 # forward and cleanup_forwards use this array.
   forwards=()
-  trap cleanup_forwards EXIT
+  trap 'pg_restore_application_cleanup "$?"' EXIT
   pg_active_pending pg_restore_sql "$database" | cmp -s "$work/pg-external-pending" -
   pg_active_quota_recovered "$database"
   pg_recovery_verify_external_logins "$database" 55432
@@ -427,6 +451,10 @@ pg_restore_verify_application() (
   pg_active_resume pg_restore_sql "$database"
   response_modified=$(pg_response_triple_release pg_restore_sql "$run" "$database")
   signing_since=$(pg_signing_now pg_restore_sql "$database")
+  if [[ $method == 'Fresh-cluster logical' ]]; then
+    pg_restore_p8_sql "$database" observe >/dev/null
+    restore_p8_observed=true
+  fi
   kn patch "$resource" --type=json --patch '[{"op":"replace","path":"/spec/access/encryptionKeys/source",
     "value":{"secret":{"name":"kaname-authn"}}}]'
   kn wait --for=condition=Ready "$resource" --timeout=180s
@@ -492,6 +520,19 @@ pg_restore_verify_application() (
     return 1
   fi
   stamp "$method restore binding reconciliation: $(jq -sc . <<< "$censuses")"
+  if [[ $method == 'Fresh-cluster logical' ]]; then
+    restore_p8=$(pg_wait 360 'the independently observed logical restore P8' pg_restore_p8_ready "$database")
+    if ! jq -e '
+      .status == "verified" and .controls == 6 and .expected > 0 and
+      .expected == .planned and .expected == .converged and .expected == .witnessed and
+      .deferred == 0 and .failed == 0
+    ' <<< "$restore_p8" >/dev/null; then
+      printf 'Fresh-cluster logical restore P8 disagrees with the independent obligations or control inputs\n' >&2
+      return 1
+    fi
+    pg_restore_p8_sql "$database" cleanup >/dev/null
+    restore_p8_observed=false
+  fi
   if [[ $require_expired = true ]]; then
     PG_RECOVERY_EXPECTED_FINGERPRINT="$expected_recovery" PG_RECOVERY_REQUIRE_EXPIRED=true \
       pg_recovery_resume "$run" "pod/$pod" pg_restore_sql "$database"
@@ -527,6 +568,9 @@ pg_restore_verify_application() (
   if [[ $method == 'Fresh-cluster logical' ]]; then
     stamp "I05 Kind external invitation restore revision=$revision method=fresh-cluster-logical new_role_oids=true activation=true project_create=true source_unchanged=true role_output_acl=true"
     stamp "I06 Kind restored account invitation revision=$revision method=fresh-cluster-logical imported_home=true active_membership=true private_project_denied=true confirmation_keys=7 root_steps=2 home_steps=1 birth_revision=10 local_xid=true post_activation_reader=v4"
+    stamp "I06 Kind restored P8 revision=$revision method=fresh-cluster-logical $(jq -cS '
+      {controls,converged,deferred,expected,failed,planned,witnessed}
+    ' <<< "$restore_p8")"
   fi
   stamp "R07 Kind external response review revision=$revision method=${response_method// /-} before=checked:1,review:1,pending:1 after=checked:2,review:1,pending:0 unchanged=2 source_unchanged=true owner_and_permissions=true"
 )

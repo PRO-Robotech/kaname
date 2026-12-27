@@ -1,0 +1,219 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-binding-account-create.md
+  sha256: 8339a2553256024f0a914155d08765ac9005c69cc6e04344415fe72e53bfbdfc
+  revision: 3
+  static_status: DRAFT
+  static_status_note: >-
+    Строка DRAFT в документе относится к его статической форме. Запись
+    оценивает только указанный отпечаток редакции 3.
+  base_commit: 3feff6cdfeea53af3a005cd25c7de0e323aec667
+  content_commit: 3feff6cdfeea53af3a005cd25c7de0e323aec667
+  branch: '1282'
+  task: 'kaname#1287'
+  related_tasks: ['kaname#1262', 'kaname#1282']
+  round: 3
+  round_scope: >-
+    Статическая функциональная проверка C01–C08 после реализации,
+    включая договорённые критерии, именованные пробы, контрольные пары,
+    способы построения исходных состояний и замечания R1/R2. Дерево
+    коммита и незакоммиченные исходники оценены с указанием границы.
+  predecessor_record: >-
+    docs/changes/kn-1282/reviews/acceptance/241d53079882abcec0a46d1c68a17ca43cbc3568cda1865568338aa27b27be7e.yaml
+  predecessor_commit: 6246aae0931c3e7066aa03d9e7cc27555a29eb65
+  fingerprint_predicate: >-
+    SHA-256 рабочего файла и blob документа из HEAD совпали с subject.sha256.
+    git rev-parse HEAD совпал с subject.content_commit. Исторические
+    отпечатки из R1/R2 также совпали с документами из указанных коммитов.
+
+verdict: RETURNED
+verdict_note: >-
+  R3 уточняет проверяемые исходы C04, C05 и C08. Часть обязательных
+  проб имеет производителя только в рабочем дереве. У C06 и C08
+  остаются неполные контрольные пары. В наблюдавшемся рабочем дереве
+  изменение SQL нарушает условие сборки закреплённой смешанной пары.
+publication_mode: >-
+  Локальная запись в изолированной копии кандидата. Внешнее событие
+  имеет статус not_performed.
+reviewer_role: acceptance-reviewer
+reviewer: независимый субагент Codex
+reviewed_at: '2026-12-28T01:39:31+03:00'
+
+blocking:
+  - id: R3-B1
+    kind: PRODUCER
+    claim: >-
+      Для C04, C05 и C08 обязательные показатели раздела «Условия приёмки»
+      не имеют полного набора производителей на subject.content_commit.
+      Формирование результата из рабочих исходников требует отдельного
+      окончательного SHA.
+    predicate: >-
+      Документ, строки 176–180, 227–239, 353–428, 488–494. В дереве
+      3feff6cdfeea53af3a005cd25c7de0e323aec667
+      binding_project_birth_controls_integration_test.go:189–208
+      содержит отрицательный home_account_dependency без обязательного
+      unchanged с теми же исходными аккаунтами. В строках 376–393 и в
+      binding_verification_budget_integration_test.go:36–61 состояние
+      C05 сверяется после всей серии, без четырёх отдельных наблюдений.
+      operator/test/kind/pg-project-ack.sql:12–13,32,40,44–47 принимает
+      отсутствующую перепись как sweep. В pg-project-reader.sh:36–55
+      успешное накопление обеих версий обходит проверку времени последней
+      группы. TestBindingProjectKindAckOrigins отсутствует в git ls-tree
+      этого коммита и в перечне binding-verification-pg на нём.
+    consequence: >-
+      Результаты на указанном коммите не обеспечивают заявленный DoD:
+      теряются различение источника ACK и граница окна C08, изоляция
+      переменной в C04 и гарантии отдельно после каждого отката C05.
+    fix: >-
+      На окончательном SHA связать все обязательные наблюдения с
+      производителями. Сохранить сравнение исходной переписи и множества
+      пересечений C04, проверку обоих бюджетных измерений после каждого
+      из четырёх откатов C05, независимое подтверждение источника и
+      измерение обеих границ каждой группы C08. Собрать доказательства
+      из указанных рабочих процессов на этом SHA.
+
+  - id: R3-B2
+    kind: TWIN
+    claim: >-
+      Для исторического профиля v3 в C06 отсутствует указанный в
+      документе положительный близнец той же заявки после каждого
+      нарушения каталога.
+    predicate: >-
+      Документ, строки 280–286 и 452. В прочитанном рабочем
+      binding_account_create_migration_integration_test.go:263–327,
+      340–368, 384–435 каждой мутации соответствует своя привязка
+      driftTargets[i]. При ErrSourceUnconfirmed проба проверяет
+      отсутствие подготовки и восстанавливает DDL при выходе. Повторное
+      применение и подтверждение того же claim предусмотрено только для
+      old-publisher/same_claim_v3. Общий успешный checkSweep берёт claim
+      другой привязки. Отдельная проба binding_account_create_index_integration_test.go:115–136
+      даёт пару для дрейфа на входе v4. Пробы
+      binding_account_create_migration_integration_test.go:552–590
+      наблюдают новые создания аккаунтов при изменённом и восстановленном
+      каталоге, а не подтверждение исторической заявки v3.
+    consequence: >-
+      Отрицательный исход v3 для отдельной привязки может сохраниться,
+      даже если после восстановления единственной изменённой части
+      каталога её заявка всё равно не способна завершиться.
+    fix: >-
+      Для каждого отрицательного исторического контроля восстановить
+      только изменённую часть каталога, подтвердить исходную привязку,
+      поколение и действующую аренду через v3. Связать результаты обеих
+      сторон с одним подслучаем.
+
+  - id: R3-B3
+    kind: TWIN
+    claim: >-
+      Отрицательная проба C08 other_worker меняет несколько наблюдений,
+      хотя документ требует одного свидетельства соответствующей заявки.
+    predicate: >-
+      Документ, строки 407–422 и 455. В прочитанном рабочем
+      binding_project_kind_ack_integration_test.go:105–148 одна и та же
+      привязка получает четыре успешных ACK с наблюдениями. Строки
+      159–168 меняют worker во всех её наблюдениях по binding_id,
+      а RowsAffected требует только положительного числа строк.
+      Положительная квитанция absorbed уже наблюдается в строках 142–145.
+    consequence: >-
+      Контроль подтверждает отказ при наборе изменений. Заявленное
+      различие одной строки, объясняющее отказ для absorbed, им не выделено.
+    fix: >-
+      На положительном состоянии absorbed изменить worker только
+      наблюдения, сопоставленного с его квитанцией по привязке, поколению
+      и времени захвата. Требовать одну изменённую строку и исход invalid
+      для того же билета.
+
+  - id: R3-B4
+    kind: CONSTRUCTIBILITY
+    claim: >-
+      В прочитанном рабочем состоянии обязательная смешанная пара C08
+      теряет возможность сборки, если зафиксировать изменённые байты
+      миграции при сохранении закреплённого предыдущего образа.
+    predicate: >-
+      Документ, строки 338–343. f40f0254c0371a6e24393161926ea29b2c8501ac
+      и subject.content_commit содержат одно дерево internal/migrations
+      9e369f9f1917536a5eeb3e5cb966a4040b0621a9. Git blob миграции
+      internal/migrations/20261227065630_binding_publication_full.sql
+      на HEAD 0403635e49d2259c74a5a9baa18c8ce7ea499833. Наблюдавшийся
+      рабочий файл с добавленной строкой ссылки дал git hash-object
+      9d0c7e3cad1ad7a605c61d79948fb3da849a9a85. Для обычной смешанной пары
+      operator/test/kind/previous-image.sh:8–10,18–23,123–126,163–175
+      сравнивает манифесты git blob до сборки и записи pair.txt.
+    consequence: >-
+      Этот вариант дерева при неизменном f40f0254c0371a6e24393161926ea29b2c8501ac
+      остановится до появления требуемого C08 артефакта предыдущего образа.
+      На проверенном документном коммите манифесты равны.
+    fix: >-
+      На окончательном кандидате сохранить байты общих поставленных
+      миграций. Если изменяется набор схемы, заново закрепить совместимый
+      предыдущий образ с тем же манифестом и подтвердить указанные версии
+      читателей. Сверить манифесты и результаты сборки пары на итоговом SHA.
+
+checks:
+  - id: fingerprint
+    result: pass
+    evidence: >-
+      sha256sum для рабочего документа и git show HEAD:path подтвердили
+      одинаковое содержимое. Точные отпечатки R1 на 99ec5bd и R2 на
+      6246aae подтверждены той же сверкой.
+  - id: scope
+    result: pass
+    evidence: >-
+      Сценарии сопоставлены с active-active.md AA-04–AA-07, AA-11–AA-12,
+      active-active-goal.md, active-active-inventory.md и
+      active-active-postgresql.md П3 и П6. Исторические v2/v3,
+      совместная работа v3/v4 и восстановление v4 описаны раздельно.
+  - id: previous_round
+    result: checked
+    evidence: >-
+      R3 уточняет все четыре замечания R2. В наблюдавшихся рабочих
+      исходниках C04 сравнивает исходные области, ревизии и проекты
+      и проверяет точное пересечение ключа исходного аккаунта.
+      C05 вызывает наблюдение после configured, exact, one_row_short
+      и one_read_short, сохраняя модель 14+P/24 и 16+P/25. Рабочий
+      C08 связывает ID прохода с заявкой, проверяет архив P8 и
+      положительную границу отдельного прохода. Для окна имеются
+      ответы на самой границе, позднее чтение ACK и поздняя подача
+      без начала ожидания ACK. Перенос этих наблюдений на окончательный
+      коммит и результат прогона остаются открыты.
+  - id: constructibility
+    result: not_executed
+    evidence: >-
+      Отслежены writerProtocolRig, projectBirthFixture,
+      personalBootstrapTestRig, sevenCRUDPublicFixture,
+      historicalMigrationStage, запросы C08 и цепочка Kind.
+      Выводы о построении исходных состояний основаны на коде
+      фикстур. Посев PostgreSQL, Kind, тесты, внешний трекер
+      и CI выходили за пределы этой статической проверки.
+  - id: acceptance_requirements
+    result: returned
+    evidence: >-
+      Обязательные производители на проверенном коммите и пределы
+      рабочих исходников указаны в R3-B1–R3-B4. Запись создана после
+      реализации как локальная оценка документа.
+
+observed_source_sha256:
+  .github/workflows/e2e-newman.yml: 554184106d4b5e048ce88d2ed839613b992d6a888d8abdf9aef1ecabdacead7f
+  internal/repo/kaname/pg/binding_account_create_migration_integration_test.go: a4a126cff5d20ccff1537a99941ee99eb1d37493ec5914932d98d32e1893ff67
+  internal/repo/kaname/pg/binding_project_birth_controls_integration_test.go: ff39df077ba46d556fea58061b32216d998fe14e82fe6345ba3e76406174dc61
+  internal/repo/kaname/pg/binding_project_kind_ack_integration_test.go: be9ea6eb2984ed4ab1b400feb2eda9278b2b2047a77ceb10f1d2f48d19ebf49a
+  internal/repo/kaname/pg/binding_verification_budget_integration_test.go: 77ce846f3914cc005ff717b68c9a1c7e5a8a524752d595b926379998e41904fa
+  operator/test/kind/pg-project-ack.sql: fd5ba64c140c4f889f4bc99d6df729b1fb91075012c1f2dafe4064640ff4f1bf
+  operator/test/kind/pg-project-request.sql: 845c7d058ff036e8bde7811f2cf6ef902f694c9b8313d351a16f5c8a4aa22279
+  operator/test/kind/pg-project-reader.sh: 5d345762385d09a4c26eb00f5b720f8f718c15d5767c10eafe048f66b40f285d
+  operator/test/kind/pg-mixed-test.sh: 4390d804c1766ee193263ba2f5a81da5dc916bd035493e3f9d0671b2653bdc1d
+  operator/test/kind/previous-image.sh: 595be7805fac25792247adf9e086443de03f637fe5f34f3479ac82de8a48e920
+
+route_signs:
+  proto: false
+  schema: true
+  public_rpc: true
+  ui: false
+  new_domain: false
+  security_surface: true
+
+event_body: acceptance-reviewer · RETURNED · 8339a2553256024f0a914155d08765ac9005c69cc6e04344415fe72e53bfbdfc
+event:
+  status: not_performed
+  published: false

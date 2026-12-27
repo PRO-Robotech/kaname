@@ -110,13 +110,14 @@ func TestBareIssueRefInjection_CeilingIsTheBoundary(t *testing.T) {
 
 func TestBareIssueRefInjection_NonReferencesAreSilentAndTheirTwinsAreNot(t *testing.T) {
 	t.Parallel()
+	n := strconv.Itoa(check.KanameNumberCeiling + 1)
 	cases := []struct{ name, quiet, loud string }{
-		{"сущность разметки", "<code>&#1234;</code>", "<code>№1234;</code>"},
-		{"путь", "см. issues/#1234", "см. issues №1234"},
-		{"имя репозитория", "PRO-Robotech/kacho#1234", "PRO-Robotech №1234"},
+		{"сущность разметки", "<code>&#" + n + ";</code>", "<code>№" + n + ";</code>"},
+		{"путь", "см. issues/#" + n, "см. issues №" + n},
+		{"имя репозитория", "PRO-Robotech/kacho#" + n, "PRO-Robotech №" + n},
 		{"цвет", "color: #15161d;", "color: №15161;"},
 		{"длинный номер", "id #123456", "id №12345"},
-		{"повтор знака", "##1234 заголовок", "# №1234 заголовок"},
+		{"повтор знака", "##" + n + " заголовок", "# №" + n + " заголовок"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

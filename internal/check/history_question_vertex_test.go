@@ -91,6 +91,9 @@ type vertexWaiver struct {
 // числом 2 — и третий вызов сделает число неверным.
 func vertexLedger() map[string]vertexWaiver {
 	return map[string]vertexWaiver{
+		"docs/changes/kn-1282/reviews/acceptance/cda5ed3ce52ae5b6113bd1985bb35241a292bbf8d0ff526bd9c3f14cfaab33eb.yaml#merge-base": {Calls: 1,
+			Why: "запись независимого ревью фиксирует отношение конкретного проверенного дерева 3feff6c " +
+				"к рабочей ветке 1282 на момент чтения. Ствол не отвечает на вопрос о происхождении этого дерева"},
 		// ── ВЕРШИНА НАЗВАНА РАБОЧЕЙ ────────────────────────────────────────────
 		"internal/check/docs_measurement_dating_injection_test.go#merge-base": {Calls: 1,
 			Why: "предмет вопроса — САМО ДЕРЕВО ПРОГОНА: несёт ли этот чекаут объявленную " +

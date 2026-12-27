@@ -50,7 +50,7 @@ func TestBindingStageSpoolVerifierColumnGrants(t *testing.T) {
 		require.NoError(t, err)
 		_, err = stage.Exec(ctx, bindingStageSpoolSQL)
 		require.NoError(t, err)
-		_, err = stage.Exec(ctx, `INSERT INTO pg_temp.kaname_binding_stage(phase,body) VALUES(0,'42')`)
+		_, err = stage.Exec(ctx, `INSERT INTO pg_temp.kaname_binding_stage(seq,phase,body) VALUES(1,0,'42')`)
 		require.NoError(t, err)
 		var actual string
 		require.NoError(t, stage.QueryRow(ctx, `SELECT kaname.authority_binding_stage_sequence_prepare_v3(NULL,NULL,NULL,NULL,NULL)::text`).Scan(&actual))

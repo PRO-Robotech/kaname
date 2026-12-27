@@ -14,11 +14,13 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	accountapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestBindingProjectAccountCreateKeepsIndependentSweep(t *testing.T) {
@@ -109,12 +111,30 @@ func testBindingProjectAccountCreate(t *testing.T, full, inline bool) {
 		require.NotNil(t, command)
 		create.WithAccountCreationCommand(command)
 	}
-	handler := accountapp.NewHandler(create, nil, nil, nil, nil)
+	plans, err := authzmodel.New(r.bundle.ModelSource())
+	require.NoError(t, err)
+	decisions := kanamepg.NewPrimaryAccountDecisions(r.runtime, plans)
+	get := accountapp.NewGetAccountUseCase(decisions.PublicViews(r.repo)).WithRelationStore(decisions)
+	handler := accountapp.NewHandler(create, nil, nil, get, nil)
+	readCreatedAccount := func(creator, accountID string, created *iamv1.Account) {
+		t.Helper()
+		read, err := handler.Get(declarerCtx(r.ctx, creator), &iamv1.GetAccountRequest{AccountId: accountID})
+		require.NoError(t, err)
+		require.Equal(t, accountID, read.GetId())
+		require.Equal(t, creator, read.GetOwnerUserId())
+		require.True(t, proto.Equal(created, read), "Account.Get must return the account in the completed operation")
+	}
 	queue, claim := claimVerificationTarget(t, r, target.binding)
 	claim.Observation = &seed.BindingObservation{}
 	sweep := startProjectAccountCreateSweep(t, r, claim, 1, full)
 	projectIDs := make([]string, 0, creations)
-	var deferred []domain.AccessBindingID
+	type deferredOwnerRead struct {
+		binding   domain.AccessBindingID
+		creator   string
+		accountID string
+		created   *iamv1.Account
+	}
+	var deferred []deferredOwnerRead
 	barrier := sweep.pause(t)
 	require.Equal(t, "global", barrier.args[0])
 	require.Equal(t, 1, sweep.censuses)
@@ -131,6 +151,9 @@ func testBindingProjectAccountCreate(t *testing.T, full, inline bool) {
 		meta := accountCreateGrantMetadata(t, done)
 		require.NotEmpty(t, meta.GetAccountId())
 		require.NotEmpty(t, meta.GetDefaultProjectId())
+		created := new(iamv1.Account)
+		require.NoError(t, done.Response.UnmarshalTo(created))
+		require.Equal(t, meta.GetAccountId(), created.GetId())
 		projectIDs = append(projectIDs, meta.GetDefaultProjectId())
 		after := readProjectAccountCreateEpochs(t, r)
 		checkProjectAccountCreateCommit(t, r, creator, meta, i+1, before, after)
@@ -165,9 +188,10 @@ func testBindingProjectAccountCreate(t *testing.T, full, inline bool) {
 				t.Fatal("owner reconciliation was skipped")
 			}
 			require.Positive(t, publications)
+			readCreatedAccount(creator, meta.GetAccountId(), created)
 		} else {
 			require.Zero(t, publications)
-			deferred = append(deferred, ownerID)
+			deferred = append(deferred, deferredOwnerRead{binding: ownerID, creator: creator, accountID: meta.GetAccountId(), created: created})
 		}
 	}
 	close(barrier.resume)
@@ -180,8 +204,9 @@ func testBindingProjectAccountCreate(t *testing.T, full, inline bool) {
 	require.NoError(t, r.runtime.QueryRow(r.ctx, "SELECT requested FROM kaname.binding_reconcile_work WHERE binding_id=$1", target.binding).Scan(&requested))
 	require.Equal(t, claim.Generation+1, requested)
 	verificationFinishClaim(t, r, queue, claim)
-	for _, id := range deferred {
-		require.NoError(t, engine.ReconcileBinding(r.ctx, id))
+	for _, owner := range deferred {
+		require.NoError(t, engine.ReconcileBinding(r.ctx, owner.binding))
+		readCreatedAccount(owner.creator, owner.accountID, owner.created)
 	}
 	unjudgedMembers, unjudgedAudits := projectAccountCreateRejections(t, r, target.binding, projectIDs)
 	require.Zero(t, unjudgedMembers)

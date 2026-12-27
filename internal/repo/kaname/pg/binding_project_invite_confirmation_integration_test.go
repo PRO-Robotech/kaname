@@ -33,10 +33,24 @@ func TestBindingProjectInviteConfirmationV4(t *testing.T) {
 	t.Run("active_confirmation_during_journal_maintenance", testActiveConfirmationDuringJournalMaintenance)
 	t.Run("invite_activation", testBindingProjectInviteActivationIntervals)
 	t.Run("independent_confirmation_budget", func(t *testing.T) {
-		testBindingProjectInviteConfirmation(t, inviteRebaseCall, true, 0)
+		testBindingProjectInviteConfirmation(t, inviteRebaseCall, true, 0, nil)
+	})
+	t.Run("confirmation_limit", func(t *testing.T) {
+		for _, test := range []struct {
+			name  string
+			limit verificationCost
+		}{
+			{"exact", verificationCost{41, 35}},
+			{"one_row_short", verificationCost{40, 35}},
+			{"one_read_short", verificationCost{41, 34}},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				testBindingProjectInviteConfirmation(t, inviteRebaseCall, true, 0, &test.limit)
+			})
+		}
 	})
 	t.Run("fresh_registration_and_confirmation", func(t *testing.T) {
-		testBindingProjectInviteConfirmation(t, inviteRebaseCall, false, 0)
+		testBindingProjectInviteConfirmation(t, inviteRebaseCall, false, 0, nil)
 	})
 }
 
@@ -86,10 +100,10 @@ func TestBindingProjectInviteConfirmationV3(t *testing.T) {
 	stage, _ := historicalMigrationStage(t, "_binding_account_create_delta.sql")
 	require.EqualValues(t, 20261227065800, stage.version)
 	t.Run("fresh_registration_and_confirmation", func(t *testing.T) {
-		testBindingProjectInviteConfirmation(t, creationRebaseCall, false, 0, stage)
+		testBindingProjectInviteConfirmation(t, creationRebaseCall, false, 0, nil, stage)
 	})
 	t.Run("invite_activation", func(t *testing.T) {
-		testBindingProjectInviteConfirmation(t, creationRebaseCall, true, 4, stage)
+		testBindingProjectInviteConfirmation(t, creationRebaseCall, true, 4, nil, stage)
 	})
 }
 
@@ -101,7 +115,19 @@ type projectInviteConfirmationTrace struct {
 	calls       int
 	probing     bool
 	budget      func(*pgx.Conn, pgx.TraceQueryStartData)
+	decisions   []error
 	t           *testing.T
+}
+
+func (tr *projectInviteConfirmationTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryEndData) {
+	if tr.probing {
+		return
+	}
+	statement, _ := ctx.Value(verificationTraceKey{}).(string)
+	if tr.verifier != "" && strings.Contains(statement, tr.verifier) {
+		tr.decisions = append(tr.decisions, q.Err)
+	}
+	tr.verificationIntervalTrace.TraceQueryEnd(ctx, conn, q)
 }
 
 func (tr *projectInviteConfirmationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
@@ -141,7 +167,7 @@ func (tr *projectInviteConfirmationTrace) TraceQueryStart(ctx context.Context, c
 	return ctx
 }
 
-func testBindingProjectInviteConfirmation(t *testing.T, verifier string, activateInvite bool, wantConflicts int, stage ...migrationStage) {
+func testBindingProjectInviteConfirmation(t *testing.T, verifier string, activateInvite bool, wantConflicts int, limit *verificationCost, stage ...migrationStage) {
 	t.Helper()
 	const sweepAttempts = 4
 	var target bindingPublicationTarget
@@ -181,6 +207,16 @@ func testBindingProjectInviteConfirmation(t *testing.T, verifier string, activat
 		trace.budget = func(conn *pgx.Conn, q pgx.TraceQueryStartData) {
 			t.Helper()
 			limits := verificationCost{q.Args[len(q.Args)-2].(int), q.Args[len(q.Args)-1].(int)}
+			if limit != nil {
+				// Only lower the two parameters of the actual v4 SQL call on this
+				// fixture. Keep the live transaction, claim and normal ACK path.
+				require.True(t, activateInvite)
+				require.Equal(t, inviteRebaseCall, verifier)
+				require.GreaterOrEqual(t, limits.rows, limit.rows)
+				require.GreaterOrEqual(t, limits.reads, limit.reads)
+				q.Args[len(q.Args)-2], q.Args[len(q.Args)-1] = limit.rows, limit.reads
+				return
+			}
 			cost := probeVerificationCost(t, r, conn, q, limits)
 			// Both operations have ROOT +2, sum +13 and one birth. Only the
 			// activation consumes the additional producer and journal reads.
@@ -230,6 +266,20 @@ func testBindingProjectInviteConfirmation(t *testing.T, verifier string, activat
 	}
 	t.Logf("censuses=%d verifier_checks=%d snapshot_conflicts=%d application_attempts=%d",
 		trace.censuses, trace.calls, len(trace.conflicts), trace.applies)
+	if limit != nil {
+		require.Len(t, trace.decisions, 1)
+		if *limit != (verificationCost{41, 35}) {
+			require.Error(t, err)
+			bindingVerificationSQLState(t, trace.decisions[0], "54000")
+			trace.check(t, 1, 0, 0)
+			require.Len(t, projects, 1)
+			verificationAssertUnapplied(t, r, claim)
+			assertProjectInviteWork(t, r, claim, claim.Generation, claim.Generation-1)
+			checkProjectBirthDecision(t, r, target, projects[0], 0)
+			return
+		}
+		require.NoError(t, trace.decisions[0])
+	}
 	if wantConflicts == 0 {
 		require.NoError(t, err)
 	}

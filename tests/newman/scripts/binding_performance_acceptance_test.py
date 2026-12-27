@@ -1,0 +1,320 @@
+# Copyright (c) PRO-Robotech
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Exercise the AC-15 verdict with private synthetic observations."""
+
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import binding_cpu_control_test as fixture
+
+
+ROOT, COHORT = fixture.ROOT, fixture.fixture
+SCRIPT = ROOT / ".github/scripts/binding-performance-acceptance.py"
+validator = runpy.run_path(str(SCRIPT))
+CLAIM, ENQUEUE = fixture.CLAIM, fixture.ENQUEUE
+ARMS = ("before", "expanded", "restored")
+PHASES = ((CLAIM, "finishing_attempt", "writer_prepare_ns"),
+          (ENQUEUE, "finishing_path_ns", "queue_to_first_claim"))
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+
+def digest(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def series_digest(run):
+    return digest(json.dumps(run, allow_nan=False, sort_keys=True, separators=(",", ":")))
+
+
+def private_evidence(run):
+    return {name: value for name, value in run.items()
+            if name.startswith(("binding-early-", "binding-trials-", "binding-rate-"))
+            or name in {"binding-population.json", "binding-original-28.json", "binding-invitations.json"}}
+
+
+def extend_first_enqueue(run, delay):
+    trial = run["binding-trials-5.json"]["trials"][0]
+    for row in trial["receipts"]:
+        row["claimed_us"] += delay
+        row["ack_us"] += delay
+    trial["background_end"]["at_us"] += delay
+    cpu = trial["resources"]["cpu"]
+    trial["resources"] = COHORT.resources(5, trial["enqueued_us"], max(row["ack_us"] for row in trial["receipts"]),
+                                          pressure=True)
+    trial["resources"]["cpu"] = cpu
+
+
+def next_p8(run):
+    for size in (1, 3, 5):
+        topology = run[f"binding-trials-{size}.json"]
+        for batch in (topology["warmup"], *topology["trials"]):
+            for field in ("background_start", "background_end"):
+                batch[field]["p8_started_us"] = COHORT.EPOCH_US + 260_000_000
+                batch[field]["p8_finished_us"] = COHORT.EPOCH_US + 262_000_000
+                batch[field]["p8_pass"] = "88888888-8888-8888-8888-888888888888"
+
+
+class BindingPerformanceAcceptanceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.origin = private_evidence(fixture.series(0, 4, 590000, extra_hold=5500, queue_changes={5: 20000}))
+        cls.arms = [private_evidence(run) for run in (
+            fixture.series(1, 4, 600000, extra_hold=5000, queue_changes={5: 20000}),
+            fixture.series(2, 8, 400000, queue_changes={5: -5000}),
+            fixture.series(3, 4, 550000, extra_hold=4500, queue_changes={5: 20000}),
+        )]
+        next_p8(cls.arms[-1])
+        for run in (cls.origin, *cls.arms):
+            extend_first_enqueue(run, 30000)
+        cls.sha = cls.origin["binding-population.json"]["revision"]
+
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+        self.output = self.work / "binding-performance-acceptance.json"
+        self.origin_path = self.work / "original"
+        self.paths = [self.work / name for name in ARMS]
+        self.plan_path = self.work / "cpu-plan.json"
+
+    def save_series(self, root, run, *, private):
+        destination = root / "private" if private else root
+        destination.mkdir(parents=True, exist_ok=True)
+        for name, record in run.items():
+            write_json(destination / name, record)
+
+    def save_experiment(self, *, origin=None, arms=None, phases=PHASES, pressure=(100, 50, 120)):
+        origin = self.origin if origin is None else origin
+        arms = self.arms if arms is None else arms
+        self.save_series(self.origin_path, origin, private=False)
+        plan = {
+            "schema_version": 1, "head_sha": self.sha, "original_series_sha256": series_digest(origin),
+            "recorded_at_unix_us": origin["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"] + 1,
+            "factor": "effective_cpus", "resource_metric": "node_cpu_wait_us_sum",
+            "boundaries": {boundary: {"scope": scope, "metric": metric, "direction": "decrease"}
+                           for boundary, scope, metric in phases},
+        }
+        write_json(self.plan_path, plan)
+        counter = 100
+        for root, run, increment in zip(self.paths, arms, pressure, strict=True):
+            self.save_series(root, run, private=True)
+            before, after = fixture.readings(counter), fixture.readings(counter + increment)
+            (root / "psi-before").write_text(before, encoding="utf-8")
+            (root / "psi-after").write_text(after, encoding="utf-8")
+            start = run["binding-trials-1.json"]["warmup"]["enqueued_us"] - 10
+            end = run["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"] + 10
+            observation = {
+                "schema_version": 1, "head_sha": self.sha, "series_sha256": series_digest(run),
+                "scope": "kind_node_cgroup_cpu_pressure", "before_sha256": digest(before), "after_sha256": digest(after),
+                "nodes": [{"container_id": f"{index:064x}", "cgroup_inode": 1000 + index,
+                           "before_unix_us": start + index, "after_unix_us": end + index}
+                          for index in (1, 2, 3)],
+            }
+            write_json(root / "psi-observation.json", observation)
+            counter += increment + 1
+
+    def run_cli(self, *, cpu=False, github_sha=None):
+        self.output.unlink(missing_ok=True)
+        args = [sys.executable, "-B", SCRIPT, self.origin_path, self.output]
+        if cpu:
+            args.extend(["--cpu-control", self.plan_path, *self.paths])
+        process = subprocess.run(args, cwd=ROOT, env=os.environ | {"GITHUB_SHA": github_sha or self.sha},
+                                 capture_output=True, text=True, check=False, timeout=30)
+        self.assertEqual((process.stdout, process.stderr), ("", ""))
+        rendered = self.output.read_text(encoding="utf-8")
+        return process.returncode, json.loads(rendered), rendered
+
+    def outcome(self, expected, *, cpu=False, github_sha=None, reason=None):
+        code, result, rendered = self.run_cli(cpu=cpu, github_sha=github_sha)
+        self.assertEqual((code, result.get("reason")), (expected, reason), result)
+        self.assertIs(result["acceptance_complete"], expected == 0)
+        self.assertEqual(result["status"], "passed" if expected == 0 else "open")
+        self.assertEqual(result["report_type"], "binding_performance_acceptance")
+        self.assertEqual(result["criterion"], "AC-15")
+        self.assertEqual(result["head_sha"], self.sha if github_sha is None or github_sha == self.sha else None)
+        return result, rendered
+
+    def update_json(self, path, change):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        change(document)
+        write_json(path, document)
+
+    def test_complete_ordinary_series_passes_only_with_growth_on_both_boundaries(self):
+        original = private_evidence(fixture.series(0, 4, 200000))
+        self.save_series(self.origin_path, original, private=False)
+        result, _ = self.outcome(0)
+        self.assertEqual(result["original_series_sha256"], series_digest(original))
+        self.assertTrue(all(row["status"] == "not_required" for row in result["boundaries"].values()))
+        slower = private_evidence(fixture.series(0, 4, 200000, queue_changes={5: 650000}))
+        self.save_series(self.origin_path, slower, private=False)
+        result, _ = self.outcome(3, reason="original_performance_failed")
+        self.assertTrue(result["original_performance_criterion"]["first_claim_to_last_ack"]["met"])
+        self.assertFalse(result["original_performance_criterion"]["enqueue_to_last_ack"]["met"])
+
+    def test_single_series_performance_flag_cannot_close_a_plateau(self):
+        self.save_series(self.origin_path, self.origin, private=True)
+        result, _ = self.outcome(3, reason="missing_cpu_control")
+        self.assertTrue(result["original_performance_criterion"]["met"])
+        self.assertTrue(all(row["status"] == "unconfirmed" for row in result["boundaries"].values()))
+
+    def test_control_confirms_independently_selected_medians_without_disclosing_private_evidence(self):
+        self.save_experiment()
+        result, rendered = self.outcome(0, cpu=True)
+        self.assertTrue(all(row["status"] == "confirmed" for row in result["boundaries"].values()))
+        claim, enqueue = (result["boundaries"][boundary] for boundary in (CLAIM, ENQUEUE))
+        self.assertEqual((claim["original"]["five_trial"], enqueue["original"]["five_trial"]), (2, 3))
+        self.assertEqual((claim["phase"]["metric"], enqueue["phase"]["metric"]),
+                         ("writer_prepare_ns", "queue_to_first_claim"))
+        self.assertEqual([4, 8, 4], [result["cpu_control"]["arms"][name]["effective_cpus"] for name in ARMS])
+        self.assertEqual([series_digest(run) for run in self.arms],
+                         [result["cpu_control"]["arms"][name]["series_sha256"] for name in ARMS])
+        for private in (self.origin["binding-population.json"]["installation"],
+                        self.origin["binding-trials-1.json"]["ids"][0], "private-label",
+                        self.origin["binding-trials-5.json"]["pods"][0],
+                        self.origin["binding-invitations.json"]["1"]):
+            self.assertNotIn(private, rendered)
+
+    def test_diagnostic_cpu_contribution_does_not_prove_either_selected_phase(self):
+        wide = private_evidence(fixture.series(2, 8, 400000, queue_changes={5: 20000}))
+        self.save_experiment(arms=[self.arms[0], wide, self.arms[2]])
+        diagnostic = fixture.compare(self.sha, [fixture.control["load_arm"](root) for root in self.paths])
+        self.assertTrue(diagnostic["cpu_contribution_supported"])
+        self.assertFalse(diagnostic["acceptance_complete"])
+        result, _ = self.outcome(3, cpu=True, reason="saturation_unconfirmed")
+        self.assertEqual(result["boundaries"][CLAIM]["status"], "confirmed")
+        enqueue = result["boundaries"][ENQUEUE]
+        self.assertEqual(enqueue["status"], "unconfirmed")
+        self.assertFalse(enqueue["checks"]["five_phase_decreased"])
+        self.assertTrue(enqueue["checks"]["ratio_improved"])
+
+    def test_control_is_only_required_for_the_boundary_with_an_original_plateau(self):
+        origin = private_evidence(fixture.series(0, 4, 280000, queue_changes={5: 50000}))
+        before = private_evidence(fixture.series(1, 4, 285000, queue_changes={5: 50000}))
+        expanded = private_evidence(fixture.series(2, 8, 230000))
+        restored = private_evidence(fixture.series(3, 4, 275000, queue_changes={5: 50000}))
+        next_p8(restored)
+        self.save_experiment(origin=origin, arms=(before, expanded, restored), phases=(PHASES[1],))
+        result, _ = self.outcome(0, cpu=True)
+        self.assertEqual(result["boundaries"][CLAIM]["status"], "not_required")
+        self.assertEqual(result["boundaries"][ENQUEUE]["status"], "confirmed")
+
+    def test_phase_not_reached_in_one_median_is_unknown(self):
+        origin, arms = deepcopy((self.origin, self.arms))
+        for run in (origin, arms[0], arms[2]):
+            for row in run["binding-trials-3.json"]["trials"]:
+                for receipt in row["receipts"]:
+                    attempt = receipt["attempts"][-1]
+                    attempt["staged"]["rr_command_spool_ns"] = 0
+                    COHORT.record_stages(attempt)
+            for row in run["binding-trials-5.json"]["trials"]:
+                for receipt in row["receipts"]:
+                    attempt = receipt["attempts"][-1]
+                    attempt["staged"]["rr_command_spool_ns"] = 4500
+                    attempt["elapsed_ns"] += 4500
+                    COHORT.record_stages(attempt)
+        self.save_experiment(origin=origin, arms=arms, phases=(
+            (CLAIM, "finishing_attempt", "rr_command_spool_ns"), PHASES[1]))
+        result, _ = self.outcome(3, cpu=True, reason="saturation_unconfirmed")
+        self.assertEqual(result["boundaries"][CLAIM]["reason"], "phase_not_observed")
+        self.assertEqual(result["boundaries"][ENQUEUE]["status"], "confirmed")
+
+    def test_smaller_raw_pressure_without_smaller_share_is_inconclusive(self):
+        self.save_experiment(pressure=(100, 99, 120))
+
+        def widen_observation(data):
+            for node in data["nodes"]:
+                node["before_unix_us"] -= 5_000_000
+
+        self.update_json(self.paths[0] / "psi-observation.json", widen_observation)
+        result, _ = self.outcome(3, cpu=True, reason="saturation_unconfirmed")
+        for item in result["boundaries"].values():
+            self.assertTrue(item["checks"]["pressure_total_decreased"])
+            self.assertFalse(item["checks"]["pressure_share_decreased"])
+            self.assertTrue(item["checks"]["lock_hold_p95_decreased"])
+
+    def test_plan_requires_every_saturated_boundary_and_a_measured_positive_phase(self):
+        for name, edit in (
+            ("missing boundary", lambda plan: plan["boundaries"].pop(ENQUEUE)),
+            ("wrong direction", lambda plan: plan["boundaries"][CLAIM].update(direction="increase")),
+            ("residual", lambda plan: plan["boundaries"][CLAIM].update(
+                scope="finishing_path_ns", metric="claim_and_ack_residual")),
+            ("stationary phase", lambda plan: plan["boundaries"][CLAIM].update(metric="rr_capture_ns")),
+            ("queue outside selected boundary", lambda plan: plan["boundaries"][CLAIM].update(
+                scope="finishing_path_ns", metric="queue_to_first_claim")),
+            ("different original series", lambda plan: plan.update(original_series_sha256="0" * 64)),
+            ("after control began", lambda plan: plan.update(
+                recorded_at_unix_us=self.arms[0]["binding-trials-1.json"]["warmup"]["enqueued_us"])),
+        ):
+            with self.subTest(name=name):
+                self.save_experiment()
+                self.update_json(self.plan_path, edit)
+                self.outcome(1, cpu=True, reason="invalid_cpu_control")
+
+    def test_prepare_plan_records_only_the_original_phase_and_declared_direction(self):
+        self.save_series(self.origin_path, self.origin, private=False)
+        registered = self.origin["binding-trials-5.json"]["trials"][-1]["background_end"]["at_us"] + 1
+        args = [str(self.origin_path), str(self.plan_path), "--plan-cpu"]
+        for selection in PHASES:
+            args.extend(("--phase", *selection))
+        with (patch.dict(os.environ, {"GITHUB_SHA": self.sha}),
+              patch.object(validator["time"], "time_ns", return_value=registered * 1000)):
+            self.assertEqual(validator["main"](args), 0)
+        plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
+        self.assertEqual(plan["recorded_at_unix_us"], registered)
+        self.assertEqual(plan["original_series_sha256"], series_digest(self.origin))
+        self.assertEqual(plan["boundaries"][CLAIM], {"scope": "finishing_attempt", "metric": "writer_prepare_ns",
+                                                    "direction": "decrease"})
+
+    def test_control_observation_requires_raw_records_and_the_same_timed_cgroup_sources(self):
+        for name, file, edit in (
+            ("missing observation", "psi-observation.json", None),
+            ("missing trial", "private/binding-trials-1.json", None),
+            ("different checkout", "psi-observation.json", lambda data: data.update(head_sha="0" * 40)),
+            ("different series", "psi-observation.json", lambda data: data.update(series_sha256="0" * 64)),
+            ("counter from another series", "psi-observation.json", lambda data: data.update(before_sha256="0" * 64)),
+            ("host aggregate", "psi-observation.json", lambda data: data.update(scope="host")),
+            ("different node cgroup", "psi-observation.json", lambda data: data["nodes"][0].update(cgroup_inode=2000)),
+            ("changed pod census", "private/binding-early-served-5-1.json", lambda data: data.clear()),
+        ):
+            with self.subTest(name=name):
+                self.save_experiment()
+                target = self.paths[1] / file
+                if edit is None:
+                    target.unlink()
+                else:
+                    self.update_json(target, edit)
+                self.outcome(1, cpu=True, reason="invalid_cpu_control")
+
+    def test_a_control_with_replayed_series_or_another_workload_leaves_acceptance_open(self):
+        changed = deepcopy(self.arms)
+        for size in (1, 3, 5):
+            topology = changed[1][f"binding-trials-{size}.json"]
+            batches = (topology["warmup"], *topology["trials"])
+            for state in (topology["fixture"], *(batch[key] for batch in batches for key in ("initial_fixture", "fixture"))):
+                state[0][-1]["account_labels"]["test"] = "different"
+        for name, arms in (("replayed", [self.origin, *self.arms[1:]]),
+                           ("different workload", changed)):
+            with self.subTest(name=name):
+                self.save_experiment(arms=arms)
+                self.outcome(1, cpu=True, reason="invalid_cpu_control")
+
+    def test_invalid_checkout_and_missing_original_evidence_return_open(self):
+        self.outcome(1, github_sha="0" * 40, reason="unverified_checkout")
+        self.outcome(1, reason="invalid_original_evidence")
+
+
+if __name__ == "__main__":
+    unittest.main()

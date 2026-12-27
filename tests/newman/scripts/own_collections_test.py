@@ -545,6 +545,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "binding-suffix/account-certificate/changed-dependency",
         "binding-suffix/account-certificate/group-rollback-is-atomic",
         "binding-suffix/account-certificate/plain-down-up",
+        "binding-suffix/account-certificate/targeted-down-up",
         "binding-suffix/account-certificate/between-versions-target-keeps-predecessor",
         "binding-suffix/unapplied-predecessor",
         "binding-suffix/late-refusal-keeps-both-migrations",
@@ -803,11 +804,15 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert postgres["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
     assert "TestBindingInventoryProjectWithPendingUsers" in postgres["run"]
     for name in ("TestBindingAccountCertificateMigration", "TestBindingMirrorLocalityFullCurrentRetainedAndDeleted",
+                 "TestBindingAccountCertificateReadiness", "TestBindingAccountCertificateCensus",
                  "TestBindingAccountUserCoordinatePages",
                  "TestBindingStageActualEntryPointsCoverLastPageAndStrict"):
         assert name in postgres["run"].split("cases=(", 1)[1].split(")", 1)[0].split()
     assert "for phase in previous up down re-up; do" in postgres["run"]
     assert "TestBindingAccountCertificateMigration/$phase (" in postgres["run"]
+    assert "TestBindingAccountCertificateCensus/$phase/$scenario (" in postgres["run"]
+    assert "for phase in storage exports installer; do" in postgres["run"]
+    assert "TestBindingAccountCertificateReadiness/$phase (" in postgres["run"]
     cadence = postgres["run"].split("cadence=(", 1)[1].split("cases=(", 1)[0]
     for expected in ("TestReconcileWorkerDistributedBindingConsumers", "TestSharedBindingCadenceSurvivesReplacement",
                      "TestSharedBindingCadenceUsesLastStartWhenFasterReplicaLeaves", "TestBindingPassReadChecksPublicationAfterLostReply",
@@ -836,6 +841,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                      "TestBindingObservationEvidenceIntegrity",
                      "TestBindingStageSessionCleanup", "TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks",
                      "TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch",
+                     "TestBindingStageCommandSpoolOrdinals", "TestBindingStageCommandSpoolAdvanceOnlyOnSuccess",
+                     "TestBindingStageSpoolVerifierColumnGrants",
                      "TestBindingStageCleanupWriter", "TestBindingStageCleanupSavepoint"):
         assert expected in pg_cases
     assert "for mode in reuse reset-error reset-timeout cancel-during-reset commit-error early-return; do" in postgres["run"]
@@ -1029,24 +1036,36 @@ BINDING_VERIFICATION_CASES = {
     "TestBindingAccountCreateJournalContention": "table-share advisory-slot",
     "TestBindingAccountCreateIndexDriftAtEntry": "journal pointer mirror collation opclass",
     "TestBindingAccountCreateConcurrentJournalRead": "",
-    "TestBindingAccountCreateMigrationRoundTrip": (
-        "missing-verifier missing-index missing-primary-key renamed-primary-key unique-instead-of-primary-key "
-        "deferrable-primary-key wrong-primary-key-column disabled-trigger wrong-index-collation wrong-index-class "
-        "wrong-index-key old-publisher"),
+    "TestBindingAccountCreateMigrationRoundTrip": " ".join(
+        case for drift in (
+            "missing-verifier missing-index missing-primary-key renamed-primary-key unique-instead-of-primary-key "
+            "deferrable-primary-key wrong-primary-key-column disabled-trigger wrong-index-collation wrong-index-class "
+            "wrong-index-key old-publisher").split()
+        for case in (drift, f"{drift}/same_claim_v3")) + " complete_down_v2",
     "TestBindingAccountCreateMigrationWithoutJournalPrimaryKey": "",
     "TestBindingAccountCreateMigrationWithoutReverseIndex": "parent subject pointer mirror",
     "TestBindingProjectAccountCreateKeepsIndependentSweep": (
         "Gen1 Gen1/deferred_owner Gen1/inline_owner FULL FULL/deferred_owner FULL/inline_owner"),
+    "TestBindingProjectKindAckOrigins": (
+        "missing_p8_census missing_preceding_census different_transaction wrong_generation other_worker"),
+    "TestBindingRestoredP8Obligations": "self-consistent_smaller_pass wrong_planned_generation missing_receipt",
     "TestBindingInviteConfirmationProducer": (
         "completed_activation rollback_and_retry busy_optional_history busy_advisory_slot pending_mark_without_activation down_and_up"),
     "TestBindingProjectBirthRequiresFreshSnapshot": (
         "missing_history journal_share ordinary_update creator_dependency home_account_dependency "
-        "takeover_before_rebase expired_at_commit binding_metadata group_metadata group_membership creator_email_change"),
+        "takeover_before_rebase expired_at_commit binding_metadata group_metadata group_membership creator_email_change "
+        "missing_history/unchanged journal_share/unchanged ordinary_update/unchanged creator_dependency/unchanged "
+        "home_account_dependency/unchanged binding_metadata/unchanged group_metadata/unchanged creator_email_change/unchanged "
+        "takeover_before_rebase/live_lease expired_at_commit/live_lease"),
     "TestBindingProjectBirthSharesRegistrationContinuationBudget": "registration registration_and_confirmation",
     "TestBindingProjectPublicationWitnessByWriterContract": "gen1 full",
     "TestBindingFullPublicationRefusesIntersectingDependencies": "same_binding shared_group",
     "TestBindingFullPublicationMixedInterval": "",
-    "TestBindingPublicationFullMigrationRoundTrip": "C01_account_create_conflicts",
+    "TestBindingPublicationFullMigrationRoundTrip": (
+        "C01_account_create_conflicts C06_historical_gen1_v2 C06_historical_full_v2 "
+        "C06_full_after_down_v2 C06_full_after_down_v2/body_only_rejects_down "
+        "C06_full_after_reup_v2 C06_full_after_reup_v2/body_only_rejects_up"
+    ),
 }
 
 
@@ -1330,10 +1349,19 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("missing", "TestBindingAccountCreateIndexDriftAtEntry/opclass"),
     ("missing", "TestBindingDeltaCapabilityBudget/project/one_row_short"),
     ("missing", "TestBindingProjectAccountCreateKeepsIndependentSweep/FULL/inline_owner"),
+    ("missing", "TestBindingProjectKindAckOrigins/different_transaction"),
+    ("missing", "TestBindingRestoredP8Obligations/self-consistent_smaller_pass"),
+    ("nested-skip", "TestBindingRestoredP8Obligations/missing_receipt"),
     ("missing", "TestBindingInviteConfirmationProducer/completed_activation"),
     ("missing", "TestBindingInviteConfirmationMigrationErrors/missing-internal-function"),
     ("missing", "TestBindingInviteConfirmationMigrationErrors/execute-revoked"),
     ("missing", "TestBindingProjectBirthSharesRegistrationContinuationBudget/registration_and_confirmation"),
+    ("missing", "TestBindingProjectBirthRequiresFreshSnapshot/creator_dependency/unchanged"),
+    ("missing", "TestBindingProjectBirthRequiresFreshSnapshot/expired_at_commit/live_lease"),
+    ("missing", "TestBindingAccountCreateMigrationRoundTrip/missing-verifier/same_claim_v3"),
+    ("missing", "TestBindingAccountCreateMigrationRoundTrip/wrong-index-class/same_claim_v3"),
+    ("missing", "TestBindingAccountCreateMigrationRoundTrip/old-publisher/same_claim_v3"),
+    ("missing", "TestBindingAccountCreateMigrationRoundTrip/complete_down_v2"),
     ("missing", "TestBindingProjectPublicationWitnessByWriterContract/full"),
     ("missing", "TestBindingFullPublicationRefusesIntersectingDependencies/shared_group"),
 ])
@@ -1356,9 +1384,18 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     ("complete", None),
     ("go-failed", "TestBindingClaimMigrationRoundTrip"),
     ("go-failed", "TestBindingStageSessionCleanup"),
+    ("missing", "TestBindingStageCommandSpoolOrdinals"),
+    ("missing", "TestBindingStageCommandSpoolAdvanceOnlyOnSuccess"),
+    ("missing", "TestBindingStageSpoolVerifierColumnGrants"),
     ("nested-skip", "TestBindingObservationsUpgradeGrants/extra"),
     ("nested-skip", "TestBindingWorkActiveActive/extra"),
     ("wrong-log", "TestBindingAccountCertificateMigration/down"),
+    ("wrong-log", "TestBindingAccountCertificateCensus/previous/multi"),
+    ("missing", "TestBindingAccountCertificateCensus/up/retired"),
+    ("missing", "TestBindingAccountCertificateCensus/previous/empty"),
+    ("wrong-log", "TestBindingAccountCertificateCensus/up/retained_group"),
+    ("wrong-log", "TestBindingAccountCertificateReadiness/exports"),
+    ("missing", "TestBindingAccountCertificateReadiness/installer"),
     ("wrong-log", "TestBindingStageSessionCleanup/reuse"),
     ("missing", "TestBindingStageSessionCleanup/cancel-during-reset"),
     ("missing", "TestBindingPassDiagnosticsMatchPublishedAcknowledgement"),
@@ -1381,6 +1418,11 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
             "one-slot two-saturated-slots cancel-saturated-slots",
         "TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch": "cluster_split_signed cluster_split_compatibility",
         "TestBindingAccountCertificateMigration": "previous up down re-up",
+        "TestBindingAccountCertificateCensus": " ".join(
+            f"{phase}{case}" for phase in ("previous", "up")
+            for case in ("", "/multi", "/retired", "/empty", "/retained_group")
+        ),
+        "TestBindingAccountCertificateReadiness": "storage exports installer",
         "TestBindingOriginalProjectPopulation": "sweep converge claimed_sweep claimed_sweep_with_account_create kind_project_ack",
         "TestBindingClaimFencesApplication": "staged legacy",
         "TestExpiryAttemptsShareAndFenceWithdrawal": "staged legacy",
@@ -1389,6 +1431,8 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
     result, groups = exercise_pg_pair(dict(step, run=script), tmp_path, cases, verdict, test_name, "14m")
     schema, runtime = sorted(groups, key=lambda cases: "TestBindingStageSessionCleanup" in cases)
     assert "TestBindingAccountCertificateMigration" in schema
+    assert "TestBindingAccountCertificateReadiness" in schema
+    assert "TestBindingAccountCertificateCensus" in schema
     assert "TestBindingWorkersActiveActive" in runtime
     if verdict == "go-failed":
         statuses = "7 and 0" if test_name in schema else "0 and 7"
@@ -1513,6 +1557,10 @@ def test_kind_requires_each_checked_transition_once(profile, action, required, t
         records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] I06 Kind restored account invitation revision={sha} "
                        "method=fresh-cluster-logical imported_home=true active_membership=true private_project_denied=true "
                        "confirmation_keys=7 root_steps=2 home_steps=1 birth_revision=10 local_xid=true post_activation_reader=v4\n")
+        census = dict(controls=6, converged=12, deferred=0, expected=12, failed=0, planned=12, witnessed=12)
+        p8 = json.dumps(census, sort_keys=True, separators=(",", ":"))
+        records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] I06 Kind restored P8 revision={sha} "
+                       f"method=fresh-cluster-logical {p8}\n")
         records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] C07 Kind external account create restore revision={sha} "
                        "method=fresh-cluster-logical migration=20261227065800 schema_version=20261227065930 "
                        "new_role_oids=true imported=1 native=1 source_unchanged=true v4_ack=true\n")
@@ -1552,6 +1600,14 @@ def test_kind_requires_each_checked_transition_once(profile, action, required, t
             assert not check(complete.replace(evidence, evidence + " " + evidence))
             assert not check(complete.replace(evidence, evidence.partition("=")[0] + "=false"))
         assert not check(complete.replace("post_activation_reader=v4", "post_activation_reader=v3"))
+        for name, n in census.items():
+            for changed in (n+1, False, float(n)):
+                bad = json.dumps(census | {name: changed}, sort_keys=True, separators=(",", ":"))
+                assert not check(complete.replace(p8, bad))
+        for bad in ("", "{", "[]", p8.replace(":12", ":0"), p8.replace('"controls":6,', ''),
+                    '{"failed":1,' + p8[1:], '{"extra":1,' + p8[1:]):
+            assert not check(complete.replace(p8, bad))
+        assert not check(complete.replace(f"method=fresh-cluster-logical {p8}", f"method=physical {p8}"))
         assert not check(complete.replace("new_role_oids=true", ""))
         assert not check(complete.replace("new_role_oids=true", "new_role_oids=true new_role_oids=false"))
 

@@ -106,17 +106,39 @@ func TestBindingStageActualEntryPointsCoverLastPageAndStrict(t *testing.T) {
 	groups := stageSeedGroups(t, r, r.a, 259, "blue")
 	r = bindingFunctionalRequestRig(t, r, fixtureBase)
 	foreign := stageSeedGroups(t, r, r.b, 1, "foreign")
+	// Use the same collation and keyset boundary as the stage reader.
+	// Creation order says nothing about the page containing an ID.
+	var first, last string
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `WITH ordered AS (
+		SELECT id, row_number() OVER (ORDER BY id) AS pos
+		FROM kaname.groups WHERE account_id=$1
+	) SELECT max(id) FILTER (WHERE pos=1), max(id) FILTER (WHERE pos=259)
+		FROM ordered`, r.a).Scan(&first, &last))
+	require.Contains(t, groups, first)
+	require.Contains(t, groups, last)
+	require.NotEqual(t, first, last)
 	r = bindingFunctionalRequestRig(t, r, fixtureBase)
+	// This rule covers every group in A, independently of tier. A label
+	// change on the last page must not remove it from the active set.
 	id := stageBinding(t, r, r.a, false)
 	r = bindingFunctionalRequestRig(t, r, fixtureBase)
 	engine := bindingStageEngine(t, r, nil)
 	r = bindingFunctionalRequestRig(t, r, fixtureBase)
 	require.NoError(t, engine.ReconcileBindingForward(r.ctx, id))
 	r = bindingFunctionalRequestRig(t, r, fixtureBase)
-	require.Equal(t, 259, stageCount(t, r, id))
+	verifyGroups := func(r protocolRig) {
+		t.Helper()
+		var actual []string
+		require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT array_agg(DISTINCT object_id)
+			FROM kaname.access_binding_target_members
+			WHERE binding_id=$1 AND object_type='iam.group' AND verification_status='ACTIVE'`, string(id)).Scan(&actual))
+		require.Len(t, actual, 259)
+		require.ElementsMatch(t, groups, actual)
+	}
+	verifyGroups(r)
 	var uid string
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT subject_id FROM kaname.access_bindings WHERE id=$1`, string(id)).Scan(&uid))
-	for _, gid := range []string{groups[0], groups[len(groups)-1]} {
+	for _, gid := range []string{first, last} {
 		require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, id, "user:"+uid, "v_get", "iam_group:"+gid))
 	}
 	// Получатель — обычный member, без owner/admin источника. Доступ доказывает
@@ -128,7 +150,7 @@ func TestBindingStageActualEntryPointsCoverLastPageAndStrict(t *testing.T) {
 	var at time.Time
 	require.NoError(t, tx.QueryRow(r.ctx, `SELECT clock_timestamp()`).Scan(&at))
 	asker := relverdict.NewSemanticTransactionAsker(tx, r.bundle, at)
-	for _, gid := range []string{groups[0], groups[len(groups)-1], foreign[0]} {
+	for _, gid := range []string{first, last, foreign[0]} {
 		allowed, e := asker.Allowed(r.ctx, "user:"+uid, "iam_group", gid, "v_get", nil)
 		require.NoError(t, e)
 		require.Equal(t, gid != foreign[0], allowed)
@@ -136,19 +158,48 @@ func TestBindingStageActualEntryPointsCoverLastPageAndStrict(t *testing.T) {
 	require.NoError(t, tx.Rollback(r.ctx))
 	r = bindingFunctionalRequestRig(t, r, fixtureBase)
 	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+	verifyStrict := func(r protocolRig) {
+		t.Helper()
+		verifyGroups(r)
+		var viewers []string
+		var unconfirmed bool
+		require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT
+			(SELECT array_agg(object_id) FROM kaname.relation_fact
+			 WHERE subject=$1 AND relation='viewer' AND object_type='iam_group'),
+			(SELECT grant_capability_version<>0 FROM kaname.access_bindings WHERE id=$2)`,
+			"user:"+uid, string(id)).Scan(&viewers, &unconfirmed))
+		require.Len(t, viewers, len(groups))
+		require.ElementsMatch(t, groups, viewers)
+		require.False(t, unconfirmed, "background stage не активирует meta carrier")
+	}
 	r = bindingFunctionalRequestRig(t, r, fixtureBase)
 	require.NoError(t, engine.ConvergeBinding(r.ctx, id))
+	verifyStrict(r)
 	r = bindingFunctionalRequestRig(t, r, fixtureBase)
 	require.NoError(t, engine.ReconcileBinding(r.ctx, id))
 	r = bindingFunctionalRequestRig(t, r, fixtureBase)
-	require.Equal(t, 259, stageCount(t, r, id))
-	var raw, unconfirmed bool
-	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT EXISTS(SELECT 1 FROM kaname.relation_fact WHERE subject=$1 AND relation='viewer'),EXISTS(SELECT 1 FROM kaname.access_bindings WHERE id=$2 AND grant_capability_version<>0)`, "user:"+uid, string(id)).Scan(&raw, &unconfirmed))
-	require.True(t, raw, "настоящий emitter/fold должен дать viewer")
-	require.False(t, unconfirmed, "background stage не активирует meta carrier")
+	verifyStrict(r)
 	r = bindingFunctionalRequestRig(t, r, fixtureBase)
-	_, err = r.runtime.Exec(r.ctx, `UPDATE kaname.groups SET labels='{}' WHERE id=$1`, groups[0])
-	require.Error(t, err, "strict raw writer не получает participation")
+	_, err = r.runtime.Exec(r.ctx, `UPDATE kaname.groups SET labels='{"tier":"red"}' WHERE id=$1`, last)
+	var refused *pgconn.PgError
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, "42501", refused.Code, "strict raw writer не получает participation: %s", refused.Message)
+	checkLabel := func(want string) {
+		t.Helper()
+		var got string
+		require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT labels->>'tier' FROM kaname.groups WHERE id=$1`, last).Scan(&got))
+		require.Equal(t, want, got)
+	}
+	checkLabel("blue")
+	r = bindingFunctionalRequestRig(t, r, fixtureBase)
+	w, err := r.repo.ParticipantAuthorityWriter(r.ctx, r.intent(r.a))
+	require.NoError(t, err)
+	defer func() { _ = w.Rollback(context.WithoutCancel(r.ctx)) }()
+	_, err = w.GroupsW().Update(r.ctx, domain.Group{ID: domain.GroupID(last), Labels: domain.Labels{"tier": "red"}}, []string{"labels"})
+	require.NoError(t, err)
+	require.NoError(t, w.Commit(r.ctx))
+	checkLabel("red")
+	verifyStrict(r)
 }
 
 type stageQueryBarrier struct {

@@ -17,9 +17,13 @@ pg_project_sql() {
   esac
 }
 
+pg_project_clock_ns() {
+  python3 -c 'import time; print(time.monotonic_ns())'
+}
+
 pg_project_readers() {
-  local backend=$1 database=$2 expected=$3 emails=$4 tickets ack seen='[]' round deadline=$((SECONDS+75))
-  local size verifiers
+  local backend=$1 database=$2 expected=$3 emails=$4 tickets ack seen='[]' round
+  local size verifiers started deadline submitted observed confirmed
   size=$(jq -er 'select(type=="array" and (length==1 or length==4) and (unique|length)==length
     and all(.[]; test("^aa-[0-9a-f]{12}-(queue|expiry)@kaname[.]example[.]test$"))) | length' <<< "$emails") || return
   verifiers=$(jq -ce --argjson size "$size" '
@@ -33,25 +37,52 @@ pg_project_readers() {
   # In particular a fast pod with two free consumers can drain a batch
   # before a peer's next 250ms poll. Vary the submission phase and count
   # every receipt, including a valid full pass which absorbed the work.
+  started=$(pg_project_clock_ns) || return
+  deadline=$((started+75000000000))
   for round in 1 2 3 4 5 6 7 8; do
+    observed=$(pg_project_clock_ns) || return
+    (( observed <= deadline )) || break
     tickets=$(pg_project_sql "$backend" "$database" request "$emails" |
       jq -ce --argjson size "$size" 'select(type=="object" and length==$size and
-        all(keys[];test("^[a-zA-Z0-9_-]{1,96}$")) and all(.[];test("^[1-9][0-9]*$")))') || return
+        all(keys[];test("^[a-zA-Z0-9_-]{1,96}$")) and all(.[]; type=="object" and
+          keys==["generation","pass_id"] and (.generation|test("^[1-9][0-9]*$")) and
+          (.pass_id==null or (.pass_id|test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")))))') || return
+    submitted=$(pg_project_clock_ns) || return
+    if (( submitted > deadline )); then
+      printf 'Project ACK group=%d submitted_elapsed_ns=%d exceeded the 75s window\n' "$round" "$((submitted-started))" >&2
+      return 1
+    fi
     while true; do
       ack=$(pg_project_sql "$backend" "$database" ack "$tickets") || return
+      observed=$(pg_project_clock_ns) || return
+      if (( observed > deadline )); then
+        printf 'Project ACK group=%d submitted_elapsed_ns=%d observed_elapsed_ns=%d exceeded the 75s window\n' \
+          "$round" "$((submitted-started))" "$((observed-started))" >&2
+        return 1
+      fi
       [[ $ack == '"pending"' ]] || break
-      (( SECONDS < deadline )) || { echo "Timed out waiting for project generation $round" >&2; return 1; }
+      (( observed < deadline )) || { echo "Timed out waiting for project generation $round" >&2; return 1; }
       sleep 1
+      observed=$(pg_project_clock_ns) || return
+      (( observed <= deadline )) || { echo "Timed out waiting for project generation $round" >&2; return 1; }
     done
     seen=$(jq -cse --argjson expected "$expected" --argjson size "$size" --argjson seen "$seen" '
       select(length==1) | .[0] | select(type=="array" and length==$size and
       all(.[]; (.worker|type)=="string" and (.sweep|type)=="boolean" and
         ($expected[.worker] != null and $expected[.worker]==.verifier)))
       | ([.[] | select(.sweep) | .verifier] + $seen | unique)' <<< "$ack") || return
+    confirmed=$(pg_project_clock_ns) || return
+    if (( confirmed > deadline )); then
+      printf 'Project ACK group=%d submitted_elapsed_ns=%d confirmed_elapsed_ns=%d exceeded the 75s window\n' \
+        "$round" "$((submitted-started))" "$((confirmed-started))" >&2
+      return 1
+    fi
+    printf 'Project ACK group=%d submitted_elapsed_ns=%d confirmed_elapsed_ns=%d\n' \
+      "$round" "$((submitted-started))" "$((confirmed-started))" >&2
     if [[ $seen == "$verifiers" ]]; then
       return 0
     fi
-    (( SECONDS < deadline && round < 8 )) || break
+    (( confirmed < deadline && round < 8 )) || break
     sleep "0.$((100+(round*73)%250))"
   done
   printf '%s\n' 'Missing a confirmed project verifier on one of the ready revisions' >&2

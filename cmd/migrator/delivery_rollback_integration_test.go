@@ -698,6 +698,35 @@ FROM pg_proc WHERE oid=$1::regprocedure`, signature).Scan(&definition, &body))
 				require.Equal(t, initial, snapshot())
 				require.Equal(t, certificateCatalog, catalog(t))
 			})
+			t.Run("targeted-down-up", func(t *testing.T) {
+				appliedVersions := func() []int64 {
+					t.Helper()
+					var versions []int64
+					withOwner(func(conn *pgx.Conn) {
+						require.NoError(t, conn.QueryRow(ctx, `SELECT array_agg(version_id ORDER BY version_id)
+FROM (SELECT DISTINCT ON (version_id) version_id, is_applied
+      FROM goose_db_version ORDER BY version_id, id DESC) AS latest
+WHERE is_applied`).Scan(&versions))
+					})
+					return versions
+				}
+				history := appliedVersions()
+				require.NotEmpty(t, history)
+				require.EqualValues(t, bindingAccountCertificateVersion, history[len(history)-1])
+				require.NoError(t, cli("down", "--target", bindingInviteConfirmationHead))
+				require.Equal(t, history[:len(history)-1], appliedVersions())
+				require.Equal(t, inviteSnapshot, snapshot())
+				require.Equal(t, inviteCatalog, catalog(t))
+				require.Equal(t, sentReceipts, receipts())
+				require.Equal(t, debt, deliveryDebt(t))
+
+				require.NoError(t, applyCertificate())
+				require.Equal(t, history, appliedVersions())
+				require.Equal(t, initial, snapshot())
+				require.Equal(t, certificateCatalog, catalog(t))
+				require.Equal(t, sentReceipts, receipts())
+				require.Equal(t, debt, deliveryDebt(t))
+			})
 			t.Run("between-versions-target-keeps-predecessor", func(t *testing.T) {
 				require.NoError(t, cli("down", "--target", "20261227065915"))
 				require.Equal(t, inviteSnapshot, snapshot())

@@ -87,9 +87,34 @@ func checkProjectBirthDecision(t *testing.T, r protocolRig, target bindingPublic
 	require.Equal(t, rejected, audits)
 }
 
-// The signed continuation is validated first during rebase, then by a
-// deferred trigger at COMMIT. Neither rejection authorizes another census.
-func testProjectBirthLeaseLoss(t *testing.T, atCommit bool) {
+func finishProjectBirthContinuation(t *testing.T, r protocolRig, target bindingPublicationTarget,
+	project string, queue *kanamepg.BindingWorkQueue, claim seed.BindingClaim, sweep *verificationSweep,
+) {
+	t.Helper()
+	sweep.finish(t, 1, 1, "")
+	require.Equal(t, 1, sweep.rebases)
+	require.Len(t, claim.Observation.Attempts, 1)
+	require.Equal(t, "v4", claim.Observation.Attempts[0].ProjectVerifier)
+	verificationFinishClaim(t, r, queue, claim)
+	checkProjectBirthDecision(t, r, target, project, 0)
+	follow, err := claimDeltaTarget(t, r, queue, target.binding, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, claim.ID, follow.ID)
+	require.Equal(t, claim.Generation+1, follow.Generation)
+	require.NotEqual(t, claim.Token, follow.Token)
+	engine := bindingStageEngine(t, r, nil)
+	require.NoError(t, engine.SweepBinding(seed.WithBindingClaim(r.ctx, follow), follow.ID))
+	verificationFinishClaim(t, r, queue, follow)
+
+	var requested, completed int64
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT requested,completed FROM kaname.binding_reconcile_work
+		WHERE binding_id=$1`, claim.ID).Scan(&requested, &completed))
+	require.Equal(t, follow.Generation, requested)
+	require.Equal(t, follow.Generation, completed)
+	checkProjectBirthDecision(t, r, target, project, 1)
+}
+
+func testProjectBirthLease(t *testing.T, atCommit, loseLease bool) {
 	t.Helper()
 	var target bindingPublicationTarget
 	var creator string
@@ -97,12 +122,19 @@ func testProjectBirthLeaseLoss(t *testing.T, atCommit bool) {
 		target = seedBindingPublicationTarget(t, r, r.a, "birth_lease", "project")
 		creator, _ = kac127SeedUserAndAccount(t, r.ctx, r.admin, "birthlease")
 	})
-	checkProjectBirthLeaseLoss(t, w.r, target, atCommit, func() string {
+	checkProjectBirthLease(t, w.r, target, atCommit, loseLease, func() string {
 		return createProjectBirthWithJournal(t, w, seat, creator, true).GetDefaultProjectId()
 	})
 }
 
 func checkProjectBirthLeaseLoss(t *testing.T, r protocolRig, target bindingPublicationTarget, atCommit bool, publish func() string) {
+	t.Helper()
+	checkProjectBirthLease(t, r, target, atCommit, true, publish)
+}
+
+// The signed continuation is validated first during rebase, then by a
+// deferred trigger at COMMIT. Neither rejection authorizes another census.
+func checkProjectBirthLease(t *testing.T, r protocolRig, target bindingPublicationTarget, atCommit, loseLease bool, publish func() string) {
 	t.Helper()
 	require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(r.ctx, target.binding))
 	old, claim := claimVerificationTarget(t, r, target.binding)
@@ -115,6 +147,31 @@ func checkProjectBirthLeaseLoss(t *testing.T, r protocolRig, target bindingPubli
 	first := sweep.pause(t)
 	require.Equal(t, "global", first.args[0])
 	project := publish()
+	if !loseLease {
+		checkLiveLease := func() {
+			t.Helper()
+			var live bool
+			require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT (lease_generation=$2
+				AND lease_token=$3::uuid AND lease_until>clock_timestamp()) IS TRUE
+				FROM ONLY kaname.binding_reconcile_work WHERE binding_id=$1`,
+				claim.ID, claim.Generation, claim.Token).Scan(&live))
+			require.True(t, live)
+		}
+		verificationAssertUnapplied(t, r, claim)
+		if atCommit {
+			close(first.resume)
+			close(sweep.pause(t).resume)
+			commit := sweep.pause(t)
+			require.Equal(t, "commit", commit.sql)
+			checkLiveLease()
+			close(commit.resume)
+		} else {
+			checkLiveLease()
+			close(first.resume)
+		}
+		finishProjectBirthContinuation(t, r, target, project, old, claim, sweep)
+		return
+	}
 	next := kanamepg.NewBindingWorkQueue(r.runtime, "birth-takeover")
 	takeover := func() seed.BindingClaim {
 		winner, err := claimDeltaTarget(t, r, next, claim.ID, time.Minute)
@@ -188,127 +245,180 @@ func checkProjectBirthLeaseLoss(t *testing.T, r protocolRig, target bindingPubli
 
 func TestBindingProjectBirthRequiresFreshSnapshot(t *testing.T) {
 	testProjectBirthDependencyMutations(t)
-	t.Run("takeover_before_rebase", func(t *testing.T) { testProjectBirthLeaseLoss(t, false) })
-	t.Run("expired_at_commit", func(t *testing.T) { testProjectBirthLeaseLoss(t, true) })
-	for _, scenario := range []string{"missing_history", "journal_share", "ordinary_update", "creator_dependency", "home_account_dependency"} {
-		t.Run(scenario, func(t *testing.T) {
-			var target bindingPublicationTarget
-			var creator, home string
-			w, seat := projectBirthFixture(t, func(r protocolRig) {
-				target = seedBindingPublicationTarget(t, r, r.a, "birth_control", "project")
-				if scenario == "home_account_dependency" {
-					home = r.a
-					require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT owner_user_id FROM ONLY kaname.accounts WHERE id=$1`, home).Scan(&creator))
-					return
-				}
-				creator, home = kac127SeedUserAndAccount(t, r.ctx, r.admin, "birthold")
-				if scenario == "creator_dependency" {
-					require.NoError(t, insertABSubjectRaw(r.ctx, r.admin, string(target.binding), "user", creator, 1))
-				}
-			})
-			r := w.r
-			require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(r.ctx, target.binding))
-			queue, claim := claimVerificationTarget(t, r, target.binding)
-			sweep := startProjectAccountCreateSweep(t, r, claim, 2, false)
-			first := sweep.pause(t)
-			require.Equal(t, "global", first.args[0])
-			require.Equal(t, 1, sweep.censuses)
-			input := sweep.captureInput(t)
-			dependencies := []string{string(target.project), target.user, r.a}
-			for _, s := range input.Sources {
-				dependencies = append(dependencies, s.ID)
-			}
-			for _, c := range input.Coordinates {
-				dependencies = append(dependencies, c.ID)
-			}
-			require.NotContains(t, dependencies, creator)
-			if scenario == "home_account_dependency" {
-				require.Contains(t, dependencies, home)
-			} else {
-				require.NotContains(t, dependencies, home)
-			}
-			var additionalSubject bool
-			require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT EXISTS(SELECT FROM ONLY kaname.access_binding_subjects
-				WHERE binding_id=$1 AND subject_id=$2 AND ordinal>0)`, target.binding, creator).Scan(&additionalSubject))
-			require.Equal(t, scenario == "creator_dependency", additionalSubject)
-
-			// After capture, an index build holds the same SHARE lock across
-			// the skipped journal entry, the fresh census, application and ACK.
-			var build pgx.Tx
-			if scenario == "journal_share" {
-				var err error
-				build, err = r.admin.Begin(r.ctx)
-				require.NoError(t, err)
-				lifecycleRollback(t, build)
-				_, err = build.Exec(r.ctx, "LOCK TABLE ONLY kaname_reconcile.binding_account_create_delta IN SHARE MODE")
-				require.NoError(t, err)
-			}
-			meta := createProjectBirthWithJournal(t, w, seat, creator, build == nil)
-			project := meta.GetDefaultProjectId()
-			switch scenario {
-			case "missing_history":
-				tag, err := r.admin.Exec(r.ctx, `DELETE FROM ONLY kaname_reconcile.binding_account_create_delta WHERE keys[2]=$1`, meta.GetAccountId())
-				require.NoError(t, err)
-				require.EqualValues(t, 1, tag.RowsAffected())
-			case "ordinary_update":
-				before := readProjectAccountCreateEpochs(t, r)
-				factory, err := kanamepg.NewStagedMetadataMutationWriters(r.ctx, r.repo, r.bundle)
-				require.NoError(t, err)
-				plans, err := authzmodel.New(r.bundle.ModelSource())
-				require.NoError(t, err)
-				door := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, plans), personmarks.New(r.runtime))
-				update := projectapp.NewUpdateProjectUseCase(r.repo, w.ops).
-					WithRelationStore(door, nil).WithProjectMetadataWriter(factory)
-				description := domain.Description("changed after creation")
-				op, err := update.Execute(declarerCtx(r.ctx, creator), projectapp.UpdateProjectInput{
-					ID: domain.ProjectID(project), Description: &description, UpdateMask: []string{"description"},
-				})
-				require.NoError(t, err)
-				require.Nil(t, sevenCRUDOwnOperation(t, w, op.ID).Error)
-				var stored string
-				require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT description FROM ONLY kaname.projects WHERE id=$1`, project).Scan(&stored))
-				require.Equal(t, string(description), stored)
-				after := readProjectAccountCreateEpochs(t, r)
-				require.Equal(t, before.root, after.root)
-				require.Equal(t, before.ordinary, after.ordinary)
-				require.Equal(t, before.count, after.count)
-				require.EqualValues(t, 1, after.sum-before.sum)
-				var unrecorded bool
-				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT e.revision=d.account_revision+1
-					AND e.generation=d.event_xid::text
-					AND NOT EXISTS(SELECT FROM ONLY kaname_reconcile.binding_publication_delta p WHERE p.scope=e.scope)
-					FROM ONLY kaname_reconcile.binding_account_create_delta d
-					JOIN ONLY kaname.authority_binding_epoch e ON e.scope=d.keys[2] WHERE e.scope=$1`, meta.GetAccountId()).Scan(&unrecorded))
-				require.True(t, unrecorded)
-			}
-			checkProjectBirthDecision(t, r, target, project, 0)
-			close(first.resume)
-
-			retry := sweep.pause(t)
-			require.Equal(t, "global", retry.args[0])
-			require.Equal(t, 2, sweep.censuses)
-			verificationAssertUnapplied(t, r, claim)
-			checkProjectBirthDecision(t, r, target, project, 0)
-			close(retry.resume)
-			sweep.finish(t, 2, 1, inviteRebaseCall)
-			checkProjectBirthDecision(t, r, target, project, 1)
-			verificationFinishClaim(t, r, queue, claim)
-			var requested, completed int64
-			require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT requested,completed FROM kaname.binding_reconcile_work
-				WHERE binding_id=$1`, target.binding).Scan(&requested, &completed))
-			require.Equal(t, claim.Generation, requested)
-			require.Equal(t, claim.Generation, completed)
-			if build != nil {
-				var held bool
-				require.NoError(t, build.QueryRow(r.ctx, `SELECT EXISTS (
-					SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='relation'
-					AND relation='kaname_reconcile.binding_account_create_delta'::regclass
-					AND mode='ShareLock' AND granted)`).Scan(&held))
-				require.True(t, held)
-				require.NoError(t, build.Rollback(r.ctx))
-			}
+	for _, name := range []string{"takeover_before_rebase", "expired_at_commit"} {
+		t.Run(name, func(t *testing.T) {
+			atCommit := name == "expired_at_commit"
+			testProjectBirthLease(t, atCommit, true)
+			t.Run("live_lease", func(t *testing.T) { testProjectBirthLease(t, atCommit, false) })
 		})
 	}
+	for _, scenario := range []string{"missing_history", "journal_share", "ordinary_update", "creator_dependency", "home_account_dependency"} {
+		t.Run(scenario, func(t *testing.T) {
+			initialInventory := testProjectBirthSnapshot(t, scenario, true)
+			t.Run("unchanged", func(t *testing.T) {
+				inventory := testProjectBirthSnapshot(t, scenario, false)
+				if scenario == "home_account_dependency" {
+					require.Equal(t, initialInventory, inventory, "both callers must start from the same census inventory")
+				}
+			})
+		})
+	}
+}
+
+func testProjectBirthSnapshot(t *testing.T, scenario string, changed bool) string {
+	t.Helper()
+	obstacle := ""
+	if changed {
+		obstacle = scenario
+	}
+	var target bindingPublicationTarget
+	var creator, home string
+	w, seat := projectBirthFixture(t, func(r protocolRig) {
+		target = seedBindingPublicationTarget(t, r, r.a, "birth_control", "project")
+		creator, home = kac127SeedUserAndAccount(t, r.ctx, r.admin, "birthold")
+		if obstacle == "creator_dependency" {
+			require.NoError(t, insertABSubjectRaw(r.ctx, r.admin, string(target.binding), "user", creator, 1))
+		}
+	})
+	r := w.r
+	require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(r.ctx, target.binding))
+	queue, claim := claimVerificationTarget(t, r, target.binding)
+	claim.Observation = &seed.BindingObservation{}
+	attempts := 1
+	if obstacle != "" {
+		attempts = 2
+	}
+	sweep := startProjectAccountCreateSweep(t, r, claim, attempts, false)
+	first := sweep.pause(t)
+	require.Equal(t, "global", first.args[0])
+	require.Equal(t, 1, sweep.censuses)
+	input := sweep.captureInput(t)
+	dependencies := []string{string(target.project), target.user, r.a}
+	for _, s := range input.Sources {
+		dependencies = append(dependencies, s.ID)
+	}
+	for _, c := range input.Coordinates {
+		dependencies = append(dependencies, c.ID)
+	}
+	require.NotContains(t, dependencies, creator)
+	require.NotContains(t, dependencies, home)
+	var inventory string
+	if scenario == "home_account_dependency" {
+		// Project IDs are generated per database. Compare their stable
+		// account/name keys and every scope/revision before selecting a caller.
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT jsonb_build_array(
+			ARRAY(SELECT jsonb_build_array(scope,revision) FROM ONLY kaname.authority_binding_epoch ORDER BY scope),
+			ARRAY(SELECT jsonb_build_array(account_id,name) FROM ONLY kaname.projects ORDER BY account_id,name)
+		)::text`).Scan(&inventory))
+	}
+	if obstacle == "home_account_dependency" {
+		// Both runs capture the same seeded accounts. Only the caller of
+		// Account.Create differs, which changes the home key of its witness.
+		home = r.a
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT owner_user_id FROM ONLY kaname.accounts WHERE id=$1`, home).Scan(&creator))
+		require.NotContains(t, dependencies, creator)
+		require.Contains(t, dependencies, home)
+	}
+	var additionalSubject bool
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT EXISTS(SELECT FROM ONLY kaname.access_binding_subjects
+		WHERE binding_id=$1 AND subject_id=$2 AND ordinal>0)`, target.binding, creator).Scan(&additionalSubject))
+	require.Equal(t, obstacle == "creator_dependency", additionalSubject)
+
+	// After capture, an index build holds the same SHARE lock across
+	// the skipped journal entry, the fresh census, application and ACK.
+	var build pgx.Tx
+	if obstacle == "journal_share" {
+		var err error
+		build, err = r.admin.Begin(r.ctx)
+		require.NoError(t, err)
+		lifecycleRollback(t, build)
+		_, err = build.Exec(r.ctx, "LOCK TABLE ONLY kaname_reconcile.binding_account_create_delta IN SHARE MODE")
+		require.NoError(t, err)
+	}
+	meta := createProjectBirthWithJournal(t, w, seat, creator, build == nil)
+	project := meta.GetDefaultProjectId()
+	if scenario == "home_account_dependency" {
+		var intersections []string
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT ARRAY(
+			SELECT key FROM unnest(d.keys) AS keys(key) WHERE key=ANY($2::text[]) ORDER BY key)
+			FROM ONLY kaname_reconcile.binding_account_create_delta d WHERE d.keys[2]=$1`,
+			meta.GetAccountId(), dependencies).Scan(&intersections))
+		if changed {
+			require.Equal(t, []string{home}, intersections)
+		} else {
+			require.Empty(t, intersections)
+		}
+	}
+	switch obstacle {
+	case "missing_history":
+		tag, err := r.admin.Exec(r.ctx, `DELETE FROM ONLY kaname_reconcile.binding_account_create_delta WHERE keys[2]=$1`, meta.GetAccountId())
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+	case "ordinary_update":
+		before := readProjectAccountCreateEpochs(t, r)
+		factory, err := kanamepg.NewStagedMetadataMutationWriters(r.ctx, r.repo, r.bundle)
+		require.NoError(t, err)
+		plans, err := authzmodel.New(r.bundle.ModelSource())
+		require.NoError(t, err)
+		door := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, plans), personmarks.New(r.runtime))
+		update := projectapp.NewUpdateProjectUseCase(r.repo, w.ops).
+			WithRelationStore(door, nil).WithProjectMetadataWriter(factory)
+		description := domain.Description("changed after creation")
+		op, err := update.Execute(declarerCtx(r.ctx, creator), projectapp.UpdateProjectInput{
+			ID: domain.ProjectID(project), Description: &description, UpdateMask: []string{"description"},
+		})
+		require.NoError(t, err)
+		require.Nil(t, sevenCRUDOwnOperation(t, w, op.ID).Error)
+		var stored string
+		require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT description FROM ONLY kaname.projects WHERE id=$1`, project).Scan(&stored))
+		require.Equal(t, string(description), stored)
+		after := readProjectAccountCreateEpochs(t, r)
+		require.Equal(t, before.root, after.root)
+		require.Equal(t, before.ordinary, after.ordinary)
+		require.Equal(t, before.count, after.count)
+		require.EqualValues(t, 1, after.sum-before.sum)
+		var unrecorded bool
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT e.revision=d.account_revision+1
+			AND e.generation=d.event_xid::text
+			AND NOT EXISTS(SELECT FROM ONLY kaname_reconcile.binding_publication_delta p WHERE p.scope=e.scope)
+			FROM ONLY kaname_reconcile.binding_account_create_delta d
+			JOIN ONLY kaname.authority_binding_epoch e ON e.scope=d.keys[2] WHERE e.scope=$1`, meta.GetAccountId()).Scan(&unrecorded))
+		require.True(t, unrecorded)
+	}
+	verificationAssertUnapplied(t, r, claim)
+	checkProjectBirthDecision(t, r, target, project, 0)
+	close(first.resume)
+	if obstacle == "" {
+		finishProjectBirthContinuation(t, r, target, project, queue, claim, sweep)
+		return inventory
+	}
+
+	retry := sweep.pause(t)
+	require.Equal(t, "global", retry.args[0])
+	require.Equal(t, 2, sweep.censuses)
+	verificationAssertUnapplied(t, r, claim)
+	checkProjectBirthDecision(t, r, target, project, 0)
+	close(retry.resume)
+	sweep.finish(t, 2, 1, inviteRebaseCall)
+	checkProjectBirthDecision(t, r, target, project, 1)
+	verificationFinishClaim(t, r, queue, claim)
+	var requested, completed int64
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT requested,completed FROM kaname.binding_reconcile_work
+		WHERE binding_id=$1`, target.binding).Scan(&requested, &completed))
+	require.Equal(t, claim.Generation, requested)
+	require.Equal(t, claim.Generation, completed)
+	if build != nil {
+		var held bool
+		require.NoError(t, build.QueryRow(r.ctx, `SELECT EXISTS (
+			SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='relation'
+			AND relation='kaname_reconcile.binding_account_create_delta'::regclass
+			AND mode='ShareLock' AND granted)`).Scan(&held))
+		require.True(t, held)
+		require.NoError(t, build.Rollback(r.ctx))
+	}
+	require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(r.ctx, target.binding))
+	checkProjectBirthDecision(t, r, target, project, 1)
+	return inventory
 }
 
 func TestBindingProjectBirthSharesRegistrationContinuationBudget(t *testing.T) {
@@ -376,7 +486,31 @@ func testProjectBirthContinuationBudget(t *testing.T, confirm bool) {
 		require.Contains(t, q.SQL, inviteRebaseCall)
 		rebases++
 		limits := verificationCost{q.Args[len(q.Args)-2].(int), q.Args[len(q.Args)-1].(int)}
-		cost := probeVerificationCost(t, r, conn, q, limits)
+		readPendingWork := func() string {
+			t.Helper()
+			verificationAssertUnapplied(t, r, claim)
+			var work string
+			var pending bool
+			require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT to_jsonb(w)::text,
+				(requested=$2 AND lease_generation=$2 AND lease_token=$3::uuid
+				 AND lease_until>clock_timestamp()) IS TRUE
+				FROM ONLY kaname.binding_reconcile_work w WHERE binding_id=$1`,
+				claim.ID, claim.Generation, claim.Token).Scan(&work, &pending))
+			require.True(t, pending, "the original generation must still own the live lease with no continuation")
+			return work
+		}
+		beforeWork := readPendingWork()
+		beforeResult := bindingCustodyState(t, r, target.binding)
+		cost := probeVerificationCostAndCheckRejections(t, r, conn, q, limits, func(probe string) {
+			t.Helper()
+			// Read on the fixture connections before the next signed probe.
+			require.True(t, beforeWork == readPendingWork(), "queue state changed after rolling back the %s budget probe", probe)
+			require.Equal(t, beforeResult, bindingCustodyState(t, r, target.binding), "binding effects after rolling back the %s budget probe", probe)
+			for _, project := range []string{registered, created} {
+				checkProjectBirthDecision(t, r, target, project, 0)
+			}
+			t.Logf("%s budget rollback preserved rights, binding effects and queue", probe)
+		})
 		// Vector, both histories and new scopes, disjoint publication, and
 		// one receipt for the whole interval all use the same budget.
 		expected := verificationCost{rows: 7 + 2 + 2 + publicationRows + 3, reads: 12 + 6 + 2 + 4}
@@ -386,10 +520,6 @@ func testProjectBirthContinuationBudget(t *testing.T, confirm bool) {
 			expected.reads++
 		}
 		require.Equal(t, expected, cost)
-		verificationAssertUnapplied(t, r, claim)
-		var requested int64
-		require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT requested FROM kaname.binding_reconcile_work WHERE binding_id=$1`, target.binding).Scan(&requested))
-		require.Equal(t, claim.Generation, requested, "a saved probe must leave no committed follow-on")
 	}
 
 	err := bindingStageEngine(t, r, &trace).SweepBinding(seed.WithBindingClaim(r.ctx, claim), claim.ID)

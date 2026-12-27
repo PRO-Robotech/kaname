@@ -35,7 +35,14 @@ func (*verificationCostTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Trac
 // Rewind even successful probes to discard any proposed continuation.
 func probeVerificationCost(t *testing.T, r protocolRig, conn *pgx.Conn, q pgx.TraceQueryStartData, limits verificationCost) verificationCost {
 	t.Helper()
-	probe := func(rows, reads int) (verificationCost, error) {
+	return probeVerificationCostAndCheckRejections(t, r, conn, q, limits, nil)
+}
+
+// afterRollback observes each probe after reverting to its savepoint and
+// before another probe or the original statement executes.
+func probeVerificationCostAndCheckRejections(t *testing.T, r protocolRig, conn *pgx.Conn, q pgx.TraceQueryStartData, limits verificationCost, afterRollback func(string)) verificationCost {
+	t.Helper()
+	probe := func(name string, rows, reads int) (verificationCost, error) {
 		t.Helper()
 		args := append([]any(nil), q.Args...)
 		args[len(args)-2], args[len(args)-1] = rows, reads
@@ -45,18 +52,21 @@ func probeVerificationCost(t *testing.T, r protocolRig, conn *pgx.Conn, q pgx.Tr
 		err = conn.QueryRow(r.ctx, "SELECT logical_rows,logical_reads FROM ("+q.SQL+") AS decision", args...).Scan(&cost.rows, &cost.reads)
 		_, undo := conn.Exec(r.ctx, "ROLLBACK TO SAVEPOINT verify_budget")
 		require.NoError(t, undo)
+		if afterRollback != nil {
+			afterRollback(name)
+		}
 		_, undo = conn.Exec(r.ctx, "RELEASE SAVEPOINT verify_budget")
 		require.NoError(t, undo)
 		return cost, err
 	}
-	cost, err := probe(limits.rows, limits.reads)
+	cost, err := probe("configured", limits.rows, limits.reads)
 	require.NoError(t, err)
-	exact, err := probe(cost.rows, cost.reads)
+	exact, err := probe("exact", cost.rows, cost.reads)
 	require.NoError(t, err)
 	require.Equal(t, cost, exact)
-	_, err = probe(cost.rows-1, cost.reads)
+	_, err = probe("one_row_short", cost.rows-1, cost.reads)
 	bindingVerificationSQLState(t, err, "54000")
-	_, err = probe(cost.rows, cost.reads-1)
+	_, err = probe("one_read_short", cost.rows, cost.reads-1)
 	bindingVerificationSQLState(t, err, "54000")
 	t.Logf("exact budget rows=%d reads=%d, both one-short controls rejected", cost.rows, cost.reads)
 	return cost

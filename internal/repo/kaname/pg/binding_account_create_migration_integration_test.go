@@ -384,12 +384,22 @@ func TestBindingAccountCreateMigrationRoundTrip(t *testing.T) {
 	for i, drift := range drifts {
 		t.Run(drift.name, func(t *testing.T) {
 			r := bindingFunctionalRequestRig(t, r, base)
-			_, claim := claimVerificationTarget(t, r, driftTargets[i].binding)
+			target := driftTargets[i]
+			queue, claim := claimVerificationTarget(t, r, target.binding)
+			before := bindingVerificationPreserved(t, r, claim)
 			_, err := r.admin.Exec(r.ctx, drift.change)
 			require.NoError(t, err)
-			defer func() {
+			repaired := false
+			repair := func(t *testing.T) {
+				t.Helper()
 				_, err := r.admin.Exec(r.ctx, drift.repair)
 				require.NoError(t, err)
+				repaired = true
+			}
+			defer func() {
+				if !repaired {
+					repair(t)
+				}
 			}()
 			trace := &bindingAccountCreateMigrationTrace{
 				bindingDeltaRollbackTrace: bindingDeltaRollbackTrace{stageQueryBarrier: stageBarrier(t, "binding account create inert trace marker")},
@@ -400,64 +410,120 @@ func TestBindingAccountCreateMigrationRoundTrip(t *testing.T) {
 			assert.Empty(t, trace.verifiers)
 			assert.Zero(t, trace.prepares.Load())
 			verificationAssertUnapplied(t, r, claim)
+
+			// Repair the catalog, preserving the same binding, live lease and
+			// requested generation. A different probe cannot witness recovery.
+			t.Run("same_claim_v3", func(t *testing.T) {
+				require.Equal(t, before, bindingVerificationPreserved(t, r, claim))
+				repair(t)
+				require.Equal(t, before, bindingVerificationPreserved(t, r, claim))
+				checkBindingPublicationProducer(t, r, bindingPublicationBothBody)
+				claim.Observation = &seed.BindingObservation{}
+				trace := &bindingAccountCreateMigrationTrace{
+					bindingDeltaRollbackTrace: bindingDeltaRollbackTrace{stageQueryBarrier: stageBarrier(t, "binding account create inert trace marker")},
+				}
+				engine := bindingAccountDeltaFullEngine(t, r, trace)
+				require.NoError(t, engine.SweepBinding(seed.WithBindingClaim(r.ctx, claim), claim.ID))
+				require.Equal(t, []string{"v3"}, trace.verifiers)
+				require.EqualValues(t, 1, trace.censuses.Load())
+				require.EqualValues(t, 1, trace.prepares.Load())
+				require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding,
+					"user:"+target.user, "v_get", "project:"+string(target.project)))
+				verificationFinishClaim(t, r, queue, claim)
+				checkBindingAccountCreateConfirmedReader(t, r, claim, "v3")
+			})
 		})
 	}
 
-	r = bindingFunctionalRequestRig(t, r, base)
-	queue, claim := claimVerificationTarget(t, r, target.binding)
-	trace := &bindingAccountCreateMigrationTrace{
-		bindingDeltaRollbackTrace: bindingDeltaRollbackTrace{stageQueryBarrier: stageBarrier(t, verificationEntry)},
+	checkDowngrade := func(t *testing.T, complete bool) {
+		t.Helper()
+		r := bindingFunctionalRequestRig(t, r, base)
+		queue, claim := claimVerificationTarget(t, r, target.binding)
+		claim.Observation = &seed.BindingObservation{}
+		trace := &bindingAccountCreateMigrationTrace{
+			bindingDeltaRollbackTrace: bindingDeltaRollbackTrace{stageQueryBarrier: stageBarrier(t, verificationEntry)},
+		}
+		engine := bindingAccountDeltaFullEngine(t, r, trace)
+		ctx, cancel := context.WithCancel(seed.WithBindingClaim(r.ctx, claim))
+		done := make(chan struct{})
+		var sweepErr error
+		go func() {
+			defer close(done)
+			sweepErr = engine.SweepBinding(ctx, claim.ID)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+		select {
+		case <-trace.reached:
+		case <-done:
+			t.Fatalf("the sweep ended before the downgrade barrier: %v", sweepErr)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		stageAssertBeforeEntry(t, r, trace.stageQueryBarrier)
+		before := bindingVerificationPreserved(t, r, claim)
+		rows := bindingAccountCreateMigrationRows(t, r)
+		require.Equal(t, populated, rows)
+		rolledBack, err := provider.Down(r.ctx)
+		ddlTrace.check(t, "down", stage.version, rows, err)
+		require.Equal(t, stage.version, rolledBack.Source.Version)
+		version, err := provider.GetDBVersion(r.ctx)
+		require.NoError(t, err)
+		require.Equal(t, previous, version)
+		bindingAccountCreateCatalog(t, r, false)
+		require.Equal(t, v2, bindingAccountCreatePreviousVerifier(t, r))
+		require.Equal(t, before, bindingVerificationPreserved(t, r, claim))
+		if complete {
+			publication, roleOutput := historicalMigrationStage(t, "_binding_publication_full.sql")
+			require.Equal(t, previous, publication.version)
+			require.EqualValues(t, 20261227065600, roleOutput)
+			rolledBack, err := provider.Down(r.ctx)
+			require.NoError(t, err)
+			require.Equal(t, publication.version, rolledBack.Source.Version)
+			userUnblockUpgradeLedger(t, r, provider, roleOutput)
+			bindingAccountCreateCatalog(t, r, false)
+			checkBindingPublicationProducer(t, r, bindingPublicationGen1Body)
+			require.Equal(t, v2, bindingAccountCreatePreviousVerifier(t, r))
+			require.Equal(t, before, bindingVerificationPreserved(t, r, claim))
+			verificationAssertUnapplied(t, r, claim)
+		}
+		close(trace.release)
+		select {
+		case <-done:
+			require.NoError(t, sweepErr)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		require.Equal(t, []string{"v3", "v2"}, trace.verifiers)
+		require.EqualValues(t, 1, trace.missing.Load())
+		require.EqualValues(t, 2, trace.censuses.Load())
+		require.EqualValues(t, 1, trace.prepares.Load())
+		require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, "user:"+target.user, "v_get", "project:"+string(target.project)))
+		verificationFinishClaim(t, r, queue, claim)
+		checkBindingAccountCreateConfirmedReader(t, r, claim, "v2")
+		t.Log("Down preserved the v2 verifier and the live claim; the new reader retried its census and applied through v2")
 	}
-	engine := bindingAccountDeltaFullEngine(t, r, trace)
-	ctx, cancel := context.WithCancel(seed.WithBindingClaim(r.ctx, claim))
-	done := make(chan struct{})
-	var sweepErr error
-	go func() {
-		defer close(done)
-		sweepErr = engine.SweepBinding(ctx, claim.ID)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-	select {
-	case <-trace.reached:
-	case <-done:
-		t.Fatalf("the sweep ended before the downgrade barrier: %v", sweepErr)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	stageAssertBeforeEntry(t, r, trace.stageQueryBarrier)
-	before := bindingVerificationPreserved(t, r, claim)
-	rows := bindingAccountCreateMigrationRows(t, r)
-	require.Equal(t, populated, rows)
-	rolledBack, err := provider.Down(r.ctx)
-	ddlTrace.check(t, "down", stage.version, rows, err)
-	require.Equal(t, stage.version, rolledBack.Source.Version)
-	version, err := provider.GetDBVersion(r.ctx)
-	require.NoError(t, err)
-	require.Equal(t, previous, version)
-	bindingAccountCreateCatalog(t, r, false)
-	require.Equal(t, v2, bindingAccountCreatePreviousVerifier(t, r))
-	require.Equal(t, before, bindingVerificationPreserved(t, r, claim))
-	close(trace.release)
-	select {
-	case <-done:
-		require.NoError(t, sweepErr)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	require.Equal(t, []string{"v3", "v2"}, trace.verifiers)
-	require.EqualValues(t, 1, trace.missing.Load())
-	require.EqualValues(t, 2, trace.censuses.Load())
-	require.EqualValues(t, 1, trace.prepares.Load())
-	require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, "user:"+target.user, "v_get", "project:"+string(target.project)))
-	verificationFinishClaim(t, r, queue, claim)
-	t.Log("Down preserved the v2 verifier and the live claim; the new reader retried its census and applied through v2")
 
+	checkDowngrade(t, false)
 	r = bindingFunctionalRequestRig(t, r, base)
 	upgrade(r, "re-up")
 	checkSweep(t, r, "v3")
+	t.Run("complete_down_v2", func(t *testing.T) { checkDowngrade(t, true) })
+}
+
+func checkBindingAccountCreateConfirmedReader(t *testing.T, r protocolRig, claim seed.BindingClaim, want string) {
+	t.Helper()
+	var reader string
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT o.attempts->-1->>'project_verifier'
+		FROM kaname.binding_reconcile_observation o
+		JOIN kaname.binding_reconcile_completion c USING (binding_id,generation,worker,claimed_at)
+		WHERE o.binding_id=$1 AND o.generation=$2 AND o.xmin=c.xmin
+		  AND o.outcome=c.outcome AND c.outcome='converged' AND NOT o.recovered
+		  AND o.attempts->-1->>'path'='global' AND o.attempts->-1->'apply_phases' ? 'commit_ns'`,
+		claim.ID, claim.Generation).Scan(&reader))
+	require.Equal(t, want, reader)
 }
 
 func TestBindingAccountCreateMigrationWithoutJournalPrimaryKey(t *testing.T) {

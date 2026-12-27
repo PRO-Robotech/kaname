@@ -204,6 +204,8 @@ EXPECTED_SUBTESTS = {
     "TestBindingProjectInviteConfirmationV4": (
         "active_confirmation_during_journal_maintenance",
         "fresh_registration_and_confirmation", "independent_confirmation_budget", "invite_activation",
+        "confirmation_limit",
+        *paths(("confirmation_limit",), ("exact", "one_row_short", "one_read_short")),
         *paths(("invite_activation",), (
             "same_home_pair", "mixed_registration_and_account_create", "home_dependency",
             "changed_binding_dependency", "foreign_home_generation", "missing_history",

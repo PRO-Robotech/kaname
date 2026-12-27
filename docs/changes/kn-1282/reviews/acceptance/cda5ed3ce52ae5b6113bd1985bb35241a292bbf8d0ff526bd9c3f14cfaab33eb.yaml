@@ -1,0 +1,179 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-binding-account-certificate.md
+  sha256: cda5ed3ce52ae5b6113bd1985bb35241a292bbf8d0ff526bd9c3f14cfaab33eb
+  revision: 3
+  round: 3
+  static_status: DRAFT
+  static_status_note: Шапка имеет статус DRAFT. Вердикт относится к указанному отпечатку.
+  base_commit: 3feff6cdfeea53af3a005cd25c7de0e323aec667
+  content_commit: 3feff6cdfeea53af3a005cd25c7de0e323aec667
+  branch: '1282'
+  task: https://github.com/PRO-Robotech/kaname/issues/1285
+  related_tasks:
+    - https://github.com/PRO-Robotech/kaname/issues/1262
+    - https://github.com/PRO-Robotech/kaname/issues/1282
+  predecessor_record: docs/changes/kn-1282/reviews/acceptance/de5d3c891368e4d100479c80fa91475d319f61b90b02fc419472f9f5213005cf.yaml
+  lines: 519
+  fingerprint_predicate: sha256sum docs/engineering/acceptance/active-active-binding-account-certificate.md
+
+verdict: CHANGES_REQUESTED
+reviewer_role: acceptance-reviewer
+reviewed_at: '2026-12-27T22:37:36Z'
+publication_mode: courier_of_agent_verdict
+scope_of_review: >-
+  Независимое статическое ревью новой редакции по поручению диспетчера после R2.
+  Предмет — функциональный контракт #1285 внутри #1282. Проверены структура,
+  связи с AA, история R1 и R2 и проверяемость допустимых требований AC-03,
+  AC-05 и AC-15. Критерии взяты из agent.md, active-active.md, норм
+  acceptance-reviewer и разделов gate-authoring о производителе входа и исходе.
+premise_check:
+  verdict: confirmed
+  evidence: >-
+    git rev-parse HEAD дал detached 3feff6cdfeea53af3a005cd25c7de0e323aec667.
+    git merge-base HEAD refs/heads/1282 дал локальную вершину ветки 72afb8b08d71b68a60b0e29e5e103ec37b8a145e.
+    SHA-256 рабочего файла и git show HEAD:<путь документа> одинаков.
+    Git diff по документу, правилам проекта, архитектурному контракту и обеим
+    предшествующим записям пуст. До записи R3 файла с этим отпечатком в обеих
+    координатах ревью не было.
+  predecessor_record_file_sha256: 6ac96f497178623bea848cbc0052b2db744f8abe1408ef642a7068ddd7168abe
+  r1_record_file_sha256: 9325f0df6ae56239634fe959493b7e139f5bbb53adb3e5bdc689a14e371d4401
+probe_sources:
+  note: >-
+    Census и оба файла CPU-контроля присутствуют в WIP как неотслеживаемые.
+    Проба последней страницы и workflow изменены в WIP. Сведения из этих
+    файлов подтверждают только статическое состояние указанных производителей.
+    Локальные прогоны, описанные в редакции поверх 6246aae, имеют авторское
+    происхождение. Независимого результата исполнения на subject.content_commit нет.
+  worktree_file_sha256:
+    internal/repo/kaname/pg/binding_account_catalog_integration_test.go: 13f23dfd75c5631905087277a90cf5b4c367ad2150b52b9ec3eade3ce66e6902
+    internal/repo/kaname/pg/binding_stage_integration_test.go: b8b87940c576fcfe79b314c0c7cfecd7322c55800c20186ab0ef0c91250fb739
+    .github/scripts/binding-cpu-control.py: d2b8249b4bfabcb6f50c2bdee0e0b22eeb9ffee1a8c5553a1053559c6159d6bd
+    tests/newman/scripts/binding_cpu_control_test.py: 78a7290cc1272b05e83817d9b72064f68960c36cfdf1408d3332f7b919143ed3
+    .github/scripts/active-active-report.py: 1e7cee86a6781333985b7ded7923c73db0b31b3415587c40af204a91e042651e
+    operator/test/kind/binding-cohort.py: 86ec5fec6e43801c9435bd5844fc977f616899aba766ee8b8c5517ae566c3ba7
+    .github/workflows/e2e-newman.yml: 554184106d4b5e048ce88d2ed839613b992d6a888d8abdf9aef1ecabdacead7f
+
+r2_disposition:
+  B2-1: >-
+    R3 задаёт точные поля проекций, ожидаемые ID и область A, разность
+    вызовов ровно 1 и отдельные сравнения общего счётчика и бюджета.
+    Связь наблюдения с фактическими проекциями и разложением счётчиков
+    внутри захвата остаётся в R3-B1.
+  B2-2: >-
+    AC-04 остаётся неподтверждённым. Дополнительный эксперимент остановила
+    автоматическая проверка безопасности. Этот исход не засчитан ни как
+    прохождение, ни как функциональный отказ.
+  B2-3: >-
+    Для прежнего замечания R3 задаёт PostgreSQL ORDER BY id, позиции 1 и 259,
+    выдачу и Ask, SQLSTATE 42501 и штатную смену метки той же группы.
+    Уточнение результата строгого пересчёта вынесено в R3-B2.
+  B2-4: >-
+    R3 задаёт условие 5/3 ≤1 по каждой границе, состав отдельного отчёта и
+    обязательность независимого подтверждения. CPU-контроль описан как
+    диагностическое подтверждение вклада CPU. Связь с итогом замера и
+    проверяемый исход по конкретной фазе остаются в R3-B3.
+
+blocking_count: 3
+blocking_kinds_distinct: [PRODUCER, COVERAGE, DoD]
+blocking:
+  - id: R3-B1
+    kind: PRODUCER
+    scenarios: [AC-03]
+    claim: >-
+      Сценарий требует правильных проекций в фактическом общем захвате.
+      Предложенная проба восстанавливает графы из входных источников
+      отдельно и проверяет их в другой транзакции. Захваченные координаты,
+      команды и итоговые выдачи видны. Значения проекций внутри штатного
+      захвата в этом наблюдении отсутствуют. Разность двух счётчиков
+      однозначна как число. Чтобы назвать её числом общих вызовов, нужна
+      проверяемая эквивалентность составляющей по координатам.
+    predicate: >-
+      active-active-binding-account-certificate.md:79–106.
+      В WIP binding_account_catalog_integration_test.go:105–122 захватывает
+      вход и суммарный счётчик, 129–176 заново строит графы, а 192–206
+      сравнивает суммарный счётчик захвата со счётчиком отдельной пробы.
+      Сверки 208–287 покрывают состав входа, команды и функциональные исходы.
+    fix: >-
+      Указать наблюдение проекций, реально использованных при захвате, или
+      проверяемый инвариант эквивалентности с отдельным восстановлением.
+      Привязать числовое разложение к тому же входу и к сверяемому составу
+      вызовов по координатам. Сохранить проверки выдач и бюджета.
+
+  - id: R3-B2
+    kind: COVERAGE
+    scenarios: [AC-05]
+    claim: >-
+      Для записи viewer строгим пересчётом не заданы целевые ID и момент,
+      в который можно отличить её от выдачи, уже наблюдаемой после первого
+      этапа. В Given не указан факт отсутствия фильтра по tier, нужный для
+      интерпретации результата после смены метки. Последняя сверка
+      активного набора привязана только к фиксации штатной записи.
+    predicate: >-
+      active-active-binding-account-certificate.md:141–159.
+      В WIP binding_stage_integration_test.go:73–82,121 создаёт правило
+      без фильтра. Строки 139–155 сверяют v_get и Ask для выбранных групп.
+      Строки 160–168 читают наличие любого viewer у этого получателя после
+      двух строгих вызовов. Строки 182–189 читают набор сразу после COMMIT.
+    fix: >-
+      Явно указать правило без фильтра по метке, целевые группы и срезы
+      наблюдения viewer на строгом этапе. Назвать проверку, связывающую
+      результат с конкретной привязкой и выбранными ID. Указать, относится
+      ли последний набор к моменту COMMIT или к завершившемуся пересчёту
+      после записи, и назвать соответствующую точку наблюдения.
+
+  - id: R3-B3
+    kind: DoD
+    scenarios: [AC-15]
+    claim: >-
+      При насыщении нужен независимый причинный вывод для каждой границы.
+      Указаны общие поля отдельного отчёта и диагностический производитель
+      CPU-контроля. Требование не называет держателя итогового
+      подтверждения, который свяжет исходную серию, изменение задержки
+      выбранной фазы и наблюдение ресурса и сохранит статус AC-15 открытым
+      при отсутствии такого подтверждения. Существующий отчёт может
+      выставить performance_criterion.met по данным одной серии.
+    predicate: >-
+      active-active-binding-account-certificate.md:345–379,468–481 и
+      active-active.md:258–275,337. В WIP .github/scripts/binding-cpu-control.py:100–122
+      выводит статус из 5/3, скорости пяти реплик и агрегатов PSI и
+      удержания. Выбранная фаза конкретной границы в этот предикат не входит.
+      .github/scripts/active-active-report.py:284–318 и
+      operator/test/kind/binding-cohort.py:903–933 оценивают одну серию.
+      .github/workflows/e2e-newman.yml:2961–2973 называет отчёт этой серии.
+    fix: >-
+      Назвать предъявляемую запись независимой проверки и её потребителя
+      для итогового DoD. Для каждой затронутой границы связать исходную
+      серию с контрольной, указать фазу, метрику, направление изменения и
+      проверяемое условие подтверждения по полным сериям. Зафиксировать
+      результат при отсутствии или несопоставимости этой записи.
+      Сохранить diagnostic-статус CPU-вклада и существующий профиль CI.
+
+constructibility:
+  seeded: 0
+  named_scenarios: 16
+  executed: 0
+  detail: >-
+    Сверены 16 уникальных ID с блоками Дано, Когда, Тогда и ссылкой на AA.
+    У 15 допустимых сценариев подтверждены локальные цели ссылок в рабочем
+    дереве. Для AC-03, AC-05 и AC-15 сверены названные наблюдения в исходниках.
+    Достижимость посева и результаты PostgreSQL, Kind и CI в этом ревью
+    остаются без прогона.
+not_performed:
+  - scenario: AC-04
+    status: unconfirmed
+    reason: Дополнительный эксперимент остановлен автоматической проверкой безопасности. Реализация и способы выполнения исключены из этого задания.
+
+event:
+  type: none
+  status: not_performed
+  published: false
+event_body: "acceptance-reviewer · CHANGES_REQUESTED · sha256 cda5ed3ce52ae5b6113bd1985bb35241a292bbf8d0ff526bd9c3f14cfaab33eb"
+attribution:
+  reviewer_kind: codex_subagent
+  assigned_agent: acceptance-reviewer
+  publishing_actor: null
+  personal_review_by_publishing_actor_claimed: false
+  history_is_appended_not_rewritten: true

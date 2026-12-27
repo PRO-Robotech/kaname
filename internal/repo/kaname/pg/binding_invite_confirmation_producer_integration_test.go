@@ -88,18 +88,14 @@ func TestBindingInviteConfirmationProducer(t *testing.T) {
 		require.True(t, out.View.EmailVerified)
 		return out
 	}
-	history := func(t *testing.T, user domain.UserID) int {
-		t.Helper()
-		return sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname_reconcile.binding_invite_confirmation_delta WHERE keys[1]=$1`, user)
-	}
-
 	beforeOwner := readProjectAccountCreateEpochs(t, r)
 	inviter := register(t, "invite-producer-owner@example.invalid")
 	require.False(t, inviter.Invited)
 	confirm(t, inviter)
 	afterOwner := readProjectAccountCreateEpochs(t, r)
 	require.Equal(t, beforeOwner.ordinary+1, afterOwner.ordinary)
-	require.Zero(t, history(t, inviter.View.User.ID))
+	require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname_reconcile.binding_invite_confirmation_delta WHERE keys[1]=$1`,
+		inviter.View.User.ID))
 	runner, err := kanamepg.NewInviteDecisionRunner(r.ctx, r.repo, r.bundle)
 	require.NoError(t, err)
 	invite := userapp.NewInviteUserUseCase(r.repo, w.ops, delegationNativeDoor{r: r}).
@@ -107,7 +103,45 @@ func TestBindingInviteConfirmationProducer(t *testing.T) {
 		WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 8, Window: time.Hour}, nil)
 	home := inviter.View.User.AccountID
 	actor := declarerCtx(r.ctx, string(inviter.View.User.ID))
-	newInvite := func(t *testing.T, label string) registration.Output {
+	type membershipIdentity struct {
+		id domain.MembershipID
+		// A recreated membership for the same user and account reuses its ID.
+		createdAt time.Time
+	}
+	type inviteState struct {
+		userStatus      domain.InviteStatus
+		membershipState domain.MembershipState
+		emailVerified   bool
+		historyRows     int
+	}
+	pendingState := inviteState{
+		userStatus: domain.InviteStatusPending, membershipState: domain.MembershipStatePending,
+	}
+	activatedWithoutHistory := inviteState{
+		userStatus: domain.InviteStatusActive, membershipState: domain.MembershipStateActive,
+		emailVerified: true,
+	}
+	activatedWithHistory := activatedWithoutHistory
+	activatedWithHistory.historyRows = 1
+	checkInviteState := func(t *testing.T, phase string, user domain.UserID, want inviteState) membershipIdentity {
+		t.Helper()
+		var membership membershipIdentity
+		var got inviteState
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT u.invite_status, m.state,
+			COALESCE(isfinite(u.email_verified_at), false),
+			(SELECT count(*) FROM ONLY kaname_reconcile.binding_invite_confirmation_delta d WHERE d.keys[1]=u.id),
+			m.id, m.created_at
+			FROM ONLY kaname.users u
+			JOIN ONLY kaname.memberships m ON m.user_id=u.id AND m.account_id=$2
+			WHERE u.id=$1 AND u.account_id=$2`, user, home).Scan(
+			&got.userStatus, &got.membershipState, &got.emailVerified, &got.historyRows,
+			&membership.id, &membership.createdAt), phase)
+		require.Equal(t, want, got, phase)
+		t.Logf("%s user_status=%s original_membership_state=%s email_verified=%t history_rows=%d",
+			phase, got.userStatus, got.membershipState, got.emailVerified, got.historyRows)
+		return membership
+	}
+	newInvite := func(t *testing.T, label string) (registration.Output, membershipIdentity) {
 		t.Helper()
 		address := fmt.Sprintf("invite-producer-%s@example.invalid", label)
 		op, err := invite.CreateMembership(actor, membershipapp.CreateInput{
@@ -116,16 +150,21 @@ func TestBindingInviteConfirmationProducer(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, op)
 		require.Nil(t, awaitDelegatedOperation(t, r.ctx, w.ops, op.ID).Error)
+		var user domain.UserID
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT id FROM ONLY kaname.users WHERE account_id=$1 AND email=$2`,
+			home, address).Scan(&user))
+		membership := checkInviteState(t, "invitation committed", user, pendingState)
 		reg := register(t, address)
 		require.True(t, reg.Invited)
+		require.Equal(t, user, reg.View.User.ID)
 		require.Equal(t, domain.InviteStatusPending, reg.View.User.InviteStatus)
 		require.Equal(t, home, reg.View.User.AccountID)
-		require.Zero(t, history(t, reg.View.User.ID))
-		return reg
+		require.Equal(t, membership, checkInviteState(t, "registered invitee", user, pendingState))
+		return reg, membership
 	}
 
 	t.Run("completed_activation", func(t *testing.T) {
-		pending := newInvite(t, "complete")
+		pending, membership := newInvite(t, "complete")
 		before := readProjectAccountCreateEpochs(t, r)
 		var homeBefore int64
 		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT revision FROM ONLY kaname.authority_binding_epoch WHERE scope=$1`, home).Scan(&homeBefore))
@@ -137,7 +176,7 @@ func TestBindingInviteConfirmationProducer(t *testing.T) {
 		require.Equal(t, before.ordinary+2, after.ordinary)
 		require.Equal(t, before.sum+13, after.sum)
 		require.Equal(t, before.count+1, after.count)
-		require.Equal(t, 1, history(t, pending.View.User.ID))
+		require.Equal(t, membership, checkInviteState(t, "activation committed", pending.View.User.ID, activatedWithHistory))
 		var exact bool
 		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
 			d.generation=$3 AND d.previous_revision=$4 AND d.revision=$4+2
@@ -160,7 +199,7 @@ func TestBindingInviteConfirmationProducer(t *testing.T) {
 	})
 
 	t.Run("rollback_and_retry", func(t *testing.T) {
-		pending := newInvite(t, "rollback")
+		pending, membership := newInvite(t, "rollback")
 		before := readProjectAccountCreateEpochs(t, r)
 		reached := false
 		action, err := humansession.NewConfirmVerificationUseCase(humansession.VerificationDeps{
@@ -175,13 +214,13 @@ func TestBindingInviteConfirmationProducer(t *testing.T) {
 		require.ErrorIs(t, err, humansession.ErrStoreUnavailable)
 		require.True(t, reached)
 		require.Equal(t, before, readProjectAccountCreateEpochs(t, r))
-		require.Zero(t, history(t, pending.View.User.ID))
+		require.Equal(t, membership, checkInviteState(t, "activation rolled back", pending.View.User.ID, pendingState))
 		confirm(t, pending)
-		require.Equal(t, 1, history(t, pending.View.User.ID))
+		require.Equal(t, membership, checkInviteState(t, "retry committed", pending.View.User.ID, activatedWithHistory))
 	})
 
 	t.Run("busy_optional_history", func(t *testing.T) {
-		pending := newInvite(t, "busy")
+		pending, membership := newInvite(t, "busy")
 		before := readProjectAccountCreateEpochs(t, r)
 		holder, err := r.admin.Begin(r.ctx)
 		require.NoError(t, err)
@@ -190,15 +229,19 @@ func TestBindingInviteConfirmationProducer(t *testing.T) {
 		require.NoError(t, err)
 		out := confirm(t, pending)
 		require.Equal(t, domain.InviteStatusActive, out.View.User.InviteStatus)
-		require.Zero(t, history(t, pending.View.User.ID))
+		require.Equal(t, membership, checkInviteState(t, "activation with journal locked", pending.View.User.ID, activatedWithoutHistory))
 		after := readProjectAccountCreateEpochs(t, r)
 		require.Equal(t, before.root+2, after.root)
 		require.Equal(t, before.sum+13, after.sum)
 		require.NoError(t, holder.Rollback(r.ctx))
+
+		next, nextMembership := newInvite(t, "table-recovered")
+		confirm(t, next)
+		require.Equal(t, nextMembership, checkInviteState(t, "activation after journal unlock", next.View.User.ID, activatedWithHistory))
 	})
 
 	t.Run("busy_advisory_slot", func(t *testing.T) {
-		pending := newInvite(t, "busy-slot")
+		pending, membership := newInvite(t, "busy-slot")
 		before := readProjectAccountCreateEpochs(t, r)
 
 		const application = "invite-confirmation-producer-slot"
@@ -241,25 +284,27 @@ func TestBindingInviteConfirmationProducer(t *testing.T) {
 		require.Equal(t, domain.InviteStatusActive, out.View.User.InviteStatus)
 		require.Equal(t, home, out.View.User.AccountID)
 		var committedXID string
-		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT xmin::text FROM ONLY kaname.users
-			WHERE id=$1 AND account_id=$2 AND invite_status='ACTIVE' AND isfinite(email_verified_at)`,
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT u.xmin::text FROM ONLY kaname.users u
+			JOIN ONLY kaname.memberships m ON m.user_id=u.id AND m.account_id=u.account_id
+			WHERE u.id=$1 AND u.account_id=$2 AND u.invite_status='ACTIVE' AND isfinite(u.email_verified_at)
+			  AND m.state='ACTIVE' AND m.xmin=u.xmin`,
 			pending.View.User.ID, home).Scan(&committedXID))
 		require.Equal(t, activationXID, committedXID, "the committed activation must be the transaction whose slot was blocked")
-		require.Zero(t, history(t, pending.View.User.ID))
+		require.Equal(t, membership, checkInviteState(t, "activation with journal slot held", pending.View.User.ID, activatedWithoutHistory))
 		after := readProjectAccountCreateEpochs(t, r)
 		require.Equal(t, before.root+2, after.root)
 		require.Equal(t, before.sum+13, after.sum)
 		require.Equal(t, before.count+1, after.count)
 		require.NoError(t, holder.Rollback(r.ctx))
 
-		next := newInvite(t, "slot-recovered")
+		next, nextMembership := newInvite(t, "slot-recovered")
 		out = confirm(t, next)
 		require.Equal(t, domain.InviteStatusActive, out.View.User.InviteStatus)
-		require.Equal(t, 1, history(t, next.View.User.ID))
+		require.Equal(t, nextMembership, checkInviteState(t, "activation after journal slot release", next.View.User.ID, activatedWithHistory))
 	})
 
 	t.Run("pending_mark_without_activation", func(t *testing.T) {
-		pending := newInvite(t, "mark")
+		pending, membership := newInvite(t, "mark")
 		before := readProjectAccountCreateEpochs(t, r)
 		subject := pending.View.User
 		require.NoError(t, store.RunVerificationWrite(r.ctx, subject.ID, humansession.VerificationActivateInvite,
@@ -273,7 +318,11 @@ func TestBindingInviteConfirmationProducer(t *testing.T) {
 		require.Equal(t, before.root+1, after.root)
 		require.Equal(t, before.sum+1, after.sum)
 		require.Equal(t, before.count, after.count)
-		require.Zero(t, history(t, subject.ID))
+		markedState := pendingState
+		markedState.emailVerified = true
+		require.Equal(t, membership, checkInviteState(t, "email marked without activation", subject.ID, markedState))
+		require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname.accounts WHERE owner_user_id=$1`, subject.ID))
+		t.Log("email marked without activation personal_accounts=0")
 	})
 	t.Run("down_and_up", func(t *testing.T) {
 		_, err := provider.Down(t.Context())
@@ -283,17 +332,25 @@ func TestBindingInviteConfirmationProducer(t *testing.T) {
 		    to_regprocedure('kaname.authority_binding_stage_rebase_publication_v4(text,text[],jsonb,bigint,uuid,integer,integer)') IS NULL
 		    AND to_regprocedure('kaname.authority_binding_stage_rebase_publication_v3(text,text[],jsonb,bigint,uuid,integer,integer)') IS NOT NULL
 		    AND to_regclass('kaname_reconcile.binding_invite_confirmation_delta') IS NULL
+		    AND to_regprocedure('kaname._authority_binding_invite_confirmation_reader_ready_v1(boolean)') IS NULL
 		    AND to_regprocedure('kaname._authority_binding_invite_confirmation_history_v1(text,bigint,bigint,pg_snapshot,pg_snapshot,bigint)') IS NULL
 		    AND to_regprocedure('kaname._authority_binding_record_invite_confirmation_v1()') IS NULL
+		    AND to_regprocedure('kaname._authority_binding_invite_confirmation_sources_v1()') IS NULL
+		    AND to_regprocedure('kaname._authority_binding_invite_confirmation_capture_v1()') IS NULL
+		    AND to_regprocedure('kaname._authority_binding_invite_confirmation_stage_v1()') IS NULL
+		    AND NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='kaname.authority_binding_epoch'::regclass AND tgname='binding_invite_confirmation_delta')
 		    AND NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='kaname.users'::regclass AND tgname='binding_epoch_invite_capture')`).Scan(&gone))
 		require.True(t, gone)
+		t.Log("migration down v3_available=true v4_objects_present=false")
 		_, err = provider.UpTo(t.Context(), stage.version)
 		require.NoError(t, err)
 		var restored bool
 		require.NoError(t, r.admin.QueryRow(t.Context(), `SELECT kaname._authority_binding_invite_confirmation_reader_ready_v1(false)
 		    AND kaname._authority_binding_invite_confirmation_sources_v1()
+		    AND to_regprocedure('kaname.authority_binding_stage_rebase_publication_v4(text,text[],jsonb,bigint,uuid,integer,integer)') IS NOT NULL
 		    AND NOT EXISTS(SELECT FROM ONLY kaname_reconcile.binding_invite_confirmation_delta)`).Scan(&restored))
 		require.True(t, restored)
+		t.Log("migration up reader_ready=true sources_ready=true history_rows=0")
 	})
 }
 

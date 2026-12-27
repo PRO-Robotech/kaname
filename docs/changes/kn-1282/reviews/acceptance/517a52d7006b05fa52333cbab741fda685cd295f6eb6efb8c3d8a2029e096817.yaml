@@ -1,0 +1,148 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-binding-invite-confirmation.md
+  sha256: 517a52d7006b05fa52333cbab741fda685cd295f6eb6efb8c3d8a2029e096817
+  revision: 3
+  static_status: DRAFT
+  static_status_note: Статическая форма DRAFT сохранена. Вердикт относится к этому SHA-256.
+  base_commit: 3feff6cdfeea53af3a005cd25c7de0e323aec667
+  content_commit: 3feff6cdfeea53af3a005cd25c7de0e323aec667
+  branch: "1282"
+  checkout: detached
+  task: PRO-Robotech/kaname#1287
+  related_tasks: [PRO-Robotech/kaname#1262, PRO-Robotech/kaname#1282]
+  round: 3
+  lines: 351
+  predecessor_record: docs/changes/kn-1282/reviews/acceptance/f70958fb472a23d8d453f4514fc974dff334789d9d222a972196a5348f56b56a.yaml
+  predecessor_subject_sha256: f70958fb472a23d8d453f4514fc974dff334789d9d222a972196a5348f56b56a
+  first_round_record: docs/specs/reviews/active-active-binding-invite-confirmation/f95f516cf1000eb25715d3ea28c2ff986bf8e1b8b9674bba13a3bb4f0c6f4048.yaml
+  publication_mode: courier_of_agent_verdict
+  fingerprint_predicate: >-
+    SHA-256 рабочего файла и git show HEAD:документ совпал с subject.sha256.
+    HEAD совпал с subject.content_commit. Для этого отпечатка создаётся новая запись.
+  round_scope: >-
+    Независимая статическая проверка изменений I06 по AA-06, agent.md и
+    замечаниям R2-B3 и R2-B4 с учётом B4 и B5 первого круга.
+    R2-B1 и R2-B2 в I05 и I07 остаются открытыми по строкам 19–24 редакции.
+    Их формулировки, реализация и выполнение в этот круг не пересматривались.
+  measurement_revisions: >-
+    Текст, архитектурное правило и записи R1/R2 взяты из detached HEAD.
+    В HEAD присутствует шаг Test the CNPG version-transition checks.
+    Именованные строки I06 snapshots complete и I06 snapshot missing видны
+    в WIP pg-invitation-test.sh. Наблюдение и сверка P8, pg_restore_p8_ready,
+    проверка маркера I06 Kind restored P8 и TestBindingRestoredP8Obligations
+    также относятся к WIP. Содержимое WIP не служит свидетельством для HEAD.
+
+verdict: CHANGES_REQUESTED
+verdict_note: >-
+  В формулировках I06 устранены пробелы R2-B3 и R2-B4.
+  Новых блокирующих замечаний к проверенным правкам нет.
+  Для всего контракта остаются открытыми R2-B1 и R2-B2.
+reviewer_role: acceptance-reviewer
+reviewer_agent: /root/aa62_invite_r3
+reviewed_at: '2026-12-27T22:40:23Z'
+
+blocking:
+  - id: R2-B1
+    kind: FORMAT
+    where: I05
+    state: retained_open_outside_scope
+    note: >-
+      Замечание перенесено из R2 по строкам 19–24 редакции 3.
+      Проверка не завершена и не входила в объём этого ревью.
+  - id: R2-B2
+    kind: DoD
+    where: I05 и I07
+    state: retained_open_outside_scope
+    note: >-
+      Замечание перенесено из R2 по строкам 19–24 редакции 3.
+      Проверка не завершена и не входила в объём этого ревью.
+
+comparison_with_round_2:
+  - id: R2-B3
+    related_r1: [B5]
+    result: addressed_in_contract
+    where: 'I06, строки 214–241, 302, 307–324 и 347–349. AA-06, строки 151–154'
+    evidence: >-
+      pg-restore-p8-observe.sql получает до первой вставки в очередь все ACTIVE
+      ID из восстановленной access_bindings и ожидаемые поколения
+      coalesce(requested, 0) + 1 из исходного состояния очереди.
+      pg-restore-p8-check.sql сверяет непустой точный набор пар с планом,
+      переписью и отчётом одного нового pass_id, converged и квитанцию
+      для каждой пары в той же транзакции. Уменьшение набора вместе со
+      счётчиками, подмена ID или поколения, отсутствующая или старая квитанция
+      и старый отчёт проверяются на том же снимке с полным случаем как
+      положительным контролем. pg_restore_p8_ready должен дать verified
+      до приглашения C07. В check-phases.py test требуется один I06 Kind
+      restored P8 на проверяемом SHA с expected = planned = converged =
+      witnessed > 0, deferred = failed = 0 и controls = 6. В keys названы
+      TestBindingRestoredP8Obligations и подслучаи self-consistent_smaller_pass,
+      wrong_planned_generation и missing_receipt.
+    separate_ack: >-
+      После активации pg_project_readers и pg-project-ack.sql сверяют новую
+      заявку по каждой паре ID и поколения с одной завершённой попыткой
+      и её наблюдением на восстановленном pod. Запрошенное поколение
+      покрывает квитанция отдельного обхода очереди v4. Этот результат и
+      свидетельство P8 требуются каждый на своём этапе.
+  - id: R2-B4
+    related_r1: [B4, B5]
+    result: addressed_in_contract
+    where: 'I06, строки 178–189, 302, 346 и 348'
+    evidence: >-
+      pg-invitation-test.sh назван держателем четырёх исходов на одной
+      фикстуре в шаге Test the CNPG version-transition checks.
+      Полный комплект даёт I06 snapshots complete down_calls=4 migrations=195.
+      Каждый из confirmation, certificate и previous-certificate отдельно
+      исключается и требует отказа, I06 snapshot missing с именем,
+      down_calls=0, migrations=199 и history=unchanged. Для всех четырёх
+      проверяется код возврата. Kind cnpg сохраняет отдельные критерии
+      mixed-version и invitation-upgrade для реального перехода.
+
+summary:
+  reviewed_scenario_ids: [I06]
+  blocking: 2
+  blocking_kinds: [FORMAT, DoD]
+  blocking_new_in_scope: 0
+  producer_gaps: []
+  constructibility: >-
+    В контракте названы фикстура восстановленного аккаунта C07 в external
+    и фикстура перехода cnpg через 198 и 199. Собственного посева не было.
+    Сходимость, построение состояний и результаты контрольных прогонов
+    на проверяемом SHA остаются неподтверждёнными.
+  runtime_executed: 0
+  fixture_seeded: 0
+
+route_signs:
+  proto: false
+  schema: true
+  public_rpc: true
+  ui: false
+  new_domain: false
+  security_surface: true
+  note: >-
+    Изменения формулируют свидетельства перехода схемы и восстановления.
+    Анализ ограничен контрактом приёмки I06.
+
+effective_approval:
+  issued: false
+  ban1_lifted: false
+  reason: Два замечания R2 остаются открытыми. Проверен текст I06 без исполнения.
+
+event_body: "acceptance-reviewer · CHANGES_REQUESTED · sha256 517a52d7006b05fa52333cbab741fda685cd295f6eb6efb8c3d8a2029e096817"
+event:
+  type: issue_comment
+  target: PRO-Robotech/kaname#1287
+  status: not_performed
+  published: false
+  subject_sha256: 517a52d7006b05fa52333cbab741fda685cd295f6eb6efb8c3d8a2029e096817
+  subject_revision_commit: 3feff6cdfeea53af3a005cd25c7de0e323aec667
+  verdict: CHANGES_REQUESTED
+  publication_mode: courier_of_agent_verdict
+
+attribution:
+  reviewer_kind: codex_agent
+  assigned_agent: acceptance-reviewer
+  publishing_actor: null
+  publication_mode: courier_of_agent_verdict
