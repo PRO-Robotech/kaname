@@ -177,7 +177,7 @@ EXPECTED_SUBTESTS = {
     "TestInvitationDeliveryMigrationRoundTrip": ("uncommitted-up", "up", "down", "up-again"),
     "TestInvitationDeliveryEnrolledTransition": (
         "previous-commands", "up-waits", "current-commands", "down-busy",
-        "down-restores-readiness", "up-again",
+        "down-restores-readiness", "down-invitee-project", "up-again",
     ),
     "TestInvitationDeliveryMigrationRefusesDrift": paths(
         ("up", "down"),

@@ -99,13 +99,14 @@ class InvitationCasesTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {
             "package": gate.PACKAGE,
             "status": "pass",
-            "expected": 213,
-            "passed": 213,
+            "expected": 214,
+            "passed": 214,
             "cases": sorted(gate.EXPECTED_CASES),
         })
 
     def test_missing_top_level_or_nested_case_is_rejected(self):
         for test in (STANDALONE, NESTED, "TestEnrolledPersonalVerificationQueueScope/request_verification",
+                     "TestInvitationDeliveryEnrolledTransition/down-invitee-project",
                      "TestEnrolledPersonalVerificationQueueScope/recovery_with_no_address_match/audit_outbox"):
             with self.subTest(test=test), self.assertRaisesRegex(gate.VerificationError, test):
                 self.verify_events(record for record in self.events if record.get("Test") != test)
@@ -204,7 +205,7 @@ class InvitationCasesTest(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(json.loads(result.stdout), {
             "package": gate.PACKAGE,
-            "expected": 213,
+            "expected": 214,
             "status": "fail",
             "error": "; ".join((
                 f"line 8: {prepared} reported fail [site={TICKET_FILE}:55 (prepare-ticket), "

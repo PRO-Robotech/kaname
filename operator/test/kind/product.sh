@@ -521,10 +521,18 @@ source "$fixtures/port-forward.sh"
 
 product_tests() (
   local mailbox edge edge_port login response
+  local edge_env="$work/edge-environment.json" probe_dir
   forwards=()
   trap cleanup_forwards EXIT
   assert_kind_context
   assert_provenance
+  # The restore and signing probes use the original creator. A later TLS
+  # or credential check registers another user and owns only its own file.
+  if [[ ${1:-} == edge-only ]]; then
+    probe_dir=$(mktemp -d "$work/edge-only.XXXXXXXX") || return
+    edge_env="$probe_dir/environment.json"
+    trap 'cleanup_forwards; rm -f -- "$edge_env"; rmdir -- "$probe_dir"' EXIT
+  fi
   mkdir -p "$work/pki"
   public_bundle > "$work/pki/ca.crt"
   kn get secret kaname-ci-edge-client -o 'jsonpath={.data.tls\.crt}' | base64 -d > "$work/pki/edge.crt"
@@ -537,7 +545,7 @@ product_tests() (
   KANAME_STAND_LANE_PASSWORD=$(openssl rand -hex 32)
   export KANAME_STAND_LANE_EMAIL KANAME_STAND_LANE_PASSWORD
   python3 "$repo/tests/authz-fixtures/seed_login_lane.py" \
-    --base-url "$edge" --pki "$work/pki" --mailbox-url "$mailbox" --env-file "$work/edge-environment.json"
+    --base-url "$edge" --pki "$work/pki" --mailbox-url "$mailbox" --env-file "$edge_env"
   PYTHONDONTWRITEBYTECODE=1 python3 "$fixtures/owner-session.py" --base-url "$edge" --ca "$work/pki/ca.crt"
   response=$(curl -sS --max-time 10 --cacert "$work/pki/ca.crt" -o /dev/null -w '%{http_code}' \
     --noproxy kaname.example.test --resolve "kaname.example.test:$edge_port:127.0.0.1" \

@@ -45,6 +45,7 @@ jobs:
       - name: Test the CNPG version-transition checks
         run: |
           bash operator/test/kind/port-forward-test.sh
+          bash operator/test/kind/product-environment-test.sh
           bash operator/test/kind/pg-mixed-test.sh
           bash operator/test/kind/pg-legacy-test.sh
           bash operator/test/kind/pg-invitation-test.sh

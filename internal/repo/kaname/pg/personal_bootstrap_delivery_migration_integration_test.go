@@ -231,7 +231,7 @@ func TestInvitationDeliveryEnrolledTransition(t *testing.T) {
 		t.Skip("requires PostgreSQL 16")
 	}
 	prior, stage := invitationDeliveryVersions(t)
-	var invited [4]domain.User
+	var invited [5]domain.User
 	var owner string
 	var account domain.Account
 	w, seat, seatPool := personalBootstrapTestRig(t, "active", false, func(r protocolRig, admin *kanamepg.Repository) {
@@ -357,6 +357,33 @@ func TestInvitationDeliveryEnrolledTransition(t *testing.T) {
 		_, err := provider.Down(t.Context())
 		require.NoError(t, err)
 		check(t, 0)
+	}) {
+		return
+	}
+	if !t.Run("down-invitee-project", func(t *testing.T) {
+		// Match the mixed-version Kind journey. After Down the actor is a
+		// newly confirmed invitee creating a project in their personal account.
+		r := bindingFunctionalRequestRig(t, r, t.Context())
+		user := invited[4]
+		verify := preparePersonalDeliveryCeremony(t, r, seat, user, "verification")
+		view, _, err := verify(r.ctx)
+		require.NoError(t, err)
+		require.Equal(t, user.ID, view.User.ID)
+		w := sevenCRUDPublicWorld{r: r, ctx: r.ctx, actor: string(user.ID)}
+		requirePersonalDeliveryActivation(t, w, user.ID, owner)
+		var personal domain.AccountID
+		require.NoError(t, r.admin.QueryRow(r.ctx,
+			`SELECT id FROM kaname.accounts WHERE owner_user_id=$1`, user.ID).Scan(&personal))
+		projects, err := kanamepg.NewStagedProjectCreation(r.ctx, r.repo, seat, r.bundle)
+		require.NoError(t, err)
+		actor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(user.ID)}
+		target := domain.Project{ID: domain.ProjectID(ids.NewID(domain.PrefixProject)), AccountID: personal, Name: "delivery-after-down"}
+		result, err := projects.CreateProject(declarerCtx(r.ctx, w.actor), target, actor)
+		require.NoError(t, err)
+		require.Equal(t, target.ID, result.ID)
+		require.Equal(t, 1, sevenCRUDCount(t, w,
+			`SELECT count(*) FROM kaname.projects WHERE account_id=$1 AND name=$2 AND id=$3`, personal, target.Name, target.ID))
+		sevenCRUDCommitted(t, w, "iam.project.created", "project", "iam.project", string(target.ID))
 	}) {
 		return
 	}
