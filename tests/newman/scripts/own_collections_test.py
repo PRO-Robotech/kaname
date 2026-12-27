@@ -192,6 +192,12 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     boundary = registration["run"].split("boundary=(", 1)[1]
     for name in ("TestForceLogoutRespectsLoginMomentAcrossTheSessionLock",
                  "TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry",
+                 "TestLogoutVersusForceLogout_KN_SER_05_1_LogoutFirstKeepsItsReasonAndMoment",
+                 "TestLogoutVersusForceLogout_KN_SER_05_2_ForceLogoutFirstLeavesLogoutNothingToWrite",
+                 "TestLogoutVersusForceLogout_KN_SER_05_3_ContestedRoundsAgreeWithTheRecord",
+                 "TestLogoutVersusForceLogout_KN_SER_05_4_ForceLogoutBetweenResolveAndWriteWins",
+                 "TestLogout_KN_SER_03_OwnLogoutStillWritesLogout",
+                 "TestHumanSessionRepo_F3_21_EndOtherSessionsKeepsTheCurrent",
                  "TestIntegration_ForceLogoutRevokesTheMintedTokenAtPresentation",
                  "TestIntegration_ConcurrentForceLogoutsEndEachSessionOnce",
                  "TestForceLogout_GatewayRequiresLevelTwoBeforeWriting",
@@ -822,7 +828,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert 'METHOD = "kaname.cloud.iam.v1.InternalIAMService/ForceLogout"' in force_logout
     assert 'for lower_acr in ("", "1"):' in force_logout
     assert force_logout.index("force_logout(c, operator, operator_session, target, test_acr=lower_acr)") < force_logout.index(
-        "identifier, actor = force_logout(c, operator, operator_session, target)")
+        "pool.submit(force_logout, c, operator, operator_session, target)")
+    assert 'overlap = load_sibling("session-overlap")' in driver
+    assert force_logout.index("barrier.wait_for_writer(write)") < force_logout.index("during_cookie = password_login(")
+    assert force_logout.index("barrier.assert_waiting(write)") < force_logout.index("identifier, writer = write.result()")
+    assert '"overlap_reads_before": 3, "overlap_reads_after": 3, "overlap_live": 1' in driver
     assert "require_peer_receipt(receipt, identifier)" in force_logout
     assert 'operator_session = journey.current(' in force_logout
     assert '"step_up_denials": 2' in driver

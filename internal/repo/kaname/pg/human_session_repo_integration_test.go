@@ -186,10 +186,10 @@ func TestHumanSessionRepo_F3_15_EndingOneSessionLeavesTheOtherAndIsIdempotent(t 
 	require.NoError(t, w.Commit(ctx))
 }
 
-// TestHumanSessionRepo_F3_21_EndOtherSessionsKeepsTheCurrent — три сессии,
-// снятие прочих из средней: S1 и S3 сняты, S2 жива (Ф1-15, Ф1-65). Отрицательные
-// контроли Ф1-65 названы поимённо: реализация «одна прочая» либо «все позже
-// меняющей» краснеет здесь на S1 и на S3 соответственно.
+// TestHumanSessionRepo_F3_21_EndOtherSessionsKeepsTheCurrent — снятие прочих
+// из S2 сохраняет S2 и снимает S1, S3 и S4 (Ф1-15, Ф1-65). S1 проверяет,
+// что снимаются и сессии старше текущей, а S4 — что момент операции не служит
+// отсечкой по времени аутентификации.
 func TestHumanSessionRepo_F3_21_EndOtherSessionsKeepsTheCurrent(t *testing.T) {
 	pool := hsPool(t)
 	repo := pg.NewHumanSessionRepo(pool)
@@ -199,28 +199,38 @@ func TestHumanSessionRepo_F3_21_EndOtherSessionsKeepsTheCurrent(t *testing.T) {
 	b2 := hsIssue(t, repo, hsSession(people[0], "21b", hsBase.Add(time.Minute)))
 	b3 := hsIssue(t, repo, hsSession(people[0], "21c", hsBase.Add(2*time.Minute)))
 
+	endAt := hsBase.Add(time.Hour)
+	b4 := hsIssue(t, repo, hsSession(people[0], "21d", endAt.Add(time.Minute)))
+	now := hsBase.Add(2 * time.Hour)
+	later, before := hsResolve(t, repo, b4, now)
+	require.Equal(t, humansession.SessionFound, before, "S4 жива до снятия")
+	require.True(t, later.Session.AuthenticatedAt.After(endAt), "S4 аутентифицирована позже момента снятия")
+
 	w, err := repo.Writer(ctx)
 	require.NoError(t, err)
-	n, err := w.EndOtherSessions(ctx, people[0], "hss-21b", hsBase.Add(time.Hour), domain.RevokeReasonPasswordChange)
+	defer func() { _ = w.Rollback(ctx) }()
+	n, err := w.EndOtherSessions(ctx, people[0], "hss-21b", endAt, domain.RevokeReasonPasswordChange)
 	require.NoError(t, err)
-	require.Equal(t, 2, n, "снято ровно две прочие")
 	require.NoError(t, w.Commit(ctx))
 
-	now := hsBase.Add(2 * time.Hour)
 	_, r1 := hsResolve(t, repo, b1, now)
-	_, r2 := hsResolve(t, repo, b2, now)
+	current, r2 := hsResolve(t, repo, b2, now)
 	_, r3 := hsResolve(t, repo, b3, now)
+	_, r4 := hsResolve(t, repo, b4, now)
 	require.Equal(t, humansession.NoSessionEnded, r1, "Ф1-65: раньше меняющей — снята (контроль «все позже меняющей»)")
 	require.Equal(t, humansession.SessionFound, r2, "Ф1-15: текущая жива")
+	require.Equal(t, domain.HumanSessionID("hss-21b"), current.Session.ID)
 	require.Equal(t, humansession.NoSessionEnded, r3, "Ф1-65: позже меняющей — снята (контроль «одна прочая»)")
+	require.Equal(t, humansession.NoSessionEnded, r4, "Ф1-65: аутентификация позже момента снятия — сессия снята")
+	require.Equal(t, 3, n, "сняты ровно три прочие")
 
-	// Положительный контроль на двух сессиях: снятие прочих из одной — одна снята.
-	w, err = repo.Writer(ctx)
+	retry, err := repo.Writer(ctx)
 	require.NoError(t, err)
-	n, err = w.EndOtherSessions(ctx, people[0], "hss-21b", hsBase.Add(3*time.Hour), domain.RevokeReasonPasswordChange)
+	defer func() { _ = retry.Rollback(ctx) }()
+	n, err = retry.EndOtherSessions(ctx, people[0], "hss-21b", hsBase.Add(3*time.Hour), domain.RevokeReasonPasswordChange)
 	require.NoError(t, err)
+	require.NoError(t, retry.Commit(ctx))
 	require.Equal(t, 0, n, "снятые повторно не считаются: их уже нет")
-	require.NoError(t, w.Commit(ctx))
 }
 
 // TestHumanSessionRepo_F3_19_RotateBearerKeepsMomentAndExpiry — перевыпуск:

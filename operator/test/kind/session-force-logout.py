@@ -3,6 +3,7 @@
 
 """Check the administrative session cutoff through three live Kind replicas."""
 
+from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 import json
 from pathlib import Path
@@ -14,6 +15,7 @@ import time
 
 journey = import_module("session-journey")
 access = import_module("session-access")
+overlap = import_module("session-overlap")
 rights = import_module("binding-rights")
 require = journey.require
 
@@ -127,12 +129,11 @@ def force_logout(pod, operator, operator_session, target, *, test_acr=None):
 
 
 def snapshot(installation, target, neighbor, actor, old_sessions, neighbor_session, fresh_session=None,
-             operation=None):
+             operation=None, overlap_session=None):
     for user in (target, neighbor, actor):
         access.resource_id(user, "usr")
     sessions = (*old_sessions, neighbor_session)
-    if fresh_session is not None:
-        sessions += (fresh_session,)
+    sessions += tuple(session for session in (fresh_session, overlap_session) if session is not None)
     require(all(isinstance(session, str) and SESSION_ID.fullmatch(session) for session in sessions)
             and len(sessions) == len(set(sessions)),
             "ForceLogout requires distinct, valid session identities")
@@ -140,6 +141,7 @@ def snapshot(installation, target, neighbor, actor, old_sessions, neighbor_sessi
     require(operation is None or re.fullmatch(r"iop[a-z0-9]+", operation), "Invalid ForceLogout operation")
     operation_id_sql = f"'{operation}'" if operation is not None else "NULL"
     fresh = f"'{fresh_session}'" if fresh_session is not None else "NULL"
+    during = f"'{overlap_session}'" if overlap_session is not None else "NULL"
     return installation.query(f"""
         WITH cutoff AS (
             SELECT user_id, revoke_before, reason, revoked_by_user_id
@@ -185,6 +187,7 @@ def snapshot(installation, target, neighbor, actor, old_sessions, neighbor_sessi
                 AND ended_at_cutoff),
             'target_after_cutoff', count(*) FILTER (WHERE user_id = '{target}' AND later_live),
             'fresh_live', count(*) FILTER (WHERE user_id = '{target}' AND id = {fresh} AND later_live),
+            'overlap_live', count(*) FILTER (WHERE user_id = '{target}' AND id = {during} AND later_live),
             'neighbor_live', count(*) FILTER (WHERE user_id = '{neighbor}' AND live),
             'same_neighbor_live', count(*) FILTER (WHERE user_id = '{neighbor}'
                 AND id = '{neighbor_session}' AND live)
@@ -233,7 +236,7 @@ def run(pods, env, mailbox, installation):
         "operations": 0, "matching_operations": 0,
         "cutoffs": 0, "minted_cutoffs": 0, "matching_cutoffs": 0, "events": 0, "matching_events": 0,
         "target_live": 2, "old_live": 2, "target_ended": 0, "old_ended": 0, "target_after_cutoff": 0,
-        "fresh_live": 0, "neighbor_live": 1, "same_neighbor_live": 1,
+        "fresh_live": 0, "overlap_live": 0, "neighbor_live": 1, "same_neighbor_live": 1,
     }
     require(snapshot(installation, target, neighbor, actor, old_sessions, neighbor_session) == initial,
             "ForceLogout fixture has unexpected prior session or audit state")
@@ -244,7 +247,30 @@ def run(pods, env, mailbox, installation):
                 "Denied ForceLogout changed an operation, session, cutoff or audit event")
         denials += 1
 
-    identifier, actor = force_logout(c, operator, operator_session, target)
+    # The cutoff is sampled before operation persistence. Hold precisely
+    # this synthetic operation until a subsequent login, issuance and
+    # authorized reads have all completed. The DB proves the same writer
+    # is still waiting on both sides of the login.
+    time.sleep(max(0, refresh_window - time.monotonic()))
+    before_reads = after_reads = 0
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with overlap.hold_operation(installation, target, actor) as barrier:
+            write = pool.submit(force_logout, c, operator, operator_session, target)
+            barrier.wait_for_writer(write)
+            during_cookie = password_login(b, d, email, password, target)
+            during_session = journey.current(b, "concurrent login", during_cookie)
+            require(during_session not in {*old_sessions, neighbor_session},
+                    "Concurrent login reused a session identity")
+            during_bearer, _ = credentials(d, b, env, during_cookie)
+            require(during_bearer not in {bearer for bearer, _ in old}
+                    and journey.token_claims(during_bearer).get("sub") == target,
+                    "Concurrent login did not issue a distinct credential for the target")
+            for pod in pods:
+                project_read(pod, "concurrent login before ForceLogout commit", target_project, during_bearer)
+                before_reads += 1
+            barrier.assert_waiting(write)
+        identifier, writer = write.result()
+    require(writer == actor, "ForceLogout was not recorded for the verified operator")
     route = access.PROJECTS + "/" + target_project["id"]
     # Check both warmed bearers on every replica before the other probes.
     # Each protected-resource request must refuse on its first attempt.
@@ -255,9 +281,9 @@ def run(pods, env, mailbox, installation):
         for cookie in (first, second):
             journey.inactive(pod, "old cookie after ForceLogout", cookie)
         project_read(pod, "neighbor after ForceLogout", neighbor_project, neighbor_bearer)
-    # The four preceding exchanges share a five-per-second client limit.
-    # Pace refresh probes separately, after enforcing immediate denial above.
-    time.sleep(max(0, refresh_window - time.monotonic()))
+        project_read(pod, "concurrent login after ForceLogout commit", target_project, during_bearer)
+        after_reads += 1
+    journey.current(c, "same concurrent login after ForceLogout", during_cookie, during_session)
     journey.invalid_grant(journey.refresh(b, "first old refresh after ForceLogout", env, old[0][1]))
     journey.invalid_grant(journey.refresh(d, "second old refresh after ForceLogout", env, old[1][1]))
     journey.current(d, "neighbor session after cutoff", neighbor_cookie, neighbor_session)
@@ -268,23 +294,25 @@ def run(pods, env, mailbox, installation):
 
     fresh = password_login(d, b, email, password, target)
     fresh_session = journey.current(c, "new session after ForceLogout", fresh)
-    require(fresh_session not in {*old_sessions, neighbor_session}, "ForceLogout login reused a session identity")
+    require(fresh_session not in {*old_sessions, neighbor_session, during_session}, "ForceLogout login reused a session identity")
     bearer, _ = credentials(c, d, env, fresh)
     journey.read_identity(d, "same person signed in after ForceLogout", bearer, target, email)
     for pod in pods:
         project_read(pod, "new bearer after ForceLogout", target_project, bearer)
 
-    final = snapshot(installation, target, neighbor, actor, old_sessions, neighbor_session, fresh_session, identifier)
+    final = snapshot(installation, target, neighbor, actor, old_sessions, neighbor_session,
+                     fresh_session, identifier, during_session)
     require(final == {
         "operations": 1, "matching_operations": 1,
         "cutoffs": 1, "minted_cutoffs": 1, "matching_cutoffs": 1, "events": 1, "matching_events": 1,
-        "target_live": 1, "old_live": 0, "target_ended": 2, "old_ended": 2, "target_after_cutoff": 1,
-        "fresh_live": 1, "neighbor_live": 1, "same_neighbor_live": 1,
+        "target_live": 2, "old_live": 0, "target_ended": 2, "old_ended": 2, "target_after_cutoff": 2,
+        "fresh_live": 1, "overlap_live": 1, "neighbor_live": 1, "same_neighbor_live": 1,
     }, "ForceLogout did not persist linked cutoffs, exact session effects and one audit event")
     require(all(pod.instance_id() == instance for pod, instance in serving.items())
             and installation.ready(3) == {pod.name: pod.uid for pod in pods},
             "The ready replica set or a serving process changed during ForceLogout")
-    print("AA-08 ForceLogout verified two revoked sessions, a later login, a neighbor and one audit event",
+    print("AA-08 ForceLogout verified two revoked sessions, concurrent and later logins, a neighbor and one audit event",
           file=sys.stderr, flush=True)
     return {"writer": c.alias, "operation_reader": d.alias, "audit_events": final["events"], "step_up_denials": denials,
-            "ended_sessions": final["target_ended"], "later_sessions": final["target_after_cutoff"]}
+            "ended_sessions": final["target_ended"], "later_sessions": final["target_after_cutoff"],
+            "overlap_reads_before": before_reads, "overlap_reads_after": after_reads, "overlap_live": final["overlap_live"]}

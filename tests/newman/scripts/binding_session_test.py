@@ -4,12 +4,13 @@
 
 """Check AA-07 and AA-08 topology, API outcomes and evidence."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 from itertools import cycle
 from pathlib import Path
 import sys
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -25,7 +26,8 @@ access = active.access
 force_logout = active.force_logout
 FORCE_LOGOUT_EVIDENCE = {
     "step_up_denials": 2,
-    "writer": "C", "operation_reader": "A2", "audit_events": 1, "ended_sessions": 2, "later_sessions": 1,
+    "writer": "C", "operation_reader": "A2", "audit_events": 1, "ended_sessions": 2, "later_sessions": 2,
+    "overlap_reads_before": 3, "overlap_reads_after": 3, "overlap_live": 1,
 }
 
 
@@ -91,7 +93,7 @@ class ReceiptTest(unittest.TestCase):
         phase = report["phases"][-1]
         self.assertEqual(phase["phase"], "force_logout")
         self.assertEqual({status: sum(row["count"] for row in phase["requests"] if row["http"] == status)
-                          for status in (200, 302, 400, 401, 403)}, {200: 53, 302: 5, 400: 4, 401: 16, 403: 2})
+                          for status in (200, 302, 400, 401, 403)}, {200: 64, 302: 6, 400: 4, 401: 16, 403: 2})
         active.registration.validate_evidence(report["registration"])
         active.recovery.validate_evidence(report["recovery"])
         self.assertEqual(report["replacements"], [{"removed": "A", "replacement": "A2"},
@@ -160,6 +162,9 @@ class ReceiptTest(unittest.TestCase):
         for evidence in (None, {}, {**FORCE_LOGOUT_EVIDENCE, "ended_sessions": 0},
                          {**FORCE_LOGOUT_EVIDENCE, "step_up_denials": 1},
                          {**FORCE_LOGOUT_EVIDENCE, "audit_events": True},
+                         {**FORCE_LOGOUT_EVIDENCE, "overlap_reads_before": 2},
+                         {**FORCE_LOGOUT_EVIDENCE, "overlap_reads_after": 2},
+                         {**FORCE_LOGOUT_EVIDENCE, "overlap_live": True},
                          {**FORCE_LOGOUT_EVIDENCE, "unexpected_id": "private"}):
             receipt = self.complete()
             receipt.force_logout_evidence = evidence
@@ -199,6 +204,65 @@ class ReceiptTest(unittest.TestCase):
         receipt.access_evidence.checkpoints["two_sources"].pop("B2")
         with self.assertRaises(journey.Failed):
             receipt.finish()
+
+
+class SessionOverlapTest(unittest.TestCase):
+    def barrier(self):
+        fixture = active.overlap.OperationBarrier(Mock(), "usr" + "1" * 17, "usr" + "2" * 17)
+        fixture.holder_pid = 55
+        fixture.holder = Mock()
+        fixture.holder.poll.return_value = None
+        fixture.deadline = active.overlap.time.monotonic() + 1
+        return fixture
+
+    def test_wait_must_identify_the_same_transaction_blocked_by_the_same_holder(self):
+        original = {"pid": 56, "backend_start": "a", "xact_start": "b", "blockers": [55]}
+        for diff in (None, {}, {"pid": 57}, {"backend_start": "c"}, {"xact_start": "d"},
+                     {"blockers": [52]}, {"blockers": [55, 54]}):
+            barrier = self.barrier()
+            writer = {"holders": [55], "writers": [original], "lock_count": 2}
+            later = (dict(writer, writers=[original | diff]) if diff is not None
+                     else {"holders": [55], "writers": [], "lock_count": 1})
+            barrier.installation.query.side_effect = [writer, later]
+            future = Mock()
+            future.done.return_value = False
+            barrier.wait_for_writer(future)
+            if diff == {}:
+                barrier.assert_waiting(future)
+                future.done.return_value = True
+            with self.subTest(diff=diff), self.assertRaises(active.overlap.OverlapFailed):
+                barrier.assert_waiting(future)
+
+    def test_cleanup_on_observation_and_release_failure(self):
+        events = []
+        fixture = self.barrier()
+        fixture.installation.query.return_value = True
+        for fail_release in (True, False):
+            events.clear()
+            def release():
+                events.append("release")
+                if fail_release:
+                    raise active.overlap.OverlapFailed("release")
+
+            fixture.install = lambda: events.append("install")
+            fixture.start_holder = lambda: events.append("start")
+            fixture.release_holder = release
+            fixture.clean = lambda: events.append("clean")
+            with patch.object(active.overlap, "OperationBarrier", return_value=fixture), self.assertRaisesRegex(
+                    active.overlap.OverlapFailed, "release" if fail_release else "observe"):
+                with active.overlap.hold_operation(fixture.installation, fixture.target, fixture.actor):
+                    events.append("observe")
+                    raise active.overlap.OverlapFailed("observe")
+            self.assertEqual(events, ["install", "start", "observe", "release", "clean"])
+
+    def test_missing_lock_and_residual_schema_are_not_success(self):
+        fixture = self.barrier()
+        fixture.installation.query.side_effect = [{"holders": [], "writers": [], "lock_count": 0}, [], None, False]
+        fixture.writer = {"pid": 56, "blockers": [55]}
+        with self.assertRaises(active.overlap.OverlapFailed):
+            fixture.assert_waiting(SimpleNamespace(done=lambda: False))
+        with self.assertRaises(active.overlap.OverlapFailed):
+            fixture.clean()
 
 
 class ForceLogoutTest(unittest.TestCase):
@@ -263,14 +327,35 @@ class ForceLogoutTest(unittest.TestCase):
                 force_logout.require_step_up(reply_for_control(**control))
 
     def run_scenario(self, *, old_bearer_retained=False, neighbor_replaced=False, snapshot_changes=None,
-                     denied_changes=None):
+                     denied_changes=None, overlap_denied=None, lost_wait=False):
         operation = self.operation()
         old_bearers = {"first-access", "second-access"}
         target_project = {"id": "target-project", "accountId": "target-account"}
         neighbor_project = {"id": "neighbor-project", "accountId": "neighbor-account"}
         session_ids = {cookie: "hss-" + value * 17
-                       for cookie, value in zip(("first", "second", "neighbor", "fresh"), "1234", strict=True)}
+                       for cookie, value in zip(("first", "second", "neighbor", "fresh", "during"), "12346", strict=True)}
         revoked = False
+        waiting, release = Event(), Event()
+        overlap_reads = {False: [], True: []}
+
+        @contextmanager
+        def hold(_installation, target, actor):
+            self.assertEqual((target, actor), (self.target, self.actor))
+
+            def arrive(future):
+                self.assertTrue(waiting.wait(2))
+                self.assertFalse(future.done())
+
+            def check(future):
+                self.assertFalse(future.done())
+                self.assertEqual(overlap_reads[False], ["B2", "C", "A2"])
+                if lost_wait:
+                    raise journey.Failed("operation no longer waiting")
+
+            try:
+                yield SimpleNamespace(wait_for_writer=arrive, assert_waiting=check)
+            finally:
+                release.set()
 
         def project_or_operation(alias, method, path, bearer):
             self.assertEqual(method, "GET")
@@ -279,6 +364,10 @@ class ForceLogoutTest(unittest.TestCase):
                 return 200, self.public_receipt()
             project = neighbor_project if bearer == "neighbor-access" else target_project
             self.assertEqual(path, access.PROJECTS + "/" + project["id"])
+            if bearer == "during-access":
+                overlap_reads[revoked].append(alias)
+                if overlap_denied == (revoked, alias):
+                    return 401, {"code": 16}
             if revoked and bearer in old_bearers and not old_bearer_retained:
                 return 401, {"code": 16}
             return 200, project
@@ -309,6 +398,8 @@ class ForceLogoutTest(unittest.TestCase):
                 self.assertEqual(assurances[-1], [] if len(assurances) == 1 else ["x-kacho-token-acr: 1"])
                 return SimpleNamespace(returncode=71, stdout="", stderr=json.dumps(self.step_up()))
             self.assertEqual(assurances[-1], ["x-kacho-token-acr: 2"])
+            waiting.set()
+            self.assertTrue(release.wait(3))
             revoked = True
             return SimpleNamespace(returncode=0, stdout=json.dumps(operation))
 
@@ -329,10 +420,10 @@ class ForceLogoutTest(unittest.TestCase):
         pods = tuple(PodFixture(alias) for alias in ("B2", "C", "A2"))
         initial = {"operations": 0, "cutoffs": 0, "minted_cutoffs": 0, "matching_cutoffs": 0, "events": 0, "matching_events": 0,
                    "target_live": 2, "old_live": 2, "target_ended": 0, "old_ended": 0, "target_after_cutoff": 0,
-                   "fresh_live": 0, "neighbor_live": 1, "same_neighbor_live": 1, "matching_operations": 0}
+                   "fresh_live": 0, "overlap_live": 0, "neighbor_live": 1, "same_neighbor_live": 1, "matching_operations": 0}
         final = {"operations": 1, "cutoffs": 1, "minted_cutoffs": 1, "matching_cutoffs": 1, "events": 1, "matching_events": 1,
-                 "target_live": 1, "old_live": 0, "target_ended": 2, "old_ended": 2, "target_after_cutoff": 1,
-                 "fresh_live": 1, "neighbor_live": 1, "same_neighbor_live": 1, "matching_operations": 1,
+                 "target_live": 2, "old_live": 0, "target_ended": 2, "old_ended": 2, "target_after_cutoff": 2,
+                 "fresh_live": 1, "overlap_live": 1, "neighbor_live": 1, "same_neighbor_live": 1, "matching_operations": 1,
                  **(snapshot_changes or {})}
         after_denied = {**initial, **(denied_changes or {})}
         installation = SimpleNamespace(query=Mock(side_effect=[initial, initial, after_denied, final]),
@@ -349,7 +440,8 @@ class ForceLogoutTest(unittest.TestCase):
                 "kaname_principal_type": "user", "acr": "2", "jti": "test-issuance",
             }))
             stack.enter_context(patch.object(access, "supervisor_login", return_value=("operator-access", "operator-cookie")))
-            stack.enter_context(patch.object(force_logout, "password_login", side_effect=["second", "fresh"]))
+            stack.enter_context(patch.object(force_logout.overlap, "hold_operation", side_effect=hold))
+            stack.enter_context(patch.object(force_logout, "password_login", side_effect=["second", "during", "fresh"]))
             stack.enter_context(patch.object(force_logout, "credentials", side_effect=lambda _a, _b, _env, cookie:
                                              (cookie + "-access", cookie + "-refresh")))
             stack.enter_context(patch.object(force_logout, "personal_project",
@@ -359,8 +451,18 @@ class ForceLogoutTest(unittest.TestCase):
             evidence = force_logout.run(pods, {}, None, installation)
         self.assertEqual(installation.query.call_count, 4)
         self.assertEqual(len(assurances), 3)
+        self.assertEqual(overlap_reads[True], ["B2", "C", "A2"])
         self.assertTrue(all(session in installation.query.call_args.args[0] for session in session_ids.values()))
         return evidence
+
+    def test_overlapping_login_requires_order_and_same_project_on_every_replica(self):
+        with self.assertRaisesRegex(journey.Failed, "operation no longer waiting"):
+            self.run_scenario(lost_wait=True)
+        for committed in (False, True):
+            for pod in ("B2", "C", "A2"):
+                with self.subTest(committed=committed, pod=pod), self.assertRaisesRegex(
+                        journey.Failed, "concurrent login .* did not return the expected project"):
+                    self.run_scenario(overlap_denied=(committed, pod))
 
     def test_requires_the_cutoff_on_the_original_sessions_and_keeps_the_neighbor(self):
         self.assertEqual(self.run_scenario(), FORCE_LOGOUT_EVIDENCE)
@@ -372,7 +474,7 @@ class ForceLogoutTest(unittest.TestCase):
         with self.assertRaisesRegex(journey.Failed, "did not identify the same single current session"):
             self.run_scenario(neighbor_replaced=True)
         for changes in ({"matching_cutoffs": 0}, {"matching_events": 0}, {"old_ended": 1},
-                        {"fresh_live": 0}, {"same_neighbor_live": 0}, {"matching_operations": 0}):
+                        {"fresh_live": 0}, {"overlap_live": 0}, {"same_neighbor_live": 0}, {"matching_operations": 0}):
             with self.subTest(changes=changes), self.assertRaisesRegex(journey.Failed, "exact session effects"):
                 self.run_scenario(snapshot_changes=changes)
 

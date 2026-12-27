@@ -1778,6 +1778,12 @@ jobs:
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
           boundary=(TestForceLogoutRespectsLoginMomentAcrossTheSessionLock
                     TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry
+                    TestLogoutVersusForceLogout_KN_SER_05_1_LogoutFirstKeepsItsReasonAndMoment
+                    TestLogoutVersusForceLogout_KN_SER_05_2_ForceLogoutFirstLeavesLogoutNothingToWrite
+                    TestLogoutVersusForceLogout_KN_SER_05_3_ContestedRoundsAgreeWithTheRecord
+                    TestLogoutVersusForceLogout_KN_SER_05_4_ForceLogoutBetweenResolveAndWriteWins
+                    TestLogout_KN_SER_03_OwnLogoutStillWritesLogout
+                    TestHumanSessionRepo_F3_21_EndOtherSessionsKeepsTheCurrent
                     TestIntegration_ForceLogoutRevokesTheMintedTokenAtPresentation
                     TestIntegration_ConcurrentForceLogoutsEndEachSessionOnce
                     TestForceLogout_GatewayRequiresLevelTwoBeforeWriting

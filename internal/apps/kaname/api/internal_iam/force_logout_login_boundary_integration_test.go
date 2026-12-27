@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,9 +16,11 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/edgecredential"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
@@ -25,10 +28,13 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/testsupport/momentclock"
 	"github.com/PRO-Robotech/kaname/internal/tokenrevocation"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 func grantForceLogoutLoginAdmin(t *testing.T, ctx context.Context, pool *pgxpool.Pool, uid domain.UserID) {
@@ -346,6 +352,25 @@ func TestForceLogoutRespectsLoginMomentAcrossTheSessionLock(t *testing.T) {
 	}
 }
 
+type forceLogoutAuditTrace struct {
+	writes []error
+}
+
+type forceLogoutAuditQueryKey struct{}
+
+func (*forceLogoutAuditTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(strings.TrimSpace(query.SQL), "INSERT INTO kaname.audit_outbox") {
+		return context.WithValue(ctx, forceLogoutAuditQueryKey{}, true)
+	}
+	return ctx
+}
+
+func (tr *forceLogoutAuditTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryEndData) {
+	if ctx.Value(forceLogoutAuditQueryKey{}) == true {
+		tr.writes = append(tr.writes, query.Err)
+	}
+}
+
 func TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping PostgreSQL integration test")
@@ -353,6 +378,9 @@ func TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry(t *testing.T) {
 	handler, primary, reader, admin := newForceLogoutLoginBoundary(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
+	var version int
+	require.NoError(t, primary.QueryRow(ctx, `SELECT current_setting('server_version_num')::integer`).Scan(&version))
+	require.Equal(t, 16, version/10000)
 	target := seedForceLogoutUser(t, ctx, primary)
 	clock := kanamepg.NewSharedClock(primary)
 	now, err := clock.Now(ctx)
@@ -373,16 +401,86 @@ func TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry(t *testing.T) {
 	requireForceLogoutOAuthFamily(t, ctx, reader, beforeFamily, "")
 	requireForceLogoutOAuthFamily(t, ctx, reader, betweenFamily, "")
 
+	adminAt := now.Add(-time.Minute)
+	adminSID := domain.HumanSessionID(ids.NewHyphenID("hss"))
+	login, err := store.Writer(ctx)
+	require.NoError(t, err)
+	defer func() { _ = login.Rollback(ctx) }()
+	_, found, err := login.LockPersonForLogin(ctx, admin)
+	require.NoError(t, err)
+	require.False(t, found)
+	require.NoError(t, login.InsertSession(ctx, domain.HumanSession{
+		ID: adminSID, UserID: admin, AuthenticatedAt: adminAt, LastPresentedAt: adminAt, ExpiresAt: adminAt.Add(12 * time.Hour),
+		AssuranceLevel: "2", PresentedMethods: []string{"password", "totp"}, OperationScope: domain.OperationScope{Global: true},
+	}, domain.BearerDigest(freshBearerDigest(t))))
+	require.NoError(t, login.Commit(ctx))
+	adminFamily := issueForceLogoutOAuthFamily(t, ctx, ceremony, client, admin, adminSID)
+	jti := ids.NewID("tok")
+	require.NoError(t, ceremony.RecordAccessToken(ctx, jti, adminFamily, now, now.Add(time.Hour)))
+	adminCtx := forwardedForceLogout(t, ctx, admin, adminSID, jti)
+	readCtx := edgecredential.From(adminCtx)
+	storedOps := operations.NewRepo(reader, "kaname")
+	repo, err := kanamepg.NewOperationRepo(reader, shared.NewTerminalRefusalRepo(storedOps))
+	require.NoError(t, err)
+	handler.WithOperations(repo)
+	public := shared.PublicOperationHandler(repo.PublicReads())
+	getReceipt := func(id string) *operationpb.Operation {
+		t.Helper()
+		receipt, err := public.Get(readCtx, &operationpb.GetOperationRequest{OperationId: id})
+		require.NoError(t, err)
+		require.Equal(t, id, receipt.GetId())
+		return receipt
+	}
+	pendingID := func() string {
+		t.Helper()
+		var id string
+		require.NoError(t, reader.QueryRow(ctx, `SELECT o.id FROM kaname.operations o
+			JOIN kaname.operation_admissions a ON a.operation_id=o.id
+			WHERE NOT o.done AND a.principal_id=$1 AND a.target_id=$2`, admin, target).Scan(&id))
+		require.NotEmpty(t, id)
+		require.False(t, getReceipt(id).GetDone())
+		return id
+	}
+
 	// A database refusal on the final write rolls back both cutoffs and all
 	// session and OAuth family changes made by the primary transaction.
-	_, err = primary.Exec(ctx, `ALTER TABLE kaname.audit_outbox ADD CONSTRAINT test_fail_force_logout_audit
+	const auditConstraint = "test_fail_force_logout_audit"
+	_, err = primary.Exec(ctx, `ALTER TABLE kaname.audit_outbox ADD CONSTRAINT `+auditConstraint+`
 		CHECK (event_type <> 'iam.session.force_logout')`)
 	require.NoError(t, err)
-	adminCtx := forceLogoutLoginContext(ctx, admin)
+	trace := &forceLogoutAuditTrace{}
+	config := primary.Config()
+	config.ConnConfig.Tracer = trace
+	failingWriter, err := pgxpool.NewWithConfig(ctx, config)
+	require.NoError(t, err)
+	t.Cleanup(failingWriter.Close)
 	request := &iamv1.ForceLogoutRequest{UserId: string(target)}
-	op, err := handler.ForceLogout(adminCtx, request)
-	require.Error(t, err)
-	require.Nil(t, op)
+	releaseFailure, failure := startForceLogoutAtLoginBarrier(t, adminCtx, handler, kanamepg.NewHumanSessionRepo(failingWriter), request)
+	failedID := pendingID()
+	close(releaseFailure)
+	var rejected forceLogoutLoginReply
+	select {
+	case rejected = <-failure:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.Nil(t, rejected.op)
+	require.Equal(t, codes.Internal, status.Code(rejected.err))
+	require.Equal(t, "internal error", status.Convert(rejected.err).Message())
+	require.Len(t, trace.writes, 1)
+	var auditErr *pgconn.PgError
+	require.ErrorAs(t, trace.writes[0], &auditErr)
+	require.Equal(t, "23514", auditErr.Code)
+	require.Equal(t, "audit_outbox", auditErr.TableName)
+	require.Equal(t, auditConstraint, auditErr.ConstraintName)
+
+	failedReceipt := getReceipt(failedID)
+	require.True(t, failedReceipt.GetDone())
+	require.Equal(t, int32(codes.Internal), failedReceipt.GetError().GetCode())
+	require.Nil(t, failedReceipt.GetResponse())
+	failedStored := pollForceLogoutOperationToDone(t, ctx, storedOps, failedID)
+	require.True(t, proto.Equal(status.Convert(rejected.err).Proto(), failedStored.Error))
+	require.Nil(t, failedStored.Response)
 	user, minted := cutoffRecords(t, ctx, reader, target)
 	require.Zero(t, user)
 	require.Zero(t, minted)
@@ -392,13 +490,15 @@ func TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry(t *testing.T) {
 	requireForceLogoutOAuthFamily(t, ctx, reader, beforeFamily, "")
 	requireForceLogoutOAuthFamily(t, ctx, reader, betweenFamily, "")
 
-	_, err = primary.Exec(ctx, `ALTER TABLE kaname.audit_outbox DROP CONSTRAINT test_fail_force_logout_audit`)
+	_, err = primary.Exec(ctx, `ALTER TABLE kaname.audit_outbox DROP CONSTRAINT `+auditConstraint)
 	require.NoError(t, err)
 	handler.WithCutoffClock(clock)
 	retryStartedAt, err := clock.Now(ctx)
 	require.NoError(t, err)
 	require.True(t, retryStartedAt.After(betweenAt))
 	resume, terminal := startForceLogoutAtLoginBarrier(t, adminCtx, handler, store, request)
+	retryID := pendingID()
+	require.NotEqual(t, failedID, retryID)
 
 	// The retry has sampled a new cutoff, but has yet to touch the person.
 	// Commit a later login and its family before allowing the retry to write.
@@ -410,8 +510,22 @@ func TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry(t *testing.T) {
 	requireForceLogoutOAuthFamily(t, ctx, reader, afterFamily, "")
 	close(resume)
 
-	op = awaitForceLogoutLogin(t, ctx, terminal)
+	op := awaitForceLogoutLogin(t, ctx, terminal)
+	require.Equal(t, retryID, op.GetId())
 	require.True(t, op.GetDone())
+	require.Nil(t, op.GetError())
+	retryReceipt := getReceipt(retryID)
+	require.True(t, retryReceipt.GetDone())
+	require.Nil(t, retryReceipt.GetError())
+	require.NotNil(t, retryReceipt.GetResponse())
+	retryStored := pollForceLogoutOperationToDone(t, ctx, storedOps, retryID)
+	require.Nil(t, retryStored.Error)
+	require.True(t, proto.Equal(op.GetResponse(), retryStored.Response))
+	result := &iamv1.ForceLogoutResult{}
+	require.NotNil(t, retryStored.Response)
+	require.NoError(t, retryStored.Response.UnmarshalTo(result))
+	require.Equal(t, int32(1), result.GetRevokedCount())
+	require.True(t, proto.Equal(failedReceipt, getReceipt(failedID)), "retry must preserve the failed receipt")
 	require.Equal(t, humansession.NoSessionEnded, resolveReason(t, ctx, sessions, before))
 	require.Equal(t, humansession.NoSessionEnded, resolveReason(t, ctx, sessions, between))
 	require.Equal(t, humansession.SessionFound, resolveReason(t, ctx, sessions, after))
@@ -432,6 +546,7 @@ func TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry(t *testing.T) {
 		       u.xmin = m.xmin AND u.xmin = a.xmin
 		       AND u.xmin = before_family.xmin AND u.xmin = between_family.xmin
 		       AND u.xmin = before_session.xmin AND u.xmin = between_session.xmin
+		       AND u.xmin = o.xmin
 		FROM kaname.user_token_revocations u
 		JOIN kaname.minted_token_revocations m ON m.subject = u.user_id
 		JOIN kaname.token_families before_family ON before_family.id = $2
@@ -439,10 +554,11 @@ func TestForceLogoutLoginBoundarySurvivesAuditRollbackAndRetry(t *testing.T) {
 		JOIN kaname.human_sessions before_session ON before_session.id = before_family.session_id
 		JOIN kaname.human_sessions between_session ON between_session.id = between_family.session_id
 		JOIN kaname.audit_outbox a ON a.event_type = $4 AND a.event_payload->>'subject_id' = u.user_id
-		WHERE u.user_id = $1`, target, beforeFamily, betweenFamily, kanamepg.SessionAuditEventForceLogout).
+		JOIN kaname.operations o ON o.id = $5
+		WHERE u.user_id = $1`, target, beforeFamily, betweenFamily, kanamepg.SessionAuditEventForceLogout, retryID).
 		Scan(&userAt, &mintedAt, &sameTransaction))
 	require.False(t, userAt.Before(retryStartedAt), "the second cutoff must be sampled during the retry")
 	require.True(t, userAt.Before(afterAt), "the second cutoff must precede the later login")
 	require.True(t, userAt.Equal(mintedAt), "both committed cutoffs must carry the retry moment")
-	require.True(t, sameTransaction, "the ended sessions, family revocations, cutoffs and audit must commit in the same transaction")
+	require.True(t, sameTransaction, "the ended sessions, family revocations, cutoffs, audit and successful receipt must commit in the same transaction")
 }

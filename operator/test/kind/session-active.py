@@ -38,6 +38,7 @@ journey = load_sibling("session-journey")
 access = load_sibling("session-access")
 registration = load_sibling("registration-barrier")
 recovery = load_sibling("session-recovery")
+overlap = load_sibling("session-overlap")
 force_logout = load_sibling("session-force-logout")
 
 import seed_login_lane as login_lane  # noqa: E402
@@ -59,7 +60,7 @@ PHASES = {
     "federated_assertion": (15, {"B2", "C", "A2"}),
     "aa07_identities": (28, access.PODS),
     "aa07_operator": (7, access.PODS),
-    "force_logout": (80, access.PODS),
+    "force_logout": (92, access.PODS),
 }
 REPLACEMENTS = (("A", "A2"), ("B", "B2"))
 HTTP_STATUSES = {200, 302, 400, 401, 403, 404, 409}
@@ -71,7 +72,7 @@ PHASE_OUTCOMES = {
     "federated_assertion": {200: 9, 401: 6},
     "aa07_identities": {200: 18, 302: 2, 400: 2, 401: 4, 403: 2},
     "aa07_operator": {200: 6, 302: 1},
-    "force_logout": {200: 53, 302: 5, 400: 4, 401: 16, 403: 2},
+    "force_logout": {200: 64, 302: 6, 400: 4, 401: 16, 403: 2},
 }
 
 
@@ -107,7 +108,8 @@ class Receipt:
         recovery.validate_evidence(self.recovery_evidence)
         expected_force_logout = {
             "step_up_denials": 2,
-            "writer": "C", "operation_reader": "A2", "audit_events": 1, "ended_sessions": 2, "later_sessions": 1,
+            "writer": "C", "operation_reader": "A2", "audit_events": 1, "ended_sessions": 2, "later_sessions": 2,
+            "overlap_reads_before": 3, "overlap_reads_after": 3, "overlap_live": 1,
         }
         journey.require(self.force_logout_evidence == expected_force_logout
                         and all(type(self.force_logout_evidence[key]) is type(value)
