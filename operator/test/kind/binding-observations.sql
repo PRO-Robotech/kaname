@@ -27,6 +27,7 @@ WITH period AS (
            CASE WHEN jsonb_typeof(entry->'lock_wait_ns')='number' THEN (entry->>'lock_wait_ns')::numeric END AS waited,
            CASE WHEN jsonb_typeof(entry->'lock_hold_ns')='number' THEN (entry->>'lock_hold_ns')::numeric END AS held,
            CASE WHEN jsonb_typeof(entry->'apply_ns')='number' THEN (entry->>'apply_ns')::numeric END AS applied,
+           CASE WHEN jsonb_typeof(entry->'staged_reached')='number' THEN (entry->>'staged_reached')::numeric END AS staged_reached,
            CASE WHEN jsonb_typeof(entry->'apply_reached')='number' THEN (entry->>'apply_reached')::numeric END AS apply_reached,
            attempt_no=jsonb_array_length(o.attempts) AS terminal,o.outcome,o.recovered
     FROM observations o CROSS JOIN LATERAL jsonb_array_elements(o.attempts) WITH ORDINALITY a(entry,attempt_no)
@@ -34,7 +35,7 @@ WITH period AS (
     SELECT *,(
         CASE WHEN jsonb_typeof(entry)='object' THEN
             entry - ARRAY['path','conflict','failure','elapsed_ns','lock_wait_ns','lock_hold_ns',
-                          'apply_ns','skipped_apply','staged','apply_phases','apply_reached'] = '{}'::jsonb
+                          'apply_ns','skipped_apply','staged','staged_reached','apply_phases','apply_reached'] = '{}'::jsonb
         ELSE false END
         AND path IN ('accounts','global','legacy','snapshot')
         AND elapsed BETWEEN 1 AND 9223372036854775807 AND elapsed=trunc(elapsed)
@@ -45,16 +46,13 @@ WITH period AS (
         AND (NOT entry ? 'lock_hold_ns' OR waited>0 AND held BETWEEN 1 AND elapsed-waited AND held=trunc(held))
         AND (NOT entry ? 'apply_ns' OR applied<=held AND applied=trunc(applied)
              AND (applied>=1 OR applied=0 AND entry ?& ARRAY['apply_phases','apply_reached']))
-        -- Old receipts have no staged data. When present, check the same
-        -- reached phases and duration partitions as the controlled cohort.
-        AND CASE WHEN staged IS NULL THEN true
+        -- Old receipts can omit staged data or the independently recorded mask.
+        -- When present, each mask bit must have a duration, including zero.
+        AND CASE WHEN staged IS NULL THEN NOT entry ? 'staged_reached'
                  WHEN path='legacy' OR jsonb_typeof(staged)<>'object' THEN false
                  ELSE staged ? 'before_primary_acquire_ns'
-                      AND staged - ARRAY[
-                          'before_primary_acquire_ns','primary_acquire_ns','before_rr_ns','rr_begin_ns',
-                          'rr_spool_setup_ns','rr_capture_ns','rr_command_spool_ns','rr_verify_ns','rr_finish_ns',
-                          'before_writer_admission_ns','epoch_guard_ns','writer_prepare_ns','pre_apply_rollback_ns',
-                          'after_writer_ns','spool_hijack_ns','spool_close_ns','after_spool_close_ns'] = '{}'::jsonb
+                      AND (path<>'snapshot' OR conflict IS NULL OR staged ? 'primary_acquire_ns')
+                      AND (conflict NOT IN ('scope','clock','snapshot') OR conflict IS NULL OR staged ? 'rr_capture_ns')
                       AND CASE WHEN staged ? 'before_rr_ns' THEN staged ?& ARRAY[
                                     'primary_acquire_ns','spool_hijack_ns','spool_close_ns','after_spool_close_ns']
                                ELSE NOT staged ?| ARRAY[
@@ -71,14 +69,23 @@ WITH period AS (
                       AND CASE WHEN applied IS NOT NULL OR entry ? 'skipped_apply' THEN staged ? 'writer_prepare_ns'
                                ELSE held IS NOT NULL OR NOT staged ? 'writer_prepare_ns' END
                       AND (staged ? 'pre_apply_rollback_ns')=(held IS NOT NULL AND applied IS NULL)
-                      AND (SELECT count(*)=count(ns)
+                      AND (SELECT count(*)=count(ns) AND count(*)=count(ordinality)
                                   AND bool_and(ns BETWEEN 0 AND 9223372036854775807 AND scale(ns)=0)
                                   AND sum(ns)+coalesce(waited,0)+coalesce(applied,0)=elapsed
                                   AND coalesce(sum(ns) FILTER (WHERE key IN (
                                       'epoch_guard_ns','writer_prepare_ns','pre_apply_rollback_ns')),0)
                                       +coalesce(applied,0)=coalesce(held,0)
+                                  AND (NOT entry ? 'staged_reached' OR scale(staged_reached)=0
+                                       AND bit_or(1 << (ordinality::int-1))=staged_reached)
                            FROM (SELECT key,CASE WHEN jsonb_typeof(value)='number' THEN value::numeric END AS ns
-                                 FROM jsonb_each(staged)) durations)
+                                 FROM jsonb_each(staged)) durations
+                           -- Ordered as bindingStagePhase in the Go timer, excluding pause.
+                           LEFT JOIN unnest(ARRAY[
+                               'before_primary_acquire_ns','primary_acquire_ns','before_rr_ns','rr_begin_ns',
+                               'rr_spool_setup_ns','rr_capture_ns','rr_command_spool_ns','rr_verify_ns','rr_finish_ns',
+                               'before_writer_admission_ns','epoch_guard_ns','writer_prepare_ns','pre_apply_rollback_ns',
+                               'after_writer_ns','spool_hijack_ns','spool_close_ns','after_spool_close_ns'
+                           ]) WITH ORDINALITY AS phase(name,ordinality) ON phase.name=durations.key)
                  END
         -- Old attempts can omit both fields. The independent reached mask
         -- catches an omitted phase even when its duration was zero.

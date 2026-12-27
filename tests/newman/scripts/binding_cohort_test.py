@@ -87,13 +87,33 @@ def fixture(binding, ordinal):
     }]
 
 
+def claim_intervals(count, replica_count, first_claim, last_ack):
+    wave_size = 2 * replica_count
+    step_us = 1_000
+    gap_us = 20_000
+    for index in range(count):
+        wave = index // wave_size
+        claimed = first_claim + wave * gap_us + index * step_us
+        # A slot can claim again at its previous ACK. Stagger the two slots
+        # on each replica so their claims overlap and finish at different times.
+        ack = (claimed + gap_us + wave_size * step_us if index + wave_size < count
+               else last_ack - (count - 1 - index) * 2_000)
+        yield claimed, ack
+
+
+def record_stages(attempt):
+    attempt["staged_reached"] = sum(cohort.STAGED_PHASE_BITS[name] for name in attempt["staged"])
+    return attempt
+
+
 def batch(ids, state, pods, duration, ordinal, *, warmup, pressure=False):
     sweep = EPOCH_US + (ordinal // 4) * 30_000_000 - 1_000_000
     submitted = sweep + 1_000_000 + (ordinal % 4) * 2_000_000
     first_claim = submitted + 15_000
     last_ack = first_claim + duration
     rows, jobs, completed_jobs = [], {}, {}
-    for i, binding in enumerate(ids):
+    intervals = claim_intervals(len(ids), len(pods), first_claim, last_ack)
+    for i, (binding, (claimed, ack)) in enumerate(zip(ids, intervals, strict=True)):
         requested = ordinal + 1
         jobs[binding] = [requested, ordinal, 0, ordinal]
         completed_jobs[binding] = [requested, requested, ordinal + 1, 0]
@@ -108,10 +128,12 @@ def batch(ids, state, pods, duration, ordinal, *, warmup, pressure=False):
                  "staged": dict.fromkeys(cohort.STAGED_WRITER_REQUIRED - {"after_writer_ns"}, 0)
                  | {"rr_capture_ns": 100}}
         attempts = ([retry] if i == 0 else []) + [attempt]
+        for sample in attempts:
+            record_stages(sample)
         rows.append({
             "id": binding, "target": requested, "first": requested, "last": requested, "outcome": "converged",
-            "worker": pods[i % len(pods)], "ack_us": last_ack - (len(ids) - 1 - i) * 1_000,
-            "claimed_us": first_claim + i * 1_000, "queued_us": submitted, "recoveries": 0,
+            "worker": pods[i % len(pods)], "ack_us": ack, "claimed_us": claimed,
+            "queued_us": submitted, "recoveries": 0,
             "match": True, "attempts": attempts, "recovered": False, "pool_capacity": 10,
             "pool_in_use": 1, "waits": i + 100, "wait_ns": i * 100, "cancelled": i,
         })
@@ -203,20 +225,30 @@ class BindingCohortTest(unittest.TestCase):
                          (three / one, five / one, five / three))
         self.assertAlmostEqual(result["enqueue_to_ack_five_vs_three_speedup"], 415_000 / 215_000)
         self.assertEqual(result["topologies"]["5"]["per_replica"], [9, 9, 6, 6, 6])
-        for size in (1, 3, 5):
+        for topology in inputs:
+            size = topology["replicas"]
             summary = result["topologies"][str(size)]
             self.assertEqual(summary["concurrent"], size)
             self.assertEqual(summary["warmup_trials"], 1)
             self.assertEqual(summary["warmup"]["confirmed"], COHORT_SIZE)
             self.assertEqual(len(summary["trials"]), 3)
+            for raw, public_trial in zip(topology["trials"], summary["trials"], strict=True):
+                rows = raw["receipts"]
+                first_claim, finishing = rows[0]["claimed_us"], rows[-1]
+                self.assertEqual(public_trial["concurrent"], size)
+                self.assertEqual(public_trial["enqueue_to_first_claim_us"], first_claim - raw["enqueued_us"])
+                self.assertEqual(public_trial["enqueue_to_last_ack_us"], finishing["ack_us"] - raw["enqueued_us"])
+                self.assertEqual(public_trial["first_claim_to_last_ack_us"], finishing["ack_us"] - first_claim)
+                self.assertEqual(public_trial["finishing_path_ns"]["first_to_finishing_claim"],
+                                 (finishing["claimed_us"] - first_claim) * 1_000)
         first = result["topologies"]["3"]["trials"][0]
         self.assertEqual(first["enqueue_to_first_claim_us"], 15_000)
         self.assertEqual(first["enqueue_to_last_ack_us"], 415_000)
         self.assertEqual(first["first_claim_to_last_ack_us"], 400_000)
         self.assertEqual(first["enqueue_to_ack_per_second"], 1e6 * COHORT_SIZE / 415_000)
         self.assertEqual(first["work"]["phases"]["queue_ns"],
-                         {"count": 12, "max": 26_000_000, "sum": 246_000_000,
-                          "p50": 20_000_000, "p95": 26_000_000, "p99": 26_000_000})
+                         {"count": 12, "max": 46_000_000, "sum": 366_000_000,
+                          "p50": 20_000_000, "p95": 46_000_000, "p99": 46_000_000})
         self.assertEqual(first["work"]["retries"], 1)
         self.assertEqual(first["work"]["conflicts"]["scope"], 1)
         self.assertEqual(first["work"]["staged_phases"]["rr_capture_ns"]["sum"], 4900)
@@ -229,15 +261,34 @@ class BindingCohortTest(unittest.TestCase):
                          first["work"]["phases"]["apply_ns"]["sum"])
         self.assertEqual(first["finishing_attempt"]["apply_phases_ns"]["execute_commands_ns"], 0)
         self.assertNotIn("rollback_ns", first["finishing_attempt"]["apply_phases_ns"])
-        self.assertEqual(first["worker_occupancy_ns"], {"busy": 1_194_000_000,
-                                                        "capacity_from_first_claim": 1_200_000_000,
-                                                        "capacity_from_enqueue": 1_245_000_000,
-                                                        "claim_to_ack_sum": 4_668_000_000})
+        self.assertEqual(first["worker_occupancy_ns"], {
+            "busy": 1_191_000_000, "capacity_from_first_claim": 1_200_000_000,
+            "capacity_from_enqueue": 1_245_000_000, "claim_to_ack_sum": 2_355_000_000,
+            "per_replica": [396_000_000, 397_000_000, 398_000_000],
+        })
         public = json.dumps(result, allow_nan=False)
         for private in ("kaname-api", "private-", "acb0000", "acc0000", "usr0000",
                         cohort.OWNER, str(EPOCH_US), "77777777-7777", "a" * 64, "c" * 64,
-                        '"jobs"', '"receipts"', '"fixture"', '"apply_reached"'):
+                        '"jobs"', '"receipts"', '"fixture"', '"apply_reached"', '"staged_reached"'):
             self.assertNotIn(private, public)
+
+    def test_two_consumer_slots_allow_ack_boundary_reuse_but_reject_a_third_claim(self):
+        for index, size in enumerate((1, 3, 5)):
+            for sample in ("warmup", "measured"):
+                with self.subTest(size=size, sample=sample):
+                    inputs = evidence()
+                    cohort.comparison(inputs, trial.validate_trial_diagnostics)
+                    topology = inputs[index]
+                    batch = topology["warmup"] if sample == "warmup" else topology["trials"][1]
+                    first, second, third = batch["receipts"][:2 * size + 1:size]
+                    self.assertEqual(first["worker"], second["worker"])
+                    self.assertEqual(second["worker"], third["worker"])
+                    self.assertLess(second["claimed_us"], first["ack_us"])
+                    self.assertEqual(first["ack_us"], third["claimed_us"])
+                    self.assertLess(third["claimed_us"], second["ack_us"])
+                    third["claimed_us"] -= 1
+                    with self.assertRaisesRegex(ValueError, "binding consumer capacity exceeded"):
+                        cohort.comparison(inputs, trial.validate_trial_diagnostics)
 
     def test_plateau_reports_pressure_and_unsampled_evidence(self):
         durations = ((700_000,) * 3, (250_000,) * 3, (500_000,) * 3)
@@ -358,6 +409,59 @@ class BindingCohortTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     cohort.comparison(inputs, trial.validate_trial_diagnostics)
 
+    def test_stage_presence_is_preserved_for_the_median_and_its_final_attempt(self):
+        inputs = evidence()
+        # Five replicas, first measured batch: the median for both boundaries.
+        attempts = inputs[2]["trials"][0]["receipts"][-1]["attempts"]
+        retry = deepcopy(inputs[2]["trials"][0]["receipts"][0]["attempts"][0])
+        retry["staged"]["rr_command_spool_ns"] = 0
+        record_stages(retry)
+        self.assertEqual(retry["staged_reached"] & 64, 64)
+        attempts.insert(0, retry)
+        details = cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        row = details["topologies"]["5"]["trials"][0]
+        self.assertEqual(row["finishing_claim_attempts"]["outside_writer_lock_ns"]["rr_command_spool_ns"], 0)
+        self.assertNotIn("rr_command_spool_ns", row["finishing_attempt"]["outside_writer_lock_ns"])
+        self.assertNotIn("legacy_ns", row["finishing_attempt"]["outside_writer_lock_ns"])
+        for boundary in details["saturation"]["median_finishing_paths"].values():
+            self.assertEqual(boundary["five_trial"], 1)
+            self.assertEqual(boundary["finishing_claim_attempt_change_ns"]["outside_writer_lock_ns"]["rr_command_spool_ns"], 0)
+            self.assertNotIn("rr_command_spool_ns", boundary["finishing_attempt_change_ns"]["outside_writer_lock_ns"])
+        del retry["staged"]["rr_command_spool_ns"]
+        with self.assertRaisesRegex(ValueError, "stage reachability mask"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
+    def test_optional_stage_mask_is_strict_in_measurements_and_checked_on_warmup(self):
+        for kind in ("trials", "warmup"):
+            for mask in (None, False, -1, 0, 1 << 17, 2.0, "7"):
+                with self.subTest(kind=kind, mask=mask):
+                    inputs = evidence()
+                    batch = inputs[0]["trials"][0] if kind == "trials" else inputs[0]["warmup"]
+                    batch["receipts"][0]["attempts"][0]["staged_reached"] = mask
+                    with self.assertRaisesRegex(ValueError, "stage reachability mask"):
+                        cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
+    def test_earlier_stage_formats_only_on_warmup(self):
+        inputs = evidence()
+        row = inputs[0]["warmup"]["receipts"][-1]
+        last = row["attempts"][-1]
+        last.pop("staged_reached")
+        cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        # The oldest form has only the four coarse timings.
+        for key in ("staged", "apply_reached", "apply_phases"):
+            last.pop(key)
+        old = cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        final = old["topologies"]["1"]["warmup"]["finishing_attempt"]
+        self.assertEqual(final["outside_writer_lock_ns"], {"legacy_ns": 1000})
+        self.assertEqual(final["before_apply_ns"], {"legacy_ns": 1500})
+        current = inputs[0]["trials"][0]["receipts"][-1]["attempts"]
+        current[-1].pop("staged_reached")
+        with self.assertRaisesRegex(ValueError, "stage reachability mask"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+        current[-1] = last
+        with self.assertRaisesRegex(ValueError, "invalid staged timing"):
+            cohort.comparison(inputs, trial.validate_trial_diagnostics)
+
     def test_rejects_missing_invalid_and_unbalanced_apply_timings(self):
         mutations = {
             "missing breakdown": lambda a: a.pop("apply_phases"),
@@ -412,6 +516,7 @@ class BindingCohortTest(unittest.TestCase):
         del row["attempts"][0]["apply_reached"]
         skipped = row["attempts"][-1]
         skipped["staged"]["pre_apply_rollback_ns"] = skipped.pop("apply_ns")
+        record_stages(skipped)
         skipped["skipped_apply"] = True
         with self.assertRaisesRegex(ValueError, "invalid apply timing"):
             cohort.comparison(inputs, trial.validate_trial_diagnostics)
@@ -521,8 +626,10 @@ class BindingCohortTest(unittest.TestCase):
             phases = terminal["apply_phases"] | {"rejections_ns": 100 + 100 * index, "commit_ns": 150 + 200 * index}
             set_apply(terminal, phases)
             tail["attempts"].insert(0, retry)
-            tail["attempts"].insert(0, {"path": "snapshot", "elapsed_ns": 250, "conflict": "scope",
-                                      "staged": {"before_primary_acquire_ns": 250}})
+            snapshot = dict.fromkeys(cohort.STAGED_WRITER_REQUIRED - {"after_writer_ns"}, 0)
+            snapshot["before_primary_acquire_ns"] = 250
+            tail["attempts"].insert(0, record_stages({"path": "snapshot", "elapsed_ns": 250,
+                                                       "conflict": "scope", "staged": snapshot}))
         comparison = cohort.comparison(inputs, trial.validate_trial_diagnostics)
         paths = comparison["saturation"]["median_finishing_paths"]
         for boundary, selected in (("first_claim_to_last_ack_us", 1), ("enqueue_to_last_ack_us", 2)):
@@ -557,6 +664,7 @@ class BindingCohortTest(unittest.TestCase):
         def skipped(row):
             attempt = row["attempts"][-1]
             attempt["staged"]["pre_apply_rollback_ns"] = attempt.pop("apply_ns")
+            record_stages(attempt)
             attempt.pop("apply_phases")
             attempt.pop("apply_reached")
             attempt["skipped_apply"] = True
@@ -684,15 +792,20 @@ class BindingCohortTest(unittest.TestCase):
             previous = inputs[1]["trials"][-1]
             batch["enqueued_us"] = max(row["ack_us"] for row in previous["receipts"])
 
+        def idle_workers(inputs):
+            for batch in inputs[1]["trials"]:
+                rows = batch["receipts"]
+                intervals = claim_intervals(len(rows), 1, rows[0]["claimed_us"], rows[-1]["ack_us"])
+                for row, (claimed, ack) in zip(rows, intervals, strict=True):
+                    row.update(worker=inputs[1]["pods"][0], claimed_us=claimed, ack_us=ack)
+
         def no_overlap(inputs):
-            rows = inputs[2]["trials"][0]["receipts"]
-            last = rows[-1]["ack_us"]
-            for index, row in enumerate(rows, start=1):
-                row["claimed_us"] = last - (len(rows) + 1 - index) * 2_000
-                row["ack_us"] = row["claimed_us"] + 2_000
-            for batch in inputs[2]["trials"][1:]:
-                for row in batch["receipts"]:
-                    row["worker"] = inputs[2]["pods"][-1]
+            for batch in inputs[2]["trials"]:
+                rows = batch["receipts"]
+                last = rows[-1]["ack_us"]
+                for index, row in enumerate(rows, start=1):
+                    row["claimed_us"] = last - (len(rows) + 1 - index) * 2_000
+                    row["ack_us"] = row["claimed_us"] + 2_000
 
         changes = {
             "foreign worker": lambda b: b[1]["trials"][0]["receipts"][0].update(worker=b[2]["pods"][0]),
@@ -711,8 +824,7 @@ class BindingCohortTest(unittest.TestCase):
             "false final attempt": lambda b: b[0]["trials"][0]["receipts"][0]["attempts"].pop(),
             "unapproved failure detail": lambda b: b[1]["trials"][1]["receipts"][0]["attempts"][0].update(
                 failure="private-error"),
-            "worker never contributes": lambda b: [row.update(worker=b[1]["pods"][0])
-                                                    for batch in b[1]["trials"] for row in batch["receipts"]],
+            "worker never contributes": idle_workers,
             "adjacent work has no overlap": no_overlap,
         }
         for name, change in changes.items():

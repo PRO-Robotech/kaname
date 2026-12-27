@@ -36,6 +36,7 @@ type bindingStagePhase uint8
 
 const (
 	stagePause bindingStagePhase = iota // Writer wait or apply already has its own timer.
+	// The remaining phase ordinals minus one are their bits in staged_reached.
 	stageBeforePrimaryAcquire
 	stagePrimaryAcquire
 	stageBeforeRR
@@ -102,6 +103,10 @@ func (b *bindingTimer) advanceStage(now time.Time, next bindingStagePhase) {
 		b.stageDurations[b.stagePhase] += now.Sub(b.stageStarted)
 	}
 	b.stagePhase, b.stageStarted = next, now
+	if next == stagePause {
+		return
+	}
+	b.sample.StagedReached |= 1 << (next - 1)
 	duration := &b.stageDurations[next]
 	switch next {
 	case stageBeforePrimaryAcquire:

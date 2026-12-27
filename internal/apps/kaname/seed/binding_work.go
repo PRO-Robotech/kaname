@@ -50,17 +50,18 @@ type BindingObservation struct {
 }
 
 type BindingAttemptTiming struct {
-	Path         string              `json:"path"`
-	Conflict     string              `json:"conflict,omitempty"`
-	Failure      string              `json:"failure,omitempty"` // Fixed category for errors outside the conflict allowlist.
-	Elapsed      time.Duration       `json:"elapsed_ns"`
-	LockWait     time.Duration       `json:"lock_wait_ns,omitempty"`
-	LockHold     time.Duration       `json:"lock_hold_ns,omitempty"`
-	Apply        *time.Duration      `json:"apply_ns,omitempty"`
-	SkippedApply bool                `json:"skipped_apply,omitempty"` // The locked binding was inactive or expired.
-	Staged       *BindingStageTiming `json:"staged,omitempty"`
-	ApplyPhases  *BindingApplyTiming `json:"apply_phases,omitempty"`
-	ApplyReached uint8               `json:"apply_reached,omitempty"` // Bit per reached apply phase, including measured zero.
+	Path          string              `json:"path"`
+	Conflict      string              `json:"conflict,omitempty"`
+	Failure       string              `json:"failure,omitempty"` // Fixed category for errors outside the conflict allowlist.
+	Elapsed       time.Duration       `json:"elapsed_ns"`
+	LockWait      time.Duration       `json:"lock_wait_ns,omitempty"`
+	LockHold      time.Duration       `json:"lock_hold_ns,omitempty"`
+	Apply         *time.Duration      `json:"apply_ns,omitempty"`
+	SkippedApply  bool                `json:"skipped_apply,omitempty"` // The locked binding was inactive or expired.
+	Staged        *BindingStageTiming `json:"staged,omitempty"`
+	StagedReached uint32              `json:"staged_reached,omitempty"` // Bit per reached staged phase, including measured zero.
+	ApplyPhases   *BindingApplyTiming `json:"apply_phases,omitempty"`
+	ApplyReached  uint8               `json:"apply_reached,omitempty"` // Bit per reached apply phase, including measured zero.
 }
 
 // BindingApplyTiming partitions Apply on the staged path. A nil duration

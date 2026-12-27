@@ -117,6 +117,9 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 	const stagedApplied = `[` + stagedApply + `]`
 	const stagedNoop = `{"path":"global","elapsed_ns":80,"lock_wait_ns":20,"lock_hold_ns":30,"skipped_apply":true,` +
 		`"staged":{` + writerStages + `,"epoch_guard_ns":8,"writer_prepare_ns":12,"pre_apply_rollback_ns":10}}`
+	stagedMasked := `[{"staged_reached":126911,` + stagedApply[1:] + `]`
+	zeroSpool := strings.Replace(stagedMasked, `"rr_capture_ns":7`, `"rr_capture_ns":7,"rr_command_spool_ns":0`, 1)
+	maskedZeroSpool := strings.Replace(zeroSpool, `"staged_reached":126911`, `"staged_reached":126975`, 1)
 	for _, tc := range []struct {
 		name, attempts             string
 		recovered, incomplete      bool
@@ -127,15 +130,33 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 		{name: "snapshot-only", attempts: `[{"path":"snapshot","elapsed_ns":100}]`},
 		{name: "locked-no-op", attempts: `[{"path":"global","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"skipped_apply":true}]`},
 		{name: "staged-applied", attempts: stagedApplied},
+		{name: "staged-reached", attempts: stagedMasked},
+		{name: "staged-zero-command-spool", attempts: maskedZeroSpool},
+		{name: "staged-missing-zero-command-spool", incomplete: true, attempts: strings.Replace(
+			maskedZeroSpool, `,"rr_command_spool_ns":0`, "", 1)},
+		{name: "staged-extra-zero-command-spool", incomplete: true, attempts: zeroSpool},
+		{name: "staged-mask-without-stages", incomplete: true, attempts: `[{"staged_reached":126911,` + applied[2:]},
+		{name: "staged-null-mask", incomplete: true, attempts: strings.Replace(stagedMasked, "126911", "null", 1)},
+		{name: "staged-string-mask", incomplete: true, attempts: strings.Replace(stagedMasked, "126911", `"126911"`, 1)},
+		{name: "staged-fractional-mask", incomplete: true, attempts: strings.Replace(stagedMasked, "126911", "126911.0", 1)},
+		{name: "staged-zero-mask", incomplete: true, attempts: strings.Replace(stagedMasked, "126911", "0", 1)},
+		{name: "staged-unknown-mask-bit", incomplete: true, attempts: strings.Replace(stagedMasked, "126911", "257983", 1)},
 		{name: "staged-command-spool", attempts: strings.Replace(strings.Replace(stagedApplied,
 			`"elapsed_ns":100`, `"elapsed_ns":105`, 1), `"rr_capture_ns":7`, `"rr_capture_ns":7,"rr_command_spool_ns":5`, 1)},
 		{name: "staged-missing-binding", attempts: `[{"path":"snapshot","elapsed_ns":25,"staged":{` + snapshotRead + `,` + snapshotFinish + `}}]`},
 		{name: "staged-locked-no-op", attempts: `[` + stagedNoop + `]`},
 		{name: "staged-retries-before-apply", conflicts: []string{"snapshot", "scope", "clock"}, attempts: `[
-			{"path":"snapshot","elapsed_ns":29,"conflict":"snapshot","staged":{` + snapshotStages + `}},
-			{"path":"accounts","elapsed_ns":50,"lock_wait_ns":20,"conflict":"scope","staged":{` + writerStages + `}},
-			{"path":"accounts","elapsed_ns":62,"lock_wait_ns":20,"lock_hold_ns":12,"conflict":"clock",` +
+			{"path":"snapshot","elapsed_ns":29,"conflict":"snapshot","staged_reached":115647,"staged":{` + snapshotStages + `}},
+			{"path":"accounts","elapsed_ns":50,"lock_wait_ns":20,"conflict":"scope","staged_reached":123839,"staged":{` + writerStages + `}},
+			{"path":"accounts","elapsed_ns":62,"lock_wait_ns":20,"lock_hold_ns":12,"conflict":"clock","staged_reached":128959,` +
 			`"staged":{` + writerStages + `,"epoch_guard_ns":8,"pre_apply_rollback_ns":4}},` + stagedApply + `]`},
+		{name: "staged-conflict-before-primary", incomplete: true, attempts: `[
+			{"path":"snapshot","elapsed_ns":10,"conflict":"40001","staged_reached":1,"staged":{"before_primary_acquire_ns":10}},
+			` + stagedApply + `]`},
+		{name: "staged-domain-conflict-before-capture", incomplete: true, attempts: `[
+			{"path":"snapshot","elapsed_ns":18,"conflict":"snapshot","staged_reached":115487,
+			 "staged":{` + strings.Replace(snapshotRead, `,"rr_capture_ns":7`, "", 1) + `,` + snapshotFinish + `}},
+			` + stagedApply + `]`},
 		{name: "staged-truncated", incomplete: true, attempts: `[{"path":"accounts","elapsed_ns":100,"lock_wait_ns":20,"lock_hold_ns":50,"apply_ns":30,
 			"staged":{"before_primary_acquire_ns":0}}]`},
 		{name: "staged-missing-zero-phase", incomplete: true, attempts: strings.Replace(stagedApplied, `,"after_spool_close_ns":0`, "", 1)},
@@ -205,6 +226,15 @@ func TestBindingObservationEvidenceIntegrity(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("staged-cancelled-before-primary", func(t *testing.T) {
+		tx, err := r.admin.Begin(r.ctx)
+		require.NoError(t, err)
+		defer tx.Rollback(r.ctx)
+		insertObservation(t, tx, "failed", `[
+			{"path":"snapshot","elapsed_ns":10,"failure":"deadline","staged_reached":1,"staged":{"before_primary_acquire_ns":10}}]`, false)
+		require.Equal(t, report{Ack: 1, Unmatched: 1}, read(t, tx).report)
+	})
 
 	t.Run("apply-phases", func(t *testing.T) {
 		const committed = `{"rejections_ns":1,"read_commands_ns":6,"execute_commands_ns":0,"receipt_ns":9,"commit_ns":14}`

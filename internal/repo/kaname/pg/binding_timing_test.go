@@ -25,12 +25,13 @@ func TestBindingTimerPartitionsStagedAttempt(t *testing.T) {
 		name, path            string
 		admit, prepare, apply bool
 		err                   error
+		reached               uint32
 	}{
-		{name: "completed", path: "accounts", admit: true, prepare: true, apply: true},
-		{name: "verified snapshot", path: "snapshot"},
-		{name: "writer admission failed", path: "accounts", err: kaname.ErrAuthorityClassificationChanged},
-		{name: "epoch conflict", path: "accounts", admit: true, err: kaname.ErrBindingStageEpochChanged},
-		{name: "inactive after admission", path: "accounts", admit: true, prepare: true},
+		{name: "completed", path: "accounts", admit: true, prepare: true, apply: true, reached: 126975},
+		{name: "verified snapshot", path: "snapshot", reached: 115711},
+		{name: "writer admission failed", path: "accounts", err: kaname.ErrAuthorityClassificationChanged, reached: 123903},
+		{name: "epoch conflict", path: "accounts", admit: true, err: kaname.ErrBindingStageEpochChanged, reached: 129023},
+		{name: "inactive after admission", path: "accounts", admit: true, prepare: true, reached: 131071},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			observation := &seed.BindingObservation{}
@@ -72,6 +73,7 @@ func TestBindingTimerPartitionsStagedAttempt(t *testing.T) {
 			require.Len(t, observation.Attempts, 1)
 			sample := observation.Attempts[0]
 			require.Equal(t, tc.path, sample.Path)
+			require.Equal(t, tc.reached, sample.StagedReached)
 			var applied time.Duration
 			if tc.apply {
 				require.NotNil(t, sample.Apply)
@@ -105,6 +107,37 @@ func TestBindingTimerPartitionsStagedAttempt(t *testing.T) {
 				durations["pre_apply_rollback_ns"]+applied)
 		})
 	}
+	t.Run("repeated and zero phases", testBindingTimerRecordsRepeatedAndZeroStagedPhases)
+}
+
+func testBindingTimerRecordsRepeatedAndZeroStagedPhases(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		observation := &seed.BindingObservation{}
+		ctx := seed.WithBindingClaim(t.Context(), seed.BindingClaim{Observation: observation})
+		timer := newBindingTimer(ctx, "snapshot")
+		for _, step := range []struct {
+			phase bindingStagePhase
+			ns    time.Duration
+		}{
+			{stagePrimaryAcquire, 1}, {stageBeforeRR, 2}, {stageRRBegin, 3}, {stageRRSpoolSetup, 4},
+			{stageRRCapture, 5}, {stageRRCommandSpool, 0},
+			{stageRRCapture, 7}, {stageRRCommandSpool, 0},
+			{stageRRCapture, 11}, {stageRRFinish, 13}, {stageBeforeWriterAdmission, 0},
+			{stageSpoolHijack, 0}, {stageSpoolClose, 0}, {stageAfterSpoolClose, 0},
+		} {
+			timer.markStage(step.phase)
+			time.Sleep(step.ns)
+		}
+		timer.finish(context.Canceled)
+		require.Len(t, observation.Attempts, 1)
+		encoded, err := json.Marshal(observation.Attempts[0])
+		require.NoError(t, err)
+		require.JSONEq(t, `{"path":"snapshot","failure":"other","elapsed_ns":46,"staged_reached":115583,"staged":{
+			"before_primary_acquire_ns":0,"primary_acquire_ns":1,"before_rr_ns":2,"rr_begin_ns":3,
+			"rr_spool_setup_ns":4,"rr_capture_ns":23,"rr_command_spool_ns":0,"rr_finish_ns":13,
+			"before_writer_admission_ns":0,"spool_hijack_ns":0,"spool_close_ns":0,"after_spool_close_ns":0
+		}}`, string(encoded))
+	})
 }
 
 func TestBindingTimerPartitionsApplyAttempt(t *testing.T) {
@@ -300,6 +333,7 @@ func TestBindingTimerDistinguishesLegacyAndZeroApply(t *testing.T) {
 					require.JSONEq(t, `{"rejections_ns":0,"read_commands_ns":0,"execute_commands_ns":0,"receipt_ns":0,"commit_ns":0}`,
 						string(payload["apply_phases"]))
 				} else {
+					require.NotContains(t, payload, "staged_reached")
 					require.NotContains(t, payload, "apply_phases")
 					require.NotContains(t, payload, "apply_reached")
 					if tc.ns == 0 {

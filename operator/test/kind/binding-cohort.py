@@ -16,6 +16,9 @@ USER = re.compile(r"usr[a-z0-9]{17}")
 POD = re.compile(r"kaname-api-[a-z0-9]+-[a-z0-9]+")
 OWNER = "rol72122ce96bfec66e2"
 SIZES = (1, 3, 5)
+# Each consumer holds at most one claim through its ACK. Keep this in
+# sync with seed.BindingConsumerSlots in the production worker.
+BINDING_CONSUMER_SLOTS = 2
 MEASURED_TRIALS = 3
 SECONDS_PER_US = 1e-6
 MAX_TRIAL_US = 300_000_000
@@ -37,6 +40,11 @@ OUTSIDE_WRITER_PHASES = ("before_primary_acquire_ns", "primary_acquire_ns", "bef
                          "before_writer_admission_ns", "after_writer_ns", *SPOOL_CLOSE_PHASES)
 BEFORE_APPLY_PHASES = ("epoch_guard_ns", "writer_prepare_ns", "pre_apply_rollback_ns")
 STAGED_PHASES = (*OUTSIDE_WRITER_PHASES, *BEFORE_APPLY_PHASES)
+# Persisted order in pg.bindingStagePhase, independent of report groups.
+STAGED_PHASE_BITS = {name: 1 << bit for bit, name in enumerate((
+    "before_primary_acquire_ns", "primary_acquire_ns", "before_rr_ns", *RR_PHASES,
+    "before_writer_admission_ns", *BEFORE_APPLY_PHASES, "after_writer_ns", *SPOOL_CLOSE_PHASES,
+))}
 STAGED_WRITER_REQUIRED = set(OUTSIDE_WRITER_PHASES) - {"rr_command_spool_ns"}
 APPLY_STEPS = ("rejections_ns", "read_commands_ns", "execute_commands_ns", "receipt_ns", "commit_ns")
 APPLY_PHASES = (*APPLY_STEPS, "rollback_ns")
@@ -346,15 +354,26 @@ def aligned_fixture(rows, ids):
     return rows
 
 
-def staged_timing(attempt, elapsed, waiting, held, applied):
+def staged_timing(attempt, elapsed, waiting, held, applied, *, measured):
     path = attempt["path"]
     if path == "legacy":
-        require("staged" not in attempt, "legacy attempt recorded staged timings")
+        require("staged" not in attempt and "staged_reached" not in attempt,
+                "legacy attempt recorded staged timings")
+        return {}
+    if not measured and not {"staged", "staged_reached", "apply_phases"} & attempt.keys():
+        # A pre-instrumentation receipt can still be read on warmup. A
+        # partially populated modern receipt must pass every check below.
         return {}
     stages = attempt.get("staged")
     require(type(stages) is dict and "before_primary_acquire_ns" in stages and set(stages) <= set(STAGED_PHASES)
             and all(natural(ns) for ns in stages.values()), "missing or invalid staged timing")
     reached = set(stages)
+    if path == "snapshot" and "conflict" in attempt:
+        # Waiting for a maintenance slot can be cancelled but cannot
+        # discover a conflict. A semantic conflict also requires a read.
+        require("primary_acquire_ns" in reached
+                and (attempt["conflict"] in ("40001", "40P01") or "rr_capture_ns" in reached),
+                "snapshot conflict without the required staged read")
     close = set(SPOOL_CLOSE_PHASES)
     require((close <= reached if "before_rr_ns" in reached else not close & reached)
             and ("primary_acquire_ns" in reached or "before_rr_ns" not in reached)
@@ -372,6 +391,10 @@ def staged_timing(attempt, elapsed, waiting, held, applied):
                  else "writer_prepare_ns" not in reached or held)
             and (("pre_apply_rollback_ns" in reached) == bool(held and not applying)),
             "missing or inconsistent staged writer phases")
+    if measured or "staged_reached" in attempt:
+        mask = attempt.get("staged_reached")
+        require(type(mask) is int and mask == sum(STAGED_PHASE_BITS[stage] for stage in reached),
+                "stage reachability mask disagrees with measured phases")
     require(sum(stages.values()) + waiting + applied == elapsed
             and sum(stages.get(name, 0) for name in BEFORE_APPLY_PHASES) + applied == held,
             "staged phase sums disagree with elapsed or writer hold")
@@ -405,8 +428,8 @@ def apply_timing(attempt, applied, *, measured):
 
 def attempt_timing(attempt, metrics, paths, conflicts, *, measured):
     require(type(attempt) is dict and {"path", "elapsed_ns"} <= set(attempt)
-            and set(attempt) <= {"path", "conflict", "skipped_apply", "staged", "apply_phases", "apply_reached",
-                                 *PHASES[1:]},
+            and set(attempt) <= {"path", "conflict", "skipped_apply", "staged", "staged_reached",
+                                 "apply_phases", "apply_reached", *PHASES[1:]},
             "invalid or failed processing attempt")
     path, elapsed = attempt["path"], attempt["elapsed_ns"]
     require(path in PATHS and natural(elapsed, 1), "invalid processing path or time")
@@ -434,10 +457,11 @@ def attempt_timing(attempt, metrics, paths, conflicts, *, measured):
         require((path == "legacy" or waiting) and (path != "legacy" or not held or applying)
                 and ("conflict" in attempt or (held and (applying or attempt.get("skipped_apply")))),
                 "missing processing phase")
-    for name, ns in staged_timing(attempt, elapsed, waiting, held, applied).items():
+    for name, ns in staged_timing(attempt, elapsed, waiting, held, applied, measured=measured).items():
         metrics[name].append(ns)
     for name, ns in apply_timing(attempt, applied, measured=measured).items():
         metrics[name].append(ns)
+    require(not measured or path != "legacy", "legacy attempt in a measured cohort")
     metrics["elapsed_ns"].append(elapsed)
     return elapsed
 
@@ -536,8 +560,9 @@ def comparable_background(batch, submitted, last):
 
 
 def attempt_breakdown(attempts):
-    outside = dict.fromkeys((*OUTSIDE_WRITER_PHASES, "legacy_ns"), 0)
-    before_apply = dict.fromkeys((*BEFORE_APPLY_PHASES, "legacy_ns"), 0)
+    # Keep the union of reached stages, including explicit zeroes. A
+    # missing key on the terminal attempt means it never reached that stage.
+    outside, before_apply = Counter(), Counter()
     apply_phases = Counter()
     elapsed = waiting = held = applying = unmeasured = 0
     for attempt in attempts:
@@ -557,14 +582,14 @@ def attempt_breakdown(attempts):
             outside["legacy_ns"] += duration - wait - hold
             before_apply["legacy_ns"] += hold - apply
             continue
-        for group in (outside, before_apply):
-            for name in group:
-                group[name] += staged.get(name, 0)
+        for name, duration in staged.items():
+            group = before_apply if name in BEFORE_APPLY_PHASES else outside
+            group[name] += duration
     require(sum(outside.values()) == elapsed - waiting - held and sum(before_apply.values()) == held - applying
             and sum(apply_phases.values()) + unmeasured == applying,
             "finishing attempt breakdown disagrees with its writer phases")
     return {"elapsed_ns": elapsed, "lock_wait_ns": waiting, "lock_hold_ns": held, "apply_ns": applying,
-            "outside_writer_lock_ns": outside, "before_apply_ns": before_apply,
+            "outside_writer_lock_ns": dict(outside), "before_apply_ns": dict(before_apply),
             "apply_phases_ns": dict(apply_phases), "unmeasured_apply_ns": unmeasured}
 
 
@@ -600,7 +625,7 @@ def summarize(batch, ids, pods, history, validate_resources=None):
     require(all(natural(batch[key]) for key in ("failed_claims", "initial_revision", "revision"))
             and batch["failed_claims"] == 0 and batch["revision"] == batch["initial_revision"],
             "authority revision changed or a claim failed")
-    counts, active = Counter(), Counter()
+    counts = Counter()
     edges, updates = [], {}
     for key, row in zip(ids, rows):
         exact(row, RECEIPT_FIELDS)
@@ -624,25 +649,32 @@ def summarize(batch, ids, pods, history, validate_resources=None):
         updates[key] = row["last"], completed, successes, row["recoveries"]
         counts[worker] += 1
         edges.extend(((t0, 1, worker), (t1, -1, worker)))
-    # Integrate the distinct occupied replicas. If two receipts on the same
-    # replica overlap, their claim durations still appear separately in the sum.
-    first = previous = min(edges)[0]
-    peak = worker_busy_us = 0
+    # Order an ACK before a new claim at the same microsecond. Integrate
+    # each pod's union of [claim, ACK) intervals in the same anonymous
+    # order as its completion count, even if both consumers were busy.
+    first = min(edges)[0]
+    active, busy_us = Counter(), Counter()
+    started = {}
+    peak = 0
     for at, direction, worker in sorted(edges):
-        worker_busy_us += (at - previous) * len(active)
-        previous = at
-        active[worker] += direction
         if not active[worker]:
+            started[worker] = at
+        active[worker] += direction
+        require(0 <= active[worker] <= BINDING_CONSUMER_SLOTS, "binding consumer capacity exceeded")
+        if not active[worker]:
+            busy_us[worker] += at - started.pop(worker)
             del active[worker]
         peak = max(peak, len(active))
-    last = previous
+    require(not active and not started, "incomplete worker occupancy intervals")
+    last = max(edges)[0]
     require(last - submitted < MAX_TRIAL_US, "invalid ACK duration")
     comparable_background(batch, submitted, last)
     # The resource validator identifies measured repeats. A warmup may
     # contain old-format apply receipts during a rolling upgrade.
     work, pool_bounds = timings(rows, pods, measured=validate_resources is not None)
     path, breakdown, terminal = finishing_path(rows, submitted, first)
-    occupancy = {"busy": worker_busy_us * 1000,
+    occupancy = {"busy": sum(busy_us.values()) * 1000,
+                 "per_replica": [busy_us[pod] * 1000 for pod in pods],
                  "capacity_from_first_claim": len(pods) * (last - first) * 1000,
                  "capacity_from_enqueue": len(pods) * (last - submitted) * 1000,
                  "claim_to_ack_sum": sum(row["ack_us"] - row["claimed_us"] for row in rows) * 1000}

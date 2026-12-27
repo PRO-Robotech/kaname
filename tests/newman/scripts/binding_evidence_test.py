@@ -251,6 +251,24 @@ class BindingEvidenceTest(unittest.TestCase):
         self.assertEqual(process.stdout, "")
         self.assertEqual(process.stderr, f"Active-active evidence rejected: {reason}\n")
 
+    def test_early_publisher_rejects_incomplete_retry_and_excess_consumer_load(self):
+        source = "binding-trials-3.json"
+        rows = self.artifacts[source]["trials"][0]["receipts"]
+        attempts = rows[-1]["attempts"]
+        path = ("trials", 0, "receipts", -1, "attempts")
+        for conflict in ("scope", "snapshot", "clock", "40001", "40P01"):
+            with self.subTest(conflict=conflict):
+                retry = {"path": "snapshot", "elapsed_ns": 100, "conflict": conflict,
+                         "staged": {"before_primary_acquire_ns": 100}, "staged_reached": 1}
+                self.assert_throughput_rejected(self.changed(source, path, [retry, *attempts]),
+                                                "Incomplete performance measurements")
+        legacy = {"path": "legacy", "elapsed_ns": 100, "conflict": "40001", "lock_wait_ns": 10}
+        self.assert_throughput_rejected(self.changed(source, path, [legacy, *attempts]),
+                                        "Incomplete performance measurements")
+        self.assertEqual(rows[0]["ack_us"], rows[6]["claimed_us"])
+        overlap = self.changed(source, ("trials", 0, "receipts", 6, "claimed_us"), rows[0]["ack_us"] - 1)
+        self.assert_throughput_rejected(overlap, "Incomplete performance measurements")
+
     def test_throughput_rejects_invalid_trials_and_unmatched_summaries(self):
         trial = "binding-trials-3.json"
         first = self.artifacts[trial]["trials"][0]["receipts"][0]
