@@ -151,6 +151,11 @@ class CpuExperimentTest(unittest.TestCase):
             self.assertEqual(product.call_count, 2)
             product.assert_called_with([str(experiment.PRODUCT), "assert"], stdin=subprocess.DEVNULL, check=True)
 
+    def test_interrupted_return_must_confirm_cleanup_before_recovery(self):
+        (self.work / "binding-return-preference.json").touch()
+        with self.assertRaisesRegex(ValueError, "preference cleanup unconfirmed"):
+            experiment.verify_recovered(self.env, "cluster", "sha", self.work)
+
     def test_partial_update_rolls_back(self):
         self.fail = "partial"
         with self.assertRaises(subprocess.CalledProcessError):

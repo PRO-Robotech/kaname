@@ -670,6 +670,64 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
                     self.update_json(target, edit)
                 self.outcome(1, cpu=True, reason="invalid_cpu_control")
 
+    def test_control_rejects_changed_postgres_api_colocation_at_one_replica(self):
+        for arm in ARMS:
+            with self.subTest(arm=arm):
+                origin, arms = deepcopy((self.origin, self.arms))
+                selected = arms[ARMS.index(arm)]
+                separate = (origin, *(run for run in arms if run is not selected)) if arm == "restored" else (selected,)
+                for run in separate:
+                    for trial in run["binding-trials-1.json"]["trials"]:
+                        cpu = trial["resources"]["cpu"]
+                        cpu["nodes"].append(deepcopy(cpu["nodes"][0]))
+                        cpu["postgres"]["node"] = 2
+                self.save_experiment(origin=origin, arms=arms)
+                diagnostic = fixture.compare(self.sha, [fixture.control["load_arm"](root) for root in self.paths])
+                self.assertTrue(diagnostic["cpu_contribution_supported"])
+                self.assertEqual(diagnostic["cpu_contribution_scope"], "control_arms_only")
+                self.assertIs(diagnostic["original_placement_checked"], False)
+                self.assertEqual([4, 8, 4], [diagnostic["arms"][name]["effective_cpus"] for name in ARMS])
+                self.assertEqual([300, 150, 360], [diagnostic["arms"][name]["node_cpu_wait_us_sum"] for name in ARMS])
+                baseline, _ = self.outcome(3, reason="missing_cpu_control")
+                result, _ = self.outcome(1, cpu=True, reason="cpu_control_placement_changed")
+                self.assertEqual(result, baseline | {"reason": "cpu_control_placement_changed",
+                                                    "cpu_control_placement": {"arm": arm, "replicas": 1}})
+
+    def test_cpu_and_pool_changes_leave_the_generic_control_rejection(self):
+        for setting in ("cpu_period_us", "max_conns"):
+            with self.subTest(setting=setting):
+                arms = deepcopy(self.arms)
+                for size in (1, 3, 5):
+                    for trial in arms[1][f"binding-trials-{size}.json"]["trials"]:
+                        resources = trial["resources"]
+                        if setting == "cpu_period_us":
+                            resources["cpu"]["nodes"][0][setting] += 1
+                        else:
+                            for pool in resources["pools"]:
+                                for edge in ("before", "after"):
+                                    pool["pools"]["role_writer"][edge][setting] += 1
+                self.save_experiment(arms=arms)
+                validator["read_series"](self.paths[1], self.sha)
+                rejected, _ = self.outcome(1, cpu=True, reason="invalid_cpu_control")
+                self.assertNotIn("cpu_control_placement", rejected)
+
+    def test_placement_diagnosis_requires_valid_resources_and_pressure(self):
+        for invalid in ("resource schema", "pressure source"):
+            with self.subTest(invalid=invalid):
+                arms = deepcopy(self.arms)
+                for trial in arms[0]["binding-trials-1.json"]["trials"]:
+                    cpu = trial["resources"]["cpu"]
+                    cpu["nodes"].append(deepcopy(cpu["nodes"][0]))
+                    cpu["postgres"]["node"] = 2
+                if invalid == "resource schema":
+                    arms[0]["binding-trials-1.json"]["trials"][0]["resources"]["schema"] = 2
+                self.save_experiment(arms=arms)
+                if invalid == "pressure source":
+                    self.update_json(self.paths[2] / "psi-observation.json",
+                                     lambda data: data["nodes"][0].update(cgroup_inode=2000))
+                rejected, _ = self.outcome(1, cpu=True, reason="invalid_cpu_control")
+                self.assertNotIn("cpu_control_placement", rejected)
+
     def test_a_control_with_replayed_series_or_another_workload_leaves_acceptance_open(self):
         changed = deepcopy(self.arms)
         for size in (1, 3, 5):

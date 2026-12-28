@@ -214,6 +214,24 @@ def check_plan(plan, sha, origin, pressure):
                 "selected phase does not explain additional time in the original series")
 
 
+class TopologyCapacity(NamedTuple):
+    nodes: tuple
+    postgres_node: int
+    postgres_cpu: tuple
+    pods: Counter
+
+    def colocated_replicas(self):
+        # Node ordinals are local to each trial. Only their relationship within
+        # the same observation proves whether the API shares PostgreSQL's node.
+        return sum(count for (node, *_), count in self.pods.items() if node == self.postgres_node)
+
+    def api_capacity(self):
+        budgets = Counter()
+        for (node, *budget), count in self.pods.items():
+            budgets[(self.nodes[node - 1], *budget)] += count
+        return budgets
+
+
 def topology_capacity(batch):
     # Compare the placement and fixed settings of every participating cgroup
     # and each pool budget, retaining multiplicity when pods share a node.
@@ -225,7 +243,7 @@ def topology_capacity(batch):
                     pool["pools"]["primary"]["before"]["max_conns"],
                     pool["pools"]["role_writer"]["before"]["max_conns"])
                    for pod, pool in zip(cpu["kaname"], resources["pools"], strict=True))
-    return nodes, postgres["node"], cohort.cpu_capacity(postgres["cpu"])[:2], pods
+    return TopologyCapacity(nodes, postgres["node"], cohort.cpu_capacity(postgres["cpu"])[:2], pods)
 
 
 def fixed_capacity(series):
@@ -286,17 +304,33 @@ def read_pressure(root, sha, series):
                     sum(after) - sum(before), inner_us, sum(ends) - sum(starts))
 
 
+class ControlPlacementChanged(report.EvidenceRejected):
+    def __init__(self, arm, replicas):
+        super().__init__("PostgreSQL and API colocation changed")
+        self.arm = arm
+        self.replicas = replicas
+
+
 def checked_controls(sha, origin, plan, roots, initial_pressure):
-    original_width, reference_capacity = fixed_capacity(origin)
+    original_width, (reference_capacity, reference_layouts) = fixed_capacity(origin)
     cases, observations, widths = {}, {}, []
+    placement_change = None
     previous = origin
     earlier = initial_pressure
     pressure_end = plan["recorded_at_unix_us"]
     for name, root in zip(ARM_NAMES, roots, strict=True):
         series = read_series(root, sha)
-        width, capacity = fixed_capacity(series)
+        width, (capacity, layouts) = fixed_capacity(series)
         require(series.workload == origin.workload and capacity == reference_capacity,
                 "installation, fixture, workload or fixed resources changed")
+        for replicas, reference, layout in zip(cohort.SIZES, reference_layouts, layouts, strict=True):
+            if layout == reference:
+                continue
+            require(layout.colocated_replicas() != reference.colocated_replicas()
+                    and layout.api_capacity() == reference.api_capacity(),
+                    "node placement or a resource configuration changed")
+            if placement_change is None:
+                placement_change = (name, replicas)
         control.check_successor(previous.last, series.first)
         pressure = read_pressure(root, sha, series)
         require(pressure.started_at_us > pressure_end, "CPU pressure timeline overlaps")
@@ -309,6 +343,8 @@ def checked_controls(sha, origin, plan, roots, initial_pressure):
         previous, pressure_end = series, pressure.ended_at_us
     before, expanded, restored = widths
     require(before == restored == original_width < expanded, "CPU expansion or restoration was not observed")
+    if placement_change is not None:
+        raise ControlPlacementChanged(*placement_change)
     return cases, observations, {"original": original_width, **dict(zip(ARM_NAMES, widths, strict=True))}
 
 
@@ -410,6 +446,9 @@ def acceptance(sha, source, cpu_control):
         try:
             initial = read_pressure(source / "binding-cpu" / "original", sha, origin)
             result["boundaries"], result["cpu_control"] = control_outcome(sha, origin, read_json(plan), roots, initial)
+        except ControlPlacementChanged as exc:
+            return result | {"reason": "cpu_control_placement_changed",
+                             "cpu_control_placement": {"arm": exc.arm, "replicas": exc.replicas}}, 1
         except INVALID_EVIDENCE:
             return result | {"reason": "invalid_cpu_control"}, 1
         if any(row["status"] == "unconfirmed" for row in result["boundaries"].values()):

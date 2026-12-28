@@ -120,6 +120,8 @@ class BindingCPUControlTest(unittest.TestCase):
         self.assertIsNotNone(rendered)
         result = json.loads(rendered)
         self.assertIs(result["cpu_contribution_supported"], supported)
+        self.assertEqual(result["cpu_contribution_scope"], "control_arms_only")
+        self.assertIs(result["original_placement_checked"], False)
         self.assertIs(result["acceptance_complete"], False)
         return result, rendered
 

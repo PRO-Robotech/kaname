@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 from statistics import median
 import subprocess
 import sys
@@ -22,6 +23,9 @@ INSTALLATION = "kanameinstallation.install.kaname.cloud/kaname"
 DEPLOYMENT = "deployment.apps/kaname-api"
 REVISION = "install.kaname.cloud/revision"
 SERVICE_LABEL = "kubernetes.io/service-name"
+DELETION_COST = "controller.kubernetes.io/pod-deletion-cost"
+COST_PATH = "/metadata/annotations/" + DELETION_COST.replace("/", "~1")
+PREFERENCE = "binding-return-preference.json"
 # The public API and login routes in public-edge.yaml.
 READINESS_PORTS = {"kaname-api": ("http-rest", 9098), "kaname-internal": ("http-login-lane", 9100)}
 SCALE = (1, 3, 5, 3, 1)
@@ -409,6 +413,75 @@ class Installation:
             ])
             self.k("patch", INSTALLATION, "--type=json", "--patch", patch)
         return self.wait_ready(count)
+
+    def return_to_measured_pod(self, baseline):
+        """Keep the original one-pod placement comparable across CPU controls."""
+        original = read(self.work / "binding-early-served-1-1.json")
+        expect(read(self.work / "binding-early-installation-1-1.json") == self.uid
+               and read(self.work / "binding-early-installation-3-5.json") == self.uid
+               and read(self.work / "binding-early-served-3-5.json") == baseline
+               and len(original) == 1 and original.items() <= baseline.items(),
+               "Throughput series lost its original API pod")
+        name, uid = next(iter(original.items()))
+        current = {pod["metadata"]["name"]: pod["metadata"] for pod in self.api_pods()}
+        expect({key: meta["uid"] for key, meta in current.items()} == baseline
+               and all(DELETION_COST not in meta["annotations"] and not meta.get("deletionTimestamp")
+                       for meta in current.values()), "Throughput pod set or deletion costs changed")
+        # Pod deletion cost is a preference. Verify the survivor separately.
+        # A per-attempt value also identifies a patch whose response was lost.
+        value = str(1 + int.from_bytes(os.urandom(3), "big"))
+        marker = self.work / PREFERENCE
+        expect(not os.path.lexists(marker), "Outstanding throughput pod preference")
+        version = current[name]["resourceVersion"]
+        write(marker, [self.uid, name, uid, version, value])
+        try:
+            self.patch_preference(name, uid,
+                                  {"op": "test", "path": "/metadata/resourceVersion", "value": version},
+                                  {"op": "add", "path": COST_PATH, "value": value})
+            pods = self.scale(5, 1)
+            expect(pods == original, "ReplicaSet did not retain the measured API pod")
+            return pods
+        finally:
+            self.clear_preference()
+
+    def patch_preference(self, name, uid, *changes):
+        self.k("patch", "pod/" + name, "--type=json", "--patch", json.dumps([
+            {"op": "test", "path": "/metadata/uid", "value": uid}, *changes,
+        ]))
+
+    def clear_preference(self):
+        # The shell restore trap can resume cleanup if kubectl was interrupted.
+        marker = self.work / PREFERENCE
+        if not os.path.lexists(marker):
+            return
+        expect(marker.is_file() and not marker.is_symlink(), "Invalid pod preference record")
+        installation, name, uid, version, value = read(marker)
+        expect(installation == self.uid and POD.fullmatch(name) and uid and version
+               and re.fullmatch(r"[1-9][0-9]{0,7}", value)
+               and read(self.work / "binding-early-served-1-1.json") == {name: uid},
+               "Pod preference belongs to a different installation or series")
+
+        def cleared():
+            try:
+                for pod in self.api_pods():
+                    meta = pod["metadata"]
+                    if (meta["name"], meta["uid"]) != (name, uid):
+                        continue
+                    # An unanswered ADD can still succeed at this version.
+                    # Only a later version proves that its test cannot pass.
+                    if meta["resourceVersion"] == version:
+                        return False
+                    if meta["annotations"].get(DELETION_COST) == value:
+                        self.patch_preference(name, uid,
+                                              {"op": "test", "path": COST_PATH, "value": value},
+                                              {"op": "remove", "path": COST_PATH})
+                        return False  # Confirm removal after a lost response too.
+                return True
+            except (Failed, subprocess.SubprocessError):
+                return False
+
+        wait_for("confirmed cleanup of throughput pod preference", 45, cleared, poll=0.25)
+        marker.unlink()
 
     def sample(self, start):
         expect(type(start) is int and start > 0, "Invalid registration start time")
@@ -900,6 +973,13 @@ def main():
                                         project_id=deletion["project_id"], reader_id=deletion["reader_id"])
             pods = site.scale(old, new)
             drain.capture(site, drain.clock_ns(), pods, before)
+        elif throughput and (old, new) == (5, 1):
+            # Give the temporary preference a chance to unwind on termination.
+            previous = signal.signal(signal.SIGTERM, lambda signum, _: sys.exit(128 + signum))
+            try:
+                pods = site.return_to_measured_pod(baseline[1])
+            finally:
+                signal.signal(signal.SIGTERM, previous)
         else:
             pods = site.scale(old, new)
         verify_scale(old, new, baseline, (site.ready_revision, pods))
@@ -944,7 +1024,11 @@ def main():
     elif request.action == "restore":
         count = site.resource()["spec"]["replicas"]
         expect(count in SCALE, "Unexpected replica count during teardown")
-        site.scale(count, 1)
+        try:
+            site.scale(count, 1)
+        finally:
+            if throughput:
+                site.clear_preference()
     else:
         expect(site.ready(1), "Did not return to one replica")
         load = read(site.work / "binding-load.json")

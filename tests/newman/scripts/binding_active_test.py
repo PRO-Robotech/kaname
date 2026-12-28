@@ -191,6 +191,174 @@ class ReplicaScaleTest(unittest.TestCase):
         self.assertEqual(site.scale_baseline(1), (site.ready_revision, {"pod": "uid"}))
 
 
+class ThroughputPlacementTest(unittest.TestCase):
+    def fresh_site(self):
+        work = TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        site = self.site = object.__new__(active.Installation)
+        site.work, site.uid = Path(work.name), "installation"
+        self.five = {f"kaname-api-r-{i}": f"uid-{i}" for i in range(5)}
+        self.name = "kaname-api-r-1"
+        self.one = {self.name: self.five[self.name]}
+        for stage, pods in (("1-1", self.one), ("3-5", self.five)):
+            active.write(site.work / f"binding-early-installation-{stage}.json", site.uid)
+            active.write(site.work / f"binding-early-served-{stage}.json", pods)
+        self.meta = {key: {"uid": uid, "name": key, "resourceVersion": "42",
+                           "annotations": {active.REVISION: "revision"}} for key, uid in self.five.items()}
+        site.api_pods = lambda: [{"metadata": deepcopy(doc)} for doc in self.meta.values()]
+        site.k = mock.Mock(side_effect=self.patch_pod)
+        site.scale = mock.Mock(side_effect=self.scale)
+
+    def patch_pod(self, *args):
+        self.assertEqual(args[:4], ("patch", "pod/" + self.name, "--type=json", "--patch"))
+        check, guard, change = json.loads(args[4])
+        target = self.meta[self.name]
+        path = "/metadata/annotations/controller.kubernetes.io~1pod-deletion-cost"
+        self.assertEqual(check, {"op": "test", "path": "/metadata/uid", "value": target["uid"]})
+        notes = target["annotations"]
+        if change["op"] == "add":
+            self.assertNotIn(active.DELETION_COST, notes)
+            self.assertEqual(guard, {"op": "test", "path": "/metadata/resourceVersion", "value": "42"})
+            self.assertEqual(change["path"], path)
+            self.assertTrue(0 < int(change["value"]) < 2 ** 31)
+            notes[active.DELETION_COST] = change["value"]
+            target["resourceVersion"] = "43"
+        else:
+            self.assertEqual(guard, {"op": "test", "path": path, "value": notes[active.DELETION_COST]})
+            self.assertEqual(change, {"op": "remove", "path": path})
+            del notes[active.DELETION_COST]
+
+    def scale(self, old, new):
+        self.assertEqual((old, new), (5, 1))
+        self.assertEqual([k for k, v in self.meta.items() if active.DELETION_COST in v["annotations"]], [self.name])
+        self.meta = {self.name: self.meta[self.name]}
+        self.meta[self.name]["annotations"]["kept"] = "value"
+        return self.one
+
+    def test_cli_retains_original_only_during_the_throughput_return(self):
+        self.fresh_site()
+        self.site.ready_revision = ("deployment", "revision", "replicaset")
+        self.site.scale_baseline = mock.Mock(return_value=(self.site.ready_revision, self.five))
+        with (mock.patch.object(active, "Installation", return_value=self.site),
+              mock.patch.dict(active.os.environ, KANAME_BINDING_MEASUREMENT="throughput"),
+              mock.patch.object(active.sys, "argv", ["binding-active.py", "scale", "5", "1"]),
+              mock.patch("builtins.print")):
+            active.main()
+        self.assertEqual(active.read(self.site.work / "binding-early-ready-5-1.json"), self.one)
+        self.assertEqual(self.meta[self.name]["annotations"], {active.REVISION: "revision", "kept": "value"})
+        self.assertEqual(self.site.k.call_count, 2)
+
+    def test_refuse_changed_series_or_existing_cost_before_patch(self):
+        for case in ("installation", "one", "five", "replaced", "deleting", "cost"):
+            with self.subTest(case=case):
+                self.fresh_site()
+                target = self.meta["kaname-api-r-0"]
+                if case == "installation":
+                    active.write(self.site.work / "binding-early-installation-3-5.json", "other")
+                elif case == "one":
+                    active.write(self.site.work / "binding-early-served-1-1.json", {self.name: "replaced"})
+                elif case == "five":
+                    active.write(self.site.work / "binding-early-served-3-5.json", self.one)
+                elif case == "replaced":
+                    target["uid"] = "new"
+                elif case == "deleting":
+                    target["deletionTimestamp"] = "now"
+                else:
+                    target["annotations"][active.DELETION_COST] = "0"
+                with self.assertRaises(active.Failed):
+                    self.site.return_to_measured_pod(self.five)
+                self.site.k.assert_not_called()
+                self.site.scale.assert_not_called()
+
+    def test_partial_failures_unwind_on_the_original_pod(self):
+        for case in ("lost-patch", "termination", "wrong-survivor", "scale-error"):
+            with self.subTest(case=case):
+                self.fresh_site()
+                def missing_reply(*args):
+                    self.patch_pod(*args)
+                    if self.site.k.call_count == 1:
+                        raise active.Failed("lost response")
+
+                if case == "lost-patch":
+                    self.site.k.side_effect = missing_reply
+                elif case == "wrong-survivor":
+                    self.site.scale.side_effect = None
+                    self.site.scale.return_value = {"kaname-api-r-0": "uid-0"}
+                else:
+                    self.site.scale.side_effect = SystemExit(143) if case == "termination" else active.Failed("scale")
+                with self.assertRaises(SystemExit if case == "termination" else active.Failed):
+                    self.site.return_to_measured_pod(self.five)
+                self.assertEqual(self.site.k.call_count, 2)
+                self.assertNotIn(active.DELETION_COST, self.meta[self.name]["annotations"])
+
+    def test_cleanup_observes_late_add_and_lost_remove_after_transient_failure(self):
+        self.fresh_site()
+        pending = []
+        listed = self.site.api_pods
+        observed = []
+
+        def delayed(*args):
+            if not pending:
+                pending.append(args)
+                raise active.Failed("unknown add")
+            self.patch_pod(*args)
+            raise active.Failed("unknown remove")
+
+        def observe():
+            observed.append(True)
+            if len(observed) == 3:
+                raise active.Failed("temporary list failure")
+            if len(observed) == 4:
+                self.patch_pod(*pending[0])
+            return listed()
+
+        self.site.k.side_effect = delayed
+        self.site.api_pods = observe
+        with mock.patch.object(active.time, "sleep"), self.assertRaisesRegex(active.Failed, "unknown add"):
+            self.site.return_to_measured_pod(self.five)
+        self.assertEqual(len(observed), 5)
+        self.assertNotIn(active.DELETION_COST, self.meta[self.name]["annotations"])
+        self.assertFalse((self.site.work / active.PREFERENCE).exists())
+
+    def test_restore_resumes_unconfirmed_cleanup_only_for_the_same_series(self):
+        self.fresh_site()
+        self.site.scale.side_effect = active.Failed("interrupted")
+        with (mock.patch.object(active, "wait_for", side_effect=active.Failed("cleanup timeout")),
+              self.assertRaisesRegex(active.Failed, "cleanup timeout") as error):
+            self.site.return_to_measured_pod(self.five)
+        self.assertEqual(str(error.exception.__context__), "interrupted")
+        marker = self.site.work / active.PREFERENCE
+        self.assertTrue(marker.is_file())
+        self.site.uid = "other"
+        with self.assertRaisesRegex(active.Failed, "different installation"):
+            self.site.clear_preference()
+        self.site.k.assert_called_once()
+        self.site.uid = "installation"
+        self.site.resource = mock.Mock(return_value={"spec": {"replicas": 1}})
+        self.site.scale.side_effect = None
+        with (mock.patch.object(active, "Installation", return_value=self.site),
+              mock.patch.dict(active.os.environ, KANAME_BINDING_MEASUREMENT="throughput"),
+              mock.patch.object(active.sys, "argv", ["binding-active.py", "restore"])):
+            active.main()
+        self.assertFalse(marker.exists())
+        self.assertNotIn(active.DELETION_COST, self.meta[self.name]["annotations"])
+
+    def test_cleanup_never_patches_replacement_or_changed_preference(self):
+        for field in ("uid", "cost"):
+            with self.subTest(field=field):
+                self.fresh_site()
+                def replaced(*_):
+                    if field == "uid":
+                        self.meta[self.name]["uid"] = "replacement"
+                    else:
+                        self.meta[self.name]["annotations"][active.DELETION_COST] = "-1"
+                    raise active.Failed("interrupted")
+                self.site.scale.side_effect = replaced
+                with self.assertRaisesRegex(active.Failed, "interrupted"):
+                    self.site.return_to_measured_pod(self.five)
+                self.site.k.assert_called_once()
+
+
 class ReadinessRoutesTest(unittest.TestCase):
     def setUp(self):
         self.site = object.__new__(active.Installation)

@@ -4,8 +4,8 @@
 
 """Compare a fixed 1/3/5 cohort before, during and after widening its CPU set.
 
-Only the three existing, private Kind snapshots are inputs. The result is a
-diagnostic, never a replacement for the release measurement or load window.
+The diagnostic compares the three private control arms. The AC-15 validator
+separately checks their placement against the original series.
 """
 
 import importlib.util
@@ -137,7 +137,8 @@ def compare(sha, arms):
     return {"report_type": "binding_cpu_control", "head_sha": sha, "acceptance_complete": False,
             "arms": dict(zip(("before", "expanded", "restored"), checked, strict=True)),
             "boundaries": outcomes, "pressure_decreased": pressure, "lock_hold_decreased": holds,
-            "cpu_contribution_supported": supported}
+            "cpu_contribution_supported": supported, "cpu_contribution_scope": "control_arms_only",
+            "original_placement_checked": False}
 
 
 def load_arm(root):

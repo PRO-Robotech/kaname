@@ -447,6 +447,8 @@ def early_history(work, api_pod, process, before):
                 raise VerificationError("не совпали имя и UID реплики на границе ранних замеров")
             if cpu_control and not (one.items() <= three.items() <= five.items() and last.items() <= five.items()):
                 raise VerificationError("при масштабировании в раннем замере изменился состав оставшихся реплик")
+            if cpu_control and one != last:
+                raise VerificationError("при возврате к одной реплике раннего замера не сохранилась исходная реплика")
             for stage in (one, three, five, last):
                 for pod, uid in stage.items():
                     if uids_by_pod.setdefault(pod, uid) != uid or pods_by_uid.setdefault(uid, pod) != pod:

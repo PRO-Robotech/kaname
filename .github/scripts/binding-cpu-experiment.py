@@ -147,6 +147,7 @@ def run_controls(work, controls, allocation, env):
 def verify_recovered(env, cluster, sha, work):
     # An interrupted control can never pass AC-15. Allow the independent
     # registration window only on the original, fully recovered installation.
+    require(not os.path.lexists(work / "binding-return-preference.json"), "pod preference cleanup unconfirmed")
     require(pressure.current_installation(env) == (cluster, sha), "Kind claim changed during control")
     series = acceptance.read_series(work, sha)
     uid = series.workload[0]["installation"]
