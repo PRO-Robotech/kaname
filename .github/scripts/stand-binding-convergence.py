@@ -4,7 +4,7 @@
 """Check both background workers throughout own and verify settled entry convergence."""
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -24,25 +24,17 @@ POLL_SECONDS = 10
 CENSUS = "перепись сводящего прохода по выдачам"
 CENSUS_FAILED = CENSUS + ": свёл не все — отказавшие повторит следующий такт"
 PASS_FAILED = "сводящий проход по выдачам не исполнен — повторит следующий такт"
+SHARED_STARTUP = "подтверждён общий стартовый проход по выдачам"
 SWEEP_BINDING_FAILED = "reconcile sweep: reconcile binding failed"
 USER_REGISTERED = "iam.user.registered"
 USER_EMAIL_VERIFIED = "iam.user.email_verified"
 EARLY_STAGES = ((1, 1), (1, 3), (3, 5), (5, 1))
 CPU_ARMS = ("before", "expanded", "restored")
 POD_NAME = re.compile(r"kaname-api-[a-z0-9]+-[a-z0-9]+")
-POD_UID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 
-# Match the population of ListActiveBindingIDsChunk in the production adapter.
-# clock_timestamp() timestamps the snapshot result after reading the population.
-SNAPSHOT_SQL = """
-SELECT json_build_object(
-    'time', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-    'active', count(*),
-    'fingerprint', encode(sha256(convert_to(coalesce(json_agg(id ORDER BY id)::text, '[]'), 'UTF8')), 'hex')
-)
-FROM kaname.access_bindings
-WHERE status = 'ACTIVE' AND id > '';
-"""
+SNAPSHOT_SQL = Path(__file__).with_name("stand-binding-snapshot.sql").read_text(encoding="utf-8")
 
 
 class VerificationError(Exception):
@@ -62,10 +54,20 @@ def timestamp(value):
 
 
 @dataclass(frozen=True)
+class StartupReport:
+    started_at: datetime
+    finished_at: datetime
+    size: int
+    fingerprint: str
+    origin: str
+
+
+@dataclass(frozen=True)
 class Snapshot:
     sampled_at: datetime
     active: int
     fingerprint: str
+    startup_reports: dict[str, StartupReport] = field(default_factory=dict)
 
 
 def kubectl(context, operation, *args, sql=None):
@@ -99,9 +101,24 @@ def snapshot(context, pg_pod):
     )
     row = parse_object(raw, "снимок активных выдач CNPG")
     active, fingerprint = row.get("active"), row.get("fingerprint")
-    if type(active) is not int or active < 0 or not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+    if type(active) is not int or active < 0 or not isinstance(fingerprint, str) or not FINGERPRINT.fullmatch(fingerprint):
         raise VerificationError("снимок CNPG не содержит корректной переписи выдач")
-    return Snapshot(timestamp(row.get("time")), active, fingerprint)
+    reports = row.get("startup_reports")
+    if not isinstance(reports, list):
+        raise VerificationError("снимок CNPG не содержит отчётов стартового прохода")
+    by_id = {}
+    for report in reports:
+        if not isinstance(report, dict):
+            raise VerificationError("снимок CNPG содержит некорректный отчёт стартового прохода")
+        pass_id, size, digest, origin = (report.get(key) for key in ("pass_id", "size", "fingerprint", "origin"))
+        if (not isinstance(pass_id, str) or not UUID.fullmatch(pass_id) or pass_id in by_id
+                or report.get("trigger") != "startup" or type(size) is not int or size <= 0
+                or not isinstance(digest, str) or not FINGERPRINT.fullmatch(digest)
+                or not isinstance(origin, str) or not FINGERPRINT.fullmatch(origin)):
+            raise VerificationError("снимок CNPG содержит некорректный отчёт стартового прохода")
+        by_id[pass_id] = StartupReport(timestamp(report.get("started_at")), timestamp(report.get("finished_at")),
+                                      size, digest, origin)
+    return Snapshot(timestamp(row.get("time")), active, fingerprint, by_id)
 
 
 def api_process(context, api_pod, *, unrestarted=False):
@@ -141,7 +158,60 @@ def has_boot_posture(log):
     return False
 
 
-def check_history(log, baseline):
+def log_instant(value):
+    parsed = timestamp(value)
+    # slog preserves nanoseconds, even though datetime and PostgreSQL use
+    # microseconds. A log at baseline + 1 ns is outside the snapshot.
+    match = re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?(?:Z|[+-]\d{2}:\d{2})", value,
+    )
+    if not match:
+        raise VerificationError("некорректный формат метки времени стартового прохода")
+    digits = match[1] or ""
+    return parsed, int(digits[6:].ljust(3, "0"))
+
+
+def check_startup_census(row, baseline, log):
+    shared = row["msg"] == SHARED_STARTUP
+    examined, reconciled, failed, deferred = (
+        row.get(key) for key in ("bindings_examined", "bindings_reconciled", "bindings_failed", "bindings_deferred")
+    )
+    chunks = row.get("chunks")
+    if (row.get("trigger") != "startup" or row.get("level") != "INFO" or "err" in row
+            or row.get("failed_bindings") not in (None, [])
+            or not all(type(value) is int for value in (examined, reconciled, failed, deferred))
+            or examined != reconciled or examined <= 0 or failed or deferred
+            or (shared and "chunks" in row) or (not shared and (type(chunks) is not int or chunks <= 0))):
+        raise VerificationError("начальный проход не подтвердил успешную перепись")
+    observer, pass_id, fingerprint, origin = (
+        row.get(key) for key in ("observer_trigger", "pass_id", "bindings_fingerprint", "startup_origin")
+    )
+    if (observer not in ("startup", "periodic") or (shared and observer != "startup")
+            or not isinstance(pass_id, str) or not UUID.fullmatch(pass_id)
+            or not isinstance(fingerprint, str) or not FINGERPRINT.fullmatch(fingerprint)
+            or not isinstance(origin, str) or (origin and not FINGERPRINT.fullmatch(origin))
+            or (shared and not origin)):
+        raise VerificationError("некорректное свидетельство о начальном проходе")
+    started, observed = log_instant(row.get("started_at")), log_instant(row.get("time"))
+    if started > observed:
+        raise VerificationError("начальный проход завершился раньше начала обхода")
+    # A publisher can complete a pass inherited from a different origin.
+    # Its census is still checked above and cannot establish local startup.
+    if not origin:
+        return False
+    report = baseline.startup_reports.get(pass_id)
+    if (report is None or started != (report.started_at, 0)
+            or not started < (report.finished_at, 0) <= observed <= (baseline.sampled_at, 0)
+            or examined != report.size or fingerprint != report.fingerprint or origin != report.origin):
+        raise VerificationError("запись о стартовом проходе не подтверждена снимком CNPG")
+    if observer != "startup":
+        return False
+    if not has_boot_posture(log):
+        raise VerificationError("журнал наблюдавшей реплики не содержит запись запуска")
+    return True
+
+
+def check_replica_history(log, baseline):
     # A settled pass cannot establish that either worker succeeded under load.
     startup = False
     # Include reservations that rolled back before a successful retry.
@@ -167,16 +237,8 @@ def check_history(log, baseline):
             # The census reports the cause of only the first failed binding.
             if message in (CENSUS_FAILED, PASS_FAILED):
                 raise VerificationError("в полном журнале API обнаружен неуспешный проход p8_backfill")
-            if message == CENSUS and row.get("trigger") == "startup":
-                examined, reconciled, failed, deferred, chunks = (
-                    row.get(key) for key in ("bindings_examined", "bindings_reconciled",
-                                              "bindings_failed", "bindings_deferred", "chunks")
-                )
-                if (row.get("level") != "INFO" or "err" in row or row.get("failed_bindings") not in (None, [])
-                        or not all(type(value) is int for value in (examined, reconciled, failed, deferred, chunks))
-                        or examined != reconciled or examined <= 0 or failed or deferred or chunks <= 0):
-                    raise VerificationError("начальный проход не подтвердил успешную перепись")
-                startup |= timestamp(row.get("started_at")) <= timestamp(row.get("time")) <= baseline.sampled_at
+            if message == SHARED_STARTUP or (message == CENSUS and row.get("trigger") == "startup"):
+                startup |= check_startup_census(row, baseline, log)
         elif message == "binding claim cleanup unconfirmed":
             raise VerificationError("у rsab_reconciler не подтверждён откат попытки")
         elif message == SWEEP_BINDING_FAILED:
@@ -185,6 +247,14 @@ def check_history(log, baseline):
             if "SQLSTATE 40001" in error:
                 raise VerificationError("обход rsab_reconciler завершился ошибкой SQLSTATE 40001")
             raise VerificationError("в полном журнале API обнаружен неуспешный обход rsab_reconciler")
+    return startup
+
+
+def check_history(log, baseline, *, other_logs=()):
+    startup = False
+    # A boot record from one replica cannot authenticate another's event.
+    for replica_log in (log, *other_logs):
+        startup |= check_replica_history(replica_log, baseline)
     if not startup:
         raise VerificationError("в полном журнале API отсутствует успешный начальный проход")
 
@@ -291,7 +361,7 @@ def early_ready(work):
         raw = (work / f"binding-early-ready-{old}-{count}.json").read_text(encoding="utf-8")
         pods = json.loads(raw, object_pairs_hook=unique_pod_names)
         if (type(pods) is not dict or len(pods) != count
-                or not all(POD_NAME.fullmatch(pod) and isinstance(uid, str) and POD_UID.fullmatch(uid)
+                or not all(POD_NAME.fullmatch(pod) and isinstance(uid, str) and UUID.fullmatch(uid)
                            for pod, uid in pods.items())
                 or len(set(pods.values())) != count):
             raise VerificationError("неполный состав реплик раннего замера")
@@ -363,11 +433,11 @@ def verify_history(context, api_pod, process, before, history_work=None):
     archived_count = len(archives)
     if api_pod in archives:
         check_history_prefix(archives.pop(api_pod), history)
-    history = "\n".join([*archives.values(), history])
-    registrations, confirmations = registration_overlap_counts(history)
+    logs = [*archives.values(), history]
+    registrations, confirmations = registration_overlap_counts("\n".join(logs))
     print(f"Число завершённых во время успешных периодических проходов регистраций — {registrations}, "
           f"подтверждений адреса — {confirmations}.", flush=True)
-    check_history(history, before)
+    check_history(logs[0], before, other_logs=logs[1:])
     if api_process(context, api_pod, unrestarted=history_work is not None) != process:
         raise VerificationError("процесс Kaname сменился за время сверки")
     if archived_count:

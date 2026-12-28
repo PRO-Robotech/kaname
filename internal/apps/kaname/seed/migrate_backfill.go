@@ -560,6 +560,12 @@ type BackfillResult struct {
 	// Executed is true for the observer that published this shared report
 	// or the caller that ran the legacy sweep. Other observers can read it.
 	Executed bool
+	// StartupOrigin identifies a complete startup on this build, database
+	// and primary. A receipt never grants the right to publish again.
+	StartupOrigin string
+	// PreviousOrigin is set when a rolling deployment or failover left an
+	// active pass that the new observer had to finish first.
+	PreviousOrigin bool
 	// BindingsExamined — выдач, до которых проход дошёл.
 	BindingsExamined int
 	// BindingsReconciled — выдач, сведённых проходом (с первой попытки либо

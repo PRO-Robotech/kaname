@@ -870,6 +870,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                  "TestParallelHumanRegistrationPreservesPreviousClient/$version ("):
         assert name in parallel["run"]
     postgres = required("TestBindingWorkersActiveActive")
+    assert "python3 -B tests/newman/scripts/stand_binding_convergence_test.py" in postgres["run"]
     assert postgres["timeout-minutes"] == 15 and "-timeout=14m" in postgres["run"]
     assert "TestParallelHumanRegistration" not in postgres["run"]
     assert postgres["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
@@ -887,6 +888,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     cadence = postgres["run"].split("cadence=(", 1)[1].split("cases=(", 1)[0]
     for expected in ("TestReconcileWorkerDistributedBindingConsumers", "TestSharedBindingCadenceSurvivesReplacement",
                      "TestSharedBindingCadenceUsesLastStartWhenFasterReplicaLeaves", "TestBindingPassReadChecksPublicationAfterLostReply",
+                     "TestBindingSharedStartupObservation",
                      "TestSharedBindingCadenceDoesNotAccumulatePassesWhileObserversWait",
                      "TestSharedBindingCadenceRetriesInfrastructureFailures", "TestSharedBindingCadenceKeepsDeadlineAfterFailedReport",
                      "TestSharedBindingCadenceObservesAnOverduePass", "TestConvergeLoop_RepeatsThePassWithoutRestart"):

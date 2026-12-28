@@ -47,13 +47,52 @@ def census(**overrides):
     return json.dumps(row)
 
 
-STARTUP = census(trigger="startup", time="2026-12-24T02:30:03Z", started_at="2026-12-24T02:30:00Z",
-                 bindings_examined=14, bindings_reconciled=14)
 BOOT = json.dumps({"msg": "boot security posture"})
+STARTUP_REPORT = {
+    "pass_id": "01234567-0123-4567-89ab-0123456789ab",
+    "trigger": "startup",
+    "started_at": "2026-12-24T02:30:00.123456Z",
+    "finished_at": "2026-12-24T02:30:03.654321Z",
+    "size": 14,
+    "fingerprint": "b" * 64,
+    "origin": "c" * 64,
+}
+STARTUP_BASELINE = gate.Snapshot(BASELINE.sampled_at, ACTIVE, BASELINE.fingerprint, {
+    STARTUP_REPORT["pass_id"]: gate.StartupReport(
+        gate.timestamp(STARTUP_REPORT["started_at"]), gate.timestamp(STARTUP_REPORT["finished_at"]),
+        STARTUP_REPORT["size"], STARTUP_REPORT["fingerprint"], STARTUP_REPORT["origin"],
+    ),
+})
 
 
-def snapshot_value(at=BASELINE_TIME, active=ACTIVE, fingerprint=BASELINE.fingerprint):
-    return json.dumps({"time": at, "active": active, "fingerprint": fingerprint})
+def startup_fields():
+    return {
+        "trigger": "startup", "observer_trigger": "startup", "startup_origin": STARTUP_REPORT["origin"],
+        "pass_id": STARTUP_REPORT["pass_id"], "started_at": STARTUP_REPORT["started_at"],
+        "time": "2026-12-24T02:30:03.654321001Z",
+        "bindings_examined": STARTUP_REPORT["size"], "bindings_reconciled": STARTUP_REPORT["size"],
+        "bindings_failed": 0, "bindings_deferred": 0, "bindings_fingerprint": STARTUP_REPORT["fingerprint"],
+    }
+
+
+def startup_census(**overrides):
+    return census(**(startup_fields() | overrides))
+
+
+STARTUP = startup_census()
+STARTUP_LOG = BOOT + "\n" + STARTUP
+
+
+def shared_startup(**overrides):
+    return json.dumps({
+        "component": "p8_backfill", "msg": gate.SHARED_STARTUP, "level": "INFO",
+    } | startup_fields() | overrides)
+
+
+def snapshot_value(at=BASELINE_TIME, active=ACTIVE, fingerprint=BASELINE.fingerprint,
+                   startup_reports=(STARTUP_REPORT,)):
+    return json.dumps({"time": at, "active": active, "fingerprint": fingerprint,
+                       "startup_reports": startup_reports})
 
 
 def audit_event(event_type, event_id, created, delivered):
@@ -83,13 +122,13 @@ class CensusTests(unittest.TestCase):
                 self.assertIsNone(gate.find_census(log, BASELINE))
 
     def test_history_requires_startup_and_rejects_earlier_resource_errors(self):
-        gate.check_history(STARTUP + "\n" + census(), BASELINE)
+        gate.check_history(STARTUP_LOG + "\n" + census(), STARTUP_BASELINE)
         with self.assertRaisesRegex(gate.VerificationError, "начальный проход"):
-            gate.check_history(census(), BASELINE)
+            gate.check_history(census(), STARTUP_BASELINE)
         for component in ("p8_backfill", "rsab_reconciler"):
             warning = json.dumps({"component": component, "err": "binding source reads exceeded (SQLSTATE 54000)"})
             with self.subTest(component=component), self.assertRaisesRegex(gate.VerificationError, "54000"):
-                gate.check_history("\n".join([STARTUP, warning, census()]), BASELINE)
+                gate.check_history("\n".join([STARTUP_LOG, warning, census()]), STARTUP_BASELINE)
 
     def test_startup_needs_a_complete_successful_census(self):
         for invalid in (
@@ -101,24 +140,46 @@ class CensusTests(unittest.TestCase):
             {"started_at": AFTER_TIME},
         ):
             with self.subTest(invalid=invalid):
-                startup = census(trigger="startup", time=BASELINE_TIME, started_at="2026-12-24T02:30:00Z")
                 with self.assertRaisesRegex(gate.VerificationError, "начальный проход"):
-                    gate.check_history(json.dumps(json.loads(startup) | invalid), BASELINE)
+                    gate.check_history("\n".join([BOOT, startup_census(**invalid), STARTUP]), STARTUP_BASELINE)
+
+    def test_periodic_observer_or_inherited_origin_cannot_establish_local_startup(self):
+        for fields in (
+            {"observer_trigger": "periodic"}, {"startup_origin": ""},
+            {"observer_trigger": "periodic", "startup_origin": ""},
+        ):
+            with self.subTest(fields=fields):
+                borrowed = startup_census(**fields)
+                with self.assertRaisesRegex(gate.VerificationError, "отсутствует успешный начальный проход"):
+                    gate.check_history("\n".join([BOOT, borrowed, census()]), STARTUP_BASELINE)
+                gate.check_history("\n".join([BOOT, borrowed, shared_startup()]), STARTUP_BASELINE)
+                damaged = startup_census(**fields, bindings_failed=1)
+                with self.assertRaisesRegex(gate.VerificationError, "не подтвердил успешную перепись"):
+                    gate.check_history("\n".join([BOOT, damaged, shared_startup()]), STARTUP_BASELINE)
+
+    def test_incomplete_or_false_publisher_origin_has_no_later_fallback(self):
+        for fields in (
+            {"observer_trigger": None}, {"observer_trigger": "invalid"}, {"pass_id": None},
+            {"startup_origin": None}, {"startup_origin": "invalid"}, {"startup_origin": "d" * 64},
+            {"observer_trigger": "periodic", "startup_origin": "d" * 64},
+        ):
+            with self.subTest(fields=fields), self.assertRaises(gate.VerificationError):
+                gate.check_history("\n".join([BOOT, startup_census(**fields), shared_startup()]), STARTUP_BASELINE)
 
     def test_history_rejects_terminal_unblock_reservation_conflict(self):
         for message in ("signed user unblock unavailable", "signed user unblock conflict",
                         "signed user unblock reservation contention"):
             row = {"msg": message, "stage": "effect_reservation", "sqlstate": "55P03"}
             with self.assertRaisesRegex(gate.VerificationError, "55P03"):
-                gate.check_history("\n".join([STARTUP, json.dumps(row), census()]), BASELINE)
+                gate.check_history("\n".join([STARTUP_LOG, json.dumps(row), census()]), STARTUP_BASELINE)
             for override in ({"msg": "other writer"}, {"sqlstate": "other"}, {"stage": "other"}):
-                gate.check_history("\n".join([STARTUP, json.dumps(row | override), census()]), BASELINE)
+                gate.check_history("\n".join([STARTUP_LOG, json.dumps(row | override), census()]), STARTUP_BASELINE)
 
     def test_history_rejects_pass_failure_before_binding_scan(self):
         failure = json.dumps(dict(component="p8_backfill", level="ERROR", msg=gate.PASS_FAILED,
                                   err=SERIALIZATION_FAILURE))
         with self.assertRaisesRegex(gate.VerificationError, "p8_backfill.+40001"):
-            gate.check_history("\n".join([STARTUP, failure, census()]), BASELINE)
+            gate.check_history("\n".join([STARTUP_LOG, failure, census()]), STARTUP_BASELINE)
 
     def test_history_rejects_failed_census_when_first_error_has_no_sqlstate(self):
         failure = census(
@@ -126,7 +187,7 @@ class CensusTests(unittest.TestCase):
             bindings_examined=152, bindings_reconciled=150, bindings_failed=2, err="context deadline exceeded",
         )
         with self.assertRaisesRegex(gate.VerificationError, "неуспешный проход p8_backfill"):
-            gate.check_history("\n".join([STARTUP, failure, census()]), BASELINE)
+            gate.check_history("\n".join([STARTUP_LOG, failure, census()]), STARTUP_BASELINE)
 
     def test_history_rejects_every_failed_sweep_even_without_database_details(self):
         # A later pass can succeed after a genuine failure. Only intermediate
@@ -137,7 +198,7 @@ class CensusTests(unittest.TestCase):
                                       binding_id="private-fixture-binding", **fields))
             with self.subTest(fields=fields):
                 with self.assertRaisesRegex(gate.VerificationError, "rsab_reconciler") as exc:
-                    gate.check_history("\n".join([STARTUP, failure, census()]), BASELINE)
+                    gate.check_history("\n".join([STARTUP_LOG, failure, census()]), STARTUP_BASELINE)
                 self.assertNotIn("private-fixture-binding", str(exc.exception))
 
     def test_history_accepts_recovered_retries_and_errors_outside_the_failed_sweep(self):
@@ -153,8 +214,8 @@ class CensusTests(unittest.TestCase):
             json.dumps(dict(component=component, msg=message, err=error))
             for component, message, error in records
         ]
-        bigger = gate.Snapshot(BASELINE.sampled_at, 178, BASELINE.fingerprint)
-        gate.check_history("\n".join([STARTUP, *diagnostics, census(bindings_examined=178, bindings_reconciled=178)]),
+        bigger = gate.Snapshot(BASELINE.sampled_at, 178, BASELINE.fingerprint, STARTUP_BASELINE.startup_reports)
+        gate.check_history("\n".join([STARTUP_LOG, *diagnostics, census(bindings_examined=178, bindings_reconciled=178)]),
                            bigger)
 
     def test_registration_overlap_requires_an_audit_delivered_inside_a_successful_periodic_pass(self):
@@ -212,20 +273,20 @@ class StandTests(unittest.TestCase):
     def test_keys_checks_full_history_without_entry_population_or_wait(self):
         process = json.dumps(PROCESS)
         steps = [process, snapshot_value(active=77)]
-        calls, out = self.run_gate([*steps, STARTUP, process], history_only=True)
+        calls, out = self.run_gate([*steps, STARTUP_LOG, process], history_only=True)
         self.assertEqual([call.args[2] for call in calls], ["get", "exec", "logs", "get"])
         self.assertNotIn("Фоновая сверка свела", out)
         failure = json.dumps(dict(component="rsab_reconciler", msg=SWEEP_BINDING_FAILED, err=SERIALIZATION_FAILURE))
         with self.assertRaisesRegex(gate.VerificationError, "rsab_reconciler.+40001"):
-            self.run_gate([*steps, STARTUP + "\n" + failure], history_only=True)
+            self.run_gate([*steps, STARTUP_LOG + "\n" + failure], history_only=True)
         cleanup = json.dumps(dict(component="rsab_reconciler", msg="binding claim cleanup unconfirmed"))
         with self.assertRaisesRegex(gate.VerificationError, "не подтверждён откат"):
-            self.run_gate([*steps, STARTUP + "\n" + cleanup], history_only=True)
+            self.run_gate([*steps, STARTUP_LOG + "\n" + cleanup], history_only=True)
 
     def test_rechecks_population_and_process_after_success(self):
         process = json.dumps(PROCESS)
         calls, out = self.run_gate([
-            process, snapshot_value(), census(trigger="startup"), census(), snapshot_value(AFTER_TIME), STARTUP + "\n" + census(), process,
+            process, snapshot_value(), census(trigger="startup"), census(), snapshot_value(AFTER_TIME), STARTUP_LOG + "\n" + census(), process,
         ])
         self.assertEqual([call.args[2] for call in calls], ["get", "exec", "logs", "logs", "exec", "logs", "get"])
         self.assertIn("--since-time=" + BASELINE.sampled_at.isoformat(), calls[2].args)
@@ -235,6 +296,88 @@ class StandTests(unittest.TestCase):
         self.assertIn("регистраций — 0, подтверждений адреса — 0", out)
         self.assertIn("138 из 138", out)
         self.assertNotIn(BASELINE.fingerprint, out)
+
+    def test_shared_startup_reuses_postgresql_evidence_from_the_original_snapshot(self):
+        process = json.dumps(PROCESS)
+        startup_log = "\n".join([BOOT, shared_startup()])
+        calls, out = self.run_gate([
+            process, snapshot_value(active=77, startup_reports=[STARTUP_REPORT]), startup_log, process,
+        ], history_only=True)
+        self.assertEqual([call.args[2] for call in calls], ["get", "exec", "logs", "get"])
+        self.assertIn("Журнал содержит стартовый проход", out)
+        self.assertNotIn(STARTUP_REPORT["pass_id"], out)
+        self.assertNotIn(STARTUP_REPORT["fingerprint"], out)
+        calls, out = self.run_gate([
+            process, snapshot_value(startup_reports=[STARTUP_REPORT]), census(),
+            snapshot_value(AFTER_TIME, startup_reports=[]), startup_log + "\n" + census(), process,
+        ])
+        self.assertEqual([call.args[2] for call in calls], ["get", "exec", "logs", "exec", "logs", "get"])
+        self.assertIn("138 из 138", out)
+        with self.assertRaisesRegex(gate.VerificationError, "не подтверждена снимком CNPG"):
+            self.run_gate([
+                process, snapshot_value(startup_reports=[]), census(), snapshot_value(AFTER_TIME),
+                startup_log + "\n" + census(), process,
+            ])
+
+    def test_startup_rejects_missing_or_mismatched_postgresql_evidence(self):
+        process = json.dumps(PROCESS)
+        mismatches = (
+            {"pass_id": "11234567-0123-4567-89ab-0123456789ab"},
+            {"started_at": "2026-12-24T02:30:00.123455Z"},
+            {"finished_at": STARTUP_REPORT["started_at"]},
+            {"finished_at": "2026-12-24T02:30:03.654322Z"},
+            {"size": 15},
+            {"fingerprint": "c" * 64},
+            {"origin": "d" * 64},
+        )
+        mismatched_reports = [[STARTUP_REPORT | invalid] for invalid in mismatches]
+        for event in (STARTUP, shared_startup()):
+            startup_log = "\n".join([BOOT, event])
+            for reports in [[], *mismatched_reports]:
+                with self.subTest(reports=reports, event=event):
+                    with self.assertRaisesRegex(gate.VerificationError, "не подтверждена снимком CNPG"):
+                        self.run_gate([process, snapshot_value(startup_reports=reports), startup_log], history_only=True)
+        for reports in ({}, [None], [STARTUP_REPORT, STARTUP_REPORT], [STARTUP_REPORT | {"trigger": "periodic"}],
+                        [STARTUP_REPORT | {"origin": None}], [STARTUP_REPORT | {"origin": ""}]):
+            with self.subTest(reports=reports):
+                with self.assertRaises(gate.VerificationError):
+                    self.run_gate([process, snapshot_value(startup_reports=reports)], history_only=True)
+
+    def test_shared_startup_rejects_damaged_events_even_with_an_executed_startup(self):
+        process = json.dumps(PROCESS)
+        snapshot = snapshot_value(startup_reports=[STARTUP_REPORT])
+        for damage in (
+            {"trigger": "periodic"}, {"trigger": None}, {"pass_id": "invalid"}, {"pass_id": None},
+            {"observer_trigger": "periodic"}, {"observer_trigger": None}, {"startup_origin": ""},
+            {"startup_origin": None}, {"startup_origin": "invalid"}, {"startup_origin": "d" * 64},
+            {"level": "ERROR"}, {"err": None}, {"chunks": 1}, {"bindings_failed": False},
+            {"bindings_failed": 1}, {"bindings_deferred": 1}, {"bindings_reconciled": 13},
+            {"bindings_examined": 0, "bindings_reconciled": 0}, {"bindings_fingerprint": None},
+            {"failed_bindings": ["private-fixture-binding"]}, {"started_at": None}, {"time": None},
+            {"started_at": "2026-12-24T02:30:00.123456001Z"},
+            {"time": "2026-12-24T02:30:03.654320999Z"}, {"time": "2026-12-24T02:58:00.000000001Z"},
+            {"time": "2026-12-24 02:58:00.000000001Z"},
+        ):
+            with self.subTest(damage=damage):
+                with self.assertRaises(gate.VerificationError) as failure:
+                    self.run_gate([process, snapshot, "\n".join([BOOT, STARTUP, shared_startup(**damage)])],
+                                  history_only=True)
+                self.assertNotIn("private-fixture-binding", str(failure.exception))
+
+    def test_startup_requires_the_observers_own_boot_record(self):
+        process = json.dumps(PROCESS)
+        for event in (STARTUP, shared_startup()):
+            with self.subTest(event=event):
+                with self.assertRaisesRegex(gate.VerificationError, "не содержит запись запуска"):
+                    self.run_gate([process, snapshot_value(), event], history_only=True)
+                with self.assertRaisesRegex(gate.VerificationError, "не содержит запись запуска"):
+                    gate.check_history(BOOT, STARTUP_BASELINE, other_logs=[event])
+
+    def test_periodic_census_does_not_use_a_shared_startup_record(self):
+        self.assertIsNone(gate.find_census(shared_startup(time=PASS_END), BASELINE))
+        audit = audit_event(gate.USER_REGISTERED, "registration", "2026-12-24T02:30:01Z",
+                            "2026-12-24T02:30:02Z")
+        self.assertEqual(gate.registration_overlap_counts("\n".join([BOOT, shared_startup(), audit])), (0, 0))
 
     def test_later_full_pass_does_not_hide_earlier_serialization_failure(self):
         periodic = census(bindings_examined=178, bindings_reconciled=178)
@@ -253,7 +396,7 @@ class StandTests(unittest.TestCase):
                 with self.assertRaisesRegex(gate.VerificationError, component + ".+40001") as failure:
                     self.run_gate([
                         process, snapshot_value(active=178), periodic,
-                        snapshot_value(AFTER_TIME, active=178), "\n".join([STARTUP, failed, periodic]), process,
+                        snapshot_value(AFTER_TIME, active=178), "\n".join([STARTUP_LOG, failed, periodic]), process,
                     ])
                 self.assertNotIn("private-fixture-binding", str(failure.exception))
 
@@ -271,7 +414,7 @@ class StandTests(unittest.TestCase):
         process = json.dumps(PROCESS)
         with self.assertRaisesRegex(gate.VerificationError, "процесс Kaname сменился"):
             self.run_gate([
-                process, snapshot_value(), census(), snapshot_value(AFTER_TIME), STARTUP, process.replace("container-1", "container-2"),
+                process, snapshot_value(), census(), snapshot_value(AFTER_TIME), STARTUP_LOG, process.replace("container-1", "container-2"),
             ])
 
     def test_empty_log_does_not_succeed_by_timeout(self):
@@ -345,9 +488,10 @@ class EarlyHistoryTests(unittest.TestCase):
         self.set_live_pod(last, histories[last])
         return roots
 
-    def run_history(self, live=None, *, first_process=None, api_pod=None):
+    def run_history(self, live=None, *, first_process=None, api_pod=None, startup_reports=(STARTUP_REPORT,)):
         history = self.live_history + "\n" + (census() if live is None else live)
-        steps = [first_process or self.process, snapshot_value(active=77), history, self.process]
+        steps = [first_process or self.process, snapshot_value(active=77, startup_reports=startup_reports),
+                 history, self.process]
         with patch.object(gate, "kubectl", side_effect=steps) as runner, contextlib.redirect_stdout(StringIO()) as out:
             gate.verify("kind-kaname-own-keys", api_pod or self.current, "kaname-pg-1", True, self.work)
         return [call.args[2] for call in runner.call_args_list], out.getvalue()
@@ -373,9 +517,36 @@ class EarlyHistoryTests(unittest.TestCase):
                 self.assertNotIn(private, str(failure.exception))
 
     def test_a_later_startup_cannot_replace_the_initial_startup(self):
-        (self.archive / f"{self.pods[0]}.log").write_text(BOOT + "\n" + census(), encoding="utf-8")
+        first = self.archive / f"{self.pods[0]}.log"
+        first.write_text(BOOT + "\n" + census(), encoding="utf-8")
         with self.assertRaisesRegex(gate.VerificationError, "начальный проход"):
             self.run_history(live=STARTUP)
+        with self.assertRaisesRegex(gate.VerificationError, "начальный проход"):
+            self.run_history(live=shared_startup(), startup_reports=[STARTUP_REPORT])
+        (self.archive / f"{self.pods[1]}.log").write_text(BOOT + "\n" + shared_startup(), encoding="utf-8")
+        with self.assertRaisesRegex(gate.VerificationError, "начальный проход"):
+            self.run_history(startup_reports=[STARTUP_REPORT])
+        for borrowed in (startup_census(observer_trigger="periodic"), startup_census(startup_origin="")):
+            first.write_text(BOOT + "\n" + borrowed, encoding="utf-8")
+            with self.assertRaisesRegex(gate.VerificationError, "начальный проход"):
+                self.run_history(live=shared_startup())
+
+    def test_first_replica_can_observe_a_shared_startup_in_the_complete_archive(self):
+        _, before, _, _ = self.cpu_series()
+        original = self.archive / f"{self.pods[0]}.log"
+        log = original.read_text(encoding="utf-8")
+        original.write_text(log.replace(STARTUP, shared_startup()), encoding="utf-8")
+        calls, out = self.run_history(startup_reports=[STARTUP_REPORT])
+        self.assertEqual(calls, ["get", "exec", "logs", "get"])
+        self.assertIn("ранних реплик — 17", out)
+        with self.assertRaisesRegex(gate.VerificationError, "не подтверждена снимком CNPG"):
+            self.run_history(startup_reports=[])
+        retired = before / "binding-early-history/kaname-api-series-10.log"
+        failure = json.dumps({"component": "p8_backfill", "msg": gate.PASS_FAILED, "err": SERIALIZATION_FAILURE})
+        with retired.open("a", encoding="utf-8") as stream:
+            stream.write("\n" + failure)
+        with self.assertRaisesRegex(gate.VerificationError, "p8_backfill.+40001"):
+            self.run_history(startup_reports=[STARTUP_REPORT])
 
     def test_rejects_missing_repeated_or_empty_pod_history(self):
         complete = self.archive / "complete"

@@ -213,3 +213,73 @@ func TestBindingPassReadChecksPublicationAfterLostReply(t *testing.T) {
 		})
 	}
 }
+
+// A lost reply and a peer's publication are indistinguishable to an
+// observer. Both must keep exactly one publication and one set of metrics.
+func TestBindingSharedStartupObservation(t *testing.T) {
+	t.Run("successive handoffs are bounded", func(t *testing.T) {
+		w := &bindingPassReadFailureWork{
+			pass:     BindingPass{ID: "older-pass", Trigger: bindingConvergeStartup, Size: 1},
+			firstErr: io.ErrUnexpectedEOF, commitReport: true,
+			report: BackfillResult{PreviousOrigin: true, BindingsExamined: 1, BindingsReconciled: 1},
+		}
+		observer := &countingObserver{}
+		var log bytes.Buffer
+		runner := NewBackfillRunner(nil, nil, BackfillConfig{
+			Work: w, Observer: observer, Logger: slog.New(slog.NewTextHandler(&log, nil)),
+		})
+		result, err := runner.RunOnce(t.Context())
+		require.ErrorContains(t, err, "origin changed again")
+		require.True(t, result.PreviousOrigin)
+		require.Equal(t, 2, w.starts)
+		require.Len(t, w.reads, 3)
+		require.Empty(t, observer.got)
+		require.Empty(t, log.String())
+	})
+	for _, tc := range []struct {
+		name                       string
+		request, original          string
+		witness, deferred, observe bool
+	}{
+		{"same build and primary", "startup", "startup", true, false, true},
+		{"unknown origin", "startup", "startup", false, false, false},
+		{"startup encountered periodic", "startup", "periodic", true, false, false},
+		{"periodic observed startup", "periodic", "startup", true, false, false},
+		{"deferred member", "startup", "startup", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pass := BindingPass{ID: "original-pass", Started: time.Now(), Trigger: tc.original, Size: 2}
+			work := &bindingPassReadFailureWork{
+				pass: pass, firstErr: io.ErrUnexpectedEOF, commitReport: true,
+				report: BackfillResult{BindingsExamined: 2, BindingsReconciled: 2, BindingFingerprint: "original-census"},
+			}
+			if tc.witness {
+				work.report.StartupOrigin = "primary"
+			}
+			if tc.deferred {
+				work.report.BindingsReconciled--
+				work.report.BindingsDeferred++
+			}
+			var logs bytes.Buffer
+			observer := &countingObserver{}
+			runner := NewBackfillRunner(nil, nil, BackfillConfig{
+				Work: work, Observer: observer, Logger: slog.New(slog.NewTextHandler(&logs, nil)),
+			})
+			result, err := runner.runOnce(t.Context(), tc.request)
+			require.NoError(t, err)
+			require.Equal(t, 1, work.starts)
+			require.Equal(t, []BindingPass{pass, pass}, work.reads)
+			require.False(t, result.Executed)
+			require.Zero(t, result.Chunks)
+			require.Empty(t, observer.got)
+			if !tc.observe {
+				require.Empty(t, logs.String())
+				return
+			}
+			require.Equal(t, 1, bytes.Count(logs.Bytes(), []byte("\n")))
+			require.Contains(t, logs.String(), "подтверждён общий стартовый проход по выдачам")
+			require.Contains(t, logs.String(), "pass_id=original-pass")
+			require.NotContains(t, logs.String(), "перепись сводящего прохода")
+		})
+	}
+}

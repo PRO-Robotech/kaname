@@ -127,6 +127,9 @@ type BindingPass struct {
 	Started time.Time
 	Trigger string
 	Size    int
+	// Origin is the opaque value read under the schedule lock. A successor
+	// can replace the schedule row before this pass is observed.
+	Origin string
 }
 
 const (
@@ -215,6 +218,21 @@ type DistributedBindingEngine interface {
 // The schedule transaction takes the inventory once. Every replica consumes
 // the same pass. An observer may disappear and another can collect the census.
 func (r *BackfillRunner) runDistributed(ctx context.Context, trigger string) (BackfillResult, error) {
+	res, err := r.observeBindingPass(ctx, trigger)
+	if err != nil || trigger != bindingConvergeStartup || !res.PreviousOrigin {
+		return res, err
+	}
+	// Help finish the previous primary's or build's pass, then ask the
+	// scheduler once for this startup. Concurrent replacements can share
+	// that pass. Never loop across successive changes of origin.
+	res, err = r.observeBindingPass(ctx, trigger)
+	if err == nil && res.PreviousOrigin {
+		err = errors.New("binding startup origin changed again during handoff")
+	}
+	return res, err
+}
+
+func (r *BackfillRunner) observeBindingPass(ctx context.Context, trigger string) (BackfillResult, error) {
 	pass, err := r.work.StartBindingPass(ctx, trigger, r.interval)
 	if err != nil || pass.ID == "" {
 		return BackfillResult{}, err
@@ -231,6 +249,23 @@ func (r *BackfillRunner) runDistributed(ctx context.Context, trigger string) (Ba
 				err = fmt.Errorf("backfill: %d of %d bindings not converged, first %s", res.BindingsFailed, res.BindingsExamined, res.FailedBindings[0])
 			}
 			if !res.Executed {
+				if trigger == bindingConvergeStartup && pass.Trigger == bindingConvergeStartup &&
+					res.StartupOrigin != "" && pass.Size > 0 && res.BindingsExamined == pass.Size &&
+					res.BindingsReconciled == pass.Size && res.BindingsFailed == 0 &&
+					res.BindingsDeferred == 0 && res.BindingFingerprint != "" {
+					// The original pod may have gone away during the rollout.
+					// Identify its durable report without repeating the census,
+					// publishing metrics or running the publisher's verify gate.
+					r.logger.InfoContext(ctx, "подтверждён общий стартовый проход по выдачам",
+						slog.String("trigger", pass.Trigger), slog.String("pass_id", pass.ID),
+						slog.String("observer_trigger", trigger), slog.String("startup_origin", res.StartupOrigin),
+						slog.Time("started_at", pass.Started),
+						slog.Int("bindings_examined", res.BindingsExamined),
+						slog.Int("bindings_reconciled", res.BindingsReconciled),
+						slog.Int("bindings_failed", res.BindingsFailed),
+						slog.Int("bindings_deferred", res.BindingsDeferred),
+						slog.String("bindings_fingerprint", res.BindingFingerprint))
+				}
 				return res, err
 			}
 			res.Chunks = (res.BindingsExamined + r.chunkSize - 1) / r.chunkSize
@@ -243,7 +278,9 @@ func (r *BackfillRunner) runDistributed(ctx context.Context, trigger string) (Ba
 					r.observe(outcome)
 				}
 			}
-			r.logCensus(ctx, res, err, pass.Trigger, pass.Started)
+			r.logCensus(ctx, res, err, pass.Trigger, pass.Started,
+				slog.String("observer_trigger", trigger), slog.String("pass_id", pass.ID),
+				slog.String("startup_origin", res.StartupOrigin))
 			return res, err
 		}
 		select {

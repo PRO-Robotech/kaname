@@ -2494,6 +2494,7 @@ jobs:
           KANAME_REQUIRE_INTEGRATION: '1'
         run: |
           python3 -B -m unittest discover -s tests/newman/scripts -p 'binding_*_test.py'
+          python3 -B tests/newman/scripts/stand_binding_convergence_test.py
           python3 -B -m unittest discover -s tests/newman/scripts -p pg_recovery_account_create_test.py
           go test -short -count=1 -v ./internal/presentedcred ./internal/tokenrevocation \
             | tee "$RUNNER_TEMP/kaname-revocation.log"
@@ -2509,6 +2510,7 @@ jobs:
           grep -Fq -- '--- PASS: TestActiveActiveInventoryCoversRuntimeWiring (' "$RUNNER_TEMP/kaname-active-active-inventory.log"
           cadence=(TestReconcileWorkerDistributedBindingConsumers TestSharedBindingCadenceSurvivesReplacement
                    TestSharedBindingCadenceUsesLastStartWhenFasterReplicaLeaves TestBindingPassReadChecksPublicationAfterLostReply
+                   TestBindingSharedStartupObservation
                    TestSharedBindingCadenceDoesNotAccumulatePassesWhileObserversWait
                    TestSharedBindingCadenceRetriesInfrastructureFailures TestSharedBindingCadenceKeepsDeadlineAfterFailedReport
                    TestSharedBindingCadenceObservesAnOverduePass TestConvergeLoop_RepeatsThePassWithoutRestart)

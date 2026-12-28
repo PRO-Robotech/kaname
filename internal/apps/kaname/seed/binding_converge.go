@@ -99,7 +99,7 @@ const (
 )
 
 // logCensus печатает перепись исполненного прохода на любом исходе.
-func (r *BackfillRunner) logCensus(ctx context.Context, res BackfillResult, err error, trigger string, startedAt time.Time) {
+func (r *BackfillRunner) logCensus(ctx context.Context, res BackfillResult, err error, trigger string, startedAt time.Time, evidence ...any) {
 	shown := res.FailedBindings
 	if len(shown) > failedBindingsLogged {
 		shown = shown[:failedBindingsLogged]
@@ -114,6 +114,7 @@ func (r *BackfillRunner) logCensus(ctx context.Context, res BackfillResult, err 
 		slog.Int("chunks", res.Chunks),
 		slog.Any("failed_bindings", shown),
 	}
+	attrs = append(attrs, evidence...)
 	if res.BindingFingerprint != "" {
 		attrs = append(attrs, slog.String("bindings_fingerprint", res.BindingFingerprint))
 	}

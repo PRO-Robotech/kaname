@@ -398,9 +398,10 @@ func (q *BindingWorkQueue) StartBindingPass(ctx context.Context, trigger string,
 		if err := tx.QueryRow(ctx, `SELECT coalesce(pass_id::text,''),coalesce(started_at,'epoch'),coalesce(trigger_name,''),size,
             pass_id IS NOT NULL AND finished_at IS NULL,
             coalesce(started_at>clock_timestamp()-$1::interval,false),
-            to_jsonb(s) ? 'pass_origin',coalesce(to_jsonb(s)->'pass_origin'=`+bindingPassOrigin+`,false)
+            to_jsonb(s) ? 'pass_origin',coalesce(to_jsonb(s)->'pass_origin'=`+bindingPassOrigin+`,false),
+            coalesce((to_jsonb(s)->'pass_origin')::text,'')
             FROM kaname.binding_reconcile_schedule s WHERE kind='converge' FOR UPDATE`, interval-interval/20, q.release).
-			Scan(&p.ID, &p.Started, &p.Trigger, &p.Size, &active, &recent, &originSupported, &sameOrigin); err != nil {
+			Scan(&p.ID, &p.Started, &p.Trigger, &p.Size, &active, &recent, &originSupported, &sameOrigin, &p.Origin); err != nil {
 			return err
 		}
 		if active {
@@ -441,9 +442,9 @@ func (q *BindingWorkQueue) StartBindingPass(ctx context.Context, trigger string,
 		}
 		p.Size = int(tag.RowsAffected())
 		if originSupported {
-			_, err = tx.Exec(ctx, `UPDATE kaname.binding_reconcile_schedule
-			    SET size=$1,pass_origin=`+bindingPassOrigin+` WHERE kind='converge'`, p.Size, q.release)
-			return err
+			return tx.QueryRow(ctx, `UPDATE kaname.binding_reconcile_schedule
+			    SET size=$1,pass_origin=`+bindingPassOrigin+` WHERE kind='converge'
+			    RETURNING pass_origin::text`, p.Size, q.release).Scan(&p.Origin)
 		}
 		_, err = tx.Exec(ctx, `UPDATE kaname.binding_reconcile_schedule SET size=$1 WHERE kind='converge'`, p.Size)
 		return err
@@ -500,11 +501,38 @@ func (q *BindingWorkQueue) ReadBindingPass(ctx context.Context, p seed.BindingPa
 		}
 		res.Executed = tag.RowsAffected() == 1 && p.Size > 0
 	}
-	if err := q.pool.QueryRow(ctx, `SELECT fingerprint FROM kaname.binding_reconcile_report
-		WHERE pass_id=$1 AND expected=$2 AND examined=$2 AND converged=$3 AND deferred=$4 AND failed=$5
-		  AND witnessed=converged+deferred`,
-		p.ID, p.Size, res.BindingsReconciled, res.BindingsDeferred, res.BindingsFailed).Scan(&res.BindingFingerprint); err != nil {
+	// A startup can join an active pass or reuse a recent completed one.
+	// Check the origin again at observation, including after a lost reply.
+	// The report can outlive the schedule row. Match the captured origin
+	// against this connection even if a successor has already taken over.
+	// A stale or legacy observer can still read the original report.
+	// Exclude the build (array index 1) from the diagnostic digest only
+	// after matching it. A database reader can rederive the remaining
+	// pass, database and primary identity without a build parameter.
+	var sameOrigin *bool
+	if err := q.pool.QueryRow(ctx, `WITH report AS (
+		    SELECT r.*, `+bindingPassOrigin+` AS here
+		    FROM kaname.binding_reconcile_report r
+		    WHERE r.pass_id=$1 AND r.expected=$3 AND r.examined=$3 AND r.converged=$4 AND r.deferred=$5 AND r.failed=$6
+		      AND r.witnessed=r.converged+r.deferred
+		), checked AS (
+		    SELECT r.*, CASE WHEN $2::text<>'' AND $9::text<>''
+		      THEN r.here::text=$9 AND (s.pass_id IS NULL OR
+		           coalesce(to_jsonb(s)->'pass_origin'=r.here,false)) END AS matches,
+		      (s.pass_id IS NULL OR (s.finished_at=r.finished_at AND s.started_at=r.started_at
+		        AND s.trigger_name=r.trigger_name AND s.size=r.expected)) AS consistent
+		    FROM report r LEFT JOIN kaname.binding_reconcile_schedule s
+		      ON s.kind='converge' AND s.pass_id=r.pass_id
+		)
+		SELECT fingerprint,matches,
+		    CASE WHEN matches AND consistent AND $7::text='startup' AND trigger_name='startup'
+		          AND started_at=$8 AND expected>0 AND expected=converged
+		    THEN encode(sha256(convert_to((here - 1)::text,'UTF8')),'hex') ELSE '' END
+		FROM checked`,
+		p.ID, q.release, p.Size, res.BindingsReconciled, res.BindingsDeferred, res.BindingsFailed,
+		p.Trigger, p.Started, p.Origin).Scan(&res.BindingFingerprint, &sameOrigin, &res.StartupOrigin); err != nil {
 		return seed.BackfillResult{}, false, fmt.Errorf("binding pass report inconsistent: %w", err)
 	}
+	res.PreviousOrigin = sameOrigin != nil && !*sameOrigin
 	return res, true, nil
 }

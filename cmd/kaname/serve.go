@@ -2889,7 +2889,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 				slog.Int("bindings_failed", res.BindingsFailed),
 				slog.Any("err", berr))
 		}
-		if res.Executed {
+		if res.Executed && !res.PreviousOrigin {
 			if err := startupCtx.Err(); err != nil {
 				return err
 			}
