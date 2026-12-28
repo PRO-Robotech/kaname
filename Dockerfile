@@ -125,7 +125,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       }' \
     | LC_ALL=C sort -n > /operation-execution-v1 \
  && test -z "$(uniq -d /operation-execution-v1)" \
- && grep -Fxq 20261227070000 /operation-execution-v1
+ && grep -Fxq 20261228044326 /operation-execution-v1
 
 FROM mirror.gcr.io/library/alpine:3.24
 # Update apk with the other packages in a single upgrade transaction.

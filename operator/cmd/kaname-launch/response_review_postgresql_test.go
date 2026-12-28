@@ -172,7 +172,7 @@ func TestManagedResponseReviewPostgreSQL(t *testing.T) {
 	}
 	t.Run("restore invalidates the previous operation approval", func(t *testing.T) {
 		exec(owner, `CREATE TABLE goose_db_version (id serial PRIMARY KEY, version_id bigint, is_applied boolean);
-			INSERT INTO goose_db_version(version_id,is_applied) VALUES(1,true),(20261227070000,true);
+			INSERT INTO goose_db_version(version_id,is_applied) VALUES(1,true),(20261228044326,true);
 			CREATE MATERIALIZED VIEW kaname.operation_execution_instance AS SELECT gen_random_uuid() AS instance_id,
 				left(pg_walfile_name(pg_current_wal_insert_lsn()),8) AS primary_timeline;
 			ALTER TABLE kaname.delivery_protocol ADD operation_instance uuid, ADD operation_epoch uuid,

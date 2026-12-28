@@ -24,15 +24,46 @@ import (
 	"github.com/PRO-Robotech/corelib/tokenpolicy"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/tokensigner"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 type resultAuthority struct {
+	kaname.Repository
 	subject, object  string
 	enabled, offline atomic.Bool
+}
+
+// Keep the fixture's switchable verdict for v_get and source outages.
+// The resource and login are both read from one real public snapshot.
+type resultSnapshot struct {
+	kaname.ResourceSnapshot
+	kaname.OperationSessions
+	authority *resultAuthority
+}
+
+func (a *resultAuthority) OpenResourceSnapshot(ctx context.Context) (kaname.ResourceSnapshot, error) {
+	rd, err := a.Repository.Reader(ctx)
+	if err != nil {
+		return nil, err
+	}
+	view, ok := rd.(interface {
+		kaname.ResourceSnapshot
+		kaname.OperationSessions
+	})
+	if !ok {
+		_ = rd.Rollback(ctx)
+		return nil, errors.New("operation result fixture requires a public session snapshot")
+	}
+	return &resultSnapshot{ResourceSnapshot: view, OperationSessions: view, authority: a}, nil
+}
+
+func (s *resultSnapshot) Check(ctx context.Context, subject, relation, object string) (bool, error) {
+	return s.authority.Check(ctx, subject, relation, object)
 }
 
 func (a *resultAuthority) Check(_ context.Context, s, r, o string) (bool, error) {
@@ -80,9 +111,12 @@ func TestOperationTarget_ResultRechecksCurrentGet(t *testing.T) {
 	_, err = pool.Exec(ctx, `INSERT INTO kaname.projects(id,account_id,name,description,labels)
  VALUES ($1,$2,'test31','private snapshot','{"team":"internal"}')`, id, string(l.a))
 	require.NoError(t, err)
-	rights := &resultAuthority{subject: "user:" + l.first.ctx.UserID, object: "project:" + id}
+	plans, err := authzmodel.Shared()
+	require.NoError(t, err)
+	views := pg.NewPrimaryAccountDecisions(pool, plans).PublicViews(pg.New(pool, nil))
+	rights := &resultAuthority{Repository: views, subject: "user:" + l.first.ctx.UserID, object: "project:" + id}
 	rights.enabled.Store(true)
-	get := project.NewHandler(nil, nil, nil, project.NewGetProjectUseCase(pg.New(pool, nil)).WithRelationStore(rights), nil)
+	get := project.NewHandler(nil, nil, nil, project.NewGetProjectUseCase(rights).WithRelationStore(rights), nil)
 	reader := func(c context.Context, ref domain.ResourceRef) (proto.Message, error) {
 		if ref.Type != "iam.project" || ref.ID != id {
 			return nil, errors.New("different resource")

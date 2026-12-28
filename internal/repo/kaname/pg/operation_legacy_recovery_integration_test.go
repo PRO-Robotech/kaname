@@ -30,7 +30,7 @@ func TestOperationLegacyRecoveryOracle(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: PostgreSQL 16")
 	}
-	const legacyVersion = 20261227060000
+	const legacyVersion = 20261228044256
 	r, owner := writerProtocolRigBeforePreparation(t, migrationStage{source: migrations.FS, version: legacyVersion})
 	var version int
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT current_setting('server_version_num')::int`).Scan(&version))

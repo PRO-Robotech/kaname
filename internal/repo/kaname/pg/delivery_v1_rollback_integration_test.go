@@ -74,7 +74,7 @@ func earlyMailWasSent(t *testing.T, r protocolRig, id int64) bool {
 
 func testHistoricalMailDeliveryRollback(t *testing.T) {
 	stage, _ := historicalMigrationStage(t, "_invite_mail_delivery.sql")
-	require.EqualValues(t, 20261226220000, stage.version)
+	require.EqualValues(t, 20261228044113, stage.version)
 	r := deliveryFenceContractFixture(t, "Gen1", stage)
 	provider := historicalMigrationProvider(t, r, stage)
 	baseline := deliveryProtocolRead(t, r.ctx, r.admin)
@@ -122,8 +122,8 @@ func testHistoricalMailDeliveryRollback(t *testing.T) {
 
 func testHistoricalAuditDeliveryRollback(t *testing.T) {
 	stage, previous := historicalMigrationStage(t, "_audit_delivery.sql")
-	require.EqualValues(t, 20261226230000, stage.version)
-	require.EqualValues(t, 20261226220000, previous)
+	require.EqualValues(t, 20261228044114, stage.version)
+	require.EqualValues(t, 20261228044113, previous)
 	pre := migrationStage{source: stage.source, version: previous}
 	r := deliveryFenceContractFixture(t, "Gen1", pre)
 	provider := historicalMigrationProvider(t, r, pre)
@@ -160,7 +160,7 @@ func testHistoricalAuditDeliveryRollback(t *testing.T) {
 	pending, err := claimEarlyLeasedMail(r)
 	require.NoError(t, err)
 	require.Equal(t, mail, pending.ID)
-	_, err = provider.DownTo(r.ctx, 20261226215000)
+	_, err = provider.DownTo(r.ctx, 20261228044112)
 	require.ErrorContains(t, err, "resolve pending mail delivery stamps before rollback")
 	require.Equal(t, before, deliveryProtocolRead(t, r.ctx, r.admin))
 	auditSentCounts(t, r, []string{event}, 1)

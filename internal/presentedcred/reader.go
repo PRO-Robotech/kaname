@@ -207,9 +207,10 @@ type Reader struct {
 	logger *slog.Logger
 	now    func() time.Time
 
-	accepted    atomic.Uint64
-	refused     atomic.Uint64
-	unavailable atomic.Uint64
+	accepted        atomic.Uint64
+	refused         atomic.Uint64
+	unavailable     atomic.Uint64
+	revocationEpoch atomic.Uint64
 
 	keyMu       sync.Mutex
 	keys        map[string]domain.PublishedKey
@@ -546,7 +547,14 @@ func (r *Reader) verify(ctx context.Context, raw string) (verified, error) {
 		return verified{}, r.refuse("token type is not the one this surface accepts")
 	}
 
+	// Always ask the primary. If the watcher advanced during a positive
+	// check, take one fresh decision under the original request deadline.
+	// An already refused or unavailable result cannot become a success.
+	epoch := r.revocationEpoch.Load()
 	revoked, err := tokenrevocation.Revoked(ctx, r.cfg.Revocations, claims)
+	if err == nil && !revoked && r.revocationEpoch.Load() != epoch {
+		revoked, err = tokenrevocation.Revoked(ctx, r.cfg.Revocations, claims)
+	}
 	if err != nil {
 		return verified{}, r.unavail("revocation authority", err)
 	}
@@ -614,6 +622,12 @@ func (r *Reader) keySnapshot(ctx context.Context, forced bool) (map[string]domai
 	r.keys, r.keysTakenAt = byKID, now
 	r.keyMu.Unlock()
 	return byKID, nil
+}
+
+// InvalidateAll marks positive reads in progress when the R4 watcher
+// receives a revocation. There is no positive cache between requests.
+func (r *Reader) InvalidateAll() {
+	r.revocationEpoch.Add(1)
 }
 
 // refuse — ЕДИНСТВЕННЫЙ производитель отказа аутентификации.

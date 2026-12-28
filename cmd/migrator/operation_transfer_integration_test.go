@@ -212,7 +212,7 @@ func TestOperationWriterTransferPostgreSQL(t *testing.T) {
 	requireOperationTransferAdmissionClosed(t, ctx, source)
 	for _, flags := range [][]string{
 		{},
-		{"--target", "20261226210000", "--confirm-delivery-workers-stopped"},
+		{"--target", "20261228044111", "--confirm-delivery-workers-stopped"},
 	} {
 		_, err := cli(sourceDSN, append([]string{"down"}, flags...)...)
 		var sqlErr *pgconn.PgError

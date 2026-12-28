@@ -134,11 +134,11 @@ WHERE datname=$1
 
 	// Exercise a true one-step rollback at the signing guard's own head
 	// before checking the full range from the current release.
-	const signingHead = "20261227040000"
+	const signingHead = "20261228044119"
 	require.NoError(t, cli("up", "--target", signingHead))
 	exec("UPDATE kaname.delivery_protocol SET leased=true,pending=false WHERE singleton")
 	initial := snapshot()
-	require.EqualValues(t, 20261227040000, initial.version)
+	require.EqualValues(t, 20261228044119, initial.version)
 	require.True(t, initial.retirementGuard)
 	require.True(t, initial.reviewColumn && initial.reviewIndex)
 	require.True(t, initial.addressColumn && initial.addressTrigger && initial.leased && !initial.pending)
@@ -154,12 +154,12 @@ WHERE datname=$1
 		})
 	})
 	keysOnly := initial
-	keysOnly.version = 20261227030000
+	keysOnly.version = 20261228044118
 	keysOnly.retirementGuard = false
 	require.Equal(t, keysOnly, snapshot())
 	require.NoError(t, cli("down"))
 	reviewOnly := keysOnly
-	reviewOnly.version = 20261227020000
+	reviewOnly.version = 20261228044117
 	reviewOnly.reviewColumn, reviewOnly.reviewIndex = false, false
 	require.Equal(t, reviewOnly, snapshot())
 	require.NoError(t, cli("down"))
@@ -170,12 +170,12 @@ WHERE datname=$1
 	require.NoError(t, cli("up", "--target", signingHead))
 	require.Equal(t, initial, snapshot())
 	dropFence := func(extra ...string) error {
-		return cli(append([]string{"down", "--target", "20261227000000"}, extra...)...)
+		return cli(append([]string{"down", "--target", "20261228044115"}, extra...)...)
 	}
 	const confirmed = "--confirm-delivery-workers-stopped"
-	const beforeProtocol = "20261226210000"
-	const bindingHead = "20261227060000"
-	const invitationHead = "20261227063000"
+	const beforeProtocol = "20261228044111"
+	const bindingHead = "20261228044256"
+	const invitationHead = "20261228044259"
 	rollbackRange := func() error { return cli("down", "--target", beforeProtocol, confirmed) }
 	require.EqualValues(t, 1, exec(`INSERT INTO kaname.operations
     (id,description,done,response_type,response_data,secret_response_state,secret_response_id,
@@ -353,7 +353,7 @@ COMMIT;`)
 	ageRetirement()
 	require.NoError(t, plainDown())
 	require.Equal(t, keysOnly, snapshot())
-	require.NoError(t, cli("up", "--target", "20261227050000"))
+	require.NoError(t, cli("up", "--target", "20261228044120"))
 	initial.version = userUnblockReservationVersion
 	require.Equal(t, initial, snapshot())
 	withOwner(func(conn *pgx.Conn) {
@@ -440,7 +440,7 @@ HAVING count(*)=2`).Scan(&body))
 		return body
 	}
 	orderBody := carryBody()
-	require.NoError(t, cli("up", "--target", "20261227065000"))
+	require.NoError(t, cli("up", "--target", "20261228044305"))
 	initial.version = registrationCarrierVersion
 	require.Equal(t, initial, snapshot())
 	carrierBody := carryBody()
@@ -453,12 +453,12 @@ HAVING count(*)=2`).Scan(&body))
 		require.EqualValues(t, registrationOrderVersion, snapshot().version)
 		require.Equal(t, orderBody, carryBody())
 		require.Equal(t, sentReceipts, receipts())
-		require.NoError(t, cli("up", "--target", "20261227065000"))
+		require.NoError(t, cli("up", "--target", "20261228044305"))
 		require.Equal(t, initial, snapshot())
 		require.Equal(t, carrierBody, carryBody())
 	})
 	t.Run("retention-blocks-downgrade-before-any-DDL", func(t *testing.T) {
-		require.NoError(t, cli("up", "--target", "20261227065500"))
+		require.NoError(t, cli("up", "--target", "20261228044308"))
 		retention := initial
 		retention.version = bearerLetterRetentionVersion
 		require.Equal(t, retention, snapshot())
@@ -503,11 +503,11 @@ SELECT 'cli-predecessor-audit',generation,gen_random_uuid(),now()+interval '1 ho
 INSERT INTO kaname.invite_mail_delivery (mail_id,lease_token,lease_until)
 VALUES (952,gen_random_uuid(),now()+interval '1 hour');
 COMMIT;`)
-	const roleHead = "20261227065600"
-	const bindingFullHead = "20261227065630"
-	const bindingAccountHead = "20261227065800"
-	const bindingInviteConfirmationHead = "20261227065900"
-	const bindingAccountCertificateHead = "20261227065930"
+	const roleHead = "20261228044311"
+	const bindingFullHead = "20261228044314"
+	const bindingAccountHead = "20261228044317"
+	const bindingInviteConfirmationHead = "20261228044320"
+	const bindingAccountCertificateHead = "20261228044323"
 	deliveryDebt := func(t *testing.T) string {
 		t.Helper()
 		var value string
@@ -532,8 +532,8 @@ COMMIT;`)
 			requireUnchanged(err, "55000")
 		})
 		t.Run("unapplied-predecessor", func(t *testing.T) {
-			exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261227065500,false)")
-			defer exec("DELETE FROM goose_db_version WHERE version_id=20261227065500 AND NOT is_applied")
+			exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261228044308,false)")
+			defer exec("DELETE FROM goose_db_version WHERE version_id=20261228044308 AND NOT is_applied")
 			before := reviewSnapshot()
 			for _, down := range []func() error{plainDown, rollbackRange} {
 				result := down()
@@ -706,8 +706,8 @@ FOR EACH STATEMENT EXECUTE FUNCTION kaname.authority_protocol_statement_guard()`
 			}
 		})
 		t.Run("invite-confirmation-unapplied-predecessor", func(t *testing.T) {
-			exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261227065800,false)")
-			defer exec("DELETE FROM goose_db_version WHERE version_id=20261227065800 AND NOT is_applied")
+			exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261228044317,false)")
+			defer exec("DELETE FROM goose_db_version WHERE version_id=20261228044317 AND NOT is_applied")
 			before := reviewSnapshot()
 			err := plainDown()
 			requireSQLState(err, "55000")
@@ -762,8 +762,8 @@ JOIN pg_proc p ON p.oid=to_regprocedure(f.signature)`, functions).Scan(&image.at
 			intact = reviewSnapshot()
 			t.Run("authority", checkAuthority)
 			t.Run("unapplied-predecessor", func(t *testing.T) {
-				exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261227065900,false)")
-				defer exec("DELETE FROM goose_db_version WHERE version_id=20261227065900 AND NOT is_applied")
+				exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261228044320,false)")
+				defer exec("DELETE FROM goose_db_version WHERE version_id=20261228044320 AND NOT is_applied")
 				before := reviewSnapshot()
 				for _, down := range []func() error{
 					plainDown,
@@ -870,7 +870,7 @@ WHERE is_applied`).Scan(&versions))
 				require.Equal(t, debt, deliveryDebt(t))
 			})
 			t.Run("between-versions-target-keeps-predecessor", func(t *testing.T) {
-				require.NoError(t, cli("down", "--target", "20261227065915"))
+				require.NoError(t, cli("down", "--target", "20261228044321"))
 				require.Equal(t, inviteSnapshot, snapshot())
 				require.Equal(t, inviteCatalog, catalog(t))
 				require.Equal(t, sentReceipts, receipts())
@@ -884,8 +884,8 @@ WHERE is_applied`).Scan(&versions))
 		require.Equal(t, initial, snapshot())
 		intact = reviewSnapshot()
 		t.Run("unapplied-predecessor", func(t *testing.T) {
-			exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261227065630,false)")
-			defer exec("DELETE FROM goose_db_version WHERE version_id=20261227065630 AND NOT is_applied")
+			exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261228044314,false)")
+			defer exec("DELETE FROM goose_db_version WHERE version_id=20261228044314 AND NOT is_applied")
 			before := reviewSnapshot()
 			err := plainDown()
 			requireSQLState(err, "55000")
@@ -896,7 +896,7 @@ WHERE is_applied`).Scan(&versions))
 		t.Run("late-refusal-keeps-both-migrations", func(t *testing.T) {
 			exec("CREATE VIEW kaname.rollback_binding_view AS SELECT 1 FROM kaname_reconcile.binding_verification_delta")
 			defer exec("DROP VIEW kaname.rollback_binding_view")
-			requireUnchanged(cli("down", "--target", "20261227050000"), "2BP01")
+			requireUnchanged(cli("down", "--target", "20261228044120"), "2BP01")
 		})
 		require.NoError(t, plainDown())
 		require.EqualValues(t, bindingPublicationFullVersion, snapshot().version)
@@ -905,7 +905,7 @@ WHERE is_applied`).Scan(&versions))
 		require.NoError(t, cli("up", "--target", bindingAccountHead))
 		require.Equal(t, initial, snapshot())
 		// The target is between files and keeps the exact preceding version.
-		require.NoError(t, cli("down", "--target", "20261227065615"))
+		require.NoError(t, cli("down", "--target", "20261228044312"))
 		require.EqualValues(t, roleOutputReservationVersion, snapshot().version)
 		require.NoError(t, cli("down", "--target", invitationHead))
 		initial.version = invitationDeliveryVersion
@@ -918,7 +918,7 @@ WHERE is_applied`).Scan(&versions))
 	}{
 		{"plain-down", []string{"down"}, bindingVerificationVersion},
 		{"targeted-down", []string{"down", "--target", bindingHead}, bindingVerificationVersion},
-		{"grouped-down", []string{"down", "--target", "20261227055000"}, userUnblockReservationVersion},
+		{"grouped-down", []string{"down", "--target", "20261228044255"}, userUnblockReservationVersion},
 	} {
 		for _, missing := range []bool{true, false} {
 			state := "unapplied"
@@ -970,7 +970,7 @@ WHERE version_id=$1 AND is_applied RETURNING id, tstamp`, command.predecessor).S
 	require.EqualValues(t, 1, exec("DELETE FROM kaname.audit_delivery WHERE event_id='cli-predecessor-audit'"))
 	require.EqualValues(t, 1, exec("DELETE FROM kaname.invite_mail_delivery WHERE mail_id=952"))
 	t.Run("invitation-between-versions-target-keeps-predecessor", func(t *testing.T) {
-		require.NoError(t, cli("down", "--target", "20261227061500"))
+		require.NoError(t, cli("down", "--target", "20261228044257"))
 		require.EqualValues(t, bindingVerificationVersion, snapshot().version)
 		require.Equal(t, predecessor, personalCatalog())
 		require.Equal(t, sentReceipts, receipts())
@@ -1090,8 +1090,8 @@ WHERE d.user_id='usr00000000000000mgr' AND d.account_id='acc00000000000000mgr'
 		}
 		before := live()
 		for _, obstacle := range []struct{ name, relation, target string }{
-			{"verification-journal", "kaname_reconcile.binding_verification_delta", "20261227050000"},
-			{"audit-attempts", "kaname.audit_delivery", "20261226220000"},
+			{"verification-journal", "kaname_reconcile.binding_verification_delta", "20261228044120"},
+			{"audit-attempts", "kaname.audit_delivery", "20261228044113"},
 		} {
 			t.Run(obstacle.name, func(t *testing.T) {
 				exec("CREATE VIEW kaname.rollback_dependent_view AS SELECT 1 FROM " + obstacle.relation)
@@ -1223,7 +1223,7 @@ FROM pg_catalog.pg_stat_activity WHERE datname=$1 AND pid=$2`, dbName, before.pi
 	require.Equal(t, predecessor, personalCatalog())
 	require.Equal(t, sentReceipts, receipts())
 	paused := snapshot()
-	require.EqualValues(t, 20261227000000, paused.version)
+	require.EqualValues(t, 20261228044115, paused.version)
 	require.False(t, paused.addressColumn || paused.addressTrigger || paused.leased || paused.pending)
 	require.Zero(t, paused.fenceTriggers)
 	require.NotEqual(t, initial.generation, paused.generation)
@@ -1300,11 +1300,11 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 		rowReview, err := run(ownerDSN, writer, "inspect")
 		require.NoError(t, err)
 		require.NotEqual(t, digest, rowReview)
-		exec("INSERT INTO public.goose_db_version(version_id,is_applied) VALUES (20261227065600,false)")
+		exec("INSERT INTO public.goose_db_version(version_id,is_applied) VALUES (20261228044311,false)")
 		_, err = run(ownerDSN, writer, "attach", "--review", rowReview)
 		require.ErrorIs(t, err, errWriterUnconfirmed)
-		exec("DELETE FROM public.goose_db_version WHERE version_id=20261227065600 AND NOT is_applied")
-		exec("INSERT INTO public.goose_db_version(version_id,is_applied) VALUES (20261227065600,true)")
+		exec("DELETE FROM public.goose_db_version WHERE version_id=20261228044311 AND NOT is_applied")
+		exec("INSERT INTO public.goose_db_version(version_id,is_applied) VALUES (20261228044311,true)")
 		_, err = run(ownerDSN, writer, "attach", "--review", rowReview)
 		require.ErrorIs(t, err, errWriterChanged)
 		assertClosed(false)
@@ -1326,7 +1326,7 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 		require.ErrorIs(t, err, errWriterUnconfirmed)
 		require.Equal(t, after, reviewSnapshot())
 		// Remove only the extra ledger entry introduced by this fixture.
-		exec("DELETE FROM public.goose_db_version WHERE id=(SELECT max(id) FROM public.goose_db_version WHERE version_id=20261227065600)")
+		exec("DELETE FROM public.goose_db_version WHERE id=(SELECT max(id) FROM public.goose_db_version WHERE version_id=20261228044311)")
 	})
 
 	// Exercise the whole dependent range through the real Goose runner. A
@@ -1413,7 +1413,7 @@ SET retirement_seen_at=clock_timestamp() WHERE kid='rollback-key'`))
 	// rollback before the second starts executing the captured SQL.
 	stale, err := deliveryRollbackSource(migrations.FS, beforeProtocol, true)
 	require.NoError(t, err)
-	script, err := fs.ReadFile(stale, "20261227065930_binding_account_certificate.sql")
+	script, err := fs.ReadFile(stale, "20261228044323_binding_account_certificate.sql")
 	require.NoError(t, err)
 	parts, ok := migrations.LocateMigrationSections(script)
 	require.True(t, ok)
@@ -1423,7 +1423,7 @@ SET retirement_seen_at=clock_timestamp() WHERE kid='rollback-key'`))
 		withOwner(func(conn *pgx.Conn) {
 			require.NoError(t, conn.QueryRow(ctx, `SELECT encode(sha256(convert_to(
     jsonb_agg(to_jsonb(v) ORDER BY v.id)::text,'UTF8')),'hex')
-FROM goose_db_version v WHERE version_id<=20261226210000`).Scan(&digest))
+FROM goose_db_version v WHERE version_id<=20261228044111`).Scan(&digest))
 		})
 		return digest
 	}
@@ -1457,8 +1457,8 @@ FROM goose_db_version v WHERE version_id<=20261226210000`).Scan(&digest))
 	withOwner(func(conn *pgx.Conn) {
 		var consistent bool
 		require.NoError(t, conn.QueryRow(ctx, `SELECT
-    (SELECT max(version_id) FROM goose_db_version WHERE is_applied)=20261226210000
-    AND NOT EXISTS (SELECT FROM goose_db_version WHERE version_id>20261226210000)
+    (SELECT max(version_id) FROM goose_db_version WHERE is_applied)=20261228044111
+    AND NOT EXISTS (SELECT FROM goose_db_version WHERE version_id>20261228044111)
     AND to_regclass('kaname.delivery_protocol') IS NULL
     AND to_regclass('kaname.audit_delivery') IS NULL
     AND to_regclass('kaname.invite_mail_delivery') IS NULL

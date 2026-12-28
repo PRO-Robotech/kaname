@@ -117,7 +117,7 @@ func TestMembershipProfileAccountRead(t *testing.T) {
 	u, err := get.Execute(ctx, uid)
 	require.NoError(t, err)
 	require.Equal(t, uid, u.ID)
-	membershipGet := membershipapp.NewGetMembershipUseCase(r.repo)
+	membershipGet := membershipapp.NewGetMembershipUseCase(primary)
 	ma, err := membershipGet.Execute(ctx, a, mA)
 	require.NoError(t, err)
 	require.Equal(t, uid, ma.UserID)

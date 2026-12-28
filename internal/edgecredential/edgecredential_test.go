@@ -41,6 +41,7 @@ const (
 type seen struct {
 	session, credential       string
 	hasSession, hasCredential bool
+	complete                  bool
 }
 
 // through прогоняет запрос с метаданными md через пару извлечения платформы и
@@ -55,6 +56,7 @@ func through(t *testing.T, md metadata.MD, pre func(context.Context) context.Con
 	chain := append(grpcsrv.PrincipalExtractUnary(grpcsrv.NewTrustDomain(""), grpcsrv.NewTrustedForwarders()), edgecredential.Unary())
 	var got seen
 	handler := func(ctx context.Context, _ any) (any, error) {
+		got.complete = edgecredential.CompleteReferences(ctx)
 		got.session, got.hasSession = callerorigin.SessionIDFrom(ctx)
 		got.credential, got.hasCredential = callerorigin.CredentialIDFrom(ctx)
 		return nil, nil
@@ -86,10 +88,27 @@ func edgeForwarded() metadata.MD {
 // обработчик видит оба.
 func TestForwardedSessionReachesTheHandlerFromATrustedForwarder(t *testing.T) {
 	got := through(t, edgeForwarded(), nil)
+	require.True(t, got.complete)
 	require.True(t, got.hasSession, "номер записи от доверенного отправителя доезжает")
 	require.Equal(t, sessionOfAlice, got.session)
 	require.True(t, got.hasCredential, "номер выпуска от доверенного отправителя доезжает")
 	require.Equal(t, jtiOfAlice, got.credential)
+}
+
+func TestForwardedReferencesAreCompleteOnlyWhenAllFieldsWereRead(t *testing.T) {
+	md := edgeForwarded()
+	md.Delete(principalwire.MetaTokenJti)
+	md.Delete(edgecredential.MetaSessionID)
+	require.True(t, through(t, md, nil).complete)
+	require.False(t, through(t, md, untrustedPeer).complete)
+	for _, key := range []string{edgecredential.MetaSessionID, principalwire.MetaTokenJti} {
+		incomplete := md.Copy()
+		incomplete.Set(key, "")
+		require.False(t, through(t, incomplete, nil).complete)
+		ambiguous := edgeForwarded()
+		ambiguous.Append(key, ambiguous.Get(key)[0])
+		require.False(t, through(t, ambiguous, nil).complete)
+	}
 }
 
 // untrustedPeer — собеседник под TLS без проверенного сертификата: пара

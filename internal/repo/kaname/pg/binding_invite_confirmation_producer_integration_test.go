@@ -38,7 +38,7 @@ func (s inviteConfirmationProducerRollbackStore) RunVerificationWrite(ctx contex
 
 func TestBindingInviteConfirmationProducer(t *testing.T) {
 	stage, previous := historicalMigrationStage(t, "_binding_invite_confirmation_delta.sql")
-	require.EqualValues(t, 20261227065800, previous)
+	require.EqualValues(t, 20261228044317, previous)
 	w, seat, _ := personalBootstrapTestRig(t, "active", false, nil, stage)
 	r := bindingFunctionalRequestRig(t, w.r, context.WithoutCancel(w.ctx))
 	w.r, w.ctx = r, r.ctx

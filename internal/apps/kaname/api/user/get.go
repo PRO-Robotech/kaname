@@ -55,6 +55,13 @@ func (u *GetUserUseCase) Execute(ctx context.Context, id domain.UserID) (domain.
 		return domain.User{}, err
 	}
 	defer view.Close(ctx)
+	login, ok, err := authzguard.ResolveReadLogin(ctx, view.OperationSessions())
+	if err != nil {
+		return domain.User{}, shared.MapRepoErr(err)
+	}
+	if !ok || authzguard.IsAnonymous(ctx) || (login.Account != "" && login.Subject != "user:"+string(id)) {
+		return domain.User{}, shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrNotFound, "User %s not found", id))
+	}
 	rd, err := view.Repo.Reader(ctx)
 	if err != nil {
 		return domain.User{}, shared.MapRepoErr(err)
@@ -64,11 +71,12 @@ func (u *GetUserUseCase) Execute(ctx context.Context, id domain.UserID) (domain.
 	if err != nil {
 		return domain.User{}, shared.MapRepoErr(err)
 	}
-	if authzguard.IsAnonymous(ctx) {
-		return domain.User{}, shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrNotFound, "User %s not found", id))
-	}
-	// Self always reads itself.
+	// Account sessions can read their own identity, without the global
+	// inviter, provider identifier or platform labels.
 	if authzguard.IsSelf(ctx, "user", string(got.ID)) {
+		if login.Account != "" {
+			return membershipProfile(got), nil
+		}
 		return got, nil
 	}
 	// Cross-user: v_get on iam_user:<id> OR cluster-admin.

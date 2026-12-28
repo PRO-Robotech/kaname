@@ -156,7 +156,7 @@ func RecoveryPathMarkWriters(goFiles map[string]string, sqlFS fs.FS, decl Recove
 	return c, nil
 }
 
-const inviteConfirmationReadFile = "20261227065900_binding_invite_confirmation_delta.sql"
+const inviteConfirmationReadFile = "20261228044320_binding_invite_confirmation_delta.sql"
 
 // The AFTER UPDATE capture reads the old transition row as JSON. An open
 // recovery path disqualifies the invitation delta. Pin both sections of the

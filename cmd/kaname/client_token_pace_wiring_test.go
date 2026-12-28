@@ -41,3 +41,14 @@ func TestClientTokenPaceValuesReachTheEndpointBuild(t *testing.T) {
 		t.Fatalf("прочие величины эндпоинта искажены переходом: %+v", got)
 	}
 }
+
+func TestClientTokenPersonalIssuanceUsesThePresentedCredentialAudience(t *testing.T) {
+	var cfg config.Config
+	cfg.AuthN.ClientToken.DefaultAudience = "registry.kacho.local"
+	cfg.AuthN.PresentedCredential.Audience = "https://api.kacho.local"
+
+	got := clientTokenBuildConfig(cfg, "https://kaname.kacho.local", nil, nil, nil)
+	if got.PersonalTokenAudience != cfg.AuthN.PresentedCredential.Audience {
+		t.Fatalf("personal token issuance uses audience %q, want %q", got.PersonalTokenAudience, cfg.AuthN.PresentedCredential.Audience)
+	}
+}

@@ -13,7 +13,7 @@ import (
 
 func TestOperationBootstrapOriginMatchesInstalledCheck(t *testing.T) {
 	source, err := os.ReadFile(filepath.Join("..", "..", "..", "internal", "migrations",
-		"20261227070000_operation_execution.sql"))
+		"20261228044326_operation_execution.sql"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,22 +33,22 @@ func TestOperationBootstrapOriginMatchesInstalledCheck(t *testing.T) {
 }
 
 func TestReadOperationManifestFile(t *testing.T) {
-	const release = "1\n20261227030000\n20261227070000\n20261227080000\n"
+	const release = "1\n20261228044118\n20261228044326\n20261229080000\n"
 	for _, tc := range []struct {
 		name    string
 		content string
 		want    []int64
 	}{
-		{name: "release", content: release, want: []int64{1, 20261227030000, operationMigrationVersion, 20261227080000}},
+		{name: "release", content: release, want: []int64{1, 20261228044118, operationMigrationVersion, 20261229080000}},
 		{name: "empty"},
-		{name: "no final newline", content: "1\n20261227070000"},
+		{name: "no final newline", content: "1\n20261228044326"},
 		{name: "empty line", content: release + "\n"},
 		{name: "leading zero", content: "0001\n" + release},
-		{name: "signed number", content: "+1\n20261227070000\n"},
+		{name: "signed number", content: "+1\n20261228044326\n"},
 		{name: "version zero", content: "0\n" + release},
-		{name: "duplicate", content: release + "20261227080000\n"},
-		{name: "out of order", content: release + "20261227075000\n"},
-		{name: "missing operation migration", content: "1\n20261227080000\n"},
+		{name: "duplicate", content: release + "20261229080000\n"},
+		{name: "out of order", content: release + "20261228050000\n"},
+		{name: "missing operation migration", content: "1\n20261229080000\n"},
 		{name: "overflow", content: release + "9223372036854775808\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,7 +75,7 @@ func TestReadOperationManifestFileAbsentOrUnreadable(t *testing.T) {
 }
 
 func TestMatchingOperationHistory(t *testing.T) {
-	release := []int64{1, 20261227030000, operationMigrationVersion, 20261227080000}
+	release := []int64{1, 20261228044118, operationMigrationVersion, 20261229080000}
 	for _, tc := range []struct {
 		name    string
 		history []int64
@@ -85,9 +85,9 @@ func TestMatchingOperationHistory(t *testing.T) {
 		{name: "prefix", history: release[:3], want: true},
 		{name: "complete release", history: release, want: true},
 		{name: "missing migration", history: []int64{1, operationMigrationVersion}},
-		{name: "foreign migration", history: []int64{1, 20261227040000}},
-		{name: "wrong order", history: []int64{1, operationMigrationVersion, 20261227030000}},
-		{name: "extra migration", history: []int64{1, 20261227030000, operationMigrationVersion, 20261227080000, 20261227090000}},
+		{name: "foreign migration", history: []int64{1, 20261228044119}},
+		{name: "wrong order", history: []int64{1, operationMigrationVersion, 20261228044118}},
+		{name: "extra migration", history: []int64{1, 20261228044118, operationMigrationVersion, 20261229080000, 20261229090000}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := matchingOperationHistory(tc.history, release); got != tc.want {

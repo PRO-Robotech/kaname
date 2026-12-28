@@ -19,8 +19,8 @@ func TestBindingObservationsUpgradeGrants(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL 16")
 	}
-	const version = 20261226110000
-	ctx, admin, _ := authorityTestDB(t, migrationStage{source: migrations.FS, version: 20261226100000})
+	const version = 20261228044102
+	ctx, admin, _ := authorityTestDB(t, migrationStage{source: migrations.FS, version: 20261228044101})
 	db := stdlib.OpenDB(*admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	provider := stagedMigrationProvider(t, db, migrations.FS)

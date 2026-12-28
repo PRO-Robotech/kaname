@@ -90,7 +90,7 @@ func checkManagedUpAfterPostmasterRestart(t *testing.T, withBootstrap bool) {
 			execSQL(t, admin, "CREATE DATABASE "+database)
 			owner := connect(t, ownerURL.String())
 			execSQL(t, owner, dborigin.BootstrapSQL(installation))
-			cmd := migratorCommand(ctx, ownerURL.String(), "", "up", "--target=20261227065930")
+			cmd := migratorCommand(ctx, ownerURL.String(), "", "up", "--target=20261228044323")
 			cmd.Path, cmd.Args[0] = executable, executable
 			if err := runMigratorCommand(ctx, cmd, "prepare the previous released schema"); err != nil {
 				t.Fatal(err)
@@ -182,8 +182,8 @@ func checkManagedUpAfterPostmasterRestart(t *testing.T, withBootstrap bool) {
 	}
 	refusals := []refusal{
 		{"role now requires owner intervention", "ALTER ROLE " + runtime + " INHERIT", "ALTER ROLE " + runtime + " NOINHERIT"},
-		{"incompatible ledger history", "INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261227065600,false)",
-			"DELETE FROM ONLY goose_db_version WHERE version_id=20261227065600 AND NOT is_applied"},
+		{"incompatible ledger history", "INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261228044311,false)",
+			"DELETE FROM ONLY goose_db_version WHERE version_id=20261228044311 AND NOT is_applied"},
 		{"inherited ledger", "CREATE TABLE managed_restart_history () INHERITS (goose_db_version)", "DROP TABLE managed_restart_history"},
 	}
 	if withBootstrap {

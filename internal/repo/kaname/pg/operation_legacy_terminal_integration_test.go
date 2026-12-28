@@ -61,8 +61,8 @@ func TestOperationLegacyTerminalTransition(t *testing.T) {
 		t.Skip("integration: PostgreSQL 16")
 	}
 	stage, previous := historicalMigrationStage(t, "_operation_execution.sql")
-	require.EqualValues(t, 20261227065930, previous)
-	require.EqualValues(t, 20261227070000, stage.version)
+	require.EqualValues(t, 20261228044323, previous)
+	require.EqualValues(t, 20261228044326, stage.version)
 	r, migrations := operationLegacyTerminalUpgrade(t, stage, previous)
 	ctx := r.ctx
 	actor, account := kac127SeedUserAndAccount(t, ctx, r.admin, "l06term")
@@ -272,7 +272,7 @@ func TestOperationLegacyTerminalDuringMigration(t *testing.T) {
 		t.Skip("integration: PostgreSQL 16")
 	}
 	stage, previous := historicalMigrationStage(t, "_operation_execution.sql")
-	const name = "20261227070000_operation_execution.sql"
+	const name = "20261228044326_operation_execution.sql"
 	body, err := fs.ReadFile(stage.source, name)
 	require.NoError(t, err)
 	beforeDown, down, found := strings.Cut(string(body), "-- +goose Down")

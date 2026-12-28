@@ -19,7 +19,7 @@ import (
 
 func operationMigrationFixture(t *testing.T) string {
 	t.Helper()
-	source, err := os.ReadFile(filepath.Join("..", "..", "..", "internal", "migrations", "20261227070000_operation_execution.sql"))
+	source, err := os.ReadFile(filepath.Join("..", "..", "..", "internal", "migrations", "20261228044326_operation_execution.sql"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func checkOperationTransition(t *testing.T, owner *pgx.Conn, runtime, executor s
 	marker := filepath.Join(dir, "delivery-protocol-v1")
 	for file, content := range map[string]string{
 		marker: "1\n", filepath.Join(dir, responseReviewMarker): "1\n",
-		filepath.Join(dir, operationManifestName): "20261227070000\n",
+		filepath.Join(dir, operationManifestName): "20261228044326\n",
 	} {
 		if err := os.WriteFile(file, []byte(content), 0600); err != nil {
 			t.Fatal(err)
@@ -273,7 +273,7 @@ func checkOperationTransition(t *testing.T, owner *pgx.Conn, runtime, executor s
 		}
 	})
 	current, err := review(before, func() {
-		exec(`INSERT INTO goose_db_version(version_id,is_applied) VALUES(20261227070000,false),(20261227070000,true)`)
+		exec(`INSERT INTO goose_db_version(version_id,is_applied) VALUES(20261228044326,false),(20261228044326,true)`)
 	})
 	if err != nil || !*current.ResponseReviewPending || current.Database == before.Database {
 		t.Fatalf("approval survived a change of migration history: %v", err)

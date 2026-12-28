@@ -273,7 +273,7 @@ func TestStartupSweepUpgradeWithPendingWork(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL 16")
 	}
-	ctx, admin, _ := authorityTestDB(t, migrationStage{source: migrations.FS, version: 20261226190000})
+	ctx, admin, _ := authorityTestDB(t, migrationStage{source: migrations.FS, version: 20261228044109})
 	db := stdlib.OpenDB(*admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	provider := stagedMigrationProvider(t, db, migrations.FS)
@@ -300,7 +300,7 @@ func TestStartupSweepUpgradeWithPendingWork(t *testing.T) {
 	for range 2 {
 		up, err := provider.UpByOne(ctx)
 		require.NoError(t, err)
-		require.EqualValues(t, 20261226200000, up.Source.Version)
+		require.EqualValues(t, 20261228044110, up.Source.Version)
 		var correct bool
 		require.NoError(t, runtime.QueryRow(ctx, `SELECT current_user='aa_startup_runtime'
 			AND NOT has_table_privilege('aa_startup_executor','kaname.startup_sweep_schedule','SELECT,INSERT,UPDATE,DELETE')
@@ -325,6 +325,6 @@ func TestStartupSweepUpgradeWithPendingWork(t *testing.T) {
 		require.Equal(t, 1, res.ScopesSkipped)
 		down, err := provider.Down(ctx)
 		require.NoError(t, err)
-		require.EqualValues(t, 20261226200000, down.Source.Version)
+		require.EqualValues(t, 20261228044110, down.Source.Version)
 	}
 }

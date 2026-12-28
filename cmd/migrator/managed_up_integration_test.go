@@ -81,7 +81,7 @@ func managedUpTestParent(t *testing.T, dsn string, reserved bool) (*pgx.Conn, ma
 		managedUpTestExec(t, parent, `CREATE SCHEMA kaname_bootstrap;
 			CREATE TABLE kaname_bootstrap.creation AS SELECT true AS singleton, 'started'::text AS phase,
 				'fixture'::text AS initializer,d.oid AS database_oid,r.oid AS owner_oid,
-				20261227070000::bigint AS target_version,NULL::text AS migration_ledger
+				20261228044326::bigint AS target_version,NULL::text AS migration_ledger
 			FROM pg_catalog.pg_database d CROSS JOIN pg_catalog.pg_roles r
 			WHERE d.datname=current_database() AND r.rolname=session_user`)
 		managedUpTestExec(t, parent, `SELECT pg_catalog.pg_advisory_lock_shared($1::integer,$2::integer)`, managedUpLockNamespace, managedUpAuthorityLock)

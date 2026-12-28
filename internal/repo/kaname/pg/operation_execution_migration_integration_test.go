@@ -180,8 +180,8 @@ func TestOperationExecutionMigrationRoundTrip(t *testing.T) {
 		t.Skip("requires PostgreSQL 16 and isolated databases")
 	}
 	stage, previous := historicalMigrationStage(t, "_operation_execution.sql")
-	require.EqualValues(t, 20261227065930, previous)
-	require.EqualValues(t, 20261227070000, stage.version)
+	require.EqualValues(t, 20261228044323, previous)
+	require.EqualValues(t, 20261228044326, stage.version)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	control, err := pgx.Connect(ctx, pgtest.NewEmptyDB(t))
@@ -224,7 +224,7 @@ func TestOperationExecutionMigrationRoundTrip(t *testing.T) {
 		checkReadiness := func(upgraded bool) {
 			t.Helper()
 			if upgraded {
-				require.ErrorContains(t, oldReady(ctx), "20261227070000")
+				require.ErrorContains(t, oldReady(ctx), "20261228044326")
 			} else {
 				require.NoError(t, oldReady(ctx))
 			}

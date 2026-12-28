@@ -132,6 +132,7 @@ func prepareInstallationAuthentication(pool *pgxpool.Pool, cfg config.Config, si
 		return nil, err
 	}
 	bc := clientTokenBuildConfig(cfg, signer.Issuer(), logger, nil, func(*http.Request) string { return "installation" })
+	bc.PersonalTokens = kanamepg.NewPersonalTokenIssuanceRepo(pool)
 	resolver := clienttokenwire.WithDeadlineResolver(kanamepg.NewAssertionClientRepo(pool), credentialLanePeerTimeout)
 	verifier, issuer, err := clienttokenwire.Prepare(bc, kanamepg.NewAssertionClientRepo(pool), kanamepg.NewTrustedIssuerRepo(pool), kanamepg.NewClientAssertionReplayRepo(pool), signer, newAssertionClaimsComposer(pool, cfg), kanamepg.NewSessionRevocationsAdapter(pool))
 	if err != nil {

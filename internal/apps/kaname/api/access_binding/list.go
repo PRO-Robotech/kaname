@@ -67,15 +67,19 @@ package access_binding
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/pagetoken"
 	"github.com/PRO-Robotech/corelib/safeconv"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/visibility"
 )
@@ -185,6 +189,15 @@ func (u *ListUseCase) WithRelationStore(relations clients.RelationStore) *ListUs
 	return u
 }
 
+const bindingPagePrefix = "abv2."
+
+func bindingPage(login authzguard.ReadLogin, f repoab.ListFilter) scopedpage.View {
+	// The typed filter contains the accepted predicate after validation.
+	// Keep the requested account distinct from the effective SQL selector.
+	filter, _ := json.Marshal([]any{f.SubjectID, f.RoleID, f.ScopeType, f.ScopeID, f.Label, f.IncludeRevoked})
+	return scopedpage.View{Prefix: bindingPagePrefix, Login: login, Account: domain.AccountID(f.AccountID), Filter: string(filter)}
+}
+
 // Execute reads the page from the iam database by cursor and returns the subset
 // of it visible to the caller. The predicate fields on f (subject/role/scope/
 // scopeId) narrow the page at the SQL layer; visibility is applied to the rows
@@ -193,10 +206,7 @@ func (u *ListUseCase) Execute(ctx context.Context, f repoab.ListFilter) (ListPag
 	// C7 — формат ПЕРВЫМ стейтментом, до решения о том, кто спрашивает. Хендлер
 	// судит СЫРОЙ запрос (насыщающее сужение int64→int32), здесь судится уже
 	// суженное значение и форма токена.
-	if err := shared.ValidateVisiblePagination(f.PageToken, f.PageSize); err != nil {
-		return ListPage{}, err
-	}
-	after, err := shared.DecodeVisiblePageToken("page_token", f.PageToken)
+	after, err := scopedpage.Parse(bindingPagePrefix, f.PageToken, int64(f.PageSize))
 	if err != nil {
 		return ListPage{}, err
 	}
@@ -235,6 +245,22 @@ func (u *ListUseCase) Execute(ctx context.Context, f repoab.ListFilter) (ListPag
 		return ListPage{}, err
 	}
 	defer view.Close(ctx)
+	login, ok, err := authzguard.ResolveReadLogin(ctx, view.OperationSessions())
+	if err != nil {
+		return ListPage{}, shared.MapRepoErr(err)
+	}
+	if !ok {
+		return ListPage{Bindings: []domain.AccessBinding{}}, nil
+	}
+	traversal := bindingPage(login, f)
+	account, selected := login.Selection(traversal.Account)
+	if !selected {
+		if after != nil {
+			return ListPage{}, shared.InvalidArg("page_token", "Illegal argument page_token")
+		}
+		return ListPage{Bindings: []domain.AccessBinding{}}, nil
+	}
+	f.AccountID = string(account)
 	bound := *u
 	u = &bound
 	u.repo = view.Repo
@@ -266,7 +292,14 @@ func (u *ListUseCase) Execute(ctx context.Context, f repoab.ListFilter) (ListPag
 	if err != nil {
 		return ListPage{}, err
 	}
-	page, next, err := u.collectVisiblePage(ctx, rd, scope, f, after, clusterAdmin)
+	traversal.Visibility, err = scopedpage.Visibility(ctx, view, account, scope, fgaBindingObjectType)
+	if err != nil {
+		return ListPage{}, err
+	}
+	if _, err := traversal.Unwrap(ctx, f.PageToken, after); err != nil {
+		return ListPage{}, err
+	}
+	page, next, err := u.collectVisiblePage(ctx, rd, traversal, scope, f, after, clusterAdmin)
 	if err != nil {
 		return ListPage{}, err
 	}
@@ -279,37 +312,43 @@ func (u *ListUseCase) Execute(ctx context.Context, f repoab.ListFilter) (ListPag
 		return ListPage{}, err
 	}
 	out := ListPage{Bindings: page, NextPageToken: next}
-	if err := u.neighbours(ctx, rd, &out, clusterAdmin); err != nil {
+	// A selector filters the grant anchors. The verified login constrains
+	// the projection of their subjects, including cross-account groups.
+	if err := u.neighbours(ctx, rd, &out, login.Account, clusterAdmin && login.Account == ""); err != nil {
 		return ListPage{}, err
 	}
 	return out, nil
 }
 
-// neighbours дочитывает две соседние поверхности для УЖЕ ОТОБРАННОЙ страницы.
-//
-// СОСТАВ ГРУПП читается на ТОЙ ЖЕ транзакции, что и страница: иначе членство и
-// выдача, его давшая, приехали бы из разных снимков, и ответ описывал бы
-// состояние, которого не было ни в один момент.
-//
-// ВЕРХНИЙ ЯРУС читается СВОИМ портом и, в боевой провязке, вне этой транзакции —
-// у него собственный пул. Здесь это безвредно и потому оставлено: его записи ни
-// с чем на странице не сверяются (у выдач нет ссылки на кластерного
-// администратора), поэтому «другой снимок» не даёт несогласованной пары. Сказано
-// прямо, потому что прежняя редакция утверждала «обе на той же транзакции» — а
-// это было верно ровно наполовину.
-//
-// Отказ чтения — ОТКАЗ ЗАПРОСА, а не тихо усечённое перечисление: полнота и
-// есть предмет этого поля, и «соседей нет» обязано означать «их нет», а не «их
-// не удалось прочитать».
+// The binding page, ordered roster (including its truncation markers) and
+// optional administrator list share one public snapshot.
+type bindingNeighbours interface {
+	clusterAdminReader
+	BindingGroupMembers(context.Context, []domain.GroupID, domain.AccountID) ([]domain.GroupMember, []domain.GroupID, error)
+}
+
 func (u *ListUseCase) neighbours(
-	ctx context.Context, rd Reader, page *ListPage, clusterAdmin bool,
+	ctx context.Context, rd Reader, page *ListPage, account domain.AccountID, showAdmins bool,
 ) error {
-	if groups := groupSubjectsOf(page.Bindings); len(groups) > 0 {
-		gr := rd.Groups()
-		if gr == nil {
+	var neighbours bindingNeighbours
+	if snapshot, pinned := u.queries.(kanamerepo.ResourceSnapshot); pinned {
+		var ok bool
+		neighbours, ok = snapshot.(bindingNeighbours)
+		if !ok {
 			return shared.MapRepoErr(iamerr.ErrUnavailable)
 		}
-		members, incomplete, err := gr.MembersOfGroups(ctx, groups)
+	}
+	if groups := groupSubjectsOf(page.Bindings); len(groups) > 0 {
+		var members []domain.GroupMember
+		var incomplete []domain.GroupID
+		var err error
+		if neighbours != nil {
+			members, incomplete, err = neighbours.BindingGroupMembers(ctx, groups, account)
+		} else if gr := rd.Groups(); gr != nil {
+			members, incomplete, err = gr.MembersOfGroups(ctx, groups)
+		} else {
+			return shared.MapRepoErr(iamerr.ErrUnavailable)
+		}
 		if err != nil {
 			// Одна полоса отказа на всех трёх соседей — `UNAVAILABLE`, и это
 			// выбор, а не следствие общего маппера. Вход этого чтения не
@@ -329,10 +368,14 @@ func (u *ListUseCase) neighbours(
 	// Верхний ярус супер-доступа перечисляется ТОМУ, КТО ИМ РАСПОРЯЖАЕТСЯ.
 	// Арендатору он не адресован: список администраторов облака — не ответ на
 	// вопрос «кто имеет доступ к МОЕМУ».
-	if !clusterAdmin || u.clusterAdmins == nil {
+	if !showAdmins || u.clusterAdmins == nil {
 		return nil
 	}
-	admins, err := u.clusterAdmins.ListActive(ctx)
+	reader := u.clusterAdmins
+	if neighbours != nil {
+		reader = neighbours
+	}
+	admins, err := reader.ListActive(ctx)
 	if err != nil {
 		return shared.MapRepoErr(iamerr.ErrUnavailable)
 	}
@@ -401,8 +444,8 @@ func (u *ListUseCase) subjectScope(
 // is a parameter rather than a separate traversal so that both callers produce
 // and consume the SAME token form.
 func (u *ListUseCase) collectVisiblePage(
-	ctx context.Context, rd Reader,
-	scope visibility.Scope, f repoab.ListFilter, after *shared.VisibleCursor, unfiltered bool,
+	ctx context.Context, rd Reader, traversal scopedpage.View,
+	scope visibility.Scope, f repoab.ListFilter, after *pagetoken.Cursor, unfiltered bool,
 ) ([]domain.AccessBinding, string, error) {
 	want := shared.EffectiveListPageSize(f.PageSize)
 	// One row beyond the page: a non-empty token is issued only when a visible row
@@ -476,7 +519,7 @@ func (u *ListUseCase) collectVisiblePage(
 
 	if len(visible) > want {
 		boundary := visible[want-1]
-		return visible[:want], shared.EncodeVisiblePageToken(shared.VisibleCursor{
+		return visible[:want], traversal.Token(ctx, pagetoken.Cursor{
 			CreatedAt: boundary.CreatedAt,
 			ID:        string(boundary.ID),
 		}), nil

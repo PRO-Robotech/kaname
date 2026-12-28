@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const bindingVerificationPrevious = int64(20261227050000)
-const bindingVerificationVersion = int64(20261227060000)
+const bindingVerificationPrevious = int64(20261228044120)
+const bindingVerificationVersion = int64(20261228044256)
 
 type bindingVerificationRevisions struct{ shared, ordinary int64 }
 

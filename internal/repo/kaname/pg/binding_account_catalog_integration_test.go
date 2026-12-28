@@ -23,8 +23,8 @@ func TestBindingAccountCertificateCensus(t *testing.T) {
 		t.Skip("requires PostgreSQL 16")
 	}
 	stage, previous := historicalMigrationStage(t, "_binding_account_certificate.sql")
-	require.EqualValues(t, 20261227065930, stage.version)
-	require.EqualValues(t, 20261227065900, previous)
+	require.EqualValues(t, 20261228044323, stage.version)
+	require.EqualValues(t, 20261228044320, previous)
 	baseline := make(map[string]certificateCost)
 	for _, phase := range []string{"previous", "up"} {
 		if !t.Run(phase, func(t *testing.T) {

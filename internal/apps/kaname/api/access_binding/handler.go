@@ -23,9 +23,9 @@ import (
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	"github.com/PRO-Robotech/corelib/filter"
 	"github.com/PRO-Robotech/corelib/safeconv"
-	corevalidate "github.com/PRO-Robotech/corelib/validate"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/scopedpage"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
@@ -241,17 +241,8 @@ func (h *Handler) Get(ctx context.Context, req *iamv1.GetAccessBindingRequest) (
 // so a garbage token / page_size>1000 is INVALID_ARGUMENT regardless of grant state.
 // Then the optional whitelist filter is parsed (unknown key → INVALID_ARGUMENT).
 func (h *Handler) List(ctx context.Context, req *iamv1.ListAccessBindingsRequest) (*iamv1.ListAccessBindingsResponse, error) {
-	// (1) page_size: >1000 → InvalidArgument (no silent clamp), as the FIRST check.
-	if _, err := corevalidate.PageSize("page_size", req.GetPageSize()); err != nil {
-		return nil, err
-	}
-	// (2) page_token format: garbage → InvalidArgument, BEFORE listauthz.
-	//
-	// Форма токена этого списка — граница ВИДИМОЙ последовательности (kacho#645), а не
-	// сырой страницы. Общая ValidatePageToken приняла бы токен прежней формы, и
-	// обход, начатый до выкатки, продолжился бы приблизительно — молча пропуская
-	// строки.
-	if _, err := shared.DecodeVisiblePageToken("page_token", req.GetPageToken()); err != nil {
+	// Validate the transport size and the binding page format before narrowing.
+	if _, err := scopedpage.Parse(bindingPagePrefix, req.GetPageToken(), req.GetPageSize()); err != nil {
 		return nil, err
 	}
 	// (3) Разбираем сравнение по разрешённому полю или по обычной метке.

@@ -32,6 +32,9 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/service"
 )
 
 // callerAuthorityRelations — FGA relations on the queried resource that grant a
@@ -67,7 +70,11 @@ func (h *Handler) authorizeCaller(ctx context.Context, callerSubject string, mod
 	if callerSubject == "" {
 		return h.authorizeAnonymousPeer(modulePeer)
 	}
-	// Self-query: a tenant may always ask authz questions about itself.
+	return authorizeNamed(ctx, h.authority, callerSubject, subject, res)
+}
+
+func authorizeNamed(ctx context.Context, checker authzguard.RelationChecker, callerSubject, subject string, res *iamv1.ResourceRef) error {
+	// A caller can ask about itself. Only the decision reader can grant the requested action.
 	if subject != "" && callerSubject == subject {
 		return nil
 	}
@@ -82,7 +89,7 @@ func (h *Handler) authorizeCaller(ctx context.Context, callerSubject string, mod
 	// и тогда неполадка сверх-гейта — единственный вопрос, оставшийся без
 	// ответа. Проглотив её, обработчик отвечал бы терминальным отказом на
 	// мигание хранилища.
-	admin, adminErr := authzguard.SubjectIsClusterAdminPlainE(ctx, h.authority, callerSubject)
+	admin, adminErr := authzguard.SubjectIsClusterAdminPlainE(ctx, checker, callerSubject)
 	if admin {
 		return nil
 	}
@@ -90,12 +97,12 @@ func (h *Handler) authorizeCaller(ctx context.Context, callerSubject string, mod
 		unanswered = adminErr
 	}
 	// Delegated authority on the specific queried resource.
-	if h.authority != nil && res != nil {
+	if checker != nil && res != nil {
 		rType, rID := strings.ToLower(res.GetType()), res.GetId()
 		if rType != "" && rID != "" && rID != "*" {
 			object := rType + ":" + rID
 			for _, rel := range callerAuthorityRelations {
-				allowed, err := h.authority.Check(ctx, callerSubject, rel, object)
+				allowed, err := checker.Check(ctx, callerSubject, rel, object)
 				switch {
 				case err != nil:
 					unanswered = err
@@ -143,4 +150,34 @@ func (h *Handler) authorizeAnonymousPeer(modulePeer bool) error {
 func (h *Handler) readCallerModule(ctx context.Context) bool {
 	_, recognized := h.modules.FromContext(ctx)
 	return recognized
+}
+
+// withCheckGate moves the named caller's authority onto the same snapshot
+// as the decision. Each RPC is responsible for admitting a module peer.
+func withCheckGate(ctx context.Context, caller string, questions []*iamv1.AuthorizeCheckRequest, anchor string) (context.Context, func() bool) {
+	// No result may be disclosed if a decorator drops the callback, changes
+	// the question order or omits part of a mixed batch.
+	remaining := questions
+	gate := func(ctx context.Context, checker authzguard.RelationChecker, question service.CheckRequest, within bool) error {
+		if len(remaining) == 0 || checker == nil {
+			return iamerr.ErrUnavailable
+		}
+		original := remaining[0]
+		q := reqToService(original)
+		if question.Subject != q.Subject || question.Resource != q.Resource || question.Action != q.Action || question.RequiredRelation != q.RequiredRelation {
+			return iamerr.ErrUnavailable
+		}
+		if !within && question.Subject != caller {
+			return iamerr.ErrPermissionDenied
+		}
+		if err := authorizeNamed(ctx, checker, caller, question.Subject, original.GetResource()); err != nil {
+			if status.Code(err) == codes.PermissionDenied {
+				return iamerr.ErrPermissionDenied
+			}
+			return iamerr.ErrUnavailable
+		}
+		remaining = remaining[1:]
+		return nil
+	}
+	return service.WithCheckCallerAuthority(ctx, domain.ProjectID(anchor), gate), func() bool { return len(remaining) == 0 }
 }

@@ -320,7 +320,7 @@ func TestLeasedInviteMailMigrationRollbackProtectsPendingStamp(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS, goose.WithTableName("public.goose_db_version"))
 	require.NoError(t, err)
-	const version = 20261227010000
+	const version = 20261228044116
 	_, err = provider.UpTo(ctx, version)
 	require.NoError(t, err)
 	setLeasedMailMode(t, ctx, pool, true)
