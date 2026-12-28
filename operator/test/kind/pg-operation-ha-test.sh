@@ -29,6 +29,7 @@ fixture_stop='2026-12-22 00:00:02.000 UTC'
 fixture_promote='2026-12-22 00:00:03.000 UTC'
 fixture_primary=kaname-pg-1
 fixture_owner=kaname-live-fixture
+fixture_secret='synthetic-secret-probe'
 
 trace() { printf '%s\n' "$*" >> "$work/trace"; }
 assert_no_trace() { ! grep -Fxq -- "$1" "$work/trace"; }
@@ -37,7 +38,9 @@ stamp() {
   trace published
 }
 pg_wait() {
+  local seconds=$1
   shift 2
+  if [[ $1 = pg_live_seal && $seconds != 40 ]]; then return 1; fi
   if [[ $1 = pg_live_witness_open ]]; then
     local attempt
     for ((attempt=0; attempt<50; attempt++)); do
@@ -137,7 +140,12 @@ kn() {
     '--request-timeout=10s get cluster.postgresql.cnpg.io/kaname-pg -o json')
       jq -cn --arg uid "$fixture_cluster" --arg leader "$(<"$work/leader")" '
         {metadata:{uid:$uid},status:{readyInstances:3,currentPrimary:$leader,targetPrimary:$leader}}' ;;
-    '--request-timeout=10s get pods -l cnpg.io/cluster=kaname-pg -o json') cat "$work/pods" ;;
+    '--request-timeout=10s get pods -l cnpg.io/cluster=kaname-pg -o json')
+      cat "$work/pods" || return
+      if ((fixture_topology_rc != 0)); then
+        printf '%s\n' "$fixture_secret" >&2
+        return "$fixture_topology_rc"
+      fi ;;
     '--request-timeout=10s get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=kaname-pg-rw -o json')
       cat "$work/endpoint" ;;
     '--request-timeout=10s get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=kaname-internal -o json')
@@ -174,6 +182,10 @@ api_pods_for_current_revision() {
 pg_restore_binding() {
   [[ $1 = kaname && $2 = "$fixture_installation" ]] || return 1
   printf '%s\n' "$fixture_binding"
+  if ((fixture_binding_rc != 0)); then
+    printf '%s\n' "$fixture_secret" >&2
+    return "$fixture_binding_rc"
+  fi
 }
 
 fixture_replicas() {
@@ -292,7 +304,12 @@ pg_operation_owner_run() {
   case $step in
     inspect-source)
       [[ $# = 0 && $(<"$work/state") != activated ]] || return 1
-      printf '%s\n' "$fixture_source_review" ;;
+      if [[ $fixture_inspect_reply = malformed ]]; then
+        printf '%s\n' "$fixture_secret"
+      else
+        printf '%s\n' "$fixture_source_review"
+        if [[ $fixture_inspect_reply = lost ]]; then return 41; fi
+      fi ;;
     seal)
       [[ $* = "--review $fixture_source_review --confirm-planned-switchover" ]] || return 1
       [[ $fixture_seal_reply != before ]] || return 1
@@ -339,6 +356,10 @@ pg_operation_owner_run() {
       [[ $# = 0 ]] || return 1
       if [[ $address = 192.0.2.11 ]]; then
         trace 'status source'
+        case $fixture_source_status_reply in
+          lost) printf 'sealed %s\n' "$fixture_source_proof"; return 38 ;;
+          malformed) printf '%s\n' "$fixture_secret"; return 0 ;;
+        esac
         case "$(<"$work/state")" in
           sealed) printf 'sealed %s\n' "$fixture_source_proof" ;;
           sealed-awaiting-boundary) printf '%s\n' 'sealed awaiting-wal-boundary' ;;
@@ -388,6 +409,7 @@ run_case() {
   # shellcheck disable=SC2034
   local response_hold_pid=''
   local fixture_seal_reply=ok fixture_activate_reply=ok fixture_stop_transport=ok fixture_cleanup=ok
+  local fixture_topology_rc=0 fixture_binding_rc=0 fixture_inspect_reply=ok fixture_source_status_reply=ok
   local fixture_not_in_recovery='' fixture_missing_replay='' fixture_bad_replay='' fixture_quorum=both
   local fixture_bad_status=false fixture_bad_receipt='' fixture_excluded_api='' fixture_wrong_endpoint_uid=''
   local fixture_marker=valid fixture_replace_on_log=false fixture_missing_active_replay='' fixture_wrong_active_receipt=''
@@ -469,6 +491,46 @@ incomplete_prepare() {
   assert_no_trace activate
   pg_live_cleanup
   [[ ! -e $work/owner ]]
+}
+
+failed_seal_stage() {
+  local report rc=0 expected expected_rc=1
+  pg_live_start
+  case "$1" in
+    topology)
+      fixture_topology_rc=27
+      expected='CNPG live transfer stage=original/topology rc=27' expected_rc=27 ;;
+    process)
+      jq -c '.items[1].status.containerStatuses[0].containerID="changed"' <<< "$pods" > "$work/pods"
+      expected='CNPG live transfer stage=members/process rc=1' ;;
+    binding)
+      fixture_binding_rc=23
+      expected='CNPG live transfer stage=binding rc=23' expected_rc=23 ;;
+    pvc)
+      fixture_pvc | jq -c '.items[0].spec.volumeName="changed"' > "$work/pvc"
+      expected='CNPG live transfer stage=pvc rc=1' ;;
+    inspect)
+      fixture_inspect_reply=lost
+      expected='CNPG live transfer stage=inspect rc=41' expected_rc=41 ;;
+    inspect-reply)
+      fixture_inspect_reply=malformed
+      expected='CNPG live transfer stage=inspect rc=1' ;;
+    status)
+      fixture_seal_reply=before fixture_source_status_reply=lost
+      expected=$'CNPG live transfer stage=seal rc=1\nCNPG live transfer stage=status rc=38' expected_rc=38 ;;
+    boundary)
+      fixture_seal_reply=partial
+      expected=$'CNPG live transfer stage=seal rc=1\nCNPG live transfer stage=awaiting-wal-boundary rc=1' ;;
+    reply)
+      fixture_seal_reply=before fixture_source_status_reply=malformed
+      expected=$'CNPG live transfer stage=seal rc=1\nCNPG live transfer stage=reply rc=1' ;;
+  esac
+  report=$(pg_live_prepare 2>&1) || rc=$?
+  [[ $rc = "$expected_rc" && $report = "$expected" ]]
+  case "$1" in topology|process|binding|pvc|inspect|inspect-reply) assert_no_trace seal ;; esac
+  assert_no_trace 'verify kaname-pg-2'
+  assert_no_trace 'verify kaname-pg-3'
+  pg_live_cleanup
 }
 
 failed_name_listing() (
@@ -590,6 +652,29 @@ bad_activation() {
   [[ ! -e $work/owner ]]
 }
 
+seal_snapshot() (
+  local report rc=0 diagnostic='awaiting-wal|2|1|3|0|4|5'
+  pg_live_start
+  live_epoch=$fixture_epoch
+  # shellcheck disable=SC2329 # Called by the failure-only observer.
+  pg_admin() {
+    [[ $2 = "$fixture_primary" && $1 = *'BEGIN READ ONLY;'* &&
+      $1 = *"WHERE seal='$live_seal' AND live_switchover"* &&
+      $1 = *'ONLY kaname.audit_delivery'* && $1 = *'ONLY kaname.invite_mail_delivery'* &&
+      $1 = *"wait_event='SyncRep'"* && $1 = *"wait_event_type='Lock'"* ]] || return 1
+    trace snapshot
+    printf '%s\n' "$fixture_secret" >&2
+    printf '%s\n' "$diagnostic"
+  }
+  report=$(pg_ha_cleanup 7 2>&1) || rc=$?
+  [[ $rc = 7 && $report = 'CNPG live snapshot receipt=awaiting-wal audit=2 audit_expired=1 mail=3 mail_expired=0 sync_wait=4 lock_wait=5' ]]
+  [[ $(tail -n 3 "$work/trace") = $'snapshot\nstop owner\ndiagnostics' ]]
+  diagnostic+=$'\n'"$fixture_secret"
+  rc=0
+  report=$(pg_live_seal_diagnostics 2>&1) || rc=$?
+  [[ $rc = 1 && -z $report ]]
+)
+
 cleanup_failure_path() {
   local incoming=$1 expected=$2 status=0
   (
@@ -621,6 +706,9 @@ cleanup_refused() {
 run_case success completed_transfer kaname-pg-2 ok
 run_case lost-commit-replies completed_transfer kaname-pg-3 lost
 
+for scenario in topology process binding pvc inspect inspect-reply status boundary reply; do
+  run_case "seal-$scenario" failed_seal_stage "$scenario"
+done
 for scenario in no-seal no-boundary partial-quorum no-first-proof no-other-proof malformed-proof duplicate-proof wrong-source-receipt changed-uid changed-ip; do
   run_case "$scenario" incomplete_prepare "$scenario"
 done
@@ -642,6 +730,7 @@ for scenario in before-commit bad-status wrong-active-receipt replaced-api unrea
   writer-wrong-authority changed-rejoined-uid-after-activation; do
   run_case "$scenario" bad_activation "$scenario"
 done
+run_case seal-snapshot seal_snapshot
 run_case cleanup-on-failure cleanup_failure_path 7 7
 run_case cleanup-refused cleanup_refused
 printf 'CNPG writer transfer fixtures verified replay, fencing, activation, API recovery, and cleanup\n'

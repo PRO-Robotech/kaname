@@ -156,6 +156,28 @@ done
 # Exact states, bytes and binding all have to agree. A false success with
 # a remaining secret, a changed review row or a missing row must be rejected.
 review_run=123456789abc
+(
+  run=$review_run
+  legacy_primary=kaname-legacy-pg-1
+  pg_legacy_admin() {
+    [[ $1 == *"INSERT INTO kaname.operations"* && $1 == *"('post'),('neighbor')"* &&
+       $1 == *"statement_timestamp()+interval '1 day'"* && $1 != *"secret_response_"* ]]
+  }
+  pg_response_hold_start() {
+    [[ $1 == "$legacy_primary" && $2 == "kaname-ci-review-$run-post" &&
+       $3 == *"op_kind_review_${run}_post' FOR NO KEY UPDATE"* &&
+       $4 != *"INSERT"* && $4 == *"UPDATE ONLY kaname.operations SET modified_at="* &&
+       $4 == *"interval '-235 seconds'"* && $4 == *"interval '-25 hours'"* &&
+       $4 == *"op_kind_review_${run}_neighbor"* && $4 == *"modified_at>statement_timestamp()"* &&
+       $4 == *"response_data=decode('$pg_response_staged','hex')"* &&
+       $4 == *"secret_response_hash) IS NULL"* && $4 == *"IF moved<>2"* ]]
+  }
+  pg_legacy_stage_responses
+  pg_legacy_review_lock post
+  expect_failure pg_legacy_review_lock neighbor
+  run=invalid
+  expect_failure pg_legacy_stage_responses
+)
 review_before=$(jq -cn --arg type "$pg_response_type" --arg open "$pg_response_open" \
   --arg staged "$pg_response_staged" --arg unreadable "$pg_response_unreadable" '
   def row($data; $state; $modified):

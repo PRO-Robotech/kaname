@@ -1,5 +1,7 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
+-- PRO-Robotech/kaname#1282, PRO-Robotech/kaname#1288
+-- Приёмка: docs/engineering/acceptance/workload-federation-r4.md (SAKey.Issue, PROVIDER_REF)
 
 -- Drain protected issuers while updating the preparation, execution and
 -- readiness routines. Preserve the admitted commands and their privileges.

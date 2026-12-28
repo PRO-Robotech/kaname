@@ -20,6 +20,9 @@ import time
 INSTALLATION = "kanameinstallation.install.kaname.cloud/kaname"
 DEPLOYMENT = "deployment.apps/kaname-api"
 REVISION = "install.kaname.cloud/revision"
+SERVICE_LABEL = "kubernetes.io/service-name"
+# The public API and login routes in public-edge.yaml.
+READINESS_PORTS = {"kaname-api": ("http-rest", 9098), "kaname-internal": ("http-login-lane", 9100)}
 SCALE = (1, 3, 5, 3, 1)
 DURATION = 900
 POD = re.compile(r"kaname-api-[a-z0-9]+-[a-z0-9]+")
@@ -271,11 +274,29 @@ class Installation:
             return None
         self.ready_revision = (deployment["metadata"]["uid"], revision, owners.pop())
         self.readiness_stage = "endpoints"
-        endpoints = json.loads(self.k("get", "endpointslice.discovery.k8s.io", "-l",
-                                     "kubernetes.io/service-name=kaname-api", "-o", "json"))["items"]
-        serving = {e.get("targetRef", {}).get("uid") for item in endpoints for e in item["endpoints"]
-                   if e["conditions"].get("ready") is True and not e["conditions"].get("terminating")}
-        return pods if serving == set(pods.values()) else None
+        selector = f"{SERVICE_LABEL} in ({','.join(READINESS_PORTS)})"
+        slices = json.loads(self.k("get", "endpointslice.discovery.k8s.io", "-l", selector, "-o", "json"))["items"]
+        serving = {service: set() for service in READINESS_PORTS}
+        for item in slices:
+            service = item["metadata"].get("labels", {}).get(SERVICE_LABEL)
+            if service not in READINESS_PORTS:
+                return None
+            name, port = READINESS_PORTS[service]
+            has_port = any(p.get("name") == name and p.get("port") == port and p.get("protocol") == "TCP"
+                           for p in item.get("ports") or [])
+            for endpoint in item.get("endpoints") or []:
+                conditions = endpoint.get("conditions", {})
+                ready = conditions.get("ready")
+                if ready is False or conditions.get("terminating") is True:
+                    continue
+                target = endpoint.get("targetRef") or {}
+                # Kubernetes may route to endpoints with unset readiness.
+                # Require the controller to confirm readiness explicitly.
+                if not (ready is True and has_port and target.get("kind") == "Pod"):
+                    return None
+                serving[service].add((target.get("name"), target.get("uid")))
+        expected = set(pods.items())
+        return pods if all(targets == expected for targets in serving.values()) else None
 
     def wait_ready(self, count):
         self.readiness_stage = "installation"

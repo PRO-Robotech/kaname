@@ -74,16 +74,46 @@ pg_legacy_livez() {
     --resolve "$host:$port:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$host:$port/healthz")" = 200
 }
 
+pg_legacy_stage_responses() {
+  [[ $run =~ ^[a-f0-9]{12}$ ]] || return 1
+  # The successor closes operation admission during handoff, even for
+  # completed operations. Keep both historical responses outside the old
+  # scanner's window until the migration has committed.
+  pg_legacy_admin "INSERT INTO kaname.operations
+    (id,description,created_at,modified_at,done,response_type,response_data)
+    SELECT 'op_kind_review_${run}_'||stage,'synthetic kind response',
+      statement_timestamp()-interval '26 hours',statement_timestamp()+interval '1 day',
+      true,'$pg_response_type',decode('$pg_response_staged','hex')
+    FROM (VALUES ('post'),('neighbor')) AS pending(stage);" 2>/dev/null
+}
+
 pg_legacy_review_lock() {
   local stage=$1 id="op_kind_review_${run}_$1" age="-235 seconds" seed
-  [[ $run =~ ^[a-f0-9]{12}$ && $stage =~ ^(pre|post|neighbor|repeat)$ ]] || return 1
+  [[ $run =~ ^[a-f0-9]{12}$ && $stage =~ ^(pre|post|repeat)$ ]] || return 1
   # The retired image has a four-minute settlement period. Leave its row
   # briefly ineligible so the independent session can lock it before a tick.
-  if [[ $stage == neighbor || $stage == repeat ]]; then age='-25 hours'; fi
-  seed="INSERT INTO kaname.operations
-    (id,description,created_at,modified_at,done,response_type,response_data)
-    VALUES ('$id','synthetic kind response',clock_timestamp()-interval '26 hours',
-      clock_timestamp()+interval '$age',true,'$pg_response_type',decode('$pg_response_staged','hex'));"
+  if [[ $stage == post ]]; then
+    # The old API must issue the real response UPDATE. Only change the
+    # two fixture timestamps, and reject missing, altered or reviewed rows.
+    seed="DO \$stage\$
+      DECLARE moved int;
+      BEGIN
+        UPDATE ONLY kaname.operations SET modified_at=statement_timestamp()+
+          CASE WHEN id='$id' THEN interval '$age' ELSE interval '-25 hours' END
+        WHERE id IN ('$id','op_kind_review_${run}_neighbor') AND done
+          AND modified_at>statement_timestamp() AND response_type='$pg_response_type'
+          AND response_data=decode('$pg_response_staged','hex')
+          AND ROW(secret_response_state,secret_response_id,secret_response_type,secret_response_at,secret_response_hash) IS NULL;
+        GET DIAGNOSTICS moved = ROW_COUNT;
+        IF moved<>2 THEN RAISE EXCEPTION 'legacy response fixtures changed during upgrade'; END IF;
+      END \$stage\$;"
+  else
+    if [[ $stage == repeat ]]; then age='-25 hours'; fi
+    seed="INSERT INTO kaname.operations
+      (id,description,created_at,modified_at,done,response_type,response_data)
+      VALUES ('$id','synthetic kind response',clock_timestamp()-interval '26 hours',
+        clock_timestamp()+interval '$age',true,'$pg_response_type',decode('$pg_response_staged','hex'));"
+  fi
   if [[ $stage == pre || $stage == post ]]; then
     response_hold_app="kaname-ci-review-$run-$stage"
     pg_response_hold_start "$legacy_primary" "$response_hold_app" \
@@ -687,6 +717,7 @@ pg_verify_legacy_upgrade() (
   test "$(pg_legacy_admin "SELECT to_regprocedure('kaname.guard_signing_retirement_v1()') IS NULL;")" = t
   signing_pending="kind-k07-$run-legacy"
   pg_signing_seed_retired pg_legacy_admin "$signing_pending"
+  pg_legacy_stage_responses
   pg_legacy_retirement_witness true
   pg_legacy_auth_hold
   pg_wait 25 'the legacy upgrade AUTH lock' pg_legacy_auth_held
@@ -705,7 +736,6 @@ pg_verify_legacy_upgrade() (
   pg_signing_probe observe pg_legacy_admin "$signing_pending" ''
   pg_signing_probe remove pg_legacy_admin "$signing_pending" ''
   test "$(pg_signing_snapshot pg_legacy_admin "$signing_old,$signing_pending")" = "$signing_before"
-  pg_legacy_review_lock neighbor
   pg_legacy_review_lock post
   pg_wait 10 'the held legacy response after committed DDL' pg_legacy_review_held RowShareLock
   pg_wait 68 'the original legacy UPDATE after committed DDL' pg_legacy_review_update_waiting

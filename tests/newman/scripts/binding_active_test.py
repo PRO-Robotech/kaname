@@ -148,6 +148,101 @@ class ReplicaScaleTest(unittest.TestCase):
         self.assertEqual(site.scale_baseline(1), (site.ready_revision, {"pod": "uid"}))
 
 
+class ReadinessRoutesTest(unittest.TestCase):
+    def setUp(self):
+        self.site = object.__new__(active.Installation)
+        self.site.uid = "installation"
+        revision = {active.REVISION: "revision"}
+        self.pods = {f"kaname-api-r-{index}": f"pod-{index}" for index in range(3)}
+        self.site.resource = mock.Mock(return_value={
+            "metadata": {"uid": "installation", "generation": 2},
+            "spec": {"replicas": 3},
+            "status": {"desiredReplicas": 3, "readyReplicas": 3, "observedGeneration": 2,
+                       "conditions": [{"type": name, "status": "True", "observedGeneration": 2}
+                                      for name in ("DatabaseReady", "MigrationsReady", "Ready")]},
+        })
+        self.deployment = {
+            "metadata": {"uid": "deployment", "generation": 1,
+                         "ownerReferences": [{"uid": "installation", "controller": True}]},
+            "spec": {"template": {"metadata": {"annotations": revision}}},
+            "status": {"observedGeneration": 1, "replicas": 3, "updatedReplicas": 3,
+                       "readyReplicas": 3, "availableReplicas": 3},
+        }
+        self.items = [
+            {"metadata": {"name": name, "uid": uid, "annotations": revision,
+                          "ownerReferences": [{"uid": "rs", "kind": "ReplicaSet", "controller": True}]},
+             "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                        "containerStatuses": [{"name": "kaname", "ready": True}],
+                        "initContainerStatuses": [{"name": init, "state": {"terminated": {"exitCode": 0}}}
+                                                  for init in ("install-launcher", "db-check", "initialize-db")]}}
+            for name, uid in self.pods.items()
+        ]
+        self.site.api_pods = mock.Mock(return_value=self.items)
+
+    def slices(self):
+        return [
+            {"metadata": {"labels": {"kubernetes.io/service-name": service}},
+             "ports": [{"name": name, "port": port, "protocol": "TCP"}],
+             "endpoints": [{"conditions": {"ready": True, "terminating": False},
+                            "targetRef": {"kind": "Pod", "name": pod, "uid": uid}}
+                           for pod, uid in self.pods.items()]}
+            for service, name, port in (("kaname-api", "http-rest", 9098), ("kaname-internal", "http-login-lane", 9100))
+        ]
+
+    def ready(self, *slices):
+        self.site.k = mock.Mock(side_effect=[json.dumps(self.deployment), json.dumps({"items": slices})])
+        result = self.site.ready(3)
+        self.assertEqual(self.site.k.call_args_list, [
+            mock.call("get", "deployment.apps/kaname-api", "-o", "json"),
+            mock.call("get", "endpointslice.discovery.k8s.io", "-l",
+                      "kubernetes.io/service-name in (kaname-api,kaname-internal)", "-o", "json"),
+        ])
+        return result
+
+    def test_needs_both_service_inventories_and_joins_split_slices(self):
+        api, internal = self.slices()
+        self.assertIsNone(self.ready(api))
+        self.assertIsNone(self.ready(internal))
+        self.assertEqual(self.ready(api, {**internal, "endpoints": internal["endpoints"][:1]},
+                                    {**internal, "endpoints": internal["endpoints"][1:]}), self.pods)
+
+    def test_waits_for_each_service_to_publish_the_replacement_uid(self):
+        api, internal = self.slices()
+        self.assertEqual(self.ready(api, internal), self.pods)
+        replaced = self.items[0]["metadata"]
+        replaced["uid"] = "replacement"
+        self.pods[replaced["name"]] = replaced["uid"]
+        new_api, new_internal = self.slices()
+        self.assertIsNone(self.ready(api, new_internal))
+        self.assertIsNone(self.ready(new_api, internal))
+        self.assertEqual(self.ready(new_api, new_internal), self.pods)
+
+    def test_requires_the_named_tcp_port_for_each_ready_service_slice(self):
+        slices = self.slices()
+        for index, item in enumerate(slices):
+            port = item["ports"][0]
+            for ports in ([], [port | {"port": 9097}], [port | {"protocol": "UDP"}], [port | {"name": "other"}]):
+                with self.subTest(port=port, published=ports):
+                    self.assertIsNone(self.ready(slices[1 - index], {**item, "ports": ports}))
+
+    def test_rejects_unidentified_and_unconfirmed_targets(self):
+        api, internal = self.slices()
+        extra = {"kind": "Pod", "name": "kaname-api-r-old", "uid": "old"}
+        for endpoint in ({"conditions": {"ready": True}}, {"conditions": {}, "targetRef": extra},
+                         {"conditions": {"ready": True}, "targetRef": extra}):
+            with self.subTest(endpoint=endpoint):
+                self.assertIsNone(self.ready(api, {**internal, "endpoints": [*internal["endpoints"], endpoint]}))
+
+    def test_ignores_nonready_and_terminating_targets(self):
+        api, internal = self.slices()
+        extra = {"kind": "Pod", "name": "kaname-api-r-old", "uid": "old"}
+        for conditions in ({"ready": False}, {"ready": True, "terminating": True}):
+            with self.subTest(conditions=conditions):
+                inactive = {"conditions": conditions, "targetRef": extra}
+                self.assertEqual(self.ready(api, {**internal, "endpoints": [*internal["endpoints"], inactive]}), self.pods)
+                self.assertIsNone(self.ready(api, {**internal, "endpoints": [*internal["endpoints"][1:], inactive]}))
+
+
 class ReadinessDiagnosticsTest(unittest.TestCase):
     def test_report_before_restore_uses_only_known_state_labels(self):
         pod = {"metadata": {"name": "private", "deletionTimestamp": "private"},

@@ -18,6 +18,8 @@ fixture_deploy_uid=00000000-0000-4000-8000-000000000002
 fixture_pod_uid=00000000-0000-4000-8000-000000000003
 foreign_pod_uid=00000000-0000-4000-8000-000000000004
 context_ok=true reported_revision=$revision delete_race=false fixture_exec_status=0
+fixture_exec_stderr=''
+fixture_secret='synthetic-secret-probe'
 
 expect_failure() {
   if "$@" >/dev/null 2>&1; then
@@ -90,12 +92,23 @@ kn() {
         $3 = *'exec timeout 45 /usr/local/bin/kaname-migrator operation-writer "$@"'* ]] || return 1
       sh -n <<< "$3" || return
       shift 6
-      jq -cn --args '$ARGS.positional' -- "$@" > "$temp/exec.json" || return
-      [[ $fixture_exec_status = 0 ]] || return "$fixture_exec_status"
+      if [[ $2 != live ]]; then jq -cn --args '$ARGS.positional' -- "$@" > "$temp/exec.json" || return; fi
+      if [[ -n $fixture_exec_stderr ]]; then printf '%s\n' "$fixture_exec_stderr" >&2; fi
+      if ((fixture_exec_status != 0)); then
+        printf '%s\n' "$fixture_secret"
+        return "$fixture_exec_status"
+      fi
       printf '%s\n' fixture-result
       ;;
     *) return 1 ;;
   esac
+}
+
+assert_live_owner_failure() {
+  local report rc=0
+  fixture_exec_status=$1 fixture_exec_stderr=$2
+  report=$(pg_operation_owner_run owner-source transfer live status --binding "$fixture_secret" 2>&1) || rc=$?
+  [[ $rc = "$1" && $report = "$3" ]]
 }
 
 k() {
@@ -161,8 +174,24 @@ rm -- "$temp/current.json" "$temp/deploy.json"
 test "$(pg_operation_owner_run owner-source transfer inspect-source --seal fixture-seal)" = fixture-result
 jq -e '.==["transfer","inspect-source","--seal","fixture-seal"]' "$temp/exec.json" >/dev/null
 fixture_exec_status=42
-if pg_operation_owner_run owner-source transfer status; then exit 1; else test "$?" = 42; fi
+if pg_operation_owner_run owner-source transfer status >/dev/null; then exit 1; else test "$?" = 42; fi
+assert_live_owner_failure 42 "$fixture_secret" ''
+busy_error='Error: initialization, authority or operation writes are busy'
+boundary_busy='Error: record source WAL flush boundary: ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)'
+assert_live_owner_failure 1 "$boundary_busy" 'CNPG live owner reason=boundary-lock-timeout'
+assert_live_owner_failure 1 "$boundary_busy: $fixture_secret" ''
+assert_live_owner_failure 1 'Error: lock migration ledger and operation authority: ERROR: could not obtain lock on relation "operations" (SQLSTATE 55P03)' 'CNPG live owner reason=operations-busy'
+assert_live_owner_failure 1 'Error: lock migration ledger and operation authority: ERROR: could not obtain lock on relation "delivery_protocol" (SQLSTATE 55P03)' 'CNPG live owner reason=delivery-busy'
+assert_live_owner_failure 1 "$busy_error" 'CNPG live owner reason=busy'
+assert_live_owner_failure 1 "$busy_error"$'\ncommand terminated with exit code 1' 'CNPG live owner reason=busy'
+assert_live_owner_failure 1 "$fixture_secret: $busy_error" ''
+assert_live_owner_failure 1 "$busy_error: $fixture_secret" ''
+assert_live_owner_failure 1 "$busy_error"$'\n'"$fixture_secret" ''
+assert_live_owner_failure 1 "$fixture_secret"$'\n'"$busy_error" ''
 fixture_exec_status=0
+fixture_exec_stderr=$busy_error
+test "$(pg_operation_owner_run owner-source transfer live status 2>&1)" = fixture-result
+fixture_exec_stderr=''
 rm -- "$temp/exec.json"
 expect_failure pg_operation_owner_run owner-source transfer status --dsn=other
 expect_failure pg_operation_owner_run owner-source transfer status --dsn other

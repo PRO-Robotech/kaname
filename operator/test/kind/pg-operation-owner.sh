@@ -123,8 +123,38 @@ pg_operation_owner_ready() {
     (.spec.containers | length==1 and .[0].name=="migrator" and .[0].image==$image)' <<< "$pod" >/dev/null
 }
 
+# Match complete CLI errors from cmd/migrator. kubectl may add one exit line.
+# Discard arbitrary SQL and transport details. Match only known fixed messages.
+pg_operation_owner_reason() {
+  LC_ALL=C awk '
+    BEGIN {
+      code["Error: cannot connect to the reviewed PostgreSQL endpoint"]="endpoint-connect"
+      code["Error: cannot configure the reviewed PostgreSQL endpoint"]="endpoint-config"
+      code["Error: live transfer endpoint pinning requires a Pod IP and a single verify-full PostgreSQL host"]="endpoint-pinning"
+      code["Error: the PostgreSQL server address differs from the pinned Pod IP"]="endpoint-mismatch"
+      code["Error: operation transfer requires the database owner on the expected durable PostgreSQL server without prepared transactions"]="owner"
+      code["Error: operation transfer requires the exact applied migration set"]="migration-set"
+      code["Error: initialization, authority or operation writes are busy"]="busy"
+      code["Error: record source WAL flush boundary: ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)"]="boundary-lock-timeout"
+      code["Error: lock migration ledger and operation authority: ERROR: could not obtain lock on relation \"operations\" (SQLSTATE 55P03)"]="operations-busy"
+      code["Error: lock migration ledger and operation authority: ERROR: could not obtain lock on relation \"delivery_protocol\" (SQLSTATE 55P03)"]="delivery-busy"
+      code["Error: operation transfer does not match the current protocol and receipt"]="state"
+      code["Error: operation transfer review is stale or differs from this writer; inspect this endpoint again"]="review"
+      code["Error: live operation transfer requires a synchronous PostgreSQL configuration"]="synchronous"
+      code["Error: resolve outstanding audit and invitation deliveries on the source before sealing"]="delivery-in-flight"
+      code["Error: source seal commit was not confirmed; check status on the original primary with the same seal"]="seal-commit-unconfirmed"
+      code["Error: source boundary commit was not confirmed; check status on the original primary with the same seal"]="boundary-commit-unconfirmed"
+    }
+    NR==1 { reason=code[$0] }
+    END {
+      if (reason != "" && (NR==1 ||
+          (NR==2 && ($0=="command terminated with exit code 1" || $0=="command terminated with exit code 75"))))
+        print reason
+    }'
+}
+
 pg_operation_owner_run() {
-  local name=${1:-} record pod uid arg
+  local name=${1:-} record pod uid arg result reason rc=0
   pg_operation_owner_name "$name" || return 2
   shift
   [[ ${1:-} = transfer || ${1:-} = restore ]] || return 2
@@ -132,26 +162,39 @@ pg_operation_owner_run() {
     case "$arg" in --dsn|--dsn=*) return 2 ;; esac
   done
   record=${pg_operation_owner_pods[$name]:-}
-  [[ -n $record ]] && pg_operation_owner_context || return 1
-  pod=$(kn --request-timeout=10s get "pod/$name" -o json) || return
-  pg_operation_owner_ready "$name" "$record" <<< "$pod" || return
-  uid=$(jq -er '.uid' <<< "$record") || return
+  [[ -n $record ]] && pg_operation_owner_context 2>/dev/null || return 1
+  pod=$(kn --request-timeout=10s get "pod/$name" -o json 2>/dev/null) || return
+  pg_operation_owner_ready "$name" "$record" 2>/dev/null <<< "$pod" || return
+  uid=$(jq -er '.uid' 2>/dev/null <<< "$record") || return
   # Build the libpq DSN only inside the Pod with the mounted owner credentials,
   # as in pg_invitation_migrate. Each exec checks the Pod and build identity
-  # again before using them. Keep connection errors out of the fixture output.
-  # shellcheck disable=SC2016
-  kn --request-timeout=60s exec "$name" -c migrator -- sh -ec '
-    [ "$KANAME_KIND_OPERATION_OWNER_UID" = "$1" ]
-    [ "$(cat /etc/kacho/image-revision)" = "$2" ]
-    shift 2
-    quote() { sed "s/[\\\\$delimiter]/\\\\&/g"; }
-    delimiter=$(printf "\047")
-    user=$(quote < /run/kaname/postgres/username)
-    password=$(quote < /run/kaname/postgres/password)
-    [ "$user" = kaname_migrator ]
-    export MIGRATOR_DSN="host=$KANAME_PG_HOST port=$KANAME_PG_PORT dbname=$KANAME_PG_DATABASE user=$user password=${delimiter}${password}${delimiter} sslmode=verify-full sslrootcert=$KANAME_PG_ROOT_CA search_path=kaname,public connect_timeout=5 application_name=kaname-kind-operation-owner"
-    exec timeout 45 /usr/local/bin/kaname-migrator operation-writer "$@"
-  ' sh "$uid" "$revision" "$@" 2>/dev/null
+  # again before using them. FD 3 carries the reply separately from the
+  # allowlisted reason. Discard the reply if exec did not succeed.
+  result=$(
+    {
+      reason=$(
+        # shellcheck disable=SC2016
+        kn --request-timeout=60s exec "$name" -c migrator -- sh -ec '
+          [ "$KANAME_KIND_OPERATION_OWNER_UID" = "$1" ]
+          [ "$(cat /etc/kacho/image-revision)" = "$2" ]
+          shift 2
+          quote() { sed "s/[\\\\$delimiter]/\\\\&/g"; }
+          delimiter=$(printf "\047")
+          user=$(quote < /run/kaname/postgres/username)
+          password=$(quote < /run/kaname/postgres/password)
+          [ "$user" = kaname_migrator ]
+          export MIGRATOR_DSN="host=$KANAME_PG_HOST port=$KANAME_PG_PORT dbname=$KANAME_PG_DATABASE user=$user password=${delimiter}${password}${delimiter} sslmode=verify-full sslrootcert=$KANAME_PG_ROOT_CA search_path=kaname,public connect_timeout=5 application_name=kaname-kind-operation-owner"
+          exec timeout 45 /usr/local/bin/kaname-migrator operation-writer "$@"
+        ' sh "$uid" "$revision" "$@" 2>&1 >&3 3>&- | pg_operation_owner_reason 2>/dev/null
+        exit "${PIPESTATUS[0]}"
+      ) || rc=$?
+    } 3>&1
+    if ((rc != 0)) && [[ $1 = transfer && ${2:-} = live && -n $reason ]]; then
+      printf 'CNPG live owner reason=%s\n' "$reason" >&2
+    fi
+    exit "$rc"
+  ) || return
+  [[ -z $result ]] || printf '%s\n' "$result"
 }
 
 pg_operation_owner_gone() {

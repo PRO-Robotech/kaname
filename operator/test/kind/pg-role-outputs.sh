@@ -43,7 +43,14 @@ pg_role_output_observe_up() {
       "${transition_certificate:-$transition_certificate_previous}" pg_invitation_admin) || return
   fi
   if (( schema >= pg_invitation_registration_siem )); then
-    pg_invitation_operation_suffix_catalog_matches "$schema" pg_invitation_admin || return
+    if [[ -z $suffix_reference ]]; then
+      pg_invitation_operation_suffix_catalog_matches "$schema" pg_invitation_admin capture || return
+    elif [[ $review == true ]]; then
+      # The second Up recreates the private SIEM helper from 209.
+      pg_invitation_operation_suffix_catalog_matches "$schema" pg_invitation_admin reapply || return
+    else
+      pg_invitation_operation_suffix_catalog_matches "$schema" pg_invitation_admin || return
+    fi
   fi
 }
 
@@ -148,7 +155,7 @@ pg_verify_role_output_upgrade() (
   local after_history after_catalog latest_history reapplied_catalog reapplied_history
   local transition_history transition_confirmation transition_certificate_previous transition_certificate
   local first_confirmation first_certificate_198 first_certificate_199 first_head_certificate
-  local operation_protocol='' head_certificate=''
+  local operation_protocol='' head_certificate='' suffix_reference=''
   local old_id new_id mixed_old mixed_new old_peer new_peer old_process new_process old_port new_port
   local rollback_image=$product_image rollback_sha=$revision rollback_image_id operation_down_fields=''
   local original_email original_resource pod port

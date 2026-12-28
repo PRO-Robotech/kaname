@@ -77,6 +77,24 @@ ENTRY = {
         "TestManagedUpRealLauncherAfterPostmasterRestart": (
             "TestManagedUpAfterPostmasterRestart_before", "TestManagedUpAfterPostmasterRestart_after",
         ),
+        "TestOperationTransferInterruptedSource": (
+            "status-before-restart", "continuity-requires-restart", "status-after-restart",
+            "inspect-requires-continuity", "seal-rejects-stale-review",
+            "seal-requires-continuity", "seal-records-only-wal-boundary",
+            "restarted-source-has-no-predecessor",
+        ),
+    },
+    # Each half runs two packages at a time. Run legacy upgrade fixtures
+    # alongside the launcher, separate from live transfers and current writers.
+    PG_PACKAGE: {
+        "TestOperationExecutionMigrationRoundTrip": ("fresh-and-populated",),
+        "TestOperationLegacyRecoveryOracle": """
+            block-reports-success-for-active-user disable-reports-success-for-enabled-service-account
+            revoke-reports-success-for-active-binding older-command-adopts-later-commands-result
+            single-connection-is-held-while-resolver-acquires oldest-skips-starve-resolvable-operation
+        """.split(),
+        "TestOperationLegacyTerminalDuringMigration": (),
+        "TestOperationLegacyTerminalTransition": (),
     },
     "cmd/kaname": {
         "TestReplicaReadinessTracksPublishedOperationAuthority": (
@@ -89,6 +107,7 @@ ENTRY = {
             provider_command_without_admission provider_command_loses_response
             unfenced_dispatch bypass_terminal_guard dispatcher_drops_cleanup_outcome
             unconditional_terminal_failure cleanup_marker_is_dropped_during_panic
+            SA_issue_ignores_failed_write_rollback
             cleanup_canceled_with_caller recovery_walks_new_deadlines_forever
             cutoff_confirmation_checks_the_partial_outcome_phase cancel_read_needs_the_original_attempt
             copied_authority_can_confirm
@@ -192,8 +211,6 @@ ENTRY = {
 }
 
 KEYS = {
-    # The isolated PG16 clusters run in the existing keys half. Keep
-    # the managed Up chain in entry and the original step timeouts.
     "cmd/migrator": {
         "TestOperationTransferGuardsMatchLauncher": (),
         "TestOperationTransferKeepsApprovalOnTheExactWriter": (),
@@ -228,12 +245,6 @@ KEYS = {
             "logical-backup", "logical-backup/earlier-copy",
             "logical-backup/source-evidence-and-stale-review",
             "logical-backup/logical-attach-and-recover", "physical-backup",
-        ),
-        "TestOperationTransferInterruptedSource": (
-            "status-before-restart", "continuity-requires-restart", "status-after-restart",
-            "inspect-requires-continuity", "seal-rejects-stale-review",
-            "seal-requires-continuity", "seal-records-only-wal-boundary",
-            "restarted-source-has-no-predecessor",
         ),
     },
     PG_PACKAGE: {
@@ -343,7 +354,6 @@ KEYS = {
         "TestOperationExecutionHeartbeatRejectsOtherClosures": (
             "review-without-seal", "isolated-seal", "expired", "other-token", "terminal", "cancelled", "other-epoch",
         ),
-        "TestOperationExecutionMigrationRoundTrip": ("fresh-and-populated",),
         "TestOperationExecutionOrigin": (),
         "TestOperationExecutionOwnerCancellation": """
             owner-cancels-active-attempt shared-principal-cannot-cancel-own-receipt
@@ -352,13 +362,6 @@ KEYS = {
             legacy-and-review-are-protected/review partial-cutoff-is-protected
         """.split(),
         "TestOperationExecutionRetainsClaimAuthority": ("epoch", "instance"),
-        "TestOperationLegacyRecoveryOracle": """
-            block-reports-success-for-active-user disable-reports-success-for-enabled-service-account
-            revoke-reports-success-for-active-binding older-command-adopts-later-commands-result
-            single-connection-is-held-while-resolver-acquires oldest-skips-starve-resolvable-operation
-        """.split(),
-        "TestOperationLegacyTerminalDuringMigration": (),
-        "TestOperationLegacyTerminalTransition": (),
         "TestOperationRecovery_DisconnectBeforeCommit": (),
         "TestOperationRecoveryPostgresSeverity": (
             "localized", "legacy", "conflict", "fatal", "missing", "driver-rollback", "lost-reply",

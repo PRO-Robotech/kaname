@@ -26,29 +26,67 @@ pg_live_ip() {
 pg_live_owner() {
   local member=$1 step=$2 address
   shift 2
-  address=$(pg_live_ip "$member") || return
+  address=$(pg_live_ip "$member" 2>/dev/null) || return
   pg_operation_owner_run "$live_owner" transfer live "$step" --binding "$live_binding" \
     --seal "$live_seal" --endpoint-address "$address" "$@"
+}
+
+pg_live_failure() {
+  printf 'CNPG live transfer stage=%s rc=%d\n' "$1" "$2" >&2
+  return "$2"
+}
+
+# Run only on a failed preparation, before cleanup changes the delivery
+# state. This observation never provides a proof or permits promotion.
+pg_live_seal_diagnostics() {
+  local summary
+  [[ ${primary:-} =~ ^kaname-pg-[0-9]+$ && ${live_seal:-} =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || return 1
+  pg_live_same_process "$primary" 2>/dev/null || return
+  summary=$(pg_admin "BEGIN READ ONLY;
+    SET LOCAL statement_timeout='1s';
+    SET LOCAL lock_timeout='250ms';
+    SELECT coalesce((SELECT CASE WHEN flush_lsn IS NULL THEN 'awaiting-wal' ELSE 'recorded' END
+      FROM ONLY kaname_reconcile.operation_transfer_receipt WHERE seal='$live_seal' AND live_switchover), 'absent'),
+      (SELECT count(*) FROM ONLY kaname.audit_delivery),
+      (SELECT count(*) FROM ONLY kaname.audit_delivery WHERE lease_until<=statement_timestamp()),
+      (SELECT count(*) FROM ONLY kaname.invite_mail_delivery WHERE lease_token IS NOT NULL),
+      (SELECT count(*) FROM ONLY kaname.invite_mail_delivery WHERE lease_token IS NOT NULL AND lease_until<=statement_timestamp()),
+      (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event='SyncRep'),
+      (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock');
+    COMMIT;" "$primary" 2>/dev/null) || return
+  [[ $summary =~ ^(absent|awaiting-wal|recorded)(\|[0-9]+){6}$ ]] || return 1
+  pg_live_same_process "$primary" 2>/dev/null || return
+  local receipt audit audit_expired mail mail_expired sync_wait lock_wait
+  IFS='|' read -r receipt audit audit_expired mail mail_expired sync_wait lock_wait <<< "$summary"
+  printf 'CNPG live snapshot receipt=%s audit=%d audit_expired=%d mail=%d mail_expired=%d sync_wait=%d lock_wait=%d\n' \
+    "$receipt" "$audit" "$audit_expired" "$mail" "$mail_expired" "$sync_wait" "$lock_wait" >&2
 }
 
 # Recheck the original, UID-bound topology on each attempt. A lost reply
 # after either source commit must reuse this exact seal and writer.
 pg_live_original() {
-  local current
-  current=$(pg_ha_cluster_ready "$cluster_uid" "$workers" '') || return
-  test "$(pg_live_members <<< "$current")" = "$live_members" &&
-    test "$(pg_restore_binding kaname "$uid")" = "$live_binding" &&
-    test "$(pg_ha_storage "$cluster_uid")" = "$volumes"
+  local current observed
+  current=$(pg_ha_cluster_ready "$cluster_uid" "$workers" '' 2>/dev/null) ||
+    pg_live_failure original/topology "$?" || return
+  { observed=$(pg_live_members 2>/dev/null <<< "$current") && [[ $observed = "$live_members" ]]; } ||
+    pg_live_failure members/process "$?" || return
+  { observed=$(pg_restore_binding kaname "$uid" 2>/dev/null) && [[ $observed = "$live_binding" ]]; } ||
+    pg_live_failure binding "$?" || return
+  { observed=$(pg_ha_storage "$cluster_uid" 2>/dev/null) && [[ $observed = "$volumes" ]]; } ||
+    pg_live_failure pvc "$?" || return
 }
 
 pg_live_seal() {
   local review result
   pg_live_original || return
-  review=$(pg_live_owner "$primary" inspect-source) || return
-  [[ $review =~ ^[0-9]+\.[0-9a-f]{64}$ ]] || return 1
-  result=$(pg_live_owner "$primary" seal --review "$review" --confirm-planned-switchover) ||
-    result=$(pg_live_owner "$primary" status) || return
-  [[ $result =~ ^sealed\ ([0-9A-F]{1,8}/[0-9A-F]{1,8})\.[0-9a-f]{64}$ ]] || return 1
+  review=$(pg_live_owner "$primary" inspect-source) || pg_live_failure inspect "$?" || return
+  [[ $review =~ ^[0-9]+\.[0-9a-f]{64}$ ]] || pg_live_failure inspect 1 || return
+  result=$(pg_live_owner "$primary" seal --review "$review" --confirm-planned-switchover) || {
+    pg_live_failure seal "$?" || :
+    result=$(pg_live_owner "$primary" status) || pg_live_failure status "$?" || return
+    [[ $result != 'sealed awaiting-wal-boundary' ]] || pg_live_failure awaiting-wal-boundary 1 || return
+  }
+  [[ $result =~ ^sealed\ ([0-9A-F]{1,8}/[0-9A-F]{1,8})\.[0-9a-f]{64}$ ]] || pg_live_failure reply 1 || return
   live_boundary=${BASH_REMATCH[1]}
   live_source=${result#sealed }
 }

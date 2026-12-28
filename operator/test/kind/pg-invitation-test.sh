@@ -1305,6 +1305,15 @@ legacy_role_output_catalog=$(jq -c 'del(._authority_output_guards_v1) |
   ._authority_role_gen1_outputs_v1.body = "f50577f0f351a25f3d536b985f4d70eadd77bdbdda293d8646f955e2a3127529"' <<< "$role_output_catalog")
 pg_invitation_role_output_catalog_matches "$pg_invitation_retention" <<< "$legacy_role_output_catalog"
 pg_invitation_role_output_catalog_matches "$pg_invitation_role_output" <<< "$role_output_catalog"
+pg_invitation_role_output_catalog_matches "$pg_invitation_operation" <<< "$role_output_catalog"
+siem_role_output_catalog=$(jq -c '._authority_output_guards_v1.body =
+  "85e56df8fd1d36ce3288a36df4bd12fcb647c4dde108244b810e5c5ce4006b9c"' <<< "$role_output_catalog")
+for version in "$pg_invitation_registration_siem" "$pg_invitation_provider_replacement"; do
+  pg_invitation_role_output_catalog_matches "$version" <<< "$siem_role_output_catalog"
+  expect_failure pg_invitation_role_output_catalog_matches "$version" <<< "$role_output_catalog"
+done
+expect_failure pg_invitation_role_output_catalog_matches "$pg_invitation_operation" <<< "$siem_role_output_catalog"
+expect_failure pg_invitation_role_output_catalog_matches 20261228044333 <<< "$siem_role_output_catalog"
 expect_failure pg_invitation_role_output_catalog_matches "$pg_invitation_retention" <<< "$role_output_catalog"
 expect_failure pg_invitation_role_output_catalog_matches "$pg_invitation_role_output" <<< "$legacy_role_output_catalog"
 for change in '._authority_role_gen1_outputs_v1.body = "changed"' '._authority_output_guards_v1.body = "changed"' \
@@ -1313,7 +1322,35 @@ for change in '._authority_role_gen1_outputs_v1.body = "changed"' '._authority_o
   '._authority_output_guards_v1.shape.prosecdef = true' '._authority_output_guards_v1.shape.proargtypes = ["16"]'; do
   invalid_catalog=$(jq -c "$change" <<< "$role_output_catalog")
   expect_failure pg_invitation_role_output_catalog_matches "$pg_invitation_role_output" <<< "$invalid_catalog"
+  invalid_catalog=$(jq -c "$change" <<< "$siem_role_output_catalog")
+  expect_failure pg_invitation_role_output_catalog_matches "$pg_invitation_provider_replacement" <<< "$invalid_catalog"
 done
+(
+  # shellcheck disable=SC2329 # Called via pg_invitation_role_output_catalog.
+  role_snapshot_reader() { printf '%s\n' "$actual_snapshot"; }
+  actual_snapshot=$siem_role_output_catalog
+  for version in "$pg_invitation_provider_replacement" "$pg_invitation_registration_siem"; do
+    pg_invitation_role_output_snapshot_matches "$version" "$role_output_catalog" role_snapshot_reader
+  done
+  expect_failure pg_invitation_role_output_snapshot_matches "$pg_invitation_operation" "$role_output_catalog" role_snapshot_reader
+  actual_snapshot=$role_output_catalog
+  pg_invitation_role_output_snapshot_matches "$pg_invitation_operation" "$role_output_catalog" role_snapshot_reader
+  expect_failure pg_invitation_role_output_snapshot_matches "$pg_invitation_registration_siem" "$role_output_catalog" role_snapshot_reader
+  actual_snapshot=$(jq -c 'map_values(.oid+=2)' <<< "$siem_role_output_catalog")
+  pg_invitation_role_output_restored "$pg_invitation_provider_replacement" "$siem_role_output_catalog" role_snapshot_reader
+  expect_failure pg_invitation_role_output_restored "$pg_invitation_provider_replacement" "$role_output_catalog" role_snapshot_reader
+  for change in '._authority_role_gen1_outputs_v1.shape.proparallel="s"' \
+    '._authority_output_guards_v1.shape.proisstrict=true' 'del(._authority_role_gen1_outputs_v1.oid)' \
+    '._authority_output_guards_v1.oid=._authority_role_gen1_outputs_v1.oid'; do
+    invalid_catalog=$(jq -c "$change" <<< "$siem_role_output_catalog")
+    actual_snapshot=$invalid_catalog expect_failure pg_invitation_role_output_restored \
+      "$pg_invitation_provider_replacement" "$siem_role_output_catalog" role_snapshot_reader
+  done
+  expect_failure pg_invitation_role_output_snapshot_matches "$pg_invitation_provider_replacement" "$role_output_catalog" role_snapshot_reader
+  pg_invitation_role_output_snapshot_matches "$pg_invitation_provider_replacement" "$role_output_catalog" role_snapshot_reader true
+  actual_snapshot=$(jq -c '._authority_role_gen1_outputs_v1.shape.proparallel="s"' <<< "$actual_snapshot")
+  expect_failure pg_invitation_role_output_snapshot_matches "$pg_invitation_provider_replacement" "$role_output_catalog" role_snapshot_reader true
+)
 reapplied_catalog=$(jq -c '._authority_output_guards_v1.oid += 1' <<< "$role_output_catalog")
 pg_invitation_role_output_reapplied "$reapplied_catalog" "$role_output_catalog"
 for change in '._authority_role_gen1_outputs_v1.oid += 1' '._authority_output_guards_v1.owner = "kaname_runtime"'; do
@@ -1424,22 +1461,65 @@ done
     [[ $1 == *'authority_sa_key_issue_prewait_v1('* &&
        $1 == *'authority_sa_key_issue_execute_v1(timestamptz)'* &&
        $1 == *'authority_sa_key_issue_ready_v1('* &&
-       $1 == *'workload_siem_account_event()'* && $2 == pg_invitation_admin ]] || return
+       $1 == *'workload_siem_account_event()'* &&
+       $1 == *'workload_siem_account_receipt()'* && $1 == *'workload_siem_after_retention()'* &&
+       $1 == *"_authority_registration_siem_take_v1"* &&
+       $1 == *"p.prorettype = 'kaname.service_account_oauth_clients'::regtype"* &&
+       $2 == pg_invitation_admin ]] || return
     printf '%s\n' "$observed"
   }
   at_operation=$(jq -cn '{
     authority_sa_key_issue_prewait_v1:"451e938979631e3d43d84c1205af4917d474b613d50b717540eb209075066bad",
     authority_sa_key_issue_execute_v1:"7380045512e2c49f9fbacf7960d2dba6c8ee104e4d63c837197be0f46bf84a70",
     authority_sa_key_issue_ready_v1:"cc8811def1f89d40e6f4d3652fd27f15a8f3b802d78ec786a0893707083942ad",
+    workload_siem_account_receipt:"e14096cbbc416f977d7fb4fafc9638f0b5014763b63c5e03512a328709522326",
+    workload_siem_after_retention:"87df9333734cc55e562d7bdb32f8047b2f3a92460096d3322e1efc15afde5db9",
     workload_siem_account_event:"78b6d9f3b3aea201cfb8899c3915d65c486e0efe3d61ffd387061625ca02ff1a"
-  } | map_values({body:.,owner:"kaname_migrator"})')
-  at_siem=$(jq -c '.workload_siem_account_event.body="fc3837bf7e1f13c4fb968ce411262c7e34b668c51d85a6c531ef96f4936667e6"' <<< "$at_operation")
+  } | to_entries | to_entries | map({key:.value.key,value:{body:.value.value,oid:(100+.key),
+    owner:"kaname_migrator",shape:{proconfig:["search_path=pg_catalog, pg_temp"],prorettype:42},
+    acl:[["kaname_migrator","kaname_migrator","EXECUTE",false]]}}) | from_entries')
+  at_siem=$(jq -c '
+    .workload_siem_account_event.body="fc3837bf7e1f13c4fb968ce411262c7e34b668c51d85a6c531ef96f4936667e6" |
+    .workload_siem_account_receipt.body="9c0db9768cc1f67bf07dbc602a3431e9ae0d8460da718c94a167fec687422670" |
+    .workload_siem_after_retention.body="31de318b3b5a2f97e91776ec3038d7cfa88475128c4854d4e3f7a58d56694032" |
+    ._authority_registration_siem_take_v1=(.workload_siem_account_event |
+      .body="51c7084035c82486310b8a14e850f8d0c0b07d0d7e96604383e43ddcc120814f" |
+      .oid=200 | .shape.proargtypes=[] | .shape.prorettype="20" | .shape.prosecdef=false)
+  ' <<< "$at_operation")
   at_replacement=$(jq -c '
     .authority_sa_key_issue_prewait_v1.body="b9b2bd364e7280821fd8eb4717aa0708f67ed4dd46ce7bda9d76909009bde0f7" |
     .authority_sa_key_issue_execute_v1.body="ab6642c7336572374ad1ad57adba2bf7f3322333844fef2b6b804fc5751d6adf" |
     .authority_sa_key_issue_ready_v1.body="f191a979652588e8576de1744c900346eeab1722fd6e10293dfe6ef31cdd60d2"' <<< "$at_siem")
   versions=("$pg_invitation_operation" "$pg_invitation_registration_siem" "$pg_invitation_provider_replacement")
   snapshots=("$at_operation" "$at_siem" "$at_replacement")
+  suffix_reference=''
+  observed=$at_replacement
+  expect_failure pg_invitation_operation_suffix_catalog_matches "$pg_invitation_provider_replacement" pg_invitation_admin
+  pg_invitation_operation_suffix_catalog_matches "$pg_invitation_provider_replacement" pg_invitation_admin capture
+  expect_failure pg_invitation_operation_suffix_catalog_matches "$pg_invitation_provider_replacement" pg_invitation_admin capture
+  observed=$(jq -c 'map_values(.oid+=900) | .authority_sa_key_issue_execute_v1.shape.prorettype=43' <<< "$at_replacement")
+  expect_failure pg_invitation_operation_suffix_catalog_matches "$pg_invitation_provider_replacement" pg_invitation_admin
+  pg_invitation_operation_suffix_catalog_matches "$pg_invitation_provider_replacement" pg_invitation_admin fresh
+  for routine in _authority_registration_siem_take_v1 workload_siem_account_receipt workload_siem_after_retention; do
+    observed=$(jq -c --arg k "$routine" --argjson changed "$at_siem" '.[$k]=$changed[$k]' <<< "$at_operation")
+    expect_failure pg_invitation_operation_suffix_catalog_matches "$pg_invitation_operation" pg_invitation_admin
+  done
+  observed=$(jq -c '._authority_registration_siem_take_v1.oid+=500' <<< "$at_replacement")
+  expect_failure pg_invitation_operation_suffix_catalog_matches "$pg_invitation_provider_replacement" pg_invitation_admin
+  (
+    pg_invitation_operation_suffix_catalog_matches "$pg_invitation_provider_replacement" pg_invitation_admin reapply
+    pg_invitation_operation_suffix_catalog_matches "$pg_invitation_provider_replacement" pg_invitation_admin
+    observed=$(jq -c '.workload_siem_account_event.oid+=500' <<< "$observed")
+    expect_failure pg_invitation_operation_suffix_catalog_matches "$pg_invitation_provider_replacement" pg_invitation_admin reapply
+  )
+  observed=$(jq -c '._authority_registration_siem_take_v1.acl=[]' <<< "$at_replacement")
+  expect_failure pg_invitation_operation_suffix_catalog_matches "$pg_invitation_provider_replacement" pg_invitation_admin fresh
+  for change in '.authority_sa_key_issue_ready_v1.acl=[]' '.authority_sa_key_issue_prewait_v1.shape.proconfig=[]' \
+    '.workload_siem_account_event.shape.prorettype=43' '.authority_sa_key_issue_execute_v1.shape.proretset=false'; do
+    observed=$(jq -c "$change" <<< "$at_replacement")
+    expect_failure pg_invitation_operation_suffix_catalog_matches "$pg_invitation_provider_replacement" pg_invitation_admin
+    expect_failure pg_invitation_operation_suffix_catalog_matches "$pg_invitation_provider_replacement" pg_invitation_admin fresh
+  done
   for i in "${!versions[@]}"; do
     for j in "${!snapshots[@]}"; do
       observed=${snapshots[j]}
@@ -1911,10 +1991,42 @@ for field in writer_fields:
     for replacement in (b"", field + b" " + field, field.split(b"=")[0] + b"=0"):
         check("cnpg-ha", "test", [*ha, live_writer.replace(field, replacement)], False,
               "operation", phase_control="missing or inconsistent live transfer evidence")
-check_phase_counts("cnpg", "legacy-upgrade", [
-    line("cnpg", "K07 Kind cnpg signing legacy", ()),
-    line("cnpg", "R01 Kind legacy response review", ()),
-])
+legacy_previous = b"previous=ee5ff5e20d58bc59f865fbad6b7edfc0ec01cf4c"
+legacy_signing = "K07 Kind cnpg signing legacy"
+legacy_review = "R01 Kind legacy response review"
+legacy_signing_fields = (
+    legacy_previous, b"issuance_http=200", b"peer_verification_http=200",
+    b"transitions=1", b"observed=1", b"early_removal_rows=0", b"duration_s=127",
+)
+legacy_review_fields = (
+    legacy_previous, b"pre_ddl_update=1", b"post_ddl_update=1", b"held_until_retired=true",
+    b"manual_pause=true", b"resumed=true", b"checked=3", b"unchanged_on_repeat=3",
+)
+legacy = [
+    line("cnpg", legacy_signing, legacy_signing_fields),
+    line("cnpg", legacy_review, legacy_review_fields),
+]
+check_phase_counts("cnpg", "legacy-upgrade", legacy)
+check("cnpg", "legacy-upgrade", legacy[::-1], False, phase_control="R01 before K07")
+check("cnpg", "legacy-upgrade", [
+    line("cnpg", legacy_signing, (*legacy_signing_fields[:-1], b"duration_s=0")), legacy[1],
+], True)
+for duration in (b"-1", b"+1", b"01", b"1.5"):
+    check("cnpg", "legacy-upgrade", [
+        line("cnpg", legacy_signing, (*legacy_signing_fields[:-1], b"duration_s=" + duration)), legacy[1],
+    ], False, phase_control=f"invalid K07 duration {duration!r}")
+for index, (phase, fields) in enumerate(((legacy_signing, legacy_signing_fields),
+                                         (legacy_review, legacy_review_fields))):
+    alterations = [(), fields[::-1], (*fields, b"unexpected=1")]
+    for position, field in enumerate(fields):
+        empty = field.partition(b"=")[0] + b"="
+        for replacement in ((), (field, field), (empty,), (field + b"invalid",)):
+            alterations.append(fields[:position] + replacement + fields[position + 1:])
+    for previous in (b"previous=" + sha.encode(), b"previous=" + b"b" * 40):
+        alterations.append((previous, *fields[1:]))
+    for altered in alterations:
+        check("cnpg", "legacy-upgrade", legacy[:index] + [line("cnpg", phase, altered)] + legacy[index + 1:],
+              False, phase_control=f"{phase} fields {altered!r}")
 for profile in ("cnpg", "external-csi"):
     check(profile, "test", [], True)
     check(profile, "test", [line(profile, account_mixed, mixed_fields)], False,

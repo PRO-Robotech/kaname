@@ -50,6 +50,24 @@ class OperationRecoveryCasesTest(unittest.TestCase):
                                    CHECK["CREDENTIAL_DELIVERY"]):
                     self.assertIsNone(re.fullmatch(pattern, diagnostic))
 
+    def test_shared_packages_have_disjoint_complete_coverage(self):
+        halves = CHECK["HALVES"]
+        self.assertEqual(set(halves), {"entry", "keys"})
+        for package in ("cmd/migrator", CHECK["PG_PACKAGE"]):
+            entry, keys = (set(halves[name][package]) for name in ("entry", "keys"))
+            self.assertTrue(entry and keys)
+            self.assertFalse(entry & keys)
+        for package, name in (
+            ("cmd/migrator", "TestOperationTransferInterruptedSource"),
+            (CHECK["PG_PACKAGE"], "TestOperationExecutionMigrationRoundTrip"),
+            (CHECK["PG_PACKAGE"], "TestOperationLegacyRecoveryOracle"),
+            (CHECK["PG_PACKAGE"], "TestOperationLegacyTerminalDuringMigration"),
+            (CHECK["PG_PACKAGE"], "TestOperationLegacyTerminalTransition"),
+        ):
+            self.assertIn(name, halves["entry"][package])
+            selection, *_ = CHECK["selection"](halves["keys"])
+            self.assertIsNone(re.fullmatch(selection, name))
+
     def test_interleaved_complete_packages_pass(self):
         self.assertEqual(VERIFY(complete_run(), TESTS), 4)
 

@@ -21,15 +21,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type heldRegistration struct {
+	owner   string
+	project string
+}
+
 type registrationBindingBarrier struct {
 	*reconcile.Reconciler
-	binding domain.AccessBindingID
+	held    map[domain.AccessBindingID]heldRegistration
 	claimed chan seed.BindingClaim
 	resume  chan struct{}
 }
 
 func (b *registrationBindingBarrier) SweepBinding(ctx context.Context, id domain.AccessBindingID) error {
-	if id == b.binding {
+	if _, held := b.held[id]; held {
 		claim, _ := seed.BindingClaimFromContext(ctx)
 		select {
 		case b.claimed <- claim:
@@ -85,44 +90,81 @@ func TestRegistrationOwnerBindingWorkFollowsCommitAcrossWorkers(t *testing.T) {
 			peer := registrationBindingWorkPeer(t, r, profile)
 			project := requireRegistrationCommitted(t, peer, out, binding)
 			owner := "user:" + string(out.View.User.ID)
+			registrar, _, _ := admissionRegistrar(t, r, regStore{inner: store})
+			// Occupy every consumer with real committed work. A free sibling
+			// could otherwise take the next binding before the peer even starts.
+			held := map[domain.AccessBindingID]heldRegistration{binding: {owner: owner, project: project}}
+			for slot := 1; slot < seed.BindingConsumerSlots; slot++ {
+				extra, err := registrar.Execute(ctx, registration.Input{
+					Email: "registration-work-" + ids.NewID("tst") + "@example.invalid", Password: "correct-horse-battery-staple-9",
+				})
+				require.NoError(t, err)
+				id := ownerBindingFor(t, ctx, peer.runtime, extra.View.User.AccountID)
+				require.NotContains(t, held, id)
+				held[id] = heldRegistration{
+					owner:   "user:" + string(extra.View.User.ID),
+					project: requireRegistrationCommitted(t, peer, extra, id),
+				}
+			}
+			require.Equal(t, initialWork+seed.BindingConsumerSlots, countRegistrationBindingWork(t, ctx, r.admin))
 			barrier := &registrationBindingBarrier{
-				Reconciler: bindingStageEngine(t, r, nil), binding: binding,
-				claimed: make(chan seed.BindingClaim, 1), resume: make(chan struct{}),
+				Reconciler: bindingStageEngine(t, r, nil), held: held,
+				claimed: make(chan seed.BindingClaim, len(held)), resume: make(chan struct{}),
 			}
 			startRegistrationBindingWorker(t, ctx, r.runtime, barrier, kanamepg.NewReconcileAdapter(r.runtime, rolePolicyCatalog(t, r)), "registration-first")
-			select {
-			case claim := <-barrier.claimed:
-				require.Equal(t, binding, claim.ID)
-				require.Equal(t, int64(1), claim.Generation)
-				require.Empty(t, claim.Pass)
-				require.Empty(t, claim.Applied)
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
+			claims := make(map[domain.AccessBindingID]seed.BindingClaim, len(held))
+			for range held {
+				select {
+				case claim := <-barrier.claimed:
+					require.Contains(t, held, claim.ID)
+					require.NotContains(t, claims, claim.ID)
+					require.Equal(t, int64(1), claim.Generation)
+					require.NotEmpty(t, claim.Token)
+					require.Empty(t, claim.Pass)
+					require.Empty(t, claim.Applied)
+					claims[claim.ID] = claim
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
 			}
-			require.False(t, ledgerHasTuple(t, ctx, peer.runtime, binding, owner, "v_get", "project:"+project))
+			assertHeld := func() {
+				t.Helper()
+				for id, work := range held {
+					var live bool
+					require.NoError(t, peer.runtime.QueryRow(ctx, `SELECT holder='registration-first'
+						AND lease_token=$2::uuid AND lease_generation=1 AND lease_until>clock_timestamp()
+						AND requested=1 AND completed=0 AND applied_generation IS NULL AND successes=0
+						FROM kaname.binding_reconcile_work WHERE binding_id=$1`, id, claims[id].Token).Scan(&live))
+					require.True(t, live, "each consumer must retain its original lease before applying its binding")
+					require.False(t, ledgerHasTuple(t, ctx, peer.runtime, id, work.owner, "v_get", "project:"+work.project))
+				}
+			}
+			assertHeld()
 
-			registrar, _, _ := admissionRegistrar(t, r, regStore{inner: store})
 			again, err := registrar.Execute(ctx, registration.Input{Email: email, Password: "correct-horse-battery-staple-9"})
 			require.ErrorIs(t, err, registration.ErrRefused)
 			require.Equal(t, registration.Output{}, again)
-			require.Equal(t, initialWork+1, countRegistrationBindingWork(t, ctx, r.admin))
+			require.Equal(t, initialWork+len(held), countRegistrationBindingWork(t, ctx, r.admin))
 
 			other, err := registrar.Execute(ctx, registration.Input{
 				Email: "registration-work-" + ids.NewID("tst") + "@example.invalid", Password: "correct-horse-battery-staple-9",
 			})
 			require.NoError(t, err)
 			otherBinding := ownerBindingFor(t, ctx, peer.runtime, other.View.User.AccountID)
+			require.NotContains(t, held, otherBinding)
 			otherProject := requireRegistrationCommitted(t, peer, other, otherBinding)
 			startRegistrationBindingWorker(t, ctx, peer.runtime, bindingStageEngine(t, peer, nil), kanamepg.NewReconcileAdapter(peer.runtime, rolePolicyCatalog(t, peer)), "registration-peer")
 			waitForRegistrationBindingWork(t, ctx, r.runtime, otherBinding, "registration-peer")
 			require.True(t, ledgerHasTuple(t, ctx, r.runtime, otherBinding, "user:"+string(other.View.User.ID), "v_get", "project:"+otherProject))
-			require.False(t, ledgerHasTuple(t, ctx, r.runtime, binding, owner, "v_get", "project:"+project))
+			assertHeld()
 
 			close(barrier.resume)
-			waitForRegistrationBindingWork(t, ctx, peer.runtime, binding, "registration-first")
-			require.True(t, ledgerHasTuple(t, ctx, peer.runtime, binding, owner, "v_get", "project:"+project))
-			require.True(t, ledgerHasTuple(t, ctx, peer.runtime, binding, owner, "admin", "project:"+project))
-			require.False(t, ledgerHasTuple(t, ctx, peer.runtime, binding, owner, "v_get", "project:"+otherProject))
+			for id, work := range held {
+				waitForRegistrationBindingWork(t, ctx, peer.runtime, id, "registration-first")
+				require.True(t, ledgerHasTuple(t, ctx, peer.runtime, id, work.owner, "v_get", "project:"+work.project))
+				require.True(t, ledgerHasTuple(t, ctx, peer.runtime, id, work.owner, "admin", "project:"+work.project))
+				require.False(t, ledgerHasTuple(t, ctx, peer.runtime, id, work.owner, "v_get", "project:"+otherProject))
+			}
 		})
 	}
 }

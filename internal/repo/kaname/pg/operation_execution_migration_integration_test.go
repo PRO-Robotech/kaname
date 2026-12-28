@@ -309,6 +309,10 @@ func TestOperationExecutionMigrationRoundTrip(t *testing.T) {
 		require.Zero(t, tag.RowsAffected(), "the pre-upgrade approval cannot activate this schema")
 		_, err = legacy.Exec(ctx, operationExecutionInsert, "during-handoff", false, []byte("handoff metadata"))
 		require.ErrorContains(t, bindingVerificationSQLState(t, err, "55000"), "operation admission is not active")
+		// Historical completed responses can be reviewed across this cutover.
+		// A new INSERT with done=true still requires active admission.
+		_, err = r.admin.Exec(ctx, operationExecutionInsert, "completed-during-handoff", true, []byte("handoff metadata"))
+		require.ErrorContains(t, bindingVerificationSQLState(t, err, "55000"), "operation admission is not active")
 		legacy.Close()
 
 		var currentApproval string
@@ -329,7 +333,7 @@ func TestOperationExecutionMigrationRoundTrip(t *testing.T) {
 		require.NoError(t, tx.Commit(ctx))
 		requireReviewPending(t, r, false)
 		require.Equal(t, delivery, deliveryProtocolRead(t, ctx, r.admin))
-		require.Equal(t, beforeRows, operationExecutionRows(t, r, false), "the two refused admissions left no row")
+		require.Equal(t, beforeRows, operationExecutionRows(t, r, false), "the refused admissions left no row")
 		operationExecutionRequireUntracked(t, r, "before-up")
 		operationExecutionInsertActive(t, r, "after-approval")
 		operationExecutionRejectSuppliedState(t, r)

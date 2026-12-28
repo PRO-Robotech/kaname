@@ -16,6 +16,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
@@ -488,6 +489,124 @@ func TestOperationWriterLiveTransferPostgreSQL(t *testing.T) {
 	t.Run("physical-restore-on-promoted-timeline", func(t *testing.T) {
 		checkTransferRestoreBoundary(t, ctx, selected)
 	})
+
+	// Use the activated primary for a second seal, after exercising the
+	// uninterrupted handoff above. Both synchronous followers stay attached.
+	const retrySeal = "3f6539ce-3d79-4f84-bada-bc1e712eb22a"
+	retryTransfer := func(dsn, step string, args ...string) (string, error) {
+		t.Helper()
+		return cli(dsn, append([]string{"operation-writer", "transfer", "live", step,
+			"--binding", binding, "--seal", retrySeal}, args...)...)
+	}
+	retryProof, retryPosition := checkLiveTransferBoundaryRetry(t, ctx, selected, selectedNode.dsn, binding, retrySeal, retryTransfer)
+	retried := readOperationTransferTestSnapshot(t, ctx, selected)
+	var standbyProofs []string
+	for _, standby := range []struct {
+		node liveTransferTestNode
+		conn *pgx.Conn
+	}{{sourceNode, rejoined}, {otherNode, other}} {
+		requireLiveTransferReplay(t, ctx, standby.conn, standby.node, systemID, retryPosition)
+		require.True(t, retried == readOperationTransferTestSnapshot(t, ctx, standby.conn),
+			"%s did not replay the retried seal and its boundary", standby.node.name)
+		out, err := retryTransfer(standby.node.dsn, "verify-standby", "--source-proof", retryProof)
+		require.NoError(t, err)
+		parts := strings.Fields(out)
+		require.True(t, len(parts) == 3 && parts[0] == "replayed")
+		require.GreaterOrEqual(t, operationLiveLSN(parts[1]), operationLiveLSN(retryPosition))
+		standbyProofs = append(standbyProofs, parts[2])
+	}
+	require.NotEqual(t, standbyProofs[0], standbyProofs[1])
+}
+
+func checkLiveTransferBoundaryRetry(t *testing.T, ctx context.Context, source *pgx.Conn, dsn, binding, sealID string,
+	transfer func(dsn, step string, args ...string) (string, error),
+) (proof, position string) {
+	t.Helper()
+	var seal pgtype.UUID
+	require.NoError(t, seal.Scan(sealID))
+	inspect := func() string {
+		t.Helper()
+		review, err := transfer(dsn, "inspect-source")
+		require.NoError(t, err)
+		require.NotEmpty(t, review)
+		return review
+	}
+	sealFromReview := func(review string) (string, error) {
+		return transfer(dsn, "seal", "--review", review, "--confirm-planned-switchover")
+	}
+	firstReview := inspect()
+	expected, err := operationWriterVersions(migrations.FS)
+	require.NoError(t, err)
+	tx, state, receipt, err := beginOperationTransferWithMode(ctx, source, expected, binding, seal, false, false, true)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx)
+	require.Nil(t, receipt)
+	require.NoError(t, validateOperationLiveSource(state, receipt, seal))
+	require.NoError(t, requireOperationLiveSynchronous(ctx, tx))
+	_, err = operationTransferReview("live/source", seal, state, nil, firstReview, false)
+	require.NoError(t, err)
+	require.NoError(t, sealOperationTransferWithMode(ctx, tx, state, seal, true))
+
+	// The receipt only becomes lockable once the first real COMMIT finishes.
+	// A row lock lets the CLI obtain its table locks and fail at the WAL UPDATE.
+	blocker := managedUpTestConn(t, dsn)
+	blocked, err := blocker.Begin(ctx)
+	require.NoError(t, err)
+	defer blocked.Rollback(ctx)
+	var locked string
+	require.NoError(t, blocked.QueryRow(ctx, `SELECT seal::text
+		FROM ONLY kaname_reconcile.operation_transfer_receipt WHERE seal=$1
+		FOR NO KEY UPDATE`, seal).Scan(&locked))
+	require.Equal(t, sealID, locked)
+	const firstSeal = `SELECT (to_jsonb(r)-'flush_lsn'-'boundary_started_at'-'source_observed_at')::text,
+		source_observed_at, pg_current_wal_flush_lsn()::text,
+		flush_lsn IS NULL AND boundary_started_at IS NULL AND live_switchover
+		AND source_started_at=pg_postmaster_start_time()
+		AND source_address=host(inet_server_addr()) AND source_port=inet_server_port()
+		FROM ONLY kaname_reconcile.operation_transfer_receipt r WHERE seal=$1`
+	var firstReceipt, firstFlush string
+	var firstObserved time.Time
+	var pending bool
+	require.NoError(t, source.QueryRow(ctx, firstSeal, seal).Scan(&firstReceipt, &firstObserved, &firstFlush, &pending))
+	require.True(t, pending, "the committed seal must still need its WAL boundary")
+	partial := readOperationTransferTestSnapshot(t, ctx, source)
+
+	// Reviews of the same source and seal can match within one second.
+	out, err := sealFromReview(inspect())
+	require.ErrorContains(t, err, "record source WAL flush boundary")
+	var lockError *pgconn.PgError
+	require.ErrorAs(t, err, &lockError)
+	require.Equal(t, "55P03", lockError.Code)
+	require.Empty(t, out, "a failed boundary write must return no source proof")
+	status, err := transfer(dsn, "status")
+	require.NoError(t, err)
+	require.Equal(t, "sealed awaiting-wal-boundary", status)
+	requireOperationTransferAdmissionClosed(t, ctx, source)
+	require.True(t, partial == readOperationTransferTestSnapshot(t, ctx, source),
+		"the refused boundary write must leave the committed seal intact")
+
+	require.NoError(t, blocked.Rollback(ctx))
+	out, err = sealFromReview(inspect())
+	require.NoError(t, err)
+	proof, position = liveTransferTestSourceProof(t, out)
+	var completedReceipt string
+	var complete bool
+	var pendingCount int
+	require.NoError(t, source.QueryRow(ctx, `SELECT (to_jsonb(r)-'flush_lsn'-'boundary_started_at'-'source_observed_at')::text,
+		flush_lsn >= $2::text::pg_lsn AND flush_lsn < $3::text::pg_lsn
+		AND boundary_started_at=source_started_at AND source_observed_at >= $4,
+		(SELECT count(*) FROM ONLY kaname_reconcile.operation_transfer_receipt WHERE target_timeline IS NULL)
+		FROM ONLY kaname_reconcile.operation_transfer_receipt r WHERE seal=$1`,
+		seal, firstFlush, position, firstObserved).Scan(&completedReceipt, &complete, &pendingCount))
+	require.True(t, complete, "the same postmaster must record a boundary covering the first commit before returning a proof")
+	require.True(t, firstReceipt == completedReceipt, "the retry must preserve the first receipt's identity and scope")
+	require.Equal(t, 1, pendingCount)
+	recovered := readOperationTransferTestSnapshot(t, ctx, source)
+	require.True(t, recovered.operation == partial.operation && recovered.protocol == partial.protocol,
+		"recording the WAL boundary must preserve the operation and the sealed authority")
+	require.True(t, recovered.ledger == partial.ledger && recovered.schema == partial.schema)
+	requireOperationTransferAdmissionClosed(t, ctx, source)
+	return proof, position
 }
 
 type liveTransferTestLease struct {

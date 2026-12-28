@@ -11,6 +11,8 @@ readonly pg_invitation_binding_full=20261228044314 pg_invitation_binding_account
 readonly pg_invitation_binding_confirmation=20261228044320 pg_invitation_binding_certificate=20261228044323
 readonly pg_invitation_operation=20261228044326
 readonly pg_invitation_registration_siem=20261228044329 pg_invitation_provider_replacement=20261228044332
+readonly pg_invitation_guard_body=3ef69533eb05d64b2b0b0d2ecdadda77c10ae04fba2575a25fedfbc727db7d7c
+readonly pg_invitation_siem_guard_body=85e56df8fd1d36ce3288a36df4bd12fcb647c4dde108244b810e5c5ce4006b9c
 readonly pg_invitation_siem_epoch_body=a2d1717e3c63a2e4e9addfc9449cfc02931f9294024996df2b3bdfb1722452c2
 readonly pg_operation_previous=55dafcca1a18c479a860c0d2fa57b46316733ff0
 readonly pg_invitation_authority=$((0x4b414743))
@@ -137,11 +139,26 @@ pg_invitation_registration_snapshot_matches() {
       end | normalize) == normalize' <<< "$observed" >/dev/null
 }
 
+# 209 and 210 replace bodies in place. Capture the first verified catalog
+# in the scenario's local suffix_reference. Even a refused Down must retain
+# the same routine and type OIDs. On a different cluster resolve the one
+# user-defined result type locally before comparing the two definitions.
 pg_invitation_operation_suffix_catalog_matches() {
-  local version=$1 runner=$2 prewait execute ready
+  local version=$1 runner=$2 mode=${3:-same} prewait execute ready snapshot
+  case "$mode" in
+    capture) [[ -z $suffix_reference ]] || return 1 ;;
+    same|fresh|reapply) [[ -n $suffix_reference ]] || return 1 ;;
+    *) return 1 ;;
+  esac
   local callback=78b6d9f3b3aea201cfb8899c3915d65c486e0efe3d61ffd387061625ca02ff1a
+  local receipt=e14096cbbc416f977d7fb4fafc9638f0b5014763b63c5e03512a328709522326
+  local retention=87df9333734cc55e562d7bdb32f8047b2f3a92460096d3322e1efc15afde5db9
+  local helper=''
   if (( version >= pg_invitation_registration_siem )); then
     callback=fc3837bf7e1f13c4fb968ce411262c7e34b668c51d85a6c531ef96f4936667e6
+    receipt=9c0db9768cc1f67bf07dbc602a3431e9ae0d8460da718c94a167fec687422670
+    retention=31de318b3b5a2f97e91776ec3038d7cfa88475128c4854d4e3f7a58d56694032
+    helper=51c7084035c82486310b8a14e850f8d0c0b07d0d7e96604383e43ddcc120814f
   fi
   if (( version >= pg_invitation_provider_replacement )); then
     prewait=b9b2bd364e7280821fd8eb4717aa0708f67ed4dd46ce7bda9d76909009bde0f7
@@ -152,16 +169,40 @@ pg_invitation_operation_suffix_catalog_matches() {
     execute=7380045512e2c49f9fbacf7960d2dba6c8ee104e4d63c837197be0f46bf84a70
     ready=cc8811def1f89d40e6f4d3652fd27f15a8f3b802d78ec786a0893707083942ad
   fi
-  pg_invitation_routine_catalog "p.oid IN (
+  snapshot=$(pg_invitation_routine_catalog "(p.proname = '_authority_registration_siem_take_v1' OR p.oid IN (
       'kaname.authority_sa_key_issue_prewait_v1(jsonb,jsonb,text,text,text,oid,text,text,text,text,bigint,text)'::regprocedure,
       'kaname.authority_sa_key_issue_execute_v1(timestamptz)'::regprocedure,
       'kaname.authority_sa_key_issue_ready_v1(oid,text,text,text,text,bigint,text)'::regprocedure,
-      'kaname.workload_siem_account_event()'::regprocedure)" "$runner" |
-    jq -e --arg prewait "$prewait" --arg execute "$execute" --arg ready "$ready" --arg callback "$callback" '
-      all(.[]; .owner == "kaname_migrator") and
-      map_values(.body) == {authority_sa_key_issue_prewait_v1:$prewait,authority_sa_key_issue_execute_v1:$execute,
-                            authority_sa_key_issue_ready_v1:$ready,
-                            workload_siem_account_event:$callback}' >/dev/null
+      'kaname.workload_siem_account_receipt()'::regprocedure,
+      'kaname.workload_siem_after_retention()'::regprocedure,
+      'kaname.workload_siem_account_event()'::regprocedure))
+      AND (p.proname <> 'authority_sa_key_issue_execute_v1' OR
+           p.prorettype = 'kaname.service_account_oauth_clients'::regtype)" "$runner") || return
+  jq -e --arg prewait "$prewait" --arg execute "$execute" --arg ready "$ready" --arg callback "$callback" \
+    --arg receipt "$receipt" --arg retention "$retention" --arg helper "$helper" \
+    --arg mode "$mode" --argjson original "${suffix_reference:-null}" '
+      def attributes:
+        map_values(del(.body)) |
+        if $helper == "" then del(._authority_registration_siem_take_v1)
+        elif $mode == "reapply" then del(._authority_registration_siem_take_v1.oid)
+        else . end |
+        if $mode == "fresh" then
+          map_values(del(.oid)) | del(.authority_sa_key_issue_execute_v1.shape.prorettype)
+        else . end;
+      all(.[]; .owner == "kaname_migrator" and (.shape | type) == "object" and
+        (.acl | type) == "array" and (.oid | tostring | test("^[1-9][0-9]*$"))) and
+      (.authority_sa_key_issue_execute_v1.shape.prorettype | tostring | test("^[1-9][0-9]*$")) and
+      map_values(.body) == ({authority_sa_key_issue_prewait_v1:$prewait,authority_sa_key_issue_execute_v1:$execute,
+                             authority_sa_key_issue_ready_v1:$ready,workload_siem_account_event:$callback,
+                             workload_siem_account_receipt:$receipt,workload_siem_after_retention:$retention}
+                            + if $helper == "" then {} else {_authority_registration_siem_take_v1:$helper} end) and
+      ($helper == "" or (._authority_registration_siem_take_v1 |
+        .acl == [[.owner,.owner,"EXECUTE",false]] and .shape.proargtypes == [] and
+        .shape.prorettype == "20" and .shape.prosecdef == false and
+        .shape.proconfig == ["search_path=pg_catalog, pg_temp"])) and
+      ($mode == "capture" or (attributes == ($original | attributes)))
+    ' <<< "$snapshot" >/dev/null || return
+  if [[ $mode == capture || $mode == reapply ]]; then suffix_reference=$snapshot; fi
 }
 
 pg_invitation_role_output_catalog() {
@@ -380,24 +421,60 @@ pg_invitation_certificate_catalog_at_head() {
 }
 
 pg_invitation_role_output_catalog_matches() {
-  local version=$1
+  local version=$1 guard=$pg_invitation_guard_body
   case "$version" in
     "$pg_invitation_retention")
       jq -e 'keys == ["_authority_role_gen1_outputs_v1"] and
-        ._authority_role_gen1_outputs_v1.body == "f50577f0f351a25f3d536b985f4d70eadd77bdbdda293d8646f955e2a3127529"' >/dev/null ;;
-    "$pg_invitation_role_output")
-      jq -e 'keys == ["_authority_output_guards_v1","_authority_role_gen1_outputs_v1"] and
+        ._authority_role_gen1_outputs_v1.body == "f50577f0f351a25f3d536b985f4d70eadd77bdbdda293d8646f955e2a3127529"' >/dev/null
+      return ;;
+    "$pg_invitation_role_output"|"$pg_invitation_binding_full"|"$pg_invitation_binding_account"|\
+    "$pg_invitation_binding_confirmation"|"$pg_invitation_binding_certificate"|"$pg_invitation_operation") ;;
+    "$pg_invitation_registration_siem"|"$pg_invitation_provider_replacement") guard=$pg_invitation_siem_guard_body ;;
+    *) return 1 ;;
+  esac
+  jq -e --arg guard "$guard" 'keys == ["_authority_output_guards_v1","_authority_role_gen1_outputs_v1"] and
         ._authority_role_gen1_outputs_v1.body == "a0cfea3aae85be5492c9f48a3c99fd24229cdf9fc3a77aae1ef0132c7724a3ee" and
-        ._authority_output_guards_v1.body == "3ef69533eb05d64b2b0b0d2ecdadda77c10ae04fba2575a25fedfbc727db7d7c" and
+        ._authority_output_guards_v1.body == $guard and
         ._authority_output_guards_v1.shape.proargnames == ["p_audit","p_reconcile"] and
         ._authority_output_guards_v1.shape.proargtypes == ["16","16"] and
         ._authority_output_guards_v1.shape.proconfig == ["search_path=pg_catalog, pg_temp"] and
         ._authority_output_guards_v1.shape.prokind == "f" and
         ._authority_output_guards_v1.shape.prosecdef == false and
         ._authority_output_guards_v1.shape.provolatile == "v" and
-        all(.[]; .owner == "kaname_migrator" and .acl == [[.owner,.owner,"EXECUTE",false]])' >/dev/null ;;
-    *) return 1 ;;
-  esac
+        all(.[]; .owner == "kaname_migrator" and .acl == [[.owner,.owner,"EXECUTE",false]])' >/dev/null
+}
+
+# The recorded catalog is from the role-output cut (203). The SIEM Up
+# replaces only the guard body, retaining the original OID and grants.
+# Across installations only the two routine OIDs may differ.
+pg_invitation_role_output_snapshot_matches() {
+  local version=$1 expected=$2 runner=$3 fresh=${4:-false} observed
+  observed=$(pg_invitation_role_output_catalog "$runner") || return
+  pg_invitation_role_output_catalog_matches "$version" <<< "$observed" || return
+  if [[ $fresh == false && $version != "$pg_invitation_registration_siem" && $version != "$pg_invitation_provider_replacement" ]]; then
+    [[ $observed == "$expected" ]]
+    return
+  fi
+  pg_invitation_role_output_catalog_matches "$pg_invitation_role_output" <<< "$expected" || return
+  jq -e --argjson expected "$expected" --argjson fresh "$fresh" --arg old "$pg_invitation_guard_body" '
+    def normalize: if $fresh then map_values(del(.oid)) else . end;
+    (._authority_output_guards_v1.body = $old | normalize) == ($expected | normalize)
+  ' <<< "$observed" >/dev/null
+}
+
+# A logical restore starts and ends on the same schema. Only routine
+# identities may change. Compare both definitions including pg_proc metadata.
+pg_invitation_role_output_restored() {
+  local version=$1 source=$2 runner=$3 restored
+  restored=$(pg_invitation_role_output_catalog "$runner") || return
+  pg_invitation_role_output_catalog_matches "$version" <<< "$source" || return
+  pg_invitation_role_output_catalog_matches "$version" <<< "$restored" || return
+  jq -e --argjson source "$source" '
+    def definition: map_values(del(.oid));
+    def valid_oids: all(.[]; .oid | tostring | test("^[1-9][0-9]*$")) and
+                    (map(.oid | tostring) | unique | length) == length;
+    valid_oids and ($source | valid_oids) and (definition == ($source | definition))
+  ' <<< "$restored" >/dev/null
 }
 
 pg_invitation_role_output_reapplied() {
@@ -827,7 +904,7 @@ pg_invitation_preserved() {
     pg_invitation_registration_snapshot_matches carrier "$version" "$carrier" pg_invitation_admin &&
     pg_invitation_retention_catalog_matches "$retention_state" pg_invitation_admin &&
     pg_invitation_debt_matches "${7:-}" &&
-    [[ -z $role_outputs || $(pg_invitation_role_output_catalog pg_invitation_admin) == "$role_outputs" ]]
+    { [[ -z $role_outputs ]] || pg_invitation_role_output_snapshot_matches "$version" "$role_outputs" pg_invitation_admin; }
 }
 
 pg_invitation_report_down_failure() {
@@ -1734,7 +1811,7 @@ pg_verify_invitation_upgrade() (
   local previous_history invitation_history registration_history carrier_history retention_history role_output_history current_history
   local previous_catalog current_catalog
   local previous_registration current_registration previous_carrier current_carrier
-  local previous_role_outputs='' current_role_outputs='' fresh_role_outputs
+  local previous_role_outputs='' current_role_outputs=''
   local binding_confirmation='' fresh_binding_confirmation repeat_binding_confirmation
   local binding_confirmation_version_field='' binding_confirmation_restored_field=''
   local binding_certificate_version_field='' binding_certificate_restored_field=''
@@ -1742,7 +1819,7 @@ pg_verify_invitation_upgrade() (
   local transition_history transition_confirmation transition_certificate_previous transition_certificate
   local current_schema current_count suite_count retention_before_down=absent retention_after_down=absent
   local rollback_counts down_counts
-  local operation_protocol='' operation_review='' repeat_operation_protocol
+  local operation_protocol='' operation_review='' repeat_operation_protocol suffix_reference=''
   local retention_version_field='' retention_restored_field='' role_output_version_field='' role_output_restored_field=''
   local new_pod old_peer peer_process peer_port new_process new_port debt identity
   local first_image_id second_image_id fresh_catalog pg_invitation_name
@@ -1915,9 +1992,7 @@ pg_verify_invitation_upgrade() (
     test "$(jq -c --argjson version "$pg_invitation_role_output" 'map(select(.version_id <= $version))' <<< "$current_history")" = "$role_output_history"
     test "$(jq -c --argjson version "$(jq -er '.[-1].version_id' <<< "$transition_history")" \
       'map(select(.version_id <= $version))' <<< "$current_history")" = "$transition_history"
-    fresh_role_outputs=$(pg_invitation_role_output_catalog pg_admin)
-    test "$(jq -cS 'map_values(del(.oid))' <<< "$current_role_outputs")" = \
-      "$(jq -cS 'map_values(del(.oid))' <<< "$fresh_role_outputs")"
+    pg_invitation_role_output_snapshot_matches "$current_schema" "$current_role_outputs" pg_admin true
   fi
   pg_invitation_carrier_catalog_matches "$pg_invitation_carrier" <<< "$current_carrier"
   test "$(jq -cS 'map_values(del(.body))' <<< "$current_carrier")" = "$(jq -cS 'map_values(del(.body))' <<< "$previous_carrier")"
@@ -1927,8 +2002,8 @@ pg_verify_invitation_upgrade() (
   pg_invitation_retention_catalog_matches "$retention_before_down" pg_admin
   pg_invitation_registration_snapshot_matches carrier "$current_schema" "$current_carrier" pg_admin true
   if (( current_schema >= pg_invitation_registration_siem )); then
-    pg_invitation_operation_suffix_catalog_matches "$current_schema" pg_admin
-    pg_invitation_operation_suffix_catalog_matches "$current_schema" pg_invitation_admin
+    pg_invitation_operation_suffix_catalog_matches "$current_schema" pg_invitation_admin capture
+    pg_invitation_operation_suffix_catalog_matches "$current_schema" pg_admin fresh
   fi
   pg_invitation_preserved "$current_history" "$current_catalog" "$current_registration" "$current_carrier" "$retention_before_down" "$current_role_outputs" "$operation_review"
   if (( current_schema >= pg_invitation_binding_confirmation )); then
@@ -2123,14 +2198,14 @@ pg_verify_invitation_upgrade() (
   pg_invitation_registration_snapshot_matches registration "$current_schema" "$current_registration" pg_invitation_admin true
   pg_invitation_registration_snapshot_matches carrier "$current_schema" "$current_carrier" pg_invitation_admin
   if (( current_schema >= pg_invitation_registration_siem )); then
-    pg_invitation_operation_suffix_catalog_matches "$current_schema" pg_invitation_admin
+    pg_invitation_operation_suffix_catalog_matches "$current_schema" pg_invitation_admin reapply
   fi
   pg_invitation_retention_catalog_matches "$retention_before_down" pg_invitation_admin
   if (( current_schema >= pg_invitation_role_output )); then
     test "$(jq -c --argjson version "$pg_invitation_role_output" 'map(select(.version_id <= $version))' <<< "$current_history")" = "$repeat_role_output_history"
     test "$(jq -c --argjson version "$(jq -er '.[-1].version_id' <<< "$transition_history")" \
       'map(select(.version_id <= $version))' <<< "$current_history")" = "$transition_history"
-    test "$(pg_invitation_role_output_catalog pg_invitation_admin)" = "$repeat_role_outputs"
+    pg_invitation_role_output_snapshot_matches "$current_schema" "$repeat_role_outputs" pg_invitation_admin
     role_output_restored_field=' role_output_restored=true'
   fi
   if (( current_schema >= pg_invitation_binding_confirmation )); then

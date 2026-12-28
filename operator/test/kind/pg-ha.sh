@@ -227,6 +227,9 @@ pg_ha_fault_requests_started() {
 pg_ha_cleanup() {
   local status=$1 pid
   trap - EXIT
+  if ((status != 0)) && [[ -n ${live_epoch:-} && -z ${live_boundary:-} ]]; then
+    pg_live_seal_diagnostics || printf 'CNPG live snapshot unavailable\n' >&2
+  fi
   pg_signing_clean_up
   if [[ -n $response_hold_pid ]]; then
     pg_response_hold_release pg_ha_fixture_sql "$response_hold_app" "$primary" 2>/dev/null ||

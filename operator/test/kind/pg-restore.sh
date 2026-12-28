@@ -508,8 +508,13 @@ pg_restore_verify_application() (
     pg_invitation_catalog pg_invitation_restore_admin | pg_invitation_catalog_matches "$pg_invitation_after"
     # Resolve owners and effective privileges against the new cluster.
     # Checking the catalog at the source would miss grants bound to old OIDs.
-    pg_invitation_role_output_catalog pg_invitation_restore_admin |
-      pg_invitation_role_output_catalog_matches "$pg_invitation_role_output"
+    if ! pg_invitation_role_output_restored "$shared_schema" "$source_role_outputs" pg_invitation_restore_admin; then
+      printf 'Fresh-cluster logical restore role output catalog differs at schema %s\n' "$shared_schema" >&2
+      return 1
+    fi
+    if (( shared_schema >= pg_invitation_registration_siem )); then
+      pg_invitation_operation_suffix_catalog_matches "$shared_schema" pg_invitation_restore_admin fresh
+    fi
     test "$(pg_restore_sql "$database" "
       SELECT count(*)=2 AND bool_and(
         p.proowner='kaname_migrator'::regrole AND
@@ -591,7 +596,7 @@ pg_verify_restore() {
   [[ $profile = external ]]
   assert_kind_context
   local original suffix database run confirmation_catalog restored_confirmation_catalog invitation_database
-  local shared_schema certificate_catalog restored_certificate_catalog
+  local shared_schema certificate_catalog restored_certificate_catalog source_role_outputs suffix_reference=''
   original=$(kn get kanameinstallation/kaname --ignore-not-found -o name)
   [[ -z $original ]]
   IFS= read -r run < "$work/pg-external-run"
@@ -601,6 +606,13 @@ pg_verify_restore() {
   pg_verify_migrations
   confirmation_catalog=$(pg_invitation_confirmation_catalog "$shared_schema" pg_admin)
   certificate_catalog=$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)
+  source_role_outputs=$(pg_invitation_role_output_catalog pg_admin)
+  pg_invitation_role_output_catalog_matches "$shared_schema" <<< "$source_role_outputs"
+  if (( shared_schema >= pg_invitation_registration_siem )); then
+    pg_invitation_operation_suffix_catalog_matches "$shared_schema" pg_admin capture
+    # Require the reference before sealing the source for all three restores.
+    [[ -n $suffix_reference ]] || return 1
+  fi
 
   suffix=$(openssl rand -hex 4)
   pg_restore_seal_source

@@ -26,6 +26,8 @@ INVITATION_UPGRADE = (INVITATION_ROLLBACK, INVITATION_ROLLOUT, INVITATION_DOWN_U
 ROLE_OUTPUT_UPGRADE = "I04 Kind cnpg role output rollout"
 ACCOUNT_CREATE_RESTORE = "C07 Kind external account create restore"
 ACCOUNT_CREATE_MIXED = "C08 Kind cnpg mixed Account.Create"
+LEGACY_SIGNING = "K07 Kind cnpg signing legacy"
+LEGACY_RESPONSE_REVIEW = "R01 Kind legacy response review"
 
 PHASES = {
     ("cnpg", "test"): (),
@@ -50,13 +52,21 @@ PHASES = {
     ),
     ("cnpg", "invitation-upgrade"): INVITATION_UPGRADE,
     ("cnpg", "role-output-upgrade"): (ROLE_OUTPUT_UPGRADE,),
-    ("cnpg", "legacy-upgrade"): (
-        "K07 Kind cnpg signing legacy",
-        "R01 Kind legacy response review",
-    ),
+    ("cnpg", "legacy-upgrade"): (LEGACY_SIGNING, LEGACY_RESPONSE_REVIEW),
 }
 
 RESTORES = ("physical", "logical", "fresh-cluster-logical")
+LEGACY_PREVIOUS = b"ee5ff5e20d58bc59f865fbad6b7edfc0ec01cf4c"
+LEGACY_FIELDS = {
+    LEGACY_SIGNING: (
+        b"issuance_http=200", b"peer_verification_http=200", b"transitions=1",
+        b"observed=1", b"early_removal_rows=0",
+    ),
+    LEGACY_RESPONSE_REVIEW: (
+        b"pre_ddl_update=1", b"post_ddl_update=1", b"held_until_retired=true",
+        b"manual_pause=true", b"resumed=true", b"checked=3", b"unchanged_on_repeat=3",
+    ),
+}
 INVITATION_PREVIOUS = b"previous=a9a4d54432392167bc4f2625f182bfb67928bbe0"
 INVITATION_CARRIER = b"20261228044305"
 INVITATION_RETENTION = b"20261228044308"
@@ -173,6 +183,14 @@ def expected_methods(profile, phase):
     return RESTORES if profile == "external" else (None,)
 
 
+def legacy_fields_match(phase, fields):
+    if phase == LEGACY_SIGNING:
+        if not fields or not re.fullmatch(rb"duration_s=(?:0|[1-9][0-9]*)", fields[-1]):
+            return False
+        fields = fields[:-1]
+    return tuple(fields) == (b"previous=" + LEGACY_PREVIOUS, *LEGACY_FIELDS[phase])
+
+
 def restored_p8(payload):
     method, _, raw = payload.partition(b" ")
     if method != b"method=fresh-cluster-logical":
@@ -222,7 +240,8 @@ def main():
         raise SystemExit("The role output upgrade requires migration 20261228044311")
     transitions = Counter((phase, method) for phase in required for method in expected_methods(profile, phase))
     seen = Counter()
-    invitation_phases = []
+    ordered = required if action in ("invitation-upgrade", "legacy-upgrade") else ()
+    observed_order = []
     last_phase = None
     mixed_previous = None
     unexpected = 0
@@ -241,6 +260,9 @@ def main():
                 unexpected += 1
                 continue
             fields = payload.split()
+            if phase in LEGACY_FIELDS and (head == LEGACY_PREVIOUS or not legacy_fields_match(phase, fields)):
+                unexpected += 1
+                continue
             if phase == LIVE_WRITER and tuple(fields) != LIVE_WRITER_FIELDS:
                 unexpected += 1
                 continue
@@ -295,9 +317,9 @@ def main():
                         continue
             seen[phase, method] += 1
             last_phase = phase
-            if phase in INVITATION_UPGRADE:
-                invitation_phases.append(phase)
-    if action == "invitation-upgrade" and tuple(invitation_phases) != required:
+            if phase in ordered:
+                observed_order.append(phase)
+    if tuple(observed_order) != ordered:
         unexpected += 1
     if required and required[-1] in (ACCOUNT_CREATE_RESTORE, ACCOUNT_CREATE_MIXED) and last_phase != required[-1]:
         unexpected += 1
