@@ -43,6 +43,10 @@ CREDENTIAL_DELIVERY_CASES = paths(("iam.serviceAccount", "iam.user"), CREDENTIAL
 
 ENTRY = {
     "cmd/migrator": {
+        "TestHistoricalOperationExecutionMigrationCLIRoundTrip": (
+            "single-down", "targeted-down", "single-down-round-trip", "targeted-down-round-trip",
+        ),
+        "TestManagedUpRejectsHistoricalOperationExecutionLedger": ("foreign-199-ledger", "foreign-200-origin"),
         "TestManagedAuthorityCommandRejectsMisplacedHandoff": (
             "up", "down", "unsupported_authority_action", "invalid_authority_handoff", "both_handoffs",
         ),

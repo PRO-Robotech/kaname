@@ -47,7 +47,7 @@ func TestDeliveryRollbackCLIProtectsTheWholeRequestedRange(t *testing.T) {
 	ownerRole := pgx.Identifier{ownerName}.Sanitize()
 	runtimeRole := pgx.Identifier{runtimeName}.Sanitize()
 	const password = "delivery-rollback-integration"
-	_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD '%s'; CREATE ROLE %s LOGIN PASSWORD '%s'`,
+	_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD '%s'; CREATE ROLE %s LOGIN NOINHERIT PASSWORD '%s'`,
 		ownerRole, password, runtimeRole, password))
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -131,6 +131,10 @@ WHERE datname=$1
 		})
 		return s
 	}
+
+	t.Run("historical-rollback-ranges", func(t *testing.T) {
+		testDeliveryRollbackHistoricalRanges(t, ownerURL.User)
+	})
 
 	// Exercise a true one-step rollback at the signing guard's own head
 	// before checking the full range from the current release.
@@ -345,14 +349,10 @@ FROM pg_proc p WHERE p.oid IN (
 		requireUnchanged(plainDown(), "55P03")
 		requireUnchanged(rollbackRange(), "55P03")
 	})
-	// Build a separate historical fixture. No client has a JWT for this key.
 	ageRetirement := func() {
-		exec(`BEGIN;
-LOCK TABLE kaname.token_signing_keys IN ACCESS EXCLUSIVE MODE;
-ALTER TABLE kaname.token_signing_keys DISABLE TRIGGER signing_retirement_observation;
-UPDATE kaname.token_signing_keys SET retirement_seen_at=now()-interval '3 hours' WHERE kid='rollback-key';
-ALTER TABLE kaname.token_signing_keys ENABLE TRIGGER signing_retirement_observation;
-COMMIT;`)
+		withOwner(func(conn *pgx.Conn) {
+			ageDeliveryRollbackSigningObservation(t, conn, "rollback-key")
+		})
 		require.True(t, snapshot().retirementGuard)
 	}
 	ageRetirement()
@@ -1517,7 +1517,17 @@ SET response_review_pending=false, operation_approved_epoch=operation_epoch
 WHERE singleton AND operation_attachment=repeat('a',64)`))
 		defer exec(`UPDATE ONLY kaname.delivery_protocol
 SET response_review_pending=true, operation_approved_epoch=NULL WHERE singleton`)
-		testDeliveryRollbackDownFirst(t, adminDSN, *ownerURL, func(t *testing.T) func() {
+		// Enrol the synthetic runtime through the same protocol as the
+		// installed service. Only the CLI operates as the migration owner.
+		withOwner(func(conn *pgx.Conn) {
+			_, err := conn.Exec(ctx, "SELECT kaname.authority_protocol_grant_runtime($1::regrole)", runtimeName)
+			require.NoError(t, err)
+			// This login was enrolled after the account-scope migration.
+			// Mirror the live transfer fixture for that late runtime login.
+			_, err = conn.Exec(ctx, "GRANT EXECUTE ON FUNCTION kaname.operation_hold_active_account(text,uuid) TO "+runtimeRole)
+			require.NoError(t, err)
+		})
+		testDeliveryRollbackDownFirst(t, adminDSN, *ownerURL, runtimeURL, func(t *testing.T) func() {
 			before, catalog := snapshot(), reviewSnapshot()
 			return func() {
 				require.Equal(t, before, snapshot(), "failed Down changed the schema or delivery mode")

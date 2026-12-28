@@ -59,6 +59,8 @@ class OperationRecoveryCasesTest(unittest.TestCase):
             self.assertFalse(entry & keys)
         for package, name in (
             ("cmd/kaname", "TestOperationExecutionInternalListenerReadOnly"),
+            ("cmd/migrator", "TestHistoricalOperationExecutionMigrationCLIRoundTrip"),
+            ("cmd/migrator", "TestManagedUpRejectsHistoricalOperationExecutionLedger"),
             ("cmd/migrator", "TestOperationTransferInterruptedSource"),
             (CHECK["PG_PACKAGE"], "TestOperationExecutionMigrationRoundTrip"),
             (CHECK["PG_PACKAGE"], "TestOperationLegacyRecoveryOracle"),
@@ -68,6 +70,14 @@ class OperationRecoveryCasesTest(unittest.TestCase):
             self.assertIn(name, halves["entry"][package])
             selection, *_ = CHECK["selection"](halves["keys"])
             self.assertIsNone(re.fullmatch(selection, name))
+
+    def test_historical_cli_requires_both_directions_and_their_controls(self):
+        name = "TestHistoricalOperationExecutionMigrationCLIRoundTrip"
+        self.assertCountEqual(CHECK["ENTRY"]["cmd/migrator"][name], (
+            "single-down", "targeted-down", "single-down-round-trip", "targeted-down-round-trip",
+        ))
+        self.assertCountEqual(CHECK["ENTRY"]["cmd/migrator"]["TestManagedUpRejectsHistoricalOperationExecutionLedger"],
+                              ("foreign-199-ledger", "foreign-200-origin"))
 
     def test_interleaved_complete_packages_pass(self):
         self.assertEqual(VERIFY(complete_run(), TESTS), 4)

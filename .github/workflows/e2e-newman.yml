@@ -2272,9 +2272,16 @@ jobs:
                                binding-suffix/unapplied-predecessor
                                binding-suffix/late-refusal-keeps-both-migrations
                                sealed-source-blocks-every-down
+                               historical-rollback-ranges
+                               historical-rollback-ranges/r06-195-to-194
+                               historical-rollback-ranges/r06-195-to-188
+                               historical-rollback-ranges/k06-196-to-195
+                               historical-rollback-ranges/k06-196-to-188
                                down-first
                                down-first/grouped
+                               down-first/grouped/admission-first
                                down-first/plain
+                               down-first/plain/admission-first
                                execution-debt-blocks-every-down/prior
                                execution-debt-blocks-every-down/owned
                                execution-debt-blocks-every-down/committed)

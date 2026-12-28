@@ -28,7 +28,7 @@ import (
 
 const deliveryDownFirstApplication = "kaname-delivery-rollback-down-first"
 
-func testDeliveryRollbackDownFirst(t *testing.T, adminDSN string, ownerURL url.URL, snapshot func(*testing.T) func()) {
+func testDeliveryRollbackDownFirst(t *testing.T, adminDSN string, ownerURL, runtimeURL url.URL, snapshot func(*testing.T) func()) {
 	t.Helper()
 	ctx := t.Context()
 	admin := managedUpTestConn(t, adminDSN)
@@ -135,20 +135,29 @@ DROP SEQUENCE public.delivery_rollback_down_first_events;`)
 			defer gate.Close(context.Background())
 
 			openWriter := func() (*pg.OperationRepo, int32) {
-				cfg, err := pgxpool.ParseConfig(ownerURL.String())
+				cfg, err := pgxpool.ParseConfig(runtimeURL.String())
 				require.NoError(t, err)
 				cfg.MaxConns = 1
 				pool, err := pgxpool.NewWithConfig(ctx, cfg)
 				require.NoError(t, err)
 				t.Cleanup(pool.Close)
-				conn, err := pool.Acquire(ctx)
-				require.NoError(t, err)
-				pid := int32(conn.Conn().PgConn().PID())
-				conn.Release()
-				return liveTransferTestRepo(t, pool), pid
+				var pid int32
+				var role string
+				var ordinary bool
+				require.NoError(t, pool.QueryRow(ctx, `SELECT pg_backend_pid(), current_user,
+    session_user=current_user AND d.datdba<>r.oid AND r.rolcanlogin
+    AND NOT (r.rolinherit OR r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication)
+FROM pg_database d CROSS JOIN pg_roles r
+WHERE d.datname=current_database() AND r.rolname=current_user`).Scan(&pid, &role, &ordinary))
+				require.Equal(t, runtimeURL.User.Username(), role)
+				require.True(t, ordinary)
+				repo := liveTransferTestRepo(t, pool)
+				require.NoError(t, repo.RequireOperationAccountGate(ctx))
+				return repo, pid
 			}
 			admitter, admitPID := openWriter()
 			terminalWriter, terminalPID := openWriter()
+			require.NotEqual(t, admitPID, terminalPID)
 			settled := newOperation("rollback-settled-" + form.name)
 			fresh := newOperation("rollback-admitted-" + form.name)
 			require.NoError(t, admitter.Create(author, settled))
@@ -158,17 +167,18 @@ DROP SEQUENCE public.delivery_rollback_down_first_events;`)
 			require.True(t, claimed)
 			failure := &rpcstatus.Status{Code: int32(codes.Aborted), Message: "synthetic settled attempt"}
 			require.NoError(t, attempt.MarkError(ctx, settled.ID, failure))
-			image := func() string {
+			image := func(t *testing.T, id string, done bool) string {
+				t.Helper()
 				var image string
 				require.NoError(t, admin.QueryRow(ctx, `
 SELECT md5(jsonb_build_array(o.xmin::text,to_jsonb(o),a.xmin::text,to_jsonb(a),
     (SELECT to_jsonb(f) FROM pg_proc f WHERE f.oid='kaname_reconcile._operation_bootstrap_origin_v1()'::regprocedure)
 )::text)
 FROM ONLY kaname.operations o JOIN ONLY kaname.operation_admissions a ON a.operation_id=o.id
-WHERE o.id=$1 AND o.done`, settled.ID).Scan(&image))
+WHERE o.id=$1 AND o.done=$2`, id, done).Scan(&image))
 				return image
 			}
-			before := image()
+			before := image(t, settled.ID, true)
 
 			request, cancel := context.WithTimeout(author, 2*time.Second)
 			var workers sync.WaitGroup
@@ -235,7 +245,7 @@ SELECT pg_blocking_pids($1),pg_blocking_pids($2)`, admitPID, terminalPID).Scan(&
 			require.EqualValues(t, 3, events, "first DDL started and completed before the second was refused")
 			require.NoError(t, await(admission))
 			require.ErrorIs(t, await(terminal), operations.ErrAlreadyDone)
-			require.Equal(t, before, image(), "prior terminal result and admission are unchanged")
+			require.Equal(t, before, image(t, settled.ID, true), "prior terminal result and admission are unchanged")
 			unchanged()
 
 			var admitted bool
@@ -251,6 +261,24 @@ CROSS JOIN ONLY kaname.delivery_protocol p
 WHERE o.id=$1 AND p.singleton`,
 				fresh.ID, fresh.Description, fresh.CreatedAt, metadata.Value, principal.ID).Scan(&admitted))
 			require.True(t, admitted, "the concurrent call committed its exact operation and admission receipt")
+			// Reverse the order using the admission that just committed through
+			// the current writer. Its row and receipt must survive a second Down
+			// that now sees the debt before starting any DDL.
+			t.Run("admission-first", func(t *testing.T) {
+				intact := snapshot(t)
+				pending := image(t, fresh.ID, false)
+				_, _, err := runCommandFS(t, migrations.FS, append(form.args, "--dsn", probeURL.String()), nil)
+				var blocked *pgconn.PgError
+				require.ErrorAs(t, err, &blocked)
+				require.Equal(t, "55000", blocked.Code)
+				require.Equal(t, "resolve pending operations before rollback", blocked.Message)
+				var after int64
+				require.NoError(t, admin.QueryRow(ctx, "SELECT last_value FROM public.delivery_rollback_down_first_events").Scan(&after))
+				require.Equal(t, events, after, "the pending operation must stop Down before the first DDL")
+				intact()
+				require.Equal(t, pending, image(t, fresh.ID, false))
+				require.Equal(t, before, image(t, settled.ID, true))
+			})
 			finish := terminalWriter.NewOperationExecution(fresh.ID)
 			claimed, err = finish.ClaimForExecution(ctx, fresh.ID)
 			require.NoError(t, err)
