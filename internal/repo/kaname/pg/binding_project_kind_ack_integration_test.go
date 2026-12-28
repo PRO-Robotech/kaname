@@ -26,10 +26,13 @@ func TestBindingProjectKindAckOrigins(t *testing.T) {
 	stage, _ := historicalMigrationStage(t, "_binding_account_certificate.sql")
 	ctx, admin, _ := authorityTestDB(t, stage)
 	var version, migrations int
+	var latest int64
 	require.NoError(t, admin.QueryRow(ctx, `SELECT current_setting('server_version_num')::int / 10000,
-		(SELECT count(*) FROM public.goose_db_version WHERE is_applied AND version_id>0)`).Scan(&version, &migrations))
+		count(*), max(version_id) FROM public.goose_db_version
+		WHERE is_applied AND version_id>0`).Scan(&version, &migrations, &latest))
 	require.Equal(t, 16, version)
-	require.Equal(t, 199, migrations)
+	require.Equal(t, 207, migrations)
+	require.Equal(t, int64(20261228044323), latest)
 
 	requestSQL, err := os.ReadFile("../../../../operator/test/kind/pg-project-request.sql")
 	require.NoError(t, err)
