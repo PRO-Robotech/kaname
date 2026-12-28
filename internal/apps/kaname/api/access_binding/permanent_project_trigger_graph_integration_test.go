@@ -67,6 +67,8 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 		signature, digest, language, volatility string
 		definer, ownerOnly                      bool
 	}{
+		// The mirror callbacks update the instance ledger used by operation results.
+		{"kaname.operation_track_mirror_instance()", "ef6650de874cb1c89c2cf4ec7a5171b3e1f37fed1a16863bb1163827a0316515", "plpgsql", "v", true, true},
 		{ppNamedGuardSignature, ppNamedGuardDigest, "plpgsql", "v", true, false},
 		{ppNamedCoordinatesSignature, "f1811fdaf40a990231f3ada3ab41e1088b1dd9b500413685b0b2f24d3e15754e", "sql", "i", false, false},
 		// Общий триггер свежести из 20261128004000 и триггер неизменяемости из 20261130085000.
@@ -160,6 +162,9 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 		"resource_mirror|iori_registration_insert|kaname.iori_registration_capture()|5|A|||0|true|false|false",
 		"resource_mirror|iori_registration_no_truncate|kaname.iori_registration_capture()|34|A|||0|false|false|false",
 		"resource_mirror|iori_registration_update|kaname.iori_registration_capture()|17|A|||0|true|false|false",
+		"resource_mirror|operation_mirror_instance_changed|kaname.operation_track_mirror_instance()|13|A|||0|false|false|false",
+		"resource_mirror|operation_mirror_instance_moved|kaname.operation_track_mirror_instance()|17|A|||0|true|false|false",
+		"resource_mirror|operation_mirror_instance_truncated|kaname.operation_track_mirror_instance()|32|A|||0|false|false|false",
 		"resource_mirror|policy_epoch_delete|kaname.authority_policy_changed()|8|O|old_policy_rows||0|false|false|false",
 		"resource_mirror|policy_epoch_insert|kaname.authority_policy_changed()|4|O||new_policy_rows|0|false|false|false",
 		"resource_mirror|policy_epoch_truncate|kaname.authority_policy_changed()|32|O|||0|false|false|false",
@@ -174,7 +179,13 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 		"resource_parent_edge|policy_epoch_insert|kaname.authority_policy_changed()|4|O||new_policy_rows|0|false|false|false",
 		"resource_parent_edge|policy_epoch_truncate|kaname.authority_policy_changed()|32|O|||0|false|false|false",
 		"resource_parent_edge|policy_epoch_update|kaname.authority_policy_changed()|16|O|old_policy_rows|new_policy_rows|0|false|false|false",
-	}, callbacks, "ожидаются точные epoch, metadata, withdrawal и Iori registration callbacks")
+	}, callbacks, "ожидаются точные epoch, metadata, withdrawal, mirror instance и Iori registration callbacks")
+	// Moving a mirror retires the old instance only on a change of identity.
+	var movePredicate string
+	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT split_part(split_part(pg_get_triggerdef(t.oid), ' WHEN ', 2), ' EXECUTE FUNCTION ', 1)
+        FROM pg_trigger t WHERE t.tgrelid='kaname.resource_mirror'::regclass
+        AND t.tgname='operation_mirror_instance_moved' AND t.tgattr=''::int2vector AND t.tgconstraint=0`).Scan(&movePredicate))
+	require.Equal(t, "(((old.object_type IS DISTINCT FROM new.object_type) OR (old.object_id IS DISTINCT FROM new.object_id)))", movePredicate)
 	// Prove the exact WHEN expression and unrestricted column set of both metadata triggers.
 	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM pg_catalog.pg_trigger t
  WHERE t.tgrelid='kaname.resource_mirror'::regclass AND t.tgattr=''::int2vector AND t.tgconstraint=0

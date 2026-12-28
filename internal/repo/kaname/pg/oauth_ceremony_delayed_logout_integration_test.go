@@ -24,6 +24,7 @@ import (
 	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
 	ceremonyapi "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/oauth_ceremony"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/signingkeys"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/ceremonyport"
@@ -257,7 +258,11 @@ func TestOAuthPairSurvivesDelayedForceLogoutAcrossReplicas(t *testing.T) {
 	require.True(t, oldPair.AccessToken != "" && oldPair.RefreshToken != "", "old login has a complete OAuth pair")
 	requireDelayedLogoutPresentation(t, ctx, neighbor, receiver, oldPair.AccessToken, user, false)
 
-	adminOperations := operations.NewRepo(adminPool, "kaname")
+	// Use the same operation admission and in-transaction terminal as the server.
+	// The independent observer below still reads the persisted row directly.
+	adminOperations, err := kanamepg.NewOperationRepo(adminPool,
+		shared.NewTerminalRefusalRepo(operations.NewRepo(adminPool, "kaname")))
+	require.NoError(t, err)
 	plans, err := authzmodel.New(authzmodel.DSL)
 	require.NoError(t, err)
 	barrier := delayedLogoutWriterBarrier{
