@@ -2625,7 +2625,12 @@ jobs:
           for mode in split_roles command_batches_and_rollback same_owner broad_default_grants; do
             grep -Fq -- "--- PASS: TestBindingStageSpoolVerifierColumnGrants/$mode (" "$log"
           done
-          for mode in reuse reset-error reset-timeout cancel-during-reset commit-error early-return; do
+          for mode in split_roles same_owner broad_default_grants; do
+            for storage in commands empty; do
+              grep -Fq -- "--- PASS: TestBindingStageSpoolVerifierColumnGrants/$mode/$storage (" "$log"
+            done
+          done
+          for mode in reuse reset-error reset-timeout cancel-during-reset commit-error early-return queued-empty queued-missing; do
             grep -Fq -- "--- PASS: TestBindingStageSessionCleanup/$mode (" "$log"
           done
           for mode in rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async selector-role root-waits; do

@@ -219,6 +219,12 @@ type bindingStage struct {
 	sequence    *bindingSequenceCapture
 }
 
+func (s *bindingStage) emptyLocalAccount(accounts []string) bool {
+	return len(accounts) == 1 && !s.hasCommands && !s.localMirror &&
+		s.binding.Scope == domain.ScopeAccount && s.binding.ResourceType == "account" &&
+		s.binding.ResourceID == accounts[0] && s.binding.DelegationID == ""
+}
+
 func (s *bindingStage) ObserveBindingMaterialization(objects, tuples int) {
 	s.objects += objects
 	s.tuples += tuples
@@ -379,9 +385,7 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	}
 	timing.markStage(stageWriterPrepare)
 	var emptyAccount bool
-	if epochMode == localEpochsWithVerification && len(accounts) == 1 && !stage.hasCommands && !stage.localMirror &&
-		stage.binding.Scope == domain.ScopeAccount && stage.binding.ResourceType == "account" &&
-		stage.binding.ResourceID == accounts[0] && stage.binding.DelegationID == "" {
+	if epochMode == localEpochsWithVerification && stage.emptyLocalAccount(accounts) {
 		emptyAccount, err = stage.sequence.canVerifyEmptyAccount(ctx, w.tx)
 		if err != nil {
 			return err
@@ -556,7 +560,7 @@ func (p *BindingStageParticipant) stage(ctx context.Context, id domain.AccessBin
 
 // The verifier runs as the function owner on the same backend after the
 // staging transaction commits. It only needs the columns it compares.
-const bindingStageSpoolSQL = `DO $stage$
+const bindingStageSpoolBegin = `DO $stage$
 DECLARE
     verifier_oid oid;
     verifier name;
@@ -565,10 +569,22 @@ DECLARE
     prior_path text := pg_catalog.current_setting('search_path');
 BEGIN
     PERFORM pg_catalog.set_config('search_path', 'pg_catalog,pg_temp', true);
-    CREATE TEMP TABLE kaname_binding_stage(
+    CREATE TEMP TABLE kaname_binding_stage(`
+
+const bindingStageSpoolSQL = bindingStageSpoolBegin + `
         seq bigint PRIMARY KEY,
         phase integer NOT NULL,
-        body jsonb NOT NULL
+        body jsonb NOT NULL` + bindingStageSpoolEnd
+
+// Only after the last coordinate and a successful flush can an empty account
+// use this shape. Keep the verifier's table, column grants and lifetime. With
+// no commands there is no sequence to index or large JSON body to store.
+const bindingStageEmptySpoolSQL = bindingStageSpoolBegin + `
+        seq bigint NOT NULL,
+        phase integer NOT NULL,
+        body jsonb STORAGE PLAIN NOT NULL` + bindingStageSpoolEnd
+
+const bindingStageSpoolEnd = `
     ) ON COMMIT PRESERVE ROWS;
 
     SELECT r.oid, r.rolname, spool.oid, spool.relowner
@@ -699,14 +715,37 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 		err = preparedEntryFailure(err, tx.Rollback(cleanup))
 		timing.markStage(stageBeforeWriterAdmission)
 	}()
+	// Charge both the bounded command buffers and the physical table to
+	// spool setup. Only queue work can defer DDL until the first command.
+	timing.markStage(stageRRSpoolSetup)
+	spool := bindingStageCommandSpool{
+		exec:   tx.Exec,
+		timing: timing,
+		phases: make([]int32, 0, bindingStageSpoolRows),
+		bodies: make([]string, 0, bindingStageSpoolRows),
+	}
+	created := false
+	createSpool := func(ddl string) error {
+		timing.markStage(stageRRSpoolSetup)
+		// A pre-existing table must fail CREATE, even for an empty program.
+		_, e := tx.Exec(ctx, ddl)
+		created = e == nil
+		return e
+	}
+	if claim, ok := seed.BindingClaimFromContext(ctx); !ok || claim.ID != id {
+		if err = createSpool(bindingStageSpoolSQL); err != nil {
+			return nil, err
+		}
+	}
 	commit := func() error {
+		// Missing and inactive bindings return before compilation.
+		if !created {
+			if e := createSpool(bindingStageSpoolSQL); e != nil {
+				return e
+			}
+		}
 		timing.markStage(stageRRFinish)
 		return tx.Commit(ctx)
-	}
-	// CREATE без IF NOT EXISTS: чужой заранее созданный temp spool не принимается.
-	timing.markStage(stageRRSpoolSetup)
-	if _, err = tx.Exec(ctx, bindingStageSpoolSQL); err != nil {
-		return nil, err
 	}
 	// Capture covers the source reads and witness construction. Time writes of
 	// the compiled commands at their existing batch boundaries.
@@ -776,12 +815,6 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 		if err != nil {
 			return nil, err
 		}
-	}
-	spool := bindingStageCommandSpool{
-		exec:   tx.Exec,
-		timing: timing,
-		phases: make([]int32, 0, bindingStageSpoolRows),
-		bodies: make([]string, 0, bindingStageSpoolRows),
 	}
 	projectUnderAccount, protectedProjectUnderAccount := bindingProjectSelectors(bs.Selectors)
 	types := map[string]bool{}
@@ -941,6 +974,12 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 					tuples += len(member.Tuples)
 				}
 				stage.ObserveBindingMaterialization(objects, tuples)
+				if !created && len(commands) > 0 {
+					if e = createSpool(bindingStageSpoolSQL); e != nil {
+						return nil, e
+					}
+					timing.markStage(stageRRCapture)
+				}
 				for _, command := range commands {
 					if e = spool.emit(ctx, command); e != nil {
 						return nil, e
@@ -971,6 +1010,16 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 			accounts = append(accounts, a)
 		}
 		slices.Sort(accounts)
+	}
+	if !created {
+		ddl := bindingStageSpoolSQL
+		if stage.emptyLocalAccount(accounts) {
+			ddl = bindingStageEmptySpoolSQL
+		}
+		if err = createSpool(ddl); err != nil {
+			return nil, err
+		}
+		timing.markStage(stageRRVerify)
 	}
 	if err = tx.QueryRow(ctx, `SELECT kaname.authority_binding_epoch_read($1::text[])`, accounts).Scan(&raw); err != nil {
 		return nil, err

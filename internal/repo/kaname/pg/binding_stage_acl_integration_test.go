@@ -46,13 +46,20 @@ func TestBindingStageSpoolVerifierColumnGrants(t *testing.T) {
 	`)
 	require.NoError(t, err)
 
-	t.Run("split roles", func(t *testing.T) {
+	checkBothForms := func(name string, check func(*testing.T, string)) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			t.Run("commands", func(t *testing.T) { check(t, bindingStageSpoolSQL) })
+			t.Run("empty", func(t *testing.T) { check(t, bindingStageEmptySpoolSQL) })
+		})
+	}
+	checkBothForms("split roles", func(t *testing.T, ddl string) {
 		stage, err := tx.Begin(ctx)
 		require.NoError(t, err)
 		defer stage.Rollback(ctx)
 		_, err = stage.Exec(ctx, `SET LOCAL ROLE binding_stage_runtime`)
 		require.NoError(t, err)
-		_, err = stage.Exec(ctx, bindingStageSpoolSQL)
+		_, err = stage.Exec(ctx, ddl)
 		require.NoError(t, err)
 		_, err = stage.Exec(ctx, `INSERT INTO pg_temp.kaname_binding_stage(seq,phase,body) VALUES(1,0,'42')`)
 		require.NoError(t, err)
@@ -140,22 +147,22 @@ func TestBindingStageSpoolVerifierColumnGrants(t *testing.T) {
 		require.False(t, rows.Next(), "unexpected extra command")
 		require.NoError(t, rows.Err())
 	})
-	t.Run("same owner", func(t *testing.T) {
+	checkBothForms("same owner", func(t *testing.T, ddl string) {
 		stage, err := tx.Begin(ctx)
 		require.NoError(t, err)
 		defer stage.Rollback(ctx)
 		_, err = stage.Exec(ctx, `SET LOCAL ROLE "Binding Verifier""Owner"`)
 		require.NoError(t, err)
-		_, err = stage.Exec(ctx, bindingStageSpoolSQL)
+		_, err = stage.Exec(ctx, ddl)
 		require.NoError(t, err)
 	})
-	t.Run("broad default grants", func(t *testing.T) {
+	checkBothForms("broad default grants", func(t *testing.T, ddl string) {
 		stage, err := tx.Begin(ctx)
 		require.NoError(t, err)
 		defer stage.Rollback(ctx)
 		_, err = stage.Exec(ctx, `SET LOCAL ROLE binding_stage_runtime; ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC`)
 		require.NoError(t, err)
-		_, err = stage.Exec(ctx, bindingStageSpoolSQL)
+		_, err = stage.Exec(ctx, ddl)
 		var invalidGrant *pgconn.PgError
 		require.ErrorAs(t, err, &invalidGrant)
 		require.Equal(t, "42501", invalidGrant.Code)

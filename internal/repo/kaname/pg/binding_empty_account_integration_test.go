@@ -33,11 +33,17 @@ const (
 
 type bindingEmptyAccountTrace struct {
 	verify, receipt, spoolReads, preflight, finalized int
+	checkStorage                                      func(context.Context, *pgx.Conn)
 	beforeAdmission                                   func()
 	beforeReceipt                                     func(context.Context, *pgx.Conn, pgx.TraceQueryStartData)
 }
 
 func (tr *bindingEmptyAccountTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if tr.checkStorage != nil && strings.HasPrefix(q.SQL, "SELECT kaname.authority_protocol_enter") {
+		check := tr.checkStorage
+		tr.checkStorage = nil
+		check(ctx, conn)
+	}
 	switch {
 	case tr.beforeAdmission != nil && strings.HasPrefix(q.SQL, "SELECT kaname.authority_protocol_enter"):
 		change := tr.beforeAdmission
@@ -98,6 +104,26 @@ func verifyEmptyAccountCommitted(t *testing.T, r protocolRig, claim seed.Binding
 	require.Equal(t, seed.BindingConvergeOutcomeConverged, result)
 }
 
+// Inspect the actual RR spool on the same backend before writer admission.
+// Storage is independent of which verifier the admitted transaction finds.
+func checkBindingSpoolStorage(t *testing.T, empty bool) func(context.Context, *pgx.Conn) {
+	return func(ctx context.Context, conn *pgx.Conn) {
+		t.Helper()
+		var plain, indexed, toasted, hasRows bool
+		require.NoError(t, conn.QueryRow(ctx, `
+            SELECT a.attstorage='p', EXISTS (SELECT FROM pg_catalog.pg_index i WHERE i.indrelid=c.oid),
+                   c.reltoastrelid<>0, EXISTS (SELECT FROM ONLY pg_temp.kaname_binding_stage)
+            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid
+            WHERE c.oid='pg_temp.kaname_binding_stage'::regclass AND c.relpersistence='t'
+              AND c.relowner=current_user::regrole AND a.attname='body' AND a.attnotnull`).
+			Scan(&plain, &indexed, &toasted, &hasRows))
+		require.Equal(t, empty, plain)
+		require.Equal(t, !empty, indexed)
+		require.Equal(t, !empty, toasted)
+		require.Equal(t, !empty, hasRows)
+	}
+}
+
 func TestBindingEmptyAccountMigrationReceiptAndRealWrite(t *testing.T) {
 	stage, previous := historicalMigrationStage(t, "_binding_empty_account.sql")
 	require.EqualValues(t, 20261228044335, stage.version)
@@ -132,7 +158,7 @@ func TestBindingEmptyAccountMigrationReceiptAndRealWrite(t *testing.T) {
 	for i, phase := range []string{"real-write", "empty", "down", "re-up", "damaged"} {
 		t.Run(phase, func(t *testing.T) {
 			r := bindingFunctionalRequestRig(t, r, base)
-			trace := &bindingEmptyAccountTrace{}
+			trace := &bindingEmptyAccountTrace{checkStorage: checkBindingSpoolStorage(t, phase != "real-write")}
 			switch phase {
 			case "down":
 				trace.beforeAdmission = func() {
@@ -154,6 +180,7 @@ func TestBindingEmptyAccountMigrationReceiptAndRealWrite(t *testing.T) {
 			claim := emptyAccountClaim(t, r, queue, id, int64(i+1))
 			engine := bindingStageEngine(t, r, trace)
 			err := engine.SweepBinding(seed.WithBindingClaim(r.ctx, claim), id)
+			require.Nil(t, trace.checkStorage)
 			require.Nil(t, trace.beforeAdmission, "schema change must run after RR and before signed entry")
 			if phase == "damaged" {
 				require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
@@ -489,7 +516,7 @@ func TestBindingEmptyAccountP8RepairsMissingTuple(t *testing.T) {
 	require.NoError(t, bindingStageEngine(t, r, nil).ConvergeBinding(r.ctx, id))
 
 	complete := emptyAccountClaim(t, r, queue, id, 1)
-	trace := &bindingEmptyAccountTrace{}
+	trace := &bindingEmptyAccountTrace{checkStorage: checkBindingSpoolStorage(t, true)}
 	require.NoError(t, bindingStageEngine(t, r, trace).ConvergeBinding(seed.WithBindingClaim(r.ctx, complete), id))
 	require.Equal(t, bindingEmptyAccountTrace{verify: 1, receipt: 1, spoolReads: 2}, *trace)
 	verifyEmptyAccountCommitted(t, r, complete, 1)
@@ -504,8 +531,9 @@ func TestBindingEmptyAccountP8RepairsMissingTuple(t *testing.T) {
 	require.EqualValues(t, 1, tag.RowsAffected())
 	require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, id, subject, "v_get", object))
 	missing := emptyAccountClaim(t, r, queue, id, 2)
-	trace = &bindingEmptyAccountTrace{}
+	trace = &bindingEmptyAccountTrace{checkStorage: checkBindingSpoolStorage(t, false)}
 	require.NoError(t, bindingStageEngine(t, r, trace).ConvergeBinding(seed.WithBindingClaim(r.ctx, missing), id))
+	require.Nil(t, trace.checkStorage)
 	require.Zero(t, trace.verify)
 	require.Zero(t, trace.receipt)
 	require.Equal(t, 1, trace.preflight)

@@ -932,7 +932,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                      "TestBindingStageSpoolVerifierColumnGrants",
                      "TestBindingStageCleanupWriter", "TestBindingStageCleanupSavepoint"):
         assert expected in pg_cases
-    assert "for mode in reuse reset-error reset-timeout cancel-during-reset commit-error early-return; do" in postgres["run"]
+    assert "for mode in reuse reset-error reset-timeout cancel-during-reset commit-error early-return queued-empty queued-missing; do" in postgres["run"]
     assert "--- PASS: TestBindingStageSessionCleanup/$mode (" in postgres["run"]
     assert "for mode in one-slot two-saturated-slots cancel-saturated-slots; do" in postgres["run"]
     assert "--- PASS: TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks/$mode (" in postgres["run"]
@@ -1633,6 +1633,9 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     ("missing", "TestBindingStageSpoolVerifierColumnGrants"),
     ("missing", "TestBindingStageSpoolVerifierColumnGrants/command_batches_and_rollback"),
     ("wrong-log", "TestBindingStageSpoolVerifierColumnGrants/split_roles"),
+    ("missing", "TestBindingStageSpoolVerifierColumnGrants/split_roles/empty"),
+    ("wrong-log", "TestBindingStageSpoolVerifierColumnGrants/same_owner/commands"),
+    ("missing", "TestBindingStageSpoolVerifierColumnGrants/broad_default_grants/empty"),
     ("nested-skip", "TestBindingObservationsUpgradeGrants/extra"),
     ("nested-skip", "TestBindingWorkActiveActive/extra"),
     ("wrong-log", "TestBindingAccountCertificateMigration/down"),
@@ -1644,6 +1647,8 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     ("missing", "TestBindingAccountCertificateReadiness/installer"),
     ("wrong-log", "TestBindingStageSessionCleanup/reuse"),
     ("missing", "TestBindingStageSessionCleanup/cancel-during-reset"),
+    ("missing", "TestBindingStageSessionCleanup/queued-empty"),
+    ("wrong-log", "TestBindingStageSessionCleanup/queued-missing"),
     ("missing", "TestBindingPassDiagnosticsMatchPublishedAcknowledgement"),
     ("missing", "TestBindingRegistrationCommitObserver/session-subtransaction"),
     ("missing", "TestBindingRegistrationCommitObserver/selector-role"),
@@ -1669,8 +1674,12 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
     assert len(cases) == len(names)
     cases.update({
         "TestRoleGen1EnrolledWriterPublicCreateUpdate": "verified-creation-history",
-        "TestBindingStageSpoolVerifierColumnGrants": "split_roles command_batches_and_rollback same_owner broad_default_grants",
-        "TestBindingStageSessionCleanup": "reuse reset-error reset-timeout cancel-during-reset commit-error early-return",
+        "TestBindingStageSpoolVerifierColumnGrants": (
+            "split_roles command_batches_and_rollback same_owner broad_default_grants "
+            "split_roles/commands split_roles/empty same_owner/commands same_owner/empty "
+            "broad_default_grants/commands broad_default_grants/empty"
+        ),
+        "TestBindingStageSessionCleanup": "reuse reset-error reset-timeout cancel-during-reset commit-error early-return queued-empty queued-missing",
         "TestBindingEmptyAccountMigrationReceiptAndRealWrite": "up-between-rr-reads down-between-rr-reads real-write empty down re-up damaged",
         "TestBindingRegistrationCommitObserver": "rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async selector-role root-waits",
         "TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks":
