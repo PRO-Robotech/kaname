@@ -1,0 +1,102 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-active-postgresql.md
+  sha256: ea841b9d9c5a66a9ced2af7fd02cdd19b4f08d734b98a7e125aab8342671a61e
+  revision: 9
+  static_status: DRAFT
+  static_status_note: >-
+    Вердикт относится к точному отпечатку текста требований.
+  base_commit: 0a0512caec460ca136b503aaf86e1f6a8caa9e79
+  content_commit: 036eee9b59384dc40b4991a9d4445ed4bd7c9640
+  branch: '1282'
+  task: 'kaname#1282'
+  round: 9
+  round_scope: >-
+    Независимая повторная проверка требований kaname#1282 и kaname#1262
+    в редакции 9, закрытия R8-B1 и R8-B2 и сохранения условий
+    схемы 212 из редакции 8.
+  predecessor_record: >-
+    docs/changes/kn-1282/reviews/acceptance/aeef7bbbadcb73ca21f55378a1a2cb06cdef557ff898e3fd3c92576e64fa9b29.yaml
+  predecessor_commit: 0a0512caec460ca136b503aaf86e1f6a8caa9e79
+  fingerprint_predicate: >-
+    Байты рабочего файла и blob content_commit совпадают.
+    Текст в base_commit и на 29b9e7090a881bc28618ab3f61afcfad8cb07466
+    даёт отпечаток предыдущего вердикта CHANGES_REQUESTED.
+  measurement_revisions: >-
+    Проверены 036eee9b59384dc40b4991a9d4445ed4bd7c9640,
+    0a0512caec460ca136b503aaf86e1f6a8caa9e79 и
+    29b9e7090a881bc28618ab3f61afcfad8cb07466.
+    Префиксы и целевой каталог сверены с
+    65c18ba7c992a0bae87bc41403d55eb74e9bbc00,
+    a8482f530907ef251a040f3f2dc2097423ad44ef,
+    ee5ff5e20d58bc59f865fbad6b7edfc0ec01cf4c и
+    df040c5b5d607d6cb10297a15373f2ea6595eb0e.
+
+verdict: APPROVED
+verdict_note: >-
+  Оба блокирующих замечания закрыты. Покрытие заполненных обновлений
+  и проверка одновременной работы писателя и читателя заданы для
+  всех требуемых исходов. Одобрена редакция требований.
+publication_mode: >-
+  Локальная запись рецензента. Внешнее событие имеет статус not_performed.
+reviewer_role: acceptance-reviewer
+reviewer: независимый агент Codex
+reviewed_at: '2026-12-29T02:43:50+03:00'
+
+blocking: []
+
+closed_from_previous:
+  - id: R8-B1
+    result: closed
+    predicate: >-
+      active-active-postgresql.md:396 требует две заполненные базы
+      на 65c18ba и a8482f5 с точными префиксами 158 и 166, переходы
+      на 54 и 46 шагов до 212 и отдельные отчёты. Для каждой базы
+      обязательны сверка схемы, владельцев и ACL с чистой установкой,
+      повтор Up без изменений, продолжение прежнего события,
+      успешное чтение и отказ после отзыва. Это покрывает
+      agent.md:62–69 и оба источника verify-active-active-upgrade.sh:31–48.
+  - id: R8-B2
+    result: closed
+    predicate: >-
+      active-active-postgresql.md:368–387 задаёт в обоих направлениях
+      211 ↔ 212 одновременно допущенного писателя AUTH и открытый RR
+      между чтениями зависимостей. Обязательны 55P03 до DDL и сохранение
+      схемы, журнала и квитанций. После освобождения писателя переход
+      повторяется при том же снимке. Отдельная транзакция видит новый
+      каталог, прежний снимок даёт согласованное второе чтение и
+      завершается. Сохраняются 55000 для долга, последовательности
+      отдельных и групповых Down и контроль продолжения с 211.
+      Сценарий выполняет условия agent.md:98–102.
+
+non_blocking: []
+
+checks:
+  - id: migration_lineage
+    result: pass
+    evidence: >-
+      В каталоге 212 подтверждены начальные версии обновлений
+      20261223170000 и 20261228044050, версии границ
+      188/198/208/210/211/212 и целевая 20261228044338.
+      Деревья 65c18ba, a8482f5, ee5ff5e20 и df040c5b совпали
+      с соответствующими частями каталога по имени, режиму и blob.
+  - id: retained_requirements
+    result: pass
+    evidence: >-
+      Изменение текста относительно редакции 8 затронуло только
+      номер редакции, S23а и S26. П2, S12б–S12в, S20–S22 и S28–S29
+      сохранили ограничения проекции, бюджеты, двустороннюю
+      совместимость, прежние квитанции и исторические контроли.
+  - id: implementation_execution
+    result: not_executed
+    evidence: >-
+      Выполнены локальная сверка текста, предыдущего вердикта,
+      исходников и точных префиксов Git. Выполнение проверок
+      PostgreSQL, Kind и CI учитывается отдельными результатами.
+
+event_body: acceptance-reviewer · APPROVED · ea841b9d9c5a66a9ced2af7fd02cdd19b4f08d734b98a7e125aab8342671a61e
+event:
+  status: not_performed
+  published: false
