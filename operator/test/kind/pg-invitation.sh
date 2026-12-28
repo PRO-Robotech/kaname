@@ -1015,7 +1015,7 @@ pg_invitation_down_step() {
   if [[ -n $certificate ]]; then
     test "$(pg_invitation_certificate_catalog "$version" pg_invitation_admin)" = "$certificate" || return
   fi
-  if (( version >= pg_invitation_registration_siem )); then
+  if (( version >= pg_invitation_operation )); then
     pg_invitation_operation_suffix_catalog_matches "$version" pg_invitation_admin || return
   fi
   if [[ -n $binding_catalog ]] &&
@@ -1053,6 +1053,8 @@ pg_invitation_down_step() {
         ! test "$(invitation_sql_deadline=$deadline pg_invitation_confirmation_catalog "$version" pg_invitation_admin)" = "$binding_confirmation"; } ||
       { [[ -n $certificate ]] &&
         ! test "$(invitation_sql_deadline=$deadline pg_invitation_certificate_catalog "$version" pg_invitation_admin)" = "$certificate"; } ||
+      { (( version >= pg_invitation_operation )) &&
+        ! invitation_sql_deadline=$deadline pg_invitation_operation_suffix_catalog_matches "$version" pg_invitation_admin; } ||
       { [[ -n $binding_catalog ]] &&
         { ! observed=$(invitation_sql_deadline=$deadline pg_invitation_binding_catalog "$version" pg_invitation_admin) ||
           [[ $observed != "$binding_catalog" ]]; }; } ||
@@ -2001,7 +2003,7 @@ pg_verify_invitation_upgrade() (
   pg_invitation_registration_snapshot_matches registration "$current_schema" "$current_registration" pg_admin true
   pg_invitation_retention_catalog_matches "$retention_before_down" pg_admin
   pg_invitation_registration_snapshot_matches carrier "$current_schema" "$current_carrier" pg_admin true
-  if (( current_schema >= pg_invitation_registration_siem )); then
+  if (( current_schema >= pg_invitation_operation )); then
     pg_invitation_operation_suffix_catalog_matches "$current_schema" pg_invitation_admin capture
     pg_invitation_operation_suffix_catalog_matches "$current_schema" pg_admin fresh
   fi
@@ -2197,7 +2199,7 @@ pg_verify_invitation_upgrade() (
   test "$(pg_invitation_catalog pg_invitation_admin)" = "$current_catalog"
   pg_invitation_registration_snapshot_matches registration "$current_schema" "$current_registration" pg_invitation_admin true
   pg_invitation_registration_snapshot_matches carrier "$current_schema" "$current_carrier" pg_invitation_admin
-  if (( current_schema >= pg_invitation_registration_siem )); then
+  if (( current_schema >= pg_invitation_operation )); then
     pg_invitation_operation_suffix_catalog_matches "$current_schema" pg_invitation_admin reapply
   fi
   pg_invitation_retention_catalog_matches "$retention_before_down" pg_invitation_admin

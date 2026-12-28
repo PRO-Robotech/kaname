@@ -42,7 +42,7 @@ pg_role_output_observe_up() {
     head_certificate=$(pg_invitation_certificate_catalog_at_head "$schema" \
       "${transition_certificate:-$transition_certificate_previous}" pg_invitation_admin) || return
   fi
-  if (( schema >= pg_invitation_registration_siem )); then
+  if (( schema >= pg_invitation_operation )); then
     if [[ -z $suffix_reference ]]; then
       pg_invitation_operation_suffix_catalog_matches "$schema" pg_invitation_admin capture || return
     elif [[ $review == true ]]; then

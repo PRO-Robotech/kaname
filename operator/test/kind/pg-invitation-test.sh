@@ -308,7 +308,7 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
   }
   pg_invitation_preserved() {
     local review=''
-    if [[ $down_migration == "$operation_migration" ]]; then review=false; fi
+    if (( ${down_migration%%_*} >= pg_invitation_operation )); then review=false; fi
     [[ $* == "ledger invite registration carrier $expected_retention $expected_role_output $review" ]] || return 1
     preserved_count=$((preserved_count + 1))
     [[ $busy_released == true ]] || return 0
@@ -408,6 +408,15 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
     fi
   }
 
+  suffix_checks=0 retry_suffix_matches=true
+  pg_invitation_operation_suffix_catalog_matches() {
+    [[ $* == "${down_migration%%_*} pg_invitation_admin" ]] || return 1
+    ((suffix_checks+=1))
+    if [[ $busy_released == true ]]; then
+      [[ ${invitation_sql_deadline:-} == 1700000020000000 && $retry_suffix_matches == true ]]
+    fi
+  }
+
   check_down() {
     local expected_status=$1 diagnostic=$2 expected_calls=${3:-2} expected_preserved=${4:-1} status=0
     call_count=0
@@ -429,7 +438,8 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
 
   pg_invitation_confirmation_catalog() {
     [[ $2 == pg_invitation_admin && ($1 == "$pg_invitation_binding_confirmation" ||
-      $1 == "$pg_invitation_binding_certificate" || $1 == "$pg_invitation_operation") ]] || return 1
+      $1 == "$pg_invitation_binding_certificate" || $1 == "$pg_invitation_operation" ||
+      $1 == "$pg_invitation_registration_siem" || $1 == "$pg_invitation_provider_replacement") ]] || return 1
     if [[ $busy_released == true ]]; then
       [[ ${invitation_sql_deadline:-} == 1700000020000000 && $retry_confirmation_matches == true ]] || return 1
     fi
@@ -503,7 +513,25 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
   check_down 1 '' 1 1
   test_certificate_catalog='operation-catalog'
   down_status=1 down_error=$operation_down_refusal
+  suffix_checks=0
   check_down 0 '' 3 2
+  test "$suffix_checks" = 2
+  retry_suffix_matches=false
+  check_down 1 "Invitation Down from=${pg_invitation_operation: -6} to=${pg_invitation_binding_certificate: -6} stage=released failure=retry_state_unverified" 2 2
+  test "$suffix_checks" = 4
+  retry_suffix_matches=true
+  (
+    # A second 55P03 after releasing ROOT has to preserve the suffix too.
+    down_migration=$siem_migration down_target=$pg_invitation_operation busy_target=$pg_invitation_operation
+    forced_error="$siem_error $busy_query $busy_cause"
+    down_error="$siem_error ${busy_query//delivery_authority/registration_siem_queue} ERROR: registration SIEM entry queue is busy (SQLSTATE 55P03)"
+    suffix_checks=0
+    check_down 0 '' 3 2
+    test "$suffix_checks" = 2
+    retry_suffix_matches=false
+    check_down 1 "Invitation Down from=${pg_invitation_registration_siem: -6} to=${pg_invitation_operation: -6} stage=released failure=retry_state_unverified" 2 2
+    test "$suffix_checks" = 4
+  )
   retry_certificate_catalog='certificate-catalog'
   check_down 1 "Invitation Down from=${pg_invitation_operation: -6} to=${pg_invitation_binding_certificate: -6} stage=released failure=retry_state_unverified" 2 2
   retry_certificate_catalog=operation-catalog retry_protocol='changed-operation-protocol'
@@ -1142,7 +1170,15 @@ test_role_output_up() {
   transition_certificate='{"routine":{"oid":11,"body":"v207"}}'
   operation_certificate='{"routine":{"oid":11,"body":"v208"}}'
   new_protocol='{"epoch":"epoch-1","instance":"instance-1"}'
-  operation_protocol='' head_certificate=''
+  operation_protocol='' head_certificate='' suffix_reference=''
+  pg_invitation_operation_suffix_catalog_matches() {
+    [[ $1 == "$pg_invitation_operation" && $2 == pg_invitation_admin && $fault != suffix ]] || return 1
+    case "$stage ${3:-same}" in
+      'managed-up capture') [[ -z $suffix_reference ]] && suffix_reference=recorded ;;
+      'managed-up reapply'|'managing-ready same') [[ $suffix_reference == recorded ]] ;;
+      *) return 1 ;;
+    esac
+  }
   pg_invitation_applied() { [[ $1 == "$versions" && ($stage == managing-ready || $stage == managed-up) ]]; }
   pg_invitation_history() {
     if [[ $fault == ledger ]]; then jq -c '.[0].id+=1' <<< "$observed_history"; else printf '%s\n' "$observed_history"; fi
@@ -1201,10 +1237,11 @@ test_role_output_up() {
   [[ -z $operation_protocol && $head_certificate == "$transition_certificate" ]]
   observed_history=$(jq -c --argjson version "$pg_invitation_operation" '.+[{version_id:$version,id:208}]' <<< "$transition_history")
   observed_certificate=$operation_certificate
-  for fault in lost-init ledger certificate debt approval active-epoch; do
+  for fault in lost-init ledger certificate debt suffix approval active-epoch; do
+    suffix_reference=''
     expect_failure run_role_output_up "$operation_versions"
   done
-  fault=''
+  fault='' suffix_reference=''
   run_role_output_up "$operation_versions"
   [[ $operation_protocol == "$new_protocol" && $head_certificate == "$operation_certificate" ]]
   expect_failure run_role_output_up "$operation_versions"
