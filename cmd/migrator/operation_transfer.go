@@ -383,37 +383,41 @@ func beginOperationTransferWithMode(ctx context.Context, conn *pgx.Conn, expecte
 	if err != nil {
 		return nil, state, nil, fmt.Errorf("begin owner transfer transaction: %w", err)
 	}
-	locked := false
-	defer func() {
-		if !locked {
-			_ = tx.Rollback(ctx)
-		}
-	}()
-	if err := lockOperationTransfer(ctx, tx, observe, standby); err != nil {
+	state, receipt, err := loadOperationTransfer(ctx, tx, expected, binding, seal, observe, standby, live)
+	if err != nil {
+		_ = tx.Rollback(ctx)
 		return nil, state, nil, err
+	}
+	return tx, state, receipt, nil
+}
+
+// Run all transfer checks on the transaction that will commit the change.
+// A live handoff can already hold the claim gate when entering here.
+func loadOperationTransfer(ctx context.Context, tx pgx.Tx, expected []int64, binding string, seal pgtype.UUID, observe, standby, live bool) (
+	operationTransferState, *operationTransferReceipt, error,
+) {
+	var state operationTransferState
+	if err := lockOperationTransfer(ctx, tx, observe, standby); err != nil {
+		return state, nil, err
 	}
 	if err := operationWriterLedger(ctx, tx, expected, &state.scope.Ledger); err != nil {
-		return nil, state, nil, err
+		return state, nil, err
 	}
-	err = tx.QueryRow(ctx, operationTransferStateSQL, binding, standby).Scan(
+	err := tx.QueryRow(ctx, operationTransferStateSQL, binding, standby).Scan(
 		&state.scope.Database, &state.scope.DatabaseOID, &state.scope.OwnerOID,
 		&state.scope.Instance, &state.scope.Epoch, &state.scope.Binding, &state.scope.Generation,
 		&state.live.Timeline, &state.live.Address, &state.live.Port, &state.live.StartedAt, &state.now,
 		&state.timeline, &state.xmin, &state.seal, &state.approvedEpoch,
 		&state.leased, &state.pending, &state.responseReview)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, state, nil, errOperationTransferState
+		return state, nil, errOperationTransferState
 	}
 	if err != nil {
-		return nil, state, nil, fmt.Errorf("read operation authority: %w", err)
+		return state, nil, fmt.Errorf("read operation authority: %w", err)
 	}
 
 	receipt, err := readOperationTransferReceiptWithMode(ctx, tx, seal, live)
-	if err != nil {
-		return nil, state, nil, err
-	}
-	locked = true
-	return tx, state, receipt, nil
+	return state, receipt, err
 }
 
 func operationWriterLedger(ctx context.Context, tx pgx.Tx, expected []int64, stamp *string) error {

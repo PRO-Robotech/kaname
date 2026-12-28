@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/audit"
+	"github.com/PRO-Robotech/kaname/internal/deliverygate"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -126,19 +128,26 @@ func (w *Worker) claim(ctx context.Context) (*attempt, error) {
 	return nil, errClaimContended
 }
 
-// Lock protocol → event → attempt. Selecting the event and reserving the
+// Lock claim admission → protocol → event → attempt. Selecting the event and reserving the
 // attempt together keeps the source lock brief when the lease is already live.
 // See commutativeDrainExempt in internal/check/drain_order_declared_test.go
 // for the ordering contract of this append-only stream.
 func (w *Worker) claimCandidate(ctx context.Context) (*attempt, error) {
 	var a attempt
 	err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
+		admitted, err := deliverygate.TryClaim(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !admitted {
+			return pgx.ErrNoRows
+		}
 		if err := tx.QueryRow(ctx, `WITH protocol AS MATERIALIZED (
             SELECT generation FROM kaname.delivery_protocol WHERE singleton AND leased FOR SHARE
         ) SELECT kaname.mark_delivery_fence_generation_v1(generation, 'audit') FROM protocol`).Scan(&a.generation); err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, `
+		err = tx.QueryRow(ctx, `
 			WITH candidate AS MATERIALIZED (
 				SELECT a.id,a.event_type,a.created_at,a.attempts,a.next_attempt_at,a.last_error,
 					to_jsonb(a)-ARRAY['id','event_type','created_at','status','attempts','next_attempt_at','sent_at','last_error'] AS fields
@@ -172,11 +181,31 @@ func (w *Worker) claimCandidate(ctx context.Context) (*attempt, error) {
 	return &a, nil
 }
 
+const (
+	maxAckRetries      = 3
+	ackContentionDelay = 25 * time.Millisecond
+)
+
 // A maintenance pause stops new claims but allows an in-flight ACK to drain
 // in the same generation. Neither a new release nor an expired attempt may
 // alter the transport state, even if the previous sender reports success.
 func (w *Worker) finish(ctx context.Context, a *attempt, accepted bool) error {
-	return pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
+	for retries := 0; ; retries++ {
+		retry, err := w.finishAttempt(ctx, a, accepted)
+		if !retry || retries == maxAckRetries {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(ackContentionDelay):
+		}
+	}
+}
+
+func (w *Worker) finishAttempt(ctx context.Context, a *attempt, accepted bool) (bool, error) {
+	var sourceContended bool
+	err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `WITH protocol AS MATERIALIZED (
             SELECT generation FROM kaname.delivery_protocol WHERE singleton AND generation=$1 AND NOT pending FOR SHARE
         ) SELECT kaname.mark_delivery_fence_generation_v1(generation, 'audit') FROM protocol`, a.generation)
@@ -192,6 +221,15 @@ func (w *Worker) finish(ctx context.Context, a *attempt, accepted bool) error {
               AND to_jsonb(a)-ARRAY['id','event_type','created_at','status','attempts','next_attempt_at','sent_at','last_error']=$7::jsonb
             FOR UPDATE NOWAIT`, a.record.ID, a.record.EventType, a.record.CreatedAt, a.attempts, a.due, a.lastError, a.fields)
 		if err != nil {
+			var lockErr *pgconn.PgError
+			if errors.As(err, &lockErr) && lockErr.Code == "55P03" {
+				// BeginFunc ignores the rollback error when its callback fails.
+				// Confirm rollback before allowing another ACK transaction.
+				if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
+					return fmt.Errorf("roll back contended audit acknowledgement: %w", rollbackErr)
+				}
+				sourceContended = true
+			}
 			return err
 		}
 		if tag.RowsAffected() != 1 {
@@ -234,4 +272,5 @@ func (w *Worker) finish(ctx context.Context, a *attempt, accepted bool) error {
 		}
 		return nil
 	})
+	return sourceContended, err
 }

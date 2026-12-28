@@ -235,6 +235,8 @@ KEYS = {
         ),
         "TestOperationLiveTransferEndpointKeepsTLSHostVerification": (),
         "TestOperationWriterLiveTransferPostgreSQL": (
+            "delivery-drain-retains-expired-claim",
+            "delivery-seal-refuses-legacy-claim-after-drain",
             "CancelOwned-refuses-confirmation-before-activation",
             "RecoverOperation-refuses-confirmation-before-activation",
             "CancelOwned-replay-before-activation", "CancelOwned-replay-after-activation",

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/deliverygate"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -102,6 +103,10 @@ func (q *DeliveryQueue) claimCandidate(ctx context.Context, lease time.Duration,
 		return nil, err
 	}
 	defer rollbackDelivery(ctx, tx)
+	admitted, err := deliverygate.TryClaim(ctx, tx)
+	if err != nil || !admitted {
+		return nil, err
+	}
 	protocol, err := lockDeliveryProtocol(ctx, tx)
 	if err != nil || !protocol.leased || protocol.pending {
 		return nil, err

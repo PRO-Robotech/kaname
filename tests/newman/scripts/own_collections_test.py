@@ -662,6 +662,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "invite_mail_outbox", "provider_compensation_outbox;", "do"]
     assert '--- PASS: TestIndependentRetentionSweepSkipsLockedAndRecoversAfterRollback/$subject (' in delivery["run"]
     assert 'for transfer in передача_фиксируется передача_обрывается; do' in delivery["run"]
+    assert 'for phase in accepted refused lease-expired generation-changed held-source held-lease rollback-failed; do' in delivery["run"]
+    assert '--- PASS: TestLeasedAuditAckSourceContention/$phase (' in delivery["run"]
     assert '--- PASS: TestSigningKey_SweepersRacingAHandOverToTheSameKeyRetireOnlyWhatStaysPublished/$transfer (' in delivery["run"]
     for group, names in {
         "./cmd/migrator rollback": (
@@ -713,7 +715,8 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "./internal/repo/kaname/pg ownership": (
             "TestDeliveryProtocolFreshRuntimeAccess", "TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip",
             "TestLeasedAuditReleasesPoolAndDistributesEvents", "TestLeasedAuditClaimContinuesAfterStaleSnapshot",
-            "TestLeasedInviteMailClaimContinuesAfterStaleSnapshot", "TestLeasedAuditRejectsStaleResultsAndReplaysByEventID",
+            "TestLeasedInviteMailClaimContinuesAfterStaleSnapshot", "TestDeliveryTransferGateDrainsExistingClaims",
+            "TestLeasedAuditAckSourceContention", "TestLeasedAuditRejectsStaleResultsAndReplaysByEventID",
             "TestLeasedAuditRetryIsolationAndAtomicRollback", "TestLeasedAuditRollbackProtectsOutstandingAttempts",
             "TestIndependentRetentionSweepSkipsLockedAndRecoversAfterRollback",
             "TestAccessKeyChallengeSweep_RegistryGraceKeepsTheStatesDistinguishable",

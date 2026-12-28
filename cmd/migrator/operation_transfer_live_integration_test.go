@@ -201,6 +201,77 @@ func TestOperationWriterLiveTransferPostgreSQL(t *testing.T) {
 	commitChecks.startRecovery(t, ctx, source)
 
 	admit(transferTestWork)
+	t.Run("delivery-drain-retains-expired-claim", func(t *testing.T) {
+		managedUpTestExec(t, source, `INSERT INTO kaname.invite_mail_delivery(mail_id,lease_token,lease_until)
+			VALUES (1289,gen_random_uuid(),clock_timestamp()-interval '1 second')`)
+		before := readOperationTransferTestSnapshot(t, ctx, source)
+		review, err := transfer(sourceNode.dsn, "inspect-source")
+		require.NoError(t, err)
+		out, err := transfer(sourceNode.dsn, "seal", "--review", review, "--confirm-planned-switchover")
+		require.ErrorIs(t, err, errTransferDeliveryInFlight)
+		require.Empty(t, out)
+		require.True(t, before == readOperationTransferTestSnapshot(t, ctx, source))
+		checkLiveTransferClaimGateReleased(t, ctx, workerPool)
+		tag, err := source.Exec(ctx, `DELETE FROM kaname.invite_mail_delivery
+			WHERE mail_id=1289 AND lease_token IS NOT NULL AND lease_until<=clock_timestamp()`)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+	})
+	if !t.Run("delivery-seal-refuses-legacy-claim-after-drain", func(t *testing.T) {
+		const event = "evt_00000000000000000000001290"
+		managedUpTestExec(t, source, `INSERT INTO kaname.audit_outbox(id,event_type,event_payload)
+			VALUES ($1,'iam.user.updated','{}')`, event)
+		before := readOperationTransferTestSnapshot(t, ctx, source)
+		versions, err := operationWriterVersions(migrations.FS)
+		require.NoError(t, err)
+		var seal pgtype.UUID
+		require.NoError(t, seal.Scan(transferTestSeal))
+
+		tx, err := source.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadWrite})
+		require.NoError(t, err)
+		defer tx.Rollback(ctx)
+		require.NoError(t, drainOperationDeliveries(ctx, tx))
+		open, err := liveTransferMayClaim(ctx, workerPool)
+		require.NoError(t, err)
+		require.False(t, open, "new workers must be fenced after the successful drain")
+
+		// The previous worker still takes the delivery protocol and generation
+		// fence, but has no claim gate. Commit before the owner locks the queues.
+		var legacyAttempt string
+		require.NoError(t, pgx.BeginFunc(ctx, workerPool, func(claim pgx.Tx) error {
+			if _, err := claim.Exec(ctx, "SET LOCAL lock_timeout='1s'"); err != nil {
+				return err
+			}
+			var generation string
+			if err := claim.QueryRow(ctx, `WITH protocol AS MATERIALIZED (
+				SELECT generation FROM kaname.delivery_protocol WHERE singleton AND leased FOR SHARE
+			) SELECT kaname.mark_delivery_fence_generation_v1(generation,'audit') FROM protocol`).Scan(&generation); err != nil {
+				return err
+			}
+			return claim.QueryRow(ctx, `INSERT INTO kaname.audit_delivery AS d(event_id,generation,lease_token,lease_until)
+				SELECT id,$2::text::uuid,gen_random_uuid(),clock_timestamp()+interval '30 seconds'
+				FROM kaname.audit_outbox WHERE id=$1 AND sent_at IS NULL AND status='pending'
+				FOR UPDATE NOWAIT RETURNING to_jsonb(d)::text`, event, generation).Scan(&legacyAttempt)
+		}))
+
+		state, receipt, err := loadOperationTransfer(ctx, tx, versions, binding, seal, false, false, true)
+		require.NoError(t, err)
+		require.Nil(t, receipt)
+		require.NoError(t, validateOperationLiveSource(state, receipt, seal))
+		require.ErrorIs(t, sealOperationTransferWithMode(ctx, tx, state, seal, true), errTransferDeliveryInFlight)
+		require.NoError(t, tx.Rollback(ctx))
+
+		var preservedAttempt string
+		require.NoError(t, source.QueryRow(ctx, `SELECT to_jsonb(d)::text
+			FROM ONLY kaname.audit_delivery d WHERE event_id=$1`, event).Scan(&preservedAttempt))
+		require.Equal(t, legacyAttempt, preservedAttempt)
+		require.Equal(t, before, readOperationTransferTestSnapshot(t, ctx, source), "refusal must leave the seal receipt and source authority unchanged")
+		checkLiveTransferClaimGateReleased(t, ctx, workerPool)
+		managedUpTestExec(t, source, `DELETE FROM ONLY kaname.audit_delivery WHERE event_id=$1`, event)
+		managedUpTestExec(t, source, `DELETE FROM ONLY kaname.audit_outbox WHERE id=$1`, event)
+	}) {
+		t.FailNow()
+	}
 	attempt := worker.NewOperationExecution(transferTestWork)
 	sourceReview := confirm(sourceNode.dsn, "inspect-source")
 	admit(liveTransferHeartbeatID)
@@ -222,9 +293,11 @@ func TestOperationWriterLiveTransferPostgreSQL(t *testing.T) {
 	require.True(t, claimed)
 	originalLease := readLiveTransferTestLease(t, ctx, source, transferTestWork)
 
+	confirmAudit := holdLiveTransferAudit(t, ctx, source, workerPool)
 	sealProof, sealPosition := liveTransferTestSourceProof(t, confirm(sourceNode.dsn, "seal",
 		"--review", sourceReview, "--confirm-planned-switchover"))
 	close(heartbeatTrace.sealed)
+	confirmAudit()
 	select {
 	case err := <-heartbeatTrace.result:
 		require.NoError(t, err, "the first heartbeat must observe the sealed source before it stops")

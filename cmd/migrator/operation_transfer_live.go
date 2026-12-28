@@ -171,7 +171,16 @@ func (r operationLiveTransferRequest) run(ctx context.Context, source fs.FS, dsn
 			return "", err
 		}
 		if receipt == nil {
-			if err := sealOperationTransferWithMode(ctx, tx, state, r.seal, true); err != nil {
+			err := sealOperationTransferWithMode(ctx, tx, state, r.seal, true)
+			if errors.Is(err, errTransferDeliveryInFlight) {
+				// Only this pre-write refusal permits another seal attempt. A
+				// lost commit reply must be resolved by the status command.
+				if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
+					return "", fmt.Errorf("release live transfer before delivery drain: %w", rollbackErr)
+				}
+				err = r.sealAfterDeliveryDrain(ctx, conn, expected, state)
+			}
+			if err != nil {
 				return "", err
 			}
 			tx, state, receipt, err = begin(false, false)

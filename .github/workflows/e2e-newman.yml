@@ -2294,6 +2294,8 @@ jobs:
             TestLeasedAuditReleasesPoolAndDistributesEvents \
             TestLeasedAuditClaimContinuesAfterStaleSnapshot \
             TestLeasedInviteMailClaimContinuesAfterStaleSnapshot \
+            TestDeliveryTransferGateDrainsExistingClaims \
+            TestLeasedAuditAckSourceContention \
             TestLeasedAuditRejectsStaleResultsAndReplaysByEventID \
             TestLeasedAuditRetryIsolationAndAtomicRollback \
             TestLeasedAuditRollbackProtectsOutstandingAttempts \
@@ -2327,6 +2329,9 @@ jobs:
             TestSigningKey_SweepersRacingAHandOverToTheSameKeyRetireOnlyWhatStaysPublished \
             TestSigningKeyContour_StandRaisedOverAnExistingDatabase \
             TestTokenContour_MintedTokenVerifiesAgainstOurPublishedSet
+          for phase in accepted refused lease-expired generation-changed held-source held-lease rollback-failed; do
+            test "$(grep -Fc -- "--- PASS: TestLeasedAuditAckSourceContention/$phase (" "$RUNNER_TEMP/kaname-delivery-ownership.log")" = 1
+          done
           for transfer in передача_фиксируется передача_обрывается; do
             grep -Fq -- "--- PASS: TestSigningKey_SweepersRacingAHandOverToTheSameKeyRetireOnlyWhatStaysPublished/$transfer (" "$RUNNER_TEMP/kaname-delivery-ownership.log"
           done
