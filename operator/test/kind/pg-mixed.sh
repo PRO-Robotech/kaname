@@ -92,7 +92,7 @@ pg_mixed_endpoint() {
 }
 
 pg_mixed_single_revision_reader() {
-  local uid=$1 image=$2 sha=$3 image_id=$4 verifier=$5 run=$6 scenario=$7 pod_evidence expected emails pod
+  local uid=$1 image=$2 sha=$3 image_id=$4 verifier=$5 run=$6 reader_phase=$7 pod_evidence expected emails pod
   pod_evidence=$(pg_mixed_image_pods "$uid" "$image") || return
   pg_mixed_assert_pods "$image" 2 "$pod_evidence" "$image_id" "$sha" || return
   expected=$(jq -ce --arg verifier "$verifier" '
@@ -100,7 +100,7 @@ pg_mixed_single_revision_reader() {
     from_entries | select(length==2)' <<< "$pod_evidence") || return
   emails=$(jq -cn --arg run "$run" '["aa-"+$run+"-queue@kaname.example.test"]') || return
   while IFS= read -r pod; do pg_mixed_endpoint "$pod" || return; done < <(jq -r 'keys[]' <<< "$expected")
-  pg_project_readers pg_admin '' "$expected" "$emails" "$scenario" || return
+  pg_project_readers pg_admin '' "$expected" "$emails" "$reader_phase" || return
   while IFS= read -r pod; do pg_mixed_endpoint "$pod" || return; done < <(jq -r 'keys[]' <<< "$expected")
 }
 

@@ -45,13 +45,13 @@ pg_project_observations() {
 }
 
 pg_project_readers() {
-  local backend=$1 database=$2 expected=$3 emails=$4 scenario=$5
+  local backend=$1 database=$2 expected=$3 emails=$4 ack_phase=$5
   local tickets ack outcomes parsed ordinal generation source verifier status
   local size readers round started deadline submitted observed confirmed failure pending invalid
   local receipt_failure late_outcomes elapsed
   local -a timely_receipts=()
   local -A seen=()
-  case "$scenario" in
+  case "$ack_phase" in
     previous_only|mixed|upgrade|rollback|restored|restore_c07|restore_i06) ;;
     *) return 1 ;;
   esac
@@ -85,7 +85,7 @@ pg_project_readers() {
     submitted=$(pg_project_clock_ns) || return
     if [[ -n $failure ]]; then
       printf 'Project ACK group=%d submitted_elapsed_ns=%d scenario=%s result=%s\n' \
-        "$round" "$((submitted-started))" "$scenario" "$failure" >&2
+        "$round" "$((submitted-started))" "$ack_phase" "$failure" >&2
       return 1
     fi
     outcomes=$(jq -r '[.[]] | sort_by(.ordinal) | .[] |
@@ -161,15 +161,15 @@ pg_project_readers() {
         status=${receipt_failure:-$failure}
       fi
       printf 'Project ACK ticket scenario=%s group=%d ordinal=%s generation=%s source=%s verifier=%s result=%s elapsed_ns=%d\n' \
-        "$scenario" "$round" "$ordinal" "$generation" "$source" "$verifier" "$status" "$elapsed" >&2
+        "$ack_phase" "$round" "$ordinal" "$generation" "$source" "$verifier" "$status" "$elapsed" >&2
     done <<< "${late_outcomes:-$outcomes}"
     if [[ -n $failure ]]; then
       printf 'Project ACK group=%d submitted_elapsed_ns=%d observed_elapsed_ns=%d scenario=%s result=%s\n' \
-        "$round" "$((submitted-started))" "$((confirmed-started))" "$scenario" "$failure" >&2
+        "$round" "$((submitted-started))" "$((confirmed-started))" "$ack_phase" "$failure" >&2
       return 1
     fi
     printf 'Project ACK group=%d submitted_elapsed_ns=%d confirmed_elapsed_ns=%d scenario=%s\n' \
-      "$round" "$((submitted-started))" "$((confirmed-started))" "$scenario" >&2
+      "$round" "$((submitted-started))" "$((confirmed-started))" "$ack_phase" >&2
     while IFS=$'\t' read -r ordinal generation source verifier status; do
       if [[ $source == selector ]]; then seen[$verifier]=1; fi
     done <<< "$outcomes"
@@ -180,6 +180,6 @@ pg_project_readers() {
     sleep "0.$((100+(round*73)%250))"
   done
   printf 'Missing a confirmed project verifier on one of the ready revisions scenario=%s
-' "$scenario" >&2
+' "$ack_phase" >&2
   return 1
 }

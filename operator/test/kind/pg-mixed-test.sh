@@ -3,6 +3,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 set -euo pipefail
+# product.sh owns the immutable installation profile. ACK phases are
+# independent labels even when only one revision is serving requests.
+readonly scenario=cnpg
 fixtures=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=operator/test/kind/pg-mixed.sh
 source "$fixtures/pg-mixed.sh"
@@ -426,6 +429,7 @@ Project ACK group=1 submitted_elapsed_ns=73000000000 observed_elapsed_ns=7500000
     {"targetRef":{"name":"peer"},"conditions":{"ready":true}}]}]}'
   report="[${v4_current/current/peer}]"
   pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab upgrade
+  test "$scenario" = cnpg
   expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v3 0123456789ab upgrade
   report="[${v4_current/current/retired}]"
   expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab upgrade
