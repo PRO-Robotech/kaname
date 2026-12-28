@@ -124,6 +124,8 @@ const emergencyEventFilterSQL = `
        'iam.workload_federation.binding_revoked',
        'iam.workload_federation.key_revoked',
        'iam.workload_federation.issuer_disabled',
+       'iam.workload_federation.issuer_retired',
+       'iam.workload_federation.iori_enrollment_revoked',
        'iam.sa_key.revoked',
        'iam.session.revoked',
        'iam.service_account.disabled'
@@ -189,4 +191,44 @@ SELECT count(*)
 		return 0, fmt.Errorf("count pending audit_outbox for sink %q: %w", s.sinkName, err)
 	}
 	return cnt, nil
+}
+
+// EnsureSIEMBudget enables the primary lane's durable admission limit once.
+// On restart (including during an outage) preserve the operator's sizing and
+// the debt already shared by all producers. Additional sinks have no say in
+// primary admission.
+func (s *PGOutboxStore) EnsureSIEMBudget(ctx context.Context) (depth, reserve int64, err error) {
+	if s.sinkName != DefaultSIEMSinkName {
+		return 0, 0, fmt.Errorf("only the primary SIEM sink can initialize admission")
+	}
+	const readBudget = `SELECT max_depth, emergency_reserve FROM kaname.workload_siem_budget WHERE singleton`
+	err = s.pool.QueryRow(ctx, readBudget).Scan(&depth, &reserve)
+	if err != pgx.ErrNoRows {
+		return depth, reserve, err
+	}
+	// A one-time snapshot, excluding writers and receipts until the triggers
+	// can see the activation row. Never scan audit history on an ordinary write.
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, e := tx.Exec(ctx, `LOCK TABLE kaname.audit_outbox, kaname.audit_outbox_sink_deliveries IN SHARE ROW EXCLUSIVE MODE`); e != nil {
+			return e
+		}
+		// A concurrent replica may already have initialized the budget
+		// while we waited. Avoid a second history scan under the lock.
+		if e := tx.QueryRow(ctx, readBudget).Scan(&depth, &reserve); e != pgx.ErrNoRows {
+			return e
+		}
+		if _, e := tx.Exec(ctx, `
+INSERT INTO kaname.workload_siem_budget (max_depth, emergency_reserve, pending)
+SELECT $1, $2, count(*)
+  FROM kaname.audit_outbox a
+ WHERE NOT EXISTS (
+   SELECT FROM kaname.audit_outbox_sink_deliveries d
+    WHERE d.event_id = a.id AND d.sink_name = 'siem' AND d.status = 'sent'
+ )
+ON CONFLICT (singleton) DO NOTHING`, defaultMaxDepth, defaultMaxDepth/10); e != nil {
+			return e
+		}
+		return tx.QueryRow(ctx, readBudget).Scan(&depth, &reserve)
+	})
+	return depth, reserve, err
 }

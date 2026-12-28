@@ -221,7 +221,8 @@ type e2eReport struct {
 	RotationsKindA []rotationSample `json:"rotations_kind_a"`
 	RotationsKindB []rotationSample `json:"rotations_kind_b"`
 
-	TargetedAuditChain targetedAuditChain `json:"targeted_audit_chain"`
+	CompatibilityStop  *compatibilityStopReport `json:"compatibility_stop,omitempty"`
+	TargetedAuditChain targetedAuditChain       `json:"targeted_audit_chain"`
 	TargetedRevocation struct {
 		RevokedKeyID                   string `json:"revoked_key_id"`
 		ActiveJTIBeforeRevoke          string `json:"active_jti_before_revoke"`
@@ -277,6 +278,7 @@ func main() {
 	migratorSHA := flag.String("migrator-sha256", "", "migrator binary SHA-256")
 	kindVer := flag.String("kind-version", "", "kind version")
 	reportDir := flag.String("report-dir", "", "output directory for JSON + Markdown proof")
+	switchProfile := flag.String("switch-kaname-profile", "", "stand helper to restart Kaname in compatible-stop or serving mode")
 	rotations := flag.Int("rotations", 2, "number of real kubelet projected token rotations to verify per cluster")
 	rotationTimeout := flag.Duration("rotation-timeout", 25*time.Minute, "max wait for kubelet projected token rotations")
 	flag.Parse()
@@ -313,6 +315,7 @@ func main() {
 		migratorSHA:     *migratorSHA,
 		kindVersion:     *kindVer,
 		reportDir:       *reportDir,
+		switchProfile:   *switchProfile,
 		rotations:       *rotations,
 		rotationTimeout: *rotationTimeout,
 	})
@@ -329,6 +332,7 @@ type e2eConfig struct {
 	pkiDir, grpcAddr, issuanceURL, jwksURL, publicURL, internalURL, loginLaneURL, sinkURL, pgDSN string
 	kubeA, kubeB                                                                                 kubeCluster
 	gitSHA, kanameSHA, migratorSHA, kindVersion, reportDir                                       string
+	switchProfile                                                                                string
 	rotations                                                                                    int
 	rotationTimeout                                                                              time.Duration
 }
@@ -821,13 +825,8 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	}
 	log.Printf("  ok: both clusters completed %d genuine kubelet token rotation(s)", cfg.rotations)
 
-	// Step 13: Inject transient SIEM HTTP 503 failure, then run targeted SAKey.Revoke + latency + positive controls!
-	log.Printf("[step 13] Arming transient SIEM 503 failure, then revoking kind-a/probe binding (%s)...", keyAProbe)
-	failCode, _, err := kc.doJSON(ctx, kc.sinkHTTP, http.MethodPost, kc.sinkURL+"/siem/fail-next?n=1", "", nil, nil, nil)
-	if err != nil || failCode != http.StatusOK {
-		return rep, fmt.Errorf("arm SIEM failure failed: code=%d err=%v", failCode, err)
-	}
-
+	// Step 13: Stop new federation traffic and revoke one existing binding.
+	log.Printf("[step 13] Exercising targeted revoke for the kind-a/probe binding (%s)...", keyAProbe)
 	// Refresh ownerA ACR2 session if close to the 15-minute SelfServiceFreshness window
 	// after waiting for two real kubelet projected-token rotations.
 	if time.Since(ownerA.IssuedAt) > 8*time.Minute {
@@ -852,16 +851,60 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	if err != nil {
 		return rep, fmt.Errorf("pre-revoke exchange kind-a/probe: %w", err)
 	}
+	var stopPool *pgxpool.Pool
+	var controlToken probeExchangeResp
+	if cfg.switchProfile != "" {
+		_, controlToken, err = exchangeAndAssertProjectGet(ctx, cfg.kubeB, "probe", saB, issuerB.ProviderID, prjB)
+		if err != nil {
+			return rep, fmt.Errorf("prepare independent token before stop: %w", err)
+		}
+		stopPool, err = pgxpool.New(ctx, cfg.pgDSN)
+		if err != nil {
+			return rep, err
+		}
+		defer stopPool.Close()
+		version, err := readMigrationVersion(ctx, stopPool)
+		if err != nil {
+			return rep, fmt.Errorf("read schema revision before stop: %w", err)
+		}
+		stop := &compatibilityStopReport{BinarySHA256: cfg.kanameSHA, SchemaVersion: version}
+		rep.CompatibilityStop = stop
+		if err := switchKanameProfile(ctx, kc, cfg.switchProfile, "compatible-stop"); err != nil {
+			return rep, err
+		}
+		if current, err := readMigrationVersion(ctx, stopPool); err != nil || current != version {
+			return rep, fmt.Errorf("schema changed in stopped mode: got %d, want %d (err=%v)", current, version, err)
+		}
+		if err := verifyProviderPolicy(ctx, kc, ownerA, issuerA, genA); err != nil {
+			return rep, fmt.Errorf("read existing provider through both APIs in stopped mode: %w", err)
+		}
+		if err := verifyStoppedRegistrations(ctx, kc, stopPool, ownerA, issA, stop); err != nil {
+			return rep, fmt.Errorf("registration stop: %w", err)
+		}
+		if stop.KindAGrantStatus, err = verifyStoppedGrant(ctx, cfg.kubeA); err != nil {
+			return rep, err
+		}
+		if stop.KindBGrantStatus, err = verifyStoppedGrant(ctx, cfg.kubeB); err != nil {
+			return rep, err
+		}
+	}
 	var auditUse, auditDenial probeProjectGetResp
-	if err := cfg.kubeA.probeCall(ctx, e2eNamespace, "probe", http.MethodPost, "/project-get", map[string]any{"project_id": prjA}, &auditUse); err != nil {
+	if auditUse, err = checkCompatibilityProjectGet(ctx, cfg.kubeA, prjA, preRevokeExch, true); err != nil {
 		return rep, err
 	}
 	usedAt := time.Now().UTC()
+	if stop := rep.CompatibilityStop; stop != nil {
+		stop.KindATokenInStoppedMode = auditUse.HTTPStatus
+	}
 	rep.TargetedRevocation.RevokedKeyID = keyAProbe
 	rep.TargetedRevocation.ActiveJTIBeforeRevoke = preRevokeExch.JTI
 	rep.TargetedRevocation.PreRevokeProjectedSHA256 = preRevokeMeta.SHA256Prefix
 	rep.TargetedRevocation.PreRevokeProjectedIAT = preRevokeMeta.IAT
 
+	failCode, _, err := kc.doJSON(ctx, kc.sinkHTTP, http.MethodPost, kc.sinkURL+"/siem/fail-next?n=1", "", nil, nil, nil)
+	if err != nil || failCode != http.StatusOK {
+		return rep, fmt.Errorf("arm SIEM failure failed: code=%d err=%v", failCode, err)
+	}
 	// Perform real SAKey.Revoke via Owner A ACR2!
 	var revokeOp apiOperation
 	revCode, revRaw, err := kc.doJSON(ctx, kc.publicHTTP, http.MethodDelete,
@@ -904,6 +947,39 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	rep.TargetedRevocation.ActiveTokenHTTPStatus = deniedStatus
 	if latencyMs > 5000 {
 		return rep, fmt.Errorf("revocation commit-to-denial latency %dms exceeded 5000ms SLA", latencyMs)
+	}
+
+	if stop := rep.CompatibilityStop; stop != nil {
+		independent, err := checkCompatibilityProjectGet(ctx, cfg.kubeB, prjB, controlToken, true)
+		if err != nil {
+			return rep, err
+		}
+		stop.KindBTokenAfterRevoke = independent.HTTPStatus
+		if err := readStoppedRevocation(ctx, stopPool, ownerA.AccountID, keyAProbe, stop); err != nil {
+			return rep, fmt.Errorf("read committed revoke audit and invalidation in stopped mode: %w", err)
+		}
+		if err := switchKanameProfile(ctx, kc, cfg.switchProfile, "serving"); err != nil {
+			return rep, err
+		}
+		current, err := readMigrationVersion(ctx, stopPool)
+		if err != nil || current != stop.SchemaVersion {
+			return rep, fmt.Errorf("schema changed on return to serving: got %d, want %d (err=%v)", current, stop.SchemaVersion, err)
+		}
+		stop.SameSchemaAfterReturn = true
+		revoked, err := checkCompatibilityProjectGet(ctx, cfg.kubeA, prjA, preRevokeExch, false)
+		if err != nil {
+			return rep, err
+		}
+		stop.KindATokenAfterReturn = revoked.HTTPStatus
+		independent, err = checkCompatibilityProjectGet(ctx, cfg.kubeB, prjB, controlToken, true)
+		if err != nil {
+			return rep, err
+		}
+		stop.KindBTokenAfterReturn = independent.HTTPStatus
+		if _, _, err := createWorkloadIdentityProvider(ctx, kc, ownerA.ACR2Token, ownerA.AccountID, stoppedProviderName, issA, stoppedProviderName, stoppedProviderName); err != nil {
+			return rep, fmt.Errorf("retry the stopped registration after reopening: %w", err)
+		}
+		stop.RegistrationResumed = true
 	}
 
 	// 1) Old (pre-revoke snapshotted) projected JWT from kind-a/probe MUST fail!
@@ -979,6 +1055,12 @@ func runE2E(ctx context.Context, cfg e2eConfig) (e2eReport, error) {
 	}
 	if err := verifyTargetedAuditReaders(ctx, kc, cfg.readerPort, ownerB.AccountID, &rep.TargetedAuditChain); err != nil {
 		return rep, fmt.Errorf("SIEM reader isolation: %w", err)
+	}
+	if stop := rep.CompatibilityStop; stop != nil {
+		if rep.TargetedAuditChain.RevokeEventID != stop.RevokeAuditEventID || rep.TargetedAuditChain.InvalidationEventID != stop.RevokeInvalidationEventID {
+			return rep, errors.New("reopening changed the stopped-mode revocation audit or invalidation ID")
+		}
+		stop.RevokeAuditRetainedDelivered = true
 	}
 
 	completed := time.Now().UTC()
@@ -2257,6 +2339,18 @@ func renderMarkdownReport(r *e2eReport) string {
 		r.TargetedRevocation.CommitToDenyMs, r.TargetedRevocation.ActiveTokenHTTPStatus)
 	fmt.Fprintf(&b, "- Positive controls: sibling binding on same SA (`kind-a/control`)=`%v`, `kind-b/probe`=`%v`\n\n",
 		r.TargetedRevocation.ControlSiblingAllowed, r.TargetedRevocation.KindBProbeAllowed)
+
+	if s := r.CompatibilityStop; s != nil {
+		fmt.Fprintf(&b, "## Compatible Stop and Return to Serving\n\n")
+		fmt.Fprintf(&b, "- Compatible mode ran the same Kaname build (`%s`) on schema `%d`. The schema remained unchanged on return (`%v`).\n",
+			s.BinarySHA256, s.SchemaVersion, s.SameSchemaAfterReturn)
+		fmt.Fprintf(&b, "- Stopped mode: registration HTTP `%d` through IdentityProvider and `%d` through Account, no new registrations (`%v`), RFC 8693 HTTP `%d` in kind-a and `%d` in kind-b.\n",
+			s.NativeRegistrationStatus, s.CompatRegistrationStatus, s.StoppedRegistrationsAbsent, s.KindAGrantStatus, s.KindBGrantStatus)
+		fmt.Fprintf(&b, "- Previously issued tokens: kind-a HTTP `%d` before revoke and `%d` after return. Independent kind-b token HTTP `%d` after revoke and `%d` after return.\n",
+			s.KindATokenInStoppedMode, s.KindATokenAfterReturn, s.KindBTokenAfterRevoke, s.KindBTokenAfterReturn)
+		fmt.Fprintf(&b, "- Registration resumed (`%v`). Revocation audit `%s` and invalidation `%s` retained with verified delivery (`%v`).\n\n",
+			s.RegistrationResumed, s.RevokeAuditEventID, s.RevokeInvalidationEventID, s.RevokeAuditRetainedDelivered)
+	}
 
 	fmt.Fprintf(&b, "## Decoupled E05 SIEM Delivery & Secret Hygiene\n\n")
 	fmt.Fprintf(&b, "- Delivered unique events: `%d` (WAL rows=`%d`, computed logical duplicates=`%d`, Account A=`%d`, Account B=`%d`, injected 503 retries=`%d`)\n",

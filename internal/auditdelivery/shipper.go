@@ -195,6 +195,8 @@ type Shipper struct {
 	sinkErrors     uint64
 }
 
+const defaultMaxDepth = 10000
+
 // NewShipper constructs a verifiable E05 audit outbox shipper.
 func NewShipper(cfg ShipperConfig) (*Shipper, error) {
 	if cfg.Store == nil {
@@ -217,7 +219,7 @@ func NewShipper(cfg ShipperConfig) (*Shipper, error) {
 	}
 	maxDepth := cfg.MaxOutboxDepth
 	if maxDepth <= 0 {
-		maxDepth = 10000
+		maxDepth = defaultMaxDepth
 	}
 	reserve := cfg.EmergencyReserve
 	if reserve <= 0 || reserve >= maxDepth {
@@ -257,6 +259,8 @@ func IsEmergencyRevocationEvent(eventType string) bool {
 	case "iam.workload_federation.binding_revoked",
 		"iam.workload_federation.key_revoked",
 		"iam.workload_federation.issuer_disabled",
+		"iam.workload_federation.issuer_retired",
+		"iam.workload_federation.iori_enrollment_revoked",
 		"iam.sa_key.revoked",
 		"iam.session.revoked",
 		"iam.service_account.disabled":

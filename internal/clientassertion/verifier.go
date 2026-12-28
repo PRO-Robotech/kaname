@@ -161,6 +161,8 @@ const (
 	OutcomeClientExpired Outcome = "client-expired"
 	// OutcomeOwnerNotActive — владелец клиента не в состоянии ACTIVE.
 	OutcomeOwnerNotActive Outcome = "owner-not-active"
+	// OutcomeInlineIssuanceDisabled is an operator stop after successful authentication.
+	OutcomeInlineIssuanceDisabled Outcome = "inline-issuance-disabled"
 	// OutcomeOwnerRevoked — ключ человека выдан не позже записанной отсечки
 	// отзыва-всех его владельца — любой, каким бы действием, выводящим
 	// человека отовсюду, она ни была записана. Отдельный счётчик от «владелец
@@ -235,6 +237,7 @@ func Outcomes() []Outcome {
 		OutcomeAudienceNotAllowed,
 		OutcomeClientExpired,
 		OutcomeOwnerNotActive,
+		OutcomeInlineIssuanceDisabled,
 		OutcomeOwnerRevoked,
 		OutcomeOwnerUnverified,
 		OutcomeRevocationCheckFailed,

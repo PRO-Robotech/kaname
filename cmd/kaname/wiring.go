@@ -397,7 +397,8 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		rsabReconciler = rsabReconciler.WithSizeRecorder(bindingSizeRecorder)
 	}
 
-	workloadFedRepo := kanamepg.NewWorkloadFederationRepo(pool)
+	workloadFedRepo := kanamepg.NewWorkloadFederationRepo(pool).
+		WithRegistrationDisabled(cfg.AuthN.ClientToken.WorkloadFederationRegistrationDisabled)
 	humanFreshness := kanamepg.NewHumanSessionFreshness(pool)
 	loginMethods := kanamepg.NewLoginMethodRepo(pool)
 

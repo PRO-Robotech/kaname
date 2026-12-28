@@ -28,6 +28,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/signingkeys"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/clientassertion"
 	"github.com/PRO-Robotech/kaname/internal/clienttokenwire"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/failurewindow"
@@ -95,6 +96,9 @@ EXISTS (
 	prj := seedProject(t, ctx, baseRepo, acc.ID, "prj-w7-prer4")
 	saID := seedSAWithEnabled(t, ctx, pool, acc.ID, "sa-w7-prer4", true)
 	saSubject := "service_account:" + string(saID)
+	controlOwner := mustSeedUser(t, ctx, pool, "w7prer4control")
+	controlAccount := seedAccount(t, ctx, baseRepo, "acc-w7-prer4-control", controlOwner)
+	controlSA := seedSAWithEnabled(t, ctx, pool, controlAccount.ID, "sa-w7-prer4-control", true)
 
 	_, err = pool.Exec(ctx, `
 INSERT INTO kaname.relation_fact (object_type, object_id, relation, subject)
@@ -109,29 +113,31 @@ VALUES ('project', $1, 'v_get', $2)`, string(prj.ID), saSubject)
 		audRegistry     = "https://registry.kaname.local"
 		legacyExtIssuer = "https://legacy-k8s.prer4.test"
 		workloadSubject = "system:serviceaccount:prod:worker"
+		controlSubject  = "system:serviceaccount:prod:worker-control"
 	)
 
-	insertPreR4Inline := func(keyName string, privPEM string) domain.SAOAuthClientID {
+	insertPreR4Inline := func(keyName, subject, publicPEM string, sa domain.ServiceAccountID, owner domain.UserID) domain.SAOAuthClientID {
 		cid := domain.SAOAuthClientID(ids.NewID(domain.PrefixSAOAuthClient))
 		_, ierr := pool.Exec(ctx, `
 INSERT INTO kaname.service_account_oauth_clients (
     id, sva_id, credential_kind, name, declared_audiences, trusted_subjects, created_by_user_id
 ) VALUES ($1, $2, 'FEDERATED', $3, $4, $5::jsonb, $6)`,
-			string(cid), string(saID), keyName, []string{audPrimary},
-			fmt.Sprintf(`[{"issuer":%q,"subject_pattern":%q}]`, legacyExtIssuer, workloadSubject),
-			string(ownerID))
+			string(cid), string(sa), keyName, []string{audPrimary},
+			fmt.Sprintf(`[{"issuer":%q,"subject_pattern":%q}]`, legacyExtIssuer, subject),
+			string(owner))
 		require.NoError(t, ierr)
 		_, ierr = pool.Exec(ctx, `
 INSERT INTO kaname.federated_trusted_issuers (
     sa_oauth_client_id, issuer, subject, public_key_pem, key_algorithm
 ) VALUES ($1, $2, $3, $4, 'ES256')`,
-			string(cid), legacyExtIssuer, workloadSubject, privPEM)
+			string(cid), legacyExtIssuer, subject, publicPEM)
 		require.NoError(t, ierr)
 		return cid
 	}
-	inlineCredID := insertPreR4Inline("prer4-inline-key", pemInline)
+	inlineCredID := insertPreR4Inline("prer4-inline-key", workloadSubject, pemInline, saID, ownerID)
+	insertPreR4Inline("prer4-inline-control", controlSubject, pemInline, controlSA, controlOwner)
 
-	buildEndpoint := func(workloadExchangeEnabled bool) *clienttokenhttp.Handler {
+	buildEndpoint := func(workloadExchangeEnabled bool, inlineStoppedAccounts ...string) *clienttokenhttp.Handler {
 		wrapper, werr := keywrap.New(make([]byte, keywrap.KeySize))
 		require.NoError(t, werr)
 		skRepo := kanamepg.NewSigningKeyRepo(pool)
@@ -164,22 +170,23 @@ INSERT INTO kaname.federated_trusted_issuers (
 			WithOwnClientPort(&ctOwnAdapter{userClients: userClients, saClients: saClients})
 
 		h, herr := clienttokenwire.FromPool(pool, clienttokenwire.BuildConfig{
-			ExpectedAudience:         ownIssuer,
-			AssertionLifetimeCeiling: tokenpolicy.MaxAssertionLifetime,
-			FederatedLifetimeCeiling: tokenpolicy.MaxFederatedAssertionLifetime,
-			ClockSkew:                tokenpolicy.ClockSkew,
-			Clock:                    time.Now,
-			AllowedAudiences:         []string{audPrimary, audRegistry},
-			DefaultAudience:          audPrimary,
-			TokenTTL:                 10 * time.Minute,
-			BodyCeiling:              64 << 10,
-			PeerTimeout:              5 * time.Second,
-			ExchangesPerClientPerSec: 1 << 20,
-			InFlightCeiling:          64,
-			FailedProofsPerSource:    failurewindow.MaxStoredFailures,
-			FailedProofWindow:        time.Minute,
-			Source:                   func(*http.Request) string { return "w7-prer4-source" },
-			WorkloadExchangeEnabled:  workloadExchangeEnabled,
+			ExpectedAudience:               ownIssuer,
+			AssertionLifetimeCeiling:       tokenpolicy.MaxAssertionLifetime,
+			FederatedLifetimeCeiling:       tokenpolicy.MaxFederatedAssertionLifetime,
+			ClockSkew:                      tokenpolicy.ClockSkew,
+			Clock:                          time.Now,
+			AllowedAudiences:               []string{audPrimary, audRegistry},
+			DefaultAudience:                audPrimary,
+			TokenTTL:                       10 * time.Minute,
+			BodyCeiling:                    64 << 10,
+			PeerTimeout:                    5 * time.Second,
+			ExchangesPerClientPerSec:       1 << 20,
+			InFlightCeiling:                64,
+			FailedProofsPerSource:          failurewindow.MaxStoredFailures,
+			FailedProofWindow:              time.Minute,
+			Source:                         func(*http.Request) string { return "w7-prer4-source" },
+			WorkloadExchangeEnabled:        workloadExchangeEnabled,
+			InlineIssuanceDisabledAccounts: inlineStoppedAccounts,
 		}, signer, claims)
 		require.NoError(t, herr)
 		return h
@@ -359,6 +366,31 @@ INSERT INTO kaname.federated_trusted_issuers (
 	})
 	require.Equal(t, http.StatusOK, code3In, "State 3 INLINE jwt-bearer must coexist cleanly with PROVIDER_REF")
 
+	// Close legacy issuance for this account while its already issued token drains.
+	epInlineStopped := buildEndpoint(true, string(acc.ID))
+	newInline := signJWT(privInline, "", legacyExtIssuer, workloadSubject, ownIssuer, "jti-state3-stop-inline")
+	stoppedCode, stoppedBody := postForm(epInlineStopped, url.Values{
+		"grant_type": {tokenpolicy.GrantTypeJWTBearer},
+		"assertion":  {newInline},
+	})
+	require.Equal(t, http.StatusUnauthorized, stoppedCode)
+	require.Equal(t, "invalid_client", stoppedBody["error"])
+	require.EqualValues(t, 1, epInlineStopped.Outcomes()[clientassertion.OutcomeInlineIssuanceDisabled])
+	checkRevoked(inlineClaims, false)
+	controlAssertion := signJWT(privInline, "", legacyExtIssuer, controlSubject, ownIssuer, "jti-state3-stop-inline-control")
+	controlCode, controlBody := postForm(epInlineStopped, url.Values{
+		"grant_type": {tokenpolicy.GrantTypeJWTBearer},
+		"assertion":  {controlAssertion},
+	})
+	require.Equal(t, http.StatusOK, controlCode, "legacy exchange in another account must stay active")
+	require.Equal(t, string(controlSA), extractSub(controlBody["access_token"].(string)))
+	stoppedR4Code, _ := postForm(epInlineStopped, url.Values{
+		"grant_type":         {workloadfed.RFC8693GrantExchange},
+		"subject_token":      {r4SubjJWT},
+		"subject_token_type": {workloadfed.RFC8693SubjectJWT},
+	})
+	require.Equal(t, http.StatusOK, stoppedR4Code, "provider-ref exchange must stay active while INLINE is draining")
+
 	// 3c) Strict trust isolation & audience intersection on PROVIDER_REF:
 	//   - token-exchange signed by privInline (INLINE key) MUST fail!
 	inlineAsR4 := signJWT(privInline, "w7-r4-k1", legacyExtIssuer, workloadSubject, prov.AssertionAudience, "")
@@ -470,7 +502,7 @@ INSERT INTO kaname.federated_trusted_issuers (
 
 	// Use the original SQL column set, including the legacy writer's omission
 	// of trust_format. The migrated schema must default a new row to INLINE.
-	rbCredID := insertPreR4Inline("rollback-inline-key", pemInline)
+	rbCredID := insertPreR4Inline("rollback-inline-key", workloadSubject, pemInline, saID, ownerID)
 	var restoredFormat string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT trust_format FROM kaname.service_account_oauth_clients WHERE id=$1`, string(rbCredID)).Scan(&restoredFormat))
 	require.Equal(t, "INLINE", restoredFormat)

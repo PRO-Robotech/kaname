@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
@@ -134,6 +135,11 @@ SELECT u.invite_status = 'ACTIVE'
 					TrustEpoch:     iss.TrustEpoch,
 				}
 			} else {
+				// Idempotent replays return before apply, including concurrent replays
+				// resolved by the transaction's advisory lock.
+				if r.registrationDisabled {
+					return iamerr.Wrapf(iamerr.ErrFailedPrecondition, "new WORKLOAD identity provider registrations are disabled")
+				}
 				iss, pol, cerr := createIssuerWithInitialKeysTx(ctx, tx, req.Issuer, req.Policy, req.InitialKeys, req.ActorUserID)
 				if cerr != nil {
 					return cerr

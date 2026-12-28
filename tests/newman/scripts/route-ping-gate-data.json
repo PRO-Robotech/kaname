@@ -37,7 +37,7 @@
     "cmd/kaname/serve.go": "fc2fac0c962476f7024b6b2dc7e03959764b7cf18fd73dccc7a8adcb50170133",
     "go.mod": "1196ad17a07c3f7fc61bd29a4fdb97490edaeaf31eb2131a9fe879e01812b57c",
     "go.sum": "19ab1732c89b37ad7832559c3fe0cacdf4d184bfb64476665b3502756f021aaf",
-    "internal/restfront/front.go": "706b03d27cba1f791cfb6526089911341e5d01fc02642b5a96b3957cf91289cc",
+    "internal/restfront/front.go": "b8b82c9b4309f94e77aa3f8f0b7bdb850fbc7252a230302940048a5c4b741b0b",
     "internal/restfront/registration.go": "49723bab4a4500ec4f359dfbb80f6b64345041d819f66dcb0b9303008b537f9b",
     "pkg/api/kaname/cloud/iam/v1/access_binding_service.pb.gw.go": "62929f5f0cb137a25a747180f204d15d98f5acba84aa17747773752a690c021d",
     "pkg/api/kaname/cloud/iam/v1/access_key_service.pb.gw.go": "9e7e2493549ceae42b6ac2432dfedbd844e11fdf1396e8bcb7cf6d6dfb8eedbe",

@@ -323,6 +323,7 @@ var checkValueLanes = map[string]*checkTableLanes{
 	// Журнал аудита и раздельные квитанции внешних SIEM-приёмников — пишет служба.
 	"audit_outbox":                 nil,
 	"audit_outbox_sink_deliveries": nil,
+	"workload_siem_budget":         nil,
 	// Сохранённый bundle, его фаза и режим записи выводятся службой из принятой
 	// модели и каталога. Их контрольные значения не являются полями запроса.
 	"authority_bundle_handoff":         nil,

@@ -168,7 +168,8 @@ func clientTokenBuildConfig(cfg config.Config, issuer string, logger *slog.Logge
 		// обе точки.
 		Source: source,
 		// Флаг полосы RFC 8693 workload token exchange (Р4, kaname#1186).
-		WorkloadExchangeEnabled: cfg.AuthN.ClientToken.WorkloadFederationExchangeEnabled,
+		WorkloadExchangeEnabled:        cfg.AuthN.ClientToken.WorkloadFederationExchangeEnabled,
+		InlineIssuanceDisabledAccounts: cfg.AuthN.ClientToken.InlineIssuanceDisabledAccountList(),
 	}
 }
 

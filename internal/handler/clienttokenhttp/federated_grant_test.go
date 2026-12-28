@@ -53,6 +53,9 @@ func TestFederatedGrantIsServedByTheFederatedLane(t *testing.T) {
 		"утверждение обязано уйти в федеративную полосу")
 	require.Empty(t, s.verifier.seenRaw,
 		"полоса аутентификации клиента на этом виде выдачи не участвует вовсе")
+	require.True(t, s.issuer.seen.InlineFederated)
+	require.Equal(t, http.StatusOK, s.post(t, goodForm()).Code)
+	require.False(t, s.issuer.seen.InlineFederated)
 }
 
 // TestClientAssertionParamsAreNotAcceptedOnTheFederatedGrant — форму нельзя

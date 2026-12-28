@@ -204,11 +204,20 @@ func buildWorkloadOpsTasks(
 		if err != nil {
 			return nil, fmt.Errorf("workload ops: configure SIEM HTTP sink: %w", err)
 		}
+		store := auditdelivery.NewPGOutboxStore(pool)
+		setupCtx, cancel := context.WithTimeout(taskCtx, 30*time.Second)
+		defer cancel()
+		depth, reserve, err := store.EnsureSIEMBudget(setupCtx)
+		if err != nil {
+			return nil, fmt.Errorf("workload ops: initialize SIEM admission: %w", err)
+		}
 		shipper, err := auditdelivery.NewShipper(auditdelivery.ShipperConfig{
-			Store:     auditdelivery.NewPGOutboxStore(pool),
-			Sink:      sink,
-			BatchSize: opsCfg.AuditSIEMBatchSize,
-			Logger:    logger.With(slog.String("component", "audit_siem_shipper")),
+			Store:            store,
+			MaxOutboxDepth:   depth,
+			EmergencyReserve: reserve,
+			Sink:             sink,
+			BatchSize:        opsCfg.AuditSIEMBatchSize,
+			Logger:           logger.With(slog.String("component", "audit_siem_shipper")),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("workload ops: construct SIEM audit shipper: %w", err)

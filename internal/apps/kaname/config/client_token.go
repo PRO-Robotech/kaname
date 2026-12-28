@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/tokenpolicy"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"go.uber.org/multierr"
 )
 
@@ -87,6 +88,13 @@ type ClientTokenConfig struct {
 	// workload token exchange (Р4, kaname#1186). Управляет синхронно и
 	// маршрутизацией POST /iam/v1/token, и публикацией grant_type в discovery.
 	WorkloadFederationExchangeEnabled bool `mapstructure:"workload-federation-exchange-enabled"`
+
+	// WorkloadFederationRegistrationDisabled stops new WORKLOAD provider registrations
+	// through both IdentityProvider.Create and Account.Update.
+	WorkloadFederationRegistrationDisabled bool `mapstructure:"workload-federation-registration-disabled"`
+
+	// InlineFederationIssuanceDisabledAccounts lists the accounts that have moved off RFC 7523.
+	InlineFederationIssuanceDisabledAccounts string `mapstructure:"inline-federation-issuance-disabled-accounts"`
 }
 
 // CeremonyAssembled — собрана ли собственная церемония OAuth: включён
@@ -174,6 +182,10 @@ func (c ClientTokenConfig) AudienceList() []string {
 	return ParseCommaList(c.AllowedAudiences)
 }
 
+func (c ClientTokenConfig) InlineIssuanceDisabledAccountList() []string {
+	return ParseCommaList(c.InlineFederationIssuanceDisabledAccounts)
+}
+
 // Validate — страж старта токен-эндпоинта.
 //
 // Принимает настройку своей чеканки ПАРАМЕТРОМ, а не читает её из корня: две
@@ -218,6 +230,11 @@ func (c ClientTokenConfig) Validate(signing TokenSigningConfig, hostListenAddres
 		return nil
 	}
 	var errs error
+	for _, accountID := range c.InlineIssuanceDisabledAccountList() {
+		if !domain.IsAccountID(accountID) {
+			errs = multierr.Append(errs, fmt.Errorf("authn.client-token.inline-federation-issuance-disabled-accounts contains an invalid account ID %q", accountID))
+		}
+	}
 
 	// Эндпоинт живёт на УЖЕ ОБЪЯВЛЕННОЙ внешне досягаемой поверхности выдачи, а
 	// не заводит свою: вид выдачи задан формой запроса, а не нашим выбором

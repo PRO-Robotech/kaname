@@ -19,11 +19,11 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"sort"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1041,16 +1041,24 @@ func TestIdentityProvider_TestProbeCustomCAAndUnapprovedOrigin(t *testing.T) {
 		"issuer":   "https://idp.probe.internal",
 		"jwks_uri": "https://idp.probe.internal/jwks.json",
 	})
+	const samlEntityID = "urn:example:saml:idp"
+	const samlDescriptor = `<md:EntityDescriptor xmlns:md="` + samlMetadataNamespace + `" entityID="` + samlEntityID + `"/>`
 
 	// In-memory TLS HTTP server over buffered pipes (zero port binding).
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			if strings.HasSuffix(r.URL.Path, "jwks.json") {
+			switch r.URL.Path {
+			case "/valid-saml":
+				_, _ = io.WriteString(w, samlDescriptor)
+			case "/invalid-saml":
+				_, _ = io.WriteString(w, `not an XML EntityDescriptor`)
+			case "/jwks.json":
+				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write(jwksJSON)
-				return
+			default:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(discJSON)
 			}
-			_, _ = w.Write(discJSON)
 		}),
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{tlsCert}},
 		ReadHeaderTimeout: 5 * time.Second,
@@ -1061,6 +1069,7 @@ func TestIdentityProvider_TestProbeCustomCAAndUnapprovedOrigin(t *testing.T) {
 
 	rels := newFakeRelations()
 	rels.allow("user:"+testOwnerA, "v_update", "account:"+testAcctA)
+	rels.allow("user:"+testOwnerA, "v_get", "account:"+testAcctA)
 	store := newFakeIdPStore()
 	ops := newFakeOps()
 	store.ops = ops
@@ -1127,6 +1136,67 @@ func TestIdentityProvider_TestProbeCustomCAAndUnapprovedOrigin(t *testing.T) {
 	require.Equal(t, "JWKS_AND_SNAPSHOT_READY", resReady.GetKeysCheck().GetCode())
 	require.Equal(t, int32(1), resReady.GetKeysCheck().GetKeyCount())
 	require.Equal(t, "NOT_RUN", resReady.GetEndToEndCheck().GetStatus(), "confirmed snapshot must NOT mark endToEndCheck PASSED without real exchange and project call")
+
+	for _, tc := range []struct {
+		name, path, entityID, tls, metadata, keys string
+	}{
+		{"valid", "/valid-saml", samlEntityID, "PASSED", "PASSED", "NOT_RUN"},
+		{"invalid", "/invalid-saml", samlEntityID, "PASSED", "FAILED", "SKIPPED"},
+		{"wrong-entity", "/valid-saml", samlEntityID + ":wrong", "PASSED", "FAILED", "SKIPPED"},
+		{"unresolved-reference", "", samlEntityID, "NOT_APPLICABLE", "NOT_RUN", "NOT_RUN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := &iamv1.SamlIdentityProviderConfig{EntityId: tc.entityID}
+			req := &iamv1.CreateIdentityProviderRequest{
+				AccountId: testAcctA, Name: "saml-" + tc.name, Purpose: iamv1.IdentityProvider_HUMAN_LOGIN,
+				IdempotencyKey: "saml-" + tc.name, Config: &iamv1.CreateIdentityProviderRequest_Saml{Saml: config},
+			}
+			if tc.path == "" {
+				config.MetadataRef = "vault://saml/metadata"
+			} else {
+				config.MetadataUrl = "https://idp.probe.internal" + tc.path
+				req.TransportTrust = &iamv1.TransportTrust{Origins: []*iamv1.TransportTrustOrigin{{
+					Origin: "https://idp.probe.internal", Mode: iamv1.TransportTrustOrigin_CUSTOM_CA,
+					CaCertificatesPem: []string{caPEM},
+				}}}
+			}
+			ctx := userCtx(testOwnerA, "3", "s1")
+			op, err := h.Create(ctx, req)
+			require.NoError(t, err)
+			var provider iamv1.IdentityProvider
+			require.NoError(t, op.GetResponse().UnmarshalTo(&provider))
+			res, err := h.Test(ctx, &iamv1.TestIdentityProviderRequest{ProviderId: provider.GetId()})
+			require.NoError(t, err)
+			require.False(t, res.GetPassed())
+			require.Equal(t, tc.tls, res.GetTlsCheck().GetStatus())
+			require.Equal(t, tc.metadata, res.GetMetadataCheck().GetStatus())
+			require.Equal(t, tc.keys, res.GetKeysCheck().GetStatus())
+			require.Equal(t, "NOT_RUN", res.GetEndToEndCheck().GetStatus())
+
+			fresh, err := h.Get(ctx, &iamv1.GetIdentityProviderRequest{ProviderId: provider.GetId()})
+			require.NoError(t, err)
+			require.Equal(t, tc.metadata, fresh.GetLastTest().GetMetadataCheck().GetStatus())
+			require.Equal(t, tc.keys, fresh.GetLastTest().GetKeysCheck().GetStatus())
+		})
+	}
+}
+
+func TestSAMLMetadataMatchesEntity(t *testing.T) {
+	const entity = `<EntityDescriptor entityID="urn:example:idp"/>`
+	const group = `<EntitiesDescriptor xmlns="` + samlMetadataNamespace + `">`
+	for _, tc := range []struct {
+		name, metadata string
+		matches        bool
+	}{
+		{"nested group", group + `<EntitiesDescriptor>` + entity + `</EntitiesDescriptor></EntitiesDescriptor>`, true},
+		{"duplicate descriptor", group + entity + entity + `</EntitiesDescriptor>`, false},
+		{"wrong namespace", `<EntitiesDescriptor xmlns="urn:not-saml">` + entity + `</EntitiesDescriptor>`, false},
+		{"trailing invalid content", group + entity + `</EntitiesDescriptor><broken>`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.matches, samlMetadataMatchesEntity([]byte(tc.metadata), "urn:example:idp"))
+		})
+	}
 }
 
 type chanListener struct {

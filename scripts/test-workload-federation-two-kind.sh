@@ -356,7 +356,6 @@ KANAME_AUTHN__TOKEN_SIGNING__ALGORITHM=RS256
 KANAME_AUTHN__TOKEN_SIGNING__ALLOWED_ALGORITHMS=RS256
 KANAME_AUTHN__TOKEN_SIGNING__KEY_LIFETIME=2160h
 KANAME_AUTHN__CLIENT_TOKEN__ENABLED=true
-KANAME_AUTHN__CLIENT_TOKEN__WORKLOAD_FEDERATION_EXCHANGE_ENABLED=true
 KANAME_AUTHN__CLIENT_TOKEN__ALLOWED_AUDIENCES=https://kaname.local,registry.kaname.local
 KANAME_AUTHN__CLIENT_TOKEN__DEFAULT_AUDIENCE=https://kaname.local
 KANAME_AUTHN__CLIENT_TOKEN__TOKEN_TTL=25m
@@ -426,29 +425,43 @@ KANAME_INTERNALREST_UPSTREAM_MTLS_CAFILES=/pki/ca.crt
 KANAME_INTERNALREST_UPSTREAM_MTLS_SERVERNAME=localhost
 EOF
 
-KANAME_BOOTSTRAP_SA_PRIVATE_KEY_PEM="$(cat "$RUN/bootstrap-sa.key")" \
-docker run -d --name "$SVC_CONTAINER" --network kind \
-  --network-alias kaname --network-alias kaname.local --network-alias kaname.e2e.internal \
-  --memory 1280m --memory-swap 1280m \
-  --env-file "$ENV_FILE" \
-  -e KANAME_BOOTSTRAP_SA_PRIVATE_KEY_PEM \
-  -p 127.0.0.1::9090 \
-  -p 127.0.0.1::9091 \
-  -p 127.0.0.1::9095 \
-  -p 127.0.0.1::9096 \
-  -p 127.0.0.1::9097 \
-  -p 127.0.0.1::9098 \
-  -p 127.0.0.1::9099 \
-  -p 127.0.0.1::9100 \
-  -v "$BIN:/bin-kaname:ro" -v "$PKI:/pki:ro" \
-  --entrypoint "" "$ALPINE_IMAGE" \
-  /bin-kaname/kaname >/dev/null
+start_kaname() {
+  local exchange registration_disabled
+  case "$1" in
+    serving) exchange=true; registration_disabled=false ;;
+    compatible-stop) exchange=false; registration_disabled=true ;;
+    *) die "invalid federation profile" ;;
+  esac
+  KANAME_BOOTSTRAP_SA_PRIVATE_KEY_PEM="$(cat "$RUN/bootstrap-sa.key")" \
+  docker run -d --name "$SVC_CONTAINER" --network kind \
+    --network-alias kaname --network-alias kaname.local --network-alias kaname.e2e.internal \
+    --memory 1280m --memory-swap 1280m \
+    --env-file "$ENV_FILE" \
+    -e KANAME_BOOTSTRAP_SA_PRIVATE_KEY_PEM \
+    -e "KANAME_AUTHN__CLIENT_TOKEN__WORKLOAD_FEDERATION_EXCHANGE_ENABLED=$exchange" \
+    -e "KANAME_AUTHN__CLIENT_TOKEN__WORKLOAD_FEDERATION_REGISTRATION_DISABLED=$registration_disabled" \
+    -p "127.0.0.1:${PORT_9090:-}:9090" \
+    -p "127.0.0.1:${PORT_9091:-}:9091" \
+    -p "127.0.0.1:${PORT_9095:-}:9095" \
+    -p "127.0.0.1:${PORT_9096:-}:9096" \
+    -p "127.0.0.1:${PORT_9097:-}:9097" \
+    -p "127.0.0.1:${PORT_9098:-}:9098" \
+    -p "127.0.0.1:${PORT_9099:-}:9099" \
+    -p "127.0.0.1:${PORT_9100:-}:9100" \
+    -v "$BIN:/bin-kaname:ro" -v "$PKI:/pki:ro" \
+    --entrypoint "" "$ALPINE_IMAGE" \
+    /bin-kaname/kaname >/dev/null
+}
+
+start_kaname serving
 
 port_of() {
   docker port "$SVC_CONTAINER" "$1/tcp" | head -n 1 | awk -F: '{print $NF}'
 }
 
+PORT_9090="$(port_of 9090)"
 PORT_9091="$(port_of 9091)"
+PORT_9095="$(port_of 9095)"
 PORT_9096="$(port_of 9096)"
 PORT_9097="$(port_of 9097)"
 PORT_9098="$(port_of 9098)"
@@ -458,23 +471,38 @@ PG_PORT="$(docker port "$PG_CONTAINER" 5432/tcp | head -n 1 | awk -F: '{print $N
 [ -n "$PG_PORT" ] || die "failed to resolve mapped port for PostgreSQL"
 PG_HOST_DSN="postgresql://kaname:stand@127.0.0.1:$PG_PORT/kaname?sslmode=verify-full&sslrootcert=$PKI/ca.crt"
 
-say "Waiting for kaname listeners and JWKS readiness (9097->$PORT_9097, 9098->$PORT_9098)..."
-for i in $(seq 1 60); do
-  if [ "$(docker inspect -f '{{.State.Running}}' "$SVC_CONTAINER" 2>/dev/null || true)" != "true" ]; then
-    docker logs "$SVC_CONTAINER" 2>&1 | tail -n 50 >&2
-    die "kaname container exited prematurely during startup"
+capture_kaname_logs() {
+  local log_file="$RUN/kaname-$1.log"
+  docker logs "$SVC_CONTAINER" > "$log_file" 2>&1
+  if grep -Eq 'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|BEGIN [A-Z0-9 ]*PRIVATE KEY|Bearer [A-Za-z0-9._-]{16,}' "$log_file"; then
+    die "raw JWT, private key, or Bearer token detected in kaname container logs"
   fi
-  if curl -fsS --cacert "$PKI/ca.crt" --cert "$PKI/srv.crt" --key "$PKI/srv.key" \
-      "https://localhost:$PORT_9097/.well-known/kaname/jwks.json" >/dev/null 2>&1; then
-    say "kaname is ready (attempt $i)."
-    break
-  fi
-  [ "$i" -lt 60 ] || {
-    docker logs "$SVC_CONTAINER" 2>&1 | tail -n 50 >&2
-    die "kaname did not become ready within 60s"
-  }
-  sleep 1
-done
+}
+
+wait_for_kaname() {
+  local i
+  say "Waiting for kaname listeners and JWKS readiness (9097->$PORT_9097, 9098->$PORT_9098)..."
+  for i in $(seq 1 60); do
+    if [ "$(docker inspect -f '{{.State.Running}}' "$SVC_CONTAINER" 2>/dev/null || true)" != "true" ]; then
+      capture_kaname_logs failed-startup
+      tail -n 50 "$RUN/kaname-failed-startup.log" >&2
+      die "kaname container exited prematurely during startup"
+    fi
+    if curl -fsS --max-time 2 --cacert "$PKI/ca.crt" --cert "$PKI/srv.crt" --key "$PKI/srv.key" \
+        "https://localhost:$PORT_9097/.well-known/kaname/jwks.json" >/dev/null 2>&1 &&
+        curl -sS --max-time 2 --cacert "$PKI/ca.crt" \
+        "https://localhost:$PORT_9098/iam/v1/identityProviders" >/dev/null 2>&1; then
+      say "kaname is ready (attempt $i)."
+      return
+    fi
+    sleep 1
+  done
+  capture_kaname_logs failed-startup
+  tail -n 50 "$RUN/kaname-failed-startup.log" >&2
+  die "kaname did not become ready"
+}
+
+wait_for_kaname
 
 if [ "$MODE" = "up" ]; then
   say "Infrastructure is UP."
@@ -487,6 +515,31 @@ if [ "$MODE" = "up" ]; then
   say "  PostgreSQL TLS:    127.0.0.1:$PG_PORT (ca=$PKI/ca.crt)"
   exit 0
 fi
+
+switch_kaname_profile() {
+  local previous
+  case "$1" in
+    compatible-stop) previous=serving-before-stop ;;
+    serving) previous=compatible-stop ;;
+    *) die "invalid federation profile" ;;
+  esac
+  say "Restarting the same Kaname binary in $1 mode on the existing PostgreSQL schema..."
+  docker stop -t 10 "$SVC_CONTAINER" >/dev/null
+  capture_kaname_logs "$previous"
+  docker rm -v "$SVC_CONTAINER" >/dev/null
+  start_kaname "$1"
+  wait_for_kaname
+}
+
+PROFILE_SWITCH="$RUN/switch-kaname-profile"
+{
+  printf '#!/usr/bin/env bash\nset -euo pipefail\n'
+  declare -f say die start_kaname capture_kaname_logs wait_for_kaname switch_kaname_profile
+  printf 'switch_kaname_profile "$@"\n'
+} > "$PROFILE_SWITCH"
+chmod 700 "$PROFILE_SWITCH"
+export SVC_CONTAINER BIN PKI RUN ENV_FILE ALPINE_IMAGE
+export PORT_9090 PORT_9091 PORT_9095 PORT_9096 PORT_9097 PORT_9098 PORT_9099 PORT_9100
 
 say "Running e2e-driver (rotations=$ROTATIONS, rotation-timeout=$ROTATION_TIMEOUT)..."
 KANAME_E2E_PG_DSN="$PG_HOST_DSN" "$BIN/e2e-driver" \
@@ -506,12 +559,10 @@ KANAME_E2E_PG_DSN="$PG_HOST_DSN" "$BIN/e2e-driver" \
   --migrator-sha256 "$MIGRATOR_SHA256" \
   --kind-version "$KIND_VERSION" \
   --report-dir "$REPORT_DIR" \
+  --switch-kaname-profile "$PROFILE_SWITCH" \
   --rotations "$ROTATIONS" \
   --rotation-timeout "$ROTATION_TIMEOUT"
 
 say "Scanning kaname container logs for forbidden raw secrets..."
-docker logs "$SVC_CONTAINER" > "$RUN/kaname.log" 2>&1
-if grep -Eq 'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|BEGIN [A-Z0-9 ]*PRIVATE KEY|Bearer [A-Za-z0-9._-]{16,}' "$RUN/kaname.log"; then
-  die "raw JWT, private key, or Bearer token detected in kaname container logs"
-fi
+capture_kaname_logs serving-after-stop
 say "Log secret scan passed (0 matches). Sanitized reports written to $REPORT_DIR"

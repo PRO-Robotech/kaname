@@ -32,12 +32,19 @@ import (
 //	service_account_oauth_clients -> federated_subject_bindings /
 //	federation_subject_fences
 type WorkloadFederationRepo struct {
-	pool *pgxpool.Pool
+	pool                 *pgxpool.Pool
+	registrationDisabled bool
 }
 
 // NewWorkloadFederationRepo constructs the primary PostgreSQL R4 repository.
 func NewWorkloadFederationRepo(pool *pgxpool.Pool) *WorkloadFederationRepo {
 	return &WorkloadFederationRepo{pool: pool}
+}
+
+// WithRegistrationDisabled configures the shared administrative command path.
+func (r WorkloadFederationRepo) WithRegistrationDisabled(disabled bool) *WorkloadFederationRepo {
+	r.registrationDisabled = disabled
+	return &r
 }
 
 // CreateIssuerWithPolicy atomically registers an account-scoped external issuer,

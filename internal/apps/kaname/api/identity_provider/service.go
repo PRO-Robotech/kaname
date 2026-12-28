@@ -4,10 +4,12 @@
 package identity_provider
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -669,16 +671,15 @@ func (h *Handler) runProviderTest(ctx context.Context, det workloadfed.ExternalI
 				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "PREREQUISITE_FAILED"}
 			}
 		case workloadfed.HumanProtocolSAML:
+			summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "NOT_RUN", Code: "ISOLATED_TEST_NO_SESSION"}
 			if iss.SAMLConfig == nil {
 				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "SAML_CONFIG_MISSING"}
 				return summary
 			}
 			if iss.SAMLConfig.MetadataURL == "" {
 				summary.TLSCheck = workloadfed.CheckOutcome{Status: "NOT_APPLICABLE", Code: "LOCAL_METADATA_REF"}
-				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "METADATA_REF_CONFIGURED"}
-				summary.KeysCheck = workloadfed.CheckOutcome{Status: "NOT_APPLICABLE", Code: "SAML_LOCAL_METADATA"}
-				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "ISOLATED_TEST_NO_SESSION"}
-				summary.Passed = true
+				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "NOT_RUN", Code: "SAML_METADATA_REF_NOT_RESOLVED"}
+				summary.KeysCheck = workloadfed.CheckOutcome{Status: "NOT_RUN", Code: "SAML_METADATA_REF_NOT_RESOLVED"}
 				return summary
 			}
 			originPolicy, err := iss.TransportTrust.OriginPolicy(iss.SAMLConfig.MetadataURL)
@@ -686,7 +687,6 @@ func (h *Handler) runProviderTest(ctx context.Context, det workloadfed.ExternalI
 				summary.TLSCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "ORIGIN_NOT_APPROVED", Message: err.Error()}
 				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
 				summary.KeysCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
-				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
 				return summary
 			}
 			client, err := workloadfed.BuildOriginHTTPClient(originPolicy, 10*time.Second, h.probeDialContext)
@@ -694,7 +694,6 @@ func (h *Handler) runProviderTest(ctx context.Context, det workloadfed.ExternalI
 				summary.TLSCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "TLS_CONFIG_ERROR", Message: err.Error(), Origin: originPolicy.Origin}
 				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
 				summary.KeysCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
-				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
 				return summary
 			}
 			if tr, ok := client.Transport.(*http.Transport); ok {
@@ -710,25 +709,89 @@ func (h *Handler) runProviderTest(ctx context.Context, det workloadfed.ExternalI
 				summary.TLSCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "TLS_OR_NETWORK_ERROR", Message: derr.Error(), Origin: originPolicy.Origin, VerifiedCAThumbprintsSHA256: originPolicy.CACertificateThumbprintsSHA256}
 				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
 				summary.KeysCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
-				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "TLS_FAILED"}
 				return summary
 			}
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, workloadfed.MaxKeysetPayloadBytes+1))
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, workloadfed.MaxKeysetPayloadBytes+1))
 			_ = resp.Body.Close()
 			summary.TLSCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "TLS_VERIFIED", Origin: originPolicy.Origin, VerifiedCAThumbprintsSHA256: originPolicy.CACertificateThumbprintsSHA256}
-			if resp.StatusCode != http.StatusOK || len(body) == 0 || len(body) > workloadfed.MaxKeysetPayloadBytes || !strings.Contains(string(body), "EntityDescriptor") {
-				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "SAML_METADATA_INVALID", Message: fmt.Sprintf("HTTP %d or invalid EntityDescriptor", resp.StatusCode), Origin: originPolicy.Origin}
+			if resp.StatusCode != http.StatusOK || readErr != nil || len(body) > workloadfed.MaxKeysetPayloadBytes || !samlMetadataMatchesEntity(body, iss.SAMLConfig.EntityID) {
+				summary.MetadataCheck = workloadfed.CheckOutcome{Status: "FAILED", Code: "SAML_METADATA_INVALID", Message: fmt.Sprintf("HTTP %d or missing unique descriptor for configured entity ID", resp.StatusCode), Origin: originPolicy.Origin}
 				summary.KeysCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "METADATA_FAILED"}
-				summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "METADATA_FAILED"}
 				return summary
 			}
-			summary.MetadataCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "SAML_METADATA_VERIFIED", Origin: originPolicy.Origin}
-			summary.KeysCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "SAML_METADATA_LOADED", Origin: originPolicy.Origin}
-			summary.EndToEndCheck = workloadfed.CheckOutcome{Status: "SKIPPED", Code: "ISOLATED_TEST_NO_SESSION"}
-			summary.Passed = true
+			summary.MetadataCheck = workloadfed.CheckOutcome{Status: "PASSED", Code: "SAML_ENTITY_MATCHED", Origin: originPolicy.Origin}
+			summary.KeysCheck = workloadfed.CheckOutcome{Status: "NOT_RUN", Code: "SAML_SIGNING_KEYS_NOT_VERIFIED", Origin: originPolicy.Origin}
 		}
 	}
 	return summary
+}
+
+const samlMetadataNamespace = "urn:oasis:names:tc:SAML:2.0:metadata"
+
+type samlMetadataDescriptor struct {
+	XMLName    xml.Name
+	Attributes []xml.Attr               `xml:",any,attr"`
+	Entities   []samlMetadataDescriptor `xml:"urn:oasis:names:tc:SAML:2.0:metadata EntityDescriptor"`
+	Groups     []samlMetadataDescriptor `xml:"urn:oasis:names:tc:SAML:2.0:metadata EntitiesDescriptor"`
+}
+
+func (d samlMetadataDescriptor) countEntityMatches(entityID string) int {
+	if d.XMLName.Space != samlMetadataNamespace {
+		return 0
+	}
+	switch d.XMLName.Local {
+	case "EntityDescriptor":
+		var identifier string
+		var seenID bool
+		for _, attr := range d.Attributes {
+			if attr.Name != (xml.Name{Local: "entityID"}) {
+				continue
+			}
+			if seenID {
+				return 0
+			}
+			seenID, identifier = true, attr.Value
+		}
+		if identifier != "" && identifier == entityID {
+			return 1
+		}
+		return 0
+	case "EntitiesDescriptor":
+		matches := 0
+		for _, entity := range d.Entities {
+			matches += entity.countEntityMatches(entityID)
+		}
+		for _, group := range d.Groups {
+			matches += group.countEntityMatches(entityID)
+		}
+		return matches
+	default:
+		return 0
+	}
+}
+
+func samlMetadataMatchesEntity(body []byte, entityID string) bool {
+	decoder := xml.NewDecoder(bytes.NewReader(body))
+	var descriptor samlMetadataDescriptor
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			return descriptor.countEntityMatches(entityID) == 1
+		}
+		if err != nil {
+			return false
+		}
+		switch token := token.(type) {
+		case xml.StartElement:
+			if descriptor.XMLName.Local != "" || decoder.DecodeElement(&descriptor, &token) != nil {
+				return false
+			}
+		case xml.CharData:
+			if len(bytes.TrimSpace(token)) != 0 {
+				return false
+			}
+		}
+	}
 }
 
 func mapErr(err error) error {

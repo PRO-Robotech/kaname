@@ -107,6 +107,8 @@ type BuildConfig struct {
 	WorkloadExchangeEnabled bool
 	// WorkloadExchange — готовая полоса RFC 8693 (опциональна; nil = выключена).
 	WorkloadExchange clienttokenhttp.WorkloadExchangeLane
+	// InlineIssuanceDisabledAccounts names accounts that have completed migration from RFC 7523.
+	InlineIssuanceDisabledAccounts []string
 }
 
 // New собирает эндпоинт из уже готовых портов.
@@ -230,12 +232,13 @@ func Prepare(cfg BuildConfig, clients clientassertion.ClientResolver,
 		personalTokens = deadlinePersonalTokens{inner: personalTokens, timeout: cfg.PeerTimeout}
 	}
 	issue, err := client_token.New(client_token.Config{
-		AllowedAudiences:      cfg.AllowedAudiences,
-		DefaultAudience:       cfg.DefaultAudience,
-		TokenTTL:              cfg.TokenTTL,
-		Clock:                 cfg.Clock,
-		PersonalTokenAudience: cfg.PersonalTokenAudience,
-		PersonalTokens:        personalTokens,
+		AllowedAudiences:               cfg.AllowedAudiences,
+		DefaultAudience:                cfg.DefaultAudience,
+		TokenTTL:                       cfg.TokenTTL,
+		Clock:                          cfg.Clock,
+		PersonalTokenAudience:          cfg.PersonalTokenAudience,
+		PersonalTokens:                 personalTokens,
+		InlineIssuanceDisabledAccounts: cfg.InlineIssuanceDisabledAccounts,
 	},
 		signer, claims, cutoffs)
 	if err != nil {

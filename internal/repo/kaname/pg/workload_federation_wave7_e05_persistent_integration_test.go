@@ -459,6 +459,10 @@ SELECT id, event_type, tenant_account_id, created_at, event_payload
 
 	// Stop the receiver, accumulate the configured routine limit plus emergency
 	// events, then start a new process against the same WAL directory.
+	_, _, err = pgStore.EnsureSIEMBudget(ctx)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE kaname.workload_siem_budget SET max_depth=100, emergency_reserve=20`)
+	require.NoError(t, err)
 	outageStart := time.Now()
 	stopSink(sinkProc)
 	sinkProc = nil
@@ -468,6 +472,13 @@ SELECT id, event_type, tenant_account_id, created_at, event_payload
 		emitEvent("iam.workload_federation.token_exchanged", string(accA.ID), map[string]any{
 			"phase": "real_outage", "seq": i,
 		})
+	}
+	// Real writes (including an SQL-issued PROVIDER_REF credential) must
+	// roll back at the boundary, with no pending debt for a rejected write.
+	for _, evType := range []string{"iam.workload_federation.token_exchanged", "iam.sa_key.issued"} {
+		_, err = pool.Exec(ctx, `INSERT INTO kaname.audit_outbox(id, event_type, event_payload)
+        VALUES ('evt_1234567890123456789012', $1, '{"trust_format":"PROVIDER_REF"}')`, evType)
+		require.ErrorContains(t, err, "SQLSTATE 53000")
 	}
 	require.ErrorIs(t, shipper.AdmitEnqueue(80, "iam.workload_federation.token_exchanged"), auditdelivery.ErrOutboxReserveExhausted)
 	require.NoError(t, shipper.AdmitEnqueue(80, "iam.workload_federation.binding_revoked"))
@@ -509,6 +520,9 @@ SELECT id, event_type, tenant_account_id, created_at, event_payload
 	pendingFinal, err := pgStore.PendingCount(ctx)
 	require.NoError(t, err)
 	require.Zero(t, pendingFinal)
+	var budgetPending int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT pending FROM kaname.workload_siem_budget`).Scan(&budgetPending))
+	require.Zero(t, budgetPending)
 
 	// 6. Authoritative PG <-> Disk WAL reconciliation + computed logical_duplicates == 0!
 	finalStats := getStats()

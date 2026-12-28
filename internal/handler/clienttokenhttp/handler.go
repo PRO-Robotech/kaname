@@ -412,6 +412,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// (6) Выдача.
 	out, outcome, err := h.issuer.Issue(r.Context(), client_token.Input{
 		Client:            res.Client,
+		InlineFederated:   grantType == tokenpolicy.GrantTypeJWTBearer,
 		RequestedAudience: r.PostForm["audience"],
 		Scope:             strings.TrimSpace(r.PostForm.Get("scope")),
 		Confirmation:      confirmationFrom(r),
