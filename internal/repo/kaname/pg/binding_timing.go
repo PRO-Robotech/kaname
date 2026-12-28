@@ -290,6 +290,7 @@ func (b *bindingTimer) finish(err error) {
 	b.sample.Elapsed = now.Sub(b.started)
 	if err != nil {
 		b.sample.SkippedApply = false
+		b.sample.EmptyAccount = false
 	}
 	switch state := bindingAttemptState(err); state {
 	case "snapshot", "scope", "clock", "40001", "40P01":

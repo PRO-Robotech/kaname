@@ -2282,6 +2282,15 @@ jobs:
                                down-first/grouped/admission-first
                                down-first/plain
                                down-first/plain/admission-first
+                               sealed-source-blocks-every-down/binding-empty-account
+                               execution-debt-blocks-every-down/binding-empty-account
+                               down-first/grouped-211-to-208
+                               down-first/grouped-211-to-208/admission-first
+                               binding-empty-account-round-trips
+                               binding-empty-account-round-trips/plain-211-to-210
+                               binding-empty-account-round-trips/target-211-to-210
+                               binding-empty-account-round-trips/grouped-211-to-208
+                               binding-empty-account-round-trips/grouped-211-to-188
                                execution-debt-blocks-every-down/prior
                                execution-debt-blocks-every-down/owned
                                execution-debt-blocks-every-down/committed)
@@ -2530,6 +2539,11 @@ jobs:
                  TestBindingDependentProgressAfterRetryExhaustion
                  TestBindingPassDiagnosticsMatchPublishedAcknowledgement
                  TestBindingRegistrationCommitObserver
+                 TestBindingEmptyAccountMigrationReceiptAndRealWrite
+                 TestBindingEmptyAccountReceiptWaitAndTakeover
+                 TestBindingEmptyAccountRegisteredOwner TestBindingEmptyAccountFullTakeover
+                 TestBindingEmptyAccountExpiresWhileWaitingForReceipt
+                 TestBindingEmptyAccountFinalizeIsAtomicInSavepoint TestBindingEmptyAccountP8RepairsMissingTuple
                  TestBindingStageCleanupWriter TestBindingStageCleanupSavepoint
                  TestBindingStageCommandSpoolOrdinals TestBindingStageCommandSpoolAdvanceOnlyOnSuccess
                  TestBindingStageSpoolVerifierColumnGrants
@@ -2616,6 +2630,9 @@ jobs:
           done
           for mode in rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async selector-role root-waits; do
             grep -Fq -- "--- PASS: TestBindingRegistrationCommitObserver/$mode (" "$log"
+          done
+          for mode in up-between-rr-reads down-between-rr-reads real-write empty down re-up damaged; do
+            grep -Fq -- "--- PASS: TestBindingEmptyAccountMigrationReceiptAndRealWrite/$mode (" "$schema_log"
           done
           for mode in one-slot two-saturated-slots cancel-saturated-slots; do
             grep -Fq -- "--- PASS: TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks/$mode (" "$log"
@@ -2788,6 +2805,7 @@ jobs:
           for scope in project account; do
             require_subtests TestBindingDeltaCapabilityBudget "$scope" "$scope/exact" "$scope/one_row_short"
           done
+          require_subtests TestBindingDeltaCapabilityBudget empty-account empty-account/exact empty-account/one_row_short empty-account/one_read_short
           require_subtests TestBindingAccountCreateJournalContention table-share advisory-slot \
             advisory-slot/occupied advisory-slot/free
           require_subtests TestBindingInviteConfirmationProducer completed_activation rollback_and_retry \

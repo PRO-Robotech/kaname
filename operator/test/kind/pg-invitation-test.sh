@@ -128,8 +128,13 @@ expect_failure pg_invitation_down_busy /dev/stdin "$certificate_migration" <<< "
 expect_failure pg_invitation_down_busy /dev/stdin "$certificate_migration" <<< "${certificate_refusal%55P03)*}57014)"
 siem_migration="${pg_invitation_registration_siem}_registration_siem"
 provider_migration="${pg_invitation_provider_replacement}_provider_replacement_order"
+empty_account_migration="${pg_invitation_empty_account}_binding_empty_account"
+empty_account_error="Error: ERROR $empty_account_migration.sql: failed to run SQL migration:"
+pg_invitation_down_busy /dev/stdin "$empty_account_migration" forced <<< "$empty_account_error $busy_query $busy_cause"
+expect_failure pg_invitation_down_busy /dev/stdin "$empty_account_migration" forced <<< "$empty_account_error $certificate_query $certificate_cause"
 siem_error="Error: ERROR $siem_migration.sql: failed to run SQL migration:"
 provider_error="Error: ERROR $provider_migration.sql: failed to run SQL migration:"
+expect_failure pg_invitation_down_busy /dev/stdin "$empty_account_migration" forced <<< "$provider_error $busy_query $busy_cause"
 pg_invitation_down_busy /dev/stdin "$siem_migration" forced <<< "$siem_error $busy_query $busy_cause"
 pg_invitation_down_busy /dev/stdin "$provider_migration" forced <<< "$provider_error $busy_query $busy_cause"
 expect_failure pg_invitation_down_busy /dev/stdin "$siem_migration" forced <<< "$siem_error $certificate_query $certificate_cause"
@@ -184,6 +189,13 @@ while IFS='|' read -r relation statement; do
   pg_invitation_down_busy /dev/stdin "$operation_migration" released <<< "$refusal"
   expect_failure pg_invitation_down_busy /dev/stdin "$operation_migration" forced <<< "$refusal"
   expect_failure pg_operation_nowait_refusal /dev/stdin up <<< "$refusal"
+  refusal=${refusal/"$operation_error"/"$empty_account_error"}
+  case "$relation" in
+    operations|delivery_protocol|goose_db_version|operation_transfer_receipt)
+      pg_invitation_down_busy /dev/stdin "$empty_account_migration" released <<< "$refusal" ;;
+    *) expect_failure pg_invitation_down_busy /dev/stdin "$empty_account_migration" released <<< "$refusal" ;;
+  esac
+  expect_failure pg_invitation_down_busy /dev/stdin "$empty_account_migration" forced <<< "$refusal"
 done <<'LOCKS'
 operations|LOCK TABLE kaname.operations, kaname.delivery_protocol IN ACCESS EXCLUSIVE MODE NOWAIT;
 delivery_protocol|LOCK TABLE kaname.operations, kaname.delivery_protocol IN ACCESS EXCLUSIVE MODE NOWAIT;
@@ -193,6 +205,14 @@ operation_admissions|LOCK TABLE ONLY kaname.operation_admissions, ONLY kaname.re
 resource_mirror|LOCK TABLE ONLY kaname.operation_admissions, ONLY kaname.resource_mirror IN ACCESS EXCLUSIVE MODE NOWAIT;
 operation_live_instances|LOCK TABLE ONLY kaname.operation_live_instances IN EXCLUSIVE MODE NOWAIT;
 LOCKS
+empty_account_refusal=${operation_down_refusal/"$operation_error"/"$empty_account_error"}
+pg_invitation_down_busy /dev/stdin "$empty_account_migration" released <<< "$empty_account_error $busy_query $busy_cause"
+for wrong in "$operation_down_refusal" "${empty_account_refusal/55P03/57014}" \
+  "${empty_account_refusal/\"operations\"/\"resource_mirror\"}" "${operation_up_refusal/"$operation_error"/"$empty_account_error"}" \
+  "$empty_account_refusal"$'\n'"Error: connection lost" \
+  "$empty_account_error $busy_query $busy_cause"$'\n'"$empty_account_refusal"; do
+  expect_failure pg_invitation_down_busy /dev/stdin "$empty_account_migration" released <<< "$wrong"
+done
 pg_invitation_down_busy /dev/stdin "$operation_migration" released <<< "$operation_up_refusal"
 expect_failure pg_invitation_down_busy /dev/stdin "$operation_migration" released <<< \
   "$(operation_lock_error "$operation_down_lock" resource_mirror)"
@@ -208,6 +228,7 @@ dependency_authority_query=${busy_query/rollback authority protocol is busy/roll
 dependency_query=${dependency_authority_query//delivery_authority/delivery_dependencies}
 dependency_statement=${dependency_query%\":}
 dependency_refusal="$binding_account_error $dependency_query $dependency_cause"
+expect_failure pg_invitation_down_busy /dev/stdin "$empty_account_migration" released <<< "$empty_account_error $dependency_query $dependency_cause"
 pg_invitation_down_busy /dev/stdin "$binding_account_migration" released <<< "$dependency_refusal"
 pg_invitation_down_busy /dev/stdin "$binding_account_migration" released <<< "$binding_account_error $dependency_statement"'\n": '"$dependency_cause"
 pg_invitation_down_busy /dev/stdin "$binding_account_migration" released <<< "$binding_account_error $dependency_authority_query $dependency_cause"
@@ -439,7 +460,8 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
   pg_invitation_confirmation_catalog() {
     [[ $2 == pg_invitation_admin && ($1 == "$pg_invitation_binding_confirmation" ||
       $1 == "$pg_invitation_binding_certificate" || $1 == "$pg_invitation_operation" ||
-      $1 == "$pg_invitation_registration_siem" || $1 == "$pg_invitation_provider_replacement") ]] || return 1
+      $1 == "$pg_invitation_registration_siem" || $1 == "$pg_invitation_provider_replacement" ||
+      $1 == "$pg_invitation_empty_account") ]] || return 1
     if [[ $busy_released == true ]]; then
       [[ ${invitation_sql_deadline:-} == 1700000020000000 && $retry_confirmation_matches == true ]] || return 1
     fi
@@ -531,6 +553,41 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
     retry_suffix_matches=false
     check_down 1 "Invitation Down from=${pg_invitation_registration_siem: -6} to=${pg_invitation_operation: -6} stage=released failure=retry_state_unverified" 2 2
     test "$suffix_checks" = 4
+  )
+  (
+    down_migration=$empty_account_migration down_target=$pg_invitation_provider_replacement busy_target=$pg_invitation_provider_replacement
+    forced_error="$empty_account_error $busy_query $busy_cause"
+    down_error="$empty_account_error $busy_query $busy_cause"
+    original_oids=49000,49001 forced_oids=49000,49001 retry_oids=49000,49001 target_routines_absent=true
+    pg_invitation_empty_account_catalog() {
+      [[ $2 == pg_invitation_admin ]] || return 1
+      case "$1" in
+        "$pg_invitation_empty_account")
+          if [[ $busy_released == true ]]; then
+            [[ ${invitation_sql_deadline:-} == 1700000020000000 ]] || return 1
+            printf '%s\n' "$retry_oids"
+          elif (( call_count > 0 )); then
+            printf '%s\n' "$forced_oids"
+          else
+            printf '%s\n' "$original_oids"
+          fi ;;
+        "$pg_invitation_provider_replacement")
+          [[ ${invitation_sql_deadline:-} == 1700000020000000 && $target_routines_absent == true ]] ;;
+        *) return 1 ;;
+      esac
+    }
+    check_down 0 '' 3 2
+    down_error=$empty_account_refusal
+    check_down 0 '' 3 2
+    for changed_oids in 69000,49001 49000,69001; do
+      forced_oids=$changed_oids
+      check_down 1 '' 1 1
+      forced_oids=$original_oids retry_oids=$changed_oids
+      check_down 1 "Invitation Down from=${pg_invitation_empty_account: -6} to=${pg_invitation_provider_replacement: -6} stage=released failure=retry_state_unverified" 2 2
+      retry_oids=$original_oids
+    done
+    target_routines_absent=false
+    check_down 1 '' 3 2
   )
   retry_certificate_catalog='certificate-catalog'
   check_down 1 "Invitation Down from=${pg_invitation_operation: -6} to=${pg_invitation_binding_certificate: -6} stage=released failure=retry_state_unverified" 2 2
@@ -947,6 +1004,10 @@ siem_versions="$operation_versions"$'\n'"$pg_invitation_registration_siem"
 provider_versions="$siem_versions"$'\n'"$pg_invitation_provider_replacement"
 pg_invitation_verify_versions "$siem_versions"
 pg_invitation_verify_versions "$provider_versions"
+empty_account_versions="$provider_versions"$'\n'"$pg_invitation_empty_account"
+pg_invitation_verify_versions "$empty_account_versions"
+expect_failure pg_invitation_verify_versions "$siem_versions"$'\n'"$pg_invitation_empty_account"
+expect_failure pg_invitation_verify_versions "$empty_account_versions"$'\n'20261229000000
 expect_failure pg_invitation_verify_versions "$operation_versions"$'\n'"$pg_invitation_provider_replacement"
 expect_failure pg_invitation_verify_versions "$certificate_versions"$'\n'"$pg_invitation_registration_siem"
 expect_failure pg_invitation_verify_versions "$provider_versions"$'\n'20261229000000
@@ -977,7 +1038,7 @@ done
 expect_failure pg_invitation_verify_versions "$versions"$'\n'20261229000000
 
 (
-  original_versions=$provider_versions
+  original_versions=$empty_account_versions
   confirmation_snapshot='{"routines":{"authority_binding_stage_rebase_publication_v3":{"oid":10}}}'
   rolled_back_snapshot=$confirmation_snapshot
   certificate_snapshot=certificate-catalog prior_certificate=previous-certificate-catalog operation_snapshot=operation-catalog
@@ -1007,7 +1068,7 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261229000000
     local version=${migration%%_*} expected_snapshot='' expected_certificate=''
     if (( version >= pg_invitation_binding_confirmation )); then expected_snapshot=$confirmation_snapshot; fi
     case "$version" in
-      "$pg_invitation_operation"|"$pg_invitation_registration_siem"|"$pg_invitation_provider_replacement")
+      "$pg_invitation_operation"|"$pg_invitation_registration_siem"|"$pg_invitation_provider_replacement"|"$pg_invitation_empty_account")
         expected_certificate=$operation_snapshot ;;
       "$pg_invitation_binding_certificate") expected_certificate=$certificate_snapshot ;;
       "$pg_invitation_binding_confirmation") expected_certificate=$prior_certificate ;;
@@ -1020,7 +1081,7 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261229000000
     else
       [[ $busy_target == "$target" ]] || return
     fi
-    if [[ $version == "$pg_invitation_provider_replacement" ]]; then
+    if [[ $version == "$pg_invitation_provider_replacement" || $version == "$pg_invitation_empty_account" ]]; then
       [[ ${11} == "$expected_operation_target" ]] || return
     else
       [[ -z ${11} ]] || return
@@ -1043,7 +1104,7 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261229000000
   pg_invitation_confirmation_catalog() {
     [[ $2 == pg_invitation_admin ]] || return 1
     case "$1" in
-      "$pg_invitation_binding_certificate"|"$pg_invitation_binding_confirmation"|"$pg_invitation_operation"|"$pg_invitation_registration_siem")
+      "$pg_invitation_binding_certificate"|"$pg_invitation_binding_confirmation"|"$pg_invitation_operation"|"$pg_invitation_registration_siem"|"$pg_invitation_provider_replacement")
         printf '%s\n' "$confirmation_snapshot" ;;
       "$pg_invitation_binding_account") printf '%s\n' "$rolled_back_snapshot" ;;
       *) return 1 ;;
@@ -1052,7 +1113,7 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261229000000
   pg_invitation_certificate_catalog() {
     [[ $2 == pg_invitation_admin ]] || return 1
     case "$1" in
-      "$pg_invitation_operation"|"$pg_invitation_registration_siem") printf '%s\n' "$operation_snapshot" ;;
+      "$pg_invitation_operation"|"$pg_invitation_registration_siem"|"$pg_invitation_provider_replacement") printf '%s\n' "$operation_snapshot" ;;
       "$pg_invitation_binding_certificate") printf '%s\n' "$restored_207" ;;
       "$pg_invitation_binding_confirmation") printf '%s\n' "$restored_certificate" ;;
       *) return 1 ;;
@@ -1066,7 +1127,7 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261229000000
     pg_invitation_down_suffix "$current_versions" "$current_history" registration carrier role-catalog \
       "$pg_invitation_before" "$confirmation_snapshot" "$certificate_snapshot" "$prior_certificate" "$operation_snapshot"
   }
-  for head in "$binding_confirmation_versions" "$certificate_versions" "$operation_versions" "$siem_versions" "$provider_versions"; do
+  for head in "$binding_confirmation_versions" "$certificate_versions" "$operation_versions" "$siem_versions" "$provider_versions" "$empty_account_versions"; do
     run_down_suffix "$head"
     [[ $current_versions == "$role_output_versions" && $current_history == "$(jq -c '.[0:203]' <<< "$ledger")" ]]
   done
@@ -1082,7 +1143,7 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261229000000
       pg_role_output_down_bindings "$current_versions" "$current_history" registration carrier role-catalog
   }
   snapshot_names=(confirmation certificate previous-certificate operation)
-  for head in "$binding_confirmation_versions" "$certificate_versions" "$operation_versions" "$siem_versions" "$provider_versions"; do
+  for head in "$binding_confirmation_versions" "$certificate_versions" "$operation_versions" "$siem_versions" "$provider_versions" "$empty_account_versions"; do
     run_role_output_down "$head" "$confirmation_snapshot" "$certificate_snapshot" "$prior_certificate" "$operation_snapshot"
     head_count=$(wc -l <<< "$head")
     ((down_calls == head_count - 203))
@@ -1093,7 +1154,7 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261229000000
         required_snapshots=(0 1 2)
         printf '%s\n' 'I06 snapshots complete down_calls=4 migrations=203'
         ;;
-      208|209|210) required_snapshots=(0 1 2 3) ;;
+      208|209|210|211) required_snapshots=(0 1 2 3) ;;
       *) exit 1 ;;
     esac
     for missing in "${required_snapshots[@]}"; do
@@ -1291,7 +1352,7 @@ test_role_output_up() {
     case "$1" in
       "$pg_invitation_binding_confirmation") printf '%s\n' "$prior_certificate" ;;
       "$pg_invitation_binding_certificate") printf '%s\n' "$expected_certificate" ;;
-      "$pg_invitation_operation"|"$pg_invitation_registration_siem"|"$pg_invitation_provider_replacement")
+      "$pg_invitation_operation"|"$pg_invitation_registration_siem"|"$pg_invitation_provider_replacement"|"$pg_invitation_empty_account")
         printf '%s\n' "$expected_head" ;;
       *) return 1 ;;
     esac
@@ -1300,12 +1361,12 @@ test_role_output_up() {
     test_history=$role_output_history
     pg_invitation_up_binding_suffix "$1" "$role_output_history" registration carrier role-catalog
   }
-  for head in "$binding_confirmation_versions" "$certificate_versions" "$operation_versions" "$siem_versions" "$provider_versions"; do
+  for head in "$binding_confirmation_versions" "$certificate_versions" "$operation_versions" "$siem_versions" "$provider_versions" "$empty_account_versions"; do
     run_up_suffix "$head"
     case "${head##*$'\n'}" in
       "$pg_invitation_binding_confirmation") expected=$prior_certificate count=206 expected_207='' ;;
       "$pg_invitation_binding_certificate") expected=$revised_certificate count=207 expected_207=$revised_certificate ;;
-      "$pg_invitation_operation"|"$pg_invitation_registration_siem"|"$pg_invitation_provider_replacement")
+      "$pg_invitation_operation"|"$pg_invitation_registration_siem"|"$pg_invitation_provider_replacement"|"$pg_invitation_empty_account")
         expected=$operation_certificate count=207 expected_207=$revised_certificate ;;
     esac
     [[ $transition_history == "$(jq -c --argjson count "$count" '.[0:$count]' <<< "$ledger")" &&
@@ -1320,6 +1381,43 @@ test_role_output_up() {
   expect_failure pg_invitation_certificate_catalog_at_head "$pg_invitation_operation" "$transition_certificate" pg_invitation_admin
   ledger=$(jq -c '.[202].id += 1000' <<< "$ledger")
   expect_failure run_up_suffix "$certificate_versions"
+)
+
+(
+  # Check the catalog query's contract and both lookup paths without a server.
+  # shellcheck disable=SC2329 # Called by the catalog verifier.
+  empty_account_reader() {
+    [[ $1 == "$target_database" ]] || return 1
+    if [[ $2 == *'SELECT count(*)=0'*"proname IN ('authority_binding_verify_empty_account_v1','authority_binding_finalize_empty_account_v1')"* ]]; then
+      printf '%s\n' "$absent"
+      return
+    fi
+    [[ $2 == *"('$pg_invitation_empty_account_verify_signature','$pg_invitation_empty_account_verify_body',true)"* &&
+      $2 == *"('$pg_invitation_empty_account_finalize_signature','$pg_invitation_empty_account_finalize_body',false)"* &&
+      $2 == *"to_regprocedure(expected.signature)"* &&
+      $2 == *"owner.rolname='kaname_migrator'"* &&
+      $2 == *'p.prosecdef=expected.definer'*'pg_get_function_result(p.oid)'*'=expected.body'* &&
+      $2 == *"p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']"* &&
+      $2 == *'count(*) FILTER (WHERE a.grantee=0)=1'*'a.grantee IN (0,owner.oid)'*'aclexplode('* &&
+      $2 == *"has_function_privilege(owner.rolname,p.oid,'EXECUTE')"* &&
+      $2 == *"'EXECUTE WITH GRANT OPTION'"*"'kaname_runtime','kaname_role_writer'"*'HAVING count(*)=2'* ]] || return
+    printf '%s\n' "$oids"
+  }
+  target_database=source oids=40120,40124
+  test "$(pg_invitation_empty_account_catalog "$pg_invitation_empty_account" empty_account_reader source)" = 40120,40124
+  target_database=restored oids=90021,90050
+  test "$(pg_invitation_empty_account_catalog "$pg_invitation_empty_account" empty_account_reader restored)" = 90021,90050
+  for oids in '' 90021 90021,90021 90021,0 90021,90050,90060 $'90021\n90050'; do
+    expect_failure pg_invitation_empty_account_catalog "$pg_invitation_empty_account" empty_account_reader restored
+  done
+  absent=t
+  pg_invitation_empty_account_catalog "$pg_invitation_provider_replacement" empty_account_reader restored
+  absent=f
+  expect_failure pg_invitation_empty_account_catalog "$pg_invitation_provider_replacement" empty_account_reader restored
+  pg_invitation_empty_account_recreated 40120,40124 90021,90050
+  for oids in 40120,90050 90021,40124 40120,40124; do
+    expect_failure pg_invitation_empty_account_recreated 40120,40124 "$oids"
+  done
 )
 
 role_output_catalog='{
@@ -1345,7 +1443,7 @@ pg_invitation_role_output_catalog_matches "$pg_invitation_role_output" <<< "$rol
 pg_invitation_role_output_catalog_matches "$pg_invitation_operation" <<< "$role_output_catalog"
 siem_role_output_catalog=$(jq -c '._authority_output_guards_v1.body =
   "85e56df8fd1d36ce3288a36df4bd12fcb647c4dde108244b810e5c5ce4006b9c"' <<< "$role_output_catalog")
-for version in "$pg_invitation_registration_siem" "$pg_invitation_provider_replacement"; do
+for version in "$pg_invitation_registration_siem" "$pg_invitation_provider_replacement" "$pg_invitation_empty_account"; do
   pg_invitation_role_output_catalog_matches "$version" <<< "$siem_role_output_catalog"
   expect_failure pg_invitation_role_output_catalog_matches "$version" <<< "$role_output_catalog"
 done
@@ -1632,6 +1730,10 @@ cp "$phase_fixture/operation" "$phase_fixture/registration-siem"
 printf '100644 blob %040d\t20261228044329_registration_siem.sql\n' 8 >> "$phase_fixture/registration-siem"
 cp "$phase_fixture/registration-siem" "$phase_fixture/provider-replacement"
 printf '100644 blob %040d\t20261228044332_provider_replacement_order.sql\n' 9 >> "$phase_fixture/provider-replacement"
+cp "$phase_fixture/provider-replacement" "$phase_fixture/empty-account"
+printf '100644 blob %040d\t20261228044335_binding_empty_account.sql\n' 10 >> "$phase_fixture/empty-account"
+sed '210d' "$phase_fixture/empty-account" > "$phase_fixture/without-provider-replacement"
+sed '211s/binding_empty_account/other/' "$phase_fixture/empty-account" > "$phase_fixture/wrong-empty-account"
 sed '209d' "$phase_fixture/provider-replacement" > "$phase_fixture/without-registration-siem"
 sed '210s/provider_replacement_order/other/' "$phase_fixture/provider-replacement" > "$phase_fixture/wrong-provider-replacement"
 sed '202d' "$phase_fixture/operation" > "$phase_fixture/without-retention"
@@ -1729,6 +1831,7 @@ binding_certificate = b"20261228044323"
 future = b"20261228044326"
 registration_siem = b"20261228044329"
 provider_replacement = b"20261228044332"
+empty_account = b"20261228044335"
 
 def invitation_markers(schema):
     return [line("cnpg", phase, verdict["invitation_fields"](phase, schema)) for phase in required]
@@ -1789,6 +1892,7 @@ check("cnpg", "invitation-upgrade", later, True, "operation")
 for version, manifest, total, span, predecessor in (
     (registration_siem, "registration-siem", b"209", b"43", b"208"),
     (provider_replacement, "provider-replacement", b"210", b"44", b"209,208"),
+    (empty_account, "empty-account", b"211", b"45", b"210,209,208"),
 ):
     records = invitation_markers(version)
     check_phase_counts("cnpg", "invitation-upgrade", records, manifest)
@@ -1808,6 +1912,19 @@ check("cnpg", "invitation-upgrade", [row.replace(b",208,209,210", b",208,210") f
       False, "provider-replacement")
 check("cnpg", "invitation-upgrade", [row.replace(b"down_migrations=210,209,208,", b"down_migrations=210,208,") for row in final],
       False, "provider-replacement")
+
+latest = invitation_markers(empty_account)
+check("cnpg", "invitation-upgrade", final, False, "empty-account")
+check("cnpg", "invitation-upgrade", latest, False, "provider-replacement")
+check("cnpg", "invitation-upgrade", latest, False, "without-provider-replacement")
+check("cnpg", "invitation-upgrade", latest, False, "wrong-empty-account")
+assert b"migrations=198,199,200,201,202,203,204,205,206,207,208,209,210,211" in latest[2].split()
+assert b"down_migrations=211,210,209,208,207,206,205,204,203,202,201,200,199,198" in latest[2].split()
+for field in (b"binding_empty_account_version=20261228044335", b"binding_empty_account_acl=true",
+              b"binding_empty_account_removed=true", b"binding_empty_account_restored=true"):
+    assert sum(record.split().count(field) for record in latest) == 1
+    for replacement in (b"", field + b" " + field, field + b"_invalid"):
+        check("cnpg", "invitation-upgrade", [row.replace(field, replacement) for row in latest], False, "empty-account")
 
 check("cnpg", "invitation-upgrade", markers, False, "retention")
 check("cnpg", "invitation-upgrade", retained, False, "operation")
@@ -1886,6 +2003,14 @@ check("cnpg", "role-output-upgrade", [final_role], True, "provider-replacement")
 check("cnpg", "role-output-upgrade", [operation_marker], False, "provider-replacement")
 for field in verdict["OPERATION_DOWN"]:
     check("cnpg", "role-output-upgrade", [final_role.replace(field, b"")], False, "provider-replacement")
+
+latest_role = line("cnpg", role_phase, role_fields + (b"schema_version=" + empty_account,)
+                   + verdict["OPERATION_DOWN"] + verdict["EMPTY_ACCOUNT_DOWN_UP"])
+check("cnpg", "role-output-upgrade", [latest_role], True, "empty-account")
+check("cnpg", "role-output-upgrade", [final_role], False, "empty-account")
+check("cnpg", "role-output-upgrade", [latest_role], False, "provider-replacement")
+for field in (b"binding_empty_account_removed=true", b"binding_empty_account_restored=true"):
+    check("cnpg", "role-output-upgrade", [latest_role.replace(field, b"")], False, "empty-account")
 
 check("cnpg", "role-output-upgrade", [operation_marker], False, "without-binding-certificate")
 check("cnpg", "role-output-upgrade", [operation_marker], False, "without-binding-confirmation")
@@ -1995,6 +2120,22 @@ operation_mixed = mixed + [complete_mixed[-1].replace(b"schema_version=" + bindi
 check("cnpg", "mixed-version", operation_mixed, True, "operation")
 check("cnpg", "mixed-version", operation_mixed, False, "binding-certificate")
 check("cnpg", "mixed-version", complete_mixed, False, "binding-confirmation")
+
+latest_mixed_fields = (
+    b"binding_empty_account_acl=true", b"empty_account_previous_only_v3_ack=true",
+    b"empty_account_upgrade_v4_ack=true", b"empty_account_rollback_v3_ack=true",
+    b"empty_account_restored_v4_ack=true", b"empty_account_receipts_preserved=true",
+)
+latest_mixed = complete_mixed[-1].replace(b"schema_version=" + binding_certificate, b"schema_version=" + empty_account)
+latest_mixed = latest_mixed.rstrip(b"\n") + b" " + b" ".join(latest_mixed_fields) + b"\n"
+check_phase_counts("cnpg", "mixed-version", mixed + [latest_mixed], "empty-account")
+check("cnpg", "mixed-version", complete_mixed, False, "empty-account")
+check("cnpg", "mixed-version", mixed + [latest_mixed.replace(b"schema_version=" + empty_account,
+      b"schema_version=" + binding_certificate)], False, "binding-certificate")
+for field in latest_mixed_fields:
+    for replacement in (b"", field + b" " + field, field.replace(b"=true", b"=false")):
+        check("cnpg", "mixed-version", mixed + [latest_mixed.replace(field, replacement)], False, "empty-account",
+              phase_control=f"unexpected empty account confirmation {replacement!r}")
 for observed, changed in (
     (b"schema_version=20261228044323", b"schema_version=20261228044320"),
     (b" v3_ack=true v4_ack=true", b" v2_ack=true v3_ack=true"),

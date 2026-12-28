@@ -535,6 +535,9 @@ pg_restore_verify_application() (
       printf 'Fresh-cluster logical restore role output catalog differs at schema %s\n' "$shared_schema" >&2
       return 1
     fi
+    if (( shared_schema == pg_invitation_empty_account )); then
+      pg_invitation_empty_account_catalog "$shared_schema" pg_invitation_restore_admin >/dev/null
+    fi
     if (( shared_schema >= pg_invitation_registration_siem )); then
       pg_invitation_operation_suffix_catalog_matches "$shared_schema" pg_invitation_restore_admin fresh
     fi
@@ -613,6 +616,7 @@ pg_verify_restore() {
   assert_kind_context
   local original suffix database run confirmation_catalog restored_confirmation_catalog invitation_database
   local shared_schema certificate_catalog restored_certificate_catalog source_role_outputs suffix_reference=''
+  local source_empty_account_oids='' empty_account_fields=''
   original=$(kn get kanameinstallation/kaname --ignore-not-found -o name)
   [[ -z $original ]]
   IFS= read -r run < "$work/pg-external-run"
@@ -623,6 +627,9 @@ pg_verify_restore() {
   confirmation_catalog=$(pg_invitation_confirmation_catalog "$shared_schema" pg_admin)
   certificate_catalog=$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)
   source_role_outputs=$(pg_invitation_role_output_catalog pg_admin)
+  if (( shared_schema == pg_invitation_empty_account )); then
+    source_empty_account_oids=$(pg_invitation_empty_account_catalog "$shared_schema" pg_admin)
+  fi
   pg_invitation_role_output_catalog_matches "$shared_schema" <<< "$source_role_outputs"
   if (( shared_schema >= pg_invitation_registration_siem )); then
     pg_invitation_operation_suffix_catalog_matches "$shared_schema" pg_admin capture
@@ -636,6 +643,9 @@ pg_verify_restore() {
   pg_restore_assert_state kaname
   pg_restore_sql kaname "$(pg_restore_identity_sql)" | cmp -s "$work/pg-external-identity" -
   pg_restore_assert_isolation kaname
+  if [[ -n $source_empty_account_oids ]]; then
+    test "$(pg_invitation_empty_account_catalog "$shared_schema" pg_restore_sql kaname)" = "$source_empty_account_oids"
+  fi
   stamp 'Physical restore preserved PostgreSQL owners, grants, data, migration history and object identities'
   pg_restore_verify_application kaname Physical "kaname-recovery-$suffix"
 
@@ -649,6 +659,9 @@ pg_verify_restore() {
       all(to_entries[]; .key as $name | .value != $source[0][$name])
     ' >/dev/null
   pg_restore_assert_isolation "$database"
+  if [[ -n $source_empty_account_oids ]]; then
+    pg_invitation_empty_account_catalog "$shared_schema" pg_restore_sql "$database" >/dev/null
+  fi
   stamp 'Logical pg_dump/pg_restore preserved PostgreSQL owners, grants, data and migration history with new object identities'
   pg_restore_verify_application "$database" Logical "kaname-logical-recovery-$suffix"
 
@@ -675,6 +688,9 @@ pg_verify_restore() {
 
   k -n kaname-external-db exec deployment/postgres -c postgres -- \
     pg_ctl -D /tmp/kaname-pg-fresh -m fast -w stop
+  if [[ -n $source_empty_account_oids ]]; then
+    empty_account_fields=' binding_empty_account_acl=true'
+  fi
   stamp 'All three restored installations started with the original wrapping keys and the retained source was unchanged'
-  stamp "C07 Kind external account create restore revision=$revision method=fresh-cluster-logical migration=20261228044317 schema_version=$shared_schema new_role_oids=true imported=1 native=1 source_unchanged=true v4_ack=true"
+  stamp "C07 Kind external account create restore revision=$revision method=fresh-cluster-logical migration=20261228044317 schema_version=$shared_schema new_role_oids=true imported=1 native=1 source_unchanged=true v4_ack=true$empty_account_fields"
 }

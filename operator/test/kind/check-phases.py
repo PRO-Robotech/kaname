@@ -76,6 +76,14 @@ BINDING_ACCOUNT_CERTIFICATE = b"20261228044323"
 OPERATION_EXECUTION = b"20261228044326"
 REGISTRATION_SIEM = b"20261228044329"
 PROVIDER_REPLACEMENT_ORDER = b"20261228044332"
+BINDING_EMPTY_ACCOUNT = b"20261228044335"
+EMPTY_ACCOUNT_ACL = (b"binding_empty_account_acl=true",)
+EMPTY_ACCOUNT_MIXED = (
+    b"empty_account_previous_only_v3_ack=true", b"empty_account_upgrade_v4_ack=true",
+    b"empty_account_rollback_v3_ack=true", b"empty_account_restored_v4_ack=true",
+    b"empty_account_receipts_preserved=true",
+)
+EMPTY_ACCOUNT_DOWN_UP = (b"binding_empty_account_removed=true", b"binding_empty_account_restored=true")
 OPERATION_PREVIOUS = b"operation_previous=55dafcca1a18c479a860c0d2fa57b46316733ff0"
 OPERATION_UP = (
     OPERATION_PREVIOUS, b"operation_canceled=57014", b"operation_same_process=2",
@@ -96,6 +104,7 @@ INVITATION_SCHEMAS = {
     OPERATION_EXECUTION: (b"208", b"42"),
     REGISTRATION_SIEM: (b"209", b"43"),
     PROVIDER_REPLACEMENT_ORDER: (b"210", b"44"),
+    BINDING_EMPTY_ACCOUNT: (b"211", b"45"),
 }
 INVITATION_FIELDS = {
     INVITATION_ROLLBACK: (
@@ -156,6 +165,8 @@ def invitation_fields(phase, schema=None):
             fields += (b"binding_certificate_version=" + BINDING_ACCOUNT_CERTIFICATE,)
         if schema >= OPERATION_EXECUTION:
             fields += OPERATION_UP
+        if schema == BINDING_EMPTY_ACCOUNT:
+            fields += (b"binding_empty_account_version=" + schema, *EMPTY_ACCOUNT_ACL)
         return fields + (b"schema_version=" + schema, b"migrations=" + total, b"suite_migrations=" + span)
     if phase == INVITATION_DOWN_UP:
         total, _ = INVITATION_SCHEMAS[schema]
@@ -170,6 +181,8 @@ def invitation_fields(phase, schema=None):
             fields += (b"binding_certificate_reverted=true", b"binding_certificate_restored=true")
         if schema >= OPERATION_EXECUTION:
             fields += OPERATION_DOWN
+        if schema == BINDING_EMPTY_ACCOUNT:
+            fields += EMPTY_ACCOUNT_DOWN_UP
         return fields + (
             b"schema_version=" + schema, b"migrations=" + b",".join(counts),
             b"down_migrations=" + b",".join(reversed(counts)),
@@ -238,6 +251,8 @@ def main():
         required = (*required, LIVE_WRITER)
     if action == "role-output-upgrade" and schema < INVITATION_ROLE_OUTPUT:
         raise SystemExit("The role output upgrade requires migration 20261228044311")
+    empty_account_acl = EMPTY_ACCOUNT_ACL if schema == BINDING_EMPTY_ACCOUNT else ()
+    empty_account_mixed = EMPTY_ACCOUNT_MIXED if schema == BINDING_EMPTY_ACCOUNT else ()
     transitions = Counter((phase, method) for phase in required for method in expected_methods(profile, phase))
     seen = Counter()
     ordered = required if action in ("invitation-upgrade", "legacy-upgrade") else ()
@@ -277,11 +292,14 @@ def main():
                 expected_role = ROLE_OUTPUT_FIELDS + (b"schema_version=" + schema,)
                 if schema >= OPERATION_EXECUTION:
                     expected_role += OPERATION_DOWN
+                if schema == BINDING_EMPTY_ACCOUNT:
+                    expected_role += EMPTY_ACCOUNT_DOWN_UP
                 if Counter(fields) != Counter(expected_role):
                     unexpected += 1
                     continue
             if phase == ACCOUNT_CREATE_RESTORE and tuple(fields) != (
-                    *ACCOUNT_CREATE_RESTORE_FIELDS[:2], b"schema_version=" + schema, *ACCOUNT_CREATE_RESTORE_FIELDS[2:]):
+                    *ACCOUNT_CREATE_RESTORE_FIELDS[:2], b"schema_version=" + schema,
+                    *ACCOUNT_CREATE_RESTORE_FIELDS[2:], *empty_account_acl):
                 unexpected += 1
                 continue
             if action == "mixed-version":
@@ -292,7 +310,8 @@ def main():
                     unexpected += 1
                     continue
                 if phase == ACCOUNT_CREATE_MIXED and tuple(fields) != (
-                        previous[0], ACCOUNT_CREATE_MIXED_FIELDS[0], b"schema_version=" + schema, *ACCOUNT_CREATE_MIXED_FIELDS[1:]):
+                        previous[0], ACCOUNT_CREATE_MIXED_FIELDS[0], b"schema_version=" + schema,
+                        *ACCOUNT_CREATE_MIXED_FIELDS[1:], *empty_account_acl, *empty_account_mixed):
                     unexpected += 1
                     continue
                 mixed_previous = previous[0]

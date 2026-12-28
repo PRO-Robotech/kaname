@@ -421,6 +421,21 @@ class BindingCohortTest(unittest.TestCase):
             with self.subTest(phase=key), self.assertRaises(ValueError):
                 cohort.comparison(inputs, trial.validate_trial_diagnostics)
 
+    def test_empty_account_requires_a_committed_local_receipt_without_commands(self):
+        def sample():
+            return evidence()[2]["trials"][1]["receipts"][1]["attempts"][-1] | {"empty_account": True}
+
+        cohort.attempt_timing(sample(), defaultdict(list), Counter(), Counter(), measured=True)
+        for change in (lambda a: a.update(empty_account=False), lambda a: a.update(empty_account=1),
+                       lambda a: a.update(path="global"), lambda a: a.update(conflict="clock"),
+                       lambda a: a["staged"].update(rr_command_spool_ns=0),
+                       lambda a: a["apply_phases"].pop("receipt_ns"),
+                       lambda a: a["apply_phases"].update(execute_commands_ns=1)):
+            attempt = sample()
+            change(attempt)
+            with self.assertRaisesRegex(ValueError, "empty account receipt"):
+                cohort.attempt_timing(attempt, defaultdict(list), Counter(), Counter(), measured=True)
+
     def test_project_verifier_requires_a_known_version_and_global_writer(self):
         def validate(path, version, *, guard=True):
             attempt = evidence()[2]["trials"][1]["receipts"][1]["attempts"][-1]

@@ -9,6 +9,8 @@ source "$fixtures/pg-project-reader.sh"
 source "$fixtures/pg-signing-retirement.sh"
 # shellcheck source=operator/test/kind/pg-mixed-account-create.sh
 source "$fixtures/pg-mixed-account-create.sh"
+# shellcheck source=operator/test/kind/pg-mixed-account-binding.sh
+source "$fixtures/pg-mixed-account-binding.sh"
 
 readonly pg_mixed_authority_key=$((0x41555448)) pg_mixed_migration_key=$((0x4d494752))
 
@@ -280,6 +282,8 @@ pg_verify_mixed_version() (
   local signing_start=$SECONDS signing_active signing_previous signing_current signing_early
   local delivery_generation='' active_delivery='' first_current_revision recovery_before endpoint account_creates
   local previous_register current_register expected_readers selector_emails shared_schema certificate_catalog
+  local empty_account_oids='' empty_account_fields='' account_grants account_binding
+  local account_run previous_account_ack upgrade_account_ack rollback_account_ack restored_account_ack
   local init_holder auth_holder next_holder first_initializer next_key managed=false
   local artifact="${RUNNER_TEMP:?}/kaname-previous-product"
   local -a pair mixed_lock_pids=()
@@ -319,7 +323,18 @@ pg_verify_mixed_version() (
   pg_active_register_fixtures "$run"
   pg_mixed_account_create_boundary "$shared_schema" >/dev/null
   certificate_catalog=$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)
+  if (( shared_schema == pg_invitation_empty_account )); then
+    empty_account_oids=$(pg_invitation_empty_account_catalog "$shared_schema" pg_admin)
+  fi
   pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" v3 "$run" previous_only
+  if [[ -n $empty_account_oids ]]; then
+    account_grants=$(pg_wait 75 'the registered owner binding to materialize' pg_mixed_account_binding_grants "$run")
+    account_binding=$(jq -er '.binding' <<< "$account_grants")
+    # Keep the same fixture across all four homogeneous rollouts. Mixed
+    # workers stay free to race for the project's independent ACK checks.
+    previous_account_ack=$(pg_mixed_account_binding_read "$uid" "$previous_image" "$previous_sha" \
+      "$previous_id" "$account_binding" 0 previous_only)
+  fi
   pg_wait 30 'pending work from the previous release' pg_active_stage "$run" 900
   pending=$(pg_active_pending pg_admin)
   endpoint=$(pg_mixed_ready_pod "$uid" "$previous_image" | jq -er '.items[0].metadata.name')
@@ -418,6 +433,10 @@ pg_verify_mixed_version() (
   pg_wait 75 'the previous API pods to shut down after upgrade' pg_mixed_image_retired "$uid" "$previous_image"
   pg_mixed_account_create_preserved "$account_creates"
   pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" v4 "$previous_register" upgrade
+  if [[ -n $empty_account_oids ]]; then
+    upgrade_account_ack=$(pg_mixed_account_binding_read "$uid" "$product_image" "$revision" \
+      "$current_id" "$account_binding" "$(jq -er '.generation' <<< "$previous_account_ack")" upgrade)
+  fi
   if [[ $managed == true ]]; then
     pg_mixed_active_delivery "$active_delivery"
   elif [[ -n $delivery_generation ]]; then
@@ -433,6 +452,7 @@ pg_verify_mixed_version() (
   stamp 'The current release consumed the previous release recovery requests after its last pod exited'
   pg_admin 'SET ROLE kaname_migrator; ALTER SCHEMA kind_aa_fixture RENAME TO kind_aa_fixture_upgrade;' >/dev/null
 
+  account_run=$run
   run=$(openssl rand -hex 6)
   pg_active_register_fixtures "$run"
   pg_wait 30 'pending current work before rollback' pg_active_stage "$run" 900
@@ -452,6 +472,12 @@ pg_verify_mixed_version() (
   pg_recovery_cleanup pg_admin
   stamp 'The previous release consumed the current release recovery requests after rollback'
   pg_mixed_single_revision_reader "$uid" "$previous_image" "$previous_sha" "$previous_id" v3 "$current_register" rollback
+  if [[ -n $empty_account_oids ]]; then
+    rollback_account_ack=$(pg_mixed_account_binding_read "$uid" "$previous_image" "$previous_sha" \
+      "$previous_id" "$account_binding" "$(jq -er '.generation' <<< "$upgrade_account_ack")" rollback)
+    pg_mixed_account_binding_preserved "$account_run" "$account_grants" \
+      "$previous_account_ack" "$upgrade_account_ack" "$rollback_account_ack"
+  fi
   pg_verify_logins
   test "$(pg_mixed_database_identity)" = "$before"
   if [[ $managed == true ]]; then
@@ -466,6 +492,12 @@ pg_verify_mixed_version() (
   pg_wait 75 'the previous API pods to shut down after restoration' pg_mixed_image_retired "$uid" "$previous_image"
   pg_mixed_account_create_preserved "$account_creates"
   pg_mixed_single_revision_reader "$uid" "$product_image" "$revision" "$current_id" v4 "$previous_register" restored
+  if [[ -n $empty_account_oids ]]; then
+    restored_account_ack=$(pg_mixed_account_binding_read "$uid" "$product_image" "$revision" \
+      "$current_id" "$account_binding" "$(jq -er '.generation' <<< "$rollback_account_ack")" restored)
+    pg_mixed_account_binding_preserved "$account_run" "$account_grants" \
+      "$previous_account_ack" "$upgrade_account_ack" "$rollback_account_ack" "$restored_account_ack"
+  fi
   stamp 'Both mixed-version Account.Create results retained their account generations and protected owner grants through upgrade, rollback and restoration'
   pg_active_recovered pg_admin
   test "$(pg_admin 'SELECT verified FROM kind_aa_fixture_upgrade.recovered;')" = t
@@ -479,5 +511,10 @@ pg_verify_mixed_version() (
   pg_verify_migrations
   assert_no_installation_jobs "$uid"
   test "$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)" = "$certificate_catalog"
-  stamp "C08 Kind cnpg mixed Account.Create revision=$revision previous=$previous_sha migration=20261228044317 schema_version=$shared_schema ready=2 committed=2 upgrade=2 rollback=2 restored=2 previous_only_v3_ack=true v3_ack=true v4_ack=true upgrade_v4_ack=true rollback_v3_ack=true restored_v4_ack=true"
+  if [[ -n $empty_account_oids ]]; then
+    test "$(pg_invitation_empty_account_catalog "$shared_schema" pg_admin)" = "$empty_account_oids"
+    empty_account_fields=' binding_empty_account_acl=true empty_account_previous_only_v3_ack=true empty_account_upgrade_v4_ack=true'
+    empty_account_fields+=' empty_account_rollback_v3_ack=true empty_account_restored_v4_ack=true empty_account_receipts_preserved=true'
+  fi
+  stamp "C08 Kind cnpg mixed Account.Create revision=$revision previous=$previous_sha migration=20261228044317 schema_version=$shared_schema ready=2 committed=2 upgrade=2 rollback=2 restored=2 previous_only_v3_ack=true v3_ack=true v4_ack=true upgrade_v4_ack=true rollback_v3_ack=true restored_v4_ack=true$empty_account_fields"
 )

@@ -35,9 +35,15 @@ WITH period AS (
     SELECT *,(
         CASE WHEN jsonb_typeof(entry)='object' THEN
             entry - ARRAY['path','conflict','failure','elapsed_ns','lock_wait_ns','lock_hold_ns',
-                          'apply_ns','skipped_apply','staged','staged_reached','apply_phases','apply_reached','project_verifier'] = '{}'::jsonb
+                          'apply_ns','skipped_apply','staged','staged_reached','apply_phases','apply_reached','project_verifier','empty_account'] = '{}'::jsonb
         ELSE false END
         AND path IN ('accounts','global','legacy','snapshot')
+        AND (NOT entry ? 'empty_account' OR (
+             entry->'empty_account'='true'::jsonb AND path='accounts' AND terminal
+             AND NOT entry ?| ARRAY['skipped_apply','conflict','failure']
+             AND entry ? 'staged_reached' AND staged ? 'writer_prepare_ns' AND NOT staged ? 'rr_command_spool_ns'
+             AND apply_phases ?& ARRAY['receipt_ns','commit_ns'] AND NOT apply_phases ? 'rollback_ns'
+             AND apply_phases->'execute_commands_ns'='0'::jsonb) IS TRUE)
         AND (NOT entry ? 'project_verifier' OR (
              path='global' AND entry->'project_verifier' IN ('"v2"'::jsonb,'"v3"'::jsonb,'"v4"'::jsonb)
              AND staged ? 'epoch_guard_ns') IS TRUE)

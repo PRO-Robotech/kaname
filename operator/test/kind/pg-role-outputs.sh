@@ -42,6 +42,9 @@ pg_role_output_observe_up() {
     head_certificate=$(pg_invitation_certificate_catalog_at_head "$schema" \
       "${transition_certificate:-$transition_certificate_previous}" pg_invitation_admin) || return
   fi
+  if (( schema == pg_invitation_empty_account )); then
+    pg_invitation_empty_account_catalog "$schema" pg_invitation_admin >/dev/null || return
+  fi
   if (( schema >= pg_invitation_operation )); then
     if [[ -z $suffix_reference ]]; then
       pg_invitation_operation_suffix_catalog_matches "$schema" pg_invitation_admin capture || return
@@ -156,6 +159,7 @@ pg_verify_role_output_upgrade() (
   local transition_history transition_confirmation transition_certificate_previous transition_certificate
   local first_confirmation first_certificate_198 first_certificate_199 first_head_certificate
   local operation_protocol='' head_certificate='' suffix_reference=''
+  local first_empty_account_oids='' empty_account_fields=''
   local old_id new_id mixed_old mixed_new old_peer new_peer old_process new_process old_port new_port
   local rollback_image=$product_image rollback_sha=$revision rollback_image_id operation_down_fields=''
   local original_email original_resource pod port
@@ -260,6 +264,9 @@ pg_verify_role_output_upgrade() (
   first_certificate_198=$transition_certificate_previous
   first_certificate_199=$transition_certificate
   first_head_certificate=$head_certificate
+  if (( schema == pg_invitation_empty_account )); then
+    first_empty_account_oids=$(pg_invitation_empty_account_catalog "$schema" pg_invitation_admin)
+  fi
   new_id=$(kn get "kanameinstallation/$pg_invitation_name" -o 'jsonpath={.status.image}')
   [[ -n $old_id && -n $new_id && $old_id != "$new_id" ]]
   rollback_image_id=$new_id
@@ -343,7 +350,13 @@ pg_verify_role_output_upgrade() (
     test "$(pg_invitation_operation_protocol false)" = "$operation_protocol"
     pg_role_output_installation_preserved "$latest_history" "$reapplied_catalog" false
   fi
+  if (( schema == pg_invitation_empty_account )); then
+    local restored_empty_account_oids
+    restored_empty_account_oids=$(pg_invitation_empty_account_catalog "$schema" pg_invitation_admin)
+    pg_invitation_empty_account_recreated "$first_empty_account_oids" "$restored_empty_account_oids"
+    empty_account_fields=' binding_empty_account_removed=true binding_empty_account_restored=true'
+  fi
   assert_no_installation_jobs "$invitation_uid"
   kn delete "kanameinstallation/$pg_invitation_name" --timeout=2m >/dev/null
-  stamp "I04 Kind cnpg role output rollout revision=$revision previous=$old_sha schema_version=$schema transition=202,203,202,203 pre_commit_ready=200 canceled_ready=200 committed_ready=503 committed_live=200 committed_endpoint=false restored_ready=200 same_process=true mixed_ready=2 busy=55P03 role_create=true role_update=true peer_read=true catalog_ledger_debt_preserved=true$operation_down_fields"
+  stamp "I04 Kind cnpg role output rollout revision=$revision previous=$old_sha schema_version=$schema transition=202,203,202,203 pre_commit_ready=200 canceled_ready=200 committed_ready=503 committed_live=200 committed_endpoint=false restored_ready=200 same_process=true mixed_ready=2 busy=55P03 role_create=true role_update=true peer_read=true catalog_ledger_debt_preserved=true$operation_down_fields$empty_account_fields"
 )

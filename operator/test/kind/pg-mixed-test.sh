@@ -230,7 +230,8 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
       *'version_id=20261228044317'*'count(*)=207 AND max(version_id)=20261228044323'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*|\
       *'version_id=20261228044317'*'count(*)=208 AND max(version_id)=20261228044326'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*|\
       *'version_id=20261228044317'*'count(*)=209 AND max(version_id)=20261228044329'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*|\
-      *'version_id=20261228044317'*'count(*)=210 AND max(version_id)=20261228044332'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*)
+      *'version_id=20261228044317'*'count(*)=210 AND max(version_id)=20261228044332'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*|\
+      *'version_id=20261228044317'*'count(*)=211 AND max(version_id)=20261228044335'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*)
         printf '%s\n' "$schema_result" ;;
       *"a.name=f.name"*"u.email='kind-0123456789abcdef@kaname.example.test'"*"b.role_id='rol72122ce96bfec66e2'"*'HAVING count(*)=2'*)
         printf '%s\n' "$account_result" ;;
@@ -262,10 +263,10 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
   expect_failure pg_mixed_account_create_pair previous previous "$run" "$schema"
   expect_failure pg_mixed_account_create_pair current previous "$run" "$schema"
   expect_failure pg_mixed_account_create_boundary 20261228044320
-  for supported in 20261228044326 20261228044329 20261228044332; do
+  for supported in 20261228044326 20261228044329 20261228044332 20261228044335; do
     test "$(pg_mixed_account_create_boundary "$supported")" = "$schema_result"
   done
-  expect_failure pg_mixed_account_create_boundary 20261228044335
+  expect_failure pg_mixed_account_create_boundary 20261228044336
   schema_result=''
   expect_failure pg_mixed_account_create_pair previous current "$run" "$schema"
   schema_result='100:100:'
@@ -279,6 +280,21 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
   expect_failure pg_mixed_account_create_pair previous current "$run" "$schema"
   account_result=$(jq -c '.current.keys[3]="other-binding"' <<< "$durable")
   expect_failure pg_mixed_account_create_preserved "$receipt"
+)
+
+(
+  # shellcheck source=operator/test/kind/previous-image.sh
+  source "$fixtures/previous-image.sh"
+  reader_result=$(printf '%s\n' TestBindingDeltaCapabilityBudget{,/project{,/exact,/one_row_short},/account{,/exact,/one_row_short}} \
+    TestBindingInviteConfirmationMigrationErrors{,/missing-internal-function,/execute-revoked} '' |
+    jq -Rc '{Package:"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg",Action:"pass"} + if length>0 then {Test:.} else {} end')
+  previous_reader_result <<< "$reader_result"
+  expect_failure previous_reader_result </dev/null
+  expect_failure previous_reader_result <<< "$(tail -n +2 <<< "$reader_result")"
+  expect_failure previous_reader_result <<< "$(sed '1s/"pass"/"skip"/' <<< "$reader_result")"
+  expect_failure previous_reader_result <<< "$(sed '1s/"pass"/"fail"/' <<< "$reader_result")"
+  expect_failure previous_reader_result <<< "$reader_result"$'\n'"$reader_result"
+  expect_failure previous_reader_result <<< "${reader_result/kaname\/pg/kaname\/other}"
 )
 
 # Exercise the artifact verifier with the real embedded migration manifest.
@@ -552,3 +568,87 @@ Project ACK group=1 submitted_elapsed_ns=73000000000 observed_elapsed_ns=7500000
   expect_failure pg_mixed_single_revision_reader fixture kaname:current revision image-id v4 0123456789ab upgrade
 )
 printf 'Project queue ACK controls passed for v2/v3, v3/v4, rollout and restore\n'
+
+(
+  run=0123456789ab
+  binding=acb0123456789abcdef0
+  grant_state='{"binding":"acb0123456789abcdef0","account":"account","owner":"owner",
+    "emitted":[{"relation":"owner"}],"members":[{"verification_status":"ACTIVE"}]}'
+  pods=$(jq -c --argjson db "$db_checked" '
+    .items[1] as $pod | .items=([$pod,$pod] | .[0].metadata.uid="first" |
+      .[1].metadata={name:"peer",uid:"second"} |
+      map(.status.initContainerStatuses=$db.items[0].status.initContainerStatuses))
+  ' <<< "$ready_pair")
+  endpoints='{"items":[{"endpoints":[{"targetRef":{"name":"current"},"conditions":{"ready":true}},
+    {"targetRef":{"name":"peer"},"conditions":{"ready":true}}]}]}'
+
+  clock=$(mktemp -d)
+  trap 'rm -rf -- "$clock"' EXIT
+  pg_project_clock_ns() { cat "$clock/now"; }
+  sleep() { return 1; }
+  request_ticket=12
+  observed_at=1000000
+  seen_xmin=47
+  ack_xmin=47
+  read_result='{"status":"converged","requested":"12","first_generation":"12","generation":"13","worker":"current",
+    "claimed_at":"2026-12-26T10:10:10Z","completed_at":"2026-12-26T10:10:11Z","elapsed_ns":1,
+    "epoch_guard_ns":0,"receipt_ns":1,"commit_ns":0,"empty_account":"fast"}'
+  pg_admin() {
+    case "$1" in
+      *"b.role_id='rol72122ce96bfec66e2'"*"u.email='aa-$run-queue@kaname.example.test'"*'kaname.relation_fact'*)
+        printf '%s\n' "$grant_state" ;;
+      *'UPDATE ONLY kaname.binding_reconcile_work'*"w.binding_id='$binding'"*'RETURNING requested'*)
+        printf '%s\n' "$request_ticket" ;;
+      *'c.xmin=o.xmin'*'NOT o.recovered'*"a->>'path'='accounts'"*"a->'empty_account'='true'::jsonb"*'o.attempts->-1'*"c.binding_id='$binding'"*'BETWEEN c.first_generation AND c.generation'*)
+        printf '%s\n' "$observed_at" > "$clock/now"
+        if [[ $seen_xmin == "$ack_xmin" ]]; then
+          printf '%s\n' "$read_result"
+        else
+          printf '%s\n' '{"status":"invalid"}'
+        fi ;;
+      *) return 1 ;;
+    esac
+  }
+  printf '0\n' > "$clock/now"
+  grants=$(pg_mixed_account_binding_grants "$run")
+  account_ack=$(pg_mixed_account_binding_read fixture kaname:current revision image-id "$binding" 11 upgrade 2> "$clock/log")
+  test "$(cat "$clock/log")" = 'Account binding ACK phase=upgrade requested=12 generation=13 path=fast submitted_elapsed_ns=0 confirmed_elapsed_ns=1000000'
+  pg_mixed_account_binding_preserved "$run" "$grants" "$account_ack"
+  original_read=$read_result
+  original_grants=$grant_state
+  for mutation in '.worker="private-worker"' '.first_generation="13"' '.generation="11"' '.requested="14"' \
+    '.generation="013"' '.empty_account="legacy"' '.empty_account="invalid"' \
+    'del(.receipt_ns)' '.commit_ns=null' '.epoch_guard_ns=-1' '.elapsed_ns="0"'; do
+    read_result=$(jq -c "$mutation" <<< "$original_read")
+    expect_failure pg_mixed_account_binding_read fixture kaname:current revision image-id "$binding" 11 upgrade
+  done
+  read_result=$original_read
+  expect_failure pg_mixed_account_binding_read fixture kaname:current revision image-id "$binding" 12 upgrade
+  expect_failure pg_mixed_account_binding_read fixture kaname:current revision image-id "$binding" 11 rollback
+  read_result=$(jq -c '.empty_account="legacy"' <<< "$original_read")
+  pg_mixed_account_binding_read fixture kaname:current revision image-id "$binding" 11 rollback >/dev/null 2>&1
+  expect_failure pg_mixed_account_binding_read fixture kaname:current revision image-id "$binding" 11 restored
+  read_result=$original_read
+
+  seen_xmin=48
+  expect_failure pg_mixed_account_binding_read fixture kaname:current revision image-id "$binding" 11 upgrade
+  seen_xmin=$ack_xmin
+  printf '0\n' > "$clock/now"
+  observed_at=75000000000
+  pg_mixed_account_binding_read fixture kaname:current revision image-id "$binding" 11 restored >/dev/null 2>&1
+  printf '0\n' > "$clock/now"
+  observed_at=75000000001
+  expect_failure pg_mixed_account_binding_read fixture kaname:current revision image-id "$binding" 11 restored
+  observed_at=1000000
+
+  read_result=$(jq -c '.commit_ns=2' <<< "$original_read")
+  expect_failure pg_mixed_account_binding_preserved "$run" "$grants" "$account_ack"
+  read_result=$original_read
+  grant_state=$(jq -c '.emitted[0].relation="unexpected"' <<< "$original_grants")
+  expect_failure pg_mixed_account_binding_preserved "$run" "$grants" "$account_ack"
+  grant_state=$original_grants
+
+  pods=$(jq -c '.items[1].metadata.uid="first"' <<< "$pods")
+  expect_failure pg_mixed_account_binding_read fixture kaname:current revision image-id "$binding" 11 upgrade
+)
+printf 'Account binding ACK identity, timing and preservation controls passed\n'

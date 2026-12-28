@@ -101,7 +101,8 @@ verify_invitation_suffix() {
     NR==208 && $2!="20261228044326_operation_execution.sql" {exit 1}
     NR==209 && $2!="20261228044329_registration_siem.sql" {exit 1}
     NR==210 && $2!="20261228044332_provider_replacement_order.sql" {exit 1}
-    END {if (NR<201 || NR>210) exit 1}
+    NR==211 && $2!="20261228044335_binding_empty_account.sql" {exit 1}
+    END {if (NR<201 || NR>211) exit 1}
   ' "$1"
 }
 
@@ -114,6 +115,35 @@ invitation_migration_head() {
   printf '%s\n' "${last%%_*}"
 }
 
+# Exercise the pinned reader itself before trusting the mixed-version result.
+# A successful Go invocation with an empty or skipped selection is insufficient.
+previous_reader_result() {
+  jq -se '
+    [ "TestBindingDeltaCapabilityBudget", "TestBindingDeltaCapabilityBudget/project",
+      "TestBindingDeltaCapabilityBudget/project/exact", "TestBindingDeltaCapabilityBudget/project/one_row_short",
+      "TestBindingDeltaCapabilityBudget/account", "TestBindingDeltaCapabilityBudget/account/exact",
+      "TestBindingDeltaCapabilityBudget/account/one_row_short", "TestBindingInviteConfirmationMigrationErrors",
+      "TestBindingInviteConfirmationMigrationErrors/missing-internal-function",
+      "TestBindingInviteConfirmationMigrationErrors/execute-revoked" ] as $required
+    | all(.[]; .Package == "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+           and .Action != "skip" and .Action != "fail")
+      and ([.[] | select(.Action=="pass" and .Test!=null) | .Test] | sort) == ($required | sort)
+      and ([.[] | select(.Action=="pass" and .Test==null)] | length) == 1
+  ' >/dev/null
+}
+
+verify_previous_reader() {
+  local previous=$1
+  if ! KANAME_REQUIRE_INTEGRATION=1 GOWORK=off go -C "$previous" test -mod=readonly -count=1 -timeout=6m -json \
+      -run '^Test(BindingDeltaCapabilityBudget|BindingInviteConfirmationMigrationErrors)$' ./internal/repo/kaname/pg |
+      previous_reader_result; then
+    printf 'C08 previous reader budget or verifier check failed\n' >&2
+    return 1
+  fi
+  test -z "$(git -C "$previous" status --porcelain)" || return 1
+  printf 'C08 previous reader budget and verifier confirmed\n'
+}
+
 build_previous() {
   local previous=$1 previous_sha=$2 image="kaname:$2" id
   [[ $previous_sha =~ ^[a-f0-9]{40}$ && $previous_sha != "$GITHUB_SHA" ]]
@@ -121,6 +151,9 @@ build_previous() {
   test -z "$(git -C "$previous" status --porcelain)"
   mkdir -p "$artifact"
   verify_migration_pair "$previous" "$previous_sha" "$artifact/previous-migrations.txt" "$artifact/migrations.txt"
+  if [[ $mode == compatible ]]; then
+    verify_previous_reader "$previous" || return 1
+  fi
   docker build --platform linux/amd64 -f "$previous/Dockerfile" --tag "$image" \
     --build-arg "OCI_IMAGE_REVISION=$previous_sha" \
     --build-arg "OCI_IMAGE_VERSION=ci-$previous_sha" "$previous"

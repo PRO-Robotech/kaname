@@ -31,6 +31,15 @@ pg_operation_nowait_refusal() {
   [[ ${diagnostic#"$prefix"} =~ $suffix ]] || return 1
   statement=${BASH_REMATCH[1]%'\n'}
   relation=${BASH_REMATCH[2]}
+  # The single 211 rollback cannot emit locks for admissions or live instances.
+  if [[ $migration == "${pg_invitation_empty_account:-}_binding_empty_account" ]]; then
+    [[ $direction == down ]] || return 1
+    case "$relation" in
+      operations|delivery_protocol) [[ $statement != 'LOCK TABLE ONLY '* ]] || return 1 ;;
+      goose_db_version|operation_transfer_receipt) ;;
+      *) return 1 ;;
+    esac
+  fi
   # Match the exact pre-DDL LOCK and the relation mentioned in its error.
   case "$direction:$statement" in
     'up:LOCK TABLE ONLY kaname.operations, ONLY kaname.delivery_protocol IN ACCESS EXCLUSIVE MODE NOWAIT;'|\

@@ -26,6 +26,7 @@ head -n 205 "$temp/current" > "$temp/binding-account"
 head -n 206 "$temp/current" > "$temp/binding-confirmation"
 head -n 207 "$temp/current" > "$temp/binding-certificate"
 head -n 208 "$temp/current" > "$temp/operation"
+head -n 210 "$temp/current" > "$temp/provider"
 for head in carrier retention role-output binding-full binding-account binding-confirmation binding-certificate operation; do
   compare_migrations "$temp/old" "$temp/$head"
 done
@@ -128,7 +129,12 @@ done
 cp "$temp/operation" "$temp/new-suffix"
 printf '100644 blob %040d\t20261228044329_registration_siem.sql\n' 8 >> "$temp/new-suffix"
 printf '100644 blob %040d\t20261228044332_provider_replacement_order.sql\n' 9 >> "$temp/new-suffix"
+printf '100644 blob %040d\t20261228044335_binding_empty_account.sql\n' 10 >> "$temp/new-suffix"
 sed '209d' "$temp/new-suffix" > "$temp/skipped-siem"
+sed '210d' "$temp/new-suffix" > "$temp/skipped-provider"
+sed '211s/binding_empty_account/other/' "$temp/new-suffix" > "$temp/renamed-empty-account"
+sed '211s/blob [0-9a-f]*/blob 123/' "$temp/new-suffix" > "$temp/malformed-empty-account"
+sed '211s/100644 blob/120000 blob/' "$temp/new-suffix" > "$temp/non-regular-empty-account"
 sed '209s/registration_siem/other/' "$temp/new-suffix" > "$temp/renamed-siem"
 sed '210s/provider_replacement_order/other/' "$temp/new-suffix" > "$temp/renamed-provider"
 sed '210s/blob [0-9a-f]*/blob 123/' "$temp/new-suffix" > "$temp/malformed-provider"
@@ -138,8 +144,10 @@ for mode in invitation role-output operation; do
     role-output) predecessor="$temp/retention" ;;
     operation) predecessor="$temp/binding-certificate" ;;
   esac
+  compare_migrations "$predecessor" "$temp/provider"
   compare_migrations "$predecessor" "$temp/new-suffix"
-  for bad in skipped-siem renamed-siem renamed-provider malformed-provider; do
+  for bad in skipped-siem renamed-siem skipped-provider renamed-provider malformed-provider \
+    renamed-empty-account malformed-empty-account non-regular-empty-account; do
     reject_pair "$predecessor" "$temp/$bad" "$mode-$bad"
   done
 done
@@ -147,6 +155,7 @@ done
 mode=compatible
 compare_migrations "$temp/new-suffix" "$temp/new-suffix"
 reject_pair "$temp/operation" "$temp/new-suffix" mixed-old-schema
+reject_pair "$temp/provider" "$temp/new-suffix" mixed-provider-only-schema
 sed '210s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/new-suffix" > "$temp/mixed-provider-drift"
 reject_pair "$temp/mixed-provider-drift" "$temp/new-suffix" mixed-provider-content-drift
 
@@ -162,19 +171,19 @@ reject_upgrade() {
 }
 
 release=$(cat "$temp/current")
-write_s26_report 65c18ba 158 52 20261223170000 20261228044332 931 > "$temp/report-158"
-write_s26_report a8482f5 166 44 20261228044050 20261228044332 931 > "$temp/report-166"
+write_s26_report 65c18ba 158 53 20261223170000 20261228044335 932 > "$temp/report-158"
+write_s26_report a8482f5 166 45 20261228044050 20261228044335 932 > "$temp/report-166"
 cat "$temp/report-158" "$temp/report-166" > "$temp/paired.log"
 cp "$temp/paired.log" "$temp/log"
 verify_active_active_upgrade "$temp/log" "$release"
 
-for invalid in operation carrier retention role-output binding-full binding-account binding-confirmation binding-certificate \
+for invalid in operation provider carrier retention role-output binding-full binding-account binding-confirmation binding-certificate \
   skipped-carrier skipped-retention skipped-role-output skipped-binding-account skipped-binding-confirmation \
   skipped-binding-certificate wrong-certificate-version unexpected-later; do
   reject_upgrade "$(cat "$temp/$invalid")" "manifest-$invalid"
 done
 # Keep the total size fixed while changing each baseline boundary in isolation.
-for boundary in 158 159 166 167 199 208 209 210; do
+for boundary in 158 159 166 167 199 208 209 210 211; do
   manifest=$(sed "${boundary}s/_[a-z_]*\.sql/_wrong.sql/" "$temp/current")
   reject_upgrade "$manifest" "manifest-boundary-$boundary"
 done
@@ -206,10 +215,10 @@ reject_upgrade "$release" stale-and-current-observations
 for change in \
   '1s/65c18ba/a8482f5/' '2s/a8482f5/65c18ba/' \
   '1s/(158 installed)/(166 installed)/' '2s/(166 installed)/(158 installed)/' \
-  '1s/52 migrations/50 migrations/' '2s/44 migrations/42 migrations/' \
+  '1s/53 migrations/52 migrations/' '2s/45 migrations/44 migrations/' \
   '1s/from 20261223170000/from 20261228044050/' '2s/from 20261228044050/from 20261223170000/' \
-  '1s/through 20261228044332/through 20261228044326/' '2s/through 20261228044332/through 20261228044326/' \
-  '1s/931 final/0 final/' '2s/931 final/0 final/' '2s/931 final/932 final/' \
+  '1s/through 20261228044335/through 20261228044332/' '2s/through 20261228044335/through 20261228044332/' \
+  '1s/932 final/0 final/' '2s/932 final/0 final/' '2s/932 final/933 final/' \
   '1s/PostgreSQL 16.14/PostgreSQL 15.14/' '2s/PostgreSQL 16.14/PostgreSQL 16.15/'; do
   sed "$change" "$temp/paired.log" > "$temp/log"
   reject_upgrade "$release" "$change"

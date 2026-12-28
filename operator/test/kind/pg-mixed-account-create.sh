@@ -13,6 +13,7 @@ pg_mixed_account_create_boundary() {
     20261228044326) count=208 ;;
     20261228044329) count=209 ;;
     20261228044332) count=210 ;;
+    20261228044335) count=211 ;;
     *) return 1 ;;
   esac
   pg_admin "SELECT pg_current_snapshot()::text

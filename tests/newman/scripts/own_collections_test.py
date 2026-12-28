@@ -614,6 +614,15 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
         "down-first/grouped/admission-first",
         "down-first/plain",
         "down-first/plain/admission-first",
+        "sealed-source-blocks-every-down/binding-empty-account",
+        "execution-debt-blocks-every-down/binding-empty-account",
+        "down-first/grouped-211-to-208",
+        "down-first/grouped-211-to-208/admission-first",
+        "binding-empty-account-round-trips",
+        "binding-empty-account-round-trips/plain-211-to-210",
+        "binding-empty-account-round-trips/target-211-to-210",
+        "binding-empty-account-round-trips/grouped-211-to-208",
+        "binding-empty-account-round-trips/grouped-211-to-188",
         "execution-debt-blocks-every-down/prior",
         "execution-debt-blocks-every-down/owned",
         "execution-debt-blocks-every-down/committed",
@@ -908,6 +917,11 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
                      "TestBindingDependentProgressAfterRetryExhaustion",
                      "TestBindingPassDiagnosticsMatchPublishedAcknowledgement",
                      "TestBindingRegistrationCommitObserver",
+                     "TestBindingEmptyAccountMigrationReceiptAndRealWrite",
+                     "TestBindingEmptyAccountReceiptWaitAndTakeover",
+                     "TestBindingEmptyAccountRegisteredOwner", "TestBindingEmptyAccountFullTakeover",
+                     "TestBindingEmptyAccountExpiresWhileWaitingForReceipt",
+                     "TestBindingEmptyAccountFinalizeIsAtomicInSavepoint", "TestBindingEmptyAccountP8RepairsMissingTuple",
                      "TestBindingTimerRecordsOnlyAllowlistedErrorCategories", "TestBindingFailureObservationCategories",
                      "TestBindingTimerPartitionsStagedAttempt", "TestBindingTimerPartitionsApplyAttempt",
                      "TestBindingTimerDistinguishesLegacyAndZeroApply",
@@ -1125,7 +1139,8 @@ BINDING_VERIFICATION_CASES = {
     "TestBindingVerificationMigrationErrors": "missing-internal-function execute-revoked",
     "TestBindingAccountCreateMigrationErrors": "missing-internal-function execute-revoked",
     "TestBindingInviteConfirmationMigrationErrors": "missing-internal-function execute-revoked",
-    "TestBindingDeltaCapabilityBudget": "project project/exact project/one_row_short account account/exact account/one_row_short",
+    "TestBindingDeltaCapabilityBudget": ("project project/exact project/one_row_short account account/exact account/one_row_short "
+                                         "empty-account empty-account/exact empty-account/one_row_short empty-account/one_read_short"),
     "TestBindingAccountCreateRequiresCompletedBody": "",
     "TestBindingAccountCreateJournalContention": "table-share advisory-slot advisory-slot/occupied advisory-slot/free",
     "TestBindingAccountCreateIndexDriftAtEntry": "journal pointer mirror collation opclass",
@@ -1569,6 +1584,7 @@ def test_binding_verification_wiring_rejects_disabled_checks(own_job, mutation):
     ("missing", "TestBindingAccountCreateIndexDriftAtEntry/collation"),
     ("missing", "TestBindingAccountCreateIndexDriftAtEntry/opclass"),
     ("missing", "TestBindingDeltaCapabilityBudget/project/one_row_short"),
+    ("missing", "TestBindingDeltaCapabilityBudget/empty-account/one_read_short"),
     ("missing", "TestBindingProjectAccountCreateKeepsIndependentSweep/FULL/inline_owner"),
     ("missing", "TestBindingProjectKindAckOrigins/different_transaction"),
     ("missing", "TestBindingRestoredP8Obligations/self-consistent_smaller_pass"),
@@ -1633,6 +1649,14 @@ def test_binding_verification_step_requires_real_pass_lines(own_job, tmp_path, v
     ("missing", "TestBindingRegistrationCommitObserver/selector-role"),
     ("wrong-log", "TestBindingRegistrationCommitObserver/selector-role"),
     ("missing", "TestBindingRegistrationCommitObserver/root-waits"),
+    ("missing", "TestBindingEmptyAccountMigrationReceiptAndRealWrite/damaged"),
+    ("wrong-log", "TestBindingEmptyAccountMigrationReceiptAndRealWrite/down"),
+    ("missing", "TestBindingEmptyAccountMigrationReceiptAndRealWrite/up-between-rr-reads"),
+    ("missing", "TestBindingEmptyAccountMigrationReceiptAndRealWrite/down-between-rr-reads"),
+    ("missing", "TestBindingEmptyAccountReceiptWaitAndTakeover"),
+    ("missing", "TestBindingEmptyAccountFullTakeover"),
+    ("missing", "TestBindingEmptyAccountFinalizeIsAtomicInSavepoint"),
+    ("missing", "TestBindingEmptyAccountP8RepairsMissingTuple"),
     ("missing", "TestReconcileAttemptsMigrationRoundTrip"),
     ("missing", "TestBindingWorkersActiveActive"),
 ])
@@ -1647,6 +1671,7 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
         "TestRoleGen1EnrolledWriterPublicCreateUpdate": "verified-creation-history",
         "TestBindingStageSpoolVerifierColumnGrants": "split_roles command_batches_and_rollback same_owner broad_default_grants",
         "TestBindingStageSessionCleanup": "reuse reset-error reset-timeout cancel-during-reset commit-error early-return",
+        "TestBindingEmptyAccountMigrationReceiptAndRealWrite": "up-between-rr-reads down-between-rr-reads real-write empty down re-up damaged",
         "TestBindingRegistrationCommitObserver": "rollback delivery other-transaction session-subtransaction audit-subtransaction duplicate async selector-role root-waits",
         "TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks":
             "one-slot two-saturated-slots cancel-saturated-slots",
@@ -1664,6 +1689,8 @@ def test_active_active_pg_waits_for_both_databases(own_job, tmp_path, verdict, t
     })
     result, groups = exercise_pg_pair(dict(step, run=script), tmp_path, cases, verdict, test_name, "14m")
     schema, runtime = sorted(groups, key=lambda cases: "TestBindingStageSessionCleanup" in cases)
+    assert "TestBindingEmptyAccountMigrationReceiptAndRealWrite" in schema
+    assert "TestBindingEmptyAccountReceiptWaitAndTakeover" in runtime
     assert "TestBindingAccountCertificateMigration" in schema
     assert "TestBindingAccountCertificateReadiness" in schema
     assert "TestBindingAccountCertificateCensus" in schema
@@ -1914,6 +1941,30 @@ def test_kind_requires_each_checked_transition_once(profile, action, required, t
                 assert not check(next_report.replace("evidence_verified=true", "evidence_verified=false", 1))
             else:
                 assert not check(next_report.replace("rollback_v3_ack=true", "rollback_v4_ack=true"))
+
+        latest_report = next_report.replace("schema_version=20261228044332", "schema_version=20261228044335")
+        lines = latest_report.splitlines(keepends=True)
+        assert lines[-1].split()[3] in ("C07", "C08")
+        required_acl = "binding_empty_account_acl=true"
+        mixed = (
+            "empty_account_previous_only_v3_ack=true", "empty_account_upgrade_v4_ack=true",
+            "empty_account_rollback_v3_ack=true", "empty_account_restored_v4_ack=true",
+            "empty_account_receipts_preserved=true",
+        ) if lines[-1].split()[3] == "C08" else ()
+        fields = " ".join((required_acl, *mixed))
+        full_report = "".join(lines[:-1]) + lines[-1].rstrip("\n") + f" {fields}\n"
+        assert not check(full_report)
+        with manifest.open("a") as tree:
+            tree.write(f"100644 blob {'a' * 40}\t20261228044335_binding_empty_account.sql\n")
+        assert check(full_report)
+        assert not check(next_report)
+        assert not check(latest_report)
+        for field in mixed:
+            assert not check(full_report.replace(" " + field, ""))
+            assert not check(full_report.replace(field, field.replace("=true", "=false")))
+            assert not check(full_report.replace(field, f"{field} {field}"))
+        for replacement in ("binding_empty_account_acl=false", f"{required_acl} {required_acl}"):
+            assert not check(full_report.replace(required_acl, replacement))
 
 def test_every_kind_job_compares_image_ids_with_the_same_docker_store(own_job):
     # Docker can report a config digest on one runner and a manifest list on another.

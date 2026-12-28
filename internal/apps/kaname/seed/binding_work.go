@@ -50,6 +50,9 @@ type BindingObservation struct {
 }
 
 type BindingAttemptTiming struct {
+	// The empty account program and its queue receipt committed together.
+	// Older writers omit this field even for an empty program.
+	EmptyAccount bool `json:"empty_account,omitempty"`
 	// Only set after a successful direct project rebase, never from a
 	// capability check. The receipt still determines the outcome of the work.
 	ProjectVerifier string              `json:"project_verifier,omitempty"`

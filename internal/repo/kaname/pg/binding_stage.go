@@ -213,6 +213,7 @@ type bindingStage struct {
 	accounts    map[string]bool
 	global      bool
 	hasCommands bool
+	localMirror bool
 	objects     int
 	tuples      int
 	sequence    *bindingSequenceCapture
@@ -377,6 +378,15 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		return err
 	}
 	timing.markStage(stageWriterPrepare)
+	var emptyAccount bool
+	if epochMode == localEpochsWithVerification && len(accounts) == 1 && !stage.hasCommands && !stage.localMirror &&
+		stage.binding.Scope == domain.ScopeAccount && stage.binding.ResourceType == "account" &&
+		stage.binding.ResourceID == accounts[0] && stage.binding.DelegationID == "" {
+		emptyAccount, err = stage.sequence.canVerifyEmptyAccount(ctx, w.tx)
+		if err != nil {
+			return err
+		}
+	}
 	store := &reconcileStore{tx: w.tx, cat: p.facts, decisionAt: at}
 	if err = store.AcquireBindingLock(ctx, id); err != nil {
 		return err
@@ -394,28 +404,34 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if err != nil {
 		return err
 	}
-	if err = grantMutationPreflight(ctx, w.tx, "binding"); err != nil {
-		return err
+	if !emptyAccount {
+		if err = grantMutationPreflight(ctx, w.tx, "binding"); err != nil {
+			return err
+		}
 	}
 	if err = stage.children.lock(ctx, w.tx); err != nil {
-		return err
-	}
-	if err = prelockBindingCommands(ctx, w.tx); err != nil {
 		return err
 	}
 	if stage.sequence == nil {
 		return kaname.ErrSourceUnconfirmed
 	}
-	if err = prepare(ctx, w.tx, id, accounts, encoded); err != nil {
-		return err
-	}
 	var deferred map[int64]bool
-	if current.Scope == domain.ScopeCluster && stage.hasCommands {
-		at, deferred, err = stage.sequence.finalizeCluster(ctx, w.tx)
+	if emptyAccount {
+		at, err = stage.sequence.verifyEmptyAccount(ctx, w.tx, accounts, encoded, false)
 	} else {
-		at, err = lockEpoch(ctx, w.tx, accounts, encoded)
-		if err == nil {
-			_, err = w.tx.Exec(ctx, `SELECT kaname.authority_binding_stage_sequence_finalize_v3($1)`, string(id))
+		if err = prelockBindingCommands(ctx, w.tx); err != nil {
+			return err
+		}
+		if err = prepare(ctx, w.tx, id, accounts, encoded); err != nil {
+			return err
+		}
+		if current.Scope == domain.ScopeCluster && stage.hasCommands {
+			at, deferred, err = stage.sequence.finalizeCluster(ctx, w.tx)
+		} else {
+			at, err = lockEpoch(ctx, w.tx, accounts, encoded)
+			if err == nil {
+				_, err = w.tx.Exec(ctx, `SELECT kaname.authority_binding_stage_sequence_finalize_v3($1)`, string(id))
+			}
 		}
 	}
 	if err != nil {
@@ -440,6 +456,9 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if err != nil {
 		return err
 	}
+	if emptyAccount && len(batchedRejections) != 0 {
+		return kaname.ErrSourceUnconfirmed
+	}
 	// Здесь читается только уже вычисленный spool, не inventory/normalizer.
 	// Все batches — в одной TX; deletes после всех новых ledger claims.
 	for phase := 0; phase < 2; phase++ {
@@ -453,6 +472,10 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 			var commands []reconcile.BindingCommand
 			scanned := 0
 			for rows.Next() {
+				if emptyAccount {
+					rows.Close()
+					return kaname.ErrSourceUnconfirmed
+				}
 				var seq int64
 				var raw []byte
 				if e = rows.Scan(&seq, &raw); e != nil {
@@ -491,7 +514,12 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		return err
 	}
 	timing.markApply(applyReceipt)
-	if err = recordBindingApplication(ctx, w.tx, id, len(deferred) > 0); err != nil {
+	if emptyAccount {
+		_, err = stage.sequence.verifyEmptyAccount(ctx, w.tx, accounts, encoded, true)
+	} else {
+		err = recordBindingApplication(ctx, w.tx, id, len(deferred) > 0)
+	}
+	if err != nil {
 		return err
 	}
 	timing.markApply(applyCommit)
@@ -499,6 +527,9 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		return err
 	}
 	timing.released()
+	if timing != nil {
+		timing.sample.EmptyAccount = emptyAccount
+	}
 	if recorder != nil {
 		recorder.ObserveBindingMaterialization(stage.objects, stage.tuples)
 	}
@@ -746,7 +777,6 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 			return nil, err
 		}
 	}
-	mirrorLocalSeen := false
 	spool := bindingStageCommandSpool{
 		exec:   tx.Exec,
 		timing: timing,
@@ -891,7 +921,7 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 							return nil, err
 						}
 						stage.global = !local
-						mirrorLocalSeen = mirrorLocalSeen || local
+						stage.localMirror = stage.localMirror || local
 					} else {
 						// Прежняя классификация IAM не расширяется mirror-доказательством.
 						for _, command := range commands {
@@ -929,7 +959,7 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 	stage.hasCommands = spool.lastSeq > 0
 	timing.markStage(stageRRVerify)
 	// Новая mirror ветвь остаётся singleton даже при смешанных IAM coordinates.
-	if mirrorLocalSeen && len(stage.accounts) != 1 {
+	if stage.localMirror && len(stage.accounts) != 1 {
 		stage.global = true
 	}
 	// Всё ещё тот же RR snapshot, зафиксированный root-read ДО первой страницы.

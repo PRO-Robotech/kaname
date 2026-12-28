@@ -499,7 +499,7 @@ def apply_timing(attempt, applied, *, measured):
 def attempt_timing(attempt, metrics, paths, conflicts, *, measured):
     require(type(attempt) is dict and {"path", "elapsed_ns"} <= set(attempt)
             and set(attempt) <= {"path", "conflict", "skipped_apply", "staged", "staged_reached",
-                                 "apply_phases", "apply_reached", "project_verifier", *PHASES[1:]},
+                                 "apply_phases", "apply_reached", "project_verifier", "empty_account", *PHASES[1:]},
             "invalid or failed processing attempt")
     path, elapsed = attempt["path"], attempt["elapsed_ns"]
     require(path in PATHS and natural(elapsed, 1), "invalid processing path or time")
@@ -507,6 +507,15 @@ def attempt_timing(attempt, metrics, paths, conflicts, *, measured):
         require(attempt["project_verifier"] in ("v2", "v3", "v4") and path == "global"
                 and type(attempt.get("staged")) is dict and "epoch_guard_ns" in attempt["staged"],
                 "invalid project verifier observation")
+    if "empty_account" in attempt:
+        staged, phases = attempt.get("staged"), attempt.get("apply_phases")
+        require(attempt["empty_account"] is True and path == "accounts"
+                and not {"conflict", "skipped_apply"} & attempt.keys()
+                and type(staged) is dict and "writer_prepare_ns" in staged
+                and "rr_command_spool_ns" not in staged and "staged_reached" in attempt
+                and type(phases) is dict and phases.get("execute_commands_ns") == 0
+                and "receipt_ns" in phases and "commit_ns" in phases and "rollback_ns" not in phases,
+                "invalid empty account receipt")
     paths[path] += 1
     if "conflict" in attempt:
         kind = attempt["conflict"]
