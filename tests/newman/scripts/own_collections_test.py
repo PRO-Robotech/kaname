@@ -1362,6 +1362,7 @@ def test_invitation_wiring_rejects_incomplete_runs(invitation_workflows, target,
 
 @pytest.mark.parametrize("old, new", [
     ("set -euo pipefail", "true"),
+    ("python3 -B -m unittest discover -s tests/newman/scripts -p invitation_cases_test.py", "true"),
     (' -run "$pattern"', " -run '^TestNonexistent$'"),
     ("  python3 tests/newman/scripts/invitation_cases.py", "  cat"),
 ])

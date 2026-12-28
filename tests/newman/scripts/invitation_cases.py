@@ -3,7 +3,7 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Check the PostgreSQL invitation acceptance cases (I05) from go test -json."""
+"""Check the PostgreSQL invitation acceptance cases from go test -json."""
 
 import argparse
 import json
@@ -207,9 +207,16 @@ EXPECTED_SUBTESTS = {
         "confirmation_limit",
         *paths(("confirmation_limit",), ("exact", "one_row_short", "one_read_short")),
         *paths(("invite_activation",), (
-            "same_home_pair", "mixed_registration_and_account_create", "home_dependency",
-            "changed_binding_dependency", "foreign_home_generation", "missing_history",
-            "takeover_before_rebase", "expired_at_commit",
+            "same_home_pair", "mixed_registration_and_account_create", "foreign_home_generation",
+            # I05: each control and changed side must pass independently.
+            "home_dependency_control", "home_dependency",
+            "changed_binding_dependency_control", "changed_binding_dependency",
+            "absent_incoming_dependency_control", "absent_incoming_dependency",
+            "recovery_activation_control", "recovery_activation",
+            # I07: history and both ownership boundaries.
+            "missing_history_control", "missing_history",
+            "takeover_before_rebase_control", "takeover_before_rebase",
+            "expired_at_commit_control", "expired_at_commit",
         )),
     ),
     "TestBindingProjectServiceInviteConfirmationV4": (),

@@ -266,6 +266,19 @@ func testBindingProjectInviteConfirmation(t *testing.T, verifier string, activat
 	}
 	t.Logf("censuses=%d verifier_checks=%d snapshot_conflicts=%d application_attempts=%d",
 		trace.censuses, trace.calls, len(trace.conflicts), trace.applies)
+	// An exhausted SQL budget and an exhausted snapshot retry budget must
+	// both leave the original claim usable. A fresh invocation does not
+	// inject a second activation or override the normal SQL limits.
+	recoverClaim := func() {
+		t.Helper()
+		recovery := &projectInviteConfirmationTrace{t: t, verifier: verifier, beforeEntry: func(int) projectAccountCreateEpochs {
+			return readProjectAccountCreateEpochs(t, r)
+		}}
+		require.NoError(t, bindingStageEngine(t, r, recovery).SweepBinding(seed.WithBindingClaim(r.ctx, claim), claim.ID))
+		recovery.check(t, 1, 0, 1)
+		verificationFinishClaim(t, r, queue, claim)
+		assertProjectInviteWork(t, r, claim, claim.Generation, claim.Generation)
+	}
 	if limit != nil {
 		require.Len(t, trace.decisions, 1)
 		if *limit != (verificationCost{41, 35}) {
@@ -276,6 +289,8 @@ func testBindingProjectInviteConfirmation(t *testing.T, verifier string, activat
 			verificationAssertUnapplied(t, r, claim)
 			assertProjectInviteWork(t, r, claim, claim.Generation, claim.Generation-1)
 			checkProjectBirthDecision(t, r, target, projects[0], 0)
+			recoverClaim()
+			checkProjectBirthDecision(t, r, target, projects[0], 1)
 			return
 		}
 		require.NoError(t, trace.decisions[0])
@@ -293,14 +308,7 @@ func testBindingProjectInviteConfirmation(t *testing.T, verifier string, activat
 		for _, project := range projects {
 			checkProjectBirthDecision(t, r, target, project, 0)
 		}
-		// Independent invocation after the observed run. Keep the same claim
-		// and prove it can apply with a new census once the mutations cease.
-		recovery := &projectInviteConfirmationTrace{t: t, verifier: verifier, beforeEntry: func(int) projectAccountCreateEpochs {
-			return readProjectAccountCreateEpochs(t, r)
-		}}
-		require.NoError(t, bindingStageEngine(t, r, recovery).SweepBinding(seed.WithBindingClaim(r.ctx, claim), claim.ID))
-		recovery.check(t, 1, 0, 1)
-		verificationFinishClaim(t, r, queue, claim)
+		recoverClaim()
 	} else {
 		// A continuation for an independent birth should keep the first
 		// census, acknowledge it once, and leave the new project to follow-on.
@@ -326,6 +334,8 @@ func testBindingProjectInviteConfirmation(t *testing.T, verifier string, activat
 
 func testBindingProjectInviteActivationIntervals(t *testing.T) {
 	t.Helper()
+	testProjectInviteEdges(t)
+
 	var independentTarget, homeTarget bindingPublicationTarget
 	var invitationHome domain.Account
 	var owner string
@@ -360,28 +370,41 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 	require.NoError(t, bindingStageEngine(t, w.r, nil).SweepBinding(w.ctx, independentTarget.binding))
 
 	for _, name := range []string{
-		"same_home_pair", "mixed_registration_and_account_create", "home_dependency", "changed_binding_dependency",
-		"foreign_home_generation", "missing_history", "takeover_before_rebase", "expired_at_commit",
+		"same_home_pair", "mixed_registration_and_account_create", "foreign_home_generation",
+		"home_dependency_control", "home_dependency",
+		"changed_binding_dependency_control", "changed_binding_dependency",
+		"missing_history_control", "missing_history",
+		"takeover_before_rebase_control", "takeover_before_rebase",
+		"expired_at_commit_control", "expired_at_commit",
 	} {
 		t.Run(name, func(t *testing.T) {
+			scenario, control := strings.CutSuffix(name, "_control")
 			f := f
 			r := bindingFunctionalRequestRig(t, f.r, base)
 			f.r, f.ctx = r, r.ctx
 			target := independentTarget
 			actor, home := inviterID, independentHome
-			if name == "home_dependency" || name == "foreign_home_generation" {
+			if scenario == "home_dependency" || name == "foreign_home_generation" {
 				actor, home = invitationHome.OwnerUserID, invitationHome.ID
 			}
-			if name == "home_dependency" {
-				target = homeTarget
+			if scenario == "home_dependency" {
+				if !control {
+					target = homeTarget
+				}
 				require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(r.ctx, target.binding))
 			}
 			pending := prepareProjectInvite(t, f.sevenCRUDPublicWorld, invite, registrar, actor, home,
 				fmt.Sprintf("project-sweep-%s@example.invalid", strings.ReplaceAll(name, "_", "-")))
-			if name == "takeover_before_rebase" || name == "expired_at_commit" {
-				checkProjectBirthLeaseLoss(t, r, target, name == "expired_at_commit", func() string {
+			if scenario == "takeover_before_rebase" || scenario == "expired_at_commit" {
+				publish := func() string {
 					return activateProjectInvite(t, f, pending, true).project
-				})
+				}
+				atCommit := scenario == "expired_at_commit"
+				if control {
+					checkProjectBirthLease(t, r, target, atCommit, false, publish)
+				} else {
+					checkProjectBirthLeaseLoss(t, r, target, atCommit, publish)
+				}
 				return
 			}
 			var second registration.Output
@@ -465,10 +488,16 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 				require.Equal(t, "global", retry.args[0])
 				require.Equal(t, 2, sweep.censuses)
 				require.Len(t, sweep.captures, 2)
-				verificationAssertUnapplied(t, r, claim)
+				var fresh verificationCaptureInput
+				require.NoError(t, json.Unmarshal(sweep.captures[1], &fresh))
+				require.Equal(t, string(target.binding), fresh.Binding)
+				require.True(t, projectInviteCapturedProject(fresh, activated.project))
+				assertProjectInviteLease(t, r, claim)
 				checkProjectBirthDecision(t, r, target, activated.project, 0)
 				close(retry.resume)
 				sweep.finish(t, 2, 1, inviteRebaseCall)
+				require.Len(t, claim.Observation.Attempts, 2)
+				require.Equal(t, "v4", claim.Observation.Attempts[1].ProjectVerifier)
 				verificationFinishClaim(t, r, queue, claim)
 				assertProjectInviteWork(t, r, claim, claim.Generation, claim.Generation)
 			} else {
@@ -482,15 +511,7 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 				verificationFinishClaim(t, r, queue, claim)
 				assertProjectInviteWork(t, r, claim, claim.Generation+1, claim.Generation)
 
-				nextWorker := kanamepg.NewBindingWorkQueue(r.runtime, "invite-confirmation-follow-on")
-				next, err := claimDeltaTarget(t, r, nextWorker, target.binding, time.Minute)
-				require.NoError(t, err)
-				require.Equal(t, target.binding, next.ID)
-				require.Equal(t, claim.Generation+1, next.Generation)
-				require.NotEqual(t, claim.Token, next.Token)
-				require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(seed.WithBindingClaim(r.ctx, next), next.ID))
-				verificationFinishClaim(t, r, nextWorker, next)
-				assertProjectInviteWork(t, r, next, next.Generation, next.Generation)
+				finishProjectBirthOnNextWorker(t, r, target, claim)
 			}
 			for _, project := range projects {
 				checkProjectBirthDecision(t, r, target, project, 1)

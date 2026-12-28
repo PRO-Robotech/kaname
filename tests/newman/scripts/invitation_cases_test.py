@@ -1,7 +1,7 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Exercise the strict I05 result gate without a database."""
+"""Exercise the strict PostgreSQL invitation result gate without a database."""
 
 import json
 from pathlib import Path
@@ -15,6 +15,17 @@ import invitation_cases as gate
 
 STANDALONE = "TestEnrolledPersonalBootstrapRecoveryRefusesUnregisteredAddress"
 NESTED = "TestEnrolledPersonalBootstrapGrantThroughInviteActivation/active/rejected-project/recovery"
+INVITE_ACTIVATION = "TestBindingProjectInviteConfirmationV4/invite_activation"
+# The seven acceptance pairs from revision 5, independent of the gate's list.
+INVITE_PAIR_SIDES = (
+    "home_dependency_control", "home_dependency",
+    "changed_binding_dependency_control", "changed_binding_dependency",
+    "absent_incoming_dependency_control", "absent_incoming_dependency",
+    "recovery_activation_control", "recovery_activation",
+    "missing_history_control", "missing_history",
+    "takeover_before_rebase_control", "takeover_before_rebase",
+    "expired_at_commit_control", "expired_at_commit",
+)
 DELIVERY = "TestEnrolledPersonalBootstrapUnderDelivery"
 TICKET = "TestPersonalBootstrapDecisionBoundToTransaction"
 TICKET_FILE = "personal_bootstrap_ticket_integration_test.go"
@@ -69,7 +80,7 @@ class InvitationCasesTest(unittest.TestCase):
 
     def cli(self, *args, stream=""):
         return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
+            [sys.executable, "-B", str(SCRIPT), *args],
             input=stream, text=True, capture_output=True, check=False,
         )
 
@@ -99,8 +110,8 @@ class InvitationCasesTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {
             "package": gate.PACKAGE,
             "status": "pass",
-            "expected": 235,
-            "passed": 235,
+            "expected": 244,
+            "passed": 244,
             "cases": sorted(gate.EXPECTED_CASES),
         })
 
@@ -121,6 +132,31 @@ class InvitationCasesTest(unittest.TestCase):
                      "TestEnrolledPersonalVerificationQueueScope/recovery_with_no_address_match/audit_outbox"):
             with self.subTest(test=test), self.assertRaisesRegex(gate.VerificationError, test):
                 self.verify_events(record for record in self.events if record.get("Test") != test)
+
+    def test_each_invite_pair_side_requires_a_named_run_and_pass(self):
+        passed = self.verify_events(self.events)
+        for side in INVITE_PAIR_SIDES:
+            test = f"{INVITE_ACTIVATION}/{side}"
+            with self.subTest(test=test):
+                self.assertIn(test, passed)
+                with self.assertRaisesRegex(gate.VerificationError, f"missing a run/pass, first is {test}$"):
+                    self.verify_events(record for record in self.events if record.get("Test") != test)
+
+    def test_each_invite_pair_side_rejects_repeated_run_or_pass(self):
+        for side in INVITE_PAIR_SIDES:
+            test = f"{INVITE_ACTIVATION}/{side}"
+            for action, error in (("run", f"duplicate run for {test}"),
+                                  ("pass", f"pass without an active run for {test}")):
+                with self.subTest(test=test, action=action), self.assertRaisesRegex(gate.VerificationError, error):
+                    index = self.events.index(event(action, test))
+                    self.verify_events(self.events[:index] + [self.events[index]] + self.events[index:])
+
+    def test_each_invite_pair_side_rejects_skip(self):
+        for side in INVITE_PAIR_SIDES:
+            test = f"{INVITE_ACTIVATION}/{side}"
+            with self.subTest(test=test), self.assertRaisesRegex(gate.VerificationError, f"{test} reported skip"):
+                index = self.events.index(event("pass", test))
+                self.verify_events(self.events[:index] + [event("skip", test)] + self.events[index + 1:])
 
     def test_delivery_scenarios_require_each_supported_schema(self):
         prefix = f"{DELIVERY}/"
@@ -216,7 +252,7 @@ class InvitationCasesTest(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(json.loads(result.stdout), {
             "package": gate.PACKAGE,
-            "expected": 235,
+            "expected": 244,
             "status": "fail",
             "error": "; ".join((
                 f"line 8: {prepared} reported fail [site={TICKET_FILE}:55 (prepare-ticket), "

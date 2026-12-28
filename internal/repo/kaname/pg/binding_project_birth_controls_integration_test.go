@@ -96,22 +96,35 @@ func finishProjectBirthContinuation(t *testing.T, r protocolRig, target bindingP
 	require.Len(t, claim.Observation.Attempts, 1)
 	require.Equal(t, "v4", claim.Observation.Attempts[0].ProjectVerifier)
 	verificationFinishClaim(t, r, queue, claim)
+	assertProjectInviteWork(t, r, claim, claim.Generation+1, claim.Generation)
 	checkProjectBirthDecision(t, r, target, project, 0)
-	follow, err := claimDeltaTarget(t, r, queue, target.binding, time.Minute)
-	require.NoError(t, err)
-	require.Equal(t, claim.ID, follow.ID)
-	require.Equal(t, claim.Generation+1, follow.Generation)
-	require.NotEqual(t, claim.Token, follow.Token)
-	engine := bindingStageEngine(t, r, nil)
-	require.NoError(t, engine.SweepBinding(seed.WithBindingClaim(r.ctx, follow), follow.ID))
-	verificationFinishClaim(t, r, queue, follow)
-
-	var requested, completed int64
-	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT requested,completed FROM kaname.binding_reconcile_work
-		WHERE binding_id=$1`, claim.ID).Scan(&requested, &completed))
-	require.Equal(t, follow.Generation, requested)
-	require.Equal(t, follow.Generation, completed)
+	finishProjectBirthOnNextWorker(t, r, target, claim)
 	checkProjectBirthDecision(t, r, target, project, 1)
+}
+
+func finishProjectBirthOnNextWorker(t *testing.T, r protocolRig, target bindingPublicationTarget, claim seed.BindingClaim) {
+	t.Helper()
+	const worker = "birth-continuation"
+	nextWorker := kanamepg.NewBindingWorkQueue(r.runtime, worker)
+	next, err := claimDeltaTarget(t, r, nextWorker, target.binding, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, claim.ID, next.ID)
+	require.Equal(t, claim.Generation+1, next.Generation)
+	require.NotEqual(t, claim.Token, next.Token)
+	next.Observation = &seed.BindingObservation{}
+	require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(seed.WithBindingClaim(r.ctx, next), next.ID))
+	require.Len(t, next.Observation.Attempts, 1)
+	require.Equal(t, "v4", next.Observation.Attempts[0].ProjectVerifier)
+	verificationFinishClaim(t, r, nextWorker, next)
+	assertProjectInviteWork(t, r, next, next.Generation, next.Generation)
+	var firstWorker, nextHolder string
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT first.worker,continuation.worker
+		FROM ONLY kaname.binding_reconcile_completion first
+		JOIN ONLY kaname.binding_reconcile_completion continuation USING (binding_id)
+		WHERE first.binding_id=$1 AND first.generation=$2 AND continuation.generation=$3`, claim.ID, claim.Generation, next.Generation).
+		Scan(&firstWorker, &nextHolder))
+	require.Equal(t, worker, nextHolder)
+	require.NotEqual(t, firstWorker, nextHolder)
 }
 
 func testProjectBirthLease(t *testing.T, atCommit, loseLease bool) {
@@ -238,9 +251,7 @@ func checkProjectBirthLease(t *testing.T, r protocolRig, target bindingPublicati
 	require.Len(t, winner.Observation.Attempts, 1)
 	require.Equal(t, "v4", winner.Observation.Attempts[0].ProjectVerifier)
 	checkProjectBirthDecision(t, r, target, project, 1)
-	var requested int64
-	require.NoError(t, r.runtime.QueryRow(r.ctx, "SELECT requested FROM kaname.binding_reconcile_work WHERE binding_id=$1", claim.ID).Scan(&requested))
-	require.Equal(t, claim.Generation, requested, "no continuation may survive the rejected transaction")
+	assertProjectInviteWork(t, r, winner, claim.Generation, claim.Generation)
 }
 
 func TestBindingProjectBirthRequiresFreshSnapshot(t *testing.T) {
