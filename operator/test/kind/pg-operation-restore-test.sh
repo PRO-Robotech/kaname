@@ -346,3 +346,72 @@ for fixture_kind in physical logical; do
   test "$(<"$temp/source-state")" = sealed
 done
 printf 'Physical and logical restore fixtures verified delivery drain, guarded destination approval and retained source fencing\n'
+
+restore_application_checks() (
+  # shellcheck source=operator/test/kind/pg-restore.sh
+  source "$fixtures/pg-restore.sh"
+  local fixture_ready_installation fixture_ready_deployment fixture_api_pods failed_read=''
+  fixture_ready_installation=$(fixture_installation | jq -c '
+    .status |= (.observedGeneration as $generation | .readyReplicas = 1 |
+      .conditions = [("DatabaseReady", "MigrationsReady", "Ready") |
+        {type:., status:"True", observedGeneration:$generation}])')
+  fixture_ready_deployment=$(fixture_deployment "$fixture_target_uid" "$fixture_target_writer" | jq -c '
+    .spec.template.metadata.annotations["install.kaname.cloud/revision"] = "restore-revision"')
+  fixture_api_pods=$(jq -cn --arg db "$fixture_database" '
+    {metadata:{name:"restored-pod", annotations:{"install.kaname.cloud/revision":"restore-revision"}},
+     spec:{volumes:[{name:"authn", secret:{secretName:"kaname-authn"}}], containers:[{name:"kaname", env:[
+       {name:"KANAME_PG_DATABASE", value:$db}, {name:"KANAME_PG_PORT", value:"6433"}]}]},
+     status:{containerStatuses:[{name:"kaname", ready:true}]}} |
+    {items:[., (.metadata.deletionTimestamp = "terminating")]}')
+
+  # shellcheck disable=SC2329 # pg_restore_check calls this fixture.
+  kn() {
+    local stage response
+    [[ $1 = get ]] || return 1
+    case "$2" in
+      "kanameinstallation/$fixture_target") stage='installation-read'; response=$fixture_ready_installation ;;
+      "deploy/$fixture_target-api") stage='deployment-read'; response=$fixture_ready_deployment ;;
+      pod) stage='pods-read'; response=$fixture_api_pods ;;
+      *) return 1 ;;
+    esac
+    if [[ $stage = "$failed_read" ]]; then
+      printf '%s\n' 'synthetic transport detail' >&2
+      return 42
+    fi
+    printf '%s\n' "$response"
+  }
+
+  read_restored_pod() {
+    pg_restore_application_pod logical "$fixture_database" "$fixture_target" "$fixture_target_uid"
+  }
+
+  expect_pod_failure() {
+    local stage=$1 expected_status=$2 output status=0
+    output=$(read_restored_pod 2>&1) || status=$?
+    if [[ $status != "$expected_status" || $output != "External restore failed method=logical stage=$stage status=$expected_status" ]]; then
+      printf 'Unexpected restore diagnostic or status for %s (status=%s)\n' "$stage" "$status" >&2
+      return 1
+    fi
+  }
+
+  test "$(read_restored_pod)" = restored-pod
+  for failed_read in installation-read deployment-read pods-read; do
+    expect_pod_failure "$failed_read" 42
+  done
+  failed_read=''
+  fixture_ready_installation=$(jq -c '.status.conditions[2].observedGeneration = 1' <<< "$fixture_ready_installation") \
+    failed_read='deployment-read' expect_pod_failure installation-ready 1
+  fixture_ready_deployment=$(jq -c '.metadata.ownerReferences[0].uid = "foreign"' <<< "$fixture_ready_deployment") \
+    expect_pod_failure deployment-revision 4
+  fixture_api_pods=$(jq -c '.items[0].metadata.annotations["install.kaname.cloud/revision"] = "previous"' <<< "$fixture_api_pods") \
+    expect_pod_failure pod-revision 4
+  fixture_api_pods=$(jq -c 'del(.items[1].metadata.deletionTimestamp)' <<< "$fixture_api_pods") \
+    expect_pod_failure pod-revision 4
+  fixture_api_pods=$(jq -c '.items[0].spec.containers[0].env[0].value = "foreign"' <<< "$fixture_api_pods") \
+    expect_pod_failure pod-template 1
+  fixture_api_pods=$(jq -c '.items[0].status.containerStatuses[0].ready = false' <<< "$fixture_api_pods") \
+    expect_pod_failure pod-ready 4
+)
+
+restore_application_checks
+printf 'External restore fixture verified ready workload checks and sanitized first failure stages\n'

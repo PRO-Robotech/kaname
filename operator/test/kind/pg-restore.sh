@@ -330,6 +330,52 @@ pg_restore_workload_pods() {
     jq -c '.items |= map(select(.metadata.deletionTimestamp == null))'
 }
 
+pg_restore_check() {
+  local method=$1 stage=$2 status
+  shift 2
+  # Report the first failed check without printing Kubernetes or SQL errors.
+  "$@" 2>/dev/null || {
+    status=$?
+    printf 'External restore failed method=%s stage=%s status=%d\n' "$method" "$stage" "$status" >&2
+    return "$status"
+  }
+}
+
+# shellcheck disable=SC2016 # jq expands the variables passed with --arg.
+pg_restore_application_pod() {
+  local method=$1 database=$2 name=$3 uid=$4 installation deployment deployment_revision pods pod
+  installation=$(pg_restore_check "$method" installation-read kn get "kanameinstallation/$name" -o json) || return
+  pg_restore_check "$method" installation-ready jq -e --arg uid "$uid" --arg endpoint "$pg_host:6433" '
+    .metadata.generation as $generation | .status as $status |
+    .metadata.uid == $uid and $status.observedGeneration == $generation and
+    $status.readyReplicas == 1 and $status.databaseEndpoint == $endpoint and
+    all(("DatabaseReady", "MigrationsReady", "Ready"); . as $type | any($status.conditions[];
+      .type == $type and .status == "True" and .observedGeneration == $generation))
+  ' <<< "$installation" >/dev/null || return
+  deployment=$(pg_restore_check "$method" deployment-read kn get "deploy/$name-api" -o json) || return
+  deployment_revision=$(pg_restore_check "$method" deployment-revision jq -er --arg uid "$uid" '
+    select(any(.metadata.ownerReferences[]?; .uid == $uid and .controller)) |
+    .spec.template.metadata.annotations["install.kaname.cloud/revision"] | strings | select(length > 0)
+  ' <<< "$deployment") || return
+  pods=$(pg_restore_check "$method" pods-read pg_restore_workload_pods "$uid") || return
+  pod=$(pg_restore_check "$method" pod-revision jq -ce --arg revision "$deployment_revision" '
+    [.items[] | select(.metadata.annotations["install.kaname.cloud/revision"] == $revision)] |
+    select(length == 1) | .[0]
+  ' <<< "$pods") || return
+  pg_restore_check "$method" pod-template jq -e --arg database "$database" '
+    any(.spec.volumes[]?; .name == "authn" and .secret.secretName == "kaname-authn" and
+      .secret.optional != true) and all(.spec.volumes[]?; .name != "authn-ready") and
+    any(.spec.containers[] | select(.name == "kaname") | .env[];
+      .name == "KANAME_PG_DATABASE" and .value == $database) and
+    any(.spec.containers[] | select(.name == "kaname") | .env[];
+      .name == "KANAME_PG_PORT" and .value == "6433")
+  ' <<< "$pod" >/dev/null || return
+  pg_restore_check "$method" pod-ready jq -er '
+    select(any(.status.containerStatuses[]?; .name == "kaname" and .ready)) |
+    .metadata.name | strings | select(length > 0)
+  ' <<< "$pod"
+}
+
 pg_restore_protected_session() {
   local name=$1
   forward "$name-internal" 9100
@@ -394,7 +440,7 @@ pg_invitation_restore_admin() {
 
 pg_restore_verify_application() (
   local database=$1 method=$2 name=$3 resource="kanameinstallation/$3" require_expired=${4:-false}
-  local current uid generated deployment_revision pod censuses run expected_recovery
+  local current uid generated pod censuses run expected_recovery
   local response_before response_xmins response_modified response_method
   local signing_before signing_pending signing_since signing_started=$SECONDS
   local new_oids=false restore_p8_observed=false restore_p8
@@ -470,38 +516,21 @@ pg_restore_verify_application() (
   pg_restore_source_fenced
   pg_restore_attached "$database" "$(pg_restore_binding "$name" "$uid")" "$backup_kind" active
   local restore_method=${method,,}
-  stamp "L06 Kind writer restored revision=$revision method=${restore_method// /-} new_role_oids=$new_oids source_fenced=true evidence_verified=true previous_epoch_closed=true active=true"
-  kn get "$resource" -o json | jq -e --arg uid "$uid" --arg endpoint "$pg_host:6433" '
-    .metadata.generation as $generation | .status as $status |
-    .metadata.uid == $uid and $status.observedGeneration == $generation and
-    $status.readyReplicas == 1 and $status.databaseEndpoint == $endpoint and
-    all(("DatabaseReady", "MigrationsReady", "Ready"); . as $type | any($status.conditions[];
-      .type == $type and .status == "True" and .observedGeneration == $generation))
-  ' >/dev/null
-  deployment_revision=$(kn get "deploy/$name-api" -o json | jq -er --arg uid "$uid" '
-    select(any(.metadata.ownerReferences[]?; .uid == $uid and .controller)) |
-    .spec.template.metadata.annotations["install.kaname.cloud/revision"]')
-  pod=$(pg_restore_workload_pods "$uid" |
-    jq -er --arg revision "$deployment_revision" --arg database "$database" '
-      [.items[] | select(.metadata.annotations["install.kaname.cloud/revision"] == $revision)] |
-      select(length == 1) | .[0] |
-      select(any(.spec.volumes[]?; .name == "authn" and .secret.secretName == "kaname-authn" and
-        .secret.optional != true) and all(.spec.volumes[]?; .name != "authn-ready") and
-        any(.spec.containers[] | select(.name == "kaname") | .env[];
-          .name == "KANAME_PG_DATABASE" and .value == $database) and
-        any(.spec.containers[] | select(.name == "kaname") | .env[];
-          .name == "KANAME_PG_PORT" and .value == "6433") and
-        any(.status.containerStatuses[]?; .name == "kaname" and .ready)) |
-      .metadata.name')
-  assert_no_installation_jobs "$uid"
-  pg_signing_observed "$signing_before" "$signing_pending" "$signing_since" pg_restore_sql "$database"
-  pg_signing_probe remove pg_restore_sql "$signing_pending" '' "$database"
-  pg_signing_probe remove pg_restore_sql "kind-k07-$run-seen" '' "$database"
+  restore_method=${restore_method// /-}
+  stamp "L06 Kind writer restored revision=$revision method=$restore_method new_role_oids=$new_oids source_fenced=true evidence_verified=true previous_epoch_closed=true active=true"
+  pod=$(pg_restore_application_pod "$restore_method" "$database" "$name" "$uid") || return
+  pg_restore_check "$restore_method" installation-jobs assert_no_installation_jobs "$uid" || return
+  pg_restore_check "$restore_method" signing-observation \
+    pg_signing_observed "$signing_before" "$signing_pending" "$signing_since" pg_restore_sql "$database" || return
+  pg_restore_check "$restore_method" signing-pending-removal \
+    pg_signing_probe remove pg_restore_sql "$signing_pending" '' "$database" || return
+  pg_restore_check "$restore_method" signing-seen-removal \
+    pg_signing_probe remove pg_restore_sql "kind-k07-$run-seen" '' "$database" || return
   if [[ $require_expired = false ]]; then
     PG_RECOVERY_EXPECTED_FINGERPRINT="$expected_recovery" \
-      pg_recovery_resume "$run" "pod/$pod" pg_restore_sql "$database"
+      pg_restore_check "$restore_method" s28-resume pg_recovery_resume "$run" "pod/$pod" pg_restore_sql "$database" || return
   else
-    pg_recovery_ready_control "$run" "pod/$pod" pg_restore_sql "$database"
+    pg_restore_check "$restore_method" s28-ready-control pg_recovery_ready_control "$run" "pod/$pod" pg_restore_sql "$database" || return
   fi
   pg_restore_protected_session "$name"
   if [[ $method == 'Fresh-cluster logical' ]]; then

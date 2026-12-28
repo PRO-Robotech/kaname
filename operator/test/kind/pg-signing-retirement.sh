@@ -51,7 +51,7 @@ pg_signing_snapshot() {
 }
 
 pg_signing_probe() {
-  local kind=$1 sql=$2 kid=$3 expected=$4 query
+  local kind=$1 sql=$2 kid=$3 expected=$4 query result
   shift 4
   [[ $kid =~ ^[a-zA-Z0-9._:-]{1,128}$ ]] || return 1
   case "$kind" in
@@ -59,8 +59,9 @@ pg_signing_probe() {
     remove) query="SET state='REMOVED', removed_at=clock_timestamp() WHERE kid='$kid' AND state='RETIRED'" ;;
     *) return 1 ;;
   esac
-  test "$("$sql" "$@" "BEGIN; SET LOCAL SESSION AUTHORIZATION kaname_runtime;
-    UPDATE kaname.token_signing_keys $query RETURNING true; COMMIT;")" = "$expected"
+  result=$("$sql" "$@" "BEGIN; SET LOCAL SESSION AUTHORIZATION kaname_runtime;
+    UPDATE kaname.token_signing_keys $query RETURNING true; COMMIT;") || return
+  test "$result" = "$expected"
 }
 
 pg_signing_now() {

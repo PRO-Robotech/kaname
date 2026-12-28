@@ -234,7 +234,10 @@ signing_sql() {
   case "$1" in
     *'jsonb_object_agg'*) printf '%s\n' "$signing_snapshot" ;;
     'SELECT extract(epoch FROM clock_timestamp());') printf '21.0\n' ;;
-    *'SET LOCAL SESSION AUTHORIZATION kaname_runtime;'*) printf '%s\n' "$signing_changed" ;;
+    *'SET LOCAL SESSION AUTHORIZATION kaname_runtime;'*)
+      printf '%s\n' "$signing_changed"
+      return "${signing_status:-0}"
+      ;;
     *) return 1 ;;
   esac
 }
@@ -250,6 +253,9 @@ signing_snapshot=$signing_before
 expect_failure pg_signing_observed "$signing_before" pending 19 signing_sql
 signing_changed=''
 pg_signing_probe remove signing_sql pending ''
+status=0
+signing_status=42 pg_signing_probe remove signing_sql pending '' || status=$?
+test "$status" = 42
 signing_changed=t
 expect_failure pg_signing_probe remove signing_sql pending ''
 printf 'Signing retirement rejected stale, missing, future or overwritten observations and early removal\n'
