@@ -1780,6 +1780,14 @@ def test_kind_requires_each_checked_transition_once(profile, action, required, t
     for method in methods:
         for name in required:
             detail = "checked=1"
+            if action == "legacy-upgrade":
+                previous = "previous=ee5ff5e20d58bc59f865fbad6b7edfc0ec01cf4c"
+                if name.startswith("K07"):
+                    detail = (f"{previous} issuance_http=200 peer_verification_http=200 "
+                              "transitions=1 observed=1 early_removal_rows=0 duration_s=13")
+                else:
+                    detail = (f"{previous} pre_ddl_update=1 post_ddl_update=1 held_until_retired=true "
+                              "manual_pause=true resumed=true checked=3 unchanged_on_repeat=3")
             if action == "mixed-version":
                 detail = f"previous={'b' * 40} {detail}"
             if method:
@@ -1821,6 +1829,15 @@ def test_kind_requires_each_checked_transition_once(profile, action, required, t
         assert not check("".join(line for line in records if line != record))
         assert not check("".join(records) + record)
     assert not check("".join(records).replace(f"revision={sha}", "revision=" + "b" * 40))
+    if action == "legacy-upgrade":
+        complete = "".join(records)
+        assert not check("".join(reversed(records)))
+        for field, bad in (("previous=ee5", "previous=be5"), ("issuance_http=200", "issuance_http=503"),
+                           ("duration_s=13", "duration_s=013"), ("post_ddl_update=1", "post_ddl_update=0"),
+                           ("held_until_retired=true", "held_until_retired=false"),
+                           ("unchanged_on_repeat=3", "unchanged_on_repeat=2")):
+            assert field in complete
+            assert not check(complete.replace(field, bad))
     if profile == "external":
         complete = "".join(records)
         for mutation in ("", "method=unknown", "method=physical", "method=logical method=physical"):
