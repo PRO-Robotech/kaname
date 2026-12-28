@@ -2265,7 +2265,11 @@ jobs:
                                binding-suffix/account-certificate/targeted-down-up
                                binding-suffix/account-certificate/between-versions-target-keeps-predecessor
                                binding-suffix/unapplied-predecessor
-                               binding-suffix/late-refusal-keeps-both-migrations)
+                               binding-suffix/late-refusal-keeps-both-migrations
+                               sealed-source-blocks-every-down
+                               execution-debt-blocks-every-down/prior
+                               execution-debt-blocks-every-down/owned
+                               execution-debt-blocks-every-down/committed)
           for phase in "${invitation_rollback[@]}"; do
             test "$(grep -Fc -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log")" = 1
           done
