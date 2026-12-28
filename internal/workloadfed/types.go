@@ -596,6 +596,7 @@ type IssueProviderRefBindingInput struct {
 	CreatedByUserID   domain.UserID
 	Name              string
 	Description       string
+	Labels            domain.Labels
 	DeclaredAudiences []string
 	ExpiresAt         *time.Time
 	ProviderID        string

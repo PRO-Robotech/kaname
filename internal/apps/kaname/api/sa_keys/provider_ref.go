@@ -92,18 +92,18 @@ func (u *IssueSAKeyUseCase) doIssueProviderRef(
 	}
 	// Both writers record the same public projection that the caller will
 	// receive. Only the SQL writer has the row that actually survived apply.
+	project := func(saved domain.ServiceAccountOAuthClient) proto.Message {
+		return providerRefReceipt(saved, workloadfed.SubjectBinding{
+			ProviderID: ref.GetProviderId(), PolicyVersion: ref.GetPolicyVersion(),
+			PolicyDigest: ref.GetPolicyDigest(), Subject: ref.GetSubject(), ProfileConstraints: constraints,
+		})
+	}
+	ctx, witness := shared.NewIssueWitness(ctx, project)
 	if u.requiresIssueWriter && u.providerRefWriter != nil {
 		subject := grantpolicy.Actor(ctx)
 		if string(subject.ID) != actor {
 			return nil, authzguard.PermissionDenied()
 		}
-		project := func(saved domain.ServiceAccountOAuthClient) proto.Message {
-			return providerRefReceipt(saved, workloadfed.SubjectBinding{
-				ProviderID: ref.GetProviderId(), PolicyVersion: ref.GetPolicyVersion(),
-				PolicyDigest: ref.GetPolicyDigest(), Subject: ref.GetSubject(), ProfileConstraints: constraints,
-			})
-		}
-		ctx, witness := shared.NewIssueWitness(ctx, project)
 		saved, err := u.providerRefWriter.IssueProviderRefSAKey(ctx, subject, row, workloadfed.ProviderRefBindingSpec{
 			ProviderID: ref.GetProviderId(), PolicyVersion: ref.GetPolicyVersion(),
 			PolicyDigest: ref.GetPolicyDigest(), Subject: ref.GetSubject(), Constraints: constraints,
@@ -130,26 +130,21 @@ func (u *IssueSAKeyUseCase) doIssueProviderRef(
 			return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Issue.providerRefGrant", err)
 		}
 	}
-	project := func(saved workloadfed.SubjectBinding) proto.Message {
-		key := row
-		key.ID = domain.SAOAuthClientID(saved.CredentialID)
-		key.SvaID = domain.ServiceAccountID(saved.SvaID)
-		key.CreatedAt = saved.CreatedAt
-		return providerRefReceipt(key, saved)
-	}
-	ctx, witness := shared.NewIssueWitness(ctx, project)
 	binding, err := u.workloadFed.IssueProviderRefBinding(ctx, workloadfed.IssueProviderRefBindingInput{
 		CredentialID: keyID, SvaID: in.ServiceAccountID, CreatedByUserID: row.CreatedByUserID,
-		Name: string(row.Name), Description: in.Description, DeclaredAudiences: row.DeclaredAudiences,
+		Name: string(row.Name), Description: in.Description, Labels: row.Labels, DeclaredAudiences: row.DeclaredAudiences,
 		ExpiresAt: row.ExpiresAt, ProviderID: ref.GetProviderId(), PolicyVersion: ref.GetPolicyVersion(),
 		PolicyDigest: ref.GetPolicyDigest(), Subject: ref.GetSubject(), Constraints: constraints,
 		NotAfter: row.ExpiresAt, ReplacesKeyID: in.ReplacesKeyID, Actor: actor,
 	})
-	binding, err = witness.Resolve(ctx, binding, err)
+	// Both rows use the transaction timestamp. A lost COMMIT reply is
+	// resolved against the exact credential returned by INSERT.
+	row.CreatedAt = binding.CreatedAt
+	saved, err := witness.Resolve(ctx, row, err)
 	if err != nil {
 		return nil, mapProviderRefErr(ctx, u, err)
 	}
-	return anypb.New(project(binding))
+	return anypb.New(project(saved))
 }
 
 func providerRefReceipt(saved domain.ServiceAccountOAuthClient, binding workloadfed.SubjectBinding) *iamv1.IssueSAKeyResponse {

@@ -247,6 +247,10 @@ KEYS = {
         "TestClusterAdminOperationsCommitExactResults": (
             "protected", "direct-commit-reply-lost", "direct-rollback-reply-lost",
         ),
+        "TestEnrolledSAKeyIssueProviderRefReplacementAndSADisableTrigger": ("provider-ref-commit-receipt",),
+        "TestRawSAKeyIssueProviderRefCommitReceipt": (),
+        "TestOrdinaryCredentialRevokeRetainsReceiptAfterCommitReplyLoss": ("user_token", "access_key", "sa_key"),
+        "TestIntegration_WorkloadFederationExchangeRevokeLockOrder": ("exchange-first", "revoke-first"),
         "TestEnrolledSAKeyIssueRequiresHeldGrantForForeignRegistry": (
             "prepared", "active", "full",
             *paths(("prepared", "active", "full"), ("secret", "keypair", "federated")),

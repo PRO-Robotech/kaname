@@ -498,7 +498,7 @@ api/access_binding/update.go#UpdateAccessBindingUseCase.execute new admit async
 api/access_keys/finish_registration.go#FinishRegistrationUseCase.Execute new admit async
 api/access_keys/finish_registration.go#FinishRegistrationUseCase.commit effect(w):checked commit(w):checked
 api/access_keys/revoke.go#RevokeUseCase.Execute new admit async
-api/access_keys/revoke.go#RevokeUseCase.commit effect(w):checked commit(w):checked
+api/access_keys/revoke.go#RevokeUseCase.commit result(w):checked commit(w):checked
 api/account/create.go#CreateAccountUseCase.Execute new create-proof async
 api/account/create.go#CreateAccountUseCase.doCreate effect-tx
 api/account/delete.go#DeleteAccountUseCase.Execute new admit deletion
@@ -558,7 +558,7 @@ api/identity_provider/service.go#Handler.executeCommand new provider-admission M
 api/sa_keys/usecases.go#IssueSAKeyUseCase.Execute new admit async credential
 api/sa_keys/usecases.go#IssueSAKeyUseCase.commitMapping issue(tx):checked commit(tx):handled
 api/sa_keys/usecases.go#RevokeSAKeyUseCase.Execute new admit async
-api/sa_keys/usecases.go#RevokeSAKeyUseCase.doRevoke effect(tx):checked commit(tx):checked
+api/sa_keys/usecases.go#RevokeSAKeyUseCase.doRevoke result(tx):checked commit(tx):checked
 api/service_account/create.go#CreateServiceAccountUseCase.Execute new create-proof async
 api/service_account/create.go#CreateServiceAccountUseCase.createWithWriter effect-tx
 api/service_account/delete.go#DeleteServiceAccountUseCase.Execute new admit async
@@ -591,7 +591,7 @@ api/user/update.go#UpdateUserUseCase.doUpdate effect-tx
 api/user_tokens/usecases.go#IssueUserTokenUseCase.Execute new admit credential
 api/user_tokens/usecases.go#IssueUserTokenUseCase.commitMapping issue(tx):checked commit(tx):handled
 api/user_tokens/usecases.go#RevokeUserTokenUseCase.Execute new admit async
-api/user_tokens/usecases.go#RevokeUserTokenUseCase.doRevoke effect(tx):checked commit(tx):checked
+api/user_tokens/usecases.go#RevokeUserTokenUseCase.doRevoke result(tx):checked commit(tx):checked
 pg/access_key_registration_writer.go#AccessKeyRegistrationWriter.RegisterAccessKey effect(w.tx):return@executePreparedAttempts#3
 pg/account_creation_command.go#stagedAccountCreation.CreateAccount effect(a.Tx):return@executePreparedAttempts#3
 pg/account_suspension_command.go#AccountSuspensionControl.complete sync MarkError
@@ -614,7 +614,7 @@ pg/role_gen1_execute.go#enrolledRoleMutations.execute effect(a.tx):return@execut
 pg/sa_key_issue_writer.go#SAKeyIssueWriter.IssueSAKey issue(prepared.tx):return@executePreparedAttempts#3
 pg/sa_key_issue_writer.go#SAKeyIssueWriter.IssueProviderRefSAKey issue(prepared.tx):return@executePreparedAttempts#3
 pg/workload_federation_repo.go#WorkloadFederationRepo.IssueProviderRefBinding issue(tx):return@pgx.BeginTxFunc#4
-pg/workload_federation_repo.go#WorkloadFederationRepo.RevokeProviderRefBinding effect(tx):return@pgx.BeginTxFunc#4
+pg/workload_federation_repo.go#WorkloadFederationRepo.RevokeProviderRefBinding result(tx):return@pgx.BeginTxFunc#4
 pg/service_account_creation_writer.go#enrolledServiceAccountCreation.CreateServiceAccount effect(a.Tx):return@executePreparedAttempts#3
 pg/user_metadata_operation.go#userAccessLabelsWriter.UpdateUserAccessLabels effect(a.Tx):return@executePreparedAttempts#3
 pg/user_token_issue_writer.go#UserTokenIssueWriter.IssueUserToken issue(prepared.tx):return@executePreparedAttempts#3
@@ -731,7 +731,7 @@ var operationInventoryEffects = []operationInventoryBoundary{
 	{site: "pg/binding_decision.go#GrantPolicyWriters.bindingDecisionOnce", calls: []string{"enrolled.apply", "apply", "shared.RecordOperationEffect", "w.Commit"}},
 	{site: "pg/binding_withdrawal.go#BindingStageParticipant.withdrawBindingOnce", calls: []string{"*.DeleteGuarded", "*.revokeGuardedAt", "w.Commit"}},
 	{site: "api/access_keys/finish_registration.go#FinishRegistrationUseCase.commit", calls: []string{"w.InsertKey", "emitKeyAudit", "w.Commit"}},
-	{site: "api/access_keys/revoke.go#RevokeUseCase.commit", calls: []string{"w.DeleteOwnedByID", "emitKeyAudit", "w.Commit"}},
+	{site: "api/access_keys/revoke.go#RevokeUseCase.commit", ordered: []string{"w.DeleteOwnedByID", "emitKeyAudit", "shared.RecordOperationResult", "w.Commit"}},
 	{site: "pg/access_key_registration_writer.go#AccessKeyRegistrationWriter.RegisterAccessKey", calls: []string{"executePreparedAttempts", "shared.RecordOperationEffect"}, literals: []string{"authority_access_key_registration_execute_v1"}},
 	{site: "api/account/create.go#CreateAccountUseCase.doCreate", calls: []string{"w.AccountsW().Insert", "w.ProjectsW().Insert", "w.AccessBindingsW().Insert"}},
 	{site: "api/account/delete.go#DeleteAccountUseCase.doDelete", calls: []string{"w.AccountsW().Delete", "w.EmitAuditEvent"}},
@@ -775,12 +775,12 @@ var operationInventoryEffects = []operationInventoryBoundary{
 	{site: "api/role/authority_policy.go#rolePolicySelection.runPrepared", calls: []string{"s.command.ApplyRoleMutation", "shared.DoWithOperationTx", "shared.RecordOperationEffect"}},
 	{site: "api/role/delete.go#DeleteRoleUseCase.doDelete", calls: []string{"w.RolesW().Delete", "w.EmitAuditEvent"}},
 	{site: "api/sa_keys/usecases.go#IssueSAKeyUseCase.Execute", ordered: []string{"u.opsRepo.Create", "shared.CheckCredentialAdmission", "shared.RunOperation", "shared.WithIssueAdmission", "u.doIssueProviderRef", "u.doIssueFederated"}},
-	{site: "api/sa_keys/provider_ref.go#IssueSAKeyUseCase.doIssueProviderRef", ordered: []string{"shared.NewIssueWitness", "u.providerRefWriter.IssueProviderRefSAKey", "witness.Resolve", "shared.NewIssueWitness", "u.workloadFed.IssueProviderRefBinding", "witness.Resolve"}},
+	{site: "api/sa_keys/provider_ref.go#IssueSAKeyUseCase.doIssueProviderRef", ordered: []string{"shared.NewIssueWitness", "u.providerRefWriter.IssueProviderRefSAKey", "witness.Resolve", "u.workloadFed.IssueProviderRefBinding", "witness.Resolve"}},
 	{site: "pg/sa_key_issue_writer.go#SAKeyIssueWriter.IssueProviderRefSAKey", ordered: []string{"executePreparedAttempts", "prepared.apply", "shared.RecordIssue"}},
 	{site: "pg/workload_federation_repo.go#WorkloadFederationRepo.IssueProviderRefBinding", ordered: []string{"pgx.BeginTxFunc", "insertAuditEventTx", "shared.RecordIssue"}},
-	{site: "pg/workload_federation_repo.go#WorkloadFederationRepo.RevokeProviderRefBinding", ordered: []string{"pgx.BeginTxFunc", "insertInvalidationEventTx", "insertAuditEventTx", "shared.RecordOperationEffect"}},
+	{site: "pg/workload_federation_repo.go#WorkloadFederationRepo.RevokeProviderRefBinding", ordered: []string{"pgx.BeginTxFunc", "insertInvalidationEventTx", "insertAuditEventTx", "shared.SAKeyRevocationReceipt", "shared.RecordOperationResult"}},
 	{site: "api/sa_keys/usecases.go#IssueSAKeyUseCase.commitMapping", calls: []string{"u.issueWriter.IssueSAKey", "u.repo.Insert", "shared.RecordIssue"}},
-	{site: "api/sa_keys/usecases.go#RevokeSAKeyUseCase.doRevoke", calls: []string{"u.repo.DeleteOwnedByID", "u.audit.EmitTx", "tx.Commit"}},
+	{site: "api/sa_keys/usecases.go#RevokeSAKeyUseCase.doRevoke", ordered: []string{"u.workloadFed.RevokeProviderRefBinding", "u.repo.DeleteOwnedByID", "u.audit.EmitTx", "shared.SAKeyRevocationReceipt", "shared.RecordOperationResult", "tx.Commit"}},
 	{site: "api/service_account/create.go#CreateServiceAccountUseCase.doCreate", calls: []string{"*.CreateServiceAccount", "u.createWithWriter"}},
 	{site: "api/service_account/update.go#UpdateServiceAccountUseCase.doUpdate", calls: []string{"w.ServiceAccountsW().Update", "w.EmitAuditEvent"}},
 	{site: "api/service_account/delete.go#DeleteServiceAccountUseCase.doDelete", calls: []string{"w.ServiceAccountsW().Delete", "w.EmitAuditEvent"}},
@@ -797,7 +797,7 @@ var operationInventoryEffects = []operationInventoryBoundary{
 	{site: "api/user/update.go#UpdateUserUseCase.Execute", calls: []string{"writer.UpdateUserAccessLabels", "u.doUpdate"}},
 	{site: "api/user/update.go#UpdateUserUseCase.doUpdate", calls: []string{"w.UsersW().UpdateLabels", "w.EmitAuditEvent"}},
 	{site: "api/user_tokens/usecases.go#IssueUserTokenUseCase.commitMapping", calls: []string{"u.writer.IssueUserToken", "u.repo.InsertForActiveOwner", "shared.RecordIssue"}},
-	{site: "api/user_tokens/usecases.go#RevokeUserTokenUseCase.doRevoke", calls: []string{"u.repo.DeleteOwnedByID", "u.audit.EmitTx", "tx.Commit"}},
+	{site: "api/user_tokens/usecases.go#RevokeUserTokenUseCase.doRevoke", ordered: []string{"u.repo.DeleteOwnedByID", "u.audit.EmitTx", "shared.RecordOperationResult", "tx.Commit"}},
 }
 
 func TestOperationExecutionInventoryRejectsMissingAndExtraWiring(t *testing.T) {
@@ -810,11 +810,11 @@ func TestOperationExecutionInventoryRejectsMissingAndExtraWiring(t *testing.T) {
 	}{
 		{
 			name: "provider binding without its receipt", path: "internal/repo/kaname/pg/workload_federation_repo.go", function: "WorkloadFederationRepo.IssueProviderRefBinding",
-			before: "return shared.RecordIssue(ctx, tx, out)", after: "return nil", finding: "expected operation wiring",
+			before: "return shared.RecordIssue(ctx, tx, saved)", after: "return nil", finding: "expected operation wiring",
 		},
 		{
-			name: "provider revoke loses effect", path: "internal/repo/kaname/pg/workload_federation_repo.go", function: "WorkloadFederationRepo.RevokeProviderRefBinding",
-			before: "return shared.RecordOperationEffect(ctx, tx)", after: "return nil", finding: "expected operation wiring",
+			name: "provider revoke loses receipt", path: "internal/repo/kaname/pg/workload_federation_repo.go", function: "WorkloadFederationRepo.RevokeProviderRefBinding",
+			before: "return shared.RecordOperationResult(ctx, tx, nil, reply)", after: "return nil", finding: "expected operation wiring",
 		},
 		{
 			name: "provider command without admission", path: "internal/repo/kaname/pg/workload_federation_wave4_repo.go", function: "WorkloadFederationRepo.ExecuteExternalIssuerCommandAtomic",

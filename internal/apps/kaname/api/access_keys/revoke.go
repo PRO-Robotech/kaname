@@ -275,14 +275,18 @@ func (uc *RevokeUseCase) commit(ctx context.Context, userID domain.UserID, keyID
 	if err := emitKeyAudit(ctx, w, AuditAccessKeyRevoked, removed, account, actor); err != nil {
 		return nil, mapStoreErr(uc.deps, "access_keys.Revoke.audit", err)
 	}
-	if err := shared.RecordOperationEffect(ctx, w); err != nil {
+	receipt, err := anypb.New(&iamv1.RevokeAccessKeyResponse{AccessKeyId: string(keyID)})
+	if err != nil {
+		return nil, err
+	}
+	if err := shared.RecordOperationResult(ctx, w, nil, receipt); err != nil {
 		return nil, mapStoreErr(uc.deps, "access_keys.Revoke.confirm", err)
 	}
 	if err := w.Commit(ctx); err != nil {
 		return nil, mapStoreErr(uc.deps, "access_keys.Revoke.commit", err)
 	}
 	uc.deps.Observer.AccessKeyEventObserved(EventRevoked)
-	return anypb.New(&iamv1.RevokeAccessKeyResponse{AccessKeyId: string(keyID)})
+	return receipt, nil
 }
 
 // endSessionsOf — снятие записей сессии человека, кроме текущей, и его

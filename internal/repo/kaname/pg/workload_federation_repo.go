@@ -706,6 +706,11 @@ func (r *WorkloadFederationRepo) IssueProviderRefBinding(
 		return workloadfed.SubjectBinding{}, err
 	}
 
+	labels, err := marshalLabels(in.Labels)
+	if err != nil {
+		return workloadfed.SubjectBinding{}, err
+	}
+
 	var out workloadfed.SubjectBinding
 	err = pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if in.ReplacesKeyID != "" {
@@ -844,19 +849,19 @@ DELETE FROM kaname.service_account_oauth_clients
 			}
 		}
 
-		_, err = tx.Exec(ctx, `
+		saved, err := scanSAOAuthClient(tx.QueryRow(ctx, `
 INSERT INTO kaname.service_account_oauth_clients (
     id, sva_id, description, created_by_user_id, expires_at,
     public_key_pem, key_algorithm, trusted_subjects, name, labels,
     declared_audiences, credential_kind, secret_hash, trust_format
 ) VALUES (
     $1, $2, $3, $4, $5,
-    '', '', '[]'::jsonb, $6, '{}'::jsonb,
+    '', '', '[]'::jsonb, $6, $8::jsonb,
     $7::text[], 'FEDERATED', '\x'::bytea, 'PROVIDER_REF'
-)`,
+) RETURNING `+socCols,
 			string(in.CredentialID), string(in.SvaID), in.Description,
 			string(in.CreatedByUserID), in.ExpiresAt, in.Name,
-			declaredAudiencesParam(in.DeclaredAudiences))
+			declaredAudiencesParam(in.DeclaredAudiences), labels))
 		if err != nil {
 			return wrapPgErr(err, "SAOAuthClient", string(in.CredentialID))
 		}
@@ -912,7 +917,7 @@ RETURNING created_at`,
 			ObjectRevision:     nextRev,
 			CreatedAt:          createdAt,
 		}
-		return shared.RecordIssue(ctx, tx, out)
+		return shared.RecordIssue(ctx, tx, saved)
 	})
 	return out, err
 }
@@ -1038,7 +1043,11 @@ RETURNING provider_id, subject, previous_sva_id, min_iat, retain_until, updated_
 		}); err != nil {
 			return err
 		}
-		return shared.RecordOperationEffect(ctx, tx)
+		reply, err := shared.SAKeyRevocationReceipt(credentialID, fence.UpdatedAt)
+		if err != nil {
+			return err
+		}
+		return shared.RecordOperationResult(ctx, tx, nil, reply)
 	})
 	return fence, err
 }

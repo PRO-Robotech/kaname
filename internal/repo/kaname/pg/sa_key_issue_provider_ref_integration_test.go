@@ -48,6 +48,7 @@ func TestEnrolledSAKeyIssueProviderRefReplacementAndSADisableTrigger(t *testing.
 
 	exposed := seedSA(t, r.ctx, owner, domain.AccountID(r.a), "sa-pref-exposed")
 	plain := seedSA(t, r.ctx, owner, domain.AccountID(r.a), "sa-pref-plain")
+	receiptTarget := seedSA(t, r.ctx, owner, domain.AccountID(r.a), "sa-pref-receipt")
 
 	method := groupLifecycleBinding(t, r, r.a, editor, "sa_pref_method", domain.Rule{
 		Module: "iam", Resources: []string{"serviceAccount"}, Verbs: []string{"update"},
@@ -354,6 +355,22 @@ VALUES ($1, $2, $3, 'FEDERATED', 'PROVIDER_REF', ARRAY['https://api.example.test
 	var inlineFormat string
 	require.NoError(t, r.admin.QueryRow(ctx, `SELECT trust_format FROM kaname.service_account_oauth_clients WHERE id=$1`, meta3.GetKeyId()).Scan(&inlineFormat))
 	require.Equal(t, "INLINE", inlineFormat)
+
+	t.Run("provider-ref-commit-receipt", func(t *testing.T) {
+		ref := &iamv1.FederatedReference{
+			ProviderId: issuer.ID, PolicyVersion: policyV2.Version, PolicyDigest: policyV2.Digest,
+			Subject: "system:serviceaccount:testing:receipt-worker",
+			Constraints: &iamv1.FederatedReference_Kubernetes{
+				Kubernetes: &iamv1.KubernetesConstraints{Namespace: "testing", ServiceAccountName: "receipt-worker"},
+			},
+		}
+		testProviderRefIssueCommitReceipt(t, ctx, r, seat, func(executor *pgxpool.Pool) *kanamepg.SAKeyIssueWriter {
+			roles := groupCreationRoleWriters(t, r, full, executor)
+			writer, err := kanamepg.NewEnrolledSAKeyIssueWriter(ctx, roles, 0, "")
+			require.NoError(t, err)
+			return writer
+		}, editor, string(receiptTarget.ID), ref)
+	})
 }
 
 // TestIntegration_ServiceAccountDisableTriggerEmitsFederationInvalidation proves

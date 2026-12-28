@@ -678,7 +678,11 @@ func (u *RevokeUserTokenUseCase) doRevoke(ctx context.Context, in RevokeInput, a
 			return nil, mapPGErrLogged(ctx, nil, "user_tokens.Revoke.emitAudit", aerr)
 		}
 	}
-	if err := shared.RecordOperationEffect(ctx, tx); err != nil {
+	receipt, err := revokeUserTokenResponse(in.TokenID, revokedAt)
+	if err != nil {
+		return nil, err
+	}
+	if err := shared.RecordOperationResult(ctx, tx, nil, receipt); err != nil {
 		return nil, mapPGErrLogged(ctx, nil, "user_tokens.Revoke.confirm", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -698,7 +702,7 @@ func (u *RevokeUserTokenUseCase) doRevoke(ctx context.Context, in RevokeInput, a
 	// Строк прежнего выпуска с регистрацией у внешнего поставщика больше нет:
 	// миграция снятия столбца зеркала отказывала, пока хоть одна лежала
 	// (kaname#362), — снимать у него нечего.
-	return revokeUserTokenResponse(in.TokenID, revokedAt)
+	return receipt, nil
 }
 
 // revokeUserTokenResponse — ЕДИНСТВЕННЫЙ производитель тела успешного отзыва:

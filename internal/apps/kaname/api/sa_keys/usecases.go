@@ -908,7 +908,7 @@ func (u *RevokeSAKeyUseCase) doRevoke(ctx context.Context, in RevokeInput, actor
 			if rerr != nil {
 				return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Revoke.providerRef", rerr)
 			}
-			return revokeSAKeyResponse(in.KeyID, fence.UpdatedAt)
+			return shared.SAKeyRevocationReceipt(in.KeyID, fence.UpdatedAt)
 		}
 	}
 	tx, err := u.tx.Begin(ctx)
@@ -944,26 +944,18 @@ func (u *RevokeSAKeyUseCase) doRevoke(ctx context.Context, in RevokeInput, actor
 			return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Revoke.emitAudit", aerr)
 		}
 	}
-	if err := shared.RecordOperationEffect(ctx, tx); err != nil {
+	reply, err := shared.SAKeyRevocationReceipt(in.KeyID, revokedAt)
+	if err != nil {
+		return nil, err
+	}
+	if err := shared.RecordOperationResult(ctx, tx, nil, reply); err != nil {
 		return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Revoke.confirm", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Revoke.commit", err)
 	}
 	committed = true
-	return revokeSAKeyResponse(in.KeyID, revokedAt)
-}
-
-// revokeSAKeyResponse is the SINGLE producer of a successful revoke body: only
-// a revoke that removed the row gets it.
-//
-// Момент отзыва приходит из транзакции снятия. В ответе он усечён до секунды
-// по той же конвенции, что и `createdAt` операции (kaname#1074).
-func revokeSAKeyResponse(keyID domain.SAOAuthClientID, revokedAt time.Time) (*anypb.Any, error) {
-	return anypb.New(&iamv1.RevokeSAKeyResponse{
-		KeyId:     string(keyID),
-		RevokedAt: shared.TimestampProto(revokedAt),
-	})
+	return reply, nil
 }
 
 // saKeyNotFound is the SINGLE producer of the "no such key" refusal
