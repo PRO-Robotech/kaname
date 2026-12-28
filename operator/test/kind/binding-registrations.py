@@ -9,6 +9,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import timezone
 from email.utils import parsedate_to_datetime
+import errno
 import http.client
 import importlib.util
 from http.cookies import CookieError, SimpleCookie
@@ -41,6 +42,17 @@ SESSION_COOKIE = "kaname_session"
 SCHEMA = 1
 FATAL = {"invalid_csrf", "invalid_registration", "registration_refused", "tls_error", "source_changed", "unexpected_http"}
 OUTCOMES = FATAL | {"registered", "rate_limited", "retry_after", "transient_http", "transport_error", "late_slot"}
+TRANSPORT_OUTCOMES = {"transport_error", "tls_error"}
+REQUEST_PHASES = ("csrf", "register")
+TRANSPORT_STAGES = ("connect", "tls_handshake", "send_request", "response_headers", "response_body", "close")
+TRANSPORT_REASONS = ("timeout", "dns", "tls_certificate", "tls_protocol", "disconnected", "incomplete_response",
+                     "http_protocol", "connection_refused", "connection_reset", "connection_aborted", "broken_pipe",
+                     "unreachable", "os_error")
+NETWORK_ERRORS = {
+    errno.ECONNREFUSED: "connection_refused", errno.ECONNRESET: "connection_reset",
+    errno.ECONNABORTED: "connection_aborted", errno.EPIPE: "broken_pipe",
+    errno.EHOSTUNREACH: "unreachable", errno.ENETUNREACH: "unreachable",
+}
 
 
 class EvidenceError(Exception):
@@ -86,13 +98,16 @@ class EdgeConnection(http.client.HTTPSConnection):
         super().__init__(hostname, port, context=context, timeout=timeout)
         self.connect_host = connect_host
         self.tls_context = context
+        self.handshaking = False
 
     def connect(self):
         # The isolated edge certificate names kaname.example.test. Kind's DNS
         # resolves the Service name separately from the HTTPS server identity.
         sock = socket.create_connection((self.connect_host, self.port), self.timeout)
         try:
+            self.handshaking = True
             self.sock = self.tls_context.wrap_socket(sock, server_hostname=self.host)
+            self.handshaking = False
         except OSError:
             sock.close()
             raise
@@ -134,6 +149,24 @@ def retry_after_ns(value, now_ns, default_ns):
         return now_ns + default_ns
 
 
+def transport_reason(error):
+    if isinstance(error, TimeoutError) or getattr(error, "errno", None) == errno.ETIMEDOUT:
+        return "timeout"
+    if isinstance(error, socket.gaierror):
+        return "dns"
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return "tls_certificate"
+    if isinstance(error, ssl.SSLError):
+        return "tls_protocol"
+    if isinstance(error, http.client.RemoteDisconnected):
+        return "disconnected"
+    if isinstance(error, http.client.IncompleteRead):
+        return "incomplete_response"
+    if isinstance(error, http.client.HTTPException):
+        return "http_protocol"
+    return NETWORK_ERRORS.get(error.errno, "os_error")
+
+
 class PublicEdge:
     def __init__(self, base_url, connect_host, ca, timeout):
         origin = urlsplit(base_url)
@@ -151,6 +184,7 @@ class PublicEdge:
         self.context = ssl.create_default_context(cafile=ca)
         self.timeout = timeout
         self.source_ip = None
+        self._request_stage = None
 
     def ask(self, method, path, payload=None, form_cookie=None):
         conn = EdgeConnection(self.hostname, self.port, self.connect_host, self.context, self.timeout)
@@ -159,24 +193,38 @@ class PublicEdge:
             headers["Content-Type"] = "application/json"
             headers["Cookie"] = f"{FORM_COOKIE}={form_cookie}"
         try:
+            self._request_stage = "connect"
             conn.connect()
             source = str(ip_address(conn.sock.getsockname()[0]))
             if self.source_ip is not None and self.source_ip != source:
                 raise EvidenceError("source_changed")
             self.source_ip = source
+            self._request_stage = "send_request"
             sent_at = time.time_ns()
             conn.request(method, path, json.dumps(payload) if payload is not None else None, headers)
+            self._request_stage = "response_headers"
             with conn.getresponse() as response:
                 acknowledged_at = time.time_ns()
+                self._request_stage = "response_body"
                 body = response.read(MAX_BODY_BYTES + 1)
                 if len(body) > MAX_BODY_BYTES:
                     body = b""
                 return response.status, response.headers, body, sent_at, acknowledged_at
+        except (OSError, http.client.HTTPException):
+            if self._request_stage == "connect" and conn.handshaking is True:
+                self._request_stage = "tls_handshake"
+            raise
         finally:
-            conn.close()
+            try:
+                conn.close()
+            except (OSError, http.client.HTTPException):
+                self._request_stage = "close"
+                raise
 
     def register(self, email, expected_user_id):
         phase = "csrf"
+        self._request_stage = None
+        started_at, started = time.time_ns(), time.monotonic_ns()
         try:
             status, headers, body, _, _ = self.ask("GET", CSRF)
             if status != 200:
@@ -186,6 +234,8 @@ class PublicEdge:
             if not isinstance(token, str) or not token or not form:
                 return {"outcome": "invalid_csrf"}
             phase = "register"
+            self._request_stage = None
+            started_at, started = time.time_ns(), time.monotonic_ns()
             password = "A1!" + secrets.token_urlsafe(24)
             status, headers, body, sent_at, acknowledged_at = self.ask(
                 "POST", REGISTER, {"email": email, "password": password, "csrfToken": token}, form
@@ -201,10 +251,15 @@ class PublicEdge:
             }
         except EvidenceError:
             return {"outcome": "source_changed"}
-        except ssl.SSLCertVerificationError:
-            return {"outcome": "tls_error", "phase": phase}
-        except (OSError, http.client.HTTPException):
-            return {"outcome": "transport_error", "phase": phase}
+        except (OSError, http.client.HTTPException) as error:
+            outcome = "tls_error" if isinstance(error, ssl.SSLCertVerificationError) else "transport_error"
+            result = {"outcome": outcome, "phase": phase}
+            if self._request_stage is not None:
+                # The CNPG failover client overrides ask and has its own report.
+                result.update(stage=self._request_stage, reason=transport_reason(error),
+                              phase_started_at_unix_ns=started_at, phase_elapsed_ns=time.monotonic_ns() - started,
+                              invited=expected_user_id is not None)
+            return result
 
 
 def registered_user(headers, body, email, expected_user_id, previous_form):
@@ -411,7 +466,7 @@ def merge_reports(reports, *, clock=None, receipts=None):
     return report
 
 
-def failure_timing(report):
+def failure_timing(report, threshold_intervals):
     """Explain conservative bounds without changing the continuity verdict.
 
     The upper bound is the time between acknowledgements plus the
@@ -441,6 +496,8 @@ def failure_timing(report):
             worst_gap, worst_ack, worst_uncertainty = bound, ack_gap, uncertainty
         if ack_gap >= MAX_GAP_NS:
             late_ack += 1
+        if bound >= MAX_GAP_NS:
+            threshold_intervals.append((previous_send, ack, ack_gap >= MAX_GAP_NS))
         if row is not None:
             if bound >= MAX_GAP_NS:
                 if row["invited"]:
@@ -476,17 +533,140 @@ def failure_timing(report):
     return timings
 
 
-def failure_summary(report):
+def replacement_times(recovery, start, end):
+    if not isinstance(recovery, dict) or recovery.get("recovered") is not True:
+        return None
+    deleted = recovery.get("delete_started_at_ns")
+    returned = recovery.get("delete_returned_at_ns")
+    ready = recovery.get("ready_at_ns")
+    elapsed = recovery.get("recovery_seconds")
+    if (not all(type(at) is int for at in (deleted, returned, ready))
+            or not start <= deleted <= returned <= ready < end
+            or type(elapsed) not in (int, float) or not 0 < elapsed <= 300):
+        return None
+    # The producer records the difference from the exact same-generation ACK.
+    acknowledged = deleted + round(elapsed * SECOND)
+    if not returned <= acknowledged <= ready:
+        return None
+    return deleted, acknowledged, ready
+
+
+def replacement_counts(intervals, replacement):
+    deleted, acknowledged, ready = replacement
+    counts = dict(before_delete=0, overlaps_replacement=0, after_ready=0, timing_unknown=0,
+                  overlaps_handoff_ack=0)
+    for interval in intervals:
+        if interval is None:
+            counts["timing_unknown"] += 1
+            continue
+        first, last = interval
+        if last < deleted:
+            counts["before_delete"] += 1
+        elif first >= ready:
+            counts["after_ready"] += 1
+        else:
+            counts["overlaps_replacement"] += 1
+        if first <= acknowledged <= last:
+            counts["overlaps_handoff_ack"] += 1
+    return counts
+
+
+def failure_details(report, workers, receipts, recovery, threshold_intervals):
+    start, end = report["start_at_unix_ns"], report["end_at_unix_ns"]
+    bins = {}
+    groups = {}
+    transport_intervals = []
+    receipt_slots = {row["slot"] for row in receipts} if receipts is not None else None
+
+    def minute(at):
+        # The closing edge belongs to the final minute, including when it falls
+        # exactly on a minute boundary.
+        offset = (min(at, end - 1) - start) // (60 * SECOND) * 60
+        return bins.setdefault(offset, {"start_offset_seconds": offset, "slot_outcomes": Counter(),
+                                        "commit_bounds_at_or_over_limit": 0, "ack_gaps_at_or_over_limit": 0})
+
+    for worker in workers:
+        for row in worker["attempts"]:
+            outcome = row["outcome"]
+            if outcome == "registered":
+                if row["response_received_at_unix_ns"] < end:
+                    continue
+                outcome = "registered_after_window"
+            scheduled = start + row["slot"] * report["interval_seconds"] * SECOND
+            minute(scheduled)["slot_outcomes"][outcome] += 1
+            if outcome not in TRANSPORT_OUTCOMES:
+                continue
+            phase, stage, reason = (row.get(key) for key in ("phase", "stage", "reason"))
+            phase = phase if phase in REQUEST_PHASES else "unknown"
+            stage = stage if stage in TRANSPORT_STAGES else "unknown"
+            reason = reason if reason in TRANSPORT_REASONS else "unknown"
+            group = groups.setdefault((outcome, phase, stage, reason), {
+                "outcome": outcome, "phase": phase, "stage": stage, "reason": reason,
+                "count": 0, "timed": 0, "fresh": 0, "invited": 0,
+            })
+            group["count"] += 1
+            invited = row.get("invited")
+            if type(invited) is bool:
+                group["invited" if invited else "fresh"] += 1
+            if receipt_slots is not None:
+                # A receipt for this slot may exist even without an API ACK.
+                # It cannot make the slot count toward continuity.
+                group["with_commit_receipt"] = group.get("with_commit_receipt", 0) + (row["slot"] in receipt_slots)
+            began, elapsed = (row.get(key) for key in ("phase_started_at_unix_ns", "phase_elapsed_ns"))
+            if (type(began) is int and scheduled <= began <= end + (end - start)
+                    and type(elapsed) is int and 0 <= elapsed <= end - start):
+                group["timed"] += 1
+                group["min_phase_elapsed_ns"] = min(group.get("min_phase_elapsed_ns", elapsed), elapsed)
+                group["max_phase_elapsed_ns"] = max(group.get("max_phase_elapsed_ns", elapsed), elapsed)
+                transport_intervals.append((began, began + elapsed))
+            else:
+                transport_intervals.append(None)
+
+    # Group missing responses by their scheduled release and threshold
+    # intervals by their right endpoint. Overlap below uses full intervals.
+    for _, ack, ack_gap_at_limit in threshold_intervals:
+        window_bin = minute(ack)
+        window_bin["commit_bounds_at_or_over_limit"] += 1
+        window_bin["ack_gaps_at_or_over_limit"] += ack_gap_at_limit
+
+    details = {"by_window_minute": [bins[key] for key in sorted(bins)],
+               "transport_failures": [groups[key] for key in sorted(groups)]}
+    replacement = replacement_times(recovery, start, end)
+    if replacement is not None:
+        deleted, acknowledged, ready = replacement
+        details["replacement_overlap"] = {
+            "delete_started_offset_ns": deleted - start,
+            "handoff_ack_offset_ns": acknowledged - start,
+            "ready_offset_ns": ready - start,
+            "transport_failures": replacement_counts(transport_intervals, replacement),
+            "threshold_intervals": replacement_counts(((first, last) for first, last, _ in threshold_intervals),
+                                                       replacement),
+        }
+    return details
+
+
+def read_replacement(clock):
+    try:
+        return json.loads(clock.with_name("binding-recovery.json").read_text())
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def failure_summary(report, *, workers=None, receipts=None, recovery=None):
     # The private report includes run IDs, source information and account IDs.
-    # Print only counts, durations and fixed outcome names.
-    return {
+    # Print only counts, durations, offsets within the window and fixed names.
+    threshold_intervals = []
+    summary = {
         **{name: report[name] for name in ("planned_slots", "fresh_registered", "invited_registered",
            "registered_after_window", "intervals_at_or_over_limit", "max_commit_gap_upper_bound_ns",
            "start_bound_ns", "end_bound_ns")},
-        **failure_timing(report),
+        **failure_timing(report, threshold_intervals),
         **report.get("commit_observation", {}),
         "outcomes": {name: report["counts"].get(name, 0) for name in OUTCOMES},
     }
+    if workers is not None:
+        summary.update(failure_details(report, workers, receipts, recovery, threshold_intervals))
+    return summary
 
 
 def write_report(target, result):
@@ -531,6 +711,7 @@ def main():
                 return 1
             return 0
         reports = [json.loads(path.read_text()) for path in args.input]
+        receipts = None
         if args.clock or args.receipts:
             if not args.clock or not args.receipts:
                 raise EvidenceError("Both clock and registration receipts are required")
@@ -543,7 +724,9 @@ def main():
             report = merge_reports(reports)
         write_report(args.report, report)
         if not report["passed"]:
-            print("Registration window failed", json.dumps(failure_summary(report), sort_keys=True), file=sys.stderr)
+            recovery = read_replacement(args.clock) if args.clock is not None else None
+            summary = failure_summary(report, workers=reports, receipts=receipts, recovery=recovery)
+            print("Registration window failed", json.dumps(summary, sort_keys=True), file=sys.stderr)
         return 0 if report["passed"] else 1
     except EvidenceError as error:
         print(error, file=sys.stderr)

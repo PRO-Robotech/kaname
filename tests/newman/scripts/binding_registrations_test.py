@@ -4,8 +4,11 @@
 
 """Checks for the public Kind registration load client and its evidence."""
 
+from contextlib import redirect_stderr
 from copy import deepcopy
-from http.client import HTTPMessage
+import errno
+from http.client import HTTPMessage, IncompleteRead, RemoteDisconnected
+from io import StringIO
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 from pathlib import Path
@@ -147,6 +150,65 @@ class PublicEdgeTests(unittest.TestCase):
         self.assertEqual(result, {"phase": "register", "status": 400, "outcome": "registration_refused"})
 
 
+    def test_get_timeout_before_headers_never_starts_post(self):
+        get = stub_connection(None)
+        get.getresponse.side_effect = TimeoutError("private-error")
+        with patch.object(load, "EdgeConnection", return_value=get) as factory, patch.object(
+            load.time, "monotonic_ns", side_effect=[100, 100 + 4 * load.SECOND]
+        ):
+            result = self.edge.register(EMAIL, None)
+        self.assertEqual((result["outcome"], result["phase"], result["stage"], result["reason"]),
+                         ("transport_error", "csrf", "response_headers", "timeout"))
+        self.assertEqual(result["phase_elapsed_ns"], 4 * load.SECOND)
+        self.assertNotIn("private-error", json.dumps(result))
+        factory.assert_called_once()
+        get.request.assert_called_once()
+        get.close.assert_called_once()
+
+    def test_post_transport_errors_keep_stage_and_never_repeat_the_request(self):
+        for operation, error, stage, reason in (
+            ("request", ConnectionResetError(errno.ECONNRESET, "private"), "send_request", "connection_reset"),
+            ("getresponse", RemoteDisconnected("private"), "response_headers", "disconnected"),
+            ("read", IncompleteRead(b"private"), "response_body", "incomplete_response"),
+        ):
+            with self.subTest(stage=stage):
+                get = stub_connection(reply({"csrfToken": "private-csrf"}, "kaname_form=private-form; Secure"))
+                response = reply({})
+                post = stub_connection(response)
+                getattr(response if operation == "read" else post, operation).side_effect = error
+                with patch.object(load, "EdgeConnection", side_effect=[get, post]) as factory, patch.object(
+                    load.time, "monotonic_ns", side_effect=[100, 200, 350]
+                ):
+                    result = self.edge.register(EMAIL, USER)
+                self.assertEqual((result["outcome"], result["phase"], result["stage"], result["reason"]),
+                                 ("transport_error", "register", stage, reason))
+                self.assertEqual(result["phase_elapsed_ns"], 150)
+                self.assertTrue(result["invited"])
+                self.assertNotIn("private", json.dumps(result))
+                self.assertEqual(factory.call_count, 2)
+                post.request.assert_called_once()
+                post.close.assert_called_once()
+
+    def test_alternate_transport_keeps_the_original_failure_shape(self):
+        with patch.object(self.edge, "ask", side_effect=TimeoutError("private")):
+            self.assertEqual(self.edge.register(EMAIL, None), {"outcome": "transport_error", "phase": "csrf"})
+
+    def test_connect_and_certificate_errors_keep_distinct_stages_and_verdicts(self):
+        dns_failure = load.socket.gaierror(load.socket.EAI_AGAIN, "private host")
+        with patch.object(load.socket, "create_connection", side_effect=dns_failure):
+            dns = self.edge.register(EMAIL, None)
+        self.assertEqual((dns["outcome"], dns["phase"], dns["stage"], dns["reason"]),
+                         ("transport_error", "csrf", "connect", "dns"))
+        sock = Mock()
+        with patch.object(load.socket, "create_connection", return_value=sock), patch.object(
+            self.edge.context, "wrap_socket", side_effect=ssl.SSLCertVerificationError("private certificate")
+        ):
+            tls = self.edge.register(EMAIL, None)
+        self.assertEqual((tls["outcome"], tls["phase"], tls["stage"], tls["reason"]),
+                         ("tls_error", "csrf", "tls_handshake", "tls_certificate"))
+        sock.close.assert_called_once()
+
+
 class WorkerTests(unittest.TestCase):
     def test_schedule_respects_a_real_source_budget(self):
         self.assertEqual(PLAN.slot_count, 450)
@@ -286,6 +348,89 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(all(type(v) is int for k,v in summary.items() if k != "outcomes"))
         for marker in ("usr", PLAN.run_id, "10.244.", "forbidden", "worker_index", "user_id"):
             self.assertNotIn(marker, json.dumps(summary))
+
+    def test_failed_merge_emits_aggregated_timing_and_replacement_overlap(self):
+        workers, clock, receipts = self.confirmed_slots()
+        start = PLAN.start_at_unix_ns
+
+        def set_attempt(slot, **values):
+            workers[slot % PLAN.worker_count]["attempts"][slot // PLAN.worker_count] = {"slot": slot, **values}
+
+        set_attempt(0, outcome="transport_error", phase="register", stage="response_headers", reason="timeout",
+                    invited=False, phase_started_at_unix_ns=start + 100_000_000, phase_elapsed_ns=4 * load.SECOND)
+        for slot in (1, 2):
+            set_attempt(slot, outcome="transport_error", phase="csrf", stage="connect", reason="dns", invited=True,
+                        phase_started_at_unix_ns=PLAN.slot_at(slot) + 100_000_000, phase_elapsed_ns=100_000_000)
+        set_attempt(31, outcome="transport_error", phase="private-phase", stage={"private-stage": 1},
+                    reason="private-reason", phase_elapsed_ns="private-time")
+        set_attempt(32, outcome="transient_http", body="private-body")
+        for slot in (447, 448, 449):
+            workers[slot % PLAN.worker_count]["attempts"][-1]["response_received_at_unix_ns"] = PLAN.end_at_unix_ns
+        receipts = [row for row in receipts if row["slot"] not in (1, 2, 31, 32)]
+        replacement = {"recovered": True, "delete_started_at_ns": start + load.SECOND,
+                       "delete_returned_at_ns": start + 2 * load.SECOND, "ready_at_ns": start + 5 * load.SECOND,
+                       "recovery_seconds": 2, "lost": "private-pod"}
+
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            shards = []
+            for worker in workers:
+                shard = work / f'shard-{worker["worker_index"]}.json'
+                shard.write_text(json.dumps(worker))
+                shards.append(str(shard))
+            for name, payload in (("clock", clock), ("receipts", receipts), ("binding-recovery.json", replacement)):
+                (work / name).write_text(json.dumps(payload))
+            merged, stderr = work / "merged", StringIO()
+            with patch.object(sys, "argv", ["registrations", "merge", "--input", *shards,
+                                           "--clock", str(work / "clock"), "--receipts", str(work / "receipts"),
+                                           "--report", str(merged)]), redirect_stderr(stderr):
+                self.assertEqual(load.main(), 1)
+            report = json.loads(merged.read_text())
+            self.assertEqual(report, load.merge_reports(workers, clock=clock, receipts=receipts))
+            self.assertNotIn("transport_failures", report)
+
+        summary = json.loads(stderr.getvalue().splitlines()[-1].removeprefix("Registration window failed "))
+        self.assertEqual(summary["intervals_at_or_over_limit"], 3)
+        self.assertEqual(summary["outcomes"]["transport_error"], 4)
+        self.assertEqual(summary["by_window_minute"], [
+            {"start_offset_seconds": 0, "slot_outcomes": {"transport_error": 3},
+             "commit_bounds_at_or_over_limit": 1, "ack_gaps_at_or_over_limit": 1},
+            {"start_offset_seconds": 60, "slot_outcomes": {"transport_error": 1, "transient_http": 1},
+             "commit_bounds_at_or_over_limit": 1, "ack_gaps_at_or_over_limit": 1},
+            {"start_offset_seconds": 840, "slot_outcomes": {"registered_after_window": 3},
+             "commit_bounds_at_or_over_limit": 1, "ack_gaps_at_or_over_limit": 1},
+        ])
+        csrf, post, unknown = summary["transport_failures"]
+        self.assertEqual((csrf["phase"], csrf["count"], csrf["timed"], csrf["invited"], csrf["with_commit_receipt"]),
+                         ("csrf", 2, 2, 2, 0))
+        self.assertEqual((post["phase"], post["stage"], post["reason"], post["with_commit_receipt"]),
+                         ("register", "response_headers", "timeout", 1))
+        self.assertEqual((post["fresh"], post["min_phase_elapsed_ns"], post["max_phase_elapsed_ns"]),
+                         (1, 4 * load.SECOND, 4 * load.SECOND))
+        self.assertEqual((unknown["phase"], unknown["stage"], unknown["reason"], unknown["timed"]),
+                         ("unknown", "unknown", "unknown", 0))
+        overlap = summary["replacement_overlap"]
+        self.assertEqual(overlap["handoff_ack_offset_ns"], 3 * load.SECOND)
+        self.assertEqual(overlap["transport_failures"],
+                         {"before_delete": 0, "overlaps_replacement": 3, "after_ready": 0, "timing_unknown": 1,
+                          "overlaps_handoff_ack": 1})
+        self.assertEqual(overlap["threshold_intervals"],
+                         {"before_delete": 0, "overlaps_replacement": 1, "after_ready": 2, "timing_unknown": 0,
+                          "overlaps_handoff_ack": 1})
+        for marker in ("private-", "usr", PLAN.run_id, "10.244.", "user_id", "worker_index", '"slot"',
+                       str(start), clock["boot_id"]):
+            self.assertNotIn(marker, stderr.getvalue())
+
+    def test_unavailable_replacement_preserves_legacy_transport_counts(self):
+        workers = load_reports()
+        workers[0]["attempts"][0] = {"slot": 0, "outcome": "transport_error", "phase": "csrf"}
+        report = load.merge_reports(workers)
+        summary = load.failure_summary(report, workers=workers, recovery={"recovered": True})
+        self.assertNotIn("replacement_overlap", summary)
+        self.assertEqual(summary["transport_failures"], [
+            {"outcome": "transport_error", "phase": "csrf", "stage": "unknown", "reason": "unknown",
+             "count": 1, "timed": 0, "fresh": 0, "invited": 0},
+        ])
 
     def test_complete_mixed_15_minute_schedule(self):
         report = load.merge_reports(load_reports())
