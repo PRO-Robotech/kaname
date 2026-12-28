@@ -17,6 +17,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
@@ -712,7 +713,7 @@ func (r *WorkloadFederationRepo) IssueProviderRefBinding(
 	}
 
 	var out workloadfed.SubjectBinding
-	err = pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	err = r.withProviderBinding(ctx, string(in.ReplacesKeyID), string(in.SvaID), func(tx pgx.Tx) error {
 		if in.ReplacesKeyID != "" {
 			if err := lockFederatedCredentialWriteTable(ctx, tx, string(in.ReplacesKeyID)); err != nil {
 				return err
@@ -828,12 +829,12 @@ SELECT EXISTS (SELECT FROM kaname.federated_subject_bindings WHERE credential_id
 SELECT provider_id, sva_id, subject, object_revision
   FROM kaname.federated_subject_bindings
  WHERE credential_id = $1
-   FOR UPDATE`, string(in.ReplacesKeyID)).Scan(&oldProvider, &oldSva, &oldSub, &oldRev)
+   FOR UPDATE NOWAIT`, string(in.ReplacesKeyID)).Scan(&oldProvider, &oldSva, &oldSub, &oldRev)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return workloadfed.ErrUnknownBinding
 			}
 			if err != nil {
-				return wrapPgErr(err, "FederatedSubjectBinding", string(in.ReplacesKeyID))
+				return providerBindingLockError(err, string(in.ReplacesKeyID))
 			}
 			if oldProvider != in.ProviderID || oldSva != string(in.SvaID) || oldSub != in.Subject {
 				return workloadfed.ErrReplacementMismatch
@@ -940,7 +941,7 @@ func (r *WorkloadFederationRepo) RevokeProviderRefBinding(
 	}
 
 	var fence workloadfed.SubjectFence
-	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	err := r.withProviderBinding(ctx, string(credentialID), string(svaID), func(tx pgx.Tx) error {
 		// Pin the account and issuer before the credential. Inserting the
 		// invalidation and subject fence also checks these foreign keys.
 		var providerID, accountID, subject string
@@ -986,12 +987,12 @@ SELECT policy_version, subject, object_revision
   FROM kaname.federated_subject_bindings
  WHERE credential_id = $1 AND sva_id = $2
    AND account_id = $3 AND provider_id = $4
-   FOR UPDATE`, string(credentialID), string(svaID), accountID, providerID).Scan(&policyVersion, &subject, &objRev)
+   FOR UPDATE NOWAIT`, string(credentialID), string(svaID), accountID, providerID).Scan(&policyVersion, &subject, &objRev)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return workloadfed.ErrUnknownBinding
 		}
 		if err != nil {
-			return wrapPgErr(err, "FederatedSubjectBinding", string(credentialID))
+			return providerBindingLockError(err, string(credentialID))
 		}
 
 		// Delete parent credential (ON DELETE CASCADE removes binding and triggers minted_cutoff_on_client_removal).
@@ -1050,6 +1051,66 @@ RETURNING provider_id, subject, previous_sva_id, min_iat, retain_until, updated_
 		return shared.RecordOperationResult(ctx, tx, nil, reply)
 	})
 	return fence, err
+}
+
+// During a rolling update an older writer may still lock the binding
+// before deleting its credential. Never wait for that writer while we
+// hold the credential. Only a conflict at this pre-effect row lock is
+// eligible for a fresh attempt.
+var errProviderBindingBusy = errors.New("provider binding lock is busy")
+
+func providerBindingLockError(err error, id string) error {
+	var cause *pgconn.PgError
+	if errors.As(err, &cause) && cause.Code == "55P03" {
+		return errProviderBindingBusy
+	}
+	return wrapPgErr(err, "FederatedSubjectBinding", id)
+}
+
+func (r *WorkloadFederationRepo) withProviderBinding(ctx context.Context, credentialID, svaID string, apply func(pgx.Tx) error) error {
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := r.providerBindingAttempt(ctx, apply)
+		// A failed rollback can wrap the original conflict. Only the
+		// unwrapped sentinel proves the old attempt released its locks.
+		if err != errProviderBindingBusy {
+			return err
+		}
+		if attempt >= authorityEntryAttempts {
+			return iamerr.ErrAborted
+		}
+		// Wait alone in an implicit transaction. Absence after a deletion
+		// is a hint only. Repeat every parent, owner and expiry check.
+		if _, err := r.pool.Exec(ctx, `
+SELECT 1 FROM kaname.federated_subject_bindings
+ WHERE credential_id = $1 AND sva_id = $2
+   FOR UPDATE`, credentialID, svaID); err != nil {
+			return wrapPgErr(err, "FederatedSubjectBinding", credentialID)
+		}
+	}
+}
+
+func (r *WorkloadFederationRepo) providerBindingAttempt(ctx context.Context, apply func(pgx.Tx) error) (err error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			err = shared.RollbackOperationAttempt(ctx, tx, err)
+		}
+	}()
+	if err = apply(tx); err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 // Reserve the same table lock that UPDATE or DELETE will need. The protected
@@ -1624,7 +1685,7 @@ func (r *WorkloadFederationRepo) ConfirmExchangeAndAudit(
 		return workloadfed.ErrInvalidArgument
 	}
 
-	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	return r.withProviderBinding(ctx, req.CredentialID, req.SvaID, func(tx pgx.Tx) error {
 		// 0. Lock kaname.accounts (FOR KEY SHARE) and verify active/non-suspended state
 		// against kaname.active_account_ids (kaname#1061).
 		var accountActive bool
@@ -1779,14 +1840,14 @@ SELECT subject, policy_digest, not_after, profile_constraints
    AND policy_version = $3
    AND account_id = $4
    AND sva_id = $5
-   FOR KEY SHARE`,
+   FOR KEY SHARE NOWAIT`,
 			req.CredentialID, req.ProviderID, req.PolicyVersion, req.AccountID, req.SvaID,
 		).Scan(&bindingSubject, &bindingDigest, &bindingNotAfter, &bindingConstraintsRaw)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return workloadfed.ErrChainInactive
 		}
 		if err != nil {
-			return wrapPgErr(err, "FederatedSubjectBinding", req.CredentialID)
+			return providerBindingLockError(err, req.CredentialID)
 		}
 		if bindingDigest != policyDigest || (req.PolicyDigest != "" && bindingDigest != req.PolicyDigest) {
 			return workloadfed.ErrPolicyDigestMismatch

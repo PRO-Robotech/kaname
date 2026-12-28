@@ -250,7 +250,11 @@ KEYS = {
         "TestEnrolledSAKeyIssueProviderRefReplacementAndSADisableTrigger": ("provider-ref-commit-receipt",),
         "TestRawSAKeyIssueProviderRefCommitReceipt": (),
         "TestOrdinaryCredentialRevokeRetainsReceiptAfterCommitReplyLoss": ("user_token", "access_key", "sa_key"),
-        "TestIntegration_WorkloadFederationExchangeRevokeLockOrder": ("exchange-first", "revoke-first"),
+        "TestIntegration_WorkloadFederationExchangeRevokeLockOrder": (
+            "exchange-first", "revoke-first", "mixed-version",
+            *under("mixed-version", ("delete-then-revoke", "delete-then-replace",
+                                     "delete-then-confirm-exchange", "rollback-then-revoke")),
+        ),
         "TestEnrolledSAKeyIssueRequiresHeldGrantForForeignRegistry": (
             "prepared", "active", "full",
             *paths(("prepared", "active", "full"), ("secret", "keypair", "federated")),
