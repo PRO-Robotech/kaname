@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-const operationInventoryEffectMigration = "internal/migrations/20261227070000_operation_execution.sql"
+const operationInventoryEffectMigration = "internal/migrations/20261228044326_operation_execution.sql"
 
 var operationInventorySQLToken = regexp.MustCompile(`--[^\r\n]*|(?s:/\*.*?\*/)|'(?:''|[^'])*'|"(?:""|[^"])*"|\$(?:[a-zA-Z_][a-zA-Z0-9_]*)?\$|[a-zA-Z_][a-zA-Z0-9_]*|[0-9]+|::|:=|<>|<=|>=|\S`)
 

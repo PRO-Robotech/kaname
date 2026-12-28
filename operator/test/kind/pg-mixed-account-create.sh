@@ -9,14 +9,14 @@ source "$fixtures/pg-recovery-account-create.sh"
 pg_mixed_account_create_boundary() {
   local schema=$1 count
   case "$schema" in
-    20261227065930) count=199 ;;
-    20261227070000) count=200 ;;
+    20261228044323) count=207 ;;
+    20261228044326) count=208 ;;
     *) return 1 ;;
   esac
   pg_admin "SELECT pg_current_snapshot()::text
-    WHERE (SELECT is_applied FROM public.goose_db_version WHERE version_id=20261227065800 ORDER BY id DESC LIMIT 1)
+    WHERE (SELECT is_applied FROM public.goose_db_version WHERE version_id=20261228044317 ORDER BY id DESC LIMIT 1)
       AND (SELECT count(*)=$count AND max(version_id)=$schema
-           AND bool_or(version_id=20261227065900) AND bool_or(version_id=20261227065930)
+           AND bool_or(version_id=20261228044320) AND bool_or(version_id=20261228044323)
            FROM public.goose_db_version WHERE is_applied AND version_id>0)
       AND has_function_privilege('kaname_runtime',to_regprocedure(
         'kaname.authority_binding_stage_rebase_publication_v2(text,text[],jsonb,bigint,uuid,integer,integer)'), 'EXECUTE')

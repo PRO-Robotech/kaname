@@ -311,7 +311,7 @@ func ppTriggerGraphCensus(funcs map[uint32]ppTriggerFunction, roots []ppTriggerR
 				// Each operator revokes privileges on one fixed pg_temp receipt table.
 				// The sole format argument is PUBLIC or a quoted role from the table ACL.
 			case f.signature == ppInviteCaptureSignature && at == 5509 && digest == ppInviteCaptureDigest:
-				// 20261227065900 revokes non-owner grants on the just-created
+				// 20261228044320 revokes non-owner grants on the just-created
 				// pg_temp.kaname_invite_confirmation_epoch. Its only parameter
 				// is a role from that table's ACL, quoted as an identifier (%I).
 			default:
@@ -613,7 +613,7 @@ func TestPermanentProjectCommand_TriggerCallGraphLexicalCensus(t *testing.T) {
 		require.Contains(t, strings.Join(verify(guard, callee), "\n"), `function="kaname._authority_binding_target_coordinates_v1(p_target jsonb)" offset=0: unreviewed EXECUTE`)
 	})
 	t.Run("invite_confirmation_temporary_table_acl", func(t *testing.T) {
-		migration, err := migrations.FS.ReadFile("20261227065900_binding_invite_confirmation_delta.sql")
+		migration, err := migrations.FS.ReadFile("20261228044320_binding_invite_confirmation_delta.sql")
 		require.NoError(t, err)
 		_, definition, ok := strings.Cut(string(migration), " AS $capture$")
 		require.True(t, ok)

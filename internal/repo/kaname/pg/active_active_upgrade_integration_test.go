@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/ids"
-	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/pgtest"
 	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
@@ -30,12 +29,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// S26 starts at the last migration shipped by 65c18ba. Both installations
-// are owned by an actual migrator LOGIN from their first Up.
+// S26 compares upgrades from the common ancestor and current main with a
+// fresh installation. Each database uses the migrator LOGIN from its first Up.
 func TestActiveActiveUpgradeFromCommonAncestor(t *testing.T) {
-	first, previous := historicalMigrationStage(t, "_logical_restore_function_privileges.sql")
-	require.EqualValues(t, 20261221161000, previous, "last migration on 65c18ba")
-	require.EqualValues(t, 20261224020000, first.version)
+	stage, mainHead := historicalMigrationStage(t, "_logical_restore_function_privileges.sql")
+	require.EqualValues(t, 20261228010000, mainHead, "last migration on a8482f5")
+	require.EqualValues(t, 20261228044050, stage.version)
 	controlDSN := pgtest.NewEmptyDB(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -51,35 +50,13 @@ func TestActiveActiveUpgradeFromCommonAncestor(t *testing.T) {
 
 	// Database cleanup in this subtest precedes the parent cleanup of its LOGINs.
 	t.Run("populated-and-fresh", func(t *testing.T) {
-		upgraded, upgrade := activeActiveUpgradeDatabase(t, ctx, control, migrator, runtime, first)
-		fresh, install := activeActiveUpgradeDatabase(t, ctx, control, migrator, runtime, first)
+		fresh, install := activeActiveUpgradeDatabase(t, ctx, control, migrator, runtime, stage)
 		var versions []int64
-		for _, source := range upgrade.ListSources() {
+		for _, source := range install.ListSources() {
 			versions = append(versions, source.Version)
 		}
-		ancestorResults, err := upgrade.UpTo(ctx, previous)
-		require.NoError(t, err)
-		require.NotEmpty(t, ancestorResults)
-		ancestor, added := versions[:len(ancestorResults)], versions[len(ancestorResults):]
-		require.GreaterOrEqual(t, len(added), 25)
-		require.Equal(t, first.version, added[0])
-		activeActiveUpgradeApplied(t, ancestor, ancestorResults)
-		activeActiveUpgradeHistory(t, upgraded.admin, ctx, ancestor)
-		upgraded = activeActiveUpgradePrepare(t, upgraded, roleWriter.name, true)
-		fixture := activeActiveUpgradeSeed(t, upgraded)
-		before := fixture.snapshot(t, upgraded)
-		fixture.requireRead(t, upgraded, codes.OK)
-
-		migrated, err := upgrade.Up(ctx)
-		require.NoError(t, err)
-		activeActiveUpgradeApplied(t, added, migrated)
-		activeActiveUpgradeHistory(t, upgraded.admin, ctx, versions)
-		require.Equal(t, before, fixture.snapshot(t, upgraded), "upgrade must preserve each prior fact")
-		fixture.requireRead(t, upgraded, codes.OK)
-		pending := deliveryProtocolRead(t, ctx, upgraded.admin)
-		require.True(t, pending.pending)
-		require.False(t, pending.leased)
-		requireDeliveryProtocolRuntimeAccess(t, upgraded, pending)
+		require.Len(t, versions, 208)
+		require.EqualValues(t, 20261228044326, versions[len(versions)-1])
 
 		installed, err := install.Up(ctx)
 		require.NoError(t, err)
@@ -90,29 +67,73 @@ func TestActiveActiveUpgradeFromCommonAncestor(t *testing.T) {
 		require.True(t, clean.leased)
 		require.False(t, clean.pending)
 		requireDeliveryProtocolRuntimeAccess(t, fresh, clean)
-
-		// Re-apply the installed role grants before comparing with a fresh setup.
-		// The preceding runtime checks used the privileges left by Up itself.
-		upgraded = activeActiveUpgradePrepare(t, upgraded, roleWriter.name, false)
 		wantSchema := activeActiveUpgradeSchema(t, fresh)
-		activeActiveUpgradeEqualSchema(t, wantSchema, activeActiveUpgradeSchema(t, upgraded))
-		for _, current := range []struct {
-			rig      protocolRig
-			provider *goose.Provider
-		}{{upgraded, upgrade}, {fresh, install}} {
-			rerun, err := current.provider.Up(ctx)
-			require.NoError(t, err)
-			require.Empty(t, rerun, "an installed migration must not run twice")
-			activeActiveUpgradeHistory(t, current.rig.admin, ctx, versions)
-			activeActiveUpgradeEqualSchema(t, wantSchema, activeActiveUpgradeSchema(t, current.rig))
-		}
-		require.Equal(t, before, fixture.snapshot(t, upgraded), "a repeat Up must preserve each prior fact")
-		require.Equal(t, pending, deliveryProtocolRead(t, ctx, upgraded.admin))
+		activeActiveUpgradeRepeat(t, fresh, install, versions, wantSchema)
 		require.Equal(t, clean, deliveryProtocolRead(t, ctx, fresh.admin))
+		if t.Failed() {
+			return
+		}
 
-		fixture.resumeAndRevoke(t, upgraded)
-		t.Logf("PostgreSQL %d.%d: %d migrations from %d through %d, %d final schema entries", pgVersion/10000, pgVersion%10000, len(added), first.version, added[len(added)-1], len(wantSchema))
+		for _, baseline := range []struct {
+			revision  string
+			installed int
+			last      int64
+			first     int64
+		}{
+			{revision: "65c18ba", installed: 158, last: 20261221161000, first: 20261223170000},
+			{revision: "a8482f5", installed: 166, last: mainHead, first: stage.version},
+		} {
+			t.Run("from-"+baseline.revision, func(t *testing.T) {
+				previous, added := versions[:baseline.installed], versions[baseline.installed:]
+				require.Equal(t, baseline.last, previous[len(previous)-1], "last migration in baseline")
+				require.Equal(t, baseline.first, added[0], "first migration after baseline")
+				upgraded, upgrade := activeActiveUpgradeDatabase(t, ctx, control, migrator, runtime, stage)
+				baselineResults, err := upgrade.UpTo(ctx, baseline.last)
+				require.NoError(t, err)
+				activeActiveUpgradeApplied(t, previous, baselineResults)
+				activeActiveUpgradeHistory(t, upgraded.admin, ctx, previous)
+				upgraded = activeActiveUpgradePrepare(t, upgraded, roleWriter.name, true)
+				fixture := activeActiveUpgradeSeed(t, upgraded)
+				before := fixture.snapshot(t, upgraded)
+				fixture.requireRead(t, upgraded, codes.OK)
+
+				migrated, err := upgrade.Up(ctx)
+				require.NoError(t, err)
+				activeActiveUpgradeApplied(t, added, migrated)
+				activeActiveUpgradeHistory(t, upgraded.admin, ctx, versions)
+				require.Equal(t, before, fixture.snapshot(t, upgraded), "upgrade must preserve each prior fact")
+				fixture.requireRead(t, upgraded, codes.OK)
+				pending := deliveryProtocolRead(t, ctx, upgraded.admin)
+				require.True(t, pending.pending)
+				require.False(t, pending.leased)
+				requireDeliveryProtocolRuntimeAccess(t, upgraded, pending)
+
+				// Re-apply the installed role grants before comparing with a fresh setup.
+				// The preceding runtime checks used the privileges left by Up itself.
+				upgraded = activeActiveUpgradePrepare(t, upgraded, roleWriter.name, false)
+				activeActiveUpgradeEqualSchema(t, wantSchema, activeActiveUpgradeSchema(t, upgraded))
+				activeActiveUpgradeRepeat(t, upgraded, upgrade, versions, wantSchema)
+				require.Equal(t, before, fixture.snapshot(t, upgraded), "a repeat Up must preserve each prior fact")
+				require.Equal(t, pending, deliveryProtocolRead(t, ctx, upgraded.admin))
+
+				fixture.resumeAndRevoke(t, upgraded)
+				if t.Failed() {
+					return
+				}
+				t.Logf("PostgreSQL %d.%d: S26 from %s (%d installed), %d migrations from %d through %d, %d final schema entries",
+					pgVersion/10000, pgVersion%10000, baseline.revision, len(previous), len(added), added[0], added[len(added)-1], len(wantSchema))
+			})
+		}
 	})
+}
+
+func activeActiveUpgradeRepeat(t *testing.T, r protocolRig, provider *goose.Provider, versions []int64, wantSchema []activeActiveUpgradeSchemaEntry) {
+	t.Helper()
+	rerun, err := provider.Up(r.ctx)
+	require.NoError(t, err)
+	require.Empty(t, rerun, "an installed migration must not run twice")
+	activeActiveUpgradeHistory(t, r.admin, r.ctx, versions)
+	activeActiveUpgradeEqualSchema(t, wantSchema, activeActiveUpgradeSchema(t, r))
 }
 
 type activeActiveUpgradeLogin struct{ name, password string }
@@ -321,10 +342,20 @@ func (f activeActiveUpgradeFixture) resumeAndRevoke(t *testing.T, r protocolRig)
 	require.True(t, completed)
 	f.requireRead(t, r, codes.OK)
 
-	ops := operations.NewRepo(r.runtime, "kaname")
+	ops := operationRecoveryRepo(t, r.runtime)
 	revoke := bindingapp.NewRevokeAccessBindingUseCase(r.repo, ops).
 		WithBindingWithdrawal(withdrawalParticipant(t, r, nil)).WithRelationStore(delegationNativeDoor{r: r}, slog.Default())
-	op, err := revoke.Execute(declarerCtx(r.ctx, f.owner), f.binding)
+	// Replaying Up must not approve the new operation epoch. Before the
+	// owner handoff a caller gets a temporary refusal without any mutation.
+	caller := globalOperationLogin(t, r.ctx, r.admin, r.runtime, f.owner, "s26")
+	op, err := revoke.Execute(caller, f.binding)
+	require.Nil(t, op)
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.NotContains(t, err.Error(), "SQLSTATE")
+	require.Equal(t, domain.AccessBindingStatusActive, bindingRow(t, r, f.binding).Status)
+	f.requireRead(t, r, codes.OK)
+	activeActiveUpgradeApprove(t, r)
+	op, err = revoke.Execute(caller, f.binding)
 	require.NoError(t, err)
 	require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
 	require.Equal(t, domain.AccessBindingStatusRevoked, bindingRow(t, r, f.binding).Status)
@@ -335,6 +366,41 @@ func (f activeActiveUpgradeFixture) resumeAndRevoke(t *testing.T, r protocolRig)
 	require.True(t, ledgerHasTuple(t, r.ctx, r.admin, f.binding, "user:"+f.member, "v_get", "project:"+string(f.project.ID)),
 		"soft revocation preserves the original emission record")
 	f.requireRead(t, r, codes.NotFound)
+}
+
+// S26 has an isolated owner, no old processes and no past operations to
+// review. Bind its test-only approval to the exact pending generation and
+// primary. Operator tests exercise the actual multi-pod review and drain.
+func activeActiveUpgradeApprove(t *testing.T, r protocolRig) {
+	t.Helper()
+	pending := deliveryProtocolRead(t, r.ctx, r.admin)
+	require.True(t, pending.pending)
+	require.False(t, pending.leased)
+	requireReviewPending(t, r, true)
+	tx, err := r.admin.Begin(r.ctx)
+	require.NoError(t, err)
+	defer attestationLocksetRollback(tx)
+	_, err = tx.Exec(r.ctx, `LOCK TABLE ONLY kaname.operations, ONLY kaname.delivery_protocol,
+		ONLY kaname.operation_admissions, ONLY kaname_reconcile.operation_revocation
+		IN SHARE ROW EXCLUSIVE MODE NOWAIT`)
+	require.NoError(t, err)
+	tag, err := tx.Exec(r.ctx, `UPDATE ONLY kaname.delivery_protocol p
+		SET leased=true, pending=false, response_review_pending=false,
+		    operation_approved_epoch=operation_epoch,
+		    operation_attachment=encode(sha256(convert_to('s26/'||operation_instance::text,'UTF8')),'hex')
+		WHERE p.singleton AND p.pending AND NOT p.leased AND p.response_review_pending
+		  AND p.generation=$1::uuid AND p.operation_seal IS NULL
+		  AND p.operation_approved_epoch IS NULL AND p.operation_attachment IS NULL
+		  AND (p.operation_instance,p.operation_timeline)=
+		      (SELECT instance_id,primary_timeline FROM kaname.operation_execution_instance)
+		  AND NOT EXISTS (SELECT FROM kaname.operations)
+		  AND NOT EXISTS (SELECT FROM kaname.operation_admissions)
+		  AND NOT EXISTS (SELECT FROM kaname_reconcile.operation_revocation)`, pending.generation)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	require.NoError(t, tx.Commit(r.ctx))
+	requireReviewPending(t, r, false)
+	require.Equal(t, testDeliveryProtocolState{generation: pending.generation, leased: true}, deliveryProtocolRead(t, r.ctx, r.admin))
 }
 
 type activeActiveUpgradeSchemaEntry struct{ name, definition string }

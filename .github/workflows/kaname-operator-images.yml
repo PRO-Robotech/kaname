@@ -15,9 +15,9 @@ env:
   # The legacy-upgrade scenario must begin before the delivery protocol.
   KANAME_LEGACY_PRODUCT_SHA: 11f85319450cc1cf8231a2a40008a89f33550221
   KANAME_ROLE_OUTPUT_PRODUCT_SHA: ee5a48e2b9587b1365a5b15260df8d1362811109
-  # The last product before the invitation delivery transition (190 SQL files).
+  # The last product before the invitation delivery transition (198 SQL files).
   KANAME_INVITATION_PRODUCT_SHA: 02ccd5962df76ed0f7eb0f361ff7cef507199eea
-  # Real API with 199 migrations, before operation admission became mandatory.
+  # Real API with 207 migrations, before operation admission became mandatory.
   KANAME_OPERATION_PRODUCT_SHA: 42b23e35a86ea86b594431ea9619ac19914ece1f
 
 jobs:

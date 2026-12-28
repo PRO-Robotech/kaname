@@ -493,7 +493,7 @@ func TestDeliveryFenceRestoresClaimsAndReceiptsAfterGuardLoss(t *testing.T) {
 
 func TestDeliveryFenceMigrationContentionAndRollback(t *testing.T) {
 	stage, previous := historicalMigrationStage(t, "_delivery_fence.sql")
-	require.GreaterOrEqual(t, previous, int64(20261226230000))
+	require.GreaterOrEqual(t, previous, int64(20261228044114))
 	pre := migrationStage{source: stage.source, version: previous}
 	r := writerProtocolRig(t, pre)
 	roleActorFiniteLogin(t, r)

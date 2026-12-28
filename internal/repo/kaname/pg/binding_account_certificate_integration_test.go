@@ -41,8 +41,8 @@ func TestBindingAccountCertificateMigration(t *testing.T) {
 		t.Skip("requires PostgreSQL 16")
 	}
 	stage, previous := historicalMigrationStage(t, "_binding_account_certificate.sql")
-	require.EqualValues(t, 20261227065930, stage.version)
-	require.EqualValues(t, 20261227065900, previous)
+	require.EqualValues(t, 20261228044323, stage.version)
+	require.EqualValues(t, 20261228044320, previous)
 	predecessor := migrationStage{source: stage.source, version: previous}
 	r := writerProtocolRig(t, predecessor)
 	base := context.WithoutCancel(r.ctx)
@@ -194,8 +194,8 @@ func TestBindingAccountCertificateReadiness(t *testing.T) {
 		t.Skip("requires PostgreSQL 16")
 	}
 	stage, previous := historicalMigrationStage(t, "_binding_account_certificate.sql")
-	require.EqualValues(t, 20261227065900, previous)
-	require.EqualValues(t, 20261227065930, stage.version)
+	require.EqualValues(t, 20261228044320, previous)
+	require.EqualValues(t, 20261228044323, stage.version)
 	predecessor := migrationStage{source: stage.source, version: previous}
 	r := writerProtocolRig(t, predecessor)
 	provider := historicalMigrationProvider(t, r, predecessor)

@@ -317,7 +317,7 @@ func TestEnrolledPersonalBootstrapCommitOutcomes(t *testing.T) {
 		}
 	}
 	var unrelated domain.User
-	stage := migrationStage{source: migrations.FS, version: 20261227063000}
+	stage := migrationStage{source: migrations.FS, version: 20261228044259}
 	w, seat, seatPool := personalBootstrapTestRig(t, "active", false, func(r protocolRig, owner *kanamepg.Repository) {
 		inviter := bindingPublicOwner(t, r)
 		writer, err := owner.Writer(r.ctx)

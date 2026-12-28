@@ -70,7 +70,7 @@ BEGIN
         SELECT FROM ONLY kaname_bootstrap.creation c CROSS JOIN kaname_bootstrap.database_origin live
         WHERE c.singleton AND c.database_oid=database_id AND c.database_name=current_database()
             AND c.owner_oid=owner_id AND c.owner_name=current_user AND c.installation_uid<>''
-            AND c.target_version=20261227070000 AND c.origin=live.instance_id
+            AND c.target_version=20261228044326 AND c.origin=live.instance_id
             AND c.provisioning_id::text COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
             AND c.origin<>'00000000-0000-0000-0000-000000000000'
     );

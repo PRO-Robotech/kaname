@@ -105,7 +105,7 @@ func TestParallelHumanRegistrationWaitsBeforeQueuedGlobal(t *testing.T) {
 // alive through both DDL boundaries and exercise both orders of the collision.
 func TestParallelHumanRegistrationOrderTransition(t *testing.T) {
 	stage, previous := historicalMigrationStage(t, "_registration_order.sql")
-	require.EqualValues(t, 20261227063000, previous)
+	require.EqualValues(t, 20261228044259, previous)
 	prior := migrationStage{source: stage.source, version: previous}
 	r := writerProtocolRig(t, prior)
 	repo, _ := fullContractActivate(t, r)

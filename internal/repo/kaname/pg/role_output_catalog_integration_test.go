@@ -21,8 +21,8 @@ func TestRoleOutputWriterCatalog(t *testing.T) {
 		t.Skip("requires PostgreSQL 16 and an isolated database")
 	}
 	stage, previous := historicalMigrationStage(t, "_role_output_reservation.sql")
-	require.EqualValues(t, 20261227065500, previous)
-	require.EqualValues(t, 20261227065600, stage.version)
+	require.EqualValues(t, 20261228044308, previous)
+	require.EqualValues(t, 20261228044311, stage.version)
 	ctx := t.Context()
 	control, err := pgx.Connect(ctx, pgtest.NewEmptyDB(t))
 	require.NoError(t, err)

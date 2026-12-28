@@ -648,5 +648,5 @@ pg_verify_restore() {
   k -n kaname-external-db exec deployment/postgres -c postgres -- \
     pg_ctl -D /tmp/kaname-pg-fresh -m fast -w stop
   stamp 'All three restored installations started with the original wrapping keys and the retained source was unchanged'
-  stamp "C07 Kind external account create restore revision=$revision method=fresh-cluster-logical migration=20261227065800 schema_version=$shared_schema new_role_oids=true imported=1 native=1 source_unchanged=true v4_ack=true"
+  stamp "C07 Kind external account create restore revision=$revision method=fresh-cluster-logical migration=20261228044317 schema_version=$shared_schema new_role_oids=true imported=1 native=1 source_unchanged=true v4_ack=true"
 }

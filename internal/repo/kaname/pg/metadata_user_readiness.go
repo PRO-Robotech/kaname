@@ -66,16 +66,16 @@ WITH root AS (
          'c68fdf34206ccdcc2875d159264459bcb9871ea11efd1ff65e03b5bdfb8a787b',
          'dddbb3462043fe00c4ad222bc41bb0cbe62ab7a707be9acd1674dadd6647dce1'),
         -- The verification journal changes the epoch trigger and all
-        -- transitive callers pinned to it in 20261227060000.
+        -- transitive callers pinned to it in 20261228044256.
         ('8906313f49b66750a797df74f08676f2b0c3307f8494902182f508300f055c7f',
          '47f5860eaac817fdae9cde190c33f680d4239ac170109957833b5dac67d2e96a',
          'bd9492ca918e9e00bf79ef8576150ee96776b0c0b42740e6297d77f79d68e78f'),
-        -- 20261227065930 shares the catalog check across eligible
+        -- 20261228044323 shares the catalog check across eligible
         -- account certificates. Older manifests remain valid on rollback.
         ('43452bca65d884dcc05995e6c2b2769993b71a90e94df52e442652ba3834d770',
          '977f1ebf892c4d79e450a1f8fdd52b792e17c1589cc6d84c96d1ea6f66346d0b',
          '71dabc959e6248712f0b11427555df024fa52c2b1c4b40db5a8cff42128938bb'),
-        -- 20261227070000 adds the operation terminal trigger.
+        -- 20261228044326 adds the operation terminal trigger.
         ('43452bca65d884dcc05995e6c2b2769993b71a90e94df52e442652ba3834d770',
          '7703eb57d32d8f62b689d88692b907bfe41dfd2d1b8e029de781ba66997c226a',
          'd66204529e8137143346e900827d51143acb81f448bb9496b4ad42fc84b8acf4')

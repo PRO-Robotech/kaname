@@ -20,7 +20,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
-const operationExecutionVersion = 20261227070000
+const operationExecutionVersion = 20261228044326
 
 // Migrate prepares a newly created pgtest template with the full Kaname schema
 // and enables operation admission for its test clones.

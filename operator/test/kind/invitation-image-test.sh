@@ -15,32 +15,20 @@ if [[ $# == 1 ]]; then
 else
   migration_manifest . HEAD > "$temp/current"
 fi
-head -n 190 "$temp/current" > "$temp/old"
+head -n 198 "$temp/current" > "$temp/old"
 compare_migrations "$temp/old" "$temp/current"
-head -n 192 "$temp/current" > "$temp/registration"
-head -n 193 "$temp/current" > "$temp/carrier"
-compare_migrations "$temp/old" "$temp/carrier"
-cp "$temp/carrier" "$temp/retention"
-printf '100644 blob 2732906497332dcc49a7d488ae2a2a191ebec52c\t20261227065500_bearer_letter_retention.sql\n' >> "$temp/retention"
-compare_migrations "$temp/old" "$temp/retention"
-cp "$temp/retention" "$temp/role-output"
-printf '100644 blob be74b76aada6064492571eced73635d394cf3b2f\t20261227065600_role_output_reservation.sql\n' >> "$temp/role-output"
-compare_migrations "$temp/old" "$temp/role-output"
-cp "$temp/role-output" "$temp/binding-full"
-printf '100644 blob %040d\t20261227065630_binding_publication_full.sql\n' 3 >> "$temp/binding-full"
-cp "$temp/binding-full" "$temp/binding-account"
-printf '100644 blob %040d\t20261227065800_binding_account_create_delta.sql\n' 4 >> "$temp/binding-account"
-cp "$temp/binding-account" "$temp/binding-confirmation"
-printf '100644 blob %040d\t20261227065900_binding_invite_confirmation_delta.sql\n' 5 >> "$temp/binding-confirmation"
-cp "$temp/binding-confirmation" "$temp/binding-certificate"
-printf '100644 blob %040d\t20261227065930_binding_account_certificate.sql\n' 6 >> "$temp/binding-certificate"
-cp "$temp/binding-certificate" "$temp/operation"
-printf '100644 blob %040d\t20261227070000_operation_execution.sql\n' 7 >> "$temp/operation"
-compare_migrations "$temp/old" "$temp/binding-full"
-compare_migrations "$temp/old" "$temp/binding-account"
-compare_migrations "$temp/old" "$temp/binding-confirmation"
-compare_migrations "$temp/old" "$temp/binding-certificate"
-compare_migrations "$temp/old" "$temp/operation"
+head -n 200 "$temp/current" > "$temp/registration"
+head -n 201 "$temp/current" > "$temp/carrier"
+head -n 202 "$temp/current" > "$temp/retention"
+head -n 203 "$temp/current" > "$temp/role-output"
+head -n 204 "$temp/current" > "$temp/binding-full"
+head -n 205 "$temp/current" > "$temp/binding-account"
+head -n 206 "$temp/current" > "$temp/binding-confirmation"
+head -n 207 "$temp/current" > "$temp/binding-certificate"
+head -n 208 "$temp/current" > "$temp/operation"
+for head in carrier retention role-output binding-full binding-account binding-confirmation binding-certificate operation; do
+  compare_migrations "$temp/old" "$temp/$head"
+done
 mode=role-output
 for head in role-output binding-full binding-account binding-confirmation binding-certificate operation; do
   compare_migrations "$temp/retention" "$temp/$head"
@@ -56,53 +44,53 @@ reject_pair() {
 
 sed '1d' "$temp/old" > "$temp/missing"
 sed '1s/100644/100755/' "$temp/old" > "$temp/mode"
-sed '100s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/old" > "$temp/content"
-sed '190s/20261227060000/20261227060001/' "$temp/current" > "$temp/wrong-boundary"
-sed '191s/20261227063000/20261227063001/' "$temp/current" > "$temp/wrong-transition"
-sed '191s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/current" > "$temp/changed-transition"
-sed '192s/registration_order/other/' "$temp/current" > "$temp/wrong-registration"
-sed '192s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/current" > "$temp/changed-registration"
-sed '193s/registration_carrier/other/' "$temp/current" > "$temp/wrong-carrier"
-sed '193s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/carrier" > "$temp/changed-carrier"
-sed '193d' "$temp/operation" > "$temp/skipped-carrier"
-sed '194d' "$temp/operation" > "$temp/skipped-retention"
-sed '195d' "$temp/operation" > "$temp/skipped-role-output"
-sed '194s/bearer_letter_retention/other/' "$temp/operation" > "$temp/wrong-retention"
-sed '194s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/operation" > "$temp/changed-retention"
-sed '194s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-retention"
-sed '195s/role_output_reservation/other/' "$temp/operation" > "$temp/wrong-role-output"
-sed '195s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-role-output"
-sed '200s/operation_execution/other/' "$temp/operation" > "$temp/wrong-later"
-sed '195s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/operation" > "$temp/changed-role-output"
-sed '196d' "$temp/binding-account" > "$temp/skipped-binding-full"
-sed '197d' "$temp/operation" > "$temp/skipped-binding-account"
-sed '196s/binding_publication_full/other/' "$temp/operation" > "$temp/wrong-binding-full"
-sed '197s/binding_account_create_delta/other/' "$temp/operation" > "$temp/wrong-binding-account"
-sed '196s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-binding-full"
-sed '197s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-binding-account"
-sed '198d' "$temp/operation" > "$temp/skipped-binding-confirmation"
-sed '198s/binding_invite_confirmation_delta/other/' "$temp/operation" > "$temp/wrong-binding-confirmation"
-sed '198s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-binding-confirmation"
-sed '198s/blob [0-9a-f]*/blob 123/' "$temp/operation" > "$temp/malformed-binding-confirmation"
-sed '199d' "$temp/operation" > "$temp/skipped-binding-certificate"
-sed '199s/binding_account_certificate/other/' "$temp/operation" > "$temp/wrong-binding-certificate"
-sed '199s/065930/065931/' "$temp/operation" > "$temp/wrong-certificate-version"
-sed '199s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-binding-certificate"
-sed '199s/blob [0-9a-f]*/blob 123/' "$temp/operation" > "$temp/malformed-binding-certificate"
+sed '159s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/old" > "$temp/content"
+sed '198s/[0-9]\{14\}_/20261229000001_/' "$temp/current" > "$temp/wrong-boundary"
+sed '199s/[0-9]\{14\}_/20261229000001_/' "$temp/current" > "$temp/wrong-transition"
+sed '199s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/current" > "$temp/changed-transition"
+sed '200s/registration_order/other/' "$temp/current" > "$temp/wrong-registration"
+sed '200s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/current" > "$temp/changed-registration"
+sed '201s/registration_carrier/other/' "$temp/current" > "$temp/wrong-carrier"
+sed '201s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/carrier" > "$temp/changed-carrier"
+sed '201d' "$temp/operation" > "$temp/skipped-carrier"
+sed '202d' "$temp/operation" > "$temp/skipped-retention"
+sed '203d' "$temp/operation" > "$temp/skipped-role-output"
+sed '202s/bearer_letter_retention/other/' "$temp/operation" > "$temp/wrong-retention"
+sed '202s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/operation" > "$temp/changed-retention"
+sed '202s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-retention"
+sed '203s/role_output_reservation/other/' "$temp/operation" > "$temp/wrong-role-output"
+sed '203s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-role-output"
+sed '208s/operation_execution/other/' "$temp/operation" > "$temp/wrong-later"
+sed '203s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/operation" > "$temp/changed-role-output"
+sed '204d' "$temp/binding-account" > "$temp/skipped-binding-full"
+sed '205d' "$temp/operation" > "$temp/skipped-binding-account"
+sed '204s/binding_publication_full/other/' "$temp/operation" > "$temp/wrong-binding-full"
+sed '205s/binding_account_create_delta/other/' "$temp/operation" > "$temp/wrong-binding-account"
+sed '204s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-binding-full"
+sed '205s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-binding-account"
+sed '206d' "$temp/operation" > "$temp/skipped-binding-confirmation"
+sed '206s/binding_invite_confirmation_delta/other/' "$temp/operation" > "$temp/wrong-binding-confirmation"
+sed '206s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-binding-confirmation"
+sed '206s/blob [0-9a-f]*/blob 123/' "$temp/operation" > "$temp/malformed-binding-confirmation"
+sed '207d' "$temp/operation" > "$temp/skipped-binding-certificate"
+sed '207s/binding_account_certificate/other/' "$temp/operation" > "$temp/wrong-binding-certificate"
+sed '207s/[0-9]\{14\}_/20261229000001_/' "$temp/operation" > "$temp/wrong-certificate-version"
+sed '207s/100644 blob/120000 blob/' "$temp/operation" > "$temp/non-regular-binding-certificate"
+sed '207s/blob [0-9a-f]*/blob 123/' "$temp/operation" > "$temp/malformed-binding-certificate"
 cp "$temp/operation" "$temp/unexpected-later"
-printf '100644 blob %040d\t20261227080000_other.sql\n' 1 >> "$temp/unexpected-later"
-head -n 191 "$temp/current" > "$temp/extra"
+printf '100644 blob %040d\t20261229000000_other.sql\n' 1 >> "$temp/unexpected-later"
+head -n 199 "$temp/current" > "$temp/extra"
 mode=operation
 compare_migrations "$temp/binding-certificate" "$temp/operation"
-sed '196s/blob [0-9a-f]*/blob 1111111111111111111111111111111111111111/' "$temp/binding-certificate" > "$temp/drifted-prefix"
+sed '204s/blob [0-9a-f]*/blob 1111111111111111111111111111111111111111/' "$temp/binding-certificate" > "$temp/drifted-prefix"
 reject_pair "$temp/drifted-prefix" "$temp/operation" operation-prefix-drift
-reject_pair "$temp/binding-confirmation" "$temp/operation" skipped-199
+reject_pair "$temp/binding-confirmation" "$temp/operation" skipped-207
 reject_pair "$temp/operation" "$temp/operation" operation-identical
 for bad in binding-certificate wrong-later unexpected-later skipped-binding-certificate; do
   reject_pair "$temp/binding-certificate" "$temp/$bad" "operation-$bad"
 done
 mode=invitation
-head -n 190 "$temp/wrong-boundary" > "$temp/wrong-prefix"
+head -n 198 "$temp/wrong-boundary" > "$temp/wrong-prefix"
 for change in missing mode content extra; do
   reject_pair "$temp/$change" "$temp/current" "$change"
 done
@@ -137,8 +125,8 @@ for mode in invitation role-output; do
   done
 done
 
-write_log() {
-  printf '    active_active_upgrade_integration_test.go:114: PostgreSQL 16.14: %s migrations from 20261224020000 through %s, %s final schema entries\n' "$@" > "$temp/log"
+write_s26_report() {
+  printf '    active_active_upgrade_integration_test.go:117: PostgreSQL 16.14: S26 from %s (%s installed), %s migrations from %s through %s, %s final schema entries\n' "$@"
 }
 
 reject_upgrade() {
@@ -148,80 +136,50 @@ reject_upgrade() {
   fi
 }
 
-carrier=$(cat "$temp/carrier")
-retention=$(cat "$temp/retention")
-role_output=$(cat "$temp/role-output")
-binding_full=$(cat "$temp/binding-full")
-binding_account=$(cat "$temp/binding-account")
-binding_confirmation=$(cat "$temp/binding-confirmation")
-binding_certificate=$(cat "$temp/binding-certificate")
 operation=$(cat "$temp/operation")
-write_log 35 20261227065000 751
-verify_active_active_upgrade "$temp/log" "$carrier"
-reject_upgrade "$retention" missing-retention-observation
-reject_upgrade "$operation" missing-later-observation
-reject_upgrade "${carrier/logical_restore_function_privileges/other}" missing-anchor
-write_log 36 20261227065500 753
-verify_active_active_upgrade "$temp/log" "$retention"
-reject_upgrade "$carrier" unexpected-retention-observation
-reject_upgrade "$role_output" missing-role-output-observation
-reject_upgrade "$operation" missing-operation-observation
-write_log 37 20261227065600 754
-verify_active_active_upgrade "$temp/log" "$role_output"
-reject_upgrade "$retention" unexpected-role-output-observation
-reject_upgrade "$operation" missing-operation-observation
-write_log 38 20261227065630 754
-verify_active_active_upgrade "$temp/log" "$binding_full"
-reject_upgrade "$binding_account" missing-binding-account-observation
-write_log 39 20261227065800 758
-verify_active_active_upgrade "$temp/log" "$binding_account"
-reject_upgrade "$binding_full" unexpected-binding-account-observation
-reject_upgrade "$operation" missing-operation-observation
-reject_upgrade "$(cat "$temp/skipped-binding-full")" account-without-binding-full
-reject_upgrade "$binding_confirmation" missing-binding-confirmation-observation
-write_log 40 20261227065900 769
-verify_active_active_upgrade "$temp/log" "$binding_confirmation"
-reject_upgrade "$binding_account" unexpected-binding-confirmation-observation
-reject_upgrade "$binding_certificate" missing-binding-certificate-observation
-reject_upgrade "$operation" missing-operation-observation
-cp "$temp/log" "$temp/stale.log"
-write_log 41 20261227065930 769
-verify_active_active_upgrade "$temp/log" "$binding_certificate"
-reject_upgrade "$binding_confirmation" unexpected-binding-certificate-observation
-reject_upgrade "$operation" missing-operation-observation
-cat "$temp/stale.log" >> "$temp/log"
-reject_upgrade "$binding_certificate" stale-and-current-observations
-write_log 42 20261227070000 791
+write_s26_report 65c18ba 158 50 20261223170000 20261228044326 931 > "$temp/report-158"
+write_s26_report a8482f5 166 42 20261228044050 20261228044326 931 > "$temp/report-166"
+cat "$temp/report-158" "$temp/report-166" > "$temp/paired.log"
+cp "$temp/paired.log" "$temp/log"
 verify_active_active_upgrade "$temp/log" "$operation"
-reject_upgrade "$retention" unexpected-operation-observation
-reject_upgrade "$carrier" unexpected-later-observation
-reject_upgrade "$(cat "$temp/skipped-retention")" operation-without-retention
-reject_upgrade "$(cat "$temp/skipped-role-output")" operation-without-role-output
-reject_upgrade "$(cat "$temp/skipped-binding-account")" operation-without-binding-account
-reject_upgrade "$(cat "$temp/skipped-binding-confirmation")" operation-without-binding-confirmation
-reject_upgrade "$(cat "$temp/skipped-binding-certificate")" operation-without-binding-certificate
-reject_upgrade "$(cat "$temp/wrong-certificate-version")" operation-with-wrong-certificate-version
-write_log 34 20261227064500 751
-reject_upgrade "$carrier" obsolete-evidence
-write_log 35 20261227065500 753
-reject_upgrade "$retention" skipped-carrier-observation
-write_log 36 20261227065600 754
-reject_upgrade "$role_output" skipped-retention-observation
-write_log 41 20261227070000 791
-reject_upgrade "$operation" skipped-binding-certificate-observation
-write_log 40 20261227065930 769
-reject_upgrade "$binding_certificate" wrong-binding-certificate-span
-write_log 41 20261227065930 0
-reject_upgrade "$binding_certificate" empty-binding-certificate-catalog
-write_log 39 20261227065900 769
-reject_upgrade "$binding_confirmation" skipped-binding-account-observation
-write_log 38 20261227065800 758
-reject_upgrade "$binding_account" skipped-binding-full-observation
-write_log 35 20261227065000 0
-reject_upgrade "$carrier" empty-catalog
-write_log 35 20261227065000 751
-cp "$temp/log" "$temp/duplicate.log"
-cat "$temp/duplicate.log" >> "$temp/log"
-reject_upgrade "$carrier" duplicate-observations
 
-printf 'Invitation image lineage and exact PostgreSQL upgrade evidence passed\n'
+for invalid in carrier retention role-output binding-full binding-account binding-confirmation binding-certificate \
+  skipped-carrier skipped-retention skipped-role-output skipped-binding-account skipped-binding-confirmation \
+  skipped-binding-certificate wrong-certificate-version unexpected-later; do
+  reject_upgrade "$(cat "$temp/$invalid")" "manifest-$invalid"
+done
+# Keep the total size fixed while changing each baseline boundary in isolation.
+for boundary in 158 159 166 167 199 208; do
+  manifest=$(sed "${boundary}s/_[a-z_]*\.sql/_wrong.sql/" "$temp/operation")
+  reject_upgrade "$manifest" "manifest-boundary-$boundary"
+done
+
+cp "$temp/report-158" "$temp/log"
+reject_upgrade "$operation" missing-report-166
+cp "$temp/report-166" "$temp/log"
+reject_upgrade "$operation" missing-report-158
+cat "$temp/report-166" "$temp/report-158" > "$temp/log"
+reject_upgrade "$operation" reversed-reports
+for baseline in 158 166; do
+  cat "$temp/paired.log" "$temp/report-$baseline" > "$temp/log"
+  reject_upgrade "$operation" "duplicate-report-$baseline"
+done
+printf '    active_active_upgrade_integration_test.go:114: PostgreSQL 16.14: 42 migrations from 20261228044050 through 20261228044326, 931 final schema entries\n' > "$temp/stale.log"
+cp "$temp/stale.log" "$temp/log"
+reject_upgrade "$operation" obsolete-evidence
+cat "$temp/paired.log" "$temp/stale.log" > "$temp/log"
+reject_upgrade "$operation" stale-and-current-observations
+
+for change in \
+  '1s/65c18ba/a8482f5/' '2s/a8482f5/65c18ba/' \
+  '1s/(158 installed)/(166 installed)/' '2s/(166 installed)/(158 installed)/' \
+  '1s/50 migrations/49 migrations/' '2s/42 migrations/41 migrations/' \
+  '1s/from 20261223170000/from 20261228044050/' '2s/from 20261228044050/from 20261223170000/' \
+  '1s/through 20261228044326/through 20261228044323/' '2s/through 20261228044326/through 20261228044323/' \
+  '1s/931 final/0 final/' '2s/931 final/0 final/' '2s/931 final/932 final/' \
+  '1s/PostgreSQL 16.14/PostgreSQL 15.14/' '2s/PostgreSQL 16.14/PostgreSQL 16.15/'; do
+  sed "$change" "$temp/paired.log" > "$temp/log"
+  reject_upgrade "$operation" "$change"
+done
+
+printf 'Invitation image lineage and paired PostgreSQL upgrade evidence passed\n'

@@ -36,7 +36,7 @@ const bootstrapMigrationObjects = `
 	);
 	INSERT INTO kaname_bootstrap.creation
 	SELECT true, instance_id, gen_random_uuid(), d.oid, d.datname, d.datdba, current_user,
-		'test-installation', 20261227070000, 'started', NULL, NULL, 'test-revision', NULL
+		'test-installation', 20261228044326, 'started', NULL, NULL, 'test-revision', NULL
 	FROM kaname_bootstrap.database_origin CROSS JOIN pg_catalog.pg_database d
 	WHERE d.datname=current_database();`
 
@@ -47,8 +47,8 @@ func TestOperationBootstrapMigration(t *testing.T) {
 		t.Skip("requires PostgreSQL 16 and an isolated database")
 	}
 	stage, previous := historicalMigrationStage(t, "_operation_execution.sql")
-	require.EqualValues(t, 20261227065930, previous)
-	require.EqualValues(t, 20261227070000, stage.version)
+	require.EqualValues(t, 20261228044323, previous)
+	require.EqualValues(t, 20261228044326, stage.version)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	control, err := pgx.Connect(ctx, pgtest.NewEmptyDB(t))
@@ -167,7 +167,7 @@ func TestOperationBootstrapMigration(t *testing.T) {
 		{"database mismatch", `UPDATE ONLY kaname_bootstrap.creation SET database_oid=0`, false},
 		{"no creation id", `ALTER TABLE kaname_bootstrap.creation DROP COLUMN provisioning_id`, false},
 		{"invalid creation id", `UPDATE ONLY kaname_bootstrap.creation SET provisioning_id='00000000-0000-0000-0000-000000000000'`, false},
-		{"old target", `UPDATE ONLY kaname_bootstrap.creation SET target_version=20261227065000`, false},
+		{"old target", `UPDATE ONLY kaname_bootstrap.creation SET target_version=20261228044305`, false},
 		{"unpopulated origin", `REFRESH MATERIALIZED VIEW kaname_bootstrap.database_origin WITH NO DATA`, false},
 		{"same-name ordinary view", `DROP MATERIALIZED VIEW kaname_bootstrap.database_origin;
 			CREATE VIEW kaname_bootstrap.database_origin AS SELECT origin AS instance_id FROM kaname_bootstrap.creation`, false},

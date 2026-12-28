@@ -602,7 +602,7 @@ def test_active_active_keeps_one_build_and_six_kind_scenarios(own_job):
     assert 'for phase in "${invitation_rollback[@]}"; do' in start
     assert 'test "$(grep -Fc -- "--- PASS: TestDeliveryRollbackCLIProtectsTheWholeRequestedRange/$phase (" "$RUNNER_TEMP/kaname-delivery-rollback.log")" = 1' in start
     previous = required("TestParallelHumanRegistrationPreservesPreviousClient")
-    assert "for version in 20261227060000 current; do" in previous["run"]
+    assert "for version in 20261228044256 current; do" in previous["run"]
     assert '--- PASS: TestParallelHumanRegistrationPreservesPreviousClient/$version (' in previous["run"]
     for prefix in ["TestUserUnblockReservationUpgrade/gen1-pairs",
                    "TestUserUnblockReservationUpgrade/full-pairs"]:
@@ -1160,7 +1160,7 @@ def required_role_output_step(job):
     return step
 
 
-def test_operation_upgrade_uses_the_actual_199_release():
+def test_operation_upgrade_uses_the_actual_207_release():
     workflows = ROOT / ".github/workflows"
     images = yaml.safe_load((workflows / "kaname-operator-images.yml").read_text())
     kind = yaml.safe_load((workflows / "kaname-operator-e2e.yml").read_text())
@@ -1745,18 +1745,18 @@ def test_kind_requires_each_checked_transition_once(profile, action, required, t
     # The verifier reads the schema from the requested revision. Use a fixed
     # tree for this synthetic revision rather than the checkout's HEAD.
     manifest = tmp_path / "manifest"
-    prefix = [(f"{index:014}_fixture.sql", "0" * 40) for index in range(1, 190)]
+    prefix = [(f"{index:014}_fixture.sql", "0" * 40) for index in range(1, 198)]
     suffix = [
-        ("20261227060000_binding_verification_delta.sql", "0" * 40),
-        ("20261227063000_invitation_delivery.sql", "c1070c95147c1ab0d45eb74001fb4b09d2396191"),
-        ("20261227064500_registration_order.sql", "f5746e49d5a39cbef763f3d280a929c998ace6dd"),
-        ("20261227065000_registration_carrier.sql", "41bd46ba2734348e6823e0f33e4c5f2f62c1863e"),
-        ("20261227065500_bearer_letter_retention.sql", "2732906497332dcc49a7d488ae2a2a191ebec52c"),
-        ("20261227065600_role_output_reservation.sql", "be74b76aada6064492571eced73635d394cf3b2f"),
-        ("20261227065630_binding_publication_full.sql", "3" * 40),
-        ("20261227065800_binding_account_create_delta.sql", "4" * 40),
-        ("20261227065900_binding_invite_confirmation_delta.sql", "5" * 40),
-        ("20261227065930_binding_account_certificate.sql", "6" * 40),
+        ("20261228044256_binding_verification_delta.sql", "0" * 40),
+        ("20261228044259_invitation_delivery.sql", "c1070c95147c1ab0d45eb74001fb4b09d2396191"),
+        ("20261228044302_registration_order.sql", "f5746e49d5a39cbef763f3d280a929c998ace6dd"),
+        ("20261228044305_registration_carrier.sql", "41bd46ba2734348e6823e0f33e4c5f2f62c1863e"),
+        ("20261228044308_bearer_letter_retention.sql", "2732906497332dcc49a7d488ae2a2a191ebec52c"),
+        ("20261228044311_role_output_reservation.sql", "faa2873a0056bfd3ae8712f563dfc6daa837609f"),
+        ("20261228044314_binding_publication_full.sql", "3" * 40),
+        ("20261228044317_binding_account_create_delta.sql", "4" * 40),
+        ("20261228044320_binding_invite_confirmation_delta.sql", "5" * 40),
+        ("20261228044323_binding_account_certificate.sql", "6" * 40),
     ]
     manifest.write_text("".join(f"100644 blob {blob}\t{name}\n" for name, blob in prefix + suffix))
     git = tmp_path / "git"
@@ -1789,11 +1789,11 @@ def test_kind_requires_each_checked_transition_once(profile, action, required, t
         records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] I06 Kind restored P8 revision={sha} "
                        f"method=fresh-cluster-logical {p8}\n")
         records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] C07 Kind external account create restore revision={sha} "
-                       "method=fresh-cluster-logical migration=20261227065800 schema_version=20261227065930 "
+                       "method=fresh-cluster-logical migration=20261228044317 schema_version=20261228044323 "
                        "new_role_oids=true imported=1 native=1 source_unchanged=true v4_ack=true\n")
     if action == "mixed-version":
         records.append(f"2026-12-26T09:20:00Z [{profile} {sha}] C08 Kind cnpg mixed Account.Create revision={sha} "
-                       f"previous={'b' * 40} migration=20261227065800 schema_version=20261227065930 "
+                       f"previous={'b' * 40} migration=20261228044317 schema_version=20261228044323 "
                        "ready=2 committed=2 upgrade=2 rollback=2 restored=2 previous_only_v3_ack=true "
                        "v3_ack=true v4_ack=true upgrade_v4_ack=true rollback_v3_ack=true restored_v4_ack=true\n")
 
@@ -1841,11 +1841,11 @@ def test_kind_requires_each_checked_transition_once(profile, action, required, t
 
     if profile == "external" or action == "mixed-version":
         complete = "".join(records)
-        assert not check(complete.replace("schema_version=20261227065930", "schema_version=20261227065900"))
-        future = complete.replace("schema_version=20261227065930", "schema_version=20261227070000")
+        assert not check(complete.replace("schema_version=20261228044323", "schema_version=20261228044320"))
+        future = complete.replace("schema_version=20261228044323", "schema_version=20261228044326")
         assert not check(future)
         with manifest.open("a") as tree:
-            tree.write(f"100644 blob {'7' * 40}\t20261227070000_operation_execution.sql\n")
+            tree.write(f"100644 blob {'7' * 40}\t20261228044326_operation_execution.sql\n")
         if profile == "external":
             assert not check(future)
             proofs = "".join(

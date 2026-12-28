@@ -161,10 +161,10 @@ pg_legacy_review_sessions_gone() {
 pg_legacy_review_rollback() {
   local ddl
   ddl=$(awk '/^ALTER TABLE kaname.delivery_protocol/{exit} {print}' \
-    "$repo/internal/migrations/20261227030000_operation_response_review.sql") || return
+    "$repo/internal/migrations/20261228044118_operation_response_review.sql") || return
   response_hold_app="kaname-ci-review-$run-pre"
   pg_response_hold_start "$legacy_primary" "$response_hold_app" "$ddl
-    INSERT INTO public.goose_db_version(version_id,is_applied) VALUES (20261227030000,true)"
+    INSERT INTO public.goose_db_version(version_id,is_applied) VALUES (20261228044118,true)"
   pg_wait 20 'the uncommitted response review DDL' pg_legacy_review_held AccessExclusiveLock || return
   pg_legacy_livez "$old_ready_port" && pg_legacy_readyz "$old_ready_port" 200 || return
   pg_legacy_review_release || return
@@ -596,7 +596,7 @@ pg_verify_legacy_upgrade() (
   local -a pair
   mapfile -t pair < "$artifact/pair.txt"
   [[ ${#pair[@]} == 3 && ${pair[0]} == "$revision" && ${pair[1]} == "$pg_legacy_sha" && ${pair[1]} != "$revision" ]]
-  test "$(wc -l < "$artifact/previous-migrations.txt")" = 180
+  test "$(wc -l < "$artifact/previous-migrations.txt")" = 188
   local legacy_image="kaname:${pair[1]}" legacy_uid legacy_carry legacy_carry_audit legacy_ips response_completed
   # With redirected output Bash can unwind function locals before EXIT
   # after a failed command substitution. Keep cleanup state in this subshell.

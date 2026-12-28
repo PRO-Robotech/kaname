@@ -314,10 +314,10 @@ class InvitationCasesTest(unittest.TestCase):
             "confirmation-first-audit", "confirmation-first-mail", "audit-ack-first", "mail-ack-first",
         )
         expected = {
-            "20261227060000": claim_first,
-            "20261227063000": all_scenarios,
-            "20261227064500": all_scenarios,
-            "20261227065000": all_scenarios,
+            "20261228044256": claim_first,
+            "20261228044259": all_scenarios,
+            "20261228044302": all_scenarios,
+            "20261228044305": all_scenarios,
         }
         self.assertEqual(cases, set(expected) | {
             f"{schema}/{scenario}" for schema, scenarios in expected.items() for scenario in scenarios

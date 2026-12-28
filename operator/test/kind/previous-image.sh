@@ -29,103 +29,47 @@ verify_migration_pair() {
   fi
 }
 
-strip_legacy_acceptance_header() {
-  python3 -c '
-import sys
-data = sys.stdin.buffer.read()
-annotation = "-- Приёмка: docs/engineering/acceptance/active-active-postgresql.md\n".encode()
-header, marker, sql = data.partition(b"-- +goose Up\n")
-if (not marker or not header.endswith(annotation) or data.count(annotation) != 1
-        or any(line.strip() and not line.startswith(b"--") for line in header.splitlines())):
-    sys.exit(1)
-sys.stdout.buffer.write(header[:-len(annotation)] + marker + sql)'
-}
-
-# Only the unreleased migrations of this branch can acquire the review
-# citation. A difference in any migration inherited from main is an error.
-legacy_migration_can_cite_acceptance() {
-  case "$1" in
-    20261224020000_logical_restore_function_privileges.sql|\
-    20261224090000_binding_reconcile_work.sql|\
-    20261226010000_binding_inventory.sql|\
-    20261226020000_parallel_registration.sql|\
-    20261226030000_binding_claim_receipts.sql|\
-    20261226040000_binding_completion_history.sql|\
-    20261226050000_binding_rejection_batch.sql|\
-    20261226060000_binding_follow_on.sql|\
-    20261226070000_binding_registration_delta.sql|\
-    20261226080000_oauth_quota.sql|\
-    20261226090000_reconcile_attempts.sql|\
-    20261226100000_reconcile_mixed_consumers.sql|\
-    20261226110000_binding_observations.sql|\
-    20261226120000_binding_account_registration_delta.sql|\
-    20261226130000_binding_publication_delta.sql|\
-    20261226140000_binding_local_epoch_guard.sql|\
-    20261226150000_binding_pass_origin.sql|\
-    20261226160000_binding_local_epoch_rebase.sql|\
-    20261226170000_selector_verbs_queue.sql|\
-    20261226190000_binding_rejection_lockset.sql|\
-    20261226200000_startup_sweep_work.sql|\
-    20261226210000_native_batch_registration_points.sql) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
 compare_legacy_migrations() {
-  local old=$1 current=$2 entry path previous normalized
-  local -A expected=()
-  awk -F '\t' '$2=="20261226215000_delivery_protocol.sql"{found=1} END{exit !found}' "$current" || return
-  while IFS=$'\t' read -r entry path; do
-    [[ -n $entry && -n $path && -z ${expected[$path]:-} ]] || return
-    expected[$path]=$entry
-  done < "$old"
-  # Every old path and blob must match the current prefix. The only exception
-  # normalizes one exact documentation line in the header of that same file.
-  while IFS=$'\t' read -r entry path; do
-    previous=${expected[$path]:-}
-    [[ -n $previous ]] || return
-    if [[ $entry != "$previous" ]]; then
-      legacy_migration_can_cite_acceptance "$path" || return
-      normalized=$(git show "$GITHUB_SHA:internal/migrations/$path" | strip_legacy_acceptance_header | git hash-object --stdin) || return
-      [[ "${entry% *} $normalized" == "$previous" ]] || return
-    fi
-    unset 'expected[$path]'
-  done < <(awk -F '\t' '$2+0<20261226215000' "$current")
-  (("${#expected[@]}" == 0))
+  local old=$1 current=$2
+  [[ $(wc -l < "$old") == 188 ]] || return
+  awk -F '\t' '
+    NR==188 {predecessor = ($2=="20261228044111_native_batch_registration_points.sql")}
+    NR==189 {successor = ($2=="20261228044112_delivery_protocol.sql"); exit}
+    END {if (!predecessor || !successor) exit 1}
+  ' "$current" || return
+  head -n 188 "$current" | cmp -s "$old" -
 }
 
 compare_migrations() {
   local old=$1 current=$2
   test -s "$old" && test -s "$current" || return
   if [[ $mode == operation ]]; then
-    if [[ $(wc -l < "$old") == 199 && $(wc -l < "$current") == 200 ]] &&
-      verify_invitation_suffix "$current" && head -n 199 "$current" | cmp -s "$old" -; then
+    if [[ $(wc -l < "$old") == 207 && $(wc -l < "$current") == 208 ]] &&
+      verify_invitation_suffix "$current" && head -n 207 "$current" | cmp -s "$old" -; then
       return 0
     fi
-    printf 'Operation upgrade requires the exact 199-file prefix followed by operation_execution.\n' >&2
+    printf 'Operation upgrade requires the exact 207-file prefix followed by operation_execution.\n' >&2
     return 1
   fi
   if [[ $mode == role-output ]]; then
-    if [[ $(wc -l < "$old") == 194 && $(wc -l < "$current") -ge 195 ]] &&
-      verify_invitation_suffix "$current" && head -n 194 "$current" | cmp -s "$old" -; then
+    if [[ $(wc -l < "$old") == 202 && $(wc -l < "$current") -ge 203 ]] &&
+      verify_invitation_suffix "$current" && head -n 202 "$current" | cmp -s "$old" -; then
       return 0
     fi
-    printf 'Role output upgrade requires the exact 194-file prefix and its immediate successor.\n' >&2
+    printf 'Role output upgrade requires the exact 202-file prefix and its immediate successor.\n' >&2
     return 1
   fi
   if [[ $mode == invitation ]]; then
-    # Unlike the legacy image, this predecessor already carries the
-    # acceptance headers. Require an exact ordered prefix, including blobs.
-    if [[ $(wc -l < "$old") == 190 ]] && verify_invitation_suffix "$current" &&
-      head -n 190 "$current" | cmp -s "$old" -; then
+    if [[ $(wc -l < "$old") == 198 ]] && verify_invitation_suffix "$current" &&
+      head -n 198 "$current" | cmp -s "$old" -; then
       return 0
     fi
-    printf 'Expected the exact 190-file predecessor, immutable 063000, 064500 and 065000 migrations, then 065500, 065600, 065630, 065800, 065900, 065930 and 070000 without gaps when present.\n' >&2
+    printf 'Expected the exact 198-file prefix, the immutable invitation delivery, registration order and registration carrier migrations, and the ordered suffix without gaps.\n' >&2
     return 1
   fi
   if [[ $mode == legacy ]]; then
     compare_legacy_migrations "$old" "$current" && return 0
-    printf 'The legacy image must contain exactly the embedded SQL before the delivery protocol.\n' >&2
+    printf 'Legacy upgrade requires the exact 188-file prefix followed by delivery_protocol.\n' >&2
     return 1
   fi
   if ! cmp -s "$current" "$old"; then
@@ -138,24 +82,24 @@ compare_migrations() {
 # to follow its exact predecessor.
 verify_invitation_suffix() {
   awk -F '\t' '
-    NR==190 && $2!="20261227060000_binding_verification_delta.sql" {exit 1}
-    NR==191 && ($1!="100644 blob c1070c95147c1ab0d45eb74001fb4b09d2396191" ||
-                $2!="20261227063000_invitation_delivery.sql") {exit 1}
-    NR==192 && ($1!="100644 blob f5746e49d5a39cbef763f3d280a929c998ace6dd" ||
-                $2!="20261227064500_registration_order.sql") {exit 1}
-    NR==193 && ($1!="100644 blob 41bd46ba2734348e6823e0f33e4c5f2f62c1863e" ||
-                $2!="20261227065000_registration_carrier.sql") {exit 1}
-    NR>=194 && ($1 !~ /^100644 blob [0-9a-f]+$/ || length($1)!=52 || NF!=2) {exit 1}
-    NR==194 && ($1!="100644 blob 2732906497332dcc49a7d488ae2a2a191ebec52c" ||
-                $2!="20261227065500_bearer_letter_retention.sql") {exit 1}
-    NR==195 && ($1!="100644 blob be74b76aada6064492571eced73635d394cf3b2f" ||
-                $2!="20261227065600_role_output_reservation.sql") {exit 1}
-    NR==196 && $2!="20261227065630_binding_publication_full.sql" {exit 1}
-    NR==197 && $2!="20261227065800_binding_account_create_delta.sql" {exit 1}
-    NR==198 && $2!="20261227065900_binding_invite_confirmation_delta.sql" {exit 1}
-    NR==199 && $2!="20261227065930_binding_account_certificate.sql" {exit 1}
-    NR==200 && $2!="20261227070000_operation_execution.sql" {exit 1}
-    END {if (NR<193 || NR>200) exit 1}
+    NR==198 && $2!="20261228044256_binding_verification_delta.sql" {exit 1}
+    NR==199 && ($1!="100644 blob c1070c95147c1ab0d45eb74001fb4b09d2396191" ||
+                $2!="20261228044259_invitation_delivery.sql") {exit 1}
+    NR==200 && ($1!="100644 blob f5746e49d5a39cbef763f3d280a929c998ace6dd" ||
+                $2!="20261228044302_registration_order.sql") {exit 1}
+    NR==201 && ($1!="100644 blob 41bd46ba2734348e6823e0f33e4c5f2f62c1863e" ||
+                $2!="20261228044305_registration_carrier.sql") {exit 1}
+    NR>=202 && ($1 !~ /^100644 blob [0-9a-f]+$/ || length($1)!=52 || NF!=2) {exit 1}
+    NR==202 && ($1!="100644 blob 2732906497332dcc49a7d488ae2a2a191ebec52c" ||
+                $2!="20261228044308_bearer_letter_retention.sql") {exit 1}
+    NR==203 && ($1!="100644 blob faa2873a0056bfd3ae8712f563dfc6daa837609f" ||
+                $2!="20261228044311_role_output_reservation.sql") {exit 1}
+    NR==204 && $2!="20261228044314_binding_publication_full.sql" {exit 1}
+    NR==205 && $2!="20261228044317_binding_account_create_delta.sql" {exit 1}
+    NR==206 && $2!="20261228044320_binding_invite_confirmation_delta.sql" {exit 1}
+    NR==207 && $2!="20261228044323_binding_account_certificate.sql" {exit 1}
+    NR==208 && $2!="20261228044326_operation_execution.sql" {exit 1}
+    END {if (NR<201 || NR>208) exit 1}
   ' "$1"
 }
 

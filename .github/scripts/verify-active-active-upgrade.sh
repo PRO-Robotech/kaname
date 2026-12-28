@@ -8,22 +8,32 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 source "$repo/operator/test/kind/previous-image.sh"
 
 verify_active_active_upgrade() {
-  local log=$1 manifest=$2 span last observation
+  local log=$1 manifest=$2 observations report_prefix ancestor_report main_report
+  local -a reports
   verify_invitation_suffix /dev/stdin <<< "$manifest" || return
-  span=$(awk -F '\t' '
-    $2=="20261224020000_logical_restore_function_privileges.sql" {start=NR}
-    $2=="20261227063000_invitation_delivery.sql" {invitation=NR}
-    END {
-      if (!start || invitation-start+1!=33) exit 1
-      print NR-start+1
-    }' <<< "$manifest") || return
-  last=${manifest##*$'\n'}
-  last=${last#*$'\t'}
-  last=${last%%_*}
-  # A stale report mixed into this log cannot coexist with the current
-  # report, even when one of the two matches the manifest exactly.
-  observation=$(grep -E '^[[:space:]]*active_active_upgrade_integration_test[.]go:[0-9]+: PostgreSQL .* final schema entries$' "$log") || return
-  [[ $observation =~ ^[[:space:]]*active_active_upgrade_integration_test[.]go:[0-9]+:\ PostgreSQL\ 16[.][0-9]+:\ $span\ migrations\ from\ 20261224020000\ through\ $last,\ [1-9][0-9]*\ final\ schema\ entries$ ]]
+  awk -F '\t' '
+    NF!=2 || $1 !~ /^100(644|755) blob [0-9a-f]+$/ || length($1)!=52 ||
+      $2 !~ /^[0-9]+_.+[.]sql$/ {exit 1}
+    {version=$2+0; if (version<=previous) exit 1; previous=version}
+    NR==158 && $2!="20261221161000_subscription_event_ownership.sql" {exit 1}
+    NR==159 && $2!="20261223170000_account_page_visibility.sql" {exit 1}
+    NR==166 && $2!="20261228010000_workload_audit_reserve.sql" {exit 1}
+    NR==167 && $2!="20261228044050_logical_restore_function_privileges.sql" {exit 1}
+    NR==199 && $2!="20261228044259_invitation_delivery.sql" {exit 1}
+    NR==208 && $2!="20261228044326_operation_execution.sql" {exit 1}
+    END {if (NR!=208) exit 1}
+  ' <<< "$manifest" || return
+
+  # The reports come from one test run against the same fresh installation.
+  # Include every report from this source so stale and duplicate lines fail.
+  report_prefix='^[[:space:]]*active_active_upgrade_integration_test[.]go:[0-9]+: PostgreSQL '
+  observations=$(grep -E -- "$report_prefix" "$log") || return
+  mapfile -t reports <<< "$observations"
+  ((${#reports[@]} == 2)) || return
+  ancestor_report="${report_prefix}16[.]([0-9]+): S26 from 65c18ba [(]158 installed[)], 50 migrations from 20261223170000 through 20261228044326, ([1-9][0-9]*) final schema entries$"
+  [[ ${reports[0]} =~ $ancestor_report ]] || return
+  main_report="${report_prefix}16[.]${BASH_REMATCH[1]}: S26 from a8482f5 [(]166 installed[)], 42 migrations from 20261228044050 through 20261228044326, ${BASH_REMATCH[2]} final schema entries$"
+  [[ ${reports[1]} =~ $main_report ]]
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

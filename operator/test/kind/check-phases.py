@@ -58,12 +58,12 @@ PHASES = {
 
 RESTORES = ("physical", "logical", "fresh-cluster-logical")
 INVITATION_PREVIOUS = b"previous=02ccd5962df76ed0f7eb0f361ff7cef507199eea"
-INVITATION_CARRIER = b"20261227065000"
-INVITATION_RETENTION = b"20261227065500"
-INVITATION_ROLE_OUTPUT = b"20261227065600"
-INVITATION_BINDING_CONFIRMATION = b"20261227065900"
-BINDING_ACCOUNT_CERTIFICATE = b"20261227065930"
-OPERATION_EXECUTION = b"20261227070000"
+INVITATION_CARRIER = b"20261228044305"
+INVITATION_RETENTION = b"20261228044308"
+INVITATION_ROLE_OUTPUT = b"20261228044311"
+INVITATION_BINDING_CONFIRMATION = b"20261228044320"
+BINDING_ACCOUNT_CERTIFICATE = b"20261228044323"
+OPERATION_EXECUTION = b"20261228044326"
 OPERATION_PREVIOUS = b"operation_previous=42b23e35a86ea86b594431ea9619ac19914ece1f"
 OPERATION_UP = (
     OPERATION_PREVIOUS, b"operation_canceled=57014", b"operation_same_process=2",
@@ -74,24 +74,24 @@ OPERATION_DOWN = (
     b"operation_down_worker=down", b"operation_down_endpoints=0", b"operation_return_ready=2",
 )
 INVITATION_SCHEMAS = {
-    INVITATION_CARRIER: (b"193", b"35"),
-    INVITATION_RETENTION: (b"194", b"36"),
-    INVITATION_ROLE_OUTPUT: (b"195", b"37"),
-    b"20261227065630": (b"196", b"38"),
-    b"20261227065800": (b"197", b"39"),
-    INVITATION_BINDING_CONFIRMATION: (b"198", b"40"),
-    BINDING_ACCOUNT_CERTIFICATE: (b"199", b"41"),
-    OPERATION_EXECUTION: (b"200", b"42"),
+    INVITATION_CARRIER: (b"201", b"35"),
+    INVITATION_RETENTION: (b"202", b"36"),
+    INVITATION_ROLE_OUTPUT: (b"203", b"37"),
+    b"20261228044314": (b"204", b"38"),
+    b"20261228044317": (b"205", b"39"),
+    INVITATION_BINDING_CONFIRMATION: (b"206", b"40"),
+    BINDING_ACCOUNT_CERTIFICATE: (b"207", b"41"),
+    OPERATION_EXECUTION: (b"208", b"42"),
 }
 INVITATION_FIELDS = {
     INVITATION_ROLLBACK: (
-        INVITATION_PREVIOUS, b"migrations=190", b"canceled_version=20261227063000",
+        INVITATION_PREVIOUS, b"migrations=198", b"canceled_version=20261228044259",
         b"pre_commit_ready=200", b"canceled_ready=200", b"live=200",
         b"same_process=true", b"catalog_ledger_debt_unchanged=true",
     ),
     INVITATION_ROLLOUT: (
-        INVITATION_PREVIOUS, b"invitation_version=20261227063000", b"registration_version=20261227064500",
-        b"carrier_version=20261227065000", b"old_ready=503", b"old_live=200",
+        INVITATION_PREVIOUS, b"invitation_version=20261228044259", b"registration_version=20261228044302",
+        b"carrier_version=20261228044305", b"old_ready=503", b"old_live=200",
         b"old_endpoint=false", b"new_ready=200", b"activation=true", b"project_create=true",
     ),
     INVITATION_DOWN_UP: (
@@ -111,12 +111,12 @@ INVITATION_FIELDS = {
     ),
 }
 ROLE_OUTPUT_FIELDS = (
-    b"previous=ee5a48e2b9587b1365a5b15260df8d1362811109", b"transition=194,195,194,195",
+    b"previous=ee5a48e2b9587b1365a5b15260df8d1362811109", b"transition=202,203,202,203",
     b"pre_commit_ready=200", b"canceled_ready=200", b"committed_ready=503", b"committed_live=200",
     b"committed_endpoint=false", b"restored_ready=200", b"same_process=true", b"mixed_ready=2", b"busy=55P03",
     b"role_create=true", b"role_update=true", b"peer_read=true", b"catalog_ledger_debt_preserved=true",
 )
-ACCOUNT_CREATE_MIGRATION = b"migration=20261227065800"
+ACCOUNT_CREATE_MIGRATION = b"migration=20261228044317"
 ACCOUNT_CREATE_RESTORE_FIELDS = (
     b"method=fresh-cluster-logical", ACCOUNT_CREATE_MIGRATION, b"new_role_oids=true",
     b"imported=1", b"native=1", b"source_unchanged=true", b"v4_ack=true",
@@ -145,7 +145,7 @@ def invitation_fields(phase, schema=None):
         return fields + (b"schema_version=" + schema, b"migrations=" + total, b"suite_migrations=" + span)
     if phase == INVITATION_DOWN_UP:
         total, _ = INVITATION_SCHEMAS[schema]
-        counts = [str(count).encode() for count in range(190, int(total) + 1)]
+        counts = [str(count).encode() for count in range(198, int(total) + 1)]
         if schema != INVITATION_CARRIER:
             fields += (b"retention_restored=true", b"legacy_retention_live_recovery=preserved")
         if schema >= INVITATION_ROLE_OUTPUT:
@@ -209,13 +209,13 @@ def main():
     schema = (invitation_head(revision)
               if live or account_create or action in ("invitation-upgrade", "role-output-upgrade") else None)
     if account_create and schema < BINDING_ACCOUNT_CERTIFICATE:
-        raise SystemExit("Account.Create recovery requires migration 20261227065930")
+        raise SystemExit("Account.Create recovery requires migration 20261228044323")
     if profile == "external" and action == "test" and schema == OPERATION_EXECUTION:
         required = (RESTORED_WRITER, *required)
     if live and schema == OPERATION_EXECUTION:
         required = (*required, LIVE_WRITER)
     if action == "role-output-upgrade" and schema < INVITATION_ROLE_OUTPUT:
-        raise SystemExit("The role output upgrade requires migration 20261227065600")
+        raise SystemExit("The role output upgrade requires migration 20261228044311")
     transitions = Counter((phase, method) for phase in required for method in expected_methods(profile, phase))
     seen = Counter()
     invitation_phases = []

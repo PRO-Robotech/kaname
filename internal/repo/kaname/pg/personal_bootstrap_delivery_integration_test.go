@@ -191,10 +191,10 @@ func TestEnrolledPersonalBootstrapUnderDelivery(t *testing.T) {
 		version int64
 		legacy  bool
 	}{
-		{"20261227060000", 20261227060000, true},
-		{"20261227063000", 20261227063000, false},
-		{"20261227064500", 20261227064500, false},
-		{"20261227065000", 20261227065000, false},
+		{"20261228044256", 20261228044256, true},
+		{"20261228044259", 20261228044259, false},
+		{"20261228044302", 20261228044302, false},
+		{"20261228044305", 20261228044305, false},
 	} {
 		t.Run(schema.name, func(t *testing.T) {
 			scenarios := []personalDeliveryScenario{
@@ -616,7 +616,7 @@ func TestEnrolledPersonalBootstrapUnderQueueDDL(t *testing.T) {
 		{lane: "recovery", table: "invite_mail_outbox"},
 	}
 	var unrelated domain.User
-	stage := migrationStage{source: migrations.FS, version: 20261227063000}
+	stage := migrationStage{source: migrations.FS, version: 20261228044259}
 	w, seat, seatPool := personalBootstrapTestRig(t, "active", false, func(r protocolRig, repo *kanamepg.Repository) {
 		inviter := bindingPublicOwner(t, r)
 		writer, err := repo.Writer(r.ctx)
@@ -839,7 +839,7 @@ func (a *personalGrantAuditTrace) queryEnd(sql string, grantWrite bool, result p
 func TestEnrolledPersonalBootstrapAuditIDCollision(t *testing.T) {
 	modes := []string{"open-rollback", "open-commit", "committed-id", "independent-id", "foreign-matching-xmin"}
 	users := make(map[string]map[string]domain.User)
-	stage := migrationStage{source: migrations.FS, version: 20261227063000}
+	stage := migrationStage{source: migrations.FS, version: 20261228044259}
 	w, seat, seatPool := personalBootstrapTestRig(t, "active", false, func(r protocolRig, repo *kanamepg.Repository) {
 		inviter := bindingPublicOwner(t, r)
 		writer, err := repo.Writer(r.ctx)

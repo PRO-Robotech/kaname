@@ -66,8 +66,8 @@ func TestTerminalInviteMailArchiveAllowsGuardedRollback(t *testing.T) {
 	provider, err := goose.NewProvider(goose.DialectPostgres, ownerDB, migrations.FS,
 		goose.WithTableName("public.goose_db_version"))
 	require.NoError(t, err)
-	const fenceVersion int64 = 20261227010000
-	const legacyVersion int64 = 20261226210000
+	const fenceVersion int64 = 20261228044116
+	const legacyVersion int64 = 20261228044111
 	_, err = provider.UpTo(t.Context(), fenceVersion)
 	require.NoError(t, err)
 

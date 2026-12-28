@@ -396,9 +396,9 @@ func testRoleGen1OutputCatalog(t *testing.T, r protocolRig, pool *pgxpool.Pool, 
 	addPrimary := "ALTER TABLE ONLY " + table + " ADD CONSTRAINT " + q.table + "_pkey PRIMARY KEY "
 	wrongPrimary := dropPrimary + "; " + addPrimary + "(event_type,id)"
 	restorePrimary := dropPrimary + "; " + addPrimary + "(id)"
-	if q.name == "reconcile" {
-		// The replacement deliberately has no unique key on id. Remove and
-		// recreate any dependent foreign keys using their original definitions.
+	if q.name == "reconcile" || q.name == "audit" {
+		// Both the reconcile attempts and the per-sink audit receipts now
+		// reference id. Preserve their exact definitions around the fixture.
 		var detach, attach string
 		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
 			coalesce(string_agg(format('ALTER TABLE ONLY %s DROP CONSTRAINT %I;',
@@ -407,6 +407,7 @@ func testRoleGen1OutputCatalog(t *testing.T, r protocolRig, pool *pgxpool.Pool, 
 			  conrelid::regclass, conname, pg_get_constraintdef(oid)),' ' ORDER BY conrelid,conname),'')
 			FROM pg_constraint WHERE contype='f' AND confrelid=$1::regclass`, table).Scan(&detach, &attach))
 		require.NotEmpty(t, detach)
+		require.NotEmpty(t, attach)
 		wrongPrimary = detach + " " + wrongPrimary
 		restorePrimary += "; " + attach
 	}

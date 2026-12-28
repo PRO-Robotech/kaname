@@ -113,7 +113,7 @@ external_operation_database() {
   delivery=$(jq -er '.delivery.generation | strings | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' <<< "$source") || return
   ips=$(jq -ce '.ips | select(length>0 and all(.[]; strings | test("^[0-9a-fA-F:.]+$")))' <<< "$source") || return
   external_fixture_database "
-    (SELECT count(*)=200 AND count(DISTINCT version_id)=200 AND bool_and(is_applied) AND max(version_id)=20261227070000
+    (SELECT count(*)=208 AND count(DISTINCT version_id)=208 AND bool_and(is_applied) AND max(version_id)=20261228044326
       FROM ONLY goose_db_version WHERE version_id>0)
     AND EXISTS (SELECT FROM ONLY kaname.delivery_protocol
       WHERE singleton AND leased AND NOT pending AND response_review_pending
@@ -256,7 +256,7 @@ prepare_own_identities() (
   local installation uid generation deployment_uid missing operation_mode
   local namespace=$((0x4b414e41)) init=$((0x494e4954)) activation=$((0x41555448)) # KANA / INIT / AUTH
   local has_operation_schema="coalesce((SELECT is_applied FROM ONLY public.goose_db_version
-      WHERE version_id=20261227070000 ORDER BY id DESC LIMIT 1),false)
+      WHERE version_id=20261228044326 ORDER BY id DESC LIMIT 1),false)
     OR EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('kaname.delivery_protocol')
       AND attname='operation_epoch' AND attnum>0 AND NOT attisdropped)"
   [[ $scenario = own ]] || exit 1

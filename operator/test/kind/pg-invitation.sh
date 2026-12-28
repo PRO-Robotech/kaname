@@ -4,12 +4,12 @@
 # shellcheck disable=SC2154 # Sourced by product.sh with the isolated Kind context.
 
 readonly pg_invitation_previous=02ccd5962df76ed0f7eb0f361ff7cef507199eea
-readonly pg_invitation_before=20261227060000 pg_invitation_after=20261227063000
-readonly pg_invitation_registration=20261227064500 pg_invitation_carrier=20261227065000
-readonly pg_invitation_retention=20261227065500 pg_invitation_role_output=20261227065600
-readonly pg_invitation_binding_full=20261227065630 pg_invitation_binding_account=20261227065800
-readonly pg_invitation_binding_confirmation=20261227065900 pg_invitation_binding_certificate=20261227065930
-readonly pg_invitation_operation=20261227070000
+readonly pg_invitation_before=20261228044256 pg_invitation_after=20261228044259
+readonly pg_invitation_registration=20261228044302 pg_invitation_carrier=20261228044305
+readonly pg_invitation_retention=20261228044308 pg_invitation_role_output=20261228044311
+readonly pg_invitation_binding_full=20261228044314 pg_invitation_binding_account=20261228044317
+readonly pg_invitation_binding_confirmation=20261228044320 pg_invitation_binding_certificate=20261228044323
+readonly pg_invitation_operation=20261228044326
 readonly pg_operation_previous=42b23e35a86ea86b594431ea9619ac19914ece1f
 readonly pg_invitation_authority=$((0x4b414743))
 readonly pg_invitation_commit_key=$((0x49303455))
@@ -43,7 +43,7 @@ pg_invitation_versions() {
 
 pg_invitation_verify_versions() {
   local versions=$1 tail expected
-  tail=$(sed -n '190,$p' <<< "$versions") || return
+  tail=$(sed -n '198,$p' <<< "$versions") || return
   printf -v expected '%s\n%s\n%s\n%s' "$pg_invitation_before" "$pg_invitation_after" \
     "$pg_invitation_registration" "$pg_invitation_carrier"
   local retained="$expected"$'\n'"$pg_invitation_retention"
@@ -58,7 +58,7 @@ pg_invitation_verify_versions() {
     $tail == "$binding_certificate"$'\n'"$pg_invitation_operation" ]] || return
   [[ $versions =~ ^[1-9][0-9]*($'\n'[1-9][0-9]*)*$ &&
      $(sort -nu <<< "$versions") == "$versions" &&
-     $(sed -n '159p' <<< "$versions") == 20261224020000 ]]
+     $(sed -n '167p' <<< "$versions") == 20261228044050 ]]
 }
 
 # C07 and C08 run only on the complete, checked-out common schema.
@@ -272,9 +272,9 @@ pg_invitation_certificate_catalog() {
 pg_invitation_certificate_catalog_matches() {
   local phase=$1
   case "$phase" in
-    "$pg_invitation_binding_confirmation") phase=198 ;;
-    "$pg_invitation_binding_certificate") phase=199 ;;
-    "$pg_invitation_operation") phase=200 ;;
+    "$pg_invitation_binding_confirmation") phase=206 ;;
+    "$pg_invitation_binding_certificate") phase=207 ;;
+    "$pg_invitation_operation") phase=208 ;;
     *) return 1 ;;
   esac
   jq -ceS --argjson phase "$phase" '
@@ -283,14 +283,14 @@ pg_invitation_certificate_catalog_matches() {
        _authority_full_contract_storage_v3:$storage, authority_metadata_service_account_access_label_ready_v1:$ready,
        _authority_metadata_user_exports_v1:$exports, authority_metadata_user_install_v1:$install};
     select(all(.[]; .owner == "kaname_migrator") and
-      map_values(.body) == (if $phase >= 199 then
+      map_values(.body) == (if $phase >= 207 then
         bodies("7979b44c22e4afcafa81cf1e54c3c9a743259585212cb41f817c2e7ee8ab7907";
                "8a61ce8b075171071c8774b4b159330e003c2056880d049492aa4456daa5c408";
                "43452bca65d884dcc05995e6c2b2769993b71a90e94df52e442652ba3834d770";
                "ab57966338954ec88192cd3b0944768a922d82184e90e54b682e1533492b9871";
-               (if $phase == 200 then "7703eb57d32d8f62b689d88692b907bfe41dfd2d1b8e029de781ba66997c226a"
+               (if $phase == 208 then "7703eb57d32d8f62b689d88692b907bfe41dfd2d1b8e029de781ba66997c226a"
                 else "977f1ebf892c4d79e450a1f8fdd52b792e17c1589cc6d84c96d1ea6f66346d0b" end);
-               (if $phase == 200 then "d66204529e8137143346e900827d51143acb81f448bb9496b4ad42fc84b8acf4"
+               (if $phase == 208 then "d66204529e8137143346e900827d51143acb81f448bb9496b4ad42fc84b8acf4"
                 else "71dabc959e6248712f0b11427555df024fa52c2b1c4b40db5a8cff42128938bb" end))
       else
         bodies("d2fc9a65325a3c540c83333dafd9065120d668cf10b908b2e8e68f718437c2ee";
@@ -310,8 +310,8 @@ pg_invitation_certificate_catalog_replaced() {
   test "$installed" = "$prior"
 }
 
-# Schema 200 is applied by the managed initializer after the targeted Up
-# through 199. Compare its catalog with the last snapshot under INIT.
+# Schema 208 is applied by the managed initializer after the targeted Up
+# through 207. Compare its catalog with the last snapshot under INIT.
 pg_invitation_certificate_catalog_at_head() {
   local version=$1 certificate=$2 observed
   observed=$(pg_invitation_certificate_catalog "$version" "$3") || return
@@ -332,7 +332,7 @@ pg_invitation_role_output_catalog_matches() {
     "$pg_invitation_role_output")
       jq -e 'keys == ["_authority_output_guards_v1","_authority_role_gen1_outputs_v1"] and
         ._authority_role_gen1_outputs_v1.body == "a0cfea3aae85be5492c9f48a3c99fd24229cdf9fc3a77aae1ef0132c7724a3ee" and
-        ._authority_output_guards_v1.body == "667f7e7ca687b9f8300b969777492dace5d9b6edd56c3d08322e001f7298a001" and
+        ._authority_output_guards_v1.body == "3ef69533eb05d64b2b0b0d2ecdadda77c10ae04fba2575a25fedfbc727db7d7c" and
         ._authority_output_guards_v1.shape.proargnames == ["p_audit","p_reconcile"] and
         ._authority_output_guards_v1.shape.proargtypes == ["16","16"] and
         ._authority_output_guards_v1.shape.proconfig == ["search_path=pg_catalog, pg_temp"] and
@@ -475,7 +475,7 @@ pg_invitation_seed_debt() {
 
 pg_invitation_debt() {
   local scope=${1:-full} protocol="'protocol',(SELECT to_jsonb(p) FROM kaname.delivery_protocol p WHERE singleton AND leased AND NOT pending),"
-  # The 200 transition holds ACCESS EXCLUSIVE on delivery_protocol until
+  # The 208 transition holds ACCESS EXCLUSIVE on delivery_protocol until
   # COMMIT. Observe all four transport records during the pause, then the
   # full protocol and transport again as soon as the rollback is complete.
   case "$scope" in
@@ -907,18 +907,18 @@ pg_invitation_down_step() {
 # keeps the exact prefix from the original ledger, including row IDs and stamps.
 pg_invitation_down_suffix() {
   local versions=$1 original_history=$2 registration=$3 carrier=$4 role_outputs=$5 operation_busy_target=$6
-  local history=$original_history binding_confirmation=${7:-} certificate_199=${8:-} certificate_198=${9:-}
-  local certificate_200=${10:-} certificate=$certificate_198 version target migration busy_target
+  local history=$original_history binding_confirmation=${7:-} certificate_207=${8:-} certificate_206=${9:-}
+  local certificate_208=${10:-} certificate=$certificate_206 version target migration busy_target
   if (( ${versions##*$'\n'} >= pg_invitation_binding_confirmation )); then
-    [[ -n $binding_confirmation && -n $certificate_198 ]] || return 1
+    [[ -n $binding_confirmation && -n $certificate_206 ]] || return 1
   fi
   if (( ${versions##*$'\n'} >= pg_invitation_binding_certificate )); then
-    [[ -n $certificate_199 ]] || return 1
-    certificate=$certificate_199
+    [[ -n $certificate_207 ]] || return 1
+    certificate=$certificate_207
   fi
   if [[ ${versions##*$'\n'} == "$pg_invitation_operation" ]]; then
-    [[ -n $certificate_200 ]] || return 1
-    certificate=$certificate_200
+    [[ -n $certificate_208 ]] || return 1
+    certificate=$certificate_208
   fi
   while (( ${versions##*$'\n'} > pg_invitation_role_output )); do
     version=${versions##*$'\n'}
@@ -945,8 +945,8 @@ pg_invitation_down_suffix() {
       "$pg_invitation_operation")
         pg_operation_return_previous "$versions" || return
         test "$(pg_invitation_history)" = "$history" || return
-        certificate=$certificate_199 ;;
-      "$pg_invitation_binding_certificate") certificate=$certificate_198 ;;
+        certificate=$certificate_207 ;;
+      "$pg_invitation_binding_certificate") certificate=$certificate_206 ;;
     esac
     if [[ $target == "$pg_invitation_binding_certificate" || $target == "$pg_invitation_binding_confirmation" ]] &&
       [[ -n $certificate ]]; then
@@ -1144,7 +1144,7 @@ pg_invitation_legacy_retention_witness() {
           to_char((issued-interval '1 minute') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')),
           'RecoveryMail',recipient_id,issued-interval '6 minutes');
 
-      -- The 190 sweeper uses zero grace and interprets a missing relative
+      -- The 198 sweeper uses zero grace and interprets a missing relative
       -- duration as zero. Limit its selection to these two test letters.
       DELETE FROM kaname.invite_mail_outbox WHERE ctid IN (
         SELECT ctid FROM kaname.invite_mail_outbox
@@ -1168,7 +1168,7 @@ pg_invitation_legacy_retention_witness() {
     SELECT NOT EXISTS (SELECT FROM kaname.invite_mail_outbox WHERE id IN (-1,-2))
       AND NOT EXISTS (SELECT FROM kaname.recovery_codes WHERE id='kind-legacy-$run');" 2>/dev/null) || result=''
   if [[ $result != t ]]; then
-    printf 'The 190 sweeper failed the rollback-only live recovery letter check\n' >&2
+    printf 'The 198 sweeper failed the rollback-only live recovery letter check\n' >&2
     return 1
   fi
 }
@@ -1662,26 +1662,26 @@ pg_verify_invitation_upgrade() (
   invitation_dir=$(mktemp -d "$work/pg-invitation.XXXXXXXX")
   current_versions=$(pg_invitation_versions "$revision")
   pg_invitation_verify_versions "$current_versions"
-  previous_versions=$(head -n 190 <<< "$current_versions")
-  invitation_versions=$(head -n 191 <<< "$current_versions")
-  registration_versions=$(head -n 192 <<< "$current_versions")
-  carrier_versions=$(head -n 193 <<< "$current_versions")
+  previous_versions=$(head -n 198 <<< "$current_versions")
+  invitation_versions=$(head -n 199 <<< "$current_versions")
+  registration_versions=$(head -n 200 <<< "$current_versions")
+  carrier_versions=$(head -n 201 <<< "$current_versions")
   current_schema=${current_versions##*$'\n'}
   if [[ $current_schema == "$pg_invitation_operation" ]]; then
     up_image=$(pg_operation_previous_image)
   fi
   current_count=$(wc -l <<< "$current_versions")
-  suite_count=$((current_count - 158))
-  rollback_counts=$(seq -s, 190 "$current_count")
-  down_counts=$(seq -s, "$current_count" -1 190)
+  suite_count=$((current_count - 166))
+  rollback_counts=$(seq -s, 198 "$current_count")
+  down_counts=$(seq -s, "$current_count" -1 198)
   if (( current_schema >= pg_invitation_retention )); then
-    retention_versions=$(head -n 194 <<< "$current_versions")
+    retention_versions=$(head -n 202 <<< "$current_versions")
     retention_before_down=current
     retention_after_down=legacy
     retention_version_field=" retention_version=$pg_invitation_retention"
   fi
   if (( current_schema >= pg_invitation_role_output )); then
-    role_output_versions=$(head -n 195 <<< "$current_versions")
+    role_output_versions=$(head -n 203 <<< "$current_versions")
     role_output_version_field=" role_output_version=$pg_invitation_role_output"
   fi
   pg_invitation_create_installation "$old_image" "$old_sha"
@@ -1700,7 +1700,7 @@ pg_verify_invitation_upgrade() (
   debt=$(pg_invitation_debt)
   pg_invitation_prepare_tls "$pg_invitation_name" "$invitation_dir/pki"
   pg_invitation_capture_old "$old_image"
-  pg_wait 25 'both original 190 replicas ready on 060000' pg_invitation_probe_old 200
+  pg_wait 25 "both original 198 replicas ready on $pg_invitation_before" pg_invitation_probe_old 200
 
   invitation_tool_pod="$pg_invitation_name-migrator"
   pg_invitation_migrator_pod
@@ -1728,7 +1728,7 @@ pg_verify_invitation_upgrade() (
   pg_invitation_release commit
   pg_invitation_commit_barrier_remove
   invitation_barrier_active=false
-  stamp "I04 Kind cnpg invitation rollback revision=$revision previous=$old_sha migrations=190 canceled_version=$pg_invitation_after pre_commit_ready=200 canceled_ready=200 live=200 same_process=true catalog_ledger_debt_unchanged=true"
+  stamp "I04 Kind cnpg invitation rollback revision=$revision previous=$old_sha migrations=198 canceled_version=$pg_invitation_after pre_commit_ready=200 canceled_ready=200 live=200 same_process=true catalog_ledger_debt_unchanged=true"
 
   # Commit and observe the original invitation boundary with both original
   # processes still running, before the initializer can apply registration DDL.
@@ -1795,7 +1795,7 @@ pg_verify_invitation_upgrade() (
   current_history=$(pg_invitation_history)
   if [[ $current_schema == "$pg_invitation_operation" ]]; then
     operation_protocol=$(pg_invitation_operation_protocol true)
-    pg_wait 35 'both original 199 processes withdrawn on committed 200' pg_invitation_probe_old 503
+    pg_wait 35 'both original 207 processes withdrawn on committed 208' pg_invitation_probe_old 503
     operation_up_fields=" operation_previous=$pg_operation_previous operation_canceled=57014 operation_same_process=2 operation_ready=200,200,503 operation_live=200 operation_endpoints=0"
     operation_review=true
   fi
@@ -1891,7 +1891,7 @@ pg_verify_invitation_upgrade() (
       "$role_output_history" "$current_registration" "$current_carrier" "$pg_invitation_retention" current "$current_role_outputs"
     pg_invitation_applied "$retention_versions"
     pg_invitation_preserved "$retention_history" "$current_catalog" "$current_registration" "$current_carrier" current "$previous_role_outputs"
-    pg_wait 25 'the same compatible process serving after Down to 065500' \
+    pg_wait 25 "the same compatible process serving after Down to $pg_invitation_retention" \
       pg_invitation_probe "$new_pod" "$new_process" "$new_port" 200
   fi
   if [[ $retention_before_down == current ]]; then
@@ -1899,7 +1899,7 @@ pg_verify_invitation_upgrade() (
       "$retention_history" "$current_registration" "$current_carrier" "$pg_invitation_before" current
     pg_invitation_applied "$carrier_versions"
     pg_invitation_preserved "$carrier_history" "$current_catalog" "$current_registration" "$current_carrier" "$retention_after_down"
-    pg_wait 25 'the same compatible process serving after Down to 065000' \
+    pg_wait 25 "the same compatible process serving after Down to $pg_invitation_carrier" \
       pg_invitation_probe "$new_pod" "$new_process" "$new_port" 200
     pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true
   fi
@@ -1924,21 +1924,21 @@ pg_verify_invitation_upgrade() (
   pg_invitation_preserved "$previous_history" "$previous_catalog" "$previous_registration" "$previous_carrier" "$retention_after_down"
 
   # Replace the waiting current initializer before releasing INIT. Queue a second
-  # INIT holder after the first 190 initializer takes the advisory lock
+  # INIT holder after the first 198 initializer takes the advisory lock
   # and reaches AUTH. This holds the Deployment in the ready mixed pair.
   pg_invitation_lock_start return-auth "$pg_mixed_authority_key" "$pg_lock_namespace"
-  pg_wait 20 'the AUTH barrier for return on 060000' pg_invitation_lock_state return-auth "$pg_mixed_authority_key" "$pg_lock_namespace" true
+  pg_wait 20 "the AUTH barrier for return on $pg_invitation_before" pg_invitation_lock_state return-auth "$pg_mixed_authority_key" "$pg_lock_namespace" true
   pg_invitation_patch_image "$old_image"
-  pg_wait 90 'the compatible 190 initializer alone waiting for INIT' pg_invitation_return_waiting "$old_image"
+  pg_wait 90 'the compatible 198 initializer alone waiting for INIT' pg_invitation_return_waiting "$old_image"
   pg_invitation_release init
-  pg_wait 90 'the first 190 initializer past migration on 060000' pg_invitation_initializer "$old_image" "$pg_mixed_authority_key" false
+  pg_wait 90 "the first 198 initializer past migration on $pg_invitation_before" pg_invitation_initializer "$old_image" "$pg_mixed_authority_key" false
   pg_invitation_applied "$previous_versions"
   pg_invitation_retention_catalog_matches "$retention_after_down" pg_invitation_admin
   pg_invitation_lock_start next-init "$pg_lock_key" "$pg_lock_namespace"
-  pg_wait 20 'the second INIT barrier queued behind the 190 initializer' pg_invitation_lock_state next-init "$pg_lock_key" "$pg_lock_namespace" false
+  pg_wait 20 'the second INIT barrier queued behind the 198 initializer' pg_invitation_lock_state next-init "$pg_lock_key" "$pg_lock_namespace" false
   pg_invitation_release return-auth
-  pg_wait 90 'both product images ready together on 060000' pg_mixed_ready_pair "$invitation_uid" "$old_image" "$rollback_image"
-  pg_wait 90 'the second 190 initializer held after db-check' pg_invitation_initializer "$old_image" "$pg_lock_key" false
+  pg_wait 90 "both product images ready together on $pg_invitation_before" pg_mixed_ready_pair "$invitation_uid" "$old_image" "$rollback_image"
+  pg_wait 90 'the second 198 initializer held after db-check' pg_invitation_initializer "$old_image" "$pg_lock_key" false
   old_peer=$(pg_mixed_ready_pod "$invitation_uid" "$old_image")
   new_pod=$(pg_mixed_ready_pod "$invitation_uid" "$rollback_image")
   pg_mixed_assert_pods "$old_image" 1 "$old_peer" "$first_image_id" "$old_sha" "$pg_invitation_name"
@@ -1949,7 +1949,7 @@ pg_verify_invitation_upgrade() (
   new_process=$(pg_invitation_process "$new_pod")
   forward "pod/$old_peer" 9095; peer_port=$forward_port
   forward "pod/$new_pod" 9095; new_port=$forward_port
-  pg_wait 25 'the ready 190 endpoints after Down' pg_invitation_probe "$old_peer" "$peer_process" "$peer_port" 200
+  pg_wait 25 'the ready 198 endpoints after Down' pg_invitation_probe "$old_peer" "$peer_process" "$peer_port" 200
   pg_invitation_probe "$new_pod" "$new_process" "$new_port" 200
   pg_invitation_journey "$old_peer" "$new_pod" "$invitation_dir/pki" pg_invitation_admin "$retention_after_down"
   pg_invitation_probe "$old_peer" "$peer_process" "$peer_port" 200
@@ -1959,7 +1959,7 @@ pg_verify_invitation_upgrade() (
   pg_invitation_preserved "$previous_history" "$previous_catalog" "$previous_registration" "$previous_carrier" "$retention_after_down"
   pg_invitation_release next-init
   pg_invitation_rollout "$old_image" "$old_sha"
-  pg_wait 75 'the current API pods to retire on 060000' pg_mixed_image_retired "$invitation_uid" "$rollback_image"
+  pg_wait 75 "the current API pods to retire on $pg_invitation_before" pg_mixed_image_retired "$invitation_uid" "$rollback_image"
 
   if (( current_schema >= pg_invitation_role_output )); then
     pg_invitation_lock_start up-init "$pg_lock_key" "$pg_lock_namespace"

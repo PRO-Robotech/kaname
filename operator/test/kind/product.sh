@@ -422,7 +422,7 @@ deploy() {
   install_support
   if [[ $profile = external* ]]; then
     install_external_postgres
-    if [[ -f $repo/internal/migrations/20261227070000_operation_execution.sql ]]; then
+    if [[ -f $repo/internal/migrations/20261228044326_operation_execution.sql ]]; then
       external_database=$(pg_wait 30 'the original empty external database' external_cold_database) || return
     fi
   fi

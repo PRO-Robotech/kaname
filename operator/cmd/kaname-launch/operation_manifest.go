@@ -16,7 +16,7 @@ import (
 
 const (
 	operationManifestName           = "operation-execution-v1"
-	operationMigrationVersion int64 = 20261227070000
+	operationMigrationVersion int64 = 20261228044326
 )
 
 // readOperationManifest reads the release's ordered Goose versions from the

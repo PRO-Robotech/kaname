@@ -17,7 +17,7 @@ pg_signing_protection() {
   local sql=$1
   shift
   test "$("$sql" "$@" "SELECT (SELECT count(*)=2 FROM public.goose_db_version
-      WHERE is_applied AND version_id IN (20261227030000,20261227040000))
+      WHERE is_applied AND version_id IN (20261228044118,20261228044119))
     AND (SELECT count(*)=1 FROM pg_trigger WHERE tgrelid='kaname.token_signing_keys'::regclass
       AND tgname='signing_retirement_observation' AND tgenabled='O')
     AND NOT pg_has_role('kaname_runtime', (SELECT relowner FROM pg_class

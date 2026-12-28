@@ -139,7 +139,7 @@ func TestRecoveryPathMarkInjection_EveryDefectIsFound(t *testing.T) {
 
 func TestRecoveryPathMarkInvitationReadOnly(t *testing.T) {
 	t.Parallel()
-	const name = "20261227065900_binding_invite_confirmation_delta.sql"
+	const name = "20261228044320_binding_invite_confirmation_delta.sql"
 	body, err := migrations.FS.ReadFile(name)
 	if err != nil {
 		t.Fatal(err)

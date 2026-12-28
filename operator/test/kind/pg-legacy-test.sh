@@ -19,52 +19,58 @@ expect_failure() {
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 legacy_dir=$temp
-export GITHUB_SHA
-GITHUB_SHA=$(git rev-parse HEAD)
 mode=legacy
 annotation='-- Приёмка: docs/engineering/acceptance/active-active-postgresql.md'
-path='20261226210000_native_batch_registration_points.sql'
+predecessor=20261228044111_native_batch_registration_points.sql
+successor=20261228044112_delivery_protocol.sql
 printf '%s\n' '-- example migration' '-- +goose Up' 'SELECT true;' > "$temp/original"
-printf '%s\n' '-- example migration' "$annotation" '-- +goose Up' 'SELECT true;' > "$temp/edited"
 original=$(git hash-object "$temp/original")
-edited=$(git hash-object "$temp/edited")
-printf '100644 blob %s\t%s\n' "$original" "$path" > "$temp/old"
-printf '100644 blob %s\t%s\n100644 blob %s\t%s\n' "$edited" "$path" "$edited" \
-  '20261226215000_delivery_protocol.sql' > "$temp/current"
-git() {
-  if [[ $1 == show && $2 == "$GITHUB_SHA:internal/migrations/$path" ]]; then
-    cat "$temp/edited"
-  else
-    command git "$@"
-  fi
-}
+{
+  awk 'BEGIN {for (i=1; i<=186; i++) printf "100644 blob %040d\t%014d_fixture.sql\n", i, i}'
+  printf '100644 blob %s\t20261228044110_startup_sweep_work.sql\n' "$original"
+  printf '100644 blob 14bbfcf21c11e7f8263a2f8699aea7831610bd31\t%s\n' "$predecessor"
+} > "$temp/old"
+cp "$temp/old" "$temp/current"
+printf '100644 blob d7002f8c4035d10645aaf1b4b53d450b6664cb90\t%s\n' "$successor" >> "$temp/current"
 compare_migrations "$temp/old" "$temp/current"
-original_path=$path
-path='20261221161000_subscription_event_ownership.sql'
-sed "s/$original_path/$path/g" "$temp/old" > "$temp/inherited-old"
-sed "s/$original_path/$path/g" "$temp/current" > "$temp/inherited-current"
-expect_failure compare_migrations "$temp/inherited-old" "$temp/inherited-current"
-path=$original_path
+
+reject_legacy_sql_change() {
+  local edited
+  printf '%s\n' "$@" > "$temp/edited"
+  edited=$(git hash-object "$temp/edited")
+  sed "187s/$original/$edited/" "$temp/current" > "$temp/edited-current"
+  expect_failure compare_migrations "$temp/old" "$temp/edited-current"
+}
+
+# The canonical pair requires the same SQL blobs, including their headers.
+reject_legacy_sql_change '-- example migration' "$annotation" '-- +goose Up' 'SELECT true;'
+reject_legacy_sql_change '-- example migration' "$annotation" '-- +goose Up' 'SELECT false;'
+reject_legacy_sql_change '-- example migration' '-- +goose Up' "$annotation" 'SELECT true;'
+reject_legacy_sql_change '-- example migration' "$annotation" "$annotation" '-- +goose Up' 'SELECT true;'
+reject_legacy_sql_change '-- example migration' "${annotation/acceptance/architecture}" '-- +goose Up' 'SELECT true;'
+sed '166s/100644/100755/' "$temp/old" > "$temp/inherited-old"
+expect_failure compare_migrations "$temp/inherited-old" "$temp/current"
+sed '166s/blob [0-9a-f]*/blob 0000000000000000000000000000000000000000/' "$temp/old" > "$temp/inherited-old"
+expect_failure compare_migrations "$temp/inherited-old" "$temp/current"
 mode=compatible
 expect_failure compare_migrations "$temp/old" "$temp/current"
 mode=legacy
-cp "$temp/edited" "$temp/approved"
-printf '%s\n' '-- example migration' "$annotation" '-- +goose Up' 'SELECT false;' > "$temp/edited"
-expect_failure compare_migrations "$temp/old" "$temp/current"
-printf '%s\n' '-- example migration' '-- +goose Up' "$annotation" 'SELECT true;' > "$temp/edited"
-expect_failure compare_migrations "$temp/old" "$temp/current"
-printf '%s\n' '-- example migration' "$annotation" "$annotation" '-- +goose Up' 'SELECT true;' > "$temp/edited"
-expect_failure compare_migrations "$temp/old" "$temp/current"
-printf '%s\n' '-- example migration' "${annotation/acceptance/architecture}" '-- +goose Up' 'SELECT true;' > "$temp/edited"
-expect_failure compare_migrations "$temp/old" "$temp/current"
-mv "$temp/approved" "$temp/edited"
-printf '100644 blob %s\t%s\n' "$original" '20261226215000_delivery_protocol.sql' >> "$temp/old"
-expect_failure compare_migrations "$temp/old" "$temp/current"
-sed -i '$d' "$temp/old"
-cat "$temp/old" "$temp/old" > "$temp/duplicate"
+expect_failure compare_migrations "$temp/current" "$temp/current"
+head -n 180 "$temp/old" > "$temp/short-old"
+expect_failure compare_migrations "$temp/short-old" "$temp/current"
+sed '188s/native_batch_registration_points/other/' "$temp/current" > "$temp/wrong-predecessor"
+head -n 188 "$temp/wrong-predecessor" > "$temp/wrong-old"
+expect_failure compare_migrations "$temp/wrong-old" "$temp/wrong-predecessor"
+sed '189s/delivery_protocol/other/' "$temp/current" > "$temp/wrong-successor"
+expect_failure compare_migrations "$temp/old" "$temp/wrong-successor"
+sed '2d' "$temp/old" > "$temp/missing"
+expect_failure compare_migrations "$temp/missing" "$temp/current"
+{
+  head -n 1 "$temp/old"
+  sed '2d' "$temp/old"
+} > "$temp/duplicate"
 expect_failure compare_migrations "$temp/duplicate" "$temp/current"
-sed '$d' "$temp/current" > "$temp/without-protocol"
-expect_failure compare_migrations "$temp/old" "$temp/without-protocol"
+expect_failure compare_migrations "$temp/old" "$temp/old"
 
 curl() {
   if [[ $* == *'/readyz' ]]; then

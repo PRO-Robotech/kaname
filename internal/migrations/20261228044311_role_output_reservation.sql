@@ -71,6 +71,8 @@ BEGIN
                     '0cf104b6afeca23dd8ab6932ae5d48383132b08ce8feccf7a4cf320eac2fdc84'),
                 (audit, 'authority_audit_applied_v2', 'authority_audit_applied_v2', 5, '',
                     'b43a45a017d3b646301d3b0eb746d46ae7ee7d3a0539b2c8b91600c5a4c697a3'),
+                (audit, 'workload_siem_account_event', 'workload_siem_account_event', 5, '',
+                    '78b6d9f3b3aea201cfb8899c3915d65c486e0efe3d61ffd387061625ca02ff1a'),
                 (reconcile, 'authority_reconcile_id_guard_v2', 'authority_reconcile_id_guard_v2', 23, '1',
                     '65a082068a1279c640a8c57d002ef4ef31c4e8dd4a146006ce70bbdcc86c558b'),
                 (reconcile, 'authority_reconcile_applied_v2', 'authority_reconcile_applied_v2', 5, '',
@@ -146,7 +148,7 @@ BEGIN
            AND EXISTS (SELECT FROM aclexplode(p.proacl) a WHERE a.grantee=p.proowner AND a.grantor=p.proowner
                        AND a.privilege_type='EXECUTE')
            AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a WHERE a.grantee<>p.proowner)
-           AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='667f7e7ca687b9f8300b969777492dace5d9b6edd56c3d08322e001f7298a001'
+           AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='3ef69533eb05d64b2b0b0d2ecdadda77c10ae04fba2575a25fedfbc727db7d7c'
            AND NOT EXISTS (SELECT FROM pg_catalog.pg_proc s WHERE s.pronamespace=p.pronamespace
                            AND s.proname=p.proname AND s.oid<>p.oid)) THEN
         RAISE EXCEPTION 'unexpected queue guard catalog' USING ERRCODE='55000';
@@ -231,7 +233,7 @@ BEGIN
            AND EXISTS (SELECT FROM aclexplode(p.proacl) a WHERE a.grantee=p.proowner AND a.grantor=p.proowner
                        AND a.privilege_type='EXECUTE')
            AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a WHERE a.grantee<>p.proowner)
-           AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='667f7e7ca687b9f8300b969777492dace5d9b6edd56c3d08322e001f7298a001'
+           AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='3ef69533eb05d64b2b0b0d2ecdadda77c10ae04fba2575a25fedfbc727db7d7c'
            AND NOT EXISTS (SELECT FROM pg_catalog.pg_proc s WHERE s.pronamespace=p.pronamespace
                            AND s.proname=p.proname AND s.oid<>p.oid)) THEN
         RAISE EXCEPTION 'unexpected queue guard catalog' USING ERRCODE='55000';

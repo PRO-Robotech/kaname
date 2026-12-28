@@ -72,7 +72,7 @@ pg_role_output_finish_up() {
     review=false
   fi
   pg_invitation_rollout "$product_image" "$revision" || return
-  pg_wait 75 'the former 194 replicas retiring after Up' pg_mixed_image_retired "$invitation_uid" "$old_image" || return
+  pg_wait 75 'the former 202 replicas retiring after Up' pg_mixed_image_retired "$invitation_uid" "$old_image" || return
   pg_role_output_observe_up "$versions" "$role_outputs" "$review" || return
   if [[ $schema == "$pg_invitation_operation" ]]; then
     test "$head_certificate" = "$pending_certificate" && test "$latest_history" = "$pending_history" &&
@@ -138,8 +138,8 @@ pg_verify_role_output_upgrade() (
   pg_invitation_verify_versions "$versions"
   schema=${versions##*$'\n'}
   (( schema >= pg_invitation_role_output ))
-  retained_versions=$(head -n 194 <<< "$versions")
-  role_output_versions=$(head -n 195 <<< "$versions")
+  retained_versions=$(head -n 202 <<< "$versions")
+  role_output_versions=$(head -n 203 <<< "$versions")
 
   local previous_history previous_catalog current_catalog registration carrier identity debt
   local after_history after_catalog latest_history reapplied_catalog reapplied_history
@@ -176,7 +176,7 @@ pg_verify_role_output_upgrade() (
   pg_invitation_prepare_tls "$pg_invitation_name" "$invitation_dir/pki"
 
   pg_invitation_capture_old "$old_image"
-  pg_wait 25 'the original 194 replicas serving on 065500' pg_invitation_probe_old 200
+  pg_wait 25 'the original 202 replicas serving on the retention schema' pg_invitation_probe_old 200
   original_email="kind-role-$invitation_run-original@kaname.example.test"
   pg_role_output_original_login "${invitation_old_pods[0]}" "$original_email" "$invitation_run"
   for pod in "${invitation_old_pods[@]}"; do
@@ -219,7 +219,7 @@ pg_verify_role_output_upgrade() (
   test "$(jq -c --argjson version "$pg_invitation_retention" 'map(select(.version_id <= $version))' <<< "$after_history")" = "$previous_history"
   test "$(jq -cS '._authority_role_gen1_outputs_v1 | del(.body)' <<< "$after_catalog")" = \
     "$(jq -cS '._authority_role_gen1_outputs_v1 | del(.body)' <<< "$previous_catalog")"
-  pg_wait 35 'both unchanged 194 processes live but withdrawn on 065600' pg_invitation_probe_old 503
+  pg_wait 35 'both unchanged 202 processes live but withdrawn on the role output schema' pg_invitation_probe_old 503
   pg_role_output_installation_preserved "$after_history" "$after_catalog"
 
   # Retain the same two old processes throughout the first downgrade and show
@@ -227,7 +227,7 @@ pg_verify_role_output_upgrade() (
   pg_invitation_migrate down "$pg_invitation_retention" 20s
   pg_invitation_applied "$retained_versions"
   pg_role_output_installation_preserved "$previous_history" "$previous_catalog"
-  pg_wait 35 'both unchanged 194 processes serving again on 065500' pg_invitation_probe_old 200
+  pg_wait 35 'both unchanged 202 processes serving again on the retention schema' pg_invitation_probe_old 200
   for port in "${original_rest_ports[@]}"; do
     test "$(pg_role_output_original_resource "$port" "$original_email")" = "$original_resource"
   done
@@ -242,7 +242,7 @@ pg_verify_role_output_upgrade() (
   pg_invitation_role_output_reapplied "$reapplied_catalog" "$after_catalog"
   test "$(jq -c --argjson version "$pg_invitation_retention" 'map(select(.version_id <= $version))' <<< "$reapplied_history")" = "$previous_history"
   pg_role_output_installation_preserved "$reapplied_history" "$reapplied_catalog"
-  pg_wait 35 'both 194 processes withdrawing again after repeat Up' pg_invitation_probe_old 503
+  pg_wait 35 'both 202 processes withdrawing again after repeat Up' pg_invitation_probe_old 503
   pg_role_output_start_binding_up
   pg_invitation_up_binding_suffix "$versions" "$reapplied_history" "$registration" "$carrier" "$reapplied_catalog"
   pg_role_output_finish_up "$versions" "$reapplied_catalog" "$old_image"
@@ -272,16 +272,16 @@ pg_verify_role_output_upgrade() (
   pg_role_output_installation_preserved "$previous_history" "$previous_catalog"
 
   pg_invitation_lock_start return-auth "$pg_mixed_authority_key" "$pg_lock_namespace"
-  pg_wait 20 'the AUTH barrier for the 194 return' pg_invitation_lock_state return-auth "$pg_mixed_authority_key" "$pg_lock_namespace" true
+  pg_wait 20 'the AUTH barrier for the 202 return' pg_invitation_lock_state return-auth "$pg_mixed_authority_key" "$pg_lock_namespace" true
   pg_invitation_patch_image "$old_image"
-  pg_wait 90 'only the returning 194 initializer waiting for INIT' pg_invitation_return_waiting "$old_image"
+  pg_wait 90 'only the returning 202 initializer waiting for INIT' pg_invitation_return_waiting "$old_image"
   pg_invitation_release init
-  pg_wait 90 'the 194 initializer holding INIT while waiting for AUTH' pg_invitation_initializer "$old_image" "$pg_mixed_authority_key" false
+  pg_wait 90 'the 202 initializer holding INIT while waiting for AUTH' pg_invitation_initializer "$old_image" "$pg_mixed_authority_key" false
   pg_invitation_lock_start next-init "$pg_lock_key" "$pg_lock_namespace"
   pg_wait 20 'the next INIT barrier for the mixed role output pair' pg_invitation_lock_state next-init "$pg_lock_key" "$pg_lock_namespace" false
   pg_invitation_release return-auth
-  pg_wait 90 'both real builds serving together on 065500' pg_mixed_ready_pair "$invitation_uid" "$old_image" "$rollback_image"
-  pg_wait 90 'the second 194 initializer kept behind the mixed pair' pg_invitation_initializer "$old_image" "$pg_lock_key" false
+  pg_wait 90 'both real builds serving together on the retention schema' pg_mixed_ready_pair "$invitation_uid" "$old_image" "$rollback_image"
+  pg_wait 90 'the second 202 initializer kept behind the mixed pair' pg_invitation_initializer "$old_image" "$pg_lock_key" false
   mixed_old=$(pg_mixed_ready_pod "$invitation_uid" "$old_image")
   mixed_new=$(pg_mixed_ready_pod "$invitation_uid" "$rollback_image")
   pg_mixed_assert_pods "$old_image" 1 "$mixed_old" "$old_id" "$old_sha" "$pg_invitation_name"
@@ -304,10 +304,10 @@ pg_verify_role_output_upgrade() (
   pg_role_output_installation_preserved "$previous_history" "$previous_catalog"
   pg_invitation_release next-init
   pg_invitation_rollout "$old_image" "$old_sha"
-  pg_wait 75 'the candidate retiring after the 194 return' pg_mixed_image_retired "$invitation_uid" "$rollback_image"
+  pg_wait 75 'the candidate retiring after the 202 return' pg_mixed_image_retired "$invitation_uid" "$rollback_image"
 
   pg_invitation_lock_start up-init "$pg_lock_key" "$pg_lock_namespace"
-  pg_wait 20 'the INIT barrier before the final 195 reapplication' pg_invitation_lock_state up-init "$pg_lock_key" "$pg_lock_namespace" true
+  pg_wait 20 'the INIT barrier before the final 203 reapplication' pg_invitation_lock_state up-init "$pg_lock_key" "$pg_lock_namespace" true
   pg_invitation_migrate up "$pg_invitation_role_output" 120s
   pg_invitation_applied "$role_output_versions"
   reapplied_history=$(pg_invitation_history)
@@ -335,5 +335,5 @@ pg_verify_role_output_upgrade() (
   fi
   assert_no_installation_jobs "$invitation_uid"
   kn delete "kanameinstallation/$pg_invitation_name" --timeout=2m >/dev/null
-  stamp "I04 Kind cnpg role output rollout revision=$revision previous=$old_sha schema_version=$schema transition=194,195,194,195 pre_commit_ready=200 canceled_ready=200 committed_ready=503 committed_live=200 committed_endpoint=false restored_ready=200 same_process=true mixed_ready=2 busy=55P03 role_create=true role_update=true peer_read=true catalog_ledger_debt_preserved=true$operation_down_fields"
+  stamp "I04 Kind cnpg role output rollout revision=$revision previous=$old_sha schema_version=$schema transition=202,203,202,203 pre_commit_ready=200 canceled_ready=200 committed_ready=503 committed_live=200 committed_endpoint=false restored_ready=200 same_process=true mixed_ready=2 busy=55P03 role_create=true role_update=true peer_read=true catalog_ledger_debt_preserved=true$operation_down_fields"
 )

@@ -115,7 +115,7 @@ jobs:
         with:
           name: kaname-operation-product-${{ github.sha }}
           path: ${{ runner.temp }}/kaname-operation-product/
-      - name: Verify and load the product with the exact 199-migration prefix
+      - name: Verify and load the product with the exact 207-migration prefix
         if: matrix.profile == 'cnpg'
         env:
           KANAME_OPERATION_PRODUCT_SHA: 42b23e35a86ea86b594431ea9619ac19914ece1f

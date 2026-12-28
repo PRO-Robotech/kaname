@@ -221,14 +221,14 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
     "current":{"keys":["user","acc00000000000000002","project-two","binding-two","home"],"generation":"103"}}'
   endpoints='{"items":[{"endpoints":[{"targetRef":{"name":"previous"},"conditions":{"ready":true}},
     {"targetRef":{"name":"current"},"conditions":{"ready":true}}]}]}'
-  schema=20261227065930
+  schema=20261228044323
   schema_result='100:100:'
   account_result=$durable
   next_native=true
   pg_admin() {
     case "$1" in
-      *'version_id=20261227065800'*'count(*)=199 AND max(version_id)=20261227065930'*'version_id=20261227065900'*'version_id=20261227065930'*'publication_v2'*'publication_v3'*'publication_v4'*|\
-      *'version_id=20261227065800'*'count(*)=200 AND max(version_id)=20261227070000'*'version_id=20261227065900'*'version_id=20261227065930'*'publication_v2'*'publication_v3'*'publication_v4'*)
+      *'version_id=20261228044317'*'count(*)=207 AND max(version_id)=20261228044323'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*|\
+      *'version_id=20261228044317'*'count(*)=208 AND max(version_id)=20261228044326'*'version_id=20261228044320'*'version_id=20261228044323'*'publication_v2'*'publication_v3'*'publication_v4'*)
         printf '%s\n' "$schema_result" ;;
       *"a.name=f.name"*"u.email='kind-0123456789abcdef@kaname.example.test'"*"b.role_id='rol72122ce96bfec66e2'"*'HAVING count(*)=2'*)
         printf '%s\n' "$account_result" ;;
@@ -259,8 +259,8 @@ expect_failure pg_mixed_review_pair 11111111-1111-1111-1111-111111111111 2222222
   pg_mixed_account_create_preserved "$receipt"
   expect_failure pg_mixed_account_create_pair previous previous "$run" "$schema"
   expect_failure pg_mixed_account_create_pair current previous "$run" "$schema"
-  expect_failure pg_mixed_account_create_boundary 20261227065900
-  test "$(pg_mixed_account_create_boundary 20261227070000)" = "$schema_result"
+  expect_failure pg_mixed_account_create_boundary 20261228044320
+  test "$(pg_mixed_account_create_boundary 20261228044326)" = "$schema_result"
   schema_result=''
   expect_failure pg_mixed_account_create_pair previous current "$run" "$schema"
   schema_result='100:100:'

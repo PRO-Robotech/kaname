@@ -103,7 +103,7 @@ expect_failure pg_invitation_down_busy /dev/stdin "$registration_migration" <<< 
 expect_failure pg_invitation_down_busy /dev/stdin "$registration_migration" released <<< "$registration_error $busy_query $registration_cause"
 expect_failure pg_invitation_down_busy /dev/stdin "$registration_migration" released <<< "$registration_error $registration_query $busy_cause"
 expect_failure pg_invitation_down_busy /dev/stdin "$registration_migration" released <<< "${registration_refusal%55P03)*}55000)"
-carrier_migration=20261227065000_registration_carrier
+carrier_migration=20261228044305_registration_carrier
 carrier_error="Error: ERROR $carrier_migration.sql: failed to run SQL migration:"
 pg_invitation_down_busy /dev/stdin "$carrier_migration" <<< "$carrier_error $busy_query $busy_cause"
 expect_failure pg_invitation_down_busy /dev/stdin "$carrier_migration" <<< "$registration_error $busy_query $busy_cause"
@@ -148,7 +148,7 @@ pg_operation_nowait_refusal /dev/stdin up <<< "$operation_up_refusal"
 pg_operation_nowait_refusal /dev/stdin up <<< "$(operation_lock_error "$operation_up_lock" operations)"
 expect_failure pg_operation_nowait_refusal /dev/stdin up <<< "$(operation_lock_error "$operation_up_lock" audit_outbox)"
 expect_failure pg_operation_nowait_refusal /dev/stdin up <<< "$(operation_lock_error "${operation_up_lock/NOWAIT;/;}" operations)"
-expect_failure pg_operation_nowait_refusal /dev/stdin up <<< "${operation_up_refusal/070000/065930}"
+expect_failure pg_operation_nowait_refusal /dev/stdin up <<< "${operation_up_refusal/$pg_invitation_operation/$pg_invitation_binding_certificate}"
 expect_failure pg_operation_nowait_refusal /dev/stdin up <<< "${operation_up_refusal/55P03/57014}"
 expect_failure pg_operation_nowait_refusal /dev/stdin up <<< "$operation_up_refusal"$'\n'"Error: connection lost"
 
@@ -417,9 +417,9 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
   test_protocol=$operation_protocol retry_protocol=$operation_protocol
   check_down 0 ''
   forced_status=0
-  check_down 1 'Invitation Down from=070000 to=060000 stage=forced failure=unexpected_success' 1 0
+  check_down 1 "Invitation Down from=${pg_invitation_operation: -6} to=${pg_invitation_before: -6} stage=forced failure=unexpected_success" 1 0
   forced_status=124
-  check_down 1 'Invitation Down from=070000 to=060000 stage=forced failure=timeout_or_killed' 1 0
+  check_down 1 "Invitation Down from=${pg_invitation_operation: -6} to=${pg_invitation_before: -6} stage=forced failure=timeout_or_killed" 1 0
   forced_status=1
   down_migration=$binding_account_migration busy_error=$binding_account_error down_target=$pg_invitation_binding_full
   busy_target=$down_target
@@ -427,21 +427,21 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
   check_down 0 '' 3 2
   for binding_result in trigger_disabled error; do
     forced_binding_result=$binding_result
-    check_down 1 'Invitation Down from=065800 to=065630 stage=forced failure=binding_state_unverified' 1 1
+    check_down 1 "Invitation Down from=${pg_invitation_binding_account: -6} to=${pg_invitation_binding_full: -6} stage=forced failure=binding_state_unverified" 1 1
   done
   forced_binding_result=unchanged
   for binding_result in pointer_replaced error; do
     retry_binding_result=$binding_result
-    check_down 1 'Invitation Down from=065800 to=065630 stage=released failure=retry_state_unverified' 2 2
+    check_down 1 "Invitation Down from=${pg_invitation_binding_account: -6} to=${pg_invitation_binding_full: -6} stage=released failure=retry_state_unverified" 2 2
   done
   retry_binding_result=unchanged
   target_binding_result=missing
-  check_down 1 'Invitation Down from=065800 to=065630 stage=released failure=binding_state_unverified' 3 2
+  check_down 1 "Invitation Down from=${pg_invitation_binding_account: -6} to=${pg_invitation_binding_full: -6} stage=released failure=binding_state_unverified" 3 2
   target_binding_result=unchanged
   down_error="${dependency_refusal%55P03)*}40P01)"
-  check_down 1 'Invitation Down from=065800 to=065630 stage=released failure=sqlstate_40P01'
+  check_down 1 "Invitation Down from=${pg_invitation_binding_account: -6} to=${pg_invitation_binding_full: -6} stage=released failure=sqlstate_40P01"
   forced_error=$dependency_refusal
-  check_down 1 'Invitation Down from=065800 to=065630 stage=forced failure=sqlstate_55P03_authority_dependencies' 1 0
+  check_down 1 "Invitation Down from=${pg_invitation_binding_account: -6} to=${pg_invitation_binding_full: -6} stage=forced failure=sqlstate_55P03_authority_dependencies" 1 0
   forced_error='' down_status=0 down_error=''
   down_migration=$binding_confirmation_migration busy_error=$binding_confirmation_error down_target=$pg_invitation_binding_account
   busy_target=$down_target
@@ -451,7 +451,7 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
   down_status=1 down_error="$binding_confirmation_error $busy_query $busy_cause"
   check_down 0 '' 3 2
   down_error="$binding_confirmation_error $busy_query ERROR: deadlock detected (SQLSTATE 40P01)"
-  check_down 1 'Invitation Down from=065900 to=065800 stage=released failure=sqlstate_40P01'
+  check_down 1 "Invitation Down from=${pg_invitation_binding_confirmation: -6} to=${pg_invitation_binding_account: -6} stage=released failure=sqlstate_40P01"
   down_status=0 down_error=''
   test_confirmation_catalog=changed-catalog
   check_down 1 '' 1 1
@@ -464,9 +464,9 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
   down_status=1 down_error="$certificate_error $dependency_query $dependency_cause"
   check_down 0 '' 3 2
   retry_confirmation_matches=false
-  check_down 1 'Invitation Down from=065930 to=065900 stage=released failure=retry_state_unverified' 2 2
+  check_down 1 "Invitation Down from=${pg_invitation_binding_certificate: -6} to=${pg_invitation_binding_confirmation: -6} stage=released failure=retry_state_unverified" 2 2
   retry_confirmation_matches=true retry_certificate_matches=false
-  check_down 1 'Invitation Down from=065930 to=065900 stage=released failure=retry_state_unverified' 2 2
+  check_down 1 "Invitation Down from=${pg_invitation_binding_certificate: -6} to=${pg_invitation_binding_confirmation: -6} stage=released failure=retry_state_unverified" 2 2
   retry_certificate_matches=true down_status=0 down_error=''
   test_certificate_catalog=changed-catalog
   check_down 1 '' 1 1
@@ -480,16 +480,16 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
   down_status=1 down_error=$operation_down_refusal
   check_down 0 '' 3 2
   retry_certificate_catalog='certificate-catalog'
-  check_down 1 'Invitation Down from=070000 to=065930 stage=released failure=retry_state_unverified' 2 2
+  check_down 1 "Invitation Down from=${pg_invitation_operation: -6} to=${pg_invitation_binding_certificate: -6} stage=released failure=retry_state_unverified" 2 2
   retry_certificate_catalog=operation-catalog retry_protocol='changed-operation-protocol'
-  check_down 1 'Invitation Down from=070000 to=065930 stage=released failure=retry_state_unverified' 2 2
+  check_down 1 "Invitation Down from=${pg_invitation_operation: -6} to=${pg_invitation_binding_certificate: -6} stage=released failure=retry_state_unverified" 2 2
   retry_protocol=$operation_protocol test_protocol='changed-operation-protocol'
   check_down 1 '' 1 1
   test_protocol=$operation_protocol
   down_status=124
-  check_down 124 'Invitation Down from=070000 to=065930 stage=released failure=timeout_or_killed'
+  check_down 124 "Invitation Down from=${pg_invitation_operation: -6} to=${pg_invitation_binding_certificate: -6} stage=released failure=timeout_or_killed"
   down_status=1 down_error=$(operation_lock_error "$operation_down_lock" resource_mirror)
-  check_down 1 'Invitation Down from=070000 to=065930 stage=released failure=sqlstate_55P03_relation'
+  check_down 1 "Invitation Down from=${pg_invitation_operation: -6} to=${pg_invitation_binding_certificate: -6} stage=released failure=sqlstate_55P03_relation"
   down_status=0 down_error=''
   expected_certificate='' expected_binding_confirmation='' forced_error=''
   down_migration="${pg_invitation_binding_full}_binding_publication_full"
@@ -497,7 +497,7 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
   down_target=$pg_invitation_role_output busy_target=$pg_invitation_role_output
   check_down 0 ''
   target_binding_result=error
-  check_down 1 'Invitation Down from=065630 to=065600 stage=released failure=binding_state_unverified'
+  check_down 1 "Invitation Down from=${pg_invitation_binding_full: -6} to=${pg_invitation_role_output: -6} stage=released failure=binding_state_unverified"
   target_binding_result=unchanged
   down_migration=$role_output_migration busy_error=$role_output_error down_target=$pg_invitation_retention
   busy_target=$down_target
@@ -511,7 +511,7 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
   check_down 0 ''
   expected_retention=absent
   check_down 0 ''
-  released='Invitation Down from=065000 to=064500 stage=released'
+  released="Invitation Down from=${pg_invitation_carrier: -6} to=${pg_invitation_registration: -6} stage=released"
   down_status=1 down_error='Error: private test identifier (SQLSTATE 55P03)'
   check_down 1 "$released failure=sqlstate_55P03"
   down_error="$carrier_error $busy_query $busy_cause"
@@ -546,7 +546,7 @@ expect_failure pg_invitation_down_busy /dev/stdin "$binding_account_migration" r
   busy_target=$pg_invitation_before down_status=1 down_error=$registration_refusal
   check_down 0 '' 3 2
   forced_error=$registration_refusal
-  check_down 1 'Invitation Down from=064500 to=060000 stage=forced failure=sqlstate_55P03_authority' 1 0
+  check_down 1 "Invitation Down from=${pg_invitation_registration: -6} to=${pg_invitation_before: -6} stage=forced failure=sqlstate_55P03_authority" 1 0
   expect_failure pg_invitation_report_down_failure private-identifier "$pg_invitation_after" released 1
   expect_failure pg_invitation_report_down_failure "$pg_invitation_registration" private-identifier released 1
   expect_failure pg_invitation_report_down_failure "$pg_invitation_registration" "$pg_invitation_after" private-identifier 1
@@ -697,7 +697,7 @@ pg_invitation_probe_old 503
     wait "$invitation_up_pid" 2>/dev/null || true
   fi; rm -rf -- "$invitation_dir"' EXIT
   pg_lock_namespace=200
-  transition_history=ledger-199 transition_certificate=certificate-199
+  transition_history=ledger-207 transition_certificate=certificate-207
   debt='{"protocol":{"leased":true},"audit":[1],"mail":[2]}'
   unset EPOCHREALTIME
   pg_invitation_history() {
@@ -867,8 +867,10 @@ done
 
 versions=$(
   seq 158
-  printf '%s\n' 20261224020000
-  seq 20261225000000 20261225000029
+  printf '%s\n' 20261223170000 20261223173000 20261224140000 20261224140100 \
+    20261224140200 20261225180000 20261227190000 20261228010000
+  seq 20261228044050 20261228044059
+  seq 20261228044100 20261228044120
   printf '%s\n' "$pg_invitation_before" "$pg_invitation_after" "$pg_invitation_registration" "$pg_invitation_carrier"
 )
 pg_invitation_verify_versions "$versions"
@@ -885,38 +887,41 @@ pg_invitation_verify_versions "$binding_confirmation_versions"
 certificate_versions="$binding_confirmation_versions"$'\n'"$pg_invitation_binding_certificate"
 pg_invitation_verify_versions "$certificate_versions"
 expect_failure pg_invitation_verify_versions "$binding_confirmation_versions"$'\n'"$pg_invitation_operation"
-expect_failure pg_invitation_verify_versions "${certificate_versions/$pg_invitation_binding_certificate/20261227065931}"
+expect_failure pg_invitation_verify_versions "${certificate_versions/$pg_invitation_binding_certificate/20261228044324}"
 operation_versions="$certificate_versions"$'\n'"$pg_invitation_operation"
 pg_invitation_verify_versions "$operation_versions"
 expect_failure pg_invitation_verify_versions "$binding_account_versions"$'\n'"$pg_invitation_operation"
 expect_failure pg_invitation_verify_versions "$binding_full_versions"$'\n'"$pg_invitation_binding_confirmation"
-expect_failure pg_invitation_verify_versions "${binding_confirmation_versions/$pg_invitation_binding_confirmation/20261227065901}"
+expect_failure pg_invitation_verify_versions "${binding_confirmation_versions/$pg_invitation_binding_confirmation/20261228044321}"
 expect_failure pg_invitation_verify_versions "$role_output_versions"$'\n'"$pg_invitation_binding_account"
 expect_failure pg_invitation_verify_versions "$binding_full_versions"$'\n'"$pg_invitation_operation"
 expect_failure pg_invitation_verify_versions "$role_output_versions"$'\n'"$pg_invitation_operation"
-expect_failure pg_invitation_verify_versions "${binding_account_versions/$pg_invitation_binding_full/20261227065631}"
-expect_failure pg_invitation_verify_versions "${binding_account_versions/$pg_invitation_binding_account/20261227065801}"
+expect_failure pg_invitation_verify_versions "${binding_account_versions/$pg_invitation_binding_full/20261228044315}"
+expect_failure pg_invitation_verify_versions "${binding_account_versions/$pg_invitation_binding_account/20261228044318}"
 expect_failure pg_invitation_verify_versions "${versions%$'\n'*}"
-expect_failure pg_invitation_verify_versions "${versions/$pg_invitation_after/20261227063100}"
-expect_failure pg_invitation_verify_versions "${versions/$pg_invitation_registration/20261227064600}"
-expect_failure pg_invitation_verify_versions "${versions/$pg_invitation_carrier/20261227065100}"
+expect_failure pg_invitation_verify_versions "${versions/$pg_invitation_after/20261228044300}"
+expect_failure pg_invitation_verify_versions "${versions/$pg_invitation_registration/20261228044303}"
+expect_failure pg_invitation_verify_versions "${versions/$pg_invitation_carrier/20261228044306}"
 expect_failure pg_invitation_verify_versions "$versions"$'\n'"$pg_invitation_operation"
 expect_failure pg_invitation_verify_versions "$versions"$'\n'"$pg_invitation_role_output"
 expect_failure pg_invitation_verify_versions "$retention_versions"$'\n'"$pg_invitation_operation"
-expect_failure pg_invitation_verify_versions "${role_output_versions/$pg_invitation_role_output/20261227065700}"
+expect_failure pg_invitation_verify_versions "${role_output_versions/$pg_invitation_role_output/20261228044312}"
 expect_failure pg_invitation_verify_versions "$role_output_versions"$'\n'"$pg_invitation_role_output"
-expect_failure pg_invitation_verify_versions "$operation_versions"$'\n'20261227080000
+expect_failure pg_invitation_verify_versions "$operation_versions"$'\n'20261229000000
 expect_failure pg_invitation_verify_versions "${versions%$'\n'*}"$'\n'"$pg_invitation_operation"
-expect_failure pg_invitation_verify_versions "${versions/20261224020000/20261224020001}"
-expect_failure pg_invitation_verify_versions "${versions/20261225000001/20261225000002}"
-expect_failure pg_invitation_verify_versions "$versions"$'\n'20261227080000
+expect_failure pg_invitation_verify_versions "${versions/20261228044050/20261228044049}"
+expect_failure pg_invitation_verify_versions "${versions/20261228044051/20261228044052}"
+for position in {159..166}; do
+  expect_failure pg_invitation_verify_versions "$(sed "${position}d" <<< "$operation_versions")"
+done
+expect_failure pg_invitation_verify_versions "$versions"$'\n'20261229000000
 
 (
   original_versions=$operation_versions
   confirmation_snapshot='{"routines":{"authority_binding_stage_rebase_publication_v3":{"oid":10}}}'
   rolled_back_snapshot=$confirmation_snapshot
   certificate_snapshot=certificate-catalog prior_certificate=previous-certificate-catalog operation_snapshot=operation-catalog
-  restored_certificate=$prior_certificate restored_199=$certificate_snapshot
+  restored_certificate=$prior_certificate restored_207=$certificate_snapshot
   current_catalog=invitation-catalog
   identity=shared-roles
   ledger=$(jq -cRn '[inputs | tonumber] | map({version_id:., is_applied:true})' <<< "$original_versions")
@@ -965,7 +970,7 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261227080000
   pg_invitation_certificate_catalog() {
     [[ $2 == pg_invitation_admin ]] || return 1
     case "$1" in
-      "$pg_invitation_binding_certificate") printf '%s\n' "$restored_199" ;;
+      "$pg_invitation_binding_certificate") printf '%s\n' "$restored_207" ;;
       "$pg_invitation_binding_confirmation") printf '%s\n' "$restored_certificate" ;;
       *) return 1 ;;
     esac
@@ -982,7 +987,7 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261227080000
     run_down_suffix "$head"
     [[ $current_versions == "$role_output_versions" && $current_history == "$(jq -c '.[0:-5]' <<< "$ledger")" ]]
   done
-  # The independent 194 rollout must pass its own 198, 199 and 200 snapshots.
+  # The independent 202 rollout must pass its own 206, 207 and 208 snapshots.
   # The shared helper refuses an incomplete snapshot before the first Down.
   run_role_output_down() {
     down_calls=0
@@ -997,15 +1002,15 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261227080000
   for head in "$binding_confirmation_versions" "$certificate_versions" "$operation_versions"; do
     run_role_output_down "$head" "$confirmation_snapshot" "$certificate_snapshot" "$prior_certificate" "$operation_snapshot"
     head_count=$(wc -l <<< "$head")
-    ((down_calls == head_count - 195))
-    [[ $current_versions == "$role_output_versions" && $current_history == "$(jq -c '.[0:195]' <<< "$ledger")" ]]
+    ((down_calls == head_count - 203))
+    [[ $current_versions == "$role_output_versions" && $current_history == "$(jq -c '.[0:203]' <<< "$ledger")" ]]
     case "$head_count" in
-      198) required_snapshots=(0 2) ;;
-      199)
+      206) required_snapshots=(0 2) ;;
+      207)
         required_snapshots=(0 1 2)
-        printf '%s\n' 'I06 snapshots complete down_calls=4 migrations=195'
+        printf '%s\n' 'I06 snapshots complete down_calls=4 migrations=203'
         ;;
-      200) required_snapshots=(0 1 2 3) ;;
+      208) required_snapshots=(0 1 2 3) ;;
       *) exit 1 ;;
     esac
     for missing in "${required_snapshots[@]}"; do
@@ -1014,8 +1019,8 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261227080000
       expect_failure run_role_output_down "$head" "${snapshots[@]}"
       ((down_calls == 0))
       [[ $current_versions == "$head" && $current_history == "$(jq -c --argjson count "$head_count" '.[0:$count]' <<< "$ledger")" ]]
-      if ((head_count == 199)); then
-        printf 'I06 snapshot missing=%s down_calls=0 migrations=199 history=unchanged\n' "${snapshot_names[missing]}"
+      if ((head_count == 207)); then
+        printf 'I06 snapshot missing=%s down_calls=0 migrations=207 history=unchanged\n' "${snapshot_names[missing]}"
       fi
     done
   done
@@ -1023,9 +1028,9 @@ expect_failure pg_invitation_verify_versions "$versions"$'\n'20261227080000
   restored_certificate=changed-certificate
   expect_failure run_down_suffix "$certificate_versions"
   restored_certificate=$prior_certificate
-  restored_199=$operation_snapshot
+  restored_207=$operation_snapshot
   expect_failure run_down_suffix "$operation_versions"
-  restored_199=$certificate_snapshot
+  restored_207=$certificate_snapshot
   rolled_back_snapshot='{"routines":{"authority_binding_stage_rebase_publication_v3":{"oid":11}}}'
   expect_failure run_down_suffix "$operation_versions"
 )
@@ -1074,11 +1079,11 @@ test_role_output_up() {
   expect_failure pg_role_output_start_binding_up
   fault=''
 
-  transition_history='[{"version_id":20261227065900,"id":198},{"version_id":20261227065930,"id":199}]'
+  transition_history='[{"version_id":20261228044320,"id":206},{"version_id":20261228044323,"id":207}]'
   transition_confirmation='confirmation-catalog'
-  transition_certificate_previous='{"routine":{"oid":11,"body":"v198"}}'
-  transition_certificate='{"routine":{"oid":11,"body":"v199"}}'
-  operation_certificate='{"routine":{"oid":11,"body":"v200"}}'
+  transition_certificate_previous='{"routine":{"oid":11,"body":"v206"}}'
+  transition_certificate='{"routine":{"oid":11,"body":"v207"}}'
+  operation_certificate='{"routine":{"oid":11,"body":"v208"}}'
   new_protocol='{"epoch":"epoch-1","instance":"instance-1"}'
   operation_protocol='' head_certificate=''
   pg_invitation_applied() { [[ $1 == "$versions" && ($stage == managing-ready || $stage == managed-up) ]]; }
@@ -1127,17 +1132,17 @@ test_role_output_up() {
     pg_role_output_finish_up "$versions" role-catalog previous
   }
 
-  history_199=$transition_history certificate_199=$transition_certificate
-  transition_history=$(jq -c '.[0:1]' <<< "$history_199")
+  history_207=$transition_history certificate_207=$transition_certificate
+  transition_history=$(jq -c '.[0:1]' <<< "$history_207")
   transition_certificate=''
   observed_history=$transition_history observed_certificate=$transition_certificate_previous
   run_role_output_up "$binding_confirmation_versions"
   [[ -z $operation_protocol && $head_certificate == "$transition_certificate_previous" ]]
-  transition_history=$history_199 transition_certificate=$certificate_199
+  transition_history=$history_207 transition_certificate=$certificate_207
   observed_history=$transition_history observed_certificate=$transition_certificate
   run_role_output_up "$certificate_versions"
   [[ -z $operation_protocol && $head_certificate == "$transition_certificate" ]]
-  observed_history=$(jq -c --argjson version "$pg_invitation_operation" '.+[{version_id:$version,id:200}]' <<< "$transition_history")
+  observed_history=$(jq -c --argjson version "$pg_invitation_operation" '.+[{version_id:$version,id:208}]' <<< "$transition_history")
   observed_certificate=$operation_certificate
   for fault in lost-init ledger certificate debt approval active-epoch; do
     expect_failure run_role_output_up "$operation_versions"
@@ -1160,7 +1165,7 @@ test_role_output_up() {
   current_catalog=invitation-catalog
   ledger=$(jq -cRn '[inputs | tonumber] | to_entries |
     map({id:(.key+1), version_id:.value, is_applied:true})' <<< "$operation_versions")
-  role_output_history=$(jq -c '.[0:195]' <<< "$ledger")
+  role_output_history=$(jq -c '.[0:203]' <<< "$ledger")
   unchanged_v3='{"routines":{"authority_binding_stage_rebase_publication_v3":{"oid":10}}}'
   confirmed='{"routines":{"authority_binding_stage_rebase_publication_v3":{"oid":10},
                           "authority_binding_stage_rebase_publication_v4":{"oid":11}}}'
@@ -1203,13 +1208,13 @@ test_role_output_up() {
   for head in "$binding_confirmation_versions" "$certificate_versions" "$operation_versions"; do
     run_up_suffix "$head"
     case "${head##*$'\n'}" in
-      "$pg_invitation_binding_confirmation") expected=$prior_certificate count=198 expected_199='' ;;
-      "$pg_invitation_binding_certificate") expected=$revised_certificate count=199 expected_199=$revised_certificate ;;
-      "$pg_invitation_operation") expected=$operation_certificate count=199 expected_199=$revised_certificate ;;
+      "$pg_invitation_binding_confirmation") expected=$prior_certificate count=206 expected_207='' ;;
+      "$pg_invitation_binding_certificate") expected=$revised_certificate count=207 expected_207=$revised_certificate ;;
+      "$pg_invitation_operation") expected=$operation_certificate count=207 expected_207=$revised_certificate ;;
     esac
     [[ $transition_history == "$(jq -c --argjson count "$count" '.[0:$count]' <<< "$ledger")" &&
       $transition_confirmation == "$confirmed" && $transition_certificate_previous == "$prior_certificate" &&
-      $transition_certificate == "$expected_199" ]]
+      $transition_certificate == "$expected_207" ]]
     [[ $(pg_invitation_certificate_catalog_at_head "${head##*$'\n'}" "${transition_certificate:-$transition_certificate_previous}" pg_invitation_admin) == "$expected" ]]
   done
   expected_certificate=$(jq -c '.capture.oid += 1' <<< "$revised_certificate")
@@ -1217,7 +1222,7 @@ test_role_output_up() {
   expected_certificate=$revised_certificate
   expected_head=$(jq -c '.capture.acl += [["PUBLIC","kaname_migrator","EXECUTE",false]]' <<< "$operation_certificate")
   expect_failure pg_invitation_certificate_catalog_at_head "$pg_invitation_operation" "$transition_certificate" pg_invitation_admin
-  ledger=$(jq -c '.[194].id += 1000' <<< "$ledger")
+  ledger=$(jq -c '.[202].id += 1000' <<< "$ledger")
   expect_failure run_up_suffix "$certificate_versions"
 )
 
@@ -1230,7 +1235,7 @@ role_output_catalog='{
   },
   "_authority_output_guards_v1": {
     "oid": 10002,
-    "body": "667f7e7ca687b9f8300b969777492dace5d9b6edd56c3d08322e001f7298a001",
+    "body": "3ef69533eb05d64b2b0b0d2ecdadda77c10ae04fba2575a25fedfbc727db7d7c",
     "owner": "kaname_migrator",
     "acl": [["kaname_migrator", "kaname_migrator", "EXECUTE", false]],
     "shape": {"proargnames":["p_audit","p_reconcile"],"proargtypes":["16","16"],
@@ -1359,29 +1364,29 @@ trap 'rm -rf -- "$phase_fixture"' EXIT
 # Feed the verifier all supported Git trees, independent of the local
 # checkout's head. The application side still reads the exact requested tree.
 bash "$fixtures/previous-image.sh" manifest . HEAD > "$phase_fixture/current"
-head -n 193 "$phase_fixture/current" > "$phase_fixture/carrier"
+head -n 201 "$phase_fixture/current" > "$phase_fixture/carrier"
 cp "$phase_fixture/carrier" "$phase_fixture/retention"
-printf '100644 blob 2732906497332dcc49a7d488ae2a2a191ebec52c\t20261227065500_bearer_letter_retention.sql\n' >> "$phase_fixture/retention"
+printf '100644 blob 2732906497332dcc49a7d488ae2a2a191ebec52c\t20261228044308_bearer_letter_retention.sql\n' >> "$phase_fixture/retention"
 cp "$phase_fixture/retention" "$phase_fixture/role-output"
-printf '100644 blob be74b76aada6064492571eced73635d394cf3b2f\t20261227065600_role_output_reservation.sql\n' >> "$phase_fixture/role-output"
+printf '100644 blob faa2873a0056bfd3ae8712f563dfc6daa837609f\t20261228044311_role_output_reservation.sql\n' >> "$phase_fixture/role-output"
 cp "$phase_fixture/role-output" "$phase_fixture/binding-full"
-printf '100644 blob %040d\t20261227065630_binding_publication_full.sql\n' 3 >> "$phase_fixture/binding-full"
+printf '100644 blob %040d\t20261228044314_binding_publication_full.sql\n' 3 >> "$phase_fixture/binding-full"
 cp "$phase_fixture/binding-full" "$phase_fixture/binding-account"
-printf '100644 blob %040d\t20261227065800_binding_account_create_delta.sql\n' 4 >> "$phase_fixture/binding-account"
+printf '100644 blob %040d\t20261228044317_binding_account_create_delta.sql\n' 4 >> "$phase_fixture/binding-account"
 cp "$phase_fixture/binding-account" "$phase_fixture/binding-confirmation"
-printf '100644 blob %040d\t20261227065900_binding_invite_confirmation_delta.sql\n' 5 >> "$phase_fixture/binding-confirmation"
+printf '100644 blob %040d\t20261228044320_binding_invite_confirmation_delta.sql\n' 5 >> "$phase_fixture/binding-confirmation"
 cp "$phase_fixture/binding-confirmation" "$phase_fixture/binding-certificate"
-printf '100644 blob %040d\t20261227065930_binding_account_certificate.sql\n' 6 >> "$phase_fixture/binding-certificate"
+printf '100644 blob %040d\t20261228044323_binding_account_certificate.sql\n' 6 >> "$phase_fixture/binding-certificate"
 cp "$phase_fixture/binding-certificate" "$phase_fixture/operation"
-printf '100644 blob %040d\t20261227070000_operation_execution.sql\n' 7 >> "$phase_fixture/operation"
-sed '194d' "$phase_fixture/operation" > "$phase_fixture/without-retention"
-sed '195d' "$phase_fixture/operation" > "$phase_fixture/without-role-output"
-sed '196d' "$phase_fixture/operation" > "$phase_fixture/without-binding-full"
-sed '197d' "$phase_fixture/operation" > "$phase_fixture/without-binding-account"
-sed '198d' "$phase_fixture/operation" > "$phase_fixture/without-binding-confirmation"
-sed '198s/binding_invite_confirmation_delta/other/' "$phase_fixture/operation" > "$phase_fixture/wrong-binding-confirmation"
-sed '199d' "$phase_fixture/operation" > "$phase_fixture/without-binding-certificate"
-sed '199s/binding_account_certificate/other/' "$phase_fixture/operation" > "$phase_fixture/wrong-binding-certificate"
+printf '100644 blob %040d\t20261228044326_operation_execution.sql\n' 7 >> "$phase_fixture/operation"
+sed '202d' "$phase_fixture/operation" > "$phase_fixture/without-retention"
+sed '203d' "$phase_fixture/operation" > "$phase_fixture/without-role-output"
+sed '204d' "$phase_fixture/operation" > "$phase_fixture/without-binding-full"
+sed '205d' "$phase_fixture/operation" > "$phase_fixture/without-binding-account"
+sed '206d' "$phase_fixture/operation" > "$phase_fixture/without-binding-confirmation"
+sed '206s/binding_invite_confirmation_delta/other/' "$phase_fixture/operation" > "$phase_fixture/wrong-binding-confirmation"
+sed '207d' "$phase_fixture/operation" > "$phase_fixture/without-binding-certificate"
+sed '207s/binding_account_certificate/other/' "$phase_fixture/operation" > "$phase_fixture/wrong-binding-certificate"
 # shellcheck disable=SC2329 # Exported for the Bash verifier called by Python.
 git() {
   [[ $# == 4 && $1 == -C && $3 == ls-tree && $4 == "$GITHUB_SHA:internal/migrations" ]] || return 1
@@ -1459,14 +1464,14 @@ required = (
     "I04 Kind cnpg invitation rollout",
     "I04 Kind cnpg invitation down-up",
 )
-carrier = b"20261227065000"
-retention = b"20261227065500"
-role_output = b"20261227065600"
-binding_full = b"20261227065630"
-binding_account = b"20261227065800"
-binding_confirmation = b"20261227065900"
-binding_certificate = b"20261227065930"
-future = b"20261227070000"
+carrier = b"20261228044305"
+retention = b"20261228044308"
+role_output = b"20261228044311"
+binding_full = b"20261228044314"
+binding_account = b"20261228044317"
+binding_confirmation = b"20261228044320"
+binding_certificate = b"20261228044323"
+future = b"20261228044326"
 
 def invitation_markers(schema):
     return [line("cnpg", phase, verdict["invitation_fields"](phase, schema)) for phase in required]
@@ -1491,22 +1496,22 @@ check("cnpg", "invitation-upgrade", account, True, "binding-account")
 check_phase_counts("cnpg", "invitation-upgrade", confirmation, "binding-confirmation")
 check_phase_counts("cnpg", "invitation-upgrade", certificate, "binding-certificate")
 for records, fields in (
-    (confirmation, (b"migrations=198", b"suite_migrations=40",
-                    b"migrations=190,191,192,193,194,195,196,197,198",
-                    b"down_migrations=198,197,196,195,194,193,192,191,190")),
-    (certificate, (b"migrations=199", b"suite_migrations=41",
-                   b"migrations=190,191,192,193,194,195,196,197,198,199",
-                   b"down_migrations=199,198,197,196,195,194,193,192,191,190")),
-    (later, (b"migrations=200", b"suite_migrations=42",
-             b"migrations=190,191,192,193,194,195,196,197,198,199,200",
-             b"down_migrations=200,199,198,197,196,195,194,193,192,191,190")),
+    (confirmation, (b"migrations=206", b"suite_migrations=40",
+                    b"migrations=198,199,200,201,202,203,204,205,206",
+                    b"down_migrations=206,205,204,203,202,201,200,199,198")),
+    (certificate, (b"migrations=207", b"suite_migrations=41",
+                   b"migrations=198,199,200,201,202,203,204,205,206,207",
+                   b"down_migrations=207,206,205,204,203,202,201,200,199,198")),
+    (later, (b"migrations=208", b"suite_migrations=42",
+             b"migrations=198,199,200,201,202,203,204,205,206,207,208",
+             b"down_migrations=208,207,206,205,204,203,202,201,200,199,198")),
 ):
     observed = [field for record in records[1:] for field in record.split()]
-    for field in (*fields, b"binding_confirmation_version=20261227065900",
+    for field in (*fields, b"binding_confirmation_version=20261228044320",
                   b"binding_confirmation_removed=true", b"binding_confirmation_restored=true"):
         if observed.count(field) != 1:
             raise SystemExit(f"Missing exact invitation observation: {field!r}")
-for field in (b"binding_confirmation_version=20261227065900", b"binding_confirmation_removed=true",
+for field in (b"binding_confirmation_version=20261228044320", b"binding_confirmation_removed=true",
               b"binding_confirmation_restored=true"):
     for altered in (b"", field + b" " + field, field + b"_invalid"):
         check("cnpg", "invitation-upgrade", [m.replace(field, altered) for m in confirmation],
@@ -1517,7 +1522,7 @@ check("cnpg", "invitation-upgrade", confirmation, False, "operation")
 check("cnpg", "invitation-upgrade", confirmation, False, "binding-certificate")
 check("cnpg", "invitation-upgrade", certificate, False, "operation")
 check("cnpg", "invitation-upgrade", later, False, "binding-certificate")
-for field in (b"binding_certificate_version=20261227065930", b"binding_certificate_reverted=true",
+for field in (b"binding_certificate_version=20261228044323", b"binding_certificate_reverted=true",
               b"binding_certificate_restored=true"):
     for records, manifest in ((certificate, "binding-certificate"), (later, "operation")):
         assert sum(record.split().count(field) for record in records) == 1
@@ -1548,10 +1553,10 @@ check("cnpg", "invitation-upgrade", markers + markers[:1], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"old_endpoint=false", b"old_endpoint=true") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"old_live=200", b"old_live=503") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"busy=55P03", b"busy=55000") for m in markers], False)
-check("cnpg", "invitation-upgrade", [m.replace(b"canceled_version=20261227063000", b"canceled_version=20261227064500") for m in markers], False)
-check("cnpg", "invitation-upgrade", [m.replace(b"registration_version=20261227064500", b"registration_version=20261227070000") for m in markers], False)
-check("cnpg", "invitation-upgrade", [m.replace(b"carrier_version=20261227065000", b"carrier_version=20261227064500") for m in markers], False)
-check("cnpg", "invitation-upgrade", [m.replace(b"schema_version=20261227065000", b"schema_version=20261227064500") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"canceled_version=20261228044259", b"canceled_version=20261228044302") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"registration_version=20261228044302", b"registration_version=20261228044326") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"carrier_version=20261228044305", b"carrier_version=20261228044302") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"schema_version=20261228044305", b"schema_version=20261228044302") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"carrier_restored=true", b"carrier_restored=false") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=35", b"suite_migrations=34") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=36", b"suite_migrations=35") for m in retained], False, "retention")
@@ -1559,23 +1564,23 @@ check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=37", b"suite_m
 check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=40", b"suite_migrations=39") for m in confirmation], False, "binding-confirmation")
 check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=41", b"suite_migrations=40") for m in certificate], False, "binding-certificate")
 check("cnpg", "invitation-upgrade", [m.replace(b"suite_migrations=42", b"suite_migrations=41") for m in later], False, "operation")
-check("cnpg", "invitation-upgrade", [m.replace(b"retention_version=20261227065500", b"retention_version=20261227070000") for m in retained], False, "retention")
-check("cnpg", "invitation-upgrade", [m.replace(b"role_output_version=20261227065600", b"role_output_version=20261227065500") for m in role_outputs], False, "role-output")
+check("cnpg", "invitation-upgrade", [m.replace(b"retention_version=20261228044308", b"retention_version=20261228044326") for m in retained], False, "retention")
+check("cnpg", "invitation-upgrade", [m.replace(b"role_output_version=20261228044311", b"role_output_version=20261228044308") for m in role_outputs], False, "role-output")
 check("cnpg", "invitation-upgrade", [m.replace(b"role_output_restored=true", b"") for m in role_outputs], False, "role-output")
 check("cnpg", "invitation-upgrade", [m.replace(b"role_output_restored=true", b"role_output_restored=false") for m in later], False, "operation")
 check("cnpg", "invitation-upgrade", [m.replace(b"retention_restored=true", b"") for m in later], False, "operation")
 check("cnpg", "invitation-upgrade", [m.replace(b"legacy_retention_live_recovery=preserved", b"") for m in retained], False, "retention")
 check("cnpg", "invitation-upgrade", [m.replace(b"legacy_retention_live_recovery=preserved", b"legacy_retention_live_recovery=deleted") for m in later], False, "operation")
-check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192,193", b"migrations=190,191,192") for m in markers], False)
-check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192,193,194", b"migrations=190,191,192,194") for m in retained], False, "retention")
-check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192,193,194,195", b"migrations=190,191,192,193,195") for m in role_outputs], False, "role-output")
-check("cnpg", "invitation-upgrade", [m.replace(b"migrations=190,191,192,193,194,195,196,197,198", b"migrations=190,191,192,193,194,195,197,198") for m in later], False, "operation")
-check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=193,192,191,190", b"down_migrations=193,191,192,190") for m in markers], False)
-check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=194,193,192,191,190", b"down_migrations=194,192,191,190") for m in retained], False, "retention")
-check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=195,194,193,192,191,190", b"down_migrations=195,193,192,191,190") for m in role_outputs], False, "role-output")
-check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=199,198,", b"down_migrations=199,") for m in certificate], False, "binding-certificate")
-check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=200,199,", b"down_migrations=200,") for m in later], False, "operation")
-check("cnpg", "invitation-upgrade", [m.replace(b",198,199,200", b",198,200") for m in later], False, "operation")
+check("cnpg", "invitation-upgrade", [m.replace(b"migrations=198,199,200,201", b"migrations=198,199,200") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"migrations=198,199,200,201,202", b"migrations=198,199,200,202") for m in retained], False, "retention")
+check("cnpg", "invitation-upgrade", [m.replace(b"migrations=198,199,200,201,202,203", b"migrations=198,199,200,201,203") for m in role_outputs], False, "role-output")
+check("cnpg", "invitation-upgrade", [m.replace(b"migrations=198,199,200,201,202,203,204,205,206", b"migrations=198,199,200,201,202,203,205,206") for m in later], False, "operation")
+check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=201,200,199,198", b"down_migrations=201,199,200,198") for m in markers], False)
+check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=202,201,200,199,198", b"down_migrations=202,200,199,198") for m in retained], False, "retention")
+check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=203,202,201,200,199,198", b"down_migrations=203,201,200,199,198") for m in role_outputs], False, "role-output")
+check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=207,206,", b"down_migrations=207,") for m in certificate], False, "binding-certificate")
+check("cnpg", "invitation-upgrade", [m.replace(b"down_migrations=208,207,", b"down_migrations=208,") for m in later], False, "operation")
+check("cnpg", "invitation-upgrade", [m.replace(b",206,207,208", b",206,208") for m in later], False, "operation")
 check("cnpg", "invitation-upgrade", [m.replace(b"intermediate_ready=200", b"intermediate_ready=503") for m in markers], False)
 check("cnpg", "invitation-upgrade", [m.replace(b"revision=" + sha.encode(), b"revision=" + b"b" * 40) for m in markers], False)
 
@@ -1608,7 +1613,7 @@ check("cnpg", "invitation-upgrade", role_outputs + [role_marker], False, "role-o
 for field in role_fields + (b"schema_version=" + role_output,):
     check("cnpg", "role-output-upgrade", [role_marker.replace(field, b"")], False, "role-output")
 for observed, changed in (
-    (b"transition=194,195,194,195", b"transition=194,195,195,194"),
+    (b"transition=202,203,202,203", b"transition=202,203,203,202"),
     (b"canceled_ready=200", b"canceled_ready=503"),
     (b"committed_ready=503", b"committed_ready=200"),
     (b"committed_live=200", b"committed_live=503"),
@@ -1636,7 +1641,7 @@ for method in ("physical", "logical", "fresh-cluster-logical"):
     restores.append(line("external", "R07 Kind external response review", [method_field]))
 account_restore = "C07 Kind external account create restore"
 restore_fields = (
-    b"method=fresh-cluster-logical", b"migration=20261227065800", b"schema_version=20261227065930", b"new_role_oids=true",
+    b"method=fresh-cluster-logical", b"migration=20261228044317", b"schema_version=20261228044323", b"new_role_oids=true",
     b"imported=1", b"native=1", b"source_unchanged=true", b"v4_ack=true",
 )
 check_final_account_phase("external", "test", restores, account_restore, restore_fields)
@@ -1693,7 +1698,7 @@ mixed = [
 ]
 account_mixed = "C08 Kind cnpg mixed Account.Create"
 mixed_fields = (
-    previous, b"migration=20261227065800", b"schema_version=20261227065930", b"ready=2", b"committed=2",
+    previous, b"migration=20261228044317", b"schema_version=20261228044323", b"ready=2", b"committed=2",
     b"upgrade=2", b"rollback=2", b"restored=2", b"previous_only_v3_ack=true", b"v3_ack=true", b"v4_ack=true",
     b"upgrade_v4_ack=true", b"rollback_v3_ack=true", b"restored_v4_ack=true",
 )
@@ -1705,7 +1710,7 @@ check("cnpg", "mixed-version", operation_mixed, True, "operation")
 check("cnpg", "mixed-version", operation_mixed, False, "binding-certificate")
 check("cnpg", "mixed-version", complete_mixed, False, "binding-confirmation")
 for observed, changed in (
-    (b"schema_version=20261227065930", b"schema_version=20261227065900"),
+    (b"schema_version=20261228044323", b"schema_version=20261228044320"),
     (b" v3_ack=true v4_ack=true", b" v2_ack=true v3_ack=true"),
     (b"rollback_v3_ack=true", b"rollback_v4_ack=true"),
 ):

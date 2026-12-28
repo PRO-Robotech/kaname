@@ -30,7 +30,7 @@ func TestBearerRetentionPreservesDeliveryAndArchive(t *testing.T) {
 	defer db.Close()
 	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS, goose.WithTableName("public.goose_db_version"))
 	require.NoError(t, err)
-	_, err = provider.UpTo(ctx, 20261227065500)
+	_, err = provider.UpTo(ctx, 20261228044308)
 	require.NoError(t, err)
 	owner, err := pgx.ConnectConfig(ctx, cfg)
 	require.NoError(t, err)

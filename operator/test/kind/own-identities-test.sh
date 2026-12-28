@@ -143,7 +143,7 @@ pg_admin() {
   if [[ $1 == *"to_regclass('public.goose_db_version') IS NULL"* ]]; then
     [[ $1 == *"to_regnamespace('kaname') IS NULL"* && $1 == *"backend_type='client backend'"* ]] || return 1
   else
-    [[ $1 == *"count(DISTINCT version_id)=200"* && $1 == *"max(version_id)=20261227070000"* &&
+    [[ $1 == *"count(DISTINCT version_id)=208"* && $1 == *"max(version_id)=20261228044326"* &&
        $1 == *"response_review_pending"* && $1 == *"operation_seal IS NULL AND operation_approved_epoch IS NULL"* &&
        $1 == *"(operation_instance,operation_timeline)"* && $1 == *"operation_attachment='$fixture_writer'"* &&
        $1 == *"generation='$delivery_generation'"* && $1 == *'["192.0.2.42","192.0.2.43"]'* &&
@@ -250,7 +250,7 @@ fixture_deployment=$initial_deployment
 fixture_pods=$initial_pods
 external_confirm_operation_isolation "$fixture_uid" 8 "$endpoint" "$database_identity" null >/dev/null
 expect_failure external_confirm_operation_isolation "$fixture_uid" 1 "$endpoint" "$database_identity" null
-printf 'External handoff verifies the original database, schema 200, current source cohort, and the approved rollout\n'
+printf 'External handoff verifies the original database, schema 208, current source cohort, and the approved rollout\n'
 
 (
   # Exercise the actual predicates with controlled Pod and PostgreSQL lock snapshots.

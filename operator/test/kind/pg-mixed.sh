@@ -264,7 +264,7 @@ pg_mixed_review_pair() {
   local previous=$1 current=$2
   [[ $previous =~ ^[a-f0-9-]+$ && $current =~ ^[a-f0-9-]+$ && $previous != "$current" ]] || return 1
   test "$(pg_admin "SELECT EXISTS (SELECT FROM public.goose_db_version
-    WHERE version_id=20261227030000 AND is_applied)
+    WHERE version_id=20261228044118 AND is_applied)
     AND EXISTS (SELECT FROM kaname.delivery_protocol WHERE singleton AND NOT response_review_pending)
     AND (SELECT count(DISTINCT application_name)=2 FROM pg_stat_activity
       WHERE datname=current_database() AND usename='kaname_runtime'
@@ -297,7 +297,7 @@ pg_verify_mixed_version() (
     active_delivery=$(pg_mixed_active_delivery)
   fi
   before=$(pg_mixed_database_identity)
-  if [[ -f $repo/internal/migrations/20261226215000_delivery_protocol.sql ]]; then
+  if [[ -f $repo/internal/migrations/20261228044112_delivery_protocol.sql ]]; then
     test "$(pg_admin 'SELECT leased AND NOT pending FROM kaname.delivery_protocol WHERE singleton;')" = t
     kn get kanameinstallation/kaname -o json | jq -e '
       (.status.deliveryGeneration // "") == "" and (.status.deliveryDatabase // "") == "" and
@@ -325,8 +325,8 @@ pg_verify_mixed_version() (
   endpoint=$(pg_mixed_ready_pod "$uid" "$previous_image" | jq -er '.items[0].metadata.name')
   pg_recovery_stage "$run" "pod/$endpoint" pg_admin
   recovery_before=$(pg_recovery_snapshot pg_admin)
-  if [[ $managed == false && -f $repo/internal/migrations/20261226215000_delivery_protocol.sql ]]; then
-    # Keep the pre-200 handoff on the disposable database. On 200 this scenario
+  if [[ $managed == false && -f $repo/internal/migrations/20261228044112_delivery_protocol.sql ]]; then
+    # Keep the pre-208 handoff on the disposable database. On 208 this scenario
     # uses the already approved operation epoch. The real cutover from legacy
     # delivery to a pending protocol is exercised by legacy-upgrade.
     delivery_generation=$(pg_admin "BEGIN;
@@ -389,8 +389,8 @@ pg_verify_mixed_version() (
   pg_signing_seed_retired pg_admin "$signing_early"
   pg_signing_probe observe pg_admin "$signing_early" t
   pg_signing_probe remove pg_admin "$signing_early" ''
-  stamp "K07 Kind cnpg signing compatible revision=$revision previous=$previous_sha ready=2 active=1 guard=enabled issuance_http=200 peer_verification_http=200 early_removal_rows=0 migrations=20261227030000,20261227040000 duration_s=$((SECONDS-signing_start))"
-  stamp "R07 Kind compatible response review revision=$revision previous=$previous_sha migration=20261227030000 ready=2 runtime_sessions=2"
+  stamp "K07 Kind cnpg signing compatible revision=$revision previous=$previous_sha ready=2 active=1 guard=enabled issuance_http=200 peer_verification_http=200 early_removal_rows=0 migrations=20261228044118,20261228044119 duration_s=$((SECONDS-signing_start))"
+  stamp "R07 Kind compatible response review revision=$revision previous=$previous_sha migration=20261228044118 ready=2 runtime_sessions=2"
   account_creates=$(pg_mixed_account_create_pair "$signing_previous" "$signing_current" "$run" "$shared_schema")
   expected_readers=$(jq -cn --arg old "$signing_previous" --arg new "$signing_current" '{($old):"v3",($new):"v4"}')
   selector_emails=$(jq -cn --arg a "$previous_register" --arg b "$current_register" '
@@ -479,5 +479,5 @@ pg_verify_mixed_version() (
   pg_verify_migrations
   assert_no_installation_jobs "$uid"
   test "$(pg_invitation_certificate_catalog "$shared_schema" pg_admin)" = "$certificate_catalog"
-  stamp "C08 Kind cnpg mixed Account.Create revision=$revision previous=$previous_sha migration=20261227065800 schema_version=$shared_schema ready=2 committed=2 upgrade=2 rollback=2 restored=2 previous_only_v3_ack=true v3_ack=true v4_ack=true upgrade_v4_ack=true rollback_v3_ack=true restored_v4_ack=true"
+  stamp "C08 Kind cnpg mixed Account.Create revision=$revision previous=$previous_sha migration=20261228044317 schema_version=$shared_schema ready=2 committed=2 upgrade=2 rollback=2 restored=2 previous_only_v3_ack=true v3_ack=true v4_ack=true upgrade_v4_ack=true rollback_v3_ack=true restored_v4_ack=true"
 )

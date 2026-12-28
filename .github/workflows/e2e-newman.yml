@@ -2440,7 +2440,7 @@ jobs:
           for phase in cancel-before-commit deferred-40001; do
             grep -Fq -- "--- PASS: TestParallelHumanRegistrationAfterWinnerCommitAbort/$phase (" "$log"
           done
-          for version in 20261227060000 current; do
+          for version in 20261228044256 current; do
             grep -Fq -- "--- PASS: TestParallelHumanRegistrationPreservesPreviousClient/$version (" "$log"
           done
           if grep -Fq -- '--- SKIP:' "$log"; then exit 1; fi
@@ -2802,7 +2802,7 @@ jobs:
           import sys
           from pathlib import Path
 
-          low, middle, high = 20261227065600, 20261227065630, 20261227065800
+          low, middle, high = 20261228044311, 20261228044314, 20261228044317
           expected = {
               "create": [("initial", middle), ("up", high), ("down", middle), ("re-up", high),
                          ("complete-down", middle), ("publication-down", low),

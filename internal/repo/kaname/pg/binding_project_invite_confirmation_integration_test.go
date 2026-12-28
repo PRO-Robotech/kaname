@@ -98,7 +98,7 @@ func testActiveConfirmationDuringJournalMaintenance(t *testing.T) {
 
 func TestBindingProjectInviteConfirmationV3(t *testing.T) {
 	stage, _ := historicalMigrationStage(t, "_binding_account_create_delta.sql")
-	require.EqualValues(t, 20261227065800, stage.version)
+	require.EqualValues(t, 20261228044317, stage.version)
 	t.Run("fresh_registration_and_confirmation", func(t *testing.T) {
 		testBindingProjectInviteConfirmation(t, creationRebaseCall, false, 0, nil, stage)
 	})

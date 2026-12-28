@@ -87,7 +87,7 @@ func TestReplicaReadinessRejectsUnknownMigration(t *testing.T) {
 	check(true)
 	// A partial downgrade cannot advertise a ready leased worker if only
 	// mail has an ownership table. Recreate the exact ledger at cleanup.
-	const auditDelivery = int64(20261226230000)
+	const auditDelivery = int64(20261228044114)
 	require.Contains(t, schema.Points, auditDelivery)
 	var removed []int64
 	rows, err := pool.Query(ctx, `DELETE FROM public.goose_db_version
@@ -100,7 +100,7 @@ func TestReplicaReadinessRejectsUnknownMigration(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	require.Contains(t, removed, auditDelivery)
-	checkVersion(20261226220000)
+	checkVersion(20261228044113)
 	check(false)
 	_, err = pool.Exec(ctx, `INSERT INTO public.goose_db_version(version_id,is_applied)
         SELECT v,true FROM unnest($1::bigint[]) v ORDER BY v`, removed)

@@ -156,7 +156,7 @@ func TestDeliveryProtocolFreshRuntimeAccess(t *testing.T) {
 
 func TestDeliveryProtocolUpgradeOwnerTransitionAndRoundTrip(t *testing.T) {
 	stage, previous := historicalMigrationStage(t, "_delivery_protocol.sql")
-	require.Equal(t, int64(20261226210000), previous)
+	require.Equal(t, int64(20261228044111), previous)
 	preStage := migrationStage{source: stage.source, version: previous}
 	r := writerProtocolRig(t, preStage)
 	roleActorFiniteLogin(t, r)

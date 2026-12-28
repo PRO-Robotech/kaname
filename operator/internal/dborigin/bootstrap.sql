@@ -53,7 +53,7 @@ BEGIN
         singleton, origin, provisioning_id, database_oid, database_name, owner_oid, owner_name,
         installation_uid, target_version, phase
     )
-    SELECT true, instance_id, __PROVISIONING_ID_EXPRESSION__, db_oid, db_name, db_owner_oid, db_owner, uid, 20261227070000, 'created'
+    SELECT true, instance_id, __PROVISIONING_ID_EXPRESSION__, db_oid, db_name, db_owner_oid, db_owner, uid, 20261228044326, 'created'
       FROM kaname_bootstrap.database_origin;
 
     EXECUTE pg_catalog.format('ALTER SCHEMA kaname_bootstrap OWNER TO %I', db_owner);
