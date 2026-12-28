@@ -26,7 +26,8 @@ option go_package = "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;
 //   активирует.
 // - Create нет: личность заводят приглашение и регистрация без приглашения.
 service UserService {
-  // Returns the specified User resource.
+  // Returns the specified User resource. An account-bound login may read
+  // only its own identity here, with the five fields of GetByMembership.
   rpc Get (GetUserRequest) returns (User) {
     option (google.api.http) = { get: "/iam/v1/users/{user_id}" };
     option (corelib.authz.v1.permission)        = "iam.users.get";
@@ -54,9 +55,9 @@ service UserService {
     option (corelib.authz.v1.hide_existence) = true;
   }
 
-  // Lists users. With account_id, each returned user passes the profile read
-  // check on their membership in that account and uses the GetByMembership
-  // projection. An account with no visible profiles returns an empty page.
+  // Lists users. An account selector or an account-bound login requires
+  // profile_reader on each membership and returns the GetByMembership
+  // projection. With no account restriction the global user model applies.
   rpc List (ListUsersRequest) returns (ListUsersResponse) {
     option (google.api.http) = { get: "/iam/v1/users" };
     // Сужение происходит НА ДАННЫХ, и это объявлено машинно, а не прозой:
@@ -547,8 +548,8 @@ message GetUserByMembershipRequest {
 }
 
 message ListUsersRequest {
-  // Account-scope filter. Required для регулярного user (default-deny
-  // фильтрует Users по Account). system-admin может оставить пустым (видит всех).
+  // An account-bound login defaults to its own account. Selecting another
+  // account returns an empty page. Global logins may omit the selector.
   string account_id = 4;
 
   // The maximum number of results per page to return. 0 selects the platform
@@ -556,13 +557,14 @@ message ListUsersRequest {
   // [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
   int64 page_size = 1;
 
-  // Page token.
+  // Continue with the same login, selector and filter. If visibility has
+  // been restored and the token is rejected, restart from the first page.
   string page_token = 2;
 
   // A filter expression. Exactly one term, in the form `field="value"`.
   //
   //   email="a@b.io"          exact match, case-insensitive
-  //   external_id="..."       exact match, available without account_id
+  //   external_id="..."       exact match, global list only
   //   invite_status="ACTIVE"  exact match
   //   search="min.ops"        case-insensitive substring in email or id
   //
@@ -572,8 +574,8 @@ message ListUsersRequest {
   //
   // Обычные метки сравниваются на точное равенство. Пример `labels.env = "prod"`.
   // Ключ должен существовать в карте `labels`, в том числе при поиске пустого значения.
-  // Requests with account_id support email, invite_status and search.
-  // An external_id or labels filter with account_id returns INVALID_ARGUMENT.
+  // Membership profiles support email, invite_status and search. Filtering
+  // by external_id or labels returns INVALID_ARGUMENT on that projection.
   string filter = 3;
 }
 

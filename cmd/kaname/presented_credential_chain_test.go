@@ -42,6 +42,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/presentedcred"
 	"github.com/PRO-Robotech/kaname/internal/signingkeygen"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 const (
@@ -76,6 +77,10 @@ func (chainRevocations) ServiceAccountEnabled(context.Context, string) (bool, er
 }
 
 func (chainRevocations) FamilyRevoked(context.Context, string) (bool, error) { return false, nil }
+
+func (chainRevocations) FederationChainActive(context.Context, workloadfed.ChainRef) (bool, error) {
+	return true, nil
+}
 
 // chainReader строит читателя и годный токен к нему.
 func chainReader(t *testing.T) (*presentedcred.Reader, string) {
@@ -145,6 +150,18 @@ func chainMintWithRevocations(t *testing.T, revocations presentedcred.Revocation
 // из-за которого проводка меняется, а замки не замечают.
 func publicChainWithReader(r *presentedcred.Reader) grpc.UnaryServerInterceptor {
 	return chainUnaryServer(publicIdentityUnary(fwdCfg(fwdGatewaySAN, fwdVPCSAN), r)...)
+}
+
+// Keep the self-read control independent of the administrative mutation
+// harness. Only the listener can establish the login kind used by User.Get.
+func startupSelfRead(t *testing.T, actor string) (grpc.UnaryServerInterceptor, metadata.MD) {
+	t.Helper()
+	reader, mint := chainMint(t)
+	raw := mint(jwt.MapClaims{
+		"sub": actor, "acr": "1",
+		domain.ClaimPrincipalID: actor, domain.ClaimUserOAuthClientID: "startup-self-read",
+	})
+	return publicChainWithReader(reader), metadata.Pairs(presentedcred.MetadataKey, "Bearer "+raw)
 }
 
 func internalChainNoReader() grpc.UnaryServerInterceptor {

@@ -22,6 +22,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/handler/tokenintrospecthttp"
 	"github.com/PRO-Robotech/kaname/internal/signingkeygen"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 const testIssuer = "https://kaname.kacho.local"
@@ -44,6 +45,15 @@ type stubRevocations struct {
 	// отозвано либо снято. Нет ключа — выпуск семейству не принадлежит.
 	families  map[string]bool
 	familyErr error
+	fedActive map[string]bool
+	fedErr    error
+}
+
+func (s stubRevocations) FederationChainActive(_ context.Context, ref workloadfed.ChainRef) (bool, error) {
+	if s.fedErr != nil {
+		return false, s.fedErr
+	}
+	return s.fedActive[ref.CredentialID], nil
 }
 
 // PersonMarks — строк людей в мире дублёра нет: предмет этих проб — отзыв, а

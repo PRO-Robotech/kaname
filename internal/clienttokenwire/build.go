@@ -45,6 +45,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/oauthquota"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/revocationpolicy"
+	"github.com/PRO-Robotech/kaname/internal/workloadfed"
 )
 
 // BuildConfig — вход сборки. Каждая величина обязательна.
@@ -70,6 +71,10 @@ type BuildConfig struct {
 	AllowedAudiences []string
 	// DefaultAudience — адресат, когда запрос его не назвал.
 	DefaultAudience string
+	// PersonalTokenAudience and PersonalTokens configure the issuance record
+	// for UserToken JWTs addressed to IAM.
+	PersonalTokenAudience string
+	PersonalTokens        client_token.PersonalTokenRecorder
 	// TokenTTL — обычный срок выпускаемого токена.
 	TokenTTL time.Duration
 	// BodyCeiling — потолок тела запроса.
@@ -78,7 +83,7 @@ type BuildConfig struct {
 	// посадке не собрана (см. `clienttokenhttp.Config.Ceremony`).
 	Ceremony clienttokenhttp.CeremonyLane
 	// PeerTimeout — предел времени КАЖДОГО внешнего вызова этого пути: чтения
-	// реестра, допуска однократности и чтения отсечки отзыва-всех.
+	// реестра, допуска однократности, чтения отсечки и записи выпуска.
 	//
 	// Обязателен, а не «разумное умолчание»: неотвечающий сосед без предела
 	// вешает горутину навсегда, и горутины копятся до исчерпания процесса —
@@ -101,6 +106,13 @@ type BuildConfig struct {
 	// Source — адрес источника запроса по правилу Р7 (`issuingsource`): ключ
 	// П3. Обязателен — без него окну нечем ключеваться.
 	Source func(*http.Request) string
+	// WorkloadExchangeEnabled включает полосу RFC 8693 workload token exchange
+	// при сборке из пула (FromPool). При false grant_type выключен.
+	WorkloadExchangeEnabled bool
+	// WorkloadExchange — готовая полоса RFC 8693 (опциональна; nil = выключена).
+	WorkloadExchange clienttokenhttp.WorkloadExchangeLane
+	// InlineIssuanceDisabledAccounts names accounts that have completed migration from RFC 7523.
+	InlineIssuanceDisabledAccounts []string
 }
 
 // New собирает эндпоинт из уже готовых портов.
@@ -127,12 +139,13 @@ func New(
 	}
 
 	h, err := clienttokenhttp.NewHandler(clienttokenhttp.Config{
-		BodyCeiling:     cfg.BodyCeiling,
-		InFlightCeiling: cfg.InFlightCeiling,
-		FailedProofs:    failedProofs,
-		Source:          cfg.Source,
-		Logger:          cfg.Logger,
-		Ceremony:        cfg.Ceremony,
+		BodyCeiling:      cfg.BodyCeiling,
+		InFlightCeiling:  cfg.InFlightCeiling,
+		FailedProofs:     failedProofs,
+		Source:           cfg.Source,
+		Logger:           cfg.Logger,
+		Ceremony:         cfg.Ceremony,
+		WorkloadExchange: cfg.WorkloadExchange,
 	}, verifier, issue)
 	if err != nil {
 		return nil, fmt.Errorf("clienttokenwire: endpoint: %w", err)
@@ -184,13 +197,7 @@ func Prepare(cfg BuildConfig, clients clientassertion.ClientResolver,
 
 	// Темп строится ЗДЕСЬ, одним экземпляром на эндпоинт: обе полосы
 	// проверяющего списывают из него, и второй экземпляр удвоил бы темп.
-	var pace clientassertion.ExchangePace
-	var err error
-	if cfg.Quotas == nil {
-		pace, err = exchangepace.New(cfg.ExchangesPerClientPerSec, cfg.Clock)
-	} else {
-		pace, err = cfg.Quotas.ClientPace(cfg.ExchangesPerClientPerSec)
-	}
+	pace, err := exchangePace(cfg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("clienttokenwire: pace: %w", err)
 	}
@@ -224,11 +231,18 @@ func Prepare(cfg BuildConfig, clients clientassertion.ClientResolver,
 	if err != nil {
 		return nil, nil, fmt.Errorf("clienttokenwire: revoke-all cutoff reader: %w", err)
 	}
+	personalTokens := cfg.PersonalTokens
+	if personalTokens != nil {
+		personalTokens = deadlinePersonalTokens{inner: personalTokens, timeout: cfg.PeerTimeout}
+	}
 	issue, err := client_token.New(client_token.Config{
-		AllowedAudiences: cfg.AllowedAudiences,
-		DefaultAudience:  cfg.DefaultAudience,
-		TokenTTL:         cfg.TokenTTL,
-		Clock:            cfg.Clock,
+		AllowedAudiences:               cfg.AllowedAudiences,
+		DefaultAudience:                cfg.DefaultAudience,
+		TokenTTL:                       cfg.TokenTTL,
+		Clock:                          cfg.Clock,
+		PersonalTokenAudience:          cfg.PersonalTokenAudience,
+		PersonalTokens:                 personalTokens,
+		InlineIssuanceDisabledAccounts: cfg.InlineIssuanceDisabledAccounts,
 	},
 		signer, claims, cutoffs)
 	if err != nil {
@@ -238,6 +252,13 @@ func Prepare(cfg BuildConfig, clients clientassertion.ClientResolver,
 	return verifier, issue, nil
 }
 
+func exchangePace(cfg BuildConfig) (clientassertion.ExchangePace, error) {
+	if cfg.Quotas != nil {
+		return cfg.Quotas.ClientPace(cfg.ExchangesPerClientPerSec)
+	}
+	return exchangepace.New(cfg.ExchangesPerClientPerSec, cfg.Clock)
+}
+
 func failedProofWindow(cfg BuildConfig) (clienttokenhttp.FailedProofWindow, error) {
 	if cfg.Quotas != nil {
 		return cfg.Quotas.FailedProofs(cfg.FailedProofsPerSource, cfg.FailedProofWindow)
@@ -245,8 +266,8 @@ func failedProofWindow(cfg BuildConfig) (clienttokenhttp.FailedProofWindow, erro
 	return failurewindow.New(cfg.FailedProofsPerSource, cfg.FailedProofWindow, cfg.Clock)
 }
 
-// FromPool собирает эндпоинт от пула: реестр, способный к утверждению,
-// хранилище однократности и читатель отсечки отзыва-всех берутся из своей базы.
+// FromPool собирает эндпоинт от пула: реестр, хранилище однократности,
+// читатель отсечки отзыва-всех и запись персонального выпуска берутся из своей базы.
 //
 // Читатель отсечки — адаптер ТОГО ЖЕ типа, что у полос хука
 // (`kanamepg.NewSessionRevocationsAdapter`), но свой экземпляр над тем же пулом:
@@ -264,6 +285,40 @@ func FromPool(
 	if pool == nil {
 		return nil, fmt.Errorf("clienttokenwire: pool is required")
 	}
+	cfg.PersonalTokens = kanamepg.NewPersonalTokenIssuanceRepo(pool)
+	if cfg.WorkloadExchangeEnabled && cfg.WorkloadExchange == nil {
+		if cfg.PeerTimeout <= 0 {
+			return nil, fmt.Errorf("clienttokenwire: per-call timeout must be declared as a positive number for workload exchange")
+		}
+		wfPace, err := exchangePace(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("clienttokenwire: workload exchange pace: %w", err)
+		}
+		wfStore := deadlineWorkloadRepo{
+			inner:   kanamepg.NewWorkloadFederationRepo(pool),
+			timeout: cfg.PeerTimeout,
+		}
+		wfVerifier, err := workloadfed.NewVerifier(workloadfed.VerifierConfig{
+			OwnIssuer:         cfg.ExpectedAudience,
+			ReservedAudiences: cfg.AllowedAudiences,
+			ClockSkew:         cfg.ClockSkew,
+			Clock:             cfg.Clock,
+			Store:             wfStore,
+			Pace:              wfPace,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("clienttokenwire: workload verifier: %w", err)
+		}
+		wfExchange, err := client_token.NewWorkloadExchange(client_token.WorkloadExchangeConfig{
+			AllowedAudiences: cfg.AllowedAudiences,
+			TokenTTL:         cfg.TokenTTL,
+			Clock:            cfg.Clock,
+		}, wfVerifier, signer, claims, wfStore)
+		if err != nil {
+			return nil, fmt.Errorf("clienttokenwire: workload exchange: %w", err)
+		}
+		cfg.WorkloadExchange = wfExchange
+	}
 	return New(cfg,
 		kanamepg.NewAssertionClientRepo(pool),
 		kanamepg.NewTrustedIssuerRepo(pool),
@@ -272,7 +327,41 @@ func FromPool(
 		kanamepg.NewSessionRevocationsAdapter(pool))
 }
 
+type deadlineWorkloadRepo struct {
+	inner   *kanamepg.WorkloadFederationRepo
+	timeout time.Duration
+}
+
+func (d deadlineWorkloadRepo) ResolveExchangeCandidate(ctx context.Context, assertionAudience, kid string) (workloadfed.ExchangeCandidate, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	return d.inner.ResolveExchangeCandidate(ctx, assertionAudience, kid)
+}
+
+func (d deadlineWorkloadRepo) ResolveBindingForExchange(ctx context.Context, providerID, subject, keyID, thumbprint string) (workloadfed.ExchangeBindingResolution, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	return d.inner.ResolveBindingForExchange(ctx, providerID, subject, keyID, thumbprint)
+}
+
+func (d deadlineWorkloadRepo) ConfirmExchangeAndAudit(ctx context.Context, req workloadfed.ConfirmExchangeRequest) error {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	return d.inner.ConfirmExchangeAndAudit(ctx, req)
+}
+
 // ── предел времени на каждом внешнем вызове ─────────────────────────────────
+
+type deadlinePersonalTokens struct {
+	inner   client_token.PersonalTokenRecorder
+	timeout time.Duration
+}
+
+func (d deadlinePersonalTokens) RecordPersonalToken(ctx context.Context, jti, userID, clientID string, issuedAt, expiresAt time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	return d.inner.RecordPersonalToken(ctx, jti, userID, clientID, issuedAt, expiresAt)
+}
 
 // deadlineResolver — чтение реестра со СВОИМ пределом времени.
 type deadlineResolver struct {

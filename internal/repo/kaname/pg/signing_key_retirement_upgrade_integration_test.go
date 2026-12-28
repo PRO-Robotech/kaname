@@ -22,7 +22,7 @@ import (
 
 // Pin both the live guard and its rollback preflight to the platform policy.
 func TestSigningKey_RetirementPolicyMatchesGuard(t *testing.T) {
-	sql, err := migrations.FS.ReadFile("20261227040000_signing_retirement_observation.sql")
+	sql, err := migrations.FS.ReadFile("20261228044119_signing_retirement_observation.sql")
 	require.NoError(t, err)
 	require.Zero(t, tokenpolicy.KeyRemovalGrace%time.Minute)
 	const guard = "clock_timestamp() - interval '%d minutes'"
@@ -36,7 +36,7 @@ func TestSigningKey_RetirementGuardOnFreshAndPopulatedDatabase(t *testing.T) {
 		t.Skip("requires two PostgreSQL 16 installations")
 	}
 	stage, previous := historicalMigrationStage(t, "_signing_retirement_observation.sql")
-	require.EqualValues(t, 20261227030000, previous)
+	require.EqualValues(t, 20261228044118, previous)
 	ctx := t.Context()
 	control, err := pgx.Connect(ctx, pgtest.NewEmptyDB(t))
 	require.NoError(t, err)

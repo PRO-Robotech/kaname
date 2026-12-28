@@ -43,6 +43,13 @@ func OpenResourceRead(ctx context.Context, repo kaname.Repository, relations cli
 	return v, nil
 }
 
+// OperationSessions exposes only the binding reader on the open snapshot.
+// Missing support never falls back to another transaction.
+func (v ResourceRead) OperationSessions() kaname.OperationSessions {
+	sessions, _ := v.snapshot.(kaname.OperationSessions)
+	return sessions
+}
+
 func (v ResourceRead) Close(ctx context.Context) {
 	if v.snapshot != nil {
 		_ = v.snapshot.Rollback(ctx)

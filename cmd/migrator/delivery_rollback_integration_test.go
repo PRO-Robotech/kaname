@@ -111,11 +111,11 @@ func TestDeliveryRollbackCLIProtectsTheWholeRequestedRange(t *testing.T) {
 
 	// Exercise a true one-step rollback at the signing guard's own head
 	// before checking the full range from the current release.
-	const signingHead = "20261227040000"
+	const signingHead = "20261228044119"
 	require.NoError(t, cli("up", "--target", signingHead))
 	exec("UPDATE kaname.delivery_protocol SET leased=true,pending=false WHERE singleton")
 	initial := snapshot()
-	require.EqualValues(t, 20261227040000, initial.version)
+	require.EqualValues(t, 20261228044119, initial.version)
 	require.True(t, initial.retirementGuard)
 	require.True(t, initial.reviewColumn && initial.reviewIndex)
 	require.True(t, initial.addressColumn && initial.addressTrigger && initial.leased && !initial.pending)
@@ -131,12 +131,12 @@ func TestDeliveryRollbackCLIProtectsTheWholeRequestedRange(t *testing.T) {
 		})
 	})
 	keysOnly := initial
-	keysOnly.version = 20261227030000
+	keysOnly.version = 20261228044118
 	keysOnly.retirementGuard = false
 	require.Equal(t, keysOnly, snapshot())
 	require.NoError(t, cli("down"))
 	reviewOnly := keysOnly
-	reviewOnly.version = 20261227020000
+	reviewOnly.version = 20261228044117
 	reviewOnly.reviewColumn, reviewOnly.reviewIndex = false, false
 	require.Equal(t, reviewOnly, snapshot())
 	require.NoError(t, cli("down"))
@@ -147,10 +147,10 @@ func TestDeliveryRollbackCLIProtectsTheWholeRequestedRange(t *testing.T) {
 	require.NoError(t, cli("up", "--target", signingHead))
 	require.Equal(t, initial, snapshot())
 	dropFence := func(extra ...string) error {
-		return cli(append([]string{"down", "--target", "20261227000000"}, extra...)...)
+		return cli(append([]string{"down", "--target", "20261228044115"}, extra...)...)
 	}
 	const confirmed = "--confirm-delivery-workers-stopped"
-	const beforeProtocol = "20261226210000"
+	const beforeProtocol = "20261228044111"
 	rollbackRange := func() error { return cli("down", "--target", beforeProtocol, confirmed) }
 	require.EqualValues(t, 1, exec(`INSERT INTO kaname.operations
     (id,description,done,response_type,response_data,secret_response_state,secret_response_id,
@@ -247,7 +247,7 @@ COMMIT;`)
 	ageRetirement()
 	require.NoError(t, plainDown())
 	require.Equal(t, keysOnly, snapshot())
-	require.NoError(t, cli("up", "--target", "20261227050000"))
+	require.NoError(t, cli("up", "--target", "20261228044120"))
 	initial.version = userUnblockReservationVersion
 	require.Equal(t, initial, snapshot())
 	withOwner(func(conn *pgx.Conn) {
@@ -360,7 +360,7 @@ VALUES (decode(repeat('00',16),'hex'),decode(repeat('00',32),'hex'),now(),now()+
 
 	// An unexpected DDL dependency in a later step rolls all earlier steps back.
 	exec("CREATE VIEW kaname.rollback_audit_attempts AS SELECT event_id FROM kaname.audit_delivery")
-	requireUnchanged(cli("down", "--target", "20261226220000", confirmed), "2BP01")
+	requireUnchanged(cli("down", "--target", "20261228044113", confirmed), "2BP01")
 	requireUnchanged(rollbackRange(), "2BP01")
 	exec("DROP VIEW kaname.rollback_audit_attempts")
 
@@ -383,7 +383,7 @@ VALUES (decode(repeat('00',16),'hex'),decode(repeat('00',32),'hex'),now(),now()+
 
 	require.NoError(t, dropFence(confirmed))
 	paused := snapshot()
-	require.EqualValues(t, 20261227000000, paused.version)
+	require.EqualValues(t, 20261228044115, paused.version)
 	require.False(t, paused.addressColumn || paused.addressTrigger || paused.leased || paused.pending)
 	require.Zero(t, paused.fenceTriggers)
 	require.NotEqual(t, initial.generation, paused.generation)
@@ -425,8 +425,8 @@ SELECT nextval(pg_get_serial_sequence('kaname.recovery_dispatch','id'))`)
 	withOwner(func(conn *pgx.Conn) {
 		var consistent bool
 		require.NoError(t, conn.QueryRow(ctx, `SELECT
-    (SELECT max(version_id) FROM goose_db_version WHERE is_applied)=20261226210000
-    AND NOT EXISTS (SELECT FROM goose_db_version WHERE version_id>20261226210000)
+    (SELECT max(version_id) FROM goose_db_version WHERE is_applied)=20261228044111
+    AND NOT EXISTS (SELECT FROM goose_db_version WHERE version_id>20261228044111)
     AND to_regclass('kaname.delivery_protocol') IS NULL
     AND to_regclass('kaname.audit_delivery') IS NULL
     AND to_regclass('kaname.invite_mail_delivery') IS NULL

@@ -51,8 +51,15 @@ func (m *mineReader) ListMine(_ context.Context, userID domain.UserID, page repo
 
 type mineSession struct{ rd *mineReader }
 
+func (s mineSession) CheckAccountViewer(context.Context, string, domain.AccountID) (bool, error) {
+	panic("ListMine must not require account-wide viewer")
+}
+
 func (s mineSession) Memberships() repomembership.ReaderIface { return s.rd }
 func (s mineSession) Close(context.Context)                   {}
+func (s mineSession) MembershipVisibility(context.Context, domain.AccountID, domain.UserID) (string, error) {
+	return "", nil
+}
 
 type mineRepo struct {
 	rd    *mineReader

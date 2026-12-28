@@ -616,6 +616,15 @@ data:
         {{- with $ct.authorizeInFlightCeiling }}
         authorize-in-flight-ceiling: {{ int64 . }}
         {{- end }}
+        {{- if $ct.workloadFederationExchangeEnabled }}
+        workload-federation-exchange-enabled: true
+        {{- end }}
+        {{- if $ct.workloadFederationRegistrationDisabled }}
+        workload-federation-registration-disabled: true
+        {{- end }}
+        {{- with $ct.inlineFederationIssuanceDisabledAccounts }}
+        inline-federation-issuance-disabled-accounts: {{ . | quote }}
+        {{- end }}
       {{- end }}
 
     {{- /* ── ПОЧТОВАЯ ПОЛОСА: ОДНА НА ВСЕ ВИДЫ ПИСЬМА ─────────────────────────

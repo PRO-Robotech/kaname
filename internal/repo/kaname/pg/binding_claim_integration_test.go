@@ -19,7 +19,7 @@ import (
 )
 
 func TestBindingClaimMigrationRoundTrip(t *testing.T) {
-	const version = 20261226030000
+	const version = 20261228044054
 	ctx, admin, _ := authorityTestDB(t, migrationStage{source: migrations.FS, version: version})
 	db := stdlib.OpenDB(*admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -35,7 +35,7 @@ func TestBindingClaimMigrationRoundTrip(t *testing.T) {
 	up, err := provider.UpByOne(ctx)
 	require.NoError(t, err)
 	require.EqualValues(t, version, up.Source.Version)
-	const history = 20261226040000
+	const history = 20261228044055
 	up, err = provider.UpByOne(ctx)
 	require.NoError(t, err)
 	require.EqualValues(t, history, up.Source.Version)

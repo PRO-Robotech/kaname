@@ -19,10 +19,10 @@ import (
 )
 
 const (
-	deliveryProtocolVersion       = 20261226215000
-	deliveryFenceVersion          = 20261227010000
-	userUnblockReservationVersion = 20261227050000
-	bindingVerificationVersion    = 20261227060000
+	deliveryProtocolVersion       = 20261228044112
+	deliveryFenceVersion          = 20261228044116
+	userUnblockReservationVersion = 20261228044120
+	bindingVerificationVersion    = 20261228044256
 )
 
 // Goose and both lineage checks read the ledger before the transactional
@@ -61,24 +61,24 @@ type deliveryRollbackStep struct {
 var deliveryRollbackSteps = []deliveryRollbackStep{
 	// The verification journal must survive if a later delivery preflight
 	// refuses the same request. Both cuts drain authority before the ledger.
-	{bindingVerificationVersion, "20261227060000_binding_verification_delta.sql", nil},
+	{bindingVerificationVersion, "20261228044256_binding_verification_delta.sql", nil},
 	// A targeted rollback past the reservation change must not revert its
 	// two catalog pins before the delivery and key preflights have passed.
-	{userUnblockReservationVersion, "20261227050000_user_unblock_effect_reservation.sql", nil},
-	{20261227040000, "20261227040000_signing_retirement_observation.sql", []string{"token_signing_keys"}},
-	{20261227030000, "20261227030000_operation_response_review.sql", []string{"operations", "delivery_protocol"}},
-	{20261227020000, "20261227020000_recovery_address_generation.sql", []string{"recovery_dispatch", "users"}},
-	{deliveryFenceVersion, "20261227010000_delivery_fence.sql", []string{
+	{userUnblockReservationVersion, "20261228044120_user_unblock_effect_reservation.sql", nil},
+	{20261228044119, "20261228044119_signing_retirement_observation.sql", []string{"token_signing_keys"}},
+	{20261228044118, "20261228044118_operation_response_review.sql", []string{"operations", "delivery_protocol"}},
+	{20261228044117, "20261228044117_recovery_address_generation.sql", []string{"recovery_dispatch", "users"}},
+	{deliveryFenceVersion, "20261228044116_delivery_fence.sql", []string{
 		"delivery_protocol", "audit_outbox", "audit_delivery", "invite_mail_outbox", "invite_mail_delivery",
 	}},
-	{20261227000000, "20261227000000_recovery_dispatch.sql", []string{"recovery_dispatch"}},
-	{20261226230000, "20261226230000_audit_delivery.sql", []string{
+	{20261228044115, "20261228044115_recovery_dispatch.sql", []string{"recovery_dispatch"}},
+	{20261228044114, "20261228044114_audit_delivery.sql", []string{
 		"delivery_protocol", "audit_outbox", "audit_delivery", "invite_mail_outbox", "invite_mail_delivery",
 	}},
-	{20261226220000, "20261226220000_invite_mail_delivery.sql", []string{
+	{20261228044113, "20261228044113_invite_mail_delivery.sql", []string{
 		"delivery_protocol", "invite_mail_outbox", "invite_mail_delivery",
 	}},
-	{deliveryProtocolVersion, "20261226215000_delivery_protocol.sql", []string{"delivery_protocol"}},
+	{deliveryProtocolVersion, "20261228044112_delivery_protocol.sql", []string{"delivery_protocol"}},
 }
 
 var deliveryRollbackTables = []struct {

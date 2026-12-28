@@ -34,6 +34,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/membership"
@@ -51,10 +52,42 @@ func (r *Repository) MembershipReader(ctx context.Context) (membership.Session, 
 	return &membershipSession{tx: tx}, nil
 }
 
-type membershipSession struct{ tx pgx.Tx }
+// MembershipReader for account-scoped reads pins the model and the data
+// together. The subject-only ListMine retains the narrow repository path.
+func (r *PrimaryAccountDecisions) MembershipReader(ctx context.Context) (membership.Session, error) {
+	reader, _, err := r.beginRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &membershipSession{tx: reader.tx, checker: reader}, nil
+}
+
+type membershipSession struct {
+	tx      pgx.Tx
+	checker authzguard.RelationChecker
+}
+
+func (s *membershipSession) CheckAccountViewer(ctx context.Context, subject string, account domain.AccountID) (bool, error) {
+	if s.checker == nil {
+		return false, iamerr.ErrUnavailable
+	}
+	var active bool
+	err := s.tx.QueryRow(ctx, "SELECT ("+decisionScopes+")[1]", []string{"account"}, []string{string(account)}, domain.ClusterSingletonID).Scan(&active)
+	if err != nil {
+		return false, errors.Join(iamerr.ErrUnavailable, err)
+	}
+	if !active {
+		return false, nil
+	}
+	return authzguard.ViewerOnSnapshot(ctx, s.checker, subject, "account:"+string(account))
+}
 
 func (s *membershipSession) Memberships() membership.ReaderIface { return &membershipReader{tx: s.tx} }
 func (s *membershipSession) Close(ctx context.Context)           { _ = s.tx.Rollback(ctx) }
+
+func (s *membershipSession) OperationSession(ctx context.Context, user domain.UserID, session domain.HumanSessionID, credential string) (domain.HumanSessionID, domain.OperationScope, bool, error) {
+	return operationSessionQ(ctx, s.tx, user, session, credential)
+}
 
 type membershipReader struct{ tx pgx.Tx }
 
@@ -215,6 +248,11 @@ func (r *membershipReader) ListMine(
 	conditions := []string{"m.user_id = $1"}
 	args := []any{string(userID)}
 	argIdx := 2
+	if page.AccountID != "" {
+		conditions = append(conditions, "m.account_id = $2")
+		args = append(args, string(page.AccountID))
+		argIdx++
+	}
 	if page.PageToken != "" {
 		ts, id, derr := decodePageToken(page.PageToken)
 		if derr != nil {

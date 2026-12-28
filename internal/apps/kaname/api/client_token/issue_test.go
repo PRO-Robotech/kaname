@@ -225,6 +225,40 @@ func parse(t *testing.T, raw string) (jwt.MapClaims, map[string]any) {
 	return tok.Claims.(jwt.MapClaims), tok.Header
 }
 
+func TestIssueStopsInlineFederationOnlyForConfiguredAccount(t *testing.T) {
+	const stoppedAccount = "stopped-account"
+	for _, tc := range []struct {
+		name    string
+		account string
+		inline  bool
+		want    clientassertion.Outcome
+	}{
+		{"INLINE in stopped account", stoppedAccount, true, clientassertion.OutcomeInlineIssuanceDisabled},
+		{"INLINE in its neighbor", "neighbor-account", true, clientassertion.OutcomeAccepted},
+		{"client credentials in stopped account", stoppedAccount, false, clientassertion.OutcomeAccepted},
+		{"INLINE without a resolved account", "", true, clientassertion.OutcomeIssuanceFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uc, claims := newUseCase(t, func(cfg *client_token.Config) {
+				cfg.InlineIssuanceDisabledAccounts = []string{stoppedAccount}
+			})
+			claims.set = map[string]any{domain.ClaimAccountID: tc.account}
+			out, outcome, err := uc.Issue(t.Context(), client_token.Input{
+				Client:          client(ofKind(domain.AssertionClientServiceAccount)),
+				InlineFederated: tc.inline,
+			})
+			require.Equal(t, tc.want, outcome)
+			if tc.want == clientassertion.OutcomeAccepted {
+				require.NoError(t, err)
+				require.NotEmpty(t, out.AccessToken)
+			} else {
+				require.Error(t, err)
+				require.Empty(t, out.AccessToken)
+			}
+		})
+	}
+}
+
 // TestF2_29_TokenExpiryNeverOutlivesTheClient — НЕРАВЕНСТВО, а не прилагательное,
 // и оно утверждается по КАЖДОМУ из двух путей выдачи.
 //

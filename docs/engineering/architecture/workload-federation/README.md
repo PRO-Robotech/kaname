@@ -10,7 +10,7 @@
 
 | Документ | Основные решения | Задача | Эпик |
 |---|---|---|---|
-| [01. Внешние издатели аккаунта](01-account-issuers.md) | Account.Get и Account.Update, отделение владельца доверия от владельца SA | [kaname#1187](https://github.com/PRO-Robotech/kaname/issues/1187) | [kaname#1185](https://github.com/PRO-Robotech/kaname/issues/1185) |
+| [01. Внешние издатели аккаунта](01-account-issuers.md) | Общий ресурс `IdentityProvider` (`WORKLOAD` / `HUMAN_LOGIN`), `transportTrust`, совместимость `Account.Get`/`Account.Update`, отделение владельца доверия от владельца SA | [kaname#1187](https://github.com/PRO-Robotech/kaname/issues/1187) | [kaname#1185](https://github.com/PRO-Robotech/kaname/issues/1185) |
 | [02. Ссылки на внешних субъектов](02-subject-bindings.md) | SAKey.Issue/List/Revoke, полный Grant, ограничения PostgreSQL и квоты | [kaname#1188](https://github.com/PRO-Robotech/kaname/issues/1188) | [kaname#1185](https://github.com/PRO-Robotech/kaname/issues/1185) |
 | [03. Источники и ротация ключей](03-key-rotation.md) | Управляемая доставка, OIDC JWKS, закреплённые ключи, плановая и аварийная смена | [kaname#1189](https://github.com/PRO-Robotech/kaname/issues/1189) | [kaname#1185](https://github.com/PRO-Robotech/kaname/issues/1185) |
 | [04. Обмен токенов по RFC 8693](04-token-exchange.md) | Протокол, выбор провайдера и адресата, срок, повторный обмен | [kaname#1190](https://github.com/PRO-Robotech/kaname/issues/1190) | [kaname#1186](https://github.com/PRO-Robotech/kaname/issues/1186) |

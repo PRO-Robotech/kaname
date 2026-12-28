@@ -51,7 +51,7 @@ func TestOperationResponseReviewUpgrade(t *testing.T) {
 		t.Skip("requires PostgreSQL 16 and two independent installations")
 	}
 	stage, previous := historicalMigrationStage(t, "_operation_response_review.sql")
-	require.EqualValues(t, 20261227020000, previous)
+	require.EqualValues(t, 20261228044117, previous)
 	ctx := t.Context()
 	control, err := pgx.Connect(ctx, pgtest.NewEmptyDB(t))
 	require.NoError(t, err)
