@@ -4,6 +4,14 @@
 
 set -euo pipefail
 umask 077
+checkout=$(git rev-parse --verify HEAD)
+[[ $checkout =~ ^[0-9a-f]{40}$ ]]
+if [[ ${GITHUB_ACTIONS:-} == true || -n ${GITHUB_SHA:-} ]]; then
+  test "$checkout" = "${GITHUB_SHA:?}"
+fi
+export GITHUB_SHA="$checkout"
+report="${RUNNER_TEMP:?}/kaname-invitation-pg.json"
+[[ ! -e $report && ! -L $report ]]
 python3 -B -m unittest discover -s tests/newman/scripts -p invitation_cases_test.py
 check_unit() {
   local pkg=$1 name pattern log
@@ -25,4 +33,5 @@ check_unit ./internal/repo/kaname/pg TestHumanAdmissionCeremonyChainRejectsBypas
 pattern=$(python3 tests/newman/scripts/invitation_cases.py --pattern)
 test -n "$pattern"
 go test -count=1 -timeout=17m -json ./internal/repo/kaname/pg -run "$pattern" |
-  python3 tests/newman/scripts/invitation_cases.py
+  python3 tests/newman/scripts/invitation_cases.py |
+  tee "$report"

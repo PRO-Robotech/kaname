@@ -179,32 +179,44 @@ func (s *verificationSweep) finish(t *testing.T, censuses, applies int, conflict
 	require.Contains(t, s.conflicts[0], conflict)
 }
 
-func verificationAssertUnapplied(t *testing.T, r protocolRig, claim seed.BindingClaim) {
+func verificationAssertUnapplied(t *testing.T, r protocolRig, claim seed.BindingClaim) bool {
 	t.Helper()
-	var clean bool
-	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT
-		applied_generation IS DISTINCT FROM $2 AND completed<$2 AND lease_token=$3::uuid
-		AND NOT EXISTS (SELECT FROM kaname.binding_reconcile_completion c WHERE c.binding_id=$1 AND c.generation=$2)
-		FROM kaname.binding_reconcile_work WHERE binding_id=$1`, claim.ID, claim.Generation, claim.Token).Scan(&clean))
-	require.True(t, clean, "an obsolete snapshot cannot record application or ACK")
+	var applied, clean bool
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT applied_generation IS NOT DISTINCT FROM $2,
+		(completed<$2 AND lease_token=$3::uuid
+		AND NOT EXISTS (SELECT FROM kaname.binding_reconcile_completion c WHERE c.binding_id=$1 AND c.generation=$2)) IS TRUE
+		FROM kaname.binding_reconcile_work WHERE binding_id=$1`, claim.ID, claim.Generation, claim.Token).Scan(&applied, &clean))
+	require.False(t, applied, "an obsolete snapshot cannot record application")
+	require.True(t, clean, "an obsolete snapshot cannot record ACK or change the current token")
+	return applied
 }
 
-func verificationFinishClaim(t *testing.T, r protocolRig, queue *kanamepg.BindingWorkQueue, claim seed.BindingClaim) {
+type verificationClaimResult struct {
+	applications int
+	receipt, ack bool
+	worker       string
+}
+
+func verificationFinishClaim(t *testing.T, r protocolRig, queue *kanamepg.BindingWorkQueue, claim seed.BindingClaim) verificationClaimResult {
 	t.Helper()
-	var applied bool
-	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT applied_generation=$2 AND applied_result='converged'
-		FROM kaname.binding_reconcile_work WHERE binding_id=$1`, claim.ID, claim.Generation).Scan(&applied))
-	require.True(t, applied)
+	var result verificationClaimResult
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT count(*) FROM ONLY kaname.binding_reconcile_work
+		WHERE binding_id=$1 AND applied_generation=$2 AND applied_result='converged'`, claim.ID, claim.Generation).Scan(&result.applications))
+	require.Equal(t, 1, result.applications)
 	ack, err := queue.FinishBinding(r.ctx, claim, seed.BindingConvergeOutcomeConverged)
 	require.NoError(t, err)
 	require.True(t, ack)
-	ack, err = queue.FinishBinding(r.ctx, claim, seed.BindingConvergeOutcomeConverged)
+	result.ack = ack
+	duplicate, err := queue.FinishBinding(r.ctx, claim, seed.BindingConvergeOutcomeConverged)
 	require.NoError(t, err)
-	require.False(t, ack)
+	require.False(t, duplicate)
 	var completions int
-	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT count(*) FROM kaname.binding_reconcile_completion
-		WHERE binding_id=$1 AND generation=$2 AND outcome='converged'`, claim.ID, claim.Generation).Scan(&completions))
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT count(*),coalesce(min(worker),'') FROM ONLY kaname.binding_reconcile_completion
+		WHERE binding_id=$1 AND generation=$2 AND outcome='converged'`, claim.ID, claim.Generation).Scan(&completions, &result.worker))
 	require.Equal(t, 1, completions)
+	require.NotEmpty(t, result.worker)
+	result.receipt = completions == 1
+	return result
 }
 
 func verificationRegister(t *testing.T, f bindingLocalEpochFixture, suffix string) string {

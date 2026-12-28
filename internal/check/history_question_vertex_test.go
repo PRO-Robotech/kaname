@@ -306,6 +306,12 @@ func vertexLedger() map[string]vertexWaiver {
 		"scripts/hooks/prepush-rule.sh#cat-file": {Calls: 1,
 			Why: "резолв прежней вершины удалённой ветки (`remote_sha`), чтобы вычесть её из " +
 				"диапазона: предпосылка отрицания, а не вопрос о вхождении"},
+		".github/scripts/stand-invitation-postgres.sh#rev-parse": {Calls: 1,
+			Why: "проверка привязывает результат PostgreSQL к фактическому HEAD сборки, " +
+				"совпадающему с GITHUB_SHA этого прогона. Вершина ствола может отличаться"},
+		"tests/newman/scripts/own_collections_test.py#rev-parse": {Calls: 1,
+			Why: "отрицательные пробы сравнивают предъявленную ревизию с рабочим HEAD, " +
+				"включая отказ при готовом файле для верного SHA. Ствол не определяет ревизию этого запуска"},
 		".github/scripts/binding-partial-report.py#rev-parse": {Calls: 1,
 			Why: "отчёт о незавершённом замере сверяет HEAD исполняемой рабочей копии с GITHUB_SHA. " +
 				"Это проверка происхождения артефакта. При запуске в ветке origin/main указывает на другое дерево"},

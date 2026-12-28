@@ -1300,6 +1300,20 @@ def required_invitation_routes(newman, operator):
         assert step["run"] == f"bash {INVITATION_SCRIPT}"
         assert step["env"]["KANAME_REQUIRE_INTEGRATION"] == "1"
         assert step["timeout-minutes"] == 20 and not step.get("continue-on-error")
+        reports = [s for s in job["steps"] if s.get("id") == "invitation-evidence"
+                   or "kaname-invitation-pg-" in s.get("with", {}).get("name", "")]
+        assert len(reports) == 1
+        [report] = reports
+        assert job["steps"].index(report) == job["steps"].index(step) + 1
+        assert report["id"] == "invitation-evidence" and not report.get("continue-on-error")
+        assert report["if"] == "${{ !cancelled() && steps.invitation-delivery-pg.outcome == 'success' }}"
+        assert report["uses"].startswith("actions/upload-artifact@")
+        assert report["with"] == {
+            "name": "kaname-invitation-pg-${{ github.sha }}",
+            "path": "${{ runner.temp }}/kaname-invitation-pg.json",
+            "if-no-files-found": "error",
+            "retention-days": 7,
+        }
         invitation_steps.append(step)
 
     fallback, receiver = invitation_steps
@@ -1334,13 +1348,24 @@ def required_invitation_routes(newman, operator):
 
 def required_invitation_program(program):
     body = program.split("\n\n", 1)[1].strip().splitlines()
-    assert body[:3] == ["set -euo pipefail", "umask 077",
-                        "python3 -B -m unittest discover -s tests/newman/scripts -p invitation_cases_test.py"]
-    assert body[-4:] == [
+    assert body[:11] == [
+        "set -euo pipefail", "umask 077",
+        "checkout=$(git rev-parse --verify HEAD)",
+        "[[ $checkout =~ ^[0-9a-f]{40}$ ]]",
+        "if [[ ${GITHUB_ACTIONS:-} == true || -n ${GITHUB_SHA:-} ]]; then",
+        '  test "$checkout" = "${GITHUB_SHA:?}"',
+        "fi",
+        'export GITHUB_SHA="$checkout"',
+        'report="${RUNNER_TEMP:?}/kaname-invitation-pg.json"',
+        "[[ ! -e $report && ! -L $report ]]",
+        "python3 -B -m unittest discover -s tests/newman/scripts -p invitation_cases_test.py",
+    ]
+    assert body[-5:] == [
         "pattern=$(python3 tests/newman/scripts/invitation_cases.py --pattern)",
         'test -n "$pattern"',
         'go test -count=1 -timeout=17m -json ./internal/repo/kaname/pg -run "$pattern" |',
-        '  python3 tests/newman/scripts/invitation_cases.py',
+        '  python3 tests/newman/scripts/invitation_cases.py |',
+        '  tee "$report"',
     ]
     assert 'go test -count=1 -timeout=3m -v "$pkg" -run "^($pattern)$" >"$log" 2>&1' in program
     assert 'grep -Fq -- "--- PASS: $name (" "$log"' in program and "'--- SKIP:'" in program
@@ -1398,6 +1423,10 @@ def test_invitation_wiring_rejects_incomplete_runs(invitation_workflows, target,
 
 @pytest.mark.parametrize("old, new", [
     ("set -euo pipefail", "true"),
+    ('test "$checkout" = "${GITHUB_SHA:?}"', "true"),
+    ('export GITHUB_SHA="$checkout"', "true"),
+    ('[[ ! -e $report && ! -L $report ]]', "true"),
+    ('tee "$report"', "cat"),
     ("python3 -B -m unittest discover -s tests/newman/scripts -p invitation_cases_test.py", "true"),
     (' -run "$pattern"', " -run '^TestNonexistent$'"),
     ("  python3 tests/newman/scripts/invitation_cases.py", "  cat"),
@@ -1406,6 +1435,56 @@ def test_invitation_program_rejects_incomplete_runs(old, new):
     program = (ROOT / INVITATION_SCRIPT).read_text()
     with pytest.raises(AssertionError):
         required_invitation_program(program.replace(old, new))
+
+
+@pytest.mark.parametrize("route", ["fallback", "receiver"])
+@pytest.mark.parametrize("change", ["missing", "duplicate", "disabled", "wrong-path", "wrong-sha", "optional"])
+def test_invitation_evidence_is_required_for_both_routes(invitation_workflows, route, change):
+    newman, operator = deepcopy(invitation_workflows)
+    job = newman["jobs"]["chart-own"] if route == "fallback" else operator["jobs"]["kubernetes"]
+    steps = job["steps"]
+    [report] = [step for step in steps if step.get("id") == "invitation-evidence"]
+    if change == "missing":
+        steps.remove(report)
+    elif change == "duplicate":
+        steps.append(deepcopy(report))
+    elif change == "disabled":
+        report["if"] = "${{ false }}"
+    elif change == "wrong-path":
+        report["with"]["path"] = "${{ runner.temp }}/*.json"
+    elif change == "wrong-sha":
+        report["with"]["name"] = "kaname-invitation-pg-latest"
+    else:
+        report["with"]["if-no-files-found"] = "warn"
+    with pytest.raises(AssertionError):
+        required_invitation_routes(newman, operator)
+
+
+@pytest.mark.parametrize("condition", ["mismatch", "missing-sha", "existing", "dangling-link"])
+def test_invitation_rejects_wrong_revision_or_stale_file_before_running(tmp_path, condition):
+    checkout = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, text=True).strip()
+    report = tmp_path / "kaname-invitation-pg.json"
+    sha = checkout
+    if condition == "mismatch":
+        sha = ("1" if checkout[0] == "0" else "0") + checkout[1:]
+    elif condition == "missing-sha":
+        sha = ""
+    elif condition == "existing":
+        report.write_bytes(b"stale")
+    else:
+        report.symlink_to(tmp_path / "missing")
+    sentinel = tmp_path / "python3"
+    sentinel.write_text('#!/bin/sh\ntouch "$RUNNER_TEMP/ran"\nexit 1\n')
+    sentinel.chmod(0o700)
+    env = dict(os.environ, GITHUB_SHA=sha, GITHUB_ACTIONS="true", RUNNER_TEMP=str(tmp_path),
+               PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    result = subprocess.run(["bash", INVITATION_SCRIPT], cwd=ROOT, env=env, capture_output=True, timeout=10)
+    assert result.returncode != 0 and not (tmp_path / "ran").exists()
+    if condition == "existing":
+        assert report.read_bytes() == b"stale"
+    else:
+        assert not report.exists()
+        assert report.is_symlink() == (condition == "dangling-link")
 
 
 def test_restored_project_generations_straddle_invitation_activation():

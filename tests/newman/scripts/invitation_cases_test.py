@@ -4,6 +4,7 @@
 """Exercise the strict PostgreSQL invitation result gate without a database."""
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -26,6 +27,31 @@ INVITE_PAIR_SIDES = (
     "takeover_before_rebase_control", "takeover_before_rebase",
     "expired_at_commit_control", "expired_at_commit",
 )
+CASE_DETAILS = {
+    "absent_incoming_dependency_control": {
+        "edges_before": 0, "edges_after": 0, "network_before": False,
+        "network_after_g": False, "network_after_follow": False, "personal": True,
+    },
+    "absent_incoming_dependency": {
+        "edges_before": 0, "edges_after": 1, "network_before": False,
+        "network_after_g": True, "personal": True,
+    },
+    "recovery_activation_control": {"personal": True, "history": 1},
+    "recovery_activation": {"personal": True, "history": 0},
+    "takeover_before_rebase": {"lost_attempts": 0, "lost_applied": False, "lost_ack": False},
+    "expired_at_commit": {"lost_attempts": 1, "lost_applied": False, "lost_ack": False},
+}
+INVITE_EVIDENCE = {
+    f"{INVITE_ACTIVATION}/{side}": {
+        "snapshots": 1 if side.endswith("_control") else 2,
+        "applications": 1, "receipt": True, "ack": True,
+        "follow_ack": side.endswith("_control"),
+        "worker_changed": side.endswith("_control") or side in ("takeover_before_rebase", "expired_at_commit"),
+        "own": True, "foreign": False, "rejected": 1, "audits": 1,
+        **CASE_DETAILS.get(side, {}),
+    }
+    for side in INVITE_PAIR_SIDES
+}
 DELIVERY = "TestEnrolledPersonalBootstrapUnderDelivery"
 TICKET = "TestPersonalBootstrapDecisionBoundToTransaction"
 TICKET_FILE = "personal_bootstrap_ticket_integration_test.go"
@@ -41,6 +67,15 @@ def event(action, test=None, **fields):
     }
 
 
+def marked_output(test, payload):
+    site = "binding_project_invite_confirmation_integration_test.go:471"
+    return event("output", test, Output=f"    {site}: KANAME_INVITE_V1 {payload}\n")
+
+
+def invite_output(test, evidence):
+    return marked_output(test, json.dumps(evidence))
+
+
 def complete_events():
     children = {}
     for test in sorted(gate.EXPECTED_CASES):
@@ -53,6 +88,8 @@ def complete_events():
         yield event("run", test)
         for child in children.get(test, ()):
             yield from subtree(child)
+        if test in INVITE_EVIDENCE:
+            yield invite_output(test, INVITE_EVIDENCE[test])
         yield event("pass", test)
 
     yield event("start")
@@ -78,10 +115,14 @@ class InvitationCasesTest(unittest.TestCase):
     def verify_events(self, events):
         return gate.verify(map(json.dumps, events))
 
-    def cli(self, *args, stream=""):
+    def cli(self, *args, stream="", environment=None):
+        env = os.environ.copy()
+        env.pop("GITHUB_ACTIONS", None)
+        env.pop("GITHUB_SHA", None)
+        env.update(environment or {})
         return subprocess.run(
             [sys.executable, "-B", str(SCRIPT), *args],
-            input=stream, text=True, capture_output=True, check=False,
+            input=stream, text=True, capture_output=True, check=False, env=env,
         )
 
     def test_pattern_matches_only_the_selected_top_level_names(self):
@@ -113,6 +154,8 @@ class InvitationCasesTest(unittest.TestCase):
             "expected": 244,
             "passed": 244,
             "cases": sorted(gate.EXPECTED_CASES),
+            "checkout_sha": "",
+            "evidence": INVITE_EVIDENCE,
         })
 
     def test_missing_top_level_or_nested_case_is_rejected(self):
@@ -134,7 +177,8 @@ class InvitationCasesTest(unittest.TestCase):
                 self.verify_events(record for record in self.events if record.get("Test") != test)
 
     def test_each_invite_pair_side_requires_a_named_run_and_pass(self):
-        passed = self.verify_events(self.events)
+        passed, evidence = self.verify_events(self.events)
+        self.assertEqual(evidence, INVITE_EVIDENCE)
         for side in INVITE_PAIR_SIDES:
             test = f"{INVITE_ACTIVATION}/{side}"
             with self.subTest(test=test):
@@ -157,6 +201,107 @@ class InvitationCasesTest(unittest.TestCase):
             with self.subTest(test=test), self.assertRaisesRegex(gate.VerificationError, f"{test} reported skip"):
                 index = self.events.index(event("pass", test))
                 self.verify_events(self.events[:index] + [event("skip", test)] + self.events[index + 1:])
+
+    def test_each_invite_pair_side_rejects_missing_or_duplicate_evidence(self):
+        for test, expected in INVITE_EVIDENCE.items():
+            index = self.events.index(invite_output(test, expected))
+            with self.subTest(test=test, error="missing"):
+                with self.assertRaisesRegex(gate.VerificationError, f"missing invite evidence, first is {test}$"):
+                    self.verify_events(self.events[:index] + self.events[index + 1:])
+            with self.subTest(test=test, error="duplicate"):
+                with self.assertRaisesRegex(gate.VerificationError, f"duplicate invite evidence for {test}$"):
+                    self.verify_events(self.events[:index] + [self.events[index]] + self.events[index:])
+
+    def test_every_observation_must_match_the_named_side(self):
+        for test, expected in INVITE_EVIDENCE.items():
+            index = self.events.index(invite_output(test, expected))
+            for field, value in expected.items():
+                with self.subTest(test=test, field=field):
+                    changed = expected | {field: not value if type(value) is bool else value + 1}
+                    with self.assertRaisesRegex(gate.VerificationError, f"{test}: unexpected evidence value for {field}$"):
+                        self.verify_events(self.events[:index] + [invite_output(test, changed)] + self.events[index + 1:])
+
+    def test_invite_evidence_must_be_output_during_its_own_run(self):
+        test = f"{INVITE_ACTIVATION}/absent_incoming_dependency"
+        marker = invite_output(test, INVITE_EVIDENCE[test])
+        before = self.events.index(event("run", test))
+        after = self.events.index(event("pass", test)) + 1
+        index = self.events.index(marker)
+        for position, extra in (
+            (before, [marker]),
+            (after, [marker]),
+            (index, [event("pause", test), marker, event("cont", test)]),
+            (index, [marker | {"Test": INVITE_ACTIVATION}]),
+            (index, [marker | {"Action": "cont"}]),
+            (1, [event("output", Output=marker["Output"])]),
+        ):
+            with self.subTest(position=position, action=extra[0]["Action"]):
+                with self.assertRaisesRegex(gate.VerificationError, "invite evidence outside an active paired case"):
+                    self.verify_events(self.events[:position] + extra + self.events[position:])
+
+    def test_invite_evidence_requires_exact_types_and_fields(self):
+        test = f"{INVITE_ACTIVATION}/absent_incoming_dependency_control"
+        expected = INVITE_EVIDENCE[test]
+        index = self.events.index(invite_output(test, expected))
+        for invalid, error in (
+            (expected | {"receipt": 1}, "invalid evidence type for receipt"),
+            (expected | {"edges_after": False}, "invalid evidence type for edges_after"),
+            (expected | {"snapshots": 1.0}, "invalid evidence type for snapshots"),
+            (expected | {"network_before": None}, "invalid evidence type for network_before"),
+            (expected | {"extra": True}, "unexpected evidence fields"),
+            ({key: value for key, value in expected.items() if key != "network_after_follow"},
+             "unexpected evidence fields"),
+            ([], "unexpected evidence fields"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(gate.VerificationError, error):
+                self.verify_events(self.events[:index] + [invite_output(test, invalid)] + self.events[index + 1:])
+
+    def test_invite_evidence_rejects_ambiguous_or_malformed_lines_without_echoing_them(self):
+        test = f"{INVITE_ACTIVATION}/recovery_activation"
+        expected = INVITE_EVIDENCE[test]
+        marker = invite_output(test, expected)
+        index = self.events.index(marker)
+        private = "private invitation fixture data"
+        payload = json.dumps(expected)
+        for record, error in (
+            (marked_output(test, f'{{"ack": true, {payload[1:]}'), "invalid evidence JSON"),
+            (marked_output(test, f'{{"ack": NaN, "private": "{private}"}}'), "invalid evidence JSON"),
+            (marked_output(test, f'not JSON {private}'), "invalid evidence JSON"),
+            (marked_output(test, f'\n{payload}'), "invalid evidence line"),
+            (marker | {"Output": marker["Output"] * 2}, "invalid evidence line"),
+            (marked_output(test, json.dumps(expected | {"history": private})), "invalid evidence type for history"),
+        ):
+            with self.subTest(error=error):
+                rows = self.events[:index] + [record] + self.events[index + 1:]
+                result = self.cli(stream="\n".join(map(json.dumps, rows)))
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "")
+                self.assertNotIn(private, result.stdout)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["status"], "fail")
+                self.assertIn(f"{test}: {error}", report["error"])
+                self.assertNotIn("evidence", report)
+
+    def test_checkout_sha_is_required_in_github_actions(self):
+        stream = "\n".join(map(json.dumps, self.events))
+        sha = "a" * 40
+        result = self.cli(stream=stream, environment={"GITHUB_ACTIONS": "true", "GITHUB_SHA": sha})
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["checkout_sha"], sha)
+        for environment in (
+            {"GITHUB_ACTIONS": "true"},
+            {"GITHUB_ACTIONS": "true", "GITHUB_SHA": "a" * 39},
+            {"GITHUB_SHA": "private invalid SHA"},
+        ):
+            with self.subTest(environment=environment):
+                result = self.cli(stream=stream, environment=environment)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "")
+                report = json.loads(result.stdout)
+                self.assertEqual(report["status"], "fail")
+                self.assertEqual(report["checkout_sha"], "")
+                self.assertEqual(report["error"], "missing or invalid GITHUB_SHA")
+                self.assertNotIn("private invalid SHA", result.stdout)
 
     def test_delivery_scenarios_require_each_supported_schema(self):
         prefix = f"{DELIVERY}/"
@@ -254,6 +399,7 @@ class InvitationCasesTest(unittest.TestCase):
             "package": gate.PACKAGE,
             "expected": 244,
             "status": "fail",
+            "checkout_sha": "",
             "error": "; ".join((
                 f"line 8: {prepared} reported fail [site={TICKET_FILE}:55 (prepare-ticket), "
                 "class=SQLSTATE 40001]",

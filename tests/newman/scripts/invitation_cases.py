@@ -7,6 +7,7 @@
 
 import argparse
 import json
+import os
 import re
 import sys
 
@@ -139,6 +140,47 @@ class BootstrapTicketDiagnostic:
         return f"[site={self.site or 'unknown'}, class={self.error_class}]"
 
 
+INVITE_TEST = "TestBindingProjectInviteConfirmationV4"
+INVITE_ACTIVATION = "invite_activation"
+INVITE_MARKER = "KANAME_INVITE_V1"
+INVITE_LOG = re.compile(rf"[ \t]*[A-Za-z0-9_]+_test\.go:[0-9]+: {INVITE_MARKER} ([^\r\n]+)(?:\r?\n)?")
+CONTROL_OUTCOME = {
+    "snapshots": 1, "applications": 1, "receipt": True, "ack": True,
+    "follow_ack": True, "worker_changed": True, "own": True, "foreign": False,
+    "rejected": 1, "audits": 1,
+}
+CHANGED_OUTCOME = CONTROL_OUTCOME | {"snapshots": 2, "follow_ack": False, "worker_changed": False}
+LOST_OUTCOME = CHANGED_OUTCOME | {"worker_changed": True, "lost_applied": False, "lost_ack": False}
+INVITE_PAIR_OUTCOMES = {
+    # I05: dependencies and activation routes.
+    "home_dependency_control": CONTROL_OUTCOME,
+    "home_dependency": CHANGED_OUTCOME,
+    "changed_binding_dependency_control": CONTROL_OUTCOME,
+    "changed_binding_dependency": CHANGED_OUTCOME,
+    "absent_incoming_dependency_control": CONTROL_OUTCOME | {
+        "edges_before": 0, "edges_after": 0, "network_before": False,
+        "network_after_g": False, "network_after_follow": False, "personal": True,
+    },
+    "absent_incoming_dependency": CHANGED_OUTCOME | {
+        "edges_before": 0, "edges_after": 1, "network_before": False,
+        "network_after_g": True, "personal": True,
+    },
+    "recovery_activation_control": CONTROL_OUTCOME | {"personal": True, "history": 1},
+    "recovery_activation": CHANGED_OUTCOME | {"personal": True, "history": 0},
+    # I07: history and both ownership boundaries.
+    "missing_history_control": CONTROL_OUTCOME,
+    "missing_history": CHANGED_OUTCOME,
+    "takeover_before_rebase_control": CONTROL_OUTCOME,
+    "takeover_before_rebase": LOST_OUTCOME | {"lost_attempts": 0},
+    "expired_at_commit_control": CONTROL_OUTCOME,
+    "expired_at_commit": LOST_OUTCOME | {"lost_attempts": 1},
+}
+EXPECTED_EVIDENCE = {
+    f"{INVITE_TEST}/{INVITE_ACTIVATION}/{side}": expected
+    for side, expected in INVITE_PAIR_OUTCOMES.items()
+}
+
+
 # Include each actual t.Run. A slash inside a single t.Run name creates
 # one event, whereas nested t.Run calls each produce their own event.
 EXPECTED_SUBTESTS = {
@@ -201,22 +243,14 @@ EXPECTED_SUBTESTS = {
     "TestBindingProjectInviteConfirmationV3": (
         "fresh_registration_and_confirmation", "invite_activation",
     ),
-    "TestBindingProjectInviteConfirmationV4": (
+    INVITE_TEST: (
         "active_confirmation_during_journal_maintenance",
-        "fresh_registration_and_confirmation", "independent_confirmation_budget", "invite_activation",
+        "fresh_registration_and_confirmation", "independent_confirmation_budget", INVITE_ACTIVATION,
         "confirmation_limit",
         *paths(("confirmation_limit",), ("exact", "one_row_short", "one_read_short")),
-        *paths(("invite_activation",), (
+        *paths((INVITE_ACTIVATION,), (
             "same_home_pair", "mixed_registration_and_account_create", "foreign_home_generation",
-            # I05: each control and changed side must pass independently.
-            "home_dependency_control", "home_dependency",
-            "changed_binding_dependency_control", "changed_binding_dependency",
-            "absent_incoming_dependency_control", "absent_incoming_dependency",
-            "recovery_activation_control", "recovery_activation",
-            # I07: history and both ownership boundaries.
-            "missing_history_control", "missing_history",
-            "takeover_before_rebase_control", "takeover_before_rebase",
-            "expired_at_commit_control", "expired_at_commit",
+            *INVITE_PAIR_OUTCOMES,
         )),
     ),
     "TestBindingProjectServiceInviteConfirmationV4": (),
@@ -224,9 +258,74 @@ EXPECTED_SUBTESTS = {
 EXPECTED_CASES = pg_cases.cases(EXPECTED_SUBTESTS)
 
 
+def read_invite_evidence(output, expected):
+    match = INVITE_LOG.fullmatch(output)
+    if not match:
+        raise VerificationError("invalid evidence line")
+    try:
+        observed = json.loads(match[1], object_pairs_hook=pg_cases.unique_fields,
+                              parse_constant=pg_cases.reject_json_constant)
+    except (ValueError, RecursionError):
+        raise VerificationError("invalid evidence JSON") from None
+    if not isinstance(observed, dict) or observed.keys() != expected.keys():
+        raise VerificationError("unexpected evidence fields")
+    for field, value in expected.items():
+        if type(observed[field]) is not type(value):
+            raise VerificationError(f"invalid evidence type for {field}")
+        if observed[field] != value:
+            raise VerificationError(f"unexpected evidence value for {field}")
+    return observed
+
+
 def verify(lines):
     diagnostics = {f"{BOOTSTRAP_TICKET_TEST}/{phase}": BootstrapTicketDiagnostic() for phase in PHASES}
-    return pg_cases.verify(lines, EXPECTED_CASES, diagnostics)
+    evidence = {}
+    active = set()
+    first_error = None
+
+    def inspect():
+        nonlocal first_error
+        for number, line in enumerate(lines, start=1):
+            # Let the shared parser validate each event and preserve its diagnostics.
+            yield line
+            if first_error is not None:
+                continue
+            event = json.loads(line)
+            test = event.get("Test")
+            action = event["Action"]
+            if test in EXPECTED_EVIDENCE:
+                if action in ("run", "cont"):
+                    active.add(test)
+                if action in ("pause", "pass", "skip", "fail"):
+                    active.discard(test)
+            output = event.get("Output")
+            if not isinstance(output, str) or INVITE_MARKER not in output:
+                continue
+            if action != "output" or test not in active:
+                first_error = f"line {number}: invite evidence outside an active paired case"
+                continue
+            if test in evidence:
+                first_error = f"line {number}: duplicate invite evidence for {test}"
+                continue
+            try:
+                evidence[test] = read_invite_evidence(output, EXPECTED_EVIDENCE[test])
+            except VerificationError as exc:
+                first_error = f"line {number}: {test}: {exc}"
+
+    passed = pg_cases.verify(inspect(), EXPECTED_CASES, diagnostics)
+    if first_error is not None:
+        raise VerificationError(first_error)
+    missing = EXPECTED_EVIDENCE.keys() - evidence.keys()
+    if missing:
+        raise VerificationError(f"{len(missing)} cases missing invite evidence, first is {min(missing)}")
+    return passed, dict(sorted(evidence.items()))
+
+
+def checkout_sha():
+    sha = os.environ.get("GITHUB_SHA", "")
+    if (sha or os.environ.get("GITHUB_ACTIONS") == "true") and not re.fullmatch("[0-9a-f]{40}", sha):
+        raise VerificationError("missing or invalid GITHUB_SHA")
+    return sha
 
 
 def main():
@@ -237,9 +336,10 @@ def main():
         print("^(" + "|".join(EXPECTED_SUBTESTS) + ")$")
         return 0
 
-    report = {"package": PACKAGE, "expected": len(EXPECTED_CASES)}
+    report = {"package": PACKAGE, "expected": len(EXPECTED_CASES), "checkout_sha": ""}
     try:
-        passed = verify(sys.stdin.buffer)
+        report["checkout_sha"] = checkout_sha()
+        passed, evidence = verify(sys.stdin.buffer)
     except VerificationError as exc:
         print(json.dumps(dict(report, status="fail", error=str(exc))))
         return 1
@@ -247,7 +347,7 @@ def main():
         print(json.dumps(dict(report, status="fail", error="could not read test results")))
         return 1
 
-    print(json.dumps(dict(report, status="pass", passed=len(passed), cases=passed)))
+    print(json.dumps(dict(report, status="pass", passed=len(passed), cases=passed, evidence=evidence)))
     return 0
 
 

@@ -200,3 +200,12 @@ jobs:
         env:
           KANAME_REQUIRE_INTEGRATION: '1'
         run: bash .github/scripts/stand-invitation-postgres.sh
+      - name: Сохранить проверенные результаты пересчёта приглашений
+        id: invitation-evidence
+        if: ${{ !cancelled() && steps.invitation-delivery-pg.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: kaname-invitation-pg-${{ github.sha }}
+          path: ${{ runner.temp }}/kaname-invitation-pg.json
+          if-no-files-found: error
+          retention-days: 7

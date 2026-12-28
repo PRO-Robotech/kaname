@@ -384,13 +384,11 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 			f.r, f.ctx = r, r.ctx
 			target := independentTarget
 			actor, home := inviterID, independentHome
-			if scenario == "home_dependency" || name == "foreign_home_generation" {
+			if name == "home_dependency" || name == "foreign_home_generation" {
 				actor, home = invitationHome.OwnerUserID, invitationHome.ID
 			}
 			if scenario == "home_dependency" {
-				if !control {
-					target = homeTarget
-				}
+				target = homeTarget
 				require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(r.ctx, target.binding))
 			}
 			pending := prepareProjectInvite(t, f.sevenCRUDPublicWorld, invite, registrar, actor, home,
@@ -400,11 +398,13 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 					return activateProjectInvite(t, f, pending, true).project
 				}
 				atCommit := scenario == "expired_at_commit"
+				var evidence projectInviteEvidence
 				if control {
-					checkProjectBirthLease(t, r, target, atCommit, false, publish)
+					evidence = checkProjectBirthLease(t, r, target, atCommit, false, publish)
 				} else {
-					checkProjectBirthLeaseLoss(t, r, target, atCommit, publish)
+					evidence = checkProjectBirthLeaseLoss(t, r, target, atCommit, publish)
 				}
+				evidence.log(t)
 				return
 			}
 			var second registration.Output
@@ -424,12 +424,20 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 			first := sweep.pause(t)
 			require.Equal(t, "global", first.args[0])
 			require.Equal(t, 1, sweep.censuses)
-			require.Equal(t, string(target.binding), sweep.captureInput(t).Binding)
+			input := sweep.captureInput(t)
+			require.Equal(t, string(target.binding), input.Binding)
 			var anchorAccount string
 			require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT p.account_id
 				FROM ONLY kaname.access_bindings b JOIN ONLY kaname.projects p ON p.id=b.resource_id
 				WHERE b.id=$1 AND b.resource_type='project'`, target.binding).Scan(&anchorAccount))
 			require.Equal(t, name == "home_dependency", anchorAccount == string(home))
+			var dependencies []string
+			if scenario == "home_dependency" {
+				sourceAndAnchorKeys, subjectKeys := projectBindingDependencyKeys(t, r, input)
+				dependencies = append(sourceAndAnchorKeys, subjectKeys...)
+				require.Contains(t, dependencies, string(invitationHome.ID))
+				require.NotContains(t, dependencies, string(independentHome))
+			}
 
 			before := readProjectInviteConfirmationEpochs(t, r)
 			var activated projectInviteConfirmationDelta
@@ -445,6 +453,20 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 					FROM ONLY kaname_reconcile.binding_invite_confirmation_delta WHERE keys[1]=$1`, pending.View.User.ID))
 			} else {
 				activated = activateProjectInvite(t, f, pending, true)
+			}
+			require.NotEqual(t, target.user, string(pending.View.User.ID))
+			require.False(t, projectInviteCapturedProject(input, activated.project))
+			if scenario == "home_dependency" {
+				var intersections []string
+				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT ARRAY(
+					SELECT DISTINCT key FROM unnest(d.keys) AS keys(key) WHERE key=ANY($3::text[]) ORDER BY key)
+					FROM ONLY kaname_reconcile.binding_invite_confirmation_delta d WHERE d.keys[1]=$1 AND d.keys[3]=$2`,
+					pending.View.User.ID, activated.project, dependencies).Scan(&intersections))
+				if control {
+					require.Empty(t, intersections)
+				} else {
+					require.Equal(t, []string{string(home)}, intersections)
+				}
 			}
 			projects := []string{activated.project}
 			switch name {
@@ -480,25 +502,30 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 			for _, project := range projects {
 				checkProjectBirthDecision(t, r, target, project, 0)
 			}
-			verificationAssertUnapplied(t, r, claim)
+			originalWorker := assertProjectInviteLease(t, r, claim)
 			close(first.resume)
 
+			var result verificationClaimResult
 			if needsFreshCensus {
 				retry := sweep.pause(t)
 				require.Equal(t, "global", retry.args[0])
 				require.Equal(t, 2, sweep.censuses)
+				require.Equal(t, 1, sweep.rebases)
+				require.Len(t, sweep.conflicts, 1)
+				require.Contains(t, sweep.conflicts[0], inviteRebaseCall)
+				require.Zero(t, sweep.applies)
 				require.Len(t, sweep.captures, 2)
 				var fresh verificationCaptureInput
 				require.NoError(t, json.Unmarshal(sweep.captures[1], &fresh))
 				require.Equal(t, string(target.binding), fresh.Binding)
 				require.True(t, projectInviteCapturedProject(fresh, activated.project))
-				assertProjectInviteLease(t, r, claim)
+				require.Equal(t, originalWorker, assertProjectInviteLease(t, r, claim))
 				checkProjectBirthDecision(t, r, target, activated.project, 0)
 				close(retry.resume)
 				sweep.finish(t, 2, 1, inviteRebaseCall)
 				require.Len(t, claim.Observation.Attempts, 2)
 				require.Equal(t, "v4", claim.Observation.Attempts[1].ProjectVerifier)
-				verificationFinishClaim(t, r, queue, claim)
+				result = verificationFinishClaim(t, r, queue, claim)
 				assertProjectInviteWork(t, r, claim, claim.Generation, claim.Generation)
 			} else {
 				sweep.finish(t, 1, 1, "")
@@ -508,16 +535,76 @@ func testBindingProjectInviteActivationIntervals(t *testing.T) {
 				for _, project := range projects {
 					checkProjectBirthDecision(t, r, target, project, 0)
 				}
-				verificationFinishClaim(t, r, queue, claim)
+				result = verificationFinishClaim(t, r, queue, claim)
 				assertProjectInviteWork(t, r, claim, claim.Generation+1, claim.Generation)
 
 				finishProjectBirthOnNextWorker(t, r, target, claim)
 			}
-			for _, project := range projects {
+			require.Equal(t, originalWorker, result.worker)
+			decision := checkProjectBirthDecision(t, r, target, activated.project, 1)
+			for _, project := range projects[1:] {
 				checkProjectBirthDecision(t, r, target, project, 1)
+			}
+			switch scenario {
+			case "home_dependency", "changed_binding_dependency", "missing_history":
+				readProjectInviteEvidence(t, r, claim, originalWorker, sweep.censuses, result, decision, control).log(t)
 			}
 		})
 	}
+}
+
+type projectInviteEvidence struct {
+	Snapshots          int   `json:"snapshots"`
+	Applications       int   `json:"applications"`
+	Receipt            bool  `json:"receipt"`
+	ACK                bool  `json:"ack"`
+	FollowACK          bool  `json:"follow_ack"`
+	WorkerChanged      bool  `json:"worker_changed"`
+	Own                bool  `json:"own"`
+	Foreign            bool  `json:"foreign"`
+	Rejected           int   `json:"rejected"`
+	Audits             int   `json:"audits"`
+	EdgesBefore        *int  `json:"edges_before,omitempty"`
+	EdgesAfter         *int  `json:"edges_after,omitempty"`
+	NetworkBefore      *bool `json:"network_before,omitempty"`
+	NetworkAfterG      *bool `json:"network_after_g,omitempty"`
+	NetworkAfterFollow *bool `json:"network_after_follow,omitempty"`
+	Personal           *bool `json:"personal,omitempty"`
+	History            *int  `json:"history,omitempty"`
+	LostAttempts       *int  `json:"lost_attempts,omitempty"`
+	LostApplied        *bool `json:"lost_applied,omitempty"`
+	LostACK            *bool `json:"lost_ack,omitempty"`
+}
+
+func readProjectInviteEvidence(t *testing.T, r protocolRig, claim seed.BindingClaim, originalWorker string, snapshots int,
+	result verificationClaimResult, decision projectBirthDecision, wantFollow bool,
+) projectInviteEvidence {
+	t.Helper()
+	var followWorker string
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT coalesce((
+		SELECT worker FROM ONLY kaname.binding_reconcile_completion
+		WHERE binding_id=$1 AND generation=$2 AND outcome='converged'),'')`,
+		claim.ID, claim.Generation+1).Scan(&followWorker))
+	followACK := followWorker != ""
+	require.Equal(t, wantFollow, followACK)
+	workerChanged := result.worker != originalWorker
+	if followACK {
+		require.Equal(t, originalWorker, result.worker)
+		workerChanged = followWorker != originalWorker
+		require.True(t, workerChanged)
+	}
+	return projectInviteEvidence{
+		Snapshots: snapshots, Applications: result.applications, Receipt: result.receipt,
+		ACK: result.ack, FollowACK: followACK, WorkerChanged: workerChanged,
+		Own: decision.own, Foreign: decision.foreign, Rejected: decision.rejected, Audits: decision.audits,
+	}
+}
+
+func (e projectInviteEvidence) log(t *testing.T) {
+	t.Helper()
+	encoded, err := json.Marshal(e)
+	require.NoError(t, err)
+	t.Logf("KANAME_INVITE_V1 %s", encoded)
 }
 
 func assertProjectInviteWork(t *testing.T, r protocolRig, claim seed.BindingClaim, wantRequested, wantCompleted int64) {

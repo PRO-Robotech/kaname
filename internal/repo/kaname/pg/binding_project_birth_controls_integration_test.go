@@ -5,6 +5,7 @@ package pg_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -76,30 +77,45 @@ func createProjectBirthWithJournal(t *testing.T, w sevenCRUDPublicWorld, seat *k
 	return meta
 }
 
-func checkProjectBirthDecision(t *testing.T, r protocolRig, target bindingPublicationTarget, project string, rejected int) {
+type projectBirthDecision struct {
+	own, foreign     bool
+	rejected, audits int
+}
+
+func checkProjectBirthDecision(t *testing.T, r protocolRig, target bindingPublicationTarget, project string, rejected int) projectBirthDecision {
 	t.Helper()
 	own, foreign := "project:"+string(target.project), "project:"+project
-	checkVerificationAccess(t, r, target.user, "v_get", own, foreign)
+	ownAllowed, foreignAllowed := checkVerificationAccess(t, r, target.user, "v_get", own, foreign)
 	require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, "user:"+target.user, "v_get", own))
 	require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, target.binding, "user:"+target.user, "v_get", foreign))
 	members, audits := projectAccountCreateRejections(t, r, target.binding, []string{project})
 	require.Equal(t, rejected, members)
 	require.Equal(t, rejected, audits)
+	return projectBirthDecision{own: ownAllowed, foreign: foreignAllowed, rejected: members, audits: audits}
 }
 
 func finishProjectBirthContinuation(t *testing.T, r protocolRig, target bindingPublicationTarget,
 	project string, queue *kanamepg.BindingWorkQueue, claim seed.BindingClaim, sweep *verificationSweep,
-) {
+) verificationClaimResult {
+	t.Helper()
+	result := finishProjectBirthInitialClaim(t, r, queue, claim, sweep)
+	checkProjectBirthDecision(t, r, target, project, 0)
+	finishProjectBirthOnNextWorker(t, r, target, claim)
+	checkProjectBirthDecision(t, r, target, project, 1)
+	return result
+}
+
+func finishProjectBirthInitialClaim(t *testing.T, r protocolRig, queue *kanamepg.BindingWorkQueue,
+	claim seed.BindingClaim, sweep *verificationSweep,
+) verificationClaimResult {
 	t.Helper()
 	sweep.finish(t, 1, 1, "")
 	require.Equal(t, 1, sweep.rebases)
 	require.Len(t, claim.Observation.Attempts, 1)
 	require.Equal(t, "v4", claim.Observation.Attempts[0].ProjectVerifier)
-	verificationFinishClaim(t, r, queue, claim)
+	result := verificationFinishClaim(t, r, queue, claim)
 	assertProjectInviteWork(t, r, claim, claim.Generation+1, claim.Generation)
-	checkProjectBirthDecision(t, r, target, project, 0)
-	finishProjectBirthOnNextWorker(t, r, target, claim)
-	checkProjectBirthDecision(t, r, target, project, 1)
+	return result
 }
 
 func finishProjectBirthOnNextWorker(t *testing.T, r protocolRig, target bindingPublicationTarget, claim seed.BindingClaim) {
@@ -140,14 +156,14 @@ func testProjectBirthLease(t *testing.T, atCommit, loseLease bool) {
 	})
 }
 
-func checkProjectBirthLeaseLoss(t *testing.T, r protocolRig, target bindingPublicationTarget, atCommit bool, publish func() string) {
+func checkProjectBirthLeaseLoss(t *testing.T, r protocolRig, target bindingPublicationTarget, atCommit bool, publish func() string) projectInviteEvidence {
 	t.Helper()
-	checkProjectBirthLease(t, r, target, atCommit, true, publish)
+	return checkProjectBirthLease(t, r, target, atCommit, true, publish)
 }
 
 // The signed continuation is validated first during rebase, then by a
 // deferred trigger at COMMIT. Neither rejection authorizes another census.
-func checkProjectBirthLease(t *testing.T, r protocolRig, target bindingPublicationTarget, atCommit, loseLease bool, publish func() string) {
+func checkProjectBirthLease(t *testing.T, r protocolRig, target bindingPublicationTarget, atCommit, loseLease bool, publish func() string) projectInviteEvidence {
 	t.Helper()
 	require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(r.ctx, target.binding))
 	old, claim := claimVerificationTarget(t, r, target.binding)
@@ -160,6 +176,7 @@ func checkProjectBirthLease(t *testing.T, r protocolRig, target bindingPublicati
 	first := sweep.pause(t)
 	require.Equal(t, "global", first.args[0])
 	project := publish()
+	originalWorker := assertProjectInviteLease(t, r, claim)
 	if !loseLease {
 		checkLiveLease := func() {
 			t.Helper()
@@ -182,10 +199,12 @@ func checkProjectBirthLease(t *testing.T, r protocolRig, target bindingPublicati
 			checkLiveLease()
 			close(first.resume)
 		}
-		finishProjectBirthContinuation(t, r, target, project, old, claim, sweep)
-		return
+		result := finishProjectBirthContinuation(t, r, target, project, old, claim, sweep)
+		decision := checkProjectBirthDecision(t, r, target, project, 1)
+		return readProjectInviteEvidence(t, r, claim, originalWorker, sweep.censuses, result, decision, true)
 	}
-	next := kanamepg.NewBindingWorkQueue(r.runtime, "birth-takeover")
+	const takeoverWorker = "birth-takeover"
+	next := kanamepg.NewBindingWorkQueue(r.runtime, takeoverWorker)
 	takeover := func() seed.BindingClaim {
 		winner, err := claimDeltaTarget(t, r, next, claim.ID, time.Minute)
 		require.NoError(t, err)
@@ -240,18 +259,33 @@ func checkProjectBirthLease(t *testing.T, r protocolRig, target bindingPublicati
 		require.Zero(t, sweep.applies)
 		require.Empty(t, claim.Observation.Attempts[0].ProjectVerifier)
 	}
-	verificationAssertUnapplied(t, r, winner)
+	lostApplied := verificationAssertUnapplied(t, r, winner)
 	checkProjectBirthDecision(t, r, target, project, 0)
 	ack, err := old.FinishBinding(r.ctx, claim, seed.BindingConvergeOutcomeConverged)
 	require.NoError(t, err)
 	require.False(t, ack)
 	winner.Observation = &seed.BindingObservation{}
-	require.NoError(t, bindingStageEngine(t, r, nil).SweepBinding(seed.WithBindingClaim(r.ctx, winner), winner.ID))
-	verificationFinishClaim(t, r, next, winner)
+	winnerTrace := &verificationIntervalTrace{}
+	require.NoError(t, bindingStageEngine(t, r, winnerTrace).SweepBinding(seed.WithBindingClaim(r.ctx, winner), winner.ID))
+	require.Equal(t, 1, winnerTrace.censuses)
+	require.Equal(t, 1, winnerTrace.applies)
+	require.Len(t, winnerTrace.captures, 1)
+	var fresh verificationCaptureInput
+	require.NoError(t, json.Unmarshal(winnerTrace.captures[0], &fresh))
+	require.Equal(t, string(winner.ID), fresh.Binding)
+	require.True(t, projectInviteCapturedProject(fresh, project))
+	result := verificationFinishClaim(t, r, next, winner)
+	require.Equal(t, takeoverWorker, result.worker)
+	require.NotEqual(t, originalWorker, result.worker)
 	require.Len(t, winner.Observation.Attempts, 1)
 	require.Equal(t, "v4", winner.Observation.Attempts[0].ProjectVerifier)
-	checkProjectBirthDecision(t, r, target, project, 1)
+	decision := checkProjectBirthDecision(t, r, target, project, 1)
 	assertProjectInviteWork(t, r, winner, claim.Generation, claim.Generation)
+	evidence := readProjectInviteEvidence(t, r, claim, originalWorker, sweep.censuses+winnerTrace.censuses, result, decision, false)
+	evidence.LostAttempts = &sweep.applies
+	evidence.LostApplied = &lostApplied
+	evidence.LostACK = &ack
+	return evidence
 }
 
 func TestBindingProjectBirthRequiresFreshSnapshot(t *testing.T) {
@@ -274,6 +308,28 @@ func TestBindingProjectBirthRequiresFreshSnapshot(t *testing.T) {
 			})
 		})
 	}
+}
+
+func projectBindingDependencyKeys(t *testing.T, r protocolRig, input verificationCaptureInput) ([]string, []string) {
+	t.Helper()
+	// The global project capture combines its payload with these anchors
+	// and all subject rows. Read them while the fixture is still unchanged.
+	var sourceAndAnchorKeys, subjectKeys []string
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
+		ARRAY(SELECT key FROM unnest(ARRAY[b.resource_id,b.role_id,b.subject_id,p.account_id,b.id]) AS keys(key)
+			WHERE key<>''),
+		ARRAY(SELECT s.subject_id FROM ONLY kaname.access_binding_subjects s
+			WHERE s.binding_id=b.id AND s.subject_id<>'')
+		FROM ONLY kaname.access_bindings b
+		JOIN ONLY kaname.projects p ON p.id=b.resource_id
+		WHERE b.id=$1 AND b.scope=3`, input.Binding).Scan(&sourceAndAnchorKeys, &subjectKeys))
+	for _, s := range input.Sources {
+		sourceAndAnchorKeys = append(sourceAndAnchorKeys, s.ID)
+	}
+	for _, c := range input.Coordinates {
+		sourceAndAnchorKeys = append(sourceAndAnchorKeys, c.ID)
+	}
+	return sourceAndAnchorKeys, subjectKeys
 }
 
 func testProjectBirthSnapshot(t *testing.T, scenario string, changed bool) string {
@@ -305,23 +361,7 @@ func testProjectBirthSnapshot(t *testing.T, scenario string, changed bool) strin
 	require.Equal(t, 1, sweep.censuses)
 	input := sweep.captureInput(t)
 	require.Equal(t, string(target.binding), input.Binding)
-	// The global project capture combines its payload with these anchors
-	// and all subject rows. Read them while the fixture is still unchanged.
-	var sourceAndAnchorKeys, subjectKeys []string
-	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
-		ARRAY(SELECT key FROM unnest(ARRAY[b.resource_id,b.role_id,b.subject_id,p.account_id,b.id]) AS keys(key)
-			WHERE key<>''),
-		ARRAY(SELECT s.subject_id FROM ONLY kaname.access_binding_subjects s
-			WHERE s.binding_id=b.id AND s.subject_id<>'')
-		FROM ONLY kaname.access_bindings b
-		JOIN ONLY kaname.projects p ON p.id=b.resource_id
-		WHERE b.id=$1 AND b.scope=3`, input.Binding).Scan(&sourceAndAnchorKeys, &subjectKeys))
-	for _, s := range input.Sources {
-		sourceAndAnchorKeys = append(sourceAndAnchorKeys, s.ID)
-	}
-	for _, c := range input.Coordinates {
-		sourceAndAnchorKeys = append(sourceAndAnchorKeys, c.ID)
-	}
+	sourceAndAnchorKeys, subjectKeys := projectBindingDependencyKeys(t, r, input)
 	require.NotContains(t, sourceAndAnchorKeys, creator)
 	require.NotContains(t, sourceAndAnchorKeys, home)
 	dependencies := append(sourceAndAnchorKeys, subjectKeys...)

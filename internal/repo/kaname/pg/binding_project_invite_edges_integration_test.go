@@ -94,8 +94,10 @@ func testProjectInviteEdge(t *testing.T, withNetwork, changed bool) {
 	require.Equal(t, string(target.binding), originalCapture.Binding)
 
 	var mirrorXID string
+	var edgesBefore, edgesAfter int
+	var networkBefore bool
 	if withNetwork {
-		mirrorXID = checkProjectInviteNetwork(t, r, subject, network, "", 0)
+		mirrorXID, edgesBefore = checkProjectInviteNetwork(t, r, subject, network, "", 0)
 	}
 	var project string
 	wantHistory := 1
@@ -106,12 +108,13 @@ func testProjectInviteEdge(t *testing.T, withNetwork, changed bool) {
 		project = activateProjectInvite(t, f, pending, true).project
 	}
 	require.False(t, projectInviteCapturedProject(originalCapture, project), "the first census precedes the personal project")
-	require.Equal(t, wantHistory, sevenCRUDCount(t, w, `SELECT count(*)
-		FROM ONLY kaname_reconcile.binding_invite_confirmation_delta WHERE keys[1]=$1 OR keys[3]=$2`, subject, project))
+	history := sevenCRUDCount(t, w, `SELECT count(*)
+		FROM ONLY kaname_reconcile.binding_invite_confirmation_delta WHERE keys[1]=$1 OR keys[3]=$2`, subject, project)
+	require.Equal(t, wantHistory, history)
 	checkProjectInviteActivation(t, w, subject, originalMember, project)
 	if withNetwork {
 		checkProjectInviteVerb(t, r, subject, "project", project, true)
-		checkProjectInviteVerb(t, r, subject, "vpc_network", network, false)
+		networkBefore = checkProjectInviteVerb(t, r, subject, "vpc_network", network, false)
 		if changed {
 			insertProjectInviteNetworkEdge(t, r, network, project)
 		}
@@ -122,12 +125,15 @@ func testProjectInviteEdge(t *testing.T, withNetwork, changed bool) {
 		wantEdges = 1
 	}
 	if withNetwork {
-		require.Equal(t, mirrorXID, checkProjectInviteNetwork(t, r, subject, network, project, wantEdges))
+		var currentMirror string
+		currentMirror, edgesAfter = checkProjectInviteNetwork(t, r, subject, network, project, wantEdges)
+		require.Equal(t, mirrorXID, currentMirror)
 	}
 	checkProjectBirthDecision(t, r, target, project, 0)
-	assertProjectInviteLease(t, r, claim)
+	originalWorker := assertProjectInviteLease(t, r, claim)
 	close(first.resume)
 
+	var result verificationClaimResult
 	if changed {
 		retry := sweep.pause(t)
 		require.Equal(t, "global", retry.args[0])
@@ -142,41 +148,68 @@ func testProjectInviteEdge(t *testing.T, withNetwork, changed bool) {
 		require.Equal(t, string(target.binding), fresh.Binding)
 		require.True(t, projectInviteCapturedProject(fresh, project), "the fresh census includes the personal project")
 		if withNetwork {
-			require.Equal(t, mirrorXID, checkProjectInviteNetwork(t, r, subject, network, project, 1))
+			currentMirror, edges := checkProjectInviteNetwork(t, r, subject, network, project, 1)
+			require.Equal(t, mirrorXID, currentMirror)
+			require.Equal(t, edgesAfter, edges)
 		}
 		checkProjectBirthDecision(t, r, target, project, 0)
-		assertProjectInviteLease(t, r, claim)
+		require.Equal(t, originalWorker, assertProjectInviteLease(t, r, claim))
 		close(retry.resume)
 		sweep.finish(t, 2, 1, inviteRebaseCall)
 		require.Len(t, claim.Observation.Attempts, 2)
 		require.Equal(t, "v4", claim.Observation.Attempts[1].ProjectVerifier)
-		verificationFinishClaim(t, r, queue, claim)
+		result = verificationFinishClaim(t, r, queue, claim)
 		assertProjectInviteWork(t, r, claim, claim.Generation, claim.Generation)
-		checkProjectBirthDecision(t, r, target, project, 1)
 	} else {
-		finishProjectBirthContinuation(t, r, target, project, queue, claim, sweep)
+		result = finishProjectBirthInitialClaim(t, r, queue, claim, sweep)
+		checkProjectBirthDecision(t, r, target, project, 0)
 	}
-	checkProjectInviteVerb(t, r, subject, "project", project, true)
+	require.Equal(t, originalWorker, result.worker)
+	var networkAfterG bool
 	if withNetwork {
-		require.Equal(t, mirrorXID, checkProjectInviteNetwork(t, r, subject, network, project, wantEdges))
-		checkProjectInviteVerb(t, r, subject, "vpc_network", network, changed)
+		currentMirror, edges := checkProjectInviteNetwork(t, r, subject, network, project, wantEdges)
+		require.Equal(t, mirrorXID, currentMirror)
+		require.Equal(t, edgesAfter, edges)
+		networkAfterG = checkProjectInviteVerb(t, r, subject, "vpc_network", network, changed)
 	}
-	t.Logf("invite_edge=%t recovery=%t snapshots=%d applies=%d incoming_edges=%d history=%d",
-		withNetwork && changed, !withNetwork && changed, sweep.censuses, sweep.applies, wantEdges, wantHistory)
+	if !changed {
+		finishProjectBirthOnNextWorker(t, r, target, claim)
+	}
+	decision := checkProjectBirthDecision(t, r, target, project, 1)
+	personal := checkProjectInviteVerb(t, r, subject, "project", project, true)
+	evidence := readProjectInviteEvidence(t, r, claim, originalWorker, sweep.censuses, result, decision, !changed)
+	evidence.Personal = &personal
+	if withNetwork {
+		evidence.EdgesBefore, evidence.EdgesAfter = &edgesBefore, &edgesAfter
+		evidence.NetworkBefore, evidence.NetworkAfterG = &networkBefore, &networkAfterG
+		if !changed {
+			currentMirror, edges := checkProjectInviteNetwork(t, r, subject, network, project, wantEdges)
+			require.Equal(t, mirrorXID, currentMirror)
+			require.Equal(t, edgesAfter, edges)
+			networkAfterFollow := checkProjectInviteVerb(t, r, subject, "vpc_network", network, false)
+			evidence.NetworkAfterFollow = &networkAfterFollow
+		}
+	} else {
+		evidence.History = &history
+	}
+	evidence.log(t)
 }
 
 func projectInviteCapturedProject(input verificationCaptureInput, project string) bool {
 	return slices.ContainsFunc(input.Coordinates, func(c struct{ ID string }) bool { return c.ID == project })
 }
 
-func assertProjectInviteLease(t *testing.T, r protocolRig, claim seed.BindingClaim) {
+func assertProjectInviteLease(t *testing.T, r protocolRig, claim seed.BindingClaim) string {
 	t.Helper()
 	verificationAssertUnapplied(t, r, claim)
 	var live bool
+	var worker string
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT (requested=$2 AND lease_generation=$2
-		AND lease_token=$3::uuid AND lease_until>clock_timestamp()) IS TRUE
-		FROM ONLY kaname.binding_reconcile_work WHERE binding_id=$1`, claim.ID, claim.Generation, claim.Token).Scan(&live))
+		AND lease_token=$3::uuid AND lease_until>clock_timestamp()) IS TRUE, coalesce(holder,'')
+		FROM ONLY kaname.binding_reconcile_work WHERE binding_id=$1`, claim.ID, claim.Generation, claim.Token).Scan(&live, &worker))
 	require.True(t, live, "the same live lease still owns the unchanged generation")
+	require.NotEmpty(t, worker)
+	return worker
 }
 
 func prepareProjectInviteRecovery(t *testing.T, w sevenCRUDPublicWorld, seat *kanamepg.Repository, pending registration.Output,
@@ -249,29 +282,53 @@ func checkProjectInviteActivation(t *testing.T, w sevenCRUDPublicWorld, subject 
 		  AND p.id=$3 AND p.name='default' AND p.xmin::text=$4`, subject, original.account, project, active.xid))
 }
 
-func checkProjectInviteNetwork(t *testing.T, r protocolRig, subject domain.UserID, network, project string, wantEdges int) string {
+func checkProjectInviteNetwork(t *testing.T, r protocolRig, subject domain.UserID, network, project string, wantEdges int) (string, int) {
 	t.Helper()
-	var mirrorXID string
-	var total, matching, bindings, facts, directGrants int
-	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT m.xmin::text,
-		(SELECT count(*) FROM ONLY kaname.resource_parent_edge e WHERE e.object_type='vpc_network' AND e.object_id=m.object_id),
-		(SELECT count(*) FROM ONLY kaname.resource_parent_edge e WHERE e.object_type='vpc_network' AND e.object_id=m.object_id
-			AND e.parent_type='project' AND e.parent_id=$3 AND e.depth=1),
-		(SELECT count(*) FROM ONLY kaname.object_project_binding b WHERE b.object_type='vpc_network' AND b.object_id=m.object_id),
-		(SELECT count(*) FROM ONLY kaname.relation_fact f WHERE f.object_type='vpc_network' AND f.object_id=m.object_id
+	// I05 changes one incoming dependency of a named synthetic network.
+	// Read N and its actual parents independently in the same snapshot.
+	// The edge must be the only reason for U to gain access to N.
+	tx, err := r.admin.BeginTx(r.ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	require.NoError(t, err)
+	lifecycleRollback(t, tx)
+	var mirrorXID, parent string
+	require.NoError(t, tx.QueryRow(r.ctx, `SELECT xmin::text, parent_project_id FROM ONLY kaname.resource_mirror
+		WHERE object_type='vpc.network' AND object_id=$1`, network).Scan(&mirrorXID, &parent))
+	require.Empty(t, parent)
+	require.NotEmpty(t, mirrorXID)
+
+	rows, err := tx.Query(r.ctx, `SELECT parent_type,parent_id,depth FROM ONLY kaname.resource_parent_edge
+		WHERE object_type='vpc_network' AND object_id=$1`, network)
+	require.NoError(t, err)
+	type ancestor struct {
+		kind, id string
+		depth    int
+	}
+	parents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ancestor, error) {
+		var a ancestor
+		err := row.Scan(&a.kind, &a.id, &a.depth)
+		return a, err
+	})
+	require.NoError(t, err)
+	require.Len(t, parents, wantEdges)
+	if wantEdges != 0 {
+		require.NotEmpty(t, project)
+		require.Equal(t, []ancestor{{kind: "project", id: project, depth: 1}}, parents)
+	}
+
+	var bindings, facts, directGrants int
+	require.NoError(t, tx.QueryRow(r.ctx, `SELECT
+		(SELECT count(*) FROM ONLY kaname.object_project_binding b WHERE b.object_type='vpc_network' AND b.object_id=$1),
+		(SELECT count(*) FROM ONLY kaname.relation_fact f WHERE f.object_type='vpc_network' AND f.object_id=$1
 			AND f.subject='user:'||$2),
 		(SELECT count(*) FROM ONLY kaname.access_bindings b
 			JOIN ONLY kaname.access_binding_subjects s ON s.binding_id=b.id
-			WHERE b.resource_type='vpc_network' AND b.resource_id=m.object_id AND s.subject_type='user' AND s.subject_id=$2)
-		FROM ONLY kaname.resource_mirror m
-		WHERE m.object_type='vpc.network' AND m.object_id=$1 AND m.parent_project_id=''`, network, subject, project).
-		Scan(&mirrorXID, &total, &matching, &bindings, &facts, &directGrants))
-	require.Equal(t, wantEdges, total)
-	require.Equal(t, wantEdges, matching)
+			WHERE b.resource_type='vpc_network' AND b.resource_id=$1 AND s.subject_type='user' AND s.subject_id=$2)`,
+		network, subject).Scan(&bindings, &facts, &directGrants))
 	require.Zero(t, bindings)
 	require.Zero(t, facts)
 	require.Zero(t, directGrants)
-	return mirrorXID
+	require.NoError(t, tx.Rollback(r.ctx))
+	return mirrorXID, len(parents)
 }
 
 func insertProjectInviteNetworkEdge(t *testing.T, r protocolRig, network, project string) {
@@ -291,7 +348,7 @@ func insertProjectInviteNetworkEdge(t *testing.T, r protocolRig, network, projec
 	require.NoError(t, tx.Commit(r.ctx))
 }
 
-func checkProjectInviteVerb(t *testing.T, r protocolRig, subject domain.UserID, kind, id string, want bool) {
+func checkProjectInviteVerb(t *testing.T, r protocolRig, subject domain.UserID, kind, id string, want bool) bool {
 	t.Helper()
 	tx, err := r.runtime.BeginTx(r.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	require.NoError(t, err)
@@ -303,4 +360,5 @@ func checkProjectInviteVerb(t *testing.T, r protocolRig, subject domain.UserID, 
 	require.NoError(t, err)
 	require.Equal(t, want, allowed, "v_get on %s", kind)
 	require.NoError(t, tx.Rollback(r.ctx))
+	return allowed
 }

@@ -144,7 +144,7 @@ func verifyIndependentConfirmation(t *testing.T, route string) {
 	verificationFinishClaim(t, f.r, queue, claim)
 }
 
-func checkVerificationAccess(t *testing.T, r protocolRig, user, relation, own, foreign string) {
+func checkVerificationAccess(t *testing.T, r protocolRig, user, relation, own, foreign string) (bool, bool) {
 	t.Helper()
 	tx, err := r.runtime.BeginTx(r.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	require.NoError(t, err)
@@ -153,12 +153,15 @@ func checkVerificationAccess(t *testing.T, r protocolRig, user, relation, own, f
 	require.NoError(t, tx.QueryRow(r.ctx, `SELECT clock_timestamp()`).Scan(&at))
 	asker := relverdict.NewSemanticTransactionAsker(tx, r.bundle, at)
 	require.NotEqual(t, own, foreign)
-	for _, object := range []string{own, foreign} {
+	var decisions [2]bool
+	for i, object := range []string{own, foreign} {
 		kind, id, ok := strings.Cut(object, ":")
 		require.True(t, ok)
 		allowed, err := asker.Allowed(r.ctx, "user:"+user, kind, id, relation, nil)
 		require.NoError(t, err)
 		require.Equal(t, object == own, allowed)
+		decisions[i] = allowed
 	}
 	require.NoError(t, tx.Rollback(r.ctx))
+	return decisions[0], decisions[1]
 }
