@@ -44,23 +44,12 @@ pg_project_observations() {
     [.ordinal,.generation,.source,(.verifier // "unresolved"),$status] | @tsv' <<< "$ack"
 }
 
-pg_project_log_tickets() {
-  local scenario=$1 round=$2 elapsed=$3 outcomes=$4 failure=$5
-  local ordinal generation source verifier status
-  while IFS=$'\t' read -r ordinal generation source verifier status; do
-    if [[ $failure == late_receipt || $failure == late_submission ||
-          ( $status == pending && $failure != invalid_receipts ) ]]; then
-      status=$failure
-    fi
-    printf 'Project ACK ticket scenario=%s group=%d ordinal=%s generation=%s source=%s verifier=%s result=%s elapsed_ns=%d\n' \
-      "$scenario" "$round" "$ordinal" "$generation" "$source" "$verifier" "$status" "$elapsed" >&2
-  done <<< "$outcomes"
-}
-
 pg_project_readers() {
   local backend=$1 database=$2 expected=$3 emails=$4 scenario=$5
   local tickets ack outcomes parsed ordinal generation source verifier status
   local size readers round started deadline submitted observed confirmed failure pending invalid
+  local receipt_failure late_outcomes elapsed
+  local -a timely_receipts=()
   local -A seen=()
   case "$scenario" in
     previous_only|mixed|upgrade|rollback|restored|restore_c07|restore_i06) ;;
@@ -102,32 +91,41 @@ pg_project_readers() {
     outcomes=$(jq -r '[.[]] | sort_by(.ordinal) | .[] |
       [.ordinal,.generation,"unresolved","unresolved","pending"] | @tsv' <<< "$tickets") || return
     confirmed=$submitted
+    timely_receipts=()
+    late_outcomes=''
+    receipt_failure=''
     if (( submitted > deadline )); then
       failure=late_submission
     else
       while true; do
         if ! ack=$(pg_project_sql "$backend" "$database" ack "$tickets" 2>/dev/null); then
-          failure=receipt_error
+          receipt_failure=receipt_error
         fi
         observed=$(pg_project_clock_ns) || return
-        if [[ -z $failure ]]; then
-          if parsed=$(pg_project_observations "$tickets" "$expected" "$ack" 2>/dev/null); then
-            outcomes=$parsed
-          else
-            failure=invalid_response
-          fi
+        if [[ -z $receipt_failure ]] &&
+           ! parsed=$(pg_project_observations "$tickets" "$expected" "$ack" 2>/dev/null); then
+          receipt_failure=invalid_response
         fi
         confirmed=$(pg_project_clock_ns) || return
         if (( observed > deadline || confirmed > deadline )); then
           failure=late_receipt
+          if [[ -z $receipt_failure ]]; then late_outcomes=$parsed; fi
           break
         fi
-        [[ -z $failure ]] || break
+        if [[ -n $receipt_failure ]]; then
+          failure=$receipt_failure
+          break
+        fi
+        outcomes=$parsed
         pending=false
         invalid=false
         while IFS=$'\t' read -r ordinal generation source verifier status; do
           case "$status" in
-            converged) ;;
+            converged)
+              # Keep the first timely proof for this exact submitted pair.
+              if [[ -z ${timely_receipts[ordinal]:-} ]]; then
+                timely_receipts[ordinal]="$source"$'\t'"$verifier"$'\t'"$((confirmed-submitted))"
+              fi ;;
             pending) pending=true ;;
             *) invalid=true ;;
           esac
@@ -150,7 +148,21 @@ pg_project_readers() {
         fi
       done
     fi
-    pg_project_log_tickets "$scenario" "$round" "$((confirmed-submitted))" "$outcomes" "$failure"
+    # A late vector can explain individual failures but cannot replace timely proof.
+    while IFS=$'\t' read -r ordinal generation source verifier status; do
+      elapsed=$((confirmed-submitted))
+      if [[ -n $failure && -n ${timely_receipts[ordinal]:-} &&
+            ( $failure == late_receipt || $status == converged || $status == pending ) ]]; then
+        IFS=$'\t' read -r source verifier elapsed <<< "${timely_receipts[ordinal]}"
+        status=converged
+      elif [[ $failure == late_receipt && $status == converged ]]; then
+        status=late_receipt
+      elif [[ $status == pending && $failure != invalid_receipts ]]; then
+        status=${receipt_failure:-$failure}
+      fi
+      printf 'Project ACK ticket scenario=%s group=%d ordinal=%s generation=%s source=%s verifier=%s result=%s elapsed_ns=%d\n' \
+        "$scenario" "$round" "$ordinal" "$generation" "$source" "$verifier" "$status" "$elapsed" >&2
+    done <<< "${late_outcomes:-$outcomes}"
     if [[ -n $failure ]]; then
       printf 'Project ACK group=%d submitted_elapsed_ns=%d observed_elapsed_ns=%d scenario=%s result=%s\n' \
         "$round" "$((submitted-started))" "$((confirmed-started))" "$scenario" "$failure" >&2

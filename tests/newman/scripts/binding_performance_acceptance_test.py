@@ -17,6 +17,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 import binding_cpu_control_test as fixture
 
 
@@ -432,6 +434,85 @@ class BindingPerformanceAcceptanceTest(unittest.TestCase):
             self.assertEqual(row["status"], "confirmed")
         (self.paths[2] / "psi-before").unlink()
         self.outcome(1, cpu=True, reason="invalid_cpu_control")
+
+    def test_control_confirms_a_measured_phase_offset_inside_an_unchanged_total(self):
+        # Keep the RR total and both medians identical on three and five.
+        # Only the independently measured capture and verification times move.
+        full = fixture.series(0, 4, 300000)
+        original = private_evidence(full)
+        arms = [deepcopy(self.arms[0]), private_evidence(fixture.series(2, 8, 220000)), deepcopy(self.arms[2])]
+        for run, delay in zip((original, *arms), (12000, 13000, 100, 11000), strict=True):
+            for size in (3, 5):
+                for trial in (1, 2, 3):
+                    set_outside_phase(run, size, trial, "rr_capture_ns", 50 if size == 3 else delay)
+                    set_outside_phase(run, size, trial, "rr_verify_ns", delay if size == 3 else 50)
+        self.save_series(self.origin_path, original, private=False)
+        self.outcome(3, reason="missing_cpu_control")
+        plan = self.run_observed_plan(0)
+        for key in (CLAIM, ENQUEUE):
+            self.assertEqual(plan["boundaries"][key]["metric"], "rr_capture_ns")
+        self.save_experiment(origin=original, arms=arms)
+        write_json(self.plan_path, plan)
+        result, _ = self.outcome(0, cpu=True)
+        initial = result["original_performance_criterion"]
+        self.assertFalse(initial["met"])
+        self.assertEqual(set(initial["unexplained_five_vs_three_boundaries"]), {CLAIM, ENQUEUE})
+        for row in result["boundaries"].values():
+            self.assertEqual(row["status"], "confirmed")
+            self.assertEqual(row["original"]["five_minus_three_ns"], 11950)
+            self.assertEqual(row["original"]["five_vs_three"], 1)
+
+        for name, record in full.items():
+            if name not in original:
+                write_json(self.origin_path / name, record)
+        controls = self.original_psi.parent
+        for name, root in zip(ARMS, self.paths, strict=True):
+            root.rename(controls / name)
+        self.plan_path.rename(controls / "plan.json")
+
+        def publish(expected):
+            output = self.work / f"window-{expected}.json"
+            process = subprocess.run([sys.executable, "-B", SCRIPT.with_name("active-active-report.py"),
+                                      "--performance-diagnostics", self.origin_path / "binding-results.json", output],
+                                     cwd=ROOT, capture_output=True, text=True, check=False, timeout=30,
+                                     env=os.environ | {"GITHUB_SHA": self.sha})
+            self.assertEqual(process.returncode, expected, process.stderr)
+            data = json.loads(output.read_text())
+            self.assertEqual(data["registrations"]["completed_in_window"], 450)
+            return data
+
+        confirmed = publish(0)
+        self.assertEqual(confirmed["confirmed_saturation"], {
+            "original_series_sha256": result["original_series_sha256"],
+            "plan_sha256": result["cpu_control"]["plan_sha256"],
+        })
+        self.check_final_step(result, confirmed, passes=True)
+        for key in confirmed["confirmed_saturation"]:
+            wrong = deepcopy(confirmed)
+            wrong["confirmed_saturation"][key] = "a" * 64
+            self.check_final_step(result, wrong, passes=False)
+        for key in (CLAIM, ENQUEUE):
+            wrong = deepcopy(result)
+            wrong["boundaries"][key]["checks"]["five_faster"] = False
+            self.check_final_step(wrong, confirmed, passes=False)
+            wrong = deepcopy(result)
+            wrong["original_performance_criterion"][key.removesuffix("_us")]["met"] = False
+            self.check_final_step(wrong, confirmed, passes=False)
+        (controls / "restored" / "psi-observation.json").unlink()
+        diagnostic = publish(3)
+        self.assertNotIn("confirmed_saturation", diagnostic)
+        self.assertFalse(diagnostic["acceptance_complete"])
+        self.check_final_step(result, diagnostic, passes=False)
+
+    def check_final_step(self, verdict, window, *, passes):
+        steps = yaml.safe_load((ROOT / ".github/workflows/e2e-newman.yml").read_text())["jobs"]["chart-own"]["steps"]
+        gate, = [step["run"] for step in steps if 'test "$ACCEPTANCE_CODE" = 0' in step.get("run", "")]
+        write_json(self.work / "binding-performance-acceptance.json", verdict)
+        write_json(self.work / "kaname-active-active.json", window)
+        result = subprocess.run(["bash", "-euo", "pipefail", "-c", gate], capture_output=True, text=True,
+                                timeout=10, env=os.environ | {"ACCEPTANCE_CODE": "0", "HISTORY_CODE": "0",
+                                                            "RUNNER_TEMP": str(self.work), "GITHUB_SHA": self.sha})
+        self.assertEqual(result.returncode == 0, passes, result.stderr)
 
     def test_observed_plan_leaves_no_partial_plan_at_the_noise_threshold(self):
         for delay, expected in ((0, 3), (1000, 3), (1001, 0)):

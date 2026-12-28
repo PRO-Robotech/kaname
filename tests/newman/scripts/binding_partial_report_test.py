@@ -162,6 +162,95 @@ class BindingPartialReportTest(unittest.TestCase):
         assert stages["5"]["warmup"] == {"state": "invalid"}
         assert PRIVATE not in rendered
 
+    def test_rejects_receipt_reused_in_another_slot(self):
+        for source, destination in ((0, 1), (1, 0), ("warmup", 0)):
+            with self.subTest(source=source, destination=destination):
+                original = deepcopy(self.observations[0])
+                raw = original["binding-trials-3.json"]
+                repeats = raw["trials"]
+                repeats[destination] = deepcopy(raw["warmup"] if source == "warmup" else repeats[source])
+                work = self.temp / f"duplicate-{source}-{destination}"
+                save_series(work, original)
+
+                report, _ = publish(work, self.temp / f"duplicate-{source}-{destination}.json", original)
+
+                assert report["reason"] == "invalid_original_evidence"
+                observed = report["series"]["original"]
+                assert observed["series_evidence"] == "invalid"
+                assert "five_vs_three" not in observed
+                three = observed["topologies"]["3"]
+                assert three["repeats"][destination] == {"state": "invalid"}
+                duplicate_origin = three["warmup"] if source == "warmup" else three["repeats"][source]
+                assert duplicate_origin == {"state": "invalid"}
+                assert three["repeats"][2]["state"] == "verified"
+                assert all(row["state"] == "verified" for row in observed["topologies"]["5"]["repeats"])
+
+    def test_rejects_reordered_slots_and_keeps_independent_completion(self):
+        for swap_warmup in (False, True):
+            with self.subTest(swap_warmup=swap_warmup):
+                original = deepcopy(self.observations[0])
+                raw = original["binding-trials-3.json"]
+                repeats = raw["trials"]
+                if swap_warmup:
+                    raw["warmup"], repeats[0] = repeats[0], raw["warmup"]
+                    del raw["warmup"]["resources"]
+                else:
+                    repeats[0], repeats[1] = repeats[1], repeats[0]
+                del repeats[2]["resources"]
+                work = self.temp / f"reordered-{swap_warmup}"
+                save_series(work, original)
+
+                report, _ = publish(work, self.temp / f"reordered-{swap_warmup}.json", original)
+
+                observed = report["series"]["original"]
+                assert observed["series_evidence"] == "invalid"
+                three = observed["topologies"]["3"]
+                assert three["repeats"][0] == {"state": "invalid"}
+                swapped = three["warmup"] if swap_warmup else three["repeats"][1]
+                assert swapped == {"state": "invalid"}
+                assert three["repeats"][2]["state"] == "completion_verified"
+                assert three["repeats"][2]["observations"]["confirmed"] == 12
+
+    def test_checks_order_across_an_invalid_slot_in_partial_series(self):
+        original = deepcopy(self.observations[0])
+        raw = original["binding-trials-3.json"]
+        first, corrupt, last = raw["trials"]
+        corrupt["receipts"][0]["match"] = False
+        raw["trials"] = [last, corrupt, first]
+        del original["binding-rate-3.json"]
+        work = self.temp / "work"
+        save_series(work, original)
+
+        report, _ = publish(work, self.temp / "diagnostic.json", original)
+
+        observed = report["series"]["original"]
+        assert observed["series_evidence"] == "missing"
+        three = observed["topologies"]["3"]
+        assert three["warmup"]["state"] == "verified"
+        assert three["repeats"] == [{"state": "invalid"}] * 3
+        assert all(row["state"] == "verified" for row in observed["topologies"]["5"]["repeats"])
+
+    def test_rejects_reused_generation_across_topologies_with_distinct_times(self):
+        original = deepcopy(self.observations[0])
+        earlier = original["binding-trials-1.json"]["trials"][-1]
+        later = original["binding-trials-3.json"]["warmup"]
+        row = later["receipts"][0]
+        binding = row["id"]
+        later["jobs"][binding] = earlier["jobs"][binding]
+        later["completed_jobs"][binding] = earlier["completed_jobs"][binding]
+        generation = earlier["jobs"][binding][0]
+        row.update(target=generation, first=generation, last=generation)
+        work = self.temp / "work"
+        save_series(work, original)
+
+        report, _ = publish(work, self.temp / "diagnostic.json", original)
+
+        observed = report["series"]["original"]
+        assert observed["series_evidence"] == "invalid"
+        one, three = (observed["topologies"][size] for size in ("1", "3"))
+        assert one["repeats"][-1] == three["warmup"] == {"state": "invalid"}
+        assert all(row["state"] == "verified" for row in [*one["repeats"][:-1], *three["repeats"]])
+
     def test_rejects_unrecognized_marker_fields_and_values(self):
         work = self.temp / "work"
         save_series(work, self.observations[0])

@@ -407,6 +407,28 @@ def _checked_evidence(read, metrics, rates, database, checkout, *, performance_d
     return report, criterion
 
 
+def confirmed_saturation(workspace, checkout, criterion):
+    """Resolve a provisional plateau only by checking the same original and all CPU arms again."""
+    controls = workspace / "binding-cpu"
+    plan = controls / "plan.json"
+    if not plan.is_file() or (workspace / "private").is_dir():
+        return None
+    # Load lazily. The CPU validator itself uses checked_throughput above.
+    path = Path(__file__).with_name("binding-performance-acceptance.py")
+    spec = importlib.util.spec_from_file_location("binding_performance_acceptance", path)
+    validator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    inputs = [plan, *(controls / arm for arm in validator.ARM_NAMES)]
+    outcome, code = validator.acceptance(checkout, workspace, inputs)
+    if code or outcome["original_performance_criterion"] != criterion:
+        return None
+    if not all(outcome["boundaries"][key]["status"] == "confirmed"
+               for key in criterion["unexplained_five_vs_three_boundaries"]):
+        return None
+    return {"original_series_sha256": outcome["original_series_sha256"],
+            "plan_sha256": outcome["cpu_control"]["plan_sha256"]}
+
+
 def main(source, destination, *, throughput=False, performance_diagnostics=False):
     workspace = source if throughput else source.parent
 
@@ -434,8 +456,12 @@ def main(source, destination, *, throughput=False, performance_diagnostics=False
                 report.update(checked_evidence(read, metrics, rates, database, checkout))
             report["oauth_quotas"] = public_quotas(checkout, read("binding-quota.json"))
             if performance_diagnostics:
-                require(not criterion["unexplained_five_vs_three_boundaries"], "Performance criterion not met")
                 performance_failed = not criterion["met"]
+                if criterion["unexplained_five_vs_three_boundaries"]:
+                    confirmation = confirmed_saturation(workspace, checkout, criterion)
+                    if confirmation is not None:
+                        report.update(confirmed_saturation=confirmation)
+                        performance_failed = False
                 if performance_failed:
                     report.update(acceptance_complete=False, performance_criterion=criterion)
         encoded = json.dumps(report, allow_nan=False, sort_keys=True)

@@ -398,7 +398,10 @@ def acceptance(sha, source, cpu_control):
     }
     if os.path.lexists(source / "binding-cpu" / "interrupted.json"):
         return result | {"reason": "interrupted_cpu_control"}, 1
-    if not origin.criterion["met"]:
+    # Growth over one replica is mandatory on both clocks. A provisional
+    # diagnosis using only the original totals is not the A/B/A verdict:
+    # another subphase can exactly offset the measured delay.
+    if not all(origin.criterion[key]["met"] for key in ("first_claim_to_last_ack", "enqueue_to_last_ack")):
         return result | {"reason": "original_performance_failed"}, report.PERFORMANCE_FAILED
     if any(plateau(origin, boundary) for boundary in control.BOUNDARIES):
         if cpu_control is None:

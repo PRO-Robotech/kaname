@@ -3357,11 +3357,24 @@ jobs:
           jq -e --arg sha "$GITHUB_SHA" '
             .report_type=="binding_performance_acceptance" and .schema_version==1 and .criterion=="AC-15"
             and .head_sha==$sha and .status=="passed" and .acceptance_complete==true
-            and .original_performance_criterion.met==true
+            and .original_performance_criterion.first_claim_to_last_ack.met==true
+            and .original_performance_criterion.enqueue_to_last_ack.met==true
             and (.boundaries|keys)==["enqueue_to_last_ack_us","first_claim_to_last_ack_us"]
-            and all(.boundaries[]; .status=="confirmed" or
-              (.status=="not_required" and (.original.five_vs_three|type)=="number" and .original.five_vs_three>1))
+            and all(.boundaries[]; (.original.five_vs_three|type)=="number" and
+              (if .original.five_vs_three<=1 then .status=="confirmed" and
+                 (.checks|type)=="object" and (.checks|length)>0 and all(.checks[]; .==true)
+               else .status=="not_required" end))
+            and (. as $result | all(.original_performance_criterion.unexplained_five_vs_three_boundaries[];
+              $result.boundaries[.].status=="confirmed"))
           ' "$RUNNER_TEMP/binding-performance-acceptance.json" >/dev/null
+          jq -e --arg sha "$GITHUB_SHA" --slurpfile verdict "$RUNNER_TEMP/binding-performance-acceptance.json" '
+            .head_sha==$sha and .acceptance_complete!=false and ($verdict|length)==1 and
+            (if ($verdict[0].original_performance_criterion.unexplained_five_vs_three_boundaries|length)>0
+            then all(.confirmed_saturation | .original_series_sha256, .plan_sha256; type=="string" and test("^[0-9a-f]{64}$")) and
+              .confirmed_saturation.original_series_sha256==$verdict[0].original_series_sha256 and
+              .confirmed_saturation.plan_sha256==$verdict[0].cpu_control.plan_sha256
+            else .confirmed_saturation==null and $verdict[0].original_performance_criterion.met==true end)
+          ' "$RUNNER_TEMP/kaname-active-active.json" >/dev/null
 
       - name: Диагностика KanameInstallation
         if: failure() && env.KUBECONFIG != ''

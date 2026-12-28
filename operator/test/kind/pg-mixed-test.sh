@@ -322,19 +322,33 @@ scenario=mixed group=1 ordinal=4 generation=4 source=selector verifier=v3 result
     # only their measured time changes between the positive and late cases.
     clock=$(mktemp -d)
     trap 'rm -rf -- "$clock"' EXIT
-    pg_project_clock_ns() { cat "$clock/now"; }
+    pg_project_clock_ns() {
+      cat "$clock/now"
+      if [[ -f $clock/after_read ]]; then mv -- "$clock/after_read" "$clock/now"; fi
+    }
     pg_admin() {
       case "$1" in
         *'INSERT INTO kaname.binding_reconcile_work'*)
           printf '%s\n' "$submit_at" > "$clock/now"
-          printf '%s\n' "$single_request" ;;
+          rm -f -- "$clock/ack"
+          printf '%s\n' "$requests" ;;
         *'c.xmin=o.xmin'*)
-          printf '%s\n' "$ack_at" > "$clock/now"
-          touch "$clock/ack"
-          project_ack_response "[$v4_current]" ;;
+          if [[ -n $first_report && ! -e $clock/ack ]]; then
+            touch "$clock/ack"
+            printf '%s\n' "$first_ack_at" > "$clock/now"
+            project_ack_response "$first_report"
+          else
+            touch "$clock/ack"
+            printf '%s\n' "$ack_at" > "$clock/now"
+            if [[ -n $confirm_at ]]; then printf '%s\n' "$confirm_at" > "$clock/after_read"; fi
+            [[ $report != receipt_error ]] || return 1
+            project_ack_response "$report"
+          fi ;;
         *) return 1 ;;
       esac
     }
+    first_report=''
+    confirm_at=''
     submit_at=74000000000
     ack_at=75000000000
     printf '0\n' > "$clock/now"
@@ -349,10 +363,59 @@ scenario=mixed group=1 ordinal=4 generation=4 source=selector verifier=v3 result
     test "$(sed -n '1p' "$clock/result")" = "$expected_ticket source=selector verifier=v4 result=late_receipt elapsed_ns=1000000001"
     submit_at=75000000001
     printf '0\n' > "$clock/now"
-    rm -- "$clock/ack"
     if pg_project_readers pg_admin '' '{"current":"v4"}' "$restored" restore_c07 2> "$clock/result"; then exit 1; fi
     test "$(sed -n '1p' "$clock/result")" = "$expected_ticket source=unresolved verifier=unresolved result=late_submission elapsed_ns=0"
     test ! -e "$clock/ack"
+
+    submit_at=73000000000
+    first_ack_at=74000000000
+    requests=$mixed_request
+    first_report="[$p8_current,$v3_previous,$pending,$pending]"
+    report="[$p8_current,$v3_previous,$v4_current,$v3_previous]"
+    ack_at=75000000000
+    printf '0\n' > "$clock/now"
+    pg_project_readers pg_admin '' "$mixed" "$addresses" mixed 2> "$clock/result"
+    test "$(cat "$clock/result")" = 'Project ACK ticket scenario=mixed group=1 ordinal=1 generation=1 source=p8 verifier=v4 result=converged elapsed_ns=2000000000
+Project ACK ticket scenario=mixed group=1 ordinal=2 generation=2 source=selector verifier=v3 result=converged elapsed_ns=2000000000
+Project ACK ticket scenario=mixed group=1 ordinal=3 generation=3 source=selector verifier=v4 result=converged elapsed_ns=2000000000
+Project ACK ticket scenario=mixed group=1 ordinal=4 generation=4 source=selector verifier=v3 result=converged elapsed_ns=2000000000
+Project ACK group=1 submitted_elapsed_ns=73000000000 confirmed_elapsed_ns=75000000000 scenario=mixed'
+
+    # The later response can report a different origin, pending, a valid
+    # receipt, and a typed failure in the same vector. Run both deadline paths.
+    report="[$v4_current,$pending,$v4_current,${v3_previous/previous/private-worker}]"
+    timely_tickets='Project ACK ticket scenario=mixed group=1 ordinal=1 generation=1 source=p8 verifier=v4 result=converged elapsed_ns=1000000000
+Project ACK ticket scenario=mixed group=1 ordinal=2 generation=2 source=selector verifier=v3 result=converged elapsed_ns=1000000000'
+    for deadline_path in read confirmation; do
+      if [[ $deadline_path == read ]]; then
+        ack_at=75000000001
+      else
+        ack_at=75000000000
+        confirm_at=75000000001
+      fi
+      printf '0\n' > "$clock/now"
+      if pg_project_readers pg_admin '' "$mixed" "$addresses" mixed 2> "$clock/result"; then exit 1; fi
+      test "$(cat "$clock/result")" = "$timely_tickets"'
+Project ACK ticket scenario=mixed group=1 ordinal=3 generation=3 source=selector verifier=v4 result=late_receipt elapsed_ns=2000000001
+Project ACK ticket scenario=mixed group=1 ordinal=4 generation=4 source=selector verifier=v3 result=unexpected_worker elapsed_ns=2000000001
+Project ACK group=1 submitted_elapsed_ns=73000000000 observed_elapsed_ns=75000000001 scenario=mixed result=late_receipt'
+    done
+    confirm_at=''
+
+    # A malformed vector or a transport error cannot erase prior evidence.
+    for result in invalid_response receipt_error receipt_timeout; do
+      case $result in
+        invalid_response) report='[]' ;;
+        receipt_error) report=receipt_error ;;
+        receipt_timeout) report="[$pending,$pending,$pending,$pending]" ;;
+      esac
+      printf '0\n' > "$clock/now"
+      if pg_project_readers pg_admin '' "$mixed" "$addresses" mixed 2> "$clock/result"; then exit 1; fi
+      test "$(head -n 2 "$clock/result")" = "$timely_tickets"
+      test "$(tail -n 3 "$clock/result")" = "Project ACK ticket scenario=mixed group=1 ordinal=3 generation=3 source=unresolved verifier=unresolved result=$result elapsed_ns=2000000000
+Project ACK ticket scenario=mixed group=1 ordinal=4 generation=4 source=unresolved verifier=unresolved result=$result elapsed_ns=2000000000
+Project ACK group=1 submitted_elapsed_ns=73000000000 observed_elapsed_ns=75000000000 scenario=mixed result=$result"
+    done
   )
 
   pods=$(jq -c --argjson db "$db_checked" '

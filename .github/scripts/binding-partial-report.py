@@ -6,6 +6,7 @@
 
 import argparse
 import importlib.util
+from itertools import combinations
 import os
 from pathlib import Path
 import stat
@@ -145,7 +146,7 @@ def completed(batch, raw, population, *, warmup):
             "resource_evidence": resources, "observations": public_observations(summary)}
 
 
-def topology(root, size, population_state, population):
+def topology(root, size, population_state, population, slots):
     raw_state, raw = checked(measurement, root, size, population) if population_state == "verified" else (
         population_state, None)
     if raw is None:
@@ -154,8 +155,28 @@ def topology(root, size, population_state, population):
     warmup = (completed(raw["warmup"], raw, population, warmup=True)
               if "warmup" in raw else {"state": "missing"})
     repeats = [completed(batch, raw, population, warmup=False) for batch in raw["trials"]]
+    slots.extend((batch, row) for batch, row in zip((raw.get("warmup"), *raw["trials"]), (warmup, *repeats), strict=True)
+                 if row["state"] in ("verified", "completion_verified"))
     repeats.extend({"state": "missing"} for _ in range(cohort.MEASURED_TRIALS - len(repeats)))
     return {"warmup": warmup, "repeats": repeats}
+
+
+def check_slot_order(slots):
+    # Match the producer order across warmups, repeats and topologies, even
+    # when intervening evidence is missing. A receipt has no explicit slot
+    # number, so neither end of a conflict can prove its reported position.
+    conflicts = set()
+    for earlier_index, later_index in combinations(range(len(slots)), 2):
+        earlier, _ = slots[earlier_index]
+        later, _ = slots[later_index]
+        jobs = {key: job for key, job in later["jobs"].items() if key in earlier["completed_jobs"]}
+        state, _ = checked(control.check_successor, earlier, later | {"jobs": jobs})
+        if state != "verified":
+            conflicts.update((earlier_index, later_index))
+    for index in conflicts:
+        _, row = slots[index]
+        row.clear()
+        row["state"] = "invalid"
 
 
 def pressure_observations(root, sha, series):
@@ -175,9 +196,12 @@ def series_report(root, root_state, pressure_root, pressure_state, sha):
         pressure_state, pressure = checked(pressure_observations, pressure_root, sha, series)
     else:
         pressure = None
+    slots = []
+    topologies = {str(size): topology(root, size, population_state, population, slots) for size in cohort.SIZES}
+    check_slot_order(slots)
     result = {"series_evidence": series_state, "baseline_evidence": population_state,
               "pressure_evidence": "unverified" if pressure_state == "verified" and pressure is None else pressure_state,
-              "topologies": {str(size): topology(root, size, population_state, population) for size in cohort.SIZES}}
+              "topologies": topologies}
     if pressure is not None:
         result["pressure_observations"] = pressure
     if series is not None:

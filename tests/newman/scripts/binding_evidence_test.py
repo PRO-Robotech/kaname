@@ -451,9 +451,33 @@ class BindingEvidenceTest(unittest.TestCase):
             with self.subTest(artifact=artifact):
                 self.assert_window_diagnostic_rejected(failed | {artifact: failed[artifact] | {"revision": other_sha}})
 
-    def test_window_diagnostic_rejects_an_unexplained_five_replica_plateau(self):
-        self.load_evidence((*DURATIONS[:2], (800_000, 900_000, 1_000_000)))
-        self.assert_window_diagnostic_rejected(self.artifacts)
+    def test_complete_window_survives_unexplained_plateaus_with_and_without_growth(self):
+        for durations, growth in (((800_000, 900_000, 1_000_000), False), ((500_000,) * 3, True)):
+            with self.subTest(growth=growth):
+                self.load_evidence((*DURATIONS[:2], durations))
+                sha, process, output = self.run_publisher(self.artifacts, performance_diagnostics=True)
+                self.assertEqual(process.returncode, 3, process.stderr)
+                result = json.loads(output)
+                self.assertEqual(result["head_sha"], sha)
+                self.assertIs(result["acceptance_complete"], False)
+                criterion = result["performance_criterion"]
+                self.assertIs(criterion["met"], False)
+                self.assertNotIn("confirmed_saturation", result)
+                self.assertEqual(set(criterion["unexplained_five_vs_three_boundaries"]),
+                                 {"first_claim_to_last_ack_us", "enqueue_to_last_ack_us"})
+                for boundary in ("first_claim_to_last_ack", "enqueue_to_last_ack"):
+                    self.assertIs(criterion[boundary]["met"], growth)
+                self.assertEqual(result["measurements"], self.artifacts[RESULTS])
+                self.assertEqual(result["registrations"]["completed_in_window"], 450)
+                self.assertEqual(result["drain"]["closed_pairs"], self.artifacts[RESULTS]["drained"])
+                self.assertEqual(result["window"]["replacement"]["useful_acks"], self.artifacts[DATABASE]["confirmed"])
+                self.assertEqual(result["oauth_quotas"]["revision"], sha)
+                for private in (*self.private_values, '"started_at_unix_ns"', '"checked_at_unix_ns"'):
+                    self.assertNotIn(private, output)
+                self.assert_window_diagnostic_rejected({k: v for k, v in self.artifacts.items() if k != WINDOW})
+                _, strict, rejected = self.run_publisher(self.artifacts)
+                self.assertEqual(strict.returncode, 1)
+                self.assertIsNone(rejected)
 
     def test_throughput_requires_pod_authentication_and_installation_at_every_stage(self):
         for stage in EARLY_STAGES:
