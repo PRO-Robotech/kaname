@@ -9,7 +9,7 @@ pg_operation_previous_image() {
   printf 'kaname:%s\n' "$pg_operation_previous"
 }
 
-# Check the pre-200 catalog via the system catalogs. A SELECT on operations
+# Check the pre-208 catalog via the system catalogs. A SELECT on operations
 # or delivery_protocol would instead wait on the uncommitted DDL.
 pg_operation_prior_catalog() {
   local runner=$1
@@ -48,7 +48,7 @@ pg_operation_nowait_refusal() {
   esac
 }
 
-pg_operation_199_preserved() {
+pg_operation_predecessor_preserved() {
   local history=$1
   test "$(pg_invitation_history)" = "$history" &&
     test "$(pg_operation_prior_catalog pg_invitation_admin)" = 0 &&
@@ -90,7 +90,7 @@ pg_operation_reach_commit() {
       return 1
     fi
     pg_invitation_remaining_timeout "$commit_deadline" >/dev/null || break
-    invitation_sql_deadline=$commit_deadline pg_operation_199_preserved "$history" || return
+    invitation_sql_deadline=$commit_deadline pg_operation_predecessor_preserved "$history" || return
     invitation_sql_deadline=$commit_deadline \
       pg_invitation_lock_state commit "$pg_invitation_commit_key" "$pg_lock_namespace" true || return
   done
@@ -98,17 +98,17 @@ pg_operation_reach_commit() {
   return 1
 }
 
-# Keep the 199 pair in service for the failed COMMIT and through the next
-# successful Up. Only the operator's initializer may commit 200 with the
+# Keep the 207 pair in service for the failed COMMIT and through the next
+# successful Up. Only the operator's initializer may commit 208 with the
 # installation binding. The owner CLI here must roll back at its barrier.
 pg_operation_cancel_upgrade() {
   local previous_history=$transition_history previous_catalog=0 status=0
   local migration="${pg_invitation_operation}_operation_execution"
-  pg_operation_199_preserved "$previous_history" || return
+  pg_operation_predecessor_preserved "$previous_history" || return
   invitation_barrier_active=true
   pg_invitation_commit_barrier_install "$pg_invitation_operation" || return
   pg_invitation_lock_start commit "$pg_invitation_commit_key" "$pg_lock_namespace" || return
-  pg_wait 20 'the 200 COMMIT barrier' pg_invitation_lock_state commit "$pg_invitation_commit_key" "$pg_lock_namespace" true || return
+  pg_wait 20 'the 208 COMMIT barrier' pg_invitation_lock_state commit "$pg_invitation_commit_key" "$pg_lock_namespace" true || return
   pg_operation_reach_commit "$previous_history" || return
   pg_invitation_observe_commit "$pg_invitation_operation" pg_operation_prior_catalog observed || return
   wait "$invitation_up_pid" || status=$?
@@ -121,7 +121,7 @@ pg_operation_cancel_upgrade() {
   pg_invitation_up_canceled "$invitation_dir/up.log" "$migration" || return
   pg_invitation_lock_state commit "$pg_invitation_commit_key" "$pg_lock_namespace" true || return
   pg_invitation_probe_old 200 || return
-  pg_operation_199_preserved "$previous_history" || return
+  pg_operation_predecessor_preserved "$previous_history" || return
   pg_invitation_release commit || return
   pg_invitation_commit_barrier_remove || return
   invitation_barrier_active=false
@@ -133,22 +133,22 @@ pg_operation_start_upgrade() {
   pg_invitation_release upgrade || return
   pg_invitation_release up-init || return
   pg_invitation_rollout "$predecessor" "$pg_operation_previous" || return
-  pg_wait 75 'the invitation predecessor to retire on 199' pg_mixed_image_retired "$invitation_uid" "$old_image" || return
+  pg_wait 75 'the invitation predecessor to retire on 207' pg_mixed_image_retired "$invitation_uid" "$old_image" || return
   pg_invitation_capture_old "$predecessor" || return
-  pg_wait 25 'the two 199 processes serving before Up' pg_invitation_probe_old 200 || return
+  pg_wait 25 'the two 207 processes serving before Up' pg_invitation_probe_old 200 || return
   pg_invitation_lock_start up-init "$pg_lock_key" "$pg_lock_namespace" || return
   pg_wait 20 'the INIT barrier before operation Up' pg_invitation_lock_state up-init "$pg_lock_key" "$pg_lock_namespace" true || return
   pg_operation_cancel_upgrade || return
   pg_invitation_lock_start upgrade "$pg_mixed_authority_key" "$pg_lock_namespace" || return
   pg_wait 20 'the AUTH barrier after operation Up' pg_invitation_lock_state upgrade "$pg_mixed_authority_key" "$pg_lock_namespace" true || return
   pg_invitation_patch_image "$product_image" || return
-  pg_wait 90 'the 200 initializer before the committed Up' pg_invitation_initializer "$product_image" "$pg_lock_key" false || return
+  pg_wait 90 'the 208 initializer before the committed Up' pg_invitation_initializer "$product_image" "$pg_lock_key" false || return
   pg_invitation_probe_old 200
 }
 
-# Start only the intended 199 initializer behind INIT while both 200 pods
-# are still Ready. A blocked surge pod of 200 could otherwise outlive the
-# old ReplicaSet when both 200 endpoints are withdrawn together.
+# Start only the intended 207 initializer behind INIT while both 208 pods
+# are still Ready. A blocked surge pod of 208 could otherwise outlive the
+# old ReplicaSet when both 208 endpoints are withdrawn together.
 pg_operation_begin_down() {
   local previous
   previous=$(pg_operation_previous_image) || return
@@ -156,23 +156,23 @@ pg_operation_begin_down() {
   pg_invitation_probe_old 200 || return
   pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true || return
   pg_invitation_patch_image "$previous" || return
-  pg_wait 90 'only the 199 initializer queued for INIT' pg_invitation_return_waiting "$previous" || return
+  pg_wait 90 'only the 207 initializer queued for INIT' pg_invitation_return_waiting "$previous" || return
   pg_invitation_probe_old 200 || return
   rollback_image=$previous
 }
 
-# Return to an actual 199 build before any additional Down. A process with
+# Return to an actual 207 build before any additional Down. A process with
 # operation execution enabled cannot remain ready without the worker schema.
 pg_operation_return_previous() {
   local previous versions=$1
   previous=$(pg_operation_previous_image) || return
-  pg_wait 35 'both live 200 processes withdrawn on 199' pg_invitation_probe_old 503 lro-worker || return
+  pg_wait 35 'both live 208 processes withdrawn on 207' pg_invitation_probe_old 503 lro-worker || return
   [[ $rollback_image == "$previous" ]] || return 1
   pg_invitation_initializer "$previous" "$pg_lock_key" false || return
   pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true || return
   pg_invitation_release init || return
   pg_invitation_rollout "$previous" "$pg_operation_previous" || return
-  pg_wait 75 'the 200 release retiring after Down' pg_mixed_image_retired "$invitation_uid" "$product_image" || return
+  pg_wait 75 'the 208 release retiring after Down' pg_mixed_image_retired "$invitation_uid" "$product_image" || return
   pg_invitation_applied "$versions" || return
   pg_invitation_debt_matches || return
   test "$(pg_operation_prior_catalog pg_invitation_admin)" = 0 || return
@@ -180,10 +180,10 @@ pg_operation_return_previous() {
   rollback_image_id=$(kn get "kanameinstallation/$pg_invitation_name" -o 'jsonpath={.status.image}') || return
   [[ -n $rollback_image_id ]] || return 1
   pg_invitation_capture_old "$previous" || return
-  pg_wait 25 'the 199 processes serving before the remaining Down' pg_invitation_probe_old 200 || return
+  pg_wait 25 'the 207 processes serving before the remaining Down' pg_invitation_probe_old 200 || return
   pg_invitation_lock_start init "$pg_lock_key" "$pg_lock_namespace" || return
-  pg_wait 20 'the INIT barrier on the restored 199 release' pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true || return
-  kn patch "kanameinstallation/$pg_invitation_name" --type=merge -p '{"spec":{"restartToken":"operation-return-199"}}' >/dev/null || return
-  pg_wait 90 'the 199 initializer held for earlier boundaries' pg_invitation_initializer "$previous" "$pg_lock_key" false || return
+  pg_wait 20 'the INIT barrier on the restored 207 release' pg_invitation_lock_state init "$pg_lock_key" "$pg_lock_namespace" true || return
+  kn patch "kanameinstallation/$pg_invitation_name" --type=merge -p '{"spec":{"restartToken":"operation-return-predecessor"}}' >/dev/null || return
+  pg_wait 90 'the 207 initializer held for earlier boundaries' pg_invitation_initializer "$previous" "$pg_lock_key" false || return
   pg_invitation_probe_old 200
 }

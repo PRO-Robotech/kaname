@@ -49,7 +49,7 @@ pg_role_output_finish_up() {
   local pending_protocol pending_certificate pending_history review=''
   if [[ $schema == "$pg_invitation_operation" ]]; then
     # Arm AUTH just before releasing the fresh INIT holder. The initializer
-    # applies 200 under INIT and waits at AUTH before publishing the rollout.
+    # applies the operation migration under INIT and waits at AUTH before publishing the rollout.
     pg_invitation_lock_start return-auth "$pg_mixed_authority_key" "$pg_lock_namespace" || return
     pg_wait 20 'the AUTH barrier for the operation migration' pg_invitation_lock_state return-auth "$pg_mixed_authority_key" "$pg_lock_namespace" true || return
   fi
