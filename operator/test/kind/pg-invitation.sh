@@ -3,14 +3,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # shellcheck disable=SC2154 # Sourced by product.sh with the isolated Kind context.
 
-readonly pg_invitation_previous=02ccd5962df76ed0f7eb0f361ff7cef507199eea
+readonly pg_invitation_previous=a9a4d54432392167bc4f2625f182bfb67928bbe0
 readonly pg_invitation_before=20261228044256 pg_invitation_after=20261228044259
 readonly pg_invitation_registration=20261228044302 pg_invitation_carrier=20261228044305
 readonly pg_invitation_retention=20261228044308 pg_invitation_role_output=20261228044311
 readonly pg_invitation_binding_full=20261228044314 pg_invitation_binding_account=20261228044317
 readonly pg_invitation_binding_confirmation=20261228044320 pg_invitation_binding_certificate=20261228044323
 readonly pg_invitation_operation=20261228044326
-readonly pg_operation_previous=42b23e35a86ea86b594431ea9619ac19914ece1f
+readonly pg_operation_previous=55dafcca1a18c479a860c0d2fa57b46316733ff0
 readonly pg_invitation_authority=$((0x4b414743))
 readonly pg_invitation_commit_key=$((0x49303455))
 

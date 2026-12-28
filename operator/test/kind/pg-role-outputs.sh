@@ -4,7 +4,7 @@
 # shellcheck disable=SC2154 # product.sh and pg-invitation.sh supply the isolated Kind context.
 # shellcheck disable=SC2034 # The shared migration, readiness and cleanup helpers read the scenario's local state.
 
-readonly pg_role_output_previous=ee5a48e2b9587b1365a5b15260df8d1362811109
+readonly pg_role_output_previous=2d7ae94300e030918dad1be8dc3efdc233b9d366
 
 pg_role_output_installation_preserved() {
   local history=$1 role_outputs=$2 review=${3:-}

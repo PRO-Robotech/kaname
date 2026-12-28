@@ -57,14 +57,14 @@ PHASES = {
 }
 
 RESTORES = ("physical", "logical", "fresh-cluster-logical")
-INVITATION_PREVIOUS = b"previous=02ccd5962df76ed0f7eb0f361ff7cef507199eea"
+INVITATION_PREVIOUS = b"previous=a9a4d54432392167bc4f2625f182bfb67928bbe0"
 INVITATION_CARRIER = b"20261228044305"
 INVITATION_RETENTION = b"20261228044308"
 INVITATION_ROLE_OUTPUT = b"20261228044311"
 INVITATION_BINDING_CONFIRMATION = b"20261228044320"
 BINDING_ACCOUNT_CERTIFICATE = b"20261228044323"
 OPERATION_EXECUTION = b"20261228044326"
-OPERATION_PREVIOUS = b"operation_previous=42b23e35a86ea86b594431ea9619ac19914ece1f"
+OPERATION_PREVIOUS = b"operation_previous=55dafcca1a18c479a860c0d2fa57b46316733ff0"
 OPERATION_UP = (
     OPERATION_PREVIOUS, b"operation_canceled=57014", b"operation_same_process=2",
     b"operation_ready=200,200,503", b"operation_live=200", b"operation_endpoints=0",
@@ -111,7 +111,7 @@ INVITATION_FIELDS = {
     ),
 }
 ROLE_OUTPUT_FIELDS = (
-    b"previous=ee5a48e2b9587b1365a5b15260df8d1362811109", b"transition=202,203,202,203",
+    b"previous=2d7ae94300e030918dad1be8dc3efdc233b9d366", b"transition=202,203,202,203",
     b"pre_commit_ready=200", b"canceled_ready=200", b"committed_ready=503", b"committed_live=200",
     b"committed_endpoint=false", b"restored_ready=200", b"same_process=true", b"mixed_ready=2", b"busy=55P03",
     b"role_create=true", b"role_update=true", b"peer_read=true", b"catalog_ledger_debt_preserved=true",

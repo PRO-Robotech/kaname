@@ -1164,7 +1164,7 @@ def test_operation_upgrade_uses_the_actual_207_release():
     workflows = ROOT / ".github/workflows"
     images = yaml.safe_load((workflows / "kaname-operator-images.yml").read_text())
     kind = yaml.safe_load((workflows / "kaname-operator-e2e.yml").read_text())
-    sha = "42b23e35a86ea86b594431ea9619ac19914ece1f"
+    sha = "55dafcca1a18c479a860c0d2fa57b46316733ff0"
     assert images["env"]["KANAME_OPERATION_PRODUCT_SHA"] == sha
     assert images["env"]["KANAME_PREVIOUS_PRODUCT_SHA"] != sha
     steps = images["jobs"]["build"]["steps"]
@@ -1201,7 +1201,7 @@ def test_role_outputs_use_real_images_in_existing_jobs(own_job):
     workflows = ROOT / ".github/workflows"
     images = yaml.safe_load((workflows / "kaname-operator-images.yml").read_text())
     steps = images["jobs"]["build"]["steps"]
-    sha = "ee5a48e2b9587b1365a5b15260df8d1362811109"
+    sha = "2d7ae94300e030918dad1be8dc3efdc233b9d366"
     assert images["env"]["KANAME_ROLE_OUTPUT_PRODUCT_SHA"] == sha
     [build] = [s for s in steps if s.get("run") == "bash operator/test/kind/previous-image.sh build role-output"]
     assert not build.get("if") and not build.get("continue-on-error")
@@ -1383,7 +1383,7 @@ def test_invitation_delivery_uses_original_jobs(invitation_workflows):
     workflows = ROOT / ".github/workflows"
     build = yaml.safe_load((workflows / "kaname-operator-images.yml").read_text())
     steps = build["jobs"]["build"]["steps"]
-    sha = "02ccd5962df76ed0f7eb0f361ff7cef507199eea"
+    sha = "a9a4d54432392167bc4f2625f182bfb67928bbe0"
     assert build["env"]["KANAME_INVITATION_PRODUCT_SHA"] == sha
     for name in ("port-forward-test.sh", "pg-invitation-test.sh", "invitation-image-test.sh", "previous-image.sh build invitation"):
         [step] = [s for s in steps if f"bash operator/test/kind/{name}" in s.get("run", "").splitlines()]

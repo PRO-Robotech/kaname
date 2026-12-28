@@ -118,7 +118,7 @@ jobs:
       - name: Verify and load the product with the exact 207-migration prefix
         if: matrix.profile == 'cnpg'
         env:
-          KANAME_OPERATION_PRODUCT_SHA: 42b23e35a86ea86b594431ea9619ac19914ece1f
+          KANAME_OPERATION_PRODUCT_SHA: 55dafcca1a18c479a860c0d2fa57b46316733ff0
         run: |
           bash operator/test/kind/previous-image.sh load operation
           kind load docker-image --name "$KANAME_KIND_CLUSTER" "kaname:$KANAME_OPERATION_PRODUCT_SHA"
@@ -133,7 +133,7 @@ jobs:
         if: matrix.profile == 'cnpg'
         timeout-minutes: 15
         env:
-          KANAME_INVITATION_PRODUCT_SHA: 02ccd5962df76ed0f7eb0f361ff7cef507199eea
+          KANAME_INVITATION_PRODUCT_SHA: a9a4d54432392167bc4f2625f182bfb67928bbe0
         run: |
           bash operator/test/kind/previous-image.sh load invitation
           export KANAME_INVITATION_PRODUCT_IMAGE="kaname:$KANAME_INVITATION_PRODUCT_SHA"
@@ -150,7 +150,7 @@ jobs:
         if: matrix.profile == 'cnpg'
         timeout-minutes: 15
         env:
-          KANAME_ROLE_OUTPUT_PRODUCT_SHA: ee5a48e2b9587b1365a5b15260df8d1362811109
+          KANAME_ROLE_OUTPUT_PRODUCT_SHA: 2d7ae94300e030918dad1be8dc3efdc233b9d366
         run: |
           bash operator/test/kind/previous-image.sh load role-output
           export KANAME_ROLE_OUTPUT_PRODUCT_IMAGE="kaname:$KANAME_ROLE_OUTPUT_PRODUCT_SHA"

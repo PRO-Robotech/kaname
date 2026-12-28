@@ -10,7 +10,7 @@ source "$fixtures/pg-response-review.sh"
 source "$fixtures/pg-signing-retirement.sh"
 
 readonly pg_legacy_name=kaname-legacy
-readonly pg_legacy_sha=11f85319450cc1cf8231a2a40008a89f33550221
+readonly pg_legacy_sha=ee5ff5e20d58bc59f865fbad6b7edfc0ec01cf4c
 readonly pg_legacy_finalizer=kind.kaname.cloud/observe-delivery-drain
 
 pg_legacy_admin() {
